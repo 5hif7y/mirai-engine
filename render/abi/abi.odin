@@ -59,6 +59,9 @@ SLOT_REST             :: 37
 SLOT_AERIAL           :: 38
 // What stopped the ray of each point of the direct light of the view, as direct_samples.comp reads it (direct_rays.comp).
 SLOT_DIRECT_BLOCKERS  :: 39
+// The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
+SLOT_MEDIA            :: 40
+SLOT_GLASS_DEPTH      :: 41
 SLOT_DRAW             :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture

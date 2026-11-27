@@ -50,13 +50,28 @@ float4 media_seen(Texture3D<float4> media, Media_Grid g, float2 uv, float depth,
     return s < 1.0 ? lerp(float4(0.0, 0.0, 0.0, 1.0), f, s) : f;
 }
 
-// Those of a place of the frame (relative to its origin) seen from the eye;
-// none in a view without media or for a place off the view.
-float4 media_over(Texture3D<float4> media, Media_Grid g, float3 position) {
+// Below this share of the light let through from the eye to `from`, the
+// media past it are laid as if this much were: what is behind is not seen.
+#define MEDIA_FROM_LEAST 1e-3
+
+// Those from the depth `from` along the ray of uv (0: the eye) to a depth:
+// the light they turn towards `from` and what they let through, for what the
+// media from the eye to `from` are laid over later, as glass is.
+float4 media_seen_from(Texture3D<float4> media, Media_Grid g, float2 uv, float from, float depth, bool empty) {
+    float4 seen = media_seen(media, g, uv, depth, empty);
+    if (!(from > 0.0)) return seen;
+    float4 front = media_seen(media, g, uv, from, false);
+    float through = 1.0 / max(front.a, MEDIA_FROM_LEAST);
+    return float4(max(seen.rgb - front.rgb, 0.0) * through, min(seen.a * through, 1.0));
+}
+
+// Those from `from` to a place of the frame (relative to its origin) seen from
+// the eye; none in a view without media or for a place off the view.
+float4 media_over(Texture3D<float4> media, Media_Grid g, float3 position, float from) {
     if (g.valid == 0u) return float4(0.0, 0.0, 0.0, 1.0);
     float4 clip = view_clip_unjittered(position);
     if (!(clip.w > 0.0)) return float4(0.0, 0.0, 0.0, 1.0);
     float2 uv = saturate(clip.xy / clip.w * float2(0.5, -0.5) + 0.5);
-    return media_seen(media, g, uv, view_depth(position), false);
+    return media_seen_from(media, g, uv, from, view_depth(position), false);
 }
 #endif

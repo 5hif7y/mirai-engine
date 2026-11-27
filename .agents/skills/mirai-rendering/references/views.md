@@ -268,8 +268,8 @@ my_lit_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 | Resource | API & capacity | Lifecycle & rules |
 | --- | --- | --- |
-| View texture | `pass_texture` / `_sample` / `pass_volume_sample` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array (`layers`), 3D (`depth`), `mips` (`mip=-1` read all), `history` (`kept` false on cut/first/skip); freed after 1 unrequested frame. |
-| View media | `MEDIA_TEXTURE`, `pass_media`, `media_over` (`media_grid.slang`) | Written in `Lit` by [`fog`](../../mirai-plugins/references/render-plugins.md#fog); sampled in later blend passes. |
+| View texture | `pass_texture` / `_sample` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array (`layers`), 3D (`depth`), `mips` (`mip=-1` read all), `history` (`kept` false on cut/first/skip); freed after 1 unrequested frame. |
+| View media | `MEDIA_TEXTURE`, `pass_media`, `view_media`, `media_over` (`media_grid.slang`) | Written in `Lit` by [`fog`](../../mirai-plugins/references/render-plugins.md#fog); sampled by later blend passes and forward blends (`SLOT_MEDIA`). |
 | World buffer | `pass_buffer` / `_write` / `_fill` / `_held` (`EXTENSION_BUFFER_CAPACITY` = 64) | Persists per `world` until `buffer_release` in `release`; indirect args (`pass_dispatch_indirect`, `pass_draw_indexed_indirect`, `pass_indices`). |
 | Dynamic texture | `texture_add_dynamic` / `pass_texture_copy` ([dynamic](scene.md#dynamic-textures)) | Owned by the plugin; materials read `texture_index`; transaction to create/resize; free with `texture_remove` in `release`. |
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |

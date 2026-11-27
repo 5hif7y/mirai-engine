@@ -11,9 +11,12 @@
 // depth buffer before running lighting or storage-buffer atomics.
 // The target blends premultiplied: an additive surface gives its light with an
 // alpha of 0, which leaves all that is behind it, and its coverage to the
-// reactive target, where TAA keeps less of its history. The air between the
-// eye and the surface (aerial.slang) keeps a share of its light and, where it
-// covers, sends its own: the scene behind holds the air in front of it.
+// reactive target, where TAA keeps less of its history. The media of the view
+// (media_grid.slang, fog) and then the air (aerial.slang) between the eye and
+// the surface keep a share of its light and, where it covers, send their own:
+// the scene behind holds those in front of it, as the opaque scene does. Behind
+// the glass the media go from its nearest layer, as fog_apply lays those from
+// the eye to it over it all later.
 //
 // unlayered: no blended instance in sight has material layers.
 // quiet: off the feedback turn of the program, texture feedback is skipped.
@@ -33,19 +36,22 @@
 #include "glass.slang"
 #include "light_lists.slang"
 #include "aerial.slang"
+#include "media_grid.slang"
 #include <extension_hooks.slang>
 #ifdef MIRAI_COST
 #define COST_SLOT SLOT_PASS7
 #include "cost.slang"
 #endif
 
-struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> near_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> far_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<uint2> entries : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
+[[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
+[[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 #include "direct_grid.slang"
 
 // Shadowed lights of a forward blend point: brightest up to min(budget, TRANSLUCENT_LIGHTS)
@@ -109,11 +115,12 @@ struct Stage_Output {
 };
 
 // The light a surface sends over what is behind it where it covers, through
-// the air in front of it: an additive surface hides nothing, so the air in
-// front of it sends nothing more.
-Stage_Output translucent_output(Material material, float3 color, float covered, Air_Between air) {
+// the media and the air in front of it: an additive surface hides nothing, so
+// those in front of it send nothing more.
+Stage_Output translucent_output(Material material, float3 color, float covered, float4 medium, Air_Between air) {
     Stage_Output output;
     bool additive = material.alpha_mode == ALPHA_ADDITIVE;
+    color = color * medium.a + (additive ? float3(0.0) : covered * medium.rgb);
     color = color * air.kept + (additive ? float3(0.0) : covered * air.sent);
     output.out_color = float4(finite_or_zero(color), additive ? 0.0 : covered);
     output.out_reactive = additive ? covered : 0.0;
@@ -132,6 +139,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Material material = material_row(input.in_material, inst.material_values);
     if (!fragment_forward(input, material, overflow)) discard;
     Air_Between air = air_between(pixel_position.xy * frame.inv_resolution, length(input.in_world - frame.camera_position.xyz));
+    float4 medium = media_over(view_media, params.media, input.in_world, params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
 #ifdef MIRAI_COST
     if (!IsHelperLane()) {
         uint mesh = cost_instance_mesh(input.in_instance);
@@ -147,7 +155,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         if (material_has(material.textures[MATERIAL_MAP_EMISSION])) {
             emissive *= material_map_texel(material, MATERIAL_MAP_EMISSION, material.textures[MATERIAL_MAP_EMISSION], input.in_uv, input.in_uv1, bias, false).rgb;
         }
-        return translucent_output(material, emission_render_units(emissive + input.in_emission, material.emission_mode == EMISSION_RELATIVE) * covered, covered, air);
+        return translucent_output(material, emission_render_units(emissive + input.in_emission, material.emission_mode == EMISSION_RELATIVE) * covered, covered, medium, air);
     }
     Fragment f = fragment_evaluate(input, material, inst, g_depth.Load(int3(p, 0)).r);
     Glass g = fragment_glass(f, input.in_world);
@@ -158,5 +166,5 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         given_high = inst.bounds_max.xyz;
     }
     float3 color = glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);
-    return translucent_output(material, color, overflow ? 0.0 : saturate(g.alpha), air);
+    return translucent_output(material, color, overflow ? 0.0 : saturate(g.alpha), medium, air);
 }

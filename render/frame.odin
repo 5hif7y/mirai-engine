@@ -50,6 +50,8 @@ SLOT_LIGHT_LISTS    :: abi.SLOT_LIGHT_LISTS
 SLOT_REST           :: abi.SLOT_REST
 SLOT_AERIAL         :: abi.SLOT_AERIAL
 SLOT_DIRECT_BLOCKERS :: abi.SLOT_DIRECT_BLOCKERS
+SLOT_MEDIA          :: abi.SLOT_MEDIA
+SLOT_GLASS_DEPTH    :: abi.SLOT_GLASS_DEPTH
 // Of a draw of the clusters of an instance (gbuffer.vert): the Surface program
 // whose clusters it draws, 0 those without one, GPU_NONE all of them.
 SLOT_DRAW           :: abi.SLOT_DRAW

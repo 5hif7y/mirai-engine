@@ -927,28 +927,25 @@ pass_texture :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previou
 // frame before with previous. Outside a pass of pass_surface_begin or
 // pass_mask_begin, before it begins. False for a texture the view does not have.
 pass_texture_sample :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previous := false) -> bool {
-	p := s.pass
-	view := p.view
-	if view == nil || slot > SLOT_PASS9 - SLOT_PASS0 || previous && !desc.history {return false}
-	key := base.name_hash(desc.name) | 1
-	for &entry in view.extension_textures {
-		if entry.key != key || entry.asked != view.frames {continue}
-		texture := entry.textures[(p.previous if previous else p.current) if entry.history else 0]
-		rhi.cmd_bind_texture(p.cmd, SLOT_PASS0 + slot, texture)
-		return true
-	}
-	return false
+	if slot > SLOT_PASS9 - SLOT_PASS0 || previous && !desc.history {return false}
+	texture := extension_texture_held(s.pass, desc.name, previous)
+	if texture == 0 {return false}
+	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, texture)
+	return true
 }
 
-// Binds at SLOT_PASS0 + slot, before a pass begins, the volume the passes of
-// the view asked for this frame by that name, as pass_texture_sample does;
-// in a view without it, a volume of the renderer that stands for it and holds
-// nothing meant to be read. False then.
-pass_volume_sample :: proc(s: ^Stage_Pass, slot: u32, name: string) -> bool {
-	if slot > SLOT_PASS9 - SLOT_PASS0 {return false}
-	if pass_texture_sample(s, slot, {name = name}) {return true}
-	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.r.display_lut)
-	return false
+// The texture the passes of the view asked for this frame by that name: of a
+// pair, the one of this frame, or of the frame before; 0 if none asked.
+@(private)
+extension_texture_held :: proc(p: ^Pass, name: string, previous := false) -> rhi.Texture {
+	view := p.view
+	if view == nil {return 0}
+	key := base.name_hash(name) | 1
+	for &entry in view.extension_textures {
+		if entry.key != key || entry.asked != view.frames {continue}
+		return entry.textures[(p.previous if previous else p.current) if entry.history else 0]
+	}
+	return 0
 }
 
 @(private)

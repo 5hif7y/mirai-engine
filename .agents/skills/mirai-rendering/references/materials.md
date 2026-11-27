@@ -441,6 +441,10 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   light times what the air keeps, plus what the air sends where the layer hides what is behind
   (additive blends hide nothing).
   Test: `the_air_hazes_far_glass_and_blends_as_it_hazes_what_is_opaque`.
+- **Media (fog):** forward blends take the media of the view before the air (`media_over`,
+  `SLOT_MEDIA`, `render.view_media`). Behind the nearest glass layer only those from it on
+  (`SLOT_GLASS_DEPTH`): `fog_apply` lays those in front over it all. Test (`fog` plugin):
+  `forward_blends_go_behind_the_fog`.
 - **Limits:** No refraction behind layers, no caustics/dispersion, TAA uses background motion, 1
   immersed solid per view (no absorption between interior layers or on shadows/GI/particles).
 

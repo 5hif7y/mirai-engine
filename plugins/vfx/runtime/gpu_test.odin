@@ -2100,7 +2100,8 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 
 // Particles go behind the media of the view: a fog box between the eye and a
 // sprite takes what the sprite sends by what the box lets through, and a
-// sprite in front of the box sends as much as without it.
+// sprite in front of the box sends as much as without it. Behind a clear pane
+// past a thinner box, the sprite is dimmed by it once, as without the pane.
 @(test)
 particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -2110,7 +2111,10 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	if !gpu_fixture_init(t, f, 192, 128, settings) {return}
 	defer gpu_fixture_destroy(f)
 	r := &f.renderer
-	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {40, 40, 0.2}), tint = {0.02, 0.02, 0.02}}},true)
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {40, 40, 0.2}), tint = {0.02, 0.02, 0.02}}
+	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-0.8, 0, -8}, {3, 3, 0.05}), material = 1, tint = {1, 1, 1}}
+	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	gpu.scene_update(r,0,{wall},true)
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	BEHIND :: [3]f32{-0.8, 0, -9}
@@ -2121,6 +2125,8 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	behind.info.intensity, front.info.intensity = 0.5, 0.5
 	// Two metres of a medium that stops 1.5 of each metre and scatters nothing: it lets through e^-3.
 	medium := fog.Medium{box = {position = {0, 0, -6}, rotation = 1, scale = {6, 6, 2}}, density = 1.5}
+	thin := medium
+	thin.density = 0.3
 	state := fog.Fog_Gpu{}
 	settings_fog := fog.Fog_Settings{turns = .Every_Frame}
 	media: fog.Fog_Media
@@ -2132,13 +2138,15 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	parents: core.Table(core.Parent)
 	DT :: f32(1.0 / 60)
 	seconds: f32
-	seen: [2][2][3]f32 // without and with the fog: the sprite behind it and the one in front
-	for &frame, foggy in seen {
+	seen: [4][2][3]f32 // without the fog, with it, and with a thinner one without and with the pane: the sprite behind it and the one in front
+	for &frame, run in seen {
+		foggy := min(run, 1)
+		if run == 3 {gpu.scene_update(r,0,{wall, pane},true)}
 		for i in 0 ..< 10 {
 			behind.spawns = test_burst(1) if foggy == 0 && i == 0 else {}
 			front.spawns = behind.spawns
 			testing.expect(t, frame_emitters(f, &f.sync, {behind, front}, DT))
-			if foggy == 1 {fog.medium_add(&media, medium)}
+			if foggy == 1 {fog.medium_add(&media, run == 1 ? medium : thin)}
 			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, core.ref(&settings_fog), &f.app, nil)
 			seconds += DT
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
@@ -2149,10 +2157,11 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 		frame = {pixel(pixels, w, project(r, camera, BEHIND)), pixel(pixels, w, project(r, camera, FRONT))}
 		delete(pixels)
 	}
-	open, misty := seen[0], seen[1]
+	open, misty, hazy, glazed := seen[0], seen[1], seen[2], seen[3]
 	testing.expectf(t, open[0].r > 40 && open[1].r > 40, "without fog both sprites show: %v", open)
 	testing.expectf(t, misty[0].r < open[0].r * 0.3, "the sprite behind the fog %v is dimmed by it, from %v", misty[0], open[0])
 	testing.expectf(t, abs(misty[1].r - open[1].r) <= 0.1 * open[1].r + 2, "the sprite in front of the fog %v shows as without it %v", misty[1], open[1])
+	testing.expectf(t, hazy[0].r > misty[0].r + 10 && abs(glazed[0].r - hazy[0].r) <= 0.15 * hazy[0].r + 2, "the sprite behind the pane %v is dimmed by the fog once, as without it %v", glazed[0], hazy[0])
 	expect_clean(t, f.device)
 }
 

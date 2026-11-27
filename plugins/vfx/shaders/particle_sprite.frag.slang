@@ -61,7 +61,8 @@ Stage_Output main(Particle_Varyings input) {
 
     int2 pixel = int2(input.position.xy);
     float depth = input.blend_depth_life.y;
-    if (!particle_glass_side(params.pass, pixel, depth)) discard;
+    float media_from;
+    if (!particle_glass_side(params.pass, pixel, depth, media_from)) discard;
     Material m = material_row(input.given_material.y);
     uint kind = particle_emitters[params.emitter].kinds.y;
     bool mesh = kind == PARTICLE_RENDER_MESH;
@@ -142,7 +143,7 @@ Stage_Output main(Particle_Varyings input) {
     }
     radiance += surface * around;
     radiance = finite_or_zero(radiance);
-    float4 medium = media_over(media, params.media, input.world);
+    float4 medium = media_over(media, params.media, input.world, media_from);
     radiance = radiance * medium.a + (additive ? float3(0.0) : medium.rgb);
     output.out_color = float4(radiance * alpha, additive ? 0.0 : alpha);
     output.out_coverage = float4(additive ? saturate(alpha * luminance(radiance)) : alpha, 0.0, 0.0, 0.0);

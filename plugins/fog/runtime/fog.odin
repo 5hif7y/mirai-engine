@@ -22,7 +22,7 @@ import mm "mirai:std/math"
 // pixel and to the sky, in closed form, lit by the light around and by the
 // sun that reaches them through the scene, which cells past the grid keep as
 // the grid keeps its light. What it integrates is the media of the view
-// (render.MEDIA_TEXTURE): what is blended later, as particles, goes behind
+// (render.MEDIA_TEXTURE): what is blended later, forward blends and particles, goes behind
 // the same fog. Its cost depends neither on the resolution of the view nor on
 // how many lights there are.
 // Other plugins add media of their own to a frame (Fog_Media): the water

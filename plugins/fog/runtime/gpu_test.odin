@@ -428,6 +428,55 @@ fog_in_front_of_glass_goes_over_it :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A red forward blend that covers all behind it, before a black wall: a thick
+// fog hides it as it hides the wall beside it; a thinner fog in front of a
+// clear pane before it dims it once, as much as without the pane, not once
+// more behind the glass.
+@(test)
+forward_blends_go_behind_the_fog :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	red := gpu.DEFAULT_MATERIAL
+	red.alpha_mode, red.opacity, red.unlit = .Blend, 1, true
+	red.base_color, red.emission, red.emission_mode = {}, {1, 0, 0}, .Relative
+	clear := gpu.DEFAULT_MATERIAL
+	clear.base_color, clear.alpha_mode, clear.roughness, clear.transmission = {1, 1, 1}, .Blend, 0.05, 1
+	gpu.materials_set(r, {red, clear})
+	gpu.scene_set_environment(r, {}, {})
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	sheet := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, 0, -12}, {6, 6, 0.05}), material = 1, tint = {1, 1, 1}}
+	pane := gpu.Instance_Desc{object_id = 3, mesh = f.cube, transform = trs({0, 0, -6}, {4, 4, 0.05}), material = 2, tint = {1, 1, 1}}
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	through_low, through_high := [2]int{WIDTH / 2 - 6, HEIGHT / 2 - 6}, [2]int{WIDTH / 2 + 6, HEIGHT / 2 + 6}
+	beside_low, beside_high := [2]int{WIDTH * 7 / 8, HEIGHT / 2 - 6}, [2]int{WIDTH - 4, HEIGHT / 2 + 6}
+	Case :: struct {density: f32, depth: f32, pane: bool}
+	cases := [3]Case{
+		{density = 0.4, depth = 16},  // thick, from the eye past the sheet
+		{density = 0.12, depth = 5},  // thin, from the eye to before where the pane is
+		{density = 0.12, depth = 5, pane = true},
+	}
+	shown: [3][2][3]f32
+	for c, k in cases {
+		gpu.scene_update(r, 0, c.pane ? {wall, sheet, pane} : {wall, sheet}, true)
+		haze := Fog_Volume{density = c.density, glow = {0.6, 0.6, 0.6}}
+		poses := []mm.Transform{{position = {0, 0, -c.depth / 2}, rotation = 1, scale = {60, 60, c.depth}}}
+		for i in 0 ..< 20 {fog_frame(t, f, camera, f32(i) / 60, {haze}, places, poses, cut = i == 0)}
+		image, ok := capture(t, f)
+		if !ok {return}
+		defer delete(image.pixels)
+		shown[k] = {channels(image, through_low, through_high), channels(image, beside_low, beside_high)}
+	}
+	thick, thin, glazed := shown[0], shown[1], shown[2]
+	testing.expectf(t, thick[1].g > 40 && thick[0].g > 0.7 * thick[1].g && thick[0].r < thick[1].r + 40, "the thick fog hides the sheet as it hides the wall: %v through, %v beside", thick[0], thick[1])
+	testing.expectf(t, thin[0].r > thin[0].g + 30 && thin[0].g > 10, "the thin fog dims the sheet and shows over it: %v", thin[0])
+	testing.expectf(t, abs(glazed[0].r - thin[0].r) < 0.08 * thin[0].r && abs(glazed[0].g - thin[0].g) < 0.1 * thin[0].g + 3, "behind the pane the fog in front dims the sheet once: %v with the pane, %v without", glazed[0], thin[0])
+	expect_clean(t, f.device)
+}
+
 // A fog in front of a black wall shows what of the light of the sun and of a
 // lamp it scatters by the share of each that media scatter: none of a light
 // whose share is 0, more of one whose share is 2 than of one whose share is 1.

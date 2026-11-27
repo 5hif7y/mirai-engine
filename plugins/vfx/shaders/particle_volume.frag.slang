@@ -35,11 +35,13 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     // Along the ray in linear depth: from the near plane to the scene, or to or from the glass of the pass.
     float scene = g_depth.Load(int3(pixel, 0)).r;
     float near = frame.camera_position.w, far = depth_empty(scene) ? frame.camera_forward.w : depth_distance(scene);
+    // Behind the glass, the media from the eye to it are laid later over it all (fog_apply).
+    float media_from = 0.0;
     if (params.pass != 0u) {
         float layer = glass_depth.Load(int3(pixel, 0)).r;
         bool front = params.pass == PARTICLE_PASS_FRONT_OF_GLASS;
         if (layer > 0.0) {
-            if (front) far = min(far, layer); else near = max(near, layer);
+            if (front) far = min(far, layer); else near = media_from = max(near, layer);
         } else if (front) discard;
     }
     float jitter = float(hash_u32(uint(pixel.x) * 73856093u ^ uint(pixel.y) * 19349663u ^ frame.frame_index * 83492791u) >> 8) / 16777216.0;
@@ -77,7 +79,7 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
         through *= kept;
     }
     if (through >= 0.9999 && all(radiance == 0.0)) discard;
-    float4 medium = first >= 0.0 ? media_over(media, params.media, origin + ray * first) : float4(0.0, 0.0, 0.0, 1.0);
+    float4 medium = first >= 0.0 ? media_over(media, params.media, origin + ray * first, media_from) : float4(0.0, 0.0, 0.0, 1.0);
     output.out_color = float4(finite_or_zero(radiance * medium.a + medium.rgb * (1.0 - through)), 1.0 - through);
     output.out_coverage = float4(1.0 - through, 0.0, 0.0, 0.0);
     return output;

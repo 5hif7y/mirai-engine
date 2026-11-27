@@ -18,13 +18,9 @@
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
-// Below this share of the light let through from the eye to the glass, the
-// fog behind it is laid as if this much were: what is behind is not seen.
-#define FOG_FRONT_LEAST 1e-3
 // Of what an rgba16f image holds.
 #define FOG_IMAGE_MOST 65000.0
 
-float4 fog_seen_at(float2 uv, float depth, bool empty) { return media_seen(seen, fog_grid(), uv, depth, empty); }
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -36,17 +32,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 color = image[p];
     if (fog.side == FOG_SIDE_FRONT) {
         if (!(layer > 0.0)) return;
-        float4 front = fog_seen_at(uv, layer, false);
+        float4 front = media_seen(seen, fog_grid(), uv, layer, false);
         image[p] = float4(color.rgb * front.a + front.rgb, color.a);
         return;
     }
+    // What lies from the eye to the glass goes over it later.
     float depth = linear_depth.Load(int3(p, 0)).r;
-    float4 fog_seen = fog_seen_at(uv, depth_distance(depth), depth_empty(depth));
-    if (layer > 0.0) {
-        // What lies from the eye to the glass goes over it: of the fog to the depth, the part past it.
-        float4 front = fog_seen_at(uv, layer, false);
-        float through = 1.0 / max(front.a, FOG_FRONT_LEAST);
-        fog_seen = float4(max(fog_seen.rgb - front.rgb, 0.0) * through, min(fog_seen.a * through, 1.0));
-    }
+    float4 fog_seen = media_seen_from(seen, fog_grid(), uv, layer, depth_distance(depth), depth_empty(depth));
     image[p] = float4(min(color.rgb * fog_seen.a + fog_seen.rgb, FOG_IMAGE_MOST), color.a);
 }

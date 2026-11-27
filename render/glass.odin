@@ -379,18 +379,24 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 		light_budget, near_layer, far_layer, overflow: u32,
 		grid_origin: Vec3, grid_cell: f32,
 		grid_size: [3]u32, cells: u32,
+		media: Media_Grid,
 	}
+	media, media_cells := view_media(p)
 	params := Params{
 		light_budget = r.settings.light_budget,
 		near_layer = 1 if near_layer != 0 else 0, far_layer = 1 if far_layer != 0 else 0,
 		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell,
 		grid_size = s.light_grid.size, cells = cells if s.light_grid_buffer != 0 else 0,
+		media = media_cells,
 	}
 	bind_light_maps(p, p.frame.sun_maps.z != 0)
 	textures_feedback_bind(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, texture_or_dummy(r, near_layer))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, texture_or_dummy(r, far_layer))
+	// Behind the glass the fog from the eye to its nearest layer is laid later over it all (fog_apply).
+	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.display_lut)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, t.glass[0].depth if near_layer != 0 else 0))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, s.light_grid_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.translucent_entries)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, s.translucent_lists)

@@ -141,8 +141,9 @@ fog.medium_add(media, {
   temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
   crisp). `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
-  nearest glass layer (`FOG_FRONT_LEAST` floor).
-- **Limits:** Particles/panels draw after without fog; only nearest glass splits fog; past
+  nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
+  take the same media from that layer on (`media_over`).
+- **Limits:** World panels draw after without fog; only nearest glass splits fog; past
   `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
   excluded.
 

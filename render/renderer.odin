@@ -366,7 +366,9 @@ PIPELINE_VARIANTS :: 64
 // frame: the view writes each before it reads it, and nothing reads them once
 // it is recorded. Views are recorded one after another, so those of one size
 // share them (shared_target), as the resources of a pipeline that are never
-// in use at once share memory. Only textures: targets_frame reads a group as a list.
+// in use at once share memory; those that live within one stage of the frame
+// share a heap with those of the other stages too (targets.odin). Only
+// textures: targets_frame reads a group as a list.
 Frame_Targets :: struct {
 	depth:                   rhi.Texture,
 	visibility:              rhi.Texture, // R32 uint: the triangle nearest at each pixel (visibility.slang)
@@ -376,7 +378,7 @@ Frame_Targets :: struct {
 	layers:                  rhi.Texture, // the layers of the materials (gbuffer.slang); made when the scene first needs it
 	instance:                rhi.Texture, // R32 uint: the instance that drew each pixel + 1, while the shaders ask for it (Frame_Layout.instance_ids)
 	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (gbuffer.slang), while a batch gives it values
-	post_hdr,post_ldr:        [2]rhi.Texture, // made when the PostProcess stack first uses them
+	post_hdr,post_ldr:        [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
 	normal:                  rhi.Texture,
 	emission:                rhi.Texture,
 	motion:                  rhi.Texture,
@@ -393,7 +395,7 @@ Frame_Targets :: struct {
 		contact_points:          [2]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe (contact_light.comp)
 		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
 	},
-	// What the decals give the surface of each pixel (decals.odin), while the view draws them.
+	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
 	using decal_targets: struct {
 		decal_color:             rhi.Texture,
 		decal_normal:            rhi.Texture,
@@ -426,6 +428,7 @@ Targets :: struct {
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid holds last frame's depth
 	contact_scale:           u32, // the pixels across a point of contact_points
+	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
 	generated:               rhi.Texture, // the image shown before ldr, while the pipeline generates frames: made with the first one
 	ui_layers:               [UI_LAYER_DEPTH_CAPACITY]rhi.Texture,
@@ -641,6 +644,7 @@ Renderer :: struct {
 	postprocesses:   Postprocess_List, // of the views that are no local view (Camera.slot 0)
 	view_postprocesses:[VIEW_CAPACITY]Postprocess_List, // of each local view, by Camera.slot - 1
 	programs:        Program_Catalog, // of the shaders in use, read when first asked for
+	program_details: rhi.Buffer, // f32 metres of each Surface program by its id, POINTS_PROGRAM_CAPACITY of them (program_details)
 	time,previous_time,delta_time:f32,
 	blit_format:     rhi.Format,
 	linear_sampler:  rhi.Sampler,
@@ -717,6 +721,7 @@ Renderer :: struct {
 	texture_views:   [TEXTURE_VIEW_CAPACITY]View_State, // those drawn into a texture, at each size they were
 	texture_view_bytes: u64, // what their targets held of the GPU when the last frame ended (texture_views_count)
 	shared_targets:  [SHARED_TARGET_CAPACITY]Shared_Target, // the targets of a frame of the views (targets_frame)
+	transients:      [TRANSIENT_HEAP_CAPACITY]Transient_Heap, // the heaps of the targets of a frame the stages of the views share (targets.odin)
 	shadow_buffers:  Shadow_Buffers,
 	shadow_bound:    Shadow_Bound, // the clusters the rounds of the maps draw in a frame (shadow_bound_update)
 	passes:          [FRAME_PASS_CAPACITY]Frame_Pass, // what extensions record in the next frame
@@ -907,6 +912,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}
 	if r.material_sampler != 0 {rhi.sampler_destroy(d, r.material_sampler)}
+	if r.program_details != 0 {rhi.buffer_destroy(d, r.program_details)}
 	program_catalog_destroy(&r.programs)
 	shader_assets_destroy(&r.shader_assets)
 	delete(r.embedded,r.allocator)
@@ -1925,6 +1931,7 @@ destroy_targets :: proc(r: ^Renderer, t: ^Targets, shadows := false) {
 	if t.shadow_raster.pages != 0 {rhi.buffer_destroy(d, t.shadow_raster.pages)}
 	if t.direct_tiles != 0 {rhi.buffer_destroy(d, t.direct_tiles)}
 	shadow_reach_release(r, &t.shadow_raster)
+	transient_release(r, t)
 	shared_targets_release(r, targets_frame(&t.frame))
 	destroy_glass_targets(r, t)
 	out_w, out_h := t.output_width, t.output_height
@@ -2016,20 +2023,15 @@ destroy_direct_targets :: proc(r: ^Renderer, t: ^Targets) {
 // made again when the pixels across a point change.
 @(private)
 ensure_direct_targets :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Targets, scale: u32) -> bool {
-	if t.direct_samples != 0 && t.direct_scale == scale {return true}
-	if t.direct_samples != 0 {
+	if t.direct_points != 0 && t.direct_scale == scale {return transient_targets(r, t)}
+	if t.direct_points != 0 {
 		rhi.device_wait_idle(r.device)
 		destroy_direct_targets(r, t)
 	}
 	t.direct_scale = scale
 	width, height := (t.width + scale - 1) / scale, (t.height + scale - 1) / scale
-	ok := target(r, cmd, &t.direct_blockers, width, height, .R32_Uint, {.Sampled, .Storage}, "direct blockers", shared = true)
-	ok &&= target(r, cmd, &t.direct_samples, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct samples", shared = true)
-	ok &&= target(r, cmd, &t.direct_sun, width, height, .R16_Float, {.Sampled, .Storage}, "direct sun", shared = true)
-	ok &&= target(r, cmd, &t.direct_depth, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct depth", shared = true)
+	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.direct_points, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct points", shared = true)
-	ok &&= target(r, cmd, &t.direct_sun_points, width, height, .R16_Float, {.Sampled, .Storage}, "direct sun points", shared = true)
-	ok &&= target(r, cmd, &t.direct_spread, width, height, .RG16_Float, {.Sampled, .Storage}, "direct spread", shared = true)
 	ok &&= target(r, cmd, &t.direct_marks, t.width, t.height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true)
 	if t.direct_tiles == 0 {
 		words := DIRECT_TILES_HEADER + DIRECT_TILES_REGIONS * direct_tile_count(width, height)

@@ -50,6 +50,7 @@ Texture  :: distinct base.Handle
 Sampler  :: distinct base.Handle
 Pipeline :: distinct base.Handle
 Accel    :: distinct base.Handle
+Heap     :: distinct base.Handle
 
 MAX_FRAMES_IN_FLIGHT :: 2
 MAX_LABEL_DEPTH :: 16 // labels open at once; deeper ones are not kept
@@ -231,6 +232,21 @@ Buffer_Desc :: struct {
 Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst}
 Texture_Usage :: bit_set[Texture_Usage_Flag; u8]
 
+// Memory of the device that textures take ranges of (Texture_Desc.heap):
+// those whose ranges overlap share it, as targets whose contents live in
+// parts of a frame that do not overlap. The first access to one after
+// another was accessed finds its texels undefined, and waits for every access
+// to the others; nothing accesses two of them at once.
+Heap_Desc :: struct {
+	size: u64, // bytes
+	name: string,
+}
+
+// The heaps a device holds at most.
+HEAP_CAPACITY :: 64
+// The textures one heap holds at most.
+HEAP_TEXTURES :: 32
+
 // The texels of a new texture are undefined until an upload, a clear or a
 // pass writes them: nothing reads a texture it did not write.
 Texture_Desc :: struct {
@@ -242,6 +258,8 @@ Texture_Desc :: struct {
 	format:        Format,
 	usage:         Texture_Usage,
 	name:          string,
+	heap:          Heap, // the memory it takes a range of, from offset; 0: memory of its own
+	offset:        u64,  // bytes into the heap, a multiple of the alignment texture_placement gives
 }
 
 // Why a texture cannot be made, "" when it can: it has up to MAX_TEXTURE_MIPS
@@ -925,8 +943,25 @@ texture_desc_bytes :: proc(desc: Texture_Desc) -> (bytes: u64) {
 }
 
 // What a texture holds of the memory of the device, less what its driver
-// pads: texture_desc_bytes of it. 0 for one that is not there.
-texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {return texture_desc_bytes(texture_desc(d, texture))}
+// pads: texture_desc_bytes of it. 0 for one that is not there, and for one
+// in a heap, whose memory heap_size counts.
+texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {
+	desc := texture_desc(d, texture)
+	return 0 if desc.heap != 0 else texture_desc_bytes(desc)
+}
+
+// Where each of the textures of descs starts in a heap that holds them all
+// at once, one after another, and the bytes of that heap.
+texture_places :: proc(d: ^Device, descs: []Texture_Desc, offsets: []u64) -> (size: u64, ok: bool) {
+	if len(offsets) < len(descs) {return}
+	for desc, i in descs {
+		bytes, align := texture_placement(d, desc)
+		if bytes == 0 {return 0, false}
+		offsets[i] = (size + align - 1) / align * align
+		size = offsets[i] + bytes
+	}
+	return size, true
+}
 
 // The format that holds the same bytes without the sRGB encoding.
 format_linear :: proc "contextless" (f: Format) -> Format {

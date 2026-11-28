@@ -261,13 +261,21 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	render_zone(r, "material resolve")
 	s := &r.scene
+	// A nested view, whose depth is not kept, shows its programs everywhere.
+	details, detailed := program_details(r, cmd)
+	detailed &&= !nested && s.programmed_rows > 0
 	classify := rhi.Render_Pass_Desc{name = "program depth"}
 	classify.depth = {texture = t.program_depth, load = .Clear, store = .Store, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &classify)
 	if p.draw {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Depth])
+		Classify :: struct {detailed, pad0, pad1, pad2: u32}
+		params := Classify{detailed = 1 if detailed else 0}
+		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if details != 0 else r.dummy_buffer)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.depth if detailed else r.dummy_texture)
 		rhi.cmd_draw(cmd, 3)
 	}
 	rhi.cmd_end_render_pass(cmd)
@@ -291,9 +299,9 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.visible_moved)
 		// The decals of the view, which a nested view does not show.
 		decals := p.decals && !nested
-		textures, _ := decal_textures(p)
+		textures, drawn := decal_textures(p)
 		for texture, target in textures {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS5 + u32(target), texture if decals && texture != 0 else r.dummy_texture)
+			rhi.cmd_bind_texture(cmd, SLOT_PASS5 + u32(target), texture if decals && target in drawn && texture != 0 else r.dummy_texture)
 		}
 		textures_feedback_bind(r, cmd)
 		resolve_programs_draw(r, cmd, id, decals)
@@ -1019,7 +1027,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.subsurface && !subsurface_targets(r, t) {return false}
 	p.decals = (p.draw && len(s.decals) > 0 || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
 	p.decal_emission = p.decals && (s.decal_emission || r.decal_emission_asked)
-	if !decal_targets(r, t, p.decals, p.decal_emission) {return false}
+	if !decal_targets(r, t, p.decals) {return false}
 	if r.frame_layout.instance_ids && !ensure_instance_target(r, t) {return false}
 	if s.batch.hooked && !ensure_rest_target(r, t) {return false}
 	if p.reflectance {f.flags |= FRAME_FLAG_REFLECTANCE}
@@ -1292,8 +1300,10 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	s := &r.scene
 	threads := p.instance_count + p.batch_slots
 	occlusion := threads > 0
+	// The classify of the resolve reads the depth where a program has a detail.
+	_, detailed := program_details(r, cmd)
 	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
-	              stage_asked(r, .Gbuffer) || r.pass_count > 0 && .Nested in p.plan.stages
+	              stage_asked(r, .Gbuffer) || r.pass_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), 0, 0} if p.draw_glass else {}
 	p.pyramid_previous = t.hiz_valid
@@ -1772,9 +1782,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
-	ok := target(r, cmd, &t.contact_rays, points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact rays", shared = true)
-	ok &&= target(r, cmd, &t.contact_points[0], points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact light", shared = true)
-	ok &&= target(r, cmd, &t.contact_points[1], points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact specular", shared = true)
+	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	if !ok {return false}
 	Params :: struct {scale, pad0, pad1, pad2: u32}

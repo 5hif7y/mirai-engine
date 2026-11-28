@@ -35,6 +35,16 @@ Mtl_Texture :: struct {
 	name:      Resource_Name,
 }
 
+// The memory of textures that take ranges of it (Heap_Desc): a placement
+// heap whose hazards Metal tracks as one resource, which orders the
+// accesses to the textures that overlap.
+Mtl_Heap :: struct {
+	handle:   ^MTL.Heap,
+	textures: [HEAP_TEXTURES]Texture,
+	count:    int,
+	name:     Resource_Name,
+}
+
 Mtl_Slot :: struct {
 	used:   bool,
 	kind:   Binding_Kind,
@@ -225,6 +235,7 @@ Device :: struct {
 	pipelines:      Pool(Mtl_Pipeline),
 	shaders:        Pool(Mtl_Shader),
 	accels:         Pool(Mtl_Accel),
+	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,
 	immediate_pool: ^NS.AutoreleasePool,
 	scratch:        Buffer,
@@ -362,6 +373,7 @@ mtl_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.shaders, c.pipelines * 2, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
+	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
 		f.deletions, err = make([dynamic]^NS.Object, 0, c.deletions, d.allocator)
@@ -633,6 +645,9 @@ device_destroy :: proc(d: ^Device) {
 	for &b, i in d.buffers.items {
 		if d.buffers.alive[i] {mtl_release(b.handle)}
 	}
+	for &h, i in d.heaps.items {
+		if d.heaps.alive[i] {mtl_release(h.handle)}
+	}
 	for &s, i in d.samplers.items {
 		if d.samplers.alive[i] {mtl_release(s)}
 	}
@@ -663,6 +678,7 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.shaders, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
+	pool_destroy(&d.heaps, d.allocator)
 	free(d, d.allocator)
 }
 

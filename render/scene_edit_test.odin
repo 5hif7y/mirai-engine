@@ -402,6 +402,19 @@ program_catalog_names_the_programs_and_packs_their_parameters :: proc(t: ^testin
 	vfx_over, vfx_over_ok := program_catalog_parse(catalog_text(`[{"id":1024,"name":"Particle","domain":"Vfx","size":0,"parameters":[]}]`))
 	testing.expect(t, vfx_over_ok, "the Surface program ceiling applies to Surface programs alone")
 	if vfx_over_ok {program_catalog_destroy(&vfx_over)}
+	Detail :: struct {text: string, valid: bool}
+	for c in ([]Detail{
+		{`[{"id":1,"name":"Fine","domain":"Surface","size":0,"parameters":[],"detail":0.02}]`, true},
+		{`[{"id":1,"name":"Inside","domain":"Surface","size":0,"parameters":[],"detail":-1}]`, false},
+		{`[{"id":1,"name":"Graded","domain":"Postprocess","size":0,"parameters":[],"detail":0.02}]`, false},
+	}) {
+		detailed, valid := program_catalog_parse(catalog_text(c.text))
+		testing.expectf(t, valid == c.valid, "%s: a detail is metres of a Surface program", c.text)
+		if valid {
+			testing.expect_value(t, detailed.programs[0].detail, f32(0.02))
+			program_catalog_destroy(&detailed)
+		}
+	}
 }
 
 @(test)

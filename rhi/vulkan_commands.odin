@@ -214,6 +214,7 @@ vk_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, m
 // run of mips in one state: a texture used whole takes one.
 @(private)
 vk_barrier_levels :: proc(c: ^Command_List, t: ^Vk_Texture, access: Access, first, count: u32, stages: Shader_Stages = {}) {
+	if t.desc.heap != 0 && !t.held {vk_alias_take(c, t, vk_access_info(access, stages))}
 	for at := first; at < first + count; {
 		run := at + 1
 		for run < first + count && t.levels[run] == t.levels[at] {run += 1}
@@ -221,6 +222,32 @@ vk_barrier_levels :: proc(c: ^Command_List, t: ^Vk_Texture, access: Access, firs
 		for &l in t.levels[at:run] {l = level}
 		at = run
 	}
+}
+
+// A texture of a heap takes its range from the textures that overlap it,
+// before its access dst: what they held is gone, and its mips start
+// undefined after every access to them, whose writes a memory barrier
+// makes available to it.
+@(private)
+vk_alias_take :: proc(c: ^Command_List, t: ^Vk_Texture, dst: Access_Info) {
+	d := c.device
+	heap := pool_get(&d.heaps, base.Handle(t.desc.heap))
+	if heap == nil {return}
+	src: Access_Info
+	for handle in heap.textures[:heap.count] {
+		other := pool_get(&d.textures, base.Handle(handle))
+		if other == nil || other == t || !other.held || other.desc.offset >= t.desc.offset + t.placed || t.desc.offset >= other.desc.offset + other.placed {continue}
+		for &level in other.levels[:other.desc.mip_levels] {
+			before := vk_source_info(level.hazard, true)
+			src.stages += before.stages
+			src.access += before.access
+			level = {layout = .UNDEFINED}
+		}
+		other.held = false
+	}
+	t.held = true
+	for &level in t.levels[:t.desc.mip_levels] {level = {layout = .UNDEFINED, hazard = {write_stages = src.stages}}}
+	if src.access != {} {vk_queue_memory_barrier(c, src, dst)}
 }
 
 // The barrier a run of mips in state `level` needs for an access, and their state after it.

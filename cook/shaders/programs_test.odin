@@ -933,6 +933,52 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
 }
 
 
+// A Surface program that says `//! detail <metres>` has it in the catalog
+// when its row can stand for it from afar; a wrong line, or one on a program
+// whose row does not show what it gives, leaves it out saying why.
+@(test)
+programs_with_a_detail_are_those_their_rows_stand_for :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    program :: proc(name,line,body:string) -> string {
+        return fmt.tprintf("//! mirai surface %s\n%s\nnamespace %s {{struct Parameters {{float3 tint;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_standard(ctx);%sreturn s;}}}}\n",name,line,name,body)
+    }
+    fixture_write(t,f.project,"shaders/fine.slang",program("Fine","//! detail 0.02","s.base_color*=p.tint;"))
+    fixture_write(t,f.project,"shaders/whole.slang",program("Whole","","s.base_color*=p.tint;"))
+    catalog,problem:=programs_of(&f)
+    testing.expect_value(t,problem,"")
+    fine,has_fine:=program_named(catalog,"Fine")
+    whole,has_whole:=program_named(catalog,"Whole")
+    if !testing.expect(t,has_fine && has_whole) {return}
+    testing.expect_value(t,fine.detail,f32(0.02))
+    testing.expect_value(t,whole.detail,f32(0))
+    os.remove(path_join(f.project,"shaders/fine.slang",allocator=context.temp_allocator))
+    os.remove(path_join(f.project,"shaders/whole.slang",allocator=context.temp_allocator))
+    Refused :: struct {line,body,says:string}
+    refused:=[]Refused{
+        {"//! detail","","declare its detail"},
+        {"//! detail 0","","declare its detail"},
+        {"//! detail far","","declare its detail"},
+        {"//! detail 0.01 0.02","","declare its detail"},
+        {"//! detail 0.01","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","changes with"},
+        {"//! detail 0.01","s.emission=p.tint*pow(1.0-saturate(dot(ctx.normal,ctx.view_direction)),4.0);","changes with"},
+        {"//! detail 0.01","s.coat_weight=p.tint.x;","layers"},
+        {"//! detail 0.01","s.unlit=true;","layers"},
+        {"//! detail 0.01","s.specular_color=p.tint;","reflectance"},
+    }
+    for c in refused {
+        fixture_write(t,f.project,"shaders/bad.slang",program("Bad",c.line,c.body))
+        _,said:=programs_of(&f)
+        testing.expectf(t,strings.contains(said,"Bad") && strings.contains(said,c.says),"%s %s: %s",c.line,c.body,said)
+    }
+    fixture_write(t,f.project,"shaders/bad.slang","//! mirai surface Bad\n//! detail 0.01\nnamespace Bad {struct Parameters {float3 tint;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {Mirai_Surface s=mirai_surface_default(ctx);s.base_color=p.tint;return s;}}\n")
+    _,said:=programs_of(&f)
+    testing.expect(t,strings.contains(said,"standard model"),said)
+    fixture_write(t,f.project,"shaders/bad.slang","//! mirai postprocess Bad\n//! detail 0.01\nnamespace Bad {struct Parameters {float amount;}; float4 evaluate(Mirai_PostProcess_Context ctx,Parameters p) {return ctx.color;}}\n")
+    _,said=programs_of(&f)
+    testing.expect(t,strings.contains(said,"only a Surface program has a detail"),said)
+}
+
 @(test)
 vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
     plain:Vfx_Uses={.Emit,.Simulate}

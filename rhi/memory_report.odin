@@ -73,7 +73,7 @@ Memory_Report :: struct {
 device_memory_report :: proc(d: ^Device, groups: []Memory_Group, allocator := context.temp_allocator) -> (report: Memory_Report, ok: bool) {
 	// Every resource, and the room of the blocks of the acceleration structures.
 	entries := make([dynamic]Resource_Entry, allocator)
-	if reserve(&entries, d.buffers.count + d.textures.count + d.accels.count + 1) != nil {return}
+	if reserve(&entries, d.buffers.count + d.textures.count + d.accels.count + d.heaps.count + 1) != nil {return}
 	report.free_bytes, report.deleting_bytes = device_resource_list(d, &entries)
 	found := make([dynamic]Memory_Group, allocator)
 	index: [Resource_Kind]map[string]int

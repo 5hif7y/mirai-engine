@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:mem"
 import "mirai:render/abi"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -29,6 +30,8 @@ Program_Catalog :: struct {
     programs:[]Program,
     surface_stages:[]abi.Surface_Stage, // the stages compiled for each Surface program built for one of their uses
     loaded:bool,
+    details_written:bool, // Renderer.program_details holds the detail of each of its programs
+    detailed:bool,        // one of its Surface programs has a detail
     arena:mem.Dynamic_Arena, // of what the catalog holds, in the allocator it was read with
 }
 
@@ -80,6 +83,7 @@ catalog_valid :: proc(catalog:abi.Shader_Catalog) -> bool {
             reach||=i32(parameter.offset)==program.vertex.reach_offset && parameter.kind==.Float && parameter.components==1
         }
         if program.vertex.declared && (program.domain!=.Surface || !(program.vertex.reach>=0) || program.vertex.reach>1e30 || !reach) {return false}
+        if !(program.detail>=0) || program.detail>1e30 || program.detail>0 && program.domain!=.Surface {return false}
     }
     return true
 }
@@ -93,6 +97,31 @@ renderer_programs :: proc(r:^Renderer) -> []Program {
         r.programs.loaded=true
     }
     return r.programs.programs
+}
+
+// The detail of each Surface program by its id (abi.Program.detail), in
+// metres, as vis_classify.frag reads it: copied in the frame cmd records
+// when the programs change. detailed: a program has one.
+@(private)
+program_details :: proc(r:^Renderer,cmd:^rhi.Command_List) -> (buffer:rhi.Buffer,detailed:bool) {
+    programs:=renderer_programs(r)
+    if r.program_details==0 {
+        r.program_details=rhi.buffer_create(r.device,{size=POINTS_PROGRAM_CAPACITY*size_of(f32),usage={.Storage},name="program details"})
+        if r.program_details==0 {set_error(r,"program details: %s",rhi.device_error(r.device));return 0,false}
+        r.programs.details_written=false
+    }
+    if !r.programs.details_written {
+        details:[POINTS_PROGRAM_CAPACITY]f32
+        detailed=false
+        for program in programs {
+            if program.domain!=.Surface || program.id>=POINTS_PROGRAM_CAPACITY {continue}
+            details[program.id]=program.detail
+            detailed||=program.detail>0
+        }
+        if !upload_transient(r,cmd,details[:],r.program_details) {return 0,false}
+        r.programs.details_written,r.programs.detailed=true,detailed
+    }
+    return r.program_details,r.programs.detailed
 }
 
 // The program of an id; nil when the shaders have none.

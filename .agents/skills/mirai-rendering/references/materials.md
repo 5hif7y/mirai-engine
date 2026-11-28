@@ -347,6 +347,16 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   `the_color_of_the_ground_is_baked_on_its_samples_and_read_with_a_fallback`,
   `the_color_of_the_ground_waits_for_the_pipelines_of_its_programs` (GPU).
 
+### Detail
+
+- `//! detail <metres>` (`abi.Program.detail`): past a pixel footprint of twice that, the
+  classify (`vis_classify.frag`) gives the pixel to the base resolve of its row; between once and
+  twice, in the `fade_pixel_left` pattern the TAA blends. Generation refuses it unless the
+  program builds on `mirai_surface_standard`, reads no time, view or particle, gives no layers
+  and no reflectance. Nested views run the program everywhere.
+- **Focal tests:** `programs_with_a_detail_are_those_their_rows_stand_for` (`cook/shaders`),
+  `material_program_gives_its_far_pixels_to_its_row` (GPU, `render/testdata/detailed.slang`).
+
 ### Vertex functions
 
 - Declared via `//! vertex [reach <metres>|reach <parameter>]` and

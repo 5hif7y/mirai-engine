@@ -110,31 +110,25 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 	t.desc.layers = layers
 	t.format = mtl_format(desc.format)
 	if t.format == .Invalid {set_error(d, "texture %s has an undefined format", desc.name); return 0}
-	usage: MTL.TextureUsage
-	if .Sampled in desc.usage {usage += {.ShaderRead}}
-	if .Storage in desc.usage {usage += {.ShaderRead, .ShaderWrite}}
-	if .Storage in desc.usage && desc.format == .R32_Uint {usage += {.ShaderAtomic}}
-	if .Color_Target in desc.usage || .Depth_Target in desc.usage {usage += {.RenderTarget}}
-	td := MTL.TextureDescriptor.alloc()->init()
+	td, type := mtl_texture_descriptor(desc)
 	defer mtl_release(td)
-	volume := desc.depth > 1
-	type: MTL.TextureType = ._3D if volume else ._2D
-	switch {
-	case desc.cube:  type = .Cube if layers == 6 else .CubeArray
-	case layers > 1: type = ._2DArray
+	heap: ^Mtl_Heap
+	if desc.heap != 0 {
+		heap = pool_get(&d.heaps, base.Handle(desc.heap))
+		if heap == nil {set_error(d, "texture %s: its heap was destroyed", desc.name); return 0}
+		if heap.count == HEAP_TEXTURES {set_error(d, "texture %s: its heap holds its %d textures already", desc.name, HEAP_TEXTURES); return 0}
+		placed := MTL.Device_heapTextureSizeAndAlignWithDescriptor(d.device, td)
+		switch {
+		case desc.offset % u64(placed.align) != 0:
+			set_error(d, "texture %s: offset %d is not a multiple of its alignment %d (texture_placement)", desc.name, desc.offset, placed.align); return 0
+		case desc.offset + u64(placed.size) > u64(MTL.Heap_size(heap.handle)):
+			set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", desc.name, placed.size, desc.offset, MTL.Heap_size(heap.handle), resource_name(&heap.name)); return 0
+		}
+		t.handle = MTL.Heap_newTextureWithDescriptor_offset(heap.handle, td, NS.UInteger(desc.offset))
+	} else {
+		MTL.TextureDescriptor_setHazardTrackingMode(td, .Tracked)
+		t.handle = MTL.Device_newTextureWithDescriptor(d.device, td)
 	}
-	MTL.TextureDescriptor_setTextureType(td, type)
-	MTL.TextureDescriptor_setPixelFormat(td, t.format)
-	MTL.TextureDescriptor_setWidth(td, NS.UInteger(max(desc.width, 1)))
-	MTL.TextureDescriptor_setHeight(td, NS.UInteger(max(desc.height, 1)))
-	if volume {MTL.TextureDescriptor_setDepth(td, NS.UInteger(desc.depth))}
-	// Metal counts the cubes of a cube texture, and the faces are its slices.
-	if layers > 1 {MTL.TextureDescriptor_setArrayLength(td, NS.UInteger(layers / 6 if desc.cube else layers))}
-	MTL.TextureDescriptor_setMipmapLevelCount(td, NS.UInteger(t.desc.mip_levels))
-	MTL.TextureDescriptor_setUsage(td, usage)
-	MTL.TextureDescriptor_setStorageMode(td, .Private)
-	MTL.TextureDescriptor_setHazardTrackingMode(td, .Tracked)
-	t.handle = MTL.Device_newTextureWithDescriptor(d.device, td)
 	if t.handle == nil {set_error(d, "newTextureWithDescriptor failed for %s", desc.name); return 0}
 	if t.desc.mip_levels > 1 {
 		// Same-format views need no PixelFormatView usage.
@@ -143,7 +137,80 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 		}
 	}
 	mtl_set_label(t.handle, desc.name)
-	return Texture(pool_add(&d.textures, t))
+	texture := Texture(pool_add(&d.textures, t))
+	if heap != nil {
+		heap.textures[heap.count] = texture
+		heap.count += 1
+	}
+	return texture
+}
+
+// The descriptor of a texture of desc, private to the GPU, and its type.
+@(private)
+mtl_texture_descriptor :: proc(desc: Texture_Desc) -> (td: ^MTL.TextureDescriptor, type: MTL.TextureType) {
+	layers := max(desc.layers, 1)
+	usage: MTL.TextureUsage
+	if .Sampled in desc.usage {usage += {.ShaderRead}}
+	if .Storage in desc.usage {usage += {.ShaderRead, .ShaderWrite}}
+	if .Storage in desc.usage && desc.format == .R32_Uint {usage += {.ShaderAtomic}}
+	if .Color_Target in desc.usage || .Depth_Target in desc.usage {usage += {.RenderTarget}}
+	td = MTL.TextureDescriptor.alloc()->init()
+	volume := desc.depth > 1
+	type = ._3D if volume else ._2D
+	switch {
+	case desc.cube:  type = .Cube if layers == 6 else .CubeArray
+	case layers > 1: type = ._2DArray
+	}
+	MTL.TextureDescriptor_setTextureType(td, type)
+	MTL.TextureDescriptor_setPixelFormat(td, mtl_format(desc.format))
+	MTL.TextureDescriptor_setWidth(td, NS.UInteger(max(desc.width, 1)))
+	MTL.TextureDescriptor_setHeight(td, NS.UInteger(max(desc.height, 1)))
+	if volume {MTL.TextureDescriptor_setDepth(td, NS.UInteger(desc.depth))}
+	// Metal counts the cubes of a cube texture, and the faces are its slices.
+	if layers > 1 {MTL.TextureDescriptor_setArrayLength(td, NS.UInteger(layers / 6 if desc.cube else layers))}
+	MTL.TextureDescriptor_setMipmapLevelCount(td, NS.UInteger(max(desc.mip_levels, 1)))
+	MTL.TextureDescriptor_setUsage(td, usage)
+	MTL.TextureDescriptor_setStorageMode(td, .Private)
+	return
+}
+
+texture_placement :: proc(d: ^Device, desc: Texture_Desc) -> (size, align: u64) {
+	NS.scoped_autoreleasepool()
+	if problem := texture_desc_problem(desc, d.info.max_texture_layers); problem != "" || mtl_format(desc.format) == .Invalid {set_error(d, "texture %s: %s", desc.name, problem if problem != "" else "no format"); return}
+	td, _ := mtl_texture_descriptor(desc)
+	defer mtl_release(td)
+	placed := MTL.Device_heapTextureSizeAndAlignWithDescriptor(d.device, td)
+	return u64(placed.size), u64(placed.align)
+}
+
+heap_create :: proc(d: ^Device, desc: Heap_Desc) -> Heap {
+	NS.scoped_autoreleasepool()
+	if desc.size == 0 {set_error(d, "heap %s: of no bytes", desc.name); return 0}
+	if !device_room(d, &d.heaps, "heaps") {return 0}
+	descriptor := MTL.HeapDescriptor.alloc()->init()
+	defer mtl_release(descriptor)
+	MTL.HeapDescriptor_setType(descriptor, .Placement)
+	MTL.HeapDescriptor_setStorageMode(descriptor, .Private)
+	MTL.HeapDescriptor_setHazardTrackingMode(descriptor, .Tracked)
+	MTL.HeapDescriptor_setSize(descriptor, NS.UInteger(desc.size))
+	h := Mtl_Heap{handle = MTL.Device_newHeapWithDescriptor(d.device, descriptor)}
+	if h.handle == nil {set_error(d, "heap %s: no memory for %d bytes", desc.name, desc.size); return 0}
+	mtl_set_label(h.handle, desc.name)
+	resource_name_set(&h.name, desc.name)
+	return Heap(pool_add(&d.heaps, h))
+}
+
+// The textures of a heap are destroyed before it.
+heap_destroy :: proc(d: ^Device, heap: Heap) {
+	h, found := pool_remove(&d.heaps, base.Handle(heap))
+	if !found {return}
+	if h.count > 0 {set_error(d, "heap %s: destroyed with %d textures in it", resource_name(&h.name), h.count)}
+	mtl_defer(d, h.handle)
+}
+
+heap_size :: proc(d: ^Device, heap: Heap) -> u64 {
+	h := pool_get(&d.heaps, base.Handle(heap))
+	return u64(MTL.Heap_size(h.handle)) if h != nil else 0
 }
 
 texture_destroy :: proc(d: ^Device, texture: Texture) {
@@ -152,6 +219,14 @@ texture_destroy :: proc(d: ^Device, texture: Texture) {
 	from, to := table_refs_range(d.table_textures[:], texture, kept.table)
 	for index in from ..< to {if d.table_textures[index] == texture {texture_table_set(d, u32(index), 0)}}
 	t, _ := pool_remove(&d.textures, base.Handle(texture))
+	if heap := pool_get(&d.heaps, base.Handle(t.desc.heap)); heap != nil {
+		for placed, i in heap.textures[:heap.count] {
+			if placed != texture {continue}
+			heap.textures[i] = heap.textures[heap.count - 1]
+			heap.count -= 1
+			break
+		}
+	}
 	for v in t.mip_views {mtl_defer(d, v)}
 	mtl_defer(d, t.encoded)
 	mtl_defer(d, t.handle)
@@ -758,8 +833,13 @@ device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (fre
 		append(list, Resource_Entry{name = resource_name(&b.name), kind = .Buffer, bytes = u64(MTL.Resource_allocatedSize(b.handle))})
 	}
 	for &t, i in d.textures.items[:d.textures.used] {
-		if !d.textures.alive[i] || t.handle == nil || t.swapchain {continue}
+		if !d.textures.alive[i] || t.handle == nil || t.swapchain || t.desc.heap != 0 {continue}
 		append(list, Resource_Entry{name = resource_name(&t.name), kind = .Texture, format = t.desc.format, bytes = u64(MTL.Resource_allocatedSize(t.handle))})
+	}
+	// A heap counts once, for the textures that take ranges of it.
+	for &h, i in d.heaps.items[:d.heaps.used] {
+		if !d.heaps.alive[i] {continue}
+		append(list, Resource_Entry{name = resource_name(&h.name), kind = .Texture, bytes = u64(MTL.Heap_size(h.handle))})
 	}
 	structures: u64
 	for &a, i in d.accels.items[:d.accels.used] {

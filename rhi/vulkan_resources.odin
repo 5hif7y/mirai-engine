@@ -239,19 +239,8 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 	t.vk_format = vk_format(desc.format)
 	depth := format_is_depth(desc.format)
 	t.aspect = {.DEPTH} if depth else {.COLOR}
-	usage: vk.ImageUsageFlags = {.TRANSFER_DST, .TRANSFER_SRC}
-	if .Sampled in desc.usage {usage += {.SAMPLED}}
-	if .Storage in desc.usage {usage += {.STORAGE}}
-	if .Color_Target in desc.usage {usage += {.COLOR_ATTACHMENT}}
-	if .Depth_Target in desc.usage {usage += {.DEPTH_STENCIL_ATTACHMENT}}
 	volume := desc.depth > 1
-	info := vk.ImageCreateInfo{
-		sType = .IMAGE_CREATE_INFO, imageType = .D3 if volume else .D2, format = t.vk_format,
-		extent = {max(desc.width, 1), max(desc.height, 1), max(desc.depth, 1)},
-		mipLevels = t.desc.mip_levels, arrayLayers = layers, samples = {._1}, tiling = .OPTIMAL,
-		usage = usage, sharingMode = .EXCLUSIVE, initialLayout = .UNDEFINED,
-	}
-	if desc.cube {info.flags = {.CUBE_COMPATIBLE}}
+	info := vk_image_info(desc)
 	view_type: vk.ImageViewType = .D3 if volume else .D2
 	switch {
 	case desc.cube:  view_type = .CUBE if layers == 6 else .CUBE_ARRAY
@@ -266,10 +255,20 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 	if .Color_Target in desc.usage && !(.COLOR_ATTACHMENT in features) {missing = "color attachment"}
 	if .Depth_Target in desc.usage && !(.DEPTH_STENCIL_ATTACHMENT in features) {missing = "depth attachment"}
 	if missing != "" {set_error(d, "texture %s: format %v does not support %s on this device", desc.name, desc.format, missing); return 0}
+	heap: ^Vk_Heap
+	if desc.heap != 0 {
+		heap = pool_get(&d.heaps, base.Handle(desc.heap))
+		if heap == nil {set_error(d, "texture %s: its heap was destroyed", desc.name); return 0}
+		if heap.count == HEAP_TEXTURES {set_error(d, "texture %s: its heap holds its %d textures already", desc.name, HEAP_TEXTURES); return 0}
+	}
 	if !vk_check(d, d.dvk.CreateImage(d.handle, &info, nil, &t.image), "vkCreateImage") {return 0}
-	bound: bool
-	t.memory, _, bound = vk_memory_bind(d, 0, t.image, .GPU, false, desc.name)
-	if !bound {d.dvk.DestroyImage(d.handle, t.image, nil); return 0}
+	if heap != nil {
+		if !vk_heap_place(d, heap, &t) {d.dvk.DestroyImage(d.handle, t.image, nil); return 0}
+	} else {
+		bound: bool
+		t.memory, _, bound = vk_memory_bind(d, 0, t.image, .GPU, false, desc.name)
+		if !bound {d.dvk.DestroyImage(d.handle, t.image, nil); return 0}
+	}
 	view_info := vk.ImageViewCreateInfo{
 		sType = .IMAGE_VIEW_CREATE_INFO, image = t.image, viewType = view_type, format = t.vk_format,
 		subresourceRange = {aspectMask = t.aspect, levelCount = t.desc.mip_levels, layerCount = layers},
@@ -297,7 +296,91 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 		}
 	}
 	vk_set_name(d, .IMAGE, u64(t.image), desc.name)
-	return Texture(pool_add(&d.textures, t))
+	texture := Texture(pool_add(&d.textures, t))
+	if heap != nil {
+		heap.textures[heap.count] = texture
+		heap.count += 1
+	}
+	return texture
+}
+
+// The image of a texture of desc, of its usage and its levels and layers.
+@(private)
+vk_image_info :: proc "contextless" (desc: Texture_Desc) -> vk.ImageCreateInfo {
+	usage: vk.ImageUsageFlags = {.TRANSFER_DST, .TRANSFER_SRC}
+	if .Sampled in desc.usage {usage += {.SAMPLED}}
+	if .Storage in desc.usage {usage += {.STORAGE}}
+	if .Color_Target in desc.usage {usage += {.COLOR_ATTACHMENT}}
+	if .Depth_Target in desc.usage {usage += {.DEPTH_STENCIL_ATTACHMENT}}
+	info := vk.ImageCreateInfo{
+		sType = .IMAGE_CREATE_INFO, imageType = .D3 if desc.depth > 1 else .D2, format = vk_format(desc.format),
+		extent = {max(desc.width, 1), max(desc.height, 1), max(desc.depth, 1)},
+		mipLevels = max(desc.mip_levels, 1), arrayLayers = max(desc.layers, 1), samples = {._1}, tiling = .OPTIMAL,
+		usage = usage, sharingMode = .EXCLUSIVE, initialLayout = .UNDEFINED,
+	}
+	if desc.cube {info.flags = {.CUBE_COMPATIBLE}}
+	return info
+}
+
+// What an image of desc asks of memory, made or not.
+@(private)
+vk_image_requirements :: proc(d: ^Device, desc: Texture_Desc) -> vk.MemoryRequirements {
+	info := vk_image_info(desc)
+	asked := vk.DeviceImageMemoryRequirements{sType = .DEVICE_IMAGE_MEMORY_REQUIREMENTS, pCreateInfo = &info}
+	said := vk.MemoryRequirements2{sType = .MEMORY_REQUIREMENTS_2}
+	d.dvk.GetDeviceImageMemoryRequirements(d.handle, &asked, &said)
+	return said.memoryRequirements
+}
+
+texture_placement :: proc(d: ^Device, desc: Texture_Desc) -> (size, align: u64) {
+	if problem := texture_desc_problem(desc, d.info.max_texture_layers); problem != "" || desc.format == .Undefined {set_error(d, "texture %s: %s", desc.name, problem if problem != "" else "no format"); return}
+	needs := vk_image_requirements(d, desc)
+	return u64(needs.size), u64(needs.alignment)
+}
+
+// Binds the image of a texture of a heap to its range.
+@(private)
+vk_heap_place :: proc(d: ^Device, heap: ^Vk_Heap, t: ^Vk_Texture) -> bool {
+	needs: vk.MemoryRequirements
+	d.dvk.GetImageMemoryRequirements(d.handle, t.image, &needs)
+	name := resource_name(&t.name)
+	switch {
+	case u32(1) << heap.memory.type & needs.memoryTypeBits == 0:
+		set_error(d, "texture %s: the memory of its heap %s is of a type it cannot take", name, resource_name(&heap.name)); return false
+	case t.desc.offset % u64(needs.alignment) != 0:
+		set_error(d, "texture %s: offset %d is not a multiple of its alignment %d (texture_placement)", name, t.desc.offset, needs.alignment); return false
+	case t.desc.offset + u64(needs.size) > heap.memory.size:
+		set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", name, needs.size, t.desc.offset, heap.memory.size, resource_name(&heap.name)); return false
+	}
+	if !vk_check(d, d.dvk.BindImageMemory(d.handle, t.image, heap.memory.handle, vk.DeviceSize(heap.memory.offset + t.desc.offset)), "binding a texture to its heap") {return false}
+	t.placed = u64(needs.size)
+	return true
+}
+
+heap_create :: proc(d: ^Device, desc: Heap_Desc) -> Heap {
+	if desc.size == 0 {set_error(d, "heap %s: of no bytes", desc.name); return 0}
+	if !device_room(d, &d.heaps, "heaps") {return 0}
+	// The types of memory that take a target that shaders sample, write and draw into.
+	probe := vk_image_requirements(d, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}})
+	h := Vk_Heap{}
+	resource_name_set(&h.name, desc.name)
+	ok: bool
+	if h.memory, ok = vk_memory_heap(d, desc.size, probe.memoryTypeBits, desc.name); !ok {return 0}
+	vk_set_name(d, .DEVICE_MEMORY, u64(h.memory.handle), desc.name)
+	return Heap(pool_add(&d.heaps, h))
+}
+
+// The textures of a heap are destroyed before it.
+heap_destroy :: proc(d: ^Device, heap: Heap) {
+	h, found := pool_remove(&d.heaps, base.Handle(heap))
+	if !found {return}
+	if h.count > 0 {set_error(d, "heap %s: destroyed with %d textures in it", resource_name(&h.name), h.count)}
+	vk_defer(d, {memory = h.memory})
+}
+
+heap_size :: proc(d: ^Device, heap: Heap) -> u64 {
+	h := pool_get(&d.heaps, base.Handle(heap))
+	return h.memory.size if h != nil else 0
 }
 
 @(private)
@@ -316,6 +399,14 @@ texture_destroy :: proc(d: ^Device, texture: Texture) {
 	for index in from ..< to {if d.table_textures[index] == texture {texture_table_set(d, u32(index), 0)}}
 	t, _ := pool_remove(&d.textures, base.Handle(texture))
 	if t.shared != 0 {vk_shared_close(t.shared)}
+	if heap := pool_get(&d.heaps, base.Handle(t.desc.heap)); heap != nil {
+		for placed, i in heap.textures[:heap.count] {
+			if placed != texture {continue}
+			heap.textures[i] = heap.textures[heap.count - 1]
+			heap.count -= 1
+			break
+		}
+	}
 	e := Vk_Deferred{image = t.image, memory = t.memory, layer_views = t.layer_views}
 	e.views[0] = t.view
 	for v, i in t.mip_views {e.views[i + 1] = v}

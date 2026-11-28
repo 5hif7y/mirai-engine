@@ -149,25 +149,11 @@ decals_meshes_ask :: proc(s: ^Scene_State, asked: u64) {
 	}
 }
 
-// The decal targets of a view while it draws decals, and none while it does
-// not: they are shared with the views of its size.
+// The decal targets of a view while it draws decals: transient targets
+// (targets.odin), which take no memory of their own.
 @(private)
-decal_targets :: proc(r: ^Renderer, t: ^Targets, decals, emission: bool) -> bool {
-	if !decals {
-		shared_targets_release(r, targets_frame(&t.decal_targets))
-		return true
-	}
-	if !emission && t.decal_emission != 0 {
-		shared_target_release(r, t.decal_emission)
-		t.decal_emission = 0
-	}
-	formats := DECAL_FORMATS
-	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
-	ok := target(r, nil, &t.decal_color, t.width, t.height, formats[.Color], usage, "decal color", shared = true)
-	ok &&= target(r, nil, &t.decal_normal, t.width, t.height, formats[.Normal], usage, "decal normal", shared = true)
-	ok &&= target(r, nil, &t.decal_surface, t.width, t.height, formats[.Surface], usage, "decal surface", shared = true)
-	ok &&= !emission || target(r, nil, &t.decal_emission, t.width, t.height, formats[.Emission], usage, "decal emission", shared = true)
-	return ok
+decal_targets :: proc(r: ^Renderer, t: ^Targets, decals: bool) -> bool {
+	return !decals || transient_targets(r, t)
 }
 
 // The decal targets of the view: those it has, in the order of Decal_Target.

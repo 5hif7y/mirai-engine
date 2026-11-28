@@ -43,6 +43,7 @@ Fog_Volume :: struct {
     variable:bool,                               // its density varies from place to place, in wisps and banks that drift and change by themselves; density is their mean
     wisp_size:f32 `mirai:"min=0.1,unit=m"`,      // about how big its largest wisps are
     drift:[3]f32 `mirai:"unit=m/s"`,             // how fast its wisps move, and where to
+    start_distance:f32 `mirai:"min=0,unit=m"`,   // from the eye: nearer than this it holds no medium, so what lies near the camera is clear
     zone:volume.Zone,
 }
 
@@ -78,7 +79,7 @@ Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    carve:[4]f32,  // x priority, y CARVE_* bits, z 1/m it takes of the light of the sun that crosses it
+    carve:[4]f32,  // x priority, y CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w metres from the eye where its medium begins
     glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
     cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of its wisps at the origin of the render now
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
@@ -224,6 +225,7 @@ volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Trans
         medium={color.r*fog.density,color.g*fog.density,color.b*fog.density,fog.density},
         params={fog.variable?1/max(fog.wisp_size,0.1):0,clamp(fog.anisotropy,-0.95,0.95),max(fog.falloff,0),at.position.y},
         glow={max(fog.glow.r,0),max(fog.glow.g,0),max(fog.glow.b,0),0},
+        carve={0,0,0,max(fog.start_distance,0)},
     }
     // The base is over the lowest point of a box, a sphere or an outline.
     if place.shape==.Box || place.shape==.Sphere || place.shape==.Outline {entry.params.w=volume.bounds(place,at,outline).min.y}

@@ -375,6 +375,24 @@ vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Mem
 	return memory, mapped, true
 }
 
+// The memory of a heap of textures: an allocation of its own, of the first
+// type local to the device of those bits names.
+@(private)
+vk_memory_heap :: proc(d: ^Device, size: u64, bits: u32, name: string) -> (memory: Vk_Memory, ok: bool) {
+	types, count := vk_memory_candidates(&d.memory_properties, bits, .GPU)
+	if count == 0 {set_error(d, "heap %s: no Vulkan memory type for its textures", name); return}
+	ask := Vk_Memory_Ask{d = d}
+	problem: Vk_Memory_Problem
+	said: vk.Result
+	memory, _, problem, said = vk_memory_take(&d.memory, vk_memory_source(&ask), {size = size, align = 1, types = types[:count], class = .Image, alone = .Required})
+	if problem != .None {
+		held, used := vk_memory_bytes(&d.memory)
+		set_error(d, "heap %s: no memory for %d bytes (%v, vkAllocateMemory said %v), with %d bytes held in %d of the %d allocations the driver gives, %d of them in use", name, size, problem, said, held, d.memory.count, d.memory.limit, used)
+		return {}, false
+	}
+	return memory, true
+}
+
 // Gives back the memory of a buffer or of an image already destroyed.
 @(private)
 vk_memory_unbind :: proc(d: ^Device, memory: Vk_Memory) {
@@ -409,6 +427,11 @@ device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (fre
 	for &t, i in d.textures.items[:d.textures.used] {
 		if !d.textures.alive[i] || t.memory.handle == 0 {continue}
 		append(list, Resource_Entry{name = resource_name(&t.name), kind = .Texture, format = t.desc.format, bytes = t.memory.size, host = !local(d, t.memory)})
+	}
+	// A heap counts once, for the textures that take ranges of it.
+	for &h, i in d.heaps.items[:d.heaps.used] {
+		if !d.heaps.alive[i] {continue}
+		append(list, Resource_Entry{name = resource_name(&h.name), kind = .Texture, bytes = h.memory.size, host = !local(d, h.memory)})
 	}
 	structures: u64
 	for &a, i in d.accels.items[:d.accels.used] {

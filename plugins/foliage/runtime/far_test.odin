@@ -1,5 +1,6 @@
 package foliage
 
+import "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "core:testing"
@@ -158,6 +159,49 @@ a_cell_writes_only_its_block_of_impostors :: proc(t:^testing.T) {
     // The blocks freed at the end give their room back.
     impostors_free(&d,&a)
     testing.expect(t,a==0 && len(d.instances)==8 && d.count==4)
+}
+
+// A deep canopy of sparse leaves, each voxel of it letting through 85% of the
+// light that crosses it: its crown lets through as much as its leaves on the
+// mean, about 0.85^8 of a column 8 voxels deep, where a crown of the voxels
+// whose leaves stop a set share would let all or none through. The same
+// leaves build the same crown each time.
+@(test)
+a_crown_lets_through_what_its_leaves_let_through :: proc(t:^testing.T) {
+    positions:=make([dynamic][3]f32)
+    indices:=make([dynamic]u32)
+    defer delete(positions)
+    defer delete(indices)
+    // A flat triangle to each corner of the box: it adds no leaf, and the voxels are of 1 m.
+    append(&positions,[3]f32{0,0,0},[3]f32{8,8,8})
+    append(&indices,0,1,0)
+    STOPPED :: f32(0.15)
+    side:=math.sqrt(-math.ln(1-STOPPED)/CROWN_SEEN)
+    for z in 0..<8 do for y in 0..<8 do for x in 0..<8 {
+        c:=[3]f32{f32(x),f32(y),f32(z)}+0.5
+        first:=u32(len(positions))
+        append(&positions,c+{-side/2,0,-side/2},c+{side/2,0,-side/2},c+{side/2,0,side/2},c+{-side/2,0,side/2})
+        append(&indices,first,first+1,first+2,first,first+2,first+3)
+    }
+    shape,again:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&shape)
+    geom.mesh_buffer_init(&again)
+    defer geom.mesh_buffer_destroy(&shape)
+    defer geom.mesh_buffer_destroy(&again)
+    if !testing.expect(t,crown_build(positions[:],indices[:],&shape)) {return}
+    // The columns seen from above that the crown covers: those with a face up.
+    covered:[8][8]bool
+    for i:=0;i<len(shape.positions);i+=4 {
+        if shape.normals[i].y<0.5 {continue}
+        middle:=(shape.positions[i]+shape.positions[i+2])/2
+        covered[clamp(int(middle.z),0,7)][clamp(int(middle.x),0,7)]=true
+    }
+    share:=f32(0)
+    for row in covered {for c in row {if c {share+=1.0/64}}}
+    want:=1-math.pow(1-STOPPED,8)
+    testing.expectf(t,abs(share-want)<0.2,"the crown covers %.2f of the columns, its leaves %.2f",share,want)
+    testing.expect(t,crown_build(positions[:],indices[:],&again))
+    testing.expect(t,slice.equal(shape.positions[:],again.positions[:]) && slice.equal(shape.indices[:],again.indices[:]),"the same leaves build the same crown")
 }
 
 // The crown of a cell of a wood: the crowns of its trees, each a box of 4 m,

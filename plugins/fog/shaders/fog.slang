@@ -40,7 +40,7 @@ struct Fog_Volume {
     Gpu_Volume volume;
     float4 medium; // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    float4 carve;  // x priority, y FOG_CARVE_* bits, z 1/m it takes of the light of the sun that crosses it
+    float4 carve;  // x priority, y FOG_CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w metres from the eye where its medium begins
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
     int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1
@@ -156,6 +156,23 @@ void fog_volume_segment(Fog_Volume v, float3 a, float3 b, out float start, out f
     float3 low = min(t0, t1), high = max(t0, t1);
     start = max(max(low.x, low.y), max(low.z, 0.0));
     end = min(min(high.x, high.y), min(high.z, 1.0));
+}
+
+// The share of a cell around a point, `footprint` metres along the view,
+// that lies past where the medium of a volume begins from the eye (its
+// carve.w): 1 for one that begins at the eye.
+float fog_start_share(Fog_Volume v, float3 position, float footprint) {
+    if (!(v.carve.w > 0.0)) return 1.0;
+    return saturate((distance(position, frame.camera_position.xyz) - v.carve.w) / max(footprint, 1e-4) + 0.5);
+}
+
+// The share of a segment from a to b, both on one ray from the eye with b
+// past a, where the medium of a volume begins from the eye, raised into
+// start: past it alone the volume holds a medium.
+void fog_start_segment(Fog_Volume v, float3 a, float3 b, inout float start) {
+    if (!(v.carve.w > 0.0)) return;
+    float from = distance(a, frame.camera_position.xyz), length = distance(a, b);
+    start = max(start, length > 0.0 ? (v.carve.w - from) / length : (from < v.carve.w ? 1.0 : 0.0));
 }
 
 // What a volume stops along length metres between heights ya and yb, by

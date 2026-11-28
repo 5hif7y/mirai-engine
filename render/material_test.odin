@@ -923,6 +923,56 @@ material_program_pipelines_are_made_with_the_renderer :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A program with a detail (Program.detail) shows where a pixel spans less
+// than its detail, its row where a pixel spans more than twice it, and
+// between them both in the pattern of the fade; a program without one shows
+// at every distance. Measured on the G-buffer of a floor that faces the
+// camera, every pixel at the same depth.
+@(test)
+material_program_gives_its_far_pixels_to_its_row :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, material_settings(), programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	detailed, grid := program_find(r, "Detailed", .Surface), program_find(r, "Grid", .Surface)
+	if !testing.expect(t, detailed != nil && grid != nil, "the tests have the Detailed and Grid programs") {return}
+	testing.expect_value(t, detailed.detail, f32(0.01))
+	testing.expect_value(t, grid.detail, f32(0))
+	// Their rows are blue; their programs paint them red.
+	near, everywhere := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	near.base_color, everywhere.base_color = {0, 0, 1}, {0, 0, 1}
+	near.program_id, everywhere.program_id = detailed.id, grid.id
+	near.custom_params, everywhere.custom_params = program_defaults(detailed), program_defaults(grid)
+	for name in ([]string{"color", "line_color"}) {testing.expect(t, program_parameter_set(&everywhere.custom_params, program_parameter(grid, name), {1, 0, 0, 0}))}
+	materials_set(r, {near, everywhere})
+	quad := ground_quad(r)
+	// The share of the pixels of the view that show the row.
+	row_share :: proc(t: ^testing.T, f: ^Fixture, height: f32) -> f32 {
+		r := f.renderer
+		camera := OVERHEAD
+		camera.position.y = height
+		frames(t, f, camera, 2)
+		rhi.device_wait_idle(f.device)
+		pixels := make([]u8, int(r.targets.width * r.targets.height) * 4, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.albedo, pixels), rhi.device_error(f.device))
+		rows := 0
+		for i := 0; i < len(pixels); i += 4 {
+			if pixels[i + 2] > 200 && pixels[i] < 50 {rows += 1} else {testing.expectf(t, pixels[i] > 200 && pixels[i + 2] < 50, "a pixel is the program or the row: %v", pixels[i:i + 4])}
+		}
+		return f32(rows) / f32(len(pixels) / 4)
+	}
+	// A pixel spans 2 tan(30 degrees) / 64 of the height: 0.4 m is under the detail, 3 m over twice it, 0.8 m 1.44 times it.
+	for material in 1 ..= 2 {
+		scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(20), material = Material_Handle(material), tint = {1, 1, 1}}}, nil, {}, {sky = {1, 1, 1}})
+		testing.expectf(t, row_share(t, &f, 0.4) == 0, "material %d: near, the program", material)
+		far := row_share(t, &f, 3)
+		testing.expectf(t, far == (1 if material == 1 else 0), "material %d: far, the row only past the detail of a program that has one: %v", material, far)
+		between := row_share(t, &f, 0.8)
+		if material == 1 {testing.expectf(t, between > 0.3 && between < 0.6, "between, the pattern of the fade: %v", between)} else {testing.expect_value(t, between, 0)}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // The surfaces the camera sees show what their programs give
 // (program_stages.odin), those of the G-buffer and those of the layers of
 // glass, not the values of their rows.

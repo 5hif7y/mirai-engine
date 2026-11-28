@@ -514,6 +514,24 @@ shadow_sun_levels :: proc(wants: ^[SHADOW_SLOTS]Shadow_Want, toward: Vec3, eye, 
 	return
 }
 
+// How a level of the sun held moved to the one wanted, in its pages, and
+// whether it keeps its pages: one that moved by whole pages within its
+// square keeps those that stay in it. One that moved past its square or by a
+// step along the light, the sun as it was, keeps them too but lets go of
+// every one as if each came in (a shift of the whole square), so they are
+// drawn into the cache once, as any page that comes in; only a sun that
+// turned lets go of the level whole, which draws into the atlas alone that
+// frame and into the cache the next.
+@(private)
+shadow_level_moved :: proc "contextless" (h: Shadow_Held, w: Shadow_Want) -> (shift: [2]i32, kept: bool) {
+	was, now := h.m, w.m
+	was.span, now.span, was.rect.y, now.rect.y = {}, {}, 0, 0
+	shift = {w.grid.x - h.grid.x, w.grid.y - h.grid.y}
+	if was == now && w.grid.z == h.grid.z && abs(shift.x) < SHADOW_MAP_PAGES && abs(shift.y) < SHADOW_MAP_PAGES {return shift, true}
+	a, b := h.m, w.m
+	return {SHADOW_MAP_PAGES, 0}, a.right == b.right && a.up == b.up && a.forward == b.forward && a.kind == b.kind && a.rect.x == b.rect.x && a.rect.z == b.rect.z && a.rect.w == b.rect.w
+}
+
 // Whether a box of the world reaches into the frustum of a map, as
 // shadow_map_reaches of shadow_maps.slang.
 @(private)
@@ -982,11 +1000,7 @@ shadow_maps_plan :: proc(p: ^Pass, fresh: bool) -> (plan: Shadow_Plan, ok: bool)
 		}
 		kept := h.m.rect.z != 0
 		if kept && slot < SHADOW_SUN_LEVELS {
-			// A level that moved by whole pages keeps those that stay in it.
-			was, now := h.m, w.m
-			was.span, now.span, was.rect.y, now.rect.y = {}, {}, 0, 0
-			sp.shift = {w.grid.x - h.grid.x, w.grid.y - h.grid.y}
-			kept = was == now && w.grid.z == h.grid.z && abs(sp.shift.x) < SHADOW_MAP_PAGES && abs(sp.shift.y) < SHADOW_MAP_PAGES
+			sp.shift, kept = shadow_level_moved(h^, w)
 		} else if kept {
 			kept = h.m == w.m
 		}

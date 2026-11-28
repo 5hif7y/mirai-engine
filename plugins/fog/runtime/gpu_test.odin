@@ -213,6 +213,41 @@ a_fog_shows_its_glow_without_any_light :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// Looking at a black wall 400 m away through a fog that glows with no light:
+// nearer the eye than its start distance it holds no medium, so the farther
+// it begins, the less of it shows, in the grid and past it, and one that
+// begins past the wall shows nothing.
+@(test)
+a_fog_begins_at_its_start_distance :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -400}, {800, 800, 1}), tint = {0, 0, 0}}}, true)
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({300, 300, 250})}
+	poses := []mm.Transform{{position = {0, 0, -150}, rotation = 1, scale = 1}}
+	// Within the grid, past it, and past the wall.
+	starts := [4]f32{0, 60, render.MEDIA_DISTANCE + 170, 1000}
+	shown: [len(starts)]f32
+	for start, k in starts {
+		fogs := []Fog_Volume{{density = 0.004, glow = {1, 1, 1}, start_distance = start}}
+		for i in 0 ..< 30 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses, cut = i == 0)}
+		image, ok := capture(t, f)
+		if !ok {return}
+		defer delete(image.pixels)
+		shown[k] = luma(image, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, shown[0] > 40, "a fog from the eye shows its glow: %v", shown)
+	for k in 1 ..< len(starts) {
+		testing.expectf(t, shown[k] < shown[k - 1] - 2, "a fog that begins at %v m shows less than one at %v m: %v", starts[k], starts[k - 1], shown)
+	}
+	testing.expectf(t, shown[len(starts) - 1] < 3, "a fog that begins past the wall shows nothing: %v", shown)
+	expect_clean(t, f.device)
+}
+
 // A frame whose volumes stop no light, dry boxes and media without density,
 // draws no fog; one with a medium or a fog of the world that stops some does.
 @(test)

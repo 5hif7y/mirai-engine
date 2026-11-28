@@ -55,6 +55,16 @@ Vk_Texture :: struct {
 	shared:      uintptr, // the handle a shared texture exports, held while it lives (a file descriptor plus one, or a HANDLE)
 	table:       Table_Refs,
 	name:        Resource_Name,
+	placed:      u64,  // bytes of its range of desc.heap
+	held:        bool, // of a texture of a heap: its range holds its texels, it was accessed after the textures that overlap it
+}
+
+// The memory of textures that take ranges of it (Heap_Desc).
+Vk_Heap :: struct {
+	memory:   Vk_Memory, // an allocation of its own
+	textures: [HEAP_TEXTURES]Texture,
+	count:    int,
+	name:     Resource_Name,
 }
 
 Slot_Info :: struct {
@@ -238,6 +248,7 @@ Device :: struct {
 	samplers:          Pool(vk.Sampler),
 	pipelines:         Pool(Vk_Pipeline),
 	accels:            Pool(Vk_Accel),
+	heaps:             Pool(Vk_Heap),
 	immediate_pool:    vk.CommandPool,
 	immediate_cmds:    [VK_IMMEDIATE_SLOTS]vk.CommandBuffer,
 	immediate_fences:  [VK_IMMEDIATE_SLOTS]vk.Fence,
@@ -423,6 +434,7 @@ vk_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
+	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
 		f.deletions, err = make([dynamic]Vk_Deferred, 0, c.deletions, d.allocator)
@@ -1008,6 +1020,7 @@ device_destroy :: proc(d: ^Device) {
 		modules := base.hash_map_iterator(&d.modules)
 		for _, m in base.hash_map_iterate(&modules) {d.dvk.DestroyShaderModule(d.handle, m.handle, nil)}
 		for &t, i in d.textures.items {if d.textures.alive[i] && !t.swapchain {vk_release_texture(d, &t)}}
+		for &h, i in d.heaps.items {if d.heaps.alive[i] {vk_memory_unbind(d, h.memory)}}
 		for &b, i in d.buffers.items {
 			if d.buffers.alive[i] {
 				d.dvk.DestroyBuffer(d.handle, b.handle, nil)
@@ -1052,6 +1065,7 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.samplers, d.allocator)
 	pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
+	pool_destroy(&d.heaps, d.allocator)
 	watchdog_stop(d)
 	free(d, d.allocator)
 }

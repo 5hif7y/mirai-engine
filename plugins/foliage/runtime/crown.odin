@@ -1,21 +1,36 @@
 package foliage
 
+import "core:hash"
 import "core:math"
 import "core:math/linalg"
 import "mirai:std/geom"
 
 // The crown of a layer: what rays meet of its far instances in place of its
-// mesh, which their impostors draw. It is the surface of the voxels of the
-// box of the layer where its triangles are dense, coarse and opaque: the far
-// forest keeps casting its shadow without leaves of alpha. Each face sits
+// mesh, which their impostors draw. It is the surface of the solid voxels of
+// the box of the layer, coarse and opaque: the far forest keeps casting its
+// shadow without leaves of alpha. A voxel is solid as often as its leaves
+// stop a ray that crosses it, by a threshold of its own that stays the same
+// each time the crown is built: the crown lets through, on the mean, the
+// light its leaves let through, so its shadow is as dark as theirs, deep
+// sparse canopies included, where it takes their place. Each face sits
 // inside its voxel by CROWN_INSET of it, so that the surface an impostor
 // draws, at the depth of its leaves, is lit from the side that faces the
 // light; faces reach past the edges of their voxel as far, so that the
 // surface has no cracks where they meet.
 
 CROWN_CELLS :: 8        // voxels along the longest side of the box
-CROWN_SURFACE :: f32(1) // area a voxel holds, in faces of it, to be solid: as much leaf as one of its sides
+// Of the area of leaves in a voxel, the share a ray across it meets, for
+// leaves of every slope: a voxel holding leaves of a faces of it lets through
+// e^(-CROWN_SEEN * a) of the light that crosses it.
+CROWN_SEEN :: f32(0.5)
 CROWN_INSET :: f32(0.3) // of a voxel: how far inside it each face is
+
+// The threshold of a voxel, 0 to 1: it is solid where its leaves stop more of
+// a ray than this. The same voxel takes the same every time.
+crown_threshold :: proc "contextless" (at:[3]int) -> f32 {
+    bytes:=transmute([12]u8)[3]i32{i32(at.x),i32(at.y),i32(at.z)}
+    return (f32(hash.murmur32(bytes[:])>>8)+0.5)/(1<<24)
+}
 
 // The crown of some triangles, written to out (positions, a normal a vertex
 // and indices; flat faces). False when they span nothing, or no voxel holds
@@ -56,7 +71,8 @@ crown_build :: proc(positions:[][3]f32,indices:[]u32,out:^geom.Mesh_Buffer) -> b
     }
     solid :: proc(area:^[CROWN_CELLS*CROWN_CELLS*CROWN_CELLS]f32,dims:[3]int,cell:f32,at:[3]int) -> bool {
         for axis in 0..<3 {if at[axis]<0 || at[axis]>=dims[axis] {return false}}
-        return area[(at.z*dims.y+at.y)*dims.x+at.x]>=CROWN_SURFACE*cell*cell
+        stopped:=1-math.exp(-CROWN_SEEN*area[(at.z*dims.y+at.y)*dims.x+at.x]/(cell*cell))
+        return stopped>crown_threshold(at)
     }
     inset,reach:=CROWN_INSET*cell,CROWN_INSET*cell
     for z in 0..<dims.z do for y in 0..<dims.y do for x in 0..<dims.x {

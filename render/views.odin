@@ -124,11 +124,18 @@ texture_views_evict :: proc(r:^Renderer,views:[]Frame_View) {
 @(private)
 texture_views_count :: proc(r:^Renderer) {
     bytes:u64
-    // A target of the frame they share counts once.
+    // A target of the frame they share counts once, and so does a heap of transient targets.
     counted:[TEXTURE_VIEW_CAPACITY*FRAME_TARGETS]rhi.Texture
     count:=0
+    heaps:[TEXTURE_VIEW_CAPACITY]int
+    heap_count:=0
     for &state in r.texture_views {
         if state.texture==0 {continue}
+        if at:=state.targets.transient;at>0 && !slice.contains(heaps[:heap_count],at) {
+            heaps[heap_count]=at
+            heap_count+=1
+            bytes+=rhi.heap_size(r.device,r.transients[at-1].heap)
+        }
         base,glass:=targets_textures(&state.targets),glass_textures(&state.targets)
         for texture in base {bytes+=rhi.texture_bytes(r.device,texture)}
         for texture in targets_frame(&state.targets.frame) {

@@ -941,3 +941,70 @@ rhi_device_without_memory_is_refused_and_keeps_its_texture_table :: proc(t:^test
     }
     testing.expect_value(t,rhi.device_validation_errors(d),0)
 }
+
+// Textures of a heap whose ranges overlap share its memory in turn: the
+// first access to one after the other finds its texels undefined and waits
+// for every access to the other, so what a pass read of one is what it held,
+// whatever the other is drawn with after it. A texture of a heap holds no
+// memory of its own and the heap counts once in the memory of the device; a
+// range past the heap is refused.
+@(test)
+rhi_textures_of_a_heap_share_its_memory_in_turn :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	SIZE :: 64
+	desc := rhi.Texture_Desc{width = SIZE, height = SIZE, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}}
+	bytes, align := rhi.texture_placement(d, desc)
+	testing.expectf(t, bytes >= SIZE * SIZE * 4 && align > 0, "%d bytes aligned to %d", bytes, align)
+	heap := rhi.heap_create(d, {size = bytes, name = "aliased targets"})
+	if !testing.expect(t, heap != 0, rhi.device_error(d)) {return}
+	placed := desc
+	placed.heap = heap
+	placed.name = "aliased a"
+	a := rhi.texture_create(d, placed)
+	placed.name = "aliased b"
+	b := rhi.texture_create(d, placed)
+	copies: [2]rhi.Texture
+	for &copy in copies {copy = rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA8_Unorm, usage = {.Sampled}, name = "aliased copy"})}
+	if !testing.expect(t, a != 0 && b != 0 && copies[0] != 0 && copies[1] != 0, rhi.device_error(d)) {return}
+	testing.expect_value(t, rhi.texture_bytes(d, a), u64(0))
+	testing.expect(t, rhi.heap_size(d, heap) >= bytes)
+	report, reported := rhi.device_memory_report(d, make([]rhi.Memory_Group, 64, context.temp_allocator))
+	testing.expect(t, reported)
+	heaps, alone := 0, 0
+	for group in report.groups[:min(report.group_count, len(report.groups))] {
+		if group.name == "aliased targets" {heaps += 1; testing.expect_value(t, group.bytes, rhi.heap_size(d, heap))}
+		if strings.has_prefix(group.name, "aliased ") && group.name != "aliased targets" && group.name != "aliased copy" {alone += 1}
+	}
+	testing.expect(t, heaps == 1 && alone == 0, "the heap counts once, and its textures not at all")
+	cleared := [2][4]f32{{1, 0, 0, 1}, {0, 1, 0, 1}}
+	for round in 0 ..< 3 {
+		// In one frame each texture is drawn and copied out, the other after it.
+		cmd, ok := rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		for texture, i in ([2]rhi.Texture{a, b}) {
+			pass := rhi.Render_Pass_Desc{color_count = 1, name = "aliased clear"}
+			pass.colors[0] = {texture = texture, load = .Clear, store = .Store, clear = cleared[(i + round) % 2]}
+			rhi.cmd_begin_render_pass(cmd, &pass)
+			rhi.cmd_end_render_pass(cmd)
+			rhi.cmd_copy_texture(cmd, texture, copies[i])
+			rhi.cmd_barrier_texture(cmd, copies[i], .Shader_Read)
+		}
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		for copy, i in copies {
+			seen: [SIZE * SIZE * 4]u8
+			testing.expect(t, rhi.texture_read(d, copy, seen[:]), rhi.device_error(d))
+			color := cleared[(i + round) % 2]
+			at := (SIZE / 2 * SIZE + SIZE / 2) * 4
+			testing.expectf(t, seen[at] == u8(color.r * 255) && seen[at + 1] == u8(color.g * 255), "round %d: texture %d held what it was drawn with: %v", round, i, seen[at:at + 4])
+		}
+	}
+	past := placed
+	past.name, past.offset = "aliased past", align
+	testing.expect(t, rhi.texture_create(d, past) == 0 && strings.contains(rhi.device_error(d), "go past"), rhi.device_error(d))
+	for texture in ([]rhi.Texture{a, b, copies[0], copies[1]}) {rhi.texture_destroy(d, texture)}
+	rhi.heap_destroy(d, heap)
+	expect_clean(t, d)
+}

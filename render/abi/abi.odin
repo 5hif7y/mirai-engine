@@ -737,7 +737,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 9
+SHADER_CATALOG_VERSION :: 10
 
 Shader_Catalog :: struct {
     version:int,
@@ -870,6 +870,7 @@ Program :: struct {
     prepare:bool,                 // of a Vfx program: it prepares each frame what its emitter keeps
     vertex:Program_Vertex,        // of a Surface program: its function vertex, which moves the vertices of what shows it
     uses:Program_Uses,            // of a Surface program: what it is drawn as, which its stages are compiled for
+    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, the resolve shows the row (vis_classify.frag); 0: the program everywhere
 }
 
 // What a Surface program reads of the context of a point or of a vertex, as

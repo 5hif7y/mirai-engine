@@ -12,14 +12,21 @@ import mm "mirai:std/math"
 // of the mesh (forward × mesh_up), along the up of the curve as much as along
 // mesh_up. The right of the curve is its direction × up and its up is right ×
 // direction; roll turns both around the curve, scale stretches them and
-// offset moves the curve along them. Normals follow the derivative of that
-// map, so a mesh that stretches, rolls or turns still lights as its surface
-// faces. The drawn mesh and its collision bend alike on a child, made again
-// only when the Bend or what the entity shows changes.
+// offset moves the curve along them. Normals and tangents follow the
+// derivative of that map, so a mesh that stretches, rolls or turns still
+// lights as its surface faces.
+//
+// What is drawn is bent on the GPU (bend_gpu.odin): the entity draws a
+// deformable copy of its own mesh that the Geometry stage shapes_bend writes
+// from the mesh at rest, only when the Bend or the mesh changes, so every
+// Bend of one mesh shares its asset and the raster, the shadows, the rays and
+// the motion vectors see the bent surface. What collides is bent here, on the
+// CPU, into a child that only collides (step.odin), and only when the entity
+// has a Collider of kind External.
 
 Bend_Axis :: enum u8 {X,Y,Z,Negative_X,Negative_Y,Negative_Z}
 
-@(component,description="Bends the mesh of this entity along a curve from start to end, with the tangents of both ends, and rolls, scales and moves it across the curve from the start values to the end ones. A child draws the bent mesh and, when the entity has a Collider of kind External, collides with it.")
+@(component,description="Bends the mesh of this entity along a curve from start to end, with the tangents of both ends, and rolls, scales and moves it across the curve from the start values to the end ones. It is bent on the GPU; when the entity has a Collider of kind External, a child collides with the bent mesh.")
 Bend :: struct {
     start:[3]f32 `mirai:"unit=m"`,         // in the space of the entity
     start_tangent:[3]f32 `mirai:"unit=m"`, // how fast the curve leaves start, over the whole segment
@@ -28,8 +35,8 @@ Bend :: struct {
     up:[3]f32,                             // what the up of the curve turns to, in the space of the entity; 0: +Y
     start_roll:f32 `mirai:"unit=rad"`,     // around the curve
     end_roll:f32 `mirai:"unit=rad"`,
-    start_scale:[2]f32,                    // across the curve: along its right and along its up
-    end_scale:[2]f32,
+    start_scale:[2]f32 `mirai:"min=0"`,    // across the curve: along its right and along its up
+    end_scale:[2]f32 `mirai:"min=0"`,
     start_offset:[2]f32 `mirai:"unit=m"`,  // of the curve: along its right and along its up
     end_offset:[2]f32 `mirai:"unit=m"`,
     forward:Bend_Axis,                     // of the mesh: what runs along the curve
@@ -78,7 +85,8 @@ bend_valid :: proc "contextless" (b:Bend) -> bool {
         b.start_offset.x,b.start_offset.y,b.end_offset.x,b.end_offset.y,b.range.x,b.range.y,
     }
     for v in values {if v-v!=0 || abs(v)>1e9 {return false}}
-    return true
+    // A mirror would turn the triangles of the shared mesh inside out, which the GPU copy keeps wound as at rest.
+    return min(b.start_scale.x,b.start_scale.y,b.end_scale.x,b.end_scale.y)>=0
 }
 
 @(private)
@@ -149,43 +157,21 @@ bend_place :: proc "contextless" (b:Bend,bounds:mm.Aabb,p:[3]f32) -> [3]f32 {
     forward:=axis_of(b.forward)
     ends:=[2]f32{linalg.dot(bounds.min,forward),linalg.dot(bounds.max,forward)}
     c:=bend_curve(b,min(ends.x,ends.y),max(ends.x,ends.y))
-    moved,_:=bend_point(&c,p)
-    return moved
+    return bend_point(&c,p)
 }
 
-// Where the point p of the mesh goes, and the determinant of the map there:
-// negative where the bend mirrors the mesh.
+// Where the point p of the mesh goes, in the space of the entity.
 @(private)
-bend_point :: proc "contextless" (c:^Bend_Curve,p:[3]f32,normal:^[3]f32=nil) -> (moved:[3]f32,det:f32) {
+bend_point :: proc "contextless" (c:^Bend_Curve,p:[3]f32) -> [3]f32 {
     along,across,lift:=linalg.dot(p,c.forward),linalg.dot(p,c.right),linalg.dot(p,c.mesh_up)
-    a:=c.span!=0?(along-c.low)/c.span:0
-    here:=bend_slice(c,a)
-    moved=here.origin+here.right*across+here.up*lift
-    // How the map stretches each axis of the mesh: right, up and back (-forward), a frame like X, Y, Z.
-    step::f32(1e-3)
-    ahead,behind:=bend_slice(c,a+step),bend_slice(c,a-step)
-    forward:[3]f32
-    if c.span!=0 {
-        forward=((ahead.origin+ahead.right*across+ahead.up*lift)-(behind.origin+behind.right*across+behind.up*lift))/(2*step*c.span)
-    }
-    jr,ju,jb:=here.right,here.up,-forward
-    det=linalg.dot(jr,linalg.cross(ju,jb))
-    if normal!=nil {
-        n:=normal^
-        bent:=linalg.dot(n,c.right)*linalg.cross(ju,jb)+linalg.dot(n,c.mesh_up)*linalg.cross(jb,jr)-linalg.dot(n,c.forward)*linalg.cross(jr,ju)
-        if det<0 {bent=-bent}
-        if length:=linalg.length(bent);length>1e-12 && length==length {normal^=bent/length}
-    }
-    return
+    here:=bend_slice(c,c.span!=0?(along-c.low)/c.span:0)
+    return here.origin+here.right*across+here.up*lift
 }
 
-// Bends the drawn mesh of g, and what collides (g.collision) when it has
-// triangles, in place: positions and normals, with every triangle the bend
-// mirrors wound the other way so it faces out.
-bend_build :: proc(b:^Bend,g:^Shape_Geometry) -> Shape_Error {
+// Bends what collides in place, with the normals of its bent faces.
+bend_build :: proc(b:^Bend,mesh:^geom.Mesh_Buffer) -> Shape_Error {
     if !bend_valid(b^) {return .Invalid}
-    mesh:=&g.mesh
-    if len(mesh.indices)<3 || len(mesh.normals)!=len(mesh.positions) {return .Empty}
+    if len(mesh.indices)<3 || len(mesh.positions)==0 {return .Empty}
     forward:=axis_of(b.forward)
     low,high:=max(f32),-max(f32)
     for p in mesh.positions {
@@ -193,27 +179,79 @@ bend_build :: proc(b:^Bend,g:^Shape_Geometry) -> Shape_Error {
         low,high=min(low,along),max(high,along)
     }
     c:=bend_curve(b^,low,high)
-    if resize(&g.mirrored,max(len(mesh.positions),len(g.collision.positions)))!=nil {return .Out_Of_Memory}
-    for &p,i in mesh.positions {
-        det:f32
-        p,det=bend_point(&c,p,&mesh.normals[i])
-        g.mirrored[i]=det<0
-    }
-    rewind(g.mirrored[:],mesh.indices[:])
-    for &p,i in g.collision.positions {
-        det:f32
-        p,det=bend_point(&c,p)
-        g.mirrored[i]=det<0
-    }
-    rewind(g.mirrored[:],g.collision.indices[:])
+    for &p in mesh.positions {p=bend_point(&c,p)}
+    if resize(&mesh.normals,len(mesh.positions))!=nil {return .Out_Of_Memory}
+    geom.mesh_compute_normals(mesh.positions[:],mesh.indices[:],mesh.normals[:])
     return .None
 }
 
-// A triangle most of whose corners the bend mirrors is wound the other way.
-@(private)
-rewind :: proc(mirrored:[]bool,indices:[]u32) {
-    for t:=0;t+2<len(indices);t+=3 {
-        corners:=indices[t:t+3]
-        if int(mirrored[corners[0]])+int(mirrored[corners[1]])+int(mirrored[corners[2]])>=2 {corners[1],corners[2]=corners[2],corners[1]}
+// The box the mesh of a box rest_min..rest_max stays in once bent by b
+// (valid), in the space of the entity: the corners of its section along
+// the curve, BEND_BOX_SLICES times, grown by half the most a corner moves
+// from one slice to the next, which covers how far the curve bows between.
+bend_bounds :: proc "contextless" (b:Bend,rest_min,rest_max:[3]f32) -> (low,high:[3]f32) {
+    forward:=axis_of(b.forward)
+    ends:=[2]f32{linalg.dot(rest_min,forward),linalg.dot(rest_max,forward)}
+    c:=bend_curve(b,min(ends.x,ends.y),max(ends.x,ends.y))
+    across:=[2]f32{linalg.dot(rest_min,c.right),linalg.dot(rest_max,c.right)}
+    lift:=[2]f32{linalg.dot(rest_min,c.mesh_up),linalg.dot(rest_max,c.mesh_up)}
+    first,last:=f32(0),f32(0)
+    if c.span!=0 {first,last=(min(ends.x,ends.y)-c.low)/c.span,(max(ends.x,ends.y)-c.low)/c.span}
+    low,high=max(f32),-max(f32)
+    step:=f32(0)
+    previous:[4][3]f32
+    for i in 0..=BEND_BOX_SLICES {
+        here:=bend_slice(&c,math.lerp(first,last,f32(i)/BEND_BOX_SLICES))
+        for k in 0..<4 {
+            p:=here.origin+here.right*across[k&1]+here.up*lift[k>>1]
+            low,high=linalg.min(low,p),linalg.max(high,p)
+            if i>0 {step=max(step,linalg.length(p-previous[k]))}
+            previous[k]=p
+        }
+    }
+    grow:=0.5*step+1e-4
+    return low-grow,high+grow
+}
+
+@(private) BEND_BOX_SLICES :: 32
+
+// shapes_bend.comp.slang Bend_Params: the curve of a Bend over a mesh, and
+// the places of the vertices of its copy in the vertex pool.
+Bend_Gpu_Params :: struct {
+    rest,written,count:u32,
+    smooth:u32,
+    start:[3]f32,
+    low:f32,           // m along forward where the curve starts
+    start_tangent:[3]f32,
+    span:f32,          // m along forward the curve takes; 0: the whole mesh at start
+    end:[3]f32,
+    first:f32,         // the shares of the curve past which it goes straight on
+    end_tangent:[3]f32,
+    last:f32,
+    up:[3]f32,         // unit
+    start_roll:f32,
+    forward:[3]f32,    // of the mesh, unit
+    end_roll:f32,
+    right:[3]f32,
+    _:f32,
+    mesh_up:[3]f32,
+    _:f32,
+    scale:[4]f32,      // xy at start, zw at end
+    offset:[4]f32,     // xy at start, zw at end
+}
+#assert(size_of(Bend_Gpu_Params)==176)
+
+// What shapes_bend writes the copy of a mesh of box rest_min..rest_max with, b valid.
+bend_gpu_params :: proc "contextless" (b:Bend,rest_min,rest_max:[3]f32) -> Bend_Gpu_Params {
+    forward:=axis_of(b.forward)
+    ends:=[2]f32{linalg.dot(rest_min,forward),linalg.dot(rest_max,forward)}
+    c:=bend_curve(b,min(ends.x,ends.y),max(ends.x,ends.y))
+    return {
+        smooth=u32(b.smooth),
+        start=b.start,low=c.low,start_tangent=b.start_tangent,span=c.span,
+        end=b.end,first=c.first,end_tangent=b.end_tangent,last=c.last,
+        up=c.up,start_roll=b.start_roll,forward=c.forward,end_roll=b.end_roll,right=c.right,mesh_up=c.mesh_up,
+        scale={b.start_scale.x,b.start_scale.y,b.end_scale.x,b.end_scale.y},
+        offset={b.start_offset.x,b.start_offset.y,b.end_offset.x,b.end_offset.y},
     }
 }

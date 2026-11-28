@@ -502,9 +502,9 @@ artifacts_stage :: proc(files:[Backend][]u8,names:[Backend]string,staging:string
 //   reflection/<digest>.attributes.json   the Attributes of a Vfx program
 //   embedded/<digest>.<edit|ship>.spv.lz, .metal.lz
 //                                         the code render embeds (embedded_pack)
-//   peaks/<key>                           the bytes the last compilation of a stage
-//                                         held at its peak, by its name (charge_of,
-//                                         job_key)
+//   peaks.txt                             the bytes the last compilation of each stage
+//                                         held at its peak, by its name (Peaks,
+//                                         charge_of, job_key)
 //   compiling                             the compilations that run (ledger_update)
 //
 // Each file is written whole and renamed into place, the entry of a stage
@@ -518,7 +518,7 @@ CACHE_STAGES :: "stages"
 @(private)
 CACHE_REFLECTION :: "reflection"
 @(private)
-CACHE_PEAKS :: "peaks"
+CACHE_PEAKS :: "peaks.txt"
 @(private)
 CACHE_LEDGER :: "compiling"
 
@@ -528,30 +528,107 @@ Cache_Entry_Info :: struct {
     modification_time: time.Time,
 }
 
-// The peaks the shared cache keeps, by key.
+// What the compilations held at their peak, by key (job_key): what the index
+// of the shared cache (CACHE_PEAKS) said when a generation began, and what its
+// compilations held since, written back to it once when it ends (peaks_write).
 @(private)
-peaks_read :: proc(shared:string,allocator:runtime.Allocator) -> map[string]i64 {
-    peaks:=make(map[string]i64,allocator)
-    folder:=path_join(shared,CACHE_PEAKS,allocator=context.temp_allocator)
-    files:=cache_dir_entries(folder,context.temp_allocator)
-    for file in files {
-        if strings.has_suffix(file.name,".tmp") {continue}
-        data,read_error:=os.read_entire_file(path_join(folder,file.name,allocator=context.temp_allocator),context.temp_allocator)
-        if read_error!=nil {continue}
-        if bytes,parsed:=strconv.parse_i64(strings.trim_space(string(data)));parsed && bytes>0 {peaks[strings.clone(file.name,allocator)]=bytes}
+Peaks :: struct {
+    lock:     sync.Mutex,
+    known:    map[string]i64, // read from the index; what compiled since is in noted
+    noted:    map[string]i64, // guarded by lock
+    typical:  i64,            // peaks_typical of known
+    path:     string,         // of the index; "" keeps nothing
+    allocator:runtime.Allocator,
+}
+
+// One line of the index: "<bytes> <day> <key>", day the one of the Unix epoch
+// its compilation ended; an entry not compiled in CACHE_UNUSED_DAYS goes.
+@(private)
+Peak_Entry :: struct {bytes,day:i64}
+
+// The peaks of the index of the shared cache.
+@(private)
+peaks_read :: proc(shared:string,allocator:runtime.Allocator) -> (peaks:Peaks) {
+    peaks.allocator=allocator
+    peaks.path=path_join(shared,CACHE_PEAKS,allocator=allocator)
+    peaks.known=make(map[string]i64,allocator)
+    peaks.noted=make(map[string]i64,allocator)
+    entries:=peaks_index_read(peaks.path,context.temp_allocator)
+    reserve(&peaks.known,len(entries))
+    for key,entry in entries {peaks.known[strings.clone(key,allocator)]=entry.bytes}
+    peaks.typical=peaks_typical(peaks.known)
+    return
+}
+
+@(private)
+peaks_index_read :: proc(path:string,allocator:runtime.Allocator) -> map[string]Peak_Entry {
+    entries:=make(map[string]Peak_Entry,allocator)
+    data,read_error:=os.read_entire_file(path,allocator)
+    if read_error!=nil {return entries}
+    text:=string(data)
+    for line in strings.split_lines_iterator(&text) {
+        first:=strings.index_byte(line,' ')
+        if first<0 {continue}
+        second:=strings.index_byte(line[first+1:],' ')
+        if second<0 {continue}
+        second+=first+1
+        bytes,bytes_parsed:=strconv.parse_i64(line[:first])
+        day,day_parsed:=strconv.parse_i64(line[first+1:second])
+        key:=line[second+1:]
+        if !bytes_parsed || !day_parsed || bytes<=0 || key=="" {continue}
+        entries[key]=Peak_Entry{bytes,day}
     }
-    return peaks
+    return entries
 }
 
-// Where the peak of a compilation of key is kept.
+// The peak most compilations stay under: the upper quartile of those known, 0
+// with none.
 @(private)
-peak_path :: proc(shared,key:string,allocator:=context.allocator) -> string {
-    return path_join(shared,CACHE_PEAKS,key,allocator=allocator)
+peaks_typical :: proc(known:map[string]i64) -> i64 {
+    if len(known)==0 {return 0}
+    sorted:=make([]i64,len(known),context.temp_allocator)
+    i:=0
+    for _,peak in known {sorted[i]=peak;i+=1}
+    slice.sort(sorted)
+    return sorted[(len(sorted)*3)/4]
 }
 
+// Keeps the peak of a compilation that succeeded, for peaks_write.
 @(private)
-peak_write :: proc(path:string,bytes:i64) {
-    _=write_file_atomic(path,transmute([]u8)fmt.tprintf("%d\n",bytes))
+peaks_note :: proc(peaks:^Peaks,key:string,bytes:i64) {
+    sync.guard(&peaks.lock)
+    if peaks.path=="" {return}
+    if _,noted:=peaks.noted[key];noted {
+        peaks.noted[key]=bytes
+        return
+    }
+    peaks.noted[strings.clone(key,peaks.allocator)]=bytes
+}
+
+// Merges what was noted into the index, under its lock, with what the other
+// processes wrote to it since it was read, and drops the entries no
+// compilation renewed in CACHE_UNUSED_DAYS. A failure only costs charges
+// that are estimates the next time.
+@(private)
+peaks_write :: proc(peaks:^Peaks,now:time.Time) {
+    sync.guard(&peaks.lock)
+    if peaks.path=="" || len(peaks.noted)==0 {return}
+    lock,taken:=workspace.lock_acquire(strings.concatenate({peaks.path,".lock"},context.temp_allocator),fmt.tprintf("pid %d",os.get_pid()),nil)
+    if !taken {return}
+    defer workspace.lock_release(&lock)
+    DAY :: i64(24*60*60)
+    today:=time.time_to_unix(now)/DAY
+    entries:=peaks_index_read(peaks.path,context.temp_allocator)
+    for key,bytes in peaks.noted {entries[key]=Peak_Entry{bytes,today}}
+    keys:=make([dynamic]string,0,len(entries),context.temp_allocator)
+    for key,entry in entries {
+        if today-entry.day>CACHE_UNUSED_DAYS {continue}
+        append(&keys,key)
+    }
+    slice.sort(keys[:])
+    text:=strings.builder_make(context.temp_allocator)
+    for key in keys {fmt.sbprintf(&text,"%d %d %s\n",entries[key].bytes,entries[key].day,key)}
+    if write_file_atomic(peaks.path,text.buf[:]) {clear(&peaks.noted)}
 }
 @(private)
 CODE_EXTENSIONS :: [Backend]string{.Vulkan=".spv",.Metal=".metal"}
@@ -638,7 +715,7 @@ cache_prune :: proc(shared:string,now:time.Time,budget:=CACHE_PRUNE_BUDGET) -> (
         return name[:end] if end>=0 else name
     }
     completed=true
-    folders: for folder in ([]string{CACHE_STAGES,CACHE_REFLECTION,CACHE_EMBEDDED,CACHE_PEAKS}) {
+    folders: for folder in ([]string{CACHE_STAGES,CACHE_REFLECTION,CACHE_EMBEDDED}) {
         if budget>0 && time.tick_since(started)>=budget {completed=false;break}
         arena:virtual.Arena
         if virtual.arena_init_growing(&arena)!=nil {return false}

@@ -838,7 +838,7 @@ alpha_probe :: proc(
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
-    append(&command,..SLANG_OPTIMIZATION)
+    append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
@@ -926,7 +926,7 @@ surface_probe :: proc(
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
-    append(&command,..SLANG_OPTIMIZATION)
+    append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
@@ -960,7 +960,7 @@ sky_probe :: proc(
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
-    append(&command,..SLANG_OPTIMIZATION)
+    append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
@@ -1328,7 +1328,7 @@ programs_generate :: proc(
     temporary=path_clean(temporary,context.temp_allocator)
     defer base.remove_all(temporary)
 
-    configuration:=transmute([]u8)strings.concatenate({GENERATOR_CONTRACT,version,shared_constants(),owned},context.temp_allocator)
+    configuration:=transmute([]u8)strings.concatenate({GENERATOR_CONTRACT,version,strings.join(PROBE_OPTIMIZATION," ",context.temp_allocator),shared_constants(),owned},context.temp_allocator)
     bases:=make([dynamic]Base,context.temp_allocator)
     for entry in folders {append(&bases,Base{entry.base_label,entry.base})}
     append(&bases,Base{"engine",root})

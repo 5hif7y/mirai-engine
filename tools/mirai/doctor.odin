@@ -71,7 +71,7 @@ cmd_doctor :: proc(root:string,args:[]string) -> int {
     for tool in shaders.Tool {
         path,present:=shaders.tool_find(root,tool)
         if !present {
-            report(&errors,false,fmt.tprintf("%v",tool),"mirai setup slang for Slang; the Vulkan SDK brings spirv-val, spirv-opt and spirv-cross")
+            report(&errors,false,fmt.tprintf("%v",tool),"mirai setup slang for Slang; the Vulkan SDK brings spirv-val and spirv-cross")
             continue
         }
         if tool!=.Slangc {

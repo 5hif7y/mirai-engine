@@ -42,7 +42,7 @@ SDL_VERSION = os.environ.get("SDL3_VERSION") or "3.4.2"
 SDL_SHA256 = "ef39a2e3f9a8a78296c40da701967dd1b0d0d6e267e483863ce70f8a03b4050c"
 VULKAN_SDK_VERSION = os.environ.get("VULKAN_SDK_VERSION") or "1.4.363.0"
 VULKAN_SDK_FILES = (
-    "*/x86_64/bin/spirv-val", "*/x86_64/bin/spirv-opt", "*/x86_64/bin/spirv-cross",
+    "*/x86_64/bin/spirv-val", "*/x86_64/bin/spirv-cross",
     "*/x86_64/lib/libVkLayer_khronos_validation.so",
     "*/x86_64/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json",
 )
@@ -154,7 +154,7 @@ def vulkan_sdk():
     data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     layer = any((Path(folder) / "vulkan" / "explicit_layer.d" / "VkLayer_khronos_validation.json").is_file()
                 for folder in ("/usr/share", "/usr/local/share", "/etc", data_home))
-    tools = all(shutil.which(tool) for tool in ("spirv-val", "spirv-opt", "spirv-cross"))
+    tools = all(shutil.which(tool) for tool in ("spirv-val", "spirv-cross"))
     target = DEPS / "vulkan-sdk"
     wanted = bool(os.environ.get("VULKAN_SDK_VERSION")) or not layer or not tools
     if not wanted or marker(target / ".version") == VULKAN_SDK_VERSION:

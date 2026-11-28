@@ -1488,3 +1488,117 @@ a_ddc_ask_waits_for_every_peer_it_asked :: proc(t:^testing.T) {
     hit,_=w.hit.?
     testing.expect(t,hit.from==&b,"a later one does not take its place")
 }
+
+// Who takes part in a repository's sessions: a member of its org who reads it
+// (a server, Node, does not), and only for a repository the org lists.
+@(test)
+share_allowed_takes_members_who_read_the_repository :: proc(t:^testing.T) {
+    repo,other:=random_id(Repo_Id),random_id(Repo_Id)
+    keys:[5]Key
+    for &k,i in keys {k[0]=u8(i+1)}
+    o:=Org{
+        members={{key=keys[0],role=.Admin},{key=keys[1],role=.Writer},{key=keys[2],role=.Reader},{key=keys[3],role=.Node}},
+        repos={{id=repo,name="game"}},
+    }
+    Case :: struct {key:Key,repo:Repo_Id,allowed:bool}
+    for c in ([]Case{{keys[0],repo,true},{keys[1],repo,true},{keys[2],repo,true},{keys[3],repo,false},{keys[4],repo,false},{keys[1],other,false}}) {
+        testing.expectf(t,share_allowed(&o,c.repo,c.key)==c.allowed,"key %d, repo listed %v: allowed %v",c.key[0],c.repo==repo,c.allowed)
+    }
+}
+
+// A Share body parses only whole: a known kind, the code its length says and
+// nothing after it, an offer with a code and a decline without one.
+@(test)
+share_bodies_parse_only_whole :: proc(t:^testing.T) {
+    org,repo:=random_id(Org_Id),random_id(Repo_Id)
+    from:Key
+    from[0]=9
+    buffer:[1+size_of(Org_Id)+size_of(Repo_Id)+8+1+SHARE_CODE_MAX]u8
+    body,ok:=share_encode(.Offer,org,repo,42,"CODE",&buffer)
+    if !testing.expect(t,ok) {return}
+    note,parsed:=share_decode(body,from)
+    testing.expect(t,parsed && note.kind==.Offer && note.from==from && note.org==org && note.repo==repo && note.id==42 && string(note.code[:note.code_len])=="CODE","an offer reads back")
+    long:=strings.repeat("x",SHARE_CODE_MAX+1,context.temp_allocator)
+    for refused in ([]struct{kind:Share_Kind,code:string}{{.Offer,""},{.Decline,"CODE"},{.Offer,long}}) {
+        _,encoded:=share_encode(refused.kind,org,repo,1,refused.code,&buffer)
+        testing.expectf(t,!encoded,"%v with %d bytes of code is not encoded",refused.kind,len(refused.code))
+    }
+    hostile:=make([dynamic][]u8,context.temp_allocator)
+    append(&hostile,body[:len(body)-1])                                    // the code cut
+    append(&hostile,slice.concatenate([][]u8{body,{0}},context.temp_allocator)) // a byte after the code
+    bad_kind:=slice.clone(body,context.temp_allocator)
+    bad_kind[0]=u8(max(Share_Kind))+1
+    append(&hostile,bad_kind)
+    decline_code:=slice.clone(body,context.temp_allocator)
+    decline_code[0]=u8(Share_Kind.Decline)
+    append(&hostile,decline_code)
+    append(&hostile,[]u8{})
+    for h,i in hostile {
+        _,read:=share_decode(h,from)
+        testing.expectf(t,!read,"hostile body %d is refused",i)
+    }
+}
+
+// Two members of an org see each other online for a repository, offer a live
+// session over their connection and decline it. A device of no org both hold,
+// a repository the org does not list and a message for one are refused; the
+// connection that carried the refused message keeps working.
+@(test)
+members_offer_and_decline_live_sessions_of_a_repository :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-share")
+    if folder=="" {return}
+    mac,pc,stranger:Machine
+    if !machine_open(t,&mac,folder,"Ana") || !machine_open(t,&pc,folder,"Ben") || !machine_open(t,&stranger,folder,"Eve") {return}
+    defer machine_close(&mac)
+    defer machine_close(&pc)
+    defer machine_close(&stranger)
+    org,oe:=team_org_create(&mac.team,"studio")
+    testing.expect_value(t,oe,Error.None)
+    repo,other:=random_id(Repo_Id),random_id(Repo_Id)
+    testing.expect_value(t,team_repo_set(&mac.team,org,{id=repo,name="game"}),Error.None)
+    if !machine_start(t,&mac,0) || !machine_start(t,&pc,-1) {return}
+    text,ie:=team_invite(&mac.team,org,.Writer,"",{fmt.tprintf("127.0.0.1:%d",agent_port(&mac.agent))},context.temp_allocator)
+    if !testing.expect_value(t,ie,Error.None) {return}
+    why:string
+    if _,je:=agent_join(&pc.agent,text,&why);!testing.expectf(t,je==.None,"the invite joins: %v %s",je,why) {return}
+    Online :: struct {a:^Agent,org:Org_Id,repo:Repo_Id,peers:[4]Share_Peer,count:int}
+    online:=Online{a=&mac.agent,org=org,repo=repo}
+    until(10,&online,proc(data:rawptr) -> bool {
+        x:=(^Online)(data)
+        x.count=agent_share_peers(x.a,x.org,x.repo,x.peers[:])
+        return x.count==1
+    })
+    if !testing.expect_value(t,online.count,1) {return}
+    ben:=online.peers[0]
+    testing.expect(t,ben.key==pc.team.identity.key && string(ben.name[:ben.name_len])=="Ben" && string(ben.device[:ben.device_len])=="Ben-laptop","the member online is named by the org record")
+    none:[4]Share_Peer
+    testing.expect_value(t,agent_share_peers(&mac.agent,org,other,none[:]),0)
+    // Refused before anything travels.
+    testing.expect_value(t,agent_share_send(&mac.agent,stranger.team.identity.key,.Offer,org,repo,1,"CODE"),Error.Unauthorized)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,other,1,"CODE"),Error.Unauthorized)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,repo,1,""),Error.Invalid_Argument)
+    // A message for a repository the org does not list is dropped where it arrives.
+    buffer:[1+size_of(Org_Id)+size_of(Repo_Id)+8+1+SHARE_CODE_MAX]u8
+    forged,_:=share_encode(.Offer,org,other,2,"FORGED",&buffer)
+    live:=peers_live(&mac.agent)
+    for p in live {conn_send(p.conn,.Share,forged)}
+    peers_unpin(&mac.agent,live)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,repo,7,"CODE"),Error.None)
+    Inbox :: struct {a:^Agent,notes:[SHARE_NOTES_MAX]Share_Note,count:int}
+    inbox:=Inbox{a=&pc.agent}
+    taking :: proc(data:rawptr) -> bool {
+        x:=(^Inbox)(data)
+        x.count+=agent_share_take(x.a,x.notes[x.count:])
+        return x.count>0
+    }
+    until(10,&inbox,taking)
+    if !testing.expect_value(t,inbox.count,1) {return}
+    n:=inbox.notes[0]
+    testing.expect(t,n.kind==.Offer && n.from==mac.team.identity.key && n.id==7 && string(n.code[:n.code_len])=="CODE","the offer came, and the forged one before it did not")
+    testing.expect(t,string(n.name[:n.name_len])=="Ana" && string(n.repo_name[:n.repo_name_len])=="game","the receiver names sender and repository by its own record")
+    testing.expect_value(t,agent_share_take(&pc.agent,inbox.notes[:]),0)
+    testing.expect_value(t,agent_share_send(&pc.agent,mac.team.identity.key,.Decline,org,repo,7,""),Error.None)
+    back:=Inbox{a=&mac.agent}
+    until(10,&back,taking)
+    testing.expect(t,back.count==1 && back.notes[0].kind==.Decline && back.notes[0].id==7 && back.notes[0].from==pc.team.identity.key,"the decline names the offer")
+}

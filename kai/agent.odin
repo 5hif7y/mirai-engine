@@ -107,6 +107,8 @@ Agent :: struct {
     wakes:bit_set[Agent_Wake], // what the look thread does at its next turn
     generation:u64, // one more each time what agent_peers, agent_pulls, agent_events or the heads give changes
     instance:u64,   // random, not zero, said in its Hello: tells apart two agents of one device key (an editor's and an import's)
+    shares:[SHARE_NOTES_MAX]Share_Note, // under lock: session invitations that arrived, oldest first (share.odin)
+    share_count:int, // atomic, written under lock: of shares
     dialed:bool,    // under lock: the look thread began its first dial of the members (agent_org_wait)
     allocator:runtime.Allocator,
 }
@@ -1086,6 +1088,8 @@ peer_read_run :: proc(p:^Peer) {
             entries,ok:=gossip_parse(body)
             if !ok {return}
             if vouched || agent_knows(a,c.peer) {agent_heard(a,p,entries)}
+        case .Share:
+            if !agent_share_receive(a,p,body) {return}
         case .Web_Login,.Server_Info,.Org_Register,.Invite_Grant:
             return // only as an initiator's first message
         }

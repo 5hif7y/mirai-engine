@@ -651,3 +651,32 @@ a_guest_proves_its_key_before_it_is_a_coauthor :: proc(t:^testing.T) {
     k.key=stranger
     testing.expect(t,!collab_key_sign(s,challenge,signature[:]))
 }
+
+// An invitation a member's agent passed lights the Session button, and Accept
+// joins the host's session with the code it carries, as collab.join does; the
+// invitation and the dot go.
+@(test)
+accepting_an_invitation_joins_the_hosts_session :: proc(t:^testing.T) {
+    n:=new(Share_Net);defer free(n)
+    host,guest:=new(Share_End),new(Share_End)
+    defer {free(host);free(guest)}
+    ok:=share_net_init(t,n,host,guest,"collab-share-invite")
+    defer {share_end_destroy(guest);share_end_destroy(host);wire.sim_network_destroy(&n.sim);delete(n.frame_bytes)}
+    if !ok {return}
+    if _,made:=share_host_project(t,n);!made || !share_start_host(t,n,0) {return}
+    context.temp_allocator=mem.arena_allocator(&n.frame)
+    code:=wire.invite_encode(wire.invite_make(collab_state(&n.host.s).invite,COLLAB_PORT),context.temp_allocator)
+    note:=vcs.Share_Note{kind=.Offer,id=7}
+    note.from[0]=1
+    note.code_len=copy(note.code[:],code)
+    note.name_len=copy(note.name[:],"Ana")
+    inv:=&collab_of(&guest.s).invites
+    collab_invites_receive(inv,{note})
+    testing.expect_value(t,collab_invites_pending(inv),1)
+    why:=collab_invite_answer(&guest.s,note.from,.Accept,at=wire.address_memory(0),transport=wire.sim_endpoint_transport(&n.sim,1))
+    if !testing.expect_value(t,why,"") {return}
+    testing.expect_value(t,collab_invites_pending(inv),0)
+    if !share_until_ready(t,n) {return}
+    st:=collab_state(&guest.s)
+    testing.expect(t,st.role==.Guest && st.phase==.Joined,"the guest is in the host's session")
+}

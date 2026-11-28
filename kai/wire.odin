@@ -42,6 +42,7 @@ Msg :: enum u8 {
     Org_Register,  // org, count u16 × (u32 len, org record) oldest-to-newest: an admin attaches a server to its org
     Invite_Grant,  // Invite_Grant bytes: an admin registers a 1-use offline invite on its org's server
     Peers,         // count u16 × Gossip_Entry: where this end and the members it is connected to listen
+    Share,         // kind u8, org, repo, id u64, code_len u8, code: a live session invitation between two members, or its decline (share.odin)
 }
 
 // A head one end holds: an org's record, a repository's shared bookmarks,

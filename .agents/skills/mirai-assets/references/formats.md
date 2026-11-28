@@ -28,7 +28,10 @@ offset, sizes), and aligned chunks.
 
 ### Compression
 
-Streams (`asset/compress.odin`): version byte, `data.Format` (`STORED` or MDC2), piece count/sizes.
+Streams (`asset/compress.odin`): version byte, `data.Format` (`STORED` or MDC2), piece count and
+a `u32` end offset per piece. Pieces are `PACK_PIECE` (64 KiB) raw bytes, each decoding alone: a
+range read (`asset_stream_range`, texture mips) reads the header, the ends around the range and the
+covering pieces only.
 `pack`, `Stream_Encoder`, `unpack` compress non-chunk data (mesh pages, net journals, thumbnails,
 embedded shaders).
 
@@ -39,9 +42,10 @@ embedded shaders).
   `Ultra` (ship cook), `profile_streamed` (`Speed` for streamed assets). `Codecs` is `None` or
   `Compressed` (cook uses `build.compression`; unknown format -> `Codec_Missing`).
 - **Block tables & pieces**: `<name>_blocks` + `<name>_pages` (`Block_Record`) self-code and skip
-  outer/store compression. Chunks `> PACK_PIECE` split into independent parallel pieces
-  (`Piece_Decoders`). Reuse `Decoder` / `Stream_Decoder` per worker thread. `texels` stores
-  smallest mip first ([texture](kinds.md#texture), `texture_decode`).
+  outer/store compression. The pieces of a chunk compress (`pack` with a `Worker_Ref`) and decode
+  (`Piece_Decoders`) at once on the job workers, to the same bytes as one thread. Reuse
+  `Decoder` / `Stream_Decoder` per worker thread. `texels` stores smallest mip first
+  ([texture](kinds.md#texture), `texture_decode`).
 
 ## Typed tables
 

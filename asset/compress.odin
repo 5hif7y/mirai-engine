@@ -2,8 +2,6 @@ package asset
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:mem"
-import "core:strings"
 import "mirai:std/compressor/data"
 import "mirai:project"
 import "mirai:std/base"
@@ -32,18 +30,27 @@ profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {r
 //
 //   u8 STREAM_VERSION
 //   u32 the format of its pieces (data.Format; STORED: the bytes as they are)
-//   u32 count of pieces, u32 stored size of each
+//   u32 count of pieces
+//   u32 per piece, where it ends, in bytes after the table: a piece starts where the one before ends
 //   the pieces, each PACK_PIECE raw bytes but the last, decoding without the others; one when STORED
-STREAM_VERSION :: 0
+//
+// A range of the decoded bytes reads the header, the ends of the pieces it covers and of the one
+// before them, and decodes only those pieces.
+STREAM_VERSION :: 1
 @(private) STREAM_HEAD :: 9
 STORED :: data.Format(u32('N')|u32('O')<<8|u32('N')<<16|u32('E')<<24)
 
 // What a stream takes: a larger chunk is stored as it is.
 @(private) PACK_MAX :: 1<<30
-// A larger stream is written in pieces of this many raw bytes, each decoding without the others:
-// those of a chunk decode at once on the workers of a Piece_Decoders.
-PACK_PIECE :: 4<<20
-@(private) PACK_MAX_PIECES :: PACK_MAX/PACK_PIECE
+// Raw bytes of a piece: what a read of a range decodes at least, and what the pieces of a chunk
+// split into to compress and decode at once on the workers of a job system.
+PACK_PIECE :: 64<<10
+// Pieces a job of a job system takes at a time.
+@(private) PACK_GRAIN :: 4
+// Bytes a piece takes at most in a stream that compresses, and where it is written before the
+// pieces are joined.
+@(private) PACK_SLOT :: PACK_PIECE+1
+#assert(PACK_PIECE<=256<<10) // data.bound(n) is n+1 up to there
 
 // The scratch of the reads of streams of one thread.
 Stream_Decoder :: data.Decoder
@@ -109,12 +116,7 @@ stream_format :: proc "contextless" (profile:data.Profile,codecs:Codecs) -> data
 pack_bound :: proc "contextless" (size:int) -> int {
     if size<0 {return 0}
     count:=stream_pieces(size)
-    total:=STREAM_HEAD+count*4
-    for piece in 0..<count {
-        raw:=min(size-piece*PACK_PIECE,PACK_PIECE)
-        total+=max(data.bound(raw),raw)
-    }
-    return max(total,STREAM_HEAD+4+size)
+    return STREAM_HEAD+count*4+size+count
 }
 
 // src as a stream into dst, of at least pack_bound bytes, with the encoder of the writer. With a
@@ -132,64 +134,64 @@ pack :: proc(e:^Stream_Encoder,profile:data.Profile,codecs:Codecs,src,dst:[]u8,w
     if e==nil || e.allocator.procedure==nil {return 0,.Invalid}
     count:=stream_pieces(len(src))
     stream_head_write(dst,format,count)
-    at:=STREAM_HEAD+count*4
+    first:=STREAM_HEAD+count*4
     if worker.system==nil || count==1 {
+        at:=first
         for piece in 0..<count {
-            from:=src[piece*PACK_PIECE:min(len(src),(piece+1)*PACK_PIECE)]
-            written,encode_error:=data.encode(e,profile,from,dst[at:])
+            written,encode_error:=data.encode(e,profile,piece_of(src,piece),dst[at:])
             if encode_error!=.None {return 0,error_of(encode_error)}
-            u32_write(&dst[STREAM_HEAD+piece*4],u32(written))
             at+=written
+            u32_write(&dst[STREAM_HEAD+piece*4],u32(at-first))
         }
         return at,.None
     }
-    heap:=runtime.heap_allocator()
-    work:=Pack_Work{profile=profile,src=src}
-    a,b,c:mem.Allocator_Error
-    work.out,a=make([][]u8,count,heap)
-    work.sizes,b=make([]int,count,heap)
-    work.errors,c=make([]data.Error,count,heap)
+    // Each piece is written at its slot, its size in its word of the table; then the pieces are
+    // joined in order and the sizes become ends. pack_bound holds every slot.
+    encoders,allocation:=make([]data.Encoder,jobs.worker_count(worker.system),runtime.heap_allocator())
+    if allocation!=nil {return 0,.Out_Of_Memory}
     defer {
-        for out in work.out {delete(out,heap)}
-        delete(work.out,heap);delete(work.sizes,heap);delete(work.errors,heap)
+        for &encoder in encoders {data.encoder_destroy(&encoder)}
+        delete(encoders,runtime.heap_allocator())
     }
-    if a!=nil || b!=nil || c!=nil {return 0,.Out_Of_Memory}
-    jobs.parallel_for(worker.system,worker.worker,count,1,piece_pack,&work)
+    work:=Pack_Work{profile=profile,src=src,dst=dst,first=first,encoders=encoders}
+    jobs.parallel_for(worker.system,worker.worker,count,PACK_GRAIN,piece_pack,&work)
+    if work.error!=.None {return 0,work.error}
+    at:=first
     for piece in 0..<count {
-        if work.errors[piece]!=.None {return 0,error_of(work.errors[piece])}
-        if work.sizes[piece]>len(dst)-at {return 0,.Invalid}
-        u32_write(&dst[STREAM_HEAD+piece*4],u32(work.sizes[piece]))
-        at+=copy(dst[at:],work.out[piece][:work.sizes[piece]])
+        written:=int(u32_read(&dst[STREAM_HEAD+piece*4]))
+        at+=copy(dst[at:],dst[first+piece*PACK_SLOT:][:written])
+        u32_write(&dst[STREAM_HEAD+piece*4],u32(at-first))
     }
     return at,.None
+}
+
+// The raw bytes of a piece of src.
+@(private)
+piece_of :: #force_inline proc "contextless" (src:[]u8,piece:int) -> []u8 {
+    return src[piece*PACK_PIECE:min(len(src),(piece+1)*PACK_PIECE)]
 }
 
 @(private="file")
 Pack_Work :: struct {
     profile:data.Profile,
-    src:[]u8,
-    out:[][]u8,
-    sizes:[]int,
-    errors:[]data.Error,
+    src,dst:[]u8,
+    first:int,
+    encoders:[]data.Encoder, // by worker, each made the first time its worker compresses
+    error:Error,
 }
 
-// The pieces of a stream compressed on the workers of a job system, each with an encoder of its
-// own, from the heap.
 @(private="file")
 piece_pack :: proc(work:^Pack_Work,first,last:int,worker:int) {
-    heap:=runtime.heap_allocator()
-    e:data.Encoder
-    if error:=data.encoder_init(&e,heap);error!=.None {
-        for piece in first..<last {work.errors[piece]=error}
-        return
-    }
-    defer data.encoder_destroy(&e)
+    e:=&work.encoders[worker]
+    if e.allocator.procedure==nil {data.encoder_init(e,runtime.heap_allocator())}
     for piece in first..<last {
-        from:=work.src[piece*PACK_PIECE:min(len(work.src),(piece+1)*PACK_PIECE)]
-        out,failed:=make([]u8,data.bound(len(from)),heap)
-        if failed!=nil {work.errors[piece]=.Out_Of_Memory;continue}
-        work.out[piece]=out
-        work.sizes[piece],work.errors[piece]=data.encode(&e,work.profile,from,out)
+        raw:=piece_of(work.src,piece)
+        written,error:=data.encode(e,work.profile,raw,work.dst[work.first+piece*PACK_SLOT:][:data.bound(len(raw))])
+        if error!=.None {
+            intrinsics.atomic_store(&work.error,error_of(error))
+            return
+        }
+        u32_write(&work.dst[STREAM_HEAD+piece*4],u32(written))
     }
 }
 
@@ -214,61 +216,111 @@ Block_Record :: struct {
 unpack :: proc(d:^Stream_Decoder,src,dst:[]u8) -> Error {
     if d==nil {return .Invalid}
     s:=stream_read(src,len(dst)) or_return
-    return stream_unpack(d,s,src,dst)
+    if s.format==STORED {
+        copy(dst,src[s.first:])
+        return .None
+    }
+    return stream_decode_pieces(d,stream_run(s,0,s.count),src[s.first:],dst)
+}
+
+// The header of a stream of total decoded bytes, from its first STREAM_HEAD bytes.
+@(private)
+stream_head_read :: proc "contextless" (head:[]u8,total:int) -> (format:data.Format,count:int,error:Error) {
+    if len(head)<STREAM_HEAD || head[0]!=STREAM_VERSION || total<0 || total>=PACK_MAX {return 0,0,.Corrupt}
+    format=data.Format(u32_read(&head[1]))
+    count=int(u32_read(&head[5]))
+    if count!=(1 if format==STORED else stream_pieces(total)) {return 0,0,.Corrupt}
+    return format,count,.None
 }
 
 @(private)
 Stream :: struct {
     format:data.Format,
+    total:int,   // decoded bytes
     count:int,
-    table:[^]u8, // of count sizes
+    table:[^]u8, // of count ends
     first:int,   // where the first piece starts
 }
 
+// The ends of the table of a stream, checked: they never go back and the last one ends the
+// stream, of stored_size bytes (-1: of len(src)).
 @(private)
 stream_read :: proc "contextless" (src:[]u8,total:int,stored_size:=-1) -> (s:Stream,error:Error) {
-    if len(src)<STREAM_HEAD || src[0]!=STREAM_VERSION || total<0 || total>=PACK_MAX {return {},.Corrupt}
-    s.format=data.Format(u32_read(&src[1]))
-    s.count=int(u32_read(&src[5]))
-    if s.count!=(1 if s.format==STORED else stream_pieces(total)) {return {},.Corrupt}
+    s.format,s.count=stream_head_read(src,total) or_return
+    s.total=total
     s.first=STREAM_HEAD+s.count*4
     if s.first>len(src) {return {},.Corrupt}
     s.table=([^]u8)(&src[STREAM_HEAD])
-    sum:=u64(s.first)
-    for piece in 0..<s.count {sum+=u64(u32_read(s.table[piece*4:]))}
+    end:=u32(0)
+    for piece in 0..<s.count {
+        next:=u32_read(s.table[piece*4:])
+        if next<end {return {},.Corrupt}
+        end=next
+    }
     size:=len(src) if stored_size<0 else stored_size
-    if sum!=u64(size) || s.format==STORED && sum!=u64(s.first+total) {
+    if u64(s.first)+u64(end)!=u64(size) || s.format==STORED && int(end)!=total {
         return {},.Corrupt
     }
     return s,.None
 }
 
-@(private="file")
-stream_unpack :: proc(d:^Stream_Decoder,s:Stream,src,dst:[]u8) -> Error {
-    if s.format==STORED {
-        copy(dst,src[s.first:])
-        return .None
-    }
-    return stream_decode_pieces(d,s,src[s.first:],dst,len(dst),0,s.count)
+// The end of a piece of s, in bytes after its table.
+@(private)
+stream_end :: #force_inline proc "contextless" (s:Stream,piece:int) -> int {
+    return int(u32_read(s.table[piece*4:]))
 }
 
-// src and dst begin at the first selected piece.
+// The pieces first..<last of a stream: their format, the decoded size of the whole stream, where
+// piece first starts after the table (start) and the end of each (ends, last-first words).
 @(private)
-stream_decode_pieces :: proc(d:^Stream_Decoder,s:Stream,src,dst:[]u8,total,first,last:int) -> Error {
-    if d.allocator.procedure==nil {return .Invalid}
-    at,written:=0,0
-    for piece in first..<last {
-        raw:=min(total-piece*PACK_PIECE,PACK_PIECE)
-        if raw>len(dst)-written {return .Invalid}
-        size:=int(u32_read(s.table[piece*4:]))
-        if size>len(src)-at {return .Truncated}
-        if raw>0 {
-            if result:=data.decode(d,s.format,src[at:][:size],dst[written:][:raw]);result!=.None {
-                return error_of(result)
-            }
+Stream_Run :: struct {
+    format:data.Format,
+    total:int,
+    first,last:int,
+    start:int,
+    ends:[^]u8,
+}
+
+@(private)
+stream_run :: proc "contextless" (s:Stream,first,last:int) -> Stream_Run {
+    run:=Stream_Run{format=s.format,total=s.total,first=first,last=last,ends=s.table[first*4:]}
+    if first>0 {run.start=stream_end(s,first-1)}
+    return run
+}
+
+// Where a piece of run starts and ends in bytes after the start of the run, checked against
+// the size of its stored bytes.
+@(private)
+run_piece :: #force_inline proc "contextless" (run:Stream_Run,piece,stored:int) -> (from,to:int,error:Error) {
+    from=run.start if piece==run.first else int(u32_read(run.ends[(piece-run.first-1)*4:]))
+    to=int(u32_read(run.ends[(piece-run.first)*4:]))
+    if from>to {return 0,0,.Corrupt}
+    if to-run.start>stored {return 0,0,.Truncated}
+    return from-run.start,to-run.start,.None
+}
+
+// The raw bytes of a piece of run, in a dst that begins at piece run.first.
+@(private)
+run_raw :: #force_inline proc "contextless" (run:Stream_Run,piece:int) -> (from,to:int) {
+    from=(piece-run.first)*PACK_PIECE
+    return from,from+min(run.total-piece*PACK_PIECE,PACK_PIECE)
+}
+
+// The pieces of run from src, which begins at its start, into dst, which begins at the raw bytes
+// of its first piece and holds those of all its pieces.
+@(private)
+stream_decode_pieces :: proc(d:^Stream_Decoder,run:Stream_Run,src,dst:[]u8) -> Error {
+    if d.allocator.procedure==nil || run.first<0 || run.last<run.first {return .Invalid}
+    if run.last>run.first {
+        _,raw_end:=run_raw(run,run.last-1)
+        if raw_end>len(dst) {return .Invalid}
+    }
+    for piece in run.first..<run.last {
+        from,to:=run_piece(run,piece,len(src)) or_return
+        raw_from,raw_to:=run_raw(run,piece)
+        if result:=data.decode(d,run.format,src[from:to],dst[raw_from:raw_to]);result!=.None {
+            return error_of(result)
         }
-        at+=size
-        written+=raw
     }
     return .None
 }
@@ -300,32 +352,30 @@ piece_decoders_destroy :: proc(p:^Piece_Decoders) {
 @(private)
 stream_chunk :: proc(d:^Decoder,src,dst:[]u8) -> Error {
     s:=stream_read(src,len(dst)) or_return
-    if s.format==STORED {return stream_unpack(&d.stream,s,src,dst)}
-    return stream_chunk_pieces(d,s,src[s.first:],dst)
+    if s.format==STORED {
+        copy(dst,src[s.first:])
+        return .None
+    }
+    return stream_chunk_pieces(d,stream_run(s,0,s.count),src[s.first:],dst)
 }
 
+// The pieces of run, as stream_decode_pieces, at once on the workers of the piece decoders of d.
 @(private)
-stream_chunk_pieces :: proc(d:^Decoder,s:Stream,src,dst:[]u8) -> Error {
-    if d.pieces==nil || s.count<=1 || d.worker<0 || d.worker>=len(d.pieces.decoders) {
-        return stream_decode_pieces(&d.stream,s,src,dst,len(dst),0,s.count)
+stream_chunk_pieces :: proc(d:^Decoder,run:Stream_Run,src,dst:[]u8) -> Error {
+    if d.pieces==nil || run.last-run.first<=1 || d.worker<0 || d.worker>=len(d.pieces.decoders) {
+        return stream_decode_pieces(&d.stream,run,src,dst)
     }
-    work:=Stream_Work{src=src,dst=dst,decoders=d.pieces}
-    at:=0
-    for piece in 0..<s.count {
-        work.starts[piece]=at
-        at+=int(u32_read(s.table[piece*4:]))
-    }
-    work.starts[s.count]=at
-    work.stream=s
-    jobs.parallel_for(d.pieces.system,d.worker,s.count,1,stream_piece_decode,&work)
+    if run.first<0 || run.last<run.first {return .Invalid}
+    if _,raw_end:=run_raw(run,run.last-1);raw_end>len(dst) {return .Invalid}
+    work:=Stream_Work{run=run,src=src,dst=dst,decoders=d.pieces}
+    jobs.parallel_for(d.pieces.system,d.worker,run.last-run.first,PACK_GRAIN,stream_piece_decode,&work)
     return work.error
 }
 
 @(private="file")
 Stream_Work :: struct {
+    run:Stream_Run,
     src,dst:[]u8,
-    stream:Stream,
-    starts:[PACK_MAX_PIECES+1]int,
     decoders:^Piece_Decoders,
     error:Error,
 }
@@ -337,9 +387,16 @@ stream_piece_decode :: proc(work:^Stream_Work,first,last:int,worker:int) {
         intrinsics.atomic_store(&work.error,Error.Out_Of_Memory)
         return
     }
-    for piece in first..<last {
-        raw:=min(len(work.dst)-piece*PACK_PIECE,PACK_PIECE)
-        error:=data.decode(d,work.stream.format,work.src[work.starts[piece]:work.starts[piece+1]],work.dst[piece*PACK_PIECE:][:raw])
-        if error!=.None {intrinsics.atomic_store(&work.error,error_of(error))}
+    for index in first..<last {
+        piece:=work.run.first+index
+        from,to,error:=run_piece(work.run,piece,len(work.src))
+        if error==.None {
+            raw_from,raw_to:=run_raw(work.run,piece)
+            error=error_of(data.decode(d,work.run.format,work.src[from:to],work.dst[raw_from:raw_to]))
+        }
+        if error!=.None {
+            intrinsics.atomic_store(&work.error,error)
+            return
+        }
     }
 }

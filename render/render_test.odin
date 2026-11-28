@@ -795,6 +795,8 @@ render_moved_cascades_give_what_whole_ones_give :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
+	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
 	instances: [10]Instance_Desc
 	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}}
 	for k in 1 ..< len(instances) {
@@ -876,6 +878,8 @@ render_a_page_first_read_is_drawn_in_its_frame :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
+	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
 	instances: [10]Instance_Desc
 	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {120, 0.2, 120}), tint = {0.8, 0.8, 0.8}}
 	for k in 1 ..< len(instances) {
@@ -958,6 +962,8 @@ render_a_full_pool_keeps_the_pages_of_a_jitter_cycle :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
+	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
 	instances: [10]Instance_Desc
 	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {120, 0.2, 120}), tint = {0.8, 0.8, 0.8}}
 	for k in 1 ..< len(instances) {
@@ -2210,6 +2216,8 @@ render_a_swaying_forest_composes_again_only_what_is_near :: proc(t: ^testing.T) 
 		r := f.renderer
 		b := &r.main.targets.shadow_raster
 		b.coarser = coarser
+		// Fix the budget to the default floor so external GPU load cannot shrink it below normal operation.
+		b.budget = SHADOW_FRAME_UNITS
 		masked := DEFAULT_MATERIAL
 		masked.alpha_mode = .Mask
 		testing.expect(t, materials_set(r, {masked}))
@@ -2421,6 +2429,8 @@ render_a_turning_sun_gives_what_whole_maps_give :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
+	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
 	instances: [10]Instance_Desc
 	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}}
 	for k in 1 ..< len(instances) {

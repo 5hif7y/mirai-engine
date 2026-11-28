@@ -160,6 +160,7 @@ library_list :: proc(s:^Session,root:string,allocator:=context.allocator) -> (li
         digits:[64]u8
         if built,ref_error:=store.ref_get(&s.store,asset.REF_BUILDS,store.hex(asset.build_select(ref.hash,&p),&digits));ref_error==.None {
             if b,build_error:=asset.build_get(&s.store,built,context.temp_allocator);build_error==.None && b.package_id==p.id {
+                reserve(&outputs,len(b.outputs))
                 for o in b.outputs {outputs[o.id]=o}
                 entry.root,entry.objects,entry.shown=library_build_preview(&b,&p,{},allocator)
             }

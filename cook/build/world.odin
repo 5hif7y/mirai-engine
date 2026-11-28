@@ -3898,7 +3898,7 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
         dot:=strings.last_index_byte(path,'.')
         slash:=strings.last_index_byte(path,'/')
         if dot<=slash+1 || !w.extensions[path[dot:]] || strings.contains_any(path,"%{}:\\\n") {return v}
-        append(w.refs,Asset_Ref{path=path,file=w.file.fullpath,line=lit.pos.line,column=lit.pos.column,shipped=w.shipped})
+        append(w.refs,Asset_Ref{path=path,file=slashes(w.file.fullpath,context.allocator),line=lit.pos.line,column=lit.pos.column,shipped=w.shipped})
         return v
     }
     refs:=make([dynamic]Asset_Ref)

@@ -142,7 +142,7 @@ a_session_is_an_orphan_once_its_owner_ended :: proc(t:^testing.T) {
     for c in cases {testing.expectf(t,session_owner_gone({owner=c.owner})==c.gone,"%s",c.name)}
     owner:=session_owner()
     lineage:=workspace.process_lineage()
-    testing.expect(t,owner>0 && owner!=os.get_pid() && slice.contains(lineage,owner),"an ancestor owns it")
+    testing.expectf(t,owner>0 && owner!=os.get_pid() && slice.contains(lineage,owner),"an ancestor owns it: owner=%d lineage=%v",owner,lineage)
     info,_:=os.process_info_by_pid(owner,{.Executable_Path},context.temp_allocator)
     launchers:=SESSION_LAUNCHERS
     testing.expectf(t,!slice.contains(launchers[:],strings.to_lower(filepath.stem(info.executable_path))),"no launcher: %s",info.executable_path)

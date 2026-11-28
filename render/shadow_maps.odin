@@ -178,8 +178,8 @@ shadow_bound_update :: proc(r: ^Renderer, slot: int, refresh_hz: f32) {
 	b := &r.shadow_bound
 	least := b.least if b.least != 0 else SHADOW_FRAME_UNITS
 	most := max(b.most if b.most != 0 else SHADOW_FRAME_UNITS_MOST, least)
-	bound := clamp(b.now, least, most)
-	then := clamp(b.frames[slot], least, most)
+	bound := min(b.now, most) if b.now != 0 else least
+	then := min(b.frames[slot], most) if b.frames[slot] != 0 else least
 	timings, _, measured := rhi.frame_timings(r.device)
 	maps, timed := f32(0), false
 	for t in timings {

@@ -259,10 +259,11 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 
 ## Verification
 
-- **A change of light, GI, materials, exposure or render cost is accepted only with
-  `mirai render check demo` without regressions against `main` and without load warnings**
-  ([check](references/verification.md#render-check)), besides the reference metrics of `gi_test`;
-  `--quality` is enough when the change cannot move the cost.
+- **A change of light, GI, materials, exposure or render cost is accepted at integration/close
+  (never inside parallel subagents) with `mirai render check demo` without regressions against
+  `main` and without load warnings** ([check](references/verification.md#render-check)), besides the
+  reference metrics of `gi_test`; use `--fast` for batch integration or `--quality` when cost cannot
+  move. Subagents run only `mirai check` and focal `mirai test render <file>_test.odin`.
   Fixtures are not enough to assert quality or cost.
 - GI is also judged in motion: the blotches of the flying views of the check (`main_wall`
   sideways), not only the still stability and the trail.

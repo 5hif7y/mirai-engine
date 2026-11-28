@@ -19,7 +19,6 @@ values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:
     app,error:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})
     if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
     defer host.app_destroy(app)
-    gpu.renderer_set_display_transform(app.renderer,.ACES_2)
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)

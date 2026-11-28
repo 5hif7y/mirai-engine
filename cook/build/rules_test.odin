@@ -211,3 +211,26 @@ a_plugin_imports_only_what_it_depends_on :: proc(t:^testing.T) {
     testing.expectf(t,strings.contains(errors[0],"a.odin(4:5): imports plugins:c/runtime") && strings.contains(errors[0],"to the dependencies"),"%s",errors[0])
     testing.expectf(t,strings.contains(errors[1],"a_test.odin(3:1): imports plugins:c/runtime") && strings.contains(errors[1],"to the test_dependencies"),"%s",errors[1])
 }
+
+// A folder read through the packages a build has parsed is parsed once: a
+// second read gives the same files and says its problems again, with or without
+// its tests, which are another read.
+@(test)
+a_package_parsed_once_is_read_again_from_what_the_build_holds :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"parsed-once")
+    if folder=="" {return}
+    sources:=[][2]string{{"a.odin","package a\nA :: 1\n"},{"b.odin","package b\n"},{"a_test.odin","package a\nT :: 2\n"}}
+    for source in sources {testing.expect(t,os.write_entire_file(project.path(folder,source[0],allocator=context.temp_allocator),source[1])==nil)}
+    parsed:=parsed_make(context.temp_allocator)
+    Case :: struct {tests:bool,files:int}
+    for c in ([]Case{{false,2},{true,3}}) {
+        first:=make([dynamic]string,context.temp_allocator)
+        name,files,ok:=sources_read(folder,&first,tests=c.tests,parsed=&parsed)
+        again:=make([dynamic]string,context.temp_allocator)
+        name_again,files_again,ok_again:=sources_read(folder,&again,tests=c.tests,parsed=&parsed)
+        testing.expectf(t,!ok && !ok_again && name==name_again && len(files)==c.files,"tests %v: %v %d",c.tests,ok,len(files))
+        testing.expectf(t,raw_data(files)==raw_data(files_again),"tests %v: the files are those parsed first",c.tests)
+        testing.expectf(t,len(first)==1 && len(again)==1 && first[0]==again[0] && strings.contains(first[0],"package b"),"tests %v: %v %v",c.tests,first,again)
+    }
+    testing.expect_value(t,len(parsed.packages),2)
+}

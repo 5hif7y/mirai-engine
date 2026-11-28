@@ -296,16 +296,20 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
 // imports masked (link_names_mask): what tells a compile from a link (relink.odin).
 // tests: the build is of tests, which also reads the _test.odin files.
 @(private)
-fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",tests:=false,project_folder:="") -> (hash:u64,latest:time.Time) {
+fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",tests:=false,project_folder:="",texts:map[string][]byte=nil) -> (hash:u64,latest:time.Time) {
     root:=slashes(root,context.temp_allocator)
     project_root:=slashes(project_folder,context.temp_allocator)
     masked:=slashes(masked,context.temp_allocator)
-    file_mix :: proc(hash:u64,name,path:string,latest:^time.Time,masked:string) -> u64 {
+    file_mix :: proc(hash:u64,name,path:string,latest:^time.Time,masked:string,texts:map[string][]byte) -> u64 {
         hash:=base.hash_combine(hash,base.name_hash(name))
         if latest!=nil {
             if changed,error:=os.modification_time_by_path(path);error==nil && time.diff(latest^,changed)>0 {latest^=changed}
         }
-        data,error:=os.read_entire_file(path,context.temp_allocator)
+        // What the caller read already stays as it read it.
+        data,held:=texts[path]
+        error:os.Error
+        if !held {data,error=os.read_entire_file(path,context.temp_allocator)}
+        else if slice.contains(data,'\r') {data=slice.clone(data,context.temp_allocator)}
         if error!=nil {return base.hash_combine(hash,0)}
         // Checkouts of the same commit can differ in their line endings.
         kept:=0
@@ -332,7 +336,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
             continue
         }
         // What a source loads with #load.
-        hash=file_mix(hash,root_relative(source,root,project_root),source,&latest,masked)
+        hash=file_mix(hash,root_relative(source,root,project_root),source,&latest,masked,texts)
     }
     listed,_:=slice.map_keys(folders,context.temp_allocator)
     slice.sort(listed)
@@ -343,7 +347,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         if error!=nil {continue}
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {hash=file_mix(hash,entry.name,slashes(entry.fullpath,context.temp_allocator),&latest,masked)}
+            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {hash=file_mix(hash,entry.name,slashes(entry.fullpath,context.temp_allocator),&latest,masked,texts)}
         }
     }
     return

@@ -11,7 +11,7 @@
   sdl3/lib/        the SDL3 of Homebrew with its id under @rpath: what links it
                    finds it next to itself, so the binaries of the engine and a
                    shipped game do not need /opt/homebrew
-  spirv-tools/     spirv-val, spirv-opt and spirv-cross of Homebrew, side by
+  spirv-tools/     spirv-val and spirv-cross of Homebrew, side by
                    side with the libraries of SPIR-V they load
 
 `mirai` prefers them to Homebrew's once they are there; `mirai package engine`
@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEPS = ROOT / ".deps" / "macos-arm64"
 SDL = "libSDL3.0.dylib"
-TOOLS = ("spirv-val", "spirv-opt", "spirv-cross")
+TOOLS = ("spirv-val", "spirv-cross")
 FORMULAS = ("sdl3", "spirv-tools", "spirv-cross")
 # What macOS has in every machine: a dependency elsewhere travels with the tool.
 SYSTEM = ("/usr/lib/", "/System/")

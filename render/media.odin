@@ -56,6 +56,6 @@ view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
 pass_media :: proc(s:^Stage_Pass,slot:u32) -> Media_Grid {
     if slot>SLOT_PASS9-SLOT_PASS0 {return {}}
     texture,grid:=view_media(s.pass)
-    rhi.cmd_bind_texture(s.pass.cmd,SLOT_PASS0+slot,texture if texture!=0 else s.pass.r.display_lut)
+    rhi.cmd_bind_texture(s.pass.cmd,SLOT_PASS0+slot,texture if texture!=0 else s.pass.r.dummy_volume)
     return grid
 }

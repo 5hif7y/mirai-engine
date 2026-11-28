@@ -15,7 +15,7 @@
 //               the ones behind them forward and back to front
 //   glass       the layers once per pixel: lights, refraction
 //   exposure    histogram of the luminance of the image, then the exposure the view adapts to
-//   tonemap     exposure and the display LUT (ACES 2.0, sRGB) into the window-sized LDR target
+//   tonemap     exposure and PBR Neutral (sRGB) into the window-sized LDR target
 //   ui          editor overlay (alpha blended)
 //   present     LDR -> swapchain
 package mirai_render
@@ -183,10 +183,14 @@ AUTO_EXPOSURE_RANGE :: [2]f32{2, 16}
 LIGHT_METER_K :: f32(12.5)
 MIDDLE_GRAY :: abi.MIDDLE_GRAY
 DYNAMIC_LIGHTS_MAX :: abi.DYNAMIC_LIGHTS_MAX
-// EV a view is exposed above what its meter or its camera gives under ACES 2.0, a bias
-// of the middle gray: ACES 2.0 shows a middle gray at the meter's value dim on an SDR display. Another
-// transform calibrates to it (display_exposure_bias).
-EXPOSURE_BIAS :: f32(1)
+// The linear light the display shows for a card its meter takes as average,
+// exposed with EXPOSURE_BIAS: the gray the brightness of scenes is calibrated to.
+DISPLAY_GRAY :: f32(0.20894)
+// What PBR Neutral takes from a midtone (pbr_neutral of display.slang).
+DISPLAY_NEUTRAL_OFFSET :: f32(0.04)
+// EV a view is exposed above what its meter or its camera gives, a bias of the
+// middle gray: PBR Neutral, which shows a midtone less its offset, shows the card as DISPLAY_GRAY.
+EXPOSURE_BIAS :: abi.EXPOSURE_BIAS
 
 // The EV100 of a camera: an f-number, a shutter time in seconds and an ISO.
 ev100_of :: proc "contextless" (aperture, shutter, iso: f32) -> f32 {
@@ -198,9 +202,9 @@ exposure_of_ev100 :: proc "contextless" (ev100: f32, bias: f32 = EXPOSURE_BIAS) 
 	return MIDDLE_GRAY * 100 / LIGHT_METER_K * math.pow(2, bias - ev100)
 }
 
-// The manual exposure at which a render unit becomes one scene-linear unit, whatever the image
-// holds: the one the tests that read an image take.
-UNIT_EXPOSURE :: Exposure{mode = .Manual, ev100 = 0.5260688 + EXPOSURE_BIAS, own = true}
+// The manual exposure the tests that read an image take, whatever the image holds: a render
+// unit becomes 2^(EXPOSURE_BIAS - 1) scene-linear units.
+UNIT_EXPOSURE :: Exposure{mode = .Manual, ev100 = 1.5260688, own = true}
 
 // UI vertex in points of the window, or of its panel (layout shared with the ui package).
 Ui_Vertex :: struct {
@@ -472,9 +476,14 @@ Renderer_Desc :: struct {
 	on_pipelines_user:     rawptr,
 	// The optional features whose pipelines, and those of the stages of
 	// Surface programs for them, it does not start with: the first frame or
-	// call that needs one makes them (renderer_feature). {}: every one, as an
-	// editor needs them; a game leaves Tools and what its assets never draw.
+	// call that needs one makes them (renderer_feature). {}: every one; the
+	// editor and a game leave Previews, Debug, Glass and Decals, but what a shipped
+	// game's assets draw.
 	later:                 Render_Features,
+	// Only screen UI over black, as a window that holds no scene (a project
+	// launcher): it makes the pipelines of the UI alone (pipeline_ui), traces
+	// no rays, has no features and every frame is Frame_Desc.ui_only.
+	ui_only:               bool,
 }
 
 // The optional parts of the renderer (abi.Render_Feature).
@@ -617,7 +626,6 @@ Renderer :: struct {
 	pipelines:       [Pipeline_Id]rhi.Pipeline, // of each stage that traces no rays, without constants
 	variants:        [PIPELINE_VARIANTS]Pipeline_Variant, // the others (pipeline_of)
 	variant_count:   int,
-	variants_wanted: bool, // the variants a scene may ask for are asked of the pipeline thread before the next frame
 	pipeline_waiting: string, // the stage whose pass the frame skipped while its pipeline is made (Stats.problem)
 	pipeline_problem: string, // the variants the device refused, in pipeline_problem_buffer
 	pipeline_problem_buffer: [256]u8,
@@ -644,10 +652,9 @@ Renderer :: struct {
 	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (the shadow table, instance ids) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
+	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none
 	dfg:             rhi.Texture, // the split-sum table of the specular lobe, in the entry DFG_TEXTURE of the texture table
 	air:             Air_State,   // the tables of the air of an atmosphere (air.odin)
-	display_lut:     rhi.Texture, // the ACES 2.0 Output Transform (display.odin)
-	display_transform: Display_Transform, // how the passes encode; Neutral is the default of a project
 	font:            rhi.Texture,
 	font_size:       [2]int,
 	font_pending:    rhi.Texture_Region, // texels of the atlas the next frame copies; zero: none
@@ -696,6 +703,7 @@ Renderer :: struct {
 	pipeline_thread:      ^Pipeline_Thread, // makes the variants of the stages, and the pipelines of programs with pipelines_async; nil: where they are asked for
 	pipelines_async:      bool, // Renderer_Desc.pipeline_thread
 	later:                Render_Features, // of Renderer_Desc.later, those no frame needed yet (renderer_feature)
+	ui_only:              bool, // Renderer_Desc.ui_only
 	features_ready:       Render_Features, // whose pipelines a frame needs are made, until the pipelines go
 	features_tried:       Render_Features, // renderer_feature made, ready or not: asked once until the pipelines go
 	pipelines_started:    int, // the pipelines renderer_init made, those of programs included
@@ -777,6 +785,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later
+	r.ui_only = desc.ui_only
 	textures_init(r)
 	if !scene_ready {set_error(r, "scene tables: out of memory");return false}
 	if assets!=nil && assets.owned {
@@ -799,6 +808,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.dummy_uint = rhi.texture_create(device, {width = 1, height = 1, format = .R32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy uint"})
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
 	r.dummy_rest = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Uint, usage = {.Sampled, .Storage}, name = "dummy rest"})
+	r.dummy_volume = rhi.texture_create(device, {width = 1, height = 1, depth = 2, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "dummy volume"})
 	r.stats_buffer = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), usage = {.Storage}, name = "cull stats"})
 	// Also the counts of a cull no frame reads (the nested views).
 	r.scratch_buffer = rhi.buffer_create(device, {size = u64(max(256, size_of(Gpu_Cull_Stats))), usage = {.Storage}, name = "scratch"})
@@ -816,7 +826,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.ui_shape_buffers {b=rhi.buffer_create(device,{size=u64(r.ui_shape_capacity*size_of(Ui_Shape)),usage={.Storage},memory=.Upload,name="ui shapes"})}
 	r.debug_capacity = desc.debug_vertex_capacity if desc.debug_vertex_capacity > 0 else DEBUG_VERTEX_CAPACITY
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
-	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
+	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -828,20 +838,21 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	white := [4]u8{255, 255, 255, 255}
 	if !renderer_set_font(r, white[:], 1, 1) {return false}
 	if !extension_counters_init(r) || !ui_offscreen_init(r) {return false}
-	if info.features.ray_query {
+	if info.features.ray_query && !r.ui_only {
 		verified, note := hardware_rt_self_test(r)
 		r.hardware_rt_verified = verified
 		r.hardware_rt_note = string(r.note_buffer[:copy(r.note_buffer[:], note)])
 	}
 	when !SOFTWARE_TRACER {
-		if !r.hardware_rt_verified {
+		if !r.hardware_rt_verified && !r.ui_only {
 			set_error(r, "Metal traces rays by hardware alone, and the GPU %s %s", info.name, fmt.tprintf("failed their self-test (%s): a newer macOS may pass it", r.hardware_rt_note) if info.features.ray_query else "does not trace them (MTLDevice.supportsRaytracing): it needs an Apple GPU that does")
 			return false
 		}
 	}
-	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = true, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
+	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
 	startup_screen_destroy(r)
-	if !created || !pipelines_init(r) || !dfg_build(r) || !display_build(r, DISPLAY_SDR) {return false}
+	if !created || !pipelines_init(r) {return false}
+	if !r.ui_only && !dfg_build(r) {return false}
 	hardware, made := tracer_settle(r, r.settings, retry = false)
 	if !made {return false}
 	r.hardware_rt = hardware
@@ -852,7 +863,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.scene.instances_dirty = true
 	r.scene.lights_dirty = true
 	r.scene.tlas_dirty = true
-	pipeline_variants_ask(r)
 	return true
 }
 
@@ -892,7 +902,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	cost_destroy(r)
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_buffers.state, r.shadow_buffers.table}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dfg, r.display_lut, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}
@@ -1292,21 +1302,17 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 		if v == nil {return target}
 		if v.state == .None {
 			graphics, compute := pipeline_desc(r, item, constants)
-			if pipeline_make(r, target, graphics, compute, early = true) {v.state = .Asked}
+			if pipeline_make(r, target, graphics, compute) {v.state = .Asked}
 		}
-		if v.state == .Asked && target^ == 0 {
-			pipeline_urgent(r, target)
-			if !r.pipelines_async {renderer_pipelines_wait(r, target)}
-			if target^ == 0 && !pipeline_asked(r, target) {
-				v.state = .Refused
-				names: [rhi.MAX_SHADER_CONSTANTS]string
-				count := 0
-				for name, at in r.shader_codes[item.shaders[1]].constants {
-					if at < rhi.MAX_SHADER_CONSTANTS && at in constants {names[count] = name; count += 1}
-				}
-				r.pipeline_problem = fmt.bprintf(r.pipeline_problem_buffer[:], "the device refused the pipeline %s with the constants %v (%s): its pass is skipped until the shaders change; a newer GPU driver may make it", pipeline_name(r, item), names[:count], rhi.device_error(r.device))
-				set_error(r, "%s", r.pipeline_problem)
+		if v.state == .Asked && target^ == 0 && !pipeline_asked(r, target) {
+			v.state = .Refused
+			names: [rhi.MAX_SHADER_CONSTANTS]string
+			count := 0
+			for name, at in r.shader_codes[item.shaders[1]].constants {
+				if at < rhi.MAX_SHADER_CONSTANTS && at in constants {names[count] = name; count += 1}
 			}
+			r.pipeline_problem = fmt.bprintf(r.pipeline_problem_buffer[:], "the device refused the pipeline %s with the constants %v (%s): its pass is skipped until the shaders change; a newer GPU driver may make it", pipeline_name(r, item), names[:count], rhi.device_error(r.device))
+			set_error(r, "%s", r.pipeline_problem)
 		}
 		if target^ != 0 {return target}
 		if constants & optional != {} {return pipeline_of(r, id, constants - optional)}
@@ -1335,49 +1341,6 @@ pipeline_desc :: proc(r: ^Renderer, item: Pipeline_Make, constants: rhi.Shader_C
 	return {}, {shader = &r.shader_codes[item.shaders[0]], constants = item.constants + constants, name = item.name}
 }
 
-// The variants of the stages of both tracers, as items of a list: the sets of
-// the constants of each stage that traces or computes.
-@(private)
-variants_listed :: proc(r: ^Renderer, list: ^Pipeline_List) {
-	stages: Pipeline_List
-	pipelines_list(r, &stages)
-	info := rhi.device_info(r.device)
-	for item in stages.items[:stages.count] {
-		if item.target == nil || item.constants != {} || item.graphics && item.rays == .Any || pipeline_later(r, item.id) || !pipeline_possible(info, item) {continue}
-		code := &r.shader_codes[item.shaders[1]]
-		for bits in u32(1) ..< u32(1) << uint(min(len(code.constants), rhi.MAX_SHADER_CONSTANTS)) {
-			if list.count == len(list.items) {break}
-			constants := transmute(rhi.Shader_Constants)bits
-			variant := item
-			variant.target = pipeline_slot(r, item.id, .Any if item.target == &r.pipelines[item.id] else item.rays, constants)
-			if variant.target == nil {continue}
-			if item.graphics {variant.desc.fragment_constants += constants} else {variant.constants += constants}
-			variant.required = false
-			pipeline_listed(list, variant)
-		}
-	}
-}
-
-// The variants of the tracer in use that are not made, asked of the pipeline
-// thread behind what frames ask for, with pipelines_async: those that spare
-// work, which a frame takes the stage without until they are made. One past
-// the jobs of the thread is asked before a later frame. Without
-// pipelines_async a frame makes the one it asks for (pipeline_of).
-@(private)
-pipeline_variants_ask :: proc(r: ^Renderer) {
-	r.variants_wanted = false
-	if !r.pipelines_async {return}
-	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	list: Pipeline_List
-	variants_listed(r, &list)
-	for item in list.items[:list.count] {
-		v := variant_of(r, item.target)
-		if item.rays != .Any && item.rays != tracer || v.state != .None {continue}
-		graphics, compute := pipeline_desc(r, item)
-		if pipeline_make(r, item.target, graphics, compute, early = true, speculative = true) {v.state = .Asked} else {r.variants_wanted = true}
-	}
-}
-
 // The pipelines of a renderer and their variants.
 @(private)
 pipelines_destroy :: proc(r: ^Renderer) {
@@ -1394,8 +1357,8 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 
 // Makes the pipelines of r of the rays wanted that it lacks and the device
 // can, the costliest first: the driver compiles each one for up to minutes.
-// The variants of the stages that only spare work are left to the pipeline
-// thread (pipeline_variants_ask).
+// The variants of the stages that only spare work are left for the frames
+// that ask for them (pipeline_of).
 // programs: those of the stages of every Surface program of the shaders too
 // (programs_listed), so no frame draws a program as its row while they are
 // made. A transaction that may allocate. Once r.reload_stop is set, from any
@@ -1467,7 +1430,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		r := work.r
 		sync.mutex_lock(&work.lock)
 		for work.next < len(work.builds) && !(r.reload_stop != nil && sync.atomic_load(r.reload_stop)) {
-			if !pipeline_memory_take(&work.memory) {
+			if !pipeline_memory_take(&work.memory, work.builds[work.next].cost) {
 				sync.cond_wait_with_timeout(&work.room, &work.lock, PIPELINE_MEMORY_POLL)
 				continue
 			}
@@ -1479,7 +1442,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			took := time.tick_since(started)
 			sync.atomic_add(&work.made, 1)
 			sync.mutex_lock(&work.lock)
-			pipeline_memory_end(&work.memory, took)
+			pipeline_memory_end(&work.memory, build.cost, took)
 			sync.cond_broadcast(&work.room)
 		}
 		sync.mutex_unlock(&work.lock)
@@ -1555,10 +1518,11 @@ tracer_missing :: proc(r: ^Renderer, tracer: Pipeline_Rays) -> string {
 @(private)
 pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Feature, optional: bool) {
 	#partial switch id {
-	case .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views,
-	     .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
+	case .Thumbnail, .Thumbnail_Values, .Preview_Backdrop:
+		return .Previews, true
+	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost, .Glass_Overflow_Cost:
-		return .Tools, true
+		return .Debug, true
 	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Levels, .Glass_Inside, .Glass_Overflow:
 		return .Glass, true
 	case .Decal_Draws, .Decal, .Decal_Emissive:
@@ -1576,8 +1540,18 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 // in use have none, and those of distortion until a frame distorts.
 @(private)
 pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
+	if r.ui_only {return !pipeline_ui(id)}
 	feature, optional := pipeline_feature(id)
 	return optional && (feature in r.later || feature == .Nested && !r.frame_layout.nested || feature == .Distortion && .Distortion not_in r.features_tried)
+}
+
+// The stages a frame of a renderer of UI alone runs (Renderer_Desc.ui_only):
+// the copy that clears the window and the screen layers. Blit is made when
+// the frame first presents (ensure_blit_pipeline).
+@(private)
+pipeline_ui :: proc "contextless" (id: Pipeline_Id) -> bool {
+	#partial switch id {case .Postprocess_Copy, .Ui, .Ui_Composite, .Ui_Blur: return true}
+	return false
 }
 
 // Whether a feature can draw: the shaders in use have it and the device made
@@ -1588,6 +1562,7 @@ pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
 // for which that frame waits for the driver. A transaction that may allocate
 // then; afterwards it only reads.
 renderer_feature :: proc(r: ^Renderer, feature: Render_Feature) -> bool {
+	if r.ui_only {return false}
 	if feature == .Nested && !r.frame_layout.nested {return false}
 	if feature in r.features_ready {return true}
 	if feature in r.features_tried {return false}
@@ -1595,7 +1570,6 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature) -> bool {
 	r.later -= {feature}
 	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)
-	r.variants_wanted = true
 	list := new(Pipeline_List, context.temp_allocator)
 	pipelines_list(r, list)
 	info := rhi.device_info(r.device)
@@ -1626,6 +1600,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 // r.error, when the software ones are not made.
 @(private)
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
+	if r.ui_only {return false, true}
 	if tracer_wanted(r, settings) == .Hardware {
 		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true)}
 		missing := tracer_missing(r, .Hardware)
@@ -1818,7 +1793,6 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 		destroy_targets(r, &r.main.targets, shadows = true)
 		if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), true) {return false}
 	}
-	pipeline_variants_ask(r)
 	return true
 }
 

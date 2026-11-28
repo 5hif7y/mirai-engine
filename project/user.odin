@@ -10,7 +10,7 @@ USER_ORGANIZATION :: "Mirai"
 // In the user folder of a project: the GPU pipelines its runs compiled, read back by the next.
 PIPELINES_FILE :: "pipelines.bin"
 PIPELINES_PATH_ENV :: "MIRAI_PIPELINES_PATH"
-// In the folder of the test executables: the pipelines their GPU tests compiled.
+// In the shared tests cache: the pipelines their GPU tests compiled.
 TEST_PIPELINES_FILE :: "gpu-test-pipelines.bin"
 // Before "made/total" on stderr while an application without a window compiles
 // the pipelines it starts with: what waits for it (mirai session start) tells

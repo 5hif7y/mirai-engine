@@ -200,14 +200,14 @@ pipeline_passes_run_between_stages_over_the_resources_they_declare :: proc(t: ^t
 }
 
 // The renderer starts with the variants a pass has no stage to fall back to,
-// and leaves those that only spare work for later: the pipeline thread, or
-// without pipelines_async the frame that asks. One the device refuses is
-// asked for once, not at every frame: the frames take the stage without its
-// constant, and Stats.problem says so.
+// and leaves those that only spare work for the frames that ask for them, on
+// the pipeline thread: none that no frame asks for is made. One the device
+// refuses is asked for once, not at every frame: the frames take the stage
+// without its constant, and Stats.problem says so.
 @(test)
-variants_that_spare_work_come_later_and_a_refused_one_once :: proc(t: ^testing.T) {
+variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t: ^testing.T) {
 	f: Fixture
-	if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS) {return}
+	if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = true}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
 	testing.expect(t, pipeline_slot(r, .Translucent_Draws, .Any, {TRANSLUCENT_DRAWS_COMP_CELLS})^ != 0 && pipeline_slot(r, .Cull_Clusters, .Any, {CULL_CLUSTERS_COMP_CANDIDATES})^ != 0, "the renderer starts with the variants a pass cannot go without")
@@ -221,7 +221,13 @@ variants_that_spare_work_come_later_and_a_refused_one_once :: proc(t: ^testing.T
 	defer rhi.device_refuse_pipeline(f.device, "", {})
 	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 100 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	testing.expectf(t, rhi.device_refused_pipelines(f.device) == 1, "the refused variant was asked for %d times in 100 frames", rhi.device_refused_pipelines(f.device))
+	renderer_pipelines_wait(r, all = true)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	testing.expectf(t, rhi.device_refused_pipelines(f.device) == 1, "the refused variant was asked for %d times in 102 frames", rhi.device_refused_pipelines(f.device))
+	// An empty frame has no layers: the composite of layers without a subsurface was never asked for.
+	for v in r.variants[:r.variant_count] {
+		testing.expectf(t, !(v.id == .Composite && v.constants == {COMPOSITE_COMP_UNSCATTERED}) || v.pipeline == 0 && v.state == .None, "a variant no frame asked for was made: %v", v.constants)
+	}
 	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline Composite"), "the frames say it: %s", renderer_stats(r).problem)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
@@ -237,7 +243,7 @@ startup_screen_draws_ui_with_the_pipeline_made_first :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, 64, 48, desc = {on_pipelines = report, on_pipelines_user = &reported}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	testing.expect(t, r.startup.target == 0 && r.startup.lut == 0 && r.startup.materials == 0, "renderer_init took the images of the screen")
+	testing.expect(t, r.startup.target == 0 && r.startup.materials == 0, "renderer_init took the images of the screen")
 	color := Vec4{0.9, 0.2, 0.1, 1}
 	square := [6]Ui_Vertex{
 		{position = {4, 4, 0}, color = color}, {position = {28, 4, 0}, color = color}, {position = {28, 20, 0}, color = color},

@@ -74,10 +74,10 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     slangc,slang_found:=shaders.tool_find(root,.Slangc)
     slang:=filepath.dir(filepath.dir(slangc))
     if !slang_found || !project.path_same(slang,join(deps,"slang")) {fmt.eprintfln("mirai package: the package carries the Slang of %s/slang: mirai setup slang",deps);return 1}
-    spirv:[3]string
-    for tool,i in ([3]shaders.Tool{.Spirv_Val,.Spirv_Opt,.Spirv_Cross}) {
+    spirv:[2]string
+    for tool,i in ([2]shaders.Tool{.Spirv_Val,.Spirv_Cross}) {
         found:bool
-        if spirv[i],found=shaders.tool_find(root,tool);!found {fmt.eprintfln("mirai package: cannot find %v; the Vulkan SDK brings spirv-val, spirv-opt and spirv-cross",tool);return 1}
+        if spirv[i],found=shaders.tool_find(root,tool);!found {fmt.eprintfln("mirai package: cannot find %v; the Vulkan SDK brings spirv-val and spirv-cross",tool);return 1}
     }
     sdl:=build.sdl_deps_folder(root)
     when ODIN_OS==.Linux {

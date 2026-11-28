@@ -18,7 +18,7 @@ import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
-RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.json>|none] [--checkout C] [--views a,b] [--sizes WxH,...] [--rerun <report.json>] [--quality] [--release] [--fresh-base] [--out folder] | render compare <base.json> <report.json>"
+RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.json>|none] [--checkout C] [--views a,b] [--sizes WxH,...] [--rerun <report.json>] [--fast] [--quality] [--release] [--fresh-base] [--out folder] | render compare <base.json> <report.json>"
 
 // mirai render check: the views of render_check.mirai of a project as its
 // editor shows them, built dev (--release for the figures of the CPU, which
@@ -60,6 +60,11 @@ RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_IN
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
 RENDER_SAVED_VERSION :: 2     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
+// Frame caps of --fast: fewer warmup, profile and capture frames per view for quick checks.
+RENDER_FAST_WARMUP :: 90
+RENDER_FAST_FRAMES :: 60
+RENDER_FAST_INTERVAL :: 30
+RENDER_FAST_CAPTURES :: 2
 
 Render_View :: struct {
     name,scene:string,
@@ -173,7 +178,7 @@ Render_Key :: struct {view:string,size:[2]int}
 
 Render_Options :: struct {
     folder,base,checkout,views,sizes,out,rerun:string,
-    quality,fresh_base,release:bool,
+    quality,fast,fresh_base,release:bool,
 }
 
 // A measure of a base saved in the shared cache, valid for the checks that
@@ -242,6 +247,7 @@ render_check :: proc(root:string,args:[]string) -> int {
     }
     plan,plan_ok:=render_plan_load(folder,views,sizes)
     if !plan_ok {return 2}
+    if o.fast {plan=render_plan_fast(plan)}
     if out=="" {out=join(root,"bin","render-check",render_stamp(true))}
     out=project.path_absolute(out)
     if os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.eprintfln("mirai render: could not create %s",out);return 1}
@@ -418,6 +424,7 @@ render_options_parse :: proc(args:[]string) -> (o:Render_Options,problem:string)
         case "--out":        option=&o.out
         case "--rerun":      option=&o.rerun
         case "--quality":    o.quality=true;continue
+        case "--fast":       o.fast=true;continue
         case "--release":    o.release=true;continue
         case "--fresh-base": o.fresh_base=true;continue
         }
@@ -433,6 +440,17 @@ render_options_parse :: proc(args:[]string) -> (o:Render_Options,problem:string)
     }
     if o.rerun!="" && (o.views!="" || o.sizes!="") {return o,"--rerun picks the views and the sizes: leave out --views and --sizes"}
     return o,""
+}
+
+// Caps the frame counts of plan for --fast so every view runs in fewer frames
+// while keeping its own saved-base keys (render_base_key).
+render_plan_fast :: proc(plan:Render_Plan) -> Render_Plan {
+    fast:=plan
+    fast.warmup=min(fast.warmup,RENDER_FAST_WARMUP)
+    fast.frames=min(fast.frames,RENDER_FAST_FRAMES)
+    fast.interval=min(fast.interval,RENDER_FAST_INTERVAL)
+    fast.captures=min(fast.captures,RENDER_FAST_CAPTURES)
+    return fast
 }
 
 // The plan with only the views keys names at size.
@@ -892,7 +910,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     m.region={region.x,region.y,region.w,region.h}
     if !measured {m.failure="the captures could not be read or compared";return}
     if !e.run.quality {
-        text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,64})
+        text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,max(min(plan.frames/2,64),1)})
         if !profiled {m.failure="profile.capture failed";return}
         Summary :: struct {
             frame:struct {p50_ms,p95_ms,cpu_ms,gpu_ms:f64},

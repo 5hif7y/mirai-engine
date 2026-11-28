@@ -75,6 +75,8 @@ Vk_Pipeline :: struct {
 	uses_table: bool, // the layout has the texture table as set 1
 	name_bytes: [PIPELINE_NAME_BYTES]u8, // a copy of its name: what it was made from may go before it (vk_pipeline_name)
 	name_length: u8,
+	modules:     [2]vk.ShaderModule, // held while it lives (vk_module_take)
+	module_keys: [2]u64,
 }
 
 Vk_Accel :: struct {
@@ -258,6 +260,8 @@ Device :: struct {
 	pipelines_kept:    Pipeline_Store, // what every renderer of the device compiled; with a path, read when created and written as it grows and when destroyed
 	store_path:        [512]u8,
 	store_path_len:    int,
+	modules:           base.Hash_Map(Vk_Module), // id[0] of the SPIR-V -> the module its pipelines share
+	module_lock:       sync.Mutex,
 	timings:           [MAX_TIMESTAMPS]Gpu_Timing,
 	timing_bytes:      [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names of timings, kept until the next ones
 	timing_count:      int,
@@ -1001,6 +1005,8 @@ device_destroy :: proc(d: ^Device) {
 		if d.table_layout != 0 {d.dvk.DestroyDescriptorSetLayout(d.handle, d.table_layout, nil)}
 		for &a, i in d.accels.items {if d.accels.alive[i] && a.handle != 0 {d.dvk.DestroyAccelerationStructureKHR(d.handle, a.handle, nil)}}
 		for &p, i in d.pipelines.items {if d.pipelines.alive[i] {vk_release_pipeline(d, &p)}}
+		modules := base.hash_map_iterator(&d.modules)
+		for _, m in base.hash_map_iterate(&modules) {d.dvk.DestroyShaderModule(d.handle, m.handle, nil)}
 		for &t, i in d.textures.items {if d.textures.alive[i] && !t.swapchain {vk_release_texture(d, &t)}}
 		for &b, i in d.buffers.items {
 			if d.buffers.alive[i] {
@@ -1034,6 +1040,7 @@ device_destroy :: proc(d: ^Device) {
 	vk_loader_unlock(d)
 	vk_memory_shutdown(d, false)
 	pipeline_store_destroy(&d.pipelines_kept)
+	base.hash_map_destroy(&d.modules)
 	delete(d.fresh)
 	for &f in d.frames {delete(f.deletions); delete(f.list.commands, d.allocator)}
 	delete(d.immediate.commands, d.allocator)

@@ -327,11 +327,12 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 
 // ---------------------------------------------------------------- pipelines
 
-// Identical source and entry bytes compile once while any pipeline uses them,
-// including an unchanged shader shared by active and candidate generations;
-// each set of constants a pipeline gives them is a function of that library
-// (MTLFunctionConstantValues: the function constants SPIRV-Cross emits for
-// the specialization constants of the SPIR-V).
+// Identical code compiles once while any pipeline uses it, including an
+// unchanged shader shared by active and candidate generations, and once when
+// several threads ask for it at the same time: the first compiles it and the
+// others wait for it (shader_claim). Each set of constants a pipeline gives it
+// is a function of that library (MTLFunctionConstantValues: the function
+// constants SPIRV-Cross emits for the specialization constants of the SPIR-V).
 // Returns the entry point (+1) and a cache handle owned by the pipeline.
 @(private)
 mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants, pipeline: string) -> (function:^MTL.Function,shader:base.Handle) {
@@ -340,26 +341,77 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 	if !shader_constants_valid(d, pipeline, code, constants) {return}
 	hash:sha2.Context_256
 	sha2.init_256(&hash)
-	source_size:=u64(len(code.msl))
-	sha2.update(&hash,mem.ptr_to_bytes(&source_size))
+	sizes:=[2]u64{u64(len(code.msl)),u64(len(code.metallib))}
+	sha2.update(&hash,mem.slice_to_bytes(sizes[:]))
 	sha2.update(&hash,transmute([]u8)code.msl)
+	sha2.update(&hash,code.metallib)
 	sha2.update(&hash,transmute([]u8)code.msl_entry)
 	fingerprint:[32]u8
 	sha2.final(&hash,fingerprint[:])
 	library:^MTL.Library
-	if function,shader,library=mtl_function_cached(d,fingerprint,constants);function!=nil {return}
-	if library==nil {
-		source := mtl_string(code.msl)
-		defer mtl_release(source)
-		options := MTL.CompileOptions.alloc()->init()
-		defer mtl_release(options)
-		// cook/shaders emits MSL 2.4 (inline ray queries need it), and 3.1 for the
-		// stages with atomics on textures.
-		MTL.CompileOptions_setLanguageVersion(options, ._3_1)
-		err: ^NS.Error
-		library, err = MTL.Device_newLibraryWithSource(d.device, source, options)
-		if library == nil {mtl_set_ns_error(d, err, "shader %s does not compile", code.name); return}
+	{
+		sync.guard(&d.pipeline_lock)
+		sibling:base.Handle
+		claimed:Shader_Claim
+		claimed,shader,sibling=shader_claim(&d.shaders,&d.shader_compiled,&d.pipeline_lock,fingerprint,constants)
+		switch claimed {
+		case .Shared:
+			function=pool_get(&d.shaders,shader).function
+			mtl_retain(function)
+			return
+		case .Failed:
+			set_error(d, "shader %s did not compile for another pipeline made at the same time as %s", code.name, pipeline)
+			return nil,0
+		case .Full:
+			device_room(d, &d.shaders, "shader functions")
+			return nil,0
+		case .Compile:
+			if other:=pool_get(&d.shaders,sibling);other!=nil {library=other.library;mtl_retain(library)}
+		}
 	}
+	if library==nil {library=mtl_library(d,code)}
+	if library!=nil {function=mtl_specialize(d,library,code,constants,pipeline)}
+	sync.guard(&d.pipeline_lock)
+	if function==nil {
+		mtl_release(library)
+		shader_settle(&d.shaders,&d.shader_compiled,shader,false)
+		return nil,0
+	}
+	entry:=pool_get(&d.shaders,shader)
+	entry.library,entry.function=library,function
+	shader_settle(&d.shaders,&d.shader_compiled,shader,true)
+	mtl_retain(function)
+	return
+}
+
+// The library of code (+1), from its metallib when this system loads it, else
+// compiled from its MSL; nil with the error of the device.
+@(private)
+mtl_library :: proc(d:^Device,code:^Shader_Code) -> ^MTL.Library {
+	if len(code.metallib)>0 {
+		// Without a destructor, dispatch_data_create copies the bytes.
+		if data:=CF.dispatch_data_create(raw_data(code.metallib),len(code.metallib),nil,nil);data!=nil {
+			library,_:=MTL.Device_newLibraryWithData(d.device,data)
+			CF.dispatch_release({_ddata=data})
+			if library!=nil {return library}
+		}
+	}
+	source := mtl_string(code.msl)
+	defer mtl_release(source)
+	options := MTL.CompileOptions.alloc()->init()
+	defer mtl_release(options)
+	// cook/shaders emits MSL 2.4 (inline ray queries need it), and 3.1 for the
+	// stages with atomics on textures.
+	MTL.CompileOptions_setLanguageVersion(options, ._3_1)
+	library, err := MTL.Device_newLibraryWithSource(d.device, source, options)
+	if library == nil {mtl_set_ns_error(d, err, "shader %s does not compile", code.name)}
+	return library
+}
+
+// The entry point of code in its library with constants (+1); nil with the
+// error of the device.
+@(private)
+mtl_specialize :: proc(d:^Device,library:^MTL.Library,code:^Shader_Code,constants:Shader_Constants,pipeline:string) -> (function:^MTL.Function) {
 	entry := mtl_string(code.msl_entry)
 	defer mtl_release(entry)
 	specialize_error: ^NS.Error
@@ -374,35 +426,7 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 		}
 		function, specialize_error = MTL.Library_newFunctionWithName_constantValues(library, entry, values)
 	}
-	if function == nil {
-		mtl_release(library)
-		mtl_set_ns_error(d, specialize_error, "shader %s has no entry point %s for pipeline %s", code.name, code.msl_entry, pipeline)
-		return nil, 0
-	}
-	// Another thread may have compiled the same code meanwhile: both entries serve.
-	sync.guard(&d.pipeline_lock)
-	if !device_room(d, &d.shaders, "shader functions") {mtl_release(function);mtl_release(library);return nil,0}
-	shader=pool_add(&d.shaders,Mtl_Shader{fingerprint=fingerprint,constants=constants,library=library,function=function,users=1})
-	mtl_retain(function)
-	return
-}
-
-// The function of code compiled already with those constants, with one more
-// user; without one, the library of the code when another function has it,
-// retained for the function to come.
-@(private)
-mtl_function_cached :: proc(d:^Device,fingerprint:[32]u8,constants:Shader_Constants) -> (function:^MTL.Function,shader:base.Handle,library:^MTL.Library) {
-	sync.guard(&d.pipeline_lock)
-	for &cached,i in d.shaders.items {
-		if !d.shaders.alive[i] || cached.fingerprint!=fingerprint {continue}
-		if cached.constants==constants {
-			cached.users+=1
-			mtl_retain(cached.function)
-			return cached.function,pool_handle(&d.shaders,i),nil
-		}
-		library=cached.library
-	}
-	if library!=nil {mtl_retain(library)}
+	if function == nil {mtl_set_ns_error(d, specialize_error, "shader %s has no entry point %s for pipeline %s", code.name, code.msl_entry, pipeline)}
 	return
 }
 

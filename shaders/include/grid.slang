@@ -43,7 +43,7 @@ float3 ground_grid_background(float3 color, float2 uv) {
     color += float3(0.0025, 0.0030, 0.0035) * parity * fade;
     float minor_coverage = max(minor.x, minor.y) * (1.0 - smoothstep(0.15, 0.5, max(footprint.x, footprint.y)));
     // Fixed linear HDR palette, chosen for a muted gray/axis reference under
-    // the scene's ordinary ACES mapping. Transparency attenuates it normally.
+    // the scene's ordinary display mapping. Transparency attenuates it normally.
     color = lerp(color, float3(0.065, 0.070, 0.081), minor_coverage * fade * 0.32);
     color = lerp(color, float3(0.085, 0.092, 0.105), max(major.x, major.y) * fade * 0.40);
     color = lerp(color, float3(0.130, 0.048, 0.045), axis.y * fade * 0.70);

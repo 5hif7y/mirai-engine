@@ -462,22 +462,63 @@ tool_run_returns_the_output_and_whether_it_succeeded :: proc(t:^testing.T) {
 a_compilation_starts_only_when_the_memory_has_room_for_its_charge :: proc(t:^testing.T) {
     GB :: i64(1)<<30
     MB :: i64(1)<<20
-    Case :: struct {name:string,peaks:[]string,known:[]i64,key:string,free:i64,running:[]Admitted,own:int,starts:bool}
+    Case :: struct {name:string,charge,free:i64,running:[]Admitted,own:int,starts:bool}
     cases:=[]Case{
-        {name="the first of a generation, with no memory free",key="a.comp",free=0,starts=true},
-        {name="one known as small, among many small ones",peaks={"a.comp"},known={400*MB},key="a.comp",free=10*GB,running={{400*MB,400*MB},{400*MB,350*MB}},own=2,starts=true},
-        {name="what those that run have not taken yet is not free",peaks={"a.comp"},known={400*MB},key="a.comp",free=3*GB,running={{2*GB,1*GB}},own=1,starts=false},
-        {name="those that run at their charge took it already",peaks={"a.comp"},known={400*MB},key="a.comp",free=3*GB,running={{2*GB,2*GB}},own=1,starts=true},
-        {name="one never compiled is charged the largest peak known",peaks={"a.comp","b.comp"},known={400*MB,5*GB},key="c.comp",free=6*GB,own=1,starts=false},
-        {name="the largest peak known fits",peaks={"a.comp","b.comp"},known={400*MB,3*GB},key="c.comp",free=6*GB,own=1,starts=true},
-        {name="with nothing known, the largest stages",key="c.comp",free=7*GB,own=1,starts=false},
-        {name="with nothing known, room for the largest stages",key="c.comp",free=SLANGC_PEAK_BYTES+MEMORY_RESERVE,own=1,starts=true},
-        {name="those of another process count, not toward the first",peaks={"a.comp"},known={400*MB},key="a.comp",free=3*GB,running={{3*GB,0}},own=0,starts=true},
+        {name="the first of a generation, with no memory free",charge=GB,free=0,starts=true},
+        {name="one small among many small ones",charge=400*MB,free=10*GB,running={{400*MB,400*MB},{400*MB,350*MB}},own=2,starts=true},
+        {name="what those that run have not taken yet is not free",charge=400*MB,free=3*GB,running={{2*GB,1*GB}},own=1,starts=false},
+        {name="those that run at their charge took it already",charge=400*MB,free=3*GB,running={{2*GB,2*GB}},own=1,starts=true},
+        {name="those of another process count, not toward the first",charge=400*MB,free=3*GB,running={{3*GB,0}},own=0,starts=true},
     }
     for c in cases {
-        peaks:=make(map[string]i64,context.temp_allocator)
-        for key,i in c.peaks {peaks[key]=c.known[i]}
-        testing.expectf(t,admits(c.free,c.running,c.own,charge_of(peaks,c.key))==c.starts,"%s: starts %v",c.name,c.starts)
+        testing.expectf(t,admits(c.free,c.running,c.own,c.charge)==c.starts,"%s: starts %v",c.name,c.starts)
+    }
+}
+
+// A stage compiled before is charged its peak; a new one, the peak of the
+// stage it is a program of or the typical peak, whichever is larger, never the
+// largest peak of some other program.
+@(test)
+a_compilation_is_charged_its_peak_or_a_typical_one :: proc(t:^testing.T) {
+    GB :: i64(1)<<30
+    MB :: i64(1)<<20
+    known:=make(map[string]i64,context.temp_allocator)
+    sizes:=[]i64{300*MB,350*MB,400*MB,450*MB,900*MB,5*GB}
+    for key,i in ([]string{"a.comp","b.comp","c.comp","d.comp","base.frag","huge__Program.comp"}) {known[key]=sizes[i]}
+    typical:=peaks_typical(known)
+    testing.expect_value(t,typical,900*MB)
+    Case :: struct {name,key,stage:string,charge:i64}
+    cases:=[]Case{
+        {"compiled before","a.comp","",300*MB},
+        {"a program compiled before","huge__Program.comp","huge.comp",5*GB},
+        {"new, of a stage larger than typical","base__New.frag","base.frag",900*MB},
+        {"new, of a stage smaller than typical","a__New.comp","a.comp",typical},
+        {"new, of no stage known","new.comp","new.comp",typical},
+    }
+    for c in cases {testing.expectf(t,charge_of(known,typical,c.key,c.stage)==c.charge,"%s: %d",c.name,c.charge)}
+    testing.expect_value(t,charge_of(nil,0,"new.comp"),SLANGC_PEAK_BYTES)
+    testing.expect_value(t,peaks_typical(nil),0)
+}
+
+// The first compilation that waits starts when it fits. One behind it starts
+// first only while the first does not fit and has not waited BACKFILL_WINDOW.
+@(test)
+the_small_compilations_fill_the_room_a_large_one_waits_for :: proc(t:^testing.T) {
+    GB :: i64(1)<<30
+    MB :: i64(1)<<20
+    free:=MEMORY_RESERVE+2*GB
+    running:=[]Admitted{{GB,GB}}
+    Case :: struct {name:string,charge:i64,head:bool,head_charge:i64,head_waited:time.Duration,starts:bool}
+    cases:=[]Case{
+        {"the first, which fits",GB,true,GB,0,true},
+        {"the first, which does not fit",3*GB,true,3*GB,0,false},
+        {"a small one behind a large one that does not fit",400*MB,false,3*GB,time.Second,true},
+        {"a small one behind one that fits waits for it",400*MB,false,GB,time.Second,false},
+        {"behind one that waited long enough, nothing passes",400*MB,false,3*GB,BACKFILL_WINDOW,false},
+        {"one behind that does not fit either",3*GB,false,4*GB,0,false},
+    }
+    for c in cases {
+        testing.expectf(t,admits_turn(free,running,1,c.charge,c.head,c.head_charge,c.head_waited)==c.starts,"%s: starts %v",c.name,c.starts)
     }
 }
 
@@ -492,16 +533,46 @@ the_peak_of_a_compilation_is_recorded_and_read_back :: proc(t:^testing.T) {
     defer base.remove_all(shared)
     runner:Runner
     ledger:=path_join(shared,CACHE_LEDGER,allocator=context.temp_allocator)
-    _,ok:=tool_run(&runner,{slangc,"-version"},context.temp_allocator,{charge=charge_of(peaks_read(shared,context.temp_allocator),"a.comp"),ledger=ledger,record=peak_path(shared,"a.comp",context.temp_allocator)})
-    testing.expect(t,ok)
     peaks:=peaks_read(shared,context.temp_allocator)
-    peak,known:=peaks["a.comp"]
-    testing.expectf(t,known && peak>0,"the peak is kept: %v",peaks)
-    testing.expect_value(t,charge_of(peaks,"a.comp"),peak)
-    testing.expect_value(t,charge_of(peaks,"b.comp"),peak)
+    _,ok:=tool_run(&runner,{slangc,"-version"},context.temp_allocator,{charge=charge_of(peaks.known,peaks.typical,"a.comp"),ledger=ledger,peaks=&peaks,key="a.comp"})
+    testing.expect(t,ok)
+    peaks_write(&peaks,time.now())
+    again:=peaks_read(shared,context.temp_allocator)
+    peak,known:=again.known["a.comp"]
+    testing.expectf(t,known && peak>0,"the peak is kept: %v",again.known)
+    testing.expect_value(t,charge_of(again.known,again.typical,"a.comp"),peak)
+    testing.expect_value(t,charge_of(again.known,again.typical,"b.comp"),peak)
     listed,_:=os.read_entire_file(ledger,context.temp_allocator)
     testing.expectf(t,strings.trim_space(string(listed))=="","a compilation that ended is not in the ledger: %q",string(listed))
     testing.expect_value(t,runner.most,1)
+}
+
+// The index of the peaks keeps what another process wrote since it was read,
+// takes the newer peak of a key and drops what nothing compiled in
+// CACHE_UNUSED_DAYS.
+@(test)
+the_index_of_the_peaks_merges_what_other_generations_wrote :: proc(t:^testing.T) {
+    shared,made:=os.make_directory_temp("","mirai-peaks-*",context.temp_allocator)
+    if !testing.expect(t,made==nil) {return}
+    defer base.remove_all(shared)
+    now:=time.now()
+    today:=time.time_to_unix(now)/(24*60*60)
+    path:=path_join(shared,CACHE_PEAKS,allocator=context.temp_allocator)
+    old:=fmt.tprintf("100 %d old.comp\n200 %d mine.comp\n",today-CACHE_UNUSED_DAYS-1,today-1)
+    testing.expect(t,write_file_atomic(path,transmute([]u8)old))
+    peaks:=peaks_read(shared,context.temp_allocator)
+    testing.expect_value(t,len(peaks.known),2)
+    other:=fmt.tprintf("%s300 %d with space.frag\nnot a line\n",old,today)
+    testing.expect(t,write_file_atomic(path,transmute([]u8)other))
+    peaks_note(&peaks,"mine.comp",250)
+    peaks_note(&peaks,"new.comp",400)
+    peaks_write(&peaks,now)
+    again:=peaks_read(shared,context.temp_allocator)
+    testing.expect_value(t,len(again.known),3)
+    testing.expect_value(t,again.known["mine.comp"],250)
+    testing.expect_value(t,again.known["new.comp"],400)
+    testing.expect_value(t,again.known["with space.frag"],300)
+    testing.expect(t,"old.comp" not_in again.known,"what nothing compiled in CACHE_UNUSED_DAYS goes")
 }
 
 @(test)

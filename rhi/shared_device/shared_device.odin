@@ -107,6 +107,7 @@ make_shared :: proc(i: int) {
 	if shared.devices[i] != nil || shared.refused[i] != "" {return}
 	context.allocator = runtime.heap_allocator()
 	store := pipeline_store_path(os.get_env(project.PIPELINES_PATH_ENV, context.temp_allocator), os.args[0] if len(os.args) > 0 else "", i == 1, context.temp_allocator)
+	if store != "" {_ = os.make_directory_all(os.dir(store))}
 	d, refusal := rhi.device_create({app_name = "mirai GPU tests", validation = true, allow_hardware_ray_tracing = i == 1, on_message = count_message, message_user = &shared.errors, allocator = context.allocator, pipeline_cache_path = store})
 	shared.devices[i] = d
 	if d == nil {shared.refused[i] = strings.clone(refusal != "" ? refusal : "no device")}
@@ -115,13 +116,28 @@ make_shared :: proc(i: int) {
 // Where the devices of GPU tests keep the pipelines they compiled, as an
 // editor keeps its own: a run compiles only what changed, whatever the cache
 // of the driver still holds. named is the store project.PIPELINES_PATH_ENV
-// names, which `mirai test` sets for every test executable and the
-// applications the tests create take too (host.app_create); without it, the
-// store is beside the executable. A device without hardware ray tracing
-// keeps its own, "-software" before the extension. "" without either.
+// names, which `mirai test` sets to the shared tests cache of the repository
+// (`<main>/.mirai/cache/tests/gpu-test-pipelines.bin`) for every test
+// executable and the applications the tests create (host.app_create); without
+// it, an executable inside a checkout uses that same shared cache, and one
+// outside any checkout keeps the store beside the executable. A device without
+// hardware ray tracing keeps its own, "-software" before the extension. ""
+// without either.
 pipeline_store_path :: proc(named, executable: string, hardware_rt: bool, allocator := context.allocator) -> string {
 	path := named
-	if path == "" && executable != "" {path = fmt.tprintf("%s/%s", os.dir(executable), project.TEST_PIPELINES_FILE)}
+	if path == "" && executable != "" {
+		dir := os.dir(executable)
+		folder := project.path_absolute(dir, context.temp_allocator)
+		for at := folder; at != ""; at = os.dir(at) {
+			if os.exists(project.path(at, ".git", allocator = context.temp_allocator)) {
+				shared := project.shared_root(at, context.temp_allocator)
+				path = project.path(shared, project.FOLDER_NAMES[.Generated], project.CACHE_FOLDER, "tests", project.TEST_PIPELINES_FILE, allocator = context.temp_allocator)
+				break
+			}
+			if os.dir(at) == at {break}
+		}
+		if path == "" {path = fmt.tprintf("%s/%s", dir, project.TEST_PIPELINES_FILE)}
+	}
 	if path == "" || hardware_rt {return strings.clone(path, allocator)}
 	extension := filepath.ext(path)
 	return strings.concatenate({path[:len(path) - len(extension)], "-software", extension}, allocator)

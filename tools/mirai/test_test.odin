@@ -242,44 +242,20 @@ a_package_is_found_relative_to_the_working_folder :: proc(t:^testing.T) {
     testing.expect_value(t,package_folder("/nowhere",os.base(folder)),folder)
 }
 
-// A failure is known or load-dependent by the table it is listed in, by its
-// package and its name; any other is new, also one of another package or
-// listed under no table of failures.
+// Every worktree of a repository shares one GPU test pipeline store under the
+// main checkout's cache folder.
 @(test)
-a_failure_is_known_by_the_table_that_lists_it :: proc(t:^testing.T) {
-    text:=`# Known failures
-
-| Package | Test | Why |
-| --- | --- | --- |
-| ` + "`net`" + ` | ` + "`above_any_table`" + ` | not under a table of failures |
-
-## Fail on the base
-
-| Package | Test | Why |
-| --- | --- | --- |
-| ` + "`net`" + ` | ` + "`a_long_one`" + ` | too slow |
-
-## Load-dependent
-
-| Package | Test | Depends on |
-| --- | --- | --- |
-| ` + "`render`" + ` | ` + "`a_timed_one`" + ` | GPU time |
-
-## Other
-
-| ` + "`net`" + ` | ` + "`after_the_tables`" + ` | |
-`
-    Case :: struct {pkg,test:string,kind:Failure_Kind}
-    cases:=[]Case{
-        {"net","a_long_one",.Known},
-        {"render","a_timed_one",.Load},
-        {"render","a_long_one",.New},
-        {"net","a_long",.New},
-        {"net","above_any_table",.New},
-        {"net","after_the_tables",.New},
-    }
-    for c in cases {testing.expectf(t,failure_kind(text,c.pkg,c.test)==c.kind,"%s %s: %v",c.pkg,c.test,failure_kind(text,c.pkg,c.test))}
-    // Tests run in the engine root, where the file of the engine is.
-    data,error:=os.read_entire_file(KNOWN_FAILURES,context.temp_allocator)
-    testing.expect(t,error==nil && failure_kind(string(data),"net","a_long_acknowledgement_never_overflows_a_datagram")==.Known)
+gpu_tests_share_one_pipeline_store_across_worktrees :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"test-pipelines")
+    if folder=="" {return}
+    main:=project.path(folder,"main")
+    tree:=project.path(main,".git","worktrees","side")
+    side:=project.path(folder,"side")
+    testing.expect(t,base.make_directory_all(tree)==nil && base.make_directory_all(side)==nil)
+    testing.expect(t,os.write_entire_file(project.path(tree,"commondir"),"../..\n")==nil)
+    testing.expect(t,os.write_entire_file(project.path(side,".git"),fmt.tprintf("gitdir: %s\n",tree))==nil)
+    expected:=project.path(main,".mirai","cache","tests",project.TEST_PIPELINES_FILE)
+    testing.expect_value(t,test_pipelines_path(main),expected)
+    testing.expect_value(t,test_pipelines_path(side),expected)
 }

@@ -88,3 +88,30 @@ rhi_devices_of_gpu_tests_read_back_what_the_shared_one_compiled :: proc(t: ^test
 	rhi.pipeline_destroy(d, read)
 	testing.expectf(t, len(d.pipelines_kept.entries) == kept, "the pipeline is found in the store, not compiled into it: %d entries, %d before", len(d.pipelines_kept.entries), kept)
 }
+
+// Pipelines made from the same SPIR-V share its shader module while one of
+// them lives; the last that goes destroys it.
+@(test)
+rhi_pipelines_share_the_modules_of_their_shaders :: proc(t: ^testing.T) {
+	d := shared_device.create_or_skip(t, {on_message = rhi.message_print, app_name = "mirai pipeline store test", validation = true, upload_bytes_per_frame = 1 << 20})
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	desc := rhi.Graphics_Pipeline_Desc{
+		vertex = rhi.test_shader("triangle.vert"), fragment = rhi.test_shader("triangle.frag"),
+		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "triangle",
+	}
+	first := rhi.pipeline_create_graphics(d, desc)
+	desc.color_formats[0] = .RGBA16_Float
+	second := rhi.pipeline_create_graphics(d, desc)
+	fills: [2]rhi.Pipeline
+	for &fill in fills {fill = rhi.pipeline_create_compute(d, {shader = rhi.test_shader("fill.comp"), name = "fill"})}
+	if !testing.expect(t, first != 0 && second != 0 && fills[0] != 0 && fills[1] != 0, rhi.device_error(d)) {return}
+	testing.expectf(t, d.modules.count == 3, "four pipelines of three shaders make three modules: %d", d.modules.count)
+	rhi.pipeline_destroy(d, first)
+	rhi.pipeline_destroy(d, fills[0])
+	testing.expectf(t, d.modules.count == 3, "a module stays while a pipeline holds it: %d", d.modules.count)
+	rhi.pipeline_destroy(d, second)
+	testing.expectf(t, d.modules.count == 1, "the modules of the last graphics pipeline go with it: %d", d.modules.count)
+	rhi.pipeline_destroy(d, fills[1])
+	testing.expect_value(t, d.modules.count, 0)
+}

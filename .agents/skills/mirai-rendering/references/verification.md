@@ -238,12 +238,16 @@ While working, `--views` and `--quality`.
   console ends with a summary of the regressions, with the GPU pass that changed most, and of the
   views not measured or not compared. `mirai render compare <base.json> <report.json>` gives the
   verdicts between two reports.
-- **While working**: `--views a,b` and `--sizes WxH,...` bound the run, `--quality` leaves the
-  cost out and `--rerun <report.json>` measures again only what that report marked. The check that
-  accepts a change is the full one, once, at the end; its table goes to the final report of the
-  task. A cost regression is diagnosed with `--rerun` or `profile.compare` in the session, not
-  with another full check, and a plugin that the demo does not use is validated with its capture
-  and `--reference`, without a render check.
+- **Fast mode** (`--fast`): caps the plan to `RENDER_FAST_WARMUP` (90), `RENDER_FAST_FRAMES`
+  (60), `RENDER_FAST_INTERVAL` (30) and `RENDER_FAST_CAPTURES` (2) frames per view (~4.5x fewer
+  frames across all views, with its own saved-base keys). Use for quick batch integration checks;
+  release and multi-branch close run the full default plan.
+- **While working**: `--fast`, `--views a,b` and `--sizes WxH,...` bound the run, `--quality` leaves
+  the cost out and `--rerun <report.json>` measures again only what that report marked. The check
+  that accepts a change is the full one, once, at integration/close; its table goes to the final
+  report of the task. A cost regression is diagnosed with `--rerun` or `profile.compare` in the
+  session, not with another full check, and a plugin that the demo does not use is validated with
+  its capture and `--reference`, without a render check.
 - Focal tests of the tool: `mirai test tools/mirai` with
   `render_judge_finds_the_regressions_of_head_against_base`,
   `render_judge_holds_the_art_direction_of_a_view`,

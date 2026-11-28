@@ -585,7 +585,7 @@ readable :: proc(name:string,allocator:=context.temp_allocator) -> string {
         end:=start
         for end<len(name) && name[end]!='_' {end+=1}
         word:=name[start:end]
-        // A word written in capitals, or one of the abbreviations, keeps them: ACES 2, UI, FPS.
+        // A word written in capitals, or one of the abbreviations, keeps them: TAA, UI, FPS.
         capitals:=len(word)>1
         for c in transmute([]u8)word {capitals&&=!(c>='a' && c<='z')}
         for known in READABLE_ABBREVIATIONS {capitals||=strings.equal_fold(word,known)}

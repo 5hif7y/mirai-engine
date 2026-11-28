@@ -477,3 +477,54 @@ the_font_atlas_takes_the_texels_that_changed_with_the_next_frame :: proc(t:^test
     testing.expect(t,renderer_set_font(r,bigger,64,32),r.error)
     testing.expect(t,r.font!=texture && r.font_pending==rhi.Texture_Region{})
 }
+
+// A renderer of UI alone (Renderer_Desc.ui_only) makes the pipelines of the
+// screen UI and present and nothing of the scene: no rays tested, no tables of
+// the lighting, no targets of the scene, no features. Every frame it draws is
+// screen UI, whatever the frame asks.
+@(test)
+ui_only_renderer_makes_only_the_ui_pipelines_and_draws_the_screen :: proc(t:^testing.T) {
+    f:Overlay_Fixture
+    mem.tracking_allocator_init(&f.tracking,context.allocator)
+    if !fixture_init(t,&f,64,48,hardware_rt=false,desc={allocator=mem.tracking_allocator(&f.tracking),ui_only=true}) {
+        mem.tracking_allocator_destroy(&f.tracking)
+        return
+    }
+    defer overlay_fixture_destroy(t,&f)
+    r:=f.renderer
+    made :: proc(r:^Renderer) -> (count:int,outside:int) {
+        for p,id in r.pipelines {
+            if p==0 {continue}
+            count+=1
+            if !pipeline_ui(id) && id!=.Blit {outside+=1}
+        }
+        for v in r.variants[:r.variant_count] {if v.pipeline!=0 {count+=1;outside+=1}}
+        for g in r.program_graphics {if g.pipeline!=0 {count+=1;outside+=1}}
+        return
+    }
+    started,outside:=made(r)
+    testing.expectf(t,started<=4 && outside==0,"%d pipelines at start, %d not of the UI",started,outside)
+    testing.expect_value(t,renderer_pipelines_started(r),started)
+    testing.expect(t,!r.hardware_rt && !r.hardware_rt_verified,"no rays")
+    testing.expect(t,r.dfg==0,"no specular table")
+    testing.expect(t,r.main.targets.taa[0]==0 && r.main.targets.depth==0,"no targets of the scene")
+    testing.expect(t,!renderer_feature(r,.Previews),"no features")
+    red,green:=[4]u8{255,0,0,255},[4]u8{0,255,0,255}
+    back:=quad(0,0,64,48,{1,0,0,1})
+    front:=quad(16,8,16,16,{0,1,0,1})
+    // A frame that does not say it is UI alone draws as one.
+    pixels:=captured(t,&f,{camera=EMPTY_CAMERA,ui={{vertices=back[:]},{vertices=front[:]}}})
+    defer delete(pixels)
+    testing.expect_value(t,at(pixels,64,2,2),red)
+    testing.expect_value(t,at(pixels,64,20,12),green)
+    testing.expect(t,r.main.targets.taa[0]==0 && r.main.targets.depth==0,"no targets of the scene after a frame")
+    drawn,beyond:=made(r)
+    testing.expectf(t,drawn<=5 && beyond==0,"%d pipelines after a frame, %d not of the UI",drawn,beyond)
+    // Settings change without a tracer to settle.
+    settings:=r.settings
+    settings.resolution=24
+    testing.expect(t,renderer_apply_settings(r,settings),r.error)
+    resized:=captured(t,&f,{ui_only=true,ui={{vertices=back[:]}}},frames=1)
+    defer delete(resized)
+    testing.expect_value(t,at(resized,64,20,12),red)
+}

@@ -26,6 +26,7 @@ shader_code_destroy :: proc(c:rhi.Shader_Code,allocator:runtime.Allocator) {
     for constant in c.constants {delete(constant,allocator)}
     delete(c.constants,allocator)
     delete(rhi.shader_code_bytes(c),allocator);delete(rhi.shader_code_entry(c),allocator)
+    when rhi.SHADER_FORMAT==.Msl {delete(c.metallib,allocator)}
 }
 shader_assets_destroy :: proc(assets:^Shader_Assets) {
     if assets.owned {
@@ -216,6 +217,12 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
                 if no_entry!=nil {error=fmt.tprintf("out of memory for the entry point of shader %s",code.name);break}
                 rhi.shader_code_set(code,data,entry)
                 if entry=="" {error="shader has no Metal entry point";break}
+            }
+            // The library compiled ahead beside the MSL, when the generation has one:
+            // the device loads it instead of compiling the MSL.
+            when rhi.SHADER_FORMAT==.Msl {
+                metallib:=fmt.tprintf("%s.metallib",file[:len(file)-len(filepath.ext(file))])
+                if bytes,missing:=os.read_entire_file(metallib,allocator);missing==nil {code.metallib=bytes}
             }
         }
         for n,i in item.group {

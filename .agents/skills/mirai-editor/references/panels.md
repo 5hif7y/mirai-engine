@@ -134,10 +134,12 @@ emitter section:
 
 `editor/projects.odin`. Machine recent list (`projects.mirai` / `project.Recent_Projects`). Dialog
 in open project; full window in `--launcher` (`mirai edit` without project, unless "Open last
-project"). Opening builds editor lib, packages and shaders on a background thread (cancellable) and
-hands off (`--from-launcher` returns to launcher if shader compile is cancelled). New project copies
-a template (`build.project_create`) and writes/installs chosen engine, catalog or git plugins. Rows
-show manifest `thumbnail`, captured scene preview, or initial (`--headless` skips recent list).
+project"), whose renderer draws UI alone (`App_Desc.render_ui_only`) with no scene opened and whose
+project shaders `mirai edit` does not generate. Opening builds editor lib, packages and shaders on a
+background thread (cancellable) and hands off (`--from-launcher` returns to launcher if shader
+compile is cancelled). New project copies a template (`build.project_create`) and writes/installs
+chosen engine, catalog or git plugins. Rows show manifest `thumbnail`, captured scene preview, or
+initial (`--headless` skips recent list).
 
 ## Content browser
 

@@ -39,7 +39,7 @@ servers).
 - **Input & capture:** `app_input_add`; `app_capture`/`app_capture_pixels`; async PNG via
   `app_png_write_start`/`poll`/`wait`; offscreen `app_capture_world`/`app_world_draw`
   ([rendering](../../mirai-rendering/references/views.md#frame-and-views)). User folder holds
-  saves and pipeline cache
+  saves and, in a shipped game, the pipeline cache
   ([project](../../mirai-projects/references/projects.md#the-project-package)).
 
 ```odin

@@ -44,14 +44,13 @@ Render units:
 
 `Camera.exposure` (`render.Exposure`; in the world, the `Exposure` component of the camera)
 decides how much the light of the view is worth on the display. With an EV100 exposure, the
-luminance that a reflected-light meter calls average gives the mid gray, 0.18, raised by the bias
-of the display transform (`exposure_of_ev100`).
+luminance that a reflected-light meter calls average gives the mid gray, 0.18, raised by the
+exposure bias (`exposure_of_ev100`).
 
-- **Bias.** Every view is exposed `display_exposure_bias` EV above what its meter or its camera
-  gives, by the display transform. Under ACES 2.0 it is `EXPOSURE_BIAS`, as Unreal's default
-  exposure bias: ACES 2.0 shows the meter's mid gray dim on an SDR display. Another transform
-  calibrates to show that gray with the same light, so choosing one changes the color of a scene
-  and not how bright it is. `ev100` and `compensation` do not include it.
+- **Bias.** Every view is exposed `EXPOSURE_BIAS` EV above what its meter or its camera gives:
+  the one with which PBR Neutral, less its offset (`DISPLAY_NEUTRAL_OFFSET`), shows the meter's
+  card as `DISPLAY_GRAY`, the gray the brightness of scenes is calibrated to. `ev100` and
+  `compensation` do not include it; shaders read it as the generated `EXPOSURE_BIAS`.
 
 - **Manual.** `ev100` of the camera; the component computes it from `aperture`, `shutter` and
   `iso` (`ev100_of`).
@@ -98,7 +97,7 @@ of the display transform (`exposure_of_ev100`).
      the main view (`scene_set_exposure`). With none, `EXPOSURE_DEFAULT`.
 - **Tint.** `View_Exposure.tint` multiplies the image in the tonemap (`Gpu_Frame.tint`), after
   exposing it: it does not change what the meter measures.
-- **Agreed tolerance.** The ACES 2.0 calibration is not touched: the brightness of a scene is
+- **Agreed tolerance.** The calibration of the bias is not touched: the brightness of a scene is
   decided by its exposure. A view of the demo or the template stays within half a step of the mean
   luminance its art direction gives it; if the meter moves it further away, it is corrected with
   the compensation of its scene (its `View_Volume` without bounds), never in its camera: the
@@ -149,38 +148,23 @@ glTF.
   with the exposure.
 
 Tests: `render/units_test.odin`. Those that read images use `UNIT_EXPOSURE` (one render unit is
-one scene-linear unit) or `TUNED_EXPOSURE`, with which the light limits were set.
+`2^(EXPOSURE_BIAS - 1)` scene-linear units) or `TUNED_EXPOSURE`, with which the light limits were
+set.
 
 ## Display transform
 
 The tonemap takes the exposed image (scene-linear Rec.709) to the display with `display_encode`
 and then the dither. The debug views show sRGB in [0, 1].
 
-- **Choice.** `Display_Transform_Settings.transform` (`render` library), a setting of the project
-  (`settings.set`, `settings.mirai`), never of the machine. The world step
-  `display_transform_apply` brings the renderer to it when it changes.
-- **Neutral** (default): Khronos PBR Neutral (`pbr_neutral`), which leaves the colors of a material
-  as authored up to their highlights: what most games want. The pass computes it
-  (`FRAME_FLAG_NEUTRAL`): its curve bends over the gray axis, and a LUT shows that in rings.
-- **ACES_2**: the ACES 2.0 Output Transform (`aces.slang`, adapted from OpenColorIO:
-  [license](../../../../THIRD_PARTY_NOTICES.md#adapted-code)) for a `Display_Desc` (`DISPLAY_SDR`:
-  Rec.709, D65, 100 nits, sRGB): tone scale on the J of its CAM16 model, with the mid gray at 10
-  nits, and chroma and gamut compression that preserves hue. A gray stays gray and a very bright
-  color goes toward white: for filmic images and strong emissive light.
-- **Baking.** `display_build` bakes ACES 2.0 on the GPU (`display_tables.comp`, `display_lut.comp`)
-  into `Renderer.display_lut` once, when the renderer starts; the tonemap and the UI particles
-  read it when the project chooses ACES 2.0. Its axes are log2 around the mid gray
-  (`display_shaper`); outside its range it is clipped.
+- **Khronos PBR Neutral** (`pbr_neutral` of `display.slang`), the one transform: it leaves the
+  colors of a material as authored up to their highlights, which roll off toward white. Each pass
+  that encodes computes it: its curve bends over the gray axis, and a LUT would show that in rings.
 - **Grading.** The built-in PostProcess program `ColorGrade` (`shaders/materials/color_grade.slang`)
   in a layer of a `View_Volume`: tint, saturation, contrast around middle gray and gamma, for the
   image and for its shadows, midtones and highlights. Without the layer nothing runs.
-- **HDR.** The swapchain is SDR sRGB; PQ or scRGB are pending (issue #53). Another display is
-  another `Display_Desc` and another bake.
-- **Previews.** Thumbnails, document previews, their background and the UI studio do not go
-  through the LUT: they use Khronos PBR Neutral (`preview_encode`), which leaves the base color
-  as it is up to its highlights; ACES desaturates and darkens an isolated asset on a neutral
-  background. The studio exposes by its main light (`STUDIO_EXPOSURE`); a preview with sun and
-  sky, like its frame ([previews](materials.md#material-previews-and-thumbnails)).
+- **HDR.** The swapchain is SDR sRGB; PQ or scRGB are pending (issue #53).
+- **Previews.** Thumbnails, document previews, their background and the UI studio encode the same
+  way. The studio exposes by its main light (`STUDIO_EXPOSURE`); a preview with sun and sky, like
+  its frame ([previews](materials.md#material-previews-and-thumbnails)).
 
-Tests: `render/display_test.odin`, `render/display_calibration_test.odin` and
-`engine/render/display_transform_test.odin`.
+Tests: `render/display_test.odin` and `render/display_calibration_test.odin`.

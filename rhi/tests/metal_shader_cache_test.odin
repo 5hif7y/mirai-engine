@@ -1,7 +1,9 @@
 #+build darwin
 package rhi_tests
 
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 
@@ -52,5 +54,36 @@ rhi_metal_shader_functions_share_ownership_and_release_after_failed_pipeline :: 
     testing.expect_value(t,after.pipelines_made-before.pipelines_made,4)
     testing.expect(t,after.pipeline_ns>before.pipeline_ns && after.pipeline_longest_ns>0)
     testing.expect_value(t,after.pipeline_store,rhi.Pipeline_Store_State.None)
+    testing.expect_value(t,rhi.device_validation_errors(device),0)
+}
+
+// Pipelines made on several threads at the same time from the same code
+// compile it once: each shader has one entry, used by every pipeline.
+@(test)
+rhi_metal_shader_compiles_once_for_pipelines_made_at_the_same_time :: proc(t:^testing.T) {
+    shared_device.hold(t)
+    device,error:=rhi.device_create({on_message = rhi.message_print, app_name="shader dedup test",validation=true})
+    testing.expect(t,device!=nil,error);if device==nil {return}
+    defer rhi.device_destroy(device)
+    THREADS :: 8
+    Maker :: struct {device:^rhi.Device,start:^sync.Barrier,format:rhi.Format,pipeline:rhi.Pipeline}
+    start:sync.Barrier
+    sync.barrier_init(&start,THREADS)
+    formats:=[THREADS]rhi.Format{.RGBA8_Unorm,.RGBA16_Float,.BGRA8_Unorm,.RGBA32_Float,.RG16_Float,.R32_Float,.RGBA8_Srgb,.R16_Float}
+    makers:[THREADS]Maker
+    threads:[THREADS]^thread.Thread
+    for &maker,i in makers {
+        maker={device=device,start=&start,format=formats[i]}
+        threads[i]=thread.create_and_start_with_poly_data(&maker,proc(m:^Maker) {
+            sync.barrier_wait(m.start)
+            m.pipeline=rhi.pipeline_create_graphics(m.device,{vertex=rhi.test_shader("triangle.vert"),fragment=rhi.test_shader("triangle.frag"),color_formats={0=m.format},color_count=1})
+        })
+    }
+    for worker in threads {thread.join(worker);thread.destroy(worker)}
+    for maker in makers {testing.expect(t,maker.pipeline!=0,rhi.device_error(device))}
+    testing.expect_value(t,device.shaders.count,2)
+    for shader,i in device.shaders.items {if device.shaders.alive[i] {testing.expect_value(t,shader.users,u32(THREADS))}}
+    for maker in makers {if maker.pipeline!=0 {rhi.pipeline_destroy(device,maker.pipeline)}}
+    testing.expect_value(t,device.shaders.count,0)
     testing.expect_value(t,rhi.device_validation_errors(device),0)
 }

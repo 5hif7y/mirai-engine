@@ -2,7 +2,9 @@ package rhi
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "mirai:std/base"
 
@@ -63,7 +65,7 @@ pipeline_store_keeps_the_pipelines_of_its_runs_within_its_limit :: proc(t: ^test
 	folder := base.test_folder(t, "pipeline-store")
 	if folder == "" {return}
 	path := fmt.tprintf("%s/pipelines.bin", folder)
-	limit := 48 + 5 * (24 + 1000 + 16 + 4)
+	limit := 48 + 5 * (24 + 1000 + 20 + 4)
 	first := test_run(path, {1, 2, 3}, limit = limit)
 	testing.expect_value(t, len(first), 0)
 	again := test_run(path, {1, 2, 3}, limit = limit)
@@ -94,25 +96,127 @@ pipeline_store_keeps_what_blobs_share_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(test_run(path, keys[:], size = own, shared = shared)), len(keys))
 }
 
-// The pipelines of shaders that changed are never asked for again: they leave
-// after PIPELINE_STORE_RUNS runs, and those of another device or driver at once.
+// Every project and run that names the file shares it: a write keeps the
+// pipelines used last while they fit, however many runs ago that was, so those
+// of shaders that changed and of projects no longer played leave by bytes;
+// those of another device or driver leave at once.
 @(test)
-pipeline_store_drops_what_runs_no_longer_use :: proc(t: ^testing.T) {
+pipeline_store_keeps_the_pipelines_used_last_within_its_bytes :: proc(t: ^testing.T) {
 	folder := base.test_folder(t, "pipeline-store")
 	if folder == "" {return}
 	path := fmt.tprintf("%s/pipelines.bin", folder)
 	testing.expect_value(t, test_state(path), Pipeline_Store_State.Missing)
-	test_run(path, {1, 2})
-	for _ in 0 ..< PIPELINE_STORE_RUNS {test_run(path, {1})}
-	last := test_run(path, {1, 2})
-	testing.expect(t, test_has(last[:], 1), "a key every run uses stays")
-	testing.expect(t, !test_has(last[:], 2), "a key no run used for PIPELINE_STORE_RUNS runs left")
+	limit := 48 + 4 * (24 + 1000 + 20 + 4)
+	test_run(path, {1, 2}, limit = limit)
+	for _ in 0 ..< 12 {test_run(path, {1}, limit = limit)}
+	testing.expect_value(t, len(test_run(path, {1, 2}, limit = limit)), 2)
+	test_run(path, {3, 4}, limit = limit) // another project
+	testing.expect_value(t, len(test_run(path, {1, 2}, limit = limit)), 2)
+	test_run(path, {3, 4}, limit = limit)
+	test_run(path, {5, 6}, limit = limit)
+	testing.expect_value(t, len(test_run(path, {3, 4}, limit = limit)), 2)
+	testing.expect_value(t, len(test_run(path, {1, 2}, limit = limit)), 0)
 	other := TEST_DEVICE
 	other.driver += 1
 	testing.expect_value(t, test_state(path), Pipeline_Store_State.Read)
 	testing.expect_value(t, test_state(path, other), Pipeline_Store_State.Other_Device)
 	testing.expect_value(t, len(test_run(path, {1}, device = other)), 0)
 	testing.expect_value(t, len(test_run(path, {1})), 0)
+}
+
+// A file a store with a larger limit wrote is read whole, not replaced, and
+// the next write cuts it to the pipelines used last.
+@(test)
+pipeline_store_cuts_a_file_past_its_limit :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	limit := 48 + 3 * (24 + 1000 + 20 + 4)
+	test_run(path, {1, 2, 3, 4, 5, 6})
+	test_run(path, {6, 5})
+	testing.expect_value(t, len(test_run(path, {6, 5}, limit = limit)), 2)
+	info, error := os.stat(path, context.temp_allocator)
+	testing.expectf(t, error == nil && info.size <= i64(limit), "the file is cut to the limit: %d bytes for %d", info.size, limit)
+	testing.expect_value(t, len(test_run(path, {6, 5, 4, 3, 2, 1})), 3)
+}
+
+// A chunk of the file is checked when a pipeline first takes it, never when
+// the file is read: a pipeline with a chunk that changed compiles again, the
+// others are read, and the next write leaves the file whole again.
+@(test)
+pipeline_store_checks_the_chunks_of_a_pipeline_when_it_is_taken :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	test_run(path, {1, 2}, size = 64)
+	data, read_error := os.read_entire_file(path, context.temp_allocator)
+	if !testing.expect(t, read_error == nil && len(data) > 48 + 24) {return}
+	data[48 + 24] ~= 1 // the first chunk: that of the pipeline used last, 2
+	testing.expect_value(t, os.write_entire_file(path, data), nil)
+	{
+		s: Pipeline_Store
+		pipeline_store_init(&s, TEST_DEVICE)
+		defer pipeline_store_destroy(&s)
+		testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
+		for c in s.chunks {testing.expect(t, !c.verified, "reading the file hashes none of its chunks")}
+		// A blob put with the bytes the changed chunk should hold does not take it.
+		expected := test_blob(2, 64, nil, context.temp_allocator)
+		pipeline_store_put(&s, 7, expected)
+		blob := pipeline_store_find(&s, 7)
+		testing.expect(t, string(blob) == string(expected), "a blob with the id of a changed chunk keeps its own bytes")
+		delete(blob)
+		testing.expect(t, pipeline_store_find(&s, 2) == nil, "the pipeline of the changed chunk is not read")
+		testing.expect_value(t, len(s.entries), 2)
+	}
+	found := test_run(path, {1, 2}, size = 64)
+	testing.expect(t, len(found) == 1 && found[0] == 1, "the other pipeline is read")
+	testing.expect_value(t, len(test_run(path, {1, 2}, size = 64)), 2)
+}
+
+// Writes copy the chunks outside the lock while other threads put and replace
+// pipelines, which releases chunks: every pipeline the file holds reads back
+// as it was put.
+@(test)
+pipeline_store_is_written_while_threads_put :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	s: Pipeline_Store
+	pipeline_store_init(&s, TEST_DEVICE, 4 << 20)
+	defer pipeline_store_destroy(&s)
+	Worker :: struct {s: ^Pipeline_Store, first: u64, stop: bool}
+	workers: [3]Worker
+	threads: [3]^thread.Thread
+	for &w, i in workers {
+		w = {s = &s, first = u64(i) * 100}
+		threads[i] = thread.create_and_start_with_data(&w, proc(data: rawptr) {
+			w := (^Worker)(data)
+			for round := u64(0); !sync.atomic_load(&w.stop); round += 1 {
+				key := w.first + round % 40
+				pipeline_store_put(w.s, key, test_blob(key, 9000, nil, context.temp_allocator))
+				delete(pipeline_store_find(w.s, w.first + (round * 7) % 40))
+				free_all(context.temp_allocator)
+			}
+		})
+	}
+	for _ in 0 ..< 6 {pipeline_store_save(&s, path)}
+	for &w, i in workers {
+		sync.atomic_store(&w.stop, true)
+		thread.join(threads[i])
+		thread.destroy(threads[i])
+	}
+	read: Pipeline_Store
+	pipeline_store_init(&read, TEST_DEVICE)
+	defer pipeline_store_destroy(&read)
+	if !testing.expect_value(t, pipeline_store_load(&read, path), Pipeline_Store_State.Read) {return}
+	keys := make([dynamic]u64, context.temp_allocator)
+	for e in read.entries {append(&keys, e.key)}
+	testing.expect(t, len(keys) > 0)
+	for key in keys {
+		blob := pipeline_store_find(&read, key)
+		testing.expectf(t, string(blob) == string(test_blob(key, 9000, nil, context.temp_allocator)), "pipeline %d reads back as it was put", key)
+		delete(blob)
+	}
 }
 
 @(test)
@@ -131,10 +235,6 @@ pipeline_store_replaces_a_file_it_cannot_read :: proc(t: ^testing.T) {
 	copy(flipped, valid)
 	flipped[len(flipped) - 1] ~= 0xff
 	append(&cases, Case{"the last chunk index changed", flipped})
-	chunk := make([]u8, len(valid), context.temp_allocator)
-	copy(chunk, valid)
-	chunk[48 + 24] ~= 1
-	append(&cases, Case{"a byte of a chunk changed", chunk})
 	huge := make([]u8, len(valid), context.temp_allocator)
 	copy(huge, valid)
 	store_write_u32(huge, 24, max(u32))
@@ -209,7 +309,7 @@ pipeline_store_is_written_as_its_compiling_adds_up_with_what_others_wrote :: pro
 	put(&theirs, 11, 0)
 	testing.expect(t, put(&theirs, 12, time.Hour) && pipeline_store_save(&theirs, path))
 	testing.expect_value(t, read(path, {1, 2, 10, 11, 12}), 5)
-	garbage := [?]u8{0x4d, 0x49, 0x50, 0x53, 2, 0, 0, 0, 1}
+	garbage := [?]u8{0x4d, 0x49, 0x50, 0x53, 3, 0, 0, 0, 1}
 	testing.expect_value(t, os.write_entire_file(path, garbage[:]), nil)
 	put(&ours, 3, 0)
 	testing.expect(t, put(&ours, 4, time.Hour) && pipeline_store_save(&ours, path), "a file it cannot read is replaced")

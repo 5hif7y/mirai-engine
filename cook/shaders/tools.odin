@@ -13,10 +13,10 @@ import "mirai:std/base"
 import "mirai:std/subprocess"
 import "mirai:project"
 
-Tool :: enum {Slangc,Spirv_Val,Spirv_Opt,Spirv_Cross}
+Tool :: enum {Slangc,Spirv_Val,Spirv_Cross}
 
 @(private)
-TOOL_NAMES :: [Tool]string{.Slangc="slangc",.Spirv_Val="spirv-val",.Spirv_Opt="spirv-opt",.Spirv_Cross="spirv-cross"}
+TOOL_NAMES :: [Tool]string{.Slangc="slangc",.Spirv_Val="spirv-val",.Spirv_Cross="spirv-cross"}
 
 // The tool the environment names (MIRAI_SLANGC or MIRAI_SLANG, for the
 // compiler), then the one installed under the deps of root
@@ -69,10 +69,10 @@ tool_find :: proc(root:string,tool:Tool,allocator:=context.allocator) -> (path:s
 @(private)
 RUNNER_CAPACITY :: 64
 
-// What a compilation is charged when nothing is known of any: the peak of
-// the largest stages.
+// What a compilation is charged when nothing is known of any: about the peak
+// of the largest stages of the engine.
 @(private)
-SLANGC_PEAK_BYTES :: i64(6) << 30
+SLANGC_PEAK_BYTES :: i64(1) << 30
 
 // The memory compilations leave free for everything else.
 @(private)
@@ -82,6 +82,12 @@ MEMORY_RESERVE :: i64(2) << 30
 @(private)
 ROOM_POLL :: 100*time.Millisecond
 
+// How long the compilations that wait behind the first one may start before
+// it while it does not fit and they do (admits_turn). Past that, nothing
+// passes it: what runs ends and leaves it the room.
+@(private)
+BACKFILL_WINDOW :: 20*time.Second
+
 // What a tool run takes of memory. One with a charge starts only when the
 // machine has room for it (admits), looked at in the ledger, which lists the
 // compilations of every process: generations run at once in several.
@@ -89,7 +95,8 @@ ROOM_POLL :: 100*time.Millisecond
 Memory :: struct {
     charge:i64,    // the most it is expected to hold at once; 0 starts at once
     ledger:string, // the file of the compilations that run (CACHE_LEDGER); "" counts those of the runner
-    record:string, // where its peak is kept once it succeeds (CACHE_PEAKS); "" keeps none
+    peaks: ^Peaks, // where its peak is kept once it succeeds, by key; nil keeps none
+    key:   string,
     turn:  int,    // of those of the runner that wait for room, the lowest goes first; the same turn, the first that asked
     waited:^time.Duration, // nil or what is added the time it waited for room
     cpu:   ^time.Duration, // nil or what is added the processor time it used
@@ -112,14 +119,27 @@ admits :: proc(free:i64,running:[]Admitted,own:int,charge:i64) -> bool {
     return room>=0
 }
 
-// What a compilation of key is charged: its peak the last time, else the
-// largest peak known, else SLANGC_PEAK_BYTES.
+// Whether a compilation that waits for room starts now. The first that waits
+// (head) starts when it fits. One behind it starts before it when it fits and
+// the first does not, while the first has waited less than BACKFILL_WINDOW:
+// the small ones fill the room a large one waits for, and do not keep it
+// waiting for ever.
 @(private)
-charge_of :: proc(peaks:map[string]i64,key:string) -> i64 {
+admits_turn :: proc(free:i64,running:[]Admitted,own:int,charge:i64,head:bool,head_charge:i64,head_waited:time.Duration) -> bool {
+    if !admits(free,running,own,charge) {return false}
+    return head || head_waited<BACKFILL_WINDOW && !admits(free,running,own,head_charge)
+}
+
+// What a compilation of key is charged: its peak the last time; else the
+// larger of the peak of the stage it is a program or variant of and the
+// typical peak (peaks_typical); else SLANGC_PEAK_BYTES. One program of a few
+// gigabytes does not make every new stage wait for that much room.
+@(private)
+charge_of :: proc(peaks:map[string]i64,typical:i64,key:string,stage:="") -> i64 {
     if peak,known:=peaks[key];known {return peak}
-    largest:i64
-    for _,peak in peaks {largest=max(largest,peak)}
-    return largest if largest>0 else SLANGC_PEAK_BYTES
+    base:=peaks[stage]
+    if typical<=0 && base<=0 {return SLANGC_PEAK_BYTES}
+    return max(base,typical)
 }
 
 // A runner that is cancelled starts no tool and has killed those that ran.
@@ -129,8 +149,10 @@ charge_of :: proc(peaks:map[string]i64,key:string) -> i64 {
 Runner :: struct {
     lock:     sync.Mutex,
     turned:   sync.Cond, // a compilation ended, or the one that waits first changed
+    admit_done:sync.Cond, // the one checking room finished, or the runner was cancelled
     waiting:  [RUNNER_CAPACITY]Turn, // the compilations that wait for room (guarded by lock)
     waiting_count,tickets:int,
+    admitting:bool, // one that waits looks at the memory and starts: the others wait (guarded by lock)
     runs:     int,  // tools run since the runner was made (guarded by lock)
     cancelled:bool, // guarded by lock
     running:  [RUNNER_CAPACITY]Running, // the tools started and not yet waited for (guarded by lock)
@@ -152,7 +174,7 @@ Compiler :: struct {
 }
 
 @(private)
-Turn :: struct {turn,ticket:int}
+Turn :: struct {turn,ticket:int,charge:i64,asked:time.Tick}
 
 @(private)
 Running :: struct {
@@ -219,7 +241,7 @@ run_end :: proc(pid:int,memory:Memory,ok:bool,peak:i64) {
             workspace.lock_release(&lock)
         }
     }
-    if ok && memory.record!="" && peak>0 {peak_write(memory.record,peak)}
+    if ok && memory.peaks!=nil && peak>0 {peaks_note(memory.peaks,memory.key,peak)}
 }
 
 // The runner compiles Slang with compilers that the mirai tool of the engine
@@ -376,13 +398,14 @@ tool_start :: proc(runner:^Runner,command:[]string,charge:i64,allocator:runtime.
 
 // Starts a compilation once the machine has room for it, and lists it in the
 // ledger while its lock is held, so that no other process takes that room.
-// The compilations of a runner ask one at a time, by their turns.
+// The compilations of a runner ask one at a time; the earliest turn first,
+// and the others before it only while it does not fit (admits_turn).
 @(private)
 tool_admit :: proc(runner:^Runner,command:[]string,memory:Memory,allocator:runtime.Allocator,compiler:^^Compiler=nil) -> (process:subprocess.Process,problem:string) {
     asked:=time.tick_now()
     defer if memory.waited!=nil {memory.waited^+=time.tick_since(asked)}
     sync.lock(&runner.lock)
-    me:=Turn{memory.turn,runner.tickets}
+    me:=Turn{memory.turn,runner.tickets,memory.charge,asked}
     runner.tickets+=1
     if runner.waiting_count<RUNNER_CAPACITY {
         runner.waiting[runner.waiting_count]=me
@@ -390,9 +413,15 @@ tool_admit :: proc(runner:^Runner,command:[]string,memory:Memory,allocator:runti
     }
     for {
         if runner.cancelled {problem=strings.clone("the generation was cancelled",allocator);break}
-        first:=true
-        for other in runner.waiting[:runner.waiting_count] {first&&=!(other.turn<me.turn || other.turn==me.turn && other.ticket<me.ticket)}
-        if !first {sync.cond_wait(&runner.turned,&runner.lock);continue}
+        if runner.admitting {sync.cond_wait(&runner.admit_done,&runner.lock);continue}
+        head:=me
+        for other in runner.waiting[:runner.waiting_count] {
+            if other.turn<head.turn || other.turn==head.turn && other.ticket<head.ticket {head=other}
+        }
+        first:=head==me
+        head_waited:=time.tick_since(head.asked)
+        if !first && head_waited>=BACKFILL_WINDOW {sync.cond_wait_with_timeout(&runner.turned,&runner.lock,ROOM_POLL);continue}
+        runner.admitting=true
         own:=runner_compiling(runner)
         running:=make([dynamic]Admitted,context.temp_allocator)
         for each in runner.running[:runner.running_count] {
@@ -408,13 +437,15 @@ tool_admit :: proc(runner:^Runner,command:[]string,memory:Memory,allocator:runti
         }
         // A machine that does not say what is free has room for one.
         _,free,_:=base.memory_stats()
-        admitted:=admits(free,running[:],own,memory.charge)
+        admitted:=admits_turn(free,running[:],own,memory.charge,first,head.charge,head_waited)
         if admitted {
             process,problem=tool_start(runner,command,memory.charge,allocator,compiler)
             if listed && problem=="" {ledger_update(memory.ledger,nil,add=fmt.tprintf("%d %d %d\n",os.get_pid(),process.pid,memory.charge))}
         }
         if listed {workspace.lock_release(&lock)}
         sync.lock(&runner.lock)
+        runner.admitting=false
+        sync.cond_broadcast(&runner.admit_done)
         if admitted {break}
         sync.cond_wait_with_timeout(&runner.turned,&runner.lock,ROOM_POLL)
     }
@@ -494,6 +525,7 @@ runner_cancel :: proc(runner:^Runner) {
     sync.guard(&runner.lock)
     runner.cancelled=true
     sync.cond_broadcast(&runner.turned)
+    sync.cond_broadcast(&runner.admit_done)
     for &each in runner.running[:runner.running_count] {_=subprocess.terminate(&each.process,force=true)}
 }
 

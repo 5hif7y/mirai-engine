@@ -14,7 +14,7 @@ drives builds and editor hot-reload; `mirai shaders` (`tools/mirai/shaders.odin`
   `.deps/slang/`, keeping the previous install until complete. `MIRAI_SLANGC` / `MIRAI_SLANG`
   override it; older compilers trigger auto-install or fail with version + update instructions
   (env-pinned ones are never overwritten). `mirai doctor` reports the active version.
-- Requires precompiled `spirv-val`, `spirv-opt`, and `spirv-cross` (Vulkan SDK; macOS:
+- Requires precompiled `spirv-val` and `spirv-cross` (Vulkan SDK; macOS:
   `brew install --force-bottle spirv-tools spirv-cross`), resolved in `.deps/` then `PATH`.
 - `mirai shaders --project <path>` includes active plugin `shaders/` (`build.shader_sources`)
   and compiles Surface programs for project asset uses (`build.shaders_uses`).
@@ -33,11 +33,15 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
 ## Compilation
 
 - **Targets & flags:** Column-major, `sm_6_5`, SPIR-V 1.5 (Vulkan 1.2), Slang `-O0` +
-  `SLANG_FLAGS` (`spirv-opt` `-O3` passes minus first redundancy pass), `-fvk-use-scalar-layout`
-  (matches Odin/Metal flat ABI; requires `scalarBlockLayout`, validated by
-  `spirv-val --scalar-block-layout`).
-- **Metal:** Same SPIR-V -> `spirv-opt -O --strip-debug` (avoids MSL keyword collisions like
-  `ray_data`) -> SPIRV-Cross MSL 2.4 (`--msl-decoration-binding`, set 1 argument buffer,
+  `SLANG_OPTIMIZATION` (`spirv-opt` `-O3` passes minus the inliner, the unrolling and the first
+  redundancy pass, plus `--strip-debug`), `-fvk-use-scalar-layout` (matches Odin/Metal flat ABI;
+  requires `scalarBlockLayout`, validated once by `spirv-val --scalar-block-layout`).
+- **No inlining in SPIR-V:** functions stay functions; the drivers and the Metal compiler inline.
+  Exhaustive inlining copied each helper into every call site (largest stages 2-3x, MSL 3-8x,
+  Slang ~6x slower). Program probes (`PROBE_OPTIMIZATION`) still inline: they ask whether a value
+  folds to a constant or a read survives.
+- **Metal:** Same validated SPIR-V (names stripped: no MSL keyword collisions like `ray_data`) ->
+  SPIRV-Cross MSL 2.4 (`--msl-decoration-binding`, set 1 argument buffer,
   [table](rhi.md#bindings-and-texture-table)). Stages with `OpImageTexelPointer` emit MSL 3.1
   (RHI sets `ShaderAtomic` on `R32_Uint` storage textures).
 - **Shared ABI & constants:**
@@ -53,7 +57,7 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
     (`owned_constants` in `cook/shaders/extensions.odin`) generates
     `include/constants/plugins/<name>.slang` (or `project` for project); stamp tracks the Odin
     file.
-- **Local memory:** Stages inline all calls; dynamic-indexed local arrays inflate driver
+- **Local memory:** The drivers inline all calls; dynamic-indexed local arrays inflate driver
   `outside_bytes` (`profile.gpu_memory`) across every thread. Share non-nested scratch via
   `static` include arrays, read struct arrays from buffers (`material_of`), and accumulate
   inline (`polygon_projected_angle`).
@@ -61,8 +65,9 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`if (DEFINE)`,
     `<STAGE>_<NAME>`, `pipeline_of`) with zero extra shader compilations. Bound resources need a
     stand-in when off; shared headers guard with `#ifdef DEFINE`. Startup builds mandatory sets
-    (`pipelines_list`); `optional` sets (`unlayered`, `color`) build via `pipeline_variants_ask`
-    on `pipeline_thread` (frame falls back or skips with `Stats.problem` if unready).
+    (`pipelines_list`); `optional` sets (`unlayered`, `color`) build when a frame first asks for
+    them (`pipeline_of`) on `pipeline_thread` (frame falls back or skips with `Stats.problem` if
+    unready); none is asked ahead of time.
   - `//! variant <name> <DEFINE>...`: separate compilation (`<stage>_<name>`) only when device
     interface changes (`hw` ray queries, `clip` distance, fragment outputs `plain`/`layers`/
     `values`/`impostor`, `batches`, `sharpen`).
@@ -174,7 +179,7 @@ void render(
 - **Shared cache (`cache.odin`):** `<main checkout>/.mirai/cache/shaders`
   (`workspace.cache_folder`), shared across worktrees/projects: `stages/<fp>.json/.spv/.metal`
   (`.reflected.json` separate), `reflection/<fp>.json/.attributes.json`,
-  `embedded/<digest>.edit|ship.spv|metal.lz`, `peaks/<stage>`, and `compiling`. Writes are
+  `embedded/<digest>.edit|ship.spv|metal.lz`, `peaks.txt`, and `compiling`. Writes are
   atomic (`.json` last), hash-verified on read, and pruned of 30-day-unused entries once daily
   (`pruned`). Per-output `generation.json` uses `<cache>.lock`.
 - **Declaration-level fingerprint (`cook/shaders/declarations.odin`):** Tool versions/flags,
@@ -190,9 +195,12 @@ void render(
   failures fail generation. Compilation hash strips `//! parameter` comment lines (preserving
   line numbers), so default/range/color edits republish catalog without recompiling.
 - **Parallelism & memory admission:** Default 1 worker/CPU (`--workers`, max 64). Each compile
-  is charged its cached peak (`peaks/<stage>`, else largest known / `SLANGC_PEAK_BYTES`) against
-  free RAM minus `MEMORY_RESERVE` and in-flight charges across processes (`compiling`),
-  scheduled largest-peak first.
+  is charged its peak in `peaks.txt` (read once per generation, merged back under its lock at the
+  end; lines unrenewed for 30 days drop), else the larger of its base stage's peak and the upper
+  quartile of known peaks, else `SLANGC_PEAK_BYTES`; never one outlier program's peak. Charges
+  are held against free RAM minus `MEMORY_RESERVE` and in-flight charges across processes
+  (`compiling`), scheduled largest-peak first. The earliest waiting turn starts when it fits;
+  later ones backfill while it does not fit, for at most `BACKFILL_WINDOW` (`admits_turn`).
 
 ## Early stages and cancellation
 

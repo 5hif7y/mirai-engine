@@ -460,24 +460,85 @@ object_peek :: proc(s:^store.Store,address:store.Hash,types:^Types,dependencies:
     return header,row^,true,.None
 }
 
-// The header of the stored asset, optionally copying its dependencies.
+// The header of the stored asset, optionally copying its dependencies. Reads
+// only the root node (whose meta holds the header and directory) unless a
+// multi-level object or a TAG_DEPS chunk needs to be opened.
 object_header :: proc(s:^store.Store,address:store.Hash,
     dependencies:^[dynamic]base.Asset_Id=nil) -> (header:Header,error:Error) {
-    a:Asset
-    asset_open_object(&a,s,address) or_return
-    defer asset_close(&a)
-    if dependencies!=nil {
-        if _,no_room:=append(dependencies,..a.dependencies);no_room!=nil {return {},.Out_Of_Memory}
+    if s==nil {return {},.Invalid}
+    buffer,no_room:=mem.alloc_bytes_non_zeroed(store.CHUNK_MAX)
+    if no_room!=nil {return {},.Out_Of_Memory}
+    defer mem.free_bytes(buffer)
+    bytes,read_error:=store.chunk_read(s,address,buffer)
+    if read_error!=.None {return {},object_error(read_error)}
+    root,parse_error:=store.node_parse(bytes)
+    if parse_error!=.None {return {},object_error(parse_error)}
+    if root.level>0 && len(root.groups)>1 {
+        a:Asset
+        asset_open_object(&a,s,address) or_return
+        defer asset_close(&a)
+        if dependencies!=nil {
+            if _,alloc_err:=append(dependencies,..a.dependencies);alloc_err!=nil {return {},.Out_Of_Memory}
+        }
+        return a.blob.header,.None
     }
-    return a.blob.header,.None
+    header=header_read(root.meta) or_return
+    count:=int(header.chunk_count)
+    if len(root.meta)!=HEADER_SIZE+count*CHUNK_ENTRY_SIZE || len(root.groups)!=count {return {},.Corrupt}
+    blob:=Blob{data=root.meta,header=header}
+    total:=u64(0)
+    end:=u64(HEADER_SIZE+count*CHUNK_ENTRY_SIZE)
+    has_schema,has_tables,has_deps:=false,false,false
+    for i in 0..<count {
+        entry:=blob_chunk(&blob,i)
+        if !chunk_entry_check(header,entry) || entry.offset<end {return {},.Corrupt}
+        end=entry.offset+entry.size
+        g:=root.groups[i]
+        next:=root.groups[i+1].offset if i+1<count else root.total
+        if g.tag!=u32(entry.tag) || g.index!=u32(entry.index) || next<g.offset || next-g.offset!=entry.size {return {},.Corrupt}
+        total+=entry.uncompressed_size
+        if total>DEFAULT_MEMORY_LIMIT {return {},.Too_Large}
+        switch entry.tag {
+        case TAG_SCHM:
+            has_schema=true
+            if root.level==0 {
+                if int(g.first)+int(g.count)>len(root.entries) {return {},.Corrupt}
+                for leaf in root.entries[g.first:][:g.count] {
+                    if !store.chunk_here(s,leaf.address) {return {},.Not_Here}
+                }
+            }
+        case TAG_TDIR:
+            has_tables=true
+            if root.level==0 {
+                if int(g.first)+int(g.count)>len(root.entries) {return {},.Corrupt}
+                for leaf in root.entries[g.first:][:g.count] {
+                    if !store.chunk_here(s,leaf.address) {return {},.Not_Here}
+                }
+            }
+        case TAG_DEPS: has_deps=true
+        }
+    }
+    if header.total_size!=end || !has_schema || !has_tables {return {},.Corrupt}
+    if dependencies!=nil && has_deps {
+        a:Asset
+        asset_open_object(&a,s,address) or_return
+        defer asset_close(&a)
+        if _,alloc_err:=append(dependencies,..a.dependencies);alloc_err!=nil {return {},.Out_Of_Memory}
+        return a.blob.header,.None
+    }
+    return header,.None
 }
 
 // Whether the store holds every chunk. A batch that refreshed the index can reuse it.
 object_whole :: proc(s:^store.Store,address:store.Hash,refresh:=true) -> bool {
     if !(store.chunk_has(s,address) if refresh else store.chunk_here(s,address)) {return false}
-    o,error:=store.object_open(s,address)
-    if error!=.None {return false}
-    defer store.object_close(&o)
+    root_buf,root_err:=mem.alloc_bytes_non_zeroed(store.CHUNK_MAX)
+    if root_err!=nil {return false}
+    defer mem.free_bytes(root_buf)
+    root_bytes,read_error:=store.chunk_read(s,address,root_buf)
+    if read_error!=.None {return false}
+    root,parse_error:=store.node_parse(root_bytes)
+    if parse_error!=.None {return false}
     walk :: proc(s:^store.Store,n:store.Node_View,buffer:[]u8) -> bool {
         if n.level==0 {
             for e in n.entries {
@@ -486,17 +547,17 @@ object_whole :: proc(s:^store.Store,address:store.Hash,refresh:=true) -> bool {
             return true
         }
         for e in n.entries {
-            bytes,read_error:=store.chunk_read(s,e.address,buffer[:store.CHUNK_MAX])
-            if read_error!=.None {return false}
-            child,parse_error:=store.node_parse(bytes)
-            if parse_error!=.None || child.level!=n.level-1 {return false}
+            bytes,child_read_error:=store.chunk_read(s,e.address,buffer[:store.CHUNK_MAX])
+            if child_read_error!=.None {return false}
+            child,child_parse_error:=store.node_parse(bytes)
+            if child_parse_error!=.None || child.level!=n.level-1 {return false}
             if !walk(s,child,buffer[store.CHUNK_MAX:]) {return false}
         }
         return true
     }
-    if o.root.level==0 {return walk(s,o.root,nil)}
-    buffer,no_room:=mem.alloc_bytes_non_zeroed(o.root.level*store.CHUNK_MAX)
+    if root.level==0 {return walk(s,root,nil)}
+    buffer,no_room:=mem.alloc_bytes_non_zeroed(root.level*store.CHUNK_MAX)
     if no_room!=nil {return false}
-    defer delete(buffer)
-    return walk(s,o.root,buffer)
+    defer mem.free_bytes(buffer)
+    return walk(s,root,buffer)
 }

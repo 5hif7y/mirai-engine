@@ -7,7 +7,9 @@ import "core:strings"
 import "core:time"
 import "mirai:asset"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 
 // Brings the packages each root (a project, a plugin) pins in its
 // packages.mirai to builds this engine reads (cook/import/sources.project_refresh)
@@ -113,4 +115,33 @@ imports_roots :: proc(p:^project.Project) -> []string {
         if os.is_file(project.path(folder.root,asset.PACKAGES_FILE,allocator=context.temp_allocator)) {append(&roots,folder.root)}
     }
     return roots[:]
+}
+
+// What the refresh of the packages of some roots (imports_roots) changes of
+// what a project reads, as a hash: the pins of each root and the build in the
+// store at store_root ("": the machine's) of each pin. A refresh that ingests
+// a source pins it anew and one that fetches adds a build: one that brings
+// nothing leaves it as it was. Without a store it is that of the pins alone.
+imports_state :: proc(roots:[]string,store_root:string) -> u64 {
+    if len(roots)==0 {return 0}
+    hash:u64=1
+    s,open_error:=store.open(store_root if store_root!="" else store.default_root(context.temp_allocator),context.temp_allocator)
+    defer if open_error==.None {store.close(&s)}
+    index:store.Store
+    if open_error==.None {index=store.read_index(&s,refresh=false)}
+    for root in roots {
+        text,_:=os.read_entire_file(project.path(root,asset.PACKAGES_FILE,allocator=context.temp_allocator),context.temp_allocator)
+        hash=base.hash_combine(hash,base.hash64(text))
+        if open_error!=.None {continue}
+        pins,_,pins_error:=asset.packages_load(root,context.temp_allocator)
+        if pins_error!=.None {continue}
+        for &pin in pins.packages {
+            p,manifest_error:=asset.package_load(&index,root,&pin,context.temp_allocator)
+            if manifest_error!=.None {continue}
+            digits:[64]u8
+            built,_:=store.ref_get(&index,asset.REF_BUILDS,store.hex(asset.build_select(pin.manifest,&p),&digits))
+            hash=base.hash_combine(hash,base.hash64(built[:]))
+        }
+    }
+    return hash
 }

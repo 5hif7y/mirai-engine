@@ -23,6 +23,6 @@ workflow. Fixes to the first-party plugins in `plugins/` come here as usual.
 
 ## Models we do not accept
 
-The models of Meta and Google, and the free models of OpenCode, do not currently meet the minimum
-quality the project requires. Given the volume of work our team handles, we close fully agentic
-pull requests, written by autonomous agents, that rely on these models.
+The models of Meta and the free models of OpenCode do not currently meet the minimum quality the
+project requires. Given the volume of work our team handles, we close fully agentic pull requests,
+written by autonomous agents, that rely on these models.

@@ -395,7 +395,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, texture_or_dummy(r, far_layer))
 	// Behind the glass the fog from the eye to its nearest layer is laid later over it all (fog_apply).
-	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.display_lut)
+	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
 	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, t.glass[0].depth if near_layer != 0 else 0))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, s.light_grid_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.translucent_entries)

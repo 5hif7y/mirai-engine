@@ -244,7 +244,7 @@ plugin_collection :: proc(lib:^Plugin_Library) -> string {return "project" if li
 // one whose hash moves and whose compile does not is linked again
 // (relink.odin). libraries: those of the project, named up to index.
 @(private)
-plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,compiler:string,flags:[]string,engine:Engine_Paths,declared:Declared) -> (hash,compile:u64) {
+plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,compiler:string,flags:[]string,engine:Engine_Paths,declared:Declared,parsed:^Parsed=nil) -> (hash,compile:u64) {
 	lib:=&libraries[index]
 	collection:=plugin_collection(lib)
 	skip:=make([]string,len(lib.packages),context.temp_allocator)
@@ -252,17 +252,18 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	names:=make(map[string]bool,context.temp_allocator)
 	for path in lib.packages {
 		errors:=make([dynamic]string,context.temp_allocator)
-		_,files,_:=sources_read(project.path(lib.root,path,allocator=context.temp_allocator),&errors,context.temp_allocator)
+		_,files,_:=sources_read(project.path(lib.root,path,allocator=context.temp_allocator),&errors,context.temp_allocator,parsed=parsed)
 		declared_named(files,skip,&names)
 	}
 	sources:=make([dynamic]string,context.temp_allocator)
-	append(&sources,..engine_sources(lib.root,lib.packages))
+	texts:=make(map[string][]byte,context.temp_allocator)
+	append(&sources,..engine_sources(lib.root,lib.packages,texts=&texts))
 	// Without the hashes of what it names, every build of the engine builds it again.
 	if !os.is_file(engine.declared) {append(&sources,engine.stamp)}
 	hashed:=make([dynamic]string,context.temp_allocator)
 	append(&hashed,..flags)
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
-	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root)
+	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
 	hash=compile
 	for &other in libraries[:index] {
 		needs:=lib.project_needs if other.project else lib.needs
@@ -294,9 +295,9 @@ plugin_link_file :: proc(lib:^Plugin_Library) -> string {
 // STAGE_COLLECTION, through which its packages import each other, while the
 // others are their declarations. The errors say what keeps a source from being declared.
 @(private)
-plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string) -> []string {
+plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string,parsed:^Parsed=nil) -> []string {
 	_,decl:=plugin_folder_of(lib)
-	errors,_:=declare({root=lib.root,packages=lib.packages,binary=plugin_collection(lib),library=lib.linked,stage=lib.stage,decl=decl,staged=STAGE_COLLECTION,names=true,definition=plugin_definition(lib),defines=defines})
+	errors,_:=declare({root=lib.root,packages=lib.packages,binary=plugin_collection(lib),library=lib.linked,stage=lib.stage,decl=decl,staged=STAGE_COLLECTION,names=true,definition=plugin_definition(lib),defines=defines,parsed=parsed})
 	if len(errors)>0 {return errors}
 	entry_write(lib.stage,PLUGIN_ENTRY,entry_imports(STAGE_COLLECTION,lib.packages)[:])
 	return nil
@@ -332,7 +333,7 @@ plugin_command :: proc(lib:^Plugin_Library,compiler,engine_root,engine_decl,stag
 // Whether every plugin library of the project stands as its stamp says,
 // without writing anything: a library whose declarations would change after
 // one it depends on is built again counts as standing until then.
-plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engine_Mode) -> bool {
+plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engine_Mode,parsed:^Parsed=nil) -> bool {
 	libraries:=plugin_libraries(p,dev,context.temp_allocator)
 	if len(libraries)==0 {return true}
 	flags:=plugin_flags(p,dev,context.temp_allocator)
@@ -340,7 +341,7 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 	declared:=declared_read(paths.declared,context.temp_allocator)
 	for &lib,i in libraries {
 		saved,_,stamped:=stamp_read(lib.stamp)
-		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared)
+		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
 		plugin_library_name(p.root,&lib,hash,context.temp_allocator)
 		if !stamped || !os.is_file(lib.library) || saved!=hash {return false}
 		plugin_library_declared(&lib,&declared)

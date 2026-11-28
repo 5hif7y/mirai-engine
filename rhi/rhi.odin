@@ -335,7 +335,9 @@ Shader_Format :: enum u8 {Spirv, Msl}
 // The code the Shader_Code of this system holds.
 SHADER_FORMAT :: Shader_Format.Msl when ODIN_OS == .Darwin else Shader_Format.Spirv
 when SHADER_FORMAT == .Msl {
-	Shader_Binary :: struct {msl:string,msl_entry:string}
+	// metallib: the MSL compiled ahead (`xcrun metal`), which skips its compilation
+	// on the device; empty, or one this system cannot load, compiles msl.
+	Shader_Binary :: struct {msl:string,msl_entry:string,metallib:[]u8}
 } else {
 	Shader_Binary :: struct {spirv:[]u8}
 }

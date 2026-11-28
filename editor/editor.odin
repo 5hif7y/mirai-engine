@@ -451,6 +451,9 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         pipeline_cache=project.path(project.machine_folder(engine,context.temp_allocator),project.PIPELINES_FILE,allocator=context.temp_allocator) if engine!="" else "",
         gpu_late_record=project.path(root,".mirai",GPU_LATE_RECORD,allocator=context.temp_allocator) if has_project else "",
         on_pipelines_cancel=launcher_return if back.program!="" else nil,on_pipelines_cancel_user=&back,
+        // The launcher shows its screen alone: no scene is opened or drawn behind it.
+        render_ui_only=options.launcher,
+        render_later={.Previews,.Debug,.Glass,.Decals},
     })
     if app==nil {
         fmt.eprintfln("mirai: the editor could not start: %v",app_error)
@@ -497,7 +500,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     if !options.check_api {
         if options.view!="" {view_parse(&s.viewport.orbit,options.view)}
         scene:=options.scene
-        if scene=="" && options.documents=="" && has_project {scene=project.start_scene(root,context.temp_allocator)}
+        if scene=="" && options.documents=="" && has_project && !options.launcher {scene=project.start_scene(root,context.temp_allocator)}
         host.load_startup(app,time.duration_nanoseconds(time.tick_since(started)))
         // The window of a person shows from the first frame, which draws the scene
         // loading: what the start opens is read at the end of that frame.
@@ -601,8 +604,8 @@ advance :: proc(s:^Session) -> bool {
     // A player of another process that has the input keeps the mouse it asked for.
     if s.play_input_released && !player_processes_captured(s) {platform.window_set_relative_mouse(app.platform,false)}
     // A document in front of the scene covers it: it is not drawn, nor given
-    // to the renderer.
-    app.ui_only=player_processes_view(s) || scene_covered(s)
+    // to the renderer. The launcher has no scene.
+    app.ui_only=player_processes_view(s) || scene_covered(s) || s.projects.launcher
     shown:=shown_world(s).data
     host.app_editor_frame(app,shown,s.editor_world,shown!=s.edit_world)
     if simulating(s) {host.app_views_set(app,nil,nil,0)}

@@ -12,5 +12,5 @@ struct Stage_Input {
 [shader("fragment")]
 float4 main(Stage_Input input) : SV_Target0 {
     float3 sky = sky_shown(view_direction(input.in_uv));
-    return float4(preview_encode(ground_grid_background(sky, input.in_uv) * frame.exposure), 1.0);
+    return float4(display_encode(ground_grid_background(sky, input.in_uv) * frame.exposure), 1.0);
 }

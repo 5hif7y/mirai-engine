@@ -520,13 +520,28 @@ gpu_own :: proc(holders:[]Gpu_Holder,own:[]int,folder:string,allocator:=context.
     return list[:]
 }
 
-// This process and those above it, nearest first.
+// This process and those above it, nearest first. On Windows under Git Bash,
+// exec of a script can sever the Win32 parent chain through a dead stub;
+// MIRAI_PARENT_PID (set by ./mirai from /proc/$PPID/winpid) bridges across it.
 process_lineage :: proc(allocator:=context.temp_allocator) -> []int {
     list:=make([dynamic]int,allocator)
+    bridged:=false
     for pid:=os.get_pid();pid>0 && len(list)<64 && !slice.contains(list[:],pid); {
-        append(&list,pid)
         info,error:=os.process_info_by_pid(pid,{.PPid},context.temp_allocator)
-        if error!=nil {break}
+        if error!=nil {
+            if len(list)==0 {append(&list,pid)}
+            if !bridged {
+                bridged=true
+                if text,ok:=os.lookup_env("MIRAI_PARENT_PID",context.temp_allocator);ok {
+                    if parent,parsed:=strconv.parse_int(strings.trim_space(text),10);parsed && parent>0 && !slice.contains(list[:],parent) {
+                        pid=parent
+                        continue
+                    }
+                }
+            }
+            break
+        }
+        append(&list,pid)
         pid=info.ppid
     }
     return list[:]

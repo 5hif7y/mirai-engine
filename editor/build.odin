@@ -218,29 +218,56 @@ build_run :: proc(r:^Build_Run) {
     defer project.close(&p)
     r.opened=true
     if stopped(r) {return}
+    // The shaders of the project read neither its library nor those of its
+    // plugins: they generate while those compile. What the refresh of its
+    // packages brings they read: they generate again when it brought something.
+    shaders_wanted:=r.action==.Build && r.target==.Editor
+    // On the heap: the temp allocator is cleared while the job runs.
+    roots:=make([dynamic]string)
+    defer {
+        for root in roots {delete(root)}
+        delete(roots)
+    }
+    if shaders_wanted {
+        for root in build.imports_roots(&p) {append(&roots,strings.clone(root))}
+    }
+    imported:=build.imports_state(roots[:],r.store_root)
     r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,peers=ka.peers_open})
+    if shaders_wanted && r.job.result.status!=.Failed {r.shaders=build.shaders_start(&p,store_root=r.store_root)}
+    shaders_stop :: proc(r:^Build_Run) {
+        if r.shaders==nil {return}
+        build.shaders_cancel(r.shaders)
+        build.shaders_wait(r.shaders)
+    }
     for {
         intrinsics.atomic_store(&r.stage,Build_Stage.Importing if build.job_importing(r.job) else .Building)
         if stopped(r) {
             build.job_cancel(r.job)
+            shaders_stop(r)
             return
         }
         if build.job_poll(r.job) {break}
         free_all(context.temp_allocator)
         time.sleep(10*time.Millisecond)
     }
-    if r.action==.Build && r.target==.Editor && r.job.result.status!=.Failed && !stopped(r) {
-        intrinsics.atomic_store(&r.stage,Build_Stage.Shaders)
-        r.shaders=build.shaders_start(&p,store_root=r.store_root)
+    if r.shaders==nil {return}
+    if r.job.result.status==.Failed {
+        shaders_stop(r)
+        return
+    }
+    intrinsics.atomic_store(&r.stage,Build_Stage.Shaders)
+    for again:=len(roots)>0;;again=false {
         for !build.shaders_poll(r.shaders) {
             if stopped(r) {
-                build.shaders_cancel(r.shaders)
-                build.shaders_wait(r.shaders)
+                shaders_stop(r)
                 return
             }
             free_all(context.temp_allocator)
             time.sleep(10*time.Millisecond)
         }
+        if !again || build.imports_state(roots[:],r.store_root)==imported {break}
+        build.shaders_destroy(r.shaders)
+        r.shaders=build.shaders_start(&p,store_root=r.store_root)
     }
 }
 

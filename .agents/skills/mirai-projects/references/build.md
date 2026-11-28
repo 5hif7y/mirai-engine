@@ -116,6 +116,11 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 `*_test.odin` except for test executables) and `#load` files.
 
 - If a source mutates after compile start, no stamp is saved.
+- One build parses each package once: `Parsed` (passed to `sources_read`) carries the ASTs from
+  the generator to the hashes and declarations of the plugin libraries in `job_start`, from
+  `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.
+  Nothing mutates a parsed file. `target_state` hashes what the last build read before it parses:
+  an edit is stale without parsing. `engine_sources` hands the texts it read to `fingerprint`.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders
@@ -134,6 +139,10 @@ build.shaders_destroy(job) // waits if still running
 - Transactional: failure/cancel preserves prior generation; `None` deletes any old generation.
 - Missing Slang/SPIR-V tools or `engine_root` fail with install guidance. `mirai build editor`
   exits 1 on shader failure; `edit`/`play` report and continue.
+- `mirai build editor` and the editor's build start the generation once `job_start` returned, so it
+  runs while the libraries compile: it reads no library. It reads what the job's refresh of the
+  packages brings, so when `imports_state` (pins and their builds in the store) moved over the
+  job, it generates again. A job that fails cancels it.
 
 ## Shipped game
 
@@ -144,14 +153,14 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 `mirai play` copies nothing.
 
 - `shaders/` leaves out the code of `abi.TOOL_STAGES` (the manifest keeps their entries without
-  files) and their program stages; the renderer never starts with Tools in a player.
+  files) and their program stages; the renderer never starts with Previews or Debug in a player.
 - `render_features` lists what every material of the project draws of Glass and Decals, with the
   values scenes give it (`program_uses`, `abi.material_features`); the player starts without the
   others and makes them in the frame that first needs one (a material made at run time). `Decal`
   entities of the `decals` plugin draw no decal material and are not counted: a game whose only
   decals are those makes the decal pipelines in the first frame that shows one.
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
-  still leaves the pipelines of Tools for later (`Renderer_Desc.later`).
+  still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
 
 ## Dedicated server
 

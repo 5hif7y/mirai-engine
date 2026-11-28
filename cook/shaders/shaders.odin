@@ -1,8 +1,8 @@
 // Package shaders compiles Mirai's single-source Slang shaders to SPIR-V and
 // Metal, and builds the catalog of material programs.
 //
-// SPIR-V comes from Slang; the Metal source from that SPIR-V through spirv-opt
-// and SPIRV-Cross, which keeps the explicit slot ABI of the RHI. The bindings
+// SPIR-V comes from Slang; the Metal source from that SPIR-V through
+// SPIRV-Cross, which keeps the explicit slot ABI of the RHI. The bindings
 // and threadgroup sizes of the manifest and of the Odin tables are the ones
 // Slang reflects.
 //
@@ -55,27 +55,46 @@ SLANG_FLAGS :: []string{
     // initializing it for every ray is work no ray needs.
     "-warnings-disable","40100,41035",
 }
-// The passes of spirv-opt that Slang runs at -O3 (its -O), but for the first
-// redundancy elimination: on the function the inliner makes of a whole call
-// tree, before the dead code goes, it takes most of the time of a large stage.
-// The one after the dead code goes stays. -O0 leaves
-// Slang only these.
+// The passes of spirv-opt that Slang runs at -O3 (its -O) but three, after
+// which both backends take the SPIR-V as it is:
+//   - the inliner: it copies every function into each place that calls it, and
+//     the drivers and the Metal compiler inline again what pays. It made the
+//     largest stages two to three times as large and Slang six times as slow.
+//   - the unrolling: it unrolls only loops marked [unroll], which the drivers
+//     unroll on their own.
+//   - the first redundancy elimination, which took most of the time of a large
+//     stage. The one after the dead code goes stays.
+// --strip-debug: numeric names avoid Metal keywords such as the DDGI resource
+// ray_data. -O0 leaves Slang only these.
 @(private)
 SLANG_OPTIMIZATION :: []string{
     "-O0","-Xspirv-opt...",
-    "--wrap-opkill","--eliminate-dead-branches","--merge-return","--inline-entry-points-exhaustive",
+    "--wrap-opkill","--eliminate-dead-branches","--merge-return",
     "--eliminate-dead-functions","--eliminate-dead-code-aggressive","--private-to-local",
     "--eliminate-local-single-block","--eliminate-local-single-store","--eliminate-dead-code-aggressive",
     "--scalar-replacement=0","--convert-local-access-chains","--eliminate-local-single-block",
     "--eliminate-local-single-store","--eliminate-dead-code-aggressive","--compact-ids",
     "--eliminate-local-multi-store","--eliminate-dead-code-aggressive","--ccp","--eliminate-dead-code-aggressive",
-    "--loop-unroll","--eliminate-dead-branches","--combine-access-chains","--simplify-instructions",
+    "--eliminate-dead-branches","--combine-access-chains","--simplify-instructions",
     "--scalar-replacement=0","--convert-local-access-chains","--eliminate-local-single-block",
     "--eliminate-local-single-store","--eliminate-dead-code-aggressive","--ssa-rewrite",
     "--eliminate-dead-code-aggressive","--vector-dce","--eliminate-dead-inserts","--eliminate-dead-branches",
     "--simplify-instructions","--if-conversion","--copy-propagate-arrays","--reduce-load-size",
     "--eliminate-dead-code-aggressive","--merge-blocks","--redundancy-elimination","--eliminate-dead-branches",
-    "--merge-blocks","--simplify-instructions","--compact-ids",
+    "--merge-blocks","--simplify-instructions","--strip-debug","--compact-ids",
+    "-X.",
+}
+// What a probe of a program (programs.odin) asks of the SPIR-V is whether a
+// value is a constant or a read is left: the whole call tree in one function,
+// with what it computes for nothing gone. A program alone is small to inline.
+@(private)
+PROBE_OPTIMIZATION :: []string{
+    "-O0","-Xspirv-opt...",
+    "--wrap-opkill","--eliminate-dead-branches","--merge-return","--inline-entry-points-exhaustive",
+    "--eliminate-dead-functions","--private-to-local","--scalar-replacement=0",
+    "--ssa-rewrite","--ccp","--eliminate-dead-branches","--eliminate-dead-code-aggressive",
+    "--scalar-replacement=0","--ssa-rewrite","--ccp","--simplify-instructions",
+    "--eliminate-dead-inserts","--eliminate-dead-branches","--eliminate-dead-code-aggressive",
     "-X.",
 }
 // A stage no backend takes the code of is compiled only to be reflected
@@ -87,9 +106,6 @@ SLANG_REFLECTION :: []string{"-O0"}
 SPIRV_FLAGS :: []string{"-target","spirv","-profile","sm_6_5","-fvk-use-scalar-layout","-capability","spirv_1_5+spvDemoteToHelperInvocationEXT"}
 @(private)
 VALIDATE_FLAGS :: []string{"--target-env","vulkan1.2","--scalar-block-layout"}
-// Numeric names avoid Metal keywords such as the DDGI resource ray_data.
-@(private)
-OPTIMIZE_FLAGS :: []string{"--target-env=vulkan1.2","--scalar-block-layout","-O","--strip-debug"}
 // Descriptor set 1, the texture table, is an argument buffer in device memory,
 // where an array without a size may live; set 0 keeps the slots.
 @(private)
@@ -200,7 +216,7 @@ Generation :: struct {
     runner:       ^Runner, // of Options.progress, or own_runner
     own_runner:   Runner,
     version:      string, // of Slang
-    metal_tools:  string, // of spirv-opt and SPIRV-Cross
+    metal_tools:  string, // of SPIRV-Cross
     configuration:[]u8,
     generated:    map[string]bool,
     includes:     []string,
@@ -229,7 +245,7 @@ Generation :: struct {
     layouts:      []Shared_Layout, // of the structs shaders share with the CPU, from the probe
     copies:       []Base,          // the folders of programs staged under include/programs (path), by the folder they copy (label)
     warnings_lock:sync.Mutex,
-    peaks:        map[string]i64, // what the compilations held at their peak the last time, by key (peaks_read)
+    peaks:        Peaks, // what the compilations held at their peak the last time, by key (peaks_read)
     ledger:       string, // the compilations that run in every process (CACHE_LEDGER)
 }
 
@@ -247,7 +263,6 @@ Job :: struct {
     includes: []string, // those of the generation, or before them a folder with the extensions.slang of the stage
     bases:    []Base,
     out,staging:string,
-    reduced:  bool, // compiled with -O1 instead of SLANG_OPTIMIZATION: a SPIRV-Tools bug needs it
     backends: Backends, // of the generation, without Metal for a stage of the rays traced by software (software_rays)
     prior:    Shader, // the stage as the previous output has it
     has_prior:bool,
@@ -505,8 +520,8 @@ PROGRAMS_KEY :: "programs"
 
 // What a compilation of the generation is charged, and where its peak is kept.
 @(private)
-compilation_memory :: proc(g:^Generation,key:string,allocator:=context.temp_allocator,job:^Job=nil) -> Memory {
-    memory:=Memory{charge=charge_of(g.peaks,key),ledger=g.ledger,record=peak_path(g.shared,key,allocator)}
+compilation_memory :: proc(g:^Generation,key:string,stage:="",job:^Job=nil) -> Memory {
+    memory:=Memory{charge=charge_of(g.peaks.known,g.peaks.typical,key,stage),ledger=g.ledger,peaks=&g.peaks,key=key}
     if job!=nil {memory.turn,memory.waited,memory.cpu=job.turn,&job.waited,&job.cpu}
     return memory
 }
@@ -524,10 +539,12 @@ reflected_only :: proc(backends:Backends) -> bool {return backends=={}}
 @(private)
 REFLECTED :: ".reflected"
 
-// The key of the peak of the compilation of a job.
+// The key of the peak of the compilation of a job, or with stage of the stage
+// it is a program of.
 @(private)
-job_key :: proc(job:^Job) -> string {
-    return strings.concatenate({job.name,REFLECTED},context.temp_allocator) if reflected_only(job.backends) else job.name
+job_key :: proc(job:^Job,stage:=false) -> string {
+    name:=job.stage if stage else job.name
+    return strings.concatenate({name,REFLECTED},context.temp_allocator) if reflected_only(job.backends) else name
 }
 
 @(private)
@@ -547,7 +564,6 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     configuration:=make([dynamic]u8,context.temp_allocator)
     append(&configuration,..g.configuration)
     append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
-    if job.reduced {append(&configuration,"-O1")}
     digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources,
         whole=job.generated)
     backends:=job.backends
@@ -584,7 +600,6 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     defer base.remove_all(temporary)
     reflection:=path_join(temporary,"reflection.json",allocator=context.temp_allocator)
     metal_spv:=path_join(temporary,"metal.spv",allocator=context.temp_allocator)
-    optimized:=path_join(temporary,"metal.optimized.spv",allocator=context.temp_allocator)
 
     run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator,command:[]string) -> (output:string,ok:bool) {
         output,ok=tool_run(g.runner,command,context.temp_allocator)
@@ -598,7 +613,6 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         append(&command,..SLANG_FLAGS)
         switch {
         case reflected_only(job.backends): append(&command,..SLANG_REFLECTION)
-        case job.reduced: append(&command,"-O1")
         case: append(&command,..SLANG_OPTIMIZATION)
         }
         append(&command,SLANG_DIAGNOSTICS_FLAG)
@@ -607,7 +621,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         for define in job.defines {append(&command,strings.concatenate({"-D",define},context.temp_allocator))}
         append(&command,..SPIRV_FLAGS)
         append(&command,"-o",output,"-reflection-json",reflection)
-        said,compiled:=slang_run(g.runner,command[:],context.temp_allocator,compilation_memory(g,job_key(job),job=job))
+        said,compiled:=slang_run(g.runner,command[:],context.temp_allocator,compilation_memory(g,job_key(job),job_key(job,stage=true),job))
         diagnostics:=slang_diagnostics(said,context.temp_allocator)
         diagnostics_place(diagnostics,g.copies,{g.project,g.root},context.temp_allocator)
         if !compiled {
@@ -642,7 +656,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         return data,resources,true
     }
 
-    // Both backends translate the same SPIR-V: Metal optimizes it on its own.
+    // Both backends take the same SPIR-V, validated once.
     shared:=path_parent(job.source)!=g.tests_folder
     module:=spv if vulkan else metal_spv
     if !slang(g,job,allocator,name,slang_stages[stage],module,reflection,true) {return}
@@ -652,24 +666,14 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     entry:string
     metal_bytes:[]u8
     if metal {
-        {
-            command:=make([dynamic]string,context.temp_allocator)
-            append(&command,g.tools[.Spirv_Opt])
-            append(&command,..OPTIMIZE_FLAGS)
-            append(&command,module,"-o",optimized)
-            if _,ok:=run(g,job,allocator,command[:]);!ok {return}
-        }
-        if !validate(g,job,allocator,optimized) {return}
-        {
-            command:=make([dynamic]string,context.temp_allocator)
-            append(&command,g.tools[.Spirv_Cross],optimized)
-            flags:=make([]string,len(METAL_FLAGS),context.temp_allocator)
-            copy(flags,METAL_FLAGS)
-            if spirv,spirv_error:=os.read_entire_file(optimized,context.temp_allocator);spirv_error==nil && spirv_image_atomics(spirv) {flags[2]=METAL_ATOMICS_VERSION}
-            append(&command,..flags)
-            append(&command,"--output",msl)
-            if _,ok:=run(g,job,allocator,command[:]);!ok {return}
-        }
+        command:=make([dynamic]string,context.temp_allocator)
+        append(&command,g.tools[.Spirv_Cross],module)
+        flags:=make([]string,len(METAL_FLAGS),context.temp_allocator)
+        copy(flags,METAL_FLAGS)
+        if spirv,spirv_error:=os.read_entire_file(module,context.temp_allocator);spirv_error==nil && spirv_image_atomics(spirv) {flags[2]=METAL_ATOMICS_VERSION}
+        append(&command,..flags)
+        append(&command,"--output",msl)
+        if _,ok:=run(g,job,allocator,command[:]);!ok {return}
         metal_raw,read_error:=os.read_entire_file(msl,context.temp_allocator)
         if read_error!=nil {job_fail(job,allocator,"%s: SPIRV-Cross did not write the Metal source",name);return}
         metal_source,table_moved:=metal_table_buffer(string(lf_bytes(metal_raw)),context.temp_allocator)
@@ -736,16 +740,6 @@ engine_interface :: proc(g:^Generation,shaders:[]Shader,allocator:=context.alloc
 @(private)
 abi_text :: proc() -> string {
     return fmt.tprintf("%d;table;%d;%d;%d",TABLE_SLOT,TABLE_METAL_BUFFER,BUFFER_SLOTS,SAMPLER_SLOTS)
-}
-
-// The spirv-opt -O of SPIRV-Tools 2026.3 and 2026.4, which only the Metal
-// build runs, falls with an invalid access on the SPIR-V of these stages: its
-// loop unrolling uses a value before defining it and merge-blocks crashes on
-// that. Compiled with -O1 they go through; remove the workaround when the SDK
-// brings a fixed tool (KhronosGroup/SPIRV-Tools#7005).
-@(private)
-shader_reduced :: proc(name:string) -> bool {
-    return strings.has_prefix(name,"fsr3_prepare_reactivity.") || strings.has_prefix(name,"fsr3_shading_change.") || strings.has_prefix(name,"direct_spread.")
 }
 
 // Whether the SPIR-V takes a pointer to a texel of an image (OpImageTexelPointer),
@@ -826,7 +820,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             defines:=make([dynamic]string,allocator)
             append(&defines,..variant.defines)
             append(&defines,..constant_defines)
-            job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,reduced=shader_reduced(name),backends=g.backends}
+            job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             job.generated=g.generated[program.name]
             if rays {job.backends-={.Metal}}
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
@@ -1005,7 +999,7 @@ jobs_order :: proc(g:^Generation,allocator:runtime.Allocator) -> []int {
         return 3
     }
     ranked:=make([]Ranked,len(g.jobs),context.temp_allocator)
-    for &job,i in g.jobs {ranked[i]={i,g.peaks[job_key(&job)] or_else max(i64)}}
+    for &job,i in g.jobs {ranked[i]={i,g.peaks.known[job_key(&job)] or_else max(i64)}}
     slice.stable_sort_by(ranked,proc(a,b:Ranked) -> bool {return a.cost>b.cost})
     order:=make([]int,len(g.jobs),allocator)
     at:=0
@@ -1261,16 +1255,14 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     }
     strings.builder_init(&g.warnings,scratch)
     g.peaks,g.ledger=peaks_read(g.shared,scratch),path_join(g.shared,CACHE_LEDGER,allocator=scratch)
+    defer peaks_write(&g.peaks,time.now())
     {
         sync.guard(&g.runner.lock)
         g.runner.most=0
     }
-    optimizer,optimizer_ran:=tool_run(g.runner,{g.tools[.Spirv_Opt],"--version"},scratch)
     cross,cross_ran:=tool_run(g.runner,{g.tools[.Spirv_Cross],"--revision"},scratch)
-    if !optimizer_ran || !cross_ran {fail(&result,allocator,"could not run spirv-opt and spirv-cross");return}
-    optimizer=strings.trim_space(optimizer)
-    if line_end:=strings.index_byte(optimizer,'\n');line_end>=0 {optimizer=optimizer[:line_end]}
-    g.metal_tools=fmt.aprintf("%s; SPIRV-Cross %s",strings.trim_right_space(optimizer),strings.trim_space(cross),allocator=scratch)
+    if !cross_ran {fail(&result,allocator,"could not run spirv-cross");return}
+    g.metal_tools=fmt.aprintf("SPIRV-Cross %s",strings.trim_space(cross),allocator=scratch)
 
     if os.make_directory_all(g.output)!=nil && !os.is_directory(g.output) {fail(&result,allocator,"could not create %s",g.output);return}
     previous:=manifest_read(g.output,scratch)
@@ -1291,7 +1283,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     reflection_cache:=path_join(g.shared,CACHE_REFLECTION,allocator=scratch)
     catalog,catalog_error:=programs_generate(g.runner,g.root,g.project,staging,g.tools[.Slangc],
         g.version,reflection_cache,options.sources,scratch,&g.sources,workers,
-        compilation_memory(g,PROGRAMS_KEY,scratch),options.uses,options.every,options.generated)
+        compilation_memory(g,PROGRAMS_KEY),options.uses,options.every,options.generated)
     if catalog_error!="" {
         diagnostics_place(result.diagnostics,g.copies,{g.project,g.root},scratch)
         fail(&result,allocator,"%s",len(result.diagnostics)>0?diagnostics_text(result.diagnostics,scratch):catalog_error)
@@ -1324,7 +1316,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         sha_begin(&hash)
         // The schema and the shared constants are includes of the stages, which take what they name of them.
         for text in ([]string{GENERATOR_CONTRACT,g.version,g.metal_tools,abi_text()}) {sha_text(&hash,text);sha_text(&hash,"\n")}
-        for flags in ([][]string{SLANG_FLAGS,SLANG_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,OPTIMIZE_FLAGS,METAL_FLAGS}) {sha_text(&hash,strings.join(flags," ",context.temp_allocator));sha_text(&hash,"\n")}
+        for flags in ([][]string{SLANG_FLAGS,SLANG_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,METAL_FLAGS}) {sha_text(&hash,strings.join(flags," ",context.temp_allocator));sha_text(&hash,"\n")}
         g.configuration=transmute([]u8)sha_hex(&hash,scratch)
     }
     g.tests_folder=path_join(g.root,"shaders/tests",allocator=scratch)

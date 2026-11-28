@@ -162,17 +162,24 @@ render_plan_load_refuses_a_camera_without_a_target :: proc(t:^testing.T) {
 @(test)
 render_options_parse_reads_the_flags_and_refuses_what_cannot_go_together :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
-    o,problem:=render_options_parse({"demo","--quality","--fresh-base","--base","none"})
+    o,problem:=render_options_parse({"demo","--quality","--fast","--fresh-base","--base","none"})
     testing.expect_value(t,problem,"")
-    testing.expect(t,o.folder=="demo" && o.quality && o.fresh_base && o.base=="none")
+    testing.expect(t,o.folder=="demo" && o.quality && o.fast && o.fresh_base && o.base=="none")
     o,problem=render_options_parse({})
-    testing.expect(t,problem=="" && o.folder=="." && o.base=="main" && !o.quality && !o.release)
+    testing.expect(t,problem=="" && o.folder=="." && o.base=="main" && !o.quality && !o.fast && !o.release)
     o,problem=render_options_parse({"--release"})
     testing.expect(t,problem=="" && o.release)
     for args in ([][]string{{"--wait","30"},{"--allow-load"},{"--rerun","r.json","--views","night"},{"--views"},{"--optimized"},{"--dev"},{"demo","other"}}) {
         _,problem=render_options_parse(args)
         testing.expectf(t,problem!="","%v was accepted",args)
     }
+    full:=Render_Plan{sizes={{1440,900}},warmup=600,frames=180,interval=60,captures=3}
+    fast:=render_plan_fast(full)
+    testing.expect(t,fast.warmup==RENDER_FAST_WARMUP && fast.frames==RENDER_FAST_FRAMES && fast.interval==RENDER_FAST_INTERVAL && fast.captures==RENDER_FAST_CAPTURES)
+    small:=Render_Plan{sizes={{1440,900}},warmup=20,frames=10,interval=5,captures=2}
+    testing.expect_value(t,render_plan_fast(small).warmup,20)
+    testing.expect_value(t,render_plan_fast(small).frames,10)
+    testing.expect(t,render_base_key("demo","RTX 3070",fast,{name="night"},{1440,900})!=render_base_key("demo","RTX 3070",full,{name="night"},{1440,900}),"--fast keeps separate saved-base keys")
 }
 
 // A saved base serves the check that would measure the same images: the key

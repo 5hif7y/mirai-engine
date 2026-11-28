@@ -59,11 +59,13 @@ Mtl_Pipeline :: struct {
 }
 
 Mtl_Shader :: struct {
-	fingerprint: [32]u8, // source and entry bytes; Shader_Code can be released after creation
+	fingerprint: [32]u8, // source, entry and metallib bytes; Shader_Code can be released after creation
 	constants: Shader_Constants, // what the function was specialized with
 	library: ^MTL.Library, // of the source: the functions of its other constants share it
-	function: ^MTL.Function,
+	function: ^MTL.Function, // nil until it is Ready
+	state: Shader_State,
 	users: u32,
+	waiters: u32, // threads that wait for it while it compiles (shader_claim)
 }
 
 Mtl_Accel :: struct {
@@ -264,6 +266,7 @@ Device :: struct {
 	watchdog_event: ^MTL.SharedEvent, // what the GPU signals as it finishes each command buffer, while the watchdog runs
 	watchdog_value: u64,
 	pipeline_lock:  sync.Mutex, // pipelines are made on other threads too: guards their pool and that of shaders
+	shader_compiled: sync.Cond, // with pipeline_lock: a shader another thread compiled is settled
 	message_lock:   sync.Mutex, // guards the error and the failure
 }
 

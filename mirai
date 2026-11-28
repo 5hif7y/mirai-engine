@@ -45,4 +45,10 @@ if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ]; then
         echo "mirai: could not build or replace the tool; the existing one runs" >&2
     fi
 fi
+# Under Git Bash on Windows, exec of a script leaves a dead Win32 parent PID in the chain;
+# pass the live parent shell's Win32 PID without forking so process_lineage bridges across it.
+if [ -n "$windows" ] && [ -r "/proc/$PPID/winpid" ]; then
+    read -r MIRAI_PARENT_PID < "/proc/$PPID/winpid" 2>/dev/null || true
+    export MIRAI_PARENT_PID
+fi
 MIRAI_ROOT="$root" exec "$exe" "$@"

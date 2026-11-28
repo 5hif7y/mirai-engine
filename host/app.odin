@@ -50,7 +50,8 @@ App_Desc :: struct {
     gpu_message:rhi.Message_Proc,
     gpu_loader_lock:^sync.Mutex,
     render_settings:Maybe(render.Settings),
-    render_later:render.Render_Features, // the features the renderer makes the pipelines of when a frame first needs them (render.Renderer_Desc.later); {}: it starts with all, as the editor
+    render_later:render.Render_Features, // the features the renderer makes the pipelines of when a frame first needs them (render.Renderer_Desc.later); {}: it starts with all
+    render_ui_only:bool,         // the renderer draws screen UI alone, as a window that holds no scene (render.Renderer_Desc.ui_only)
     // The file where the device records a GPU submission that is late
     // (rhi.Device_Desc.late_record); what a run before left in it is read and
     // removed at start (app_gpu_late_before). "": none.
@@ -71,7 +72,7 @@ App_Desc :: struct {
     retarget_budget:int,         // bytes the content may hold of retargets it made (content_retarget.odin); 0: CONTENT_RETARGET_BUDGET
     collision_cache:string,      // folder where the convex pieces of meshes are kept (asset.mesh_collision_pieces); "": none
     shaders_root:string,         // folder whose shader generation is loaded; "": the one that holds assets_root
-    pipeline_cache:string,       // file where Vulkan keeps compiled pipelines across runs; "": MIRAI_PIPELINES_PATH else user_folder/pipelines.bin
+    pipeline_cache:string,       // file where Vulkan keeps compiled pipelines across runs, unless MIRAI_PIPELINES_PATH names one; "": user_folder/pipelines.bin
     // Called when the person cancels the pipelines the renderer starts with
     // (Cancel or Escape on the screen that shows them), after what is made is
     // written and before the application ends; not when the window closes.

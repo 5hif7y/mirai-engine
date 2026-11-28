@@ -55,14 +55,19 @@ float contact_occlusion(int2 q, float3 position, float3 n, float distance) {
         float r = sqrt(u);
         float3 dir = t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(1.0 - u);
         if (near) {
-            // A thin surface that lets light through hides little of the light
-            // around: it sends on what reaches its other side and reflects the
-            // rest, and the probes, which see it from both sides, hold the
-            // light under a canopy of them already.
+            // Solid surfaces occlude fully by proximity; thin transmitting foliage
+            // passes partial light through each layer so dense canopies still
+            // produce short-range sky occlusion instead of leaking full light.
             Ray_Path path;
-            Hit hit = trace_past_thin(origin, dir, CONTACT_RADIUS, path);
+            ray_through = float3(1.0);
+            ray_through_each = float3(0.6);
+            ray_through_crossed = 0u;
+            ray_through_instance = INVALID;
+            Hit hit = trace_ray(origin, dir, 0.0, CONTACT_RADIUS, true, path, BLEND_PASSES | BLEND_THIN);
             // What stands nearer shadows more, so that the edge of the occlusion fades.
-            if (hit.instance != INVALID) hidden += 1.0 - hit.t / CONTACT_RADIUS;
+            float solid = hit.instance != INVALID ? 1.0 - hit.t / CONTACT_RADIUS : 0.0;
+            float canopy = ray_through_crossed > 0u ? (1.0 - ray_through.r) * 0.55 : 0.0;
+            hidden += max(solid, canopy);
         }
         // The sky is hidden by what casts shadows, as the sun is.
         if (beyond > 0.0 && !trace_visible(origin, dir, SKY_REACH)) covered += 1.0;

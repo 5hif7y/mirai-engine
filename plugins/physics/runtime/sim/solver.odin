@@ -108,6 +108,8 @@ Step :: struct {
     color_words:int,
     characters:[]Character_Solver,
     character_count:int,
+    tire_solvers:[]Tire_Solver,
+    tire_count:int,
     wet:[]Wet,                // per awake body, while fluid_active; made with the first fluid
     clips:[]Clip_Scratch,     // per worker, made with the first fluid
     fluid_active:bool,        // the world has fluids in this step
@@ -168,6 +170,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.color_words=(d.body_capacity+63)/64
     st.color_bits=alloc(u64,st.color_words*GRAPH_COLORS,a,&ok)
     st.characters=alloc(Character_Solver,d.character_capacity,a,&ok)
+    st.tire_solvers=alloc(Tire_Solver,d.tire_joint_capacity,a,&ok)
     if !continuous_init(&st.ccd,d,a) {ok=false}
     return ok
 }
@@ -184,7 +187,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
-    delete(st.characters,a);delete(st.wet,a);delete(st.clips,a)
+    delete(st.characters,a);delete(st.tire_solvers,a);delete(st.wet,a);delete(st.clips,a)
     continuous_destroy(&st.ccd,a)
     st^={}
 }
@@ -213,6 +216,7 @@ world_step :: proc(w:^World,dt:f32) {
     profile_lap(&w.profile.narrow_phase,&mark)
     solver_bodies_gather(w)
     characters_prepare(w)
+    tire_joints_prepare(w)
     fluids_prepare(w)
     constraints_gather(w)
     world_parallel(w,st.joint_count,16,w,joints_prepare_task)
@@ -225,17 +229,21 @@ world_step :: proc(w:^World,dt:f32) {
     for _ in 0..<w.desc.substeps {
         world_parallel(w,st.awake_count,64,w,integrate_velocities_task)
         solve_stage(w,.Warm_Start)
+        tire_joints_warm_start(w)
         st.use_bias=true
         characters_solve(w)
         solve_stage(w,.Solve)
+        tire_joints_solve(w,true)
         world_parallel(w,st.awake_count,64,w,integrate_positions_task)
         st.use_bias=false
         characters_solve(w)
         solve_stage(w,.Solve)
+        tire_joints_solve(w,false)
     }
     if st.any_restitution!=0 {
         for _ in 0..<RESTITUTION_ITERATIONS {solve_stage(w,.Restitution)}
     }
+    tire_joints_store(w)
     world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,contacts_store_task)
     world_parallel(w,st.single_count,64,w,contacts_singles_store_task)
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],16,w,joint_blocks_store_task)

@@ -1,5 +1,6 @@
 package ragdoll
 
+import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import phys "plugins:physics/runtime"
@@ -21,8 +22,14 @@ Ragdoll :: struct {
 RAGDOLL_DEFAULT :: Ragdoll{mode=.Simulated,weight=1,hertz=5,damping_ratio=1,max_torque=100}
 
 @(component,description="Binds a rigid body to a skeleton bone. The body offset is expressed in the bone frame; colliders use the normal physics components, and the Joint to the body of its parent bone is on a child of the body.")
-Ragdoll_Bone :: struct {rig:core.Entity,bone:anim.Bone_Ref,offset:mm.Transform}
-RAGDOLL_BONE_DEFAULT :: Ragdoll_Bone{offset=mm.TRANSFORM_IDENTITY}
+Ragdoll_Bone :: struct {
+    rig:core.Entity,
+    bone:anim.Bone_Ref,
+    offset:mm.Transform,
+    torque_scale:f32 `mirai:"min=0"`,            // scales Ragdoll.max_torque in Driven mode
+    friction_torque:f32 `mirai:"min=0,unit=N m"`, // passive joint friction torque in Simulated mode; 0: none
+}
+RAGDOLL_BONE_DEFAULT :: Ragdoll_Bone{offset=mm.TRANSFORM_IDENTITY,torque_scale=1}
 
 @(component,derived)
 Ragdoll_State :: struct {
@@ -30,6 +37,9 @@ Ragdoll_State :: struct {
     reference:u64 `mirai:"transient"`,
     mode:Ragdoll_Mode `mirai:"transient"`,
     active:bool `mirai:"transient"`,
+    has_prev:bool `mirai:"transient"`,
+    prev_rotation:mm.Quat `mirai:"transient"`,
+    prev_parent_rotation:mm.Quat `mirai:"transient"`,
     error:Ragdoll_Error `mirai:"transient,readonly"`,
 }
 
@@ -51,6 +61,8 @@ ragdoll_bone_valid :: proc(bone:Ragdoll_Bone) -> bool {
     if bone.offset.scale!=([3]f32{1,1,1}) {return false}
     if !(abs(linalg.dot(bone.offset.rotation,bone.offset.rotation)-1)<0.002) {return false}
     for p in bone.offset.position {if !(abs(p)<=max(f32)) {return false}}
+    if !(bone.torque_scale>=0 && bone.torque_scale<=max(f32)) {return false}
+    if !(bone.friction_torque>=0 && bone.friction_torque<=max(f32)) {return false}
     return true
 }
 
@@ -75,22 +87,43 @@ ragdoll_bind :: proc(world:core.World_Ref,rig:core.Entity,bodies:[]core.Entity,b
     return .None
 }
 
-// The Joint of a body of a ragdoll: the first child of it with one, joined to the body of its parent bone.
+// The anatomical Joint of a body of a ragdoll: the first child of it with one (skipping all-free collision
+// filter joints), joined to the body of its parent bone.
 @(private)
 bone_joint :: proc(joint_rows:^core.Table(phys.Joint,$A),hierarchy:core.Ref(core.Hierarchy),body:core.Entity) -> (e:core.Entity,joint:phys.Joint,found:bool) {
     for child:=core.first_child(hierarchy,body);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
-        if joint,found=core.get(joint_rows,child);found {return child,joint,true}
+        if j,ok:=core.get(joint_rows,child);ok {
+            if j.linear[0].motion==.Free && j.linear[1].motion==.Free && j.linear[2].motion==.Free &&
+               j.angular[0].motion==.Free && j.angular[1].motion==.Free && j.angular[2].motion==.Free {continue}
+            return child,j,true
+        }
     }
     return
+}
+
+// World angular velocity (rad/s) taking prev to curr over dt, capped to guard against animation cuts.
+@(private)
+bone_angular_velocity :: proc "contextless" (prev,curr:mm.Quat,dt:f32) -> [3]f32 {
+    if !(dt>0) {return {}}
+    dq:=curr*mm.quat_inverse(prev)
+    if dq.w<0 {dq=quaternion(w=-dq.w,x=-dq.x,y=-dq.y,z=-dq.z)}
+    v:=[3]f32{dq.x,dq.y,dq.z}
+    s:=linalg.length(v)
+    rot:=2*v if s<1e-6 else v*(2*math.atan2(s,dq.w)/s)
+    w:=rot/dt
+    MAX_FEEDFORWARD :: f32(50)
+    if l:=linalg.length(w);l>MAX_FEEDFORWARD {w*=MAX_FEEDFORWARD/l}
+    return w
 }
 
 @(private)
 ragdoll_release :: proc(state:^Ragdoll_State,entity:core.Entity,bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,joint_rows:^core.Table(phys.Joint,.Read),hierarchy:core.Ref(core.Hierarchy)) {
     if state.active && state.mode==.Animated {phys.manipulation_end(bodies,entity)}
-    if state.active && state.mode==.Driven {
+    if state.active && (state.mode==.Driven || state.mode==.Simulated) {
         if joint,_,found:=bone_joint(joint_rows,hierarchy,entity);found {phys.set_joint_drive_enabled(joints,joint,false)}
     }
     state.active=false
+    state.has_prev=false
 }
 
 @(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
@@ -154,12 +187,26 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
             if state.error!=.None || config.mode==.Disabled {ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);continue}
             if state.active && state.mode!=config.mode {ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy)}
             target:=mm.transform_compose(runtime.pose[state.binding.index],bone.offset)
-            if config.mode==.Animated {phys.manipulation_target(bodies,entity,target.position,target.rotation,follow=true)}
+            if config.mode==.Animated {
+                phys.manipulation_target(bodies,entity,target.position,target.rotation,follow=true)
+                state.has_prev=false
+            }
+            if config.mode==.Simulated {
+                if joint_entity,_,exists:=bone_joint(joint_rows,hierarchy,entity);exists {
+                    if bone.friction_torque>0 {
+                        phys.set_joint_angular_friction(joints,joint_entity,bone.friction_torque)
+                    } else if state.active && state.mode==.Simulated {
+                        phys.set_joint_angular_friction(joints,joint_entity,0)
+                    }
+                }
+                state.has_prev=false
+            }
             if config.mode==.Driven {
                 if joint_entity,joint,exists:=bone_joint(joint_rows,hierarchy,entity);exists {
-                    if config.hertz==0 || config.max_torque==0 {
+                    effective_torque:=config.max_torque*bone.torque_scale
+                    if config.hertz==0 || effective_torque==0 {
                         phys.set_joint_drive_enabled(joints,joint_entity,false)
-                        state.mode,state.active=config.mode,true
+                        state.mode,state.active,state.has_prev=config.mode,true,false
                         continue
                     }
                     frame_b:=mm.TRANSFORM_IDENTITY
@@ -189,7 +236,14 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                         }
                         frame_b=mm.transform_compose(runtime.pose[parent_binding.index],parent_bone.offset)
                     }
-                    phys.set_joint_world_rotation(joints,joint_entity,target.rotation,frame_b.rotation,config.hertz,config.damping_ratio,config.max_torque)
+                    omega_rel:[3]f32
+                    if state.has_prev && state.mode==.Driven {
+                        omega_a:=bone_angular_velocity(state.prev_rotation,target.rotation,time.dt)
+                        omega_b:=bone_angular_velocity(state.prev_parent_rotation,frame_b.rotation,time.dt)
+                        omega_rel=omega_b-omega_a
+                    }
+                    state.prev_rotation,state.prev_parent_rotation,state.has_prev=target.rotation,frame_b.rotation,true
+                    phys.set_joint_world_rotation(joints,joint_entity,target.rotation,frame_b.rotation,config.hertz,config.damping_ratio,effective_torque,omega_rel,true)
                 }
             }
             state.mode,state.active=config.mode,true

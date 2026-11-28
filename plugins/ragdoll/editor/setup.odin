@@ -58,27 +58,28 @@ register :: proc(s:^editor.Session) {
 
 // What a part takes from the body: its parent part, its joint with limits in
 // radians (twist about the bone, lower and upper about the bend axis, swing
-// to the sides) and the radius of its capsule as a share of the height of the bones.
+// to the sides), the radius of its capsule as a share of the height of the
+// bones, its motor torque scale and passive joint friction torque (N m).
 @(private)
-Part_Rule :: struct {parent:Ragdoll_Part,joint:Ragdoll_Joint_Kind,twist,lower,upper,swing,radius:f32}
+Part_Rule :: struct {parent:Ragdoll_Part,joint:Ragdoll_Joint_Kind,twist,lower,upper,swing,radius,torque_scale,friction_torque:f32}
 @(private)
 PART_RULES :: [Ragdoll_Part]Part_Rule{
-    .Pelvis={},
-    .Spine={.Pelvis,.Swing_Twist,.25,-.3,.5,.3,0},
-    .Chest={.Spine,.Swing_Twist,.25,-.3,.5,.3,0},
-    .Head={.Chest,.Swing_Twist,.7,-.5,.6,.4,.065},
-    .Upper_Arm_L={.Chest,.Swing_Twist,1,-1.4,1.4,1.4,.03},
-    .Forearm_L={.Upper_Arm_L,.Hinge,0,-.05,2.5,0,.025},
-    .Hand_L={.Forearm_L,.Swing_Twist,.3,-.8,.8,.4,0},
-    .Upper_Arm_R={.Chest,.Swing_Twist,1,-1.4,1.4,1.4,.03},
-    .Forearm_R={.Upper_Arm_R,.Hinge,0,-.05,2.5,0,.025},
-    .Hand_R={.Forearm_R,.Swing_Twist,.3,-.8,.8,.4,0},
-    .Thigh_L={.Pelvis,.Swing_Twist,.4,-1.6,.35,.6,.05},
-    .Shin_L={.Thigh_L,.Hinge,0,-.05,2.4,0,.035},
-    .Foot_L={.Shin_L,.Swing_Twist,.2,-.4,.7,.3,0},
-    .Thigh_R={.Pelvis,.Swing_Twist,.4,-1.6,.35,.6,.05},
-    .Shin_R={.Thigh_R,.Hinge,0,-.05,2.4,0,.035},
-    .Foot_R={.Shin_R,.Swing_Twist,.2,-.4,.7,.3,0},
+    .Pelvis={torque_scale=1},
+    .Spine={.Pelvis,.Swing_Twist,.25,-.3,.5,.3,0,1.0,2.0},
+    .Chest={.Spine,.Swing_Twist,.25,-.3,.5,.3,0,1.0,2.0},
+    .Head={.Chest,.Swing_Twist,.7,-.5,.6,.4,.065,0.5,0.5},
+    .Upper_Arm_L={.Chest,.Swing_Twist,1,-1.4,1.4,1.4,.03,0.8,0.8},
+    .Forearm_L={.Upper_Arm_L,.Hinge,0,-.05,2.5,0,.025,0.5,0.3},
+    .Hand_L={.Forearm_L,.Swing_Twist,.3,-.8,.8,.4,0,0.3,0.15},
+    .Upper_Arm_R={.Chest,.Swing_Twist,1,-1.4,1.4,1.4,.03,0.8,0.8},
+    .Forearm_R={.Upper_Arm_R,.Hinge,0,-.05,2.5,0,.025,0.5,0.3},
+    .Hand_R={.Forearm_R,.Swing_Twist,.3,-.8,.8,.4,0,0.3,0.15},
+    .Thigh_L={.Pelvis,.Swing_Twist,.4,-1.6,.35,.6,.05,1.0,1.5},
+    .Shin_L={.Thigh_L,.Hinge,0,-.05,2.4,0,.035,0.7,0.5},
+    .Foot_L={.Shin_L,.Swing_Twist,.2,-.4,.7,.3,0,0.3,0.2},
+    .Thigh_R={.Pelvis,.Swing_Twist,.4,-1.6,.35,.6,.05,1.0,1.5},
+    .Shin_R={.Thigh_R,.Hinge,0,-.05,2.4,0,.035,0.7,0.5},
+    .Foot_R={.Shin_R,.Swing_Twist,.2,-.4,.7,.3,0,0.3,0.2},
 }
 
 // A body to make, in world space but its collider and joint, which are in its own.
@@ -90,9 +91,11 @@ Plan_Body :: struct {
     pose:mm.Transform, // scale: that of its bone, uniform
     offset:mm.Transform,
     collider:phys.Collider,
+    size_world:mm.Vec3, // world-space collider dimensions for inertia and rest-overlap checks
     joint:phys.Joint,
     joint_at:mm.Transform, // where the entity of the joint is under the body: the frame of the joint
     volume,mass:f32,
+    inertia:mm.Vec3, // stabilized principal local moments of inertia (kg m^2)
 }
 @(private)
 Plan_Failure :: struct {path,code,expected,actual,message,fix:string}
@@ -173,6 +176,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         }
     }
     made:[Ragdoll_Part]core.Entity
+    rules:=PART_RULES
     for &body,part in bodies {
         if !body.present {continue}
         e:=editor.entity_create(s,{name=fmt.tprintf("%s %s",stem,strings.to_lower(fmt.tprintf("%v",part),call.allocator)),transform=core.from_math(body.pose)})
@@ -182,10 +186,12 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
             return
         }
         made[part]=e
-        rigid:=phys.RIGID_BODY_DYNAMIC;rigid.mass,rigid.linear_damping,rigid.angular_damping=body.mass,.1,.1
-        collider:=body.collider;collider.group=rig
-        core.add(rigids,e,rigid);core.add(colliders,e,collider)
-        core.add(bindings,e,rag.Ragdoll_Bone{rig=rig,bone=bone_named(view.bones,int(body.bone)),offset=body.offset})
+        rigid:=phys.RIGID_BODY_DYNAMIC;rigid.mass,rigid.inertia,rigid.linear_damping,rigid.angular_damping=body.mass,body.inertia,.1,.1
+        // Selective self-collision: leave collider.group empty so non-overlapping limbs collide;
+        // parent-child pairs are filtered by their joint and rest-overlapping pairs get filter joints below.
+        core.add(rigids,e,rigid);core.add(colliders,e,body.collider)
+        rule:=rules[part]
+        core.add(bindings,e,rag.Ragdoll_Bone{rig=rig,bone=bone_named(view.bones,int(body.bone)),offset=body.offset,torque_scale=rule.torque_scale,friction_torque=rule.friction_torque})
         if part==.Pelvis {continue}
         joined:=editor.entity_create(s,{name=fmt.tprintf("%s %s joint",stem,strings.to_lower(fmt.tprintf("%v",part),call.allocator)),parent=e,transform=core.from_math(body.joint_at)})
         if joined==core.NONE {
@@ -195,12 +201,28 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         }
         joint:=body.joint;joint.b=made[body.parent];core.add(joints,joined,joint)
     }
+    // Disable collisions only between non-parent-child pairs that overlap in the rest pose.
+    for part_a in Ragdoll_Part {
+        if !bodies[part_a].present {continue}
+        for part_b in Ragdoll_Part {
+            if part_b<=part_a || !bodies[part_b].present {continue}
+            if part_b!=.Pelvis && bodies[part_b].parent==part_a {continue}
+            if part_a!=.Pelvis && bodies[part_a].parent==part_b {continue}
+            if !rest_shapes_overlap(bodies[part_a],bodies[part_b],0.005) {continue}
+            filter:=editor.entity_create(s,{name=fmt.tprintf("%s %s-%s filter",stem,strings.to_lower(fmt.tprintf("%v",part_a),call.allocator),strings.to_lower(fmt.tprintf("%v",part_b),call.allocator)),parent=made[part_b],transform=core.TRANSFORM_IDENTITY})
+            if filter==core.NONE {
+                failure(call,{"entity","Edit_Refused","a scene that takes new entities","refused","The filter joints could not be made in the edited scene","Edit the section the rig is in, or reopen the scene"})
+                editor.api_edit_end(s,call,false)
+                return
+            }
+            core.add(joints,filter,phys.Joint{a=made[part_a],b=made[part_b]})
+        }
+    }
     core.add(configs,rig,config)
     core.world_settle(w)
     if !editor.api_edit_end(s,call,true) {return}
     out:=api.call_result(call,Ragdoll_Setup_Result)
     out.id,out.removed=core.id_of(ids,rig),u32(len(previous))
-    rules:=PART_RULES
     count:=0
     for &body,part in bodies {
         if !body.present {continue}
@@ -344,6 +366,7 @@ plan :: proc(bones:[]aa.Skeleton_Bone,body_map:lib.Body_Map,rig:mm.Transform,tot
         sum+=body.volume
         body.collider=phys.COLLIDER_DEFAULT
         body.collider.kind,body.collider.size=kind,size/k
+        body.size_world=size
         if part==.Pelvis {continue}
         // Parents come before their children in Ragdoll_Part, and the pelvis is always made.
         parent:=rule.parent
@@ -371,12 +394,187 @@ plan :: proc(bones:[]aa.Skeleton_Bone,body_map:lib.Body_Map,rig:mm.Transform,tot
         }
         body.joint=joint
     }
-    for &body in bodies {
+    raw_mass:[Ragdoll_Part]f32
+    chain_total:f32
+    for &body,part in bodies {
         if !body.present {continue}
-        body.mass=total_mass*body.volume/sum if total_mass>0 else body.volume*body.collider.density
-        if !(body.mass>0 && body.mass<max(f32)) {fail={"mass","Invalid_Value","a mass each body can take",fmt.tprintf("%v kg",body.mass),"A body of the ragdoll would weigh nothing","Pass a larger mass"};return}
+        m:=total_mass*body.volume/sum if total_mass>0 else body.volume*body.collider.density
+        if !(m>0 && m<max(f32)) {fail={"mass","Invalid_Value","a mass each body can take",fmt.tprintf("%v kg",m),"A body of the ragdoll would weigh nothing","Pass a larger mass"};return}
+        raw_mass[part]=m
+        chain_total+=m
+    }
+    // Stabilize parent-child mass ratios into [0.8, 1.2] while preserving total mass.
+    MIN_MASS_RATIO :: f32(0.8)
+    MAX_MASS_RATIO :: f32(1.2)
+    ratios:[Ragdoll_Part]f32
+    ratios[.Pelvis]=1
+    total_ratio:f32=1
+    for &body,part in bodies {
+        if !body.present || part==.Pelvis {continue}
+        ratios[part]=ratios[body.parent]*clamp(raw_mass[part]/raw_mass[body.parent],MIN_MASS_RATIO,MAX_MASS_RATIO)
+        total_ratio+=ratios[part]
+    }
+    mass_scale:=chain_total/total_ratio
+    for &body,part in bodies {
+        if !body.present {continue}
+        body.mass=ratios[part]*mass_scale
+        body.inertia=part_principal_inertia(body.collider.kind,body.size_world,body.mass)
+    }
+    // Bottom-up principal-inertia floor: raise each parent's inertia up to the sum of its descendants'
+    // minimum principal inertias, capped at 2x its own minimum principal inertia.
+    MAX_INERTIA_INCREASE :: f32(2.0)
+    child_sum:[Ragdoll_Part]f32
+    #reverse for &body,part in bodies {
+        if !body.present || part==.Pelvis {continue}
+        min_p:=min(body.inertia.x,body.inertia.y,body.inertia.z)
+        child_sum[body.parent]+=min_p+child_sum[part]
+    }
+    for &body,part in bodies {
+        if !body.present || child_sum[part]<=0 {continue}
+        min_p:=min(body.inertia.x,body.inertia.y,body.inertia.z)
+        floor_i:=min(MAX_INERTIA_INCREASE*min_p,child_sum[part])
+        body.inertia={max(body.inertia.x,floor_i),max(body.inertia.y,floor_i),max(body.inertia.z,floor_i)}
     }
     return
+}
+
+// Principal moments of inertia (kg m^2) of an axis-aligned primitive about its center of mass.
+@(private)
+part_principal_inertia :: proc "contextless" (kind:phys.Collider_Kind,size:mm.Vec3,mass:f32) -> mm.Vec3 {
+    #partial switch kind {
+    case .Sphere:
+        i:=0.4*mass*size.x*size.x
+        return {i,i,i}
+    case .Capsule:
+        r,h:=size.x,size.y
+        cyl:=math.PI*r*r*2*h
+        sph:=4.0/3*math.PI*r*r*r
+        vol:=cyl+sph
+        if vol<=0 {return {mass,mass,mass}}
+        d:=mass/vol
+        axial:=d*(cyl*0.5*r*r+sph*0.4*r*r)
+        side:=d*(cyl*(0.25*r*r+h*h/3)+sph*(0.4*r*r+h*h+0.75*h*r))
+        return {side,axial,side}
+    case .Box:
+        return (mass/3)*mm.Vec3{size.y*size.y+size.z*size.z,size.x*size.x+size.z*size.z,size.x*size.x+size.y*size.y}
+    }
+    return {mass,mass,mass}
+}
+
+// Whether two rest-pose ragdoll primitives (Box, Sphere, Capsule) overlap within margin meters.
+@(private)
+rest_shapes_overlap :: proc "contextless" (a,b:Plan_Body,margin:f32) -> bool {
+    // Broad sphere bound reject.
+    bound_radius :: proc "contextless" (p:Plan_Body) -> f32 {
+        #partial switch p.collider.kind {
+        case .Sphere:  return p.size_world.x
+        case .Capsule: return p.size_world.x+p.size_world.y
+        case .Box:     return linalg.length(p.size_world)
+        }
+        return 0
+    }
+    ra,rb:=bound_radius(a),bound_radius(b)
+    if linalg.length2(b.pose.position-a.pose.position)>(ra+rb+margin)*(ra+rb+margin) {return false}
+    point_obb_dist2 :: proc "contextless" (pt:mm.Vec3,box:Plan_Body) -> f32 {
+        local:=mm.quat_rotate(mm.quat_inverse(box.pose.rotation),pt-box.pose.position)
+        clamped:=mm.Vec3{clamp(local.x,-box.size_world.x,box.size_world.x),clamp(local.y,-box.size_world.y,box.size_world.y),clamp(local.z,-box.size_world.z,box.size_world.z)}
+        return linalg.length2(local-clamped)
+    }
+    capsule_ends :: proc "contextless" (c:Plan_Body) -> (mm.Vec3,mm.Vec3) {
+        axis:=mm.quat_rotate(c.pose.rotation,mm.Vec3{0,c.size_world.y,0})
+        return c.pose.position-axis,c.pose.position+axis
+    }
+    seg_point_dist2 :: proc "contextless" (p,s0,s1:mm.Vec3) -> f32 {
+        d:=s1-s0
+        l2:=linalg.length2(d)
+        t:=clamp(linalg.dot(p-s0,d)/l2,0,1) if l2>1e-12 else f32(0)
+        return linalg.length2(p-(s0+d*t))
+    }
+    seg_seg_dist2 :: proc "contextless" (p1,q1,p2,q2:mm.Vec3) -> f32 {
+        d1,d2,r:=q1-p1,q2-p2,p1-p2
+        a2,e2,f:=linalg.length2(d1),linalg.length2(d2),linalg.dot(d2,r)
+        s,t:f32
+        if a2<=1e-12 && e2<=1e-12 {return linalg.length2(r)}
+        if a2<=1e-12 {
+            t=clamp(f/e2,0,1)
+        } else {
+            c:=linalg.dot(d1,r)
+            if e2<=1e-12 {
+                s=clamp(-c/a2,0,1)
+            } else {
+                b2:=linalg.dot(d1,d2)
+                denom:=a2*e2-b2*b2
+                s=clamp((b2*f-c*e2)/denom,0,1) if denom>1e-12 else 0
+                t=(b2*s+f)/e2
+                if t<0 {t=0;s=clamp(-c/a2,0,1)}
+                else if t>1 {t=1;s=clamp((b2-c)/a2,0,1)}
+            }
+        }
+        return linalg.length2((p1+d1*s)-(p2+d2*t))
+    }
+    seg_obb_dist2 :: proc "contextless" (cap,box:Plan_Body) -> f32 {
+        s0,s1:=capsule_ends(cap)
+        // Ternary search along the convex distance-squared function from segment to OBB.
+        lo,hi:=f32(0),f32(1)
+        for _ in 0..<12 {
+            m1:=lo+(hi-lo)*(1.0/3)
+            m2:=hi-(hi-lo)*(1.0/3)
+            if point_obb_dist2(s0+(s1-s0)*m1,box)<point_obb_dist2(s0+(s1-s0)*m2,box) {hi=m2} else {lo=m1}
+        }
+        return point_obb_dist2(s0+(s1-s0)*((lo+hi)*0.5),box)
+    }
+    obb_obb_overlap :: proc "contextless" (a,b:Plan_Body,margin:f32) -> bool {
+        ax:=[3]mm.Vec3{mm.quat_rotate(a.pose.rotation,{1,0,0}),mm.quat_rotate(a.pose.rotation,{0,1,0}),mm.quat_rotate(a.pose.rotation,{0,0,1})}
+        bx:=[3]mm.Vec3{mm.quat_rotate(b.pose.rotation,{1,0,0}),mm.quat_rotate(b.pose.rotation,{0,1,0}),mm.quat_rotate(b.pose.rotation,{0,0,1})}
+        ea,eb:=a.size_world+margin*0.5,b.size_world+margin*0.5
+        d:=b.pose.position-a.pose.position
+        separated :: proc "contextless" (axis,d:mm.Vec3,ax,bx:[3]mm.Vec3,ea,eb:mm.Vec3) -> bool {
+            l2:=linalg.length2(axis)
+            if l2<1e-10 {return false}
+            ra:=abs(linalg.dot(axis,ax[0]))*ea.x+abs(linalg.dot(axis,ax[1]))*ea.y+abs(linalg.dot(axis,ax[2]))*ea.z
+            rb:=abs(linalg.dot(axis,bx[0]))*eb.x+abs(linalg.dot(axis,bx[1]))*eb.y+abs(linalg.dot(axis,bx[2]))*eb.z
+            return abs(linalg.dot(axis,d))>ra+rb
+        }
+        for i in 0..<3 {
+            if separated(ax[i],d,ax,bx,ea,eb) || separated(bx[i],d,ax,bx,ea,eb) {return false}
+        }
+        for i in 0..<3 {
+            for j in 0..<3 {
+                if separated(linalg.cross(ax[i],bx[j]),d,ax,bx,ea,eb) {return false}
+            }
+        }
+        return true
+    }
+    ka,kb:=a.collider.kind,b.collider.kind
+    switch {
+    case ka==.Sphere && kb==.Sphere:
+        r:=a.size_world.x+b.size_world.x+margin
+        return linalg.length2(b.pose.position-a.pose.position)<=r*r
+    case ka==.Sphere && kb==.Capsule:
+        s0,s1:=capsule_ends(b);r:=a.size_world.x+b.size_world.x+margin
+        return seg_point_dist2(a.pose.position,s0,s1)<=r*r
+    case ka==.Capsule && kb==.Sphere:
+        s0,s1:=capsule_ends(a);r:=a.size_world.x+b.size_world.x+margin
+        return seg_point_dist2(b.pose.position,s0,s1)<=r*r
+    case ka==.Capsule && kb==.Capsule:
+        a0,a1:=capsule_ends(a);b0,b1:=capsule_ends(b);r:=a.size_world.x+b.size_world.x+margin
+        return seg_seg_dist2(a0,a1,b0,b1)<=r*r
+    case ka==.Sphere && kb==.Box:
+        r:=a.size_world.x+margin
+        return point_obb_dist2(a.pose.position,b)<=r*r
+    case ka==.Box && kb==.Sphere:
+        r:=b.size_world.x+margin
+        return point_obb_dist2(b.pose.position,a)<=r*r
+    case ka==.Capsule && kb==.Box:
+        r:=a.size_world.x+margin
+        return seg_obb_dist2(a,b)<=r*r
+    case ka==.Box && kb==.Capsule:
+        r:=b.size_world.x+margin
+        return seg_obb_dist2(b,a)<=r*r
+    case ka==.Box && kb==.Box:
+        return obb_obb_overlap(a,b,margin)
+    }
+    return false
 }
 
 // A bone by its name when no other bone of the skeleton has it, as a clip of

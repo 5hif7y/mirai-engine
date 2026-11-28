@@ -12,12 +12,13 @@ import "mirai:std/spatial"
 
 // The arrays of the state, which world_state_copy copies and world_hash hashes up to their counts.
 @(private)
-state_arrays :: proc(w:^World) -> [13]State_Array {
+state_arrays :: proc(w:^World) -> [14]State_Array {
     return {
         {mem.slice_to_bytes(w.bodies),type_info_of(Body),w.body_high,.Bodies},
         {mem.slice_to_bytes(w.shapes),type_info_of(Shape),w.shape_high,.Shapes},
         {mem.slice_to_bytes(w.contacts),type_info_of(Contact),w.contact_high,.Contacts},
         {mem.slice_to_bytes(w.joints),type_info_of(Joint),w.joint_high,.Joints},
+        {mem.slice_to_bytes(w.tire_joints),type_info_of(Tire_Joint),w.tire_joint_high,.Tire_Joints},
         {mem.slice_to_bytes(w.blocks),type_info_of(Manifold_Block),w.block_high,.Blocks},
         {mem.slice_to_bytes(w.characters),type_info_of(Character),w.character_high,.Characters},
         {mem.slice_to_bytes(w.joint_axes),type_info_of(Joint_Axes),w.joint_high,.Joints},
@@ -155,6 +156,7 @@ world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
     d.shape_capacity=room(max(src.shape_high,(nodes+1)/2),d.shape_capacity)
     d.contact_capacity=room(max(src.contact_high,4*src.block_high),d.contact_capacity)
     d.joint_capacity=room(src.joint_high,d.joint_capacity)
+    d.tire_joint_capacity=room(src.tire_joint_high,d.tire_joint_capacity)
     d.character_capacity=room(src.character_high,d.character_capacity)
     d.fluid_capacity=room(src.fluid_high,d.fluid_capacity)
     d.breakable_capacity=room(src.breakable_high,d.breakable_capacity)

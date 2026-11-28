@@ -9,6 +9,7 @@ Aabb :: math.Aabb
 Body_Handle :: distinct base.Handle
 Shape_Handle :: distinct base.Handle
 Joint_Handle :: distinct base.Handle
+Tire_Joint_Handle :: distinct base.Handle
 Hull_Handle :: distinct base.Handle
 Mesh_Handle :: distinct base.Handle
 Heightfield_Handle :: distinct base.Handle
@@ -27,7 +28,7 @@ Parallel_For :: #type proc(count,grain:int,data:rawptr,body:proc(data:rawptr,fir
 
 World_Desc :: struct {
     allocator:mem.Allocator,
-    body_capacity,shape_capacity,contact_capacity,joint_capacity:int,
+    body_capacity,shape_capacity,contact_capacity,joint_capacity,tire_joint_capacity:int,
     hull_capacity,mesh_capacity,heightfield_capacity:int,
     character_capacity:int,
     fluid_capacity:int,
@@ -53,7 +54,7 @@ World_Desc :: struct {
 world_desc_default :: proc() -> World_Desc {
     return {
         allocator=context.allocator,
-        body_capacity=4096,shape_capacity=32768,contact_capacity=16384,joint_capacity=1024,
+        body_capacity=4096,shape_capacity=32768,contact_capacity=16384,joint_capacity=1024,tire_joint_capacity=256,
         hull_capacity=256,mesh_capacity=1024,heightfield_capacity=1024,event_capacity=1024,
         character_capacity=256,fluid_capacity=64,static_change_capacity=1024,
         breakable_capacity=64,piece_capacity=2048,bond_capacity=8192,
@@ -334,13 +335,13 @@ Events :: struct {
 }
 
 Stats :: struct {
-    bodies,shapes,contacts,joints,characters,fluids:int,
+    bodies,shapes,contacts,joints,tire_joints,characters,fluids:int,
     breakables,pieces:int,
     awake_bodies,active_contacts,constraints,islands:int,
     carried_contacts:int, // active contacts that reused their manifolds in the last step instead of colliding
     colors,overflow_constraints:int,
     // Requests refused because a capacity was exhausted, since the world was created.
-    body_capacity_exhausted,shape_capacity_exhausted,contact_capacity_exhausted,joint_capacity_exhausted:int,
+    body_capacity_exhausted,shape_capacity_exhausted,contact_capacity_exhausted,joint_capacity_exhausted,tire_joint_capacity_exhausted:int,
     manifold_capacity_exhausted,event_capacity_exhausted,geometry_capacity_exhausted:int,
     character_capacity_exhausted,fluid_capacity_exhausted:int,
     // Breakables, breaks and cuts refused because a capacity of theirs or of the world ran out.

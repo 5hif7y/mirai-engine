@@ -48,6 +48,7 @@ body_destroy :: proc(w:^World,h:Body_Handle) {
     if body.type==.Static {static_log_body(w,index)}
     body_clear_twin(w,h)
     for body.joint_list>=0 {joint_destroy_index(w,body.joint_list>>1)}
+    tire_joints_on_body_destroy(w,index)
     for body.shape_list>=0 {shape_destroy_index(w,body.shape_list,false,false)}
     island_leave(w,index)
     body_awake_set(w,index,false)

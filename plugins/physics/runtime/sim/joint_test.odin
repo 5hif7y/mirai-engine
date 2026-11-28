@@ -61,7 +61,7 @@ the_old_kinds_written_in_six_axes_move_as_before :: proc(t:^testing.T) {
             joint_create(w,d)
             body_set_velocity(w,b,{2,0,1},{3,1,2})
             return b
-        },90,{0.138179,4.519892,0.022635},quaternion(x=-0.043446,y=0.147810,z=0.134593,w=0.978851)},
+        },90,{0.135068,4.518984,0.022140},quaternion(x=-0.043446,y=0.147810,z=0.134593,w=0.978851)},
         {"revolute motor",proc(w:^World) -> Body_Handle {
             a,b:=test_anchor(w,{0,5,0}),test_body(w,Box{{0.5,0.2,0.2}},{1,5,0})
             d:=test_joint(w,.Revolute,a,b,{0,5,0},{0,0,1})
@@ -117,7 +117,7 @@ the_old_kinds_written_in_six_axes_move_as_before :: proc(t:^testing.T) {
             joint_create(w,d)
             body_set_velocity(w,b,{},{2,0,0})
             return b
-        },90,{0.817698,4.880383,-0.563276},quaternion(x=-0.195519,y=0.301893,z=-0.000415,w=0.933077)},
+        },90,{0.817002,4.879955,-0.564195},quaternion(x=-0.195519,y=0.301893,z=-0.000415,w=0.933077)},
     }
     for c in cases {
         w:World
@@ -462,4 +462,135 @@ no_motor_pushes_a_revolute_or_prismatic_joint_through_its_limit :: proc(t:^testi
         testing.expectf(t,widest<0.52 && abs(joint_angle(&w,hinge)-0.5)<1e-3,"%v N m: the hinge reached %v and rests at %v",torque,widest,joint_angle(&w,hinge))
         testing.expectf(t,farthest<1.02 && abs(joint_translation(&w,rail)-1)<1e-3,"%v N: the slider reached %v and rests at %v",torque*10,farthest,joint_translation(&w,rail))
     }
+}
+
+@(test)
+joint_drive_pose_never_unlocks_locked_angular_axes_on_hinges :: proc(t:^testing.T) {
+    for hinge_axis in 0..<3 {
+        w:World
+        testing.expect(t,test_world(&w))
+        defer world_destroy(&w)
+        anchor:=test_anchor(&w,{0,3,0})
+        arm:=test_body(&w,Box{{0.15,0.4,0.15}},{0,2.5,0})
+        d:=test_joint(&w,.Fixed,anchor,arm,{0,3,0})
+        d.angular[hinge_axis]={motion=.Limited,lower=-1.2,upper=1.2}
+        // Target includes large off-axis rotations plus a 0.6 rad twist on the hinge axis.
+        axis_vec:Vec3
+        axis_vec[hinge_axis]=1
+        off_axis:Vec3
+        off_axis[(hinge_axis+1)%3]=1
+        target:=q_axis_angle(axis_vec,0.6)*q_axis_angle(off_axis,0.9)
+        testing.expect_value(t,joint_drive_pose(&d,{},target,10,1,0,500),Joint_Error.None)
+        joint:=joint_create(&w,d)
+        _,slot:=joint_get(&w,joint)
+        for i in 0..<3 {
+            if i==hinge_axis {
+                testing.expect(t,w.joint_axes[slot].angular_axes[i].motion==.Limited)
+                testing.expect(t,.Position in w.joint_axes[slot].angular_axes[i].drive)
+            } else {
+                testing.expectf(t,w.joint_axes[slot].angular_axes[i].motion==.Locked,"axis %d was unlocked on hinge %d",i,hinge_axis)
+                testing.expectf(t,w.joint_axes[slot].angular_axes[i].drive=={},"locked axis %d got a drive on hinge %d",i,hinge_axis)
+            }
+        }
+        // Apply lateral disturbance and verify locked axes stay rigid while hinge tracks target.
+        body_set_velocity(&w,arm,{2,0,2},{3,3,3})
+        test_steps(&w,90)
+        rel:=q_rotation_vector(body_rotation(&w,arm))
+        for i in 0..<3 {
+            if i==hinge_axis {
+                testing.expectf(t,abs(rel[i]-0.6)<0.12,"hinge %d angle %v did not reach ~0.6",hinge_axis,rel[i])
+            } else {
+                testing.expectf(t,abs(rel[i])<0.02,"locked axis %d drifted to %v on hinge %d",i,rel[i],hinge_axis)
+            }
+        }
+    }
+}
+
+@(test)
+soft_limits_eliminate_chatter_under_motor_load :: proc(t:^testing.T) {
+    Kind :: enum {Revolute_Simd,Spherical_Cone_Simd,General_Scalar}
+    for kind in Kind {
+        w:World
+        testing.expect(t,test_world(&w))
+        w.desc.gravity={}
+        defer world_destroy(&w)
+        anchor:=test_anchor(&w,{0,3,0})
+        arm:=test_body(&w,Box{{0.5,0.15,0.15}},{0.5,3,0})
+        switch kind {
+        case .Revolute_Simd:
+            d:=test_joint(&w,.Revolute,anchor,arm,{0,3,0},{0,0,1})
+            d.angular[0]={motion=.Limited,lower=-0.5,upper=0.5,drive={.Velocity},velocity=6,max_force=800}
+            joint_create(&w,d)
+        case .Spherical_Cone_Simd:
+            d:=test_joint(&w,.Spherical,anchor,arm,{0,3,0},{1,0,0})
+            d.angular={{motion=.Limited,lower=-0.3,upper=0.3},{motion=.Limited,lower=-0.4,upper=0.4},{motion=.Limited,lower=-0.4,upper=0.4}}
+            testing.expect_value(t,joint_drive_pose(&d,{},q_axis_angle({0,0,1},1.0),10,1,0,800),Joint_Error.None)
+            joint_create(&w,d)
+        case .General_Scalar:
+            d:=test_joint(&w,.Free,anchor,arm,{0,3,0})
+            for &ax in d.linear {ax.motion=.Locked}
+            d.angular={{motion=.Limited,lower=-0.2,upper=0.4,drive={.Velocity},velocity=6,max_force=800},{motion=.Limited,lower=-0.5,upper=0.3},{motion=.Locked}}
+            joint_create(&w,d)
+        }
+        test_steps(&w,80)
+        max_w:f32
+        for _ in 0..<40 {
+            world_step(&w,1.0/60)
+            max_w=max(max_w,length(body_angular_velocity(&w,arm)))
+        }
+        testing.expectf(t,max_w<0.02,"%v chattered against its limit with angular speed %v rad/s",kind,max_w)
+    }
+}
+
+@(test)
+simd_spherical_3d_drive_tracks_compound_pose_and_velocity_feedforward :: proc(t:^testing.T) {
+    // Verify spherical 3D drive runs in the SIMD .Spherical kernel and converges to compound targets.
+    {
+        w:World
+        testing.expect(t,test_world(&w))
+        w.desc.gravity={}
+        defer world_destroy(&w)
+        anchor:=test_anchor(&w,{0,2,0})
+        limb:=test_body(&w,Box{{0.15,0.4,0.15}},{0,1.6,0})
+        d:=test_joint(&w,.Spherical,anchor,limb,{0,2,0},{0,1,0})
+        d.angular={{motion=.Limited,lower=-1.0,upper=1.0},{motion=.Limited,lower=-1.2,upper=1.2},{motion=.Limited,lower=-1.2,upper=1.2}}
+        target:=q_axis_angle({0,1,0},0.4)*q_axis_angle({1,0,0},0.5)*q_axis_angle({0,0,1},-0.3)
+        testing.expect_value(t,joint_drive_pose(&d,{},target,12,1,0,600),Joint_Error.None)
+        testing.expect_value(t,joint_kernel_of(d.linear,d.angular),Joint_Kernel.Spherical)
+        joint_create(&w,d)
+        test_steps(&w,60)
+        q_rel:=conj(d.frame_a.q)*body_rotation(&w,limb)*d.frame_b.q
+        err:=length(q_rotation_vector(q_rel*conj(target)))
+        testing.expectf(t,err<0.02,"SIMD spherical drive missed compound target by %v rad",err)
+    }
+    // Verify angular velocity feedforward reduces tracking lag on a moving target.
+    run_tracking :: proc(use_vel:bool) -> f32 {
+        w:World
+        if !test_world(&w) {return 99}
+        w.desc.gravity={}
+        defer world_destroy(&w)
+        anchor:=test_anchor(&w,{0,2,0})
+        limb:=test_body(&w,Box{{0.15,0.4,0.15}},{0,1.6,0})
+        d:=test_joint(&w,.Spherical,anchor,limb,{0,2,0},{0,1,0})
+        joint:=joint_create(&w,d)
+        omega:=Vec3{0,1.2,1.8}
+        speed:=length(omega)
+        axis:=omega/speed
+        dt:=f32(1.0/60)
+        err:f32
+        for step in 1..=45 {
+            target:=q_axis_angle(axis,speed*f32(step)*dt)
+            cur:=d
+            w_ff:=omega if use_vel else Vec3{}
+            joint_drive_pose(&cur,{},target,8,1,0,600,w_ff,use_vel)
+            joint_set_axes(&w,joint,cur.linear,cur.angular)
+            world_step(&w,dt)
+            q_rel:=conj(d.frame_a.q)*body_rotation(&w,limb)*d.frame_b.q
+            err=length(q_rotation_vector(q_rel*conj(target)))
+        }
+        return err
+    }
+    err_pos:=run_tracking(false)
+    err_ff:=run_tracking(true)
+    testing.expectf(t,err_ff<err_pos*0.5,"feedforward (%v rad) should track with much less lag than position-only (%v rad)",err_ff,err_pos)
 }

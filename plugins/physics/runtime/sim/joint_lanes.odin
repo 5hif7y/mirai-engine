@@ -24,7 +24,9 @@ import "core:simd"
     lower,upper,cone,length:#simd[N]f32,
     target,drive_speed,max_drive_impulse:#simd[N]f32, // of the drive: position, velocity and force times the substep
     drive_bias,drive_mass,drive_decay:#simd[N]f32,    // softness of the drive: rigid without a position
-    limit,drive,coned:#simd[N]u32, // lanes that have each option
+    target_q:[4]#simd[N]f32,                          // target relative quaternion for 3D spherical drive: x, y, z, w
+    drive_omega:[3]#simd[N]f32,                       // target angular velocity in frame A for 3D spherical drive
+    limit,drive,coned,drive_pos:#simd[N]u32,          // lanes that have each option
     linear,angular:[3]#simd[N]f32,
     lower_impulse,upper_impulse,drive_impulse,cone_impulse:#simd[N]f32,
 }
@@ -157,17 +159,18 @@ row_apply4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),row:^Joint_R
     b.w+=sym_mul4(jb.ib,impulse*row.ang_b)
 }
 
-// A limit is a hard velocity constraint, so no motor or load pushes through it; only the correction of a
-// violation is soft.
+// Soft TGS unilateral limit: speculative when c > 0, compliant with mass_scale and impulse_scale when violated.
 @(private)
 row_limits4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),position:#simd[N]f32,lanes:#simd[N]u32) {
     for is_upper in ([2]bool{false,true}) {
         c:=is_upper?jb.upper-position:position-jb.lower
-        soft:=pass.use_bias?pass.bias_rate*c:pass.zero
-        bias:=simd.select(simd.lanes_gt(c,pass.zero),c*pass.inv_h,soft)
+        speculative:=simd.lanes_gt(c,pass.zero)
+        bias:=simd.select(speculative,c*pass.inv_h,pass.bias_rate*c)
+        mass_scale:=simd.select(speculative,pass.one,pass.mass_scale)
+        impulse_scale:=simd.select(speculative,pass.zero,pass.impulse_scale)
         accumulated:=is_upper?&jb.upper_impulse:&jb.lower_impulse
         speed:=row_speed4(row,a,b)
-        impulse:=-row.mass*((is_upper?-speed:speed)+bias)
+        impulse:=-mass_scale*row.mass*((is_upper?-speed:speed)+bias)-impulse_scale*accumulated^
         next:=simd.max(accumulated^+impulse,pass.zero)
         impulse=simd.select(lanes,next-accumulated^,pass.zero)
         accumulated^+=impulse
@@ -184,7 +187,14 @@ row_solve4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Bod
         return
     }
     if .Drive in flags {
-        impulse:=-row.mass*jb.drive_mass*(row_speed4(row,a,b)-jb.drive_speed+(position-jb.target)*jb.drive_bias)-jb.drive_decay*jb.drive_impulse
+        speed:=jb.drive_speed
+        if .Limit in flags {
+            up_cap:=(jb.upper-position)*pass.inv_h
+            lo_cap:=(jb.lower-position)*pass.inv_h
+            capped:=simd.select(simd.lanes_gt(speed,pass.zero),simd.min(speed,up_cap),simd.select(simd.lanes_lt(speed,pass.zero),simd.max(speed,lo_cap),speed))
+            speed=simd.select(jb.limit,capped,speed)
+        }
+        impulse:=-row.mass*jb.drive_mass*(row_speed4(row,a,b)-speed+(position-jb.target)*jb.drive_bias)-jb.drive_decay*jb.drive_impulse
         next:=simd.clamp(jb.drive_impulse+impulse,-jb.max_drive_impulse,jb.max_drive_impulse)
         impulse=simd.select(jb.drive,next-jb.drive_impulse,pass.zero)
         jb.drive_impulse+=impulse
@@ -296,6 +306,51 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
         jb.linear.y,jb.linear.z=impulse[0],impulse[1]
     case .Spherical:
         bx:=quat_axis4(qb,0)
+        if .Drive in jb.flags {
+            if warm {
+                applied:=[3]#simd[N]f32{
+                    simd.select(jb.drive,jb.angular.x,pass.zero),
+                    simd.select(jb.drive,jb.angular.y,pass.zero),
+                    simd.select(jb.drive,jb.angular.z,pass.zero),
+                }
+                a.w-=sym_mul4(jb.ia,applied)
+                b.w+=sym_mul4(jb.ib,applied)
+            } else {
+                // 3D quaternion drive: shortest geodesic error from desired world frame qa*target_q to qb.
+                q_desired:=quat_mul4(qa,jb.target_q)
+                err_q:=quat_mul4(qb,quat_conj4(q_desired))
+                v:=[3]#simd[N]f32{err_q[0],err_q[1],err_q[2]}
+                axis_e,sine_e:=normalize_length4(v)
+                neg_w:=simd.lanes_lt(err_q[3],pass.zero)
+                angle_e:=2*atan2_lanes(sine_e,simd.abs(err_q[3]))
+                signed_angle:=simd.select(neg_w,-angle_e,angle_e)
+                small:=simd.lanes_lt(sine_e,1e-6)
+                two:#simd[N]f32=2
+                sign2:=simd.select(neg_w,-two,two)
+                c:=[3]#simd[N]f32{
+                    simd.select(jb.drive_pos,simd.select(small,sign2*v.x,signed_angle*axis_e.x),pass.zero),
+                    simd.select(jb.drive_pos,simd.select(small,sign2*v.y,signed_angle*axis_e.y),pass.zero),
+                    simd.select(jb.drive_pos,simd.select(small,sign2*v.z,signed_angle*axis_e.z),pass.zero),
+                }
+                cdot:=b.w-a.w-rotate4(qa,jb.drive_omega)
+                rhs:=[3]#simd[N]f32{cdot.x+jb.drive_bias*c.x,cdot.y+jb.drive_bias*c.y,cdot.z+jb.drive_bias*c.z}
+                delta:=-jb.drive_mass*sym_mul4(jb.angular_mass,rhs)-jb.drive_decay*jb.angular
+                next:=jb.angular+delta
+                l2:=dot4(next,next)
+                cap:=jb.max_drive_impulse
+                over:=simd.lanes_gt(l2,cap*cap)
+                scale:=simd.select(over,cap/simd.sqrt(simd.max(l2,1e-30)),pass.one)
+                next={next.x*scale,next.y*scale,next.z*scale}
+                applied:=[3]#simd[N]f32{
+                    simd.select(jb.drive,next.x-jb.angular.x,pass.zero),
+                    simd.select(jb.drive,next.y-jb.angular.y,pass.zero),
+                    simd.select(jb.drive,next.z-jb.angular.z,pass.zero),
+                }
+                jb.angular={jb.angular.x+applied.x,jb.angular.y+applied.y,jb.angular.z+applied.z}
+                a.w-=sym_mul4(jb.ia,applied)
+                b.w+=sym_mul4(jb.ib,applied)
+            }
+        }
         if .Cone in jb.flags {
             // The swing between the X axes stays inside the cone.
             axis,sine:=normalize_length4(cross4(ax,bx))
@@ -309,9 +364,11 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
             impulse:=jb.cone_impulse
             if !warm {
                 c:=jb.cone-atan2_lanes(sine,along)
-                soft_bias:=use_bias?pass.bias_rate*c:pass.zero
-                bias:=simd.select(simd.lanes_gt(c,pass.zero),c*pass.inv_h,soft_bias)
-                next:=simd.max(jb.cone_impulse-row.mass*(bias-row_speed4(&row,&a,&b)),pass.zero)
+                speculative:=simd.lanes_gt(c,pass.zero)
+                bias:=simd.select(speculative,c*pass.inv_h,pass.bias_rate*c)
+                mass_scale:=simd.select(speculative,pass.one,pass.mass_scale)
+                impulse_scale:=simd.select(speculative,pass.zero,pass.impulse_scale)
+                next:=simd.max(jb.cone_impulse-mass_scale*row.mass*(bias-row_speed4(&row,&a,&b))-impulse_scale*jb.cone_impulse,pass.zero)
                 impulse=next-jb.cone_impulse
                 jb.cone_impulse=simd.select(swings,next,simd.select(jb.coned,pass.zero,jb.cone_impulse))
             }
@@ -374,7 +431,7 @@ joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds
         lane_set(&jb.mb,lane,mb)
         lane_set_sym(&jb.ia,lane,ia)
         lane_set_sym(&jb.ib,lane,ib)
-        if joint.kernel==.Fixed || joint.kernel==.Prismatic {lane_set_sym(&jb.angular_mass,lane,mat3_inverse(ia+ib))}
+        if joint.kernel==.Fixed || joint.kernel==.Prismatic || joint.kernel==.Spherical && .Drive in joint.flags {lane_set_sym(&jb.angular_mass,lane,mat3_inverse(ia+ib))}
         lane_set3(&jb.ra,lane,q_rotate(body_a.rotation,joint.frame_a.p-body_a.local_center))
         lane_set3(&jb.rb,lane,q_rotate(body_b.rotation,joint.frame_b.p-body_b.local_center))
         qa,qb:=body_a.rotation*joint.frame_a.q,body_b.rotation*joint.frame_b.q
@@ -386,16 +443,28 @@ joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds
         lane_set(&jb.upper,lane,axis.upper)
         lane_set(&jb.cone,lane,axes.angular_axes[1].upper)
         lane_set(&jb.length,lane,axis.lower)
-        lane_set(&jb.target,lane,axis.position)
+        target:=.Limit in joint.flags?clamp(axis.position,axis.lower,axis.upper):axis.position
+        lane_set(&jb.target,lane,target)
         lane_set(&jb.drive_speed,lane,.Velocity in axis.drive?axis.velocity:0)
         lane_set(&jb.max_drive_impulse,lane,axis.max_force*st.h)
         drive:=.Position in axis.drive?soft_make(min(axis.hertz,0.25*st.inv_h),axis.damping_ratio,st.h):Softness{0,1,0}
         lane_set(&jb.drive_bias,lane,drive.bias_rate)
         lane_set(&jb.drive_mass,lane,drive.mass_scale)
         lane_set(&jb.drive_decay,lane,drive.impulse_scale)
+        tq:=QUAT_IDENTITY
+        if joint.kernel==.Spherical && .Drive in joint.flags {
+            if .Position in axis.drive {
+                rv:=Vec3{axes.angular_axes[0].position,axes.angular_axes[1].position,axes.angular_axes[2].position}
+                if angle:=length(rv);angle>1e-6 {tq=q_axis_angle(rv/angle,angle)}
+            }
+            omega:=.Velocity in axis.drive?Vec3{axes.angular_axes[0].velocity,axes.angular_axes[1].velocity,axes.angular_axes[2].velocity}:Vec3{}
+            lane_set3(&jb.drive_omega,lane,omega)
+        }
+        lane_set(&jb.target_q[0],lane,tq.x);lane_set(&jb.target_q[1],lane,tq.y);lane_set(&jb.target_q[2],lane,tq.z);lane_set(&jb.target_q[3],lane,tq.w)
         lane_mask_set(&jb.limit,lane,.Limit in joint.flags)
         lane_mask_set(&jb.drive,lane,.Drive in joint.flags)
         lane_mask_set(&jb.coned,lane,.Cone in joint.flags)
+        lane_mask_set(&jb.drive_pos,lane,.Drive in joint.flags && .Position in axis.drive)
         lane_set3(&jb.linear,lane,joint.linear_impulse)
         lane_set3(&jb.angular,lane,joint.angular_impulse)
         lane_set(&jb.lower_impulse,lane,joint.lower_impulse)

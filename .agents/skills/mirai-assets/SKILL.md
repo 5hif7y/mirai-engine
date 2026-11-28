@@ -189,9 +189,10 @@ instances, registry).
   `hostile_random_schemas_validate` of `std/serial/hostile_test.odin` with
   `-define:SERIAL_HOSTILE_ROUNDS=20000`.
 - `.character` is verified in its [plugin](../mirai-animation/SKILL.md).
-- Compression: `asset/compress_test.odin` (every profile and codecs, hostile streams, block
-  tables), `asset/container_test.odin` (chunks with alignment and pieces) and the pages in
-  `asset/mesh_page_code_test.odin`. Codecs: `mirai test std/compressor/data`. The
+- Compression: `asset/compress_test.odin` (every profile and codecs, hostile streams, range reads
+  of covering pieces, parallel pieces, block tables), `asset/container_test.odin` (chunks with
+  alignment and pieces) and the pages in `asset/mesh_page_code_test.odin`. Codecs:
+  `mirai test std/compressor/data`. The
   [imports skill](../mirai-imports/SKILL.md#verification) covers GPU block encoding.
 - Benchmark (not routine):
   `mirai test asset scene_file_against_a_file_per_entity --release -define:ASSET_BENCH=true`.

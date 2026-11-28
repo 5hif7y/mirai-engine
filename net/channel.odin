@@ -269,11 +269,14 @@ channels_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,reserve,yield:int) -
                 if serial.bit_writer_remaining(w)<15+length*8+reserve {break}
                 if c.budget>0 && c.spent>0 && c.spent+length>c.budget {break}
                 ring_skip(&c.queue,4)
-                ring_read(&c.queue,h.back.scratch[:length])
                 serial.bit_write(w,1,1)
                 serial.bit_write(w,u64(index),3)
                 serial.bit_write(w,u64(length),11)
-                serial.bit_write_bytes(w,h.back.scratch[:length])
+                // Straight from the queue, in two parts where it wraps: connections write at once.
+                first:=min(length,len(c.queue.data)-c.queue.head)
+                serial.bit_write_bytes(w,c.queue.data[c.queue.head:][:first])
+                serial.bit_write_bytes(w,c.queue.data[:length-first])
+                ring_skip(&c.queue,length)
                 c.spent+=length
                 p.stats.messages_sent+=1
                 wrote=true

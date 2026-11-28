@@ -38,7 +38,7 @@ PACKAGES_FILE :: "packages.mirai"
 PACKAGE_FILES :: "packages" // the folder of a root, beside PACKAGES_FILE, with <package id>.mirai of each manifest it pins
 PACKAGES_VERSION :: 2
 PACKAGE_MANIFEST_VERSION :: 1
-BUILD_MANIFEST_VERSION :: 5
+BUILD_MANIFEST_VERSION :: 6
 RECORD_BYTES :: 16<<20 // the most a record takes as text: a larger one is refused unread
 
 // Namespaces of the refs of the records.

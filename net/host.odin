@@ -8,6 +8,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:std/base"
+import "mirai:std/jobs"
 
 // A host is one end of the network: a server that accepts connections or a
 // client with one connection to a server. It has two halves that only meet
@@ -87,6 +88,10 @@ Host_Desc :: struct {
     hold:bool,                // server: a connection that arrives is held (connection_hold) until it is let go
     identity:Dh_Key,          // made by dh_key. Server: what identity connections are made against (secure.odin); client: what host_connect_identity presents
     authorize:Authorize,      // server: who of the identities it admits; exactly when it has one
+    // Server: the worker of a job system that calls host_update. When more than a few connections send in
+    // an update they write their datagrams at once on its workers, to the bytes and the order one thread
+    // writes. None: the thread of host_update alone, as with worker_start, which takes none.
+    jobs:jobs.Worker_Ref,
     allocator:runtime.Allocator,
 }
 
@@ -279,6 +284,9 @@ Back :: struct {
     out:[BATCH]Datagram,
     out_count:int,
     scratch:[PACKET_BYTES]u8,
+    sends:[]Send_Scratch, // per worker of Host_Desc.jobs, else one
+    sending:[]u32,        // the connections that send in this update, in order
+    send_updates:u64,     // updates whose connections wrote at once
     stats:Host_Stats,
     repl:Repl,
 }
@@ -347,6 +355,8 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     if d.identity!={} && d.identity!=dh_key_from(&d.identity.private) {return refuse(h,"identity","a key made by dh_key, with its private key")}
     if d.mode==.Server && (d.identity=={})!=(d.authorize.check==nil) {return refuse(h,"authorize","a procedure exactly when identity is set: a server with an identity decides who it admits")}
     if d.mode==.Client && d.authorize.check!=nil {return refuse(h,"authorize","none on a client: its server decides who it admits")}
+    if d.mode==.Client {d.jobs={}}
+    if d.jobs.system!=nil && (d.jobs.worker<0 || d.jobs.worker>=jobs.worker_count(d.jobs.system)) {return refuse(h,"jobs","the worker of its system that calls host_update")}
     b:=&h.back
     b.rng=d.seed
     b.scale=1
@@ -392,6 +402,7 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
         }
     }
     h.chunk_longest=chunk_longest(h)
+    sends_init(h)
     if d.command_count<=0 {d.command_count=max(4096,b.reserve_count*4)}
     if d.command_bytes<=0 {d.command_bytes=max(512<<10,b.reserve_bytes*4)}
     if b.reserve_bytes>d.command_bytes/2 {host_destroy(h);return refuse(h,"command_bytes","at least twice what one datagram can turn into; 0 takes enough")}
@@ -416,6 +427,7 @@ host_destroy :: proc(h:^Host) {
     repl_destroy(h)
     for &peer in h.back.peers {peer_release(h,&peer)}
     delete(h.back.peers,h.allocator)
+    sends_destroy(h)
     secure_host_destroy(h)
     base.hash_map_destroy(&h.back.by_address)
     for frame in h.frames {delete(frame.ops,h.allocator);delete(frame.bytes,h.allocator)}
@@ -425,6 +437,85 @@ host_destroy :: proc(h:^Host) {
     delete(h.sent,h.allocator);delete(h.applied,h.allocator);delete(h.shared_applied,h.allocator)
     delete(h.system_free,h.allocator);delete(h.shared_system_free,h.allocator)
     h^={}
+}
+
+// The scratch of the sends of each worker, and with a job system an outbox each.
+@(private)
+sends_init :: proc(h:^Host) {
+    b:=&h.back
+    d:=&h.desc
+    parallel:=d.jobs.system!=nil
+    b.sends=host_make(h,Send_Scratch,parallel?jobs.worker_count(d.jobs.system):1)
+    b.sending=host_make(h,u32,d.max_connections)
+    keys:=d.protocol!=nil && d.mode==.Server?d.replication.max_updates:0
+    for &s in b.sends {
+        s.keys=host_make(h,u64,keys)
+        if parallel {s.outbox=host_make(h,[PACKET_BYTES]u8,SEND_OUTBOX);s.sizes=host_make(h,int,SEND_OUTBOX)}
+    }
+}
+@(private)
+sends_destroy :: proc(h:^Host) {
+    b:=&h.back
+    for s in b.sends {delete(s.keys,h.allocator);delete(s.outbox,h.allocator);delete(s.sizes,h.allocator)}
+    delete(b.sends,h.allocator)
+    delete(b.sending,h.allocator)
+}
+
+// Sends what each connection has in this update. Beyond SEND_PARALLEL of them, on the workers of
+// Host_Desc.jobs: each writes connections into its outbox; then, in the order of the connections, their
+// datagrams go to the transport and those that stopped or waited go on alone. What the connections share
+// is read only meanwhile, but for the baselines (baseline_share) and counters that add at once.
+@(private)
+sends_run :: proc(h:^Host) {
+    b:=&h.back
+    count:=0
+    for &peer,i in b.peers {
+        if peer.state==.Connected && peer_wants_send(h,&peer) {b.sending[count]=u32(i);count+=1}
+    }
+    if count==0 {return}
+    repl_send_begin(h)
+    if h.desc.jobs.system==nil || count<=SEND_PARALLEL {
+        s:=&b.sends[0]
+        for index in b.sending[:count] {
+            p:=&b.peers[index]
+            if peer_send_begin(h,p,s) {peer_send_run(h,p,s,false)}
+        }
+        return
+    }
+    for &s in b.sends {s.out_count,s.held=0,false}
+    jobs.parallel_for(h.desc.jobs.system,h.desc.jobs.worker,count,1,sends_range,h)
+    b.send_updates+=1
+    for index in b.sending[:count] {
+        p:=&b.peers[index]
+        s:=&b.sends[p.send_worker]
+        for k in p.send_first..<p.send_first+p.send_count {transport_send(h,p.address,s.outbox[k][:s.sizes[k]])}
+        switch p.send_end {
+        case .Done:
+        case .Stopped: peer_send_run(h,p,s,false)
+        case .Waiting: if peer_send_begin(h,p,s) {peer_send_run(h,p,s,false)}
+        }
+    }
+}
+
+// The connections first..<last of Back.sending, written into the outbox of the worker. Ranges are taken in
+// order, so a connection that waits behind one that stopped comes after it.
+@(private)
+sends_range :: proc(h:^Host,first,last:int,worker:int) {
+    b:=&h.back
+    s:=&b.sends[worker]
+    for index in b.sending[first:last] {
+        p:=&b.peers[index]
+        p.send_worker,p.send_first,p.send_count,p.send_end=worker,s.out_count,0,.Done
+        if s.held {
+            p.send_end=.Waiting
+            continue
+        }
+        if peer_send_begin(h,p,s) && peer_send_run(h,p,s,true) {
+            p.send_end=.Stopped
+            s.held=true
+        }
+        p.send_count=s.out_count-p.send_first
+    }
 }
 
 // Seconds since the host was initialized: the clock of the worker thread.
@@ -699,9 +790,7 @@ back_update :: proc(h:^Host,now:f64) {
     }
     if b.send_pending {repl_tick(h)}
     scoped:=time.tick_now()
-    for &peer in b.peers {
-        if peer.state==.Connected && peer_wants_send(h,&peer) {peer_send(h,&peer)}
-    }
+    sends_run(h)
     transport_flush(h)
     b.send_pending,b.clock_due=false,false
     b.stats.connections=connections
@@ -817,7 +906,7 @@ command_push :: proc(h:^Host,command:Command,data:[]u8=nil,words:=0) -> ^Command
 // simulation hands it something (host_poll, host_publish) or the next thing it must do is due. False
 // when one runs already or the transport cannot wait.
 worker_start :: proc(h:^Host) -> bool {
-    if h.worker!=nil || h.desc.transport.wait==nil || h.desc.transport.wake==nil {return false}
+    if h.worker!=nil || h.desc.jobs.system!=nil || h.desc.transport.wait==nil || h.desc.transport.wake==nil {return false}
     sync.atomic_store(&h.worker_stop,false)
     h.worker=thread.create_and_start_with_data(h,proc(data:rawptr) {
         h:=(^Host)(data)

@@ -177,6 +177,11 @@ Peer :: struct {
     cc_acked,cc_lost:u64,               // acked and lost datagrams at its start
     delivered,cc_delivered:u64,         // bytes of datagrams acknowledged, and at the interval's start
     cc_limited:bool,                    // the connection ran out of rate in it
+    // Its send of this update: the datagram it is at, the bits of objects left, and, while the connections
+    // write at once, the worker it wrote with, its datagrams in that worker's outbox and how it ended.
+    send_packet,send_budget:int,
+    send_worker,send_first,send_count:int,
+    send_end:Send_End,
     cc_outage:bool,                     // an acknowledgement came again after an outage
     acked_time:f64,                     // when an acknowledgement last took a datagram
     rate_time:f64,
@@ -501,9 +506,9 @@ peer_drop :: proc(h:^Host,p:^Peer,reason:Disconnect_Reason,notify:bool) {
 peer_notice :: proc(h:^Host,p:^Peer,reason:Disconnect_Reason) {
     for _ in 0..<2 {
         w:serial.Bit_Writer
-        data_begin(h,p,&w,.Disconnect)
+        data_begin(h,p,&w,.Disconnect,outgoing_slot(h))
         serial.bit_write(&w,u64(reason),8)
-        transport_send(h,p.address,data_seal(h,p,&w))
+        transport_send(h,p.address,data_seal(h,p,&w,outgoing_slot(h)))
     }
 }
 
@@ -655,14 +660,12 @@ checksum_check :: proc(bytes:[]u8,key:u64) -> bool {
 
 // A datagram of a connection: its type, its sequence, a body and the tag that authenticates the three.
 @(private)
-data_begin :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,type:Packet_Type) {
-    out:=outgoing_slot(h)
+data_begin :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,type:Packet_Type,out:[]u8) {
     out[0],out[1],out[2],out[3],out[4]=u8(type),u8(p.send_counter),u8(p.send_counter>>8),u8(p.remote),u8(p.remote>>8)
     serial.bit_writer_init(w,out[DATA_HEADER:PACKET_BYTES-TAG_BYTES])
 }
 @(private)
-data_seal :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer) -> []u8 {
-    out:=outgoing_slot(h)
+data_seal :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,out:[]u8) -> []u8 {
     end:=DATA_HEADER+len(serial.bit_writer_flush(w))
     secure_seal(h,p,out[:DATA_HEADER],out[DATA_HEADER:end],out[end:][:TAG_BYTES])
     return out[:end+TAG_BYTES]
@@ -752,8 +755,9 @@ initiate_write :: proc(h:^Host,p:^Peer) -> bool {
     w:serial.Bit_Writer
     serial.bit_writer_init(&w,a.early[:EARLY_BYTES-(a.identity?IDENTITY_BYTES+a.claim_size:0)])
     first:=p.record_tail
-    budget,more:=repl_budget(h,p),false
-    body_write(h,p,&w,p.send_seq,&budget,&more,true)
+    s:=&h.back.sends[0]
+    budget,more:=repl_budget(h,p,s),false
+    body_write(h,p,s,&w,p.send_seq,&budget,&more,true)
     a.early_size=len(serial.bit_writer_flush(&w))
     if !initiate_seal(h,p) {return false}
     sent_record(h,p,first,a.initiate_size)
@@ -1277,7 +1281,7 @@ peer_wants_send :: proc(h:^Host,p:^Peer) -> bool {
 // The body of a datagram of a connection: the acknowledgement, the clock or the inputs, the channels and
 // the objects. False when it carries nothing but the acknowledgement.
 @(private)
-body_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16,budget:^int,more:^bool,last:bool) -> (wrote:bool) {
+body_write :: proc(h:^Host,p:^Peer,s:^Send_Scratch,w:^serial.Bit_Writer,seq:u16,budget:^int,more:^bool,last:bool) -> (wrote:bool) {
     b:=&h.back
     serial.bit_write_bool(w,p.recv_any)
     serial.bit_write(w,u64(u16(p.recv_counter)),16)
@@ -1295,9 +1299,9 @@ body_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16,budget:^int,more
     if arrival>0 {serial.bit_write(w,arrival,ACK_COUNT_BITS)}
     serial.bit_write(w,u64(clamp((b.now-arrived)*1000,0,255)),8)
     wrote=time_write(h,p,w,seq)
-    yield:=b.repl.key_cursor<b.repl.key_count && budget^>0?min(budget^,PACKET_BYTES*4):0
+    yield:=s.key_cursor<s.key_count && budget^>0?min(budget^,PACKET_BYTES*4):0
     if channels_write(h,p,w,SECTION_RESERVE,yield) {wrote=true}
-    if objects_write(h,p,w,seq,budget,more,last) {wrote=true}
+    if objects_write(h,p,s,w,seq,budget,more,last) {wrote=true}
     return
 }
 
@@ -1317,35 +1321,80 @@ sent_record :: proc(h:^Host,p:^Peer,first:u32,bytes:int) {
     p.stats.bytes_sent+=u64(bytes)
 }
 
+// What a worker writes the sends of connections with: the objects a connection picks (repl_budget), the
+// bytes of a message, and while the connections write at once, the datagrams they build, which go to the
+// transport afterwards in the order of the connections, as one thread sends them.
 @(private)
-peer_send :: proc(h:^Host,p:^Peer) {
+Send_Scratch :: struct {
+    keys:[]u64, // best last
+    key_count,key_cursor:int,
+    key_overflow,key_wrote:bool,
+    outbox:[][PACKET_BYTES]u8,
+    sizes:[]int,   // of each datagram of outbox
+    out_count:int,
+    held:bool,     // a connection stopped with its keys here: the worker takes no other until it goes on
+}
+// How the send of a connection ended while the connections wrote at once: the outbox of its worker was full
+// in the middle of it, or the worker took it while another one waited there; it goes on alone afterwards.
+@(private) Send_End :: enum u8 {Done,Stopped,Waiting}
+// Datagrams the outbox of a worker holds: a connection that needs more goes on alone after the others.
+@(private) SEND_OUTBOX :: 64
+// Connections that send in an update from which they write at once on the workers of Host_Desc.jobs.
+@(private) SEND_PARALLEL :: 4
+
+// The start of the send of a connection in an update: false when it has no rate for it.
+@(private)
+peer_send_begin :: proc(h:^Host,p:^Peer,s:^Send_Scratch) -> bool {
     b:=&h.back
     p.tokens=min(p.tokens+(b.now-p.token_time)*p.rate,send_burst(h,p.rate))
     p.token_time=b.now
     if p.tokens<=0 && b.now-p.last_send<0.25 {
         p.cc_limited=true
-        return
+        return false
     }
     for &c in p.channels {c.spent=0}
-    budget:=repl_budget(h,p)
-    for packet:=0;;packet+=1 {
+    p.send_budget=repl_budget(h,p,s)
+    p.send_packet=0
+    return true
+}
+
+// Writes the datagrams of the send of a connection from the one it is at, sealed in place to the transport,
+// or into the outbox of s with into_outbox. True when the outbox was full before the send ended.
+@(private)
+peer_send_run :: proc(h:^Host,p:^Peer,s:^Send_Scratch,into_outbox:bool) -> (stopped:bool) {
+    b:=&h.back
+    for ;;p.send_packet+=1 {
+        packet:=p.send_packet
         // Past RECORD_WINDOW only a datagram a keepalive goes: if every one in flight was lost, the
         // acknowledgement of a newer one settles them.
         if u16(p.send_seq-p.sent_tail)>=RECORD_WINDOW && (packet>0 || b.now-p.last_send<h.desc.keepalive || u16(p.send_seq-p.sent_tail)>=SENT_WINDOW-1) {break}
         if packet>0 && p.tokens<=0 {break}
+        out:[]u8
+        if into_outbox {
+            if s.out_count==len(s.outbox) {return true}
+            out=s.outbox[s.out_count][:]
+        } else {
+            out=outgoing_slot(h)
+        }
         first_record:=p.record_tail
         w:serial.Bit_Writer
-        data_begin(h,p,&w,.Data)
+        data_begin(h,p,&w,.Data,out)
         more:=false
         last:=u16(p.send_seq+1-p.sent_tail)>=RECORD_WINDOW || p.tokens<=PACKET_BYTES
-        if !body_write(h,p,&w,p.send_seq,&budget,&more,last) && packet>0 {
+        if !body_write(h,p,s,&w,p.send_seq,&p.send_budget,&more,last) && packet>0 {
             p.record_tail=first_record
             break
         }
-        bytes:=data_seal(h,p,&w)
+        bytes:=data_seal(h,p,&w,out)
         sent_record(h,p,first_record,len(bytes))
-        transport_send(h,p.address,bytes)
+        if into_outbox {
+            s.sizes[s.out_count]=len(bytes)
+            s.out_count+=1
+        } else {
+            transport_send(h,p.address,bytes)
+        }
         if !more && !channels_pending(p) {break}
         if p.tokens<=0 {p.cc_limited=true}
     }
+    return false
 }

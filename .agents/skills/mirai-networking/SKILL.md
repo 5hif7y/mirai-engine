@@ -197,6 +197,13 @@ In `plugins/multiplayer/runtime`:
   baseline is a block shared with the canonical state at the moment it was taken: it is taken only
   from that state and released, never written. The ack or loss of a baseline request resolves it
   only if it carries the link's current request count.
+- **Connections written at once send what one thread sends.** With `Host_Desc.jobs` (the worker
+  of a job system that calls `host_update`; not with `worker_start`), more than `SEND_PARALLEL`
+  connections write on the workers, each into its worker's `Send_Scratch` (keys, outbox), and their
+  datagrams reach the transport in connection order. Meanwhile shared state is read only but for
+  the baselines (`baseline_share`, under a lock, deciding from what the object held before the send
+  phase) and counters added atomically. A connection that fills its outbox, and the ones its
+  worker takes after it, go on alone afterwards.
 - **An object index is not reused until all connections have released the previous one**: the
   network half returns it in `Command_Buffer.released`.
 - **The bound expressions of a `for i in a..<b` are evaluated on every iteration**: do not put
@@ -290,6 +297,8 @@ In `plugins/multiplayer/runtime`:
   `conditioner`, `replication`,
   `descriptor_boundary`, `large_state`, `collection`, `references`, `convergence`, `grid`, `scope`,
   `authority`, `interpolation`, `clock`, `worker`, `baseline` (pools and shared baselines),
+  `sends` (connections written at once: same datagrams, order and replicas as one thread, a full
+  outbox, no allocation),
   `identity` (IK, authorize, revocation, hostile Initiate_Identity),
   `replication` (re-typing:
   `an_object_retyped_keeps_its_replica_and_takes_the_fragments_of_its_new_type`),

@@ -275,13 +275,363 @@ dynamic_tree_rebuild :: proc(tree:^Dynamic_Tree) -> bool {
     #reverse for b,i in built[:builder.node_count] {
         if i==1 || b.count>0 {continue}
         a,c:=made[b.first],made[b.first+1]
-        nodes[made[i]]={aabb=Aabb{b.min,b.max},child1=a,child2=c,height=1+max(nodes[a].height,nodes[c].height)}
+        nodes[made[i]]={aabb=math.aabb_merge(nodes[a].aabb,nodes[c].aabb),child1=a,child2=c,height=1+max(nodes[a].height,nodes[c].height)}
         nodes[a].parent,nodes[c].parent=made[i],made[i]
     }
     tree.root=made[0]
     nodes[tree.root].parent=NULL_NODE
     tree.placed=0
     return true
+}
+
+// Preallocated scratch for zero-allocation incremental rebuilds of a Dynamic_Tree.
+Tree_Rebuild_Scratch :: struct {
+    boxes:[]Aabb,
+    order:[]u32,
+    built:[]Bvh_Node,
+    ids:[]i32,
+    abandoned:[]i32,
+    stack:[]i32,
+}
+
+tree_rebuild_scratch_init :: proc(s:^Tree_Rebuild_Scratch, proxy_capacity:int, allocator:mem.Allocator) -> bool {
+    s^={}
+    if proxy_capacity<=0||proxy_capacity>int(max(i32))/2 {return false}
+    a:=allocator.procedure!=nil?allocator:context.allocator
+    ok:=true
+    alloc :: proc($T:typeid, count:int, a:mem.Allocator, ok:^bool) -> []T {
+        slice,err:=make([]T,count,a)
+        if err!=nil||len(slice)!=count {ok^=false}
+        return slice
+    }
+    s.boxes=alloc(Aabb,proxy_capacity,a,&ok)
+    s.order=alloc(u32,proxy_capacity,a,&ok)
+    s.built=alloc(Bvh_Node,2*proxy_capacity,a,&ok)
+    s.ids=alloc(i32,3*proxy_capacity,a,&ok)
+    s.abandoned=alloc(i32,proxy_capacity,a,&ok)
+    s.stack=alloc(i32,proxy_capacity,a,&ok)
+    if !ok {tree_rebuild_scratch_destroy(s,a);return false}
+    return true
+}
+
+tree_rebuild_scratch_destroy :: proc(s:^Tree_Rebuild_Scratch, allocator:mem.Allocator) {
+    a:=allocator.procedure!=nil?allocator:context.allocator
+    delete(s.boxes,a);delete(s.order,a);delete(s.built,a)
+    delete(s.ids,a);delete(s.abandoned,a);delete(s.stack,a)
+    s^={}
+}
+
+// Number of u64 words required to hold one moved bit per node of a Dynamic_Tree.
+dynamic_tree_moved_words :: #force_inline proc "contextless" (proxy_capacity:int) -> int {
+    return proxy_capacity>0?(2*proxy_capacity-1+63)/64:0
+}
+
+@(private) moved_bit_test :: #force_inline proc "contextless" (bits:[]u64, index:i32) -> bool #no_bounds_check {
+    return (bits[index>>6]&(u64(1)<<u64(index&63)))!=0
+}
+
+// Marks a leaf proxy and its ancestors up to the root in `moved_bits`, stopping at the first
+// already-marked ancestor. Each newly marked internal node is appended to `internals`.
+dynamic_tree_mark_moved :: proc "contextless" (tree:^Dynamic_Tree, proxy:i32, moved_bits:[]u64, internals:[]i32, internal_count:^int) #no_bounds_check {
+    if !proxy_valid(tree,proxy)||int(proxy>>6)>=len(moved_bits) {return}
+    word,mask:=proxy>>6,u64(1)<<u64(proxy&63)
+    if moved_bits[word]&mask!=0 {return}
+    moved_bits[word]|=mask
+    nodes:=tree.nodes
+    for index:=nodes[proxy].parent;index!=NULL_NODE;index=nodes[index].parent {
+        if int(index>>6)>=len(moved_bits) {return}
+        w,m:=index>>6,u64(1)<<u64(index&63)
+        if moved_bits[w]&m!=0 {break}
+        moved_bits[w]|=m
+        if internal_count!=nil&&internal_count^<len(internals) {
+            internals[internal_count^]=index
+            internal_count^+=1
+        }
+    }
+}
+
+// Clears the moved bits previously set by dynamic_tree_mark_moved.
+dynamic_tree_clear_moved :: proc "contextless" (moved_proxies,internals:[]i32, moved_bits:[]u64) #no_bounds_check {
+    limit:=i32(len(moved_bits)*64)
+    for proxy in moved_proxies {
+        if proxy>=0&&proxy<limit {moved_bits[proxy>>6]&=~(u64(1)<<u64(proxy&63))}
+    }
+    for index in internals {
+        if index>=0&&index<limit {moved_bits[index>>6]&=~(u64(1)<<u64(index&63))}
+    }
+}
+
+// Incrementally rebuilds only the internal nodes whose bit is set in `moved_bits` (as produced by
+// dynamic_tree_mark_moved). Unmarked subtrees stay untouched in place and are treated as single
+// build leaves; abandoned internal slots are reused in place without touching the free list or
+// allocating. Returns the number of gathered build leaves (0 when nothing needed rebuilding).
+dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, scratch:^Tree_Rebuild_Scratch) -> (rebuilt:int, ok:bool) #no_bounds_check {
+    count:=int(tree.proxy_count)
+    if count<3||tree.root==NULL_NODE {
+        tree.placed=0
+        return 0,true
+    }
+    if len(moved_bits)*64<int(tree.node_high) {return 0,false}
+    if !moved_bit_test(moved_bits,tree.root) {return 0,true}
+    if len(scratch.boxes)<count||len(scratch.order)<count||len(scratch.built)<2*count||
+       len(scratch.ids)<3*count||len(scratch.abandoned)<count||len(scratch.stack)<count {
+        return 0,false
+    }
+    nodes:=tree.nodes[:tree.node_high]
+    leaves,abandoned_count,sp:=0,0,0
+    scratch.stack[0]=tree.root
+    sp=1
+    for sp>0 {
+        sp-=1
+        idx:=scratch.stack[sp]
+        node:=&nodes[idx]
+        if node.child1!=NULL_NODE&&moved_bit_test(moved_bits,idx) {
+            if abandoned_count>=count||sp+2>len(scratch.stack) {return 0,false}
+            scratch.abandoned[abandoned_count]=idx
+            abandoned_count+=1
+            scratch.stack[sp]=node.child2
+            scratch.stack[sp+1]=node.child1
+            sp+=2
+            continue
+        }
+        if leaves>=count||!aabb_valid(node.aabb) {return 0,false}
+        scratch.boxes[leaves]=node.aabb
+        scratch.order[leaves]=u32(leaves)
+        scratch.ids[leaves]=idx
+        leaves+=1
+    }
+    if abandoned_count!=leaves-1 {return 0,false}
+    if leaves<3 {
+        tree.placed=0
+        return 0,true
+    }
+    mem.zero_slice(scratch.built[:2*leaves])
+    builder:=Bvh_Builder{scratch.built[:2*leaves],1,scratch.boxes[:leaves],scratch.order[:leaves],1,BVH_STACK_CAPACITY}
+    bvh_node_build(&builder,0,0,leaves,0)
+    made:=scratch.ids[leaves:][:builder.node_count]
+    slot:=0
+    for b,i in scratch.built[:builder.node_count] {
+        if i==1 {continue}
+        if b.count>0 {
+            made[i]=scratch.ids[scratch.order[b.first]]
+        } else {
+            if slot>=abandoned_count {return 0,false}
+            made[i]=scratch.abandoned[slot]
+            slot+=1
+        }
+    }
+    #reverse for b,i in scratch.built[:builder.node_count] {
+        if i==1||b.count>0 {continue}
+        id:=made[i]
+        a,c:=made[b.first],made[b.first+1]
+        node_written(tree,id)
+        nodes[id]={aabb=math.aabb_merge(nodes[a].aabb,nodes[c].aabb),child1=a,child2=c,height=1+max(nodes[a].height,nodes[c].height)}
+        if nodes[a].parent!=id {node_written(tree,a);nodes[a].parent=id}
+        if nodes[c].parent!=id {node_written(tree,c);nodes[c].parent=id}
+    }
+    tree.root=made[0]
+    nodes[tree.root].parent=NULL_NODE
+    tree.placed=0
+    return leaves,true
+}
+
+// A pair of node indices from two subtrees (in the same or different trees).
+Tree_Node_Pair :: struct {a,b:i32}
+
+@(private) nodes_overlap :: #force_inline proc "contextless" (a,b:^Tree_Node) -> bool {
+    return boxes_overlap(lanes_load(&a.aabb.min),lanes_load(&a.aabb.max),lanes_load(&b.aabb.min),lanes_load(&b.aabb.max))
+}
+
+@(private) pair_moved :: #force_inline proc "contextless" (moved_a,moved_b:[]u64, a,b:i32) -> bool #no_bounds_check {
+    return moved_bit_test(moved_a,a)||moved_bit_test(moved_b,b)
+}
+
+// Breadth-first expansion of the two roots into up to len(seeds) disjoint subtree pairs where at least
+// one side has a moved bit set and the boxes overlap, suitable for parallel cross-tree traversal.
+dynamic_tree_gather_cross_seeds :: proc "contextless" (tree_a,tree_b:^Dynamic_Tree, moved_a,moved_b:[]u64, seeds:[]Tree_Node_Pair) -> int #no_bounds_check {
+    MAX_SEEDS :: 64
+    limit:=min(len(seeds),MAX_SEEDS)
+    if limit<=0||tree_a.proxy_count==0||tree_b.proxy_count==0||tree_a.root==NULL_NODE||tree_b.root==NULL_NODE {return 0}
+    if len(moved_a)*64<int(tree_a.node_high)||len(moved_b)*64<int(tree_b.node_high) {return 0}
+    nodes_a,nodes_b:=tree_a.nodes,tree_b.nodes
+    if !pair_moved(moved_a,moved_b,tree_a.root,tree_b.root)||!nodes_overlap(&nodes_a[tree_a.root],&nodes_b[tree_b.root]) {return 0}
+    queue:[2*MAX_SEEDS]Tree_Node_Pair=---
+    MASK :: 2*MAX_SEEDS-1
+    head,tail,seed_count:=0,1,0
+    queue[0]={tree_a.root,tree_b.root}
+    for head<tail&&seed_count+(tail-head)+3<limit {
+        pair:=queue[head&MASK]
+        head+=1
+        na,nb:=&nodes_a[pair.a],&nodes_b[pair.b]
+        if na.child1==NULL_NODE||nb.child1==NULL_NODE {
+            seeds[seed_count]=pair
+            seed_count+=1
+            continue
+        }
+        ca:=[2]i32{na.child1,na.child2}
+        cb:=[2]i32{nb.child1,nb.child2}
+        for a in ca {
+            for b in cb {
+                if pair_moved(moved_a,moved_b,a,b)&&nodes_overlap(&nodes_a[a],&nodes_b[b]) {
+                    queue[tail&MASK]={a,b}
+                    tail+=1
+                }
+            }
+        }
+    }
+    for head<tail {
+        seeds[seed_count]=queue[head&MASK]
+        seed_count+=1
+        head+=1
+    }
+    return seed_count
+}
+
+// Collides one leaf against a subtree, invoking `visit(data, user_a, user_b)` for every overlapping
+// leaf where either side has a moved bit set. Uses stackless parent-link traversal below stack depth.
+@(private)
+collide_leaf_subtree :: proc(
+    nodes:[^]Tree_Node,
+    sub_root:i32,
+    leaf_user:u64,
+    lo,hi:F4,
+    leaf_moved:bool,
+    moved_sub:[]u64,
+    user_data:rawptr,
+    visit:proc(data:rawptr, user_a,user_b:u64),
+    $SWAP:bool,
+) #no_bounds_check {
+    stack:[TREE_STACK_CAPACITY]i32=---
+    count,deep,index:=i32(0),NULL_NODE,sub_root
+    for {
+        if index==NULL_NODE {
+            if count==0 {return}
+            count-=1
+            index=stack[count]
+        } else if deep!=NULL_NODE&&!((leaf_moved||moved_bit_test(moved_sub,index))&&node_overlaps(&nodes[index],lo,hi)) {
+            index=tree_walk_after(nodes,index,&deep)
+            continue
+        }
+        node:=&nodes[index]
+        if node.child1==NULL_NODE {
+            when SWAP {visit(user_data,node.user,leaf_user)} else {visit(user_data,leaf_user,node.user)}
+            index=tree_walk_after(nodes,index,&deep)
+            continue
+        }
+        if deep!=NULL_NODE||count==TREE_STACK_CAPACITY {
+            if deep==NULL_NODE {deep=index}
+            index=node.child1
+            continue
+        }
+        c1,c2:=node.child1,node.child2
+        hit_a:=(leaf_moved||moved_bit_test(moved_sub,c1))&&node_overlaps(&nodes[c1],lo,hi)
+        hit_b:=(leaf_moved||moved_bit_test(moved_sub,c2))&&node_overlaps(&nodes[c2],lo,hi)
+        switch {
+        case hit_a:
+            if hit_b {stack[count]=c2;count+=1}
+            index=c1
+        case hit_b: index=c2
+        case: index=NULL_NODE
+        }
+    }
+}
+
+// Collides two disjoint subtrees (from the same or different trees), invoking `visit(data, user_a, user_b)`
+// exactly once for every overlapping leaf pair where at least one leaf has a moved bit set.
+dynamic_tree_collide_subtrees :: proc(
+    tree_a,tree_b:^Dynamic_Tree,
+    root_a,root_b:i32,
+    moved_a,moved_b:[]u64,
+    user_data:rawptr,
+    visit:proc(data:rawptr, user_a,user_b:u64),
+) #no_bounds_check {
+    if root_a==NULL_NODE||root_b==NULL_NODE {return}
+    if int(root_a)>=int(tree_a.node_high)||int(root_b)>=int(tree_b.node_high) {return}
+    if len(moved_a)*64<int(tree_a.node_high)||len(moved_b)*64<int(tree_b.node_high) {return}
+    nodes_a,nodes_b:=raw_data(tree_a.nodes),raw_data(tree_b.nodes)
+    if !pair_moved(moved_a,moved_b,root_a,root_b)||!nodes_overlap(&nodes_a[root_a],&nodes_b[root_b]) {return}
+    collide_subtrees_inner(nodes_a,nodes_b,root_a,root_b,moved_a,moved_b,user_data,visit)
+}
+
+@(private)
+collide_subtrees_inner :: proc(
+    nodes_a,nodes_b:[^]Tree_Node,
+    root_a,root_b:i32,
+    moved_a,moved_b:[]u64,
+    user_data:rawptr,
+    visit:proc(data:rawptr, user_a,user_b:u64),
+) #no_bounds_check {
+    CROSS_STACK :: 128
+    stack:[CROSS_STACK]Tree_Node_Pair=---
+    top:=0
+    a,b:=root_a,root_b
+    for {
+        na,nb:=&nodes_a[a],&nodes_b[b]
+        leaf_a,leaf_b:=na.child1==NULL_NODE,nb.child1==NULL_NODE
+        if leaf_a&&leaf_b {
+            visit(user_data,na.user,nb.user)
+            if top==0 {return}
+            top-=1
+            a,b=stack[top].a,stack[top].b
+            continue
+        }
+        if leaf_a {
+            collide_leaf_subtree(nodes_b,b,na.user,lanes_load(&na.aabb.min),lanes_load(&na.aabb.max),moved_bit_test(moved_a,a),moved_b,user_data,visit,false)
+            if top==0 {return}
+            top-=1
+            a,b=stack[top].a,stack[top].b
+            continue
+        }
+        if leaf_b {
+            collide_leaf_subtree(nodes_a,a,nb.user,lanes_load(&nb.aabb.min),lanes_load(&nb.aabb.max),moved_bit_test(moved_b,b),moved_a,user_data,visit,true)
+            if top==0 {return}
+            top-=1
+            a,b=stack[top].a,stack[top].b
+            continue
+        }
+        // Split the taller internal node into its two children so both subtrees descend evenly.
+        if na.height>=nb.height {
+            c1,c2:=na.child1,na.child2
+            hit1:=pair_moved(moved_a,moved_b,c1,b)&&nodes_overlap(&nodes_a[c1],nb)
+            hit2:=pair_moved(moved_a,moved_b,c2,b)&&nodes_overlap(&nodes_a[c2],nb)
+            switch {
+            case hit1&&hit2:
+                if top<CROSS_STACK {
+                    stack[top]={c2,b}
+                    top+=1
+                } else {
+                    collide_subtrees_inner(nodes_a,nodes_b,c2,b,moved_a,moved_b,user_data,visit)
+                }
+                a=c1
+            case hit1: a=c1
+            case hit2: a=c2
+            case:
+                if top==0 {return}
+                top-=1
+                a,b=stack[top].a,stack[top].b
+            }
+        } else {
+            c1,c2:=nb.child1,nb.child2
+            hit1:=pair_moved(moved_a,moved_b,a,c1)&&nodes_overlap(na,&nodes_b[c1])
+            hit2:=pair_moved(moved_a,moved_b,a,c2)&&nodes_overlap(na,&nodes_b[c2])
+            switch {
+            case hit1&&hit2:
+                if top<CROSS_STACK {
+                    stack[top]={a,c2}
+                    top+=1
+                } else {
+                    collide_subtrees_inner(nodes_a,nodes_b,a,c2,moved_a,moved_b,user_data,visit)
+                }
+                b=c1
+            case hit1: b=c1
+            case hit2: b=c2
+            case:
+                if top==0 {return}
+                top-=1
+                a,b=stack[top].a,stack[top].b
+            }
+        }
+    }
 }
 @(private) proxy_valid :: #force_inline proc "contextless" (tree:^Dynamic_Tree, proxy:i32) -> bool {
     return proxy>=0&&proxy<tree.node_high&&tree.nodes[proxy].height==0&&tree.nodes[proxy].child1==NULL_NODE

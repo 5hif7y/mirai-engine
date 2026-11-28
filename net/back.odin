@@ -1,6 +1,8 @@
 package mirai_net
 
+import "base:intrinsics"
 import "core:mem"
+import "core:sync"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -56,7 +58,7 @@ pool_reset :: proc(pool:^Word_Pool) {
     pool.top,pool.used,pool.free=0,0,{}
 }
 @(private)
-pool_alloc :: proc(pool:^Word_Pool,id,count:int) -> bool {
+pool_alloc :: proc(pool:^Word_Pool,id,count:int,compact:=true) -> bool {
     if count<=0 || count>MAX_STATE_WORDS || pool.at[id]!=0 {return false}
     header:int
     if hole:=pool.free[count];hole!=0 {
@@ -64,7 +66,7 @@ pool_alloc :: proc(pool:^Word_Pool,id,count:int) -> bool {
         pool.free[count]=pool.words[header+1]
     } else {
         if pool.top+count+1>len(pool.words) {
-            if pool.used+count+1>len(pool.words) {return false}
+            if !compact || pool.used+count+1>len(pool.words) {return false}
             pool_compact(pool)
         }
         header=pool.top
@@ -124,6 +126,9 @@ Repl :: struct {
     base_free_count:int,
     base_count:[]u16, // server, per object: its baselines
     fresh:[]u32,      // server, per object: the baseline plus one that holds its current state, zero if none
+    base_phase:[]u32, // server, per baseline: the send phase that made it
+    base_lock:sync.Mutex, // the baselines, which the connections take while they write at once
+    send_phase:u32,   // the updates that sent objects
     state_failures,baseline_failures:u64,
     // Per object. live: 0 free, 1 alive, 2 destroyed and waiting for its connections.
     live:[]u8,
@@ -156,9 +161,6 @@ Repl :: struct {
     grid_pending,radius_stale:bool,
     grid_updates:u64,
     wanted:[]u64,
-    keys:[]u64,
-    key_count,key_cursor:int,
-    key_overflow,key_wrote:bool,
     special,dying:[]u32,
     special_count,dying_count:int,
     special_stale:bool,
@@ -215,6 +217,7 @@ back_init :: proc(h:^Host) -> Error {
         ids:=d.baseline_words/(smallest+1)
         pool_init(h,&r.bases,d.baseline_words,ids)
         r.base_refs=host_make(h,u16,ids);r.base_free=host_make(h,u32,ids);r.fresh=host_make(h,u32,n);r.base_count=host_make(h,u16,n)
+        r.base_phase=host_make(h,u32,ids)
         for &id,i in r.base_free {id=u32(ids-1-i)}
         r.base_free_count=ids
     } else {
@@ -238,7 +241,7 @@ back_init :: proc(h:^Host) -> Error {
         r.grid_dirty=host_make(h,u64,(n+63)/64)
         for &next in r.grid_next {next=-1}
         for &prev in r.grid_prev {prev=-1}
-        r.keys=host_make(h,u64,d.max_updates);r.special=host_make(h,u32,n);r.dying=host_make(h,u32,n)
+        r.special=host_make(h,u32,n);r.dying=host_make(h,u32,n)
         r.deferred.data=host_make(h,u8,64<<10)
     } else {
         r.events.data=host_make(h,u8,16<<10)
@@ -255,13 +258,13 @@ back_init :: proc(h:^Host) -> Error {
 back_destroy :: proc(h:^Host) {
     r:=&h.back.repl
     a:=h.allocator
-    pool_destroy(&r.states,a);pool_destroy(&r.bases,a);delete(r.base_refs,a);delete(r.base_free,a);delete(r.fresh,a);delete(r.base_count,a)
+    pool_destroy(&r.states,a);pool_destroy(&r.bases,a);delete(r.base_refs,a);delete(r.base_free,a);delete(r.fresh,a);delete(r.base_count,a);delete(r.base_phase,a)
     delete(r.live,a);delete(r.generation,a);delete(r.type,a);delete(r.type_before,a);delete(r.simulation,a);delete(r.role,a)
     delete(r.epoch,a);delete(r.type_stats,a);delete(r.object_bits,a);delete(r.shared_bits,a);delete(r.owner,a);delete(r.holder,a)
     delete(r.priority,a);delete(r.radius,a);delete(r.position,a);delete(r.nonzero,a);delete(r.filter,a);delete(r.auto,a);delete(r.groups,a);delete(r.visibility,a)
     delete(r.parent,a);delete(r.refs,a);delete(r.lease,a);delete(r.watchers,a);delete(r.always,a);delete(r.wanted,a)
     base.hash_map_destroy(&r.grid);delete(r.grid_next,a);delete(r.grid_prev,a);delete(r.grid_cell,a);delete(r.grid_listed,a);delete(r.grid_dirty,a)
-    delete(r.keys,a);delete(r.events.data,a);delete(r.special,a);delete(r.dying,a);delete(r.deferred.data,a)
+    delete(r.events.data,a);delete(r.special,a);delete(r.dying,a);delete(r.deferred.data,a)
 }
 
 @(private)
@@ -344,25 +347,47 @@ slot_release :: proc(h:^Host,o:int) {
 }
 
 // A baseline of the current state of o, shared with every link that takes one before the state changes.
+// The connections take them while they write at once: the pool does not move its blocks then, as others
+// read theirs (repl_send_begin moves them before).
 @(private)
 baseline_take :: proc(r:^Repl,o:int) -> u32 {
+    sync.mutex_guard(&r.base_lock)
+    return baseline_take_held(r,o)
+}
+@(private)
+baseline_take_held :: proc(r:^Repl,o:int) -> u32 {
     if fresh:=r.fresh[o];fresh!=0 {
         r.base_refs[fresh-1]+=1
         return fresh
     }
     if r.base_free_count==0 {r.baseline_failures+=1;return 0}
     id:=int(r.base_free[r.base_free_count-1])
-    if !pool_alloc(&r.bases,id,r.protocol.types[r.type[o]].words) {r.baseline_failures+=1;return 0}
+    if !pool_alloc(&r.bases,id,r.protocol.types[r.type[o]].words,compact=false) {r.baseline_failures+=1;return 0}
     r.base_free_count-=1
     copy(pool_words(&r.bases,id),pool_words(&r.states,o))
     r.base_refs[id]=1
+    r.base_phase[id]=r.send_phase
     r.base_count[o]+=1
     r.fresh[o]=u32(id+1)
     return u32(id+1)
 }
+// A baseline for a link that may take one to share it, unless due: when the object holds fewer than
+// BASELINES_LOOSE blocks or one with its current state, as it held before this send phase, so what a
+// connection writes does not depend on the connections written before it or beside it.
+@(private)
+baseline_share :: proc(r:^Repl,o:int,due:bool) -> u32 {
+    sync.mutex_guard(&r.base_lock)
+    if !due {
+        fresh:=r.fresh[o]
+        made:=fresh!=0 && r.base_phase[fresh-1]==r.send_phase
+        if int(r.base_count[o])-int(made)>=BASELINES_LOOSE && (fresh==0 || made) {return 0}
+    }
+    return baseline_take_held(r,o)
+}
 @(private)
 baseline_release :: proc(r:^Repl,o:int,base:u32) {
     if base==0 {return}
+    sync.mutex_guard(&r.base_lock)
     id:=int(base-1)
     r.base_refs[id]-=1
     if r.base_refs[id]>0 {return}
@@ -379,6 +404,16 @@ baselines_drop :: proc(r:^Repl,pr:^Peer_Repl,o:int) {
         slots[o]=0
     }
     pr.active[o],pr.pending[o]=0,0
+}
+
+// Before the connections of an update write objects: the baselines they take from now on are of this send
+// phase, and the blocks of the pool are packed so that takes find room without moving them.
+@(private)
+repl_send_begin :: proc(h:^Host) {
+    r:=&h.back.repl
+    if r.protocol==nil || !r.server {return}
+    r.send_phase+=1
+    if r.bases.used<r.bases.top {pool_compact(&r.bases)}
 }
 
 // The connection forgets the object. A destroyed object whose last connection forgot it frees its slot.
@@ -852,9 +887,9 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
             pr.base[0][o],pr.pending[o]=block,1
             pr.request[o]+=1
         }
-        r.watchers[o*r.peer_words+int(p.index)>>6]|=1<<(p.index&63)
+        intrinsics.atomic_or(&r.watchers[o*r.peer_words+int(p.index)>>6],1<<(p.index&63))
         record_push(p,{kind=.Create,object=u32(o)})
-        r.type_stats[r.type[o]].creates+=1
+        intrinsics.atomic_add(&r.type_stats[r.type[o]].creates,1)
     case .Created:
         flags:=pr.flags[o]
         mask:=pr.dirty[o]&owner_mask
@@ -876,9 +911,8 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
         // when one holds the current state, on the tick of the object's phase, or a whole interval late.
         interval:=u32(max(d.baseline_interval,1))
         age:=h.back.tick-pr.base_tick[o]
-        if d.baseline_interval>=0 && mask!=0 && !holder && pr.pending[o]==0 && (active==0 || age>=interval &&
-            (r.base_count[o]<BASELINES_LOOSE || r.fresh[o]!=0 || (h.back.tick+u32(o))%interval==0 || age>=2*interval)) {
-            block=baseline_take(r,o)
+        if d.baseline_interval>=0 && mask!=0 && !holder && pr.pending[o]==0 && (active==0 || age>=interval) {
+            block=baseline_share(r,o,active==0 || (h.back.tick+u32(o))%interval==0 || age>=2*interval)
             if block!=0 {mask=active==0?owner_mask:mask|pr.since_base[o]&owner_mask}
         }
         words:=pool_words(&r.states,o)
@@ -922,11 +956,9 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
             pr.request[o]+=1
         }
         record_push(p,{kind=.Update,flags=block!=0?u8(slot+1):0,aux=u16(flags)|u16(pr.request[o])<<8,object=u32(o),mask=mask})
-        r.type_stats[r.type[o]].updates+=1
+        intrinsics.atomic_add(&r.type_stats[r.type[o]].updates,1)
         if rest!=0 {
-            bits:=u64(serial.bit_writer_bits(w)-mark.bits)
-            r.type_stats[r.type[o]].bits+=bits
-            if len(r.object_bits)>0 {r.object_bits[o]+=bits}
+            object_bits_add(r,o,u64(serial.bit_writer_bits(w)-mark.bits))
             p.stats.objects_sent+=1
             return .Partial
         }
@@ -936,57 +968,62 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
         if fit:=entry_fits(w,limit);fit!=.Wrote {w^=mark;return fit}
         pr.link[o],pr.flight[o]=.Destroying,seq
         record_push(p,{kind=.Destroy,object=u32(o)})
-        r.type_stats[r.type[o]].destroys+=1
+        intrinsics.atomic_add(&r.type_stats[r.type[o]].destroys,1)
     case:
         w^=mark
         return .Nothing
     }
-    bits:=u64(serial.bit_writer_bits(w)-mark.bits)
-    r.type_stats[r.type[o]].bits+=bits
-    if len(r.object_bits)>0 {r.object_bits[o]+=bits}
+    object_bits_add(r,o,u64(serial.bit_writer_bits(w)-mark.bits))
     p.stats.objects_sent+=1
     return .Wrote
 }
 
+// The bits an entry of o took, counted for its type and for it; connections count at once.
 @(private)
-objects_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16,budget:^int,more:^bool,last:bool) -> (wrote:bool) {
+object_bits_add :: proc(r:^Repl,o:int,bits:u64) {
+    intrinsics.atomic_add(&r.type_stats[r.type[o]].bits,bits)
+    if len(r.object_bits)>0 {intrinsics.atomic_add(&r.object_bits[o],bits)}
+}
+
+@(private)
+objects_write :: proc(h:^Host,p:^Peer,s:^Send_Scratch,w:^serial.Bit_Writer,seq:u16,budget:^int,more:^bool,last:bool) -> (wrote:bool) {
     r:=&h.back.repl
     if r.protocol==nil {return false}
     pr:=&p.repl
     start:=serial.bit_writer_bits(w)
     if r.server {
         // An object larger than the whole budget still goes out, alone, as the first of the update.
-        limit:=start+(r.key_wrote?budget^:max(budget^,MAX_STATE_BYTES*8))
+        limit:=start+(s.key_wrote?budget^:max(budget^,MAX_STATE_BYTES*8))
         starved:=false
-        for budget^>0 && r.key_cursor<r.key_count && serial.bit_writer_bits(w)<start+budget^ {
-            o:=int(r.keys[r.key_count-1-r.key_cursor]&KEY_OBJECT)
+        for budget^>0 && s.key_cursor<s.key_count && serial.bit_writer_bits(w)<start+budget^ {
+            o:=int(s.keys[s.key_count-1-s.key_cursor]&KEY_OBJECT)
             result:=bitset_test(pr.work,o)?entry_write(h,p,w,o,seq,limit):.Nothing
             if result==.No_Room || result==.No_Budget {
                 starved=result==.No_Budget
                 // Nothing after it goes in this update, so smaller objects behind it fill what is left; it keeps
                 // its priority. Another datagram of the update would start with it instead.
-                if (starved || last) && objects_fill(h,p,w,seq,limit) {wrote,r.key_wrote=true,true}
+                if (starved || last) && objects_fill(h,p,s,w,seq,limit) {wrote,s.key_wrote=true,true}
                 break
             }
             // A part of a large state fills the datagram: the next one goes on with the other objects, and the
             // rest waits for the next update with the priority it had, so it takes one datagram per update.
             if result==.Partial {
-                wrote,r.key_wrote=true,true
-                r.key_cursor+=1
+                wrote,s.key_wrote=true,true
+                s.key_cursor+=1
                 break
             }
-            r.key_cursor+=1
+            s.key_cursor+=1
             if result==.Blocked {continue}
             bitset_clear(pr.work,o)
             pr.accum[o]=0
             if result==.Wrote {
-                wrote,r.key_wrote=true,true
+                wrote,s.key_wrote=true,true
                 limit=start+budget^
             }
         }
-        waiting:=r.key_cursor<r.key_count || r.key_overflow
+        waiting:=s.key_cursor<s.key_count || s.key_overflow
         if waiting && budget^-(serial.bit_writer_bits(w)-start)<=0 {starved=true}
-        more^=r.key_cursor<r.key_count && !starved
+        more^=s.key_cursor<s.key_count && !starved
         if starved {p.stats.budget_starved+=1}
     } else {
         for word,i in pr.work {
@@ -1029,12 +1066,12 @@ objects_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16,budget:^int,m
 
 // Writes the small objects after the cursor that still fit, until FILL_TRIES do not or FILL_MIN_BITS are left.
 @(private)
-objects_fill :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16,limit:int) -> (wrote:bool) {
+objects_fill :: proc(h:^Host,p:^Peer,s:^Send_Scratch,w:^serial.Bit_Writer,seq:u16,limit:int) -> (wrote:bool) {
     r:=&h.back.repl
     pr:=&p.repl
     failed:=0
-    for index:=r.key_cursor+1;index<r.key_count && failed<FILL_TRIES && entry_room(w,limit,0)>=FILL_MIN_BITS;index+=1 {
-        o:=int(r.keys[r.key_count-1-index]&KEY_OBJECT)
+    for index:=s.key_cursor+1;index<s.key_count && failed<FILL_TRIES && entry_room(w,limit,0)>=FILL_MIN_BITS;index+=1 {
+        o:=int(s.keys[s.key_count-1-index]&KEY_OBJECT)
         if !bitset_test(pr.work,o) || r.protocol.types[r.type[o]].large {continue}
         result:=entry_write(h,p,w,o,seq,limit)
         if result==.No_Room || result==.No_Budget {failed+=1;continue}

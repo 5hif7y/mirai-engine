@@ -4,15 +4,22 @@
 //! parameter tint {"default":[1,1,1],"min":0,"max":1,"color":true}
 //! parameter roughness {"default":0.02,"min":0,"max":1}
 //! parameter detail {"default":1,"min":0,"max":4}
+//! parameter wakes {"default":1,"min":0,"max":4}
+//! parameter wake_step {"default":0.15,"min":0.02,"max":2}
+//! parameter foam_roughness {"default":0.6,"min":0,"max":1}
 #include "water.slang"
+#include "vfx_world_texture.slang"
 namespace Water_Surface {
-struct Parameters {float3 tint;float roughness;float detail;};
+struct Parameters {float3 tint;float roughness;float detail;float wakes;float wake_step;float foam_roughness;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, the same the caustics follow). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
 // the vertex color being 0 says its red and green carry (river.odin): two
 // copies of them carried by the flow half a turn apart, each faded out as it
-// starts again, so they drift without being stretched.
+// starts again, so they drift without being stretched. The wakes of what
+// moves across the water (the grid water_wakes, water.WAKE_GRID: x height, z
+// foam) bend it by wakes times their slope, found wake_step metres apart, and
+// their foam turns it white and as rough as foam_roughness.
 static const float FLOW_REACH = 8.0; // m/s, water.FLOW_REACH
 static const float FLOW_TURN = 2.0;  // s a copy drifts before it starts again
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
@@ -27,10 +34,16 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         slope=lerp(first,second,abs(2.0*a-1.0));
     }
     slope*=p.detail;
+    float4 wake=vfx_world_texture("water_wakes",ctx.world_position);
+    float step=max(p.wake_step,1e-3);
+    float2 ahead=float2(vfx_world_texture("water_wakes",ctx.world_position+float3(step,0.0,0.0)).x,
+                        vfx_world_texture("water_wakes",ctx.world_position+float3(0.0,0.0,step)).x);
+    slope+=(ahead-wake.x)*(p.wakes/step);
     float3 bent=normalize(float3(-slope.x,1.0,-slope.y));
     s.normal=normalize(ctx.normal+bent-float3(0.0,1.0,0.0));
-    s.base_color=p.tint;
-    s.roughness=p.roughness;
+    float foam=saturate(wake.z);
+    s.base_color=lerp(p.tint,float3(1.0),foam);
+    s.roughness=lerp(p.roughness,p.foam_roughness,foam);
     return s;
 }
 }

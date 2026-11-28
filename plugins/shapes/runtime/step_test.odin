@@ -512,7 +512,7 @@ a_ribbon_lies_again_only_where_the_ground_changed_under_it :: proc(t:^testing.T)
 }
 
 @(test)
-a_bend_draws_and_collides_the_mesh_of_its_entity_bent_through_one_child :: proc(t:^testing.T) {
+a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_nothing :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
     a:App
     if !testing.expect(t,app_init(&a)) {return}
@@ -526,19 +526,26 @@ a_bend_draws_and_collides_the_mesh_of_its_entity_bent_through_one_child :: proc(
     e:=core.create(&w.entities)
     core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube,materials={0=base.Asset_Id{1,2}}})
     core.add(&w.bends,e,bend)
+
+    // Without a Collider nothing is made on the CPU: the entity draws its mesh bent on the GPU.
+    world_step(&w)
+    _,count:=parts_of(&w,e)
+    testing.expect(t,w.problems.count==0 && count==0 && !core.has(&w.elsewhere,e),"no child, and the entity draws itself")
+
     surface:=physics.COLLIDER_DEFAULT
     surface.kind,surface.friction=.External,0.1
     core.add(&w.colliders,e,surface)
     world_step(&w)
     testing.expect_value(t,w.problems.count,0)
-    child,count:=parts_of(&w,e)
+    child:core.Entity
+    child,count=parts_of(&w,e)
     if !testing.expect_value(t,count,1) {return}
-    testing.expect(t,!core.has(&w.ids,child) && core.has(&w.elsewhere,e),"an unsaved child draws it, and the entity no more")
+    testing.expect(t,!core.has(&w.ids,child) && core.has(&w.elsewhere,child) && !core.has(&w.elsewhere,e),"an unsaved child that draws nothing, and the entity draws itself")
     shown,_:=core.get(&w.meshes,child)
-    testing.expect(t,shown.materials[0]==base.Asset_Id{1,2},"with the materials of the entity")
+    testing.expect(t,!shown.shadows,"the child casts no shadow")
     generated:=host.assets_mesh(&a.assets,shown.mesh)
     if !testing.expect(t,generated!=nil && generated.generated) {return}
-    // The bounds of the bent cube, not of the straight one: its back across start, its front across end.
+    // What collides is bent: its back across start, its front across end.
     testing.expectf(t,abs(generated.bounds_max.x-2)<1e-3 && abs(generated.bounds_min.z+2.5)<1e-3 && abs(generated.bounds_max.z)<1e-3,"bounds %v %v",generated.bounds_min,generated.bounds_max)
     collider,collides:=core.get(&w.colliders,child)
     testing.expect(t,collides && collider.kind==.Mesh && collider.friction==0.1,"it collides with the bent mesh, with the surface of the entity")
@@ -554,19 +561,20 @@ a_bend_draws_and_collides_the_mesh_of_its_entity_bent_through_one_child :: proc(
     world_step(&w)
     testing.expect(t,mesh_of(&w,child)!=first && !host.assets_mesh_generated(&a.assets,first))
 
-    // A Collider that reads the mesh unbent says so; without one the child does not collide.
+    // A Collider that reads the mesh unbent says so, and the child goes with what it collided with.
+    latest:=mesh_of(&w,child)
     core.edit(&w.colliders,e).kind=.Mesh
     world_step(&w)
-    testing.expect(t,w.problems.count==1 && !core.has(&w.colliders,child))
-    core.remove(&w.colliders,e)
-    world_step(&w)
-    testing.expect(t,!core.has(&w.colliders,child))
+    _,count=parts_of(&w,e)
+    testing.expect(t,w.problems.count==1 && count==0 && !host.assets_mesh_generated(&a.assets,latest))
 
-    // Without the Bend the entity draws its own mesh again.
-    core.remove(&w.bends,e)
+    // A mirror is refused: the shared mesh would be drawn inside out.
+    core.edit(&w.colliders,e).kind=.External
+    core.edit(&w.bends,e).end_scale={-1,1}
+    w.problems.count=0
     world_step(&w)
     _,count=parts_of(&w,e)
-    testing.expect(t,count==0 && !core.has(&w.elsewhere,e))
+    testing.expect(t,w.problems.count==1 && count==0)
 }
 
 // A strip 2·width wide along -Z, as a reimport writes it.
@@ -600,6 +608,9 @@ a_bend_bends_its_mesh_again_when_the_file_of_the_mesh_changes :: proc(t:^testing
     e:=core.create(&w.entities)
     core.add(&w.meshes,e,render.Mesh_Renderer{mesh=RAIL})
     core.add(&w.bends,e,bend)
+    surface:=physics.COLLIDER_DEFAULT
+    surface.kind=.External
+    core.add(&w.colliders,e,surface)
     world_step(&w)
     child,_:=parts_of(&w,e)
     first:=mesh_of(&w,child)

@@ -48,8 +48,8 @@ Shape_Entry :: struct {
     key:u64,            // shape_key of what mesh was made from
     pass:u32,           // the last pass that took it
     spline:bool,        // of a Spline without a Shape or a Bend
-    bend:bool,          // of a Bend without a Shape: its entity is Drawn_Elsewhere
-    stamp:u64,          // of a bend, mesh_stamp of the mesh it bent
+    bend:bool,          // of a Bend without a Shape: its child only collides, its entity draws itself bent (bend_gpu.odin)
+    stamp:u64,          // of a bend, mesh_stamp of the mesh whose collision it bent
     place:mm.Transform, // of a spline, in the world: where it lies
     laid:u32,           // of a spline, how many changes of the ground under it it was laid again on
 }
@@ -61,10 +61,9 @@ Shape_Build :: struct {
     brushes:[dynamic]Brush,
     body:bool,
     spline:bool,    // its geometry holds the points of a ribbon
-    bent:bool,      // its geometry holds the mesh and the collision of the entity, to bend
+    bent:bool,      // its mesh is what collides with the mesh of the entity, to bend
     bend:Bend,
-    slots:host.Assets_Slots, // of the mesh it bends
-    stamp:u64,               // mesh_stamp of that mesh
+    stamp:u64,      // mesh_stamp of that mesh
     material:base.Asset_Id,
     cut_first:bool, // a brush that cuts comes before the first that adds
     key:u64,
@@ -103,8 +102,9 @@ shapes_release :: proc(cache:^Shapes_Cache,assets:^host.Assets) {
     core.entity_map_clear(&cache.brushes)
 }
 
-// Keeps the child of every shape showing and colliding, of every bend
-// showing and colliding with the mesh of its entity bent, and of every spline
+// Keeps the child of every shape showing and colliding, of every bend with
+// a Collider of kind External colliding with the mesh of its entity bent
+// (the entity draws it bent itself, bend_gpu.odin), and of every spline
 // with a material showing its ribbon, as its source says, with the
 // Material_Values of its source: only the shapes whose Shape, Rigid_Body,
 // Collider or Material_Values changed, or one of whose brushes changed,
@@ -205,7 +205,7 @@ shapes_update :: proc(
         cache.files_seen=files
         for entry,i in cache.entries.values {
             e:=cache.entries.entities[i]
-            if !entry.bend {continue}
+            if !entry.bend || entry.mesh=={} {continue}
             if shown,has:=core.get(meshes,e);has && mesh_stamp(assets,shown.mesh)!=entry.stamp {mark(&u,e)}
         }
     }
@@ -219,7 +219,6 @@ shapes_update :: proc(
         row:=core.row_of(shapes,e)
         spline,has_spline:=core.get(splines,e)
         bend,has_bend:=core.get(bends,e)
-        if entry.bend && (row>=0 || !has_bend) && core.has(elsewhere,e) {core.commands_remove(commands,e,render.Drawn_Elsewhere)}
         entry.spline,entry.bend=row<0 && !has_bend,row<0 && has_bend
         key:u64
         material:base.Asset_Id
@@ -264,6 +263,17 @@ shapes_update :: proc(
                     core.report(problems,e,"shapes.bend_collider","the entity has a Bend and a Collider of kind %v, which collides with the mesh unbent: make it External so the bent mesh collides",kind)
                 }
             }
+            valid:=bend_valid(bend)
+            if !valid {
+                codes,messages:=BUILD_CODES,BUILD_MESSAGES
+                core.report(problems,e,codes[.Invalid],"%s; the entity draws its mesh unbent",messages[.Invalid])
+            }
+            if !collides || !valid {
+                // Nothing collides with the bent mesh, which the entity draws itself.
+                entry_end(&u,e,entry^)
+                entry.child,entry.mesh=core.NONE,{}
+                continue
+            }
             stamp=mesh_stamp(assets,shown.mesh)
             what:=struct {bend:Bend,mesh:base.Asset_Id,shape:render.Shape,body,collides:bool,stamp:u64} {bend,shown.mesh,shown.shape,body,collides,stamp}
             key=base.hash64(mem.ptr_to_bytes(&what),0x62656e64)
@@ -285,6 +295,7 @@ shapes_update :: proc(
         entry.child=child_find(&u,e,entry.child)
         if entry.mesh!={} && entry.key==key && entry.child!=core.NONE && child_shows(&u,entry.child,entry.mesh) {
             if entry.bend {show_write(&u,entry.child,shown_of(&u,e,entry.mesh))}
+            drawn_write(&u,entry.child,entry.bend)
             collider_write(&u,entry.child,collider,!collides)
             tint_write(&u,e,entry.child)
             continue
@@ -455,13 +466,11 @@ brushes_gather :: proc(u:^Update,e:core.Entity,shape:^Shape) -> (cut_first,ok:bo
     return cut_first && adds,true
 }
 
-// Ends what the entry of e made: its mesh and its child, and of a bend that
-// its entity is drawn elsewhere.
+// Ends what the entry of e made: its mesh and its child.
 @(private)
 entry_end :: proc(u:^Update,e:core.Entity,entry:Shape_Entry) {
     if entry.mesh!={} {host.assets_mesh_release(u.assets,entry.mesh)}
     if entry.child!=core.NONE {core.commands_destroy(u.commands,entry.child)}
-    if entry.bend && core.has(u.elsewhere,e) {core.commands_remove(u.commands,e,render.Drawn_Elsewhere)}
 }
 
 // The child of a shape that has Shape_Part: the one it knew if it still
@@ -515,11 +524,11 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
         b.render_ready=false
         switch {
         case b.spline: b.error=ribbon_build(&b.geometry)
-        case b.bent:   b.error=bend_build(&b.bend,&b.geometry)
+        case b.bent:   b.error=bend_build(&b.bend,&b.geometry.mesh)
         case:          b.error=shape_geometry_build(&b.shape,b.brushes[:],b.body,&b.geometry)
         }
         if b.error==.None && b.limits.renderer {
-            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),b.geometry.uv1s[:],slot_count(&b),&b.render,b.limits)
+            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render,b.limits)
         }
     }
 }
@@ -538,10 +547,8 @@ install :: proc(u:^Update,b:^Shape_Build) {
     if b.cut_first {
         core.report(u.problems,b.entity,"shapes.first_brush","a brush of the Solid that cuts or intersects comes before the first one that adds and has nothing to work on, so it is left out: order the children so a brush that adds comes first, or give the Solid a polygon")
     }
-    options:=host.Mesh_Generate_Options{no_lods=true,collision=b.collides,label="bent mesh" if b.bent else "shape"}
-    if !b.collides {
-    } else if b.bent {
-        if len(b.geometry.collision.indices)>0 {options.collision_mesh=geom.mesh_buffer_view(&b.geometry.collision)}
+    options:=host.Mesh_Generate_Options{no_lods=true,collision=b.collides,label="bent collision" if b.bent else "shape"}
+    if !b.collides || b.bent {
     } else if b.body {
         options.hull_points,options.hull_sizes=b.geometry.pieces.points[:],b.geometry.pieces.sizes[:]
     } else {
@@ -549,8 +556,7 @@ install :: proc(u:^Update,b:^Shape_Build) {
     }
     if b.render_ready {options.render_geometry=&b.render}
     slots:=[1]base.Asset_Id{b.material}
-    slot_materials:=b.bent?b.slots.materials[:slot_count(b)]:slots[:]
-    id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slot_materials,b.geometry.uv1s[:],options)
+    id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slots[:],nil,options)
     if !ok {
         core.report(u.problems,b.entity,"shapes.mesh","the mesh of the shape was not generated (out of memory or assets full); it keeps its previous mesh: free memory or remove shapes")
         return
@@ -558,21 +564,30 @@ install :: proc(u:^Update,b:^Shape_Build) {
     if entry.mesh!={} {host.assets_mesh_release(u.assets,entry.mesh)}
     entry.mesh,entry.key,entry.stamp=id,b.key,b.stamp
     shown:=shown_of(u,b.entity,id)
-    if b.bent && !core.has(u.elsewhere,b.entity) {core.commands_add(u.commands,b.entity,render.Drawn_Elsewhere{})}
     if entry.child==core.NONE {
         child:=core.commands_create(u.commands)
         core.commands_add(u.commands,child,core.Parent{entity=b.entity})
         core.commands_add(u.commands,child,core.TRANSFORM_IDENTITY)
         core.commands_add(u.commands,child,Shape_Part{})
         core.commands_add(u.commands,child,shown)
+        if b.bent {core.commands_add(u.commands,child,render.Drawn_Elsewhere{})}
         if b.collides {core.commands_add(u.commands,child,b.collider)}
         if tint,has:=core.get(u.tints,b.entity);has {core.commands_add(u.commands,child,tint)}
         entry.child=child
         return
     }
     show_write(u,entry.child,shown)
+    drawn_write(u,entry.child,b.bent)
     collider_write(u,entry.child,b.collider,!b.collides)
     tint_write(u,b.entity,entry.child)
+}
+
+// The child of a bend only collides: its entity draws the mesh bent itself.
+@(private)
+drawn_write :: proc(u:^Update,child:core.Entity,bent:bool) {
+    has:=core.has(u.elsewhere,child)
+    if bent && !has {core.commands_add(u.commands,child,render.Drawn_Elsewhere{})}
+    if !bent && has {core.commands_remove(u.commands,child,render.Drawn_Elsewhere)}
 }
 
 // The child shows the Material_Values of its source.
@@ -602,7 +617,7 @@ BUILD_CODES :: [Shape_Error]string{
 @(private)
 BUILD_MESSAGES :: [Shape_Error]string{
     .None="",
-    .Invalid="the Shape or the Spline has a value out of range: a polygon needs a positive depth and loops of at least 3 finite points that add up to point_count, brushes a Transform with a finite position and a positive scale, a Spline from 2 to 64 finite points with a width above 0 and a finite height, uv_scale is 0 or positive, and a bevel is 0 or positive with at most 16 Round segments, or Points that go from the cap (1,0) to the side (0,1) without turning back; edit it with the shapes procedures",
+    .Invalid="the Shape, the Spline or the Bend has a value out of range: a Bend needs finite values, forward and mesh_up across each other and scales of 0 or more; a polygon needs a positive depth and loops of at least 3 finite points that add up to point_count, brushes a Transform with a finite position and a positive scale, a Spline from 2 to 64 finite points with a width above 0 and a finite height, uv_scale is 0 or positive, and a bevel is 0 or positive with at most 16 Round segments, or Points that go from the cap (1,0) to the side (0,1) without turning back; edit it with the shapes procedures",
     .Empty="the Shape leaves nothing to build: give it a polygon of at least 3 points or a child with a Shape_Brush that adds",
     .Too_Many_Points="the Shape has more points than it holds: simplify the outline",
     .Too_Many_Loops="the Shape has more holes than it holds: merge or remove holes",
@@ -611,30 +626,20 @@ BUILD_MESSAGES :: [Shape_Error]string{
     .Out_Of_Memory="no memory to build the Shape: free memory or remove shapes",
 }
 
-// Reads into the build of a bend what its entity shows, and what collides
-// with it when the bend collides.
+// Reads into the build of a bend what collides with the mesh its entity shows.
 @(private)
 bend_read :: proc(u:^Update,b:^Shape_Build,shown:render.Mesh_Renderer) -> bool {
     shape_geometry_clear(&b.geometry)
-    if !host.assets_geometry(u.assets,shown.mesh,shown.shape,&b.geometry.mesh,true,&b.slots,&b.geometry.uv1s) {return false}
-    if !b.collides {return true}
-    _,read:=host.assets_collision(u.assets,shown.mesh,shown.shape,.Mesh,&b.geometry.collision)
+    _,read:=host.assets_collision(u.assets,shown.mesh,shown.shape,.Mesh,&b.geometry.mesh)
     return read
 }
 
-// The material slots of the mesh of a build: those of the mesh a bend bends, else one.
-@(private)
-slot_count :: proc "contextless" (b:^Shape_Build) -> int {
-    return b.bent?max(1,int(b.slots.count)):1
-}
-
-// What the child of e shows: the generated mesh, with the materials the
-// Mesh_Renderer of a bend gives its slots.
+// What the child of e shows: the generated mesh, which the child of a bend
+// does not draw (Drawn_Elsewhere).
 @(private)
 shown_of :: proc(u:^Update,e:core.Entity,mesh:base.Asset_Id) -> render.Mesh_Renderer {
-    shown:=render.Mesh_Renderer{mesh=mesh,shape=.None,shadows=true}
-    if source,has:=core.get(u.meshes,e);has && core.has(u.bends,e) && !core.has(u.shapes,e) {shown.materials,shown.shadows=source.materials,source.shadows}
-    return shown
+    bent:=core.has(u.bends,e) && !core.has(u.shapes,e)
+    return render.Mesh_Renderer{mesh=mesh,shape=.None,shadows=!bent}
 }
 
 @(private)

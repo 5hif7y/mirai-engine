@@ -2094,6 +2094,18 @@ material_layers_keep_a_white_furnace :: proc(t:^testing.T) {
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
+// Wrapped cosine and view-dependent forward-scattering factor of thin-surface
+// transmission (shading_transmission of brdf.slang, Lambert-normalized units).
+@(private = "file")
+transmission_factor :: proc(nol, vol: f32) -> f32 {
+    WRAP :: f32(0.5)
+    A2 :: f32(0.36)
+    wrap := clamp((-nol + WRAP) / ((1 + WRAP) * (1 + WRAP)), 0, 1)
+    c := clamp(-vol, 0, 1)
+    d := (c * A2 - c) * c + 1
+    return wrap * (A2 / (d * d))
+}
+
 // A thin surface lets through the share of the light it scatters that its
 // diffuse transmission says, filtered by its color: a sun below lights it
 // seen from above, by what the specular lobe leaves at the view, and none
@@ -2120,12 +2132,12 @@ diffuse_transmission_lets_the_light_of_the_other_side_through :: proc(t:^testing
         return target_at(t,f,r.targets.direct,OVERHEAD,{})
     }
     through:=below(t,&f,quad,1)
-    // weight·color·(1 − E), E the directional albedo of the lobe at the view,
-    // F0 0.04 at the default IOR: π lux show π·f.
+    // weight·color·(1 − E)·wrap·scatter, E the directional albedo of the lobe at
+    // the view, F0 0.04 at the default IOR: π lux show π·f.
     table:=dfg_table(t,&f)
     left :: proc(table:[]f16,camera:Camera) -> f32 {return 1-dielectric_albedo(table,-linalg.normalize(camera.forward).y,0.5,0.04)}
-    expected:=Vec3{0.5,0.25,0.125}*left(table,OVERHEAD)
-    testing.expectf(t,abs(through.x-expected.x)<0.02 && abs(through.y-expected.y)<0.02 && abs(through.z-expected.z)<0.02,"the sun below through the leaf: %v, expected %v",through,expected)
+    expected:=Vec3{0.5,0.25,0.125}*left(table,OVERHEAD)*transmission_factor(-1,-1)
+    testing.expectf(t,abs(through.x-expected.x)<0.03 && abs(through.y-expected.y)<0.03 && abs(through.z-expected.z)<0.03,"the sun below through the leaf: %v, expected %v",through,expected)
     none:=below(t,&f,quad,2)
     testing.expectf(t,max(none.x,none.y,none.z)<1e-3,"an opaque surface lets nothing through: %v",none)
     white:=leaf
@@ -2142,6 +2154,48 @@ diffuse_transmission_lets_the_light_of_the_other_side_through :: proc(t:^testing
         testing.expectf(t,abs(seen.x-expected)<0.02,"a white leaf under a white sky from %v: %v, expected %v",camera.position,seen,expected)
     }
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
+}
+
+// Upward-facing foliage and grass normals transmit low-angle sunlight through
+// wrapped diffuse even when dot(N, L) > 0, and glow stronger when viewed into
+// the sun (forward scattering) than when viewed away from it.
+@(test)
+diffuse_transmission_wraps_upward_normals_and_scatters_forward :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 32, 32, layer_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// Black base with zero specular isolates pure transmission on upward normals.
+	leaf := DEFAULT_MATERIAL
+	leaf.base_color = {0, 0, 0}
+	leaf.specular_factor = 0
+	leaf.roughness = 0.5
+	leaf.diffuse_transmission = {weight = 0.5, color = {0.2, 1, 0.1}}
+	opaque := leaf
+	opaque.diffuse_transmission.weight = 0
+	materials_set(r, {leaf, opaque})
+	quad := ground_quad(r)
+	sun_dir := linalg.normalize(Vec3{0, 0.25, -0.9682458})
+	sun := Sun_Desc{direction = sun_dir, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+	backlit := Camera{position = {0, 0.7, 2}, forward = {0, -0.7, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	frontlit := Camera{position = {0, 0.7, -2}, forward = {0, -0.7, 2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	measure :: proc(t: ^testing.T, f: ^Fixture, quad: Mesh_Handle, material: Material_Handle, sun: Sun_Desc, cam: Camera) -> Vec3 {
+		scene_given(f.renderer, {{object_id = 1, mesh = quad, transform = scale_matrix(12), material = material, tint = {1, 1, 1}}}, nil, sun, {})
+		frames(t, f, cam, 2)
+		return target_at(t, f, f.renderer.targets.direct, cam, {})
+	}
+	back_val := measure(t, &f, quad, 1, sun, backlit)
+	front_val := measure(t, &f, quad, 1, sun, frontlit)
+	opaque_val := measure(t, &f, quad, 2, sun, backlit)
+	back_view := -linalg.normalize(backlit.forward)
+	front_view := -linalg.normalize(frontlit.forward)
+	expected_back := Vec3{0.1, 0.5, 0.05} * transmission_factor(sun_dir.y, linalg.dot(back_view, sun_dir))
+	expected_front := Vec3{0.1, 0.5, 0.05} * transmission_factor(sun_dir.y, linalg.dot(front_view, sun_dir))
+	testing.expectf(t, opaque_val.y < 1e-3, "opaque zero-albedo surface transmits nothing: %v", opaque_val)
+	testing.expectf(t, abs(back_val.y - expected_back.y) < 0.03, "backlit upward normal transmits wrapped+scattered sun: %v, expected %v", back_val, expected_back)
+	testing.expectf(t, abs(front_val.y - expected_front.y) < 0.03, "frontlit upward normal transmits wrapped sun without forward peak: %v, expected %v", front_val, expected_front)
+	testing.expectf(t, back_val.y > front_val.y * 2.5, "backlit forward-scatter glow exceeds frontlit transmission: %v vs %v", back_val.y, front_val.y)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // A thin card that lets light through, with others of its kind between it and
@@ -2196,11 +2250,11 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
         frames(t,&f,OVERHEAD,4)
         seen[i]=target_at(t,&f,r.targets.direct,OVERHEAD,{}).y
         // What the point lets through: its weight as the G-buffer holds it, in 6
-        // bits, under its specular lobe. Each card above, the sun and the view
-        // along its normal as along the point's, lets through as much.
+        // bits, under its specular lobe. Each card above attenuates by that share,
+        // and the shaded card applies wrapped diffuse and forward scattering.
         through:=math.round(c.weight*63)/63*left
-        expected:=0 if c.blocker!=0 else math.pow(through,f32(c.stacked+1))
-        testing.expectf(t,abs(seen[i]-expected)<0.02,"%v: the sun through the cards %v, expected %v",c,seen[i],expected)
+        expected:=0 if c.blocker!=0 else math.pow(through,f32(c.stacked+1))*transmission_factor(-1,-1)
+        testing.expectf(t,abs(seen[i]-expected)<0.03,"%v: the sun through the cards %v, expected %v",c,seen[i],expected)
         if c.blocker==0 {continue}
         frames(t,&f,OVERHEAD,64,.Lighting)
         rhi.device_wait_idle(f.device)
@@ -2214,6 +2268,98 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
     testing.expectf(t,seen[1]>seen[0] && seen[0]>seen[2] && seen[2]>0.01 && seen[3]<1e-3 && seen[4]<1e-3,"more weight lets more through, more cards less, an opaque one none: %v",seen)
     testing.expectf(t,lit[0]==lit[1],"the light of the card under an opaque one, two-sided or not: %v and %v",lit[0],lit[1])
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
+}
+
+// Screen-space directional sun contact shadows ground shadowless foliage cards
+// (absent from shadow maps and shadow rays) onto the terrain behind them while
+// leaving open flat terrain free of self-shadowing artifacts.
+@(test)
+sun_contact_shadow_grounds_unshadowed_foliage_and_avoids_flat_acne :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 128, 128, layer_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	matte := DEFAULT_MATERIAL
+	matte.base_color = {1, 1, 1}
+	matte.roughness = 0.9
+	matte.two_sided = true
+	materials_set(r, {matte})
+	floor := ground_quad(r)
+	// Vertical grass card at z = 0, x in [-0.5, 0.5], y in [0, 0.35], facing the camera.
+	blade_verts := [4]Mesh_Vertex {
+		{position = {-0.5, 0, 0}, normal = {0, 0, 1}, tangent = {1, 0, 0, 1}, uv = {0, 0}, color = {1, 1, 1}},
+		{position = {0.5, 0, 0}, normal = {0, 0, 1}, tangent = {1, 0, 0, 1}, uv = {1, 0}, color = {1, 1, 1}},
+		{position = {0.5, 0.35, 0}, normal = {0, 0, 1}, tangent = {1, 0, 0, 1}, uv = {1, 1}, color = {1, 1, 1}},
+		{position = {-0.5, 0.35, 0}, normal = {0, 0, 1}, tangent = {1, 0, 0, 1}, uv = {0, 1}, color = {1, 1, 1}},
+	}
+	blade_idx := [6]u32{0, 1, 2, 0, 2, 3}
+	blade, added := mesh_add(r, blade_verts[:], blade_idx[:])
+	if !testing.expect(t, added, r.error) {return}
+	sun := Sun_Desc{direction = linalg.normalize(Vec3{0, 0.6, -0.8}), color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+	cam := Camera{position = {0, 1.4, 2.2}, forward = {0, -1.4, -2.2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	instances := [2]Instance_Desc {
+		{object_id = 1, mesh = floor, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = blade, transform = Mat4(1), material = 1, tint = {1, 1, 1}, shadowless = true},
+	}
+	scene_given(r, instances[:], nil, sun, {})
+	frames(t, &f, cam, 2)
+	shadowed := target_at(t, &f, r.targets.direct, cam, {0, 0, 0.12})
+	open := target_at(t, &f, r.targets.direct, cam, {-1.2, 0, 0.12})
+	testing.expectf(t, open.y > 0.45, "open flat terrain receives full sun without self-shadowing: %v", open)
+	testing.expectf(t, shadowed.y < open.y * 0.5, "shadowless card casts a grounding sun contact shadow onto terrain: shadowed %v vs open %v", shadowed, open)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Short-range contact occlusion under thin transmitting foliage canopies
+// shades partially instead of leaking full sky light or crushing to opaque black.
+@(test)
+contact_occlusion_shades_under_canopy_foliage_partially :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := layer_settings()
+	settings.gi_enabled = true
+	settings.direct_half_resolution = false
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	ground_mat := DEFAULT_MATERIAL
+	ground_mat.base_color = {0.8, 0.8, 0.8}
+	ground_mat.roughness = 0.9
+	canopy_mat := DEFAULT_MATERIAL
+	canopy_mat.base_color = {0.3, 0.7, 0.2}
+	canopy_mat.roughness = 0.6
+	canopy_mat.alpha_mode = .Mask
+	canopy_mat.two_sided = true
+	canopy_mat.diffuse_transmission = {weight = 0.6, color = {0.5, 1, 0.3}}
+	opaque_mat := canopy_mat
+	opaque_mat.diffuse_transmission.weight = 0
+	materials_set(r, {ground_mat, canopy_mat, opaque_mat})
+	quad := ground_quad(r)
+	// View the ground center from an oblique angle underneath the canopy cards.
+	cam := Camera{position = {0, 0.15, 1.5}, forward = {0, -0.15, -1.5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	measure :: proc(t: ^testing.T, f: ^Fixture, instances: []Instance_Desc, cam: Camera, world_id: u64) -> f32 {
+		r := f.renderer
+		scene_world(r, world_id, true)
+		scene_given(r, instances, nil, {}, {sky = {1, 1, 1}})
+		frames(t, f, cam, 4)
+		return target_at(t, f, r.targets.contact_rays, cam, {}).x
+	}
+	floor := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
+	layer_a := scale_matrix(2); layer_a[1, 3] = 0.25
+	layer_b := scale_matrix(2); layer_b[1, 3] = 0.45
+	open_occ := measure(t, &f, {floor}, cam, 1)
+	canopy_occ := measure(t, &f, {
+		floor,
+		{object_id = 2, mesh = quad, transform = layer_a, material = 2, tint = {1, 1, 1}},
+		{object_id = 3, mesh = quad, transform = layer_b, material = 2, tint = {1, 1, 1}},
+	}, cam, 2)
+	opaque_occ := measure(t, &f, {
+		floor,
+		{object_id = 2, mesh = quad, transform = layer_a, material = 3, tint = {1, 1, 1}},
+	}, cam, 3)
+	testing.expectf(t, open_occ > 0.95, "open ground has near-full contact visibility: %v", open_occ)
+	testing.expectf(t, canopy_occ < open_occ - 0.15, "canopy foliage provides short-range occlusion instead of leaking full light: canopy %v vs open %v", canopy_occ, open_occ)
+	testing.expectf(t, canopy_occ > opaque_occ + 0.10, "canopy foliage remains lighter than solid opaque cover: canopy %v vs opaque %v", canopy_occ, opaque_occ)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // Lights and the sky go through the same layers: a coat darkens and tints

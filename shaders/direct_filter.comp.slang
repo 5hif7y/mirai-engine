@@ -49,11 +49,67 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 // what changed.
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> points_in : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 
+// Short-range screen-space raymarch toward the sun in linear depth so fine
+// geometry absent from the shadow maps and TLAS (such as GPU-scattered grass)
+// grounds itself onto terrain and self-shadows.
+static const uint CONTACT_SHADOW_STEPS = 8u;
+static const float CONTACT_SHADOW_PIXELS = 40.0;
+static const float CONTACT_SHADOW_MAX_LEN = 0.45; // metres
+static const float CONTACT_SHADOW_FADE_START = 35.0; // metres
+static const float CONTACT_SHADOW_FADE_END = 55.0; // metres
+
+float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
+    if (depth_nested(depth)) return 1.0;
+    float d = depth_distance(depth);
+    float dist_fade = 1.0 - smoothstep(CONTACT_SHADOW_FADE_START, CONTACT_SHADOW_FADE_END, d);
+    if (dist_fade <= 0.0) return 1.0;
+    float pixel_size = frame.footprint.x + frame.footprint.y * d;
+    float ray_length = min(pixel_size * CONTACT_SHADOW_PIXELS, CONTACT_SHADOW_MAX_LEN);
+    // Below two pixels of screen span, discrete stepping cannot resolve blockers cleanly.
+    if (ray_length < 2.0 * pixel_size) return 1.0;
+
+    float3 sun_dir = frame.sun_direction.xyz;
+    float3 origin = pixel.position + normal * (pixel_size * 1.5);
+    float4 start_clip = view_clip(origin);
+    float4 dir_clip = mul(frame.view_proj, float4(sun_dir * ray_length, 0.0));
+    float start_depth = view_depth(origin);
+    float delta_depth = dot(frame.depth_plane.xyz, sun_dir * ray_length);
+
+    float step_t = 1.0 / float(CONTACT_SHADOW_STEPS);
+    float sample_t = (0.5 + fade_threshold(uint2(p))) * step_t;
+    float min_bias = max(pixel_size * 0.75, 1e-4 * d);
+    float thickness = max(ray_length * 0.5, pixel_size * 4.0);
+    int2 res = int2(frame.resolution);
+
+    [unroll]
+    for (uint i = 0u; i < CONTACT_SHADOW_STEPS; i++) {
+        float4 clip = start_clip + dir_clip * sample_t;
+        if (clip.w <= 0.0) break;
+        float2 ndc = clip.xy / clip.w;
+        if (any(abs(ndc) >= 1.0)) break;
+        float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        int2 sp = clamp(int2(uv * frame.resolution), int2(0), res - 1);
+        if (any(sp != p)) {
+            float sample_raw = g_depth.Load(int3(sp, 0)).r;
+            if (!depth_empty(sample_raw) && !depth_nested(sample_raw)) {
+                float diff = (start_depth + delta_depth * sample_t) - depth_distance(sample_raw);
+                if (diff > min_bias && diff < thickness) {
+                    float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 20.0);
+                    float tail = 1.0 - smoothstep(0.8, 1.0, sample_t);
+                    return 1.0 - dist_fade * edge * tail;
+                }
+            }
+        }
+        sample_t += step_t;
+    }
+    return 1.0;
+}
+
 // The light pixel p of shading s sends: that of the local lights with nothing
 // in the way over its reflectance by the part of it that got there, and its
 // own of the sun by the part of it that did (sun), below 0 where none of its
 // points tells.
-float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun) {
+float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact) {
     float3 swayed = pixel_rest(p, depth);
     float3 reflectance = max(s.diffuse + specular_albedo(s), float3(0.02));
     float3 light = open * reflectance * part;
@@ -65,7 +121,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
         if (luminance(irradiance) > 0.0) {
             // Where no point of its surface tells, its map does, as it tells the points.
             float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, normal, frame.footprint.x + frame.footprint.y * pixel.distance, false, swayed) : sun;
-            irradiance *= seen < 0.0 ? 1.0 : seen;
+            irradiance *= (seen < 0.0 ? 1.0 : seen) * sun_contact;
             light += irradiance * shading_response(s, frame.sun_direction.xyz);
             known += luminance(irradiance);
         }
@@ -76,7 +132,20 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
     light += direct_lighting(s, bias, 0u, LIGHTS_EXTENSION, float2(-1.0, 0.0), swayed);
 #endif
     // Only a layer lets light through: without layers in sight the pass holds no ray of its own.
-    if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_ALL | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
+    if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) {
+        if (frame.sun_direction.w > 0.5) {
+            float3 transmit = sun_light(pixel.position) * shading_transmission(s, frame.sun_direction.xyz);
+            if (luminance(transmit) > light_cutoff()) {
+                // Offset toward the sun-facing hemisphere so upward-facing foliage does not self-intersect.
+                float3 side = cosine > 0.0 ? normal : -normal;
+                float3 origin = offset_origin(pixel.position - swayed, side, bias);
+                uint crossed;
+                float3 through = trace_through(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), s.transmit, crossed);
+                light += transmit * through;
+            }
+        }
+        light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
+    }
     return finite_or_zero(light);
 }
 
@@ -138,10 +207,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     sun = sun_weight > 0.0 ? sun / sun_weight : -1.0;
     Gbuffer_Pixel g = gbuffer_read(p);
     Shading s = gbuffer_shading(g, pixel);
+    bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
+    float sun_contact = sun_lit ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
     if (!MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
-        out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun), 1.0);
+        out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact), 1.0);
         s.diffuse *= 1.0 - g.layers.subsurface;
     }
-    out_direct[p] = float4(filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun), 1.0);
+    out_direct[p] = float4(filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact), 1.0);
     out_marks[p] = marked ? 1.0 : 0.0;
 }

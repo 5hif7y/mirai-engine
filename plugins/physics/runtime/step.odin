@@ -908,7 +908,14 @@ shown_of :: proc(s:^Sync,e:core.Entity,collider:Collider) -> (shown:Shown) {
 // and the simulation keeps both as they change.
 @(private)
 body_mass_update :: proc(w:^sim.World,body:sim.Body_Handle,rigid:Rigid_Body,has_rigid:bool) {
-    if has_rigid && rigid.type==.Dynamic {sim.body_set_mass(w,body,rigid.mass)}
+    if !has_rigid || rigid.type!=.Dynamic {return}
+    sim.body_set_mass(w,body,rigid.mass)
+    if rigid.inertia.x>0 && rigid.inertia.y>0 && rigid.inertia.z>0 {
+        mass,center,_:=sim.body_mass_properties(w,body)
+        m:=rigid.mass>0?rigid.mass:mass
+        inertia:=sim.Mat3{rigid.inertia.x,0,0, 0,rigid.inertia.y,0, 0,0,rigid.inertia.z}
+        sim.body_set_mass_properties(w,body,m,center,inertia)
+    }
 }
 
 // Ends what the link holds: the body, or the shape of a compound, and the geometry made for it. Whether the

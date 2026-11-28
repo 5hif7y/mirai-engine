@@ -80,12 +80,22 @@ joint_kernel_of :: proc "contextless" (linear,angular:[3]Joint_Axis) -> Joint_Ke
         for i in first..<3 {if axes[i].motion!=.Locked {return false}}
         return true
     }
+    uniform_drive :: proc "contextless" (axes:[3]Joint_Axis) -> bool {
+        d:=axes[0]
+        if !axis_driven(d) {return false}
+        for i in 1..<3 {
+            a:=axes[i]
+            if a.drive!=d.drive || a.hertz!=d.hertz || a.damping_ratio!=d.damping_ratio || a.max_force!=d.max_force {return false}
+        }
+        return true
+    }
     if locked(linear,0) && locked(angular,0) {return .Fixed}
     if locked(linear,0) && locked(angular,1) {return .Revolute}
     if locked(angular,0) && locked(linear,1) {return .Prismatic}
     round:=angular[1].upper==angular[2].upper && angular[1].lower==angular[2].lower && angular[1].lower== -angular[1].upper
-    swings:=axis_free(angular[1]) && axis_free(angular[2]) || axes_cone(angular) && round && !axis_driven(angular[1]) && !axis_driven(angular[2])
-    if locked(linear,0) && angular[0].motion!=.Locked && !axis_driven(angular[0]) && swings {return .Spherical}
+    swings_shape:=angular[1].motion==.Free && angular[2].motion==.Free || axes_cone(angular) && round
+    none_driven:=!axis_driven(angular[0]) && !axis_driven(angular[1]) && !axis_driven(angular[2])
+    if locked(linear,0) && angular[0].motion!=.Locked && swings_shape && (none_driven || uniform_drive(angular)) {return .Spherical}
     if axis_free(angular[0]) && axis_free(angular[1]) && axis_free(angular[2]) && axes_distance(linear)==0 && linear[1].motion==.Limited && linear[2].motion==.Limited && !axis_driven(linear[1]) && !axis_driven(linear[2]) {return .Distance}
     return .General
 }
@@ -137,22 +147,62 @@ joint_configuration_error :: proc "contextless" (desc:Joint_Desc) -> Joint_Error
 }
 
 // Drives the axes toward a translation and a rotation of frame B in frame A: linear drives with max_force,
-// angular ones with max_torque, each axis left out when its force is zero. A locked axis it drives becomes
-// free.
-joint_drive_pose :: proc "contextless" (desc:^Joint_Desc,translation:Vec3,rotation:Quat,hertz,damping_ratio,max_force,max_torque:f32) -> Joint_Error {
+// angular ones with max_torque, each left out when its force is zero. Locked linear axes it drives become
+// free; locked angular axes stay locked so 1D hinges never unlock. When angular_velocity is non-zero or
+// use_velocity is set, driven angular axes also track angular_velocity (rad/s, frame A) as feedforward.
+joint_drive_pose :: proc "contextless" (desc:^Joint_Desc,translation:Vec3,rotation:Quat,hertz,damping_ratio,max_force,max_torque:f32,angular_velocity:Vec3={},use_velocity:=false) -> Joint_Error {
     if desc==nil {return .Invalid_Value}
     for value in translation {if !(value>=-max(f32) && value<=max(f32)) {return .Invalid_Value}}
+    for value in angular_velocity {if !(value>=-max(f32) && value<=max(f32)) {return .Invalid_Value}}
     for value in ([4]f32{hertz,damping_ratio,max_force,max_torque}) {if !(value>=0 && value<=max(f32)) {return .Invalid_Value}}
     if (max_force>0 || max_torque>0) && hertz==0 {return .Invalid_Value}
     for value in ([4]f32{rotation.x,rotation.y,rotation.z,rotation.w}) {if !(value>=-max(f32) && value<=max(f32)) {return .Invalid_Value}}
     next:=desc^
-    target:=q_rotation_vector(q_normalize(rotation))
-    driven :: proc "contextless" (axis:Joint_Axis,position,hertz,damping_ratio,max_force:f32) -> Joint_Axis {
-        return {motion=axis.motion==.Locked?.Free:axis.motion,drive={.Position},lower=axis.lower,upper=axis.upper,position=position,hertz=hertz,damping_ratio=damping_ratio,max_force=max_force}
+    q:=q_normalize(rotation)
+    driven :: proc "contextless" (axis:Joint_Axis,position,velocity,hertz,damping_ratio,max_force:f32,with_velocity,unlock:bool) -> Joint_Axis {
+        drive:=with_velocity?Joint_Drive{.Position,.Velocity}:Joint_Drive{.Position}
+        return {motion=unlock && axis.motion==.Locked?.Free:axis.motion,drive=drive,lower=axis.lower,upper=axis.upper,position=position,velocity=with_velocity?velocity:0,hertz=hertz,damping_ratio=damping_ratio,max_force=max_force}
     }
-    for i in 0..<3 {
-        if max_force>0 {next.linear[i]=driven(next.linear[i],translation[i],hertz,damping_ratio,max_force)}
-        if max_torque>0 {next.angular[i]=driven(next.angular[i],target[i],hertz,damping_ratio,max_torque)}
+    if max_force>0 {
+        for i in 0..<3 {next.linear[i]=driven(next.linear[i],translation[i],0,hertz,damping_ratio,max_force,false,true)}
+    }
+    if max_torque>0 {
+        with_vel:=use_velocity || angular_velocity!={}
+        free_count,hinge_axis:=0,-1
+        for i in 0..<3 {
+            if next.angular[i].motion!=.Locked {free_count+=1;hinge_axis=i}
+        }
+        if free_count==1 {
+            v:=[3]f32{q.x,q.y,q.z}
+            angle:=2*cmath.atan2(q.w<0?-v[hinge_axis]:v[hinge_axis],abs(q.w))
+            next.angular[hinge_axis]=driven(next.angular[hinge_axis],angle,angular_velocity[hinge_axis],hertz,damping_ratio,max_torque,with_vel,false)
+        } else if free_count>1 {
+            target:=q_rotation_vector(q)
+            for i in 0..<3 {
+                if next.angular[i].motion==.Locked {continue}
+                next.angular[i]=driven(next.angular[i],target[i],angular_velocity[i],hertz,damping_ratio,max_torque,with_vel,false)
+            }
+        }
+    }
+    if error:=joint_configuration_error(next);error!=.None {return error}
+    desc^=next
+    return .None
+}
+
+// Configures passive angular resistance (zero-velocity motor bounded by friction_torque in N m) on all
+// non-locked angular axes; zero disables the angular drive without unlocking locked axes.
+joint_angular_friction :: proc "contextless" (desc:^Joint_Desc,friction_torque:f32) -> Joint_Error {
+    if desc==nil || !(friction_torque>=0 && friction_torque<=max(f32)) {return .Invalid_Value}
+    next:=desc^
+    for &axis in next.angular {
+        if axis.motion==.Locked {continue}
+        if friction_torque>0 {
+            axis.drive={.Velocity}
+            axis.position,axis.velocity,axis.hertz,axis.damping_ratio=0,0,0,0
+            axis.max_force=friction_torque
+        } else if axis.drive!={} {
+            axis.drive+={.Disabled}
+        }
     }
     if error:=joint_configuration_error(next);error!=.None {return error}
     desc^=next
@@ -354,28 +404,32 @@ row_apply :: #force_inline proc "contextless" (js:^Joint_Solver,row:Axis_Row,v:^
 
 @(private)
 row_limits :: proc "contextless" (js:^Joint_Solver,row:Axis_Row,v:^Joint_Velocity,position,lower,upper:f32,lower_impulse,upper_impulse:^f32,soft:Softness,use_bias:bool,inv_h:f32) {
-        for is_upper in ([2]bool{false,true}) {
-            c:=is_upper?upper-position:position-lower
-            bias:f32
-            if c>0 {
-                bias=c*inv_h
-            } else if use_bias {
-                bias=soft.bias_rate*c
-            }
-            sign:f32=is_upper?-1:1
-            accumulated:=is_upper?upper_impulse:lower_impulse
-            impulse:=-row.mass*(sign*row_speed(row,v)+bias)
-            new_impulse:=max(accumulated^+impulse,0)
-            impulse=new_impulse-accumulated^
-            accumulated^=new_impulse
-            row_apply(js,row,v,sign*impulse)
+    for is_upper in ([2]bool{false,true}) {
+        c:=is_upper?upper-position:position-lower
+        bias,mass_scale,impulse_scale:f32=0,1,0
+        if c>0 {
+            bias=c*inv_h
+        } else if use_bias {
+            bias=soft.bias_rate*c
+            mass_scale=soft.mass_scale
+            impulse_scale=soft.impulse_scale
         }
+        sign:f32=is_upper?-1:1
+        accumulated:=is_upper?upper_impulse:lower_impulse
+        impulse:=-mass_scale*row.mass*(sign*row_speed(row,v)+bias)-impulse_scale*accumulated^
+        new_impulse:=max(accumulated^+impulse,0)
+        impulse=new_impulse-accumulated^
+        accumulated^=new_impulse
+        row_apply(js,row,v,sign*impulse)
+    }
 }
 
 @(private)
 axis_solve :: proc "contextless" (st:^Step,js:^Joint_Solver,row:Axis_Row,v:^Joint_Velocity,axis:Joint_Axis,accumulated:^Axis_Impulse,position:f32,warm,use_bias:bool) {
     if warm {
-        row_apply(js,row,v,accumulated.drive+accumulated.lower-accumulated.upper+accumulated.lock)
+        imp:=accumulated.drive+accumulated.lock
+        if axis.motion==.Limited {imp+=accumulated.lower-accumulated.upper}
+        row_apply(js,row,v,imp)
         return
     }
     soft:=use_bias?st.joint_softness:Softness{0,1,0}
@@ -391,6 +445,10 @@ axis_solve :: proc "contextless" (st:^Step,js:^Joint_Solver,row:Axis_Row,v:^Join
         if axis.motion==.Limited {target=clamp(target,axis.lower,axis.upper)}
         if .Position in axis.drive {softness=soft_make(min(axis.hertz,0.25*st.inv_h),axis.damping_ratio,st.h)}
         speed:=.Velocity in axis.drive?axis.velocity:f32(0)
+        if axis.motion==.Limited {
+            if speed>0 {speed=min(speed,(axis.upper-position)*st.inv_h)}
+            else if speed<0 {speed=max(speed,(axis.lower-position)*st.inv_h)}
+        }
         impulse:=-row.mass*softness.mass_scale*(row_speed(row,v)-speed+softness.bias_rate*(position-target))-softness.impulse_scale*accumulated.drive
         limit:=axis.max_force*st.h
         next:=clamp(accumulated.drive+impulse,-limit,limit)
@@ -445,8 +503,15 @@ angular_axes_solve :: proc "contextless" (st:^Step,js:^Joint_Solver,v:^Joint_Vel
     reach_y,reach_z:=max(side.y>0?y.upper:-y.lower,1e-4),max(side.z>0?z.upper:-z.lower,1e-4)
     reach:=1/cmath.sqrt(side.y*side.y/(reach_y*reach_y)+side.z*side.z/(reach_z*reach_z))
     c:=reach-cmath.atan2(sine,dot(ax,bx))
-    bias:f32=c>0?c*st.inv_h:(use_bias?st.joint_softness.bias_rate*c:0)
-    next:=max(impulse^-row.mass*(bias-row_speed(row,v)),0)
+    bias,mass_scale,impulse_scale:f32=0,1,0
+    if c>0 {
+        bias=c*st.inv_h
+    } else if use_bias {
+        bias=st.joint_softness.bias_rate*c
+        mass_scale=st.joint_softness.mass_scale
+        impulse_scale=st.joint_softness.impulse_scale
+    }
+    next:=max(impulse^-mass_scale*row.mass*(bias-row_speed(row,v))-impulse_scale*impulse^,0)
     row_apply(js,row,v,-(next-impulse^))
     impulse^=next
 }
@@ -529,7 +594,7 @@ joint_load :: proc "contextless" (joint:^Joint,axes:^Joint_Axes,inv_h:f32) -> (f
     axial:=abs(joint.drive_impulse+joint.lower_impulse-joint.upper_impulse)
     switch joint.kernel {
     case .Fixed: force,torque=length(joint.linear_impulse),length(joint.angular_impulse)
-    case .Spherical: force,torque=length(joint.linear_impulse),axial+joint.cone_impulse
+    case .Spherical: force,torque=length(joint.linear_impulse),length(joint.angular_impulse)+axial+joint.cone_impulse
     case .Revolute: force,torque=length(joint.linear_impulse),length(Vec3{axial,joint.angular_impulse.y,joint.angular_impulse.z})
     case .Prismatic: force,torque=length(Vec3{axial,joint.linear_impulse.y,joint.linear_impulse.z}),length(joint.angular_impulse)
     case .Distance: force=abs(joint.linear_impulse.x)+axial

@@ -33,8 +33,9 @@ World_State :: struct {
     twins:[TWIN_CAPACITY]Twin,
     cuts:[CUT_CAPACITY]Cut,
     awake_head,moved_head:i32, // the lists of the awake bodies and of the moved shapes
+    tire_joint_high,tire_joint_free,tire_joint_count,_tire_pad:i32,
 }
-#assert(size_of(World_State)==4224)
+#assert(size_of(World_State)==4240)
 
 @(private) Hull_Slot :: struct {hull:Hull,generation:u32,refs:i32,revision:u32} // revision: rebuilds under its handle
 @(private) Mesh_Slot :: struct {mesh:Mesh,generation:u32,refs:i32}
@@ -42,7 +43,7 @@ World_State :: struct {
 
 // The pools of the state by the stamps of their chunks: a pool of joints is its joints and their axes, one
 // of pieces its pieces with the hull and the origin of each slot.
-@(private) Pool :: enum u8 {Bodies,Shapes,Contacts,Joints,Blocks,Characters,Islands,Fluids,Breakables,Pieces,Bonds}
+@(private) Pool :: enum u8 {Bodies,Shapes,Contacts,Joints,Tire_Joints,Blocks,Characters,Islands,Fluids,Breakables,Pieces,Bonds}
 
 @(private) STATIC_TREE :: 0
 @(private) DYNAMIC_TREE :: 1
@@ -57,6 +58,7 @@ World :: struct {
     contacts:[]Contact,
     joints:[]Joint,
     joint_axes:[]Joint_Axes,
+    tire_joints:[]Tire_Joint,
     islands:[]Island,
     blocks:[]Manifold_Block,
     characters:[]Character,
@@ -138,6 +140,7 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     if d.restitution_threshold<=0 {d.restitution_threshold=1}
     if d.max_linear_speed<=0 {d.max_linear_speed=400}
     d.event_capacity=max(d.event_capacity,0)
+    d.tire_joint_capacity=max(d.tire_joint_capacity,0)
     d.character_capacity=max(d.character_capacity,0)
     d.fluid_capacity=max(d.fluid_capacity,0)
     d.static_change_capacity=max(d.static_change_capacity,0)
@@ -146,7 +149,7 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.desc=d
     w.allocator=d.allocator
     w.gravity=d.gravity
-    w.body_free,w.shape_free,w.contact_free,w.joint_free,w.block_free,w.character_free=-1,-1,-1,-1,-1,-1
+    w.body_free,w.shape_free,w.contact_free,w.joint_free,w.tire_joint_free,w.block_free,w.character_free=-1,-1,-1,-1,-1,-1,-1
     w.island_free,w.fluid_free,w.awake_head,w.moved_head=-1,-1,-1,-1
     w.breakable_free,w.piece_free,w.bond_free=-1,-1,-1
     a:=d.allocator
@@ -162,6 +165,7 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.contacts=alloc(Contact,d.contact_capacity,a,&ok)
     w.joints=alloc(Joint,d.joint_capacity,a,&ok)
     w.joint_axes=alloc(Joint_Axes,d.joint_capacity,a,&ok)
+    w.tire_joints=alloc(Tire_Joint,d.tire_joint_capacity,a,&ok)
     w.islands=alloc(Island,d.body_capacity,a,&ok)
     w.blocks=alloc(Manifold_Block,d.contact_capacity/4,a,&ok)
     w.characters=alloc(Character,d.character_capacity,a,&ok)
@@ -182,7 +186,7 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.events.wake=alloc(Body_Event,d.event_capacity,a,&ok)
     w.static_log.boxes=alloc(Aabb,d.static_change_capacity,a,&ok)
     chunks:=#partial [Pool]int{
-        .Bodies=d.body_capacity,.Shapes=d.shape_capacity,.Contacts=d.contact_capacity,.Joints=d.joint_capacity,
+        .Bodies=d.body_capacity,.Shapes=d.shape_capacity,.Contacts=d.contact_capacity,.Joints=d.joint_capacity,.Tire_Joints=d.tire_joint_capacity,
         .Blocks=d.contact_capacity/4,.Characters=d.character_capacity,.Islands=d.body_capacity,.Fluids=d.fluid_capacity,
     }
     for slots,pool in chunks {
@@ -210,7 +214,7 @@ world_destroy :: proc(w:^World) {
         if slot.generation&1!=0 {heightfield_free(&slot.field,a)}
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
-    delete(w.joint_axes,a);delete(w.islands,a)
+    delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
     delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
@@ -277,7 +281,7 @@ world_profile :: proc(w:^World) -> Profile {return w.profile}
 
 world_stats :: proc(w:^World) -> Stats {
     s:=w.stats
-    s.bodies,s.shapes,s.contacts,s.joints=int(w.body_count),int(w.shape_count),int(w.contact_count),int(w.joint_count)
+    s.bodies,s.shapes,s.contacts,s.joints,s.tire_joints=int(w.body_count),int(w.shape_count),int(w.contact_count),int(w.joint_count),int(w.tire_joint_count)
     s.characters,s.fluids=int(w.character_count),int(w.fluid_count)
     s.breakables,s.pieces=int(w.breakable_count),int(w.piece_count)
     return s

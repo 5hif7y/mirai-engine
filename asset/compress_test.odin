@@ -124,6 +124,7 @@ range_asset :: proc(t:^testing.T,a:^Asset,raw:[]u8,profile:data.Profile) -> (chu
 // hold anything, and a covering piece that changes fails it.
 @(test)
 a_range_of_a_stream_decodes_only_its_covering_pieces :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
     raw:=make([]u8,16*PACK_PIECE+777,context.temp_allocator)
     state:=u64(5)
     for &b,i in raw {b=u8(test_random(&state)) if i%7==0 else u8(i>>6)}
@@ -183,13 +184,13 @@ a_range_of_a_stream_decodes_only_its_covering_pieces :: proc(t:^testing.T) {
         start:=int(test_random(&state)%u64(len(raw)))
         asset_stream_range(&a,chunk,start,min(len(raw),start+1+int(test_random(&state)%u64(3*PACK_PIECE))),1,nil)
     }
-    free_all(context.temp_allocator)
 }
 
 // The pieces of a large stream compress and decode at once on the workers of a job system, to
 // the bytes of one thread, and a range of many pieces decodes on them too.
 @(test)
 the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
     raw:=make([]u8,40*PACK_PIECE+12345,context.temp_allocator)
     state:=u64(11)
     for &b,i in raw {b=u8(test_random(&state)>>60) if i%3==0 else u8(i>>10)}
@@ -224,7 +225,6 @@ the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^t
     got,error:=asset_stream_range(&a,chunk,3*PACK_PIECE+9,31*PACK_PIECE+5,1,nil)
     testing.expect(t,error==.None && string(got)==string(raw[3*PACK_PIECE+9:31*PACK_PIECE+5]))
     a.decoder=nil
-    free_all(context.temp_allocator)
 }
 
 // A document compresses with the codecs of the Types it was made with.

@@ -224,6 +224,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   does not change gives the same every frame; there is no on-screen history of the indirect or
   bounce factor, and the scene changes are marked by `Scene_State.changes`
   ([GI](references/gi.md#temporal-and-denoising)).
+- Reflections stay deterministic, soft and visually readable from DDGI probes (no mirror-sharp
+  Screen-Space Reflections / SSR, which add screen-edge fade, specular noise and visual clutter);
+  explicit mirror surfaces use `plugins/portals`. Never propose or add SSR.
 - Another world, or the same one replaced by another scene, is announced with `scene_world` before
   its scene is given; without it, what the scene is given is only an edit.
 - No engine stage evaluates a Surface program except its own (`//! per surface program`): raster

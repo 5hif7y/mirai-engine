@@ -53,8 +53,9 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 // geometry absent from the shadow maps and TLAS (such as GPU-scattered grass)
 // grounds itself onto terrain and self-shadows.
 static const uint CONTACT_SHADOW_STEPS = 8u;
-static const float CONTACT_SHADOW_PIXELS = 40.0;
-static const float CONTACT_SHADOW_MAX_LEN = 0.45; // metres
+static const float CONTACT_SHADOW_PIXELS = 24.0;
+static const float CONTACT_SHADOW_MAX_LEN = 0.25; // metres
+static const float CONTACT_SHADOW_STRENGTH = 0.75;
 static const float CONTACT_SHADOW_FADE_START = 35.0; // metres
 static const float CONTACT_SHADOW_FADE_END = 55.0; // metres
 
@@ -78,8 +79,9 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
     float step_t = 1.0 / float(CONTACT_SHADOW_STEPS);
     float sample_t = (0.5 + fade_threshold(uint2(p))) * step_t;
     float min_bias = max(pixel_size * 0.75, 1e-4 * d);
-    float thickness = max(ray_length * 0.5, pixel_size * 4.0);
+    float thickness = max(ray_length * 0.35, pixel_size * 3.0);
     int2 res = int2(frame.resolution);
+    float occlusion = 0.0;
 
     [unroll]
     for (uint i = 0u; i < CONTACT_SHADOW_STEPS; i++) {
@@ -95,14 +97,15 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
                 float diff = (start_depth + delta_depth * sample_t) - depth_distance(sample_raw);
                 if (diff > min_bias && diff < thickness) {
                     float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 20.0);
-                    float tail = 1.0 - smoothstep(0.8, 1.0, sample_t);
-                    return 1.0 - dist_fade * edge * tail;
+                    float tail = 1.0 - smoothstep(0.65, 1.0, sample_t);
+                    float depth_fade = 1.0 - smoothstep(thickness * 0.6, thickness, diff);
+                    occlusion = max(occlusion, edge * tail * depth_fade);
                 }
             }
         }
         sample_t += step_t;
     }
-    return 1.0;
+    return 1.0 - occlusion * dist_fade * CONTACT_SHADOW_STRENGTH;
 }
 
 // The light pixel p of shading s sends: that of the local lights with nothing

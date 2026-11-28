@@ -185,7 +185,6 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"FRAME_FLAG_GRID",abi.FRAME_FLAG_GRID)
     u(&b,"FRAME_FLAG_RESOLVE_COUNTED",abi.FRAME_FLAG_RESOLVE_COUNTED)
     u(&b,"FRAME_FLAG_REFLECTANCE",abi.FRAME_FLAG_REFLECTANCE)
-    u(&b,"FRAME_FLAG_NEUTRAL",abi.FRAME_FLAG_NEUTRAL)
     u(&b,"FRAME_FLAG_SWAY",abi.FRAME_FLAG_SWAY)
     u(&b,"FRAME_FLAG_NESTED",abi.FRAME_FLAG_NESTED)
 
@@ -403,8 +402,8 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"AIR_SKY_ROWS",abi.AIR_SKY_ROWS)
     u(&b,"AIR_AERIAL_SIZE",abi.AIR_AERIAL_SIZE)
     u(&b,"AIR_AERIAL_SLICES",abi.AIR_AERIAL_SLICES)
-    i(&b,"DISPLAY_LUT_SIZE",abi.DISPLAY_LUT_SIZE)
     f(&b,"MIDDLE_GRAY",abi.MIDDLE_GRAY)
+    f(&b,"EXPOSURE_BIAS",abi.EXPOSURE_BIAS)
     u(&b,"EXPOSURE_BINS",abi.EXPOSURE_BINS)
     u(&b,"EXPOSURE_ESTIMATED",abi.EXPOSURE_ESTIMATED)
     u(&b,"EXPOSURE_METERED",abi.EXPOSURE_METERED)

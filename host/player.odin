@@ -308,12 +308,12 @@ player_icon_set :: proc(app:^App,file:string) -> bool {
 }
 
 // The features the renderer of a game leaves for a frame that needs them:
-// the tools of the editor, glass and decals, but the glass and decals a
+// the previews and debug views of the editor, glass and decals, but the glass and decals a
 // shipped game's assets draw (project.RENDER_FEATURES_FILE), which it starts
 // with. One that draws all the same is made then.
 @(private)
 player_render_later :: proc(root:string) -> render.Render_Features {
-    later:=render.Render_Features{.Tools,.Glass,.Decals}
+    later:=render.Render_Features{.Previews,.Debug,.Glass,.Decals}
     text,read_error:=os.read_entire_file(project.path(root,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),context.temp_allocator)
     if read_error==nil {later-={.Glass,.Decals}&abi.render_features_parse(string(text))}
     return later

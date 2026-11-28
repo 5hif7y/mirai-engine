@@ -19,7 +19,6 @@ a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^
     app,error:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})
     if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
     defer host.app_destroy(app)
-    gpu.renderer_set_display_transform(app.renderer,.ACES_2) // the pixels below are calibrated to it
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
@@ -64,7 +63,7 @@ a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^
         for at in 0..<len(pixels)/4 {
             color:=pixels[at*4:][:3]
             if int(color[0])>20 && int(color[0])>2*max(int(color[1]),int(color[2])) {red+=1}
-            // ACES 2.0 takes a bright pure green toward white: it stays the strongest channel by half.
+            // PBR Neutral takes a bright pure green toward white: it stays the strongest channel by half.
             if int(color[1])>20 && 2*int(color[1])>3*max(int(color[0]),int(color[2])) {green+=1}
         }
         // Without TAA the pattern shows: the share of the pixels of the entity that are drawn is its alpha.

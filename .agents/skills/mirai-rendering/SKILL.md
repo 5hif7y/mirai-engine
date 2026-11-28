@@ -104,7 +104,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [reference](references/gi.md#indirect-reference),
   [measuring](references/verification.md#measuring-gi)
 - Physical units of lights, sky and emission, light scale, exposure (EV100, auto, manual) →
-  [display](references/display.md#units); display transform (Neutral or ACES 2.0, 3D LUT, HDR) →
+  [display](references/display.md#units); display transform (Khronos PBR Neutral, HDR) →
   [display](references/display.md#display-transform)
 - Scene resolution (`Settings.resolution`, 1080 lines unless chosen) →
   [resolution](references/settings.md#scene-resolution)
@@ -174,9 +174,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   on the CPU when the instance is given: no stage builds it again per pixel or per hit.
 - A graphics option keeps a choice, and a preset a step above another, only where the image
   differs to the eye: what costs more and looks the same is not offered.
-- The display transform is a project setting, Neutral by default and ACES 2.0 by choice, baked
-  into one LUT. Every view is exposed above its meter by the bias of its transform, one that gives
-  the meter's gray the same light under each; the ACES 2.0 calibration is not touched.
+- The display transform is Khronos PBR Neutral alone, computed in each pass that encodes. Every
+  view is exposed `EXPOSURE_BIAS` above its meter, which shows the meter's card as `DISPLAY_GRAY`;
+  that calibration is not touched.
 - `render` does not see native handles: backend differences stay in `rhi`, with a single
   implementation of each pass for Vulkan and Metal. A plugin imports neither `render` nor `rhi`
   outside its tests, in its runtime or in its editor part: `mirai check` fails on it.
@@ -230,21 +230,24 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   uses the program's pipeline (`program_graphics`) and rays ask for it through the material points
   (`points.slang`). The renderer starts with the pipelines of every program of its shaders: no
   frame of a game draws a program as its row; one edited since draws as its row until its
-  pipeline is ready. There is no setting of when shaders compile. Variants that only spare work
-  are speculative jobs, made after startup, cheapest first, by one thread alone; the others are
-  reserved for what frames request. With a window, startup compilation runs off the window
-  thread while the UI pipeline, made first, draws progress, Cancel and the window buttons.
-  Cancel or closing during a driver compile writes the cache and exits.
-- Optional features (`abi.Render_Feature`: Tools, Glass, Decals, Nested, Distortion) are tagged
-  by stage (`pipeline_feature`). `Renderer_Desc.later` leaves some out of startup, with their
-  program stages and variants; Nested is left out whenever the generation has no nested views,
-  and Distortion always until a frame distorts. The first
-  frame or call that needs one waits for `renderer_feature`, which makes them; every pass of a
-  feature asks it first, so none binds a pipeline that was never made, and one the device refuses
-  skips with `r.error`. The editor and the player leave Tools, Glass and Decals; a shipped game
-  starts with the glass and decals `project.RENDER_FEATURES_FILE` says its assets draw.
+  pipeline is ready. There is no setting of when shaders compile. A variant that only spares work
+  is made when a frame first asks for it (`pipeline_of`), on the pipeline threads, while the pass
+  takes the stage without it: none is asked ahead of time for settings or scenes that do not use
+  it. With a window, startup compilation runs off the window thread while the UI pipeline, made
+  first, draws progress, Cancel and the window buttons. Cancel or closing during a driver compile
+  writes the cache and exits.
+- Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion)
+  are tagged by stage (`pipeline_feature`). `Renderer_Desc.later` leaves some out of startup, with
+  their program stages and variants; Nested is left out whenever the generation has no nested
+  views, and Distortion always until a frame distorts. The first frame or call that needs one
+  waits for `renderer_feature`, which makes them; every pass of a feature asks it first, so none
+  binds a pipeline that was never made, and one the device refuses skips with `r.error`. Previews
+  (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the
+  first thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass
+  and Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says
+  its assets draw.
 - `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
-  (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, display LUT, scene
+  (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, scene
   targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.
 - A masked material is cut by its mask map alone: no visibility raster, shadow map or traversal
   runs a program for coverage ([alpha](references/materials.md#alpha)).
@@ -253,8 +256,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   G-buffer. Back faces are drawn only of two-sided materials.
 - The passes read the G-buffer only with `include/gbuffer.slang`. A material's layers are prepared
   only with `shading_layers`, and direct and indirect light compose them the same.
-- A scene's image reaches the display only through the display LUT (`display_encode`); previews,
-  thumbnails and the UI studio, only through Khronos PBR Neutral (`preview_encode`). No shader
+- A scene's image, previews, thumbnails and the UI studio reach the display only through
+  Khronos PBR Neutral (`display_encode`). No shader
   applies another tone curve.
 
 ## Verification

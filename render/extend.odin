@@ -947,7 +947,7 @@ pass_texture_sample :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, 
 pass_volume_sample :: proc(s: ^Stage_Pass, slot: u32, name: string) -> bool {
 	if slot > SLOT_PASS9 - SLOT_PASS0 {return false}
 	if pass_texture_sample(s, slot, {name = name}) {return true}
-	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.r.display_lut)
+	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.r.dummy_volume)
 	return false
 }
 

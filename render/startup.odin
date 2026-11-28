@@ -9,7 +9,6 @@ import "mirai:rhi"
 Startup_Screen :: struct {
 	target: rhi.Texture, // the UI, of the size of the window
 	size:   [2]u32,
-	lut:    rhi.Texture, // in place of the display LUT, not made yet: the UI reads it only for previews
 	materials: rhi.Buffer, // a row of the material table, for what binds it: the UI reads it only for previews
 	layers: [UI_LAYER_DEPTH_CAPACITY]rhi.Texture, // none: an isolated layer of the UI is not drawn
 	blur:   [2]rhi.Texture,
@@ -29,13 +28,10 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 		s.target = rhi.texture_create(d, {width = width, height = height, format = .RGBA8_Unorm, usage = {.Sampled, .Color_Target}, name = "startup screen"})
 		s.size = {width, height} if s.target != 0 else {}
 	}
-	if s.lut == 0 {
-		s.lut = rhi.texture_create(d, {width = 1, height = 1, depth = 1, format = .RGBA16_Float, usage = {.Sampled}, name = "startup display lut"})
-	}
 	if s.materials == 0 {
 		s.materials = rhi.buffer_create(d, {size = size_of(Gpu_Material_Row), usage = {.Storage}, name = "startup materials"})
 	}
-	if s.target == 0 || s.lut == 0 || s.materials == 0 {return false}
+	if s.target == 0 || s.materials == 0 {return false}
 	rhi.swapchain_resize(d, width, height)
 	cmd, began := rhi.frame_begin(d)
 	if !began {return false}
@@ -53,10 +49,7 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 		pass.colors[0] = {texture = s.target, load = .Clear, store = .Store, clear = clear}
 		rhi.cmd_begin_render_pass(cmd, &pass)
 		rhi.cmd_set_viewport(cmd, 0, 0, f32(width), f32(height))
-		lut := r.display_lut
-		r.display_lut = s.lut
 		ui_layers_pass(r, cmd, {s.target, s.layers[:], s.blur[:], width, height}, slot, &written, ui, points, f32(width) / points.x, r.dummy_texture)
-		r.display_lut = lut
 		rhi.cmd_end_render_pass(cmd)
 	}
 	swap := rhi.swapchain_texture(d)
@@ -69,7 +62,6 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 startup_screen_destroy :: proc(r: ^Renderer) {
 	s := &r.startup
 	if s.target != 0 {rhi.texture_destroy(r.device, s.target)}
-	if s.lut != 0 {rhi.texture_destroy(r.device, s.lut)}
 	if s.materials != 0 {rhi.buffer_destroy(r.device, s.materials)}
 	s^ = {}
 }

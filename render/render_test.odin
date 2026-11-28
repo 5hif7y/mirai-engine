@@ -3206,7 +3206,6 @@ render_many_lights_match_their_reference :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 480, 300, settings, programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	renderer_set_display_transform(r, .ACES_2)
 	camera := Camera{position = {16, 12, 18}, forward = {-16, -12, -18}, up = {0, 1, 0}, fov_y = 50, near = 0.1, far = 100, exposure = UNIT_EXPOSURE}
 	for shadowless in ([2]bool{false, true}) {
 		lights_field(&f, 1024, 8, radius = 0.1, shadowless = shadowless)
@@ -3421,7 +3420,6 @@ render_a_low_sun_draws_out_the_end_of_a_shadow :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 480, 300, settings, programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	renderer_set_display_transform(r, .ACES_2)
 	instances := []Instance_Desc{
 		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {20, 0.2, 40}), tint = {0.6, 0.55, 0.45}},
 		{object_id = 2, mesh = f.cube, transform = trs({-0.15, 0.45, -8}, {0.14, 0.9, 0.14}), tint = {0.3, 0.3, 0.3}},

@@ -3,6 +3,7 @@
 // left, exposed at 1, through the display transform, with the share of the
 // pixel they cover as alpha. The color is taken out of that share, so that
 // the UI blending it by its alpha gives back what the sprites gave.
+#include "common.slang"
 #include "display.slang"
 struct Params_Block { uint pad0, pad1, pad2, pad3; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);

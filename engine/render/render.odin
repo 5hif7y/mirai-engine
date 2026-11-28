@@ -267,14 +267,13 @@ Exposure :: struct {
 EXPOSURE_DEFAULT :: Exposure{mode=.Auto,aperture=16,shutter=1.0/125,iso=100,min_ev100=gpu.AUTO_EXPOSURE_RANGE[0],max_ev100=gpu.AUTO_EXPOSURE_RANGE[1],adaptation=1}
 
 // The EV100 at which a luminance, in nits, becomes one scene-linear unit
-// before the bias of the display transform: the exposure that shows it white.
+// before the exposure bias of the display: the exposure that shows it white.
 ev100_white :: proc "contextless" (luminance:f32) -> f32 {
     return math.log2(max(luminance,1e-6)*gpu.MIDDLE_GRAY*100/gpu.LIGHT_METER_K)
 }
 
-// The linear light an SDR display shows for the card a meter takes as
-// average, under any display transform: each one calibrates to it.
-DISPLAY_GRAY :: gpu.DISPLAY_ACES_GRAY
+// The linear light an SDR display shows for the card a meter takes as average.
+DISPLAY_GRAY :: gpu.DISPLAY_GRAY
 
 // The exposure of the view through a camera.
 exposure_of :: proc "contextless" (e:Exposure) -> core.View_Exposure {

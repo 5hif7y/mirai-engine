@@ -297,7 +297,6 @@ effect_views_record :: proc(p:^Pass,views:[]Effect_View) {
         set_params(cmd,&params)
         rhi.cmd_bind_texture(cmd,SLOT_PASS0,target.hdr)
         rhi.cmd_bind_texture(cmd,SLOT_PASS1,target.coverage)
-        rhi.cmd_bind_texture(cmd,SLOT_PASS5,r.display_lut)
         rhi.cmd_draw(cmd,3)
         rhi.cmd_end_render_pass(cmd)
         ui_texture_show(r,cmd,target)

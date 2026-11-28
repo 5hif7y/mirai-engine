@@ -127,7 +127,6 @@ the_exposure_meters_the_image_or_follows_the_camera :: proc(t: ^testing.T) {
 	if !units_fixture(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	renderer_set_display_transform(r, .ACES_2)
 	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {})
 	metered := DOWN
 	metered.exposure = {}
@@ -428,7 +427,6 @@ the_scene_exposes_the_views_whose_camera_has_no_exposure :: proc(t: ^testing.T) 
 	if !units_fixture(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	renderer_set_display_transform(r, .ACES_2)
 	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {})
 	metered := DOWN
 	metered.exposure = {}

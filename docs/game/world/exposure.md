@@ -34,8 +34,8 @@ scene, not in the camera; a night or a lamp-lit scene meters whatever lamps are 
 - **Brightness drifts as the camera turns:** `Auto` meters the lamps in view (night, interiors).
   Use `Manual`, or a narrow `min_ev100` to `max_ev100`.
 - **Editor and game differ:** a camera has its own `Exposure`, or a `View_Volume` zone applies.
-- **Right brightness, but colors muted or gray:** not the exposure. The project's
-  [display transform](#display-transform) is `ACES_2`, or the albedos are.
+- **Right brightness, but colors muted or gray:** not the exposure. The albedos are, or a
+  grading layer is ([display transform](#display-transform)).
 - **Wrong only for a moment after a cut:** adaptation; `adaptation` is the seconds it takes, and
   the first frame is metered at once.
 
@@ -54,21 +54,9 @@ scene, not in the camera; a night or a lamp-lit scene meters whatever lamps are 
 
 ## Display transform
 
-How the exposed image reaches the display is a choice of the project, in its settings, not of a
-scene or of the machine:
-
-```sh
-mirai rpc --project . settings.set \
-  '{"settings":{"Display_Transform_Settings":{"transform":"ACES_2"}}}'
-```
-
-- `Neutral`, the default: colors arrive as authored up to their highlights. What most games want,
-  and stylized art above all.
-- `ACES_2`: a filmic image whose colors soften as they brighten, with smooth highlights. For
-  realistic or cinematic looks and strong emissive light.
-
-Both show a gray card with the same light: changing one changes the color and contrast of a
-scene, not how bright it is.
+The exposed image reaches the display through Khronos PBR Neutral: colors arrive as authored up
+to their highlights, which roll off toward white. A filmic or stylized look is a `ColorGrade`
+layer of a `View_Volume` ([painted.md](painted.md)), not another transform.
 
 ## Pitfalls that fail silently
 

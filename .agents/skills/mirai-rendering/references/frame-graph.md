@@ -69,7 +69,7 @@ omit or interleave stages.
     (`renderer_set_postprocesses`): mid-gray 0.18, lazy targets, `fade` 0 skips, reads only
     `Output` `stage_contract` (linear depth, normal, outline mask), timed `postprocess hdr 1`,
     capped by `View_Inspection.postprocess`.
-14. **tonemap, LDR post & UI.** Exposure + [display LUT](display.md#display-transform) + fixed
+14. **tonemap, LDR post & UI.** Exposure + [PBR Neutral](display.md#display-transform) + fixed
     1-LSB triangular dither (null at 0/1) -> [outlines](#outlines) -> LDR PostProcess -> world
     panels -> debug lines -> [UI layers](ui.md#ui-world-panels-and-debug-lines).
 15. **present.** Copy to swapchain; retains LDR for `renderer_capture`.

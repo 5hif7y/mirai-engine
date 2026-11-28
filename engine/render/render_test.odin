@@ -558,3 +558,11 @@ another_world_with_the_same_sun_exposes_for_it_from_its_first_frame :: proc(t:^t
     }
     testing.expect_value(t,rhi.device_validation_errors(app.device),0)
 }
+
+@(test)
+the_ev100_that_shows_a_luminance_white_exposes_it_to_one :: proc(t:^testing.T) {
+    for luminance in ([]f32{0.05,1,250,40000}) {
+        unit:=luminance*gpu.exposure_of_ev100(ev100_white(luminance),0)
+        testing.expectf(t,abs(unit-1)<1e-4,"%v nits at their ev100_white are %v, not 1",luminance,unit)
+    }
+}

@@ -153,7 +153,7 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 `mirai play` copies nothing.
 
 - `shaders/` leaves out the code of `abi.TOOL_STAGES` (the manifest keeps their entries without
-  files) and their program stages; the renderer never starts with Tools in a player.
+  files) and their program stages; the renderer never starts with Previews or Debug in a player.
 - `render_features` lists what every material of the project draws of Glass and Decals, with the
   values scenes give it (`program_uses`, `abi.material_features`); the player starts without the
   others and makes them in the frame that first needs one (a material made at run time). `Decal`

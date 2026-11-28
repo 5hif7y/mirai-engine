@@ -130,7 +130,7 @@ float4 main(Stage_Input input, bool front_facing : SV_IsFrontFace) : SV_Target0 
 #ifdef MIRAI_THUMBNAIL_VALUES
     Thumbnail_Values v = thumbnail_values(raster, surface);
     Stage_Output output;
-    output.display = float4(preview_encode(radiance * exposure) * alpha, alpha);
+    output.display = float4(display_encode(radiance * exposure) * alpha, alpha);
     output.lit = float4(radiance * exposure, 1.0);
     output.albedo = float4(v.base_color, v.alpha);
     output.surface = v.surface;
@@ -138,7 +138,7 @@ float4 main(Stage_Input input, bool front_facing : SV_IsFrontFace) : SV_Target0 
     output.emission = float4(v.emission, 0.0);
     return output;
 #else
-    if (frame.debug_view == DEBUG_NONE) return float4(preview_encode(radiance * exposure) * alpha, alpha);
+    if (frame.debug_view == DEBUG_NONE) return float4(display_encode(radiance * exposure) * alpha, alpha);
     Thumbnail_Values v = thumbnail_values(raster, surface);
     float3 shown;
     switch (frame.debug_view) {
@@ -146,8 +146,8 @@ float4 main(Stage_Input input, bool front_facing : SV_IsFrontFace) : SV_Target0 
     case DEBUG_NORMAL: shown = linear_to_srgb(saturate(v.normal * 0.5 + 0.5)); break;
     case DEBUG_ROUGHNESS: shown = linear_to_srgb(float3(saturate(v.surface.x))); break;
     case DEBUG_METALLIC: shown = linear_to_srgb(float3(saturate(v.surface.y))); break;
-    case DEBUG_EMISSION: shown = preview_encode((studio ? studio_emission(v.emission, surface.values.emission_relative) : v.emission) * exposure); break;
-    default: shown = preview_encode(radiance * exposure); break;
+    case DEBUG_EMISSION: shown = display_encode((studio ? studio_emission(v.emission, surface.values.emission_relative) : v.emission) * exposure); break;
+    default: shown = display_encode(radiance * exposure); break;
     }
     return float4(shown * alpha, alpha);
 #endif

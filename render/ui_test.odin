@@ -508,7 +508,7 @@ ui_only_renderer_makes_only_the_ui_pipelines_and_draws_the_screen :: proc(t:^tes
     testing.expect(t,!r.hardware_rt && !r.hardware_rt_verified,"no rays")
     testing.expect(t,r.dfg==0,"no specular table")
     testing.expect(t,r.main.targets.taa[0]==0 && r.main.targets.depth==0,"no targets of the scene")
-    testing.expect(t,!renderer_feature(r,.Tools),"no features")
+    testing.expect(t,!renderer_feature(r,.Previews),"no features")
     red,green:=[4]u8{255,0,0,255},[4]u8{0,255,0,255}
     back:=quad(0,0,64,48,{1,0,0,1})
     front:=quad(16,8,16,16,{0,1,0,1})

@@ -110,7 +110,6 @@ FRAME_FLAG_STUDIO       :: 8   // a preview lit by the analytic studio
 FRAME_FLAG_GRID         :: 16
 FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.resolved_pixels)
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
-FRAME_FLAG_NEUTRAL      :: 128 // the display transform is PBR Neutral, computed (display_encode); else the display LUT
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
@@ -529,8 +528,10 @@ AIR_SKY_SIZE           :: [2]u32{256, 128}
 AIR_SKY_ROWS           :: VIEW_CAPACITY
 AIR_AERIAL_SIZE        :: 32
 AIR_AERIAL_SLICES      :: 32
-DISPLAY_LUT_SIZE       :: 65
 MIDDLE_GRAY            :: f32(0.18)
+// EV a view is exposed above what its meter or its camera gives:
+// log2((render.DISPLAY_GRAY + render.DISPLAY_NEUTRAL_OFFSET) / MIDDLE_GRAY).
+EXPOSURE_BIAS          :: f32(0.467801064)
 EXPOSURE_BINS          :: 128
 // Exposure_State.source: the exposure of a view's generation is an estimate
 // until a frame of it meters something.
@@ -766,17 +767,17 @@ program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
 // The optional parts of the renderer a game may never draw. A renderer makes
 // their pipelines with those it starts with, unless it is told to leave some
 // for later (render.Renderer_Desc.later): the first frame or call that needs
-// one then makes them and waits for the driver. Tools: what only the tools of
-// an editor draw (thumbnails, material captures, previews, debug views and
-// the counts of the cost of a frame), whose stages a shipped game leaves out
-// (TOOL_STAGES); Glass: transmissive materials; Decals: decal materials and
+// one then makes them and waits for the driver. Previews: the thumbnails,
+// material captures and previews of an editor; Debug: its debug views and the
+// counts of the cost of a frame. A shipped game leaves out the stages of both
+// (TOOL_STAGES). Glass: transmissive materials; Decals: decal materials and
 // the Decal stage of extensions; Nested: the nested views of extensions,
 // which a generation without them (Frame_Catalog.nested) never draws;
 // Distortion: what the Blend stage of extensions displaces, which no asset
 // declares, so every renderer leaves it for the first frame that distorts.
-Render_Feature :: enum u8 {Tools,Glass,Decals,Nested,Distortion}
+Render_Feature :: enum u8 {Previews,Debug,Glass,Decals,Nested,Distortion}
 Render_Features :: bit_set[Render_Feature;u8]
-RENDER_FEATURE_NAMES :: [Render_Feature]string{.Tools="tools",.Glass="glass",.Decals="decals",.Nested="nested",.Distortion="distortion"}
+RENDER_FEATURE_NAMES :: [Render_Feature]string{.Previews="previews",.Debug="debug",.Glass="glass",.Decals="decals",.Nested="nested",.Distortion="distortion"}
 
 render_feature_named :: proc(name:string) -> (feature:Render_Feature,ok:bool) {
     for text,each in RENDER_FEATURE_NAMES {if text==name {return each,true}}

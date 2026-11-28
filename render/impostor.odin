@@ -266,7 +266,6 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	pass.colors[3] = {texture = state.transmitted, load = .Clear, store = .Store}
 	pass.depth = {texture = state.depth, load = .Clear, store = .Dont_Care, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &pass)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, r.display_lut)
 	for y in 0 ..< grid {
 		for x in 0 ..< grid {
 			rhi.cmd_set_viewport(cmd, f32(x * frame), f32(y * frame), f32(frame), f32(frame))

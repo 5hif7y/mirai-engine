@@ -104,7 +104,7 @@ externally via MCP or JSON-RPC.
 
 - **Ray-traced global illumination** with hardware ray tracing on Vulkan and Metal and a software
   BVH fallback. Every bounce, in real time, with no baking.
-- **Traced reflections and glass**, OpenPBR materials, physical light units, ACES 2.0 and HDR.
+- **Traced reflections and glass**, OpenPBR materials, physical light units and exposure.
 - **Cluster LOD and GPU culling** for dense scenes, streamed geometry and textures by distance.
 - **Physical atmosphere** built in; **volumetric fog, water, particles, decals** and FSR frame
   generation as plugins.

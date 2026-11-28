@@ -65,8 +65,9 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`if (DEFINE)`,
     `<STAGE>_<NAME>`, `pipeline_of`) with zero extra shader compilations. Bound resources need a
     stand-in when off; shared headers guard with `#ifdef DEFINE`. Startup builds mandatory sets
-    (`pipelines_list`); `optional` sets (`unlayered`, `color`) build via `pipeline_variants_ask`
-    on `pipeline_thread` (frame falls back or skips with `Stats.problem` if unready).
+    (`pipelines_list`); `optional` sets (`unlayered`, `color`) build when a frame first asks for
+    them (`pipeline_of`) on `pipeline_thread` (frame falls back or skips with `Stats.problem` if
+    unready); none is asked ahead of time.
   - `//! variant <name> <DEFINE>...`: separate compilation (`<stage>_<name>`) only when device
     interface changes (`hw` ray queries, `clip` distance, fragment outputs `plain`/`layers`/
     `values`/`impostor`, `batches`, `sharpen`).

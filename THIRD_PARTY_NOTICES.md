@@ -149,9 +149,6 @@ are kept here and, where the license asks for it, in the header of the file.
   `shaders/include/brdf.slang`. Game.
 - **Khronos PBR Neutral** (Apache-2.0; © The Khronos Group Inc.),
   <https://github.com/KhronosGroup/ToneMapping>. `shaders/include/display.slang`. Game.
-- **OpenColorIO 2.4** (BSD-3-Clause; © Contributors to the OpenColorIO Project),
-  <https://github.com/AcademySoftwareFoundation/OpenColorIO>. `shaders/include/aces.slang` and
-  `shaders/display_tables.comp.slang`. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
   upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one

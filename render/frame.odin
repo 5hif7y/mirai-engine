@@ -137,7 +137,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, p.t.layers if p.t.layers != 0 else r.dummy_layers)
 	rhi.cmd_bind_texture(cmd, SLOT_REST, p.t.rest if p.t.rest != 0 else r.dummy_rest)
 	// Without an atmosphere no pass reads the aerial perspective: any volume stands for it.
-	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.display_lut)
+	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
 	rhi.cmd_bind_texture(cmd, SLOT_SHADOW_TABLE, p.t.shadow_raster.table if p.t.shadow_raster.table != 0 else r.dummy_uint)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHTS, or_dummy(r, s.light_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_TREE, or_dummy(r, s.light_tree_buffer))
@@ -492,7 +492,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     zone=render_zone_begin(r,"programs")
     pipelines_install(r)
-    if r.variants_wanted {pipeline_variants_ask(r)}
     if r.scene.programs_arrived {programs_ask(r)}
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
@@ -1042,7 +1041,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	bind_scene_table(p)
 	if !air_aerial(p) {return false}
 	// The volume the view may have made just now.
-	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, t.aerial if t.aerial != 0 else r.display_lut)
+	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, t.aerial if t.aerial != 0 else r.dummy_volume)
 
 	// What the stages a pipeline may leave out give the ones after them.
 	p.gi, p.gathered = r.dummy_texture, false
@@ -1065,7 +1064,6 @@ frame_constants_write :: proc(p: ^Pass) {
 @(private)
 frame_constants_fill :: proc(r: ^Renderer, to: rawptr, frame: ^Gpu_Frame) {
 	layout := &r.frame_layout
-	frame.flags |= display_frame_flags(r)
 	mem.copy(to, frame, size_of(Gpu_Frame))
 	if layout.size > size_of(Gpu_Frame) {mem.zero(rawptr(uintptr(to) + size_of(Gpu_Frame)), layout.size - size_of(Gpu_Frame))}
 	if layout.nested {
@@ -1959,7 +1957,6 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, coat)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, p.view.exposure)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, r.display_lut)
 	rhi.cmd_draw(cmd, 3)
 	// The UI goes in the pass of the tonemap, unless effects of the stack come between them.
 	open := true
@@ -2002,7 +1999,6 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, coat)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, p.view.exposure)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, r.display_lut)
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
 	}

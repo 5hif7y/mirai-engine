@@ -229,7 +229,7 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	fixture_destroy(&whole)
 
 	game: Fixture
-	if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Tools, .Glass, .Decals}}, reference = {.Lights}) {return}
+	if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}}, reference = {.Lights}) {return}
 	defer fixture_destroy(&game)
 	r := game.renderer
 	testing.expectf(t, r.pipelines_started > 0 && r.pipelines_started < started, "it starts with fewer pipelines than one that starts with all: %d of %d", r.pipelines_started, started)
@@ -239,10 +239,8 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	for id in ([]Pipeline_Id{.Translucent, .Highlight, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
-	variants := new(Pipeline_List, context.temp_allocator)
-	variants_listed(r, variants)
-	for item in variants.items[:variants.count] {
-		testing.expectf(t, !pipeline_later(r, item.id), "no variant of %v, left for later, is asked ahead of time", item.id)
+	for v in r.variants[:r.variant_count] {
+		testing.expectf(t, !pipeline_later(r, v.id) || v.pipeline == 0 && v.state == .None, "no variant of %v, left for later, is made or asked", v.id)
 	}
 	seen(t, &game, above, false)
 	testing.expect(t, .Glass in r.later && r.pipelines[.Glass_Layer] == 0, "a scene without glass leaves it for later")
@@ -250,7 +248,8 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	testing.expect(t, .Glass not_in r.later && r.pipelines[.Glass_Layer] != 0 && r.pipelines[.Glass_Filter] != 0, "the frame that sees glass made its pipelines")
 	testing.expectf(t, abs(got.r - want.r) < 0.01 && abs(got.g - want.g) < 0.01 && abs(got.b - want.b) < 0.01, "and drew it as one that started with all: %v, not %v", got, want)
 	testing.expect_value(t, renderer_cost_ask(r), "")
-	testing.expect(t, .Tools not_in r.later && r.pipelines[.Cost_Pixels] != 0, "asking for the cost of a frame made the pipelines of the tools")
+	testing.expect(t, .Debug not_in r.later && r.pipelines[.Cost_Pixels] != 0, "asking for the cost of a frame made the pipelines of the debug views")
+	testing.expect(t, .Previews in r.later && r.pipelines[.Thumbnail] == 0, "and not those of the previews")
 	testing.expect(t, .Decals in r.later && r.pipelines[.Decal] == 0, "nothing asked for decals")
 	testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "validation: %s", rhi.device_validation_message(game.device))
 }

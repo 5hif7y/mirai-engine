@@ -72,5 +72,5 @@ float3 outdoor_radiance(float3 position, float3 normal, float3 view, Material ma
 }
 
 // What a preview shows of the radiance of the studio, encoded for the display.
-float3 studio_display(float3 radiance) { return preview_encode(radiance * STUDIO_EXPOSURE); }
+float3 studio_display(float3 radiance) { return display_encode(radiance * STUDIO_EXPOSURE); }
 #endif

@@ -476,6 +476,12 @@ present_blit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: rhi.Texture, 
 // transaction. Returns false when the frame was skipped (minimized window,
 // swapchain recreation) or failed; r.error says which.
 renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
+    // A renderer of UI alone has no pipelines of the scene to draw one with.
+    if r.ui_only && !frame.ui_only {
+        covered:=frame
+        covered.ui_only=true
+        return renderer_frame(r,covered)
+    }
     d:=r.device
     r.error=""
     r.pipeline_waiting=""
@@ -721,7 +727,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
                 rhi.cmd_copy_buffer(cmd,r.ddgi.chosen,ddgi_counts_offset(&r.ddgi),r.stats_buffer,u64(offset_of(Gpu_Cull_Stats,probe_rays)),8)
             }
         }
-        cull_stats_fold(r,cmd)
+        // A renderer of UI alone culls nothing: its counts stay the zeros of the fill.
+        if !r.ui_only {cull_stats_fold(r,cmd)}
         rhi.cmd_copy_buffer(cmd,r.stats_buffer,0,r.stats_readback[slot],0,size_of(Gpu_Cull_Stats))
         rhi.cmd_barrier_buffer(cmd,r.stats_readback[slot],.Host_Read)
         pages_record_end(r,cmd,slot)

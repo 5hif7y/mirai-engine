@@ -475,6 +475,10 @@ Renderer_Desc :: struct {
 	// call that needs one makes them (renderer_feature). {}: every one, as an
 	// editor needs them; a game leaves Tools and what its assets never draw.
 	later:                 Render_Features,
+	// Only screen UI over black, as a window that holds no scene (a project
+	// launcher): it makes the pipelines of the UI alone (pipeline_ui), traces
+	// no rays, has no features and every frame is Frame_Desc.ui_only.
+	ui_only:               bool,
 }
 
 // The optional parts of the renderer (abi.Render_Feature).
@@ -696,6 +700,7 @@ Renderer :: struct {
 	pipeline_thread:      ^Pipeline_Thread, // makes the variants of the stages, and the pipelines of programs with pipelines_async; nil: where they are asked for
 	pipelines_async:      bool, // Renderer_Desc.pipeline_thread
 	later:                Render_Features, // of Renderer_Desc.later, those no frame needed yet (renderer_feature)
+	ui_only:              bool, // Renderer_Desc.ui_only
 	features_ready:       Render_Features, // whose pipelines a frame needs are made, until the pipelines go
 	features_tried:       Render_Features, // renderer_feature made, ready or not: asked once until the pipelines go
 	pipelines_started:    int, // the pipelines renderer_init made, those of programs included
@@ -777,6 +782,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later
+	r.ui_only = desc.ui_only
 	textures_init(r)
 	if !scene_ready {set_error(r, "scene tables: out of memory");return false}
 	if assets!=nil && assets.owned {
@@ -828,20 +834,25 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	white := [4]u8{255, 255, 255, 255}
 	if !renderer_set_font(r, white[:], 1, 1) {return false}
 	if !extension_counters_init(r) || !ui_offscreen_init(r) {return false}
-	if info.features.ray_query {
+	if info.features.ray_query && !r.ui_only {
 		verified, note := hardware_rt_self_test(r)
 		r.hardware_rt_verified = verified
 		r.hardware_rt_note = string(r.note_buffer[:copy(r.note_buffer[:], note)])
 	}
 	when !SOFTWARE_TRACER {
-		if !r.hardware_rt_verified {
+		if !r.hardware_rt_verified && !r.ui_only {
 			set_error(r, "Metal traces rays by hardware alone, and the GPU %s %s", info.name, fmt.tprintf("failed their self-test (%s): a newer macOS may pass it", r.hardware_rt_note) if info.features.ray_query else "does not trace them (MTLDevice.supportsRaytracing): it needs an Apple GPU that does")
 			return false
 		}
 	}
-	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = true, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
+	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
 	startup_screen_destroy(r)
-	if !created || !pipelines_init(r) || !dfg_build(r) || !display_build(r, DISPLAY_SDR) {return false}
+	if !created || !pipelines_init(r) {return false}
+	if r.ui_only {
+		// The UI reads the display LUT only for previews, which a UI alone does not draw.
+		r.display_lut = rhi.texture_create(device, {width = 1, height = 1, depth = 1, format = .RGBA16_Float, usage = {.Sampled}, name = "display lut"})
+		if r.display_lut == 0 {set_error(r, "display lut: %s", rhi.device_error(device)); return false}
+	} else if !dfg_build(r) || !display_build(r, DISPLAY_SDR) {return false}
 	hardware, made := tracer_settle(r, r.settings, retry = false)
 	if !made {return false}
 	r.hardware_rt = hardware
@@ -1576,8 +1587,18 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 // in use have none, and those of distortion until a frame distorts.
 @(private)
 pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
+	if r.ui_only {return !pipeline_ui(id)}
 	feature, optional := pipeline_feature(id)
 	return optional && (feature in r.later || feature == .Nested && !r.frame_layout.nested || feature == .Distortion && .Distortion not_in r.features_tried)
+}
+
+// The stages a frame of a renderer of UI alone runs (Renderer_Desc.ui_only):
+// the copy that clears the window and the screen layers. Blit is made when
+// the frame first presents (ensure_blit_pipeline).
+@(private)
+pipeline_ui :: proc "contextless" (id: Pipeline_Id) -> bool {
+	#partial switch id {case .Postprocess_Copy, .Ui, .Ui_Composite, .Ui_Blur: return true}
+	return false
 }
 
 // Whether a feature can draw: the shaders in use have it and the device made
@@ -1588,6 +1609,7 @@ pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
 // for which that frame waits for the driver. A transaction that may allocate
 // then; afterwards it only reads.
 renderer_feature :: proc(r: ^Renderer, feature: Render_Feature) -> bool {
+	if r.ui_only {return false}
 	if feature == .Nested && !r.frame_layout.nested {return false}
 	if feature in r.features_ready {return true}
 	if feature in r.features_tried {return false}
@@ -1626,6 +1648,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 // r.error, when the software ones are not made.
 @(private)
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
+	if r.ui_only {return false, true}
 	if tracer_wanted(r, settings) == .Hardware {
 		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true)}
 		missing := tracer_missing(r, .Hardware)

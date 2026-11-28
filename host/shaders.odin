@@ -108,10 +108,12 @@ app_shaders_read :: proc(app:^App,folder:string,assets:^render.Shader_Assets) ->
 
 // The generation the renderer starts with, or nil for the embedded shaders.
 // The project is the folder desc.shaders_root names, or the one that holds
-// the assets. Not ok without memory for the name of that folder.
+// the assets; a renderer of UI alone draws with the embedded ones and watches
+// none. Not ok without memory for the name of that folder.
 @(private)
 app_shaders_open :: proc(app:^App,desc:App_Desc,assets:^render.Shader_Assets) -> (shaders:^render.Shader_Assets,ok:bool) {
     app.shaders.loads=make([dynamic]^Shaders_Load,app.allocator)
+    if desc.render_ui_only {return nil,true}
     root:=desc.shaders_root
     if root=="" && desc.assets_root!="" {root=filepath.dir(strings.trim_right(desc.assets_root,"/\\"))}
     if root=="" {return nil,true}

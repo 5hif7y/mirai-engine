@@ -166,7 +166,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.programs_arrived = false
-	if !r.pipelines_async {return}
+	if !r.pipelines_async || r.ui_only {return}
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
 		ids := []Pipeline_Id{.Resolve, .Resolve_Plain, .Resolve_Layers}

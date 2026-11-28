@@ -243,6 +243,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   feature asks it first, so none binds a pipeline that was never made, and one the device refuses
   skips with `r.error`. The editor starts with all; the player leaves Tools, and a shipped game
   also what `project.RENDER_FEATURES_FILE` says its assets never draw.
+- `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
+  (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, display LUT, scene
+  targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.
 - A masked material is cut by its mask map alone: no visibility raster, shadow map or traversal
   runs a program for coverage ([alpha](references/materials.md#alpha)).
 - The material of opaque scene geometry runs once per visible pixel: its clusters are rasterized

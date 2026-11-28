@@ -178,8 +178,20 @@ pipe := rhi.pipeline_create_compute(dev, {
 - Vulkan (`rhi/pipeline_store.odin`): per-pipeline `VkPipelineCache` content-chunked blobs at
   `Device_Desc.pipeline_cache_path` (or memory-only), keyed by code+constants+state, validated
   against device/driver/UUID, atomically renamed after `PIPELINE_STORE_SAVE_SHARE`x write cost and
-  on destroy, LRU-capped at `PIPELINE_STORE_BYTES`, merging concurrent writers and cleaning stale
-  staging (`serial.file_remove_stale`). Metal shares library/function; free `Shader_Code` after.
+  on destroy, merging concurrent writers and cleaning stale staging (`serial.file_remove_stale`).
+  A write keeps the entries used last (by time, across processes) up to `PIPELINE_STORE_BYTES`; a
+  larger file is read and cut, never discarded. Chunk hashes are checked when an entry is first
+  taken, not at load (a mismatch drops only that pipeline). The store locks itself; a write holds
+  the lock only to lay out the file, not to copy or write it.
+- One cache per pipeline is deliberate: the blob read back is that pipeline's alone, which the
+  chunk store dedups. A shared `VkPipelineCache` returns everything at once and serializes
+  compiling threads in some drivers; graphics pipeline libraries would add a link step and
+  per-stage state to `rhi` for ~170 pipelines that compile on threads behind a warm store.
+- Shader modules are shared per SPIR-V hash (`Device.modules`), held by the pipelines made from
+  them and destroyed with the last one.
+- Players run from an engine checkout (`engine_root` set) share the editor's
+  `machine_folder(engine)/pipelines.bin`; a shipped game uses `user_folder(root)/pipelines.bin`.
+  Metal shares library/function; free `Shader_Code` after.
 
 ## Pipelines from other threads
 

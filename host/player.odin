@@ -398,6 +398,8 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         collision_cache="" if os.exists(project.path(assets,asset.REGISTRY_INDEX,allocator=context.temp_allocator)) else project.content_cache_path(root,project.COLLISION_CACHE,allocator=context.temp_allocator),
         shaders_root=root,store_root=options.store!=""?project.path_absolute(options.store,context.temp_allocator):"",
         render_later=player_render_later(root),
+        // A player of an engine checkout shares the pipelines of its editor; a shipped game keeps its own in user.
+        pipeline_cache=project.path(project.machine_folder(engine_root,context.temp_allocator),project.PIPELINES_FILE,allocator=context.temp_allocator) if engine_root!="" else "",
     })
     if app==nil {
         fmt.eprintfln("mirai: could not start the application: %v",error)

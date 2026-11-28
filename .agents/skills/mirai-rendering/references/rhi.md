@@ -192,6 +192,12 @@ pipe := rhi.pipeline_create_compute(dev, {
 - Players run from an engine checkout (`engine_root` set) share the editor's
   `machine_folder(engine)/pipelines.bin`; a shipped game uses `user_folder(root)/pipelines.bin`.
   Metal shares library/function; free `Shader_Code` after.
+- Metal compiles each code once even when threads ask for it together: the first claims an entry
+  of `Device.shaders` and compiles outside the lock, the others wait on `shader_compiled` and share
+  its result or its failure (`rhi/shader_share.odin`). A non-empty `Shader_Binary.metallib` (the
+  generation's `<stage>.metallib` beside its `.msl`) loads with `newLibraryWithData`; empty or
+  unloadable, the MSL compiles. Do not add `MTLBinaryArchive`: measured, it made warm startup 54x
+  and cold 3x slower than the system's own shader cache.
 
 ## Pipelines from other threads
 

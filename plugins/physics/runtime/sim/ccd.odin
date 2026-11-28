@@ -45,6 +45,7 @@ body_set_toi :: #force_inline proc "contextless" (body:^Body,set:bool) {
 // What the continuous run knows of a body: valid only with the stamp of the run.
 @(private) CCD_Body :: struct {
     sweep:Sweep,
+    gravity_gain:Vec3,  // net gravity delta added to linear_velocity over [start, fraction]
     start,fraction:f32, // in time of the step: the sweep spans [start,1], and the body stopped at fraction
     stamp:u32,
     bullet:i32,         // its record in bullets, or -1
@@ -392,9 +393,14 @@ continuous_continue :: proc(w:^World,index:i32,start:f32) {
     rest:=(1-start)*st.dt
     v,om:=body.linear_velocity,body.angular_velocity
     gravity_added:=body.type==.Dynamic && body.gravity_scale!=0
+    gravity_gain:Vec3
     if gravity_added {
-        v+=(rest*body.gravity_scale)*body_gravity_of(w,body)
-        if body.flags&BODY_LOCKS!={} {v,_=locks_apply(body.flags,v,om)}
+        gravity_gain=(rest*body.gravity_scale)*body_gravity_of(w,body)
+        v+=gravity_gain
+        if body.flags&BODY_LOCKS!={} {
+            v,_=locks_apply(body.flags,v,om)
+            gravity_gain,_=locks_apply(body.flags,gravity_gain,{})
+        }
     }
     max_linear,max_angular:=w.desc.max_linear_speed,MAX_ROTATION*st.inv_dt
     if s:=length2(v);s>max_linear*max_linear {v*=max_linear/cmath.sqrt(s)}
@@ -406,6 +412,7 @@ continuous_continue :: proc(w:^World,index:i32,start:f32) {
     sweep:=Sweep{body.local_center,body.center,body.center+v*rest,body.rotation,q_integrate(body.rotation,om*rest)}
     entry:=&c.bodies[index]
     entry.sweep=sweep
+    entry.gravity_gain=gravity_gain
     entry.start,entry.fraction=start,1
     continuous_place(w,index,sweep_transform(sweep,1))
     for s:=body.shape_list;s>=0;s=w.shapes[s].next {
@@ -468,12 +475,16 @@ continuous_clip_body :: proc(w:^World,index:i32,fraction:f32) {
     continuous_place(w,index,sweep_transform(entry.sweep,max(fraction-entry.start,0)/(1-entry.start)))
     body:=&w.bodies[index]
     if body.type!=.Dynamic {return}
-    body_set_toi(body,true)
-    time_loss:=(old_fraction-fraction)*st.dt
-    if time_loss>0 && body.gravity_scale!=0 {
-        v:=body.linear_velocity-(time_loss*body.gravity_scale)*body_gravity_of(w,body)
-        if body.flags&BODY_LOCKS!={} {v,_=locks_apply(body.flags,v,body.angular_velocity)}
-        body.linear_velocity=v
+    if fraction>entry.start {body_set_toi(body,true)}
+    if span:=old_fraction-entry.start;span>0 && entry.gravity_gain!={} {
+        undo_ratio:=clamp((old_fraction-fraction)/span,0,1)
+        if undo_ratio>0 {
+            undo:=undo_ratio*entry.gravity_gain
+            entry.gravity_gain-=undo
+            v:=body.linear_velocity-undo
+            if body.flags&BODY_LOCKS!={} {v,_=locks_apply(body.flags,v,body.angular_velocity)}
+            body.linear_velocity=v
+        }
     }
 }
 
@@ -514,7 +525,17 @@ continuous_enter :: proc(w:^World,index:i32,insert:bool) {
     i:=body.solver_index
     sweep:=Sweep{body.local_center,body.center-st.bodies[i].dp,body.center,st.params[i].q0,body.rotation}
     if sweep.q1.w*sweep.q2.w+sweep.q1.x*sweep.q2.x+sweep.q1.y*sweep.q2.y+sweep.q1.z*sweep.q2.z<0 {sweep.q1=-sweep.q1}
-    c.bodies[index]={sweep=sweep,fraction=1,stamp=c.stamp,bullet=-1,moving=true}
+    gravity_gain:Vec3
+    if body.type==.Dynamic && body.gravity_scale!=0 {
+        g_step:=(st.dt*body.gravity_scale)*body_gravity_of(w,body)
+        if g_len2:=length2(g_step);g_len2>0 {
+            // Only undo gravity that actually accelerated this body during the step;
+            // contacts supporting a sliding or resting body already cancelled it.
+            alpha:=clamp(dot(body.linear_velocity-st.params[i].v0,g_step)/g_len2,0,1)
+            gravity_gain=alpha*g_step
+        }
+    }
+    c.bodies[index]={sweep=sweep,gravity_gain=gravity_gain,fraction=1,stamp=c.stamp,bullet=-1,moving=true}
     for s:=body.shape_list;s>=0;s=w.shapes[s].next {
         c.bounds[s]=continuous_bound(w,&w.shapes[s],body,sweep)
         if insert {c.proxies[s],_=spatial.dynamic_tree_insert(&c.tree,c.bounds[s],u64(s))}

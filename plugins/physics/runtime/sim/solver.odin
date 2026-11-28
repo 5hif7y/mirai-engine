@@ -28,6 +28,7 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
     inv_inertia:Mat3, // world
     inertia:Mat3,     // local
     q0:Quat,
+    v0:Vec3,          // linear velocity at start of step
     linear_acceleration,angular_acceleration:Vec3,
     inv_mass,linear_damping,angular_damping:f32,
     gyroscopic:bool,  // false when local inertia is isotropic or all angular axes are locked
@@ -334,7 +335,7 @@ solver_bodies_gather :: proc(w:^World) #no_bounds_check {
         if body.type==.Dynamic {
             inv_inertia:=body_inv_inertia_world(body)
             params^={
-                inv_inertia=inv_inertia,inertia=body.inertia,q0=body.rotation,
+                inv_inertia=inv_inertia,inertia=body.inertia,q0=body.rotation,v0=body.linear_velocity,
                 linear_acceleration=body.inv_mass*body.force+body.gravity_scale*body_gravity_of(w,body),
                 angular_acceleration=inv_inertia*body.torque,
                 inv_mass=body.inv_mass,linear_damping=body.linear_damping,angular_damping=body.angular_damping,

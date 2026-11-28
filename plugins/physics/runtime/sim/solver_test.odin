@@ -319,3 +319,142 @@ the_step_visits_only_the_awake_bodies :: proc(t:^testing.T) {
     lists_hold(t,w)
     testing.expect(t,world_stats(w).awake_bodies<=2)
 }
+
+// Flat pair hash set stays consistent with every contact list through churn and snapshot restore.
+@(test)
+pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
+    verify_pairs :: proc(t:^testing.T,w:^World) {
+        live:=0
+        for &c,i in w.contacts[:w.contact_high] {
+            if c.shape_b<0 {continue}
+            live+=1
+            testing.expect_value(t,contact_find(w,c.shape_a,c.shape_b),i32(i))
+            testing.expect_value(t,contact_find(w,c.shape_b,c.shape_a),i32(i))
+        }
+        testing.expect_value(t,live,int(w.contact_count))
+    }
+    w,kept:World
+    testing.expect(t,test_world(&w,256,2048))
+    defer world_destroy(&w)
+    defer world_destroy(&kept)
+    test_ground(&w)
+    bodies:[40]Body_Handle
+    for &b,i in bodies {b=test_body(&w,Sphere{0.4},{f32(i%5)*0.55,0.4+f32(i/5)*0.55,0})}
+    for step in 0..<25 {
+        world_step(&w,1.0/60)
+        verify_pairs(t,&w)
+        if step==10 {testing.expect(t,test_keep(&kept,&w))}
+        if step==15 {
+            for i in 0..<15 {body_destroy(&w,bodies[i])}
+            verify_pairs(t,&w)
+        }
+    }
+    testing.expect(t,test_restore(&w,&kept))
+    verify_pairs(t,&w)
+    body_destroy(&w,bodies[0])
+    verify_pairs(t,&w)
+    world_step(&w,1.0/60)
+    verify_pairs(t,&w)
+}
+
+// Isotropic bodies (spheres, cubes) skip the gyroscopic Newton solve while anisotropic bodies still tumble.
+@(test)
+isotropic_bodies_skip_gyroscopic_solve_while_anisotropic_bodies_tumble :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    world_set_gravity(&w,{})
+    sphere:=test_body(&w,Sphere{0.5},{0,0,0})
+    cube:=test_body(&w,Box{{0.5,0.5,0.5}},{3,0,0})
+    plank:=test_body(&w,Box{{1.0,0.5,0.1}},{6,0,0})
+    locked:=test_body(&w,Box{{1.0,0.5,0.1}},{9,0,0})
+    body_set_locks(&w,locked,{.Lock_Angular_X,.Lock_Angular_Y,.Lock_Angular_Z})
+    for b in ([4]Body_Handle{sphere,cube,plank,locked}) {
+        body_set_sleep_disabled(&w,b,true)
+        body_set_damping(&w,b,0,0)
+        body_set_velocity(&w,b,{},{0.5,15,0.5})
+    }
+    world_step(&w,1.0/60)
+    gyro_of :: proc(w:^World,h:Body_Handle) -> bool {
+        slot:=body_slot(h)
+        for s,i in w.step.awake[:w.step.awake_count] {
+            if s==slot {return w.step.params[i].gyroscopic}
+        }
+        return false
+    }
+    testing.expect(t,!gyro_of(&w,sphere))
+    testing.expect(t,!gyro_of(&w,cube))
+    testing.expect(t,gyro_of(&w,plank))
+    testing.expect(t,!gyro_of(&w,locked))
+    // Spinning near the intermediate principal axis (Y) causes an asymmetric plank to flip (tumble),
+    // while isotropic bodies preserve their angular velocity vector exactly.
+    sphere_w0:=body_angular_velocity(&w,sphere)
+    cube_w0:=body_angular_velocity(&w,cube)
+    min_local_wy:=q_inv_rotate(body_rotation(&w,plank),body_angular_velocity(&w,plank)).y
+    for _ in 0..<180 {
+        world_step(&w,1.0/60)
+        local_w:=q_inv_rotate(body_rotation(&w,plank),body_angular_velocity(&w,plank))
+        min_local_wy=min(min_local_wy,local_w.y)
+    }
+    expect_near3(t,body_angular_velocity(&w,sphere),sphere_w0,1e-4)
+    expect_near3(t,body_angular_velocity(&w,cube),cube_w0,1e-4)
+    testing.expectf(t,min_local_wy<0,"anisotropic plank did not flip about intermediate axis: min local wy=%v",min_local_wy)
+}
+
+// Restitution is skipped when all contacts are inelastic, and 2-iteration energy-bounded restitution
+// prevents energy gain in an elastic stack while preserving worker-count determinism.
+@(test)
+restitution_skips_inelastic_scenes_and_bounds_energy_in_elastic_stacks :: proc(t:^testing.T) {
+    // 1. Inelastic scene skips restitution pass completely.
+    inelastic:World
+    testing.expect(t,test_world(&inelastic))
+    defer world_destroy(&inelastic)
+    test_ground(&inelastic)
+    test_body(&inelastic,Box{{0.5,0.5,0.5}},{0,0.5,0})
+    world_step(&inelastic,1.0/60)
+    testing.expect_value(t,inelastic.step.any_restitution,i32(0))
+
+    // 2. Elastic stack: total mechanical energy must not grow above initial energy across bounces,
+    //    and 1 worker vs 4 workers must match bit-for-bit.
+    pool:Test_Pool
+    test_pool_init(&pool,4)
+    defer test_pool_destroy(&pool)
+    a,b:World
+    testing.expect(t,test_world_threaded(&a,nil,64,512,8))
+    testing.expect(t,test_world_threaded(&b,&pool,64,512,8))
+    defer world_destroy(&a)
+    defer world_destroy(&b)
+    COUNT :: 4
+    balls:[2][COUNT]Body_Handle
+    for w,k in ([2]^World{&a,&b}) {
+        w.desc.sleep_disabled=true
+        test_body(w,Box{{20,1,20}},{0,-1,0},.Static,0,1)
+        for i in 0..<COUNT {
+            balls[k][i]=test_body(w,Sphere{0.5},{0,3.5+f32(i)*1.05,0},.Dynamic,0,1)
+        }
+    }
+    energy :: proc(w:^World,hs:[]Body_Handle) -> f64 {
+        total:f64
+        for h in hs {
+            m:=f64(body_mass(w,h))
+            v:=body_linear_velocity(w,h)
+            y:=f64(body_position(w,h).y)
+            total+=0.5*m*f64(dot(v,v))+m*9.81*y
+        }
+        return total
+    }
+    e0:=energy(&a,balls[0][:])
+    saw_bounce:=false
+    for step in 0..<180 {
+        world_step(&a,1.0/60)
+        world_step(&b,1.0/60)
+        if a.step.any_restitution!=0 {saw_bounce=true}
+        if world_hash(&a)!=world_hash(&b) {
+            testing.expectf(t,false,"elastic stack diverged across workers at step %v",step)
+            return
+        }
+        e:=energy(&a,balls[0][:])
+        testing.expectf(t,e<=e0*1.01,"step %v gained energy: %v > %v",step,e,e0)
+    }
+    testing.expect(t,saw_bounce)
+}

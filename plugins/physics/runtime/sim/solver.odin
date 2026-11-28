@@ -30,8 +30,11 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
     q0:Quat,
     linear_acceleration,angular_acceleration:Vec3,
     inv_mass,linear_damping,angular_damping:f32,
+    gyroscopic:bool,  // false when local inertia is isotropic or all angular axes are locked
 }
 @(private) SOLVER_BODY_REST :: Solver_Body{dq=QUAT_IDENTITY}
+@(private) RESTITUTION_ITERATIONS :: 2
+@(private) ISOTROPIC_INERTIA_EPS :: f32(1e-3) // relative principal-inertia deviation below which w x (I w) is negligible
 
 // `bucket` orders the manifolds of a step: by color, then by number of points.
 @(private) Constraint_Ref :: struct {contact,manifold,bucket:i32}
@@ -61,12 +64,23 @@ Step :: struct {
     grouped:[]u32,
     grouping:u32,        // a new number for each bodies_group
     moved:[]i32,
+    dyn_moved:[]i32,
+    static_moved:[]i32,
+    dyn_internals:[]i32,
+    static_internals:[]i32,
+    dyn_moved_bits:[]u64,
+    static_moved_bits:[]u64,
+    cross_seeds:[CROSS_SEED_CAPACITY]spatial.Tree_Node_Pair,
+    cross_seed_count:int,
+    tree_scratch:spatial.Tree_Rebuild_Scratch,
+    pair_set:Pair_Set,
     woken:[]i32,
     woken_count:int,
     pairs:[]u64,
     pair_count:int, // taken by the workers with atomics; past len(pairs) when they did not fit
     active:[]i32,
     active_count:int,
+    any_restitution:i32, // non-zero when any prepared contact has restitution > 0
     refs:[]Constraint_Ref,        // manifold of each lane of each block; contact -1 in an empty lane
     ref_scratch:[]Constraint_Ref, // manifolds of the step; once gathered, the first single_count found no color
     ref_count:int,
@@ -124,6 +138,15 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.groups=alloc(i32,d.body_capacity,a,&ok)
     st.grouped=alloc(u32,d.body_capacity,a,&ok)
     st.moved=alloc(i32,d.shape_capacity,a,&ok)
+    st.dyn_moved=alloc(i32,d.shape_capacity,a,&ok)
+    st.static_moved=alloc(i32,d.shape_capacity,a,&ok)
+    st.dyn_internals=alloc(i32,d.shape_capacity,a,&ok)
+    st.static_internals=alloc(i32,d.shape_capacity,a,&ok)
+    moved_words:=spatial.dynamic_tree_moved_words(d.shape_capacity)
+    st.dyn_moved_bits=alloc(u64,moved_words,a,&ok)
+    st.static_moved_bits=alloc(u64,moved_words,a,&ok)
+    if !spatial.tree_rebuild_scratch_init(&st.tree_scratch,d.shape_capacity,a) {ok=false}
+    if !pair_set_init(&st.pair_set,d.contact_capacity,a) {ok=false}
     st.woken=alloc(i32,d.body_capacity,a,&ok)
     st.pairs=alloc(u64,d.contact_capacity,a,&ok)
     st.active=alloc(i32,d.contact_capacity,a,&ok)
@@ -153,6 +176,10 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
 step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
     delete(st.island_time,a);delete(st.island_head,a);delete(st.groups,a);delete(st.grouped,a);delete(st.moved,a);delete(st.woken,a)
+    delete(st.dyn_moved,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
+    delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
+    spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
+    pair_set_destroy(&st.pair_set,a)
     delete(st.pairs,a);delete(st.active,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
@@ -191,6 +218,7 @@ world_step :: proc(w:^World,dt:f32) {
     world_parallel(w,st.joint_count,16,w,joints_prepare_task)
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],8,w,joint_blocks_prepare_task)
     world_parallel(w,st.joint_single_count,16,w,joint_singles_prepare_task)
+    st.any_restitution=0
     world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,contacts_prepare_task)
     world_parallel(w,st.single_count,32,w,contacts_singles_prepare_task)
     profile_lap(&w.profile.prepare,&mark)
@@ -205,7 +233,9 @@ world_step :: proc(w:^World,dt:f32) {
         characters_solve(w)
         solve_stage(w,.Solve)
     }
-    solve_stage(w,.Restitution)
+    if st.any_restitution!=0 {
+        for _ in 0..<RESTITUTION_ITERATIONS {solve_stage(w,.Restitution)}
+    }
     world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,contacts_store_task)
     world_parallel(w,st.single_count,64,w,contacts_singles_store_task)
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],16,w,joint_blocks_store_task)
@@ -270,6 +300,19 @@ solve_stage :: proc(w:^World,pass:Solve_Pass) {
     }
 }
 
+// True when the local inertia tensor deviates enough from a scalar multiple of identity that
+// gyroscopic torque w x (I w) is non-negligible.
+@(private)
+inertia_is_anisotropic :: #force_inline proc "contextless" (inertia:Mat3,flags:Body_Flags) -> bool {
+    angular_locks::Body_Flags{.Lock_Angular_X,.Lock_Angular_Y,.Lock_Angular_Z}
+    if angular_locks<=flags {return false}
+    mean:=(inertia[0,0]+inertia[1,1]+inertia[2,2])*(1.0/3)
+    dx,dy,dz:=inertia[0,0]-mean,inertia[1,1]-mean,inertia[2,2]-mean
+    off:=inertia[0,1]*inertia[0,1]+inertia[0,2]*inertia[0,2]+inertia[1,2]*inertia[1,2]
+    deviation:=dx*dx+dy*dy+dz*dz+2*off
+    return 2*deviation>3*(ISOTROPIC_INERTIA_EPS*ISOTROPIC_INERTIA_EPS)*mean*mean
+}
+
 // Awake bodies in the order of their list, with their velocities and the constants of the step.
 @(private)
 solver_bodies_gather :: proc(w:^World) #no_bounds_check {
@@ -287,6 +330,7 @@ solver_bodies_gather :: proc(w:^World) #no_bounds_check {
                 linear_acceleration=body.inv_mass*body.force+body.gravity_scale*body_gravity_of(w,body),
                 angular_acceleration=inv_inertia*body.torque,
                 inv_mass=body.inv_mass,linear_damping=body.linear_damping,angular_damping=body.angular_damping,
+                gyroscopic=inertia_is_anisotropic(body.inertia,body.flags),
             }
         } else {
             params^={q0=body.rotation}
@@ -512,12 +556,15 @@ integrate_velocities_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_
             om=(body.w+h*params.angular_acceleration)*(1/(1+h*params.angular_damping))
         }
         // Gyroscopic torque, implicit: one Newton step of I(om2-om1)+h om2×Iom2=0 in body axes.
-        q:=body.dq*params.q0
-        local:=q_inv_rotate(q,om)
-        momentum:=params.inertia*local
-        residual:=h*cross(local,momentum)
-        jacobian:=params.inertia+h*(mat3_skew(local)*params.inertia-mat3_skew(momentum))
-        om=q_rotate(q,local-mat3_solve(jacobian,residual))
+        // Skipped for isotropic bodies and zero spin, where om x (I om) == 0.
+        if params.gyroscopic && om!={} {
+            q:=body.dq*params.q0
+            local:=q_inv_rotate(q,om)
+            momentum:=params.inertia*local
+            residual:=h*cross(local,momentum)
+            jacobian:=params.inertia+h*(mat3_skew(local)*params.inertia-mat3_skew(momentum))
+            om=q_rotate(q,local-mat3_solve(jacobian,residual))
+        }
         if body.flags&BODY_LOCKS!={} {v,om=locks_apply(body.flags,v,om)}
         body.v,body.w=v,om
     }
@@ -583,6 +630,7 @@ finalize_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
         }
         xf:=Transform{body.position,body.rotation}
         body.flags-={.Enlarged}
+        body_set_toi(body,false)
         for s:=body.shape_list;s>=0;s=w.shapes[s].next {
             shape:=&w.shapes[s]
             stamp(w,shape)

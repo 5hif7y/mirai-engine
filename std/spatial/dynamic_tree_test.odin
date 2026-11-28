@@ -668,3 +668,175 @@ dynamic_tree_validate_detects_a_broken_structure :: proc(t:^testing.T) {
     testing.expect(t,broken(&random,proc(tree:^Dynamic_Tree) {tree.nodes[tree.free_list].height=-2}))
     testing.expect(t,broken(&random,proc(tree:^Dynamic_Tree) {tree.node_high=40}))
 }
+
+@(test)
+dynamic_tree_incremental_rebuild_preserves_unmoved_subtrees_and_matches_brute_force :: proc(t:^testing.T) {
+    m,m_copy:Model
+    testing.expect(t,model_init(&m,1234)&&model_init(&m_copy,1234))
+    defer dynamic_tree_destroy(&m.tree)
+    defer dynamic_tree_destroy(&m_copy.tree)
+    scratch:Tree_Rebuild_Scratch
+    testing.expect(t,tree_rebuild_scratch_init(&scratch,MODEL_CAPACITY,context.allocator))
+    defer tree_rebuild_scratch_destroy(&scratch,context.allocator)
+    moved_bits:=make([]u64,dynamic_tree_moved_words(MODEL_CAPACITY))
+    defer delete(moved_bits)
+    internals:=make([]i32,MODEL_CAPACITY)
+    defer delete(internals)
+    moved_proxies:=make([]i32,MODEL_CAPACITY)
+    defer delete(moved_proxies)
+
+    for _ in 0..<400 {
+        model_step(&m)
+        model_step(&m_copy)
+    }
+    testing.expect(t,trees_equal(&m.tree,&m_copy.tree))
+
+    // Move a small subset across multiple rounds so scratch.built is reused across calls.
+    for round in 0..<12 {
+        moved_count,internal_count:=0,0
+        for slot in 0..<MODEL_CAPACITY {
+            if !m.live[slot]||(slot+round)%19!=0 {continue}
+            box:=model_box(&m)
+            m.boxes[slot]=box
+            m_copy.boxes[slot]=box
+            dynamic_tree_move(&m.tree,m.proxies[slot],box)
+            dynamic_tree_move(&m_copy.tree,m_copy.proxies[slot],box)
+            moved_proxies[moved_count]=m.proxies[slot]
+            moved_count+=1
+            dynamic_tree_mark_moved(&m.tree,m.proxies[slot],moved_bits,internals,&internal_count)
+        }
+        rebuilt,ok:=dynamic_tree_rebuild_incremental(&m.tree,moved_bits,&scratch)
+        testing.expect(t,ok&&rebuilt>=3)
+        testing.expect(t,dynamic_tree_validate(&m.tree))
+        testing.expect_value(t,m.tree.placed,i32(0))
+        // Rebuilding the second identical tree with the same moved bits yields identical bytes.
+        rebuilt2,ok2:=dynamic_tree_rebuild_incremental(&m_copy.tree,moved_bits,&scratch)
+        testing.expect(t,ok2&&rebuilt2==rebuilt&&trees_equal(&m.tree,&m_copy.tree))
+        dynamic_tree_clear_moved(moved_proxies[:moved_count],internals[:internal_count],moved_bits)
+        for word in moved_bits {testing.expect_value(t,word,u64(0))}
+        for _ in 0..<16 {
+            for kind in Expectation {testing.expect(t,model_agrees(&m,kind))}
+        }
+    }
+
+    // Hostile NaN box is refused without mutating the tree.
+    nan:=transmute(f32)u32(0x7fc00000)
+    hostile,inserted:=dynamic_tree_insert(&m.tree,{{nan,0,0},{1,1,1}},MODEL_CAPACITY)
+    if inserted {
+        saved:=make([]byte,len(tree_bytes(&m.tree)))
+        defer delete(saved)
+        copy(saved,tree_bytes(&m.tree))
+        internal_count:=0
+        dynamic_tree_mark_moved(&m.tree,hostile,moved_bits,internals,&internal_count)
+        _,ok:=dynamic_tree_rebuild_incremental(&m.tree,moved_bits,&scratch)
+        testing.expect(t,!ok)
+        testing.expect(t,mem.compare(saved,tree_bytes(&m.tree))==0)
+        dynamic_tree_clear_moved({hostile},internals[:internal_count],moved_bits)
+        dynamic_tree_remove(&m.tree,hostile)
+    }
+}
+
+@(test)
+dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: proc(t:^testing.T) {
+    Collect :: struct {pairs:[dynamic]u64}
+    visit :: proc(data:rawptr, a,b:u64) {
+        c:=(^Collect)(data)
+        lo,hi:=min(a,b),max(a,b)
+        append(&c.pairs,(lo<<32)|hi)
+    }
+    // 1. Self-pairs and cross-tree pairs on random trees with partial moved sets.
+    m_dyn,m_static:Model
+    testing.expect(t,model_init(&m_dyn,2024)&&model_init(&m_static,2025))
+    defer dynamic_tree_destroy(&m_dyn.tree)
+    defer dynamic_tree_destroy(&m_static.tree)
+    for _ in 0..<300 {
+        model_step(&m_dyn)
+        model_step(&m_static)
+    }
+    dyn_bits:=make([]u64,dynamic_tree_moved_words(MODEL_CAPACITY))
+    static_bits:=make([]u64,dynamic_tree_moved_words(MODEL_CAPACITY))
+    dyn_internals:=make([]i32,MODEL_CAPACITY)
+    static_internals:=make([]i32,MODEL_CAPACITY)
+    defer {delete(dyn_bits);delete(static_bits);delete(dyn_internals);delete(static_internals)}
+    dyn_moved:[MODEL_CAPACITY]bool
+    static_moved:[MODEL_CAPACITY]bool
+    dyn_ic,static_ic:=0,0
+    for slot in 0..<MODEL_CAPACITY {
+        if m_dyn.live[slot]&&slot%5==0 {
+            dyn_moved[slot]=true
+            dynamic_tree_mark_moved(&m_dyn.tree,m_dyn.proxies[slot],dyn_bits,dyn_internals,&dyn_ic)
+        }
+        if m_static.live[slot]&&slot%11==0 {
+            static_moved[slot]=true
+            dynamic_tree_mark_moved(&m_static.tree,m_static.proxies[slot],static_bits,static_internals,&static_ic)
+        }
+    }
+    // Self-pairs in dynamic tree.
+    got_self,exp_self:Collect
+    defer {delete(got_self.pairs);delete(exp_self.pairs)}
+    for idx in dyn_internals[:dyn_ic] {
+        n:=&m_dyn.tree.nodes[idx]
+        dynamic_tree_collide_subtrees(&m_dyn.tree,&m_dyn.tree,n.child1,n.child2,dyn_bits,dyn_bits,&got_self,visit)
+    }
+    for i in 0..<MODEL_CAPACITY {
+        if !m_dyn.live[i] {continue}
+        for j in i+1..<MODEL_CAPACITY {
+            if !m_dyn.live[j]||!(dyn_moved[i]||dyn_moved[j]) {continue}
+            if math.aabb_overlaps(m_dyn.boxes[i],m_dyn.boxes[j]) {append(&exp_self.pairs,(u64(i)<<32)|u64(j))}
+        }
+    }
+    slice.sort(got_self.pairs[:])
+    slice.sort(exp_self.pairs[:])
+    testing.expect_value(t,len(got_self.pairs),len(exp_self.pairs))
+    for k in 0..<min(len(got_self.pairs),len(exp_self.pairs)) {
+        testing.expect_value(t,got_self.pairs[k],exp_self.pairs[k])
+    }
+    // Cross-tree pairs via BFS seeds.
+    got_cross,exp_cross:Collect
+    defer {delete(got_cross.pairs);delete(exp_cross.pairs)}
+    seeds:[64]Tree_Node_Pair
+    seed_count:=dynamic_tree_gather_cross_seeds(&m_dyn.tree,&m_static.tree,dyn_bits,static_bits,seeds[:])
+    for seed in seeds[:seed_count] {
+        dynamic_tree_collide_subtrees(&m_dyn.tree,&m_static.tree,seed.a,seed.b,dyn_bits,static_bits,&got_cross,
+            proc(data:rawptr, a,b:u64) {append(&(^Collect)(data).pairs,(a<<32)|b)})
+    }
+    for i in 0..<MODEL_CAPACITY {
+        if !m_dyn.live[i] {continue}
+        for j in 0..<MODEL_CAPACITY {
+            if !m_static.live[j]||!(dyn_moved[i]||static_moved[j]) {continue}
+            if math.aabb_overlaps(m_dyn.boxes[i],m_static.boxes[j]) {append(&exp_cross.pairs,(u64(i)<<32)|u64(j))}
+        }
+    }
+    slice.sort(got_cross.pairs[:])
+    slice.sort(exp_cross.pairs[:])
+    testing.expect_value(t,len(got_cross.pairs),len(exp_cross.pairs))
+    for k in 0..<min(len(got_cross.pairs),len(exp_cross.pairs)) {
+        testing.expect_value(t,got_cross.pairs[k],exp_cross.pairs[k])
+    }
+
+    // 2. Deep nested chain (>128 depth) must not drop or duplicate any pair.
+    DEEP :: 160
+    deep:Dynamic_Tree
+    testing.expect(t,dynamic_tree_init(&deep,{proxy_capacity=DEEP}))
+    defer dynamic_tree_destroy(&deep)
+    deep_proxies:[DEEP]i32
+    for i in 0..<DEEP {
+        e:=f32(i+1)
+        deep_proxies[i],_=dynamic_tree_insert(&deep,{{-e,-e,-e},{e,e,e}},u64(i))
+    }
+    deep_bits:=make([]u64,dynamic_tree_moved_words(DEEP))
+    deep_internals:=make([]i32,DEEP)
+    defer {delete(deep_bits);delete(deep_internals)}
+    deep_ic:=0
+    for p in deep_proxies {dynamic_tree_mark_moved(&deep,p,deep_bits,deep_internals,&deep_ic)}
+    got_deep:Collect
+    defer delete(got_deep.pairs)
+    for idx in deep_internals[:deep_ic] {
+        n:=&deep.nodes[idx]
+        dynamic_tree_collide_subtrees(&deep,&deep,n.child1,n.child2,deep_bits,deep_bits,&got_deep,visit)
+    }
+    slice.sort(got_deep.pairs[:])
+    expected_pairs:=DEEP*(DEEP-1)/2
+    testing.expect_value(t,len(got_deep.pairs),expected_pairs)
+    for k in 1..<len(got_deep.pairs) {testing.expect(t,got_deep.pairs[k]!=got_deep.pairs[k-1])}
+}

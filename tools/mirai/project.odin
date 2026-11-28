@@ -424,7 +424,8 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     // made first in a turn that holds the engine; the game, against its sources,
     // with the importer of those binaries, in a turn that holds the engine too.
     if target!=.Game {
-        if !project_engine_ready(root,p,engine.mode,fmt.tprintf("build %v %s",target,p.root)) {return 1,"",false}
+        // build_project found already whether the engine stands.
+        if !(engine_current && c_libraries_current(root)) && !project_engine_ready(root,p,engine.mode,fmt.tprintf("build %v %s",target,p.root)) {return 1,"",false}
         if engine_current {_=engine_report({status=.Up_To_Date,mode=engine.mode,folder=engine.folder},root,log)}
     }
     lock:=project_lock(root,fmt.tprintf("build %v %s",target,p.root),p.root,target)
@@ -439,10 +440,24 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         }
     }
     rebuilt:bool
+    // The shaders of the project read neither its library nor those of its
+    // plugins: they generate while those compile. What the refresh of its
+    // packages brings they read: they generate again when it brought something.
+    shaders_wanted:=target==.Editor && !library_only && shaders
+    roots:=build.imports_roots(p) if shaders_wanted else nil
+    imported:=build.imports_state(roots,store_root)
+    generation:^build.Shaders_Job
+    built:=false
+    defer if generation!=nil {
+        if !built {build.shaders_cancel(generation)}
+        build.shaders_destroy(generation)
+    }
     {
-        job:=build.job_run({project=p,target=target,output=out,server=server,dev=mode==.Dev,
+        job:=build.job_start({project=p,target=target,output=out,server=server,dev=mode==.Dev,
             engine=engine.mode,store_root=store_root,refresh_skip=library_only,peers=kai_assets.peers_open})
         defer build.job_destroy(job)
+        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,store_root=store_root)}
+        build.job_wait(job)
         result:=&job.result
         for diagnostic in result.diagnostics {
             fmt.eprintfln("%s(%d:%d) %s: %s",diagnostic.file,diagnostic.line,diagnostic.column,diagnostic.severity==.Error?"Error":"Warning",diagnostic.message)
@@ -486,18 +501,14 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         output=strings.clone(result.output)
         rebuilt=result.status==.Built
     }
+    built=true
     if library_only {return 0,output,false}
-    if target==.Editor && shaders {
-        generation:=build.shaders_start(p,store_root=store_root)
-        defer build.shaders_destroy(generation)
-        shader_started:=time.tick_now()
-        shader_noticed:=false
-        for !build.shaders_poll(generation) {
-            if !shader_noticed && time.tick_since(shader_started)>=2*time.Second {
-                fmt.fprintfln(log,"%s: compiling shaders...",generation.result.output)
-                shader_noticed=true
-            }
-            time.sleep(100*time.Millisecond)
+    if generation!=nil {
+        shaders_await(generation,log)
+        if len(roots)>0 && build.imports_state(roots,store_root)!=imported {
+            build.shaders_destroy(generation)
+            generation=build.shaders_start(p,store_root=store_root)
+            shaders_await(generation,log)
         }
         switch generation.result.status {
         case .Running,.None,.Cancelled:
@@ -511,6 +522,21 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     if target==.Editor && rebuilt && !editor_methods_register(root,p.root,engine) {return 1,"",shaders_failed}
     return 0,output,shaders_failed
+}
+
+// Waits for a generation of the shaders of a project, saying it compiles
+// when it takes a while.
+@(private="file")
+shaders_await :: proc(generation:^build.Shaders_Job,log:^os.File) {
+    started:=time.tick_now()
+    noticed:=false
+    for !build.shaders_poll(generation) {
+        if !noticed && time.tick_since(started)>=2*time.Second {
+            fmt.fprintfln(log,"%s: compiling shaders...",generation.result.output)
+            noticed=true
+        }
+        time.sleep(100*time.Millisecond)
+    }
 }
 
 // Whether an editor of the build registers every method of the project and
@@ -551,8 +577,10 @@ project_engine_paths :: proc(root,folder:string,mode:Build_Mode) -> build.Engine
 @(private="file")
 // shaders: those of the project are current too.
 library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,store_root:string,shaders:=true) -> bool {
+    // What the generator parses, the check of the paths of assets reads again.
+    parsed:=build.parsed_make(context.temp_allocator)
     return c_libraries_current(root) && (!shaders || build.shaders_current(p,store_root=store_root)) &&
-        build.target_state(p,target,"",dev,engine)==.Current && len(build.asset_paths_check(p,store_root,context.temp_allocator))==0
+        build.target_state(p,target,"",dev,engine,&parsed)==.Current && len(build.asset_paths_check(p,store_root,context.temp_allocator,&parsed))==0
 }
 
 // The value after args[index^], advancing the index past it; false at their end.

@@ -116,6 +116,11 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 `*_test.odin` except for test executables) and `#load` files.
 
 - If a source mutates after compile start, no stamp is saved.
+- One build parses each package once: `Parsed` (passed to `sources_read`) carries the ASTs from
+  the generator to the hashes and declarations of the plugin libraries in `job_start`, from
+  `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.
+  Nothing mutates a parsed file. `target_state` hashes what the last build read before it parses:
+  an edit is stale without parsing. `engine_sources` hands the texts it read to `fingerprint`.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders
@@ -134,6 +139,10 @@ build.shaders_destroy(job) // waits if still running
 - Transactional: failure/cancel preserves prior generation; `None` deletes any old generation.
 - Missing Slang/SPIR-V tools or `engine_root` fail with install guidance. `mirai build editor`
   exits 1 on shader failure; `edit`/`play` report and continue.
+- `mirai build editor` and the editor's build start the generation once `job_start` returned, so it
+  runs while the libraries compile: it reads no library. It reads what the job's refresh of the
+  packages brings, so when `imports_state` (pins and their builds in the store) moved over the
+  job, it generates again. A job that fails cancels it.
 
 ## Shipped game
 

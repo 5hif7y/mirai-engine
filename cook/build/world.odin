@@ -1,5 +1,6 @@
 package build
 
+import "base:runtime"
 import "core:fmt"
 import "core:odin/ast"
 import "core:odin/parser"
@@ -287,6 +288,7 @@ Generator :: struct {
     draws:[dynamic]Draw_Proc,
     errors:[dynamic]string,
     engine_root,root:string,
+    parsed:^Parsed, // what the build read already; nil: every package is read here
 }
 
 // The editor is built from editor_world; the game that ships from
@@ -312,7 +314,8 @@ Asset_Ref :: struct {
 
 // The packages of a project, read: what each declares, before anything is settled.
 @(private="file")
-generator_read :: proc(p:^project.Project) -> (g:Generator) {
+generator_read :: proc(p:^project.Project,parsed:^Parsed=nil) -> (g:Generator) {
+    g.parsed=parsed
     g.by_key=make(map[string]^Type)
     g.bundles=make(map[string]^Bundle)
     g.named_types=make(map[string]^Named_Type)
@@ -328,9 +331,9 @@ generator_read :: proc(p:^project.Project) -> (g:Generator) {
 // the game that ships is generated only when shipped is asked for. It reads
 // the code alone: the assets the code names may not exist yet, as an import
 // or the content tool of the project makes them with what is generated.
-world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=false) -> (out:Generated) {
+world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=false,parsed:^Parsed=nil) -> (out:Generated) {
     context.allocator=allocator
-    g:=generator_read(p)
+    g:=generator_read(p,parsed)
     for pkg in g.packages {
         if pkg.plugin>=0 {plugin_imports_check(p.plugins,pkg.plugin,pkg.files,&g.errors)}
     }
@@ -355,7 +358,7 @@ world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=
     if shipped && len(kept)<len(p.active) {
         q:=p^
         q.active=kept[:]
-        out.shipped_world=world_generate_world(&q)
+        out.shipped_world=world_generate_world(&q,parsed)
     }
     out.editor_main=library_entry("editor_world")
     machine:=make([dynamic]string)
@@ -369,8 +372,8 @@ world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=
 
 // The game world of a project, for the world of the game that ships.
 @(private="file")
-world_generate_world :: proc(p:^project.Project) -> string {
-    g:=generator_read(p)
+world_generate_world :: proc(p:^project.Project,parsed:^Parsed) -> string {
+    g:=generator_read(p,parsed)
     types_settle(&g)
     names_settle(&g)
     bundles_settle(&g)
@@ -406,10 +409,10 @@ PROJECT_INFO_SYMBOL :: "mirai_project_info"
 
 // Writes the generated packages under <project>/.mirai/gen when they changed.
 // out has what was generated, in the temp allocator.
-world_write_files :: proc(p:^project.Project,shipped:=false) -> (out:Generated,ok:bool) {
+world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) -> (out:Generated,ok:bool) {
     if out.errors=kinds_write(p);len(out.errors)>0 {return}
     if out.errors=records_write(p);len(out.errors)>0 {return}
-    out=world_generate(p,context.temp_allocator,shipped)
+    out=world_generate(p,context.temp_allocator,shipped,parsed)
     if len(out.errors)>0 {return}
     gen:=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"gen",allocator=context.temp_allocator)
     files:=[4][2]string{{"editor_world/world.odin",out.editor_world},{"shipped_world/world.odin",out.shipped_world},{"editor/main.odin",out.editor_main},{"game/main.odin",out.game_main}}
@@ -498,11 +501,55 @@ has_sources :: proc(folder:string) -> bool {
     return false
 }
 
+// The packages one build has read and parsed, by folder, which its steps
+// share instead of reading them again: the generator, the hashes and the
+// declarations of the libraries and what those reach. Nothing changes a parsed
+// file. Everything it holds is in its allocator, which outlives what it lends.
+Parsed :: struct {
+    allocator:runtime.Allocator,
+    packages:map[Parsed_Key]Parsed_Package,
+}
+
+@(private)
+Parsed_Key :: struct {folder:string,tests:bool}
+
+@(private)
+Parsed_Package :: struct {
+    name:string,
+    files:[]^ast.File,
+    errors:[]string,
+    ok:bool,
+}
+
+parsed_make :: proc(allocator:=context.allocator) -> Parsed {
+    return {allocator=allocator,packages=make(map[Parsed_Key]Parsed_Package,allocator)}
+}
+
 // Reads and parses the sources of a package folder, its tests only when asked, and returns its
 // name and its files in path order. Each problem goes to errors naming the file and the position, as the
 // compiler does. Not parser.parse_package: it reads the package clause of a file that failed to
-// parse, which a file without one leaves nil.
-sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,tests:=false) -> (name:string,files:[]^ast.File,ok:bool) {
+// parse, which a file without one leaves nil. With parsed, a folder it holds is not read again,
+// and one it does not is kept there: the files are then in its allocator.
+sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,tests:=false,parsed:^Parsed=nil) -> (name:string,files:[]^ast.File,ok:bool) {
+    if parsed==nil {return sources_parse(folder,errors,allocator,tests)}
+    key:=Parsed_Key{slashes(folder,context.temp_allocator),tests}
+    held,found:=parsed.packages[key]
+    if !found {
+        own:=make([dynamic]string,parsed.allocator)
+        {
+            context.allocator=parsed.allocator
+            held.name,held.files,held.ok=sources_parse(folder,&own,parsed.allocator,tests)
+        }
+        held.errors=own[:]
+        key.folder=strings.clone(key.folder,parsed.allocator)
+        parsed.packages[key]=held
+    }
+    append(errors,..held.errors)
+    return held.name,held.files,held.ok
+}
+
+@(private="file")
+sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,tests:=false) -> (name:string,files:[]^ast.File,ok:bool) {
     collected,collected_ok:=parser.collect_package(folder)
     if !collected_ok {
         append(errors,fmt.aprintf("%s: the package could not be read",folder))
@@ -540,7 +587,7 @@ sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.al
 
 @(private="file")
 package_sources :: proc(g:^Generator,pkg:^Package,tests:bool) -> (ok:bool) {
-    pkg.name,pkg.files=sources_read(pkg.folder,&g.errors,tests=tests) or_return
+    pkg.name,pkg.files=sources_read(pkg.folder,&g.errors,tests=tests,parsed=g.parsed) or_return
     pkg.names=make(map[string]bool)
     for file in pkg.files {
         for stmt in file.decls {
@@ -3901,9 +3948,10 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,store_r
 // asset_refs_check of every path of an asset the code of the project writes,
 // reading its packages alone: what a build that finds its library current
 // still checks. In allocator.
-asset_paths_check :: proc(p:^project.Project,store_root:="",allocator:=context.allocator) -> []string {
+asset_paths_check :: proc(p:^project.Project,store_root:="",allocator:=context.allocator,parsed:^Parsed=nil) -> []string {
     context.allocator=context.temp_allocator
     g:Generator
+    g.parsed=parsed
     packages_find(&g,p)
     for pkg in g.packages {
         if strings.has_prefix(pkg.path,"project:") {package_sources(&g,pkg,false)}

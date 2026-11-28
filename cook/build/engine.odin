@@ -408,7 +408,8 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
         plan.library_flags[which]=flags[:]
         loads:[]string
         if slice.contains(libraries[which].packages,ENGINE_EMBEDS_SHADERS) {loads=embedded[:] if mode==.Release else embedded[:1]}
-        raw_sources:=engine_sources(root,libraries[which].packages,..loads)
+        texts:=make(map[string][]byte,context.temp_allocator)
+        raw_sources:=engine_sources(root,libraries[which].packages,loads,&texts)
         sources:=make([dynamic]string,0,len(raw_sources),context.temp_allocator)
         // A loaded file leaves the stage as it was: what the library embeds compiles it again.
         // In Dev, render loads shaders from shaders/build on disk instead of the embedded pack,
@@ -419,7 +420,7 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
             append(&sources,source)
             if !strings.has_suffix(source,".odin") {append(&embeds,source)}
         }
-        library.sources,_=fingerprint(root,compiler,flags[:],sources[:])
+        library.sources,_=fingerprint(root,compiler,flags[:],sources[:],texts=texts)
         library.tools,_=fingerprint(root,compiler,flags[:],embeds[:])
     }
     previous,stamped:=engine_stamp_read(paths.stamp,libraries)
@@ -506,9 +507,9 @@ main :: proc() {os.exit(author.command(os.args[1:],os.to_writer(os.stdout),os.to
 // and declared, and its entry. changed: what of the stage and of the
 // declarations was written.
 @(private)
-engine_library_stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library) -> (errors:[]string,changed:Declare_Changed,ok:bool) {
+engine_library_stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed=nil) -> (errors:[]string,changed:Declare_Changed,ok:bool) {
     _,linked:=engine_library_files(paths,library,context.temp_allocator)
-    errors,changed=declare({root=root,packages=library.packages,binary="mirai",library=linked,stage=paths.stage,decl=paths.decl,staged=STAGE_COLLECTION,names=true,slots=paths.mode==.Dev,definition=engine_definition(paths,library),defines=paths.defines})
+    errors,changed=declare({root=root,packages=library.packages,binary="mirai",library=linked,stage=paths.stage,decl=paths.decl,staged=STAGE_COLLECTION,names=true,slots=paths.mode==.Dev,definition=engine_definition(paths,library),defines=paths.defines,parsed=parsed})
     if len(errors)>0 {return errors,changed,true}
     entry,written:=entry_write(paths.stage,engine_library_entry(library,context.temp_allocator),entry_imports(STAGE_COLLECTION,library.packages)[:])
     changed.stage||=entry
@@ -542,7 +543,7 @@ Engine_Reach :: struct {
 // what they named, and those read link one after another, which asks for no
 // more than the few of them there are. nil: every library.
 @(private)
-engine_reach :: proc(root:string,libraries:[]Engine_Library,only:[]bool=nil) -> (reach:Engine_Reach) {
+engine_reach :: proc(root:string,libraries:[]Engine_Library,only:[]bool=nil,parsed:^Parsed=nil) -> (reach:Engine_Reach) {
     a:=context.temp_allocator
     reach.names=make([]map[string]bool,len(libraries),a)
     reach.needs=make([][]bool,len(libraries),a)
@@ -562,7 +563,7 @@ engine_reach :: proc(root:string,libraries:[]Engine_Library,only:[]bool=nil) -> 
             owner[index]=which
             row:=&packages[index]
             errors:=make([dynamic]string,a)
-            _,files,_:=sources_read(project.path(root,path,allocator=a),&errors,a)
+            _,files,_:=sources_read(project.path(root,path,allocator=a),&errors,a,parsed=parsed)
             declared_named(files,skip,&reach.names[which])
             // A package of the engine imports only the ones before it.
             for file in files {
@@ -671,8 +672,10 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     compile:=make([]bool,len(libraries),context.temp_allocator)
     staged:=make([]bool,len(libraries),context.temp_allocator)
     declarations_moved:=!os.is_file(paths.declared)
-    stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library) -> (changed:Declare_Changed,failed:Engine_Result,ok:bool) {
-        errors,written,done:=engine_library_stage(root,paths,library)
+    // What declare parses, the reach of the declarations reads again.
+    parsed:=parsed_make(context.temp_allocator)
+    stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed) -> (changed:Declare_Changed,failed:Engine_Result,ok:bool) {
+        errors,written,done:=engine_library_stage(root,paths,library,parsed)
         if len(errors)>0 {return {},engine_fail(.Generate,fmt.tprintf("declarations of %s",library.file),strings.join(errors,"\n")),false}
         if !done {return {},engine_fail(.Write_Failed,fmt.tprintf("stage of %s",library.file),""),false}
         return written,{},true
@@ -682,7 +685,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
         was:=stamp.libraries[which]
         if !desc.force && present && was.sources==plan.libraries[which].sources && was.tools==plan.libraries[which].tools {continue}
         stamp.libraries[which]={}
-        changed,failed,ok:=stage(root,paths,library)
+        changed,failed,ok:=stage(root,paths,library,&parsed)
         if !ok {
             _=engine_stamp_write(paths.stamp,stamp,libraries)
             return failed
@@ -702,7 +705,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     // again, unless another checkout built it from the same: it is copied.
     // With no declaration moved, the libraries whose sources stand name what
     // they named: only the others are read.
-    reach:=engine_reach(root,libraries,nil if declarations_moved else staged)
+    reach:=engine_reach(root,libraries,nil if declarations_moved else staged,&parsed)
     against:=make([]u64,len(libraries),context.temp_allocator)
     for library,which in libraries {
         if !declarations_moved && !staged[which] {
@@ -712,7 +715,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
         against[which]=declared_key(declared,reach.names[which])
         if against[which]==plan.previous.libraries[which].against {continue}
         if !staged[which] {
-            if _,failed,ok:=stage(root,paths,library);!ok {return failed}
+            if _,failed,ok:=stage(root,paths,library,&parsed);!ok {return failed}
         }
         compile[which]=true
     }
@@ -1210,17 +1213,21 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
 }
 
 // The sources of some packages under root, sorted, with the files they load
-// (#load and its kin: what is built from them reads those too), and the files given besides.
+// (#load and its kin: what is built from them reads those too), and the files
+// given besides. texts: where the text of each source read goes, by its path,
+// for the fingerprint of them not to read it again.
 @(private)
-engine_sources :: proc(root:string,packages:[]string,files:..string) -> []string {
+engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil) -> []string {
     list:=make([dynamic]string,context.temp_allocator)
     for path in packages {
         folder:=project.path(root,path,allocator=context.temp_allocator)
         entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
         for entry in entries {
             if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-            append(&list,slashes(entry.fullpath,context.temp_allocator))
-            text,_:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            path:=slashes(entry.fullpath,context.temp_allocator)
+            append(&list,path)
+            text,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            if texts!=nil && error==nil {texts[path]=text}
             for loaded in loaded_files(string(text),folder) {
                 if !slice.contains(list[:],loaded) {append(&list,loaded)}
             }

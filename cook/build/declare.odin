@@ -47,6 +47,7 @@ Declare_Desc :: struct {
     slots:bool,        // the exports call through the table of their package (project.LIBRARY_SLOTS)
     definition:string, // Windows: the module definition it writes, with the library and what it exports, which its import library is made from before it compiles. "": none
     defines:[]string,  // NAME=value, what the library is compiled with: the declarations write the value each #config takes
+    parsed:^Parsed,    // what the build read already; nil: every package is read here
 }
 
 // What the call wrote: of each folder, whether any file was written, or
@@ -147,7 +148,7 @@ declare :: proc(desc:Declare_Desc) -> (errors:[]string,changed:Declare_Changed) 
 @(private="file")
 declare_package :: proc(d:^Declare,path:string) {
     folder:=project.path(d.desc.root,path,allocator=context.temp_allocator)
-    _,files,ok:=sources_read(folder,&d.errors,context.temp_allocator)
+    _,files,ok:=sources_read(folder,&d.errors,context.temp_allocator,parsed=d.desc.parsed)
     if !ok {return}
     stage:=project.path(d.desc.stage,path,allocator=context.temp_allocator)
     decl:=project.path(d.desc.decl,path,allocator=context.temp_allocator)

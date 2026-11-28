@@ -242,7 +242,9 @@ job_start :: proc(desc:Desc) -> ^Job {
         for root,i in roots {job.imports[i]=strings.clone(root,a)}
         job.import_program=project_engine(p,desc.engine,a).import_program
     }
-    generated,written:=generated_write(p,desc.target)
+    // The packages the generator reads, the plugin libraries hash and declare them again.
+    parsed:=parsed_make(context.temp_allocator)
+    generated,written:=generated_write(p,desc.target,&parsed)
     if !written {
         if len(generated.errors)>0 {
             job.result.text=strings.join(generated.errors,"\n",a)
@@ -302,7 +304,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.force=desc.force
     job.compiles=make([dynamic]Compile,a)
     if desc.target!=.Game {
-        if failure:=job_plugins_plan(job,p,desc);failure!=.None {return job_fail(job,failure)}
+        if failure:=job_plugins_plan(job,p,desc,&parsed);failure!=.None {return job_fail(job,failure)}
     }
     return job_schedule(job)
 }
@@ -364,7 +366,7 @@ job_asset_refs_check :: proc(job:^Job) -> bool {
 // in order: a library's declarations are written before those that compile
 // against them are looked at. Those declarations do not wait for the library.
 @(private)
-job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc) -> Failure {
+job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=nil) -> Failure {
     a:=virtual.arena_allocator(&job.arena)
     job.plugins=plugin_libraries(p,desc.dev,a)
     job.plugin_queue=make([dynamic]int,a)
@@ -391,7 +393,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc) -> Failure {
     declared:=declared_read(engine.declared,context.temp_allocator)
     made:=make([dynamic][2]string,context.temp_allocator)
     for &lib,i in job.plugins {
-        job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared)
+        job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
         plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
         saved,_,stamped:=stamp_read(lib.stamp)
         if !desc.force && stamped && saved==job.plugin_hashes[i] && os.is_file(lib.library) {
@@ -402,7 +404,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc) -> Failure {
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
         _=os.remove(lib.stamp)
-        if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator));len(errors)>0 {
+        if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator),parsed);len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
         }
@@ -904,17 +906,15 @@ Target_State :: enum u8 {
 }
 
 // What job_start would find of a target, without writing anything: the game
-// is the one of the default folder. dev and engine as in Desc.
-target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,engine:=Engine_Mode.Dev) -> Target_State {
+// is the one of the default folder. dev and engine as in Desc. parsed: what
+// the caller read already, and keeps what this reads; nil: read here alone.
+// What the last build read is hashed before the packages are parsed: an edit
+// tells it is stale without parsing.
+target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,engine:=Engine_Mode.Dev,parsed:^Parsed=nil) -> Target_State {
     temp:=context.temp_allocator
     published:=target_output(p,target,"",temp)
     if !os.is_file(published) {return .Missing}
     names:=TARGET_NAMES
-    world_names:=[Target]string{.Editor="editor_world",.Game="shipped_world"}
-    gen:=generated_root(p.root,temp)
-    world_text,_:=os.read_entire_file(project.path(gen,world_names[target],"world.odin",allocator=temp),temp)
-    main_text,_:=os.read_entire_file(project.path(gen,names[target],"main.odin",allocator=temp),temp)
-    if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp) {return .Stale}
     found:=compiler
     if found=="" {
         located:bool
@@ -925,7 +925,19 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     sources,listed:=dependencies_read(project.path(work,fmt.tprintf("%s.sources.json",names[target]),allocator=temp),temp)
     if !stamped || !listed {return .Stale}
     hash,_:=fingerprint(p.engine_root,slashes(found,temp),target_flags(p,target,nil,temp,dev,engine),sources,project_folder=p.root)
-    if hash!=saved || target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine) {return .Stale}
+    if hash!=saved {return .Stale}
+    local:Parsed
+    parsed:=parsed
+    if parsed==nil {
+        local=parsed_make(temp)
+        parsed=&local
+    }
+    world_names:=[Target]string{.Editor="editor_world",.Game="shipped_world"}
+    gen:=generated_root(p.root,temp)
+    world_text,_:=os.read_entire_file(project.path(gen,world_names[target],"world.odin",allocator=temp),temp)
+    main_text,_:=os.read_entire_file(project.path(gen,names[target],"main.odin",allocator=temp),temp)
+    if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp,parsed) {return .Stale}
+    if target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine,parsed) {return .Stale}
     return .Current
 }
 

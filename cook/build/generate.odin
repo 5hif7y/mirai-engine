@@ -30,8 +30,8 @@ generated_folder :: proc(root:string,target:Target,allocator:=context.allocator)
 
 // What the project generates for a target: its world and its main. Two
 // projects that generate the same text build the same program.
-generate :: proc(p:^project.Project,target:Target,allocator:=context.allocator) -> string {
-    out:=world_generate(p,context.temp_allocator,target==.Game)
+generate :: proc(p:^project.Project,target:Target,allocator:=context.allocator,parsed:^Parsed=nil) -> string {
+    out:=world_generate(p,context.temp_allocator,target==.Game,parsed)
     if len(out.errors)>0 {return strings.join(out.errors,"\n",allocator)}
     switch target {
     case .Editor: return strings.concatenate({out.editor_world,out.editor_main},allocator)
@@ -41,8 +41,8 @@ generate :: proc(p:^project.Project,target:Target,allocator:=context.allocator) 
 }
 
 // Writes the generated packages. The errors of out are those of the attributes of the project's packages.
-generated_write :: proc(p:^project.Project,target:Target) -> (out:Generated,ok:bool) {
-    return world_write_files(p,target==.Game)
+generated_write :: proc(p:^project.Project,target:Target,parsed:^Parsed=nil) -> (out:Generated,ok:bool) {
+    return world_write_files(p,target==.Game,parsed)
 }
 
 // The flags every compilation of a project's generated code needs.

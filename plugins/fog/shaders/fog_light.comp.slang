@@ -61,7 +61,7 @@ float4 fog_medium(float3 position, float taken, float footprint, out float4 mean
         Fog_Volume v = fog_volumes[i];
         if (fog_taken(v, taken)) continue;
         Fog_Outlines outlines;
-        float w = volume_weight(v.volume, position, outlines);
+        float w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
         if (!(w > 0.0)) continue;
         float4 medium = v.medium * exp(-v.params.z * max(position.y - v.params.w, 0.0));
         float4 varied = medium * fog_wisps(v, position, footprint);
@@ -164,6 +164,7 @@ bool fog_far_point(uint3 id, uint k, out float3 at) {
         if (fog_carve(v, FOG_CARVE_DRY) || !(v.medium.a > 0.0)) continue;
         float start, end;
         fog_volume_segment(v, a, b, start, end);
+        fog_start_segment(v, a, b, start);
         if (!(end > start)) continue;
         low = min(low, start);
         high = max(high, end);

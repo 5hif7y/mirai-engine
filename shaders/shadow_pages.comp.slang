@@ -174,8 +174,6 @@ struct Params_Block { uint step; uint frame; uint rows; uint plan; uint boxes; u
 // The pages a round grants fill 1/GRANT_SHARE of the bound with what they are
 // foreseen to take; each may take twice that.
 #define GRANT_SHARE 2u
-// A page not drawn yet takes at most 1/GRANT_GUESS of that share.
-#define GRANT_GUESS 32u
 // A page of the atlas its points did not read drawn the frame before is
 // granted only where twice what it is granted for, the most it may take,
 // fits the share less 1/GRANT_NEW of it: the frame after, what the pages kept
@@ -363,8 +361,8 @@ uint sort_length(uint n) { return n <= 2u ? 2u : 1u << (firstbithigh(n - 1u) + 1
 // it took the last time (SHADOW_WORDS_KNOWN), which follows what moves in
 // it frame by frame; else what the cull by instance foresees, scaled by
 // what the draws took of that before (SHADOW_WORDS_SCALE). A page of the
-// cache known to take more than its share of the bound is drawn in bands
-// of its rows, halved until one takes no more, a row at least.
+// cache known or foreseen to take more than its share of the bound is drawn
+// in bands of its rows, halved until one takes no more, a row at least.
 uint2 grant_work(uint key, uint share, uint scale) {
     if (key == 0xFFFFFFFFu) return uint2(0u);
     uint pool = key & POOL_KEY_MASK;
@@ -380,18 +378,19 @@ uint2 grant_work(uint key, uint share, uint scale) {
     } else if (params.round == 0u && known == 0u) {
         pages[SHADOW_WORDS_KNOWN + pool] = foreseen | SHADOW_KNOWN_FORESEEN;
     }
-    // What is foreseen strays most for the pages that hold the most; one
-    // not known yet takes at most a part of the share, and once drawn
-    // the frames after know what it takes.
-    uint cost = known != 0u ? known : uint(min(
-        ceil(float(foreseen) * float(scale) / float(SHADOW_SCALE_ONE)),
-        float(max(share / GRANT_GUESS, 1u))));
+    // One not known yet is granted for what is foreseen, scaled: granted
+    // for less, a page that takes more than it may is left over and drawn
+    // again whole the frame after, and while the eye moves, when most pages
+    // are new, every frame would draw pages it then throws away.
+    uint cost = known != 0u ? known : uint(ceil(float(foreseen) * float(scale) / float(SHADOW_SCALE_ONE)));
     // The chunks the cull by instance foresaw it hands over for it.
     uint reach = clamp(pages[SHADOW_WORDS_REACH + params.round * SHADOW_POOL_PAGES + pool],
         1u, SHADOW_COST_UNITS);
     if (params.round == 1u && cost != 0u) cost = max(cost, GRANT_LEAST);
     uint band = pages[SHADOW_WORDS_BAND + pool], shift = (band >> SHADOW_BAND_SHIFT) & 0xFFu;
-    if (params.round == 0u && known != 0u && (cost > share || (shift > 0u && 8u * cost <= share))) {
+    // One foreseen to take more than the share is drawn in bands from its
+    // first frame, as one known to; its bands then hold what they take.
+    if (params.round == 0u && (cost > share || (known != 0u && shift > 0u && 8u * cost <= share))) {
         uint was = shift;
         for (; cost > share && (SHADOW_PAGE >> shift) > 1u; shift++) cost = (cost + 1u) / 2u;
         // Where the bound grew since, its bands grow back while two fit a quarter of the share.
@@ -401,6 +400,8 @@ uint2 grant_work(uint key, uint share, uint scale) {
                 (band & (0xFFu | SHADOW_BAND_STUCK)) | (shift << SHADOW_BAND_SHIFT);
             pages[SHADOW_WORDS_KNOWN + pool] = cost;
             part_band(pool);
+            // What a band takes is no measure of what was foreseen of the page whole.
+            known = cost;
         }
     }
     cost = clamp(cost, 1u, params.budget);
@@ -602,10 +603,21 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
         uint at_slot;
         Shadow_Map c;
         int2 p;
-        for (uint j = 1u; j <= SHADOW_HELD_COARSER && page_coarser(slot, mip, page, j, at_slot, c, p); j++) {
+        uint j = 1u;
+        for (; j <= SHADOW_HELD_COARSER && page_coarser(slot, mip, page, j, at_slot, c, p); j++) {
             int n = int(shadow_mip_pages(shadow_rect_mip(c.rect)));
             for (int y = max(p.y - 1, 0); y <= min(p.y + 1, n - 1); y++) {
                 for (int x = max(p.x - 1, 0); x <= min(p.x + 1, n - 1); x++) mask_set(SHADOW_WORDS_ANCESTORS, at_slot, shadow_page_entry(c.rect, uint2(x, y)));
+            }
+        }
+        // With no coarser page to stand for the pages around it (the coarsest
+        // level of the sun or mip), those around it at its own are asked for:
+        // else no page holds its points whole (Propagate) and they trace.
+        if (j == 1u) {
+            Shadow_Map own = shadow_map_mip(m, mip);
+            int n = int(shadow_mip_pages(mip));
+            for (int y = max(int(page.y) - 1, 0); y <= min(int(page.y) + 1, n - 1); y++) {
+                for (int x = max(int(page.x) - 1, 0); x <= min(int(page.x) + 1, n - 1); x++) mask_set(SHADOW_WORDS_ANCESTORS, slot, shadow_page_entry(own.rect, uint2(x, y)));
             }
         }
     } else if (params.step == STEP_ENTRIES) {
@@ -795,7 +807,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
                 bool waits = placed && pages[SHADOW_WORDS_HAS + params.round * SHADOW_SLOTS + slot] != 2u;
                 bool refresh = placed && !stuck && (job & SHADOW_JOB_REFRESH) != 0u;
                 if (refresh) rank = refresh_order(slot, entry, pages[SHADOW_WORDS_SWAY + pool]);
-                uint order = refresh ? KEY_REFRESH : (job & SHADOW_JOB_KEPT) != 0u ? 0u : KEY_NEW;
+                // A page that shows what it held while it is drawn again (SHADOW_PAGE_SOFT)
+                // comes after those whose points read nothing drawn, with those composed
+                // again for what sways: a burst of them, as where the eye takes another
+                // cell of the cull distances, delays no page that holds nothing yet.
+                bool shows = placed && (shadow_table_entry(slot, entry) & SHADOW_PAGE_SOFT) != 0u;
+                uint order = refresh || shows ? KEY_REFRESH : (job & SHADOW_JOB_KEPT) != 0u ? 0u : KEY_NEW;
                 key = (waits ? KEY_WAITS : 0u) | order | (rank << POOL_KEY_BITS) | pool;
             }
             shared_words[k] = key;

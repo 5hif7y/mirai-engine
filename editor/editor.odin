@@ -453,6 +453,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         on_pipelines_cancel=launcher_return if back.program!="" else nil,on_pipelines_cancel_user=&back,
         // The launcher shows its screen alone: no scene is opened or drawn behind it.
         render_ui_only=options.launcher,
+        render_later={.Tools,.Glass,.Decals},
     })
     if app==nil {
         fmt.eprintfln("mirai: the editor could not start: %v",app_error)

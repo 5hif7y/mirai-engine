@@ -55,23 +55,28 @@ Pipeline_Thread :: struct {
 // compile one (the stages of the software tracer on some drivers), which no
 // count of cores tells: a compile beyond the first starts only while there is
 // a physical core for it and the memory the system says is available, less a
-// reserve, holds it and what those running may still take. What a compile
-// takes is learned from this run: how much less is available than when the
-// first of those running began, shared among them. Until a compile that ran
-// PIPELINE_CHARGE_MEASURED ended, one is charged at least
-// 1/PIPELINE_CHARGE_FIRST_SHARE of the memory of the machine.
+// reserve, holds it and what those running may still take. A compile is
+// charged by the bytes of its shaders, at the most memory one byte of shader
+// was seen to take in this run: how much less is available than when the
+// first of those running began, over the bytes of the shaders running. Until
+// a compile that ran PIPELINE_CHARGE_MEASURED ended, the largest compile begun
+// is charged at least 1/PIPELINE_CHARGE_FIRST_SHARE of the memory of the
+// machine and smaller ones by their share of its bytes: the largest go a few
+// at a time and the many small ones on every core.
 @(private)
 Pipeline_Memory :: struct {
 	cores:    int, // compiles at once at most
 	total:    i64, // bytes of the machine; 0 when the system does not say: one compile at a time
 	running:  int,
+	costs:    i64, // bytes of the shaders of those running
+	largest:  i64, // bytes of the shaders of the largest compile begun
 	baseline: i64, // bytes available when the first of those running began
-	charge:   i64, // the most bytes one compile was seen to take
-	measured: bool, // a compile that ran PIPELINE_CHARGE_MEASURED ended: charge is what this run took
+	ratio:    f64, // the most bytes of memory one byte of shader was seen to take
+	measured: bool, // a compile that ran PIPELINE_CHARGE_MEASURED ended: ratio is what this run took
 }
 
 @(private)
-PIPELINE_CHARGE_FIRST_SHARE :: 4      // of the memory of the machine, charged to a compile before one is measured
+PIPELINE_CHARGE_FIRST_SHARE :: 4      // of the memory of the machine, charged to the largest compile before one is measured
 @(private)
 PIPELINE_MEMORY_RESERVE_SHARE :: 16   // of the memory of the machine, left to everything else
 @(private)
@@ -90,40 +95,54 @@ pipeline_memory_init :: proc(cores: int) -> (m: Pipeline_Memory) {
 	return
 }
 
-// Whether one more compile may start with available bytes available now.
+// Bytes of memory charged to a byte of shader with a compile of cost bytes of
+// shaders about to begin.
 @(private)
-pipeline_memory_admits :: proc(m: Pipeline_Memory, available: i64) -> bool {
+pipeline_memory_ratio :: proc(m: Pipeline_Memory, cost: i64) -> f64 {
+	if m.measured {return m.ratio}
+	return max(m.ratio, f64(m.total / PIPELINE_CHARGE_FIRST_SHARE) / f64(max(m.largest, cost, 1)))
+}
+
+// Whether one more compile, of cost bytes of shaders, may start with
+// available bytes available now.
+@(private)
+pipeline_memory_admits :: proc(m: Pipeline_Memory, available, cost: i64) -> bool {
 	if m.running == 0 {return true}
 	if m.running >= m.cores || m.total <= 0 {return false}
-	charge := m.charge if m.measured else max(m.charge, m.total / PIPELINE_CHARGE_FIRST_SHARE)
+	ratio := pipeline_memory_ratio(m, cost)
 	taken := max(m.baseline - available, 0)
-	growing := max(i64(m.running) * charge - taken, 0)
-	return available - m.total / PIPELINE_MEMORY_RESERVE_SHARE - growing - charge >= 0
+	growing := max(i64(ratio * f64(m.costs)) - taken, 0)
+	return available - m.total / PIPELINE_MEMORY_RESERVE_SHARE - growing - i64(ratio * f64(cost)) >= 0
 }
 
 // What those running take, with available bytes available now.
 @(private)
 pipeline_memory_sample :: proc(m: ^Pipeline_Memory, available: i64) {
-	if m.running == 0 {return}
-	m.charge = max(m.charge, (m.baseline - available) / i64(m.running))
+	if m.running == 0 || m.costs <= 0 {return}
+	m.ratio = max(m.ratio, f64(m.baseline - available) / f64(m.costs))
 }
 
-// Starts a compile when there is room for it: the caller holds the lock of m.
+// Starts a compile of cost bytes of shaders when there is room for it: the
+// caller holds the lock of m.
 @(private)
-pipeline_memory_take :: proc(m: ^Pipeline_Memory) -> bool {
+pipeline_memory_take :: proc(m: ^Pipeline_Memory, cost: int) -> bool {
 	_, available, ok := base.memory_stats()
 	if !ok {available = 0}
 	if ok {pipeline_memory_sample(m, available)}
-	if !pipeline_memory_admits(m^, available) {return false}
+	if !pipeline_memory_admits(m^, available, i64(cost)) {return false}
 	if m.running == 0 {m.baseline = available}
 	m.running += 1
+	m.costs += i64(cost)
+	m.largest = max(m.largest, i64(cost))
 	return true
 }
 
-// A compile that took took ended: the caller holds the lock of m.
+// A compile of cost bytes of shaders that took took ended: the caller holds
+// the lock of m.
 @(private)
-pipeline_memory_end :: proc(m: ^Pipeline_Memory, took: time.Duration) {
+pipeline_memory_end :: proc(m: ^Pipeline_Memory, cost: int, took: time.Duration) {
 	m.running = max(m.running - 1, 0)
+	m.costs = max(m.costs - i64(cost), 0) if m.running > 0 else 0
 	m.measured ||= took >= PIPELINE_CHARGE_MEASURED
 }
 
@@ -160,7 +179,7 @@ pipeline_thread_run :: proc(t: ^Pipeline_Thread, reserved: bool) {
 			next := pipeline_job_next(t.jobs[:], reserved)
 			switch {
 			case next < 0: sync.cond_wait(&t.asked, &t.mutex)
-			case pipeline_memory_take(&t.memory): job = &t.jobs[next]
+			case pipeline_memory_take(&t.memory, t.jobs[next].cost): job = &t.jobs[next]
 			case: sync.cond_wait_with_timeout(&t.asked, &t.mutex, PIPELINE_MEMORY_POLL)
 			}
 		}
@@ -174,7 +193,7 @@ pipeline_thread_run :: proc(t: ^Pipeline_Thread, reserved: bool) {
 		free_all(context.temp_allocator)
 		sync.mutex_lock(&t.mutex)
 		job.made, job.state = made, .Made
-		pipeline_memory_end(&t.memory, took)
+		pipeline_memory_end(&t.memory, job.cost, took)
 		sync.cond_broadcast(&t.made)
 		sync.cond_broadcast(&t.asked) // the room it held is free
 		sync.mutex_unlock(&t.mutex)

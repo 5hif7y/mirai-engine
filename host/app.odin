@@ -50,7 +50,7 @@ App_Desc :: struct {
     gpu_message:rhi.Message_Proc,
     gpu_loader_lock:^sync.Mutex,
     render_settings:Maybe(render.Settings),
-    render_later:render.Render_Features, // the features the renderer makes the pipelines of when a frame first needs them (render.Renderer_Desc.later); {}: it starts with all, as the editor
+    render_later:render.Render_Features, // the features the renderer makes the pipelines of when a frame first needs them (render.Renderer_Desc.later); {}: it starts with all
     render_ui_only:bool,         // the renderer draws screen UI alone, as a window that holds no scene (render.Renderer_Desc.ui_only)
     // The file where the device records a GPU submission that is late
     // (rhi.Device_Desc.late_record); what a run before left in it is read and

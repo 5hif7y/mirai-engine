@@ -472,8 +472,9 @@ Renderer_Desc :: struct {
 	on_pipelines_user:     rawptr,
 	// The optional features whose pipelines, and those of the stages of
 	// Surface programs for them, it does not start with: the first frame or
-	// call that needs one makes them (renderer_feature). {}: every one, as an
-	// editor needs them; a game leaves Tools and what its assets never draw.
+	// call that needs one makes them (renderer_feature). {}: every one; the
+	// editor and a game leave Tools, Glass and Decals, but what a shipped
+	// game's assets draw.
 	later:                 Render_Features,
 	// Only screen UI over black, as a window that holds no scene (a project
 	// launcher): it makes the pipelines of the UI alone (pipeline_ui), traces
@@ -1478,7 +1479,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		r := work.r
 		sync.mutex_lock(&work.lock)
 		for work.next < len(work.builds) && !(r.reload_stop != nil && sync.atomic_load(r.reload_stop)) {
-			if !pipeline_memory_take(&work.memory) {
+			if !pipeline_memory_take(&work.memory, work.builds[work.next].cost) {
 				sync.cond_wait_with_timeout(&work.room, &work.lock, PIPELINE_MEMORY_POLL)
 				continue
 			}
@@ -1490,7 +1491,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			took := time.tick_since(started)
 			sync.atomic_add(&work.made, 1)
 			sync.mutex_lock(&work.lock)
-			pipeline_memory_end(&work.memory, took)
+			pipeline_memory_end(&work.memory, build.cost, took)
 			sync.cond_broadcast(&work.room)
 		}
 		sync.mutex_unlock(&work.lock)

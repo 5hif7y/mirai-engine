@@ -241,8 +241,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   and Distortion always until a frame distorts. The first
   frame or call that needs one waits for `renderer_feature`, which makes them; every pass of a
   feature asks it first, so none binds a pipeline that was never made, and one the device refuses
-  skips with `r.error`. The editor starts with all; the player leaves Tools, and a shipped game
-  also what `project.RENDER_FEATURES_FILE` says its assets never draw.
+  skips with `r.error`. The editor and the player leave Tools, Glass and Decals; a shipped game
+  starts with the glass and decals `project.RENDER_FEATURES_FILE` says its assets draw.
 - `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
   (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, display LUT, scene
   targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.

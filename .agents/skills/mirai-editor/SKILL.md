@@ -114,7 +114,9 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   variants and Apply to base, in
   [variants](references/prefabs.md#variants).
 - **Shared session and the host's networked game**:
-  [entering and leaving](references/collaboration.md#entering-and-leaving), the project and its
+  [entering and leaving](references/collaboration.md#entering-and-leaving), one-click invitations
+  to online members of the project's Kai org and their Accept, Decline and Ignore
+  ([invitations](references/collaboration.md#invitations-between-members)), the project and its
   builds that travel with the session ([the project](references/collaboration.md#the-project)),
   the libraries of the other editors
   ([libraries of the session](references/collaboration.md#libraries-of-the-session)),

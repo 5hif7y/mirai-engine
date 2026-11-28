@@ -46,7 +46,8 @@ a sync; `mirai:net` gives only the
   `Invite_Claim`) and `Welcome` (org head and optional `Admission` address,
   [invites](org.md#invites)), first-message control RPCs (`Web_Login`, `Server_Info`,
   `Org_Register`, `Invite_Grant`), `Peers` (up to `GOSSIP_MAX` fixed `Gossip_Entry`s: a member's
-  key, IPv4 address and port; [gossip](#how-machines-reach-each-other)) and `Bye` with why. A
+  key, IPv4 address and port; [gossip](#how-machines-reach-each-other)), `Share`
+  ([session invitations](#session-invitations)) and `Bye` with why. A
   `Peers` whose length is not exactly its count's, past `GOSSIP_MAX` or naming port zero ends the
   connection (`gossip_parse`). A peer that keeps more than
   `REQUESTS_BYTES_MAX` of wants and asks waiting, or tells of more than `TOLD_MAX` heads, ends its
@@ -119,6 +120,25 @@ a sync; `mirai:net` gives only the
   another org is never there to serve.
 - A peer takes from another only what that one's role lets it sign: org versions by the rules of
   [the record](org.md#the-org-record), shared bookmarks and derived data from writers.
+
+## Session invitations
+
+- `kai/share.odin`: an editor hosting a collaboration session of a repository's project offers its
+  invitation code to a connected member with one `Share` message (`Offer`, a random `id` and the
+  code, up to `SHARE_CODE_MAX` bytes); the member answers `Decline` naming that `id`, or joins.
+  The code travels sealed by the members' Noise connection and the sender is the key its
+  handshake proved.
+- Both ends check the org record they hold (`share_allowed`): sender and receiver are members of
+  the org who read the repository (any role but `Node`) and the org lists it. `agent_share_send`
+  refuses with `Unauthorized` before anything travels and `Unreachable` when the member is not
+  connected; a receiver drops a message that fails the check, and a body that does not parse
+  (`share_decode`: a known kind, an offer with a code, a decline without one, nothing after the
+  code) ends the connection.
+- What arrives waits in the agent's fixed inbox of `SHARE_NOTES_MAX` notes (the oldest goes
+  past it), named by the receiver's own record, until the editor takes it (`agent_share_take`,
+  no lock while empty). `agent_share_peers` lists the connected members a host may offer to.
+- Tests: `share_allowed_takes_members_who_read_the_repository`, `share_bodies_parse_only_whole`
+  and `members_offer_and_decline_live_sessions_of_a_repository` in `kai`.
 
 ## How machines reach each other
 

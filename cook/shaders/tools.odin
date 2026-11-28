@@ -149,6 +149,7 @@ charge_of :: proc(peaks:map[string]i64,typical:i64,key:string,stage:="") -> i64 
 Runner :: struct {
     lock:     sync.Mutex,
     turned:   sync.Cond, // a compilation ended, or the one that waits first changed
+    admit_done:sync.Cond, // the one checking room finished, or the runner was cancelled
     waiting:  [RUNNER_CAPACITY]Turn, // the compilations that wait for room (guarded by lock)
     waiting_count,tickets:int,
     admitting:bool, // one that waits looks at the memory and starts: the others wait (guarded by lock)
@@ -412,7 +413,7 @@ tool_admit :: proc(runner:^Runner,command:[]string,memory:Memory,allocator:runti
     }
     for {
         if runner.cancelled {problem=strings.clone("the generation was cancelled",allocator);break}
-        if runner.admitting {sync.cond_wait(&runner.turned,&runner.lock);continue}
+        if runner.admitting {sync.cond_wait(&runner.admit_done,&runner.lock);continue}
         head:=me
         for other in runner.waiting[:runner.waiting_count] {
             if other.turn<head.turn || other.turn==head.turn && other.ticket<head.ticket {head=other}
@@ -444,7 +445,7 @@ tool_admit :: proc(runner:^Runner,command:[]string,memory:Memory,allocator:runti
         if listed {workspace.lock_release(&lock)}
         sync.lock(&runner.lock)
         runner.admitting=false
-        sync.cond_broadcast(&runner.turned)
+        sync.cond_broadcast(&runner.admit_done)
         if admitted {break}
         sync.cond_wait_with_timeout(&runner.turned,&runner.lock,ROOM_POLL)
     }
@@ -524,6 +525,7 @@ runner_cancel :: proc(runner:^Runner) {
     sync.guard(&runner.lock)
     runner.cancelled=true
     sync.cond_broadcast(&runner.turned)
+    sync.cond_broadcast(&runner.admit_done)
     for &each in runner.running[:runner.running_count] {_=subprocess.terminate(&each.process,force=true)}
 }
 

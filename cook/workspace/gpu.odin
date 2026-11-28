@@ -529,6 +529,7 @@ process_lineage :: proc(allocator:=context.temp_allocator) -> []int {
     for pid:=os.get_pid();pid>0 && len(list)<64 && !slice.contains(list[:],pid); {
         info,error:=os.process_info_by_pid(pid,{.PPid},context.temp_allocator)
         if error!=nil {
+            if len(list)==0 {append(&list,pid)}
             if !bridged {
                 bridged=true
                 if text,ok:=os.lookup_env("MIRAI_PARENT_PID",context.temp_allocator);ok {

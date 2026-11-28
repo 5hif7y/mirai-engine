@@ -499,8 +499,22 @@ object_header :: proc(s:^store.Store,address:store.Hash,
         total+=entry.uncompressed_size
         if total>DEFAULT_MEMORY_LIMIT {return {},.Too_Large}
         switch entry.tag {
-        case TAG_SCHM: has_schema=true
-        case TAG_TDIR: has_tables=true
+        case TAG_SCHM:
+            has_schema=true
+            if root.level==0 {
+                if int(g.first)+int(g.count)>len(root.entries) {return {},.Corrupt}
+                for leaf in root.entries[g.first:][:g.count] {
+                    if !store.chunk_here(s,leaf.address) {return {},.Not_Here}
+                }
+            }
+        case TAG_TDIR:
+            has_tables=true
+            if root.level==0 {
+                if int(g.first)+int(g.count)>len(root.entries) {return {},.Corrupt}
+                for leaf in root.entries[g.first:][:g.count] {
+                    if !store.chunk_here(s,leaf.address) {return {},.Not_Here}
+                }
+            }
         case TAG_DEPS: has_deps=true
         }
     }

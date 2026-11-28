@@ -160,7 +160,7 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
   entities of the `decals` plugin draw no decal material and are not counted: a game whose only
   decals are those makes the decal pipelines in the first frame that shows one.
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
-  still leaves the pipelines of Tools for later (`Renderer_Desc.later`).
+  still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
 
 ## Dedicated server
 

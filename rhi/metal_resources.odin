@@ -390,10 +390,11 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 mtl_library :: proc(d:^Device,code:^Shader_Code) -> ^MTL.Library {
 	if len(code.metallib)>0 {
 		// Without a destructor, dispatch_data_create copies the bytes.
-		data:=CF.dispatch_data_create(raw_data(code.metallib),len(code.metallib),nil,nil)
-		library,_:=MTL.Device_newLibraryWithData(d.device,data)
-		CF.dispatch_release({_ddata=data})
-		if library!=nil {return library}
+		if data:=CF.dispatch_data_create(raw_data(code.metallib),len(code.metallib),nil,nil);data!=nil {
+			library,_:=MTL.Device_newLibraryWithData(d.device,data)
+			CF.dispatch_release({_ddata=data})
+			if library!=nil {return library}
+		}
 	}
 	source := mtl_string(code.msl)
 	defer mtl_release(source)

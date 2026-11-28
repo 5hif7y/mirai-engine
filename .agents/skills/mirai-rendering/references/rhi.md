@@ -211,7 +211,7 @@ pipe := rhi.pipeline_create_compute(dev, {
   charge: the bytes of its shaders times the memory per byte of shader learned in this run (until
   one is measured, the largest begun is charged a quarter of RAM and smaller ones by size).
 - GPU tests share one store: `mirai test` sets `MIRAI_PIPELINES_PATH` to
-  `bin/tests/gpu-test-pipelines.bin`, read by `shared_device` and by `host.app_create`.
+  `<main>/.mirai/cache/tests/gpu-test-pipelines.bin`, read by `shared_device` and `host.app_create`.
 
 ## Limits
 

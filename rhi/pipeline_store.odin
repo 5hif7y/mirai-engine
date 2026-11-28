@@ -287,10 +287,20 @@ pipeline_store_insert :: proc(s: ^Pipeline_Store, key: u64, data: []u8, last: i6
 		if last != 0 {return}
 		pipeline_store_drop(s, i)
 	}
+	if last != 0 && s.owned + len(data) > s.limit {return}
 	for s.owned + len(data) > s.limit {
 		oldest := -1
 		for e, i in s.entries {
-			if e.used != 0 && pipeline_store_owns(s, e) && (oldest < 0 || e.used < s.entries[oldest].used) {oldest = i}
+			if !pipeline_store_owns(s, e) {continue}
+			if oldest < 0 {oldest = i; continue}
+			best := s.entries[oldest]
+			if (e.used == 0) != (best.used == 0) {
+				if e.used == 0 {oldest = i}
+			} else if e.used == 0 {
+				if e.last < best.last {oldest = i}
+			} else if e.used < best.used {
+				oldest = i
+			}
 		}
 		if oldest < 0 {break}
 		pipeline_store_drop(s, oldest)
@@ -492,7 +502,11 @@ pipeline_store_save :: proc(s: ^Pipeline_Store, path: string) -> bool {
 	clear(&s.retired)
 	sync.unlock(&s.lock)
 	if !ok {return false}
-	if data == nil {return os.remove(path) == nil || !os.exists(path)}
+	if data == nil {
+		removed := os.remove(path) == nil || !os.exists(path)
+		if removed {s.stamp = {}}
+		return removed
+	}
 	if serial.file_write_atomic(path, data) != .None {return false}
 	s.stamp = pipeline_file_stamp(path, s.allocator)
 	sync.lock(&s.lock)

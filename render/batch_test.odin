@@ -251,8 +251,9 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 // row and group words, and the row that takes the place of one that goes:
 // as many whatever the number of batches, once the group table has grown
 // (by half again what it holds, so it moves rarely). The tables stay what writing every
-// row again gives: each row names its batch, and each word of a group the
-// row of its batch.
+// row again gives: each row names its batch, each word of a group the row
+// of its batch, and the lists rays read and the box of all hold what a look
+// at every row finds.
 @(test)
 one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
 	Change :: enum {Set, Grow, Remove, Add}
@@ -263,11 +264,20 @@ one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
 		scene_init(r)
 		defer scene_destroy(r)
 		mesh := batch_box(r)
+		r.hardware_rt, r.scene.tlas_off = true, true
 		instances: [BATCH_GROUP + 6]Batch_Instance
 		for &b, i in instances {b = batch_instance({f32(i) * 2, 0, 0}, 1, {1, 1, 1})}
 		handles := make([]Batch_Handle, n)
 		defer delete(handles)
-		for &h, i in handles {h, _ = batch_set(r, 0, 0, {mesh = mesh, object_id = u64(i)}, instances[:1 + i % 3])}
+		placed := make([]Batch_Instance, n)
+		defer delete(placed)
+		desc :: proc(mesh: Mesh_Handle, i: int) -> Batch_Desc {
+			return {mesh = mesh, object_id = u64(i), flags = {.Casts_Shadow} if i % 2 == 0 else {}, vertex = {1, 0, 0, 0} if i % 5 == 0 else {}}
+		}
+		for &h, i in handles {
+			placed[i] = batch_instance({f32(i % 64) * 3, f32(i % 7), f32(i / 64) * 3}, 1, {1, 1, 1})
+			h, _ = batch_set(r, 0, 0, desc(mesh, i), {placed[i]})
+		}
 		batches_build(r)
 		s := &r.scene
 		b := &s.batch
@@ -277,10 +287,10 @@ one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
 				clear(&b.dirty)
 				clear(&s.pool_dirty[.Index])
 				switch change {
-				case .Set:    _, _ = batch_set(r, handles[target], 0, {mesh = mesh, tint = 0.5}, instances[:1])
-				case .Grow:   _, _ = batch_set(r, handles[target], 0, {mesh = mesh}, instances[:])
+				case .Set:    _, _ = batch_set(r, handles[target], 0, {mesh = mesh, tint = 0.5}, {placed[target]})
+				case .Grow:   _, _ = batch_set(r, handles[target], 0, {mesh = mesh, flags = {.Ray_Visible}}, instances[:])
 				case .Remove: testing.expect(t, batch_remove(r, handles[target + 1]))
-				case .Add:    _, _ = batch_set(r, 0, 0, {mesh = mesh}, instances[:2])
+				case .Add:    _, _ = batch_set(r, 0, 0, {mesh = mesh, flags = {.Casts_Shadow}}, instances[:2])
 				}
 				batches_build(r)
 				rows, words := 0, 0
@@ -290,11 +300,22 @@ one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
 					if low < high {words += int(high - low)}
 				}
 				testing.expectf(t, round == 0 || rows <= 2 && words <= 3, "%d batches, %v: %d rows and %d words of groups written", n, change, rows, words)
+				low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
+				rays, rayed, hooked := 0, 0, false
 				for index, k in b.drawn {
 					record := &b.records[index]
 					testing.expect(t, record.drawn == i32(k) && transmute(u32)b.rows[k].world[0].z == record.slot)
 					for g in 0 ..< record.groups {testing.expect(t, s.indices[b.groups.first + record.slot / BATCH_GROUP + g] == u32(k))}
+					low, high = linalg.min(low, b.boxes[k].min), linalg.max(high, b.boxes[k].max)
+					hooked ||= record.desc.vertex != {}
+					if record.classes == 0 {continue}
+					rays += 1
+					rayed += int(record.count)
+					at := record.listed[.Hw]
+					testing.expect(t, at > 0 && b.hw[at - 1].record == index && b.hw[at - 1].slot == record.slot && b.hw[at - 1].count == record.count)
 				}
+				testing.expectf(t, len(b.hw) == rays && b.hw_count == rayed && b.hooked == hooked, "%d batches, %v: the list of the native TLAS", n, change)
+				testing.expectf(t, b.bounds_min == low && b.bounds_max == high, "%d batches, %v: the box of all", n, change)
 			}
 		}
 		testing.expect_value(t, len(b.drawn), n)

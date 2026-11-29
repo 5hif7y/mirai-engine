@@ -121,8 +121,11 @@ G-buffer and rays with scene instances.
 - **Tables on change.** `batches_build` writes the row and group words of each batch queued
   (`batch_queue`: set, reserved, removed) alone; a batch keeps its slots while its groups do,
   the last row takes the place of one that goes, and only dirty row ranges upload
-  (`batches_upload`). Every row is written again in its slots when the world shown, the origin,
-  material classes or meshes change (`built = false`); the group table grows by half.
+  (`batches_upload`). The lists rays and targets read (`traced`, `hw`, `reflective`, `counts`)
+  keep one entry per batch (`Batch_Record.listed`), and the box of all is made again only when a
+  box on its side goes: one change costs the same at any number of batches. Every row is
+  written again in its slots when the world shown, the origin, material classes or meshes change
+  (`built = false`); the group table grows by half.
 - **Filled by the GPU.** `batch_reserve(r, handle, world, desc, capacity, low, high)` takes room
   for `capacity` instances and a count word before them (`pool_take`: no CPU writes, no upload;
   the same room again only takes the new box/desc; the same room, box and desc change nothing).

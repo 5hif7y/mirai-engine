@@ -153,7 +153,16 @@ graphics_build :: proc(s:^Session) {
                         ui.spacer(ctx,REVERT_SIDE,1)
                     }
                     for &each,r in rows {
-                        if each.rate==rate {graphics_row(s,&each,r,row,segment,label_width)}
+                        if each.rate!=rate {continue}
+                        graphics_row(s,&each,r,row,segment,label_width)
+                        if !graphics_row_is_resolution(s,&each) {continue}
+                        // Under its choices, what they give now: read only.
+                        if text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer));text!="" {
+                            if ui.box(ctx,row) {
+                                ui.spacer(ctx,label_width,1)
+                                ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+                            }
+                        }
                     }
                 }
             }
@@ -161,6 +170,24 @@ graphics_build :: proc(s:^Session) {
         ui.id_pop(ctx)
     }
     if changed {graphics_commit(s,next)}
+}
+
+// Whether a row is the Render resolution of Graphics_Settings.
+@(private="file")
+graphics_row_is_resolution :: proc(s:^Session,row:^Graphics_Row) -> bool {
+    return s.info.storages[row.storage].type==erender.Graphics_Settings && row.offset==offset_of(erender.Graphics_Settings,resolution)
+}
+
+// What the views of the window draw and show now, as the Render resolution
+// row says it under its choices; "" without views.
+graphics_views_text :: proc(views:erender.Graphics_Views) -> string {
+    r,v:=views.rendered,views.shown
+    switch {
+    case v=={}:           return ""
+    case r==v:            return fmt.tprintf("Renders and shows %dx%d",r.x,r.y)
+    case views.scaler=="": return fmt.tprintf("Renders %dx%d, stretched to %dx%d",r.x,r.y,v.x,v.y)
+    case:                 return fmt.tprintf("Renders %dx%d, shown at %dx%d by %s",r.x,r.y,v.x,v.y,views.scaler)
+    }
 }
 
 // A row: a field of a setting of the machine tagged `graphics=Label`. A

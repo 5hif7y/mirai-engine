@@ -26,8 +26,8 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window aim for together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. No preset changes it
-    antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and upscales it: "off", "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Render resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
     sun_shadows:bool,                          // the sun casts shadows; off, it lights everything it faces
@@ -45,7 +45,7 @@ Graphics_Settings :: struct {
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
 }
 
-// Without a device: the High preset. The views aim for 1080 lines, so a
+// Without a device: the High preset. The views draw 1080 lines, so a
 // larger display costs what a 1080 one does, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     resolution=1080,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
@@ -155,6 +155,34 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     }
     s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes
     return s
+}
+
+// What the views of the window draw the scene at and are shown at, in device
+// pixels, and what takes the image from the one size to the other: of the
+// settings the renderer runs with, which on a device that renders on the CPU
+// are its own. Computed when read.
+Graphics_Views :: struct {
+    rendered,shown:[2]u32, // width and height; shown: what the views span together
+    scaler:string,         // the label of the technique that resolves the image (graphics_scaler); "" when antialiasing is off and the image is stretched
+}
+
+// What graphics, the settings of the world, give with the renderer; none without one.
+graphics_views :: proc(graphics:Graphics_Settings,renderer:^Renderer) -> Graphics_Views {
+    if renderer==nil {return {}}
+    rendered,shown:=gpu.renderer_window_views(renderer)
+    technique:=graphics.antialiasing
+    named:=base.text_get(technique[:]) if renderer.settings.taa else ANTIALIASING_OFF
+    return {rendered=rendered,shown=shown,scaler=graphics_scaler(named,antialiasing_offered(renderer))}
+}
+
+// The label of the technique named, among those offered, that resolves the
+// image: "TAA" for one none offers, which draws then, and "" for off.
+graphics_scaler :: proc(technique:string,offered:[]Antialiasing_Desc) -> string {
+    if technique==ANTIALIASING_OFF {return ""}
+    for &d in offered {
+        if base.text_get(d.name[:])==technique {return base.text_get(d.label[:])}
+    }
+    return "TAA"
 }
 
 // Brings the renderer and the pacing to the graphics settings of the world when they change.

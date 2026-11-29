@@ -243,11 +243,12 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
     // that is a part of it is drawn and composed as several are.
     windows:=0
     whole:=false
-    top,bottom:=max(i32),min(i32)
+    left,right,top,bottom:=max(i32),min(i32),max(i32),min(i32)
     for view in views {
         if view.texture!=0 {continue}
         windows+=1
         whole=view.rect=={0,0,i32(r.window_width),i32(r.window_height)}
+        left,right=min(left,view.rect.x),max(right,view.rect.x+view.rect.z)
         top,bottom=min(top,view.rect.y),max(bottom,view.rect.y+view.rect.w)
     }
     count:=windows if windows>1 || windows==1 && !whole else 0
@@ -267,6 +268,7 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         r.view_count=count
     }
     // All take one scale, from what they span together.
+    r.views_span={u32(right-left),u32(bottom-top)} if count>0 else {r.window_width,r.window_height}
     scale:=window_render_scale(r,f32(bottom-top))
     index:=0
     for view in views {

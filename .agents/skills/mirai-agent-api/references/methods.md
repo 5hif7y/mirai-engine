@@ -452,7 +452,9 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 
 ## Graphics and settings
 
-- `graphics.status` (`read_only`): active graphics options/choices.
+- `graphics.status` (`read_only`): active graphics options/choices; `rendered` and `shown` (device
+  pixels the window's views draw at and span) and `scaler` (`TAA`, a plugin's label, or empty when
+  off stretches the image).
 - `settings.get` / `settings.set {layer, settings, graphics_preset}`: `layer` is `"project"`
   (default) or `"engine"` (`machine` sections only; project overrides win). Applies immediately and
   persists diffs; unknown section/field, bad `Input_Settings` action/binding, or out-of-range value

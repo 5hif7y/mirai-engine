@@ -2058,8 +2058,8 @@ update_stats :: proc(r: ^Renderer) {
 	s.device_name = info.name
 	s.device_type = info.type
 	s.hardware_rt = r.hardware_rt
-	s.render_width = t.width
-	s.render_height = t.height
+	rendered, _ := renderer_window_views(r)
+	s.render_width, s.render_height = rendered.x, rendered.y
 	s.instances = u32(len(r.scene.instances))
 	s.tlas_instances = u32(len(r.scene.hw_instances) + r.scene.batch.hw_count) if r.hardware_rt else u32(len(r.scene.tlas_refs))
 	s.meshes = u32(len(r.scene.meshes))

@@ -135,6 +135,12 @@ inst.highlight = render.outline_level(1)
   instances `cull.comp` tested in phase 0 (a batch culled whole counts its instances), and the
   clusters and triangles `cull_clusters.comp` received from the levels of visible instances (phase
   1 candidates are not counted again). Tested minus `visible_kinds` is what culling removed.
+- **Small triangles.** `raster_vertices.comp` tests every triangle of a drawn cluster
+  (`raster_triangle_shows`) and counts, by kind, those whose box spans less than a pixel each way
+  (`Stats.small_triangles`; texels of the maps in `Shadow_Stats.small`), once per cluster: a wave
+  count and one atomic per group, no pass of its own. They measure detail past what the view
+  shows. Each kept submission (`renderer_gpu_submissions`) carries the `Frame_Counts` of its own
+  frame, which a profile capture keeps with its passes.
 - **Per-mesh/material cost (`profile.cost`).** `renderer_cost_ask` / `renderer_cost` bind `cost`
   variants on the first non-cut frame of the first window view (visibility pixels + forward
   fragments per filter/light pair). GPU timings name peels `glass layers` and forward `translucent`.

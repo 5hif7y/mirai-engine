@@ -243,6 +243,7 @@ Stats :: struct {
 	visible_clusters:  u32,
 	visible_kinds:     [Visible_Kind_Id]Visible_Kind, // of the frame two frames ago, by kind of instance
 	tested_kinds:      [Visible_Kind_Id]Visible_Kind, // what its cull tested: instances, and the clusters the cuts of those visible gave, with their triangles
+	small_triangles:   [Visible_Kind_Id]u32, // of the triangles of the clusters it drew, those whose box spans less than a pixel each way
 	commands:          rhi.Pass_Commands, // of the frame two frames ago: draws, dispatches and pipeline binds that reached the GPU (Gpu_Timing.commands splits them by pass)
 	pipelines_compiled: u32, // pipelines the device compiled since the frame before, which the pipeline store did not hold
 	transient_bytes:   u64, // of the last frame: the transient memory it took from its ring (rhi.frame_alloc), of transient_ring_bytes

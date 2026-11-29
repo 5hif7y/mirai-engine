@@ -65,9 +65,12 @@ uint raster_bits_before(uint word, uint index, uint at) {
 // one whose box holds no pixel center of the window, nor one seen from
 // behind where back faces are not drawn. margin: how far, in pixels, a
 // device may move a corner as it places it on its grid, and a little more
-// for the rounding of the positions here.
-bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 window, float2 resolution, float margin) {
+// for the rounding of the positions here. small: one in front of the eye and
+// not all past a side whose box spans less than a pixel each way, which shows
+// or not.
+bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 window, float2 resolution, float margin, out bool small) {
     const float SLACK = 1e-4;
+    small = false;
     float3 x = float3(a.x, b.x, c.x), y = float3(a.y, b.y, c.y), w = float3(a.w, b.w, c.w);
     float3 reach_x = SLACK * (abs(x) + abs(w)), reach_y = SLACK * (abs(y) + abs(w));
     if (all(x + w < -reach_x) || all(w - x < -reach_x) || all(y + w < -reach_y) || all(w - y < -reach_y)) return false;
@@ -76,6 +79,7 @@ bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 
     float3 px = (x / w * 0.5 + 0.5) * resolution.x, py = (y / w * 0.5 + 0.5) * resolution.y;
     float2 low = float2(min(px.x, min(px.y, px.z)), min(py.x, min(py.y, py.z)));
     float2 high = float2(max(px.x, max(px.y, px.z)), max(py.x, max(py.y, py.z)));
+    small = all(high - low < 1.0);
     // A box so far out that its pixels have no fraction left is kept.
     if (any(abs(low) > 1e6) || any(abs(high) > 1e6)) return true;
     float2 first = ceil(max(low - margin, window.xy) - 0.5), last = floor(min(high + margin, window.zw) - 0.5);

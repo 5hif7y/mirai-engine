@@ -75,6 +75,8 @@ Profile_Frame_Record :: struct {
     worker_ns:i64,      // time of the other threads in jobs
     jobs:int,
     memory:host.Profile_Memory, // at its end, of a capture with memory
+    counted:bool,       // counts came back with its passes
+    counts:gpu.Frame_Counts,
 }
 
 Profile_Zone_Record :: struct {
@@ -324,6 +326,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.interval_total_ms,record.interval_square,record.latency_ms=frame.interval_total_ms,frame.interval_square,frame.latency_ms
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
+        record.counted,record.counts=frame.counted,frame.counts
     }
     profile_cold_count(c)
     // A manual editor waits for the next request between frames: that is not part of a frame.

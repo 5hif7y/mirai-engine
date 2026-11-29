@@ -1,7 +1,9 @@
 // What the cull passes count in a frame (render.Gpu_Cull_Stats): kinds:
 // instances, clusters and triangles drawn of each CULL_KIND_*; tested: of
 // each, the instances tested and the clusters the cuts of those visible gave
-// to test, with their triangles; late: those phase 1 drew; dropped: what passed the capacity of each list of the cull
+// to test, with their triangles; small: of each, the triangles of the
+// clusters drawn whose box spans less than a pixel each way
+// (raster_triangle_shows); late: those phase 1 drew; dropped: what passed the capacity of each list of the cull
 // (render.Cull_List), which the renderer grows from it; raster: the vertices
 // written and the triangles listed for the raster of the visibility target,
 // and the clusters a round left to the next (raster_lists.slang); resolved:
@@ -20,6 +22,17 @@
 // count a view: the next clears them.
 #ifndef MIRAI_CULL_STATS_SLANG
 #define MIRAI_CULL_STATS_SLANG
+#include "common.slang"
+// What an instance is, for the counts of the frame: of the scene with a mesh
+// of levels, of the scene with a mesh of one (terrain pieces and other meshes
+// made at run time), or of a batch.
+#define CULL_KIND_LEVELS 0u
+#define CULL_KIND_SINGLE 1u
+#define CULL_KIND_BATCH 2u
+uint cull_kind(bool batched, Mesh mesh) { return batched ? CULL_KIND_BATCH : mesh.level_count > 1u ? CULL_KIND_LEVELS : CULL_KIND_SINGLE; }
+// The words of render.Shadow_Stats, and where its small triangles by kind start.
+#define SHADOW_STATS 20u
+#define SHADOW_STATS_SMALL 17u
 #define CULL_LIST_CHUNKS 0u
 #define CULL_LIST_VISIBLE 1u
 #define CULL_LIST_CANDIDATES 2u
@@ -28,5 +41,5 @@
 #define CULL_LIST_RASTER_VERTICES 5u
 #define CULL_LIST_RASTER_TRIANGLES 6u
 #define CULL_LISTS 7u
-struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[9]; uint tested[9]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[17]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[17]; uint shadow_need[2]; };
+struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[9]; uint tested[9]; uint small[3]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; };
 #endif

@@ -49,6 +49,8 @@ Profile_Frame :: struct {
     latency_ms:f32,        // from the start of the last frame shown to its image going to the display
     pass_first,pass_count:int,
     memory:Profile_Memory, // of a recording with memory
+    counted:bool,          // counts came back with its passes
+    counts:render.Frame_Counts,
 }
 
 // The memory at the end of a frame, in bytes. world: what the tables and
@@ -272,7 +274,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     }
     if r:=app.renderer;r!=nil {
         epoch:=profile_epoch_ns(app)
-        for submission in render.renderer_gpu_submissions(r) {profile_gpu_add(p,submission.frame,submission.timings,epoch)}
+        for submission in render.renderer_gpu_submissions(r) {profile_gpu_add(p,submission,epoch)}
         render.renderer_gpu_clear(r)
     }
     for &cursor,thread in p.cursors {
@@ -313,7 +315,8 @@ profile_memory_sample :: proc(app:^App) -> (m:Profile_Memory) {
 // submitted it. Batches come in the order they were submitted, so the passes
 // of a frame stay together; those of a submission between frames, or of
 // one before the recording, belong to no frame and are left out.
-profile_gpu_add :: proc(p:^Profiler,frame:u64,timings:[]rhi.Gpu_Timing,epoch_ns:i64) {
+profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i64) {
+    frame,timings:=submission.frame,submission.timings
     for p.gpu_next<p.frame_count {
         f:=&p.frames[p.gpu_next]
         if frame<f.device_first {return}
@@ -326,6 +329,7 @@ profile_gpu_add :: proc(p:^Profiler,frame:u64,timings:[]rhi.Gpu_Timing,epoch_ns:
             f.gpu_ms+=timing.ms
         }
         f.pass_count=p.pass_count-f.pass_first
+        if submission.counted {f.counted,f.counts=true,submission.counts}
         f.gpu_submissions+=1
         return
     }

@@ -520,6 +520,7 @@ Gpu_Cull_Stats :: struct {
 	visible_clusters: u32,
 	kinds: [3]Visible_Kind, // by Visible_Kind_Id
 	tested: [3]Visible_Kind, // of each kind, the instances tested, and the clusters the cuts of those visible gave to test with their triangles
+	small: [3]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
@@ -551,10 +552,14 @@ Gpu_Cull_Stats :: struct {
 // the vertices the lists of the raster placed for those that cover a texel
 // of their page, and those triangles (raster_lists.slang); and the threads
 // its culls by instance ran (abi.SHADOW_COUNT_THREADS); the pages drawn before
-// that what stays changing under them draws again (abi.SHADOW_COUNT_STALE).
+// that what stays changing under them draws again (abi.SHADOW_COUNT_STALE);
+// and by Visible_Kind_Id the triangles drawn whose box spans less than a
+// texel each way (SHADOW_STATS_SMALL of cull_stats.slang).
 Shadow_Stats :: struct {
 	clusters, clusters_masked, triangles, clusters_moving, pages_drawn, pages_composed, pages_asked, pages_left, pages_waiting, clusters_over, pages_short, units, units_moving, raster_vertices, raster_triangles, cull_threads, pages_stale: u32,
+	small: [Visible_Kind_Id]u32,
 }
+#assert(size_of(Shadow_Stats) == 20 * size_of(u32) && offset_of(Shadow_Stats, small) == 17 * size_of(u32))
 // Instances, clusters and triangles that passed the cull of a frame, of one kind.
 Visible_Kind :: struct {instances, clusters, triangles: u32}
 // Of the scene with a mesh of levels, of the scene with a mesh of one (terrain

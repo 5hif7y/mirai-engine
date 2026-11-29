@@ -708,3 +708,45 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	}
 	expect_clean(t, f.device)
 }
+
+// Exposed scene-linear gray of an encoded gray, back through sRGB and PBR
+// Neutral below its highlights.
+@(private = "file")
+gray_linear :: proc(encoded: f32) -> f32 {
+	c := encoded / 255
+	shown := c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
+	return shown + 0.04 >= 0.08 ? shown + 0.04 : math.sqrt(shown / 6.25)
+}
+
+// Looking at a black wall 60 m away through a uniform fog that glows with no
+// light: what shows is its glow times the share it stops, 1 - e^(-density * 60),
+// against the glow of a fog too thick to see through.
+@(test)
+a_fog_lets_through_what_its_density_says :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -60.5}, {800, 800, 1}), tint = {0, 0, 0}}}, true)
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({300, 300, 250})}
+	poses := []mm.Transform{{position = {0, 0, -150}, rotation = 1, scale = 1}}
+	densities := [3]f32{1, 0.01, 0.004}
+	shown: [len(densities)]f32
+	for density, k in densities {
+		fogs := []Fog_Volume{{density = density, glow = {0.4, 0.4, 0.4}}}
+		for i in 0 ..< 30 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses, cut = i == 0)}
+		image, ok := capture(t, f)
+		if !ok {return}
+		defer delete(image.pixels)
+		shown[k] = gray_linear(f32(image.pixels[(HEIGHT / 2 * image.width + WIDTH / 2) * 4 + 1]))
+	}
+	for k in 1 ..< len(densities) {
+		through := 1 - shown[k] / shown[0]
+		expected := math.exp(-densities[k] * 60)
+		testing.expectf(t, abs(through - expected) < 0.03, "density %v over 60 m lets through %v, not %v (glow seen %v)", densities[k], through, expected, shown)
+	}
+	expect_clean(t, f.device)
+}

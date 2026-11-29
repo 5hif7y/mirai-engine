@@ -136,8 +136,13 @@ batch_color :: proc "contextless" (tint: Vec3, wet: f32) -> u32 {
 // Instance k of a batch, as its words in the pool hold it.
 @(private)
 batch_instance_at :: #force_inline proc "contextless" (s: ^Scene_State, record: ^Batch_Record, k: u32) -> Batch_Instance {
+	return transmute(Batch_Instance)batch_words(s, record, k)
+}
+
+@(private)
+batch_words :: #force_inline proc "contextless" (s: ^Scene_State, record: ^Batch_Record, k: u32) -> [BATCH_WORDS]u32 {
 	words := s.indices[record.words + k * BATCH_WORDS:][:BATCH_WORDS]
-	return transmute(Batch_Instance)[BATCH_WORDS]u32{words[0], words[1], words[2], words[3], words[4], words[5]}
+	return {words[0], words[1], words[2], words[3], words[4], words[5]}
 }
 
 @(private)
@@ -380,8 +385,9 @@ batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> str
 // each instance shows of its own (batch_color), in their order. A load
 // transaction: the instances go to the u32 pool of the scene with the
 // geometry, and those rays meet get the tree rays walk. The light changes
-// around the instances rays met and those they meet now. On an error, which
-// says what is wrong and how to fix it, nothing changes.
+// around the instances rays met and those they meet now; set to what it
+// holds, nothing changes. On an error, which says what is wrong and how to
+// fix it, nothing changes.
 batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32 = nil) -> (Batch_Handle, string) {
 	s := &r.scene
 	b := &s.batch
@@ -409,6 +415,8 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	}
 	// The instances, their colors and, at most, their order for the tree; a
 	// batch it replaces gives its words back only after.
+	// One that holds them already changes nothing, nor the light around it.
+	if index >= 0 && batch_holds(s, &b.records[index], world, desc, instances, colors) {return handle, ""}
 	if !pool_room(r, .Index, len(instances) * (BATCH_WORDS + 1) + len(colors)) {
 		s.refused.batches += 1
 		return handle, fmt.tprintf("batch_set: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); fewer sections loaded at once or fewer instances avoid it", len(instances))
@@ -429,11 +437,8 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	record.used, record.gone, record.world, record.count = true, false, world, u32(len(instances))
 	record.colored = len(colors) > 0
 	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, true, 0
-	// The anchor: the multiple of ORIGIN_STEP nearest the middle of their positions.
-	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
-	for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
-	record.anchor = origin_snap(low * 0.5 + high * 0.5) if len(instances) > 0 else {}
-	low, high = {1e30, 1e30, 1e30}, {-1e30, -1e30, -1e30}
+	record.anchor = batch_anchor(instances)
+	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
 	first := u32(len(s.indices))
 	for given in instances {
 		instance := given
@@ -465,6 +470,30 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	b.built = false
 	b.revision += 1
 	return Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), ""
+}
+
+// The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of their positions.
+@(private)
+batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
+	if len(instances) == 0 {return {}}
+	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
+	for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
+	return origin_snap(low * 0.5 + high * 0.5)
+}
+
+// Whether a batch holds, in world, desc and instances with colors, as batch_set keeps them.
+@(private)
+batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32) -> bool {
+	if record.gone || record.filled || record.world != world || record.desc != desc || int(record.count) != len(instances) || record.colored != (len(colors) > 0) {return false}
+	anchor := batch_anchor(instances)
+	if anchor != record.anchor {return false}
+	for given, k in instances {
+		instance := given
+		instance.position = origin_point(given.position, anchor)
+		if transmute([BATCH_WORDS]u32)instance != batch_words(s, record, u32(k)) {return false}
+	}
+	for color, k in colors {if s.indices[record.colors + u32(k)] != color {return false}}
+	return true
 }
 
 // Gives a batch the GPU fills its mesh, its materials, how it is drawn, room

@@ -109,7 +109,8 @@ G-buffer and rays with scene instances.
 
 - **API.** `batch_set(r, handle, world, desc, instances, colors)` (handle 0 = new; load
   transaction; descriptive error without mutating on bad mesh, non-finite values, negative
-  distances or `Rays_Only` without ray flags), `batch_remove` (generational), `batch_count`,
+  distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
+  nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),

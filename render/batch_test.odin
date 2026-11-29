@@ -268,6 +268,45 @@ batches_rays_meet_change_the_light_and_others_do_not :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.scene.changes.count, 1)
 }
 
+// A batch set to what it holds already, its description, instances and
+// colors, changes nothing: no light, no shadow, no table, no revision. Any
+// difference sets it again.
+@(test)
+a_batch_set_to_what_it_holds_changes_nothing :: proc(t: ^testing.T) {
+	r:=new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instances := [2]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({30, 0, 0}, 1, {1, 1, 1})}
+	moved := [2]Batch_Instance{instances[0], batch_instance({31, 0, 0}, 1, {1, 1, 1})}
+	colors := [2]u32{batch_color({1, 0.5, 0.25}, 1), BATCH_COLOR_PLAIN}
+	desc := Batch_Desc{mesh = mesh, flags = {.Casts_Shadow, .Ray_Visible}, fade_distance = 40, cull_distance = 60}
+	faded := desc
+	faded.cull_distance = 70
+	Set :: struct {desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, changes: bool}
+	cases := [?]Set{
+		{desc, instances[:], colors[:], false},
+		{faded, instances[:], colors[:], true},
+		{desc, moved[:], colors[:], true},
+		{desc, instances[:], nil, true},
+		{desc, instances[:1], colors[:1], true},
+	}
+	for c, i in cases {
+		handle, error := batch_set(r, 0, 0, desc, instances[:], colors[:])
+		if !testing.expect_value(t, error, "") {return}
+		batches_build(r)
+		r.scene.changes, r.scene.shadow_stale_by = {}, {}
+		revision, tables := r.scene.batch.revision, r.scene.batch.tables
+		again, refused := batch_set(r, handle, 0, c.desc, c.instances, c.colors)
+		testing.expect(t, refused == "" && again == handle)
+		batches_build(r)
+		changed := r.scene.changes.count > 0 || r.scene.shadow_stale_by[.Batches] > 0 || r.scene.batch.revision != revision || r.scene.batch.tables != tables
+		testing.expectf(t, changed == c.changes, "case %d: changed %v", i, changed)
+		testing.expect(t, batch_remove(r, handle))
+	}
+}
+
 @(test)
 meshes_clear_forgets_every_batch_and_says_so :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
@@ -367,7 +406,7 @@ a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^
 	revision := batches_revision(r)
 	info, ok := batch_info(r, 0)
 	testing.expect(t, ok && info.handle == handle && info.object_id == 42 && info.count == 2)
-	batch_set(r, handle, 0, {mesh = mesh, object_id = 42}, instances[:])
+	batch_set(r, handle, 0, {mesh = mesh, object_id = 43}, instances[:])
 	testing.expect(t, batches_revision(r) > revision)
 	testing.expect(t, batch_remove(r, handle))
 	_, ok = batch_info(r, 0)

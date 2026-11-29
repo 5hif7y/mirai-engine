@@ -29,9 +29,11 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 - `foliage_render` (`late`, `end`) publishes 1 batch/cell/layer/prefab-part via `render.batch_set`,
   stored in `Foliage_Resident` (`host, by_world`, freed in `foliage_release`). It rebuilds only on
   generated cell revision, marks, bands, frame, looks, `batches_epoch` or asset change; stable
-  frames publish nothing. Builds go nearest first (`Generated_Cell.near`) within
-  `INSTANCES_A_FRAME`. A layer's mesh is resident (`scene.resident`) from `RESIDENT_ADMIT` times
-  its reach, so a cell is built while its mesh is still faded out there.
+  frames publish nothing, and a cell built again sets only the batches whose content changed
+  (one layer switching to its far form changes no light around the others). Builds go nearest
+  first (`Generated_Cell.near`) within `INSTANCES_A_FRAME`. A layer's mesh is resident
+  (`scene.resident`) from `RESIDENT_ADMIT` times its reach, so a cell is built while its mesh is
+  still faded out there.
 - Instances group in one pass (`placed_group`); `object_id` = entity. `resident_batch_find` and
   `foliage_picked` (`layer_instance`) turn a batch pick into the `pcg.Pcg_Instance` it draws.
 - **Filler budget**: graphics `detail` (`FOLIAGE_DETAIL`) scales distances and keeps the first

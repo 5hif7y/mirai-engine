@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "mirai:asset"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:project"
@@ -422,6 +423,9 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
         }
         library.sources,_=fingerprint(root,compiler,flags[:],sources[:],texts=texts)
         library.tools,_=fingerprint(root,compiler,flags[:],embeds[:])
+        if slice.contains(libraries[which].packages,ENGINE_EMBEDS_SHADERS) {
+            library.tools=base.hash_mix(library.tools,u64(asset.STREAM_VERSION))
+        }
     }
     previous,stamped:=engine_stamp_read(paths.stamp,libraries)
     // Without the declarations nothing compiles against what stands.

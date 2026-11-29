@@ -17,7 +17,7 @@ levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0) -> (maps: [SHADOW
 // eye, placed on a texel of its own: an eye that moves by less than a texel
 // of a level leaves it where it is, or moves it by one whole texel, and by
 // its texels the level holds the same places of the world from any origin
-// the frame draws from. Its depths hold a sphere of its radius around the eye.
+// the frame draws from. Its depths hold the scene, as far as the camera sees.
 @(test)
 the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^testing.T) {
 	toward := Vec3{0.4, 1, 0.3}
@@ -47,7 +47,11 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 			local := Vec3{linalg.dot(c.eye - m.origin, m.right), linalg.dot(c.eye - m.origin, m.up), linalg.dot(c.eye - m.origin, m.forward)}
 			middle := Vec2{0.5 * (m.span.x + m.span.z), 0.5 * (m.span.y + m.span.w)}
 			testing.expectf(t, abs(local.x - middle.x) <= 0.51 * texel && abs(local.y - middle.y) <= 0.51 * texel, "%s, level %d: the eye lies %v from its middle, a texel is %v", c.name, k, local.xy - middle, texel)
-			testing.expectf(t, m.near <= local.z - radius && m.far >= local.z + radius, "%s, level %d: its depths %v to %v hold %v around the eye at %v", c.name, k, m.near, m.far, radius, local.z)
+			for i in 0 ..< 8 {
+				corner := Vec3{4000 if i & 1 != 0 else -4000, 300 if i & 2 != 0 else -50, 4000 if i & 4 != 0 else -4000}
+				z := linalg.dot(corner - m.origin, m.forward)
+				testing.expectf(t, m.near < z && z < m.far, "%s, level %d: its depths %v to %v hold the corner of the scene at %v", c.name, k, m.near, m.far, z)
+			}
 			testing.expectf(t, m.kind == SHADOW_MAP_ORTHOGRAPHIC && m.rect.z == abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= abi.SHADOW_ATLAS && m.rect.y + m.rect.z <= abi.SHADOW_SUN_HEIGHT, "%s, level %d: its square of the atlas %v", c.name, k, m.rect)
 		}
 	}

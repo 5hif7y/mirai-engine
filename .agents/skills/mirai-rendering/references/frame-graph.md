@@ -35,9 +35,9 @@ omit or interleave stages.
    culls the decal list, `decal.vert`/`decal.frag` draw it into the decal targets against the
    final depth, then the `Decal` stage; the resolve applies them (constant `decals`).
 5. **direct.** Sun, local and [extension](views.md#extension-hooks-and-constants) lights (diffuse +
-   GGX): light grid, shadow maps (`shadow cull`, `shadow raster`), `direct_rays` (1/2x2),
-   `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless `light_lists`
-   ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
+   GGX): light grid, shadow maps (`shadow cull`, `shadow lists`, `shadow raster`), `direct_rays`
+   (1/2x2), `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
+   `light_lists` ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
    `direct_lighting`.
 6. **ddgi.** First window view updates [probe volume](gi.md#probe-volume) by priority; still scenes
    update only time-reading Surface programs in turns.

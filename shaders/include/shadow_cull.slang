@@ -102,11 +102,23 @@ bool shadow_unseen_by_view(float3 low, float3 high, float reach) {
     return false;
 }
 
+// Whether a box lies wholly within the square around the eye whose points
+// take the levels of the sun finer than m (sun_level_inner): what it hides
+// lies along the light from it, within that square too, and reads none of m.
+bool shadow_level_inside(Shadow_Map m, float3 low, float3 high) {
+    float inner = sun_level_inner(m);
+    float3 center = 0.5 * (low + high) - frame.camera_position.xyz, half = 0.5 * (high - low);
+    float2 at = abs(float2(dot(center, m.right), dot(center, m.up)));
+    float2 reach = float2(dot(half, abs(m.right)), dot(half, abs(m.up)));
+    return all(at + reach < inner);
+}
+
 // Whether map m draws a box of the world: it reaches into its volume, is
-// wide enough for its texels and, of a level of the sun, casts into the view.
+// wide enough for its texels and, of a level of the sun, casts into the view
+// and onto points that take that level.
 bool shadow_map_draws(Shadow_Map m, float3 low, float3 high) {
     if (!shadow_map_reaches(m, low, high) || shadow_map_unseen(m, low, high)) return false;
-    return !shadow_map_sun(m) || !shadow_unseen_by_view(low, high, SHADOW_WIDE_MAX * shadow_map_texel(m, 0.0));
+    return !shadow_map_sun(m) || !shadow_level_inside(m, low, high) && !shadow_unseen_by_view(low, high, SHADOW_WIDE_MAX * shadow_map_texel(m, 0.0));
 }
 
 // Whether a map leaves out every instance within a box of a batch whose cull

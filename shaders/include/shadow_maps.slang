@@ -125,8 +125,11 @@ bool shadow_map_reaches(Shadow_Map m, float3 low, float3 high) {
 // its taps cover its ellipse, as far along its long axis as it reaches,
 // texels, over the point and the jitter of the view around it
 // (SHADOW_WIDE_COVER points).
-#define SHADOW_WIDE_MAX 48.0
+#define SHADOW_WIDE_MAX 32.0
 #define SHADOW_WIDE_COVER 1.5
+// The part of the depths of a level of the sun its bias is at least: a few of
+// the steps a depth of 32 bits has across them.
+#define SHADOW_DEPTH_STEPS 4.8e-7
 // How far off its surface a point is read, texels, so that it does not hide itself.
 #define SHADOW_NORMAL_OFFSET 1.5
 // The least cosine between a surface and the view the stretch of a point takes.
@@ -190,7 +193,8 @@ bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, fl
     // The depth of a map holds what it draws at the detail of its texel: of
     // one along parallel rays, a couple of them at any depth; of one from a
     // point, the farther the more.
-    t.bias = shadow_map_orthographic(m) ? 2.0 * grow * t.step : 0.001 * t.d + t.step;
+    // Never less than what the depths of the map tell apart.
+    t.bias = shadow_map_orthographic(m) ? max(2.0 * grow * t.step, (m.far - m.near) * SHADOW_DEPTH_STEPS) : 0.001 * t.d + t.step;
     // What lies nearer the light than this is its body, not what it shines past.
     t.skip = m.skip;
     return true;
@@ -234,10 +238,20 @@ Shadow_Map sun_level(uint k) {
 }
 uint sun_levels() { return min(frame.sun_maps.x, uint(SHADOW_SUN_MAPS)); }
 
+// How far from the eye a point lies across the light of the sun, metres: the
+// half width of the least square around the eye, on the axes of the levels,
+// that holds it.
+float sun_across(float3 position) {
+    Shadow_Map first = sun_level(0u);
+    float3 v = position - frame.camera_position.xyz;
+    return max(abs(dot(v, first.right)), abs(dot(v, first.up)));
+}
+
 // The level of the sun a point takes: the finest whose square around the eye
-// holds it, by how far from the eye it lies alone, so that neither a view
-// that turns nor the texel a level is placed on changes it, and a texel
-// spans about as much of the view wherever the point lies.
+// holds it, by how far from the eye it lies across the light alone
+// (sun_across), so that neither a view that turns nor the texel a level is
+// placed on changes it, and what lies wholly within the square of a level
+// shades no point of a coarser one (sun_level_inner).
 // Over the outer SHADOW_LEVEL_BAND of what the level holds the point blends
 // into the next, by blend, and past the last into the light of the sun with
 // nothing in its way; grow: how the texel-based constants of its level grow
@@ -254,7 +268,7 @@ bool sun_pick(float3 position, out Sun_Pick pick) {
     uint count = sun_levels();
     if (count == 0u) return false;
     Shadow_Map first = sun_level(0u);
-    float d = length(position - frame.camera_position.xyz);
+    float d = sun_across(position);
     float held = 0.5 * (first.span.z - first.span.x) * (1.0 - SHADOW_LEVEL_EDGE);
     uint k = uint(clamp(ceil(log2(max(d / held, 1e-9))), 0.0, float(count - 1u)));
     float within = d / (held * float(1u << k));
@@ -263,6 +277,18 @@ bool sun_pick(float3 position, out Sun_Pick pick) {
     pick.grow = max(2.0 * within, 1.0);
     pick.blend = saturate((within - (1.0 - SHADOW_LEVEL_BAND)) / SHADOW_LEVEL_BAND);
     return true;
+}
+
+// The half width of the square around the eye, across the light, within
+// which no point takes level m of the sun or reads a texel of it: the points
+// there take the finer levels, up to where they blend into this one
+// (sun_pick), less how far the taps of a point of this one reach
+// (SHADOW_WIDE_MAX). 0 for the finest level.
+float sun_level_inner(Shadow_Map m) {
+    Shadow_Map first = sun_level(0u);
+    float radius = 0.5 * (m.span.z - m.span.x), finest = 0.5 * (first.span.z - first.span.x);
+    if (radius < 1.5 * finest) return 0.0;
+    return 0.5 * radius * (1.0 - SHADOW_LEVEL_EDGE) * (1.0 - SHADOW_LEVEL_BAND) - SHADOW_WIDE_MAX * shadow_map_texel(m, 0.0);
 }
 
 // The face of the cube around a light a direction from it falls on.

@@ -41,16 +41,14 @@ SHADOW_SPOT_FACE :: abi.SHADOW_SPOT_FACE
 SHADOW_MAP_ORTHOGRAPHIC :: abi.SHADOW_MAP_ORTHOGRAPHIC
 // The half width of the first level of the sun, metres: each level after it
 // is twice as wide, a texel of its map as many times wider, and a point takes
-// the first whose square holds it by how far from the eye it lies (sun_pick
-// of shadow_maps.slang), so that a texel spans about as much of the view
-// wherever its point lies.
+// the first whose square holds it by how far from the eye it lies across the
+// light (sun_pick of shadow_maps.slang). What lies wholly within the square
+// of a level is drawn into none of the coarser ones, whose points lie past it
+// (shadow_level_inside of shadow_cull.slang): a caster is drawn into the
+// level or two around where it stands, not into every one that holds it.
 SHADOW_SUN_FIRST :: f32(4)
-// The radii of its own a level of the sun holds along the light, towards the
-// sun and away from it, from the eye: its points lie within one of them, and
-// a caster nearer the sun than that is drawn flat at the nearest depth, where
-// it hides them as well.
-SHADOW_SUN_NEAR :: f32(2)
-SHADOW_SUN_FAR :: f32(1.25)
+// Metres along the light a level of the sun holds past the scene, each way.
+SHADOW_SUN_MARGIN :: f32(4)
 // The cosine of the half angle of the widest spot that takes one map along
 // its cone instead of the faces of the cube around it.
 SHADOW_SPOT_COS_MIN :: f32(0.5)
@@ -194,10 +192,11 @@ shadow_light_maps :: proc(light: Gpu_Light) -> (maps: [SHADOW_LIGHT_MAPS]Gpu_Sha
 // is the eye placed on a texel of the level, the texels of every level lying
 // on the world, not on the origin the frame draws from (origin): a scene
 // shows the same shadows wherever it lies, and a level that follows the eye
-// holds the same places in its texels. Along the light it holds from
-// SHADOW_SUN_NEAR radii before the eye to SHADOW_SUN_FAR after it, in steps
-// of an eighth of its radius. As many levels as reach as far as the scene
-// from the eye, and the camera.
+// holds the same places in its texels. Along the light every level holds the
+// scene, no farther from the eye than the camera sees: a point of a level
+// lies anywhere along it, and a caster nearer the sun than that is drawn flat
+// at the nearest depth, where it hides them as well. As many levels as reach
+// as far as the scene from the eye, and the camera.
 @(private)
 shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec3, camera_far: f32, scene_low, scene_high: Vec3, has_bounds: bool) -> (levels: int) {
 	axis := -linalg.normalize(toward)
@@ -217,22 +216,26 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 	from := -sr * shift.x - su * shift.y
 	place := Vec3{linalg.dot(eye, sr) + shift.x, linalg.dot(eye, su) + shift.y, linalg.dot(eye, axis)}
 	extent := f32(math.F32_MAX)
+	WIDEST_RADIUS :: SHADOW_SUN_FIRST * f32(u32(1) << (SHADOW_SUN_LEVELS - 1))
+	reach := camera_far if camera_far > 0 else 2 * WIDEST_RADIUS
+	near, far := place.z - reach, place.z + reach
 	if has_bounds {
 		extent = 0
+		low, high := f32(math.F32_MAX), -f32(math.F32_MAX)
 		for i in 0 ..< 8 {
 			corner := Vec3{scene_high.x if i & 1 != 0 else scene_low.x, scene_high.y if i & 2 != 0 else scene_low.y, scene_high.z if i & 4 != 0 else scene_low.z}
 			extent = max(extent, linalg.length(corner - eye))
+			low, high = min(low, linalg.dot(corner, axis)), max(high, linalg.dot(corner, axis))
 		}
+		near, far = max(near, low - SHADOW_SUN_MARGIN), min(far, high + SHADOW_SUN_MARGIN)
 	}
 	if camera_far > 0 {extent = min(extent, camera_far)}
 	for k in 0 ..< min(SHADOW_SUN_LEVELS, len(maps)) {
 		radius := SHADOW_SUN_FIRST * f32(u32(1) << u32(k))
 		texel := 2 * radius / SIDE
 		x, y := math.floor(place.x / texel + 0.5) * texel, math.floor(place.y / texel + 0.5) * texel
-		along := math.floor(place.z / (radius / 8)) * (radius / 8)
-		near := along - SHADOW_SUN_NEAR * radius
 		maps[k] = {
-			origin = from, right = sr, up = su, forward = axis, near = near, far = along + SHADOW_SUN_FAR * radius, skip = near, kind = SHADOW_MAP_ORTHOGRAPHIC,
+			origin = from, right = sr, up = su, forward = axis, near = near, far = far, skip = near, kind = SHADOW_MAP_ORTHOGRAPHIC,
 			span = {x - radius, y - radius, x + radius, y + radius},
 			rect = {u32(k) % (abi.SHADOW_ATLAS / abi.SHADOW_SUN_SIDE) * abi.SHADOW_SUN_SIDE, u32(k) / (abi.SHADOW_ATLAS / abi.SHADOW_SUN_SIDE) * abi.SHADOW_SUN_SIDE, abi.SHADOW_SUN_SIDE, max(u32)},
 		}
@@ -621,6 +624,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	if p.cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, p.cost)}
 	rhi.cmd_dispatch_indirect(cmd, d.state, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
 	// What finds no room in the lists of the raster is left out and counted.
+	rhi.cmd_timestamp(cmd, "shadow lists")
 	lists := Raster_Round_Lists{state = d.state, visible = s.shadow_entries, entries = s.shadow_raster_entries, shadow = &params, maps = d.table}
 	raster_round_record(r, cmd, 0, true, r.stats_buffer, &lists, p.cost)
 	// The depth of the maps drawn: their squares of the atlas cleared, then a

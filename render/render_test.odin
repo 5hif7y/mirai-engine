@@ -897,6 +897,46 @@ render_a_caster_the_camera_cannot_see_shadows_what_it_can :: proc(t: ^testing.T)
 	expect_clean(t, f.device)
 }
 
+// A caster is drawn into the levels of the sun around where it stands across
+// the light, not into every coarser one that holds it: the points of those
+// lie past it. It still shades what lies far from the eye along the light,
+// which takes the level the caster is in.
+@(test)
+render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_light :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// The eye 60 m over the ground, a slab 5 m under it, the sun overhead: the
+	// ground under the slab is 60 m from the eye and next to it across the light.
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {600, 0.2, 600}), tint = {0.8, 0.8, 0.8}},
+		{object_id = 2, mesh = f.cube, transform = trs({1.5, 55, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}},
+	}
+	sun := Sun_Desc{direction = {0.02, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	camera := Camera{position = {0, 60, 0.001}, forward = {0.35, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	pixels := shadow_frame_read(t, r)
+	defer delete(pixels)
+	// Along the light from the slab, and beside it.
+	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
+	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
+	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
+	_, rows := shadow_stats(t, r)
+	levels := int(r.main.targets.shadow_atlas.levels)
+	with_slab := 0
+	for row, k in rows[:levels] {
+		testing.expectf(t, row.instances >= 1 && row.instances <= 2, "level %d draws %d instances of the floor and the slab", k, row.instances)
+		if row.instances == 2 {with_slab += 1}
+	}
+	testing.expectf(t, levels >= 7 && with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
+	expect_clean(t, f.device)
+}
+
 // A list of the cull of the maps without room for a view leaves casters out
 // of the frame that finds it short, counted, and grows: the frames after give
 // what lists with room give.
@@ -3972,8 +4012,12 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	defer {free(centre); free(centre_next); free(far); free(jumped)}
 	testing.expect_value(t, at_centre, Vec3{})
 	testing.expect_value(t, at_far, Vec3{15360, 0, -12288})
+	// The texels of the maps of the sun lie on the world: a scene elsewhere meets
+	// them at another phase, and a pixel at the border of a shadow differs by a
+	// tap of its filter (BORDER), no more.
+	BORDER :: 0.12
 	mean, most := difference(centre, far)
-	testing.expectf(t, mean < 0.002 && most < 0.05, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
+	testing.expectf(t, mean < 0.002 && most < BORDER, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
 	still, still_most := difference(centre, centre_next)
 	mean, most = difference(far, jumped)
 	testing.expectf(t, mean <= still * 1.5 + 1e-4 && most <= still_most * 1.5 + 1e-3, "the frame after a jump goes on from the one before as any other: mean %v, most %v; without a jump %v, %v", mean, most, still, still_most)
@@ -3983,7 +4027,7 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	defer {free(away); free(away_next)}
 	testing.expect_value(t, at_away, Vec3{})
 	mean, most = difference(centre, away)
-	testing.expectf(t, mean < 0.002 && most < 0.05, "a view 15 km from the origin is the one at it: mean %v, most %v", mean, most)
+	testing.expectf(t, mean < 0.002 && most < BORDER, "a view 15 km from the origin is the one at it: mean %v, most %v", mean, most)
 }
 
 // A highlight narrower than a pixel, jittered over the frames: the resolve

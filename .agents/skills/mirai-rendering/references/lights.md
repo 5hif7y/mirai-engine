@@ -198,13 +198,14 @@ frame before but the tiles of the lights.
   again every frame from the camera and the sun alone, so a view that turns, an eye that jumps
   and a sun that turns cost what a still one costs and show nothing of the frame before. A
   level does not turn with the view and moves by whole texels of its own, which lie on the
-  world (not on the origin). Along the light it holds `SHADOW_SUN_NEAR` radii before the eye to
-  `SHADOW_SUN_FAR` after it; a caster nearer the sun is drawn flat at its nearest depth.
+  world (not on the origin). Along the light every level holds the scene as far as the camera
+  sees; a caster nearer the sun is drawn flat at its nearest depth.
 - **Picking (`sun_pick`):** a point takes the finest level whose square holds it by its distance
-  from the eye alone, blends into the next over the outer `SHADOW_LEVEL_BAND` of what the level
-  holds, and its texel-based constants grow from 1 to 2 over the level (`Sun_Pick.grow`) so the
-  levels meet without a line. Past the last level the sun reaches a point whole, which the
-  outer band of that level blends into: nothing stands in for the sun's shadow there.
+  from the eye across the light alone (`sun_across`), blends into the next over the outer
+  `SHADOW_LEVEL_BAND` of what the level holds, and its texel-based constants grow from 1 to 2 over
+  the level (`Sun_Pick.grow`) so the levels meet without a line. Past the last level the sun reaches
+  a point whole, which the outer band of that level blends into: nothing stands in for the sun's
+  shadow there.
 - **Tiles of the lights (`shadow_light_tiles`):** a light whose sphere covers
   `SHADOW_LIGHT_SHARE` of the view (and keeps `SHADOW_LIGHT_KEEP`), up to `SHADOW_LIGHTS` of
   them, the most first, takes a tile for each face of the cube around it that it lights through
@@ -229,7 +230,9 @@ frame before but the tiles of the lights.
   into the squares of the atlas (`shadow_atlas_clip`). A map draws a caster that reaches its
   volume, is wider than `SHADOW_CASTER_TEXELS` of its texels (`shadow_map_unseen`,
   `batch_widest`), at the detail of its texel (`shadow_map_detail`) and, of a level of the sun,
-  casts into the frustum of the view (`shadow_unseen_by_view`). Never the depth pyramid of the
+  casts into the frustum of the view (`shadow_unseen_by_view`) and stands past the square whose
+  points take the finer levels (`shadow_level_inside`, `sun_level_inner`): a caster is drawn
+  into the level or two around it, not into every coarser one. Never the depth pyramid of the
   camera: a caster behind the eye or behind a hill still casts forward. A list that overflows
   drops casters that frame, counted, and grows.
 - **Reading (`shadow_map_point`, `shadow_map_taps`, `shadow_map_seen`):** `SHADOW_TAPS` taps on
@@ -242,7 +245,8 @@ frame before but the tiles of the lights.
   (`Surface_Source.Shadow_Atlas`, `pass_shadow_data`).
 - **Counts (`Shadow_Stats`, `Shadow_Map_Stats`, `shadow_maps` of `engine.status`):** maps drawn,
   instances, clusters, triangles and those narrower than a texel by `Draw_Kind`, for the frame
-  and for each level and each light with tiles; `shadow cull` and `shadow raster` are its GPU
+  and for each level and each light with tiles; `shadow cull` (by batch, instance and cluster),
+  `shadow lists` (the vertices placed and the triangles kept) and `shadow raster` are its GPU
   passes.
 - **Reference & limits:** `render/reference_test.odin` replaces `Direct` with unbiased
   stochastic rays. `Scene_State.occluders` / `Gpu_Frame.moved` mark `occluder_changed` on
@@ -276,6 +280,7 @@ mirai test render render_sun_shadow_is_ray_traced render_many_lights_match_their
   `render_a_moving_view_draws_as_much_of_the_sun_as_a_still_one`,
   `render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_changed`,
   `render_a_caster_the_camera_cannot_see_shadows_what_it_can`,
+  `render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_light`,
   `render_a_list_of_the_maps_without_room_grows_and_gives_what_one_with_room_gives`,
   `render_shadow_maps_follow_what_moves_in_its_frame`,
   `render_shadow_maps_follow_a_pose_in_its_frame`,

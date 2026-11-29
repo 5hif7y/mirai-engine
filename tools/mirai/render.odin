@@ -60,8 +60,7 @@ RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_IN
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
 RENDER_SAVED_VERSION :: 2     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
-// Frame caps of --fast: fewer warmup, profile and capture frames per view for quick checks.
-RENDER_FAST_WARMUP :: 90
+// Frame caps of --fast: fewer profile and capture frames per view for quick checks.
 RENDER_FAST_FRAMES :: 60
 RENDER_FAST_INTERVAL :: 30
 RENDER_FAST_CAPTURES :: 2
@@ -442,12 +441,15 @@ render_options_parse :: proc(args:[]string) -> (o:Render_Options,problem:string)
     return o,""
 }
 
-// Caps the frame counts of plan for --fast so every view runs in fewer frames
-// while keeping its own saved-base keys (render_base_key).
+// Caps the profile and capture frames of plan for --fast so every view runs
+// in fewer frames while keeping its own saved-base keys (render_base_key).
+// The frames before the first capture stay those of plan (warmup+frames):
+// fewer leave the histories and the GI gathering, and base and checkout
+// would differ by that alone.
 render_plan_fast :: proc(plan:Render_Plan) -> Render_Plan {
     fast:=plan
-    fast.warmup=min(fast.warmup,RENDER_FAST_WARMUP)
     fast.frames=min(fast.frames,RENDER_FAST_FRAMES)
+    fast.warmup=plan.warmup+plan.frames-fast.frames
     fast.interval=min(fast.interval,RENDER_FAST_INTERVAL)
     fast.captures=min(fast.captures,RENDER_FAST_CAPTURES)
     return fast

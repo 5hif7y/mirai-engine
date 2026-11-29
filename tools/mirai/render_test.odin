@@ -175,7 +175,8 @@ render_options_parse_reads_the_flags_and_refuses_what_cannot_go_together :: proc
     }
     full:=Render_Plan{sizes={{1440,900}},warmup=600,frames=180,interval=60,captures=3}
     fast:=render_plan_fast(full)
-    testing.expect(t,fast.warmup==RENDER_FAST_WARMUP && fast.frames==RENDER_FAST_FRAMES && fast.interval==RENDER_FAST_INTERVAL && fast.captures==RENDER_FAST_CAPTURES)
+    testing.expect(t,fast.frames==RENDER_FAST_FRAMES && fast.interval==RENDER_FAST_INTERVAL && fast.captures==RENDER_FAST_CAPTURES)
+    testing.expect_value(t,fast.warmup+fast.frames,full.warmup+full.frames)
     small:=Render_Plan{sizes={{1440,900}},warmup=20,frames=10,interval=5,captures=2}
     testing.expect_value(t,render_plan_fast(small).warmup,20)
     testing.expect_value(t,render_plan_fast(small).frames,10)

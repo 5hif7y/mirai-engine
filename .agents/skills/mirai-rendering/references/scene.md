@@ -125,8 +125,9 @@ G-buffer and rays with scene instances.
   material classes or meshes change (`built = false`); the group table grows by half.
 - **Filled by the GPU.** `batch_reserve(r, handle, world, desc, capacity, low, high)` takes room
   for `capacity` instances and a count word before them (`pool_take`: no CPU writes, no upload;
-  the same room again only takes the new box/desc). Each view zeroes the counts of those drawn
-  (`Batch_State.counts`) and runs the `Instances` stage before its cull; `pass_batch_target`
+  the same room again only takes the new box/desc; the same room, box and desc change nothing).
+  Each view zeroes the counts of those drawn (`Batch_State.counts`) and runs the `Instances`
+  stage before its cull; `pass_batch_target`
   binds the pool to write and gives `first`, `count`, `capacity` and `anchor`, and the cull reads
   `batch_count` (the count, up to the room; row `world_inv[2].z` = first word). No flags: rays,
   maps and `batch_ray` never meet them. Nested views draw what the main view wrote.

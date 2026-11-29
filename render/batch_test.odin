@@ -156,6 +156,11 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	testing.expect(t, len(b.traced) == 0 && len(b.hw) == 0 && batch_row_word(b.rows[0], 11) == 0, "no ray meets it")
 	_, met := batch_ray(r, 7, {1000, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, !met, "the picker does not know its instances")
+	// Reserved again as it is, it changes nothing.
+	revision, tables := b.revision, b.tables
+	_, again := batch_reserve(r, handle, 7, {mesh = mesh, tint = 1}, 100, {990, 0, -10}, {1010, 2, 10})
+	batches_build(r)
+	testing.expect(t, again == "" && b.revision == revision && b.tables == tables, "the same room, box and description change nothing")
 	// Other room takes other words and gives the old back; a CPU batch in its place has no count.
 	old := record.words
 	_, grown := batch_reserve(r, handle, 7, {mesh = mesh}, 200, 0, 1)

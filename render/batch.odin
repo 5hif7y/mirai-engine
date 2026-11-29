@@ -513,7 +513,7 @@ batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Ba
 // in its Instances stage (pass_batch_target), none when nothing writes them,
 // at most capacity; no ray nor shadow map meets them. A load transaction
 // when the room changes: one of the same capacity changes only its box and
-// description, without memory. On an error, which says what is wrong and how
+// description, without memory, and with those as they are, nothing. On an error, which says what is wrong and how
 // to fix it, nothing changes.
 batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, capacity: u32, low, high: Vec3) -> (Batch_Handle, string) {
 	s := &r.scene
@@ -535,6 +535,12 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 		return handle, "batch_reserve: the box is not finite, or its low corner is above its high one; give the box of the world its instances stay in"
 	}
 	kept := index >= 0 && b.records[index].filled && b.records[index].count == capacity
+	// One that holds that room, box and description already changes nothing.
+	if kept {
+		record := &b.records[index]
+		anchor := origin_snap(low * 0.5 + high * 0.5)
+		if !record.gone && record.world == world && record.desc == desc && record.anchor == anchor && record.bounds_min == origin_point(low, anchor) && record.bounds_max == origin_point(high, anchor) {return handle, ""}
+	}
 	if !kept && !pool_room(r, .Index, int(capacity) * BATCH_WORDS + 1) {
 		s.refused.batches += 1
 		return handle, fmt.tprintf("batch_reserve: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); give less room", capacity)

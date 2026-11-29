@@ -192,7 +192,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `quiet` pipeline without recording). Mesh decals report it; projected decals, particles, sky,
   and UI do not.
 - **Hysteresis & budget:** Promotions apply immediately; demotions wait `TEXTURE_FEEDBACK_FRAMES`
-  at `TEXTURE_KEEP_LEVELS` coarser (`RESIDENT_KEEP`), bounded by `texture_max_size` and
+  at `TEXTURE_KEEP_LEVELS` (1.25 times) coarser, bounded by `texture_max_size` and
   `TEXTURE_TAIL`. Unseen textures keep levels until pool pressure evicts them first, then
   farthest sampled ones (`texture_targets`, `textures_reduced`, `textures_pending`).
 - **Streaming transaction:** `textures_update` runs between frames when feedback/pool/textures

@@ -13,8 +13,10 @@ import mm "mirai:std/math"
 // of every connection) and each entity with a Streaming_Source are sources,
 // each also where its motion takes it in SOURCE_PREFETCH seconds (the view,
 // where it went since the frame before, unless it jumped: View.cut). What
-// comes within reach of a source is resident, and goes once every source is
-// RESIDENT_KEEP times its reach away; past a budget, the nearest stay.
+// comes within RESIDENT_ADMIT times the reach of a source is resident, so it
+// is built while what shows it is still faded out, and goes once every
+// source is RESIDENT_KEEP times its reach away; past a budget, the nearest
+// stay.
 //
 // The simulation does not read those: what decides by distance (minds,
 // avoidance, the order of the navmesh builds) reads Simulation_Sources, the
@@ -24,7 +26,8 @@ import mm "mirai:std/math"
 SOURCES_MAX :: 64
 SOURCE_PREFETCH :: 1 // s
 SOURCE_MOVE :: f32(0.25) // m a source moves before the residencies look again
-RESIDENT_KEEP :: f32(1.25) // what is resident goes once every source is this many times its reach away: one at the border does not come and go
+RESIDENT_ADMIT :: f32(1.3) // what comes this many times its reach from a source is resident: what takes 0.5 s to build is there before a source at 18 m/s reaches it with a reach of 30 m
+RESIDENT_KEEP :: f32(1.5)  // what is resident goes once every source is this many times its reach away: one at the border does not come and go
 
 @(component,description="An entity around which sections, terrain chunks and foliage stay loaded and the agents decide as near: a camera, the place a teleport goes to. The view and the bodies the players drive are sources already.")
 Streaming_Source :: struct {
@@ -176,7 +179,7 @@ box_near :: proc "contextless" (near:^Sources_Near,low,high:[3]f32) -> f32 {
 }
 
 // Whether something that was resident, or not, is at near (box_near).
-resident :: #force_inline proc "contextless" (near:f32,was:bool) -> bool {return near<=1 || was && near<=RESIDENT_KEEP}
+resident :: #force_inline proc "contextless" (near:f32,was:bool) -> bool {return near<=RESIDENT_ADMIT || was && near<=RESIDENT_KEEP}
 
 box_distance :: #force_inline proc "contextless" (low,high,p:[3]f32) -> f32 {
     outside:=[3]f32{max(low.x-p.x,0,p.x-high.x),max(low.y-p.y,0,p.y-high.y),max(low.z-p.z,0,p.z-high.z)}

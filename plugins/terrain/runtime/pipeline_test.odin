@@ -430,8 +430,9 @@ letting_go_of_an_excavated_zone_and_reading_it_again_keeps_its_edits :: proc(t:^
         // A snapshot of the World copies what is in memory.
         snapshot:Terrain_Data;defer terrain_data_free(&snapshot)
         testing.expect(t,terrain_data_copy(&snapshot,&w.data))
-        // The viewer leaves: the zone lets go of its chunks and pages.
-        far:=[3]f32{100,0,100}
+        // The viewer leaves: the zone lets go of its chunks and pages, which
+        // are past RESIDENT_KEEP times the reach of every chunk it reads them for.
+        far:=[3]f32{120,0,120}
         source_place(&w,far)
         // What it showed stays until the nodes that replace it are built; what only shows is taken once its job ended.
         pipeline_built(&w,&resident,&app,settings)

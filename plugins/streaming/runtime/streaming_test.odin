@@ -35,8 +35,9 @@ Streaming_World :: struct {
 Crossing_Test_Body :: struct {}
 
 // A source that comes near turns a section on, one at mid distance loads it
-// off, and one that goes away turns it off or drops it only once it is
-// scene.RESIDENT_KEEP times as far.
+// off, each from scene.RESIDENT_ADMIT times its distance on, and one that
+// goes away turns it off or drops it only once it is scene.RESIDENT_KEEP
+// times as far.
 @(test)
 a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     w:Streaming_World
@@ -62,19 +63,19 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
         return state
     }
     testing.expect_value(t,want(&w,100,&settings,&seen,&sources),scene.Section_State.Unloaded)
-    testing.expect_value(t,want(&w,50,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,25,&settings,&seen,&sources),scene.Section_State.Active)
-    testing.expect_value(t,want(&w,33,&settings,&seen,&sources),scene.Section_State.Active)
-    testing.expect_value(t,want(&w,40,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,62,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,75,&settings,&seen,&sources),scene.Section_State.Unloaded)
+    testing.expect_value(t,want(&w,70,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,35,&settings,&seen,&sources),scene.Section_State.Active)
+    testing.expect_value(t,want(&w,38,&settings,&seen,&sources),scene.Section_State.Active)
+    testing.expect_value(t,want(&w,45,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,80,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     // A section with a distance of its own loads at it, and turns on at the same share of it.
     testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     core.edit(&w.references,e).distance=100
     testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Loaded)
     testing.expect_value(t,want(&w,45,&settings,&seen,&sources),scene.Section_State.Active)
     core.edit(&w.references,e).distance=0
-    testing.expect_value(t,want(&w,75,&settings,&seen,&sources),scene.Section_State.Unloaded)
+    testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     // Once it looked, nothing is looked at again until a source or a section moves.
     streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
     clear(&w.requests.queue.items)

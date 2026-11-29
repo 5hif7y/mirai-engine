@@ -571,6 +571,7 @@ start_run :: proc(s:^Session) {
 // editor ends.
 advance :: proc(s:^Session) -> bool {
     app:=s.app
+    context.allocator=app.allocator
     if api_idle(s) {return !s.quit}
     // Behind other windows, out of Play and without an agent driving it, the editor runs slow:
     // the transfers of its session go on in their own thread (collab_project.odin).

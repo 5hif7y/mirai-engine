@@ -159,6 +159,10 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
     }
     testing.expect_value(t,frame.drawn.small_triangles.grass,7)
     testing.expect_value(t,frame.drawn.shadow.small_triangles.terrain,3)
+    // A frame that allocated says so, and the summary counts it.
+    c.frames[1].allocations,c.frames[1].allocated_bytes=2,96
+    testing.expect_value(t,profile_frame_out(&c,1,2,0).allocations,Api_Allocations{2,96})
+    testing.expect_value(t,profile_summary(&c,4).allocating_frames,1)
 }
 
 @(test)

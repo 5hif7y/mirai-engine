@@ -110,6 +110,7 @@ Api_Status :: struct {
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
     commands:rhi.Pass_Commands `mirai:"label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
     pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
+    allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
     transient:Api_Transient `mirai:"label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
     probes_traced:int `mirai:"label=Two frames ago"`,
     probe_rays_traced:int `mirai:"label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
@@ -141,6 +142,8 @@ Api_Status :: struct {
 }
 
 Api_Gpu_Memory :: struct {used_mb,budget_mb:f32}
+
+Api_Allocations :: struct {count,bytes:u64}
 
 Api_Transient :: struct {
     bytes:u64 `mirai:"label=Taken from the ring of the frame"`,
@@ -584,6 +587,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
     r.fps=s.app.stats.fps
     r.undo,r.redo=status_value.undo,status_value.redo
     r.ticks_dropped,r.extras_dropped=app.stats.ticks_dropped,app.extras.dropped
+    r.allocations={app.stats.allocations,app.stats.allocated_bytes}
     a:=api_of(s)
     functions_fill(s,st,r)
     r.cpu={

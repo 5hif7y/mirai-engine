@@ -8,6 +8,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import audio "mirai:audio"
 import "mirai:core"
@@ -209,6 +210,7 @@ Frame_Script :: struct {
 // The player's frame, with the phases of the game loop it runs. False once
 // the application was asked to end.
 app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool {
+    context.allocator=app.allocator
     if !app_frame_begin(app) {
         profile_frame_close(app)
         return false
@@ -224,6 +226,7 @@ app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool 
 
 // Events of the platform and what follows the window. False once the application was asked to end.
 app_frame_begin :: proc(app:^App) -> bool {
+    app.counted={sync.atomic_load(&app.counter.count),sync.atomic_load(&app.counter.bytes)}
     profile_frame_open(app)
     started:=time.tick_now()
     app.stats.platform_ms=0
@@ -552,6 +555,8 @@ app_frame_end :: proc(app:^App) {
     platform.frame_end(app.platform,drawn || app.renderer==nil,images)
     base.profile_end(zone)
     app.stats.frame_ms=app.stats.platform_ms+app.stats.watch_ms+app.stats.game_ms+app.stats.editor_ms+f32(time.duration_milliseconds(time.tick_since(started)))
+    app.stats.allocations=sync.atomic_load(&app.counter.count)-app.counted[0]
+    app.stats.allocated_bytes=sync.atomic_load(&app.counter.bytes)-app.counted[1]
     profile_frame_end(app,drawn)
 }
 

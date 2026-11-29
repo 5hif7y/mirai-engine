@@ -51,6 +51,7 @@ Profile_Frame :: struct {
     memory:Profile_Memory, // of a recording with memory
     counted:bool,          // counts came back with its passes
     counts:render.Frame_Counts,
+    allocations,allocated_bytes:u64, // App_Stats of the frame
 }
 
 // The memory at the end of a frame, in bytes. world: what the tables and
@@ -251,7 +252,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     }
     if opened && p.late==0 && p.frame_count<len(p.frames) {
         frame:=&p.frames[p.frame_count]
-        frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample}
+        frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes}
         if app.device!=nil {
             frame.device_first,frame.device_end=p.device_first,rhi.frame_number(app.device)
             shown:=rhi.present_stats(app.device)

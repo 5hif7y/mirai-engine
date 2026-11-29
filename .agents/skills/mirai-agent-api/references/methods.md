@@ -34,7 +34,9 @@ Protocol and errors: [api.md](api.md).
     spans under a pixel each way: detail past what the view shows, exact, from the raster's own
     test. `pipelines_compiled` since the frame before is 0 when stable; `transient` is what the last
     frame took of its upload ring. Particles do not pass through the cull: the `particles` counter
-    and the commands of their passes give them.
+    and the commands of their passes give them. `allocations` is what the allocator of the
+    application gave in the last frame (count and bytes, the temporary allocator aside): 0 in a
+    stable frame.
 - `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: simulates device loss on next submission so the editor restarts
@@ -184,7 +186,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `profile.frames`: each frame lists every GPU pass as it ran (their `ms` sum to `gpu_ms`) with its
   `commands`, their sum, and `drawn`, what the GPU counted of that same frame (`tested` and
   `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
-  the `shadow` clusters, triangles and small ones).
+  the `shadow` clusters, triangles and small ones) and its `allocations`; `profile.summary`
+  `allocating_frames` counts the frames that allocated.
 - CLI benchmarks:
   - `mirai bench compare [project] --base main [--scene S] [--camera x,y,z,tx,ty,tz]`: builds head
     and base alike, acquires `measure.lock`, alternates `--pairs` captures and prints a Markdown

@@ -168,8 +168,17 @@ Translucent :: struct {
 // they reach. With each, the box in which what a ray may meet changed (low,
 // then high; low above high: none, only lights changed there): what the
 // probes keep of the rays that cross it is traced again, and of the hits a
-// sphere without a box holds, lit again (probe_changes_list).
+// sphere without a box holds, lit again (probe_changes_list). Past
+// LIGHT_CHANGES_MAX places a change joins the place of its kind (with a box
+// or without) whose sphere it grows least: the sphere around both, the box
+// around both; with none of its kind, the two places of the other kind that
+// grow least join and it takes the one freed. A joined place traces and
+// lights again all that its parts did, and only probes near them wake.
 LIGHT_CHANGES_MAX :: 64
+// Metres of radius past which a joined place is everywhere: the probe volume
+// of the default settings (16 probes 1 m apart, 6 cascades) is 512 m across,
+// so a place that wide wakes every probe and its box meets every ray.
+LIGHT_CHANGE_WIDEST :: f32(256)
 Light_Changes :: struct {
 	spheres: [LIGHT_CHANGES_MAX]Vec4,
 	boxes:   [LIGHT_CHANGES_MAX][2]Vec4,
@@ -329,26 +338,66 @@ scene_changed :: proc(s: ^Scene_State) {s.changes.all, s.changes.seen = true, tr
 // them): what rays meet is where it was.
 scene_relit :: proc(s: ^Scene_State) {s.changes.all = true}
 
-// The lights changed within `radius` of `center`; past the capacity, everywhere.
+// The lights changed within `radius` of `center`.
 scene_changed_near :: proc(s: ^Scene_State, center: Vec3, radius: f32) {
 	if s.changes.all {return}
-	if s.changes.count == LIGHT_CHANGES_MAX {s.changes.all = true; return}
-	s.changes.spheres[s.changes.count] = {center.x, center.y, center.z, radius}
-	s.changes.boxes[s.changes.count] = LIGHT_CHANGE_NO_BOX
-	s.changes.count += 1
+	light_changes_add(&s.changes, {center.x, center.y, center.z, radius}, LIGHT_CHANGE_NO_BOX)
 }
 
 // What a ray may meet changed in the box low to high, and the light with it
-// as far as `reach` around the box; past the capacity, everywhere. A box is
-// listed also once the lights changed everywhere.
+// as far as `reach` around the box. A box is listed also once the lights
+// changed everywhere.
 scene_changed_seen :: proc(s: ^Scene_State, low, high: Vec3, reach: f32) {
-	c := &s.changes
-	if c.all && c.seen {return}
-	if c.count == LIGHT_CHANGES_MAX {c.all, c.seen = true, true; return}
+	if s.changes.all && s.changes.seen {return}
 	center := (low + high) * 0.5
-	c.spheres[c.count] = {center.x, center.y, center.z, linalg.length(high - low) * 0.5 + reach}
-	c.boxes[c.count] = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
-	c.count += 1
+	light_changes_add(&s.changes, {center.x, center.y, center.z, linalg.length(high - low) * 0.5 + reach}, {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}})
+}
+
+@(private = "file")
+light_changes_add :: proc(c: ^Light_Changes, sphere: Vec4, box: [2]Vec4) {
+	boxed :: proc(box: [2]Vec4) -> bool {return box[0].x <= box[1].x && box[0].y <= box[1].y && box[0].z <= box[1].z}
+	if c.count < LIGHT_CHANGES_MAX {
+		c.spheres[c.count], c.boxes[c.count] = sphere, box
+		c.count += 1
+		return
+	}
+	at, other, growth := -1, -1, max(f32)
+	for i in 0 ..< c.count {
+		if boxed(c.boxes[i]) != boxed(box) {continue}
+		if grown := spheres_around(c.spheres[i], sphere).w - c.spheres[i].w; grown < growth {at, growth = i, grown}
+	}
+	sphere, box := sphere, box
+	if at < 0 {
+		for i in 0 ..< c.count {
+			for j in i + 1 ..< c.count {
+				if boxed(c.boxes[i]) != boxed(c.boxes[j]) {continue}
+				if grown := spheres_around(c.spheres[i], c.spheres[j]).w - max(c.spheres[i].w, c.spheres[j].w); grown < growth {at, other, growth = i, j, grown}
+			}
+		}
+		if other < 0 {c.all, c.seen = true, true; return}
+		sphere, box, c.spheres[other], c.boxes[other] = c.spheres[other], c.boxes[other], sphere, box
+	}
+	// Past the widest, or not finite, it is everywhere; with a box among the
+	// joined (always so when the other kind made room), what rays meet too.
+	joined := spheres_around(c.spheres[at], sphere)
+	if !(joined.w <= LIGHT_CHANGE_WIDEST) {
+		c.all = true
+		c.seen ||= boxed(box) || other >= 0
+		return
+	}
+	c.spheres[at] = joined
+	if boxed(box) {c.boxes[at] = {linalg.min(c.boxes[at][0], box[0]), linalg.max(c.boxes[at][1], box[1])}}
+}
+
+// The smallest sphere (center, radius) around spheres a and b.
+@(private = "file")
+spheres_around :: proc(a, b: Vec4) -> Vec4 {
+	apart := linalg.length(b.xyz - a.xyz)
+	if apart + b.w <= a.w {return a}
+	if apart + a.w <= b.w {return b}
+	radius := (apart + a.w + b.w) * 0.5
+	center := a.xyz + (b.xyz - a.xyz) * ((radius - a.w) / apart)
+	return {center.x, center.y, center.z, radius}
 }
 
 scene_changed_box :: proc(s: ^Scene_State, low, high: Vec3) {scene_changed_seen(s, low, high, 0)}
@@ -883,7 +932,7 @@ material_range_add :: proc(s: ^Scene_State, row: u32) {
 // The light changed around what shows rows that changed what it sees, as
 // around an instance scene_tint gives another color: each instance that
 // shows one in a slot or a layer, and each rectangle of light that shows its
-// emission. Past LIGHT_CHANGES_MAX places it changed everywhere.
+// emission.
 @(private = "file")
 materials_lit :: proc(s: ^Scene_State, rows: []u32) {
 	shows :: proc "contextless" (rows: []u32, row: u32) -> bool {

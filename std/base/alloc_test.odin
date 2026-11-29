@@ -313,6 +313,25 @@ exhausted :: proc(data:rawptr,mode:mem.Allocator_Mode,size,alignment:int,old_mem
     return nil,.Out_Of_Memory
 }
 
+// A dynamic arena whose list of unused blocks can no longer grow gives its
+// blocks back when destroyed.
+@(test)
+dynamic_arena_without_memory_for_its_lists_gives_its_blocks_back :: proc(t:^testing.T) {
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    for blocks in 1..=3 {
+        a:mem.Dynamic_Arena
+        mem.dynamic_arena_init(&a,mem.tracking_allocator(&track),mem.tracking_allocator(&track),block_size=64,out_band_size=64)
+        allocator:=dynamic_arena_allocator(&a)
+        for _ in 0..<blocks {_,_=mem.alloc_bytes(48,allocator=allocator)}
+        _,_=mem.alloc_bytes(256,allocator=allocator)
+        a.unused_blocks.allocator={exhausted,nil}
+        dynamic_arena_destroy(&a)
+        testing.expectf(t,len(track.allocation_map)==0,"%d blocks: %d allocations held",blocks,len(track.allocation_map))
+    }
+}
+
 @(test)
 dynamic_arena_without_memory_keeps_refusing :: proc(t:^testing.T) {
     a:mem.Dynamic_Arena

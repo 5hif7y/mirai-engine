@@ -1225,14 +1225,17 @@ reingest :: proc(l:^Library_State,top:string,entry:^asset.Project_Package,p:^ass
     started:=time.tick_now()
     model:=prefab && plugins_world(l)!=nil
     changed:=importer.Changed.Discard if l.options.changed==.Discard else .Keep
+    // The import runs in the memory of the caller, as mirai import does: what
+    // it lets go goes back. The scratch of the package is an arena, which
+    // would keep all a whole source ever took until the package ends.
     written,error:=library_ingest(
         l,source,entry.manifest,nil,documents if model && !objects_only else "",entry.written[:],changed,
-        context.temp_allocator,exact=objects_only)
+        context.allocator,exact=objects_only)
+    defer importer.report_destroy(&written)
     if error.code!=.None {
         report_line(&report.failures,"package %s: %s",p.name,error.message)
         return
     }
-    defer importer.report_destroy(&written)
     report.ingested+=1
     for warning in written.warnings {report_line(&report.warnings,"package %s: %s",p.name,warning)}
     importer.documents_tally_add(&report.documents,written.documents)

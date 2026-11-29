@@ -10,7 +10,8 @@
 `app_create(App_Desc)` initializes in order only what is requested: platform (SDL3), `std/jobs`
 (`threads = jobs.THREADS_AUTO`), GPU device + renderer, mixer (`audio`: `None`/`Device`/
 `Memory`), assets, and project `Shared`. Modes: window, GPU-only offscreen, or no-GPU (tests,
-servers).
+servers). On failure it returns the `App_Error` and its cause (temporary allocator), which
+`mirai edit`/`play` print to stderr and `mirai session start` shows from the session log.
 
 - **Config:** `fixed_dt > 0` runs unpaced deterministic frames; `max_ticks_per_frame` (0 -> 8);
   `core.Simulation_Settings.tick_rate` is captured per created world; `root`, `engine_root`
@@ -43,10 +44,10 @@ servers).
   ([project](../../mirai-projects/references/projects.md#the-project-package)).
 
 ```odin
-app, err := host.app_create({
+app, err, cause := host.app_create({
     info = &info, fixed_dt = 1.0 / 60.0, root = project_dir,
 })
-assert(err == .None)
+assert(err == .None, cause)
 defer host.app_destroy(app)
 world := host.app_world_create(app)
 defer host.app_world_free(app, world)

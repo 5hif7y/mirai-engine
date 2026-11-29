@@ -77,7 +77,7 @@ Font_Key :: struct {
 }
 
 @(private)
-app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
+app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     p:=app.platform
     source:=platform.surface_source(p)
     app.density=platform.input_frame(p).window.density
@@ -111,19 +111,18 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
         surface=surface,
     })
     if device==nil {
-        log.errorf("GPU device: %s",device_error)
-        return .Device_Failed
+        return .Device_Failed,fmt.tprintf("GPU device: %s",device_error)
     }
     app.device=device
     renderer,allocation_error:=new(render.Renderer,app.allocator)
-    if allocation_error!=nil {return .Out_Of_Memory}
+    if allocation_error!=nil {return .Out_Of_Memory,"out of memory for the renderer"}
     app.renderer=renderer
     generation:render.Shader_Assets
     shaders,opened:=app_shaders_open(app,desc,&generation)
     if !opened {
         app.renderer=nil
         free(renderer,app.allocator)
-        return .Out_Of_Memory
+        return .Out_Of_Memory,"out of memory for the shaders"
     }
     wait:=Pipelines_Wait{app=app,started=platform.clock_ns(),chrome=desc.window_desc.chrome,cancel=desc.on_pipelines_cancel,cancel_user=desc.on_pipelines_cancel_user}
     initialized:=render.renderer_init(renderer,{
@@ -141,12 +140,11 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
     })
     pipelines_wait_end(&wait)
     if !initialized {
-        log.errorf("renderer: %s",renderer.error)
-        return .Renderer_Failed
+        return .Renderer_Failed,fmt.tprintf("renderer: %s",renderer.error)
     }
     render.renderer_resize(renderer,u32(app.drawable.x),u32(app.drawable.y),app.density,app.pixel_density)
     app.camera=CAMERA_DEFAULT
-    return .None
+    return .None,""
 }
 
 @(private)

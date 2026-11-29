@@ -1,6 +1,7 @@
 package host
 
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import "core:mem"
 import "core:mem/virtual"
@@ -256,16 +257,17 @@ World_Slot :: struct {
     generation:u32,
 }
 
-app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error) {
+// cause: what failed and why, in the temporary allocator; empty with no error.
+app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
     allocator:=desc.allocator.procedure!=nil?desc.allocator:context.allocator
     allocation_error:runtime.Allocator_Error
-    if app,allocation_error=new(App,allocator);allocation_error!=nil {return nil,.Out_Of_Memory}
+    if app,allocation_error=new(App,allocator);allocation_error!=nil {return nil,.Out_Of_Memory,"out of memory"}
     app.allocator=allocator
     app.info=desc.info
     if app.info!=nil {
         if app.step_ns,allocation_error=make([]u64,len(app.info.steps),allocator);allocation_error!=nil {
             app_destroy(app)
-            return nil,.Out_Of_Memory
+            return nil,.Out_Of_Memory,"out of memory"
         }
     }
     app.density=1
@@ -280,7 +282,7 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error) {
     for text in texts {
         if text!=nil {
             app_destroy(app)
-            return nil,.Out_Of_Memory
+            return nil,.Out_Of_Memory,"out of memory"
         }
     }
     app.retarget_budget=desc.retarget_budget
@@ -293,7 +295,7 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error) {
     app.worlds=make([dynamic]World_Slot,allocator)
     if app.extras.instances,allocation_error=make([dynamic]render.Instance_Desc,0,FRAME_INSTANCE_RESERVE,allocator);allocation_error!=nil {
         app_destroy(app)
-        return nil,.Out_Of_Memory
+        return nil,.Out_Of_Memory,"out of memory"
     }
     platform_desc:=platform.Platform_Desc{
         headless=!desc.window,window=desc.window_desc,video_driver=desc.video_driver,
@@ -304,50 +306,52 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error) {
     platform_error:platform.Error
     if app.platform,platform_error=platform.create(platform_desc);platform_error!=.None {
         app_destroy(app)
-        return nil,.Platform_Failed
+        return nil,.Platform_Failed,fmt.tprintf("the platform did not start: %v",platform_error)
     }
     if !jobs.system_init(&app.jobs,{threads=desc.threads,allocator=allocator}) {
         app_destroy(app)
-        return nil,.Jobs_Failed
+        return nil,.Jobs_Failed,"the job threads did not start"
     }
     if len(desc.ui_font_sizes)>0 {
         if app.ui_font_sizes,allocation_error=make([]i32,len(desc.ui_font_sizes),allocator);allocation_error!=nil {
             app_destroy(app)
-            return nil,.Out_Of_Memory
+            return nil,.Out_Of_Memory,"out of memory"
         }
         copy(app.ui_font_sizes,desc.ui_font_sizes)
     }
     app.start_ns=platform.clock_ns()
     if desc.window || desc.gpu {
-        if error=app_gpu_create(app,desc);error!=.None {
+        if error,cause=app_gpu_create(app,desc);error!=.None {
             app_destroy(app)
-            return nil,error
+            return nil,error,cause
         }
     }
     if desc.audio!=.None {
         audio_error:audio.Error
         if app.mixer,audio_error=audio.mixer_create({allocator=allocator,decoder_thread=desc.audio==.Device});audio_error!=.None {
             app_destroy(app)
-            return nil,.Audio_Failed
+            return nil,.Audio_Failed,fmt.tprintf("the mixer was not created: %v",audio_error)
         }
-        if desc.audio==.Device && platform.audio_device_open(app.platform,app.mixer,{driver=desc.audio_driver})!=.None {
-            app_destroy(app)
-            return nil,.Audio_Failed
+        if desc.audio==.Device {
+            if opened:=platform.audio_device_open(app.platform,app.mixer,{driver=desc.audio_driver});opened!=.None {
+                app_destroy(app)
+                return nil,.Audio_Failed,fmt.tprintf("the audio device did not open: %v",opened)
+            }
         }
     }
     if desc.assets_root!="" {
-        if error=app_assets_create(app,desc);error!=.None {
+        if error,cause=app_assets_create(app,desc);error!=.None {
             app_destroy(app)
-            return nil,error
+            return nil,error,cause
         }
     }
     if app.info!=nil {
         if app.shared=world_alloc(app,.Shared);app.shared==nil {
             app_destroy(app)
-            return nil,.World_Failed
+            return nil,.World_Failed,"out of memory for the shared world"
         }
     }
-    return app,.None
+    return app,.None,""
 }
 
 app_destroy :: proc(app:^App) {

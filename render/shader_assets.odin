@@ -47,18 +47,27 @@ shader_assets_destroy :: proc(assets:^Shader_Assets) {
 // PROGRAM_SHADERS, before their code packed: the tables say nothing of the
 // code. It allocates bytes alone, and nothing when it fails.
 embedded_shaders_decode :: proc(codes:^[Shader_Id]rhi.Shader_Code,programs:^[len(PROGRAM_SHADERS)]rhi.Shader_Code,allocator:=context.allocator)->(bytes:[]u8,error:string) {
+    return packed_shaders_decode(shaders_packed(),codes,programs,allocator)
+}
+
+// embedded_shaders_decode of the bytes packed, which a test may alter.
+@(private)
+packed_shaders_decode :: proc(packed:[]u8,codes:^[Shader_Id]rhi.Shader_Code,programs:^[len(PROGRAM_SHADERS)]rhi.Shader_Code,allocator:=context.allocator)->(bytes:[]u8,error:string) {
     count:=len(Shader_Id)+len(PROGRAM_SHADERS)
-    packed:=shaders_packed()
     if len(packed)<4*(count+1) || int(endian.unchecked_get_u32le(packed))!=count {return nil,"the embedded shaders are of other stages than this engine has: build the engine again"}
     sizes:=packed[4:]
     total:=0
     for stage in 0..<count {total+=int(endian.unchecked_get_u32le(sizes[4*stage:]))}
     if total>0 {
+        stream:=sizes[4*count:]
+        if len(stream)>0 && stream[0]!=asset.STREAM_VERSION {
+            return nil,fmt.tprintf("the embedded shaders are streams of version %d and this engine reads version %d: the library that embeds them is stale, build the engine again",stream[0],asset.STREAM_VERSION)
+        }
         allocation_error:runtime.Allocator_Error
         if bytes,allocation_error=make([]u8,total,allocator);allocation_error!=nil {return nil,"out of memory for the embedded shaders"}
         decoder:asset.Stream_Decoder
         if asset.stream_decoder_init(&decoder,allocator)!=.None {delete(bytes,allocator);return nil,"out of memory for the embedded shaders"}
-        unpack_error:=asset.unpack(&decoder,sizes[4*count:],bytes)
+        unpack_error:=asset.unpack(&decoder,stream,bytes)
         asset.stream_decoder_destroy(&decoder)
         if unpack_error!=.None {delete(bytes,allocator);return nil,"the embedded shaders do not decode: build the engine again"}
     }

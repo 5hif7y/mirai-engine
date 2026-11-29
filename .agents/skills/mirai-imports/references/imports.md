@@ -104,7 +104,9 @@ Project pins record each written document's `content_hash` (`asset.Package_Writt
 and materials excluded). `Import_Options.changed` controls conflicts: `Refuse` (default ->
 `Error_Code.Changed`), `Discard` (`--discard-changes` / `discard_changes`, still keeping manual
 skeleton body/sockets and clip roots), or `Keep` (used by refresh/add: keeps user edits, warns,
-still writes build objects).
+still writes build objects). `Documents_Tally` (`Import_Report`/`Library_Report.documents`) counts
+files written again, left because changed, or left because the source dropped them;
+`mirai import` and `asset.import_status.documents` close with its `documents_tally_line`.
 
 ### Parts
 

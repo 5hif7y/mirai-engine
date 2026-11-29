@@ -403,7 +403,8 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 - `asset.import` / `asset.import_status`: ingests source into session store and pins in `folder`
   (blocks other asset writes while running). Reimport preserves ids; modified project documents
   fail unless `discard_changes:true`. `image` overrides channel use (`color`, `data`, `normal`,
-  `normal_green_down`).
+  `normal_green_down`). `documents` is one line: files written again, left because they changed
+  (first names, then a count) or because the source no longer gives them.
 - `packages.list` / `packages.add` / `packages.peers` / `packages.peer_add`: browse and pin store
   or peer library packages into a folder.
 - `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct

@@ -222,6 +222,8 @@ an_import_does_not_write_over_a_document_changed_since_it_wrote_it :: proc(t:^te
     refreshed:=project_refresh(root,options,context.temp_allocator)
     testing.expectf(t,refreshed.ingested==1 && len(refreshed.failures)==0 && len(refreshed.warnings)==1 && contains(refreshed.warnings[0],"assets/box/box.scene"),"the refresh builds the rest and says what it left: %v",refreshed)
     held(t,scene.path,changed,"the refresh leaves it as it is")
+    summary:=importer.documents_tally_line(refreshed.documents)
+    testing.expectf(t,refreshed.documents.written>0 && len(refreshed.documents.changed)==1 && contains(summary,"1 left as it is because it changed") && contains(summary,"assets/box/box.scene") && contains(summary,"discard_changes"),"one line closes the refresh: %s",summary)
     _,still:=into(t,root,source,options,nil)
     testing.expectf(t,still.code==.Changed,"what the pin records is still what was written: %v",still.code)
 

@@ -538,7 +538,14 @@ Gpu_Cull_Stats :: struct {
 	most_raster_need: [2]u32,
 	views_shadow:     Shadow_Stats,
 	shadow_need:      [2]u32, // the most vertices and triangles a round of the maps of the frame would hold in the lists of the raster
+	shadow_levels:    [abi.SHADOW_SUN_MAPS]Shadow_Level_Stats, // of each level of the sun, of the last view that drew maps
+	sun_levels:       [2]u32, // of the points of the sun of the main view, those that read another level than where they were the frame before, and all (sun_levels.comp)
 }
+// Of a level of the sun in a frame (abi.SHADOW_LEVEL_*): its pages points
+// read, asked for, left out of the pool, composed whole and short, and those
+// not drawn whole by what held them back.
+Shadow_Level_Stats :: struct {read, asked, left, drawn, short, wait_units, wait_threads, wait_chunks, wait_over, wait_band, wait_refresh: u32}
+#assert(size_of(Shadow_Level_Stats) == abi.SHADOW_LEVEL_WORDS * size_of(u32))
 #assert(len(Cull_List) == 7)
 // What the maps of the shadows of a view drew in a frame: the clusters
 // the cache drew, once for each page they cover, those of them of masked

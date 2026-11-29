@@ -301,6 +301,8 @@ Stats :: struct {
 	shadow_movers:          u32, // of the last frame: the movers the maps drew, which their caches leave out
 	shadow_marked:          u32, // of the last frame: the views whose points marked the pages of the maps they read
 	shadow:                 Shadow_Stats, // of the frame two frames ago: what the maps of its views drew
+	shadow_levels:          [SHADOW_SUN_LEVELS]Shadow_Level_Stats, // and of each level of the sun of the last view that drew maps
+	sun_levels:             [2]u32, // the points of the sun of the main view that read another level than the frame before, and all (sun_levels.comp)
 	shadow_stale:           [Shadow_Stale_Source]u32, // the boxes of what stays changed under the maps between the last two frames, by what raised them
 	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of its last view
 	ui_vertices_dropped:    u32, // of the last frame: UI vertices beyond the capacity
@@ -344,7 +346,7 @@ Pipeline_Id :: enum {
 	Ui_World, Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
 	Skin, Skin_Triangles, Skin_Refit,
 	Nested_Prime, Nested_Reflectance, // of the nested views of a view
-	Debug_Views,
+	Debug_Views, Sun_Levels,
 	History_Scale,
 	Air_Transmittance, Air_Scattering, Air_Sky, Air_Aerial,
 	Depth_Probe, Ui_Particles,
@@ -419,6 +421,8 @@ Frame_Targets :: struct {
 		direct_depth:            rhi.Texture, // at each point, its linear depth (0 for none) and the radii of the penumbrae of the sun and of the local lights
 		direct_points:           rhi.Texture, // what the window of the samples gives each point (direct_points.comp), its part spread over its penumbra (direct_spread.comp)
 		direct_sun_points:       rhi.Texture, // the same of the part of the sun
+		sun_levels:              [2]rhi.Texture, // at each point, the level of the sun it read this frame and the frame before (sun_levels.comp), [sun_levels_now] this frame's
+		sun_levels_now:          u32,
 		direct_spread:           rhi.Texture, // those parts spread along the rows (direct_spread.comp)
 		direct_marks:            rhi.Texture, // 1 where a sample of the direct light met what changed, for TAA
 		light_lists:             rhi.Texture, // the lists of the lights without shadows of the tiles of the view, made with the first of them (light_lists.odin)
@@ -1087,6 +1091,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Skin_Triangles, .Skin_Triangles_Comp, .Software)
 	compute(list, r, .Skin_Refit, .Skin_Refit_Comp, .Software)
 	compute(list, r, .Debug_Views, .Debug_Views_Comp, required = false)
+	compute(list, r, .Sun_Levels, .Sun_Levels_Comp)
 	ids := r.frame_layout.instance_ids
 	// The raster of the visibility target: the id of the nearest triangle, by
 	// the depth test; the back faces of what is not two-sided are left out.
@@ -1867,7 +1872,7 @@ targets_textures :: proc(t: ^Targets) -> (all: [TARGET_TEXTURES]rhi.Texture) {
 	fixed := [?]rhi.Texture{
 		t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.ldr, t.generated,
 		t.highlight, t.highlight_depth, t.highlight_filtered, t.gi_given, t.reactive, t.reactive_discard, t.aerial, t.ui_blur[0], t.ui_blur[1],
-		t.shadow_raster.cache, t.shadow_raster.atlas, t.shadow_raster.layer, t.shadow_raster.table, t.shadow_raster.hiz,
+		t.shadow_raster.cache, t.shadow_raster.atlas, t.shadow_raster.layer, t.shadow_raster.table, t.shadow_raster.hiz, t.sun_levels[0], t.sun_levels[1],
 	}
 	#assert(len(fixed) + UI_LAYER_DEPTH_CAPACITY <= TARGET_TEXTURES)
 	copy(all[:], fixed[:])
@@ -2026,6 +2031,10 @@ destroy_gi_targets :: proc(r: ^Renderer, t: ^Targets) {
 @(private)
 destroy_direct_targets :: proc(r: ^Renderer, t: ^Targets) {
 	shared_targets_release(r, targets_frame(&t.direct_targets))
+	for &texture in t.sun_levels {
+		if texture != 0 {rhi.texture_destroy(r.device, texture)}
+		texture = 0
+	}
 	if t.direct_tiles != 0 {rhi.buffer_destroy(r.device, t.direct_tiles)}
 	t.direct_tiles = 0
 	t.direct_scale = 0

@@ -403,7 +403,8 @@ SHADOW_WORDS_PART          :: SHADOW_WORDS_BOUNDS + 3 * SHADOW_SLOTS * SHADOW_MI
 SHADOW_WORDS_COST          :: SHADOW_WORDS_PART + 4 * SHADOW_POOL_PAGES
 SHADOW_WORDS_TAKEN         :: SHADOW_WORDS_COST + 2 * SHADOW_POOL_PAGES
 SHADOW_WORDS_COUNTS        :: SHADOW_WORDS_TAKEN + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_ARGS          :: SHADOW_WORDS_COUNTS + 17
+SHADOW_WORDS_LEVELS        :: SHADOW_WORDS_COUNTS + 17
+SHADOW_WORDS_ARGS          :: SHADOW_WORDS_LEVELS + SHADOW_SUN_MAPS * SHADOW_LEVEL_WORDS
 SHADOW_WORDS_SLOTS         :: SHADOW_WORDS_ARGS + 20
 SHADOW_WORDS_JOBS          :: SHADOW_WORDS_SLOTS + 3 * (SHADOW_SLOTS + 1)
 SHADOW_WORDS_RANK          :: SHADOW_WORDS_JOBS + 2 * SHADOW_POOL_PAGES
@@ -452,6 +453,26 @@ SHADOW_COUNT_SHORT         :: 12
 SHADOW_COUNT_DROPPED       :: 13 // two: chunks the cull of the cache and of the atlas had no room for
 SHADOW_COUNT_REFRESHED     :: 15 // pages the atlas composed again for what sways in them alone
 SHADOW_COUNT_STALE         :: 16 // pages drawn before that what stays changing under them draws again
+// Of each level of the sun (SHADOW_WORDS_LEVELS, SHADOW_LEVEL_WORDS a level,
+// render.Shadow_Level_Stats): its pages points read, asked for a page of the
+// pool, left out of the pool, composed whole, read where no page drawn holds
+// their points (short), and not drawn whole this frame by what held them back:
+// the units of the bound, the threads of the culls by instance, the chunks
+// the grant or the list of the cull had room for, a draw past its units or the
+// room of the lists (over), a band of a page drawn over frames, a page composed
+// again for what sways alone that showed what the atlas last composed.
+SHADOW_LEVEL_READ          :: 0
+SHADOW_LEVEL_ASKED         :: 1
+SHADOW_LEVEL_LEFT          :: 2
+SHADOW_LEVEL_DRAWN         :: 3
+SHADOW_LEVEL_SHORT         :: 4
+SHADOW_LEVEL_WAIT_UNITS    :: 5
+SHADOW_LEVEL_WAIT_THREADS  :: 6
+SHADOW_LEVEL_WAIT_CHUNKS   :: 7
+SHADOW_LEVEL_WAIT_OVER     :: 8
+SHADOW_LEVEL_WAIT_BAND     :: 9
+SHADOW_LEVEL_WAIT_REFRESH  :: 10
+SHADOW_LEVEL_WORDS         :: 11
 SHADOW_SCALE_ONE           :: 256
 // Of a page of the pool drawn in bands (SHADOW_WORDS_BAND): the rows of it the
 // cache holds from its top, from bit SHADOW_BAND_SHIFT how many times the page
@@ -479,6 +500,9 @@ SHADOW_JOB_REFRESH         :: u32(1) << 18
 SHADOW_COST_OVER           :: u32(1) << 31
 SHADOW_COST_WAITS          :: u32(1) << 30
 SHADOW_COST_GUESS          :: u32(1) << 29
+// Of a word of SHADOW_WORDS_COST that waits, what Grant held it back for:
+// SHADOW_LEVEL_WAIT_UNITS, _THREADS or _CHUNKS less SHADOW_LEVEL_WAIT_UNITS.
+SHADOW_COST_REASON         :: 24
 SHADOW_COST_UNITS          :: u32(1) << 24 - 1
 // What the draws of a page cost is counted in units of raster work, which
 // the bound of a frame grants (render.Shadow_Bound), and is known before
@@ -555,7 +579,7 @@ WIND_VOLUMES :: 8
 // What a view shows instead of its lit image (DEBUG_* in the shaders).
 Debug_View :: enum u32 {
 	None, Albedo, Normal, Direct, Indirect, Probes, Motion, Depth, Roughness, Metallic, Emission, Unlit, Lighting,
-	Shadows, Lights,
+	Shadows, Lights, Sun_Levels,
 }
 
 // The header of the material points, in words. Points and heads go round the

@@ -215,6 +215,14 @@ float vis = sun_shadow_seen(world_pos, float3(0), cell_width, true); // -1 -> ra
   (`SHADOW_WORDS_SCALE`), splits giant cache pages into row bands (`SHADOW_WORDS_BAND`), then
   refreshes swaying pages (`SHADOW_JOB_REFRESH`, `refresh_order`). Unfinished pages settle
   (`Finish`/`Settle`) to coarser/ray fallback and resume next frame.
+- **Per level of the sun (`SHADOW_WORDS_LEVELS`, `Shadow_Level_Stats`, `shadow_maps.levels` of
+  `engine.status`):** pages read, asked for, left out of the pool, composed and short, and the
+  pages that wait by what held them back (`wait_units`, `wait_threads`, `wait_chunks`,
+  `wait_over`, `wait_band`, `wait_refresh`; Grant leaves its reason in `SHADOW_COST_REASON`).
+  `sun_levels.comp` writes the level each point reads (own, coarser or rays) into the two
+  `Targets.sun_levels`, shown by `Debug_View.Sun_Levels` (view mode `sun_levels`), and counts the
+  points that read another level than where they lay the frame before, through the previous
+  camera (`shadow_maps.points_changed_level` of `points`): the measure of shadows that change map.
 - **Still views (`Shadow_Seen`):** After one jitter cycle with no camera/light/caster change,
   marking and page steps skip unless a new/waiting page triggers (`SHADOW_STEP_NEW`,
   `SHADOW_STEP_RUNS`, `Stats.shadow_marked`).

@@ -262,6 +262,12 @@ uint rank_of(uint slot, uint entry) {
     return SHADOW_RANK_FIRST + SHADOW_SUN_MAPS * SHADOW_SUN_WORDS + (entry >> 5u) * SHADOW_LOCAL_SLOTS;
 }
 
+// Counts a page of a level of the sun in word `word` of its level
+// (SHADOW_WORDS_LEVELS); the pages of the faces of lights are not counted.
+void level_count(uint slot, uint word) {
+    if (slot < SHADOW_SUN_MAPS) InterlockedAdd(pages[SHADOW_WORDS_LEVELS + slot * SHADOW_LEVEL_WORDS + word], 1u);
+}
+
 // Of a page of the atlas composed again for what sways in it alone, its
 // place among the others in Grant, the first the soonest: by how many frames
 // ago the atlas last composed it (SHADOW_WORDS_SWAY) less a frame for each
@@ -439,7 +445,8 @@ void grant_page(uint key, uint2 work, uint2 before, uint share, uint bounds) {
         return;
     }
     // Past the units of the frame it waits, and the round draws nothing of it.
-    pages[round_cost(pool)] = SHADOW_COST_WAITS;
+    uint reason = (key & KEY_WAITS) != 0u ? SHADOW_LEVEL_WAIT_THREADS : !fits ? SHADOW_LEVEL_WAIT_UNITS : SHADOW_LEVEL_WAIT_CHUNKS;
+    pages[round_cost(pool)] = SHADOW_COST_WAITS | ((reason - SHADOW_LEVEL_WAIT_UNITS) << SHADOW_COST_REASON);
     uint slot, entry;
     if (!shadow_owner_place(pages[SHADOW_WORDS_OWNER + pool], slot, entry)) return;
     InterlockedAnd(pages[round_mask() + slot * SHADOW_MASK_WORDS + (entry >> 5u)],
@@ -545,6 +552,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
         // A still view: the rounds of what stays and of what moves draw nothing.
         uint counts[9] = {SHADOW_COUNT_DRAWN, SHADOW_COUNT_COMPOSED, SHADOW_COUNT_REQUESTS, SHADOW_COUNT_LEFT, SHADOW_COUNT_WAITING, SHADOW_COUNT_SHORT, SHADOW_COUNT_THREADS, SHADOW_COUNT_REFRESHED, SHADOW_COUNT_STALE};
         for (uint k = 0u; k < 9u; k++) pages[SHADOW_WORDS_COUNTS + counts[k]] = 0u;
+        for (uint w = 0u; w < SHADOW_SUN_MAPS * SHADOW_LEVEL_WORDS; w++) pages[SHADOW_WORDS_LEVELS + w] = 0u;
         for (uint round = 0u; round < 3u; round++) pages[SHADOW_WORDS_ARGS + SHADOW_ARGS_DISPATCH + 3u * round] = 0u;
         for (uint round = 0u; round < 2u; round++) {
             pages[SHADOW_WORDS_ARGS + SHADOW_ARGS_DRAW + 4u * round + 1u] = 0u;
@@ -668,8 +676,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
             net = mip == SHADOW_MIPS - 1u;
         }
         bool needed = inside && (net || entry_read(slot, entry) || mask_bit(SHADOW_WORDS_ANCESTORS, slot, entry));
+        if (inside && entry_read(slot, entry)) level_count(slot, SHADOW_LEVEL_READ);
         if (needed && e == 0u) {
             mask_set(net ? SHADOW_WORDS_FIRST : SHADOW_WORDS_ASKED, slot, entry);
+            level_count(slot, SHADOW_LEVEL_ASKED);
         } else if (needed) {
             uint pool = held;
             pages[SHADOW_WORDS_AGE + pool] = params.frame;
@@ -766,6 +776,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
             uint victim = rank < given ? pages[SHADOW_WORDS_VICTIMS + rank] : 0u;
             if (rank >= given || ((victim >> 16u) != 0u && i + 1u >= (victim >> 16u))) {
                 InterlockedAdd(pages[SHADOW_WORDS_COUNTS + SHADOW_COUNT_LEFT], 1u);
+                level_count(w.y, SHADOW_LEVEL_LEFT);
                 table_set(w.y, entry, SHADOW_PAGE_LEFT);
                 continue;
             }
@@ -921,8 +932,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
             // One the atlas did not start shows what it held while it waits.
             if ((e & SHADOW_PAGE_SOFT) == 0u || granted) table_set(slot, entry, e & ~(SHADOW_PAGE_COMPOSED | SHADOW_PAGE_SOFT));
         }
+        if (params.round == 1u && done) level_count(slot, SHADOW_LEVEL_DRAWN);
         if (done) return;
         InterlockedAdd(pages[SHADOW_WORDS_COUNTS + SHADOW_COUNT_WAITING], 1u);
+        uint reason = SHADOW_LEVEL_WAIT_BAND;
+        if (!granted) reason = refresh ? SHADOW_LEVEL_WAIT_REFRESH : SHADOW_LEVEL_WAIT_UNITS + ((cost >> SHADOW_COST_REASON) & 3u);
+        else if (dropped) reason = SHADOW_LEVEL_WAIT_CHUNKS;
+        else if ((cost & SHADOW_COST_OVER) != 0u) reason = SHADOW_LEVEL_WAIT_OVER;
+        level_count(slot, reason);
         pages[SHADOW_STEP_NEW] = 1u;
     } else if (params.step == STEP_PROPAGATE) {
         // Of each round, what its draws took of what was foreseen for the pages
@@ -956,6 +973,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane3 : SV_GroupThreadID, uint3 
                 if (shadow_entry_ready(shadow_table_entry(at_slot, shadow_page_entry(c.rect, uint2(p)))) && around_read(at_slot, c, p)) held = j + 1u;
             }
             if (held == 0u) InterlockedAdd(pages[SHADOW_WORDS_COUNTS + SHADOW_COUNT_SHORT], 1u);
+            if (held == 0u) level_count(slot, SHADOW_LEVEL_SHORT);
         }
         if (coarser != 0u || held != 0u) table_set(slot, entry, e | (coarser << SHADOW_ENTRY_COARSER) | (held << SHADOW_ENTRY_HELD));
     } else if (params.step == STEP_FINISH) {

@@ -49,7 +49,7 @@ renderer_debug_view_status :: proc(r: ^Renderer, mode: Debug_View) -> (available
 debug_view_status :: proc(r: ^Renderer, plan: ^Render_Plan, mode: Debug_View) -> (available: bool, reason: string) {
 	s := &r.settings
 	#partial switch mode {
-	case .Shadows:
+	case .Shadows, .Sun_Levels:
 		if .Direct not_in plan.stages {return false, "This pipeline has no direct light"}
 	case .Indirect:
 		if !s.gi_enabled {return false, "Indirect light is off in the settings"}
@@ -65,7 +65,7 @@ debug_view_status :: proc(r: ^Renderer, plan: ^Render_Plan, mode: Debug_View) ->
 @(private)
 debug_view_pass_needed :: proc "contextless" (mode: Debug_View) -> bool {
 	#partial switch mode {
-	case .Shadows, .Lights: return true
+	case .Shadows, .Lights, .Sun_Levels: return true
 	}
 	return false
 }
@@ -79,6 +79,7 @@ debug_views_pass :: proc(p: ^Pass) {
 	source := r.dummy_texture
 	#partial switch mode {
 	case .Shadows: source = texture_or_dummy(r, t.direct_points)
+	case .Sun_Levels: source = texture_or_dummy(r, t.sun_levels[t.sun_levels_now])
 	}
 	rhi.cmd_timestamp(cmd, "debug view")
 	Params :: struct {mode, available, lights_scale: u32}

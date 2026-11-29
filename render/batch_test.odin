@@ -149,7 +149,7 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	r.world_key = 7
 	batches_build(r)
 	b := &r.scene.batch
-	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count == 2, "its room in groups of slots")
+	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count >= 2, "its room in groups of slots")
 	testing.expect_value(t, batch_row_word(b.rows[0], 1), 100)
 	testing.expect_value(t, transmute(u32)b.rows[0].world_inv[2].z, record.words)
 	testing.expect(t, len(b.counts) == 1 && b.counts[0] == record.words - 1, "each view zeroes its count")
@@ -192,7 +192,7 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	testing.expect_value(t, len(b.drawn), 2)
 	// Two groups of 64 slots for 70 instances, then one for 3.
 	testing.expect_value(t, b.slots, 3 * BATCH_GROUP)
-	testing.expect_value(t, b.groups.count, 3)
+	testing.expect(t, b.groups.count >= 3, "a word for each group, with room to grow")
 	testing.expect(t, r.scene.indices[b.groups.first] == 0 && r.scene.indices[b.groups.first + 1] == 0 && r.scene.indices[b.groups.first + 2] == 1)
 
 	first := b.rows[0]
@@ -240,6 +240,60 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	batches_build(r)
 	testing.expect_value(t, len(b.drawn), 0)
 	testing.expect(t, batch_remove(r, shown) && batch_remove(r, traced))
+}
+
+// Setting, growing, taking out or adding one batch among many writes its own
+// row and group words, and the row that takes the place of one that goes:
+// as many whatever the number of batches, once the group table has grown
+// (by half again what it holds, so it moves rarely). The tables stay what writing every
+// row again gives: each row names its batch, and each word of a group the
+// row of its batch.
+@(test)
+one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
+	Change :: enum {Set, Grow, Remove, Add}
+	for n in ([]int{16, 256, 2048}) {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		mesh := batch_box(r)
+		instances: [BATCH_GROUP + 6]Batch_Instance
+		for &b, i in instances {b = batch_instance({f32(i) * 2, 0, 0}, 1, {1, 1, 1})}
+		handles := make([]Batch_Handle, n)
+		defer delete(handles)
+		for &h, i in handles {h, _ = batch_set(r, 0, 0, {mesh = mesh, object_id = u64(i)}, instances[:1 + i % 3])}
+		batches_build(r)
+		s := &r.scene
+		b := &s.batch
+		for round in 0 ..< 2 {
+			target := n / 2 + round * 4
+			for change in Change {
+				clear(&b.dirty)
+				clear(&s.pool_dirty[.Index])
+				switch change {
+				case .Set:    _, _ = batch_set(r, handles[target], 0, {mesh = mesh, tint = 0.5}, instances[:1])
+				case .Grow:   _, _ = batch_set(r, handles[target], 0, {mesh = mesh}, instances[:])
+				case .Remove: testing.expect(t, batch_remove(r, handles[target + 1]))
+				case .Add:    _, _ = batch_set(r, 0, 0, {mesh = mesh}, instances[:2])
+				}
+				batches_build(r)
+				rows, words := 0, 0
+				for range in b.dirty {rows += int(range.count)}
+				for range in s.pool_dirty[.Index] {
+					low, high := max(range.first, b.groups.first), min(range.first + range.count, b.groups.first + b.groups.count)
+					if low < high {words += int(high - low)}
+				}
+				testing.expectf(t, round == 0 || rows <= 2 && words <= 3, "%d batches, %v: %d rows and %d words of groups written", n, change, rows, words)
+				for index, k in b.drawn {
+					record := &b.records[index]
+					testing.expect(t, record.drawn == i32(k) && transmute(u32)b.rows[k].world[0].z == record.slot)
+					for g in 0 ..< record.groups {testing.expect(t, s.indices[b.groups.first + record.slot / BATCH_GROUP + g] == u32(k))}
+				}
+			}
+		}
+		testing.expect_value(t, len(b.drawn), n)
+	}
 }
 
 @(test)

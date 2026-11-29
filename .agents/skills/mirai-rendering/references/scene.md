@@ -118,6 +118,11 @@ G-buffer and rays with scene instances.
   `batch_anchor`; one row after scene instances + `BATCH_GROUP` slots/group. Shaders read all
   instances via `scene_instance` (`index < instance_count` = scene, else batch). Belongs to
   `scene_world` (`batches_build`); `meshes_clear` forgets all (`batches_epoch`).
+- **Tables on change.** `batches_build` writes the row and group words of each batch queued
+  (`batch_queue`: set, reserved, removed) alone; a batch keeps its slots while its groups do,
+  the last row takes the place of one that goes, and only dirty row ranges upload
+  (`batches_upload`). Every row is written again in its slots when the world shown, the origin,
+  material classes or meshes change (`built = false`); the group table grows by half.
 - **Filled by the GPU.** `batch_reserve(r, handle, world, desc, capacity, low, high)` takes room
   for `capacity` instances and a count word before them (`pool_take`: no CPU writes, no upload;
   the same room again only takes the new box/desc). Each view zeroes the counts of those drawn

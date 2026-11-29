@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import "mirai:asset"
 import "mirai:project"
 import "mirai:std/base"
@@ -68,25 +69,41 @@ project_link :: proc(p:^Project,t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id) -> 
     return vcs.team_link(t,{local=p.workspace.repo.id,org=org,repo=repo})
 }
 
-// A shared bookmark of a repository: whether every object it reaches is here.
+// A shared bookmark of a repository, or the newest commit another machine of
+// the org shared of it: whether every object it reaches is here.
 Shared_Bookmark :: struct {
-    name:string,
+    name:string,     // a commit's: person@device, as the org names that machine
     target:vcs.Revision,
     here:bool,
+    by:vcs.Key,      // the machine that committed it; zero for a shared bookmark
 }
 
-// The shared bookmarks of a repository of org, in allocator.
+// The shared bookmarks of a repository of org, then the newest commit each
+// other machine of the org shared of it, in allocator.
 repo_bookmarks :: proc(t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator) -> vcs.Error {
     s:=vcs.team_store(t,org) or_return
-    refs,_,e:=vcs.repo_refs_head(s,org,repo,context.temp_allocator)
-    if e==.Missing {return .None}
-    if e!=.None {return e}
-    for b in refs.bookmarks {
+    add :: proc(s:^store.Store,out:^[dynamic]Shared_Bookmark,name:string,target:vcs.Revision,by:vcs.Key,allocator:runtime.Allocator) -> vcs.Error {
         missing:=make([dynamic]store.Hash,context.temp_allocator)
-        vcs.closure_walk(s,{b.target},nil,&missing)
-        name,ce:=strings.clone(b.name,allocator)
-        if ce!=nil {return .Out_Of_Memory}
-        if _,ae:=append(out,Shared_Bookmark{name,b.target,len(missing)==0});ae!=nil {return .Out_Of_Memory}
+        vcs.closure_walk(s,{target},nil,&missing)
+        text:=clone(name,allocator) or_return
+        if _,ae:=append(out,Shared_Bookmark{text,target,len(missing)==0,by});ae!=nil {return .Out_Of_Memory}
+        return .None
+    }
+    refs,_,e:=vcs.repo_refs_head(s,org,repo,context.temp_allocator)
+    if e!=.None && e!=.Missing {return e}
+    for b in refs.bookmarks {add(s,out,b.name,b.target,{},allocator) or_return}
+    commits:=make([dynamic]vcs.Commit_Head,context.temp_allocator)
+    vcs.commits_list(s,org,repo,&commits) or_return
+    o,_,oe:=vcs.org_effective_head(s,org,context.temp_allocator)
+    for c in commits {
+        if c.key==t.identity.key {continue}
+        // A machine the org no longer lists goes by its key.
+        key:=c.key
+        name:=vcs.hex_text(key[:4],make([]u8,8,context.temp_allocator))
+        if oe==.None {
+            if i:=vcs.org_member(&o,c.key);i>=0 {name=fmt.tprintf("%s@%s",o.members[i].name,o.members[i].device)}
+        }
+        add(s,out,name,c.target,c.key,allocator) or_return
     }
     return .None
 }
@@ -97,12 +114,16 @@ bookmarks_shared :: proc(p:^Project,t:^vcs.Team,out:^[dynamic]Shared_Bookmark,al
     return repo_bookmarks(t,l.org,l.repo,out,allocator)
 }
 
-// The bookmark a repository is pulled from: main, else the first; -1 when none.
+// The bookmark a repository is pulled from: main, else the first shared one;
+// -1 when none.
 bookmark_default :: proc(list:[]Shared_Bookmark) -> int {
+    first:=-1
     for b,i in list {
+        if b.by!={} {continue}
         if b.name==BOOKMARK_DEFAULT {return i}
+        if first<0 {first=i}
     }
-    return len(list)>0?0:-1
+    return first
 }
 
 // Makes root a workspace of a repository of an org: a folder that is not
@@ -165,12 +186,22 @@ clone_checkout :: proc(p:^Project,t:^vcs.Team) -> (bookmark:string,error:vcs.Err
 }
 
 // Publishes the working copy to the repository's shared bookmark name for
-// the whole org: the working change closes first when it changed a file or
-// has a description (closing describes it), and the bookmark moves to what it
-// closed, or to the working copy's parent when there was nothing to close.
-// A change with a file in conflict is refused. ddc: what of the builds the
-// project pins it shared in the org's derived data (project_ddc_publish).
-publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string) -> (revision:vcs.Revision,ddc:Ddc_Published,error:vcs.Error) {
+// the whole org: publish_prepare closes it, and publish_move moves the
+// bookmark there through agent (one of this call when nil), uploading it to
+// the org's nodes first. ddc: publish_prepare's.
+publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,ddc:Ddc_Published,published:vcs.Published,error:vcs.Error) {
+    revision,ddc=publish_prepare(p,t,name,closing,changed,agent) or_return
+    published=publish_move(p,t,agent,name,revision) or_return
+    return
+}
+
+// What a publish moves name to: the working change, closed first and shared
+// as a commit (commit_share) when it changed a file or has a description
+// (closing describes it), or the working copy's parent when there was
+// nothing to close. A change with a file in conflict is refused. ddc: what
+// of the builds the project pins it shared in the org's derived data
+// (project_ddc_publish).
+publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,ddc:Ddc_Published,error:vcs.Error) {
     project_of(p,t) or_return
     if !vcs.bookmark_name_valid(name) {
         t.why=fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)
@@ -187,6 +218,7 @@ publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dyna
         if closing!="" {text=closing}
         new_change(w,nil,"",changed,closing=text) or_return
         revision=revision_find(w,"@-") or_return
+        commit_share(p,t,agent,revision)
     } else {
         if len(c.parents)==0 {
             t.why="the project has no change to publish yet: change a file first"
@@ -201,9 +233,114 @@ publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dyna
             return {},{},.Invalid_Argument
         }
     }
-    bookmark_move(p,t,name,revision) or_return
     ddc=project_ddc_publish(p,t)
     return revision,ddc,.None
+}
+
+// Moves the repository's shared bookmark name to revision for the whole org
+// through agent (vcs.agent_publish): with nodes in the org, once each holds it
+// whole, and never when one fails. With agent nil, an agent of this call
+// does it and, in an org with no node, gives the members it reaches within
+// PEERS_WAIT what they ask before it stops: no command needs one running.
+publish_move :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,name:string,revision:vcs.Revision) -> (published:vcs.Published,error:vcs.Error) {
+    l:=project_of(p,t) or_return
+    if s:=vcs.team_store(t,l.org) or_return;s!=p.workspace.repo.s {
+        t.why="this project's store is not the org's"
+        return {},.Other_Store
+    }
+    a:=agent
+    own:vcs.Agent
+    if a==nil {
+        vcs.agent_start(&own,t,{port=-1}) or_return
+        a=&own
+    }
+    defer if a==&own {vcs.agent_stop(&own)}
+    why:string
+    if published,error=vcs.agent_publish(a,l.org,l.repo,name,revision,&why);error!=.None {
+        t.why=why
+        return
+    }
+    if a==&own && published.nodes==0 && vcs.agent_org_wait(&own,l.org,PEERS_WAIT) {vcs.agent_drain(&own,DRAIN_IDLE,DRAIN_MAX)}
+    return
+}
+
+// What a publish says it did, in the temp allocator.
+publish_text :: proc(change,name:string,published:vcs.Published) -> string {
+    if published.nodes==0 {return fmt.tprintf("Published %s to %s. The org has no server to upload to: its machines take it from this one.",change,name)}
+    return fmt.tprintf("Published %s to %s and uploaded %s to %s.",change,name,base.bytes_text(published.bytes),published.server!=""?published.server:"the org's server")
+}
+
+// How far a commit went: the org's machines see it unless the project is in
+// no org or this machine only reads there.
+Commit_Sharing :: enum u8 {No_Org,Reader,Failed,Shared}
+
+Commit_Shared :: struct {
+    sharing:Commit_Sharing,
+    machines:int, // other machines of the org connected now, which take it at once
+}
+
+// Closes the working change, described by closing when given, and shares it
+// with the org's machines (commit_share); main does not move. With paths,
+// only the files under them close and the rest stay in the new working
+// change (split). A working change with one parent, no file and no
+// description, with none given, has nothing to close. agent: the running
+// one; nil when none runs, and the commit goes out when one does.
+commit :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,closing:string,paths:[]string,changed:^[dynamic]string) -> (revision:vcs.Revision,shared:Commit_Shared,error:vcs.Error) {
+    w:=&p.workspace
+    snapshot(w) or_return
+    text:Maybe(string)
+    if closing!="" {text=closing}
+    if len(paths)>0 {
+        refused:string
+        if revision,_,error=split(w,"@",paths,text,&refused);error!=.None {
+            if refused!="" {t.why=refused}
+            return
+        }
+    } else {
+        working:=vcs.repo_working(&w.repo)
+        c:=vcs.change_get(w.repo.s,working,context.temp_allocator) or_return
+        diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
+        diff(w,working,&diffs) or_return
+        if len(diffs)==0 && c.description=="" && closing=="" && len(c.parents)<=1 {
+            t.why="the working change is empty: change a file or describe it, then commit"
+            return {},{},.Invalid_Argument
+        }
+        new_change(w,nil,"",changed,closing=text) or_return
+        revision=revision_find(w,"@-") or_return
+    }
+    return revision,commit_share(p,t,agent,revision),.None
+}
+
+// Shares revision as this machine's newest commit of the workspace's
+// repository with the org's machines (vcs.commit_share), when the project is
+// in an org and this machine writes there; it never fails a commit.
+commit_share :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,revision:vcs.Revision) -> (shared:Commit_Shared) {
+    l,linked:=vcs.team_link_of(t,p.workspace.repo.id)
+    if !linked {return}
+    s,se:=vcs.team_store(t,l.org)
+    if se!=.None {return {sharing=.Failed}}
+    o,_,oe:=vcs.org_effective_head(s,l.org,context.temp_allocator)
+    if oe!=.None {return {sharing=.Failed}}
+    if role,ok:=vcs.org_role(&o,t.identity.key);!ok || role<.Writer {return {sharing=.Reader}}
+    if _,e:=vcs.commit_share(s,&o,l.repo,&t.identity,revision,time.now()._nsec);e!=.None || store.commit(s)!=.None {return {sharing=.Failed}}
+    shared.sharing=.Shared
+    if agent!=nil {
+        vcs.agent_changed(agent)
+        shared.machines=vcs.agent_org_peers(agent,l.org)
+    }
+    return
+}
+
+// What a commit says it did, in the temp allocator.
+commit_text :: proc(change:string,shared:Commit_Shared) -> string {
+    switch shared.sharing {
+    case .No_Org: return fmt.tprintf("Committed %s on this machine: the project is in no org yet.",change)
+    case .Reader: return fmt.tprintf("Committed %s on this machine: a reader of the org shares no commits.",change)
+    case .Failed: return fmt.tprintf("Committed %s on this machine; the store refused to share it: give this user access to the store.",change)
+    case .Shared:
+    }
+    if shared.machines==0 {return fmt.tprintf("Committed %s; waiting for a machine of the org to share it with.",change)}
+    return fmt.tprintf("Committed %s and shared it with %d %s of the org.",change,shared.machines,shared.machines==1?"machine":"machines")
 }
 
 // What a publish shared of the builds of the packages the project pins.
@@ -261,24 +398,6 @@ project_ddc_publish :: proc(p:^Project,t:^vcs.Team) -> (ddc:Ddc_Published) {
         if _,_,ok:=ddc_share(t,l.org,s,namespace,key,address,true);ok {ddc.published+=1}
     }
     return
-}
-
-// Moves the repository's shared bookmark name to revision for the whole org.
-bookmark_move :: proc(p:^Project,t:^vcs.Team,name:string,to:vcs.Revision) -> vcs.Error {
-    l:=project_of(p,t) or_return
-    s:=vcs.team_store(t,l.org) or_return
-    if s!=p.workspace.repo.s {
-        t.why="this project's store is not the org's"
-        return .Other_Store
-    }
-    list:=make([dynamic]vcs.Bookmark_Ref,context.temp_allocator)
-    if refs,_,e:=vcs.repo_refs_head(s,l.org,l.repo,context.temp_allocator);e==.None {
-        for b in refs.bookmarks {
-            if b.name!=name {append(&list,b)}
-        }
-    }
-    append(&list,vcs.Bookmark_Ref{name,to})
-    return vcs.team_publish(t,l.org,l.repo,list[:])
 }
 
 // The change text names: a shared bookmark of the workspace's repository,
@@ -646,21 +765,23 @@ project_set_aside :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Ty
     return aside,.None
 }
 
-// Opens the workspace at root, snapshots and publishes to main, then closes it:
-// used from the Launcher so a project can be published without opening the 3D
-// editor. ddc: publish's.
-project_publish_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Types=nil,allocator:=context.temp_allocator) -> (change:string,ddc:Ddc_Published,error:vcs.Error) {
+// Opens the workspace at root, snapshots and closes what publishing it to
+// main moves main to (publish_prepare), then closes the workspace: used from
+// the Launcher so a project can be published without opening the 3D editor,
+// which then moves main with publish_move's procedure (vcs.agent_publish) for
+// link. agent: the running one, which hears of the commit.
+project_publish_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,agent:^vcs.Agent,types:^asset.Types=nil,allocator:=context.temp_allocator) -> (change:string,revision:vcs.Revision,link:vcs.Link,ddc:Ddc_Published,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
-    if p==nil {return "",{},.Out_Of_Memory}
+    if p==nil {return "",{},{},{},.Out_Of_Memory}
     if e:=project_open(p,root,s,types);e!=.None {
         if e==.Locked {t.why="another editor holds this project: publish from that editor"}
-        return "",{},e
+        return "",{},{},{},e
     }
     defer project_close(p)
-    revision:vcs.Revision
-    revision,ddc=publish(p,t,BOOKMARK_DEFAULT,"",nil) or_return
+    link=project_of(p,t) or_return
+    revision,ddc=publish_prepare(p,t,BOOKMARK_DEFAULT,"",nil,agent) or_return
     c:=vcs.change_get(s,revision,context.temp_allocator) or_return
-    return change_text(c.id,allocator),ddc,.None
+    return change_text(c.id,allocator),revision,link,ddc,.None
 }
 
 @(private)

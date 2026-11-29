@@ -9,7 +9,7 @@ a sync; `mirai:net` gives only the
 ## The handshake
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/4` (raised with each change of the
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/5` (raised with each change of the
   messages, so machines of two versions refuse each other at the handshake):
   `-> e, e1`; `<- e, ee, ekem1` with the responder's key and its signature of the handshake hash;
   `->` the initiator's key, its signature and an invite proof (zero when it joins by none).
@@ -40,18 +40,17 @@ a sync; `mirai:net` gives only the
   not open or a message that does not parse ends the connection.
 - Messages: `Hello` (names, listening port, the agent's `instance` and the heads this end holds;
   each end's first, the dialing end's sent before it reads the other's), `Tell` (heads that
-  moved: an org record, a verified offline admission, a repository's `Repo_Refs` or a derived data
-  set), `Want` (up to `WANT_MAX` chunk addresses of an org), `Chunks` (the chunks asked, in order,
-  as the store keeps them, up to `FRAME_FILL`), `Lack`, `Ddc_Ask`, `Join` (with optional signed
-  `Invite_Claim`) and `Welcome` (org head and optional `Admission` address,
-  [invites](org.md#invites)), first-message control RPCs (`Web_Login`, `Server_Info`,
-  `Org_Register`, `Invite_Grant`), `Peers` (up to `GOSSIP_MAX` fixed `Gossip_Entry`s: a member's
-  key, IPv4 address and port; [gossip](#how-machines-reach-each-other)), `Share`
-  ([session invitations](#session-invitations)) and `Bye` with why. A
-  `Peers` whose length is not exactly its count's, past `GOSSIP_MAX` or naming port zero ends the
-  connection (`gossip_parse`). A peer that keeps more than
-  `REQUESTS_BYTES_MAX` of wants and asks waiting, or tells of more than `TOLD_MAX` heads, ends its
-  connection.
+  moved: an org record, a verified offline admission, a repository's `Repo_Refs`, a writer's
+  newest commit of a repository, told by `commit_tell_id`, or a derived data set), `Want` (up to
+  `WANT_MAX` chunk addresses of an org), `Chunks` (the chunks asked, in order, as the store keeps
+  them, up to `FRAME_FILL`), `Lack`, `Ddc_Ask`, `Join` (with optional signed `Invite_Claim`) and
+  `Welcome` (org head and optional `Admission` address, [invites](org.md#invites)), first-message
+  control RPCs (`Web_Login`, `Server_Info`, `Org_Register`, `Invite_Grant`), `Peers` (up to
+  `GOSSIP_MAX` fixed `Gossip_Entry`s: a member's key, IPv4 address and port;
+  [gossip](#how-machines-reach-each-other)), `Share` ([session invitations](#session-invitations))
+  and `Bye` with why. A `Peers` whose length is not exactly its count's, past `GOSSIP_MAX` or naming
+  port zero ends the connection (`gossip_parse`). A peer that keeps more than `REQUESTS_BYTES_MAX`
+  of wants and asks waiting, or tells of more than `TOLD_MAX` heads, ends its connection.
 - A connection is kept per agent, its key and the random `instance` of its `Hello`: two agents
   of one device key (the Launcher's and the one `peers_open` starts in `mirai-import`) keep one
   connection each to a server, and neither ends the other's. Of two connections between the
@@ -84,8 +83,11 @@ a sync; `mirai:net` gives only the
   asked, checked against their address before the store keeps them; the server answers `Want`s;
   the puller fetches what the other end told it holds.
 - The puller takes, in order: newer org records (back to one held, [org record](org.md)), newer
-  shared bookmarks, then every chunk that what they reach lacks here, for the repositories this
-  machine keeps: those a workspace links, or all of them on a node. A pull walks a level of the
+  shared bookmarks and commits ([commit and publish](org.md#commit-and-publish)), then every chunk
+  that what they reach lacks here, for the repositories this machine keeps: those a workspace
+  links, or all of them on a node. A node takes a record of bookmarks or of a commit only once all
+  it names is here (`peer_refs_whole`), so the head it tells back says it holds it whole: what a
+  publish waits for. A pull walks a level of the
   trees at a time (`walk_missing`) with up to `FETCH_WINDOW` chunks in flight; a fetch with nothing
   answered for `FETCH_SECONDS` gives up on that peer.
 - Many sources: every peer that told of a repository's shared bookmarks (a server and members,

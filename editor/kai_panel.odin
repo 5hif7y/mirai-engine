@@ -7,13 +7,16 @@ import "mirai:ui"
 
 // The Kai tab of the left panel, in two views. Changes: the working change
 // with its description, what it changed, each file with a check of whether
-// New change closes it, a file in conflict unfolded into its fields with the
-// side each takes, the bookmarks (the workspace's and the org's) and the log.
-// Undo takes back the newest operation; a click on a change of the log
-// shows the files it changed, each of which opens what the change did to it
-// (kai_detail.odin), and its button, or a click on a shared bookmark, starts
-// a new change on it. Publish to main closes the working change and moves
-// the repository's main for its org (kai.publish). Team is the machine's
+// Commit takes it, a file in conflict unfolded into its fields with the side
+// each takes, the bookmarks (the workspace's, the org's and the newest commit
+// of each other machine) and the log. Commit closes the working change and
+// shares it with the org's machines without moving main (kai.commit). Undo
+// takes back the newest operation; a click on a change of the log shows the
+// files it changed, each of which opens what the change did to it
+// (kai_detail.odin), and its button, or a click on a shared bookmark or a
+// commit, starts a new change on it. Publish to main commits, uploads to the
+// org's server and moves the repository's main for its org (kai.publish).
+// Team is the machine's
 // (kai_team_panel.odin). It draws what kai_read and kai_team_read left: a
 // frame reads nothing of the repository. A project with no workspace uses no
 // version control, and the tab offers Enable Kai (kai.init).
@@ -67,8 +70,10 @@ kai_panel_build :: proc(s:^Session,width,room:f32) {
         if ui.button(ctx,ui.id(ctx,"kai_describe"),{label="Describe",variant="field",width=-1,center=true,disabled=typed==""}).clicked {
             if message:=kai_describe(s,vcs.repo_working(&w.repo),typed);message!="" {notify(s,message)} else {st.description_length=0}
         }
-        if ui.button(ctx,ui.id(ctx,"kai_new"),{label="New change",variant="accent",width=-1,center=true}).clicked {
-            if message:=kai_new_checked(s,typed);message!="" {notify(s,message)} else {st.description_length=0}
+        if ui.button(ctx,ui.id(ctx,"kai_commit"),{label="Commit",variant="accent",width=-1,center=true}).clicked {
+            message,ok:=kai_commit_checked(s,typed)
+            notify(s,message)
+            if ok {st.description_length=0}
         }
     }
     kai_publish_build(s)

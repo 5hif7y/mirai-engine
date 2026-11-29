@@ -64,11 +64,13 @@ read :: proc(root,path:string) -> (text:string,ok:bool) {
 }
 
 // What the editor and the launcher do with a team, without a terminal: a
-// project is published to main in an org (one record names the repository
-// and whether it is public), a second machine joins by an invite, pulls the
-// repository into an empty folder and writes the files of main; then its
-// edit published to main reaches the first, which writes it with a new change.
-// A file named like a secret is what a public publish warns of.
+// project is published to main in an org with no server (one record names
+// the repository and whether it is public), a second machine joins by an
+// invite, pulls the repository into an empty folder and writes the files of
+// main. Its commit reaches the first, which sees it as person@device and
+// takes it while main stays where it was on both; then its edit published
+// to main reaches the first, which writes it with a new change. A file named
+// like a secret is what a public publish warns of.
 @(test)
 a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-flow")
@@ -88,8 +90,9 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     testing.expect_value(t,oe,vcs.Error.None)
     link,je:=project_join(&p,&mac.team,org,true)
     testing.expect_value(t,je,vcs.Error.None)
-    published,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
+    published,_,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
+    testing.expectf(t,moved.nodes==0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"no server to upload to"),"an org with no node has no server to upload to: %v",moved)
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
     testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
@@ -122,9 +125,37 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     text_here,ok:=read(clone_root,"assets/readme.txt")
     testing.expect(t,ok && text_here=="the first version\n","the pulled project has main's files")
 
+    // The second machine commits: the first sees it by who and where, and
+    // takes it, while main stays on both.
+    write(t,clone_root,"assets/readme.txt","committed on the PC\n")
+    committed,shared,ce:=commit(&q,&pc.team,&pc.agent,"a commit",nil,nil)
+    if !testing.expectf(t,ce==.None && shared=={.Shared,1},"the commit is shared with the connected machine: %v %v %s",ce,shared,pc.team.why) {return}
+    testing.expect(t,strings.contains(commit_text("abc",shared),"shared it with 1 machine of the org"),"the commit says whom it reached")
+    Seen :: struct {team:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,target:vcs.Revision}
+    seen:=Seen{&mac.team,org,link.repo,committed}
+    taken:=until(20,&seen,proc(data:rawptr) -> bool {
+        x:=(^Seen)(data)
+        list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
+        repo_bookmarks(x.team,x.org,x.repo,&list)
+        for b in list {
+            if b.name=="Ben@laptop" && b.by!={} && b.target==x.target && b.here {return true}
+        }
+        return false
+    })
+    if !testing.expect(t,taken,"the first machine sees the commit as Ben@laptop, whole") {return}
+    for machine in ([2]^Team_Machine{&mac,&pc}) {
+        refs,_,re:=vcs.repo_refs_head(&machine.s,org,link.repo,context.temp_allocator)
+        testing.expect(t,re==.None && len(refs.bookmarks)==1 && refs.bookmarks[0].target==published,"a commit moves main on no machine")
+    }
+    on,we:=revision_resolve(&p,&mac.team,"Ben@laptop")
+    testing.expect(t,we==.None && on==committed,"the commit resolves by who and where")
+    new_change(&p.workspace,{on},"",nil)
+    took,_:=read(root,"assets/readme.txt")
+    testing.expect_value(t,took,"committed on the PC\n")
+
     // The second machine publishes an edit; the first takes it as a new change.
     write(t,clone_root,"assets/readme.txt","edited on the PC\n")
-    second,_,se:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil)
+    second,_,_,se:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil,&pc.agent)
     testing.expectf(t,se==.None,"the writer publishes: %s",pc.team.why)
     vcs.agent_changed(&pc.agent)
     Arrived :: struct {s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,target:vcs.Revision}
@@ -209,8 +240,15 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
     why:string
     if _,e:=vcs.agent_join(&server.agent,text,&why);!testing.expectf(t,e==.None,"the node joins: %s",why) {return}
 
-    _,ddc,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first",nil)
+    first,ddc,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first",nil,&mac.agent)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
+    // A publish returns once the node holds main whole.
+    testing.expectf(t,moved.nodes==1 && moved.bytes>0,"the node took main from this machine: %v",moved)
+    testing.expect(t,strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"and uploaded"),"the publish says what it uploaded")
+    held,_,he:=vcs.repo_refs_head(&server.s,org,p.workspace.repo.id,context.temp_allocator)
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    vcs.closure_walk(&server.s,{first},nil,&missing)
+    testing.expectf(t,he==.None && len(held.bookmarks)==1 && held.bookmarks[0].target==first && len(missing)==0,"the node holds main whole when the publish returns: %v %d missing",he,len(missing))
     testing.expectf(t,ddc==Ddc_Published{published=2,missing=1},"both keys of the built package are shared and the bare one is missing: %v",ddc)
     testing.expect(t,strings.contains(ddc_missing_text(ddc),"1 pinned package has no whole build"),"the publish says what it could not share")
     testing.expect_value(t,ddc_missing_text({published=2}),"")
@@ -235,7 +273,7 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
         return true
     })
     if !testing.expect(t,whole,"the node holds both builds whole") {return}
-    moved :: proc(a:^vcs.Agent,direction:vcs.Transfer_Direction,peer:string) -> (bytes:i64) {
+    counted :: proc(a:^vcs.Agent,direction:vcs.Transfer_Direction,peer:string) -> (bytes:i64) {
         list:=make([dynamic]vcs.Transfer,context.temp_allocator)
         vcs.agent_transfers(a,&list,context.temp_allocator)
         for x in list {
@@ -243,8 +281,17 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
         }
         return
     }
-    testing.expectf(t,moved(&mac.agent,.Upload,"cloud (laptop)")>=200_000,"the publisher counts what it sent the node")
-    testing.expectf(t,moved(&server.agent,.Download,"Ana (laptop)")>=200_000,"the node counts what it took")
+    testing.expectf(t,counted(&mac.agent,.Upload,"cloud (laptop)")>=200_000,"the publisher counts what it sent the node")
+    testing.expectf(t,counted(&server.agent,.Download,"Ana (laptop)")>=200_000,"the node counts what it took")
+
+    // With the node stopped a publish says why and main does not move.
+    vcs.agent_stop(&server.agent)
+    server.running=false
+    write(t,root,"assets/readme.txt","after the server stopped\n")
+    _,_,_,fe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"second",nil,&mac.agent)
+    testing.expectf(t,fe==.Unreachable && strings.contains(mac.team.why,"main did not move"),"refused: %v %s",fe,mac.team.why)
+    refs,_,_:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
+    testing.expect(t,len(refs.bookmarks)==1 && refs.bookmarks[0].target==first,"main stays where the node holds it")
 }
 
 // A change with a file in conflict is not published: the org's machines take
@@ -275,7 +322,7 @@ a_change_in_conflict_is_not_published :: proc(t:^testing.T) {
     }
     _,me:=new_change(w,sides[:],"",nil)
     testing.expect_value(t,me,vcs.Error.None)
-    _,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"merge",nil)
+    _,_,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"merge",nil)
     testing.expectf(t,pe==.Invalid_Argument && strings.contains(mac.team.why,"conflict"),"refused: %v %s",pe,mac.team.why)
     _,_,re:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
     testing.expect_value(t,re,vcs.Error.Missing)
@@ -338,7 +385,7 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
     org,_:=vcs.team_org_create(&mac.team,"studio")
     link,je:=project_join(&a,&mac.team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
+    _,_,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
 
     // Two more workspaces of the repository on main: b works on it, c does not.
@@ -370,7 +417,7 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
 
     write(t,a_root,"assets/shared.txt","one\ntwo\nthree\nfour\n")
     write(t,a_root,"assets/clash.txt","theirs, on a\n")
-    _,_,pe=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
+    _,_,_,pe=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
 
     state=project_sync_state(&mac.s,&mac.team,b_root)
@@ -429,7 +476,7 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     defer project_close(&a)
     org,_:=vcs.team_org_create(&mac.team,"studio")
     link,_:=project_join(&a,&mac.team,org,false)
-    _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
+    _,_,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
     roots:[2]string
     for name,k in ([2]string{"b","c"}) {
@@ -445,7 +492,7 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
         project_close(&q)
     }
     write(t,a_root,"assets/shared.txt","one\ntwo\n")
-    second,_,se:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
+    second,_,_,se:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
     if !testing.expectf(t,se==.None,"publish: %s",mac.team.why) {return}
     state:=project_sync_state(&mac.s,&mac.team,roots[0])
     testing.expectf(t,state.sync==.Diverged,"b has its edit and lacks main: %v",state)

@@ -51,8 +51,9 @@ read a server's repositories, from a browser.
 - The device key, the profile, the org record, its versions, roles and who may sign:
   [machine](references/org.md#the-machine), [org record](references/org.md#the-org-record) and
   [roles](references/org.md#roles).
-- Shared bookmarks (`Repo_Refs`) and publishing to main:
-  [shared bookmarks](references/org.md#shared-bookmarks).
+- Shared bookmarks (`Repo_Refs`), commits and publishing to main:
+  [shared bookmarks](references/org.md#shared-bookmarks) and
+  [commit and publish](references/org.md#commit-and-publish).
 - Inviting and joining a machine: [invites](references/org.md#invites).
 - The handshake, the frames, the agent, who reads what, the beacon and the router:
   [handshake](references/sync.md#the-handshake), [wire](references/sync.md#the-wire),
@@ -79,12 +80,15 @@ read a server's repositories, from a browser.
    `--no-kai` (the editor's New Project dialog: "Version control (Kai)"). A project that has none
    takes `mirai kai init`, or in the editor the tab's Enable Kai or `kai.init`. The editor opens
    a project with `.mirai/kai` as its workspace and never makes one by itself.
-2. Work in the files. `mirai kai status` snapshots and lists what changed; `new`, `describe`,
-   `split`, `undo` and `conflicts` act on the working change `@`.
+2. Work in the files. `mirai kai status` snapshots and lists what changed; `commit`, `describe`,
+   `split`, `undo` and `conflicts` act on the working change `@`, and `new <change>` starts a
+   working copy on another change.
 3. To share it: `mirai kai profile <name> <device>` names the person and the machine, `mirai kai
    org new <name>` makes an org with this machine its admin, and `mirai kai org add public|org
-   --project P` puts the project in it. `mirai kai publish` moves main for the whole org. The
-   editor's Publish to main (`kai.publish` with `org` and `visibility`) does both in one call.
+   --project P` puts the project in it. Then a commit (`mirai kai commit`, `kai.commit`, the tab's
+   Commit) reaches the org's machines without moving main, and `mirai kai publish` uploads to the
+   org's server and moves main for the whole org. The editor's Publish to main (`kai.publish`
+   with `org` and `visibility`) puts the project in an org and publishes in one call.
 
 ### Bring in another machine
 
@@ -145,7 +149,11 @@ read a server's repositories, from a browser.
 - A peer reads only the heads and chunks of the orgs it is a member of; a server keeps each org in
   its own store, so no org reads another's objects.
 - A pull is done only when every chunk of every object is here (`object_whole`), never when a root
-  alone is.
+  alone is. A node takes a shared bookmark or a commit only then, and a publish in an org with a
+  node returns, and moves main here, only once every node told it back: main never names what the
+  server lacks.
+- A commit moves no shared bookmark and never fails for want of a peer; each writer signs only
+  its own commit record, so two machines that commit at once never race.
 - What peers, routers and browsers send is bounded and refused with a reason, never trusted.
 - The server is trusted as a Git host is: it holds the org's repositories in the clear and decides
   what its web view shows, by the role of the device that set each sign-in.
@@ -171,14 +179,17 @@ read a server's repositories, from a browser.
   `a_scene_merges_by_field_through_the_driver` and `a_merge_that_breaks_its_kind_conflicts_as_ours`
   in `cook/kai`.
 - Org and sync: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
-  `org_records_hold_only_when_signed_by_who_may`,
+  `org_records_hold_only_when_signed_by_who_may` (with commit records),
+  `a_malformed_peers_or_tell_message_ends_the_connection`,
   `offline_invite_records_enforce_signatures`,
   `a_closure_is_whole_only_when_every_chunk_is_here`,
   `two_machines_pair_by_invite_and_sync_over_tcp`,
   `a_joined_peer_reconnects_after_the_inviter_restarts` and
   `a_pull_over_loopback_runs_at_tcp_speed`
   (prints seconds and MB/s; `KAI_BENCH_MB` sets the megabytes, 16 by default) in `kai`;
-  `a_project_publishes_to_main_and_a_paired_machine_pulls_it` in `cook/kai`;
+  `a_project_publishes_to_main_and_a_paired_machine_pulls_it` (a commit seen and taken with main
+  unmoved) and `a_publish_shares_the_builds_of_the_pinned_packages` (a publish returns once the
+  node holds main whole, and with the node stopped fails and leaves main) in `cook/kai`;
   `a_cook_takes_derived_data_a_peer_built` in `cook/import/sources`;
   `port_mapping_pcp_and_natpmp_codecs_reject_mismatched_or_truncated_replies` in `net` for TCP
   mappings.

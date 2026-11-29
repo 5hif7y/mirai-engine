@@ -31,8 +31,17 @@ Api_Kai_Snapshot :: struct {
 }
 
 Api_Kai_New_Params :: struct {
-    parents:[]string `mirai:"optional,label=The changes it goes on, their trees merged; none: the working copy"`,
+    parents:[]string `mirai:"label=The changes it goes on, their trees merged: a change, a shared bookmark or another machine's commit (person@device, as kai.bookmarks lists it)"`,
     description:string `mirai:"optional"`,
+}
+
+Api_Kai_Commit_Params :: struct {
+    description:string `mirai:"optional,label=Describes the change it closes"`,
+    files:[]string `mirai:"optional,label=Project paths of the files it takes, as kai.status lists them (a folder takes every file under it); none: every changed file"`,
+}
+Api_Kai_Committed :: struct {
+    change:string `mirai:"label=The change it closed; main does not move"`,
+    said:string `mirai:"label=What happened, as the Kai tab says it: shared with the org's connected machines, waiting for one, or why it stays on this machine"`,
 }
 
 Api_Kai_Split_Params :: struct {
@@ -151,7 +160,8 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.init",summary="Makes the open project, which uses no version control, a Kai workspace whose first change holds its files, and opens it as the Kai tab's Enable Kai does.",params=type_info_of(Api_Kai_Init_Params),result=type_info_of(Api_Kai_Init),run=api_kai_init})
     api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, snapshot first: its change, what it changed, the files in conflict and the newest operation.",result=type_info_of(Api_Kai_Status),run=api_kai_status})
     api_register(s,st,{name="kai.snapshot",summary="Records the files of the project as they are now as the working copy, with the editors and agent turns that changed them since.",result=type_info_of(Api_Kai_Snapshot),run=api_kai_snapshot})
-    api_register(s,st,{name="kai.new",summary="Starts a new change as the working copy, on the working copy or on given changes, whose trees merge; what does not merge is a conflict in its files that never blocks.",params=type_info_of(Api_Kai_New_Params),result=type_info_of(Api_Kai_Change),run=api_kai_new})
+    api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, and shares it with the org's machines without moving main: each sees it as person@device and can start a change on it. The rest of the files stay in the new working change.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
+    api_register(s,st,{name="kai.new",summary="Starts a new working copy on given changes, whose trees merge; what does not merge is a conflict in its files that never blocks.",params=type_info_of(Api_Kai_New_Params),result=type_info_of(Api_Kai_Change),run=api_kai_new})
     api_register(s,st,{name="kai.split",summary="Splits a change by files: the first keeps its id, parents and description with only the files picked; the second, a new change on it, holds the rest, and what pointed at the change moves onto it. The files on disk stay as they are.",params=type_info_of(Api_Kai_Split_Params),result=type_info_of(Api_Kai_Split),run=api_kai_split})
     api_register(s,st,{name="kai.describe",summary="Gives a change its description.",params=type_info_of(Api_Kai_Describe_Params),result=type_info_of(Api_Kai_Change),run=api_kai_describe})
     api_register(s,st,{name="kai.log",summary="The visible changes, newest first, with their bookmarks, conflicts, coauthors and agent turns; with file, what a change did to that file: its lines, or an asset's rows and fields. It records nothing: the working copy is as last snapshot (kai.snapshot records it now).",params=type_info_of(Api_Kai_Log_Params),result=type_info_of(Api_Kai_Log),flags={.Read_Only},run=api_kai_log})
@@ -248,6 +258,10 @@ api_kai_new :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_New_Params)
     w:=api_kai_workspace(s,call)
     if w==nil {return}
+    if len(p.parents)==0 {
+        api.call_fail(call,api.INVALID_PARAMS,"parents names the changes the new working copy goes on")
+        return
+    }
     parents:=make([dynamic]vcs.Revision,context.temp_allocator)
     for text in p.parents {
         revision,ok:=api_kai_change(s,call,w,text)
@@ -256,6 +270,21 @@ api_kai_new :: proc(s:^Session,call:^api.Call) {
     }
     if !api_kai_ended(call,kai_new(s,parents[:],p.description)) {return}
     api.call_result(call,Api_Kai_Change).change=api_kai_text(w,vcs.repo_working(&w.repo),call)
+}
+
+@(private)
+api_kai_commit :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Commit_Params)
+    w:=api_kai_workspace(s,call)
+    if w==nil {return}
+    message,revision,ok:=kai_commit(s,strings.trim_space(p.description),p.files)
+    if !ok {
+        api.call_fail(call,api.INVALID_PARAMS,message)
+        return
+    }
+    r:=api.call_result(call,Api_Kai_Committed)
+    r.change=api_kai_text(w,revision,call)
+    r.said=strings.clone(message,call.allocator)
 }
 
 @(private)

@@ -370,6 +370,40 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
     testing.expect(t,refs_address==two && refs.bookmarks[0].target==Revision{0=7},"the newest record holds")
     rb,_:=object_get(&s,two,.Repo_Refs,context.temp_allocator)
     expect_refused(t,rb,proc(b:[]u8) -> Error {_,e:=repo_refs_decode(b,context.temp_allocator);return e},"shared bookmarks")
+
+    // Commits: each writer's own record, taken only as told by that device and
+    // never moving the shared bookmarks.
+    commit_record :: proc(t:^testing.T,s:^store.Store,org:Org_Id,repo:Repo_Id,by:^Identity,bookmarks:[]Bookmark_Ref,seq:u64) -> store.Hash {
+        r:=Repo_Refs{org=org,repo=repo,seq=seq,signer=by.key,time=i64(seq),bookmarks=bookmarks}
+        bytes,e:=repo_refs_encode(&r,by,context.temp_allocator)
+        testing.expect_value(t,e,Error.None)
+        address,_:=object_put(s,.Repo_Refs,bytes)
+        return address
+    }
+    Commit_Case :: struct {name:string,by:^Identity,told:Key,repo:Repo_Id,bookmarks:[]Bookmark_Ref,seq:u64,changed:bool,error:Error}
+    commit_cases:=[]Commit_Case{
+        {"a writer's commit",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=3}}},2,true,.None},
+        {"an older one of the same device",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.None},
+        {"a reader's commit",&eve,eve.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.Unauthorized},
+        {"a stranger's commit",&stranger,stranger.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.Unauthorized},
+        {"told as another device",&cal,ana.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},3,false,.Invalid_Argument},
+        {"two bookmarks",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=4}},{"main",{0=4}}},3,false,.Invalid_Argument},
+        {"a bookmark not named commit",&cal,cal.key,{0=1},{{"main",{0=4}}},3,false,.Invalid_Argument},
+        {"a repository the org lacks",&cal,cal.key,{0=9},{{COMMIT_BOOKMARK,{0=4}}},3,false,.Invalid_Argument},
+    }
+    for c in commit_cases {
+        address:=commit_record(t,&peer,now.id,c.repo,c.by,c.bookmarks,c.seq)
+        copy_object(t,&peer,&s,address)
+        changed,ce:=commit_accept(&s,&now,commit_tell_id(c.repo,c.told),address)
+        testing.expectf(t,changed==c.changed && ce==c.error,"%s: %v %v",c.name,changed,ce)
+    }
+    heads:=make([dynamic]Commit_Head,context.temp_allocator)
+    testing.expect_value(t,commits_list(&s,now.id,{0=1},&heads),Error.None)
+    testing.expectf(t,len(heads)==1 && heads[0].key==cal.key && heads[0].target==Revision{0=3},"one commit holds, the writer's newest: %v",heads)
+    _,main_after,_:=repo_refs_head(&s,now.id,{0=1},context.temp_allocator)
+    testing.expect(t,main_after==two,"a commit moves no shared bookmark")
+    _,se:=commit_share(&s,&now,{0=1},&eve,{0=5},8)
+    testing.expect_value(t,se,Error.Unauthorized)
 }
 
 @(private="file")
@@ -1387,10 +1421,11 @@ two_agents_of_one_key_keep_a_connection_each :: proc(t:^testing.T) {
 }
 
 // A Peers message whose count passes GOSSIP_MAX, whose length is not that of
-// its entries or that names port zero ends the connection; a good one does
+// its entries or that names port zero ends the connection, as does a Tell of
+// a kind past Commit or with fewer entries than it counts; a good one does
 // not.
 @(test)
-a_malformed_peers_message_ends_the_connection :: proc(t:^testing.T) {
+a_malformed_peers_or_tell_message_ends_the_connection :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-gossip-hostile")
     if folder=="" {return}
     mac,pc:Machine
@@ -1416,27 +1451,40 @@ a_malformed_peers_message_ends_the_connection :: proc(t:^testing.T) {
     for &e in many {e=entry}
     zero:=entry
     zero.at.port=0
-    bad:=[][]u8{
-        {},
-        {1},
-        message(1,{}),
-        message(1,{entry},{0}),
-        message(2,{entry}),
-        message(GOSSIP_MAX+1,many),
-        message(1,{zero}),
+    tell :: proc(count:int,entries:[]Tell_Entry) -> []u8 {
+        out:=make([dynamic]u8,context.temp_allocator)
+        append(&out,u8(count),u8(count>>8))
+        append(&out,..slice.to_bytes(entries))
+        return out[:]
+    }
+    commit_entry:=Tell_Entry{kind=.Commit,org=org,id=commit_tell_id({0=1},pc.team.identity.key)}
+    past:=commit_entry
+    (^u8)(&past.kind)^=u8(max(Tell_Kind))+1
+    Bad :: struct {kind:Msg,body:[]u8}
+    bad:=[]Bad{
+        {.Peers,{}},
+        {.Peers,{1}},
+        {.Peers,message(1,{})},
+        {.Peers,message(1,{entry},{0})},
+        {.Peers,message(2,{entry})},
+        {.Peers,message(GOSSIP_MAX+1,many)},
+        {.Peers,message(1,{zero})},
+        {.Tell,tell(1,{past})},
+        {.Tell,tell(2,{commit_entry})},
+        {.Tell,tell(1,{commit_entry})[:20]},
     }
     buffer:=make([]u8,FRAME_MAX+NOISE_TAG,context.temp_allocator)
-    for body,k in bad {
+    for x,k in bad {
         c,e:=conn_dial(address,pc.team.identity,mac.team.identity.key)
         if !testing.expect_value(t,e,Error.None) {return}
         hello_send(c,"Ben")
-        conn_send(c,.Peers,body)
+        conn_send(c,x.kind,x.body)
         net.set_option(c.socket,.Receive_Timeout,5*time.Second)
         started:=time.tick_now()
         for {
             if _,_,ok:=conn_receive(c,buffer);!ok {break}
         }
-        testing.expectf(t,time.tick_since(started)<4*time.Second,"malformed Peers %d ends the connection",k)
+        testing.expectf(t,time.tick_since(started)<4*time.Second,"malformed %v %d ends the connection",x.kind,k)
         conn_free(c)
     }
     // A good one keeps it: an ask after it is answered.

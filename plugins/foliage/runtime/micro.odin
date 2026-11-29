@@ -267,7 +267,7 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
     // with distance and the thinning are its own (foliage_micro_fill.comp).
     sway:=Look{wind=f.wind,flutter=f.flutter}
     look.desc=desc
-    look.desc.vertex=hook_vertex(sway)
+    look.desc.vertex,look.desc.kind=hook_vertex(sway),.Grass
     look.desc.reach=hook_reach(sway,max(high.y,0)*l.scale[1]*max(l.height[1],1))
     look.reach=cull>0?min(cull,MICRO_REACH_MAX):MICRO_REACH_MAX
     count:=f64(l.density)*f64(cell_size)*f64(cell_size)

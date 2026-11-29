@@ -157,15 +157,15 @@ Api_Profile_Drawn :: struct {
     visible:Api_Kinds `mirai:"label=What it drew of them; the rest was culled"`,
     culled_instances:int `mirai:"label=Out of the view: frustum, layers, distance or fade"`,
     occluded_instances:int `mirai:"label=Hidden by the depth of the frame"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those its raster drew: they cover a pixel center and face the eye"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those whose box spans less than a pixel each way"`,
-    raster_triangles:int `mirai:"label=Triangles its raster drew: those that cover a pixel center and face the eye"`,
     shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
 }
 Api_Profile_Shadow_Drawn :: struct {
     clusters:int `mirai:"label=The clusters the cache drew, once for each page they cover"`,
     triangles:int `mirai:"label=Their triangles"`,
-    raster_triangles:int `mirai:"label=Of those triangles, those that cover a texel center"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Those whose box spans less than a texel each way, by kind"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of those triangles, by kind, those that cover a texel center"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of them, those whose box spans less than a texel each way, by kind"`,
     pages_drawn:int,
 }
 Api_Profile_Pass_Stat :: struct {
@@ -695,8 +695,8 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     }
     if n:=f.counts;f.counted {
         sh:=n.shadow
-        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.small_triangles),int(n.raster_triangles),
-            {int(sh.clusters),int(sh.triangles),int(sh.raster_triangles),api_kind_counts(sh.small),int(sh.pages_drawn)}}
+        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.rastered_triangles),api_kind_counts(n.small_triangles),
+            {int(sh.clusters),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small),int(sh.pages_drawn)}}
     }
     return
 }

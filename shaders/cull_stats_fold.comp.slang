@@ -5,7 +5,7 @@
 // the next clears what it counts. One group.
 #include "scene.slang"
 #include "cull_stats.slang"
-#define MIRAI_GROUP_X 32
+#define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 

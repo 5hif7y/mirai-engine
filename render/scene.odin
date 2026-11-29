@@ -76,6 +76,7 @@ Instance_Desc :: struct {
 	owner: u8,                 // 1 + the local slot whose body it is: a view of that slot that hides its body fades it out; 0: none
 	viewmodel: bool,           // with an owner: of its viewmodel, which the view of that slot alone draws (viewmodel.odin)
 	shadowless: bool,          // it casts no shadow: the rays that see surfaces meet it, the shadow rays and the maps do not
+	kind: Draw_Kind,           // what it is, for the counts of the frames
 }
 
 // An instance whose materials need more of the G-buffer than base color and metallic.
@@ -2173,7 +2174,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 			prev_world = rows_3x4(previous),
 			meta = {u32(desc.mesh) | cut, material, u32(desc.object_id), flags},
 			bounds_min = bmin,
-			bounds_max = {bmax.x, bmax.y, bmax.z, 0},
+			bounds_max = {bmax.x, bmax.y, bmax.z, transmute(f32)u32(Draw_Kind.Skinned if desc.kind == .Static && mesh.skin != nil else desc.kind)},
 			tint = {desc.tint.x, desc.tint.y, desc.tint.z, 0},
 			emission = {desc.emission.x, desc.emission.y, desc.emission.z, 0},
 			wet = given.wet,

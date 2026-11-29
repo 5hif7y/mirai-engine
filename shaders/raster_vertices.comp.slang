@@ -285,10 +285,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
 #endif
         // Once: a cluster left to the next round is tested again there.
-        uint kind = cull_kind(instance_batched(entry.instance), mesh);
+        uint kind = draw_kind(inst);
 #ifdef MIRAI_RASTER_SHADOW
+        if (listed && triangles != 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_RASTERED + kind], triangles);
         if (listed && small_count != 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_SMALL + kind], small_count);
 #else
+        if (listed && triangles != 0u) InterlockedAdd(stats[0].rastered[kind], triangles);
         if (listed && small_count != 0u) InterlockedAdd(stats[0].small[kind], small_count);
 #endif
         first_vertex = listed && triangles != 0u ? first : INVALID;

@@ -158,7 +158,7 @@ sway_update :: proc(resident:^Foliage_Resident,t:Sway_Tables,commands:core.Comma
     desc.flags={.Ray_Visible}
     if static.shadows {desc.flags+={.Casts_Shadow}}
     desc.layers=key.layers
-    desc.object_id=u64(e)
+    desc.object_id,desc.kind=u64(e),.Foliage
     desc.vertex=hook_vertex(kind)
     if low,high,bounded:=render.mesh_bounds(app.renderer,desc.mesh);bounded {
         // How high its farthest point stands over its origin in the world,

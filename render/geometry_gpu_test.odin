@@ -79,26 +79,28 @@ gpu_what_phase_1_rescues_is_drawn_once :: proc(t: ^testing.T) {
 	// And an instance of the scene behind it, which the wall hides as well.
 	hidden := Mat4(1)
 	hidden[2, 3] = 20
-	scene_given(r, {{object_id = 1, mesh = cube, transform = wall, tint = 1}, {object_id = 2, mesh = cube, transform = hidden, tint = 1}}, nil, {}, {})
+	// Each counted as the kind its desc names.
+	scene_given(r, {{object_id = 1, mesh = cube, transform = wall, tint = 1, kind = .Terrain}, {object_id = 2, mesh = cube, transform = hidden, tint = 1}}, nil, {}, {})
 	N :: 30
 	field := make([]Batch_Instance, N * N, context.temp_allocator)
 	for &b, i in field {b = batch_instance({f32(i % N) - N / 2, f32(i / N) * 0.7 - 10, 20}, 1, {0.5, 0.5, 0.5})}
-	_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1}, field)
+	_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, kind = .Grass}, field)
 	testing.expect_value(t, error, "")
 	camera := Camera{position = {0, 0, -10}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 6 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	testing.expectf(t, r.stats.visible_kinds[.Batch].clusters == 0, "behind the wall the field is hidden: %v", r.stats.visible_kinds[.Batch])
-	testing.expectf(t, r.stats.visible_kinds[.Single].instances == 1 && r.stats.visible_late.instances == 0, "the wall is drawn in phase 0 and hides the instance behind it: %v, late %v", r.stats.visible_kinds[.Single], r.stats.visible_late)
+	testing.expectf(t, r.stats.visible_kinds[.Grass].clusters == 0 && r.stats.tested_kinds[.Grass].instances == N * N, "behind the wall the field is hidden: %v of %v", r.stats.visible_kinds[.Grass], r.stats.tested_kinds[.Grass])
+	testing.expectf(t, r.stats.visible_kinds[.Terrain].instances == 1 && r.stats.visible_late.instances == 0, "the wall is drawn in phase 0 and hides the instance behind it: %v, late %v", r.stats.visible_kinds[.Terrain], r.stats.visible_late)
+	testing.expectf(t, r.stats.visible_kinds[.Static].instances == 0 && r.stats.tested_kinds[.Static].instances == 1, "the instance behind it is tested and hidden: %v", r.stats.tested_kinds[.Static])
 	// The wall goes: the pyramid of the frame before still hides the field, phase 1 draws it.
 	scene_given(r, nil, nil, {}, {})
 	most: u32
 	late: u32
 	for _ in 0 ..< 6 {
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		most = max(most, r.stats.visible_kinds[.Batch].clusters)
+		most = max(most, r.stats.visible_kinds[.Grass].clusters)
 		late = max(late, r.stats.visible_late.clusters)
 	}
-	steady := r.stats.visible_kinds[.Batch].clusters
+	steady := r.stats.visible_kinds[.Grass].clusters
 	testing.expect(t, late > 0, "phase 1 rescued the field")
 	testing.expectf(t, steady > 0 && most == steady, "drawn once: at most %d clusters, %d once it settles", most, steady)
 	testing.expect_value(t, r.stats.visible_late.clusters, u32(0))
@@ -134,7 +136,7 @@ gpu_what_moves_away_is_drawn_in_phase_0 :: proc(t: ^testing.T) {
 		late.instances = max(late.instances, r.stats.visible_late.instances)
 		late.clusters = max(late.clusters, r.stats.visible_late.clusters)
 	}
-	testing.expectf(t, r.stats.visible_kinds[.Single].instances == 1, "the cube is drawn: %v", r.stats.visible_kinds[.Single])
+	testing.expectf(t, r.stats.visible_kinds[.Static].instances == 1, "the cube is drawn: %v", r.stats.visible_kinds[.Static])
 	testing.expectf(t, late.instances == 0 && late.clusters == 0, "phase 1 drew none of it: %v", late)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
@@ -414,10 +416,10 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	large := [1]Batch_Instance{batch_instance({0, 0, 1000}, 1, {60, 60, 60})}
 	// The instances drawn, and of their triangles those under a pixel each way.
 	drawn :: proc(t: ^testing.T, r: ^Renderer, mesh: Mesh_Handle, instances: []Batch_Instance, camera: Camera) -> [2]u32 {
-		handle, error := batch_set(r, 0, r.world_key, {mesh = mesh, tint = 1}, instances)
+		handle, error := batch_set(r, 0, r.world_key, {mesh = mesh, tint = 1, kind = .Foliage}, instances)
 		testing.expect_value(t, error, "")
 		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		count := [2]u32{r.stats.visible_kinds[.Batch].instances, r.stats.small_triangles[.Batch]}
+		count := [2]u32{r.stats.visible_kinds[.Foliage].instances, r.stats.small_triangles[.Foliage]}
 		batch_remove(r, handle)
 		return count
 	}
@@ -433,7 +435,7 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	far := [1]Batch_Instance{batch_instance({0, 0, 200}, 1, 1)}
 	Set :: struct {instances: []Batch_Instance, cull: f32}
 	for set in ([4]Set{{grid[:], 0}, {straddles[:], 0}, {behind[:], 0}, {far[:], 100}}) {
-		_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, cull_distance = set.cull}, set.instances)
+		_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, cull_distance = set.cull, kind = .Impostor}, set.instances)
 		testing.expect_value(t, error, "")
 	}
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
@@ -442,9 +444,9 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	if !testing.expect(t, rhi.buffer_read_slice(device, r.scene.cull_state_buffer, 0, state[:])) {return}
 	listed := state[0].instance_dispatch.x - groups(u32(len(r.scene.instances)), BATCH_GROUP)
 	testing.expectf(t, listed == 3, "the groups of the grid and of the batch that straddles alone are listed: %d", listed)
-	testing.expect_value(t, r.stats.visible_kinds[.Batch].instances, u32(len(grid) + 1))
+	testing.expect_value(t, r.stats.visible_kinds[.Impostor].instances, u32(len(grid) + 1))
 	// Those of a batch out of the view are tested and culled with it.
-	testing.expect_value(t, r.stats.tested_kinds[.Batch].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
+	testing.expect_value(t, r.stats.tested_kinds[.Impostor].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
@@ -477,7 +479,7 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 	far.position = {8, 60, 400}
 	drawn :: proc(t: ^testing.T, r: ^Renderer, frame: Frame_Desc) -> (clusters: u32) {
 		for _ in 0 ..< 6 {testing.expect(t, renderer_frame(r, frame), r.error)}
-		return r.stats.visible_kinds[.Levels].clusters
+		return r.stats.visible_kinds[.Static].clusters
 	}
 	own := drawn(t, r, {camera = near})
 	chosen := drawn(t, r, {camera = near, detail = {camera = far, on = true}})

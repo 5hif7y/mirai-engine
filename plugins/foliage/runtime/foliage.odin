@@ -848,6 +848,7 @@ cell_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                 append(&work.instances,instance)
             }
             desc:=part.desc
+            desc.kind=.Foliage
             // A dense cell gives way to the far form sooner.
             if draw.far {desc.fade_distance,desc.cull_distance=desc.fade_distance*scale,desc.cull_distance*scale}
             // What casts swaying shadows sways with the wind of the zone of the cell.
@@ -867,7 +868,7 @@ cell_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
         desc,ok:=render.batch_desc(app.assets,{mesh=kind.crown})
         if !ok {continue}
         desc.flags=crown_flags(look)
-        desc.tint=kind.albedo
+        desc.tint,desc.kind=kind.albedo,.Impostor
         desc.object_id=u64(owner.entity)
         clear(&work.instances)
         clear(&work.colors)
@@ -1026,7 +1027,7 @@ cell_crown_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     desc,ok:=render.batch_desc(assets,{mesh=crown})
     if !ok {return}
     desc.flags=flags
-    desc.tint=tint/weight
+    desc.tint,desc.kind=tint/weight,.Impostor
     desc.object_id=u64(owner.entity)
     handle:render.Batch_Handle
     for &b in held.batches {if b.role==ROLE_CELL_CROWN && b.handle!=0 {handle,b.handle=b.handle,0;break}}

@@ -426,6 +426,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		case .Pipeline:
 			c.pipeline = command.pipeline
 			if p := pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
+				vk_count(c, .Pipeline_Bind)
 				vk_pipeline_bind(c, p)
 				vk_mark(c, .Pipeline, vk_pipeline_name(p))
 			}
@@ -442,14 +443,15 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			vk_scissor(c, i32(r.x), i32(r.y), r.z, r.w)
 		case .Draw:
 			v := command.draw.values
-			if vk_flush_bindings(c, .GRAPHICS) {d.dvk.CmdDraw(c.cmd, v.x, v.y, v.z, v.w)}
+			if vk_flush_bindings(c, .GRAPHICS) {vk_count(c, .Draw); d.dvk.CmdDraw(c.cmd, v.x, v.y, v.z, v.w)}
 		case .Draw_Indexed:
 			v := command.draw.values
-			if vk_flush_bindings(c, .GRAPHICS) {d.dvk.CmdDrawIndexed(c.cmd, v.x, v.y, v.z, 0, v.w)}
+			if vk_flush_bindings(c, .GRAPHICS) {vk_count(c, .Draw); d.dvk.CmdDrawIndexed(c.cmd, v.x, v.y, v.z, 0, v.w)}
 		case .Draw_Indirect, .Draw_Indexed_Indirect:
 			b := pool_get(&d.buffers, base.Handle(command.draw.buffer))
 			if b == nil || !vk_flush_bindings(c, .GRAPHICS) {continue}
 			offset, count, stride := vk.DeviceSize(command.draw.offset), command.draw.values.x, command.draw.values.y
+			vk_count(c, .Indirect_Draw, count)
 			if command.kind == .Draw_Indirect {d.dvk.CmdDrawIndirect(c.cmd, b.handle, offset, count, stride)} else {d.dvk.CmdDrawIndexedIndirect(c.cmd, b.handle, offset, count, stride)}
 		case .Push_Label: vk_label_push(c, command.name)
 		case .Pop_Label:  vk_label_pop(c)
@@ -566,6 +568,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	c.pipeline = bound
 	c.dirty = true
 	if c.in_render_pass {vk_pass_record(c, {kind = .Pipeline, pipeline = bound})} else if p != nil {
+		vk_count(c, .Pipeline_Bind)
 		vk_pipeline_bind(c, p)
 		vk_mark(c, .Pipeline, vk_pipeline_name(p))
 	}
@@ -814,6 +817,7 @@ cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {
 	assert(!c.in_render_pass, "rhi: dispatch inside a render pass")
 	if x == 0 || y == 0 || z == 0 {return}
 	if !vk_flush_bindings(c, .COMPUTE) {return}
+	vk_count(c, .Dispatch)
 	c.device.dvk.CmdDispatch(c.cmd, x, y, z)
 }
 
@@ -823,6 +827,7 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil {return}
 	if !vk_flush_bindings(c, .COMPUTE) {return}
+	vk_count(c, .Indirect_Dispatch)
 	c.device.dvk.CmdDispatchIndirect(c.cmd, b.handle, vk.DeviceSize(offset))
 }
 
@@ -976,6 +981,12 @@ cmd_measure_end :: proc(c: ^Command_List) {
 vk_measure :: proc(f: ^Vk_Frame, name: string) {
 	if f.queries == 0 || f.query_count + 1 >= MAX_TIMESTAMPS {return}
 	if frame_passes_add(&f.measured, name) {vk_timestamp_write(f)}
+}
+
+// Counts a command that reaches the GPU in its frame; a list outside the frames counts nothing.
+@(private)
+vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
+	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
 }
 
 @(private)

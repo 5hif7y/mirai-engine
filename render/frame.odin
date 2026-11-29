@@ -179,6 +179,8 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.visible_triangles = stats.visible_triangles
 		r.stats.visible_clusters = stats.visible_clusters
 		for kind, k in stats.kinds {r.stats.visible_kinds[Visible_Kind_Id(k)] = kind}
+		for kind, k in stats.tested {r.stats.tested_kinds[Visible_Kind_Id(k)] = kind}
+		for small, k in stats.small {r.stats.small_triangles[Visible_Kind_Id(k)] = small}
 		r.stats.visible_late = stats.late
 		r.stats.cull_dropped = stats.most_dropped
 		r.stats.raster_vertices, r.stats.raster_triangles, r.stats.raster_deferred = stats.raster[0], stats.raster[1], stats.raster[2]
@@ -207,6 +209,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.probe.found = stats.probe
 	}
 	r.stats.timings, _, _ = rhi.frame_timings(r.device)
+	r.stats.commands = rhi.frame_commands(r.device)
 	total: f32
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
@@ -592,8 +595,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"gpu slot")
     cmd,began:=rhi.frame_begin(d,!frame.offscreen)
     base.profile_end(zone)
-    gpu_submission_keep(r)
     if !began {
+        gpu_submission_keep(r,false)
         set_error(r,"the device gave no frame to draw: %s",rhi.device_error(d)!=""?rhi.device_error(d):"the window is being resized or its image is not ready")
         return false
     }
@@ -601,6 +604,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
     read_stats(r,slot)
+    gpu_submission_keep(r,true)
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
@@ -2076,7 +2080,11 @@ update_stats :: proc(r: ^Renderer) {
 	geometry := geometry_refused_problem(r, r.problem_buffer[:])
 	s.problem = geometry
 	memory := ""
-	if host := rhi.device_stats(r.device).host_memory; host > 0 {
+	device := rhi.device_stats(r.device)
+	s.transient_bytes, s.transient_ring_bytes = rhi.frame_transient_bytes(r.device)
+	compiled := device.pipelines_made - device.pipelines_kept
+	s.pipelines_compiled, r.pipelines_compiled = u32(max(compiled - r.pipelines_compiled, 0)), compiled
+	if host := device.host_memory; host > 0 {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""
@@ -2113,10 +2121,23 @@ RENDER_GPU_SUBMISSIONS :: 8   // whose timings wait between two renderer_gpu_cle
 RENDER_GPU_TIMINGS :: 1024
 
 // The GPU timings of one submission of the device, copied out of it, which
-// reuses its own at the next frame.
+// reuses its own at the next frame, with what the GPU counted of it.
 Gpu_Submission :: struct {
 	frame:   u64, // the rhi.frame_number it was
 	timings: []rhi.Gpu_Timing,
+	counted: bool, // counts holds its own
+	counts:  Frame_Counts,
+}
+
+// What the GPU counted of a frame, as Stats has it once it is read back: what
+// the cull of its last view tested and drew by kind and why it left out the
+// rest, the triangles of that view smaller than a pixel and those its raster
+// drew, and what the maps of the shadows of its views drew.
+Frame_Counts :: struct {
+	tested, visible:                                      [Visible_Kind_Id]Visible_Kind,
+	small_triangles:                                      [Visible_Kind_Id]u32,
+	culled_instances, occluded_instances, raster_triangles: u32,
+	shadow:                                               Shadow_Stats,
 }
 
 Gpu_Submissions :: struct {
@@ -2137,7 +2158,7 @@ renderer_gpu_submissions :: proc(r: ^Renderer) -> []Gpu_Submission {return r.sub
 renderer_gpu_clear :: proc(r: ^Renderer) {r.submissions.count, r.submissions.timing_count = 0, 0}
 
 @(private)
-gpu_submission_keep :: proc(r: ^Renderer) {
+gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 	timings, frame, measured := rhi.frame_timings(r.device)
 	g := &r.submissions
 	// A frame_begin that fails before the device collects leaves the timings of the one before.
@@ -2151,7 +2172,9 @@ gpu_submission_keep :: proc(r: ^Renderer) {
 		g.timings[k].name = string(g.names[k][:copy(g.names[k][:], timing.name)])
 	}
 	g.timing_count += len(timings)
-	g.list[g.count] = {frame, g.timings[first:g.timing_count]}
+	s := &r.stats
+	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.small_triangles, s.culled_instances, s.occluded_instances, s.raster_triangles, s.shadow}
+	g.list[g.count] = {frame, g.timings[first:g.timing_count], counted, counts if counted else {}}
 	g.count += 1
 }
 

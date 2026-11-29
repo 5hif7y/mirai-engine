@@ -12,6 +12,7 @@ import erender "mirai:engine/render"
 import "mirai:editor/history"
 import "mirai:host"
 import gpu "mirai:render"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/serial"
@@ -116,6 +117,48 @@ the_summary_ranks_zones_by_their_own_time_and_reads_what_bounds_the_frames :: pr
     testing.expect_value(t,summary.workers.threads,1)
     testing.expect_value(t,summary.workers.busy_ms,2.0)
     testing.expect(t,len(summary.notes)>0,"two frames are too few for percentiles")
+}
+
+// A pass keeps the commands it recorded: a frame answers the sum of its
+// passes, and the summary and the panel the most a frame recorded in each.
+@(test)
+the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=context.temp_allocator
+    names:=[]string{"cull","shadows"}
+    passes:=[]Profile_Pass_Record{
+        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2}},
+        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1}},
+    }
+    c.pass_names,c.passes=names,passes
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
+    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,1,true
+    Case :: struct {pass:string,most:rhi.Pass_Commands}
+    cases:=[]Case{
+        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2}},
+        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+    }
+    most:=profile_pass_commands(&c)
+    summary:=profile_summary(&c,4)
+    for w,i in cases {
+        testing.expect_value(t,most[i],w.most)
+        for pass in summary.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
+    }
+    // A frame lists every pass as it ran, and what the GPU counted of it.
+    c.frames[0].counted=true
+    c.frames[0].counts.small_triangles[.Batch]=7
+    c.frames[0].counts.shadow.small[.Levels]=3
+    frame:=profile_frame_out(&c,0,2,0)
+    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
+    if testing.expect_value(t,len(frame.gpu),2) {
+        testing.expect_value(t,frame.gpu[0].name,"cull")
+        testing.expect_value(t,frame.gpu[1].name,"shadows")
+    }
+    testing.expect_value(t,frame.drawn.small_triangles.batches,7)
+    testing.expect_value(t,frame.drawn.shadow.small_triangles.levels,3)
 }
 
 @(test)

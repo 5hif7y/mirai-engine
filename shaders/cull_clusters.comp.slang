@@ -170,6 +170,18 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     }
 }
 
+// Counts a cluster the cut of a visible instance gave to test, with its
+// triangles, by kind; the candidates phase 1 tests again were counted before.
+void cluster_tested(uint kind, uint triangles) {
+    for (uint k = 0u; k < 3u; k++) {
+        uint clusters = WaveActiveCountBits(kind == k), sum = WaveActiveSum(kind == k ? triangles : 0u);
+        if (WaveIsFirstLane() && clusters != 0u) {
+            InterlockedAdd(stats[0].tested[k * 3u + 1u], clusters);
+            InterlockedAdd(stats[0].tested[k * 3u + 2u], sum);
+        }
+    }
+}
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatch_id : SV_DispatchThreadID) {
@@ -190,6 +202,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
+    if (!MIRAI_CULL_CANDIDATES) cluster_tested(cull_kind(instance_batched(index), mesh), cluster_triangle_count(c));
     bool posed = mesh.posed_word != INVALID;
     float3 low = inst.bounds_min.xyz, high = inst.bounds_max.xyz;
     // A cluster of a pose has a box where the skin wrote one this frame.

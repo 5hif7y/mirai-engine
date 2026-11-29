@@ -412,19 +412,20 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	// At 1000 m a pixel of this view is about 9.6 m: the box of 2 m spans under half of one, that of 60 m about eleven.
 	tiny := [1]Batch_Instance{batch_instance({0, 0, 1000}, 1, {2, 2, 2})}
 	large := [1]Batch_Instance{batch_instance({0, 0, 1000}, 1, {60, 60, 60})}
-	drawn :: proc(t: ^testing.T, r: ^Renderer, mesh: Mesh_Handle, instances: []Batch_Instance, camera: Camera) -> u32 {
+	// The instances drawn, and of their triangles those under a pixel each way.
+	drawn :: proc(t: ^testing.T, r: ^Renderer, mesh: Mesh_Handle, instances: []Batch_Instance, camera: Camera) -> [2]u32 {
 		handle, error := batch_set(r, 0, r.world_key, {mesh = mesh, tint = 1}, instances)
 		testing.expect_value(t, error, "")
 		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		count := r.stats.visible_kinds[.Batch].instances
+		count := [2]u32{r.stats.visible_kinds[.Batch].instances, r.stats.small_triangles[.Batch]}
 		batch_remove(r, handle)
 		return count
 	}
-	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), u32(0))
-	testing.expect_value(t, drawn(t, r, cube, large[:], camera), u32(1))
+	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{0, 0})
+	testing.expect_value(t, drawn(t, r, cube, large[:], camera), [2]u32{1, 0})
 	settings.batch_min_pixels = 0
 	testing.expect(t, renderer_apply_settings(r, settings))
-	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), u32(1))
+	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{1, len(indices) / 3})
 	grid: [100]Batch_Instance
 	for &instance, k in grid {instance = batch_instance({f32(k % 10) - 4.5, f32(k / 10) - 4.5, 20}, 1, 0.5)}
 	straddles := [2]Batch_Instance{batch_instance({8, 0, 20}, 1, 1), batch_instance({-1000, 0, 20}, 1, 1)}
@@ -442,6 +443,8 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	listed := state[0].instance_dispatch.x - groups(u32(len(r.scene.instances)), BATCH_GROUP)
 	testing.expectf(t, listed == 3, "the groups of the grid and of the batch that straddles alone are listed: %d", listed)
 	testing.expect_value(t, r.stats.visible_kinds[.Batch].instances, u32(len(grid) + 1))
+	// Those of a batch out of the view are tested and culled with it.
+	testing.expect_value(t, r.stats.tested_kinds[.Batch].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

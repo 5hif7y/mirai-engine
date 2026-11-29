@@ -242,6 +242,12 @@ Stats :: struct {
 	visible_triangles: u32,
 	visible_clusters:  u32,
 	visible_kinds:     [Visible_Kind_Id]Visible_Kind, // of the frame two frames ago, by kind of instance
+	tested_kinds:      [Visible_Kind_Id]Visible_Kind, // what its cull tested: instances, and the clusters the cuts of those visible gave, with their triangles
+	small_triangles:   [Visible_Kind_Id]u32, // of the triangles of the clusters it drew, those whose box spans less than a pixel each way
+	commands:          rhi.Pass_Commands, // of the frame two frames ago: draws, dispatches and pipeline binds that reached the GPU (Gpu_Timing.commands splits them by pass)
+	pipelines_compiled: u32, // pipelines the device compiled since the frame before, which the pipeline store did not hold
+	transient_bytes:   u64, // of the last frame: the transient memory it took from its ring (rhi.frame_alloc), of transient_ring_bytes
+	transient_ring_bytes: u64,
 	visible_late:      Visible_Kind, // of those, what phase 1 of the occlusion drew
 	cull_dropped:      [Cull_List]u32, // what passed the capacities of the lists of the cull, which then grow
 	raster_vertices:   u32, // the vertices the raster of the visibility target drew, of abi.RASTER_VERTEX_WORDS each
@@ -762,6 +768,7 @@ Renderer :: struct {
 	pixel_density:   f32, // device pixels per native window coordinate
 	frame:           u64,
 	stats:           Stats,
+	pipelines_compiled: int, // of rhi.Device_Stats, those made but not kept, at the last update_stats
 	resolve_counted: bool, // the resolve counts what it shades (Stats.resolved_pixels), an atomic per wave
 	submissions:     Gpu_Submissions,
 	error_buffer:    [512]u8,

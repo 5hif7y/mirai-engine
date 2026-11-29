@@ -27,13 +27,6 @@ struct Params_Block {
 #include "cull_bins.slang"
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint> cull_state : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 #include "cull_stats.slang"
-// What an instance is, for the counts of the frame: of the scene with a mesh
-// of levels, of the scene with a mesh of one (terrain pieces and other meshes
-// made at run time), or of a batch.
-#define CULL_KIND_LEVELS 0u
-#define CULL_KIND_SINGLE 1u
-#define CULL_KIND_BATCH 2u
-uint cull_kind(bool batched, Mesh mesh) { return batched ? CULL_KIND_BATCH : mesh.level_count > 1u ? CULL_KIND_LEVELS : CULL_KIND_SINGLE; }
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> hiz : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 // Up to CULL_CHUNK clusters of an instance: x the instance, y its first cluster << 6 | how many - 1.

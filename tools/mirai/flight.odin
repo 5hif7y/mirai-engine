@@ -75,7 +75,7 @@ Flight_Frame :: struct {
     gpu_measured:bool,
     bound:string,
     zones:[]Flight_Zone,
-    gpu:[]Flight_Pass, // its costliest passes
+    gpu:[]Flight_Pass, // its passes
 }
 
 // What engine.status says at the end of a segment.

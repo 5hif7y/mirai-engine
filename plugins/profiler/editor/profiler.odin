@@ -5,6 +5,7 @@ import "core:hash"
 import "mirai:editor/kit"
 import "mirai:core"
 import "mirai:editor"
+import erender "mirai:engine/render"
 import "mirai:host"
 import mm "mirai:std/math"
 import "mirai:ui"
@@ -51,8 +52,9 @@ Tab :: enum int {Cpu,Gpu,Memory}
 TAB_GAP :: f32(8)
 
 Top_Pass :: struct {
-	name: int, // into the pass names of the capture
-	ms:   f64, // per measured frame
+	name:     int, // into the pass names of the capture
+	ms:       f64, // per measured frame
+	commands: erender.Pass_Commands, // the most a frame recorded in it
 }
 
 Top_Zone :: struct {
@@ -182,10 +184,11 @@ profiler_show :: proc(p:^Profiler_Panel,c:^editor.Profile_Capture) {
 	for f in c.frames {
 		for value,k in memory_values(f) {p.memory_range[k]={min(p.memory_range[k][0],value),max(p.memory_range[k][1],value)}}
 	}
+	commands:=editor.profile_pass_commands(c)
 	for values,name in editor.profile_passes_by_name(c) {
 		total:f64
 		for ms in values {total+=ms}
-		entry:=Top_Pass{name,total/f64(max(len(values),1))}
+		entry:=Top_Pass{name,total/f64(max(len(values),1)),commands[name]}
 		at:=p.pass_count
 		for at>0 && p.passes[at-1].ms<entry.ms {
 			if at<TOP_ZONES {p.passes[at]=p.passes[at-1]}
@@ -379,15 +382,20 @@ passes_draw :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
 	c:=p.capture
 	if c==nil || p.pass_count==0 {return}
 	small:=ui.metric(ctx,"font_small")
+	// Draws count the records of the indirect ones, which the GPU may find empty.
+	columns:=[4]string{"ms / frame","draws","dispatches","binds"}
+	at:=[4]f32{0.5,0.64,0.76,0.9}
 	ui.draw_text(ctx,"Pass",rect.x,rect.y,small,ui.tone(ctx,"text_muted"))
-	ui.draw_text(ctx,"ms / frame",rect.x+rect.w*0.55,rect.y,small,ui.tone(ctx,"text_muted"))
+	for column,k in columns {ui.draw_text(ctx,column,rect.x+rect.w*at[k],rect.y,small,ui.tone(ctx,"text_muted"))}
 	most:=max(p.passes[0].ms,0.001)
 	for top,i in p.passes[:p.pass_count] {
 		y:=rect.y+ROW*f32(i+1)
 		name:=c.pass_names[top.name]
-		ui.draw_rect(ctx,{rect.x,y+3,rect.w*0.5*f32(top.ms/most),ROW-6},ui.color_alpha(zone_color(name),110))
+		n:=top.commands
+		ui.draw_rect(ctx,{rect.x,y+3,rect.w*0.45*f32(top.ms/most),ROW-6},ui.color_alpha(zone_color(name),110))
 		ui.draw_text(ctx,name,rect.x+4,y+1,small,ui.tone(ctx,"text"))
-		ui.draw_text(ctx,fmt.tprintf("%.3f",top.ms),rect.x+rect.w*0.55,y+1,small,ui.tone(ctx,"text"))
+		values:=[4]string{fmt.tprintf("%.3f",top.ms),fmt.tprint(n.draws+n.indirect_records),fmt.tprint(n.dispatches+n.indirect_dispatches),fmt.tprint(n.pipeline_binds)}
+		for value,k in values {ui.draw_text(ctx,value,rect.x+rect.w*at[k],y+1,small,ui.tone(ctx,"text"))}
 	}
 }
 

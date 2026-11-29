@@ -19,10 +19,19 @@ Protocol and errors: [api.md](api.md).
     `last` against a saved `serial` after advancing to verify a fix. Opening a document or starting
     Play clears its problems. Validation classification:
     [rhi](../../mirai-rendering/references/rhi.md#device).
-- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings`, GPU plugin `counters` (2
-  frames behind, e.g. `vfx.particles`), viewport `ev100`, top-16 loop `functions`, `geometry` pool
-  and page stats, `assets` counts, and `pending` (`programs`, `pipelines`, `assets` currently
-  drawing stand-ins; wait with `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings` with the `commands` each
+  pass recorded, GPU plugin `counters` (2 frames behind, e.g. `vfx.particles`), viewport `ev100`,
+  top-16 loop `functions`, `geometry` pool and page stats, `assets` counts, and `pending`
+  (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
+  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+  - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
+    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`levels`,
+    `single`, `batches`) `tested_kinds` (instances tested, clusters and triangles the levels of
+    those visible gave) against `visible_kinds`: the difference was culled; `culled_instances` and
+    `occluded_instances` say why. `small_triangles` (and `shadow_maps.small_triangles`, in texels)
+    count, by kind, the drawn triangles whose box spans under a pixel each way: detail past what the
+    view shows, exact, from the raster's own test. `pipelines_compiled` since the frame before is 0
+    when stable; `transient` is what the last frame took of its upload ring.
 - `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: simulates device loss on next submission so the editor restarts
@@ -165,7 +174,14 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
   `driver_bytes`, `outside_bytes`) without advancing a frame.
 - Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones; Metal
-  reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries).
+  reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries). Each GPU
+  pass carries the `commands` it recorded: `profile.summary` `gpu[].commands` the most a frame
+  recorded in that pass.
+- Breakdown of one frame (a still camera): `profile.capture` with `advance`, then
+  `profile.frames`: each frame lists every GPU pass as it ran (their `ms` sum to `gpu_ms`) with its
+  `commands`, their sum, and `drawn`, what the GPU counted of that same frame (`tested` and
+  `visible` by kind, culled and occluded instances, `small_triangles`, `raster_triangles`, and
+  the `shadow` clusters, triangles and small ones).
 - CLI benchmarks:
   - `mirai bench compare [project] --base main [--scene S] [--camera x,y,z,tx,ty,tz]`: builds head
     and base alike, acquires `measure.lock`, alternates `--pairs` captures and prints a Markdown

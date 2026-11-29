@@ -78,6 +78,8 @@ groupshared float4 clips[CLUSTER_VERTICES];
 // A bit a vertex a triangle that shows uses, and a bit a triangle that shows.
 groupshared uint used[USED_WORDS];
 groupshared uint shown[SHOWN_WORDS];
+// Its triangles smaller than a pixel (raster_triangle_shows).
+groupshared uint small_count;
 // Where the vertices of the cluster start in the list; INVALID: it is left out.
 groupshared uint first_vertex;
 // A list was full before the group began: the cluster goes to the next round as it is.
@@ -228,6 +230,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     }
     if (lane.x < USED_WORDS) used[lane.x] = 0u;
     if (lane.x < SHOWN_WORDS) shown[lane.x] = 0u;
+    if (lane.x == 0u) small_count = 0u;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint turn = 0u; turn < TRIANGLE_TURNS; turn++) {
@@ -237,7 +240,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // Those draw their triangles the other way round, so that their front faces stay front.
         if (mirrored) corners = corners.xzy;
         if (corners.x == corners.y || corners.y == corners.z || corners.x == corners.z) continue;
-        if (!raster_triangle_shows(clips[corners.x], clips[corners.y], clips[corners.z], two_sided, window, resolution, params.margin)) continue;
+        bool small;
+        bool shows = raster_triangle_shows(clips[corners.x], clips[corners.y], clips[corners.z], two_sided, window, resolution, params.margin, small);
+        uint smalls = WaveActiveCountBits(small);
+        if (WaveIsFirstLane() && smalls != 0u) InterlockedAdd(small_count, smalls);
+        if (!shows) continue;
         InterlockedOr(shown[t >> 5u], 1u << (t & 31u));
         InterlockedOr(used[corners.x >> 5u], 1u << (corners.x & 31u));
         InterlockedOr(used[corners.y >> 5u], 1u << (corners.y & 31u));
@@ -276,6 +283,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         }
 #ifdef MIRAI_COST
         raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
+#endif
+        // Once: a cluster left to the next round is tested again there.
+        uint kind = cull_kind(instance_batched(entry.instance), mesh);
+#ifdef MIRAI_RASTER_SHADOW
+        if (listed && small_count != 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_SMALL + kind], small_count);
+#else
+        if (listed && small_count != 0u) InterlockedAdd(stats[0].small[kind], small_count);
 #endif
         first_vertex = listed && triangles != 0u ? first : INVALID;
         if (listed) {

@@ -49,7 +49,8 @@ Protocol and errors: [api.md](api.md).
   are mutually exclusive; Mac Cmd is `Left_Super`.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
   stream in (fails past timeout listing pending items). Adds `textures_pending`, `instances_drawn`,
-  `instances_culled`, `instances_occluded` when nothing drew or textures remain.
+  `instances_culled`, `instances_occluded` when nothing drew or textures remain, and `settling`
+  when GI probes or exposure still gathered (given `frames` stopped early; `mirai capture` warns).
   - `ui:true`: full window with editor chrome (forbids `width`, `height`, `of`).
   - Without `ui`: `of` is `Auto` (`Game` if caller has Play, else `Scene`), `Game` (offscreen game
     camera + game UI), or `Scene` (viewport camera + inspection mode, no chrome/gizmos/game UI).
@@ -365,7 +366,10 @@ Project saves folder ([save](../../mirai-gameplay/references/libraries.md#save))
 
 - `build.start`: compiles `editor` library in background (even during Play) and hot-reloads in
   place keeping scene, Play, history and turns (restarts only when data migration cannot stay in
-  place; `restarting:true`). `target:"shaders"` publishes project shaders; `target:"game"` builds
+  place; `restarting:true`). `target:"shaders"` publishes project shaders and returns the
+  `generation` folder in use, the `engine` it compiles and `settling` (probes or exposure still
+  gather; a reload restarts the probes only for a changed `Ddgi_*` stage; `mirai shaders` prints
+  all three); `target:"game"` builds
   shipped binary to `out` (default `.mirai/game`). One build job runs at a time.
 - `build.check`: type-checks project packages without compiling/reloading.
 - `build.test`: runs `@(test)`s of `package_folder` (default `game`, optional `tests` filter).

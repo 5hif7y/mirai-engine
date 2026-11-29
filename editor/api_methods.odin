@@ -295,6 +295,9 @@ Api_Build_Result :: struct {
     building:bool `mirai:"label=It still runs: the wait of build.start ran out or build.status asked while it runs"`,
     restarting:bool `mirai:"label=What was built is not taken in place (a declaration of the engine changed or the worlds do not fit their room): the editor starts again now on it with its documents"`,
     publishing:bool `mirai:"label=Target shaders: the stages the frames do not run are still being compiled"`,
+    generation:[512]u8 `mirai:"text,label=Target shaders: the folder of the generation the renderer draws with; empty: the shaders of the executable"`,
+    engine:[512]u8 `mirai:"text,label=Target shaders: the engine checkout whose shaders the editor compiles"`,
+    settling:bool `mirai:"label=Target shaders: the GI probes or the exposure still gather after them, as after new shaders that changed a stage of the probes: capture with frames left automatic waits for them"`,
     target:[8]u8 `mirai:"text,label=editor or game: of the build that runs or ran last"`,
     game:[512]u8 `mirai:"text,label=The executable of the game the last build of the game left; player.start with shipped runs it"`,
     phase:Build_Phase,
@@ -1580,6 +1583,10 @@ api_build_shaders :: proc(s:^Session,call:^api.Call,seconds:int) {
     result.seconds=time.duration_seconds(time.tick_since(started))
     result.publishing=programs_publishing(s)
     base.text_set(result.target[:],"shaders")
+    base.text_set(result.generation[:],s.app.shaders.folder)
+    base.text_set(result.engine[:],s.engine_root)
+    r:=s.app.renderer
+    result.settling=gpu.renderer_gi_settling(r) || gpu.renderer_exposure_settling(r)
 }
 
 Api_Build_Check_Params :: struct {

@@ -293,7 +293,8 @@ write to disk immediately and trigger a background generation:
   catalog/ownership without rebuilding pipelines; differing loads compile pipelines off-thread
   ([rhi](rhi.md#pipelines-from-other-threads), `create_pipelines`, largest code first).
 - **Publish & states:** `app_shaders_poll` swaps pipelines in ticket order (`app_shaders_drop`
-  cancels superseded loads), keeps temporal history/probes on preview/idle-only updates, and
-  runs `assets_programs_refresh`. `app.shaders.state`: `Stale` (interface mismatch, ignored with
-  warning), `Failed` (keeps resident pipelines). Missing program on a material sets
-  `Unsupported` and draws PBR.
+  cancels superseded loads), keeps temporal history/probes on preview/idle-only updates, keeps
+  the probes unless a `gi_shader` stage (`Ddgi_*`) changed, and runs `assets_programs_refresh`;
+  `app.shaders.folder` is the generation in use. `app.shaders.state`: `Stale` (interface
+  mismatch, ignored with warning), `Failed` (keeps resident pipelines). Missing program on a
+  material sets `Unsupported` and draws PBR.

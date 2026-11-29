@@ -60,6 +60,7 @@ App_Shaders :: struct {
     state:Shaders_State,
     stamp:Shaders_Stamp, // of the manifest last read; zero: none
     identity:u64,        // of the generation the renderer runs; 0: the shaders of the executable (render.embedded_shaders_decode)
+    folder:string,       // of the generation the renderer runs; "": the shaders of the executable
     frames:int,          // since the last look
     reloads:u64,         // generations that replaced a running one
     published_frame:u64, // App_Stats.frames when the last one did
@@ -122,6 +123,10 @@ app_shaders_open :: proc(app:^App,desc:App_Desc,assets:^render.Shader_Assets) ->
     folder:=project.shader_generation_find(root,context.temp_allocator)
     app.shaders.stamp=shaders_stamp(folder)
     if folder=="" || !app_shaders_read(app,folder,assets) {return nil,true}
+    if app.shaders.folder,no_root=strings.clone(folder,app.allocator);no_root!=nil {
+        render.shader_assets_destroy(assets)
+        return nil,false
+    }
     app.shaders.state=.Loaded
     app.shaders.identity=shaders_identity(folder)
     return assets,true
@@ -135,6 +140,7 @@ app_shaders_close :: proc(app:^App) {
     for load in sh.loads {shaders_load_discard(app,load)}
     delete(sh.loads)
     delete(sh.root,app.allocator)
+    delete(sh.folder,app.allocator)
     sh^={}
 }
 
@@ -292,11 +298,13 @@ app_shaders_poll :: proc(app:^App) {
             r.programs.loaded=true
             load.catalog={}
             sh.published,sh.identity=load.ticket,load.identity
+            delete(sh.folder,app.allocator)
+            sh.folder,load.folder=load.folder,""
             sh.state=.Loaded
             sh.reloads+=1
             sh.published_frame=app.stats.frames
             if app.assets!=nil {assets_programs_refresh(app.assets)}
-            log.infof("shaders: %s in use %.1f s after it was asked for, %.1f s of them making its pipelines",load.folder,time.duration_seconds(time.tick_since(load.asked)),load.making)
+            log.infof("shaders: %s in use %.1f s after it was asked for, %.1f s of them making its pipelines",sh.folder,time.duration_seconds(time.tick_since(load.asked)),load.making)
         }
         shaders_load_discard(app,load)
     }

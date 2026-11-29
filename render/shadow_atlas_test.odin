@@ -192,9 +192,7 @@ a_light_takes_a_map_for_each_face_it_lights_through :: proc(t: ^testing.T) {
 			if !held {continue}
 			testing.expectf(t, m.origin == c.light.position_range.xyz && m.far == 10 && m.kind == 0 && m.near > 0, "%s, face %d: %v", c.name, face, m)
 			testing.expectf(t, abs(linalg.dot(m.right, m.up)) < 1e-5 && abs(linalg.dot(m.right, m.forward)) < 1e-5 && abs(linalg.length(linalg.cross(m.right, m.up) - m.forward)) < 1e-4 || abs(linalg.length(linalg.cross(m.up, m.right) - m.forward)) < 1e-4, "%s, face %d: its axes %v %v %v", c.name, face, m.right, m.up, m.forward)
-			// What it lights through the face reaches its volume, what lies behind it does not.
-			ahead := m.origin + m.forward * 5
-			testing.expectf(t, shadow_map_reaches(m, ahead - 0.1, ahead + 0.1) && !shadow_map_reaches(m, m.origin - m.forward * 5 - 0.1, m.origin - m.forward * 5 + 0.1), "%s, face %d: what it reaches", c.name, face)
+			testing.expectf(t, m.span.x < 0 && m.span.y < 0 && m.span.z == -m.span.x && m.span.w == -m.span.y, "%s, face %d: its span %v", c.name, face, m.span)
 		}
 	}
 }

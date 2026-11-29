@@ -654,7 +654,7 @@ Renderer :: struct {
 	dummy_buffer:    rhi.Buffer,
 	dummy_texture:   rhi.Texture,
 	dummy_layers:    rhi.Texture, // in place of the layers target (RGBA32 uint) while there is none
-	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (the shadow table, instance ids) while there is none
+	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (instance ids, the lists of the lights) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
 	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none

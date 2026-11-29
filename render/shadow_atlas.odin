@@ -245,25 +245,6 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 	return
 }
 
-// Whether a box of the world reaches into the volume of a map, as
-// shadow_map_reaches of shadow_maps.slang: of a level of the sun, whatever
-// lies nearer the sun than it too.
-@(private)
-shadow_map_reaches :: proc "contextless" (m: Gpu_Shadow_Map, low, high: Vec3) -> bool {
-	center := 0.5 * (low + high) - m.origin
-	half := 0.5 * (high - low)
-	c := Vec3{linalg.dot(center, m.right), linalg.dot(center, m.up), linalg.dot(center, m.forward)}
-	e := Vec3{linalg.dot(half, linalg.abs(m.right)), linalg.dot(half, linalg.abs(m.up)), linalg.dot(half, linalg.abs(m.forward))}
-	lo, hi := c - e, c + e
-	if lo.z > m.far {return false}
-	if m.kind == SHADOW_MAP_ORTHOGRAPHIC {return hi.x >= m.span.x && lo.x <= m.span.z && hi.y >= m.span.y && lo.y <= m.span.w}
-	if hi.z < m.near {return false}
-	side :: proc "contextless" (lo, hi, n: Vec3) -> bool {
-		return linalg.dot(n, Vec3{hi.x if n.x >= 0 else lo.x, hi.y if n.y >= 0 else lo.y, hi.z if n.z >= 0 else lo.z}) >= 0
-	}
-	return side(lo, hi, {1, 0, -m.span.x}) && side(lo, hi, {-1, 0, m.span.z}) && side(lo, hi, {0, 1, -m.span.y}) && side(lo, hi, {0, -1, m.span.w})
-}
-
 // The cells of a tile of `side` cells a side, the first free square of them
 // on the grid of its size, taken; false where the cells have no room for it.
 @(private)

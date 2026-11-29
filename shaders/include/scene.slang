@@ -340,6 +340,7 @@ float4 batch_vertex(Instance row) { return row.world_inv[0]; }       // what the
 float3 batch_anchor(Instance row) { return row.world_inv[1].xyz; }   // what its instances in the pool, its tree and its box are relative to, relative to the origin
 float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres the vertex hook moves a point of its instances at most
 uint batch_colors(Instance row) { return asuint(row.world_inv[2].x); } // 1 + the word of the color of its first instance in the pool; 0: none
+float batch_widest(Instance row) { return row.world_inv[2].w; }      // metres of the world the box of its largest instance spans from corner to corner
 float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres of the world its largest instance sways as its wind blows now (render.batch_swayed)
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
 // Its prev_world: the basis its instances take (batch_basis_placement), zero without one.

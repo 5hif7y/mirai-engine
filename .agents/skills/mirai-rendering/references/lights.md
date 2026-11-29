@@ -30,8 +30,9 @@
 - **Shadowless (`Light_Desc.shadowless`, `Sun_Desc.shadowless`):** Skips shadow maps, grid,
   cuts, and rays (`SUN_UNSHADOWED` for sun); routed to the shadowless tree.
 - **CPU-known, stateless:** No light reservoirs or history — changes apply immediately. The
-  lights of the scene are scene-owned on CPU, so trees, grids, and shadow caches persist while
-  they stay still. Shadow maps and the light grid skip lights that are off (power 0).
+  lights of the scene are scene-owned on CPU, so trees, grids, and the tiles of the
+  [atlas](#the-shadow-atlas) persist while they stay still. Shadow maps and the light grid skip
+  lights that are off (power 0).
 - **Dynamic lights (`frame_dynamic_lights`, `pass_dynamic_lights_copy`):** Up to
   `DYNAMIC_LIGHTS_MAX` (512) shadowless point lights an extension writes on the GPU each frame
   (the lights of [particles](../../mirai-world/references/vfx.md#particle-lights)), with no tree,
@@ -118,10 +119,9 @@ rect := render.Light_Desc{
   lights, per-blended-instance (or subdivided from `TRANSLUCENT_CELLS`) cells hold the shadowless
   list. For shadowed lights, forward blends read the world [light grid](#direct-light-of-a-view)
   up to `light_budget` brightest reaching lights (falling back to `light_cut` past `DIRECT_FEW`),
-  shadowed by a single-tap map lookup without tracing rays: at the level/mip of the view pixel
-  (`Shading.footprint`, as the opaque surfaces beside it), read in the page of its texel or the
-  nearest coarser one drawn (`shadow_texel`). Only a point no drawn page holds gets the light
-  unshadowed, so never pick blend levels finer than the view's pages.
+  shadowed by a single-tap map lookup without tracing rays (`sun_shadow_seen`,
+  `light_shadow_seen` with `blended` false). Only a light no map holds at a point reaches it
+  unshadowed.
 
 ### Cutoff of a point that traces its own rays
 
@@ -135,8 +135,11 @@ rect := render.Light_Desc{
 
 ## Shadows
 
-- Sun (`Settings.sun_radius`) and local lights (`radius`) cast area shadows that soften with
-  occluder distance, stay sharp at contact, and stretch at grazing angles.
+- A light a map holds (the sun, and the lights that light much of the view) casts a shadow whose
+  border is evenly soft: as wide in the world as the light is (`Settings.sun_radius` over
+  `SHADOW_SUN_SOFT` metres, a local light's `radius`), the same near its caster and far from
+  it, and never narrower than the texels of its map show. A light that traces rays (small on
+  the screen) casts one that softens with the distance to its caster.
 - Pixel cost scales with sample budget, not light count.
 
 ## Direct light of a view
@@ -149,8 +152,8 @@ The `direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_sam
 - **Systematic spread:** 3x3 screen-pattern systematic sampling over light weights evaluates
   exact analytic shading once per chosen light times visible sample ratio.
 - **Sun:** Points store sun visibility only; pixels evaluate sun BRDF with full-res normals.
-  Covered points read shadow maps without spending samples; uncovered points sample sun as a
-  light.
+  In a view with levels of the sun every point reads them without spending samples; a view
+  without them (an orthographic camera) samples the sun as a light.
 - **Rays & resolution (`direct_rays`, `direct_samples`):** 1 of 2x2 pixels traces full-scene
   primary rays and shares blockers with neighbors (HW ray queries trace directly).
   `direct_half_resolution` runs 1 point per 2x2 with zero temporal history (no trails).
@@ -167,97 +170,96 @@ The `direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_sam
   `direct_points` itself; `direct_points` filters only the sampled tiles, into `direct_samples`,
   and copies them back: a point the maps alone light keeps its exact, unfiltered part. A point
   without a surface leaves `direct_points.a = -1`, as the spread does.
-- **Shadow maps (`render/shadow_maps.odin`):** Built for large-screen local lights (cube faces
-  or single spot cone) and sun cascades. Culled by map texel detail (`shadow_map_detail`,
-  `shadow_map_unseen`, `shadow_culled` by eye cell), drawing opaque and masked clusters
-  separately (masked uses texel-wide UV derivatives; no glass) via
-  [`raster_lists.slang`](frame-graph.md#passes).
+- **Shadow maps (`render/shadow_atlas.odin`):** the [atlas](#the-shadow-atlas) of the view: the
+  levels of the sun and the tiles of the lights that light much of it. `direct_maps.comp` reads
+  them (`shadow_map_seen`); the other lights trace (`direct_rays`, `direct_samples`).
 
 ```slang
-// Extension pass reading view shadow maps and marking pages for next frame:
+// Extension pass reading the shadow maps of the view:
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define SHADOW_DATA_SLOT SLOT_PASS6
-#define SHADOW_MARKS_SLOT SLOT_PASS9
 #define MIRAI_LIGHT_MAPS
 #include "shadow_maps.slang"
 // Odin record callback:
 //   erender.pass_surface_read(pass, 5, .Shadow_Atlas)
 //   erender.pass_shadow_data(pass, 6)
-//   erender.pass_shadow_marks(pass, 9)
-float vis = sun_shadow_seen(world_pos, float3(0), cell_width, true); // -1 -> ray fallback
+float vis = sun_shadow_seen(world_pos, float3(0)); // -1 in a view without levels: trace
 ```
 
-## Pages of the shadow maps
+## The shadow atlas
 
-- **Virtual pages:** Each map mip is a `SHADOW_PAGE` grid (sun cascades: 1 m first level, 2x per
-  level, world-snapped). `shadow_mark.comp` marks pages for `SHADOW_TEXEL_PIXELS` (`sun_pick`,
-  `light_pick`), `SHADOW_SEARCH_NEAR`, and coarser levels for wide blocker searches; `Ancestors`
-  requests 2 coarser levels + 8 neighbors. `shadow_pages.comp` allocates from per-view pool
-  (`shadow_pool_pages` <= `SHADOW_POOL_PAGES`, `SLOT_SHADOW_TABLE`) in fixed order: safety net
-  first, then coarse-to-fine (overflow counted in `SHADOW_COUNT_LEFT`). Eviction preserves pages
-  read within a jitter cycle (still) or previous frame (moving). Missing pages fall back to up
-  to 2 coarser levels (`SHADOW_ENTRY_COARSER`, `SHADOW_HELD_COARSER`, `SHADOW_ENTRY_HELD` /
-  `shadow_map_held`), or trace rays — never lit holes. `shadow_near` caches 2x2 page lookups;
-  `shadow_beside` crosses cube faces; late passes mark via `pass_shadow_marks`.
-- **Sun levels move without redrawing:** across the light a level scrolls by whole pages; along
-  it, it keeps its depths (origin, near, far) while they hold what it needs and its origin stays
-  within `SHADOW_SUN_SLACK` radii, then takes them anew widened by that slack (whole-square
-  shift); only a turned sun lets go of it whole. `shadow_reach` finds a level's casters for its
-  square widened by `SHADOW_REACH_SLACK` and again only once it moves past that
-  (`shadow_reached_holds`). The sun's tap bias is two texels, independent of where its origin lies.
-- **Bounded per-frame work (`Shadow_Bound`):** Cache and atlas draws are budgeted in predicted
-  raster units (`mesh_cluster_areas`, `shadow_units`, `SHADOW_UNIT_TEXELS`, weighted higher for
-  masked foliage). Budget adapts from `SHADOW_FRAME_UNITS` up to `SHADOW_FRAME_UNITS_MOST` using
-  `SHADOW_MAPS_TIMING` (`rhi.cmd_measure_begin`, target `SHADOW_MAPS_SHARE`, hard cap
-  `SHADOW_MAPS_MOST_MS`) whenever `SHADOW_COUNT_SHORT > 0`; first frame always uses minimum.
-  Instance/cluster culls are bounded (`shadow_reach`, `SHADOW_WORDS_SLOTS`/`SKIPPED`/`REACH`,
-  `SHADOW_CHUNK_UNITS`). `Grant` prioritizes kept pages (`SHADOW_JOB_KEPT`), scales estimates
-  (`SHADOW_WORDS_SCALE`), splits giant cache pages into row bands (`SHADOW_WORDS_BAND`), then
-  refreshes swaying pages (`SHADOW_JOB_REFRESH`, `refresh_order`). Unfinished pages settle
-  (`Finish`/`Settle`) to coarser/ray fallback and resume next frame.
-- **Per level of the sun (`SHADOW_WORDS_LEVELS`, `Shadow_Level_Stats`, `shadow_maps.levels` of
-  `engine.status`):** pages read, asked for, left out of the pool, composed and short, and the
-  pages that wait by what held them back (`wait_units`, `wait_threads`, `wait_chunks`,
-  `wait_over`, `wait_band`, `wait_refresh`; Grant leaves its reason in `SHADOW_COST_REASON`).
-  `sun_levels.comp` writes the level each point reads (own, coarser or rays) into the two
-  `Targets.sun_levels`, shown by `Debug_View.Sun_Levels` (view mode `sun_levels`), and counts the
-  points that read another level than where they lay the frame before, through the previous
-  camera (`shadow_maps.points_changed_level` of `points`): the measure of shadows that change map.
-- **Still views (`Shadow_Seen`):** After one jitter cycle with no camera/light/caster change,
-  marking and page steps skip unless a new/waiting page triggers (`SHADOW_STEP_NEW`,
-  `SHADOW_STEP_RUNS`, `Stats.shadow_marked`).
-- **Cache vs atlas:** `Shadow_Raster.cache` redraws only changed sub-rects (`SHADOW_WORDS_PART`,
-  `lod_error_pixels`, `SHADOW_PAGE_SOFT` keeps previous atlas while refreshing) and stores HiZ
-  (`Shadow_Raster.hiz`) to cull occluded movers. Repeated movers (`SHADOW_MOVER_FRAMES`,
-  `Scene_State.shadow_changes`) leave cache for `Shadow_Raster.atlas` until still; batch cull
-  changes use cell-margin boxes (`SHADOW_CULL_MARGIN`, `shadow_cull_changes`). Moving lights/sun
-  draw directly to atlas; origin jumps drop all pages.
-- **Reading & invalidation:** Plane-slope bias avoids self-shadowing; `direct_spread` widens
-  penumbras symmetrically; grazing ground spreads taps jitter-free. `Gpu_Frame.sun_maps` exposes
-  sun cascades to later passes (`Surface_Source.Shadow_Atlas`). `Renderer.shadow_buffers` are
-  shared; cache/atlas/pages are per view. Skinned meshes emit posed cluster boxes + vertex
-  reach. `Scene_State.occluders` / `Gpu_Frame.moved` mark `occluder_changed` on
-  hit/crossed/moved-light samples so TAA and
-  [`fog`](../../mirai-plugins/references/render-plugins.md) drop stale history. `Stats.shadow`
-  and `Stats.shadow_stale` (`engine.status`) diagnose redraw bursts.
+One depth texture a view (`Shadow_Atlas`, `abi.SHADOW_ATLAS` x `SHADOW_ATLAS_HEIGHT`), every map
+an ordinary view with its volume and its texel (`Gpu_Shadow_Map`). A frame keeps nothing of the
+frame before but the tiles of the lights.
+
+- **Levels of the sun (`shadow_sun_levels`):** up to `SHADOW_SUN_MAPS` squares of
+  `SHADOW_SUN_SIDE` texels around the eye, the first `2 SHADOW_SUN_FIRST` metres wide and each
+  twice the one before, as many as reach the scene and the camera's far plane. All are drawn
+  again every frame from the camera and the sun alone, so a view that turns, an eye that jumps
+  and a sun that turns cost what a still one costs and show nothing of the frame before. A
+  level does not turn with the view and moves by whole texels of its own, which lie on the
+  world (not on the origin). Along the light it holds `SHADOW_SUN_NEAR` radii before the eye to
+  `SHADOW_SUN_FAR` after it; a caster nearer the sun is drawn flat at its nearest depth.
+- **Picking (`sun_pick`):** a point takes the finest level whose square holds it by its distance
+  from the eye alone, blends into the next over the outer `SHADOW_LEVEL_BAND` of what the level
+  holds, and its texel-based constants grow from 1 to 2 over the level (`Sun_Pick.grow`) so the
+  levels meet without a line. Past the last level the sun reaches a point whole, which the
+  outer band of that level blends into: nothing stands in for the sun's shadow there.
+- **Tiles of the lights (`shadow_light_tiles`):** a light whose sphere covers
+  `SHADOW_LIGHT_SHARE` of the view (and keeps `SHADOW_LIGHT_KEEP`), up to `SHADOW_LIGHTS` of
+  them, the most first, takes a tile for each face of the cube around it that it lights through
+  or one along its cone (`shadow_light_maps`): six ordinary views, read across their borders
+  (`shadow_beside`). A tile is a square of 1, 2, 4 or 8 cells of `SHADOW_TILE` texels
+  (`shadow_tile_step`: by the pixels the sphere spans, changed only past `SHADOW_TILE_SLACK`),
+  the first free square on the grid of its size (`shadow_cells_fit`) among
+  `SHADOW_TILE_COLUMNS` x `SHADOW_TILE_ROWS` cells: 32 tiles of 512, or 5 cubes of them. A
+  light the cells have no room for takes the largest step that fits, or waits with rays as the
+  lights small on the screen do; no light gives up tiles for another, so none flickers.
+- **What a tile keeps:** its casters, until the light or something in its range changes:
+  `occluder_changed` and its callers add boxes to `Scene_State.shadow_stale`,
+  `shadow_changes_give` hands them to the atlas of each view once a frame, and
+  `shadow_light_tiles` crosses those boxes with the spheres of the lights that hold tiles; a
+  light nothing touched draws nothing. An eye that leaves its cell of `SHADOW_CULL_STEP` draws
+  again the tiles of the lights about a cull distance of a batch away (`shadow_culled`). A
+  jump of the origin, a change of `lod_error_pixels` and a masked material that changes what
+  it covers draw every tile again.
+- **Cull and raster (`shadow_maps.comp`, `shadow_clusters.comp`):** by batch and map, by
+  instance, by cluster, into the lists of the raster of the view (`Cull_List.Shadow_Groups`,
+  `Shadow_Chunks`, `Shadow_Entries`, `raster_lists.slang`), then one draw of each raster bin
+  into the squares of the atlas (`shadow_atlas_clip`). A map draws a caster that reaches its
+  volume, is wider than `SHADOW_CASTER_TEXELS` of its texels (`shadow_map_unseen`,
+  `batch_widest`), at the detail of its texel (`shadow_map_detail`) and, of a level of the sun,
+  casts into the frustum of the view (`shadow_unseen_by_view`). Never the depth pyramid of the
+  camera: a caster behind the eye or behind a hill still casts forward. A list that overflows
+  drops casters that frame, counted, and grows.
+- **Reading (`shadow_map_point`, `shadow_map_taps`, `shadow_map_seen`):** `SHADOW_TAPS` taps on
+  a spiral of even density, turned by a fixed pattern of the screen (`shadow_spin`), over a disc
+  of a radius of the world (the light's, or `sun_radius` x `SHADOW_SUN_SOFT`) taken between
+  `SHADOW_SOFT_MIN` and `SHADOW_SOFT_MAX` texels; no blocker search. The point is read
+  `SHADOW_NORMAL_OFFSET` texels off its surface along its normal and each tap against the plane
+  of its surface (`Shadow_Taps.slope`); `direct_spread` evens the taps out over the disc.
+  `Gpu_Frame.sun_maps` and `sun_map_rows` expose the levels to later passes
+  (`Surface_Source.Shadow_Atlas`, `pass_shadow_data`).
+- **Counts (`Shadow_Stats`, `Shadow_Map_Stats`, `shadow_maps` of `engine.status`):** maps drawn,
+  instances, clusters, triangles and those narrower than a texel by `Draw_Kind`, for the frame
+  and for each level and each light with tiles; `shadow cull` and `shadow raster` are its GPU
+  passes.
 - **Reference & limits:** `render/reference_test.odin` replaces `Direct` with unbiased
-  stochastic rays. Low sample counts show penumbra noise until filtered; unmapped lights soften
-  only as far as the filter window.
+  stochastic rays. `Scene_State.occluders` / `Gpu_Frame.moved` mark `occluder_changed` on
+  hit/crossed/moved-light samples so TAA and
+  [`fog`](../../mirai-plugins/references/render-plugins.md) drop stale history.
 
 ## What sways in the maps
 
-- Swaying batches (`Batch_Desc.sway`, `batches_wind`, or moving deformables) use the vertex hook
-  only in maps whose texel is narrower than at `SHADOW_SWAY_REACH` (`shadow_sway_texel`, never
-  the coarsest sun cascade) and narrower than the sway amplitude; cluster boxes grow by current
-  wind. Distant maps draw and cache at rest.
-- Swaying casters rasterize into `Shadow_Raster.layer` (`SHADOW_SWAY_COARSER` levels coarser)
-  and composite into the atlas (exact cache where coverage < 50%, tile plane inside, farthest
-  depth on silhouettes; `SHADOW_SWAY_*`).
+- A batch that sways (`Batch_Desc.sway`, `batches_wind`) is drawn as it sways by the levels of
+  the sun whose texel is narrower than half of what it sways now (`shadow_map_sways`,
+  `batch_swayed`), its boxes grown by that: they are drawn again every frame anyway. The tiles
+  of the lights, which are kept, draw the instances of a batch at rest (`SHADOW_ENTRY_REST`).
 - **Rest-space coherence:** Rays and probes see batches at rest. `rest.comp` writes sway offset
   of the pixels of batches only; the others keep a stale texel that the depth stored with it
   rejects (`pixel_rest` in `gbuffer.slang`, `FRAME_FLAG_SWAY`; impostors use `pass_rest_write`) so
-  shadow rays, contact occlusion, reflections, probes, and distant rest-cached maps query from
-  the rest position while near swaying maps query the swayed position (`shadow_place`).
+  shadow rays, contact occlusion, reflections, probes and the tiles of the lights query from
+  the rest position while the levels of the sun query the swayed position (`shadow_place`).
 
 ```sh
 # Focal CPU and GPU tests for lights, trees, lists, and shadow maps:
@@ -266,24 +268,19 @@ mirai test render render_sun_shadow_is_ray_traced render_many_lights_match_their
 ```
 
 - **Focal GPU tests (`render/render_test.odin`):** `render_sun_shadow_is_ray_traced`,
-  `render_soft_shadow_blurs_with_the_distance_to_its_caster`,
-  `render_soft_shadow_leaves_with_its_caster`, `render_a_low_sun_draws_out_the_end_of_a_shadow`,
-  `render_a_wider_light_casts_a_softer_shadow`,
+  `render_a_soft_shadow_is_as_wide_far_from_its_caster_as_near_it`,
+  `render_soft_shadow_leaves_with_its_caster`, `render_a_wider_light_casts_a_softer_shadow`,
   `render_an_edge_takes_no_light_from_the_face_beyond_it`,
-  `render_moved_cascades_give_what_whole_ones_give`,
+  `render_a_low_sun_shows_no_line_between_levels`,
+  `render_the_levels_of_the_sun_are_whole_in_the_frame_the_view_or_the_sun_changes`,
+  `render_a_moving_view_draws_as_much_of_the_sun_as_a_still_one`,
+  `render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_changed`,
+  `render_a_caster_the_camera_cannot_see_shadows_what_it_can`,
+  `render_a_list_of_the_maps_without_room_grows_and_gives_what_one_with_room_gives`,
   `render_shadow_maps_follow_what_moves_in_its_frame`,
   `render_shadow_maps_follow_a_pose_in_its_frame`,
   `render_a_swaying_batch_shades_where_it_is`,
   `render_a_batch_casts_no_shadow_past_its_cull_distance`,
-  `render_a_page_first_read_is_drawn_in_its_frame`,
-  `render_a_full_pool_keeps_the_pages_of_a_jitter_cycle`,
-  `render_a_view_the_maps_cannot_hold_shows_no_lit_hole`,
-  `render_a_frame_draws_no_more_than_its_bound_and_the_rest_comes_after`,
-  `render_a_swaying_batch_keeps_its_pages_under_the_bound`,
-  `render_a_swaying_batch_follows_its_sway_only_near_the_eye`,
-  `render_a_swaying_forest_composes_again_only_what_is_near`,
-  `render_a_wide_search_asks_for_coarser_pages_not_more_of_the_finest`,
-  `render_a_turning_sun_gives_what_whole_maps_give`,
   `render_an_origin_jump_gives_what_whole_maps_give`,
   `render_a_light_without_shadows_lights_through_what_holds_it`,
   `render_a_mesh_without_shadows_lets_the_sun_through`,
@@ -291,4 +288,9 @@ mirai test render render_sun_shadow_is_ray_traced render_many_lights_match_their
   `render_lights_that_few_reach_at_a_time_are_each_lit`,
   `render_groups_of_lights_give_what_their_lights_give`,
   `lights_color_their_light_by_their_image`.
-- **Focal CPU test:** `a_light_keeps_the_texture_it_projects_in_its_record`.
+- **Focal CPU tests:** `a_light_keeps_the_texture_it_projects_in_its_record`, and of the atlas
+  (`render/shadow_atlas_test.odin`):
+  `the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye`,
+  `the_tiles_of_the_lights_take_their_cells_whole_and_give_them_back`,
+  `the_step_of_a_tile_changes_only_past_its_slack`,
+  `a_light_takes_a_map_for_each_face_it_lights_through`.

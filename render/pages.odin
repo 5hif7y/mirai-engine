@@ -429,29 +429,24 @@ page_entry_write :: proc(r: ^Renderer, m: Mesh_Record, page, base: u32) {
 	s.indices[word] = base
 	range_add(&s.pool_dirty[.Index], {word, 1})
 	s.geometry_dirty = true
-	// The clusters the maps of the shadows take of its instances change with
-	// the page where they lie, and only in the maps whose texel there is finer
-	// than what its clusters replace by the cut (lod_error_pixels of a texel).
-	at, to, error := Vec3(max(f32)), Vec3(-max(f32)), f32(0)
+	// The clusters the tiles of the lights take of its instances change with
+	// the page where they lie.
+	at, to := Vec3(max(f32)), Vec3(-max(f32))
 	if m.stream != nil && int(page) < len(m.stream.pages) {
 		held := m.stream.pages[page]
 		clusters := record_pooled(s, m).clusters
 		if int(held.first_cluster) + int(held.cluster_count) > len(clusters) {held.cluster_count = 0}
 		for c in clusters[held.first_cluster:][:held.cluster_count] {
 			a, z := asset.cluster_box(m.position_step, c)
-			at, to, error = linalg.min(at, a), linalg.max(to, z), max(error, c.parent_error)
+			at, to = linalg.min(at, a), linalg.max(to, z)
 		}
 	}
-	if !(at.x <= to.x) || !(error < asset.CLUSTER_ROOT) {at, to, error = m.bounds_min, m.bounds_max, 0}
-	pixels := max(r.settings.lod_error_pixels, 1e-3)
+	if !(at.x <= to.x) {at, to = m.bounds_min, m.bounds_max}
 	for index := m.first_instance; index >= 0; index = s.instance_next[index] {
 		inst := s.instances[index]
 		if !instance_casts(inst) {continue}
-		w := inst.world
-		scale := max(linalg.length(Vec3{w[0].x, w[1].x, w[2].x}), linalg.length(Vec3{w[0].y, w[1].y, w[2].y}), linalg.length(Vec3{w[0].z, w[1].z, w[2].z}))
-		low, high := rows_bounds(w, at, to)
-		s.shadow_stale_by[.Mesh_Pages] += 1
-		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high, error = error * scale / pixels if error > 0 else 0)
+		low, high := rows_bounds(inst.world, at, to)
+		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high)
 	}
 }
 

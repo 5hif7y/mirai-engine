@@ -113,9 +113,10 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
 - **Distance**: `foliage_wind_fade` fades lean, flutter and impostor lean to none over the last
   quarter of `Settings.wind_distance` (frame `cut.z`), set by `Graphics_Settings.wind` and `detail`
   (`GRAPHICS_WIND_DISTANCE`: 30/60/120/250 m). Wind off: 0, and `foliage_wind` gives every zone a
-  share of 0, so swaying shadows are drawn once more at rest and stay cached.
-- **Shadows**: looks that cast shadows and stand >= `SHADOW_SWAY_HEIGHT` sway their shadows in near
-  cascades (`shadow_sway`, per-cell `wind_zone_at`). Rays always meet foliage at rest
+  share of 0, so every shadow is drawn at rest.
+- **Shadows**: looks that cast shadows and stand >= `SHADOW_SWAY_HEIGHT` sway their shadows in the
+  levels of the sun where they sway more than their texels show (`shadow_sway`, per-cell
+  `wind_zone_at`). Rays always meet foliage at rest
   ([what sways][sway]).
 - **Swaying mesh entities**: `Foliage_Sway` on a `Mesh_Renderer` draws a 1-instance batch via the
   same hook (`foliage_sway_render`, `Drawn_Elsewhere`); on a prefab root it is also how a layer that

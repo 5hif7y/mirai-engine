@@ -119,7 +119,6 @@ float cluster_along(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, 
 // clusters of an instance to their cluster passes in chunks of up to
 // CULL_CHUNK, a group each, in rows of CULL_DISPATCH_X groups.
 #define CULL_CHUNK 64u
-#define CULL_DISPATCH_X 32768u
 // The levels of a mesh the cut can take under an instance, x the finest and
 // y the coarsest: those whose least error a pixel of the threshold spans at
 // the far side of its box, and whose greatest parent error none spans at the

@@ -163,11 +163,12 @@ Api_Profile_Drawn :: struct {
     shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
 }
 Api_Profile_Shadow_Drawn :: struct {
-    clusters:int `mirai:"label=The clusters the cache drew, once for each page they cover"`,
+    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
+    clusters:int `mirai:"label=The clusters the maps drew, once for each map, those of masked materials too"`,
     triangles:int `mirai:"label=Their triangles"`,
     rastered_triangles:Api_Kind_Counts `mirai:"label=Of those triangles, by kind, those that cover a texel center"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of them, those whose box spans less than a texel each way, by kind"`,
-    pages_drawn:int,
 }
 Api_Profile_Pass_Stat :: struct {
     name:string,
@@ -700,7 +701,7 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     if n:=f.counts;f.counted {
         sh:=n.shadow
         out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.rastered_triangles),api_kind_counts(n.small_triangles),
-            {int(sh.clusters),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small),int(sh.pages_drawn)}}
+            {int(sh.maps),int(sh.instances),int(sh.clusters+sh.clusters_masked),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small)}}
     }
     return
 }

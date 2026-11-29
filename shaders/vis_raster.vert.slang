@@ -7,8 +7,8 @@
 // view with a clip plane, which nothing is drawn behind. The instance of a
 // draw is its first triangle among those listed.
 // shadow: of a round of the maps of the shadows (shadow_map.frag), into the
-// page of the pool of the page of its cluster, kept by the clip distances to
-// the part of it the round draws; shadow_tested: of those of masked
+// square of the atlas of the map of its cluster, kept to it by the clip
+// distances; shadow_tested: of those of masked
 // materials, with the uv of their mask map and their row.
 //! variant clip MIRAI_CLIP_PLANE=1
 //! variant tested MIRAI_VISIBILITY_TESTED=1
@@ -22,12 +22,11 @@
 #include "visibility.slang"
 #include "raster_lists.slang"
 // The visible clusters of both phases, by raster bin (cull_bins.comp); of the
-// maps, the clusters of each page (shadow_clusters.comp).
+// maps, the clusters of each map (shadow_clusters.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Raster_Vertex> raster_vertices : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_maps.slang"
-#define SHADOW_PAGES_SLOT SLOT_PASS3
 #include "shadow_cull.slang"
 [[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<uint4> shadow_data : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
@@ -53,12 +52,8 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     Raster_Vertex vertex = raster_vertices[vertex_id];
 #ifdef MIRAI_RASTER_SHADOW
     Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
-    Shadow_Page_Draw page;
-    for (uint i = 0u; i < 4u; i++) output.clip[i] = -1.0;
-    output.position = float4(2.0, 2.0, 2.0, 1.0);
-    if (!shadow_page_draw(shadow_data, entry.program & ~SHADOW_ENTRY_REST, page)) return output;
     float4 inside;
-    output.position = shadow_page_clip(page, vertex.world, inside);
+    output.position = shadow_atlas_clip(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), vertex.world, inside);
     for (uint i = 0u; i < 4u; i++) output.clip[i] = inside[i];
 #ifdef MIRAI_SHADOW_TESTED
     Instance inst = scene_instance(entry.instance);

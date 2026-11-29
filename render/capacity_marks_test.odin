@@ -60,8 +60,8 @@ a_list_of_the_cull_never_passes_its_most :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	r := f.renderer
 	marks: Capacity_Marks
-	marks.cull[.Shadow_Entries] = SHADOW_ENTRIES_MOST
-	marks.cull[.Shadow_Chunks] = SHADOW_CHUNKS_MOST * 7 / 4
+	marks.cull[.Shadow_Entries] = CULL_MARK_MAX
+	marks.cull[.Shadow_Chunks] = CULL_MARK_MAX * 7 / 4
 	renderer_capacity_marks_set(r, marks)
 	camera := Camera{position = {0, 5, 5}, forward = {0, -0.7, -0.7}, up = {0, 0.7, -0.7}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 2 {

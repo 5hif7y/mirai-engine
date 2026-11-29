@@ -30,13 +30,14 @@ Protocol and errors: [api.md](api.md).
     passes), `grass`) `tested_kinds` (instances tested, clusters and triangles the levels of those
     visible gave) against `visible_kinds`: the difference was culled; `culled_instances` and
     `occluded_instances` say why. `rastered_triangles` and `small_triangles` (and the same in
-    `shadow_maps`, in texels) count, by kind, the triangles the raster drew and those whose box
-    spans under a pixel each way: detail past what the view shows, exact, from the raster's own
-    test. `pipelines_compiled` since the frame before is 0 when stable; `transient` is what the last
-    frame took of its upload ring. Particles do not pass through the cull: the `particles` counter
-    and the commands of their passes give them. `allocations` is what the allocator of the
-    application gave in the last frame (count and bytes, the temporary allocator aside): 0 in a
-    stable frame.
+    `shadow_maps`, in texels, for the frame and in `levels` and `lights` for each level of the
+    sun and each light with tiles, with their `instances` and `clusters`) count, by kind, the
+    triangles the raster drew and those whose box spans under a pixel each way: detail past what the
+    view shows, exact, from the raster's own test. `pipelines_compiled` since the frame before is 0
+    when stable; `transient` is what the last frame took of its upload ring. Particles do not pass
+    through the cull: the `particles` counter and the commands of their passes give them.
+    `allocations` is what the allocator of the application gave in the last frame (count and bytes,
+    the temporary allocator aside): 0 in a stable frame.
 - `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: simulates device loss on next submission so the editor restarts
@@ -175,7 +176,7 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
-  opaque/translucent pixels, shadow redraws); fails if viewport is occluded.
+  opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
   `driver_bytes`, `outside_bytes`) without advancing a frame.
 - Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones; Metal
@@ -186,8 +187,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `profile.frames`: each frame lists every GPU pass as it ran (their `ms` sum to `gpu_ms`) with its
   `commands`, their sum, and `drawn`, what the GPU counted of that same frame (`tested` and
   `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
-  the `shadow` clusters, triangles and small ones) and its `allocations`; `profile.summary`
-  `allocating_frames` counts the frames that allocated.
+  the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
+  `profile.summary` `allocating_frames` counts the frames that allocated.
 - CLI benchmarks:
   - `mirai bench compare [project] --base main [--scene S] [--camera x,y,z,tx,ty,tz]`: builds head
     and base alike, acquires `measure.lock`, alternates `--pairs` captures and prints a Markdown

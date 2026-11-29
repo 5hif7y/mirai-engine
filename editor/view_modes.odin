@@ -48,7 +48,6 @@ VIEW_MODES :: [?]Core_View_Mode{
 	{"emission", "Emission", "Shading", "Material", .Lightning, .Render, .Emission},
 	{"direct", "Direct light", "Lighting", "Direct", .Spot, .Render, .Direct},
 	{"shadows", "Shadows", "Lighting", "", .Eye_Off, .Render, .Shadows},
-	{"sun_levels", "Sun levels", "Lighting", "", .Eye_Off, .Render, .Sun_Levels},
 	{"lights", "Lights per pixel", "Lighting", "", .Target, .Render, .Lights},
 	{"indirect", "Indirect light", "Lighting", "Indirect", .Refresh, .Render, .Indirect},
 	{"probes", "Probe volume", "Lighting", "Indirect", .Grid, .Render, .Probes},

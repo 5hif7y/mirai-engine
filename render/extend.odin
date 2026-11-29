@@ -738,7 +738,7 @@ pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 	instance := t.instance if t.instance != 0 && s.pass.r.frame_layout.instance_ids else s.pass.r.dummy_uint
 	glass := t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else s.pass.r.dummy_texture
 	maps, dummy := s.pass.frame.sun_maps, s.pass.r.dummy_texture
-	shadows := t.shadow_raster.atlas if maps.z != 0 else dummy
+	shadows := t.shadow_atlas.depth if maps.z != 0 else dummy
 	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Emission = t.emission, .Instance = instance, .Glass_Depth = glass, .Direct = t.direct, .Shadow_Atlas = shadows, .Depth = t.depth}
 	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, textures[source])}
 }
@@ -748,14 +748,6 @@ pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 pass_shadow_data :: proc(s: ^Stage_Pass, slot: u32) {
 	data := s.pass.r.shadow_buffers.table if s.pass.frame.sun_maps.z != 0 else s.pass.r.dummy_buffer
 	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, data)}
-}
-
-// Binds the buffer of the pages of the maps of the view at SLOT_PASS0 +
-// slot, in which a pass of the Lit stage marks the pages it reads
-// (SHADOW_MARKS_SLOT of shadow_maps.slang), which the next frame draws.
-pass_shadow_marks :: proc(s: ^Stage_Pass, slot: u32) {
-	pages := s.pass.t.shadow_raster.pages if s.pass.frame.sun_maps.z != 0 else s.pass.r.dummy_buffer
-	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, pages)}
 }
 
 pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}

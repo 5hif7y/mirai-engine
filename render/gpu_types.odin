@@ -74,7 +74,7 @@ Gpu_Frame :: struct {
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
 	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
-	sun_maps:         [4]u32, // x the maps of the shadows of the sun the view drew this frame, the nearest cascade first (shadow_maps_pass), 0: none; y where the rows of the maps start in their buffer; z the texels of their atlas from top to bottom (abi.SHADOW_POOL across) while the view drew maps, else 0; w the bits of the texel of a point at the reach of what sways (shadow_sway_texel): a map no wider where it reads a point draws what sways as it sways
+	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
@@ -265,8 +265,7 @@ Gpu_Mesh :: struct {
 	bounds_max:      Vec4,
 	rays:            [asset.MESH_RAY_LEVELS]Gpu_Mesh_Ray,
 	draw_first:      u32, // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws.odin); GPU_NONE: not there
-	area_word:       u32, // the area of the triangles of each of its clusters in the index pool, f32 square metres of its space; GPU_NONE: not known
-	pad1, pad2:      u32,
+	pad1, pad2, pad3: u32,
 }
 // Level 0 is closed: a cluster of it seen from behind the cone of its normals is hidden.
 MESH_FLAG_CLOSED :: abi.MESH_FLAG_CLOSED
@@ -460,8 +459,9 @@ Gpu_Program_Draw :: struct {
 // each draws the triangles the round listed of its clusters
 // (raster_lists.slang). The clusters of phase 1 follow those of phase 0 in
 // the visible list. A cull of the maps of the shadows keeps its own
-// (Shadow_Buffers.state): its chunks, the clusters it listed (listed[0]), the
-// units they take and the round of the raster that draws them.
+// (Shadow_Buffers.state): the groups of the batches it listed, its chunks,
+// the clusters it listed (listed[0]) and the round of the raster that draws
+// them.
 Gpu_Cull_State :: struct {
 	draws:              [abi.RASTER_ROUNDS][RASTER_BINS]rhi.Draw_Indexed_Indirect,
 	chunk_dispatch:     [3]u32, // groups of the cluster pass over the chunks: x, y, 1
@@ -482,11 +482,11 @@ Gpu_Cull_State :: struct {
 	raster_cursors:     [RASTER_BINS]u32,
 	dropped:            [Cull_List]u32, // past the capacities of the lists of the cull
 	raster_need:        [2]u32, // the vertices and the triangles the rounds of the view wrote and its last left out
-	shadow_taken:       u32,
+	shadow_groups:      u32, // of a cull of the maps: the groups of slots of the batches it listed, past the capacity too
 	instance_dispatch:  [3]u32, // groups of the cull by instance: of the instances of the scene, then of the batches listed
 }
 #assert(offset_of(Gpu_Cull_State, instance_dispatch) == abi.CULL_INSTANCE_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, shadow_taken) == abi.CULL_SHADOW_TAKEN * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, shadow_groups) == abi.CULL_SHADOW_GROUPS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, raster_need) == abi.CULL_RASTER_NEED * size_of(u32))
 #assert(size_of(rhi.Draw_Indexed_Indirect) == abi.CULL_DRAW_WORDS * size_of(u32))
@@ -538,36 +538,30 @@ Gpu_Cull_Stats :: struct {
 	most_raster_need: [2]u32,
 	views_shadow:     Shadow_Stats,
 	shadow_need:      [2]u32, // the most vertices and triangles a round of the maps of the frame would hold in the lists of the raster
-	shadow_levels:    [abi.SHADOW_SUN_MAPS]Shadow_Level_Stats, // of each level of the sun, of the last view that drew maps
-	sun_levels:       [2]u32, // of the points of the sun of the main view, those that read another level than where they were the frame before, and all (sun_levels.comp)
+	shadow_rows:      [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats, // of each level of the sun, then of each light with tiles, of the last view that drew maps
 }
-// Of a level of the sun in a frame (abi.SHADOW_LEVEL_*): its pages points
-// read, asked for, left out of the pool, composed whole and short, and those
-// not drawn whole by what held them back.
-Shadow_Level_Stats :: struct {read, asked, left, drawn, short, wait_units, wait_threads, wait_chunks, wait_over, wait_band, wait_refresh: u32}
-#assert(size_of(Shadow_Level_Stats) == abi.SHADOW_LEVEL_WORDS * size_of(u32))
-#assert(len(Cull_List) == 7)
-// What the maps of the shadows of a view drew in a frame: the clusters
-// the cache drew, once for each page they cover, those of them of masked
-// materials apart, and the triangles of those and of what the atlas drew;
-// the clusters the atlas drew over it; the
-// pages the cache drew and the atlas composed, those newly asked for, those
-// of them the pool left out and those not drawn whole this frame, which wait
-// for the frames after; the clusters the draws had no room for in the frame
-// (SHADOW_FRAME_UNITS), whose pages wait too; the pages the bound of the
-// frame grows for (abi.SHADOW_COUNT_SHORT); the units of raster work the
-// cache and the atlas drew (abi.SHADOW_UNIT_TEXELS); and of the triangles,
-// the vertices the lists of the raster placed for those that cover a texel
-// of their page, and those triangles (raster_lists.slang); and the threads
-// its culls by instance ran (abi.SHADOW_COUNT_THREADS); the pages drawn before
-// that what stays changing under them draws again (abi.SHADOW_COUNT_STALE);
-// and by Draw_Kind the triangles the raster drew, and of them those whose
-// box spans less than a texel each way (SHADOW_STATS_RASTERED of cull_stats.slang).
+#assert(len(Cull_List) == 8)
+// What the maps of the shadows of a view drew in a frame: the maps drawn (the
+// levels of the sun, and the tiles of the lights whose casters changed), the
+// instances that handed clusters over, once for each map, the clusters their
+// cull listed, those of masked materials apart, and their triangles, the
+// clusters left out for lack of room in a list, the vertices the lists of the
+// raster placed and the triangles they kept, those that cover a texel of
+// their map (raster_lists.slang); and by Draw_Kind those triangles, and of
+// the triangles of the clusters drawn those whose box spans less than a texel
+// each way (SHADOW_STATS_* of cull_stats.slang).
 Shadow_Stats :: struct {
-	clusters, clusters_masked, triangles, clusters_moving, pages_drawn, pages_composed, pages_asked, pages_left, pages_waiting, clusters_over, pages_short, units, units_moving, raster_vertices, raster_triangles, cull_threads, pages_stale: u32,
+	maps, instances, clusters, clusters_masked, triangles, clusters_left, raster_vertices, raster_triangles: u32,
 	rastered, small: [Draw_Kind]u32,
 }
-#assert(offset_of(Shadow_Stats, rastered) == 17 * size_of(u32) && size_of(Shadow_Stats) == (17 + 2 * abi.DRAW_KINDS) * size_of(u32))
+#assert(offset_of(Shadow_Stats, rastered) == 8 * size_of(u32) && size_of(Shadow_Stats) == (8 + 2 * abi.DRAW_KINDS) * size_of(u32))
+// And of them what one level of the sun, or the tiles of one light, drew
+// (SHADOW_ROW_* of cull_stats.slang).
+Shadow_Map_Stats :: struct {
+	instances, clusters: u32,
+	rastered, small:     [Draw_Kind]u32,
+}
+#assert(size_of(Shadow_Map_Stats) == (2 + 2 * abi.DRAW_KINDS) * size_of(u32))
 // Instances, clusters and triangles that passed the cull of a frame, of one kind.
 Visible_Kind :: struct {instances, clusters, triangles: u32}
 // What an instance draws, for the counts of the frames: a mesh at rest, one a
@@ -589,8 +583,9 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 
 // The lists of the cull of a view: chunks of the instance pass, visible
 // clusters of both phases, and clusters phase 0 found hidden; and of the cull
-// of its maps of the shadows, its chunks and the clusters the maps draw into
-// each page, entries as those of the visible list (shadow_cull.slang). What does not
+// of its maps of the shadows, the groups of slots of the batches each map
+// draws, its chunks and the clusters each map draws, entries as those of the
+// visible list (shadow_cull.slang). What does not
 // fit is dropped and counted (Gpu_Cull_State.dropped, Gpu_Cull_Stats.dropped),
 // and the renderer grows the list for the frames after, and the host keeps
 // what it asked for by scene (Capacity_Marks): a frame may show holes where a
@@ -606,11 +601,11 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 // draws through them too, after the rounds of its view, and asks for what it
 // wrote and left out (Gpu_Cull_Stats.shadow_need): it is the only one of its
 // cull.
-Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
-CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Chunks = 1 << 14, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
+Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
+CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
 // The most entries a list holds, its slack included: what a mark or a frame
 // asks for past it is taken at it.
-CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Chunks = SHADOW_CHUNKS_MOST, .Shadow_Entries = SHADOW_ENTRIES_MOST, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
+CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
 // The lists of the raster of the visibility target hold a third of what the
 // view that needs most writes (RASTER_LIST_SHARE), and grow by an eighth past
 // it (RASTER_LIST_SLACK: a view whose need creeps up by less takes no new

@@ -199,6 +199,12 @@ float vis = sun_shadow_seen(world_pos, float3(0), cell_width, true); // -1 -> ra
   to 2 coarser levels (`SHADOW_ENTRY_COARSER`, `SHADOW_HELD_COARSER`, `SHADOW_ENTRY_HELD` /
   `shadow_map_held`), or trace rays — never lit holes. `shadow_near` caches 2x2 page lookups;
   `shadow_beside` crosses cube faces; late passes mark via `pass_shadow_marks`.
+- **Sun levels move without redrawing:** across the light a level scrolls by whole pages; along
+  it, it keeps its depths (origin, near, far) while they hold what it needs and its origin stays
+  within `SHADOW_SUN_SLACK` radii, then takes them anew widened by that slack (whole-square
+  shift); only a turned sun lets go of it whole. `shadow_reach` finds a level's casters for its
+  square widened by `SHADOW_REACH_SLACK` and again only once it moves past that
+  (`shadow_reached_holds`). The sun's tap bias is two texels, independent of where its origin lies.
 - **Bounded per-frame work (`Shadow_Bound`):** Cache and atlas draws are budgeted in predicted
   raster units (`mesh_cluster_areas`, `shadow_units`, `SHADOW_UNIT_TEXELS`, weighted higher for
   masked foliage). Budget adapts from `SHADOW_FRAME_UNITS` up to `SHADOW_FRAME_UNITS_MOST` using

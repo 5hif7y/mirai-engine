@@ -180,7 +180,9 @@ foliage_wind :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wind,.R
     trample_draw(resident,benders,volumes,worlds,frame,at,renderer)
     render.frame_pass(renderer,.Mask,foliage_wind_record,resident)
     wind_zones_update(resident,winds,zones)
-    for z in resident.winds {render.batches_wind(renderer,u32(z.zone+1),wind_share(volume.wind_at(winds,zones,z.at)))}
+    // With the wind off the batches stand still, and their shadows stay drawn.
+    blows:=render.wind_distance(renderer)>0
+    for z in resident.winds {render.batches_wind(renderer,u32(z.zone+1),wind_share(volume.wind_at(winds,zones,z.at)) if blows else 0)}
     if resident.impostors.count>0 {render.frame_pass(renderer,.Gbuffer,foliage_impostors_record,resident)}
 }
 

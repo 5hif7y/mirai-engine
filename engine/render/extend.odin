@@ -550,6 +550,10 @@ batches_wind :: proc(renderer:^Renderer,wind:u32,share:f32) -> bool {
     return renderer!=nil && gpu.batches_wind(renderer,wind,share)
 }
 
+// Metres from the eye the wind moves what sways within (gpu.Settings.wind_distance,
+// Graphics_Settings.wind); 0: the wind moves nothing, nor without a renderer.
+wind_distance :: proc(renderer:^Renderer) -> f32 {return renderer!=nil?renderer.settings.wind_distance:0}
+
 // Changes when the renderer forgets every batch, along with every mesh (a
 // scene loaded again): those who keep batches set them again.
 batches_epoch :: proc(renderer:^Renderer) -> u64 {return renderer!=nil?gpu.batches_epoch(renderer):0}

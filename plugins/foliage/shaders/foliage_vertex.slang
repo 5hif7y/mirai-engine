@@ -8,7 +8,8 @@
 // of trampled foliage, which leans every batch of foliage away from where
 // bodies passed (foliage.Foliage_Trample); the flutter, that of the wind by
 // the flutter of its type (params.z). What the whole plant does is the part
-// of each instance; each vertex only places itself by it.
+// of each instance; each vertex only places itself by it. What the wind does
+// fades out with the distance from the eye (foliage_wind_fade).
 // The maps of the shadows near the eye place a swaying caster through it too;
 // no ray meets it swaying.
 #include "foliage_sway.slang"
@@ -39,11 +40,12 @@ float4 foliage_lean(float3 pivot, float4 params, float time) {
     if (!(params.y > 0.0)) return float4(0.0);
     float2 lean = foliage_trampled(pivot, time);
     float2 flutter = float2(0.0);
-    if (params.x > 0.0 || params.z > 0.0) {
+    float fade = params.x > 0.0 || params.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;
+    if (fade > 0.0) {
         float4 wind = wind_at(frame.foliage_wind.wind, pivot);
         float phase = foliage_wave(pivot, frame.origin.xyz);
-        lean += foliage_wind_lean(wind.xyz, wind.w, 1.0, params.x, phase, time);
-        if (params.z > 0.0) flutter = foliage_wind_flutter(wind.xyz, wind.w, params.z, phase, time);
+        lean += foliage_wind_lean(wind.xyz, wind.w, fade, params.x, phase, time);
+        if (params.z > 0.0) flutter = foliage_wind_flutter(wind.xyz, wind.w, params.z, phase, time) * float2(fade, 1.0);
     }
     return float4(lean, flutter);
 }

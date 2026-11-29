@@ -91,7 +91,7 @@ Graphics_Status :: struct {
 }
 
 Api_Graphics_Option :: struct {
-    name:[16]u8 `mirai:"text,label=The option as the graphics popup names it"`,
+    name:[32]u8 `mirai:"text,label=The option as the graphics popup names it"`,
     choice:[32]u8 `mirai:"text,label=Its choice now; empty when its values are none of the choices"`,
     choices:[8][32]u8 `mirai:"text,trim,label=The choices of the option"`,
 }

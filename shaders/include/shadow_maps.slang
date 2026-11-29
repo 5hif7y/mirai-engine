@@ -253,8 +253,10 @@ bool shadow_map_point(Shadow_Map m, bool sun, float3 toward, float3 position, fl
     float3 normal = float3(dot(n, m.right), dot(n, m.up), dot(n, m.forward));
     float3 ray = shadow_map_orthographic(m) ? float3(0.0, 0.0, 1.0) : float3(local.xy / max(local.z, 1e-6), 1.0);
     t.slope = float2(normal.x, -normal.y) / max(-dot(normal, ray), SHADOW_SLOPE_FACING * length(ray));
-    // The depth of the map holds itself only by its precision, the farther the more.
-    t.bias = 0.001 * t.d;
+    // The depth of the map holds itself only by its precision: of one from a
+    // point, the farther the more; of one along parallel rays, as well at any
+    // depth, a couple of its texels.
+    t.bias = shadow_map_orthographic(m) ? 2.0 * t.step : 0.001 * t.d;
     // What lies nearer the light than this is its body, not what it shines past.
     t.skip = sun ? m.near : max(m.near, min(3.0 * radius, radius + 0.3));
     return true;

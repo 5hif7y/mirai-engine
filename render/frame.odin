@@ -948,7 +948,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shadowless_lights = light_tree_shadowless(s.light_tree[:]),
 		dynamic_lights = dynamic_lights_of(r),
 		instance_count = u32(len(s.instances)),
-		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, 0, 0},
+		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, settings.wind_distance, 0},
 		batches = {s.batch.slots, s.batch.groups.first, u32(len(s.batch.drawn)), u32(len(s.batch.traced))},
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,

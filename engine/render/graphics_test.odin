@@ -71,6 +71,30 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     testing.expect(t,!graphics_render_settings(settings,g,{type=.Discrete}).sun_shadows)
 }
 
+// The wind moves foliage as far from the eye as the detail reaches, and
+// nowhere with it off, whatever the detail; no preset turns it.
+@(test)
+the_wind_reaches_as_far_as_the_detail_and_nowhere_off :: proc(t:^testing.T) {
+    cases:=[]struct{detail:Detail,wind:bool,distance:f32}{
+        {.Low,true,30},{.Medium,true,60},{.High,true,120},{.Ultra,true,250},
+        {.Low,false,0},{.Ultra,false,0},
+    }
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.detail,g.wind=c.detail,c.wind
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        testing.expectf(t,s.wind_distance==c.distance,"%v with the wind %v: %v m, not %v",c.detail,c.wind,s.wind_distance,c.distance)
+    }
+    testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.wind)
+    calm:=GRAPHICS_SETTINGS_DEFAULT
+    calm.wind=false
+    for preset in Graphics_Quality {
+        g:=calm
+        graphics_preset_apply(&g,preset)
+        testing.expectf(t,!g.wind,"the preset %v turns the wind on",preset)
+    }
+}
+
 @(test)
 a_preset_named_moves_the_fields_and_what_they_are_at_is_computed :: proc(t:^testing.T) {
     presets:=GRAPHICS_PRESETS

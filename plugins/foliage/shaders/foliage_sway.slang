@@ -22,6 +22,16 @@ float foliage_gust(float gusts, float phase, float time) {
     return 0.6 + 0.4 * (sin(p) * 0.7 + sin(p * 2.3 + 1.7) * 0.3);
 }
 
+// How much of what the wind does a plant standing at `pivot` takes: all of it
+// near the eye, falling to none over the last quarter of the metres the wind
+// reaches from it (Frame.cut.z: render.Settings.wind_distance); none where
+// that is 0, the wind off.
+float foliage_wind_fade(float3 pivot) {
+    float reach = frame.cut.z;
+    if (!(reach > 0.0)) return 0.0;
+    return 1.0 - smoothstep(0.75 * reach, reach, length(pivot - frame.camera_position.xyz));
+}
+
 // The lean of a plant in a wind of velocity `wind` (m/s) with `gusts` cycles
 // per second, radians along x and z of the space its up is +y in: by
 // `weight` (the red of its vertex color) and `amount` (radians per m/s:

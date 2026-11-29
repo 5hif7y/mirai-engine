@@ -107,6 +107,10 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
 - `volume.Wind` bends plants about instance origin in the [vertex hook][hook]
   (`foliage_vertex.slang`, `foliage_sway.slang`): vertex color R weights bend (`sway_amount`), R×G
   weights leaf flutter (`flutter_amount`).
+- **Distance**: `foliage_wind_fade` fades lean, flutter and impostor lean to none over the last
+  quarter of `Settings.wind_distance` (frame `cut.z`), set by `Graphics_Settings.wind` and `detail`
+  (`GRAPHICS_WIND_DISTANCE`: 30/60/120/250 m). Wind off: 0, and `foliage_wind` gives every zone a
+  share of 0, so swaying shadows are drawn once more at rest and stay cached.
 - **Shadows**: looks that cast shadows and stand >= `SHADOW_SWAY_HEIGHT` sway their shadows in near
   cascades (`shadow_sway`, per-cell `wind_zone_at`). Rays always meet foliage at rest
   ([what sways][sway]).

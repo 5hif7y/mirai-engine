@@ -36,6 +36,7 @@ Graphics_Settings :: struct {
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
     detail:Detail `mirai:"graphics=Detail"`,
+    wind:bool `mirai:"graphics=Wind"`, // the wind moves foliage, as far from the eye as the detail reaches (GRAPHICS_WIND_DISTANCE); off, it stands still and its shadows stay drawn
     frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
     vsync:bool `mirai:"graphics=VSync"`,
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
@@ -48,7 +49,7 @@ Graphics_Settings :: struct {
 // larger display costs what a 1080 one does, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     resolution=1080,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
-    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
+    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
 // The presets, in their order, and Custom: none. No setting stores one: a
@@ -121,6 +122,9 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
+// Metres from the eye the wind moves foliage within, by the detail: past
+// them a plant is too few pixels for its sway to read.
+GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -128,7 +132,7 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,sizes,pixels:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS
+    probes,sizes,pixels,winds:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -143,6 +147,7 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
+    s.wind_distance=winds[quality.detail] if quality.wind else 0
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)

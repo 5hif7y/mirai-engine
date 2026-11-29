@@ -80,6 +80,11 @@ SHADOW_RASTER_LIGHTS :: abi.SHADOW_RASTER_LIGHTS // the most lights rasterized i
 // the one whose texel is about two of its pixels (sun_pick of shadow_maps.slang),
 // the first serving what lies nearest the eye.
 SHADOW_SUN_FIRST :: f32(1)
+// The radii of its own a level of the sun reaches past the depths it needs,
+// towards the sun and away from it, when it takes them anew: the eye steps
+// along the light this far before the level takes other depths and its pages
+// are drawn again (shadow_sun_levels).
+SHADOW_SUN_SLACK :: f32(4)
 SHADOW_SUN_LEVELS :: abi.SHADOW_SUN_MAPS
 SHADOW_MAP_ORTHOGRAPHIC :: abi.SHADOW_MAP_ORTHOGRAPHIC
 // Metres from the eye within which the maps follow what sways (the wind):
@@ -442,12 +447,12 @@ shadow_light_faces :: proc(wants: ^[abi.SHADOW_LIGHT_SLOTS]Shadow_Want, light: G
 // 2 SHADOW_SUN_FIRST 2^k metres wide across the light, whose pages lie on a
 // grid of the light: it moves by whole pages, and a page keeps its place in
 // the table and the pool while it stays in the square, so walking draws only
-// the pages that come in. Along the light it reaches from the scene towards
-// the sun to two radii past its own point, which goes by steps of the radius
-// and stays while the eye does not leave its reach; towards the sun it keeps
-// how far it reaches while the scene stays within that, so that the scene
-// rising a little or shrinking draws nothing again. As many levels as reach
-// as far as the scene from the eye, and the camera. The grid of the pages and
+// the pages that come in. Along the light it needs from the scene towards
+// the sun to CASCADE_FAR radii past its own point, which goes by steps of the
+// radius and stays while the eye does not leave its reach; it keeps the
+// depths it holds while they hold those, so that the eye stepping along the
+// light, the scene rising a little or shrinking draws nothing again. As many
+// levels as reach as far as the scene from the eye, and the camera. The grid of the pages and
 // the texels of every level lies on the world, not on the origin the frame
 // draws from (origin): a scene shows the same shadows wherever it lies.
 @(private)
@@ -486,7 +491,7 @@ shadow_sun_levels :: proc(wants: ^[SHADOW_SLOTS]Shadow_Want, toward: Vec3, eye, 
 		at := place.z
 		grid := [3]i32{i32(math.floor(place.x / page)), i32(math.floor(place.y / page)), i32(math.floor(at / radius))}
 		h := held[k]
-		if h.m.rect.z != 0 && h.m.far == CASCADE_FAR * radius && at >= f32(h.grid.z - 1) * radius && at <= f32(h.grid.z + 2) * radius {grid.z = h.grid.z}
+		if h.m.rect.z != 0 && at >= f32(h.grid.z - 1) * radius && at <= f32(h.grid.z + 2) * radius {grid.z = h.grid.z}
 		along := f32(grid.z) * radius
 		lo, top := -3 * radius, -3 * radius
 		if has_bounds {
@@ -496,13 +501,25 @@ shadow_sun_levels :: proc(wants: ^[SHADOW_SLOTS]Shadow_Want, toward: Vec3, eye, 
 				lo = min(lo, math.floor((linalg.dot(p, axis) + shift.z - 1 - along) / radius) * radius)
 			}
 		}
-		if h.m.rect.z != 0 && grid.z == h.grid.z && h.m.near <= top {lo = h.m.near}
+		// The depths of a level held stay while they hold those it needs now
+		// and its origin lies within SHADOW_SUN_SLACK radii of its own point,
+		// so that its pages, drawn at them, stay and what it holds keeps the
+		// precision of its texels; past them it takes the depths it needs
+		// widened by SHADOW_SUN_SLACK radii each way.
+		from := axis * (along - shift.z) - sr * shift.x - su * shift.y
+		near, far := lo, CASCADE_FAR * radius
+		at_held := linalg.dot(h.m.origin - from, axis)
+		if h.m.rect.z != 0 && h.m.forward == axis && abs(at_held) <= SHADOW_SUN_SLACK * radius && h.m.near + at_held <= top && h.m.far + at_held >= far {
+			from, near, far = h.m.origin, h.m.near, h.m.far
+		} else {
+			near, far = near - SHADOW_SUN_SLACK * radius, far + SHADOW_SUN_SLACK * radius
+		}
 		x0, y0 := grid.x - HALF, grid.y - HALF
 		// The column and row of the table of the first page: its place on the grid, rows down.
 		ox, oy := u32(x0) % SHADOW_MAP_PAGES, u32(-(grid.y + HALF)) % SHADOW_MAP_PAGES
 		wants[k] = {
 			m = {
-				origin = axis * (along - shift.z) - sr * shift.x - su * shift.y, right = sr, up = su, forward = axis, near = lo, far = CASCADE_FAR * radius, skip = lo, kind = SHADOW_MAP_ORTHOGRAPHIC,
+				origin = from, right = sr, up = su, forward = axis, near = near, far = far, skip = near, kind = SHADOW_MAP_ORTHOGRAPHIC,
 				span = {f32(x0) * page, f32(y0) * page, f32(x0 + SHADOW_MAP_PAGES) * page, f32(y0 + SHADOW_MAP_PAGES) * page},
 				rect = {u32(k), ox | oy << 8, SHADOW_MAP_SIDE, max(u32)},
 			},
@@ -516,18 +533,19 @@ shadow_sun_levels :: proc(wants: ^[SHADOW_SLOTS]Shadow_Want, toward: Vec3, eye, 
 
 // How a level of the sun held moved to the one wanted, in its pages, and
 // whether it keeps its pages: one that moved by whole pages within its
-// square keeps those that stay in it. One that moved past its square or by a
-// step along the light, the sun as it was, keeps them too but lets go of
-// every one as if each came in (a shift of the whole square), so they are
-// drawn into the cache once, as any page that comes in; only a sun that
-// turned lets go of the level whole, which draws into the atlas alone that
-// frame and into the cache the next.
+// square, at the depths it held (a step along the light within them keeps
+// them, shadow_sun_levels), keeps those that stay in it. One that moved past
+// its square or took other depths, the sun as it was, keeps them too but
+// lets go of every one as if each came in (a shift of the whole square), so
+// they are drawn into the cache once, as any page that comes in; only a sun
+// that turned lets go of the level whole, which draws into the atlas alone
+// that frame and into the cache the next.
 @(private)
 shadow_level_moved :: proc "contextless" (h: Shadow_Held, w: Shadow_Want) -> (shift: [2]i32, kept: bool) {
 	was, now := h.m, w.m
 	was.span, now.span, was.rect.y, now.rect.y = {}, {}, 0, 0
 	shift = {w.grid.x - h.grid.x, w.grid.y - h.grid.y}
-	if was == now && w.grid.z == h.grid.z && abs(shift.x) < SHADOW_MAP_PAGES && abs(shift.y) < SHADOW_MAP_PAGES {return shift, true}
+	if was == now && abs(shift.x) < SHADOW_MAP_PAGES && abs(shift.y) < SHADOW_MAP_PAGES {return shift, true}
 	a, b := h.m, w.m
 	return {SHADOW_MAP_PAGES, 0}, a.right == b.right && a.up == b.up && a.forward == b.forward && a.kind == b.kind && a.rect.x == b.rect.x && a.rect.z == b.rect.z && a.rect.w == b.rect.w
 }
@@ -1355,7 +1373,7 @@ Shadow_Mover :: struct {
 // threads, and which movers they are.
 @(private)
 Shadow_Reached :: struct {
-	m:            Gpu_Shadow_Map, // the map they were found for; rect.z 0: none
+	m:            Gpu_Shadow_Map, // the map they were found for (shadow_reach_map); rect.z 0: none
 	tables:       u64,            // the tables of the batches they were found in (Batch_State.tables)
 	cull:         [3]i32,         // the cell of the eye they were found from, where a batch has a cull distance (Shadow_Raster.cull)
 	ranges:       [dynamic][2]u32,
@@ -1433,6 +1451,32 @@ shadow_map_box :: proc "contextless" (m: Gpu_Shadow_Map) -> (low, high: Vec3) {
 	return
 }
 
+// The part of its square a level of the sun finds its casters past, each
+// side: it finds them again only once it moves farther (shadow_reach_map).
+SHADOW_REACH_SLACK :: f32(0.125)
+
+// The map the culls of a slot find what they go over for: of a level of the
+// sun, its square widened by SHADOW_REACH_SLACK each side.
+@(private)
+shadow_reach_map :: proc "contextless" (m: Gpu_Shadow_Map) -> Gpu_Shadow_Map {
+	if m.kind != SHADOW_MAP_ORTHOGRAPHIC {return m}
+	w := m
+	pad := (m.span.zw - m.span.xy) * SHADOW_REACH_SLACK
+	w.span = {m.span.x - pad.x, m.span.y - pad.y, m.span.z + pad.x, m.span.w + pad.y}
+	return w
+}
+
+// Whether what the culls of a slot found for the map `found`
+// (shadow_reach_map) holds all that reaches the map `m`: the same map, or a
+// level of the sun at the same depths whose square lies within the one found for.
+@(private)
+shadow_reached_holds :: proc "contextless" (found, m: Gpu_Shadow_Map) -> bool {
+	if m.kind != SHADOW_MAP_ORTHOGRAPHIC || found.kind != m.kind {return found == m}
+	a, b := found, m
+	a.span, b.span, a.rect.y, b.rect.y = {}, {}, 0, 0
+	return a == b && m.span.x >= found.span.x && m.span.y >= found.span.y && m.span.z <= found.span.z && m.span.w <= found.span.w
+}
+
 // A range of instances added to a list (Shadow_Reach_List) whose ranges go
 // to `ranges`: one that starts within the last group of the batch before it
 // goes on with that one. end: past the last instance of the list.
@@ -1484,7 +1528,8 @@ shadow_movers_find :: proc(s: ^Scene_State) -> bool {
 // What the culls by instance of each slot with a map go over, into
 // Scene_State.shadow_ranges: of what stays, the instances of the scene and
 // the batches that cast whose box reaches the map, found again only where the
-// map or the tables of the batches changed (Shadow_View_Reach), among the
+// map moved past what they were found for (shadow_reached_holds) or the
+// tables of the batches changed (Shadow_View_Reach), among the
 // casters near its box along x; of what moves, the batches that move and
 // change it, found again only where those or the casters it holds changed,
 // and the instances that move and reach it, or what stays where the slot lets
@@ -1537,7 +1582,10 @@ shadow_reach :: proc(r: ^Renderer, b: ^Shadow_Raster, wants: []Shadow_Want, plan
 			if kept.movers != 0 {forget(s, view, kept)}
 			continue
 		}
-		if kept.m != m || kept.tables != batch.tables || kept.cull != key {
+		if !shadow_reached_holds(kept.m, m) || kept.tables != batch.tables || kept.cull != key {
+			// A level of the sun finds its casters for its square widened, so
+			// that it finds them again only once it moves past that.
+			found := shadow_reach_map(m)
 			if kept.ranges.allocator.procedure == nil {
 				kept.ranges = make([dynamic][2]u32, r.allocator)
 				kept.casters = make([dynamic]u32, r.allocator)
@@ -1550,7 +1598,7 @@ shadow_reach :: proc(r: ^Renderer, b: ^Shadow_Raster, wants: []Shadow_Want, plan
 			if kept.movers != 0 {forget(s, view, kept)}
 			list: Shadow_Reach_List
 			end: u32
-			holds := shadow_map_holds(m, s.shadow_casters_low, s.shadow_casters_high)
+			holds := shadow_map_holds(found, s.shadow_casters_low, s.shadow_casters_high)
 			if holds && out < 0 {
 				out = 0
 				if s.shadow_casters_cull {
@@ -1572,28 +1620,28 @@ shadow_reach :: proc(r: ^Renderer, b: ^Shadow_Raster, wants: []Shadow_Want, plan
 				if near && near_block != (slot - SHADOW_SUN_LEVELS) / abi.SHADOW_LIGHT_SLOTS {
 					near_block = (slot - SHADOW_SUN_LEVELS) / abi.SHADOW_LIGHT_SLOTS
 					clear(&s.shadow_near)
-					for k in shadow_casters_band(s, m.origin.x - m.far, m.origin.x + m.far) {
+					for k in shadow_casters_band(s, found.origin.x - found.far, found.origin.x + found.far) {
 						c := &casters[k]
-						if c.high.y < m.origin.y - m.far || c.low.y > m.origin.y + m.far || c.high.z < m.origin.z - m.far || c.low.z > m.origin.z + m.far || shadow_culled(c.low, c.high, c.cull, eye) {continue}
+						if c.high.y < found.origin.y - found.far || c.low.y > found.origin.y + found.far || c.high.z < found.origin.z - found.far || c.low.z > found.origin.z + found.far || shadow_culled(c.low, c.high, c.cull, eye) {continue}
 						if _, err := append(&s.shadow_near, k); err != nil {return false}
 					}
 				}
-				low, high := shadow_map_box(m)
+				low, high := shadow_map_box(found)
 				if near {
 					for k in s.shadow_near {
 						c := &casters[k]
-						if c.high.x < low.x || c.low.x > high.x || c.high.y < low.y || c.low.y > high.y || c.high.z < low.z || c.low.z > high.z || !shadow_map_reaches(m, c.low, c.high) {continue}
+						if c.high.x < low.x || c.low.x > high.x || c.high.y < low.y || c.low.y > high.y || c.high.z < low.z || c.low.z > high.z || !shadow_map_reaches(found, c.low, c.high) {continue}
 						s.shadow_marks[k >> 6] |= 1 << (k & 63)
 					}
 				} else {
 					// A level of the sun: the boxes of the casters on the axes of the
 					// sun, which every level shares, against the square and the depths
 					// of the level from its origin, a little wide.
-					if (s.shadow_sun_tables != batch.tables || s.shadow_sun_axes != {m.right, m.up, m.forward}) && !shadow_sun_boxes_update(s, m) {return false}
-					at := Vec3{linalg.dot(m.origin, m.right), linalg.dot(m.origin, m.up), linalg.dot(m.origin, m.forward)}
+					if (s.shadow_sun_tables != batch.tables || s.shadow_sun_axes != {found.right, found.up, found.forward}) && !shadow_sun_boxes_update(s, found) {return false}
+					at := Vec3{linalg.dot(found.origin, found.right), linalg.dot(found.origin, found.up), linalg.dot(found.origin, found.forward)}
 					margin := 1e-4 * (linalg.abs(at) + 1)
-					lo := Vec3{m.span.x, m.span.y, m.near} + at - margin
-					hi := Vec3{m.span.z, m.span.w, m.far} + at + margin
+					lo := Vec3{found.span.x, found.span.y, found.near} + at - margin
+					hi := Vec3{found.span.z, found.span.w, found.far} + at + margin
 					for k in shadow_casters_band(s, low.x, high.x) {
 						box := s.shadow_sun_boxes[k]
 						if box[1].x < lo.x || box[0].x > hi.x || box[1].y < lo.y || box[0].y > hi.y || box[1].z < lo.z || box[0].z > hi.z {continue}
@@ -1615,7 +1663,7 @@ shadow_reach :: proc(r: ^Renderer, b: ^Shadow_Raster, wants: []Shadow_Want, plan
 				}
 				base.truncate(&kept.casters, held)
 			}
-			kept.m = m
+			kept.m = found
 			kept.tables, kept.cull, kept.threads = batch.tables, key, list.threads
 		}
 		// The batches that move and change the map: of the casters it holds,

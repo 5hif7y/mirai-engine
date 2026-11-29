@@ -47,6 +47,12 @@
   preset: what names one (a control, `graphics_preset` of `settings.set`, the code of a game) writes
   its fields with `graphics_preset_apply`, before the fields that go on top; `graphics_quality_of`
   computes the one the fields are at, and `graphics_apply` only reads.
+- It is the only thing that sets the drawn size: the window's views are shown at the size they span
+  (`Renderer.views_span`, the viewport in the editor), and the technique of `antialiasing` (TAA or
+  one a plugin offers, such as FSR 3.1) has no scale of its own; off, the tonemap stretches the
+  image bilinearly. `renderer_window_views` (also `Stats.render_width`/`render_height`) and
+  `graphics_views` (with the technique's label) report both sizes when read; `graphics.status` and
+  the editor's Render resolution row show them. A CPU device keeps its own 360 lines.
 
 ## Inspection modes
 

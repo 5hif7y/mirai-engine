@@ -232,7 +232,7 @@ Stats :: struct {
 	device_name:       string,
 	device_type:       rhi.Device_Type,
 	hardware_rt:       bool,
-	render_width:      u32,
+	render_width:      u32, // device pixels the views of the window draw the scene at together (renderer_window_views)
 	render_height:     u32,
 	instances:         u32,
 	tlas_instances:    u32, // entries of the structure rays walk: of the native TLAS, or references of the software tree
@@ -765,6 +765,7 @@ Renderer :: struct {
 	note_buffer:          [256]u8,
 	window_width:    u32, // drawable in device pixels
 	window_height:   u32,
+	views_span:      [2]u32, // device pixels the views of the window span together, width and height, as the last frame laid them out; 0 before the first
 	ui_scale:        f32, // device pixels per window point; the UI is authored in points
 	pixel_density:   f32, // device pixels per native window coordinate
 	frame:           u64,
@@ -2110,6 +2111,21 @@ views_render_scale :: proc "contextless" (lines: u32, height, density: f32) -> f
 
 // The least of a pixel per point the views of the window are drawn at.
 RENDER_SCALE_MIN :: f32(0.25)
+
+// The device pixels views that span `shown` of them together draw the scene
+// at, width and height, for a target of lines (Settings.resolution).
+views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32) -> [2]u32 {
+	scale := views_render_scale(lines, f32(shown.y), density)
+	return {render_extent(shown.x, scale), render_extent(shown.y, scale)}
+}
+
+// What the views of the window draw the scene at and what they span, which
+// is the size their image is shown at, in device pixels: the window's until a
+// frame lays them out.
+renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
+	shown = r.views_span if r.views_span.x > 0 && r.views_span.y > 0 else {r.window_width, r.window_height}
+	return views_render_size(r.settings.resolution, shown, pixel_density(r)), shown
+}
 
 @(private)
 render_extent :: proc "contextless" (output: u32, scale: f32) -> u32 {return max(u32(f32(output) * scale + 0.5), 8)}

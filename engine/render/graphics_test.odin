@@ -6,6 +6,7 @@ import "mirai:host"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:rhi"
+import "mirai:std/base"
 
 @(test)
 graphics_default_is_medium_on_a_gpu_without_hardware_ray_tracing_or_integrated :: proc(t:^testing.T) {
@@ -69,6 +70,71 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     testing.expect(t,s.sun_shadows)
     g.sun_shadows=false
     testing.expect(t,!graphics_render_settings(settings,g,{type=.Discrete}).sun_shadows)
+}
+
+// What the surface reports of the views of the window: the size the scene is
+// drawn at, the size it is shown at and what takes it from one to the other,
+// for each window, Render resolution and technique, the viewport of the
+// editor (a part of the window, not 16:9), views side by side and a display
+// of two pixels per point. FSR 3.1 has no scale of its own: only the lines do.
+@(test)
+graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testing.T) {
+    FSR :: "FSR 3.1"
+    Case :: struct {window,span:[2]u32, density:f32, lines:u32, technique:string, offered:bool, rendered:[2]u32, scaler:string}
+    hd,uhd:=[2]u32{1920,1080},[2]u32{3840,2160}
+    cases:=[?]Case{
+        {hd,{},1,0,"off",true,hd,""},
+        {hd,{},1,0,"taa",true,hd,"TAA"},
+        {hd,{},1,0,"fsr3",true,hd,FSR},
+        {hd,{},1,720,"off",true,{1280,720},""},
+        {hd,{},1,720,"taa",true,{1280,720},"TAA"},
+        {hd,{},1,720,"fsr3",true,{1280,720},FSR},
+        {hd,{},1,1080,"off",true,hd,""},
+        {hd,{},1,1080,"taa",true,hd,"TAA"},
+        {hd,{},1,1080,"fsr3",true,hd,FSR},
+        {uhd,{},1,0,"off",true,uhd,""},
+        {uhd,{},1,0,"taa",true,uhd,"TAA"},
+        {uhd,{},1,0,"fsr3",true,uhd,FSR},
+        {uhd,{},1,720,"off",true,{1280,720},""},
+        {uhd,{},1,720,"taa",true,{1280,720},"TAA"},
+        {uhd,{},1,720,"fsr3",true,{1280,720},FSR},
+        {uhd,{},1,1080,"off",true,hd,""},
+        {uhd,{},1,1080,"taa",true,hd,"TAA"},
+        {uhd,{},1,1080,"fsr3",true,hd,FSR},
+        // A technique no plugin offers now is the TAA, which draws then.
+        {uhd,{},1,1080,"fsr3",false,hd,"TAA"},
+        // More lines than the window has draw a pixel per point.
+        {hd,{},1,2160,"taa",true,hd,"TAA"},
+        // The viewport of the editor: its own lines, not the window's.
+        {hd,{1400,787},1,1080,"taa",true,{1400,787},"TAA"},
+        {hd,{1400,787},1,720,"taa",true,{1281,720},"TAA"},
+        {uhd,{2800,1600},1,1080,"fsr3",true,{1890,1080},FSR},
+        // Two views side by side span the window together and take one scale.
+        {hd,{1920,1080},1,720,"taa",true,{1280,720},"TAA"},
+        // Two pixels per point: never above one per point.
+        {{2880,1800},{},2,1080,"taa",true,{1440,900},"TAA"},
+        {{2880,1800},{},2,0,"taa",true,{1440,900},"TAA"},
+    }
+    r:=new(gpu.Renderer)
+    defer free(r)
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.resolution=c.lines
+        base.text_set(g.antialiasing[:],c.technique)
+        r.settings=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        r.window_width,r.window_height,r.views_span,r.pixel_density=c.window.x,c.window.y,c.span,c.density
+        r.antialiasing_offered_count=0
+        if c.offered {
+            base.text_set(r.antialiasing_offered[0].name[:],"fsr3")
+            base.text_set(r.antialiasing_offered[0].label[:],FSR)
+            r.antialiasing_offered_count=1
+        }
+        views:=graphics_views(g,r)
+        shown:=c.span if c.span!={} else c.window
+        testing.expectf(t,views.rendered==c.rendered && views.shown==shown && views.scaler==c.scaler,
+            "%v of %v at %d lines with %s: %v shown at %v by %q",c.span,c.window,c.lines,c.technique,views.rendered,views.shown,views.scaler)
+    }
+    testing.expect_value(t,graphics_views(GRAPHICS_SETTINGS_DEFAULT,nil),Graphics_Views{})
 }
 
 // The wind moves foliage as far from the eye as the detail reaches, and

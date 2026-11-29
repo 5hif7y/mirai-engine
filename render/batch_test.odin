@@ -149,13 +149,18 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	r.world_key = 7
 	batches_build(r)
 	b := &r.scene.batch
-	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count == 2, "its room in groups of slots")
+	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count >= 2, "its room in groups of slots")
 	testing.expect_value(t, batch_row_word(b.rows[0], 1), 100)
 	testing.expect_value(t, transmute(u32)b.rows[0].world_inv[2].z, record.words)
 	testing.expect(t, len(b.counts) == 1 && b.counts[0] == record.words - 1, "each view zeroes its count")
 	testing.expect(t, len(b.traced) == 0 && len(b.hw) == 0 && batch_row_word(b.rows[0], 11) == 0, "no ray meets it")
 	_, met := batch_ray(r, 7, {1000, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, !met, "the picker does not know its instances")
+	// Reserved again as it is, it changes nothing.
+	revision, tables := b.revision, b.tables
+	_, again := batch_reserve(r, handle, 7, {mesh = mesh, tint = 1}, 100, {990, 0, -10}, {1010, 2, 10})
+	batches_build(r)
+	testing.expect(t, again == "" && b.revision == revision && b.tables == tables, "the same room, box and description change nothing")
 	// Other room takes other words and gives the old back; a CPU batch in its place has no count.
 	old := record.words
 	_, grown := batch_reserve(r, handle, 7, {mesh = mesh}, 200, 0, 1)
@@ -192,7 +197,7 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	testing.expect_value(t, len(b.drawn), 2)
 	// Two groups of 64 slots for 70 instances, then one for 3.
 	testing.expect_value(t, b.slots, 3 * BATCH_GROUP)
-	testing.expect_value(t, b.groups.count, 3)
+	testing.expect(t, b.groups.count >= 3, "a word for each group, with room to grow")
 	testing.expect(t, r.scene.indices[b.groups.first] == 0 && r.scene.indices[b.groups.first + 1] == 0 && r.scene.indices[b.groups.first + 2] == 1)
 
 	first := b.rows[0]
@@ -242,6 +247,81 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	testing.expect(t, batch_remove(r, shown) && batch_remove(r, traced))
 }
 
+// Setting, growing, taking out or adding one batch among many writes its own
+// row and group words, and the row that takes the place of one that goes:
+// as many whatever the number of batches, once the group table has grown
+// (by half again what it holds, so it moves rarely). The tables stay what writing every
+// row again gives: each row names its batch, each word of a group the row
+// of its batch, and the lists rays read and the box of all hold what a look
+// at every row finds.
+@(test)
+one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
+	Change :: enum {Set, Grow, Remove, Add}
+	for n in ([]int{16, 256, 2048}) {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		mesh := batch_box(r)
+		r.hardware_rt, r.scene.tlas_off = true, true
+		instances: [BATCH_GROUP + 6]Batch_Instance
+		for &b, i in instances {b = batch_instance({f32(i) * 2, 0, 0}, 1, {1, 1, 1})}
+		handles := make([]Batch_Handle, n)
+		defer delete(handles)
+		placed := make([]Batch_Instance, n)
+		defer delete(placed)
+		desc :: proc(mesh: Mesh_Handle, i: int) -> Batch_Desc {
+			return {mesh = mesh, object_id = u64(i), flags = {.Casts_Shadow} if i % 2 == 0 else {}, vertex = {1, 0, 0, 0} if i % 5 == 0 else {}}
+		}
+		for &h, i in handles {
+			placed[i] = batch_instance({f32(i % 64) * 3, f32(i % 7), f32(i / 64) * 3}, 1, {1, 1, 1})
+			h, _ = batch_set(r, 0, 0, desc(mesh, i), {placed[i]})
+		}
+		batches_build(r)
+		s := &r.scene
+		b := &s.batch
+		for round in 0 ..< 2 {
+			target := n / 2 + round * 4
+			for change in Change {
+				clear(&b.dirty)
+				clear(&s.pool_dirty[.Index])
+				switch change {
+				case .Set:    _, _ = batch_set(r, handles[target], 0, {mesh = mesh, tint = 0.5}, {placed[target]})
+				case .Grow:   _, _ = batch_set(r, handles[target], 0, {mesh = mesh, flags = {.Ray_Visible}}, instances[:])
+				case .Remove: testing.expect(t, batch_remove(r, handles[target + 1]))
+				case .Add:    _, _ = batch_set(r, 0, 0, {mesh = mesh, flags = {.Casts_Shadow}}, instances[:2])
+				}
+				batches_build(r)
+				rows, words := 0, 0
+				for range in b.dirty {rows += int(range.count)}
+				for range in s.pool_dirty[.Index] {
+					low, high := max(range.first, b.groups.first), min(range.first + range.count, b.groups.first + b.groups.count)
+					if low < high {words += int(high - low)}
+				}
+				testing.expectf(t, round == 0 || rows <= 2 && words <= 3, "%d batches, %v: %d rows and %d words of groups written", n, change, rows, words)
+				low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
+				rays, rayed, hooked := 0, 0, false
+				for index, k in b.drawn {
+					record := &b.records[index]
+					testing.expect(t, record.drawn == i32(k) && transmute(u32)b.rows[k].world[0].z == record.slot)
+					for g in 0 ..< record.groups {testing.expect(t, s.indices[b.groups.first + record.slot / BATCH_GROUP + g] == u32(k))}
+					low, high = linalg.min(low, b.boxes[k].min), linalg.max(high, b.boxes[k].max)
+					hooked ||= record.desc.vertex != {}
+					if record.classes == 0 {continue}
+					rays += 1
+					rayed += int(record.count)
+					at := record.listed[.Hw]
+					testing.expect(t, at > 0 && b.hw[at - 1].record == index && b.hw[at - 1].slot == record.slot && b.hw[at - 1].count == record.count)
+				}
+				testing.expectf(t, len(b.hw) == rays && b.hw_count == rayed && b.hooked == hooked, "%d batches, %v: the list of the native TLAS", n, change)
+				testing.expectf(t, b.bounds_min == low && b.bounds_max == high, "%d batches, %v: the box of all", n, change)
+			}
+		}
+		testing.expect_value(t, len(b.drawn), n)
+	}
+}
+
 @(test)
 batches_rays_meet_change_the_light_and_others_do_not :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
@@ -266,6 +346,45 @@ batches_rays_meet_change_the_light_and_others_do_not :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.scene.changes.count, 1)
 	testing.expect(t, batch_remove(r, raster))
 	testing.expect_value(t, r.scene.changes.count, 1)
+}
+
+// A batch set to what it holds already, its description, instances and
+// colors, changes nothing: no light, no shadow, no table, no revision. Any
+// difference sets it again.
+@(test)
+a_batch_set_to_what_it_holds_changes_nothing :: proc(t: ^testing.T) {
+	r:=new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instances := [2]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({30, 0, 0}, 1, {1, 1, 1})}
+	moved := [2]Batch_Instance{instances[0], batch_instance({31, 0, 0}, 1, {1, 1, 1})}
+	colors := [2]u32{batch_color({1, 0.5, 0.25}, 1), BATCH_COLOR_PLAIN}
+	desc := Batch_Desc{mesh = mesh, flags = {.Casts_Shadow, .Ray_Visible}, fade_distance = 40, cull_distance = 60}
+	faded := desc
+	faded.cull_distance = 70
+	Set :: struct {desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, changes: bool}
+	cases := [?]Set{
+		{desc, instances[:], colors[:], false},
+		{faded, instances[:], colors[:], true},
+		{desc, moved[:], colors[:], true},
+		{desc, instances[:], nil, true},
+		{desc, instances[:1], colors[:1], true},
+	}
+	for c, i in cases {
+		handle, error := batch_set(r, 0, 0, desc, instances[:], colors[:])
+		if !testing.expect_value(t, error, "") {return}
+		batches_build(r)
+		r.scene.changes, r.scene.shadow_stale_by = {}, {}
+		revision, tables := r.scene.batch.revision, r.scene.batch.tables
+		again, refused := batch_set(r, handle, 0, c.desc, c.instances, c.colors)
+		testing.expect(t, refused == "" && again == handle)
+		batches_build(r)
+		changed := r.scene.changes.count > 0 || r.scene.shadow_stale_by[.Batches] > 0 || r.scene.batch.revision != revision || r.scene.batch.tables != tables
+		testing.expectf(t, changed == c.changes, "case %d: changed %v", i, changed)
+		testing.expect(t, batch_remove(r, handle))
+	}
 }
 
 @(test)
@@ -367,7 +486,7 @@ a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^
 	revision := batches_revision(r)
 	info, ok := batch_info(r, 0)
 	testing.expect(t, ok && info.handle == handle && info.object_id == 42 && info.count == 2)
-	batch_set(r, handle, 0, {mesh = mesh, object_id = 42}, instances[:])
+	batch_set(r, handle, 0, {mesh = mesh, object_id = 43}, instances[:])
 	testing.expect(t, batches_revision(r) > revision)
 	testing.expect(t, batch_remove(r, handle))
 	_, ok = batch_info(r, 0)

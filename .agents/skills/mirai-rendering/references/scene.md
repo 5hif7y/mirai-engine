@@ -109,7 +109,8 @@ G-buffer and rays with scene instances.
 
 - **API.** `batch_set(r, handle, world, desc, instances, colors)` (handle 0 = new; load
   transaction; descriptive error without mutating on bad mesh, non-finite values, negative
-  distances or `Rays_Only` without ray flags), `batch_remove` (generational), `batch_count`,
+  distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
+  nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
@@ -117,10 +118,19 @@ G-buffer and rays with scene instances.
   `batch_anchor`; one row after scene instances + `BATCH_GROUP` slots/group. Shaders read all
   instances via `scene_instance` (`index < instance_count` = scene, else batch). Belongs to
   `scene_world` (`batches_build`); `meshes_clear` forgets all (`batches_epoch`).
+- **Tables on change.** `batches_build` writes the row and group words of each batch queued
+  (`batch_queue`: set, reserved, removed) alone; a batch keeps its slots while its groups do,
+  the last row takes the place of one that goes, and only dirty row ranges upload
+  (`batches_upload`). The lists rays and targets read (`traced`, `hw`, `reflective`, `counts`)
+  keep one entry per batch (`Batch_Record.listed`), and the box of all is made again only when a
+  box on its side goes: one change costs the same at any number of batches. Every row is
+  written again in its slots when the world shown, the origin, material classes or meshes change
+  (`built = false`); the group table grows by half.
 - **Filled by the GPU.** `batch_reserve(r, handle, world, desc, capacity, low, high)` takes room
   for `capacity` instances and a count word before them (`pool_take`: no CPU writes, no upload;
-  the same room again only takes the new box/desc). Each view zeroes the counts of those drawn
-  (`Batch_State.counts`) and runs the `Instances` stage before its cull; `pass_batch_target`
+  the same room again only takes the new box/desc; the same room, box and desc change nothing).
+  Each view zeroes the counts of those drawn (`Batch_State.counts`) and runs the `Instances`
+  stage before its cull; `pass_batch_target`
   binds the pool to write and gives `first`, `count`, `capacity` and `anchor`, and the cull reads
   `batch_count` (the count, up to the room; row `world_inv[2].z` = first word). No flags: rays,
   maps and `batch_ray` never meet them. Nested views draw what the main view wrote.

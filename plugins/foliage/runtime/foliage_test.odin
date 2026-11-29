@@ -5,6 +5,8 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:host"
+import gpu "mirai:render"
 import render "mirai:engine/render"
 import scene "mirai:engine/scene"
 import "mirai:std/base"
@@ -433,6 +435,47 @@ cells_are_built_nearest_first_within_the_instances_of_a_frame :: proc(t:^testing
     testing.expect_value(t,builds_take(builds[:],graph,cells[:],&left),2)
     testing.expect(t,builds[0].index==2 && builds[1].index==1,"the nearest, then the next one past the budget")
     testing.expect_value(t,left,10-3000)
+}
+
+// A cell whose one layer turns to its far form takes out the mesh of that
+// layer alone: the batch of the other stays as it was and changes no light.
+@(test)
+a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
+    renderer:gpu.Renderer
+    renderer.allocator=context.allocator
+    if !testing.expect(t,gpu.scene_init(&renderer)) {return}
+    defer gpu.scene_destroy(&renderer)
+    corners:=[3]gpu.Mesh_Vertex{{position={0,0,0},normal={0,1,0}},{position={1,0,0},normal={0,1,0}},{position={0,0,1},normal={0,1,0}}}
+    mesh,added:=gpu.mesh_add(&renderer,corners[:],{0,1,2})
+    if !testing.expect(t,added) {return}
+    app:=host.App{allocator=context.allocator,renderer=&renderer}
+    id:=core.World_Id{index=1}
+    gpu.scene_world(&renderer,render.world_key(id))
+    resident:=Foliage_Resident{app=&app,world=id,detail={1,1}}
+    defer {build_work_destroy(&resident.work);impostor_draw_destroy(&resident.impostors)}
+    owner:=Resident_Owner{transform=mm.TRANSFORM_IDENTITY}
+    defer resident_owner_free(&resident,&owner)
+    append(&owner.looks,Look{layer=1},Look{layer=2})
+    testing.expect(t,looks_ids(owner.looks[:],&owner.ids))
+    desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow,.Ray_Visible},fade_distance=40,cull_distance=60}
+    append(&owner.parts,Part_Draw{desc=desc,identity=true},Part_Draw{desc=desc,identity=true})
+    append(&owner.types,Type_Draw{first=0,count=1,far=true,kind=-1},Type_Draw{first=1,count=1,far=true,kind=-1})
+    append(&owner.cells,Resident_Cell{coord={0,0}})
+    held:=&owner.cells[0]
+    append(&held.near,true,true)
+    append(&held.bands,0,0)
+    placed:=[?]pcg.Placed{point(1,0,{1,0,1}),point(1,1,{2,0,2}),point(2,0,{3,0,3}),point(2,1,{4,0,1})}
+    problems:=new(core.Problems);defer free(problems)
+    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    if !testing.expect_value(t,len(held.batches),2) {return}
+    kept:=held.batches[0]
+    testing.expect_value(t,kept.layer,1)
+    renderer.scene.changes={}
+    held.near[1]=false
+    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
+    testing.expect_value(t,renderer.scene.changes.count,1)
+    testing.expect_value(t,problems.count,0)
 }
 
 @(private)

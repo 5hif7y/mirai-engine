@@ -59,18 +59,21 @@ Singleton `Sky`/`Sun` arrive disabled in sections/prefabs.
 
 `scene_sources` (`sources.odin`) builds `Streaming_Sources` from active view (with `SOURCE_PREFETCH`
 extrapolation unless `View.cut`), seat bodies and `Streaming_Source` entities (`revision` bumps on
-`SOURCE_MOVE`; overflow -> `scene.sources`). Shared distance residency (`box_near`, `resident`,
-`RESIDENT_KEEP`) drives sections, terrain chunks and foliage cells. Simulation systems read
+`SOURCE_MOVE`; overflow -> `scene.sources`). Shared distance residency (`box_near`, `resident`:
+in at `RESIDENT_ADMIT`, out past `RESIDENT_KEEP` reaches, so what streams is built while what
+shows it is still faded out) drives sections, terrain chunks, foliage cells and micro tiles.
+Simulation systems read
 view-independent `Simulation_Sources` (`scene_simulation_sources`, `fixed`) for deterministic AI,
 navmesh and foliage collision.
 
 ## Plugin `streaming`
 
 - `streaming_sections` (`frame`) drives `Spatial` sections from `Streaming_Sources` (`load`/`active`
-  distances, `RESIDENT_KEEP` hysteresis). `streaming_crossings` (`fixed`) reparents awake bodies
-  crossing `Section_Boxes` (keeps world pose/velocity via `core.Places`; needs matching scales;
-  re-attaches `Roaming` entities). It runs after `inp.input_mounts` (stage `intent`, reads
-  `core.Carried`) and never touches a carried entity, whose `Parent` is the mount step's.
+  distances, `RESIDENT_ADMIT`/`RESIDENT_KEEP` hysteresis). `streaming_crossings` (`fixed`)
+  reparents awake bodies crossing `Section_Boxes` (keeps world pose/velocity via `core.Places`;
+  needs matching scales; re-attaches `Roaming` entities). It runs after `inp.input_mounts` (stage
+  `intent`, reads `core.Carried`) and never touches a carried entity, whose `Parent` is the mount
+  step's.
   `navigation` retains tiles of inactive `Spatial` sections.
 - `streaming.status` (read-only): sources (with `ahead`), `Streaming_Settings`, loads under way
   (`Section_Loads`, far forms too) and each section's rule, asked/streamed/current state and far

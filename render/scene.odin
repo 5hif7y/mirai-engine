@@ -2876,9 +2876,9 @@ upload_touched :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
-// The rows of data in ranges, each to its place in target.
-@(private = "file")
-upload_ranges :: proc(r: ^Renderer, cmd: ^rhi.Command_List, data: []$T, ranges: []Pool_Range, target: rhi.Buffer) -> bool {
+// The rows of data in ranges, each to its place in target past base rows.
+@(private)
+upload_ranges :: proc(r: ^Renderer, cmd: ^rhi.Command_List, data: []$T, ranges: []Pool_Range, target: rhi.Buffer, base := 0) -> bool {
 	rows := 0
 	for range in ranges {rows += int(range.count)}
 	if rows == 0 {return true}
@@ -2889,7 +2889,7 @@ upload_ranges :: proc(r: ^Renderer, cmd: ^rhi.Command_List, data: []$T, ranges: 
 	for range in ranges {
 		bytes := slice_bytes(data[range.first:][:range.count])
 		mem.copy(rawptr(uintptr(t.ptr) + uintptr(at)), raw_data(bytes), len(bytes))
-		rhi.cmd_copy_buffer(cmd, t.buffer, t.offset + at, target, u64(range.first) * size, u64(len(bytes)))
+		rhi.cmd_copy_buffer(cmd, t.buffer, t.offset + at, target, u64(base + int(range.first)) * size, u64(len(bytes)))
 		at += u64(len(bytes))
 	}
 	return true

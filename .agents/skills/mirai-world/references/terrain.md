@@ -187,7 +187,7 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 (`scene.Far_Kept`). Traversal opens nearest chunks within `Terrain_Settings.chunks` (root overflow
 -> `terrain.chunks_full`), keeping old coverage until replacements finish.
 - **Streaming residency:** with `resident_distance > 0`, chunks and disk pages (`terrain_read`
-  `paged=true`, `RESIDENT_KEEP` hysteresis) stream around `scene.Streaming_Sources`. Edited pages
+  `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`. Edited pages
   spill to in-memory coded blocks on evict and restore on reload.
 - Plugin read API (`core.Ref(Terrain_Data)`): `terrain_source`, `chunk_counts`/`index`/`box`,
   `terrain_height`, `source_height_held`, `terrain_change`.

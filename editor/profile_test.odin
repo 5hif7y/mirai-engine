@@ -218,6 +218,16 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     testing.expect(t,!drew.comparable && drew.conditions.pending.pipelines==1)
     testing.expect(t,strings.contains(strings.join(drew.notes,"\n",context.temp_allocator),"stand-ins"))
     free.conditions.pending={}
+    // Frames a manual editor ran call by call, apart by more than the GPU keeps its clock.
+    stepped:Profile_Capture
+    if !testing.expect(t,capture_fixture(&stepped,4,4,manual=true)) {return}
+    defer profile_capture_free(&stepped)
+    testing.expect(t,stepped.cold==0 && profile_summary(&stepped,4).comparable)
+    stepped.frames[1].start_ns+=i64(time.Second/time.Nanosecond)
+    profile_cold_count(&stepped)
+    cold:=profile_summary(&stepped,4)
+    testing.expect(t,stepped.cold==1 && !cold.comparable)
+    testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
     result:=compare_of(&limited,&other)
     testing.expect_value(t,len(result.differences),0)
     testing.expect(t,!result.comparable,"both waited for the display")

@@ -152,9 +152,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 - `profile.capture`: `advance:true` runs frames inside the call, acquires `measure.lock` up to
   `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), waits for
   `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped frames
-  (fails if already recording). Refuses validation, VSync or frame limits unless
-  `allow_limited:true` (marks `comparable:false`); headless skips display pacing. `memory:true`
-  samples world/process/GPU memory (leave off for timing).
+  (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the previous
+  one (calls step them one by one, the GPU idles) make it `comparable:false` with a note. Refuses
+  validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
+  skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,

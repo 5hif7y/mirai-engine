@@ -488,7 +488,7 @@ a_refresh_reads_a_source_again_with_the_formats_of_the_plugins :: proc(t:^testin
 // that file beside it, which it reads and writes as a model of its import,
 // and with kit a document of the kind KIT of that version. code: the
 // identity of the code of its plugin; version: that of its format.
-@(private) Level_Importer :: struct {runs:int,code:u64,kit:u16,version:u16}
+@(private) Level_Importer :: struct {runs:int,code:u64,kit:u16,version:u16,given:mem.Allocator}
 @(private) LEVEL_IMPORTER :: "Levels"
 @(private="file") KIT :: asset.Fourcc(u32('K')|u32('I')<<8|u32('T')<<16|u32('S')<<24)
 @(private)
@@ -496,6 +496,7 @@ level_claims :: proc(path:string,head:[]u8) -> bool {return strings.has_prefix(s
 @(private)
 level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error) {
     (^Level_Importer)(state).runs+=1
+    (^Level_Importer)(state).given=allocator
     bytes,_:=os.read_entire_file(source,context.temp_allocator)
     model_path:=fmt.tprintf("%s/%s",filepath.dir(source),string(bytes[len("LEVEL "):]))
     o:importer.Outputs
@@ -523,7 +524,9 @@ level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,all
 // A refresh ingests again a whole source a plugin claims when what it is
 // built from changes: its bytes or those of a file it reads, or the code of
 // the plugin; it leaves a current one alone, the ids stay, and a document it
-// wrote into the project that was changed since stays as it is.
+// wrote into the project that was changed since stays as it is. The import
+// runs in the memory of the caller of the refresh, which takes back all it
+// gave: what a whole source lets go while it imports goes back then.
 @(test)
 a_refresh_ingests_again_a_whole_source_when_what_it_is_built_from_changes :: proc(t:^testing.T) {
     root,assets:=test_project(t,"refresh-whole")
@@ -578,8 +581,16 @@ a_refresh_ingests_again_a_whole_source_when_what_it_is_built_from_changes :: pro
         }
         edited,_:=os.read_entire_file(kit,context.temp_allocator)
         runs=state.runs
-        changed:=project_refresh(root,options,context.temp_allocator)
+        track:mem.Tracking_Allocator
+        mem.tracking_allocator_init(&track,context.allocator)
+        defer mem.tracking_allocator_destroy(&track)
+        changed:Library_Report
+        {
+            context.allocator=mem.tracking_allocator(&track)
+            changed=project_refresh(root,options,context.temp_allocator)
+        }
         testing.expectf(t,changed.ingested==1 && len(changed.failures)==0 && state.runs==runs+1,"%v: %v",change,changed)
+        testing.expectf(t,state.given.data==&track && len(track.allocation_map)==0,"%v: the import runs in the memory of the caller and gives it all back (%d allocations held)",change,len(track.allocation_map))
         if change==.Edited {
             now,_:=os.read_entire_file(kit,context.temp_allocator)
             testing.expectf(t,string(now)==string(edited) && len(changed.warnings)==1 && contains(changed.warnings[0],"assets/hall"),"what was changed of it stays, and the refresh says so: %v",changed.warnings)

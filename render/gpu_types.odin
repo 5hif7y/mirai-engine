@@ -519,6 +519,7 @@ Gpu_Cull_Stats :: struct {
 	probes_traced: u32, // copied at the end of the frame from the list of the probe volume
 	visible_clusters: u32,
 	kinds: [3]Visible_Kind, // by Visible_Kind_Id
+	tested: [3]Visible_Kind, // of each kind, the instances tested, and the clusters the cuts of those visible gave to test with their triangles
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room

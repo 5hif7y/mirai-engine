@@ -49,6 +49,12 @@ Api_Timing :: struct {
     ms:f32,
 }
 
+Api_Pass_Timing :: struct {
+    name:[32]u8 `mirai:"text"`,
+    ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=Draws, indirect draws and their records, dispatches and pipeline binds the pass recorded"`,
+}
+
 API_COUNTERS :: gpu.EXTENSION_COUNTER_CAPACITY
 
 // What the passes of a plugin count on the GPU under a name; its plugin says
@@ -95,12 +101,18 @@ Api_Status :: struct {
     raster_triangles:int `mirai:"label=Triangles it drew of them, those that may show, 16 bytes each"`,
     raster_deferred:int `mirai:"label=Clusters a round of it left to the next, their lists full; 0 once the lists hold a frame"`,
     visible_kinds:Api_Visible_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
+    culled_instances:int `mirai:"label=Of those tested, out of the view: frustum, layers, distance or fade"`,
+    occluded_instances:int `mirai:"label=Of those tested, hidden by the depth of the frame"`,
+    tested_kinds:Api_Kinds `mirai:"label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
+    commands:rhi.Pass_Commands `mirai:"label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
+    pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
+    transient:Api_Transient `mirai:"label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
     probes_traced:int `mirai:"label=Two frames ago"`,
     probe_rays_traced:int `mirai:"label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
     probe_hits_lit:int `mirai:"label=Hits they took the direct light of"`,
     light_lists:Api_Light_Lists `mirai:"label=The lists of the lights without shadows of the tiles of the last view two frames ago"`,
     shadow_maps:Api_Shadow_Maps `mirai:"label=What the shadow maps of the views of a frame drew, two frames ago"`,
-    gpu_timings:[API_TIMINGS]Api_Timing `mirai:"trim,label=By pass in the order of the frame"`,
+    gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=By pass in the order of the frame"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,label=What the passes of extensions counted two frames ago by name"`,
     functions:[API_FUNCTIONS]Api_Timing `mirai:"trim,label=The costliest functions of the loops per frame since the last status; settle included"`,
     backend:[16]u8 `mirai:"text"`,
@@ -126,9 +138,15 @@ Api_Status :: struct {
 
 Api_Gpu_Memory :: struct {used_mb,budget_mb:f32}
 
+Api_Transient :: struct {
+    bytes:u64 `mirai:"label=Taken from the ring of the frame"`,
+    ring_bytes:u64 `mirai:"label=The size of that ring; what goes past it takes a buffer of its own for the frame"`,
+}
+
 Api_Assets :: struct {meshes,textures,materials,scenes,unloads:int}
 
 Api_Visible :: struct {instances,clusters,triangles:int}
+Api_Kinds :: struct {levels,single,batches:Api_Visible}
 Api_Visible_Kinds :: struct {
     levels:Api_Visible `mirai:"label=Instances of the scene whose mesh has levels of detail"`,
     single:Api_Visible `mirai:"label=Instances of the scene whose mesh has one level: terrain pieces and other meshes made at run time"`,
@@ -574,6 +592,13 @@ api_status :: proc(s:^Session,call:^api.Call) {
             from:=stats.visible_kinds[gpu.Visible_Kind_Id(k)]
             kind^={int(from.instances),int(from.clusters),int(from.triangles)}
         }
+        for kind,k in ([3]^Api_Visible{&r.tested_kinds.levels,&r.tested_kinds.single,&r.tested_kinds.batches}) {
+            from:=stats.tested_kinds[gpu.Visible_Kind_Id(k)]
+            kind^={int(from.instances),int(from.clusters),int(from.triangles)}
+        }
+        r.commands,r.pipelines_compiled=stats.commands,int(stats.pipelines_compiled)
+        r.culled_instances,r.occluded_instances=int(stats.culled_instances),int(stats.occluded_instances)
+        r.transient={stats.transient_bytes,stats.transient_ring_bytes}
         late:=stats.visible_late
         r.visible_kinds.late={int(late.instances),int(late.clusters),int(late.triangles)}
         for dropped,k in stats.cull_dropped {r.visible_kinds.dropped[k]=int(dropped)}
@@ -598,7 +623,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         for timing,i in stats.timings[:min(len(stats.timings),API_TIMINGS)] {
             base.text_set(r.gpu_timings[i].name[:],timing.name)
-            r.gpu_timings[i].ms=timing.ms
+            r.gpu_timings[i].ms,r.gpu_timings[i].commands=timing.ms,timing.commands
         }
         backend,_:=reflect.enum_name_from_value(stats.backend)
         base.text_set(r.backend[:],backend)

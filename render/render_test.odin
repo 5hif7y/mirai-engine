@@ -3008,6 +3008,21 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// What the cull tested is what it drew and what it culled: every instance
+// tested is visible, out of the view or occluded, and of the clusters the
+// levels of those visible gave, those not drawn were culled.
+expect_tested :: proc(t: ^testing.T, r: ^Renderer, loc := #caller_location) {
+	tested, visible: Visible_Kind
+	for kind in Visible_Kind_Id {
+		k, v := r.stats.tested_kinds[kind], r.stats.visible_kinds[kind]
+		testing.expectf(t, k.clusters >= v.clusters && k.triangles >= v.triangles, "%v: tested %v, drawn %v", kind, k, v, loc = loc)
+		tested.instances += k.instances
+		visible.instances += v.instances
+	}
+	s := r.stats
+	testing.expectf(t, tested.instances == visible.instances + s.culled_instances + s.occluded_instances, "tested %d: visible %d, culled %d, occluded %d", tested.instances, visible.instances, s.culled_instances, s.occluded_instances, loc = loc)
+}
+
 @(test)
 render_culls_and_keeps_steady_frames_allocation_free :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -3026,6 +3041,10 @@ render_culls_and_keeps_steady_frames_allocation_free :: proc(t: ^testing.T) {
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expect_value(t, r.stats.culled_instances, u32(1))
 	testing.expect_value(t, r.stats.visible_instances, u32(1))
+	expect_tested(t, r)
+	c := r.stats.commands
+	testing.expectf(t, c.draws + c.indirect_records > 0 && c.dispatches > 0 && c.pipeline_binds > 0, "the frame counts what it recorded: %v", c)
+	testing.expectf(t, r.stats.transient_bytes > 0 && r.stats.transient_bytes <= r.stats.transient_ring_bytes, "the frame took %d bytes of its ring of %d", r.stats.transient_bytes, r.stats.transient_ring_bytes)
 	// The cull reports on the instance behind the camera without allocating.
 	renderer_probe_set(r, 1)
 	tracker: mem.Tracking_Allocator
@@ -3059,6 +3078,7 @@ render_two_phase_occlusion_culls_without_popping :: proc(t: ^testing.T) {
 	scene_given(r, []Instance_Desc{wall, hidden_cube}, nil, sun, {sky = {0.2, 0.2, 0.2}})
 	for _ in 0 ..< 5 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, r.stats.occluded_instances == 1 && r.stats.visible_instances == 1, "wall hides the cube: occluded %d visible %d", r.stats.occluded_instances, r.stats.visible_instances)
+	expect_tested(t, r)
 	// What the cull did with each, as the inspection of an instance reads it back.
 	probed :: proc(t: ^testing.T, f: ^Cube_Fixture, camera: Camera, instance: int) -> Instance_Inspect {
 		renderer_probe_set(f.renderer, instance)

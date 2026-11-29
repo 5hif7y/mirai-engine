@@ -179,6 +179,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.visible_triangles = stats.visible_triangles
 		r.stats.visible_clusters = stats.visible_clusters
 		for kind, k in stats.kinds {r.stats.visible_kinds[Visible_Kind_Id(k)] = kind}
+		for kind, k in stats.tested {r.stats.tested_kinds[Visible_Kind_Id(k)] = kind}
 		r.stats.visible_late = stats.late
 		r.stats.cull_dropped = stats.most_dropped
 		r.stats.raster_vertices, r.stats.raster_triangles, r.stats.raster_deferred = stats.raster[0], stats.raster[1], stats.raster[2]
@@ -207,6 +208,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.probe.found = stats.probe
 	}
 	r.stats.timings, _, _ = rhi.frame_timings(r.device)
+	r.stats.commands = rhi.frame_commands(r.device)
 	total: f32
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
@@ -2076,7 +2078,11 @@ update_stats :: proc(r: ^Renderer) {
 	geometry := geometry_refused_problem(r, r.problem_buffer[:])
 	s.problem = geometry
 	memory := ""
-	if host := rhi.device_stats(r.device).host_memory; host > 0 {
+	device := rhi.device_stats(r.device)
+	s.transient_bytes, s.transient_ring_bytes = rhi.frame_transient_bytes(r.device)
+	compiled := device.pipelines_made - device.pipelines_kept
+	s.pipelines_compiled, r.pipelines_compiled = u32(max(compiled - r.pipelines_compiled, 0)), compiled
+	if host := device.host_memory; host > 0 {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""

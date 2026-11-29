@@ -10,6 +10,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:project"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -131,7 +132,7 @@ Api_Profile_Summary :: struct {
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
     parts:[]Api_Profile_Stat `mirai:"optional,label=The parts of the frame by their mean time; other: what the frame took besides them; between: what ran between frames"`,
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
-    gpu:[]Api_Profile_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
+    gpu:[]Api_Profile_Pass_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
@@ -149,6 +150,12 @@ Api_Profile_Pass :: struct {
     name:string,
     start_ms:f32 `mirai:"label=When it ran on the GPU, since the frame began on the CPU"`,
     ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=Draws, indirect draws and their records, dispatches and pipeline binds it recorded"`,
+}
+Api_Profile_Pass_Stat :: struct {
+    name:string,
+    mean_ms,p95_ms,max_ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches and pipeline binds"`,
 }
 Api_Profile_Frame :: struct {
     index:int `mirai:"label=In the capture"`,
@@ -165,6 +172,7 @@ Api_Profile_Frame :: struct {
     zones:[]Api_Profile_Tree `mirai:"label=Of the main thread by start"`,
     hidden_zones:int `mirai:"label=Deeper or shorter than asked or past the most listed"`,
     gpu:[]Api_Profile_Pass `mirai:"label=The passes that took the longest"`,
+    commands:rhi.Pass_Commands `mirai:"label=Of all its passes: draws, indirect draws and their records, dispatches and pipeline binds"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
 }
 Api_Profile_Frames :: struct {
@@ -480,12 +488,13 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.zones=zones[:min(len(zones),top)]
 
     passes:=profile_passes_by_name(c)
-    gpu_list:=make([dynamic]Api_Profile_Stat)
+    most:=profile_pass_commands(c)
+    gpu_list:=make([dynamic]Api_Profile_Pass_Stat)
     for values,i in passes {
         pass:=profile_spread(values)
-        append(&gpu_list,Api_Profile_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max)})
+        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),most[i]})
     }
-    slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Stat) -> bool {return a.mean_ms>b.mean_ms})
+    slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Pass_Stat) -> bool {return a.mean_ms>b.mean_ms})
     out.gpu=gpu_list[:min(len(gpu_list),top)]
 
     out.workers.threads=c.conditions.workers
@@ -663,7 +672,10 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     }
     out.zones=zones[:]
     passes:=make([dynamic]Api_Profile_Pass)
-    for pass in c.passes[f.pass_first:][:f.pass_count] {append(&passes,Api_Profile_Pass{c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6)})}
+    for pass in c.passes[f.pass_first:][:f.pass_count] {
+        append(&passes,Api_Profile_Pass{c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6),pass.commands})
+        out.commands=profile_commands_add(out.commands,pass.commands,most=false)
+    }
     slice.sort_by(passes[:],proc(a,b:Api_Profile_Pass) -> bool {return a.ms>b.ms})
     out.gpu=passes[:min(len(passes),8)]
     return

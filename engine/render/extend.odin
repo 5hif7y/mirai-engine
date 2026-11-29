@@ -55,6 +55,7 @@ Texture_Handle :: gpu.Texture_Handle
 Material_Handle :: gpu.Material_Handle
 Instance_Desc :: gpu.Instance_Desc
 Gpu_Timing :: rhi.Gpu_Timing
+Pass_Commands :: rhi.Pass_Commands
 Gpu_Backend :: rhi.Backend
 Light_Desc :: gpu.Light_Desc
 LIGHT_POINT :: gpu.GPU_LIGHT_POINT

@@ -880,6 +880,94 @@ rhi_timestamps_report_ordered_nanoseconds :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Each pass counts the commands it records and the frame counts them all, those
+// before its first pass included; a bind of the pipeline already bound counts nothing.
+@(test)
+rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	if !d.info.features.timestamps {
+		fmt.eprintln("rhi pass commands skipped: the device does not support timestamps")
+		return
+	}
+	fill := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("fill.comp"), name = "fill"})
+	triangle := rhi.pipeline_create_graphics(d, {
+		vertex = rhi.test_shader("triangle.vert"), fragment = rhi.test_shader("triangle.frag"),
+		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "triangle",
+	})
+	target := rhi.texture_create(d, {width = 16, height = 16, format = .RGBA8_Unorm, usage = {.Color_Target}, name = "target"})
+	// Zeros: indirect draws and dispatches of nothing.
+	arguments := rhi.buffer_create(d, {size = 256, usage = {.Storage, .Indirect, .Transfer_Dst}, memory = .GPU, name = "arguments"})
+	indices := rhi.buffer_create(d, {size = 64, usage = {.Index, .Transfer_Dst}, memory = .GPU, name = "indices"})
+	defer {
+		rhi.pipeline_destroy(d, fill)
+		rhi.pipeline_destroy(d, triangle)
+		rhi.texture_destroy(d, target)
+		rhi.buffer_destroy(d, arguments)
+		rhi.buffer_destroy(d, indices)
+	}
+	if !testing.expect(t, fill != 0 && triangle != 0 && target != 0 && arguments != 0 && indices != 0, rhi.device_error(d)) {return}
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	cmd, ok := rhi.frame_begin(d, false)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_fill_buffer(cmd, arguments, 0, 256, 0)
+	rhi.cmd_fill_buffer(cmd, indices, 0, 64, 0)
+	Params :: struct {count: u32, scale, offset: f32, pad: u32}
+	params := Params{}
+	rhi.cmd_bind_pipeline(cmd, fill)
+	rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+	rhi.cmd_bind_buffer(cmd, 1, arguments)
+	rhi.cmd_bind_buffer(cmd, 2, arguments)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_timestamp(cmd, "compute")
+	rhi.cmd_bind_pipeline(cmd, fill)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_dispatch(cmd, 2)
+	rhi.cmd_dispatch_indirect(cmd, arguments, 0)
+	rhi.cmd_timestamp(cmd, "draw")
+	pass := rhi.Render_Pass_Desc{color_count = 1, name = "draws"}
+	pass.colors[0] = {texture = target, load = .Clear, store = .Store}
+	rhi.cmd_begin_render_pass(cmd, &pass)
+	rhi.cmd_bind_pipeline(cmd, triangle)
+	rhi.cmd_bind_buffer(cmd, 0, arguments)
+	rhi.cmd_bind_index_buffer(cmd, indices)
+	rhi.cmd_draw(cmd, 3)
+	rhi.cmd_draw_indexed(cmd, 3)
+	rhi.cmd_draw_indirect(cmd, arguments, 0, 3)
+	rhi.cmd_draw_indexed_indirect(cmd, arguments, 0, 2)
+	rhi.cmd_end_render_pass(cmd)
+	rhi.cmd_timestamp(cmd, "end")
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	counted := rhi.frame_number(d) - 1
+	rhi.device_wait_idle(d)
+	// The slot of the frame collects it when a frame begins in it again.
+	timings: []rhi.Gpu_Timing
+	for _ in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT {
+		cmd, ok = rhi.frame_begin(d, false)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		frame: u64
+		measured: bool
+		if timings, frame, measured = rhi.frame_timings(d); measured && frame == counted {break}
+	}
+	_, frame, measured := rhi.frame_timings(d)
+	if !testing.expectf(t, measured && frame == counted, "the frame recorded was collected: %d of %d, measured %v", frame, counted, measured) {return}
+	want := []struct {name: string, commands: rhi.Pass_Commands} {
+		{"compute", {dispatches = 2, indirect_dispatches = 1}},
+		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1}},
+	}
+	if testing.expect_value(t, len(timings), len(want)) {
+		for w, i in want {
+			testing.expect_value(t, timings[i].name, w.name)
+			testing.expect_value(t, timings[i].commands, w.commands)
+		}
+	}
+	testing.expect_value(t, rhi.frame_commands(d), rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2})
+	expect_clean(t, d)
+}
+
 // An allocator that serves `remaining` requests of its owner and refuses the rest.
 @(private="file")
 Memory_Limit :: struct {owner:runtime.Allocator,remaining:int}

@@ -1,6 +1,7 @@
 // What the cull passes count in a frame (render.Gpu_Cull_Stats): kinds:
-// instances, clusters and triangles drawn of each CULL_KIND_*; late: those
-// phase 1 drew; dropped: what passed the capacity of each list of the cull
+// instances, clusters and triangles drawn of each CULL_KIND_*; tested: of
+// each, the instances tested and the clusters the cuts of those visible gave
+// to test, with their triangles; late: those phase 1 drew; dropped: what passed the capacity of each list of the cull
 // (render.Cull_List), which the renderer grows from it; raster: the vertices
 // written and the triangles listed for the raster of the visibility target,
 // and the clusters a round left to the next (raster_lists.slang); resolved:
@@ -27,5 +28,5 @@
 #define CULL_LIST_RASTER_VERTICES 5u
 #define CULL_LIST_RASTER_TRIANGLES 6u
 #define CULL_LISTS 7u
-struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[9]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[17]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[17]; uint shadow_need[2]; };
+struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[9]; uint tested[9]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[17]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[17]; uint shadow_need[2]; };
 #endif

@@ -85,6 +85,7 @@ Profile_Zone_Record :: struct {
 Profile_Pass_Record :: struct {
     name:int,
     start_ns,ns:i64, // where it ran on the GPU, on the clock of the zones
+    commands:rhi.Pass_Commands,
 }
 
 Profile_Capture :: struct {
@@ -309,7 +310,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             append(&pass_names,strings.clone(host.profile_pass_name(app,pass.name)))
             pass_ids[pass.name]=index
         }
-        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0)}
+        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
     }
     c.pass_names=pass_names[:]
     for frame,i in recording.frames {
@@ -495,6 +496,23 @@ profile_passes_by_name :: proc(c:^Profile_Capture,allocator:=context.temp_alloca
         i+=1
     }
     return values
+}
+
+// Of each pass by name, the most commands of each kind a frame recorded in it.
+profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> []rhi.Pass_Commands {
+    most:=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+    for frame in c.frames {
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {most[pass.name]=profile_commands_add(most[pass.name],pass.commands,most=true)}
+    }
+    return most
+}
+
+// The sum of two counts of commands, or the most of each.
+profile_commands_add :: proc "contextless" (a,b:rhi.Pass_Commands,most:bool) -> rhi.Pass_Commands {
+    #assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
+    x,y:=transmute([6]u32)a,transmute([6]u32)b
+    for &v,i in x {v=max(v,y[i]) if most else v+y[i]}
+    return transmute(rhi.Pass_Commands)x
 }
 
 profile_gpu_frames :: proc(c:^Profile_Capture) -> (measured:int) {

@@ -442,6 +442,8 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	listed := state[0].instance_dispatch.x - groups(u32(len(r.scene.instances)), BATCH_GROUP)
 	testing.expectf(t, listed == 3, "the groups of the grid and of the batch that straddles alone are listed: %d", listed)
 	testing.expect_value(t, r.stats.visible_kinds[.Batch].instances, u32(len(grid) + 1))
+	// Those of a batch out of the view are tested and culled with it.
+	testing.expect_value(t, r.stats.tested_kinds[.Batch].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

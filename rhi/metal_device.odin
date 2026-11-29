@@ -260,6 +260,7 @@ Device :: struct {
 	timing_count:   int,
 	timing_frame:   u64,  // the frame_number the timings measured
 	timing_measured: bool, // the timings are of a committed frame
+	timing_commands: Pass_Commands, // of the frame the timings measured
 	timestamps_wanted: bool,
 	clock_cpu, clock_gpu: MTL.Timestamp, // sampled together when the device was made: the rate of the GPU clock
 	error_buffer:   [512]u8,
@@ -845,6 +846,9 @@ frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measure
 	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
 }
 
+// The commands of the frame frame_timings measured, which its passes split.
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
+
 // Asks for one timing per cmd_timestamp interval in the frames that begin
 // from now on; without it a frame reports only its whole GPU time.
 timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
@@ -864,7 +868,8 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	NS.scoped_autoreleasepool()
 	d.timing_count = 0
 	marks, encoders, measures := f.recorded.count, f.encoder_count, f.measured.count
-	f.recorded.count, f.encoder_count, f.measured.count, f.measuring = 0, 0, 0, false
+	d.timing_commands = f.recorded.total if f.submitted else {}
+	f.recorded.count, f.recorded.total, f.encoder_count, f.measured.count, f.measuring = 0, {}, 0, 0, false
 	if begun, ended := MTL.CommandBuffer_GPUStartTime(f.cmd), MTL.CommandBuffer_GPUEndTime(f.cmd); ended > begun && begun > 0 {
 		present_latency(d, f.begun_ns, f.submitted_ns, i64((ended - begun) * 1e9))
 	}
@@ -899,7 +904,7 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 					previous = end
 					start_ns, end_ns := tick_of(start, gpu, now, rate), tick_of(end, gpu, now, rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
+					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
 				}
 				d.timing_count = intervals
 				return
@@ -946,7 +951,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
 	f := &d.frames[d.slot]
 	d.timing_count = 0
-	d.timing_frame, d.timing_measured = f.number, false
+	d.timing_frame, d.timing_measured, d.timing_commands = f.number, false, {}
 	if f.cmd != nil {
 		if mtl_wait(d, f.cmd, "frame") {
 			mtl_collect_timestamps(d, f)

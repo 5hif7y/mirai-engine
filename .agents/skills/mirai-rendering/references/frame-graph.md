@@ -123,6 +123,18 @@ inst.highlight = render.outline_level(1)
   `VK_KHR_calibrated_timestamps`/EXT, else placed late at collect). `renderer_gpu_submissions` /
   `renderer_gpu_clear` (`rhi.frame_timings`) capture every submission of a host frame
   (`Stats.timings` holds only the last finished).
+- **Commands.** The RHI counts on the CPU, where a command reaches the GPU (Vulkan: when a render
+  pass replays), the draws, indirect draws and their records, dispatches and pipeline binds of each
+  `cmd_timestamp` pass and of the whole frame, in the frame slot (`rhi.Pass_Commands`): no query,
+  no readback. `Gpu_Timing.commands` splits them by pass in a frame with passes;
+  `rhi.frame_commands` / `Stats.commands` give the frame's total either way.
+  `Stats.pipelines_compiled` counts the pipelines compiled since the frame before that the store
+  did not hold; `Stats.transient_bytes` what the last frame took of its upload ring
+  (`rhi.frame_transient_bytes`).
+- **Tested and visible.** `Stats.tested_kinds` (per `Visible_Kind_Id`, the last view culled):
+  instances `cull.comp` tested in phase 0 (a batch culled whole counts its instances), and the
+  clusters and triangles `cull_clusters.comp` received from the levels of visible instances (phase
+  1 candidates are not counted again). Tested minus `visible_kinds` is what culling removed.
 - **Per-mesh/material cost (`profile.cost`).** `renderer_cost_ask` / `renderer_cost` bind `cost`
   variants on the first non-cut frame of the first window view (visibility pixels + forward
   fragments per filter/light pair). GPU timings name peels `glass layers` and forward `translucent`.

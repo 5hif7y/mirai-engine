@@ -278,6 +278,7 @@ Device :: struct {
 	timing_count:      int,
 	timing_frame:      u64,  // the frame_number the timings measured
 	timing_measured:   bool, // the timings are of a submitted frame
+	timing_commands:   Pass_Commands, // of the frame the timings measured
 	timestamps_wanted: bool,
 	timestamp_bits:    u32, // timestampValidBits of the queue: a GPU timestamp wraps past them
 	// VK_KHR or VK_EXT_calibrated_timestamps with the device and host domains; nil without them.
@@ -1230,6 +1231,7 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	f.query_count = 0
 	d.timing_count = 0
 	d.timing_frame, d.timing_measured = f.number, f.submitted && f.queries != 0
+	d.timing_commands = f.recorded.total if f.submitted else {}
 	f.submitted = false
 	if f.queries == 0 || count < 2 {return}
 	values: [MAX_TIMESTAMPS]u64
@@ -1269,6 +1271,7 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 		label := f.recorded.names[i] if f.passes else ("frame" if i == 0 || i > int(f.measured.count) else f.measured.names[i - 1])
 		name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], label)])
 		d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
+		if f.passes {d.timings[i].commands = f.recorded.commands[i]}
 	}
 }
 
@@ -1279,6 +1282,9 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
 	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
 }
+
+// The commands of the frame frame_timings measured, which its passes split.
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
@@ -1326,7 +1332,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	d.dvk.BeginCommandBuffer(f.cmd, &begin)
 	vk_list_reset(&f.list)
 	f.marks.serial, f.marks.sent, f.marks.count, f.marks.named = u32(d.frame_number) + 1, false, 0, 0
-	f.recorded.count, f.measured.count = 0, 0
+	f.recorded.count, f.recorded.total, f.measured.count = 0, {}, 0
 	f.passes = false
 	if f.queries != 0 {
 		d.dvk.CmdResetQueryPool(f.cmd, f.queries, 0, MAX_TIMESTAMPS)

@@ -844,8 +844,9 @@ Transient :: struct {
 }
 
 Gpu_Timing :: struct {
-	name: string,
-	ms:   f32,
+	name:     string,
+	ms:       f32,
+	commands: Pass_Commands, // what the pass recorded; zeros in a frame without passes
 	// The interval on the clock of time.tick_now, in nanoseconds. GPU
 	// timestamps are converted with a CPU and GPU pair sampled at collection
 	// (Metal, and Vulkan with calibrated timestamps); without calibration Vulkan
@@ -859,13 +860,26 @@ MAX_TIMESTAMPS :: 256
 // Bytes of the name of a timestamp that are kept; a longer one is cut.
 MAX_TIMESTAMP_NAME_BYTES :: 64
 
+// The commands of a pass or a frame that reach the GPU: draws whose
+// arguments the CPU gave, commands that draw what the GPU wrote and their
+// records (a command may hold several), compute dispatches of both kinds, and
+// binds that changed the pipeline bound.
+Pass_Commands :: struct {
+	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds: u32,
+}
+
+@(private)
+Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind}
+
 // The cmd_timestamp names a frame recorded, in order, kept on the CPU on every
 // device: its timings name their intervals by them and the watchdog lists them.
 @(private)
 Frame_Passes :: struct {
-	count: u32,
-	names: [MAX_TIMESTAMPS]string,
-	bytes: [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
+	count:    u32,
+	names:    [MAX_TIMESTAMPS]string,
+	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
+	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
+	total:    Pass_Commands, // of the whole frame, the commands before its first pass included
 }
 
 // Records the next pass of a frame; false past MAX_TIMESTAMPS.
@@ -873,8 +887,25 @@ Frame_Passes :: struct {
 frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
 	if p.count >= MAX_TIMESTAMPS {return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
+	p.commands[p.count] = {}
 	p.count += 1
 	return true
+}
+
+// Counts a command of the frame in its total and in the pass it is recorded in.
+@(private)
+frame_passes_count :: proc "contextless" (p: ^Frame_Passes, command: Gpu_Command, records: u32 = 1) {
+	add :: proc "contextless" (c: ^Pass_Commands, command: Gpu_Command, records: u32) {
+		switch command {
+		case .Draw:              c.draws += 1
+		case .Indirect_Draw:     c.indirect_draws += 1; c.indirect_records += records
+		case .Dispatch:          c.dispatches += 1
+		case .Indirect_Dispatch: c.indirect_dispatches += 1
+		case .Pipeline_Bind:     c.pipeline_binds += 1
+		}
+	}
+	add(&p.total, command, records)
+	if p.count > 0 {add(&p.commands[p.count - 1], command, records)}
 }
 
 // Oversized transients one frame holds.
@@ -914,6 +945,13 @@ frame_oversized_release :: proc(d: ^Device) {
 	f := &d.frames[d.slot]
 	for buffer in f.oversized[:f.oversized_count] {buffer_destroy(d, buffer)}
 	f.oversized_count = 0
+}
+
+// Of the last frame recorded, the bytes of transient memory it took from its
+// ring and the size of the ring; what went past the ring is in Device_Stats.oversized.
+frame_transient_bytes :: proc(d: ^Device) -> (used, ring: u64) {
+	f := &d.frames[(d.slot + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT]
+	return f.upload_used, f.upload_size
 }
 
 // Optional helper for typed transient writes.

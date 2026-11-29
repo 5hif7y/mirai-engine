@@ -63,6 +63,7 @@ Profile_Memory :: struct {
 Profile_Pass :: struct {
     name:int, // into the names of the pass of the Profiler
     start_ns,end_ns:i64, // on the clock of the zones
+    commands:rhi.Pass_Commands,
 }
 
 // Whether every submission of the frame gave back its GPU passes.
@@ -320,7 +321,7 @@ profile_gpu_add :: proc(p:^Profiler,frame:u64,timings:[]rhi.Gpu_Timing,epoch_ns:
         if f.gpu_submissions==0 {f.pass_first=p.pass_count}
         for timing in timings {
             if p.pass_count>=len(p.passes) {break}
-            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns}
+            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands}
             p.pass_count+=1
             f.gpu_ms+=timing.ms
         }

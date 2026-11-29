@@ -49,7 +49,7 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, window := false) -> boo
 	settings.gi_enabled, settings.sun_shadows = false, false
 	if window {
 		shared_device.hold(t)
-		app, error := host.app_create({gpu = true, gpu_validation = true, window = true, window_desc = {size = {WIDTH, HEIGHT}, hidden = true}, fixed_dt = 1.0 / 60, threads = 1, render_settings = settings})
+		app, error, _ := host.app_create({gpu = true, gpu_validation = true, window = true, window_desc = {size = {WIDTH, HEIGHT}, hidden = true}, fixed_dt = 1.0 / 60, threads = 1, render_settings = settings})
 		if app == nil {
 			gpu.shader_assets_destroy(&loaded)
 			testing.expectf(t, rhi.gpu_skip_allowed(), "no application with a GPU: %v (set MIRAI_ALLOW_GPU_SKIP=1 to skip)", error)

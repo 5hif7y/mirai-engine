@@ -58,6 +58,7 @@ Import_Status_Result :: struct {
     scene:string `mirai:"label=The scene a map became; empty for another source"`,
     message:string,
     warnings:[]string `mirai:"label=What the last import that ended warned of: what it left out or assumed, and how to change it"`,
+    documents:string `mirai:"label=One line: how many files of documents the last import wrote again, which it left because they changed and how many for another reason, and how to write over them"`,
     seconds:f64 `mirai:"label=From the request until the editor took what it wrote"`,
     unzoned:f64 `mirai:"label=Of seconds, those no zone covers on the thread that imports and the editor's; with profile"`,
     publishing:bool `mirai:"label=The programs the last import wrote are being published; with profile, programs.publish is a zone once they are"`,
@@ -199,7 +200,7 @@ api_import_status_answer :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Import_Status_Result)
     r^={
         importing=status.importing,ok=status.ok,path=base.text_get(status.path[:]),scene=base.text_get(status.scene[:]),message=base.text_get(status.message[:]),
-        warnings=s.importer.warnings[:],seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
+        warnings=s.importer.warnings[:],documents=s.importer.documents,seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
         assets=make([]Import_Status_Asset,len(s.importer.written),call.allocator),zones=make([]Import_Status_Zone,len(s.importer.zones),call.allocator),
     }
     for written,i in s.importer.written {r.assets[i]={written.path,written.id,api_asset_kind_name(s,written.kind),written.kept}}

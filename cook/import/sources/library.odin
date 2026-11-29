@@ -102,6 +102,7 @@ Library_Report :: struct {
     missing:[dynamic]string,  // a package with no build here and no source on this machine, by name, and what gives it
     failures:[dynamic]string, // what could not be read or imported, with the reason
     warnings:[dynamic]string,
+    documents:importer.Documents_Tally,
     allocator:mem.Allocator,
 }
 
@@ -112,6 +113,7 @@ library_report_destroy :: proc(report:^Library_Report) {
     delete(report.missing)
     delete(report.failures)
     delete(report.warnings)
+    importer.documents_tally_destroy(&report.documents)
     report^={}
 }
 
@@ -1127,8 +1129,11 @@ documents_write :: proc(l:^Library_State,top:string,entry:^asset.Project_Package
         return
     }
     recorded:=make([dynamic]asset.Package_Written,context.temp_allocator)
+    names:=project.FOLDER_NAMES
     for w in written {
         if w.warning!="" {report_line(&report.warnings,"package %s: %s",p.name,w.warning)}
+        if !w.kept {report.documents.written+=1}
+        else if file,found:=asset.registry_find(l.registry,w.id);found {report_line(&report.documents.changed,"%s/%s",names[.Assets],file.path)}
         if w.hash!=0 {append(&recorded,asset.Package_Written{w.id,w.hash})}
     }
     written_pin(l,top,entry,recorded[:],p,report)
@@ -1230,6 +1235,7 @@ reingest :: proc(l:^Library_State,top:string,entry:^asset.Project_Package,p:^ass
     defer importer.report_destroy(&written)
     report.ingested+=1
     for warning in written.warnings {report_line(&report.warnings,"package %s: %s",p.name,warning)}
+    importer.documents_tally_add(&report.documents,written.documents)
     if l.options.progress.procedure!=nil {fmt.wprintfln(l.options.progress,"  %s: %d assets, %.1f s",p.name,len(written.assets),time.duration_seconds(time.tick_since(started)))}
     if written.manifest!=entry.manifest {
         entry.manifest=written.manifest
@@ -1286,6 +1292,7 @@ prefab_id :: proc(p:^asset.Package) -> base.Asset_Id {
 report_begin :: proc(report:^Library_Report,allocator:mem.Allocator) {
     report.allocator=allocator
     report.missing.allocator,report.failures.allocator,report.warnings.allocator=allocator,allocator,allocator
+    report.documents.changed.allocator=allocator
 }
 
 @(private="file")

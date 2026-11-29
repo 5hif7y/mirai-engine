@@ -114,7 +114,7 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     different.codes[.Composite_Comp].name=strings.clone("changed compositor",different.allocator)
     testing.expect(t,renderer_reload_shaders(r,&different),r.error)
     testing.expect(t,r.pipelines[.Composite]!=pipelines[.Composite] && r.pipelines[.Composite]!=0,"a changed GPU contract gets new pipelines")
-    testing.expect(t,!r.targets.taa_valid && r.ddgi.probes==0,"changed GPU code resets accumulation")
+    testing.expect(t,!r.targets.taa_valid && r.ddgi.probes!=0 && r.ddgi.probes==probes.probes,"changed GPU code resets the accumulation of the image and keeps the probes, which no changed stage gathers")
     camera:=Camera{position={0,3,2},forward={0,-3,-2},up={0,1,0},fov_y=60,near=0.05,far=50,exposure=UNIT_EXPOSURE}
     for _ in 0..<3 {testing.expect(t,renderer_frame(r, {camera = camera}),r.error)}
     rhi.device_wait_idle(device)
@@ -131,6 +131,16 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     testing.expect(t,renderer_reload_shaders(r,&preview),r.error)
     testing.expect(t,r.pipelines[.Thumbnail_Values]!=before[.Thumbnail_Values] && r.pipelines[.Thumbnail_Values]!=0)
     testing.expectf(t,r.targets.taa_valid && r.ddgi.probes==volume,"a stage of the previews keeps the accumulation of the scene: %v %v %v",r.targets.taa_valid,r.ddgi.probes,volume)
+    // A stage of the probe volume changes: what it gathered goes.
+    gathers,gathers_error:=shader_assets_load(GENERATION)
+    testing.expect_value(t,gathers_error,"")
+    if gathers_error!="" {return}
+    for id in ([]Shader_Id{.Composite_Comp,.Thumbnail_Values_Frag,.Ddgi_Irradiance_Comp}) {delete(gathers.codes[id].name,gathers.allocator)}
+    gathers.codes[.Composite_Comp].name=strings.clone("changed compositor",gathers.allocator)
+    gathers.codes[.Thumbnail_Values_Frag].name=strings.clone("changed capture",gathers.allocator)
+    gathers.codes[.Ddgi_Irradiance_Comp].name=strings.clone("changed irradiance",gathers.allocator)
+    testing.expect(t,renderer_reload_shaders(r,&gathers),r.error)
+    testing.expect(t,r.ddgi.probes==0 && r.gi_warm,"a changed stage of the probes gathers their light anew")
     // A generation the renderer did not load is refused and changes nothing.
     borrowed:Shader_Assets
     current:=r.pipelines

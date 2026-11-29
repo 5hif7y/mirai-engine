@@ -415,7 +415,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.id,out.label,out.state=c.id,c.label,c.state
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
-    out.comparable=profile_limits(c.conditions)=={}
+    out.comparable=profile_limits(c.conditions)=={} && c.cold==0
     out.lost_zones=c.lost
     n:=len(c.frames)
     if n==0 {
@@ -586,6 +586,9 @@ profile_notes :: proc(c:^Profile_Capture,out:Api_Profile_Summary) -> []string {
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}
     if k.backend=="" {append(&notes,"No GPU: render and gpu are empty")}
     if k.pending!={} {append(&notes,fmt.tprintf("The frames drew stand-ins for %s: neither the times nor what was drawn are those of the scene",api_pending_text(k.pending)))}
+    if c.cold>0 {
+        append(&notes,fmt.tprintf("%d of %d frames began more than %v after the one before, as calls run them one at a time: the GPU idled and lowered its clock, so their GPU times are inflated and the capture is not comparable; profile.capture with advance runs the frames back to back after warming the GPU",c.cold,len(c.frames),PROFILE_SETTLE_GAP))
+    }
     if c.unsettled {
         append(&notes,fmt.tprintf("The frames were still getting faster after %d frames (%v) run to let the GPU reach its clock: another program loads it or the scene gets cheaper as it runs; a second capture says whether the time holds",c.warmup,PROFILE_SETTLE_MAX))
     } else if c.warmup>0 {

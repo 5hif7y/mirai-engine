@@ -49,7 +49,8 @@ Protocol and errors: [api.md](api.md).
   are mutually exclusive; Mac Cmd is `Left_Super`.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
   stream in (fails past timeout listing pending items). Adds `textures_pending`, `instances_drawn`,
-  `instances_culled`, `instances_occluded` when nothing drew or textures remain.
+  `instances_culled`, `instances_occluded` when nothing drew or textures remain, and `settling`
+  when GI probes or exposure still gathered (given `frames` stopped early; `mirai capture` warns).
   - `ui:true`: full window with editor chrome (forbids `width`, `height`, `of`).
   - Without `ui`: `of` is `Auto` (`Game` if caller has Play, else `Scene`), `Game` (offscreen game
     camera + game UI), or `Scene` (viewport camera + inspection mode, no chrome/gizmos/game UI).
@@ -151,9 +152,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 - `profile.capture`: `advance:true` runs frames inside the call, acquires `measure.lock` up to
   `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), waits for
   `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped frames
-  (fails if already recording). Refuses validation, VSync or frame limits unless
-  `allow_limited:true` (marks `comparable:false`); headless skips display pacing. `memory:true`
-  samples world/process/GPU memory (leave off for timing).
+  (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the previous
+  one (calls step them one by one, the GPU idles) make it `comparable:false` with a note. Refuses
+  validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
+  skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
@@ -365,7 +367,10 @@ Project saves folder ([save](../../mirai-gameplay/references/libraries.md#save))
 
 - `build.start`: compiles `editor` library in background (even during Play) and hot-reloads in
   place keeping scene, Play, history and turns (restarts only when data migration cannot stay in
-  place; `restarting:true`). `target:"shaders"` publishes project shaders; `target:"game"` builds
+  place; `restarting:true`). `target:"shaders"` publishes project shaders and returns the
+  `generation` folder in use, the `engine` it compiles and `settling` (probes or exposure still
+  gather; a reload restarts the probes only for a changed `Ddgi_*` stage; `mirai shaders` prints
+  all three); `target:"game"` builds
   shipped binary to `out` (default `.mirai/game`). One build job runs at a time.
 - `build.check`: type-checks project packages without compiling/reloading.
 - `build.test`: runs `@(test)`s of `package_folder` (default `game`, optional `tests` filter).
@@ -403,7 +408,8 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 - `asset.import` / `asset.import_status`: ingests source into session store and pins in `folder`
   (blocks other asset writes while running). Reimport preserves ids; modified project documents
   fail unless `discard_changes:true`. `image` overrides channel use (`color`, `data`, `normal`,
-  `normal_green_down`).
+  `normal_green_down`). `documents` is one line: files written again, left because they changed
+  (first names, then a count) or because the source no longer gives them.
 - `packages.list` / `packages.add` / `packages.peers` / `packages.peer_add`: browse and pin store
   or peer library packages into a folder.
 - `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct

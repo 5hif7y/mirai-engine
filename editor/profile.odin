@@ -105,6 +105,7 @@ Profile_Capture :: struct {
     lost:u64,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
+    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
 }
 
@@ -323,12 +324,25 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
     }
+    profile_cold_count(c)
     // A manual editor waits for the next request between frames: that is not part of a frame.
     if !c.conditions.manual {
         for i in 0..<len(c.frames)-1 {
             record:=&c.frames[i]
             record.between_ns=max(c.frames[i+1].start_ns-(record.start_ns+record.ns),0)
         }
+    }
+}
+
+// Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
+// the end of the one before: those a manual editor ran call by call (engine.step,
+// editor.input, play.step), after which the GPU had lowered its clock.
+@(private)
+profile_cold_count :: proc(c:^Profile_Capture) {
+    c.cold=0
+    gap:=i64(PROFILE_SETTLE_GAP/time.Nanosecond)
+    for i in 1..<len(c.frames) {
+        if c.frames[i].start_ns-(c.frames[i-1].start_ns+c.frames[i-1].ns)>gap {c.cold+=1}
     }
 }
 

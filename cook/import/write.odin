@@ -62,7 +62,52 @@ Import_Report :: struct {
     package_id:base.Asset_Id,
     manifest,build,key:store.Hash,
     final:bool,
+    documents:Documents_Tally,
     allocator:mem.Allocator,
+}
+
+DOCUMENTS_NAMED :: 3 // changed files a tally names; the rest is a count
+
+// What an import did to the files of the documents of the project it writes
+// over: what closes its report (documents_tally_line).
+Documents_Tally :: struct {
+    written:int,             // written again from the source
+    changed:[dynamic]string, // left as they are: they changed since they were last written; their files under the project
+    gone:int,                // left as they are: their source no longer gives them
+}
+
+// Adds src to dst, cloning its files into the allocator of dst.changed.
+documents_tally_add :: proc(dst:^Documents_Tally,src:Documents_Tally) {
+    if dst.changed.allocator.procedure==nil {dst.changed.allocator=context.allocator}
+    dst.written+=src.written
+    dst.gone+=src.gone
+    for file in src.changed {append(&dst.changed,strings.clone(file,dst.changed.allocator))}
+}
+
+documents_tally_destroy :: proc(t:^Documents_Tally) {
+    for file in t.changed {delete(file,t.changed.allocator)}
+    delete(t.changed)
+}
+
+// One line of what the tally says and how to write over what changed, in
+// allocator; "" when the import wrote or left no file of a document.
+documents_tally_line :: proc(t:Documents_Tally,allocator:=context.temp_allocator) -> string {
+    if t.written==0 && len(t.changed)==0 && t.gone==0 {return ""}
+    b:=strings.builder_make(allocator)
+    fmt.sbprintf(&b,"documents: %d written again",t.written)
+    if len(t.changed)>0 {
+        one:=len(t.changed)==1
+        fmt.sbprintf(&b,", %d left as %s because %s changed since %s last written (",len(t.changed),one?"it is":"they are",one?"it":"they",one?"it was":"they were")
+        for file,at in t.changed[:min(len(t.changed),DOCUMENTS_NAMED)] {
+            if at>0 {strings.write_string(&b,", ")}
+            strings.write_string(&b,file)
+        }
+        if len(t.changed)>DOCUMENTS_NAMED {fmt.sbprintf(&b," and %d more",len(t.changed)-DOCUMENTS_NAMED)}
+        strings.write_string(&b,")")
+    }
+    if t.gone>0 {fmt.sbprintf(&b,", %d left as %s because %s source no longer gives %s",t.gone,t.gone==1?"it is":"they are",t.gone==1?"its":"their",t.gone==1?"it":"them")}
+    if len(t.changed)>0 {strings.write_string(&b,": import again with discard_changes to write over those that changed")}
+    return strings.to_string(b)
 }
 
 report_destroy :: proc(report:^Import_Report) {
@@ -74,6 +119,7 @@ report_destroy :: proc(report:^Import_Report) {
     }
     for warning in report.warnings {delete(warning,report.allocator)}
     for program in report.programs {delete(program,report.allocator)}
+    documents_tally_destroy(&report.documents)
     delete(report.assets)
     delete(report.warnings)
     delete(report.programs)
@@ -93,6 +139,7 @@ report_init :: proc(report:^Import_Report,allocator:=context.allocator) {
     report.warnings.allocator=allocator
     report.programs.allocator=allocator
     report.written.allocator=allocator
+    report.documents.changed.allocator=allocator
 }
 
 // Moves what src lists (assets, warnings, programs and what was written) to the end of dst and
@@ -102,6 +149,7 @@ report_take :: proc(dst,src:^Import_Report) {
     append(&dst.warnings,..src.warnings[:])
     append(&dst.programs,..src.programs[:])
     append(&dst.written,..src.written[:])
+    documents_tally_add(&dst.documents,src.documents)
     clear(&src.assets);clear(&src.warnings);clear(&src.programs);clear(&src.written)
     report_destroy(src)
 }

@@ -438,7 +438,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         program,_:=os.get_executable_path(context.temp_allocator)
         back={program=program,template=build.template_folder(engine,allocator=context.temp_allocator),args=options_passed(args)}
     }
-    app,app_error:=host.app_create({
+    app,app_error,cause:=host.app_create({
         info=info,root=root,engine_root=engine,threads=jobs.THREADS_AUTO,
         window=windowed,gpu=!options.no_gpu,gpu_validation=options.validation,
         window_desc=window,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
@@ -456,7 +456,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         render_later={.Previews,.Debug,.Glass,.Decals},
     })
     if app==nil {
-        fmt.eprintfln("mirai: the editor could not start: %v",app_error)
+        fmt.eprintfln("mirai: the editor could not start (%v): %s",app_error,cause)
         return nil,EDITOR_FAILED
     }
     edit_world:=host.app_world_create(app)

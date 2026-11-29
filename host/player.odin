@@ -384,7 +384,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     windowed:=!options.headless && gpu
     started:=time.tick_now()
     user:=project.user_folder(root,context.temp_allocator)
-    app,error:=app_create({
+    app,error,cause:=app_create({
         info=info,root=root,engine_root=engine_root,options=user,threads=jobs.THREADS_AUTO,
         // Only a game in a window of its own that no --frames, --input or --capture drives plays for a person.
         options_kept=windowed && options.frames==0 && options.input=="" && options.capture=="",
@@ -403,7 +403,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         pipeline_cache=project.path(project.machine_folder(engine_root,context.temp_allocator),project.PIPELINES_FILE,allocator=context.temp_allocator) if engine_root!="" else "",
     })
     if app==nil {
-        fmt.eprintfln("mirai: could not start the application: %v",error)
+        fmt.eprintfln("mirai: could not start the application (%v): %s",error,cause)
         return PLAYER_FAILED
     }
     defer app_destroy(app)

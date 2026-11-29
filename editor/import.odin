@@ -62,6 +62,7 @@ Importer :: struct {
     status:Import_Status, // of the import that runs, or of the last one
     written:[dynamic]Import_Written, // what the last one that ended wrote
     warnings:[dynamic]string,        // what the last one that ended warned of
+    documents:string,                // importer.documents_tally_line of the last one that ended
     zones:[dynamic]importer.Zone_Total, // of the last one that ended, when it was profiled
     publishing:time.Tick, // since the last one asked for its programs to be published, while they are; zero otherwise
     profiled:bool,        // the last one was profiled: the publication it asked for is a zone too
@@ -359,6 +360,7 @@ import_run :: proc(job:^Import_Job) {
     }
     if error.code==.None && len(job.additions)>0 {import_added_report(job)}
     for warning in added.warnings {append(&job.report.warnings,strings.clone(warning,job.allocator))}
+    importer.documents_tally_add(&job.report.documents,added.documents)
     if error.code!=.None {job.error={error.code,strings.clone(error.message,job.allocator)}}
     job.seconds=time.duration_seconds(time.tick_since(job.started))
     intrinsics.atomic_store(&job.done,true)
@@ -476,6 +478,7 @@ import_poll :: proc(s:^Session) {
     s.importer.imports+=1
     status.ok=true
     for warning in report.warnings {append(&s.importer.warnings,strings.clone(warning))}
+    s.importer.documents=strings.clone(importer.documents_tally_line(report.documents))
     scene_id:base.Asset_Id
     if job.claimed && len(report.assets)>0 {
         if p,error:=asset.package_get(&job.store,report.manifest,context.temp_allocator);error==.None {
@@ -502,6 +505,7 @@ import_poll :: proc(s:^Session) {
     }
     base.text_set(status.message[:],string(s.importer.message[:s.importer.message_length]))
     for warning in report.warnings {log.warn(warning)}
+    if s.importer.documents!="" {log.info(s.importer.documents)}
 }
 
 // The documents of the package the source at origin was ingested as that
@@ -571,6 +575,8 @@ import_written_clear :: proc(s:^Session) {
     clear(&s.importer.written)
     for w in s.importer.warnings {delete(w)}
     clear(&s.importer.warnings)
+    delete(s.importer.documents)
+    s.importer.documents=""
     for z in s.importer.zones {delete(z.name)}
     clear(&s.importer.zones)
     s.importer.status.unzoned=0

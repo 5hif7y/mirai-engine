@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "core:testing"
@@ -954,4 +955,58 @@ hardware_rt_skips_software_tlas_and_settles_bounds_once :: proc(t: ^testing.T) {
     testing.expect(t, scene_move(r, {0}, {moved}))
     testing.expect(t, s.has_bounds && !s.bounds_stale && s.bounds_min.x > 9, "scene_move updates bounds")
     testing.expect(t, !s.tlas_nodes_dirty && !s.tlas_refs_dirty, "scene_move skips software TLAS refit when tlas_off")
+}
+
+@(test)
+light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:          string,
+		lights, boxes: int, // changes of lights only, then of boxes
+		spread:        f32, // metres across which they fall
+		all, seen:     bool,
+	}
+	cases := []Case{
+		{name = "boxes in a corner", boxes = 3 * LIGHT_CHANGES_MAX, spread = 20},
+		{name = "lights, then boxes in a corner", lights = LIGHT_CHANGES_MAX, boxes = LIGHT_CHANGES_MAX, spread = 20},
+		{name = "boxes over the world", boxes = 3 * LIGHT_CHANGES_MAX, spread = 8000, all = true, seen = true},
+		{name = "lights over the world", lights = 3 * LIGHT_CHANGES_MAX, spread = 8000, all = true},
+	}
+	CORNER :: Vec3{900, 0, 900}
+	FAR :: Vec3{0, 0, 0}
+	place :: proc(i: int, spread: f32) -> Vec3 {
+		return CORNER + spread * Vec3{f32(i * 37 % 101) / 101, f32(i * 53 % 103) / 412, f32(i * 71 % 107) / 107}
+	}
+	within :: proc(inner, outer: Vec4) -> bool {return linalg.length(inner.xyz - outer.xyz) + inner.w <= outer.w + 1e-3}
+	s := new(Scene_State)
+	defer free(s)
+	for c in cases {
+		s.changes = {}
+		for i in 0 ..< c.lights {scene_changed_near(s, place(i, c.spread), 3)}
+		for i in 0 ..< c.boxes {
+			p := place(c.lights + i, c.spread)
+			scene_changed_seen(s, p - 0.5, p + 0.5, 2)
+		}
+		got := &s.changes
+		testing.expectf(t, got.all == c.all && (!c.all || got.seen == c.seen), "%s: everywhere %v (seen %v)", c.name, got.all, got.seen)
+		if c.all {continue}
+		testing.expectf(t, got.count <= LIGHT_CHANGES_MAX, "%s: %d places", c.name, got.count)
+		for i in 0 ..< c.lights + c.boxes {
+			p := place(i, c.spread)
+			boxed := i >= c.lights
+			sphere := Vec4{p.x, p.y, p.z, (linalg.length(Vec3{1, 1, 1}) * 0.5 + 2) if boxed else 3}
+			kept := false
+			for listed, n in got.spheres[:got.count] {
+				low, high := got.boxes[n][0].xyz, got.boxes[n][1].xyz
+				has_box := low.x <= high.x && low.y <= high.y && low.z <= high.z
+				if has_box != boxed || !within(sphere, listed) {continue}
+				if boxed && min(linalg.min(p - 0.5 - low), linalg.min(high - p - 0.5)) < -1e-3 {continue}
+				kept = true
+				break
+			}
+			testing.expectf(t, kept, "%s: change %d keeps a place of its kind around it", c.name, i)
+		}
+		for listed in got.spheres[:got.count] {
+			testing.expectf(t, linalg.length(FAR - listed.xyz) > listed.w, "%s: %v reaches the far point", c.name, listed)
+		}
+	}
 }

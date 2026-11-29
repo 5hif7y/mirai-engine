@@ -78,7 +78,7 @@ runs, `scene_move`, `scene_tint`, then frame visual instances.
 | `scene_update(r, first, instances, truncate)` | Replaces range, appends or truncates. Matching `(object_id, copy_owner, copy_variant)` keeps motion/extension state; unchanged rows are no-ops. Settles TLAS once (`tlas_settle`). Marks light in box + `LIGHT_CHANGE_SIZES` (10x radius, max `LIGHT_CHANGE_REACH` 8 m; full 8 m if glowing). |
 | `scene_light_update(r, i, light)` / `scene_light_remove(r, i)` | Adds/replaces/swap-removes light; rejects `!light_gives`. Settles units, blackout and [light tree](lights.md#light-tree) once (`scene_lights_settle`). |
 | `scene_set_environment` | Updates sun, sky, background and light units without rebuilding TLAS. |
-| `materials_set(r, mats)` / `materials_update(r, mats, rows)` | Row `n` <- `mats[n - 1]`; uploads changed ranges (full past `MATERIAL_RANGES_MAX`); reclassifies only on class change; wakes GI only on lit fields (`materials_lit`, full past `MATERIAL_LIT_ROWS` or `LIGHT_CHANGES_MAX`). |
+| `materials_set(r, mats)` / `materials_update(r, mats, rows)` | Row `n` <- `mats[n - 1]`; uploads changed ranges (full past `MATERIAL_RANGES_MAX`); reclassifies only on class change; wakes GI only on lit fields (`materials_lit`, full past `MATERIAL_LIT_ROWS`). Past `LIGHT_CHANGES_MAX` places a GI change joins the place of its kind (boxed or lights-only) it grows least; full only past `LIGHT_CHANGE_WIDEST` (256 m radius). |
 
 - Queries: `scene_instance_materials`, `scene_instance_placed`, `scene_instance_was(r, dst, from)`,
   `instance_revision`. Uploads send touched runs (`Scene_State.touched`); software uploads nodes

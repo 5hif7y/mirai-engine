@@ -188,4 +188,4 @@ read a server's repositories, from a browser.
   `the_web_view_answers_100_continue_and_stops_with_idle_clients` and
   `hub_http_refuses_hostile_requests` in `kai/hub`.
 - Editor: [its focal tests](../mirai-editor/references/kai.md#verification).
-- Documentation: `uv run scripts/check_docs.py`.
+- Documentation: `uv run scripts/check_docs.py --fix` (rewraps long lines, then checks).

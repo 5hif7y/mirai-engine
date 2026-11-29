@@ -21,7 +21,9 @@ pass) and has no two headings with the same anchor. A file named in backticks (.
 is tracked, and a test named in a Verification section exists in some *_test.odin. Every skill
 folder is a row of the table of README.md, and a root CLAUDE.md imports AGENTS.md.
 
-Usage: uv run scripts/check_docs.py
+--fix first rewraps in place the prose that passes LINE_WIDTH (rewrap), then checks.
+
+Usage: uv run scripts/check_docs.py [--fix]
 """
 
 import posixpath
@@ -262,6 +264,87 @@ def width_errors(p: str, text: str) -> list[str]:
     ]
 
 
+LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])(\s+)")
+TOKEN = re.compile(r"(?:`[^`\n]*`|[^\s`])+|`")
+# Lines rewrap leaves as they are: headings, tables, quotes, HTML, rules and link definitions.
+KEPT_LINE = re.compile(r"^\s{0,3}(#|\||>|<|---|\*\*\*|___)|^\s*\|")
+# A token that would start a list item, a heading, a quote or a table where a line begins.
+OPENS_BLOCK = re.compile(r"^([-*+]|\d+[.)]|#+|>|\|)$")
+
+
+def plain(line: str) -> bool:
+    """A line of prose rewrap may fill again."""
+    return (
+        line.strip() != ""
+        and not re.match(r"^\s*(```|~~~)", line)
+        and not KEPT_LINE.match(line)
+        and not DEFINITION.match(line)
+    )
+
+
+def fill(first: str, hang: str, words: list[str]) -> list[str]:
+    """words greedily in lines of LINE_WIDTH, the first after first and the rest after hang; a word
+    longer than the width stays alone on its line, and none that opens a block starts one."""
+    lines: list[list[str]] = [[]]
+    for word in words:
+        line = lines[-1]
+        prefix = first if len(lines) == 1 else hang
+        if line and len(prefix) + len(" ".join(line + [word])) > LINE_WIDTH:
+            lines.append([word])
+            if OPENS_BLOCK.match(word) and len(line) > 1:
+                lines[-1].insert(0, line.pop())
+        else:
+            line.append(word)
+    return [(first if i == 0 else hang) + " ".join(line) for i, line in enumerate(lines)]
+
+
+def rewrap(text: str) -> str:
+    """text with every paragraph and list item that has a line past LINE_WIDTH filled again from
+    that line on, keeping its indent and the hanging indent of an item. Fenced code, front matter,
+    the lines KEPT_LINE matches, link definitions and a line that holds one token stay as they
+    are; a paragraph with a hard break is left whole."""
+    lines = text.split("\n")
+    out: list[str] = []
+    fence = ""
+    i = 0
+    if lines and lines[0] == "---":
+        end = next((n for n in range(1, len(lines)) if lines[n] == "---"), 0)
+        out += lines[: end + 1]
+        i = end + 1
+    while i < len(lines):
+        line = lines[i]
+        marker = re.match(r"^\s*(```|~~~)", line)
+        if marker:
+            fence = "" if fence == marker.group(1) else fence or marker.group(1)
+        if fence or marker or not plain(line):
+            out.append(line)
+            i += 1
+            continue
+        item = LIST_ITEM.match(line)
+        prefix = item.group(0) if item else line[: len(line) - len(line.lstrip())]
+        hang = " " * len(prefix)
+        block = [line]
+        i += 1
+        while i < len(lines) and plain(lines[i]) and not LIST_ITEM.match(lines[i]):
+            indent = len(lines[i]) - len(lines[i].lstrip())
+            if indent != len(hang):
+                break
+            block.append(lines[i])
+            i += 1
+        long = [n for n, b in enumerate(block) if len(b) > LINE_WIDTH and " " in b.strip()]
+        hard = any(b.endswith(("  ", "\\")) for b in block[:-1])
+        if not long or hard:
+            out += block
+            continue
+        start = long[0]
+        out += block[:start]
+        first = prefix if start == 0 else hang
+        rest = [b[len(first if n == 0 else hang) :] for n, b in enumerate(block[start:])]
+        words = TOKEN.findall(" ".join(rest))
+        out += fill(first, hang, words)
+    return "\n".join(out)
+
+
 def duplicate_heading_errors(p: str, text: str) -> list[str]:
     """Two headings of a file with the same anchor: a link reaches only the first."""
     seen: dict[str, int] = {}
@@ -366,6 +449,9 @@ def claude_errors(claude: str | None, agents: bool) -> list[str]:
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
+    if sys.argv[1:] not in ([], ["--fix"]):
+        print("Usage: uv run scripts/check_docs.py [--fix]")
+        return 2
     files = tracked_files(root)
     game_docs = game_doc_files(root)
     present = {p for p in files if (root / p).exists()} | game_docs
@@ -376,6 +462,17 @@ def main() -> int:
             folders.add(p)
     markdown = sorted(p for p in present if p.endswith(".md"))
     errors: list[str] = []
+    if sys.argv[1:] == ["--fix"]:
+        for p in markdown:
+            if not linted(p):
+                continue
+            with open(root / p, encoding="utf-8", newline="") as f:
+                text = f.read()
+            fixed = rewrap(text)
+            if fixed != text:
+                with open(root / p, "w", encoding="utf-8", newline="") as f:
+                    f.write(fixed)
+                print(f"{p}: rewrapped")
 
     texts = {p: (root / p).read_text(encoding="utf-8") for p in markdown}
 

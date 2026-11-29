@@ -178,9 +178,8 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.visible_instances = stats.visible_instances
 		r.stats.visible_triangles = stats.visible_triangles
 		r.stats.visible_clusters = stats.visible_clusters
-		for kind, k in stats.kinds {r.stats.visible_kinds[Visible_Kind_Id(k)] = kind}
-		for kind, k in stats.tested {r.stats.tested_kinds[Visible_Kind_Id(k)] = kind}
-		for small, k in stats.small {r.stats.small_triangles[Visible_Kind_Id(k)] = small}
+		r.stats.visible_kinds, r.stats.tested_kinds = stats.kinds, stats.tested
+		r.stats.rastered_triangles, r.stats.small_triangles = stats.rastered, stats.small
 		r.stats.visible_late = stats.late
 		r.stats.cull_dropped = stats.most_dropped
 		r.stats.raster_vertices, r.stats.raster_triangles, r.stats.raster_deferred = stats.raster[0], stats.raster[1], stats.raster[2]
@@ -2131,12 +2130,12 @@ Gpu_Submission :: struct {
 
 // What the GPU counted of a frame, as Stats has it once it is read back: what
 // the cull of its last view tested and drew by kind and why it left out the
-// rest, the triangles of that view smaller than a pixel and those its raster
-// drew, and what the maps of the shadows of its views drew.
+// rest, the triangles its raster drew and those smaller than a pixel, and what
+// the maps of the shadows of its views drew.
 Frame_Counts :: struct {
-	tested, visible:                                      [Visible_Kind_Id]Visible_Kind,
-	small_triangles:                                      [Visible_Kind_Id]u32,
-	culled_instances, occluded_instances, raster_triangles: u32,
+	tested, visible:                                      [Draw_Kind]Visible_Kind,
+	rastered_triangles, small_triangles:                  [Draw_Kind]u32,
+	culled_instances, occluded_instances:                  u32,
 	shadow:                                               Shadow_Stats,
 }
 
@@ -2173,7 +2172,7 @@ gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 	}
 	g.timing_count += len(timings)
 	s := &r.stats
-	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.small_triangles, s.culled_instances, s.occluded_instances, s.raster_triangles, s.shadow}
+	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.rastered_triangles, s.small_triangles, s.culled_instances, s.occluded_instances, s.shadow}
 	g.list[g.count] = {frame, g.timings[first:g.timing_count], counted, counts if counted else {}}
 	g.count += 1
 }

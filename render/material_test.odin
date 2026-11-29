@@ -2643,7 +2643,7 @@ gpu_instances_of_one_mesh_draw_their_own_colors_at_every_level :: proc(t: ^testi
 		settings.lod_error_pixels = error
 		testing.expect(t, renderer_apply_settings(r, settings))
 		frames(t, &f, OVERHEAD, 4)
-		clusters[at] = r.stats.visible_kinds[.Levels].clusters
+		clusters[at] = r.stats.visible_kinds[.Static].clusters
 		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}), {255, 0, 0, 0}, 3), "the left instance shows its red at %v pixels: %v", error, read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}))
 		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}), {0, 0, 255, 0}, 3), "the right instance shows its blue at %v pixels: %v", error, read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}))
 	}

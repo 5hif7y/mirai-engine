@@ -125,6 +125,9 @@ gpu_skin_refits_inner_nodes_after_a_large_deformation :: proc(t:^testing.T) {
     testing.expectf(t,depths[0]>depths[1],"depths %v",depths)
     scene_given(r,descs[:],nil,{},Environment{})
     testing.expect(t,fixture_frame(&f, {camera={position={3,5,6},forward={0,-4,-6},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}}),r.error)
+    // Shown with no kind of their own, skinned meshes count as Skinned.
+    rhi.device_wait_idle(device)
+    testing.expect_value(t,renderer_stats_of_last_frame(r).tested_kinds[.Skinned].instances,u32(len(skins)))
     for skin,i in skins {
         record:=r.scene.meshes[skin]
         nodes,triangles,read:=test_tree(device,r,skin)

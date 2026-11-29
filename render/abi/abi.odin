@@ -589,6 +589,9 @@ HEAD_WORDS         :: 8
 RASTER_BIN_TWO_SIDED :: 1
 RASTER_BIN_TESTED    :: 2
 RASTER_BINS          :: 4
+// The kinds of what instances draw (render.Draw_Kind), which the counts of
+// the cull and of the raster split their numbers by.
+DRAW_KINDS           :: 6
 // The tested bins draw their clusters nearest first: by buckets of the
 // logarithm of their depth from the near plane of the view to its far one.
 RASTER_DEPTH_BUCKETS :: 256

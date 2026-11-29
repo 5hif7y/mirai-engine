@@ -149,20 +149,12 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     page_stamp(mesh, c);
     uint triangles = cluster_triangle_count(c);
     uint clusters = WaveActiveCountBits(true), drawn = WaveActiveSum(triangles);
-    uint kind = cull_kind(instance_batched(index), mesh);
-    uint3 kinds_clusters, kinds_triangles;
-    for (uint k = 0u; k < 3u; k++) {
-        kinds_clusters[k] = WaveActiveCountBits(kind == k);
-        kinds_triangles[k] = WaveActiveSum(kind == k ? triangles : 0u);
-    }
+    uint kind = draw_kind(inst);
+    WAVE_KEYED_ADD(stats[0].kinds[kind * 3u + 1u], kind, 1u);
+    WAVE_KEYED_ADD(stats[0].kinds[kind * 3u + 2u], kind, triangles);
     if (WaveIsFirstLane()) {
         InterlockedAdd(stats[0].visible_clusters, clusters);
         InterlockedAdd(stats[0].visible_triangles, drawn);
-        for (uint k = 0u; k < 3u; k++) {
-            if (kinds_clusters[k] == 0u) continue;
-            InterlockedAdd(stats[0].kinds[k * 3u + 1u], kinds_clusters[k]);
-            InterlockedAdd(stats[0].kinds[k * 3u + 2u], kinds_triangles[k]);
-        }
         if (phase != 0u) {
             InterlockedAdd(stats[0].late[1], clusters);
             InterlockedAdd(stats[0].late[2], drawn);
@@ -173,13 +165,8 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
 // Counts a cluster the cut of a visible instance gave to test, with its
 // triangles, by kind; the candidates phase 1 tests again were counted before.
 void cluster_tested(uint kind, uint triangles) {
-    for (uint k = 0u; k < 3u; k++) {
-        uint clusters = WaveActiveCountBits(kind == k), sum = WaveActiveSum(kind == k ? triangles : 0u);
-        if (WaveIsFirstLane() && clusters != 0u) {
-            InterlockedAdd(stats[0].tested[k * 3u + 1u], clusters);
-            InterlockedAdd(stats[0].tested[k * 3u + 2u], sum);
-        }
-    }
+    WAVE_KEYED_ADD(stats[0].tested[kind * 3u + 1u], kind, 1u);
+    WAVE_KEYED_ADD(stats[0].tested[kind * 3u + 2u], kind, triangles);
 }
 
 [shader("compute")]
@@ -202,7 +189,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
-    if (!MIRAI_CULL_CANDIDATES) cluster_tested(cull_kind(instance_batched(index), mesh), cluster_triangle_count(c));
+    if (!MIRAI_CULL_CANDIDATES) cluster_tested(draw_kind(inst), cluster_triangle_count(c));
     bool posed = mesh.posed_word != INVALID;
     float3 low = inst.bounds_min.xyz, high = inst.bounds_max.xyz;
     // A cluster of a pose has a box where the skin wrote one this frame.

@@ -100,13 +100,17 @@ Api_Status :: struct {
     raster_vertices:int `mirai:"label=Vertices the raster of the visibility target drew of them, 16 bytes each"`,
     raster_triangles:int `mirai:"label=Triangles it drew of them, those that may show, 16 bytes each"`,
     raster_deferred:int `mirai:"label=Clusters a round of it left to the next, their lists full; 0 once the lists hold a frame"`,
-    visible_kinds:Api_Visible_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
+    visible_kinds:Api_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
+    visible_late:Api_Visible `mirai:"label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
+    cull_dropped:[len(gpu.Cull_List)]int `mirai:"label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
     culled_instances:int `mirai:"label=Of those tested, out of the view: frustum, layers, distance or fade"`,
     occluded_instances:int `mirai:"label=Of those tested, hidden by the depth of the frame"`,
     tested_kinds:Api_Kinds `mirai:"label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those the raster drew: they cover a pixel center and face the eye"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
     commands:rhi.Pass_Commands `mirai:"label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
     pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
+    allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
     transient:Api_Transient `mirai:"label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
     probes_traced:int `mirai:"label=Two frames ago"`,
     probe_rays_traced:int `mirai:"label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
@@ -139,6 +143,8 @@ Api_Status :: struct {
 
 Api_Gpu_Memory :: struct {used_mb,budget_mb:f32}
 
+Api_Allocations :: struct {count,bytes:u64}
+
 Api_Transient :: struct {
     bytes:u64 `mirai:"label=Taken from the ring of the frame"`,
     ring_bytes:u64 `mirai:"label=The size of that ring; what goes past it takes a buffer of its own for the frame"`,
@@ -147,23 +153,19 @@ Api_Transient :: struct {
 Api_Assets :: struct {meshes,textures,materials,scenes,unloads:int}
 
 Api_Visible :: struct {instances,clusters,triangles:int}
-Api_Kinds :: struct {levels,single,batches:Api_Visible}
-Api_Kind_Counts :: struct {levels,single,batches:int}
+// By render.Draw_Kind: meshes at rest, meshes a pose moves, terrain, foliage
+// meshes, their far crowns (impostor cards draw in the passes of foliage), and grass.
+Api_Kinds :: struct {static,skinned,terrain,foliage,impostors,grass:Api_Visible}
+Api_Kind_Counts :: struct {static,skinned,terrain,foliage,impostors,grass:int}
+#assert(len(gpu.Draw_Kind)==6)
 
-api_kinds :: proc(from:[gpu.Visible_Kind_Id]gpu.Visible_Kind) -> Api_Kinds {
+api_kinds :: proc(from:[gpu.Draw_Kind]gpu.Visible_Kind) -> Api_Kinds {
     of :: proc(v:gpu.Visible_Kind) -> Api_Visible {return {int(v.instances),int(v.clusters),int(v.triangles)}}
-    return {of(from[.Levels]),of(from[.Single]),of(from[.Batch])}
+    return {of(from[.Static]),of(from[.Skinned]),of(from[.Terrain]),of(from[.Foliage]),of(from[.Impostor]),of(from[.Grass])}
 }
 
-api_kind_counts :: proc(from:[gpu.Visible_Kind_Id]u32) -> Api_Kind_Counts {
-    return {int(from[.Levels]),int(from[.Single]),int(from[.Batch])}
-}
-Api_Visible_Kinds :: struct {
-    levels:Api_Visible `mirai:"label=Instances of the scene whose mesh has levels of detail"`,
-    single:Api_Visible `mirai:"label=Instances of the scene whose mesh has one level: terrain pieces and other meshes made at run time"`,
-    batches:Api_Visible `mirai:"label=Instances of batches"`,
-    late:Api_Visible `mirai:"label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
-    dropped:[len(gpu.Cull_List)]int `mirai:"label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
+api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
+    return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Impostor]),int(from[.Grass])}
 }
 
 Api_Light_Lists :: struct {
@@ -185,7 +187,8 @@ Api_Shadow_Maps :: struct {
     pages_waiting:int `mirai:"label=Pages not drawn whole this frame, which wait for the frames after"`,
     pages_short:int `mirai:"label=Pages the clusters of a frame grow for: read with no page drawn to hold their points, or waiting in a still view"`,
     pages_stale:int `mirai:"label=Pages drawn before that what stays changing under them draws again"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles drawn, by kind, those whose box spans less than a texel each way"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of them, by kind, those whose box spans less than a texel each way"`,
     stale:[len(gpu.Shadow_Stale_Source)]Api_Shadow_Stale `mirai:"label=The boxes of what stays changed between the last two frames, by what raised them"`,
 }
 
@@ -584,6 +587,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
     r.fps=s.app.stats.fps
     r.undo,r.redo=status_value.undo,status_value.redo
     r.ticks_dropped,r.extras_dropped=app.stats.ticks_dropped,app.extras.dropped
+    r.allocations={app.stats.allocations,app.stats.allocated_bytes}
     a:=api_of(s)
     functions_fill(s,st,r)
     r.cpu={
@@ -600,21 +604,20 @@ api_status :: proc(s:^Session,call:^api.Call) {
         for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
         r.visible_triangles=int(stats.visible_triangles)
         r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
-        visible:=api_kinds(stats.visible_kinds)
-        r.visible_kinds.levels,r.visible_kinds.single,r.visible_kinds.batches=visible.levels,visible.single,visible.batches
-        r.tested_kinds=api_kinds(stats.tested_kinds)
+        r.visible_kinds,r.tested_kinds=api_kinds(stats.visible_kinds),api_kinds(stats.tested_kinds)
+        r.rastered_triangles=api_kind_counts(stats.rastered_triangles)
         r.commands,r.pipelines_compiled=stats.commands,int(stats.pipelines_compiled)
         r.culled_instances,r.occluded_instances=int(stats.culled_instances),int(stats.occluded_instances)
         r.transient={stats.transient_bytes,stats.transient_ring_bytes}
         late:=stats.visible_late
-        r.visible_kinds.late={int(late.instances),int(late.clusters),int(late.triangles)}
-        for dropped,k in stats.cull_dropped {r.visible_kinds.dropped[k]=int(dropped)}
+        r.visible_late={int(late.instances),int(late.clusters),int(late.triangles)}
+        for dropped,k in stats.cull_dropped {r.cull_dropped[k]=int(dropped)}
         r.gpu_ms,r.ev100=stats.gpu_ms,stats.ev100
         r.probes_traced=int(stats.probes_traced)
         r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
         r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}
         sh:=stats.shadow
-        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),api_kind_counts(sh.small),{}}
+        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),api_kind_counts(sh.rastered),api_kind_counts(sh.small),{}}
         r.small_triangles=api_kind_counts(stats.small_triangles)
         for count,source in stats.shadow_stale {
             r.shadow_maps.stale[source].boxes=int(count)

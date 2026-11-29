@@ -67,6 +67,7 @@ Batch_Desc :: struct {
 	sway:           f32,
 	wind:           u32,  // of one of the hook that sways, the wind it sways in
 	object_id:      u64,  // what its instances give as object id
+	kind:           Draw_Kind, // what its instances are, for the counts of the frames
 	// The rotation and scale every instance takes in place of its own, as
 	// given, not packed: a batch of one drawn exactly where a transform of the
 	// world says. Zero: each instance its own.
@@ -821,7 +822,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
 		bounds_min = low,
 		tested = a.tested,
-		bounds_max = {high.x, high.y, high.z, 0},
+		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
 		tint = {desc.tint.x, desc.tint.y, desc.tint.z, 0},
 		emission = {0, 0, 0, 0},
 		slot_materials = slots,

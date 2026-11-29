@@ -149,16 +149,20 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
     }
     // A frame lists every pass as it ran, and what the GPU counted of it.
     c.frames[0].counted=true
-    c.frames[0].counts.small_triangles[.Batch]=7
-    c.frames[0].counts.shadow.small[.Levels]=3
+    c.frames[0].counts.small_triangles[.Grass]=7
+    c.frames[0].counts.shadow.small[.Terrain]=3
     frame:=profile_frame_out(&c,0,2,0)
     testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
     if testing.expect_value(t,len(frame.gpu),2) {
         testing.expect_value(t,frame.gpu[0].name,"cull")
         testing.expect_value(t,frame.gpu[1].name,"shadows")
     }
-    testing.expect_value(t,frame.drawn.small_triangles.batches,7)
-    testing.expect_value(t,frame.drawn.shadow.small_triangles.levels,3)
+    testing.expect_value(t,frame.drawn.small_triangles.grass,7)
+    testing.expect_value(t,frame.drawn.shadow.small_triangles.terrain,3)
+    // A frame that allocated says so, and the summary counts it.
+    c.frames[1].allocations,c.frames[1].allocated_bytes=2,96
+    testing.expect_value(t,profile_frame_out(&c,1,2,0).allocations,Api_Allocations{2,96})
+    testing.expect_value(t,profile_summary(&c,4).allocating_frames,1)
 }
 
 @(test)

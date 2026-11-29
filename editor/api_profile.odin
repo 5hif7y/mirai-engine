@@ -136,6 +136,7 @@ Api_Profile_Summary :: struct {
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
+    allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
     notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
 }
 
@@ -157,15 +158,15 @@ Api_Profile_Drawn :: struct {
     visible:Api_Kinds `mirai:"label=What it drew of them; the rest was culled"`,
     culled_instances:int `mirai:"label=Out of the view: frustum, layers, distance or fade"`,
     occluded_instances:int `mirai:"label=Hidden by the depth of the frame"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those its raster drew: they cover a pixel center and face the eye"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those whose box spans less than a pixel each way"`,
-    raster_triangles:int `mirai:"label=Triangles its raster drew: those that cover a pixel center and face the eye"`,
     shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
 }
 Api_Profile_Shadow_Drawn :: struct {
     clusters:int `mirai:"label=The clusters the cache drew, once for each page they cover"`,
     triangles:int `mirai:"label=Their triangles"`,
-    raster_triangles:int `mirai:"label=Of those triangles, those that cover a texel center"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Those whose box spans less than a texel each way, by kind"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of those triangles, by kind, those that cover a texel center"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of them, those whose box spans less than a texel each way, by kind"`,
     pages_drawn:int,
 }
 Api_Profile_Pass_Stat :: struct {
@@ -190,6 +191,7 @@ Api_Profile_Frame :: struct {
     gpu:[]Api_Profile_Pass `mirai:"label=Its passes in the order they ran; their ms sum to gpu_ms"`,
     commands:rhi.Pass_Commands `mirai:"label=Of all its passes: draws, indirect draws and their records, dispatches and pipeline binds"`,
     drawn:Api_Profile_Drawn `mirai:"optional,label=What the GPU counted of it, when that came back with its passes"`,
+    allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in it; a stable frame gives nothing"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
 }
 Api_Profile_Frames :: struct {
@@ -442,6 +444,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.conditions=c.conditions
     out.comparable=profile_limits(c.conditions)=={} && c.cold==0
     out.lost_zones=c.lost
+    for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
     if n==0 {
         notes:=make([]string,1)
@@ -693,10 +696,11 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
         out.gpu[i]={c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6),pass.commands}
         out.commands=profile_commands_add(out.commands,pass.commands,most=false)
     }
+    out.allocations={f.allocations,f.allocated_bytes}
     if n:=f.counts;f.counted {
         sh:=n.shadow
-        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.small_triangles),int(n.raster_triangles),
-            {int(sh.clusters),int(sh.triangles),int(sh.raster_triangles),api_kind_counts(sh.small),int(sh.pages_drawn)}}
+        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.rastered_triangles),api_kind_counts(n.small_triangles),
+            {int(sh.clusters),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small),int(sh.pages_drawn)}}
     }
     return
 }

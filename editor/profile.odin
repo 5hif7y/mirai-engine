@@ -77,6 +77,7 @@ Profile_Frame_Record :: struct {
     memory:host.Profile_Memory, // at its end, of a capture with memory
     counted:bool,       // counts came back with its passes
     counts:gpu.Frame_Counts,
+    allocations,allocated_bytes:u64, // what the allocator of the application gave in it
 }
 
 Profile_Zone_Record :: struct {
@@ -327,6 +328,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
         record.counted,record.counts=frame.counted,frame.counts
+        record.allocations,record.allocated_bytes=frame.allocations,frame.allocated_bytes
     }
     profile_cold_count(c)
     // A manual editor waits for the next request between frames: that is not part of a frame.

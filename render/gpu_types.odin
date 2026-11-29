@@ -518,9 +518,10 @@ Gpu_Cull_Stats :: struct {
 	visible_instances, visible_triangles, culled_instances, occluded_instances: u32,
 	probes_traced: u32, // copied at the end of the frame from the list of the probe volume
 	visible_clusters: u32,
-	kinds: [3]Visible_Kind, // by Visible_Kind_Id
-	tested: [3]Visible_Kind, // of each kind, the instances tested, and the clusters the cuts of those visible gave to test with their triangles
-	small: [3]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
+	kinds: [Draw_Kind]Visible_Kind,
+	tested: [Draw_Kind]Visible_Kind, // of each kind, the instances tested, and the clusters the cuts of those visible gave to test with their triangles
+	rastered: [Draw_Kind]u32, // of each kind, the triangles the raster drew
+	small: [Draw_Kind]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
@@ -553,18 +554,22 @@ Gpu_Cull_Stats :: struct {
 // of their page, and those triangles (raster_lists.slang); and the threads
 // its culls by instance ran (abi.SHADOW_COUNT_THREADS); the pages drawn before
 // that what stays changing under them draws again (abi.SHADOW_COUNT_STALE);
-// and by Visible_Kind_Id the triangles drawn whose box spans less than a
-// texel each way (SHADOW_STATS_SMALL of cull_stats.slang).
+// and by Draw_Kind the triangles the raster drew, and of them those whose
+// box spans less than a texel each way (SHADOW_STATS_RASTERED of cull_stats.slang).
 Shadow_Stats :: struct {
 	clusters, clusters_masked, triangles, clusters_moving, pages_drawn, pages_composed, pages_asked, pages_left, pages_waiting, clusters_over, pages_short, units, units_moving, raster_vertices, raster_triangles, cull_threads, pages_stale: u32,
-	small: [Visible_Kind_Id]u32,
+	rastered, small: [Draw_Kind]u32,
 }
-#assert(size_of(Shadow_Stats) == 20 * size_of(u32) && offset_of(Shadow_Stats, small) == 17 * size_of(u32))
+#assert(offset_of(Shadow_Stats, rastered) == 17 * size_of(u32) && size_of(Shadow_Stats) == (17 + 2 * abi.DRAW_KINDS) * size_of(u32))
 // Instances, clusters and triangles that passed the cull of a frame, of one kind.
 Visible_Kind :: struct {instances, clusters, triangles: u32}
-// Of the scene with a mesh of levels, of the scene with a mesh of one (terrain
-// pieces and other meshes made at run time), or of a batch (cull_kind of cull_common.slang).
-Visible_Kind_Id :: enum {Levels, Single, Batch}
+// What an instance draws, for the counts of the frames: a mesh at rest, one a
+// pose moves (its mesh skinned), the ground, and vegetation: its meshes, their
+// far forms (impostors and crowns) and grass. Whoever draws it names it
+// (Instance_Desc.kind, Batch_Desc.kind); a Static instance of a skinned mesh
+// is Skinned. Gpu_Instance.bounds_max.w holds it (draw_kind of cull_stats.slang).
+Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
+#assert(len(Draw_Kind) == abi.DRAW_KINDS)
 
 // The parameters of a post-process effect (Post_Parameters of common.slang).
 Gpu_Post_Parameters :: struct {program,exposed,outlined:u32,fade:f32,values:[16]Vec4}

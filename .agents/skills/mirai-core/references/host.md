@@ -80,6 +80,11 @@ app_frame_end     mixer, drawing, pacing
 `app_frame` runs begin/game/end for `app.world`. Steps run sequentially per phase in
 [generator order](generator.md#order); heavy steps fan out with `std/jobs` (`jobs.OWNER`).
 
+- **Allocations:** `app.allocator` counts what it gives (`Allocation_Counter`, an atomic add per
+  allocation and resize, on any thread) and is the `context.allocator` of the frames of the
+  player and the editor; `App_Stats.allocations` and `allocated_bytes` say what it gave from
+  `app_frame_begin` to `app_frame_end`, the temporary allocator aside. A stable frame gives none.
+
 - **Game loop:** accumulates `dt * (1 + Frame_Time.dilation) * Clock` (0 if paused), capped at
   `max_ticks_per_frame` (overflow counted in `ticks_dropped`), requires `core.Time` and
   `core.Frame_Time`. `ticks_steady` smooths jitter within half a tick (`Frame_Time.lag` keeps

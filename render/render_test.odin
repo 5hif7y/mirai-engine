@@ -3013,7 +3013,7 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 // levels of those visible gave, those not drawn were culled.
 expect_tested :: proc(t: ^testing.T, r: ^Renderer, loc := #caller_location) {
 	tested, visible: Visible_Kind
-	for kind in Visible_Kind_Id {
+	for kind in Draw_Kind {
 		k, v := r.stats.tested_kinds[kind], r.stats.visible_kinds[kind]
 		testing.expectf(t, k.clusters >= v.clusters && k.triangles >= v.triangles, "%v: tested %v, drawn %v", kind, k, v, loc = loc)
 		tested.instances += k.instances

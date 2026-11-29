@@ -42,5 +42,5 @@ uint draw_kind(Instance inst) { return min(asuint(inst.bounds_max.w), DRAW_KINDS
 #define CULL_LIST_RASTER_VERTICES 5u
 #define CULL_LIST_RASTER_TRIANGLES 6u
 #define CULL_LISTS 7u
-struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; };
+struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[7]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[7]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; uint shadow_levels[SHADOW_SUN_MAPS * SHADOW_LEVEL_WORDS]; uint sun_levels[2]; };
 #endif

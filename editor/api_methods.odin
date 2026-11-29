@@ -190,6 +190,23 @@ Api_Shadow_Maps :: struct {
     rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of them, by kind, those whose box spans less than a texel each way"`,
     stale:[len(gpu.Shadow_Stale_Source)]Api_Shadow_Stale `mirai:"label=The boxes of what stays changed between the last two frames, by what raised them"`,
+    levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Level `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
+    points_changed_level:int `mirai:"label=Points of the sun of the main view that read another level than where they lay the frame before"`,
+    points:int `mirai:"label=Points of the sun of the main view"`,
+}
+
+Api_Shadow_Level :: struct {
+    read:int `mirai:"label=Pages its points read"`,
+    asked:int `mirai:"label=Pages newly asked for"`,
+    left:int `mirai:"label=Of them, left out of the pool"`,
+    drawn:int `mirai:"label=Pages composed whole this frame"`,
+    short:int `mirai:"label=Pages its points read that no page drawn holds whole"`,
+    wait_units:int `mirai:"label=Pages that wait: past the units of the bound"`,
+    wait_threads:int `mirai:"label=Pages that wait: their level past the threads of the culls by instance"`,
+    wait_chunks:int `mirai:"label=Pages that wait: past the chunks the grant or the list of the cull holds"`,
+    wait_over:int `mirai:"label=Pages that wait: a draw past its units or the room of the lists"`,
+    wait_band:int `mirai:"label=Pages that wait: drawn in bands over frames"`,
+    wait_refresh:int `mirai:"label=Pages composed again for what sways that showed what the atlas last composed"`,
 }
 
 Api_Shadow_Stale :: struct {
@@ -617,8 +634,10 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
         r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}
         sh:=stats.shadow
-        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),api_kind_counts(sh.rastered),api_kind_counts(sh.small),{}}
+        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),api_kind_counts(sh.rastered),api_kind_counts(sh.small),{},{},0,0}
         r.small_triangles=api_kind_counts(stats.small_triangles)
+        for l,k in stats.shadow_levels {r.shadow_maps.levels[k]={int(l.read),int(l.asked),int(l.left),int(l.drawn),int(l.short),int(l.wait_units),int(l.wait_threads),int(l.wait_chunks),int(l.wait_over),int(l.wait_band),int(l.wait_refresh)}}
+        r.shadow_maps.points_changed_level,r.shadow_maps.points=int(stats.sun_levels[0]),int(stats.sun_levels[1])
         for count,source in stats.shadow_stale {
             r.shadow_maps.stale[source].boxes=int(count)
             base.text_set(r.shadow_maps.stale[source].source[:],fmt.tprint(source))

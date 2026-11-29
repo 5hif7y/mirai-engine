@@ -205,6 +205,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.resolved_pixels, r.stats.resolve_helpers, r.stats.resolve_quads_again = stats.resolved[0], stats.resolved[1], stats.resolved[2]
 		r.stats.light_lists = stats.lists
 		r.stats.shadow = stats.views_shadow
+		r.stats.shadow_levels, r.stats.sun_levels = stats.shadow_levels, stats.sun_levels
 		r.probe.found = stats.probe
 	}
 	r.stats.timings, _, _ = rhi.frame_timings(r.device)
@@ -1616,6 +1617,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, table)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
 		rhi.cmd_dispatch(cmd, tiles_across.x, tiles_across.y)
+		if !sun_levels_pass(p, scale, points) {return false}
 	}
 	rhi.cmd_timestamp(cmd, "direct rays")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Rays)^)

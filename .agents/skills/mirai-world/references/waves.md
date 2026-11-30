@@ -13,7 +13,7 @@ Tried Simulating The Entire Ocean* and its repository) is in
 | Model | Where | Feeds physics | Source |
 | --- | --- | --- | --- |
 | [Gerstner sum](#gerstner-sum) | `sim/fluid_waves.odin`, `water_waves.slang` | yes | [T] 26-30 |
-| [Wind sea](#wind-sea-pierson-moskowitz) | `fluids.odin` `fluid_waves_of` | yes (as Gerstner) | not cited |
+| [Wind sea](#wind-sea-pierson-moskowitz) | `fluids.odin` `fluid_waves_of` | yes (as Gerstner) | Horvath 2015 eq. 18 |
 | [Spectral ocean](#spectral-ocean) | `sim/fluid_spectrum.odin`, `water/runtime/ocean.odin` | yes | [T] 31-47 |
 | [Detail trains](#detail-trains-and-caustics) | `water.slang` | no (normals, caustics) | [T] 31 |
 | [Demo ripples](#demo-ripples) | `demo/shaders/ocean.slang` | no (normals) | none |
@@ -59,17 +59,18 @@ Against [T]:
 `Wave_Train`s first, then, in the slots left, a sea of the `Wind` at the fluid. The wind U is
 `|Wind|` there; nothing is made under 0.1 m/s or with `Fluid_Waves.wind <= 0`.
 
-- Peak `w_p = 0.877 g / U`; bands from `0.8 w_p` to `4 w_p` in equal ratio r over the n slots,
-  each of width factor `sqrt(r) - 1/sqrt(r)`.
-- Density `S(w) = 0.0081 g^2 w^-5 exp(-1.25 (w_p / w)^4)`; band amplitude
+- Pierson-Moskowitz as Horvath 2015 eq. 18 writes it: `w_0 = g / (1.026 U)` (the wind of 19.5 m
+  of that of 10 m, the world's), peak `w_p = (4 beta / 5)^(1/4) w_0 = 0.855 g / U`; bands from
+  `0.8 w_p` to `4 w_p` in equal ratio r over the n slots, each of width factor
+  `sqrt(r) - 1/sqrt(r)`.
+- Density `S(w) = 8.1e-3 g^2 w^-5 exp(-0.74 (w_0 / w)^4)`; band amplitude
   `a = sqrt(2 S(w) w b)`; length `2 pi g / w^2` (eq. 31 inverted); direction the wind's plus a
   uniform `+-spread * 90` degrees; random phase.
 - Then every amplitude is scaled so the significant height `4 sqrt(sum a^2 / 2)` is
-  `0.21 U^2 / g * wind`.
+  `4 sqrt(alpha / (4 beta)) g / w_0^2 * wind`, 0.209 (1.026 U)^2 / g.
 
-Against [T]: [T] has no Pierson-Moskowitz spectrum (its only spectrum is Phillips, eq. 40), and no
-source for the constants 0.0081, 1.25, 0.877 and 0.21 is cited in the repository. They agree with
-each other: the integral of S gives `4 sqrt(m0) = 0.209 U^2 / g`. The spread is uniform per band,
+Against [T]: [T] has no Pierson-Moskowitz spectrum (its only spectrum is Phillips, eq. 40). The
+constants were first uncited, with the wind taken at 19.5 m. The spread is uniform per band,
 not [T]'s `|k^.w^|^2`; amplitudes are deterministic, not the gaussians of eq. 42.
 
 ## Spectral ocean
@@ -123,7 +124,7 @@ places, `p` = 2, `l` = 0.02 m):
 | 15 | 1e-7 | 8.4 m | ~130 m | 0.065 | 3.8 % |
 
 - A of about 3.3e-8 gives, at any wind, the height of the sea of Pierson-Moskowitz the Gerstner
-  model raises (`0.21 V^2 / g`, uncited); more is a sea steeper than a fully developed one, as a
+  model raises (`0.209 (1.026 V)^2 / g`); more is a sea steeper than a fully developed one, as a
   sea a storm is raising is.
 - A storm: wind 15-20 m/s, A 1e-7, lambda 1.3-1.6 (folds where [T] §4.6 puts breaking crests), and
   foam slower to fade. `demo/assets/raft/raft_storm_study.scene` is that sea.
@@ -136,7 +137,9 @@ places, `p` = 2, `l` = 0.02 m):
   cos^2 of JONSWAP), `Mitsuyasu` (1975) and `Hasselmann` (1980) cos-2s, `Donelan_Banner` sech^2,
   `Power`, `Flat`; `spread_blend` mixes `Cos2` into it and `swell` elongates the long waves (Horvath
   2015). `TMA` is the same sea in water of `depth` (Bouws et al. 1985); `TMA_1987` takes its alpha
-  of the peak in that depth (Bouws et al. 1987).
+  of the peak in that depth (Bouws et al. 1987). A fetch past the fully developed sea (about 190 km
+  at 10 m/s) raises that one, as Hasselmann et al. 1973 found no data past it; `extrapolate` takes
+  the laws on (to compare). `Pierson_Moskowitz` is the fully developed sea itself, of no fetch.
 - **A swell from far away: `distant_share` > 0.** A second JONSWAP sea of its own wind
   (`distant_speed`, `distant_yaw`) and `distant_fetch` adds its energy, by its share of the
   amplitude, as Horvath 2015 adds two seas.

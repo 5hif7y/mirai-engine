@@ -37,6 +37,11 @@ SPECTRUM_REACH :: f32(6)       // standard deviations of the field the waves are
 @(private) SPECTRUM_CHOPPIEST :: f32(64) // most lambda: the Jacobian of the displaced map stays finite in f32
 @(private) SPECTRUM_FETCH :: f32(1e7)    // m: the longest fetch, past any sea of the Earth
 @(private) SPECTRUM_PEAKIEST :: f32(10)  // most gamma: past the scatter of [H] fig. 2.8
+// The sea of Pierson-Moskowitz (Horvath 2015 eq. 18; [H] 2.4.2): S = alpha g^2 w^-5 exp(-beta (w_0 / w)^4), w_0 =
+// g / U_19.5, the wind at 19.5 m that of 10 m (the wind of the world, of [H]) times SPECTRUM_PM_HEIGHT.
+SPECTRUM_PM_ALPHA :: 8.1e-3
+SPECTRUM_PM_BETA :: 0.74
+SPECTRUM_PM_HEIGHT :: 1.026
 @(private) SPECTRUM_ITERATIONS :: 8 // most steps of Newton from a point of the surface back to where it rests
 @(private) SPECTRUM_CLOSE :: 1e-4   // m: Newton stops this close
 @(private) SPECTRUM_FOLD :: 1e-3    // the least Jacobian Newton steps on: under it the surface folds over itself
@@ -53,6 +58,7 @@ Wave_Spectrum :: enum u32 {
     JONSWAP,  // [H] 2.4.1 of a wind that blew over a fetch ([H] 2.4.3-2.4.5), spread by Fluid_Spectrum.spreading
     TMA,      // JONSWAP in water of a depth: times phi_K of [B] 7, the depth of Fluid_Spectrum
     TMA_1987, // TMA whose alpha is of the peak wavenumber in the depth, kappa = k_m U^2 / g (Bouws et al. 1987)
+    Pierson_Moskowitz, // the sea fully developed under its wind, of no fetch (SPECTRUM_PM_ALPHA), spread so too
 }
 
 // D(theta) of a frequency spectrum of the wind (JONSWAP, TMA): how its energy spreads about the wind, of
@@ -88,6 +94,9 @@ Fluid_Spectrum :: struct {
     spread_blend:f32, // 0 to 1, of JONSWAP and TMA: the share of the spreading that is Cos2, the rest of
                       // `spreading` (Horvath 2015 eq. 40)
     distant:Distant_Sea, // of JONSWAP and TMA: a second sea of another wind, as the repository of the video adds
+    extrapolate:b32, // the laws of the sea of the wind go past the data they were fitted to (to compare): [H]'s
+                     // fetch past the sea fully developed (spectrum_developed), and mu of Hasselmann et al. 1980
+                     // under U = c_m, which its fit holds to
     sigma:f32,      // m: the standard deviation of the height over all the modes of the GPU (spectrum_measure);
                      // the world measures it (fluid_put): what a description gives is not read
     spread:f32,      // m: sigma at A = 1, of which sigma is sqrt(A) times; measured with it
@@ -130,14 +139,22 @@ spectrum_valid :: proc "contextless" (s:Fluid_Spectrum) -> bool {
         d:=s.distant
         if !finite1(d.wind.x) || !finite1(d.wind.y) || !(d.share>=0 && d.share<=max(f32)) || !(d.swell>=0 && d.swell<=1) {return false}
         if d.share>0 && !(d.fetch>=1 && d.fetch<=SPECTRUM_FETCH) {return false}
-        // [H] 2.4.7: the energy of a sea of a wind U over a fetch F, 1.6e-7 x~ U^4 / g^2.
-        energy :: proc "contextless" (wind:[2]f32,fetch:f32) -> f64 {
+        // [H] 2.4.7: the energy of a sea of a wind U over a fetch F, 1.6e-7 x~ U^4 / g^2; of Pierson-Moskowitz
+        // alpha g^2 / (4 beta w_0^4).
+        energy :: proc "contextless" (s:Fluid_Spectrum,wind:[2]f32,fetch:f32) -> f64 {
             speed:=cmath.sqrt(f64(wind.x)*f64(wind.x)+f64(wind.y)*f64(wind.y))
             g:=f64(SPECTRUM_GRAVITY)
-            return speed>0?1.6e-7*g*f64(fetch)/(speed*speed)*speed*speed*speed*speed/(g*g):0
+            if !(speed>0) {return 0}
+            if s.kind==.Pierson_Moskowitz {
+                w0:=g/(SPECTRUM_PM_HEIGHT*speed)
+                return SPECTRUM_PM_ALPHA*g*g/(4*SPECTRUM_PM_BETA*w0*w0*w0*w0)
+            }
+            x:=g*f64(fetch)/(speed*speed)
+            if !s.extrapolate {x=min(x,spectrum_developed())}
+            return 1.6e-7*x*speed*speed*speed*speed/(g*g)
         }
-        loud:=4*energy(s.wind,s.fetch)
-        if d.share>0 {loud+=4*f64(d.share)*energy(d.wind,d.fetch)}
+        loud:=4*energy(s,s.wind,s.fetch)
+        if d.share>0 {loud+=4*f64(d.share)*energy(s,d.wind,d.fetch)}
         if !(f64(s.amplitude)*loud<=SPECTRUM_LOUDEST) {return false}
         s:=s
         corner:=spectrum_k(SPECTRUM_CASCADES-1,SPECTRUM_SIZE/2-1,SPECTRUM_SIZE/2-1)
@@ -212,14 +229,15 @@ spectrum_group :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f64 {
 //   - The swell ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(1 / ratio) swell^2, which elongates
 //     the long waves the most, made of integral 1 again. Of a cos-2s base alone (Mitsuyasu, Hasselmann) the
 //     two powers add ([Ho] 44); of any other, by the integral at SPREADING_STEPS midpoints of the circle.
-spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,peak,speed:f64,swell:f32) -> f64 {
+// `waves` is k / k_p, of the wavenumbers in the depth: (w / w_p)^2 in deep water without tension.
+spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,waves,peak,speed:f64,swell:f32) -> f64 {
     swelling:=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
     closed:=s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)
     if closed || !(swelling>0) {
-        shape:=spreading_shape(s,ratio,peak,speed,closed?swelling:0)
+        shape:=spreading_shape(s,ratio,waves,peak,speed,closed?swelling:0)
         return spreading_at(&shape,theta)
     }
-    shape:=spreading_shape(s,ratio,peak,speed,0)
+    shape:=spreading_shape(s,ratio,waves,peak,speed,0)
     elongate:=Spreading_Shape{kind=.Mitsuyasu,power=swelling,scale=cos_2s_scale(swelling)}
     sum:f64
     for i in 0..<SPREADING_STEPS {
@@ -252,7 +270,7 @@ cos_2s_scale :: proc "contextless" (power:f64) -> f64 {
 
 // The spreading chosen at a frequency, with `extra` added to the power of a cos-2s one.
 @(private)
-spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,peak,speed,extra:f64) -> (shape:Spreading_Shape) {
+spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,waves,peak,speed,extra:f64) -> (shape:Spreading_Shape) {
     shape.kind,shape.blend=s.spreading,f64(s.spread_blend)
     switch s.spreading {
     case .Cos2,.Flat:
@@ -263,19 +281,21 @@ spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,peak,speed,extra:
         shape.power=peaked*cmath.pow(ratio,ratio<=1?5:-2.5)+extra
     case .Hasselmann:
         // Hasselmann et al. 1980 eq. 4.6-4.7: 6.97 (f / f_m)^4.06 up to 1.05 f_m, past it 9.77 (f / f_m)^mu,
-        // mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p.
+        // mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p. Fitted for U >= c_m: under it, mu of U = c_m.
         if ratio<=1.05 {shape.power=6.97*cmath.pow(ratio,4.06)} else {
-            shape.power=9.77*cmath.pow(ratio,-2.33-1.45*(speed*peak/f64(SPECTRUM_GRAVITY)-1.17))
+            driven:=speed*peak/f64(SPECTRUM_GRAVITY)
+            if !s.extrapolate {driven=max(driven,1)}
+            shape.power=9.77*cmath.pow(ratio,-2.33-1.45*(driven-1.17))
         }
         shape.power+=extra
     case .Donelan_Banner:
-        // Donelan et al. 1985 eq. 9.2 (1.24 outside 0.56 to 1.6 of the peak), past 1.6 Banner 1990 eq. 2.9b
-        // of k / k_p = (w / w_p)^2 (deep water); made of integral 1 over the circle (Banner 1990 eq. 3.1).
+        // Donelan et al. 1985 eq. 9.2 (1.24 outside 0.56 to 1.6 of the peak), past 1.6 Banner 1990 eq. 2.9b,
+        // which is of k / k_p; made of integral 1 over the circle (Banner 1990 eq. 3.1).
         switch {
         case ratio<0.56: shape.power=1.24
         case ratio<0.95: shape.power=2.61*cmath.pow(ratio,1.3)
         case ratio<1.6:  shape.power=2.28*cmath.pow(ratio,-1.3)
-        case:            shape.power=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(ratio*ratio)))
+        case:            shape.power=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(max(waves,1e-6))))
         }
         shape.scale=shape.power/(2*cmath.tanh(shape.power*cmath.PI))
     case .Power:
@@ -305,52 +325,79 @@ spreading_at :: proc "contextless" (shape:^Spreading_Shape,theta:f64) -> f64 {
     return shape.blend*cos2+(1-shape.blend)*chosen
 }
 
-// The mean square amplitude of a mode of JONSWAP or TMA: P = F(k) dk^2 / 2, F(k) = E(w) D(theta) (dw/dk) / k of
-// the frequency spectrum E (jonswap_tma_equations.md 4), so that the height has the variance of E; dk the step
-// of the cascade. Times the small-wave cutoff of [T] 41. Of the wind (m/s, toward where it blows) that blew
-// over a fetch (m), with a swell: the sea of the plane's or its distant sea.
+// The mean square amplitude of a mode of JONSWAP, TMA or Pierson-Moskowitz: P = F(k) dk^2 / 2, F(k) = E(w)
+// D(theta) (dw/dk) / k of the frequency spectrum E (jonswap_tma_equations.md 4), so that the height has the
+// variance of E; dk the step of the cascade. Times the small-wave cutoff of [T] 41. Of the wind (m/s, toward
+// where it blows) that blew over a fetch (m), with a swell: the sea of the plane's or its distant sea.
 spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,number:f32,wind:[2]f32,fetch_m,swell:f32) -> f32 {
     speed:=cmath.sqrt(wind.x*wind.x+wind.y*wind.y)
     if !(speed>0) {return 0}
     g,u,kk:=f64(SPECTRUM_GRAVITY),f64(speed),f64(number)
-    fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
-    alpha:=0.076*cmath.pow(fetch,-0.22)               // [H] 2.4.4
-    peak:=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33) // [H] 2.4.3, of f~ = f U / g
-    if s.kind==.TMA_1987 && s.depth>0 && peak>0 {
-        // Bouws et al. 1987 eq. 7 and 10, table 3 (all the TMA data): alpha = 0.86e-2 (kappa / 10^0.090)^0.49,
-        // kappa = k_m U^2 / g of the wavenumber of the peak in the depth, (w_p)^2 = g k tanh(k H). The paper
-        // gives no fetch law of the peak, which stays [H]'s.
-        k_m:=peak*peak/g
-        for _ in 0..<32 {
-            t:=cmath.tanh(k_m*f64(s.depth))
-            f:=g*k_m*t-peak*peak
-            df:=g*(t+k_m*f64(s.depth)*(1-t*t))
-            if !(df>0) {break}
-            k_m-=f/df
-        }
-        alpha=0.86e-2*cmath.pow(k_m*u*u/g/cmath.pow(10,0.090),0.49)
-    }
     omega:=f64(spectrum_frequency(s,number))
-    if !(omega>0) || !(peak>0) {return 0}
-    width:=omega<=peak?0.07:0.09                      // [H] 2.4.5
-    shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
-    e:=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
-    if (s.kind==.TMA || s.kind==.TMA_1987) && s.depth>0 {
-        // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
-        // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
-        d:=f64(s.depth)
-        t:=cmath.tanh(kk*d)
-        gravity:=cmath.sqrt(g*kk*t)
-        group:=g/(2*gravity)*(t+kk*d*(1-t*t))
-        if !(group>0) {return 0}
-        e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
+    if !(omega>0) {return 0}
+    e,peak:f64
+    if s.kind==.Pierson_Moskowitz {
+        // Horvath 2015 eq. 18; its peak is at (4 beta / 5)^(1/4) w_0.
+        w0:=g/(SPECTRUM_PM_HEIGHT*u)
+        peak=cmath.pow(0.8*SPECTRUM_PM_BETA,0.25)*w0
+        e=SPECTRUM_PM_ALPHA*g*g*cmath.pow(omega,-5)*cmath.exp(-SPECTRUM_PM_BETA*cmath.pow(w0/omega,4))
+    } else {
+        fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
+        if !s.extrapolate {fetch=min(fetch,spectrum_developed())}
+        alpha:=0.076*cmath.pow(fetch,-0.22)               // [H] 2.4.4
+        peak=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33)  // [H] 2.4.3, of f~ = f U / g
+        if s.kind==.TMA_1987 && s.depth>0 {
+            // Bouws et al. 1987 eq. 7 and 10, table 3 (all the TMA data): alpha = 0.86e-2 (kappa / 10^0.090)^0.49,
+            // kappa = k_m U^2 / g of the wavenumber of the peak in the depth. The paper gives no fetch law of the
+            // peak, which stays [H]'s.
+            alpha=0.86e-2*cmath.pow(spectrum_peak_number(s,peak)*u*u/g/cmath.pow(10,0.090),0.49)
+        }
+        width:=omega<=peak?0.07:0.09                      // [H] 2.4.5
+        shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
+        e=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
+        if (s.kind==.TMA || s.kind==.TMA_1987) && s.depth>0 {
+            // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
+            // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
+            d:=f64(s.depth)
+            t:=cmath.tanh(kk*d)
+            gravity:=cmath.sqrt(g*kk*t)
+            group:=g/(2*gravity)*(t+kk*d*(1-t*t))
+            if !(group>0) {return 0}
+            e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
+        }
     }
+    if !(peak>0) {return 0}
     theta:=cmath.atan2(f64(k.y)*f64(wind.x)-f64(k.x)*f64(wind.y),f64(k.x)*f64(wind.x)+f64(k.y)*f64(wind.y))
-    f:=e*spectrum_spreading(s,theta,omega/peak,peak,u,swell)*spectrum_group(s,number)/kk
+    f:=e*spectrum_spreading(s,theta,omega/peak,kk/spectrum_peak_number(s,peak),peak,u,swell)*spectrum_group(s,number)/kk
     f*=cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])
     return f32(0.5*f*step*step)
+}
+
+// x~ = g F / U^2 of [H] where the peak of its fetch law ([H] 2.4.3) comes to that of the sea fully developed of
+// Pierson-Moskowitz, (4 beta / 5)^(1/4) g / U_19.5: about 1.9e4. [H] stops its laws there: the step from a sea
+// of a fetch to one fully developed was not within its fetches, and the fully developed sea is their limit.
+spectrum_developed :: proc "contextless" () -> f64 {
+    developed:=cmath.pow(0.8*SPECTRUM_PM_BETA,0.25)/SPECTRUM_PM_HEIGHT
+    return cmath.pow(2*cmath.PI*3.5/developed,1/0.33)
+}
+
+// k of gravity waves of the angular frequency w (rad/s) in the depth of a spectrum: w^2 = g k tanh(k D) (Newton
+// from deep water), w^2 / g in deep water.
+@(private)
+spectrum_peak_number :: proc "contextless" (s:^Fluid_Spectrum,omega:f64) -> f64 {
+    g:=f64(SPECTRUM_GRAVITY)
+    k:=omega*omega/g
+    if !(s.depth>0) {return k}
+    d:=f64(s.depth)
+    for _ in 0..<32 {
+        t:=cmath.tanh(k*d)
+        df:=g*(t+k*d*(1-t*t))
+        if !(df>0) {break}
+        k-=(g*k*t-omega*omega)/df
+    }
+    return k
 }
 
 // The mean square amplitude of a mode of a cascade. Of Phillips, [T] 40 times [T] 41, of the patch of the first

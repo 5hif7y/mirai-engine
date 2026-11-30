@@ -101,11 +101,12 @@ Fluid_Waves :: struct {
     tension:f32 `mirai:"min=0,unit=m"`, // L of eq. 33, the scale of surface tension; 0 none
     repeat:f32 `mirai:"min=1,unit=s"`,  // T of eq. 34: the sea repeats after it
     choppiness:f32 `mirai:"min=-4,max=4"`, // lambda of eq. 44: how far the water moves sideways, sharpening the crests; past folding (Jacobian under 0) the crests break. Under 0: the sign of eq. 44 as printed, which sharpens the troughs (to compare)
-    fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973); amplitude 1 is the sea it raises
+    fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973), held to the sea fully developed; amplitude 1 is the sea it raises
+    extrapolate:bool,                            // JONSWAP and TMA: the laws of the sea go past the data they were fitted to, the fetch past the sea fully developed (to compare)
     peak_enhancement:f32 `mirai:"min=1,max=10"`, // gamma of JONSWAP: 3.3 its mean
     spreading:Wave_Spreading,                    // JONSWAP and TMA: how the waves spread about the wind
     swell:f32 `mirai:"min=0,max=1"`,             // Horvath 2015: the long waves elongate, as a swell from far away
-    spread_blend:f32 `mirai:"min=0,max=1"`,      // JONSWAP and TMA: the share of the spreading that is Hasselmann's cos^2, the rest the spreading chosen
+    spread_blend:f32 `mirai:"min=0,max=1"`,      // JONSWAP and TMA: the share of the spreading that is Cos2, the rest the spreading chosen
     distant_share:f32 `mirai:"section=Distant sea,min=0"`, // JONSWAP and TMA: of the amplitude, the share of a second sea raised by another wind far away; 0 none
     distant_speed:f32 `mirai:"min=0,unit=m/s"`,  // of the wind that raised it
     distant_yaw:f32 `mirai:"unit=rad"`,          // where its waves travel, about +Y from the forward (-Z) of the entity
@@ -143,14 +144,16 @@ FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,ampli
 
 // The waves of the simulation for a Fluid_Waves of a plane whose yaw is `yaw`, under a wind of `wind` m/s
 // (x and z of the world): the waves of its own first, then those of the wind in the places left, from the
-// longest. The height of these is that of the sea of Pierson-Moskowitz under that wind, by Fluid_Waves.wind.
+// longest. The height of these is that of the sea of Pierson-Moskowitz under that wind (at 10 m), by
+// Fluid_Waves.wind.
 fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_Waves) {
     if waves.model==.Fourier {
         out.model=.Fourier
         s:=&out.spectrum
         s^={kind=waves.spectrum,wind=wind,amplitude=max(waves.amplitude,0)*max(waves.wind,0),align=max(waves.align,0),cutoff=max(waves.cutoff,0),
             depth=max(waves.depth,0),tension=max(waves.tension,0),repeat=max(waves.repeat,1),choppiness=waves.choppiness,seed=waves.seed,
-            fetch=waves.fetch,peak_enhancement=waves.peak_enhancement,spreading=waves.spreading,swell=waves.swell,spread_blend=waves.spread_blend}
+            fetch=waves.fetch,peak_enhancement=waves.peak_enhancement,spreading=waves.spreading,swell=waves.swell,spread_blend=waves.spread_blend,
+            extrapolate=b32(waves.extrapolate)}
         if waves.distant_share>0 {
             angle:=yaw+waves.distant_yaw
             speed:=max(waves.distant_speed,0)
@@ -174,9 +177,12 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
     blowing:=math.sqrt(wind.x*wind.x+wind.y*wind.y)
     left:=int(FLUID_WAVES-out.count)
     if !(waves.wind>0) || !(blowing>0.1) || left==0 {return}
-    // The spectrum of Pierson-Moskowitz under the wind, in bands of equal ratio from below its peak to above it.
-    peak:=0.877*WAVE_GRAVITY/blowing
-    height:=0.21*blowing*blowing/WAVE_GRAVITY*waves.wind
+    // The spectrum of Pierson-Moskowitz under the wind (Horvath 2015 eq. 18, sim.SPECTRUM_PM_ALPHA), in bands of
+    // equal ratio from below its peak, (4 beta / 5)^(1/4) w_0, to above it. Its significant height 4 sqrt(m0) is
+    // 4 sqrt(alpha / (4 beta)) g / w_0^2.
+    w0:=WAVE_GRAVITY/(sim.SPECTRUM_PM_HEIGHT*blowing)
+    peak:=math.pow(f32(0.8*sim.SPECTRUM_PM_BETA),0.25)*w0
+    height:=4*math.sqrt(f32(sim.SPECTRUM_PM_ALPHA/(4*sim.SPECTRUM_PM_BETA)))*WAVE_GRAVITY/(w0*w0)*waves.wind
     ratio:=left>1?math.pow(WAVE_PEAK_HIGH/WAVE_PEAK_LOW,1/f32(left-1)):1
     band:=left>1?math.sqrt(ratio)-1/math.sqrt(ratio):1
     along:=math.atan2(-wind.x,-wind.y)
@@ -184,7 +190,7 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
     first:=int(out.count)
     for i in 0..<left {
         w:=peak*WAVE_PEAK_LOW*math.pow(ratio,f32(i))
-        density:=0.0081*WAVE_GRAVITY*WAVE_GRAVITY/math.pow(w,5)*math.exp(-1.25*math.pow(peak/w,4))
+        density:=f32(sim.SPECTRUM_PM_ALPHA)*WAVE_GRAVITY*WAVE_GRAVITY/math.pow(w,5)*math.exp(-f32(sim.SPECTRUM_PM_BETA)*math.pow(w0/w,4))
         amplitude:=math.sqrt(2*density*w*band)
         length:=2*math.PI*WAVE_GRAVITY/(w*w)
         stray:=clamp(waves.spread,0,1)*0.5*math.PI*(2*unit(&rng)-1)

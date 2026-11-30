@@ -90,8 +90,9 @@ Donelan et al. 1985; [Ba] Banner 1990.
     it, mu = -2.33 - 1.45 (U / c_m - 1.17) ([H80] 4.6-4.7; fitted for U >= c_m and with no swell).
   - `Donelan_Banner`: beta / (2 tanh(beta pi)) sech^2(beta theta), beta = 2.61 (w / w_p)^1.3 from
     0.56 to 0.95 of the peak, 2.28 (w / w_p)^-1.3 to 1.6, 1.24 under 0.56 ([D] 9.2), past 1.6
-    10^(-0.4 + 0.8393 exp(-0.567 ln(k / k_p))) ([Ba] 2.9b, k / k_p = (w / w_p)^2 in deep water).
-    [Ba] 3.1 gives the integral the normalization divides by.
+    10^(-0.4 + 0.8393 exp(-0.567 ln(k / k_p))) ([Ba] 2.9b), of the wavenumbers in the depth, k_p
+    that of gravity waves of w_p (`banner_spreads_by_the_wavenumbers_in_the_depth`; (w / w_p)^2 only
+    in deep water). [Ba] 3.1 gives the integral the normalization divides by.
   - `Power`: the |k^.w^|^align of [T] 40. `Flat`: 1 / (2 pi) ([Ho] 39).
   - `spread_blend` mixes `Cos2` into the one chosen ([Ho] 40).
   - **Swell** ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(w_p / w) xi^2, made of integral 1
@@ -104,6 +105,19 @@ Donelan et al. 1985; [Ba] Banner 1990.
   the wavenumber of the peak in the depth (`a_tma_of_1987_takes_alpha_of_the_peak_in_the_depth`).
   [B2] gives no fetch law of the peak, which stays [H]'s, and finds gamma independent of kappa (51 %
   scatter), so it stays 3.3 as sigma_a and sigma_b.
+- **The range of the data.** [H] could not follow the step from a sea of a fetch to one fully
+  developed within its fetches (§3); the fully developed sea of Pierson-Moskowitz is their limit.
+  Its peak, (4 beta / 5)^(1/4) g / U_19.5 = 0.855 g / U_10, is that of [H] 2.4.3 at x~ = 1.88e4
+  (`spectrum_developed`): about 190 km at 10 m/s. A longer fetch raises the sea of that one.
+  [H80]'s mu is fitted for U >= c_m (x~ <= 1.2e4): under it, the mu of U = c_m.
+  `Fluid_Waves.extrapolate` takes both laws on past their data, to compare
+  (`a_sea_of_the_wind_holds_to_the_fetches_of_its_data`). At x~ = 1.88e4 [H]'s alpha is 0.0087,
+  not Pierson-Moskowitz's 0.0081: the laws are fits, and meet only in the peak.
+- **Pierson-Moskowitz** ([Ho] 18, [H] 2.4.2): E(w) = alpha g^2 w^-5 exp(-beta (w_0 / w)^4),
+  alpha = 8.1e-3, beta = 0.74, w_0 = g / U_19.5, U_19.5 = 1.026 U_10 ([Ho] after Ochi 1998); no
+  fetch, spread as the others (`a_pierson_moskowitz_sea_holds_its_energy`: m0 = alpha g^2 /
+  (4 beta w_0^4)). The wind of the world is that of 10 m, as [H]'s. The Gerstner sea of the wind
+  takes the same constants.
 - **Two seas.** `Fluid_Spectrum.distant` adds a second JONSWAP of its own wind and fetch, by its
   share of A, as the repo draws two spectra a cascade (FC 155-161); the energies add
   (`a_distant_sea_adds_its_energy`), as [Ho] adds two initial states (6.1).
@@ -350,7 +364,7 @@ before** the engine at `715bc56`; **Mirai now** this plan. Every model of the en
 | Aspect | [T] | Video | Repo | Mirai before | Mirai now |
 | --- | --- | --- | --- | --- | --- |
 | Surface | Gerstner 26-30; FFT field 36 | sum of sines (fBM), then FFT | FFT; fBM shader kept, off | 8 Gerstner waves | Gerstner, or FFT (`Fourier`) |
-| Spectrum | Phillips 40-41 | Phillips named (8:18), JONSWAP used (8:42) | JONSWAP x TMA, two per cascade | Pierson-Moskowitz bands | Phillips, JONSWAP, TMA (exact phi_K) |
+| Spectrum | Phillips 40-41 | Phillips named (8:18), JONSWAP used (8:42) | JONSWAP x TMA, two per cascade | Pierson-Moskowitz bands | Phillips, JONSWAP held to its data, TMA (exact phi_K), TMA of 1987, Pierson-Moskowitz |
 | Spreading | `abs(k^.w^)^2`, p = 6 in §4.5 | "directional distribution" | cos-2s + swell, blended with `cos^2` | uniform +-spread 90 deg | `abs(k^.w^)^p`; for a wind sea cos^2, Mitsuyasu, Hasselmann 1980, Donelan-Banner, flat, from their papers, with the swell of Horvath |
 | Dispersion | 31-33; quantized 34-35 | `sqrt(g k)` (13:00) | spectrum `tanh(k D)`, time `sqrt(g k)` quantized | `k c`, deep water | 31-33 product, quantized |
 | Amplitude | gaussian 42 | "two random numbers" (9:06) | Box-Muller `sqrt(2 S abs(dw/dk) / k dk^2)` | band `sqrt(2 S dw)`, set to Hs | gaussian 42 |
@@ -376,7 +390,8 @@ Findings:
   gasgiant/FFT-Ocean for its FFT and JONSWAP (FC 44). Mirai takes JONSWAP and TMA from their
   papers (§4).
 - Mirai before: the demo `ocean.slang` ripples travel against their direction and their slope lacks
-  the wavenumber, and the Pierson-Moskowitz constants have no cited source
+  the wavenumber, and the Pierson-Moskowitz constants had no cited source (now [Ho] 18, of a wind at
+  19.5 m)
   ([waves](../.agents/skills/mirai-world/references/waves.md)).
 
 ### Light and volume ([T] §6-7, video ch. 6)

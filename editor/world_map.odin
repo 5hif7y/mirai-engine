@@ -530,7 +530,10 @@ api_section_view :: proc(s:^Session,call:^api.Call) {
         api.call_fail(call,api.INVALID_PARAMS,why)
         return
     }
-    api_sections_settle(s)
+    if !api_sections_settle(s) {
+        api.call_fail(call,api.SERVER_ERROR,SECTIONS_UNSETTLED)
+        return
+    }
     api.call_result(call,Api_Section)^=api_section_of(s,edited_world(s),e,false)
 }
 
@@ -544,14 +547,22 @@ api_section_travel :: proc(s:^Session,call:^api.Call) {
         return
     }
     if m:=world_map_of(s);m!=nil {m.chosen=api_entity_id(w,e)}
-    api_sections_settle(s)
+    if !api_sections_settle(s) {
+        api.call_fail(call,api.SERVER_ERROR,SECTIONS_UNSETTLED)
+        return
+    }
     api.call_result(call,Api_Section)^=api_section_of(s,edited_world(s),e,false)
 }
 
 // What a section asked for is there when the call answers: its load, over
 // the frames it takes, also in a manual editor.
 @(private)
-api_sections_settle :: proc(s:^Session) {
+// What a call says when the loads of its sections did not end in the frames a handler runs.
+SECTIONS_UNSETTLED :: "The loads of the sections did not end in the frames a call runs: editor.sections says where each is"
+
+api_sections_settle :: proc(s:^Session) -> bool {
+    // Without the frames of a server nothing can be waited for here.
+    if api_state(s)==nil {return true}
     Settle :: struct {frames:int}
     settle:Settle
     loading :: proc(s:^Session,user:rawptr) -> bool {
@@ -565,7 +576,7 @@ api_sections_settle :: proc(s:^Session) {
         for item in sections.far {if item.job!=nil {return true}}
         return false
     }
-    api_settle(s,&settle,loading)
+    return api_settle(s,&settle,loading)
 }
 
 // The same for the document that just opened: what streaming wants of its
@@ -575,7 +586,8 @@ api_streamed_settle :: proc(s:^Session) {
     if references==nil {return}
     for row in 0..<core.count(references) {
         if core.at(references,row).rule==.Spatial {
-            api_sections_settle(s)
+            // The document is open either way; editor.sections says a section still loading.
+            _=api_sections_settle(s)
             return
         }
     }

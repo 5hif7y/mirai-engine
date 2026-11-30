@@ -646,7 +646,10 @@ api_section_edit :: proc(s:^Session,call:^api.Call) {
         return
     }
     // Editing it turns it on in the view: what is written into it next finds it loaded.
-    api_sections_settle(s)
+    if !api_sections_settle(s) {
+        api.call_fail(call,api.SERVER_ERROR,SECTIONS_UNSETTLED)
+        return
+    }
     api.call_result(call,Api_Section_Edit_Result).editing=api_entity_id(edited_world(s),e)
 }
 

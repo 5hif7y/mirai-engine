@@ -31,6 +31,9 @@ SPECTRUM_CASCADES :: sim.SPECTRUM_CASCADES
 SPECTRUM_SIZE :: sim.SPECTRUM_SIZE
 SPECTRUM_SIDES :: sim.SPECTRUM_SIDES
 spectrum_mode :: sim.spectrum_mode
+Spectrum_Sums :: sim.Spectrum_Sums
+spectrum_sums_make :: sim.spectrum_sums_make
+spectrum_sums_free :: sim.spectrum_sums_free
 spectrum_index :: sim.spectrum_index
 spectrum_measure :: sim.spectrum_measure
 spectrum_phase :: sim.spectrum_phase

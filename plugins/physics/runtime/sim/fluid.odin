@@ -258,7 +258,7 @@ fluid_reaches :: proc "contextless" (w:^World,from,into:i32) -> bool {
 
 // Makes slot index the fluid of a valid description, of that generation.
 @(private)
-fluid_put :: proc "contextless" (w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation:u32) {
+fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation:u32) {
     f:=&w.fluids[index]
     prior:=f.waves
     f^={user_data=d.user_data,position=d.position,current=d.current,density=d.density,priority=d.priority,shape=d.shape,waves=waves_of(d.waves),generation=generation,next_free=-1}
@@ -270,7 +270,7 @@ fluid_put :: proc "contextless" (w:^World,index:i32,d:Fluid_Desc,points:[]Path_P
         } else {
             unit:=s^
             unit.amplitude=1
-            s.spread=spectrum_measure(&unit)
+            s.spread=spectrum_measure(&unit,w.allocator)
         }
         s.sigma=spectrum_gain(s)*s.spread
     }

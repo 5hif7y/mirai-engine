@@ -173,6 +173,8 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
     if key:=phys.spectrum_key(s);key!=o.key {
         s:=s
         o.slopes={}
+        sums:=phys.spectrum_sums_make(&s,context.allocator)
+        defer phys.spectrum_sums_free(&sums,context.allocator)
         for c in 0..<phys.SPECTRUM_CASCADES {
             for j in 0..<phys.SPECTRUM_SIZE {
                 for i in 0..<phys.SPECTRUM_SIZE {
@@ -182,7 +184,7 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
                         o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={}
                         continue
                     }
-                    mode:=phys.spectrum_mode(&s,c,n,m)
+                    mode:=phys.spectrum_mode(&s,c,n,m,&sums)
                     o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={h={mode.h0.x,mode.h0.y,mode.h0_minus.x,mode.h0_minus.y},k={mode.k.x,mode.k.y,mode.q,0}}
                     k2:=mode.k.x*mode.k.x+mode.k.y*mode.k.y
                     o.slopes[c]+=k2*(mode.h0.x*mode.h0.x+mode.h0.y*mode.h0.y+mode.h0_minus.x*mode.h0_minus.x+mode.h0_minus.y*mode.h0_minus.y)

@@ -677,3 +677,34 @@ a_wind_sea_out_of_range_is_refused :: proc(t:^testing.T) {
     loud:=s;loud.amplitude=1e12
     for bad in ([?]Fluid_Spectrum{no_fetch,flat,loud}) {testing.expect(t,!spectrum_valid(bad))}
 }
+
+// The integrals of a spreading with a swell, shared by the modes of one |k| (Spectrum_Sums), give the modes each
+// mode's own integral gives, for both seas and every cascade; and TMA's peak wavenumber, found until Newton
+// stops moving, is that of the dispersion.
+@(test)
+the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
+    s:=wind_sea(.TMA,.Donelan_Banner,15)
+    s.swell,s.spread_blend=0.6,0.3
+    s.distant={wind={0,10},fetch=2e5,share=0.5,swell=1}
+    testing.expect(t,spectrum_swell_integrated(&s))
+    sums:=spectrum_sums_make(&s,context.allocator)
+    defer spectrum_sums_free(&sums,context.allocator)
+    testing.expect(t,len(sums.sums)>0)
+    worst:f64
+    for c in 0..<SPECTRUM_CASCADES {
+        for m in -40..<40 {
+            for n in -40..<40 {
+                shared:=spectrum_mode(&s,c,n,m,&sums)
+                own:=spectrum_mode(&s,c,n,m)
+                for v in ([?][2][2]f32{{shared.h0,own.h0},{shared.h0_minus,own.h0_minus}}) {
+                    size:=max(abs(f64(v[1].x))+abs(f64(v[1].y)),1e-30)
+                    worst=max(worst,(abs(f64(v[0].x-v[1].x))+abs(f64(v[0].y-v[1].y)))/size)
+                }
+            }
+        }
+    }
+    testing.expectf(t,worst<1e-5,"the modes differ by %v of their size",worst)
+    closed:=wind_sea(.JONSWAP,.Mitsuyasu)
+    closed.swell=1
+    testing.expect(t,!spectrum_swell_integrated(&closed),"a cos-2s alone adds its powers: no integral")
+}

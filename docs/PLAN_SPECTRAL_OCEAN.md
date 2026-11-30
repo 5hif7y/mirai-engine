@@ -97,7 +97,10 @@ Donelan et al. 1985; [Ba] Banner 1990.
   - `spread_blend` mixes `Cos2` into the one chosen ([Ho] 40).
   - **Swell** ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(w_p / w) xi^2, made of integral 1
     again: the powers add for `Mitsuyasu` and `Hasselmann` alone ([Ho] 44), else by the integral at
-    128 midpoints of the circle. Long waves elongate most.
+    128 midpoints of the circle. Long waves elongate most. That integral depends on the frequency
+    alone, so the modes of one n^2 + m^2 of a cascade share it (`Spectrum_Sums`): the modes of the
+    CPU grid of a swell over Donelan-Banner went from 316 to 39 ms, its measure from 1.4 s to 0.16 s
+    (`the_shared_sums_of_a_swell_give_the_same_modes`).
 - **TMA** evaluates [B] 7 exactly from the dispersion of gravity waves of the depth. The repo's
   piecewise approximation (that of [Ho] after Thompson and Vincent) is within 0.02 of it. Its alpha
   and peak are [H]'s. `TMA_1987` takes alpha of the growth of the sea in the depth: [B2] eq. 7, 10

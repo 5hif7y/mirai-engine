@@ -173,6 +173,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   their times are no measurement. Refuses
   validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
   skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
+  Its `conditions` carry `window` (drawable pixels) and `render`, what the views draw the scene at
+  (`graphics.status` `rendered`).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
@@ -192,12 +194,19 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   the `shadow` clusters, triangles and small ones) and its `allocations`; `profile.summary`
   `allocating_frames` counts the frames that allocated.
 - CLI benchmarks:
-  - `mirai bench compare [project] --base main [--scene S] [--camera x,y,z,tx,ty,tz]`: builds head
-    and base alike, acquires `measure.lock`, alternates `--pairs` captures and prints a Markdown
-    table (JSON in `--out`).
-  - `mirai bench flight [project] <flight> [--limit MS]`: runs `tests/flights/<flight>.mirai`
-    segments through `editor.input` + `profile.capture`, printing hitch/settle tables (exit 1 past
-    `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
+  - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
+    x,y,z,tx,ty,tz]`: any project folder, inside the engine or not. Each engine measures its own
+    copy, `<checkout>/.mirai/bench/<name>-<hash>`, kept between runs and brought up to date with
+    the changed files only (`session_mirror`), so what is current is not rebuilt; the project is
+    only read and an editor open on it does not matter. The base is `.worktrees/render-base` at
+    the ref (or the checkout given), whose own tool builds its copy; a project of the engine is the
+    base's own version there. `--size` (default 1920x1080) is what the views render
+    ([sizes](api.md#sessions)); the table header states what each editor read back, and it fails
+    when they differ or are not the size asked. Built alike, it acquires `measure.lock`,
+    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`).
+  - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
+    `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
+    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History

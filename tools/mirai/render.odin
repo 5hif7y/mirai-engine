@@ -733,14 +733,26 @@ render_base_resolve :: proc(root,ref:string) -> (commit:string,ok,same:bool) {
     return commit,true,ours==theirs && changes==""
 }
 
-// The checkout of ref the check measures as its base, built in the mode of the
-// check with its own tool: <main>/.worktrees/render-base, moved to the commit of ref. same:
-// this checkout holds the sources of ref, so there is nothing to compare.
+// The checkout of ref the check measures as its base, with the editor of the
+// project at relative built in the mode of the check: render_base_checkout and
+// render_base_build. same: this checkout holds the sources of ref, so there is
+// nothing to compare.
 render_base_prepare :: proc(root,ref,relative:string,release:=false) -> (target:Render_Target,ok,same:bool) {
-    commit,resolved,sources:=render_base_resolve(root,ref)
+    folder,commit,checked,sources:=render_base_checkout(root,ref)
+    if !checked || sources {return {},checked,sources}
+    target={name="base",checkout=folder,project=join(folder,relative)}
+    target.editor,ok=render_base_build(folder,fmt.tprintf("%s (%s)",ref,commit[:10]),relative,release)
+    return target,ok,false
+}
+
+// <main>/.worktrees/render-base, moved to the commit of ref. same: this
+// checkout holds the sources of ref, so there is nothing to compare.
+render_base_checkout :: proc(root,ref:string) -> (folder,commit:string,ok,same:bool) {
+    resolved,sources:bool
+    commit,resolved,sources=render_base_resolve(root,ref)
     if !resolved {return}
-    if sources {return {},true,true}
-    folder:=join(project.shared_root(root,context.temp_allocator),".worktrees","render-base")
+    if sources {return "",commit,true,true}
+    folder=join(project.shared_root(root,context.temp_allocator),".worktrees","render-base")
     if !os.exists(folder) {
         if run(root,{"git","worktree","add","--quiet","--detach",folder,commit})!=0 {fmt.eprintfln("mirai render: git did not create the worktree %s",folder);return}
     } else if top,_:=render_git(folder,"rev-parse","--show-toplevel");!render_same_folder(top,folder) {
@@ -751,17 +763,24 @@ render_base_prepare :: proc(root,ref,relative:string,release:=false) -> (target:
         fmt.eprintfln("mirai render: %s did not move to %s; if it is not a worktree of the repository, remove it with git worktree remove or rm -rf",folder,commit)
         return
     }
+    return folder,commit,true,false
+}
+
+// The editor of the checkout at folder, with the project at project (relative
+// to it, or absolute) built by the checkout's own tool in the mode of the
+// check: it rebuilds nothing that is current. what names the checkout.
+render_base_build :: proc(folder,what,project_folder:string,release:=false) -> (editor:string,ok:bool) {
     launcher:=join(folder,"mirai")
     if !os.is_file(launcher) {
-        fmt.eprintfln("mirai render: %s has no ./mirai; build it by hand and pass its report or its checkout (--checkout)",ref)
+        fmt.eprintfln("mirai render: %s has no ./mirai; build it by hand and pass its report or its checkout (--checkout)",what)
         return
     }
     shell,_:=shell_executable()
-    fmt.eprintfln("mirai render: building %s (%s) in %s",ref,commit[:10],folder)
+    fmt.eprintfln("mirai render: building %s in %s",what,folder)
     slashed,_:=strings.replace_all(launcher,"\\","/",context.temp_allocator)
-    if run(folder,{shell,slashed,"build","editor",relative,"--release"} if release else {shell,slashed,"build","editor",relative})!=0 {fmt.eprintfln("mirai render: could not build the editor of %s",ref);return}
-    target={name="base",checkout=folder,project=join(folder,relative),editor=render_editor_program(folder,release)}
-    return target,target.editor!="",false
+    if run(folder,{shell,slashed,"build","editor",project_folder,"--release"} if release else {shell,slashed,"build","editor",project_folder})!=0 {fmt.eprintfln("mirai render: could not build the editor of %s",what);return}
+    editor=render_editor_program(folder,release)
+    return editor,editor!=""
 }
 
 @(private="file")

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
@@ -36,12 +37,12 @@ BENCH_WARMUP :: 600         // frames each editor runs before its first capture:
 BENCH_RESUME :: 60          // frames before every capture: the GPU comes back to speed after the other editor measured
 BENCH_ZONES :: 12           // functions in the table: those that changed the most
 BENCH_LINE :: 100           // characters of a line of prose in the table
-BENCH_SIZE :: [2]int{1440,900}
+BENCH_SIZE :: [2]int{1920,1080} // pixels the views render
 
 Bench_Options :: struct {
     folder,base,scene,out:string,
     camera:[]f64, // position and target, and the vertical fov in degrees when there is a seventh
-    size:[2]int,
+    size:[2]int,  // pixels the view of each editor renders
     pairs,frames,warmup:int,
     release:bool, // both builds at --release; dev otherwise, as a render check
 }
@@ -101,6 +102,7 @@ Bench_Report :: struct {
     scene:string,
     camera:[]f64,
     size:[2]int,
+    rendered:[2][2]int, // what head and base said their view rendered once they settled
     pairs,frames,warmup:int,
     captures:[dynamic]Bench_Capture, // in the order they were measured
     lines:[]Bench_Line,
@@ -192,15 +194,8 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     folder:=project.path_absolute(o.folder)
     relative,rel_error:=filepath.rel(root,folder,context.temp_allocator)
-    if rel_error!=nil || strings.has_prefix(relative,"..") {
-        fmt.eprintfln("mirai bench: %s is not inside %s: the comparison measures a project of the engine against the one of the base",folder,root)
-        return 2
-    }
+    inside:=rel_error==nil && !strings.has_prefix(relative,"..")
     relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
-    if file,alive:=session_find(folder);alive {
-        fmt.eprintfln("mirai bench: an editor of the project is open (pid %d) and holds the GPU and its port file; close it, or run mirai session stop %s",file.pid,relative)
-        return 1
-    }
     out:=o.out
     if out=="" {out=join(root,"bin","bench",render_stamp(true))}
     out=project.path_absolute(out)
@@ -211,26 +206,32 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     })
     defer workspace.lock_release(&lock)
 
+    // Each engine measures its own copy of the project, which it builds: the
+    // project and an editor open on it are never touched. A project of the
+    // engine is the one of the base checkout in the base.
+    prepared:=time.tick_now()
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
-    report:=Bench_Report{release=o.release,project=relative,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
-    head:=Bench_Build{name="head",checkout=root,project=folder}
-    if code,_,_:=build_project(root,.Editor,{folder},mode);code!=0 {return code}
-    head.editor=project_engine_paths(root,folder,mode).editor_program
-    base:Bench_Build
-    if os.is_dir(o.base) {
-        base={name="base",checkout=project.path_absolute(o.base)}
-        base.project=join(base.checkout,relative)
-        base.editor=project_engine_paths(base.checkout,base.project,mode).editor_program
-        if !os.is_file(base.editor) {
-            fmt.eprintfln("mirai bench: %s has no editor built at %s; build it there (mirai build editor %s%s)",base.checkout,render_mode_name(o.release),relative,render_mode_flag(o.release))
-            return 1
-        }
-    } else {
-        target,ok,same:=render_base_prepare(root,o.base,relative,o.release)
-        if !ok {return 1}
+    report:=Bench_Report{release=o.release,project=inside?relative:folder,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
+    head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
+    if problem:=session_mirror(folder,head.project);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
+    head.editor=project_engine_paths(root,head.project,mode).editor_program
+    base:=Bench_Build{name="base",checkout=project.path_absolute(o.base)}
+    what:=base.checkout
+    if !os.is_dir(o.base) {
+        commit:string
+        ok,same:bool
+        if base.checkout,commit,ok,same=render_base_checkout(root,o.base);!ok {return 1}
         if same {fmt.eprintfln("mirai bench: this checkout has the sources of %s: there is nothing to compare",o.base);return 1}
-        base={name="base",checkout=target.checkout,project=target.project,editor=target.editor}
+        what=fmt.tprintf("%s (%s)",o.base,commit[:10])
     }
+    base.project=join(base.checkout,relative) if inside else bench_copy(base.checkout,folder)
+    if !inside {
+        if problem:=session_mirror(folder,base.project);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    }
+    built:bool
+    if base.editor,built=render_base_build(base.checkout,what,base.project,o.release);!built {return 1}
+    fmt.eprintfln("mirai bench: prepared in %.0f s: head in %s and base %s in %s, each built against its engine",time.duration_seconds(time.tick_since(prepared)),head.project,what,base.project)
     head.commit,base.commit=render_commit(head.checkout),render_commit(base.checkout)
     report.runs={head,base}
 
@@ -250,7 +251,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     port:=RENDER_PORT
     for &e,i in editors {
         b:=report.runs[i]
-        if !headless_open(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port,&turns[i],charges[i]) {return 1}
+        if !headless_fit(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port,&turns[i],charges[i]) {return 1}
     }
     measure:=measure_lock(root,"bench compare")
     defer workspace.lock_release(&measure)
@@ -260,9 +261,11 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     load:Render_Report
     workspace.gpu_load(&load.warnings,own,"at the start",true)
     measured:=time.now()
-    for &e in editors {
+    for &e,i in editors {
         if !bench_prepare(&e,o) {return 1}
+        report.rendered[i],_,_=view_sizes(e.port)
     }
+    if problem:=bench_sizes_problem(o.size,report.rendered);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     summaries:[2][dynamic]Bench_Summary
     conditions:[2]serial.Json
     for run,k in bench_order(o.pairs) {
@@ -294,6 +297,22 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     fmt.printfln("Table: %s",markdown_path)
     fmt.printfln("Captures: %s",json_path)
     return 0
+}
+
+// <checkout>/.mirai/bench/<name>-<hash of its path>: the copy of the project
+// at folder that the engine of checkout measures, kept from one comparison to
+// the next so that what it built stays (session_mirror).
+bench_copy :: proc(checkout,folder:string) -> string {
+    key,_:=strings.replace_all(strings.to_lower(folder,context.temp_allocator),"\\","/",context.temp_allocator)
+    return join(checkout,project.FOLDER_NAMES[.Generated],"bench",fmt.tprintf("%s-%08x",os.base(key),hash.fnv32a(transmute([]u8)key)))
+}
+
+// What is wrong with a comparison whose editors, head and base, rendered
+// rendered when size was asked; "" when both rendered it.
+bench_sizes_problem :: proc(size:[2]int,rendered:[2][2]int) -> string {
+    if rendered[0]==size && rendered[1]==size {return ""}
+    if rendered[0]!=rendered[1] {return fmt.tprintf("head renders %dx%d and base %dx%d: they do not measure the same pixels",rendered[0].x,rendered[0].y,rendered[1].x,rendered[1].y)}
+    return fmt.tprintf("both render %dx%d, not the %dx%d asked",rendered[0].x,rendered[0].y,size.x,size.y)
 }
 
 @(private="file")
@@ -487,7 +506,7 @@ bench_markdown :: proc(r:Bench_Report) -> string {
         camera=fmt.tprintf("camera `%s`",strings.join(numbers,",",context.temp_allocator))
     }
     device:=r.device!=""?r.device:"an unnamed GPU"
-    bench_wrap(&b,fmt.tprintf("`mirai bench compare` of %s on %s: %d alternating pairs (head, base, base, head…) of %d frames at %dx%d, %s and %s, after %d frames of warmup. Headless editors built `%s`, without VSync, frame limit or validation. Each cell is the median of the captures ± the median of their distances to it; Δ is the median of the head - base differences of each pair, and the last column, the smallest and the largest: if they cross 0, the pairs do not agree on the sign.",r.date,device,r.pairs,r.frames,r.size.x,r.size.y,scene,camera,r.warmup,render_mode_name(r.release)),BENCH_LINE)
+    bench_wrap(&b,fmt.tprintf("`mirai bench compare` of %s on %s: %d alternating pairs (head, base, base, head…) of %d frames rendered at %dx%d by head and %dx%d by base, %s and %s, after %d frames of warmup. Headless editors built `%s`, without VSync, frame limit or validation. Each cell is the median of the captures ± the median of their distances to it; Δ is the median of the head - base differences of each pair, and the last column, the smallest and the largest: if they cross 0, the pairs do not agree on the sign.",r.date,device,r.pairs,r.frames,r.rendered[0].x,r.rendered[0].y,r.rendered[1].x,r.rendered[1].y,scene,camera,r.warmup,render_mode_name(r.release)),BENCH_LINE)
     titles:=BENCH_TITLES
     for section in Bench_Section {
         first:=true

@@ -446,5 +446,6 @@ api_scene_open :: proc(s:^Session,call:^api.Call) {
         return
     }
     host.load_ready(s.app,.Scene,core.world_entities(edited_world(s)).alive)
+    api_streamed_settle(s)
     api_file_result(s,call)
 }

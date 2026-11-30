@@ -125,6 +125,10 @@ GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
+// Metres from the eye the sun casts shadows within, by the detail: all it
+// holds is drawn again every frame, and a forest twice as far costs three
+// times as much.
+GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=64,.Medium=128,.High=256,.Ultra=1024}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -132,7 +136,7 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,sizes,pixels,winds:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE
+    probes,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -148,6 +152,7 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
     s.wind_distance=winds[quality.detail] if quality.wind else 0
+    s.sun_distance=suns[quality.detail]
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)

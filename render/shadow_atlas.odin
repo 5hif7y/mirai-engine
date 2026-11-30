@@ -196,9 +196,11 @@ shadow_light_maps :: proc(light: Gpu_Light) -> (maps: [SHADOW_LIGHT_MAPS]Gpu_Sha
 // scene, no farther from the eye than the camera sees: a point of a level
 // lies anywhere along it, and a caster nearer the sun than that is drawn flat
 // at the nearest depth, where it hides them as well. As many levels as reach
-// as far as the scene from the eye, and the camera.
+// as far as the scene from the eye, the camera and `distance`
+// (Settings.sun_distance; 0: no nearer than those): past the last the sun
+// reaches a point whole.
 @(private)
-shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec3, camera_far: f32, scene_low, scene_high: Vec3, has_bounds: bool) -> (levels: int) {
+shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec3, camera_far, distance: f32, scene_low, scene_high: Vec3, has_bounds: bool) -> (levels: int) {
 	axis := -linalg.normalize(toward)
 	reference := Vec3{0, 1, 0} if abs(axis.y) < 0.99 else Vec3{1, 0, 0}
 	sr := linalg.normalize(linalg.cross(reference, axis))
@@ -230,6 +232,7 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 		near, far = max(near, low - SHADOW_SUN_MARGIN), min(far, high + SHADOW_SUN_MARGIN)
 	}
 	if camera_far > 0 {extent = min(extent, camera_far)}
+	if distance > 0 {extent = min(extent, distance)}
 	for k in 0 ..< min(SHADOW_SUN_LEVELS, len(maps)) {
 		radius := SHADOW_SUN_FIRST * f32(u32(1) << u32(k))
 		texel := 2 * radius / SIDE
@@ -493,7 +496,7 @@ shadow_atlas_plan :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) -> (ro
 	s := &r.scene
 	sun := s.sun
 	if sun.enabled && r.settings.sun_shadows && !sun.shadowless && p.camera.projection != .Orthographic {
-		plan.levels = u32(shadow_sun_levels(plan.maps[:], sun.direction, p.frame.camera_position.xyz, r.origin, p.camera.far, s.bounds_min, s.bounds_max, s.has_bounds))
+		plan.levels = u32(shadow_sun_levels(plan.maps[:], sun.direction, p.frame.camera_position.xyz, r.origin, p.camera.far, r.settings.sun_distance, s.bounds_min, s.bounds_max, s.has_bounds))
 		for k in 0 ..< plan.levels {plan.draws[k] = k}
 		plan.count, plan.any = plan.levels, plan.levels > 0
 	}

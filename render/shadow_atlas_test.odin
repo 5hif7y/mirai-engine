@@ -8,8 +8,8 @@ import "mirai:render/abi"
 
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
-levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {
-	levels = shadow_sun_levels(maps[:], toward, eye, origin, far, {-4000, -50, -4000}, {4000, 300, 4000}, true)
+levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0, distance: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {
+	levels = shadow_sun_levels(maps[:], toward, eye, origin, far, distance, {-4000, -50, -4000}, {4000, 300, 4000}, true)
 	return
 }
 
@@ -79,8 +79,16 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 	}
 	// A scene no farther than a level reaches takes no level past it.
 	near: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
-	count := shadow_sun_levels(near[:], toward, {0, 2, 0}, {}, 3000, {-20, 0, -20}, {20, 6, 20}, true)
+	count := shadow_sun_levels(near[:], toward, {0, 2, 0}, {}, 3000, 0, {-20, 0, -20}, {20, 6, 20}, true)
 	testing.expectf(t, count >= 3 && count < SHADOW_SUN_LEVELS && SHADOW_SUN_FIRST * f32(u32(1) << u32(count - 1)) >= 20, "a scene 20 m around takes %d levels", count)
+	// Nor does a view whose sun casts no farther: the last level holds that distance.
+	for distance in ([]f32{64, 128, 256, 1024}) {
+		capped, _ := levels_around(toward, {0.013, 2, 0.017}, {}, distance = distance)
+		taken := 0
+		for m in capped {if m.rect.z != 0 {taken += 1}}
+		last := SHADOW_SUN_FIRST * f32(u32(1) << u32(max(taken, 1) - 1))
+		testing.expectf(t, taken > 0 && last >= distance && last < 2 * distance, "a sun that casts %v m takes %d levels, the last %v m", distance, taken, last)
+	}
 }
 
 // The tiles of a light take the first free square of cells of their size,

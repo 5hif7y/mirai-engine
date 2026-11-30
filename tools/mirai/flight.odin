@@ -594,7 +594,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     // compilations and the GPU work of others wait for, and which it holds
     // from the scene the flight opens to the end of the flight.
     measure_env_set()
-    file,code:=session_open(root,copy,mode,true,180,{"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y)})
+    file,code:=session_open(root,copy,mode,true,180,nil,size)
     workspace.lock_release(&copy_lock)
     if code!=0 {
         session_copy_remove(copy,"bench flight")

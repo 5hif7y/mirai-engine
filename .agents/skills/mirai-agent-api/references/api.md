@@ -45,6 +45,12 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   every 10 s); a stall names the count and asks for a larger `--timeout`. Live headless sessions are
   reused (warns if binaries/library are stale); windowed editors are never reused/closed (fails
   with pid); unresponsive headless needs `stop --force`. `restart` keeps prior mode/args.
+- **Sizes**: `--size WxH` (start, restart) is what the view renders, the one meaning of a size every
+  measuring command takes (`bench compare`, `bench flight`). The tool opens a window of that size,
+  reads `graphics.status` after a frame and, when panels and bars take part of it, opens once more
+  in a window larger by what they take (`headless_fit`, `session_fit`). A Render resolution under H
+  lines, a build whose `graphics.status` has no `rendered`, or a reused session of another size
+  fails. Editor `--width`/`--height` are the window.
 - **Open-session builds**: `build.engine_unlock` retires running binaries to
   `.mirai/engine/<mode>/retired/`. `mirai build editor` invokes `build.start` target `built`
   (hot-swaps compatible libraries/shaders or restarts preserving docs; `Session.program` tracks

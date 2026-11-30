@@ -5,8 +5,8 @@ import cmath "core:math"
 import math "mirai:std/math"
 
 // The waves the bodies in water make, felt by the bodies and drawn by the water: Tessendorf's iWave ([T]
-// §5, eq. 50-52, and the code of his appendix, §8). A grid of heights over the surface of a plane or a
-// prism, RIPPLE_CELLS a side of Fluid_Waves.ripple_cell metres, around the body the fluid names to follow
+// §5, eq. 50-52, and the code of his appendix, §8). A grid of heights over the surface of a plane, a
+// prism or a path (a river, whose current carries them), RIPPLE_CELLS a side of Fluid_Waves.ripple_cell metres, around the body the fluid names to follow
 // (ripple_follow), stepped with the world:
 //
 //   h(n+1) = o [ (h(n) (2 - a dt) - h(n-1) - g dt^2 v(n)) / (1 + a dt) + s ]
@@ -16,8 +16,11 @@ import math "mirai:std/math"
 // holding the heights and zeros, so the operator wraps only past RIPPLE_CELLS cells; Appendix, (G * h) / cell
 // with G the 13 x 13 kernel the appendix builds, of G(0) = 1 in cells of the grid (so with cells of a metre
 // this is the appendix), which follows eq. 31 only for waves a few cells long. a the damping
-// (ripple_damping, 0.3 in it); o the obstruction, 0 under the bodies and past the shore of a prism, 1 in
-// open water, fractional at their edges; s the source (the bodies, and fluid_ripple_push). The grid is state of the world (snapshots copy it) and the heights add to
+// (ripple_damping, 0.3 in it); o the obstruction, 0 under the bodies and past the shore of a prism or the
+// banks of a path, 1 in open water, fractional at their edges; s the source (the bodies, and
+// fluid_ripple_push). On a path the heights of both steps are first carried by its current over the step,
+// from where the water of each cell was (semi-Lagrangian, bilinear), and D is its depth at the middle of
+// the grid (no source makes this choice: [T] §5 is of still water). The grid is state of the world (snapshots copy it) and the heights add to
 // the surface fluid_spot finds. Choices no source makes: a body obstructs a disc in the middle of its
 // waterline, half the radius of a sphere as deep in the water as it is (by the share of it under the
 // surface), so it does not ride the waves it makes and still feels those that reach its sides; its source is the
@@ -136,14 +139,14 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
     N::RIPPLE_CELLS
     if len(w.fluid_ripples)==0 {return}
     for &f,index in w.fluids[:w.fluid_high] {
-        if f.generation&1==0 || f.shape==.Path || !(f.waves.ripple_cell>0) {continue}
+        if f.generation&1==0 || !(f.waves.ripple_cell>0) {continue}
         g:=&w.fluid_ripples[index]
         cell:=f.waves.ripple_cell
         // The bodies in the fluid, and the one it follows.
         bodies:[RIPPLE_BODIES]Fluid_Body
         fluid:[RIPPLE_BODIES]i32
         count:=min(fluid_bodies_in(w,bodies[:],fluid[:]),RIPPLE_BODIES)
-        center:=f.shape==.Prism?0.5*(f.bounds.min.xz+f.bounds.max.xz):[2]f32{f.position.x,f.position.z}
+        center:=f.shape!=.Plane?0.5*(f.bounds.min.xz+f.bounds.max.xz):[2]f32{f.position.x,f.position.z}
         if g.placed {center={(f32(g.low.x)+0.5*N)*cell,(f32(g.low.y)+0.5*N)*cell}}
         for b,k in bodies[:count] {
             if fluid[k]==i32(index) && b.user_data==f.waves.ripple_follow && f.waves.ripple_follow!=0 {center=b.center.xz}
@@ -163,6 +166,12 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             g.low=low
         }
         depth:=f.shape==.Prism?f.depth:f.waves.model==.Fourier?f.waves.spectrum.depth:0 // m
+        if f.shape==.Path {
+            points:=fluid_points(w,i32(index))
+            middle:=path_spot(points,(f32(g.low.x)+0.5*N)*cell,(f32(g.low.y)+0.5*N)*cell)
+            depth=middle.inside?middle.point.height:0
+            ripple_carry(g,points,f.current,cell,dt)
+        }
         // Obstruction and source, logical cell (i, j) of the grid at (low + (i, j) + 0.5) cell: the shore of
         // a prism first, fractional over a cell.
         open,source:[N*N]f32
@@ -173,6 +182,16 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
                 for i in 0..<i32(N) {
                     x,z:=(f32(g.low.x+i)+0.5)*cell,(f32(g.low.y+j)+0.5)*cell
                     open[int(j)*N+int(i)]=clamp(math.loop_depth(points,x,z)/cell+0.5,0,1)
+                }
+            }
+        } else if f.shape==.Path {
+            points:=fluid_points(w,i32(index))
+            hint:=i32(-1)
+            for j in 0..<i32(N) {
+                for i in 0..<i32(N) {
+                    spot:=path_spot(points,(f32(g.low.x+i)+0.5)*cell,(f32(g.low.y+j)+0.5)*cell,hint)
+                    hint=spot.segment
+                    open[int(j)*N+int(i)]=spot.inside?1:0
                 }
             }
         }
@@ -258,6 +277,39 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             body:=&w.bodies[shape.body]
             if body.type==.Static || .Awake in body.flags {continue}
             if height,_:=fluid_ripple_at(w,i32(index),body.center.x,body.center.z);abs(height)>RIPPLE_WAKE {body_wake(w,shape.body)}
+        }
+    }
+}
+
+// The heights of a grid at both steps carried by the current of a path over dt: each cell takes them from
+// where its water was, bilinear between the middles of the cells there (0 past the grid).
+@(private)
+ripple_carry :: proc "contextless" (g:^Ripple_Grid,points:[]Path_Point,current:Vec3,cell,dt:f32) #no_bounds_check {
+    N::RIPPLE_CELLS
+    now,before:[N*N]f32
+    hint:=i32(-1)
+    take :: proc "contextless" (g:^Ripple_Grid,field:^[N*N]f32,u,v:f32) -> f32 {
+        i0,j0:=i32(cmath.floor(u)),i32(cmath.floor(v))
+        fu,fv:=u-f32(i0),v-f32(j0)
+        at :: proc "contextless" (g:^Ripple_Grid,field:^[N*N]f32,i,j:i32) -> f32 {
+            if i<0 || j<0 || i>=N || j>=N {return 0}
+            return field[ripple_slot(g.low.x+i,g.low.y+j)]
+        }
+        return (at(g,field,i0,j0)*(1-fu)+at(g,field,i0+1,j0)*fu)*(1-fv)+(at(g,field,i0,j0+1)*(1-fu)+at(g,field,i0+1,j0+1)*fu)*fv
+    }
+    for j in 0..<i32(N) {
+        for i in 0..<i32(N) {
+            spot:=path_spot(points,(f32(g.low.x+i)+0.5)*cell,(f32(g.low.y+j)+0.5)*cell,hint)
+            hint=spot.segment
+            flow:=spot.inside?path_current(spot,current):Vec3{}
+            u,v:=f32(i)-flow.x*dt/cell,f32(j)-flow.z*dt/cell
+            now[int(j)*N+int(i)],before[int(j)*N+int(i)]=take(g,&g.now,u,v),take(g,&g.before,u,v)
+        }
+    }
+    for j in 0..<i32(N) {
+        for i in 0..<i32(N) {
+            slot:=ripple_slot(g.low.x+i,g.low.y+j)
+            g.now[slot],g.before[slot]=now[int(j)*N+int(i)],before[int(j)*N+int(i)]
         }
     }
 }

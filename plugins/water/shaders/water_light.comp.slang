@@ -11,6 +11,7 @@
 #include "scene.slang"
 #include "water.slang"
 #include "depth.slang"
+#include "water_ripple_light.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -20,48 +21,6 @@
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> direct : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> albedo : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// The heights of the ripples the bodies make on the body that has them (Water_Body.ripples), row by row from
-// the lowest cell of their grid; one value for none.
-[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<float> ripples : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-
-float ripple_cell(int2 c) {
-    if (any(c < 0) || any(c >= int(WATER_RIPPLE_CELLS))) return 0.0;
-    return ripples[c.y * WATER_RIPPLE_CELLS + c.x];
-}
-
-// The ripples at xz in cells of their grid, between the middles of the cells as the physics takes them.
-float ripple_height(float2 at) {
-    at -= 0.5;
-    int2 i0 = int2(floor(at));
-    float2 f = at - float2(i0);
-    return lerp(lerp(ripple_cell(i0), ripple_cell(i0 + int2(1, 0)), f.x), lerp(ripple_cell(i0 + int2(0, 1)), ripple_cell(i0 + int2(1, 1)), f.x), f.y);
-}
-
-// Where the sun crosses ripples, their slope tilts the normal there, and the light they bend gathers and
-// spreads as the caustics do (§7.2.1): with the sun nearly overhead a slope s of the surface sends the light
-// aside by (1 - 1/n) s under times as deep, so a patch maps to one of area det(I - (1 - 1/n) under H), H
-// the matrix of the second derivatives of the ripples. Its inverse multiplies the pattern of the waves,
-// whose scale the ripples' cells are well under; up to WATER_RIPPLE_FOCUS, which the disc of the sun and the
-// cells keep any focus under. 1 without ripples, or with WATER_LIGHT_UNRIPPLED.
-static const float WATER_RIPPLE_FOCUS = 6.0;
-float ripple_light(Water_Body b, float2 crossed, float under, float ior, inout float3 normal) {
-    if (!(b.ripples.x > 0.5) || !(b.ripples.y > 0.0) || (water.flags & WATER_LIGHT_UNRIPPLED) != 0u) return 1.0;
-    float cell = b.ripples.y;
-    float2 at = (crossed - b.ripples.zw) / cell;
-    float h = ripple_height(at);
-    float east = ripple_height(at + float2(1, 0)), west = ripple_height(at - float2(1, 0));
-    float north = ripple_height(at + float2(0, 1)), south = ripple_height(at - float2(0, 1));
-    float2 slope = float2(east - west, north - south) / (2.0 * cell);
-    float3 tilted = float3(normal.x - slope.x * normal.y, normal.y, normal.z - slope.y * normal.y);
-    normal = normalize(tilted);
-    float hxx = (east - 2.0 * h + west) / (cell * cell);
-    float hzz = (north - 2.0 * h + south) / (cell * cell);
-    float hxz = (ripple_height(at + float2(1, 1)) - ripple_height(at + float2(1, -1)) - ripple_height(at + float2(-1, 1)) + ripple_height(at - float2(1, 1))) / (4.0 * cell * cell);
-    float bend = (1.0 - 1.0 / ior) * under;
-    float area = abs((1.0 - bend * hxx) * (1.0 - bend * hzz) - bend * bend * hxz * hxz);
-    return min(1.0 / max(area, 1e-3), WATER_RIPPLE_FOCUS);
-}
-
 // The pattern of a plane at a point in texels, repeating, between its four nearest.
 float pattern_at(float2 texel, uint plane) {
     float2 at = texel - 0.5;
@@ -75,14 +34,8 @@ float pattern_at(float2 texel, uint plane) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-// What keeps the repeats of the pattern from lining up: a second reading of it
-// turned by the angle of a 3-4-5 triangle, which shares its grid every
-// WATER_CAUSTIC_TURNS repeats so that origin_wrap stays exact, chosen against
-// the first in patches narrower than a repeat. The patches have their own
-// period, far beyond what a view takes in.
-static const float WATER_CAUSTIC_TURNS = 5.0;
-static const float WATER_CAUSTIC_PATCHES = 280.0;
-
+// A second reading of the pattern turned against the first, chosen in patches (WATER_CAUSTIC_TURNS, in
+// water_ripple_light.slang).
 float pattern_varied(float2 crossed, uint plane) {
     // Of a spectral ocean: one repeat of its cascade, where that cascade is (its origin in repeats), as drawn.
     if (water.caustic_body >= 0) {
@@ -145,7 +98,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 normal;
     float2 crossed = water_crossed(b, position, toward, under, normal);
     if (!(under > 0.0)) return;
-    float rippled = sun ? ripple_light(b, crossed, under, b.look.z, normal) : 1.0;
+    float rippled = 1.0;
+    if (sun) {
+        normal = ripple_normal(b, crossed, normal);
+        rippled = ripple_focus(b, crossed, under, b.look.z);
+    }
     float3 through = water_through(b, position, toward, under, b.absorption.xyz);
     // What the surface lets in of the sun: of the direct light and of what the water scatters of it.
     float entering = sun ? water_sun_entering(b.look.z, normal) : 1.0;

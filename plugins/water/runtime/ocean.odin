@@ -224,15 +224,16 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
     return t.maps[0]!=0 && t.foam!=0 && t.corner!=0 && t.ripples!=0 && t.ripples_corner!=0
 }
 
-// Of the ocean body of the frame relative to an origin: of each cascade, its side and x and z of the origin in
-// repeats of it, and the indices of the textures of its maps A and B.
+// Of the ocean body of the frame relative to an origin: of each cascade, its side, x and z of the origin in
+// repeats of it and its mean square slope (both axes, at the amplitude of the sea), and the indices of the
+// textures of its maps A and B.
 @(private)
 ocean_relative :: proc "contextless" (o:^Water_Ocean,body:^Gpu_Body,origin:[3]f32) {
     sides:=phys.SPECTRUM_SIDES
     for c in 0..<phys.SPECTRUM_CASCADES {
         side:=f64(sides[c])
         x,z:=f64(origin.x)/side,f64(origin.z)/side
-        body.waves[c]={sides[c],f32(x-math.floor(x)),f32(z-math.floor(z)),0}
+        body.waves[c]={sides[c],f32(x-math.floor(x)),f32(z-math.floor(z)),o.slopes[c]*o.spectrum.amplitude}
         body.phases[0][c]=transmute(f32)render.texture_index(o.shared.maps[c*OCEAN_MAPS])
         body.phases[1][c]=transmute(f32)render.texture_index(o.shared.maps[c*OCEAN_MAPS+1])
     }

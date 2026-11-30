@@ -45,6 +45,26 @@
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 // The sun pattern of a medium (fog.Sun_Pattern), one layer a depth under its surface.
 [[vk::binding(SLOT_PASS7, 0)]] Texture2DArray<float> sun_pattern : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+// What scales it over a square of the world (fog.Sun_Pattern.local), one layer a depth as it.
+[[vk::binding(SLOT_PASS8, 0)]] Texture2DArray<float> sun_local : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+
+// A layer of what scales the pattern where the sun crossed, between its four nearest texels; 1 off its square.
+float fog_local_at(float2 crossed, uint layer) {
+    if (!(fog.pattern_local.z > 0.0)) return 1.0;
+    uint w, h, layers;
+    sun_local.GetDimensions(w, h, layers);
+    float2 at = (crossed - fog.pattern_local.xy) / fog.pattern_local.z * float(w);
+    if (any(at < 0.0) || any(at > float(w)) || layer >= layers) return 1.0;
+    at -= 0.5;
+    int2 b = int2(floor(at));
+    float2 f = at - float2(b);
+    int n = int(w) - 1;
+    float a = sun_local.Load(int4(clamp(b, 0, n), int(layer), 0));
+    float c = sun_local.Load(int4(clamp(b + int2(1, 0), 0, n), int(layer), 0));
+    float d = sun_local.Load(int4(clamp(b + int2(0, 1), 0, n), int(layer), 0));
+    float e = sun_local.Load(int4(clamp(b + int2(1, 1), 0, n), int(layer), 0));
+    return lerp(lerp(a, c, f.x), lerp(d, e, f.x), f.y);
+}
 
 // A layer of the sun pattern at a point in texels, repeating, between its four nearest.
 float fog_pattern_at(float2 texel, uint layer) {
@@ -66,7 +86,8 @@ float fog_pattern_depth(uint layer) { return layer < 4u ? fog.pattern_depths[lay
 // What the sun pattern makes of the light of the sun at a point of the medium it lights: the sun crosses the
 // still surface bent by its index (Snell, Tessendorf eq. 56-58), and the point takes the pattern where it
 // crossed, between the layers around its depth by the logarithm of the depth; over the first, from 1 at the
-// surface; under the last, the last. 1 elsewhere.
+// surface; under the last, the last; scaled the same way by what scales it where the sun crossed. 1
+// elsewhere.
 float fog_sun_pattern(float3 position) {
     int at = int(fog.pattern_more.w);
     if (at < 0 || uint(at) >= fog.grid.w) return 1.0;
@@ -79,12 +100,12 @@ float fog_sun_pattern(float3 position) {
     float2 texel = crossed * fog.pattern_map.x + fog.pattern_map.yz;
     uint layers = uint(fog.pattern_more.z);
     float first = fog_pattern_depth(0u);
-    if (under <= first) return lerp(1.0, fog_pattern_at(texel, 0u), saturate(under / first));
+    if (under <= first) return lerp(1.0, fog_pattern_at(texel, 0u) * fog_local_at(crossed, 0u), saturate(under / first));
     uint low = 0u;
     for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;
     float a = fog_pattern_depth(low), b = fog_pattern_depth(low + 1u);
     float t = saturate(log(under / a) / log(b / a));
-    return lerp(fog_pattern_at(texel, low), fog_pattern_at(texel, low + 1u), t);
+    return lerp(fog_pattern_at(texel, low) * fog_local_at(crossed, low), fog_pattern_at(texel, low + 1u) * fog_local_at(crossed, low + 1u), t);
 }
 
 // The media of the volumes at a point, without what dry boxes take out

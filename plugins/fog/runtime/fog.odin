@@ -158,6 +158,9 @@ Sun_Pattern :: struct {
     side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
     surface:f32, // y of the still surface in the world
     ior:f32,     // of the surface
+    local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world, as ripples there focus it; no name: none
+    local_low:[2]f64,               // m: x and z of the lowest corner of that square in the world
+    local_side:f32,                 // m across it
 }
 
 SUN_PATTERN_LAYERS :: 5
@@ -192,9 +195,10 @@ Gpu_Params :: struct {
     pattern_map:[4]f32,    // x texels of the sun pattern a metre, y and z the texel of the origin of the render, w y of its surface there
     pattern_depths:[4]f32, // m under the surface of its layers 0 to 3
     pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
+    pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none)
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==112+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==128+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,host)
@@ -362,13 +366,18 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     params.kept=kept?1:0
     // The sun pattern of a medium, or a texture of two layers that nothing reads.
     params.pattern_more.w=-1
+    none:=render.Pass_Texture_Desc{name="fog no sun pattern",format=.R16_Float,width=1,height=1,layers=2}
     if state.pattern_volume>=0 && render.pass_texture_sample(pass,7,state.pattern.texture) {
         params.pattern_map,params.pattern_depths,params.pattern_more=pattern_params(state.pattern,pass.origin)
         params.pattern_more.w=f32(state.pattern_volume)
     } else {
-        none:=render.Pass_Texture_Desc{name="fog no sun pattern",format=.R16_Float,width=1,height=1,layers=2}
         if ok,_:=render.pass_texture(pass,7,none);!ok || !render.pass_texture_sample(pass,7,none) {return}
     }
+    // What scales the pattern over a square, or the same texture of two layers that nothing reads.
+    p:=&state.pattern
+    if state.pattern_volume>=0 && p.local.name!="" && p.local_side>0 && render.pass_texture_sample(pass,8,p.local) {
+        params.pattern_local={f32(p.local_low.x-f64(pass.origin.x)),f32(p.local_low.y-f64(pass.origin.z)),p.local_side,0}
+    } else if ok,_:=render.pass_texture(pass,8,none);!ok || !render.pass_texture_sample(pass,8,none) {return}
     render.pass_timestamp(pass,"fog light")
     render.pass_surface_read(pass,5,.Shadow_Atlas)
     render.pass_shadow_data(pass,6)

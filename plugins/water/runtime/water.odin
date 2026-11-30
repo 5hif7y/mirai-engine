@@ -142,7 +142,15 @@ caustic_pattern_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
     return {name="water caustics",format=.R16_Float,width=CAUSTIC_TEXELS,height=CAUSTIC_TEXELS,layers=CAUSTIC_PLANES}
 }
 
-// The caustic pattern of a body, for the fog to light the shafts of the sun in it by (§7.2.2).
+RIPPLE_FOCUS_TEXELS :: 128 // across the focus of the ripples (water_ripple_caustics.comp WATER_RIPPLE_FOCUS_TEXELS)
+
+// The focus of the ripples of the frame at the depths of the caustic pattern (water_ripple_caustics.comp).
+ripple_focus_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
+    return {name="water ripple focus",format=.R16_Float,width=RIPPLE_FOCUS_TEXELS,height=RIPPLE_FOCUS_TEXELS,layers=CAUSTIC_PLANES}
+}
+
+// The caustic pattern of a body, for the fog to light the shafts of the sun in it by (§7.2.2), with the focus
+// of its ripples over their grid.
 caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.Sun_Pattern) {
     #assert(CAUSTIC_PLANES==fog.SUN_PATTERN_LAYERS)
     sides:=phys.SPECTRUM_SIDES
@@ -151,6 +159,9 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     p.side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:DETAIL_SIZE
     p.surface=state.bodies[body].surface.x
     p.ior=state.bodies[body].look.z
+    if body==state.ripple_body && !state.unrippled {
+        p.local,p.local_low,p.local_side=ripple_focus_desc(),state.ripple_low,state.bodies[body].ripples.y*phys.RIPPLE_CELLS
+    }
     return
 }
 
@@ -158,7 +169,7 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for
-    pipelines:[3]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens
+    pipelines:[4]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens, the focus of the ripples
     bodies:[CAPACITY]Gpu_Body,
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     count:int,
@@ -502,9 +513,10 @@ water_render :: proc(
             state.ocean.slot=state.count+1
             state.ocean.foam={look.foam_bias,max(look.foam_decay,0),max(look.foam_rate,0)}
         }
-        // The ripples the bodies in it make (phys.fluid_ripples), of the first plane or prism that has them, at
-        // the time of the frame: between the last two steps as the bodies are drawn.
-        if desc.shape!=.Path && !dry && state.ripple_body<0 {
+        // The ripples the bodies in it make (phys.fluid_ripples), of the first water that has them, at the time
+        // of the frame: between the last two steps as the bodies are drawn. A river's ribbon is made once, so
+        // only the light under it shows them.
+        if !dry && state.ripple_body<0 {
             if grid,cell:=phys.fluid_ripples(physics,info.fluid);grid!=nil {
                 N::phys.RIPPLE_CELLS
                 blend:=time.playing?clamp(frame.alpha,0,1):1
@@ -537,12 +549,12 @@ water_render :: proc(
             state.ocean.slot=0
         }
     }
+    state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
     water_media(state,media,pending[:pending_count],view,!settings.detail_caustics,!settings.shafts_unpatterned)
     state.sun_whole=settings.sun_unreflected
     state.sun_flat=settings.sun_flat_fresnel
     state.sky_whole=settings.sky_unreflected
     state.one_plane=settings.caustics_one_plane
-    state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
     state.sun_radius=render.sun_radius(app.renderer)
     for info,i in kept[:state.count] {
         desc:=info.desc
@@ -584,6 +596,7 @@ water_render :: proc(
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_caustics",name="water caustics"}),
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_light",name="water light"}),
         render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha}),
+        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_ripple_caustics",name="water ripple focus"}),
     }
     if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_pass(app.renderer,.Lit,under_record,state)}
     // Over the glass: the line of a surface the near plane may cross.
@@ -676,6 +689,16 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
         if !bodies_bind(pass,state) {return}
         render.pass_dispatch(pass,(CAUSTIC_TEXELS+7)/8,(CAUSTIC_TEXELS+7)/8,CAUSTIC_PLANES)
     }
+    // The focus of the ripples at those depths, for the shafts of the fog.
+    still:f32
+    if state.ripple_body>=0 && !state.unrippled && state.pipelines[3]!=0 {
+        if ok,_:=render.pass_texture(pass,0,ripple_focus_desc());ok {
+            render.pass_timestamp(pass,"water ripple focus")
+            render.pass_pipeline(pass,state.pipelines[3])
+            if !bodies_bind(pass,state) || !render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)) {return}
+            render.pass_dispatch(pass,(RIPPLE_FOCUS_TEXELS+7)/8,(RIPPLE_FOCUS_TEXELS+7)/8,CAUSTIC_PLANES)
+        }
+    }
     render.pass_image_bind(pass,0)
     render.pass_texture_sample(pass,1,pattern)
     render.pass_surface_read(pass,2,.Linear_Depth)
@@ -685,7 +708,6 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,state.pipelines[1])
     if !bodies_bind(pass,state) {return}
     // The ripples of the body that has them (Gpu_Body.ripples), which the light crosses; one value for none.
-    still:f32
     if !(state.ripple_body>=0?render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,6,&still,size_of(still))) {return}
     render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
 }

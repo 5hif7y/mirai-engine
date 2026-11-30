@@ -186,3 +186,37 @@ a_body_that_bobs_makes_waves_another_feels :: proc(t:^testing.T) {
     calm,rippled:=moved(t,0),moved(t,0.25)
     testing.expectf(t,rippled>2*calm && rippled>0.01,"the floating box moves %v m/s on the ripples, %v without",rippled,calm)
 }
+
+// A river carries its ripples: a drop pushed on one flowing at 1 m/s along +x drifts downstream with it, as
+// one on still water does not.
+@(test)
+the_ripples_of_a_river_go_with_its_current :: proc(t:^testing.T) {
+    drift :: proc(t:^testing.T,speed:f32) -> f32 {
+        w:World
+        testing.expect(t,test_world(&w))
+        defer world_destroy(&w)
+        path:=[]Path_Point{{position={-20,0,0},width=12,height=2,speed=speed},{position={20,0,0},width=12,height=2,speed=speed}}
+        river:=fluid_create(&w,{shape=.Path,density=1000,waves={ripple_cell=0.25,ripple_damping=0.1}},path)
+        if f,_:=fluid_read(&w,river);!testing.expect(t,f!=nil,"the river is made") {return 0}
+        world_step(&w,1.0/60)
+        testing.expect(t,fluid_ripple_push(&w,river,0,0,0.75,0.05),"the drop is pushed")
+        _,index:=fluid_read(&w,river)
+        g:=&w.fluid_ripples[index]
+        for _ in 0..<120 {world_step(&w,1.0/60)}
+        // The mean x of the energy of the waves.
+        x,energy:f64
+        for j in 0..<i32(RIPPLE_CELLS) {
+            for i in 0..<i32(RIPPLE_CELLS) {
+                h:=f64(g.now[ripple_slot(g.low.x+i,g.low.y+j)])
+                energy+=h*h
+                x+=h*h*(f64(g.low.x+i)+0.5)*0.25
+            }
+        }
+        height,_,ok:=fluid_surface(&w,river,0.5,0)
+        testing.expect(t,ok && height==height,"the surface of the river is finite")
+        return f32(x/max(energy,1e-30))
+    }
+    still,flowing:=drift(t,0),drift(t,1)
+    testing.expectf(t,abs(still)<0.2,"on still water the waves stay around the drop: %v m",still)
+    testing.expectf(t,flowing>1.5 && flowing<2.5,"carried 2 s at 1 m/s: %v m",flowing)
+}

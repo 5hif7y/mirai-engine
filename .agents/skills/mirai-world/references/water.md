@@ -101,10 +101,11 @@ names the Surface program of a water without its own material (empty or unknown:
   - **Depths.** The pattern has one layer at each of 1.5, 3, 6, 12 and 24 m. A point reads between
     the two around its depth, so the light focuses and spreads as [T] §7.2.1 says
     (`caustics_one_plane` keeps one plane 6 m down, faded by depth, to compare).
-  - **Sun disc.** Each plane is the mean over the disc of the sun at its depth, d tan(r / n) wide
-    (`render.sun_radius`): 13 taps once it passes a texel, under which the reading between texels
-    already blurs as much (`caustics_sharp` to compare). On a spectral ocean's 0.11 m texels it
-    never does down to 24 m; on the detail waves (3 cm) it softens the planes from 12 m.
+  - **Sun disc and finer waves.** Each plane is the mean over a disc: the sun's at its depth,
+    d tan(r / n) wide (`render.sun_radius`), and under a spectral ocean, in quadrature, twice the
+    spread the cascades finer than the pattern's give the light, d (1 - 1/n) sqrt(S / 2) with S
+    their mean square slope. 13 taps once the disc passes a texel, under which the reading between
+    texels already blurs as much (`caustics_sharp` to compare).
   - **Ripples.** Where the sun crosses the ripples the bodies make, they tilt the normal of its
     Fresnel and focus its light ([waves](waves.md#ripples-of-bodies-iwave); `light_unrippled`).
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,

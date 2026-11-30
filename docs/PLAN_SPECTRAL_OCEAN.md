@@ -299,9 +299,19 @@ not line up).
 ## 10. Sources
 
 - JONSWAP and TMA come from Hasselmann et al. 1973 and Bouws et al. 1985, which are in the
-  workspace (§4). Two sources are still missing:
-  - Horvath, *Empirical directional wave spectra for computer graphics* (DigiPro 2015);
-  - Hasselmann et al. 1980, the source of the cos-2s exponents.
+  workspace (§4). Still missing, for what the repository of the video gives without them:
+  - C. J. Horvath, *Empirical directional wave spectra for computer graphics*, Proc. DigiPro 2015,
+    ACM, 29-39: the conversion to a wavenumber spectrum, the spreadings and swell.
+  - D. E. Hasselmann, M. Dunckel, J. A. Ewing, *Directional wave spectra observed during JONSWAP
+    1973*, J. Phys. Oceanogr. 10 (1980), 1264-1280: the cos-2s exponents (6.97, 9.77, 5, -2.5).
+  - M. A. Donelan, J. Hamilton, W. H. Hui, *Directional spectra of wind-generated waves*, Phil.
+    Trans. R. Soc. Lond. A 315 (1985), 509-562, and M. L. Banner, *Equilibrium spectra of wind
+    waves*, J. Phys. Oceanogr. 20 (1990), 966-984: the Donelan-Banner spreading.
+  - H. Mitsuyasu et al., *Observations of the directional spectrum of ocean waves using a
+    cloverleaf buoy*, J. Phys. Oceanogr. 5 (1975), 750-760: the first cos-2s.
+  - E. Bouws, H. Gunther, W. Rosenthal, C. L. Vincent, *Similarity of the wind wave spectrum in
+    finite depth water, part 2: statistical relations between shape and growth stage parameters*,
+    Dt. Hydrogr. Z. 40 (1987), 1-24: alpha and the peak in water of a depth.
 - Foam accumulation and cascades come from the video *I Tried Simulating The Entire Ocean*
   (Acerola) and its repository GarrettGunnell/Water (MIT, © 2023 Garrett Gunnell). Its FFT and
   JONSWAP credit gasgiant/FFT-Ocean (MIT, © 2020 Ivan Pensionerov). Two pieces are derived from
@@ -418,14 +428,32 @@ Findings:
   kernel sped them up. A drop a game pushes (`fluid_ripple_push`) is raised at two steps, so it
   starts still; raised at one, it carried the speed of that step and grew 20 times.
 - Prisms take ripples too: the grid is 0 past the shore, fractional over a cell
-  (`the_ripples_of_a_pool_stay_inside_its_shore`). A path (river) takes none.
+  (`the_ripples_of_a_pool_stay_inside_its_shore`). So do paths (rivers): 0 past the banks, the
+  heights of both steps carried by the current first (semi-Lagrangian), D the depth at the middle of
+  the grid; a drop drifts 2 m in 2 s at 1 m/s (`the_ripples_of_a_river_go_with_its_current`). No
+  source covers waves on a current: [T] §5 is of still water.
 - The ripples are drawn at the time of the frame, between the grid's last two steps.
 - On a JONSWAP sea of 12 m/s with four boxes, the RMS ripple is about 7 cm, with peaks of 0.4-0.6
   m beside boxes the swell tosses.
-- The caustic planes are the mean of 1/area over the disc of the sun at their depth
-  (`caustics_sharp` keeps a point sun), once the disc passes a texel. Under a spectral ocean it
-  stays under a texel of 0.11 m down to 24 m; the waves finer than the pattern's cascade still do
-  not blur it.
+- The caustic planes are the mean of 1/area over a disc at their depth (`caustics_sharp` keeps a
+  point sun), once it passes a texel: the sun's, and under a spectral ocean, in quadrature, twice
+  the spread of the cascades finer than the pattern's, d (1 - 1/n) sqrt(S / 2) along each axis with
+  S their mean square slope (`Gpu_Body.waves[c].w`). A slope s turns the refracted light by (1 -
+  1/n) s for small slopes; the finer slopes are taken as gaussian, as the field is ([T] §4.3).
+- Ripples and waves focus together: the light pass lands the light of a patch of half a ripple cell
+  by the sum of the pattern's slope and the ripples', and scales the pattern by that focus over the
+  focus of the waves alone. A first version multiplied the pattern by the ripples' own focus, exact
+  only when the scales are apart. The fog's shafts read the same focus over the grid
+  (`water_ripple_caustics.comp`, 128^2 x 5 depths, `fog.Sun_Pattern.local`).
+- **Seen from under the water**, the glass refracted the view out through ripples to screen pixels
+  of what lies under the surface (the submerged sides of the raft and the boxes, with their
+  caustics), a marbled patch under the hull. `scene_refracted` now takes a pixel only where its
+  point could lie on the refracted ray: ahead of where the view leaves, and above it when it goes
+  up, below when it goes down. What remains there is the caustic light on those submerged sides,
+  seen directly.
+- `demo/assets/raft/raft_swell.scene`: the JONSWAP sea of the raft (12 m/s over 100 km) with a
+  distant swell of 10 m/s over 500 km crossing it at a quarter share; sigma goes from 0.60 to 0.85
+  m.
 - **Cost of the switches**, measured (dev build of the editor, `-o:minimal`; RX 580, 1440 x 900,
   VSync off; 120 frames a run, two runs a switch in alternating order; physics in release, 240
   steps of 16 boxes bobbing, `bench_ripples`):
@@ -434,7 +462,8 @@ Findings:
   | --- | --- |
   | Ripples, `Exact` (FFT of 128^2) | 0.48 ms a step for the grid (0.55 ms the step, 0.07 without ripples) |
   | Ripples, `Appendix` (13 x 13 kernel) | 0.66 ms a step for the grid (0.73 ms the step) |
-  | Ripples in the light under the water (`light_unrippled` off) | 0.1-0.18 ms of `water light` |
+  | Ripples in the light under the water and the shafts (`light_unrippled` off) | 0.6 ms of `water light` (their focus by landing, and its texture for the fog) |
+  | Finer waves on the caustic planes, ocean (`caustics_sharp` off) | 0.05 ms |
   | Shafts by the caustic pattern (`shafts_unpatterned` off) | 0.5 ms of `fog light` (3.2 against 2.65) |
   | Sun disc on the caustics, ocean | 0; a first version blurred from half a texel: 1.0 ms for one plane under a texel |
   | Sun disc on the caustics, detail waves (Gerstner, lakes) | 0.02 ms |

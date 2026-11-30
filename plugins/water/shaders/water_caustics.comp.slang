@@ -10,7 +10,11 @@
 // (water.caustic_side), whose slopes are those its surface draws. The sun is a disc: a point at a depth
 // takes its light from crossings as far apart as the depth times the tangent of its angular radius in the
 // water, so each plane is the mean over that disc (a centre and two rings of six), unless
-// WATER_CAUSTICS_SHARP or the disc is within a texel, which the reading between texels already blurs.
+// WATER_CAUSTICS_SHARP or the disc is within a texel, which the reading between texels already blurs. Under
+// a spectral ocean the cascades finer than the pattern's bend the light too, at random: by refraction a
+// slope s turns it by (1 - 1/n) s, so at a depth d they spread it over a gaussian of d (1 - 1/n) sqrt(S / 2)
+// along each axis, S their mean square slope over both. The disc grows to twice that, in quadrature with
+// the sun's, unless WATER_CAUSTICS_SHARP.
 #define WATER_STAGE
 #include "scene.slang"
 #include "water.slang"
@@ -41,7 +45,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     float step = (water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side) / float(water.texels);
     float2 xz = (float2(id.xy) + 0.5) * step;
     // The radius of the disc of the sun at this depth: its angular radius shrinks by the index going in.
-    float radius = depth * tan(water.sun_radius / water.ior) / max(-water_sun_under(water.ior).y, 0.2);
+    float way = depth / max(-water_sun_under(water.ior).y, 0.2);
+    float radius = way * tan(water.sun_radius / water.ior);
+    if (water.caustic_body >= 0) {
+        float finer = 0.0;
+        for (uint c = water.caustic_cascade + 1u; c < 4u; c++) finer += max(bodies[water.caustic_body].waves[c].w, 0.0);
+        float spread = 2.0 * way * (1.0 - 1.0 / water.ior) * sqrt(0.5 * finer);
+        radius = sqrt(radius * radius + spread * spread);
+    }
     uint taps = (water.flags & WATER_CAUSTICS_SHARP) == 0u && radius > step ? 13u : 1u;
     float sum = 0.0;
     for (uint t = 0u; t < taps; t++) {

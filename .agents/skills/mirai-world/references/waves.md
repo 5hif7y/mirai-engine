@@ -179,7 +179,8 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   - `Appendix`: the 13 x 13 kernel of the paper's code, which misses that speed for long waves (to
     compare).
 - **Shores.** In a prism the grid is 0 past its loop (fractional over a cell), so waves reflect off
-  its shore.
+  its shore. On a river (`Path`) it is 0 past its banks, and the current carries the heights of
+  both steps before each step (semi-Lagrangian); D is the river's depth at the grid's middle.
 - **What makes waves.** A body raises the water it displaces more than a step before over a ring
   outside its waterline, and obstructs a disc of half its waterline.
 - **Pushed by a game.** `physics.push_ripples(requests, fluid_entity, place, radius, volume)`
@@ -190,16 +191,20 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
 - **Drawn**, at the time of the frame (between the last two steps). The water sheet adds the
   heights and tilts its vertex normals (the Gerstner program takes those), the ocean program tilts
   its normal per pixel, and the light under the water crosses them: their slope at the crossing
-  sets the Fresnel of the sun, and they focus it, 1 / det(I - (1 - 1/n) d H) with H their second
-  derivatives, times the caustic pattern (`Water_Settings.light_unrippled` to compare).
+  sets the Fresnel of the sun, and they focus it together with the waves of the caustic pattern.
+  The light lands as the sum of both slopes sends it; the pattern (blurred by the sun and the
+  finer waves) is scaled by that focus over the focus of its waves alone
+  (`Water_Settings.light_unrippled` to compare). The fog's shafts take the same focus from a
+  texture of 128^2 over the grid, one layer a caustic depth (`fog.Sun_Pattern.local`).
 - **State.** The grid is state of the world: snapshots copy it.
-- **Limits.** The shafts of the fog do not see the ripples (their froxels are coarser than the
-  cells). Their focusing multiplies the pattern of the waves, which is exact only when their
-  scales are apart.
+- **Limits.** A river's ribbon is made once, so its surface does not show its ripples; they are
+  felt and they light what is under it.
 
 ## Not implemented
 
-- Ripples on rivers (`Path`), whose flow would carry them. The wakes and foam of floating bodies
-  also come from the catalog plugin `fluids` ([water](water.md#what-physics-shows)).
+- Ripples drawn on the surface of a river (its ribbon is made once). The wakes and foam of
+  floating bodies also come from the catalog plugin `fluids` ([water](water.md#what-physics-shows)).
+- `demo/assets/raft/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
+  over 500 km at a quarter share, crossing it.
 - The Wallops spectrum (Liu 1985): it needs a measured energy and peak, which the wind does not
   give.

@@ -22,6 +22,7 @@ struct Fog_Params {
     float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
     float4 pattern_depths; // m under the surface of its layers 0 to 3
     float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
+    float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none)
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.

@@ -14,7 +14,7 @@ struct Water_Body {
     float4 surface;   // x the height of its still surface, y 1 for a plane, z 1 for a dry box, w priority
     float4 look;      // x caustics, y the share of absorption diffuse light takes (water.diffuse_share), z the index of refraction of its surface, w its waves
     float4 absorption; // xyz 1/m it takes of red, green and blue light; w of a spectral ocean, how far its waves reach (0 for others)
-    float4 waves[WATER_WAVES]; // of a plane: physics.Wave_Term k along x and z, amplitude, across; of an ocean, of each cascade: its side, and x and z of the origin in repeats of it (0 to 1)
+    float4 waves[WATER_WAVES]; // of a plane: physics.Wave_Term k along x and z, amplitude, across; of an ocean, of each cascade: its side, x and z of the origin in repeats of it (0 to 1) and its mean square slope
     float4 phases[2];          // of each wave, at the origin and the time of the frame; of an ocean, the indices of the textures of its maps A and B
     float4 ripples;            // of a plane with ripples (physics.fluid_ripples): x 1, y m of a cell, z and w the lowest corner of their grid; else 0
 };

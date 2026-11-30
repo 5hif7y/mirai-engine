@@ -16,9 +16,10 @@ Headless_Editor :: struct {
     process:subprocess.Process,
     project:string,
     tool,label:string,
+    rendered:[2]int, // what its view draws the scene at, as headless_fit read it back
 }
 
-// Opens the editor of a project at size with its API on the first free port
+// Opens the editor of a project in a window of size with its API on the first free port
 // from port, which moves past it, and waits for the API. It holds the GPU turn
 // given (charged charge), or takes one. On failure the editor may still run:
 // headless_close ends it.
@@ -42,7 +43,7 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
     gpu_turn_hand_over(&turn,process,fmt.tprintf("the editor of mirai %s, %s in %s",tool,label,project),charge)
     e^={port=port^,process=process,project=project,tool=tool,label=label}
     port^+=1
-    fmt.eprintfln("mirai %s: %s at %dx%d (pid %d)",tool,label,size.x,size.y,process.pid)
+    fmt.eprintfln("mirai %s: %s in a window of %dx%d (pid %d)",tool,label,size.x,size.y,process.pid)
     start:=time.tick_now()
     for !session_answers(e.port) {
         if state,_:=subprocess.wait(&process,0);state.exited {fmt.eprintfln("mirai %s: the editor of %s exited before opening the API (exit code %d); see %s",tool,label,state.exit_code,log);return false}
@@ -50,6 +51,59 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
         time.sleep(250*time.Millisecond)
     }
     return true
+}
+
+// Opens the editor as headless_open does so that its view renders size:
+// at a window of size first and, when the panels and the bars take part of it,
+// once more at a window larger by what they take.
+headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0)) -> bool {
+    window:=size
+    for attempt in 0..<2 {
+        if !headless_open(e,tool,label,editor,project,checkout,log,window,port,given if attempt==0 else nil,charge) {return false}
+        rendered,shown,said:=view_sizes(e.port)
+        fitted,problem:=view_window(size,window,rendered,shown,said)
+        if problem!="" {fmt.eprintfln("mirai %s: %s %s",tool,label,problem);return false}
+        if fitted==window {
+            e.rendered=rendered
+            return true
+        }
+        headless_close(e)
+        window=fitted
+    }
+    fmt.eprintfln("mirai %s: %s does not render %dx%d at any window it was opened at",tool,label,size.x,size.y)
+    return false
+}
+
+// What the view of the editor at port draws the scene at and spans, in pixels,
+// after a frame lays it out (graphics.status); said is false when it cannot
+// be asked.
+view_sizes :: proc(port:int) -> (rendered,shown:[2]int,said:bool) {
+    if _,_,stepped:=api.rpc_call(port,"engine.step",`{"frames":1}`,1,RENDER_TIMEOUT_MS,context.temp_allocator);!stepped {return}
+    text,_,called:=api.rpc_call(port,"graphics.status","{}",1,RENDER_TIMEOUT_MS,context.temp_allocator)
+    if !called {return}
+    sizes:struct {rendered,shown:[2]int}
+    if serial.text_decode(text,&sizes,context.temp_allocator,skip_unknown=true)!="" {return}
+    return sizes.rendered,sizes.shown,true
+}
+
+// The window, in points at one pixel per point, at which the view of an editor
+// renders asked, from what it rendered and spanned at window: window when it
+// rendered asked, else larger by what the panels and the bars took. problem
+// says why no window does.
+view_window :: proc(asked,window,rendered,shown:[2]int,said:bool) -> (fitted:[2]int,problem:string) {
+    switch {
+    case rendered==asked:
+        return window,""
+    case !said || rendered.x<=0 || rendered.y<=0 || shown.x<=0 || shown.y<=0:
+        return window,fmt.tprintf("does not say the size its view renders (graphics.status with rendered and shown): its build is too old to measure at %dx%d rendered",asked.x,asked.y)
+    case shown==asked:
+        return window,fmt.tprintf("renders %dx%d of the %dx%d its view spans: its Render resolution draws fewer lines than %d; set it to Native or to %d or more",rendered.x,rendered.y,shown.x,shown.y,asked.y,asked.y)
+    }
+    fitted=window+asked-shown
+    if fitted.x<asked.x || fitted.y<asked.y || fitted.x>2*asked.x+4096 || fitted.y>2*asked.y+4096 {
+        return window,fmt.tprintf("spans %dx%d of a window of %dx%d: no window makes it span %dx%d",shown.x,shown.y,window.x,window.y,asked.x,asked.y)
+    }
+    return fitted,""
 }
 
 headless_close :: proc(e:^Headless_Editor) {

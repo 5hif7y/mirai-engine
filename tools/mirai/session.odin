@@ -15,7 +15,7 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:std/base"
 
-SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
 
 SESSION_FILE :: api.SESSION_FILE
 Session_Record :: api.Session_Record
@@ -25,7 +25,8 @@ Session_Record :: api.Session_Record
 //   start    builds the project (unless --no-build), opens the editor in the
 //            background and returns once its API answers, with its port, its
 //            process and its log; one that already answers is reused. Its API
-//            takes a free port (session_api_args). --copy opens instead a
+//            takes a free port (session_api_args). --size WxH opens it so that
+//            its view renders that many pixels (session_fit). --copy opens instead a
 //            fresh copy of the project (session_copy), beside the editor that
 //            holds it, after deleting the copies whose editor ended
 //   restart  closes it, builds and opens it again, with the mode and the
@@ -75,6 +76,7 @@ Session_Options :: struct {
     mode:Build_Mode,
     no_build,force,orphans,copy:bool,
     timeout:int, // seconds for the API to answer
+    size:[2]int, // pixels its view renders; 0: the window the editor opens with
     editor_args:[]string,
 }
 
@@ -90,6 +92,11 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         case "--force":    options.force=true
         case "--orphans":  options.orphans=true
         case "--copy":     options.copy=true
+        case "--size":
+            valid:bool
+            if i+1<len(args) {options.size,valid=render_size_parse(args[i+1])}
+            if !valid || options.size.x<64 || options.size.y<64 || options.size.x>4096 || options.size.y>4096 {return {},"--size is WxH, each between 64 and 4096"}
+            i+=1
         case "--timeout":
             value,valid:=0,false
             if i+1<len(args) {value,valid=strconv.parse_int(args[i+1],10)}
@@ -103,6 +110,9 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
             i+=1
         case: append(&editor_args,args[i])
         }
+    }
+    if options.size!={} && (slice.contains(editor_args[:],"--width") || slice.contains(editor_args[:],"--height")) {
+        return {},"--size is what the view renders, and --width and --height the window it is in: give one or the other"
     }
     options.editor_args=editor_args[:]
     return options,""
@@ -241,7 +251,7 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
         if copy_problem!="" {fmt.eprintfln("mirai session: %s",copy_problem);return 1}
         opened,copy_lock=copy,lock
     }
-    file,code:=session_open(root,opened,options.mode,options.no_build,options.timeout,options.editor_args)
+    file,code:=session_open(root,opened,options.mode,options.no_build,options.timeout,options.editor_args,options.size)
     if code!=0 {
         if options.copy {session_copy_remove(opened,"session start")}
         return code
@@ -258,7 +268,7 @@ session_restart :: proc(root,folder:string,args:[]string) -> int {
     if problem!="" {fmt.eprintfln("mirai session restart: %s. Usage: mirai %s",problem,SESSION_USAGE);return 2}
     mode,editor_args:=options.mode,options.editor_args
     // The session opens again with the arguments it was opened with, unless others are given.
-    if record,recorded:=session_record(folder);recorded && len(editor_args)==0 {editor_args=record.args}
+    if record,recorded:=session_record(folder);recorded && len(editor_args)==0 && options.size=={} {editor_args=record.args}
     closed:=false
     if file,alive:=session_find(folder);alive {
         if !file.manual {
@@ -267,7 +277,7 @@ session_restart :: proc(root,folder:string,args:[]string) -> int {
         }
         if closed=session_close(folder,file,options.force,"session restart");!closed {return 1}
     }
-    file,code:=session_open(root,folder,mode,options.no_build,options.timeout,editor_args)
+    file,code:=session_open(root,folder,mode,options.no_build,options.timeout,editor_args,options.size)
     if code!=0 {
         if closed {fmt.eprintln("mirai session restart: the previous session closed and no other is open")}
         return code
@@ -277,10 +287,11 @@ session_restart :: proc(root,folder:string,args:[]string) -> int {
 }
 
 // The editor of the project that answers, or a new one built and opened in
-// the background; code is not 0 after saying why it could not.
-session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:int,editor_args:[]string) -> (file:api.Port_File,code:int) {
+// the background; code is not 0 after saying why it could not. With a size,
+// its view renders that many pixels (session_fit).
+session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:int,editor_args:[]string,size:=[2]int{}) -> (file:api.Port_File,code:int) {
     // The editor already open, if any; found is false without one.
-    open :: proc(root,folder:string,mode:Build_Mode) -> (file:api.Port_File,code:int,found:bool) {
+    open :: proc(root,folder:string,mode:Build_Mode,size:[2]int) -> (file:api.Port_File,code:int,found:bool) {
         file,found=session_find(folder)
         if !found {return}
         // Another editor would take its port file and leave it out of reach.
@@ -290,9 +301,14 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
             return {},1,true
         }
         if !session_reusable(root,folder,mode,file,"session") {return {},1,true}
+        if size=={} {return file,0,true}
+        if rendered,_,_:=view_sizes(file.port);rendered!=size {
+            fmt.eprintfln("mirai session: the open session (pid %d) renders %dx%d; mirai session restart %s --size %dx%d opens it again at that size",file.pid,rendered.x,rendered.y,folder,size.x,size.y)
+            return {},1,true
+        }
         return file,0,true
     }
-    if found_file,found_code,found:=open(root,folder,mode);found {return found_file,found_code}
+    if found_file,found_code,found:=open(root,folder,mode,size);found {return found_file,found_code}
     // The build can close and open the session of the project itself, so it
     // goes before the lock; what is opened meanwhile is found under it.
     if !no_build {
@@ -307,7 +323,37 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
         fmt.eprintfln("mirai session: waiting for another session of the project to open (%s)",holder!=""?holder:"another process")
     })
     defer workspace.lock_release(&lock)
-    if found_file,found_code,found:=open(root,folder,mode);found {return found_file,found_code}
+    if found_file,found_code,found:=open(root,folder,mode,size);found {return found_file,found_code}
+    if size=={} {return session_launch(root,folder,mode,timeout,editor_args)}
+    return session_fit(root,folder,mode,timeout,editor_args,size)
+}
+
+// Opens the editor so that its view renders size: in a window of size first
+// and, when the panels and the bars take part of it, once more in a window
+// larger by what they take. One that renders another size is closed.
+@(private="file")
+session_fit :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_args:[]string,size:[2]int) -> (file:api.Port_File,code:int) {
+    window:=size
+    for _ in 0..<2 {
+        args:=make([dynamic]string,context.temp_allocator)
+        append(&args,..editor_args)
+        append(&args,"--width",fmt.tprintf("%d",window.x),"--height",fmt.tprintf("%d",window.y))
+        if file,code=session_launch(root,folder,mode,timeout,args[:]);code!=0 {return}
+        rendered,shown,said:=view_sizes(file.port)
+        fitted,problem:=view_window(size,window,rendered,shown,said)
+        if problem=="" && fitted==window {return file,0}
+        session_close(folder,file,true,"session start")
+        if problem!="" {fmt.eprintfln("mirai session: the editor %s; it was closed",problem);return {},1}
+        window=fitted
+    }
+    fmt.eprintfln("mirai session: the editor does not render %dx%d at any window it was opened at",size.x,size.y)
+    return {},1
+}
+
+// Opens the editor in the background and waits for its API, under the
+// session.lock of the project.
+@(private="file")
+session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_args:[]string) -> (file:api.Port_File,code:int) {
     _=os.remove(project.path(folder,".mirai",api.PORT_FILE,allocator=context.temp_allocator))
     layers_isolate(root)
     log:=session_log_path(folder)
@@ -499,35 +545,68 @@ session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:
         _=base.remove_all(copy)
         return "",{},problem
     }
-    walker:=os.walker_create(folder)
-    defer os.walker_destroy(&walker)
-    for info in os.walker_walk(&walker) {
-        if info.fullpath=="" {continue}
-        relative,relative_error:=os.get_relative_path(folder,info.fullpath,context.temp_allocator)
-        if relative_error!=nil {problem=fmt.tprintf("%s is not inside %s (%v)",info.fullpath,folder,relative_error);break}
-        relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
-        if session_copy_skips(relative) {
-            if info.type==.Directory {os.walker_skip_dir(&walker)}
-            continue
-        }
-        to:=project.path(copy,relative,allocator=context.temp_allocator)
-        failed:os.Error
-        #partial switch info.type {
-        case .Directory: failed=os.make_directory_all(to)
-        case .Regular:   failed=os.copy_file(to,info.fullpath)
-        }
-        if failed!=nil && failed!=.Exist {problem=fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed);break}
-    }
-    if problem=="" {
-        if path,walk_error:=os.walker_error(&walker);walk_error!=nil {problem=fmt.tprintf("could not read %s (%v)",path,walk_error)}
-    }
-    if problem=="" && !build.build_state_rebase(folder,copy) {problem=fmt.tprintf("could not write the paths of %s as those of the copy in %s",folder,copy)}
-    if problem!="" {
+    if problem=session_mirror(folder,copy);problem!="" {
         workspace.lock_release(&lock)
         _=base.remove_all(copy)
         return "",{},fmt.tprintf("%s; free the disk or close what holds the file, and start again",problem)
     }
     return copy,lock,""
+}
+
+// Brings the project at folder into copy. Into a new copy, one without its
+// project file, it takes what session_copy_skips leaves in, with what the
+// builds of the project left naming the copy. Into one that has it, only the
+// files of the project outside its generated folder that differ in size or
+// time, and it deletes those the project no longer has, so what the copy built
+// against its own engine stays. folder is only read; problem says what failed.
+session_mirror :: proc(folder,copy:string) -> (problem:string) {
+    fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
+    if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
+    // Each relative path of from it takes, with its info; problem says what failed.
+    walk :: proc(from:string,fresh:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {
+        walker:=os.walker_create(from)
+        defer os.walker_destroy(&walker)
+        for info in os.walker_walk(&walker) {
+            if info.fullpath=="" {continue}
+            relative,relative_error:=os.get_relative_path(from,info.fullpath,context.temp_allocator)
+            if relative_error!=nil {return fmt.tprintf("%s is not inside %s (%v)",info.fullpath,from,relative_error)}
+            relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+            first,_,_:=strings.partition(relative,"/")
+            if session_copy_skips(relative) || !fresh && first==project.FOLDER_NAMES[.Generated] {
+                if info.type==.Directory {os.walker_skip_dir(&walker)}
+                continue
+            }
+            if problem=each(relative,info,data);problem!="" {return}
+        }
+        if path,error:=os.walker_error(&walker);error!=nil {return fmt.tprintf("could not read %s (%v)",path,error)}
+        return ""
+    }
+    Mirror :: struct {folder,copy:string,fresh:bool}
+    m:=Mirror{folder,copy,fresh}
+    problem=walk(folder,fresh,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+        m:=(^Mirror)(data)
+        to:=project.path(m.copy,relative,allocator=context.temp_allocator)
+        failed:os.Error
+        #partial switch info.type {
+        case .Directory: failed=os.make_directory_all(to)
+        case .Regular:
+            if there,error:=os.stat(to,context.temp_allocator);!m.fresh && error==nil && there.size==info.size && there.modification_time==info.modification_time {return ""}
+            if failed=os.copy_file(to,info.fullpath);failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
+        }
+        if failed!=nil && failed!=.Exist {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
+        return ""
+    },&m)
+    if problem!="" {return}
+    if fresh {
+        if !build.build_state_rebase(folder,copy) {return fmt.tprintf("could not write the paths of %s as those of the copy in %s",folder,copy)}
+        return ""
+    }
+    return walk(copy,false,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+        m:=(^Mirror)(data)
+        if info.type!=.Regular || os.exists(project.path(m.folder,relative,allocator=context.temp_allocator)) {return ""}
+        if error:=os.remove(info.fullpath);error!=nil {return fmt.tprintf("could not delete %s, which the project no longer has (%v)",info.fullpath,error)}
+        return ""
+    },&m)
 }
 
 // Whether a copy is being made or opened, or an editor of it runs.

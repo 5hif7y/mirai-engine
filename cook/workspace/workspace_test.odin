@@ -681,6 +681,36 @@ an_open_and_idle_session_does_not_block_other_agents_when_memory_fits :: proc(t:
     testing.expectf(t,strings.has_prefix(holder3,"pid 61, "),"now second waits for first, got %q",holder3)
 }
 
+// A drawing call of an editor that is part of a measurement, by its caller
+// (part_of) or by its own MEASURE_ENV, does not wait for the turns that
+// measurement holds, as the head editor of bench compare while the base holds
+// its turn; it waits for the turns of another measurement or of no measurement.
+@(test)
+a_drawing_call_does_not_wait_for_the_turns_of_its_own_measurement :: proc(t:^testing.T) {
+    if measuring() {return}
+    root:=base.test_folder(t,"workspace")
+    if root=="" {return}
+    GB :: i64(1)<<30
+    gpu_card_write(root,{8*GB,true,"card"})
+    Case :: struct {name,holder,part_of,env:string,waits:bool}
+    cases:=[]Case{
+        {"its caller's measurement","pid 81, base"+GPU_MEASUREMENT_TAG+"880001","880001","",false},
+        {"its own measurement","pid 81, base"+GPU_MEASUREMENT_TAG+"880001","","880001",false},
+        {"another measurement","pid 81, base"+GPU_MEASUREMENT_TAG+"880002","","880001",true},
+        {"no measurement","pid 81, the session of a","","880001",true},
+    }
+    defer os.unset_env(MEASURE_ENV)
+    for c in cases {
+        held,taken,_:=try_one(root,c.holder,2*GB)
+        if !testing.expectf(t,taken,"%s: the holder takes its turn",c.name) {continue}
+        if c.env!="" {_=os.set_env(MEASURE_ENV,c.env)} else {_=os.unset_env(MEASURE_ENV)}
+        _,why,_:=gpu_work_try(root,82,c.part_of)
+        _=os.unset_env(MEASURE_ENV)
+        testing.expectf(t,(why==.Gpu)==c.waits,"%s: %v",c.name,why)
+        lock_release(&held)
+    }
+}
+
 // One turn, as gpu_try takes them.
 @(private="file")
 try_one :: proc(root,what:string,charge:i64,person:=false,part_of:="") -> (lock:Lock,taken:bool,waiting:Gpu_Wait) {

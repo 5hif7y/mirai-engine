@@ -464,7 +464,8 @@ an_engine_change_builds_again_where_the_source_is_and_is_reported_by_name_elsewh
 // A root carries the manifests it pins: a copy of it elsewhere with its
 // sources and an empty store refreshes into the same ids, manifests, build
 // keys and blobs; a copy without its sources lists them not built and says so
-// by package. Unpinning removes the manifest's file.
+// by package. Unpinning removes the manifest's file. The copy has another name, which a library
+// folder derived again from it would follow.
 @(test)
 a_copy_of_a_root_with_its_sources_and_an_empty_store_builds_the_same :: proc(t:^testing.T) {
     top:=base.test_folder(t,"library-clone")
@@ -473,6 +474,8 @@ a_copy_of_a_root_with_its_sources_and_an_empty_store_builds_the_same :: proc(t:^
     game:=fmt.tprintf("%s/game",top)
     props:=fmt.tprintf("%s/assets/props",game)
     os.make_directory_all(props)
+    // A second folder of assets makes the name of the root the first one of the library folder.
+    os.make_directory_all(fmt.tprintf("%s/assets/hud",game))
     box:=box_source(props,"box.gltf","Wood","Paint")
     sign:=fmt.tprintf("%s/sign.png",props)
     _=os.write_entire_file(sign,png_bytes(8,8,{200,40,40}))

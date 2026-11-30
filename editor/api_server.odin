@@ -418,7 +418,7 @@ api_settle :: proc(s:^Session,user:rawptr,pending:proc(s:^Session,user:rawptr)->
     if api_state(s)==nil {return !pending(s,user)}
     for _ in 0..<frames {
         if !pending(s,user) {return true}
-        if api_frames(s,1,0)==0 || s.quit {return false}
+        if !api_step_frame(s) || s.quit {return false}
     }
     return !pending(s,user)
 }

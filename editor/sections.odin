@@ -645,7 +645,9 @@ api_section_edit :: proc(s:^Session,call:^api.Call) {
         api.call_failf(call,api.SERVER_ERROR,"%d sections were edited in their world since the scene opened: scene.open it again to edit another",SECTIONS_EDITED)
         return
     }
-    api.call_result(call,Api_Section_Edit_Result).editing=api_entity_id(w,e)
+    // Editing it turns it on in the view: what is written into it next finds it loaded.
+    api_sections_settle(s)
+    api.call_result(call,Api_Section_Edit_Result).editing=api_entity_id(edited_world(s),e)
 }
 
 // ---------------------------------------------------------------- the view

@@ -516,6 +516,96 @@ a_change_looks_only_at_the_sections_it_reaches :: proc(t:^testing.T) {
     testing.expect_value(t,bed.problems.count,0)
 }
 
+// Only streaming reads a far mesh. One another hand read while it waited to
+// be read (a Mesh_Renderer that names it, a load) is not read again: it shows
+// in the frame streaming comes to it, with a problem that names the section.
+@(test)
+a_far_mesh_read_outside_streaming_shows_with_a_problem :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"streaming-far-hand")
+    if folder=="" || !far_meshes_write(t,folder) {return}
+    bed:=far_bed_make(t,folder,false)
+    if bed==nil {return}
+    defer far_bed_destroy(bed)
+    scenes:=FAR_SCENES
+    // Jobs read the far meshes of the first two, and the third waits for one of them to end.
+    for id in 0..<3 {far_bed_apply(bed,{op=.Add,id=id,state=.Unloaded,x=f32(id),more=true})}
+    far_bed_frame(bed)
+    mesh:=asset.far_cache_id(asset.far_key(&bed.assets.registry,scenes[2]))
+    testing.expect(t,bed.far.scenes[2].waiting && host.assets_mesh(&bed.assets,mesh)!=nil && host.assets_loaded(&bed.assets,mesh))
+    far_bed_frame(bed)
+    states,_:=far_bed_state(bed)
+    testing.expect(t,states[2].proxies==1 && states[2].mesh==mesh,"it shows in that frame")
+    testing.expect(t,bed.far.scenes[2].warm==nil,"no job reads what is loaded")
+    testing.expect_value(t,bed.problems.count,1)
+    far_bed_drain(t,bed)
+    states,_=far_bed_state(bed)
+    testing.expect(t,states[0].proxies==1 && states[1].proxies==1 && states[2].proxies==1 && bed.problems.count==1,"told once, and the others show as they are read")
+}
+
+// The stays of a frame (scene.Section_Stays) are loaded sections whose far
+// mesh is to read: never more than the loaded ones, which the streaming
+// distances bound, and fewer as the far meshes are read, FAR_WARMS at a time.
+// scene.scene_sections looks through them for each loaded section: what that
+// costs among ten thousand sections, by how many are loaded and stay.
+@(test)
+the_stays_of_a_frame_are_loaded_sections_and_cost_little :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"streaming-far-stays")
+    if folder=="" || !far_meshes_write(t,folder) {return}
+    {
+        bed:=far_bed_make(t,folder,false)
+        if bed==nil {return}
+        defer far_bed_destroy(bed)
+        for id,at in ([]int{0,1,2,3,4,5,6,0}) {far_bed_apply(bed,{op=.Add,id=id,state=.Active,loaded=at%2==0,x=f32(at),more=true})}
+        far_bed_frame(bed)
+        states,_:=far_bed_state(bed)
+        // The last scene has no far mesh: its section stays for none.
+        for state,at in states {testing.expectf(t,state.stays==(at%2==0 && at!=6),"section %d: stays %v",at,state.stays)}
+        far_bed_drain(t,bed)
+        testing.expect_value(t,len(bed.stays.queue.items),0)
+    }
+    COUNT :: 10000
+    ROUNDS :: 5
+    for loaded in ([]int{0,16,100,1000}) {
+        bed:=far_bed_make(t,folder,false)
+        if bed==nil {return}
+        defer far_bed_destroy(bed)
+        w:=bed.w
+        for at in 0..<COUNT {
+            e:=core.create(&w.entities)
+            id:=base.Asset_Id{0xbe,u64(at+1)}
+            // Loaded and on, or not loaded with its far forms looked for.
+            core.add(&w.references,e,scene.Scene_Reference{scene=id,rule=.Manual,state=at<loaded?.Active:.Unloaded,loaded=at<loaded?id:{},far=at<loaded?{}:id})
+            append(&bed.sections,e)
+        }
+        core.world_settle(bed.world)
+        loads:scene.Section_Loads
+        defer scene.section_loads_free(&loads)
+        requests:scene.Section_Requests
+        loading:scene.Section_Loading
+        best:[2]time.Duration
+        for stay,which in ([]bool{false,true}) {
+            for round in 0..<ROUNDS {
+                if stay {for e in bed.sections[:loaded] {scene.section_stay(&bed.stays,e)}}
+                start:=time.tick_now()
+                scene.scene_sections(bed.world,&bed.app,&w.references,&requests,{},core.read(&w.worlds),core.read(&w.ids),&loads,&loading,{},{},nil,&bed.stays,&bed.problems)
+                took:=time.tick_since(start)
+                if round==0 || took<best[which] {best[which]=took}
+                core.world_settle(bed.world)
+            }
+        }
+        kept:=0
+        for e in bed.sections[:loaded] {
+            reference,_:=core.get(&w.references,e)
+            kept+=int(reference.loaded!={})
+        }
+        testing.expect_value(t,kept,loaded)
+        testing.expect_value(t,bed.problems.count,0)
+        log.infof("scene_sections, %d sections of which %d loaded: %.1f us a frame with no stays, %.1f us with %d",
+            COUNT,loaded,time.duration_microseconds(best[0]),time.duration_microseconds(best[1]),loaded)
+        free_all(context.temp_allocator)
+    }
+}
+
 // The memory ends at each request in turn while the sections are first
 // followed: a section it could not follow shows no far form, with a problem,
 // until it changes, and then it shows as the others.

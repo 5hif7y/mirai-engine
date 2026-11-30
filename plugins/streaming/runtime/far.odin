@@ -64,13 +64,12 @@ Streaming_Far_Shown :: struct {
     owners:core.Entity_Map(core.Entity),   // by proxy: its reference
     staying:core.Entity_Map(bool),         // the loaded references whose far mesh is to read or being read
     first:[dynamic]core.Entity,            // by place in Streaming_Far.scenes: the first reference of the scene
-    dirty:[dynamic]Far_Dirty,              // the references to look at again, while a frame does
+    dirty:[dynamic]i32,                    // the rows of the references to look at again, while a frame does
     views:[dynamic]scene.Section_View,     // scene.Section_Views as it last was
     references,proxies,transforms,parents,renderers:core.Seen,
     changed:u64,  // how far it read Streaming_Far.changed
     queued:u64,   // Streaming_Far.queued when it last looked for far meshes to read
     next:[2]int,  // loaded references, then the others: no row below has a far mesh to read that no job reads
-    pass:u32,
     looked:int,   // references it looked at, ever: a frame in which nothing changed adds none
 }
 
@@ -79,11 +78,7 @@ Far_Section :: struct {
     scene:i32,                // its place in Streaming_Far.scenes; -1: it names none
     before,after:core.Entity, // the references of the same scene around it
     proxy:core.Entity,        // what shows its far mesh
-    pass:u32,                 // the pass that last took it to look at
 }
-
-@(private)
-Far_Dirty :: struct {row:int,entity:core.Entity}
 
 streaming_far_free :: proc(far:^Streaming_Far) {
     for s in far.scenes {scene.load_free(s.warm)}
@@ -119,14 +114,12 @@ far_scene :: proc(far:^Streaming_Far,a:^host.Assets,id:base.Asset_Id) -> (at:int
     if id=={} {return -1,true}
     if known,found:=far.index[id];found {return int(known),true}
     at=len(far.scenes)
-    if reserve(&far.index,at+1)!=nil {return -1,false}
+    // Room to know it by its far mesh too: finding it asks for none.
+    if reserve(&far.index,at+1)!=nil || reserve(&far.meshes,len(far.meshes)+1)!=nil {return -1,false}
     if _,no_room:=append(&far.scenes,Far_Mesh{scene=id});no_room!=nil {return -1,false}
     far.index[id]=i32(at)
-    if far_find(far,a,at) {return at,true}
-    // Not held: a reference that names it again finds it then.
-    delete_key(&far.index,id)
-    pop(&far.scenes)
-    return -1,false
+    far_find(far,a,at)
+    return at,true
 }
 
 // Finds the far mesh of a scene: when it is first named, and again when the
@@ -156,7 +149,7 @@ far_find :: proc(far:^Streaming_Far,a:^host.Assets,at:int) -> (held:bool) {
 far_look :: proc(far:^Streaming_Far,a:^host.Assets,at:int,other:=false) {
     s:=&far.scenes[at]
     other:=other
-    ready:=s.warm==nil && s.mesh!={} && host.assets_loaded(a,s.mesh)
+    ready:=far_mesh(far,a,at)!={}
     reading:=s.mesh!={} && !s.missing && !ready
     waiting:=reading && s.warm==nil
     far.waiting+=int(waiting)-int(s.waiting)
@@ -230,13 +223,18 @@ far_warm :: proc(c:^Far_Pass,moved:bool) {
             if (core.at(c.references,row).loaded!={})!=(pass==0) {continue}
             section:=core.entity_map_get(&shown.sections,core.entity_at(c.references,row))
             if section==nil || section.scene<0 || !far.scenes[section.scene].waiting {continue}
-            free:=-1
-            for read,i in far.reads {if read==0 {free=i}}
-            if free<0 {break}
             s:=&far.scenes[section.scene]
-            job,error:=scene.assets_warm_begin(c.app,{s.mesh})
-            s.warm,s.missing=job,error!=.None
-            if job!=nil {far.reads[free]=int(section.scene)+1}
+            if host.assets_loaded(c.app.assets,s.mesh) {
+                // Only streaming reads a far mesh: what loaded this one told nobody, and its sections showed it late.
+                core.report(c.problems,core.entity_at(c.references,row),"streaming.far","the far mesh of the scene of this section was loaded outside streaming, which shows it from here on; name the scene in a Scene_Reference, not its far mesh in a Mesh_Renderer or a load")
+            } else {
+                free:=-1
+                for read,i in far.reads {if read==0 {free=i}}
+                if free<0 {break}
+                job,error:=scene.assets_warm_begin(c.app,{s.mesh})
+                s.warm,s.missing=job,error!=.None
+                if job!=nil {far.reads[free]=int(section.scene)+1}
+            }
             far_look(far,c.app.assets,int(section.scene))
         }
         shown.next[pass]=row
@@ -315,13 +313,11 @@ far_proxy_drop :: proc(c:^Far_Pass,section:^Far_Section) {
     section.proxy=core.NONE
 }
 
-// Takes a reference to look at again in this frame, once.
+// Takes a reference to look at again in this frame.
 @(private)
 far_mark :: proc(c:^Far_Pass,e:core.Entity) {
-    section:=core.entity_map_get(&c.shown.sections,e)
-    if section==nil || section.pass==c.shown.pass || c.all {return}
-    section.pass=c.shown.pass
-    if _,no_room:=append(&c.shown.dirty,Far_Dirty{core.row_of(c.references,e),e});no_room!=nil {c.all=true}
+    if c.all || core.entity_map_get(&c.shown.sections,e)==nil {return}
+    if _,no_room:=append(&c.shown.dirty,i32(core.row_of(c.references,e)));no_room!=nil {c.all=true}
 }
 
 // Takes to look at again the reference e is, when it has a proxy, or is the proxy of.
@@ -395,7 +391,6 @@ streaming_far :: proc(
     far_settle(far,app.assets,problems)
     came:=core.changes(references,&shown.references)
     shows:=core.changes(proxies,&shown.proxies)
-    shown.pass+=1
     clear(&shown.dirty)
     if came.all || shows.all {
         // The rows are others: what it kept is of none of them.
@@ -451,8 +446,8 @@ streaming_far :: proc(
     if c.all {
         for row in 0..<core.count(references) {far_section_look(&c,core.entity_at(references,row))}
     } else {
-        slice.sort_by(shown.dirty[:],proc(a,b:Far_Dirty) -> bool {return a.row<b.row})
-        for d in shown.dirty {far_section_look(&c,d.entity)}
+        slice.sort(shown.dirty[:])
+        for row,i in shown.dirty {if i==0 || row!=shown.dirty[i-1] {far_section_look(&c,core.entity_at(references,int(row)))}}
     }
     for e in shown.staying.entities {scene.section_stay(stays,e)}
 }

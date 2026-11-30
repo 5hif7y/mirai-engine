@@ -567,3 +567,16 @@ api_sections_settle :: proc(s:^Session) {
     }
     api_settle(s,&settle,loading)
 }
+
+// The same for the document that just opened: what streaming wants of its
+// Spatial sections is decided in a frame, and until then each says Active.
+api_streamed_settle :: proc(s:^Session) {
+    references:=core.world_table_of(edited_world(s),scene.Scene_Reference)
+    if references==nil {return}
+    for row in 0..<core.count(references) {
+        if core.at(references,row).rule==.Spatial {
+            api_sections_settle(s)
+            return
+        }
+    }
+}

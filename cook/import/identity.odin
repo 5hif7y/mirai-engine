@@ -68,6 +68,9 @@ writer_source :: proc(w:^Writer,path,folder:string) -> bool {
     w.previous_manifest=manifest
     w.stored=found
     w.package_id=previous.id if found else writer_id(w)
+    // The library folder is part of the manifest and, as the ids, decided at the first ingest:
+    // derived again, it would follow the name of whichever project imports the package.
+    if found {w.catalog_path=previous.catalog_path}
     w.taken=make([]bool,len(previous.assets),context.temp_allocator)
     if documents:=w.options.documents;documents!="" {
         w.folder=documents if folder=="" else fmt.tprintf("%s/%s",documents,folder)

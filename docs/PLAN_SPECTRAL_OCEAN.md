@@ -121,6 +121,12 @@ Donelan et al. 1985; [Ba] Banner 1990.
   fetch, spread as the others (`a_pierson_moskowitz_sea_holds_its_energy`: m0 = alpha g^2 /
   (4 beta w_0^4)). The wind of the world is that of 10 m, as [H]'s. The Gerstner sea of the wind
   takes the same constants.
+- **Donelan** ([D] §5.3-5.4): E(w) = alpha g^2 w^-4 w_p^-1 exp(-(w_p / w)^4) gamma^Gamma (5.1), the
+  w^-4 rear face of their lake; of U / c_p = 11.6 x~^-0.23 (5.5): alpha = 0.006 (U / c_p)^0.55
+  (5.2), gamma = 1.7 under 1 and 1.7 + 6.0 lg(U / c_p) over (5.3), sigma = 0.08 [1 + 4 / (U /
+  c_p)^3] (5.4), c_p = g / w_p. Held to 0.83 < U / c_p < 5, their fits; 0.83 is their sea fully
+  developed (x~ = 9.6e4). `a_donelan_sea_holds_the_variance_of_its_paper`: the modes hold m0 of 5.1,
+  which is their 5.7, 0.00274 (U / c_p)^-3.3 U^4 / g^2, within 5.1 % (they claim 4 %).
 - **Two seas.** `Fluid_Spectrum.distant` adds a second JONSWAP of its own wind and fetch, by its
   share of A, as the repo draws two spectra a cascade (FC 155-161); the energies add
   (`a_distant_sea_adds_its_energy`), as [Ho] adds two initial states (6.1).

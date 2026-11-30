@@ -140,6 +140,8 @@ places, `p` = 2, `l` = 0.02 m):
   of the peak in that depth (Bouws et al. 1987). A fetch past the fully developed sea (about 190 km
   at 10 m/s) raises that one, as Hasselmann et al. 1973 found no data past it; `extrapolate` takes
   the laws on (to compare). `Pierson_Moskowitz` is the fully developed sea itself, of no fetch.
+  `Donelan` is the w^-4 sea of Donelan et al. 1985, whose alpha, gamma and sigma follow U / c_p of
+  the fetch.
 - **A swell from far away: `distant_share` > 0.** A second JONSWAP sea of its own wind
   (`distant_speed`, `distant_yaw`) and `distant_fetch` adds its energy, by its share of the
   amplitude, as Horvath 2015 adds two seas.

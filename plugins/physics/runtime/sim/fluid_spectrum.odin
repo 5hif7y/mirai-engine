@@ -59,6 +59,7 @@ Wave_Spectrum :: enum u32 {
     TMA,      // JONSWAP in water of a depth: times phi_K of [B] 7, the depth of Fluid_Spectrum
     TMA_1987, // TMA whose alpha is of the peak wavenumber in the depth, kappa = k_m U^2 / g (Bouws et al. 1987)
     Pierson_Moskowitz, // the sea fully developed under its wind, of no fetch (SPECTRUM_PM_ALPHA), spread so too
+    Donelan,  // Donelan et al. 1985 eq. 5.1-5.5: an w^-4 rear face, alpha, gamma and sigma of U / c_p, of a fetch
 }
 
 // D(theta) of a frequency spectrum of the wind (JONSWAP, TMA): how its energy spreads about the wind, of
@@ -142,12 +143,18 @@ spectrum_valid :: proc "contextless" (s:Fluid_Spectrum) -> bool {
         // [H] 2.4.7: the energy of a sea of a wind U over a fetch F, 1.6e-7 x~ U^4 / g^2; of Pierson-Moskowitz
         // alpha g^2 / (4 beta w_0^4).
         energy :: proc "contextless" (s:Fluid_Spectrum,wind:[2]f32,fetch:f32) -> f64 {
+            s:=s
             speed:=cmath.sqrt(f64(wind.x)*f64(wind.x)+f64(wind.y)*f64(wind.y))
             g:=f64(SPECTRUM_GRAVITY)
             if !(speed>0) {return 0}
             if s.kind==.Pierson_Moskowitz {
                 w0:=g/(SPECTRUM_PM_HEIGHT*speed)
                 return SPECTRUM_PM_ALPHA*g*g/(4*SPECTRUM_PM_BETA*w0*w0*w0*w0)
+            }
+            if s.kind==.Donelan {
+                // Donelan et al. 1985 eq. 5.7: e g^2 / U^4 = 0.00274 (U / c_p)^-3.3.
+                driven:=spectrum_donelan_driven(&s,speed,f64(fetch))
+                return 0.00274*cmath.pow(driven,-3.3)*speed*speed*speed*speed/(g*g)
             }
             x:=g*f64(fetch)/(speed*speed)
             if !s.extrapolate {x=min(x,spectrum_developed())}
@@ -346,6 +353,16 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
         w0:=g/(SPECTRUM_PM_HEIGHT*u)
         peak=cmath.pow(0.8*SPECTRUM_PM_BETA,0.25)*w0
         e=SPECTRUM_PM_ALPHA*g*g*cmath.pow(omega,-5)*cmath.exp(-SPECTRUM_PM_BETA*cmath.pow(w0/omega,4))
+    } else if s.kind==.Donelan {
+        // Donelan et al. 1985 eq. 5.1 with 5.2-5.4 of U / c_p of the fetch (5.5); c_p = g / w_p (deep water, as
+        // their lake). The wind is taken along the waves at the peak (U cos theta = U).
+        driven:=spectrum_donelan_driven(s,u,f64(fetch_m))
+        peak=driven*g/u
+        alpha:=0.006*cmath.pow(driven,0.55)                     // 5.2
+        gamma:=driven<1?1.7:1.7+6.0*cmath.log10(driven)          // 5.3
+        width:=0.08*(1+4/(driven*driven*driven))                // 5.4
+        shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
+        e=alpha*g*g*cmath.pow(omega,-4)/peak*cmath.exp(-cmath.pow(peak/omega,4))*cmath.pow(gamma,shape)
     } else {
         fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
         if !s.extrapolate {fetch=min(fetch,spectrum_developed())}
@@ -378,6 +395,13 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])
     return f32(0.5*f*step*step)
+}
+
+// U / c_p of a sea of Donelan et al. 1985 of a wind of `speed` m/s over `fetch` m: 11.6 x~^-0.23 (eq. 5.5), held to
+// 0.83 to 5, the range of their fits (5.2-5.4), unless the spectrum extrapolates. 0.83 is their sea fully developed.
+spectrum_donelan_driven :: proc "contextless" (s:^Fluid_Spectrum,speed,fetch:f64) -> f64 {
+    driven:=11.6*cmath.pow(f64(SPECTRUM_GRAVITY)*fetch/(speed*speed),-0.23)
+    return s.extrapolate?driven:clamp(driven,0.83,5)
 }
 
 // x~ = g F / U^2 of [H] where the peak of its fetch law ([H] 2.4.3) comes to that of the sea fully developed of
@@ -538,7 +562,7 @@ Spectrum_Grid :: struct {
     lock:sync.Mutex, // held while a query takes the fields to its time
     modes:[]Spectrum_Mode, // SPECTRUM_CASCADES * SPECTRUM_CPU^2, row by row
     fields:[]f32,          // SPECTRUM_CASCADES * 4 grids * SPECTRUM_CPU^2 complex
-    column:[]f32,          // SPECTRUM_COLUMNS columns of SPECTRUM_CPU complex
+    column:[]f32,          // of each cascade, SPECTRUM_COLUMNS columns of SPECTRUM_CPU complex: cascades run in parallel
     fft:math.Fft_Complex,
 }
 
@@ -559,7 +583,7 @@ spectrum_grid_make :: proc(g:^Spectrum_Grid,allocator:mem.Allocator) -> bool {
     defer if failed!=nil {spectrum_grid_free(g,allocator)}
     if g.modes,failed=make([]Spectrum_Mode,SPECTRUM_CASCADES*SPECTRUM_GRID,allocator);failed!=nil {return false}
     if g.fields,failed=make([]f32,SPECTRUM_CASCADES*4*SPECTRUM_GRID*2,allocator);failed!=nil {return false}
-    if g.column,failed=make([]f32,2*SPECTRUM_CPU*SPECTRUM_COLUMNS,allocator);failed!=nil {return false}
+    if g.column,failed=make([]f32,SPECTRUM_CASCADES*2*SPECTRUM_CPU*SPECTRUM_COLUMNS,allocator);failed!=nil {return false}
     if failed=math.fft_complex_init(&g.fft,SPECTRUM_CPU,allocator);failed!=nil {return false}
     return true
 }
@@ -618,11 +642,32 @@ spectrum_packed :: #force_inline proc "contextless" (mode:Spectrum_Mode,turn:f64
 // The fields of the grid at a time: the spectra of its modes, then an inverse transform of each by rows and
 // by columns. Unscaled: h(x) is the sum of [T] 36.
 @(private)
-spectrum_grid_evaluate :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum,time:f64) #no_bounds_check {
+spectrum_grid_evaluate :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum,time:f64) {
+    for c in 0..<SPECTRUM_CASCADES {spectrum_grid_cascade(g,s,time,c)}
+    intrinsics.atomic_store_explicit(cast(^u64)&g.time,transmute(u64)time,.Release)
+}
+
+// spectrum_grid_evaluate with the cascades in parallel through the jobs of the world: each has its own fields
+// and columns, and the plan of the FFT is only read.
+@(private)
+spectrum_grid_evaluate_parallel :: proc(w:^World,g:^Spectrum_Grid,s:^Fluid_Spectrum,time:f64) {
+    Job :: struct {g:^Spectrum_Grid,s:^Fluid_Spectrum,time:f64}
+    job:=Job{g,s,time}
+    world_parallel(w,SPECTRUM_CASCADES,1,&job,proc(data:rawptr,first,last,worker:int) {
+        job:=cast(^Job)data
+        for c in first..<last {spectrum_grid_cascade(job.g,job.s,job.time,c)}
+    })
+    intrinsics.atomic_store_explicit(cast(^u64)&g.time,transmute(u64)time,.Release)
+}
+
+// The fields of one cascade at a time (spectrum_grid_evaluate).
+@(private)
+spectrum_grid_cascade :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum,time:f64,c:int) #no_bounds_check {
     turn:=time/f64(s.repeat)
     turn-=cmath.floor(turn)
     N::SPECTRUM_CPU
-    for c in 0..<SPECTRUM_CASCADES {
+    column:=g.column[c*2*N*SPECTRUM_COLUMNS:][:2*N*SPECTRUM_COLUMNS]
+    {
         grids:=g.fields[c*4*SPECTRUM_GRID*2:][:4*SPECTRUM_GRID*2]
         for index in 0..<SPECTRUM_GRID {
             n,m:=spectrum_index(index%N,N),spectrum_index(index/N,N)
@@ -639,20 +684,19 @@ spectrum_grid_evaluate :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum
                 if abs(spectrum_index(first,N))>=SPECTRUM_CPU_MODES && abs(spectrum_index(first+SPECTRUM_COLUMNS-1,N))>=SPECTRUM_CPU_MODES {continue}
                 for row in 0..<N {
                     for b in 0..<SPECTRUM_COLUMNS {
-                        g.column[(b*N+row)*2],g.column[(b*N+row)*2+1]=grid[(row*N+first+b)*2],grid[(row*N+first+b)*2+1]
+                        column[(b*N+row)*2],column[(b*N+row)*2+1]=grid[(row*N+first+b)*2],grid[(row*N+first+b)*2+1]
                     }
                 }
-                for b in 0..<SPECTRUM_COLUMNS {math.fft_complex(&g.fft,g.column[b*N*2:][:N*2],1)}
+                for b in 0..<SPECTRUM_COLUMNS {math.fft_complex(&g.fft,column[b*N*2:][:N*2],1)}
                 for row in 0..<N {
                     for b in 0..<SPECTRUM_COLUMNS {
-                        grid[(row*N+first+b)*2],grid[(row*N+first+b)*2+1]=g.column[(b*N+row)*2],g.column[(b*N+row)*2+1]
+                        grid[(row*N+first+b)*2],grid[(row*N+first+b)*2+1]=column[(b*N+row)*2],column[(b*N+row)*2+1]
                     }
                 }
             }
             for row in 0..<N {math.fft_complex(&g.fft,grid[row*N*2:][:N*2],1)}
         }
     }
-    intrinsics.atomic_store_explicit(cast(^u64)&g.time,transmute(u64)time,.Release)
 }
 
 // Takes the fields of a grid to a time unless they are there. What asks the surface does (fluid_spot), so
@@ -698,7 +742,7 @@ fluid_spectra_refresh :: proc(w:^World) {
             g.key=key
             g.time=cmath.nan_f64()
         }
-        if g.time!=w.time && spectrum_wanted(w,&f) {spectrum_grid_evaluate(g,&f.waves.spectrum,w.time)}
+        if g.time!=w.time && spectrum_wanted(w,&f) {spectrum_grid_evaluate_parallel(w,g,&f.waves.spectrum,w.time)}
     }
 }
 

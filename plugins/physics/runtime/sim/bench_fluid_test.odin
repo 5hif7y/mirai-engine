@@ -58,10 +58,10 @@ bench_fluids :: proc(t:^testing.T) {
 // 16 boxes bobbing in a sea of the waves given, on one thread: what a step takes, and what the step of the
 // ripples' grid alone takes (fluid_ripples.odin).
 @(private="file")
-bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int) -> (step,ripples:Bench_Result) {
+bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil) -> (step,ripples:Bench_Result) {
     w:=new(World)
     defer free(w)
-    if !test_world_threaded(w,nil,1024,8192,16) {return}
+    if !test_world_threaded(w,pool,1024,8192,16) {return}
     defer world_destroy(w)
     w.desc.sleep_disabled=true
     fluid_create(w,{shape=.Plane,density=1000,waves=waves})
@@ -132,6 +132,14 @@ bench_waves :: proc(t:^testing.T) {
             step,alone:=bench_waves_run(waves,120,BENCH_STEPS)
             fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
         }
+    }
+    // On 4 threads: the cascades of a Fourier sea take their fields in parallel.
+    pool:Test_Pool
+    test_pool_init(&pool,4)
+    defer test_pool_destroy(&pool)
+    for surface in surfaces {
+        step,_:=bench_waves_run(surface.waves,120,BENCH_STEPS,&pool)
+        fmt.printfln("BENCH waves 4 threads | %s | step median %.3f ms | best %.3f",surface.name,step.median,step.best)
     }
 }
 

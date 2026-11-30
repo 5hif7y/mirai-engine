@@ -385,11 +385,12 @@ joint_valid :: proc(w:^World,h:Joint_Handle) -> bool {
     return joint!=nil
 }
 
-// Runs a stage over [0,count) through the job interface of the world, or inline when it is small.
+// Runs a stage over [0,count) through the job interface of the world, or inline when it is small or when no job
+// system is linked (parallel_user is set only while a step runs: a fluid made or a world restored between steps).
 @(private)
 world_parallel :: proc(w:^World,count,grain:int,data:rawptr,body:proc(data:rawptr,first,last,worker:int)) {
     if count<=0 {return}
-    if w.desc.parallel_for==nil || w.desc.worker_count<=1 || count<=grain {
+    if w.desc.parallel_for==nil || w.desc.parallel_user==nil || w.desc.worker_count<=1 || count<=grain {
         body(data,0,count,0)
         return
     }

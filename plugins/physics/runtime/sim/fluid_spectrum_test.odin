@@ -708,3 +708,35 @@ the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
     closed.swell=1
     testing.expect(t,!spectrum_swell_integrated(&closed),"a cos-2s alone adds its powers: no integral")
 }
+
+// The sea of Donelan et al. 1985: its modes hold m0 of their eq. 5.1 within 5 % (the step of the grid), and that m0
+// is their eq. 5.7, 0.00274 (U / c_p)^-3.3 U^4 / g^2, within the 4 % they fitted sigma (5.4) to (5.1 % at U / c_p
+// = 1.4, as written); U / c_p is 11.6 x~^-0.23 (5.5), held to 0.83 (fully developed) past their fetches.
+@(test)
+a_donelan_sea_holds_the_variance_of_its_paper :: proc(t:^testing.T) {
+    g:=f64(SPECTRUM_GRAVITY)
+    for fetch in ([?]f32{2e4,1e5,3e5}) {
+        s:=wind_sea(.Donelan,.Cos2)
+        s.wind,s.fetch={10,0},fetch
+        testing.expect(t,spectrum_valid(s))
+        driven:=11.6*cmath.pow(g*f64(fetch)/100,-0.23)
+        peak:=driven*g/10
+        alpha,gamma,width:=0.006*cmath.pow(driven,0.55),driven<1?1.7:1.7+6.0*cmath.log10(driven),0.08*(1+4/(driven*driven*driven))
+        m0:f64
+        step:=peak/4000
+        for i in 1..<200000 {
+            w:=f64(i)*step
+            r:=cmath.exp(-(w-peak)*(w-peak)/(2*width*width*peak*peak))
+            m0+=alpha*g*g*cmath.pow(w,-4)/peak*cmath.exp(-cmath.pow(peak/w,4))*cmath.pow(gamma,r)*step
+        }
+        paper:=0.00274*cmath.pow(driven,-3.3)*10000/(g*g)
+        sigma:=f64(spectrum_measure(&s))
+        testing.expectf(t,abs(sigma*sigma/m0-1)<0.05,"fetch %v m (U / c_p %v): the modes hold %v m^2, eq. 5.1 %v",fetch,driven,sigma*sigma,m0)
+        testing.expectf(t,abs(m0/paper-1)<0.055,"fetch %v m: eq. 5.1 holds %v m^2, eq. 5.7 %v",fetch,m0,paper)
+    }
+    far:=wind_sea(.Donelan,.Cos2)
+    far.wind,far.fetch={10,0},1e7
+    testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1e7)-0.83)<1e-12,"held fully developed")
+    far.extrapolate=true
+    testing.expect(t,spectrum_donelan_driven(&far,10,1e7)<0.83,"extrapolated past it")
+}

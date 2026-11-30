@@ -26,7 +26,7 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Render resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,

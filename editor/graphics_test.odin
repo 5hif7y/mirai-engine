@@ -16,9 +16,9 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     if !testing.expect_value(t,len(rows),14) {return}
     Case :: struct {label:string, change:proc(g:^erender.Graphics_Settings), choice:string, rate:bool}
     cases:=[?]Case{
-        {"Render resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native",false},
-        {"Render resolution",proc(g:^erender.Graphics_Settings) {g.resolution=1440},"1440",false},
-        {"Render resolution",proc(g:^erender.Graphics_Settings) {g.resolution=600},"",false},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native",false},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=1440},"1440",false},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=600},"",false},
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='o',1='f',2='f'}},"Off",false},
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='x'}},"TAA",false},
         {"Light samples",proc(g:^erender.Graphics_Settings) {g.light_samples=31},"31",false},

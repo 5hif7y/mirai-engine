@@ -85,13 +85,16 @@ Glass fragment_glass(Fragment f, float3 position) {
 // emission. A surface that shows less than `faint` of what is around does not
 // read the probes for its specular lobes; their share comes in between that
 // and twice as much, so no edge shows where the reflectance of a pane crosses it.
-float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
+// front: a surface is lit on its front alone, as one that does not transmit is. A pass that knows no surface
+// of its glass transmits (glass_light.comp, MIRAI_GLASS_LIGHT_FRONT) compiles without the back: the same light,
+// in fewer registers.
+float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
     float bias = view_bias(eye_distance(g.position));
     float3 color = float3(0.0);
-    uint sides = shading_transmits(s) ? 2u : 1u;
+    uint sides = shading_transmits(s) && !front ? 2u : 1u;
     // One direct_lighting call site in the loop so Slang does not inline it twice.
     [loop]
     for (uint side = 0u; side < sides; side++) {

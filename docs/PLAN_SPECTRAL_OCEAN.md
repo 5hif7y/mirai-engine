@@ -516,6 +516,12 @@ Findings:
 
   The exact operator is the cheaper and the one that keeps eq. 31: no tradeoff, so it is the
   default; `Appendix` stays to compare with the paper.
+- Over a sea, `glass light` (the light of each pixel of the glass layer, render `glass_light.comp`)
+  took 26 of 48 ms. Not the light of the back of the water, which it never has (no diffuse
+  transmission), but the registers of the code for it: a back lit at run time alone changed
+  nothing. The pass compiles without the back (constant `front`) while no glass in sight may
+  transmit diffusely (`Translucent.transmits`, of the layers of its material and program): 11 ms,
+  the frame 34 ms, the image the same (`mirai render check`: raft views -30 %, main_vitral -32 %).
 - The light under the water crosses the ripples: their slope at the crossing tilts the normal of
   the sun's Fresnel, and their second derivatives focus it, 1 / det(I - (1 - 1/n) d H), capped at
   6, times the pattern (`light_unrippled` to compare). A capture shows their rings on the floor.

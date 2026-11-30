@@ -470,7 +470,12 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "glass")
 	params := glass_params(p)
 	pipeline := pipeline_of(r, .Glass)^
-	light := pipeline_of(r, .Glass_Light)^
+	// While no glass in sight may transmit diffusely, its light is that of the front alone, of fewer registers;
+	// the plain pipeline while that one is made.
+	transmits := false
+	for entry in p.translucent {transmits ||= entry.glass && entry.transmits}
+	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
+	light := pipeline_of(r, .Glass_Light, front, front)^
 	maps := p.frame.sun_maps.z != 0
 	for k := layers - 1; k >= 0; k -= 1 {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}

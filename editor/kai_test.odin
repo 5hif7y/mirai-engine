@@ -246,11 +246,11 @@ kai_paths :: proc(w:^vcs.Workspace,revision:vcs.Revision) -> string {
 }
 
 // kai.split closes a change with the files named and leaves the rest in the
-// working copy; New change does the same with the files checked in CHANGES,
-// kept by path while the list changes under them, and with every file checked
-// starts a new change as before.
+// working copy; Commit does the same with the files checked in CHANGES, kept
+// by path while the list changes under them, and with every file checked
+// closes the whole working change; in no org it says the commit stays here.
 @(test)
-editor_kai_new_change_takes_only_the_checked_files :: proc(t:^testing.T) {
+editor_kai_commit_takes_only_the_checked_files :: proc(t:^testing.T) {
     k:=new(Kai_Fixture);defer free(k)
     if !kai_fixture_init(t,k,"kai-editor-split") {return}
     defer kai_fixture_destroy(k)
@@ -288,25 +288,28 @@ editor_kai_new_change_takes_only_the_checked_files :: proc(t:^testing.T) {
     d:=fmt.tprintf("%s/d.txt",k.root)
     testing.expect(t,os.write_entire_file(d,transmute([]u8)string("disk"))==nil)
     kai_touched(s,d)
-    testing.expect_value(t,kai_new_checked(s,"b and new"),"")
+    said,ok:=kai_commit_checked(s,"b and new")
+    testing.expectf(t,ok && strings.contains(said,"on this machine: the project is in no org yet"),"%s",said)
     working=vcs.repo_working(&w.repo)
     c,_=vcs.change_get(w.repo.s,working,context.temp_allocator)
     closed,_=vcs.change_get(w.repo.s,c.parents[0],context.temp_allocator)
     testing.expect_value(t,closed.description,"b and new")
     testing.expect_value(t,kai_paths(w,c.parents[0]),"0.txt b.txt d.txt")
     testing.expect_value(t,kai_paths(w,working),"c.txt")
-    testing.expect(t,kai_checked(st,"c.txt"),"after New change every file is checked again")
+    testing.expect(t,kai_checked(st,"c.txt"),"after Commit every file is checked again")
 
     // Every file checked: the text typed names the change that closes, the new
     // one is empty and has none, and one undo takes both back.
-    testing.expect_value(t,kai_new_checked(s,"c alone"),"")
+    said,ok=kai_commit_checked(s,"c alone")
+    testing.expectf(t,ok,"%s",said)
     after:=vcs.repo_working(&w.repo)
     c,_=vcs.change_get(w.repo.s,after,context.temp_allocator)
     closed,_=vcs.change_get(w.repo.s,c.parents[0],context.temp_allocator)
     testing.expect(t,c.description=="" && closed.description=="c alone","the description goes to the change that closes")
     testing.expect(t,kai_paths(w,after)=="" && kai_paths(w,c.parents[0])=="c.txt")
     // A change with no file and no description, and none typed: nothing closes.
-    testing.expect(t,strings.contains(kai_new_checked(s,""),"empty"))
+    said,ok=kai_commit_checked(s,"")
+    testing.expectf(t,!ok && strings.contains(said,"empty"),"%s",said)
     testing.expect(t,vcs.repo_working(&w.repo)==after,"no change is stacked on an empty one")
     _,refused:=kai_undo(s)
     testing.expect_value(t,refused,"")
@@ -315,7 +318,8 @@ editor_kai_new_change_takes_only_the_checked_files :: proc(t:^testing.T) {
     // None checked: refused.
     kai_write(t,s,fmt.tprintf("%s/e.txt",k.root),transmute([]u8)string("e"))
     kai_checks_reset(st,true)
-    testing.expect(t,strings.contains(kai_new_checked(s,""),"No file is checked"))
+    said,ok=kai_commit_checked(s,"")
+    testing.expect(t,!ok && strings.contains(said,"No file is checked"))
 }
 
 // Both editors' polls, a step of their runners' threads apart: false once

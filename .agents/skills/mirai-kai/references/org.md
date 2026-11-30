@@ -72,16 +72,50 @@ Who a machine is, what an org records and how a machine joins one (`kai/team.odi
   (`repo_refs_accept`).
 - They live under `kai-repo-<org hex>` refs, one per repository. A workspace's own bookmarks stay
   in its operations; a shared one is not an operation and moves for the whole org.
-- `cook/kai`'s `publish` closes the working change when it changed a file or has a description and
-  moves the bookmark (main by default) to what it closed, or to the working copy's parent when
-  there was nothing to close; `bookmark_move` moves one to a given change (`mirai kai bookmarks
-  move`). A publish to a public repository lists the paths named like secrets (`secret_paths`) so
-  the person removes them and publishes again.
+- A publish to a public repository lists the paths named like secrets (`secret_paths`) so the
+  person removes them and publishes again ([commit and publish](#commit-and-publish)).
 - `project_join` makes a workspace's repository a repository of an org in one version of its
   record, so no reader ever sees a repository without its public setting.
 - `project_clone` makes a folder (empty, not there yet, or one a pull of the same repository left)
   a workspace of an org's repository at once; `clone_checkout` writes main's files the first time
   every object of it is here and says `Missing` until then.
+
+## Commit and publish
+
+The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one meaning.
+
+- **Commit** (`cook/kai` `commit`; `mirai kai commit [-m text] [path...]`, `kai.commit`, the tab's
+  Commit) closes the working change, or only the files given (a split, the rest staying in the new
+  working change), and shares it: `commit_share` signs this device's newest commit of the
+  repository as a `Repo_Refs` record of its own with one bookmark `commit` (`vcs.commit_share`,
+  under `kai-commit-<org hex>/<repo hex><key hex>`). Main does not move. The agent tells it with a
+  `Commit` head ([wire](sync.md#the-wire)) to the org's connected machines at once and to the others
+  when they connect; a peer takes it (`commit_accept`) only when its signer writes the org now,
+  the head is told by that device's key, it holds one bookmark `commit` and it is newer than the one
+  held of that device. The machines that keep the repository pull it whole, and
+  `repo_bookmarks` lists it after the shared bookmarks as `person@device` (`Shared_Bookmark.by`),
+  which `revision_resolve` takes, so another machine starts a change on it. A reader's commit and
+  one of a project in no org stay on the machine, and the text says so (`commit_text`): committed
+  and shared with N machines, or waiting for one.
+- One record per device, which only that device signs, is why two machines that commit at once
+  never race, as they would over one shared record; the shared bookmarks stay one record that the
+  publish moves.
+- **Publish** (`cook/kai` `publish`; `mirai kai publish`, `kai.publish`, Publish to main and the
+  Launcher's Publish) runs `publish_prepare` (commits the working change when it changed a file or
+  has a description, or takes its parent when there is nothing to close; refuses a change in
+  conflict; shares the builds its packages pin) and `publish_move`, which moves the bookmark
+  through the agent (`vcs.agent_publish`, `kai/publish.odin`). In an org with nodes it signs the
+  next `Repo_Refs` without moving the ref here, tells every node and waits until each tells the
+  record back, which a node does only once all it names is here (`peer_refs_whole`): only then
+  does main move here. A node not connected within `PUBLISH_WAIT`, a connection that ends, a node
+  that takes nothing for `PUBLISH_QUIET` and another machine's publish meanwhile fail it with what
+  to do, and main stays where it was, as after a push that fails. In an org with no node it moves
+  main, and the org's machines take it from this one. `publish_text` says what went up and where.
+- `mirai kai publish` and `mirai kai bookmarks move` start an agent for their run when none is
+  given (`publish_move` with a nil agent); in an org with no node it waits up to `PEERS_WAIT` for a
+  member and gives it what it asks before it stops. The editor uses its own agent and uploads on a
+  thread of it (`Kai_Task_Kind.Publish`), so frames go on; `kai.publish` then says `waiting` and
+  `kai.peers` gives how the last publish went.
 
 ## Invites
 

@@ -145,7 +145,8 @@ kai_publish_build :: proc(s:^Session) {
     }
 }
 
-// The shared bookmarks in BOOKMARKS: a click starts a change on one.
+// The shared bookmarks in BOOKMARKS, then the newest commit of each other
+// machine of the org: a click starts a change on one.
 @(private)
 kai_shared_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
@@ -158,7 +159,7 @@ kai_shared_build :: proc(s:^Session) {
         on:=ai_pointer_on(ctx,row)
         if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
-            kai_row_names(ctx,b.name,b.here?"shared":"on its way",ui.tone(ctx,"text"))
+            kai_row_names(ctx,b.name,!b.here?"on its way":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
         }
         if it.clicked && b.here {kai_ask(s,"kai.new",`{{"parents":[%s]}}`,kai_quote(b.name))}
         ui.id_pop(ctx)

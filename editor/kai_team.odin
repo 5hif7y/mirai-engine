@@ -117,10 +117,10 @@ Kai_Fields :: struct {
 }
 
 // What the agent does on a thread of its own, so the frames go on: a join,
-// which reaches another machine and waits for its record, a web sign-in, or
-// attaching an org to a central server. Its texts are copies, the password
-// zeroed once it ends.
-Kai_Task_Kind :: enum u8 {Join,Web_Login,Attach}
+// which reaches another machine and waits for its record, a web sign-in,
+// attaching an org to a central server, or a publish that uploads to the
+// org's nodes. Its texts are copies, the password zeroed once it ends.
+Kai_Task_Kind :: enum u8 {Join,Web_Login,Attach,Publish}
 
 Kai_Task_State :: enum u8 {
     Idle,
@@ -136,15 +136,19 @@ Kai_Task :: struct {
     thread:^thread.Thread,
     silent:bool,                  // auto-attach: do not toast if offline
     agent:^vcs.Agent,
-    text:[1024]u8,                // the invite, or the server's host:port
+    text:[1024]u8,                // the invite, the server's host:port, or the bookmark a publish moves
     text_length:int,
-    name:[vcs.NAME_MAX]u8,        // the web sign-in's
+    name:[vcs.NAME_MAX]u8,        // the web sign-in's, or the change a publish moves the bookmark to
     name_length:int,
     password:[256]u8,
     password_length:int,
-    org:vcs.Org_Id,               // the join's or attach's
+    org:vcs.Org_Id,               // the join's, attach's or publish's
+    repo:vcs.Repo_Id,             // the publish's
+    target:vcs.Revision,          // the publish's
     why:[KAI_TEXT]u8,             // its own failure, which its thread writes before Ended
     why_length:int,
+    said:[KAI_TEXT]u8,            // what a publish did, which its thread writes before Ended
+    said_length:int,
 }
 
 // Whether a task's thread runs or ended unseen: another of its kind waits.
@@ -323,6 +327,10 @@ kai_team_poll :: proc(s:^Session) {
             } else if !x.silent {
                 notify(s,fmt.tprintf("Kai: %s",why))
             }
+        case .Publish:
+            kai_team_wrote(s)
+            if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
+            notify(s,x.state==.Done?string(x.said[:x.said_length]):fmt.tprintf("Kai: %s",why))
         }
     }
     if t.status!=.Running {return}
@@ -349,7 +357,7 @@ kai_team_poll :: proc(s:^Session) {
 }
 
 // Starts a task of the agent: "" or why it does not.
-kai_task_start :: proc(s:^Session,kind:Kai_Task_Kind,text:string,name:string="",password:string="",org:vcs.Org_Id={},silent:=false) -> string {
+kai_task_start :: proc(s:^Session,kind:Kai_Task_Kind,text:string,name:string="",password:string="",org:vcs.Org_Id={},silent:=false,repo:vcs.Repo_Id={},target:vcs.Revision={}) -> string {
     t:=s.kai.team
     x:=&t.tasks[kind]
     if kai_task_busy(x) {
@@ -357,12 +365,13 @@ kai_task_start :: proc(s:^Session,kind:Kai_Task_Kind,text:string,name:string="",
         case .Join: return "A join runs: wait for it"
         case .Web_Login: return "A web sign-in runs: wait for it"
         case .Attach: return "Syncing an org to the server already: wait for it"
+        case .Publish: return "A publish uploads to the org's server: wait for it"
         }
     }
     if len(text)>len(x.text) || len(name)>len(x.name) || len(password)>len(x.password) {return "That is longer than Kai takes"}
     if message:=kai_agent_start(s);message!="" {return message}
     kai_task_end(x)
-    x^={kind=kind,state=.Running,silent=silent,agent=&t.agent,org=org}
+    x^={kind=kind,state=.Running,silent=silent,agent=&t.agent,org=org,repo=repo,target=target}
     x.text_length=copy(x.text[:],text)
     x.name_length=copy(x.name[:],name)
     x.password_length=copy(x.password[:],password)
@@ -376,6 +385,12 @@ kai_task_start :: proc(s:^Session,kind:Kai_Task_Kind,text:string,name:string="",
         case .Join: x.org,e=vcs.agent_join(x.agent,string(x.text[:x.text_length]),&why)
         case .Web_Login: e=vcs.agent_web_login(x.agent,string(x.text[:x.text_length]),string(x.name[:x.name_length]),string(x.password[:x.password_length]),&why)
         case .Attach: e=vcs.agent_server_attach(x.agent,x.org,string(x.text[:x.text_length]),&why)
+        case .Publish:
+            bookmark:=string(x.text[:x.text_length])
+            published:vcs.Published
+            if published,e=vcs.agent_publish(x.agent,x.org,x.repo,bookmark,x.target,&why);e==.None {
+                x.said_length=copy(x.said[:],ka.publish_text(string(x.name[:x.name_length]),bookmark,published))
+            }
         }
         crypto.zero_explicit(&x.password,size_of(x.password))
         if e!=.None {x.why_length=copy(x.why[:],why!=""?why:vcs.error_text(e))}
@@ -388,6 +403,25 @@ kai_task_start :: proc(s:^Session,kind:Kai_Task_Kind,text:string,name:string="",
         return string(x.why[:x.why_length])
     }
     return ""
+}
+
+// Moves the shared bookmark name of the org repository of link to revision
+// (change, as the person reads it) for the whole org: at once in an org with
+// no node, else on a thread of the agent while it uploads to the org's
+// nodes, which toasts how it went. "" or why it did not; done: it moved.
+kai_publish_start :: proc(s:^Session,link:vcs.Link,name:string,revision:vcs.Revision,change:string) -> (message:string,done:bool) {
+    if message=kai_agent_start(s);message!="" {return}
+    t:=s.kai.team
+    o,_,_:=vcs.team_org(&t.team,link.org)
+    nodes:=false
+    for m in o.members {nodes||=m.role==.Node && m.key!=t.team.identity.key}
+    if nodes {return kai_task_start(s,.Publish,name,change,org=link.org,repo=link.repo,target=revision),false}
+    why:string
+    published,e:=vcs.agent_publish(&t.agent,link.org,link.repo,name,revision,&why)
+    if e!=.None {return fmt.tprintf("Kai: %s",why!=""?why:vcs.error_text(e)),false}
+    kai_team_wrote(s)
+    notify(s,ka.publish_text(change,name,published))
+    return "",true
 }
 
 // Explicit Refresh: wakes the agent to sync and immediately re-reads the team,

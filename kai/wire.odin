@@ -46,14 +46,15 @@ Msg :: enum u8 {
 }
 
 // A head one end holds: an org's record, a repository's shared bookmarks,
-// the derived data set of a key (address zero: none, the answer to an ask),
+// a writer's newest commit of a repository (commit_tell_id), the derived
+// data set of a key (address zero: none, the answer to an ask),
 // or a verified offline admission.
-Tell_Kind :: enum u8 {Org,Repo,Ddc,Admit}
+Tell_Kind :: enum u8 {Org,Repo,Ddc,Admit,Commit}
 
 Tell_Entry :: struct #packed {
     kind:Tell_Kind,
     org:Org_Id,
-    id:store.Hash,      // a repository's id in its first 16 bytes, a derived data key, or an admission's secret_hash
+    id:store.Hash,      // a repository's id in its first 16 bytes, a commit_tell_id, a derived data key, or an admission's secret_hash
     address:store.Hash,
 }
 

@@ -422,7 +422,7 @@ kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     return ""
 }
 
-// A new change on parents (the working copy when none) as the working copy.
+// A new working copy on parents, whose trees merge.
 kai_new :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> string {
     w,message:=kai_prepare(s)
     if w==nil {return message}
@@ -431,7 +431,7 @@ kai_new :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> string 
     return kai_finish(s,e,changed[:])
 }
 
-// Whether the file at path is checked in CHANGES: what New change closes.
+// Whether the file at path is checked in CHANGES: what Commit takes.
 kai_checked :: proc(st:^Kai_State,path:string) -> bool {
     toggled:=false
     for p in st.toggled {if p==path {toggled=true;break}}
@@ -457,41 +457,52 @@ kai_checks_reset :: proc(st:^Kai_State,unchecked:bool) {
     st.unchecked_all=unchecked
 }
 
-// Closes the working change with the files checked in CHANGES, described with
-// description when given, and leaves the others in a new working change; with
-// every file checked, the new working change is empty. Either way the text
-// typed names the change that closes, never the one that starts, and it is
-// one operation. A change with one parent, no file and no description, with
-// none typed, has nothing to close. The files are read again after the
-// snapshot, so one that changed since the click goes by its own check.
-kai_new_checked :: proc(s:^Session,description:string) -> string {
-    w,message:=kai_prepare(s)
-    if w==nil {return message}
+// Commits the working change with the files checked in CHANGES (kai_commit):
+// with some unchecked, only the checked ones close and the others stay in the
+// new working change. The files are read again after the snapshot, so one
+// that changed since the click goes by its own check. What it says, and
+// whether it committed.
+kai_commit_checked :: proc(s:^Session,description:string) -> (message:string,ok:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
     st:=s.kai.state
-    working:=vcs.repo_working(&w.repo)
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
-    if e:=ka.diff(w,working,&diffs);e!=.None {return kai_finish(s,e,nil)}
+    if e:=ka.diff(w,vcs.repo_working(&w.repo),&diffs);e!=.None {return kai_finish(s,e,nil),false}
     picked:=make([dynamic]string,0,len(diffs),context.temp_allocator)
     for d in diffs {
         if kai_checked(st,d.path) {append(&picked,d.path)}
     }
-    if len(picked)==len(diffs) {
-        if len(diffs)==0 && description=="" {
-            c,e:=vcs.change_get(w.repo.s,working,context.temp_allocator)
-            if e!=.None {return kai_finish(s,e,nil)}
-            if c.description=="" && len(c.parents)<=1 {return "The working change is empty: change a file or describe it, then New change closes it"}
-        }
-        changed:=make([dynamic]string,context.temp_allocator)
-        closing:Maybe(string)
-        if description!="" {closing=description}
-        _,e:=ka.new_change(w,nil,"",&changed,closing=closing)
-        if e==.None {kai_checks_reset(st,false)}
-        return kai_finish(s,e,changed[:])
+    paths:[]string
+    if len(picked)<len(diffs) {
+        if len(picked)==0 {return "No file is checked: check the files the commit takes",false}
+        paths=picked[:]
     }
-    if len(picked)==0 {return "No file is checked: check the files the change closes with"}
-    _,_,text,_:=kai_split(s,"@",picked[:],description)
-    if text=="" {kai_checks_reset(st,false)}
-    return text
+    message,_,ok=kai_commit(s,description,paths)
+    if ok {kai_checks_reset(st,false)}
+    return
+}
+
+// Commits the working change (ka.commit), described with description when
+// given and with only the files under paths when given, and shares it with
+// the org's machines: main does not move. What it says, the change it closed
+// and whether it committed.
+kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:string,revision:vcs.Revision,ok:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^vcs.Team
+    if t,message=kai_team_of(s);t==nil {return}
+    k:=s.kai.team
+    agent:^vcs.Agent=k.status==.Running?&k.agent:nil
+    changed:=make([dynamic]string,context.temp_allocator)
+    shared:ka.Commit_Shared
+    e:vcs.Error
+    revision,shared,e=ka.commit(&s.kai.state.project,t,agent,description,paths,&changed)
+    why:=t.why
+    if message=kai_finish(s,e,changed[:]);e!=.None {return why!=""?why:message,{},false}
+    kai_team_wrote(s)
+    c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
+    id:=ka.change_text(c.id)
+    return ka.commit_text(id[:min(len(id),8)],shared),revision,true
 }
 
 // Splits the change text names by paths: the first keeps the change with the

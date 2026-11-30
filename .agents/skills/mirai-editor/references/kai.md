@@ -22,10 +22,10 @@ session opens no workspace, and neither does a run that ends by itself after a c
 check of a build, a capture): only an editor someone drives records history, and a host records
 what its guests do.
 
-The tab has two views: Changes (the working copy, Publish to main, the bookmarks and the log) and
-Team. Each button asks for its `kai.*` method, which runs between frames as a call of an agent
-does; typing only changes what the person sees. A row of buttons that would cut a label side by
-side at the tab's width stacks them, and a row of fields holds only what fits.
+The tab has two views: Changes (the working copy, Commit, Publish to main, the bookmarks and the
+log) and Team. Each button asks for its `kai.*` method, which runs between frames as a call of an
+agent does; typing only changes what the person sees. A row of buttons that would cut a label side
+by side at the tab's width stacks them, and a row of fields holds only what fits.
 
 A file of a change opens in the tab where the view's list was (`editor/kai_detail.odin`), with
 what the change did to it as `ka.file_detail` reads it, the same that `kai.log` gives with
@@ -50,12 +50,16 @@ pulls what the shared bookmarks reach.
 - Undo takes back the newest operation of the repository, as
   [Kai defines it](../../mirai-kai/references/model.md#operations-and-undo); it is not the undo of
   the document.
-- New change closes the working change and starts an empty one on it; the text typed names the
-  change that closes, never the one that starts, in the same operation (`closing` of
-  `ka.new_change`). With no file changed, no description and none typed there is nothing to close
-  and it says so. `kai.new` and `mirai kai new -m` describe the change they start.
-- Each file of CHANGES has a check, all on by default; New change with some off splits instead
-  (`ka.split`, `kai.split`, `mirai kai split`), the description going to the closed half. Checks
+- Commit (`kai_commit`, `kai.commit`, `ka.commit`, the File menu's Commit) closes the working
+  change, starts an empty one on it and shares it with the org's machines without moving main
+  ([commit and publish](../../mirai-kai/references/org.md#commit-and-publish)); the text typed
+  names the change that closes, never the one that starts, in the same operation. With no file
+  changed, no description and none typed there is nothing to close and it says so. It toasts what
+  it did: shared with N machines of the org, waiting for one, or why it stays on this machine.
+  `kai.new` and `mirai kai new <change...> -m` start a working copy on given changes and describe
+  it.
+- Each file of CHANGES has a check, all on by default; Commit with some off takes only those (a
+  split, `kai.commit` with `files`), the description going to the closed half. Checks
   are kept by path, and the files are read again after the snapshot: a file that appeared since is
   checked. A conflict of the parents the change did not touch has no check. The check of CHANGES is
   on while any file is: a click then unchecks them all, and with none checks them all.
@@ -93,12 +97,15 @@ pulls what the shared bookmarks reach.
   (`User_Icon.Paste`) that turns into a green checkmark for `KAI_COPIED_SHOW` when copied.
 - Join, web sign-in and server attach run on a thread of the agent (`kai_task_start`), so frames
   go on: `kai.join` and `kai.web_login` report stage (`none`, `waiting`, `done`, `failed`).
-- Publish to main (Changes) closes the working change whole, moves main for the org (`kai.publish`)
-  and toasts what published; when clean and `@-` matches shared `main`, the button reads
-  `Up to date` (disabled). A project in no org yet goes into one in the same call, Public or Org
-  only, after whatever may refuse, keeping the typed description on failure.
-- BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, and
-  the repository's shared ones (clickable to start a change on one, with no move arrow).
+- Publish to main (Changes) commits the working change whole, uploads it to the org's server and
+  moves main for the org (`kai.publish`, `kai_publish_start`): in an org with a node the upload runs
+  on a thread of the agent (`Kai_Task_Kind.Publish`) and toasts what went up and where, or why main
+  did not move; with none main moves at once. When clean and `@-` matches shared `main`, the
+  button reads `Up to date` (disabled). A project in no org yet goes into one in the same call,
+  Public or Org only, after whatever may refuse, keeping the typed description on failure.
+- BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
+  repository's shared ones and the newest commit of each other machine of the org, as
+  person@device (each clickable to start a change on it, with no move arrow).
 - The projects screen header includes a Refresh icon button (`kai_team_refresh`). Linked local
   project rows show Update available and an Update button when shared main has what the working
   copy lacks and is here (`ka.project_update_folder`: a new working change merging main with what
@@ -148,8 +155,8 @@ pulls what the shared bookmarks reach.
 - `editor_kai_snapshot_diff_conflict_and_undo` (`editor/kai_test.odin`): snapshot, what a change
   shows and the detail of each kind of file, a merge with a conflict resolved by field, undo and
   redo.
-- `editor_kai_new_change_takes_only_the_checked_files` (`editor/kai_test.odin`): `kai.split` and
-  New change with files unchecked while the list changes, and with all checked the text naming
+- `editor_kai_commit_takes_only_the_checked_files` (`editor/kai_test.odin`): `kai.split` and
+  Commit with files unchecked while the list changes, and with all checked the text naming
   the change that closes; the split itself is
   `a_change_splits_by_paths_and_undoes_in_one_operation` in `kai`.
 - `editor_kai_is_optional_until_enabled` and
@@ -173,6 +180,6 @@ pulls what the shared bookmarks reach.
   `the_launcher_offers_update_recovery_and_a_row_menu` (`editor/projects_test.odin`), with
   `a_workspace_behind_main_updates_and_keeps_its_work` and
   `restoring_the_package_pins_leaves_every_other_edit` (`cook/kai`).
-- In a session: `kai.status`, `kai.new`, `kai.split`, `kai.conflicts`, `kai.resolve` and
-  `kai.undo` once each, and `capture` with `ui` of the Kai tab in each of its views. The rest of
+- In a session: `kai.status`, `kai.commit`, `kai.new`, `kai.split`, `kai.conflicts`, `kai.resolve`
+  and `kai.undo` once each, and `capture` with `ui` of the Kai tab in each of its views. The rest of
   Kai is verified by [its skill](../../mirai-kai/SKILL.md#verification).

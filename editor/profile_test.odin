@@ -270,11 +270,19 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     if !testing.expect(t,capture_fixture(&stepped,4,4,manual=true)) {return}
     defer profile_capture_free(&stepped)
     testing.expect(t,stepped.cold==0 && profile_summary(&stepped,4).comparable)
-    stepped.frames[1].start_ns+=i64(time.Second/time.Nanosecond)
-    profile_cold_count(&stepped)
-    cold:=profile_summary(&stepped,4)
-    testing.expect(t,stepped.cold==1 && !cold.comparable)
-    testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
+    second:=i64(time.Second/time.Nanosecond)
+    // Apart from one another, or the first from the frame the API ran before the capture.
+    gaps:=[]struct{frame,after:i64}{{frame=second},{after=-second}}
+    for gap in gaps {
+        stepped.frames[1].start_ns+=gap.frame
+        stepped.after_ns+=gap.after
+        profile_cold_count(&stepped)
+        cold:=profile_summary(&stepped,4)
+        testing.expectf(t,stepped.cold==1 && !cold.comparable,"%v: %d cold",gap,stepped.cold)
+        testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
+        stepped.frames[1].start_ns-=gap.frame
+        stepped.after_ns-=gap.after
+    }
     result:=compare_of(&limited,&other)
     testing.expect_value(t,len(result.differences),0)
     testing.expect(t,!result.comparable,"both waited for the display")
@@ -318,6 +326,22 @@ frames_add :: proc(samples:^[dynamic]Profile_Sample,count:int,ms:f32,gpu_ms:=f32
 
 @(private="file")
 tick_after :: proc(samples:[]Profile_Sample,ms:i64) -> time.Tick {return {samples[len(samples)-1].end._nsec+ms*MS}}
+
+// The last frame of a manual editor reads cold unless the frames up to it ran
+// back to back until they stopped getting faster; a live editor never does.
+@(test)
+the_last_frame_of_stepped_calls_reads_cold :: proc(t:^testing.T) {
+    stepped,warm:=make([dynamic]Profile_Sample,context.temp_allocator),make([dynamic]Profile_Sample,context.temp_allocator)
+    for _ in 0..<20 {frames_add(&stepped,1,4.5,after_ms=600)}
+    frames_add(&warm,300,4.5)
+    cases:=[]struct{name:string,manual:bool,recent:[]Profile_Sample,cold:bool}{
+        {name="no frame ran",manual=true,cold=true},
+        {name="one frame per call",manual=true,recent=stepped[:],cold=true},
+        {name="frames back to back that settled",manual=true,recent=warm[:],cold=false},
+        {name="a live editor",manual=false,recent=stepped[:],cold=false},
+    }
+    for c in cases {testing.expectf(t,profile_cold(c.manual,c.recent)==c.cold,"%s",c.name)}
+}
 
 @(test)
 a_capture_records_once_the_frames_that_ran_back_to_back_stop_getting_faster :: proc(t:^testing.T) {

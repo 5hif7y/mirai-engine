@@ -2,6 +2,7 @@ package workspace
 
 import "core:fmt"
 import "core:hash"
+import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -416,11 +417,12 @@ Gpu_Wait :: struct {
 // session of its project), or the time it was given passed (Limit).
 Gpu_Refused :: enum u8 {None,Own,Limit}
 
-// Takes a turn when one is given now. what names the holder; a person takes
-// one without the room for it and stays open, and part_of is the measurement
-// this process is part of (its MEASURE_ENV; see above). A lock that cannot be
-// made gives none and says nothing: the work goes on without it.
-gpu_try :: proc(root,what:string,charge:i64,person:=false,part_of:="") -> (lock:Lock,taken:bool,waiting:Gpu_Wait) {
+// Takes a turn in turns for each of charges when the room for all of them is
+// given now, in one admission, or none. what names the holder; a person takes
+// them without the room and stays open, and part_of is the measurement this
+// process is part of (its MEASURE_ENV; see above). A lock that cannot be made
+// gives none and says nothing: the work goes on without it.
+gpu_try :: proc(root,what:string,charges:[]i64,turns:[]Lock,person:=false,part_of:="") -> (taken:bool,waiting:Gpu_Wait) {
     if !person {
         if running,holder:=measured(root,true,part_of,context.temp_allocator);running==.Wait {
             waiting.measurement=holder
@@ -432,22 +434,28 @@ gpu_try :: proc(root,what:string,charge:i64,person:=false,part_of:="") -> (lock:
     defer lock_release(&admission)
     waiting.holders=gpu_holders(root,context.temp_allocator)
     waiting.memory,waiting.memory_known=gpu_memory(root)
-    if !person && !gpu_room(waiting.holders,waiting.memory,charge,part_of) {return}
-    text:=gpu_holder_text(what,charge,part_of,open=person,person=person)
-    for turn in 0..<GPU_TURNS {
-        failed:bool
-        lock,taken,_,failed=lock_take(gpu_turn_path(root,turn,context.temp_allocator),text)
-        if taken || failed {break}
+    if !person && !gpu_room(waiting.holders,waiting.memory,math.sum(charges),part_of,len(charges)) {return}
+    for charge,i in charges {
+        text:=gpu_holder_text(what,charge,part_of,open=person,person=person)
+        for turn in 0..<GPU_TURNS {
+            failed:bool
+            turns[i],taken,_,failed=lock_take(gpu_turn_path(root,turn,context.temp_allocator),text)
+            if taken || failed {break}
+        }
+        if !taken {
+            for &each in turns[:i] {lock_release(&each)}
+            return
+        }
     }
     return
 }
 
-// Whether a turn charged charge fits beside holders on a card of memory
-// bytes: a turn free, fewer than GPU_AGENTS holders a person does not run
-// that put work on the GPU now (not open and idle) and the room for it, or
+// Whether turns charged charge in all fit beside holders on a card of memory
+// bytes: the turns free, fewer than GPU_AGENTS holders a person does not run
+// that put work on the GPU now (not open and idle) and the room for them, or
 // every holder part of the same measurement (part_of).
 @(private)
-gpu_room :: proc(holders:[]Gpu_Holder,memory,charge:i64,part_of:string) -> bool {
+gpu_room :: proc(holders:[]Gpu_Holder,memory,charge:i64,part_of:string,turns:=1) -> bool {
     charges:=make([]i64,len(holders),context.temp_allocator)
     alone:=part_of!=""
     agents:=0
@@ -457,7 +465,7 @@ gpu_room :: proc(holders:[]Gpu_Holder,memory,charge:i64,part_of:string) -> bool 
         alone&&=same
         if !same && !holder.person && !holder.open {agents+=1}
     }
-    return len(holders)<GPU_TURNS && (alone || agents<GPU_AGENTS && gpu_admits(memory,charges,charge))
+    return len(holders)+turns<=GPU_TURNS && (alone || agents<GPU_AGENTS && gpu_admits(memory,charges,charge))
 }
 
 // Joins the queue: a ticket named by now, held until it is dropped
@@ -547,8 +555,10 @@ process_lineage :: proc(allocator:=context.temp_allocator) -> []int {
     return list[:]
 }
 
-// Blocks until a turn is given and takes it (gpu_try), at most limit (zero:
-// no limit), after the waiters that came first (GPU_QUEUE). notice runs once
+// Blocks until the turns of charges are given and takes them in turns
+// (gpu_try): what a measurement compares is admitted at once, and nothing is
+// held while it waits. At most limit (zero: no limit), after the waiters that
+// came first (GPU_QUEUE). notice runs once
 // with who holds the room and who waits before it, and again when they or
 // their charges change. A person never waits: ok is false when every turn
 // file is held. Nor does what waiting would not help (Gpu_Refused.Own: the
@@ -556,7 +566,7 @@ process_lineage :: proc(allocator:=context.temp_allocator) -> []int {
 // waited limit: ok is false and refused says why and who holds it. A turn of
 // a measurement that already holds one does not queue: those before it may
 // wait for it.
-gpu_acquire :: proc(root,what:string,charge:i64,person:=false,notice:proc(waiting:Gpu_Wait)=nil,limit:=time.Duration(0),folder:="") -> (lock:Lock,ok:bool,refused:Gpu_Wait) {
+gpu_acquire :: proc(root,what:string,charges:[]i64,turns:[]Lock,person:=false,notice:proc(waiting:Gpu_Wait)=nil,limit:=time.Duration(0),folder:="") -> (ok:bool,refused:Gpu_Wait) {
     told:=""
     part_of:=measurement(context.temp_allocator)
     lineage:=process_lineage()
@@ -574,21 +584,21 @@ gpu_acquire :: proc(root,what:string,charge:i64,person:=false,notice:proc(waitin
         waiting:Gpu_Wait
         if queued {waiting.ahead=gpu_queue_ahead(root,name)}
         if len(waiting.ahead)==0 {
-            lock,taken,waiting=gpu_try(root,what,charge,person,part_of)
-            if taken {return lock,true,{}}
+            taken,waiting=gpu_try(root,what,charges,turns,person,part_of)
+            if taken {return true,{}}
             if person {return}
             if waiting.measurement=="" && len(waiting.holders)==0 {return}
         } else {
             waiting.holders=gpu_holders(root,context.temp_allocator)
             waiting.memory,waiting.memory_known=gpu_memory(root)
         }
-        if waiting.measurement=="" && !gpu_room(gpu_own(waiting.holders,lineage,folder),waiting.memory,charge,part_of) {
+        if waiting.measurement=="" && !gpu_room(gpu_own(waiting.holders,lineage,folder),waiting.memory,math.sum(charges),part_of,len(charges)) {
             waiting.refused=.Own
-            return {},false,waiting
+            return false,waiting
         }
         if limit>0 && time.tick_since(start)>=limit {
             waiting.refused=.Limit
-            return {},false,waiting
+            return false,waiting
         }
         // Who holds it and their charges: not what they held nor whether they draw now.
         b:=strings.builder_make(context.temp_allocator)
@@ -639,7 +649,9 @@ engine_programs :: proc(own:[]int,allocator:=context.temp_allocator) -> []Engine
     pids,error:=os.process_list(context.temp_allocator)
     if error!=nil {return nil}
     for pid in pids {
-        if pid==os.get_pid() || slice.contains(own,pid) {continue}
+        // process_info_pid_0: on Windows the executable of pid 0 (the idle
+        // process) reads as that of the caller.
+        if pid<=0 || pid==os.get_pid() || slice.contains(own,pid) {continue}
         info,info_error:=os.process_info_by_pid(pid,{.Executable_Path},context.temp_allocator)
         if info_error!=nil || info.executable_path=="" {continue}
         name:=strings.to_lower(strings.trim_suffix(os.base(slashes(info.executable_path,context.temp_allocator)),project.EXECUTABLE_SUFFIX),context.temp_allocator)

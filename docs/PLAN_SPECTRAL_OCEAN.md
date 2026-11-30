@@ -68,7 +68,9 @@ l = 0.02 m (`Fluid_Waves.cutoff`).
 `Fluid_Waves.spectrum` = `JONSWAP` or `TMA` builds the modes from a frequency spectrum of a wind
 `U` (the `Wind` of the world) that blew over a fetch `F` (`Fluid_Waves.fetch`). The sheet
 `jonswap_tma_equations.md`, next to the papers and outside the repository, transcribes them and
-derives the conversion. [H] is Hasselmann et al. 1973; [B] is Bouws et al. 1985.
+derives the conversion. [H] is Hasselmann et al. 1973; [B] is Bouws et al. 1985; [B2] Bouws et al.
+1987 (part 2); [Ho] Horvath 2015; [M] Mitsuyasu et al. 1975; [H80] Hasselmann et al. 1980; [D]
+Donelan et al. 1985; [Ba] Banner 1990.
 
     E(w) = alpha g^2 w^-5 exp(-5/4 (w_p / w)^4) gamma^exp(-(w - w_p)^2 / 2 s^2 w_p^2)     [H] 2.4.1
     x~ = g F / U^2,  alpha = 0.076 x~^-0.22,  w_p = 2 pi 3.5 (g / U) x~^-0.33           [H] 2.4.3-4
@@ -79,19 +81,32 @@ derives the conversion. [H] is Hasselmann et al. 1973; [B] is Bouws et al. 1985.
 - **Amplitude.** A = 1 is the sea the wind raises: the measured sigma^2 holds m0 within 5 %
   (`a_jonswap_sea_holds_the_energy_of_its_spectrum`). Each cascade's modes stand for its own
   dk_c^2, so no area factor applies as it does for Phillips.
-- **Spreading** (`Fluid_Waves.spreading`, all of integral 1):
-  - `Hasselmann` is (2 / pi) cos^2 theta on the half-plane, from [H] §2.5.
-  - `Cos_2s` is cos^2s(theta / 2) with s of the frequency and the swell, and `Donelan_Banner` is
-    sech^2. Both are of the repository of the video, which takes them from FFT-Ocean; they are
-    credited in THIRD_PARTY_NOTICES.md and normalized exactly with Gamma.
-  - `Power` is the |k^.w^|^align of [T] 40.
+- **Spreading** (`Fluid_Waves.spreading`, all of integral 1;
+  `the_spreadings_are_those_of_their_papers` holds each to a point its paper prints):
+  - `Cos2`: (2 / pi) cos^2 theta on the half-plane, [H] §2.5, [Ho] 32.
+  - `Mitsuyasu`: Q(s) cos^2s(theta / 2), Q of [M] 28 ([Ho] 34), s = s_m (w / w_p)^5 under the peak
+    and s_m (w / w_p)^-2.5 over it, s_m = 11.5 (w_p U / g)^-2.5 ([M] 22, 29-30).
+  - `Hasselmann`: the same form, s = 6.97 (f / f_m)^4.06 up to 1.05 f_m and 9.77 (f / f_m)^mu past
+    it, mu = -2.33 - 1.45 (U / c_m - 1.17) ([H80] 4.6-4.7; fitted for U >= c_m and with no swell).
+  - `Donelan_Banner`: beta / (2 tanh(beta pi)) sech^2(beta theta), beta = 2.61 (w / w_p)^1.3 from
+    0.56 to 0.95 of the peak, 2.28 (w / w_p)^-1.3 to 1.6, 1.24 under 0.56 ([D] 9.2), past 1.6
+    10^(-0.4 + 0.8393 exp(-0.567 ln(k / k_p))) ([Ba] 2.9b, k / k_p = (w / w_p)^2 in deep water).
+    [Ba] 3.1 gives the integral the normalization divides by.
+  - `Power`: the |k^.w^|^align of [T] 40. `Flat`: 1 / (2 pi) ([Ho] 39).
+  - `spread_blend` mixes `Cos2` into the one chosen ([Ho] 40).
+  - **Swell** ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(w_p / w) xi^2, made of integral 1
+    again: the powers add for `Mitsuyasu` and `Hasselmann` alone ([Ho] 44), else by the integral at
+    128 midpoints of the circle. Long waves elongate most.
 - **TMA** evaluates [B] 7 exactly from the dispersion of gravity waves of the depth. The repo's
-  piecewise approximation is within 0.02 of it. [B] leaves the finite-depth growth of w_p and
-  alpha to its part 2, which is not in the workspace, so they come from [H] as in the repo.
+  piecewise approximation (that of [Ho] after Thompson and Vincent) is within 0.02 of it. Its alpha
+  and peak are [H]'s. `TMA_1987` takes alpha of the growth of the sea in the depth: [B2] eq. 7, 10
+  and table 3 (all its data), alpha = 0.86e-2 (kappa / 10^0.090)^0.49 of kappa = k_m U^2 / g, k_m
+  the wavenumber of the peak in the depth (`a_tma_of_1987_takes_alpha_of_the_peak_in_the_depth`).
+  [B2] gives no fetch law of the peak, which stays [H]'s, and finds gamma independent of kappa (51 %
+  scatter), so it stays 3.3 as sigma_a and sigma_b.
 - **Two seas.** `Fluid_Spectrum.distant` adds a second JONSWAP of its own wind and fetch, by its
   share of A, as the repo draws two spectra a cascade (FC 155-161); the energies add
-  (`a_distant_sea_adds_its_energy`). `spread_blend` mixes [H]'s cos^2 into the spreading chosen, as
-  the repo's `spreadBlend` mixes its cos^2 and cos-2s; both are of integral 1, so the blend is too.
+  (`a_distant_sea_adds_its_energy`), as [Ho] adds two initial states (6.1).
 - **Wallops (Liu 1985)** takes the measured energy, peak and depth, none of which the wind gives.
   It is not implemented.
 - **Errata of the repo:**
@@ -99,7 +114,16 @@ derives the conversion. [H] is Hasselmann et al. 1973; [B] is Bouws et al. 1985.
     takes [H]'s nondimensional form;
   - it evaluates `2/pi cos^2` over the whole circle, which counts the energy twice;
   - its modes, `sqrt(2 S dw/dk / k dk^2)` per component, hold 8 times the variance of the
-    spectrum, before its artistic scale.
+    spectrum, before its artistic scale;
+  - its cos-2s takes the coefficients of [H80] (6.97, 9.77) with the exponents of [M] (5, -2.5), and
+    leaves out both s_m of [M] and the U / c_m of [H80];
+  - its swell is 16 tanh(w / w_p) xi^2, where [Ho] 45 has tanh(w_p / w): it elongated the short
+    waves the most, not the long, and it added to the cos-2s alone;
+  - its Donelan-Banner takes 2.61 (w / w_p)^1.3 under 0.56 of the peak, where [D] has 1.24 ([Ho]
+    says it keeps it for its look).
+- **Errata of the papers, as read:** [Ho] 28 prints gamma^4 for gamma^r, the exponent of alpha as
+  `0.22` and w_p = 22 (g^2 / U F) without its exponent of 1/3; [H] gives them. [Ba] 2.9 is of
+  wavenumber, which [Ho] writes of frequency squared.
 
 ## 5. Slopes, choppy displacement, Jacobian
 
@@ -298,25 +322,22 @@ not line up).
 
 ## 10. Sources
 
-- JONSWAP and TMA come from Hasselmann et al. 1973 and Bouws et al. 1985, which are in the
-  workspace (§4). Still missing, for what the repository of the video gives without them:
-  - C. J. Horvath, *Empirical directional wave spectra for computer graphics*, Proc. DigiPro 2015,
-    ACM, 29-39: the conversion to a wavenumber spectrum, the spreadings and swell.
+- In the workspace, beside the Tessendorf notes (all read from their pages; the equations of each
+  are in `jonswap_tma_equations.md`):
+  - Hasselmann et al. 1973 (JONSWAP) and Bouws et al. 1985 and 1987 (TMA, parts 1 and 2).
+  - C. J. Horvath, *Empirical directional wave spectra for computer graphics*, DigiPro 2015.
   - D. E. Hasselmann, M. Dunckel, J. A. Ewing, *Directional wave spectra observed during JONSWAP
-    1973*, J. Phys. Oceanogr. 10 (1980), 1264-1280: the cos-2s exponents (6.97, 9.77, 5, -2.5).
+    1973*, J. Phys. Oceanogr. 10 (1980).
+  - H. Mitsuyasu et al., *Observations of the directional spectrum of ocean waves using a cloverleaf
+    buoy*, J. Phys. Oceanogr. 5 (1975).
   - M. A. Donelan, J. Hamilton, W. H. Hui, *Directional spectra of wind-generated waves*, Phil.
-    Trans. R. Soc. Lond. A 315 (1985), 509-562, and M. L. Banner, *Equilibrium spectra of wind
-    waves*, J. Phys. Oceanogr. 20 (1990), 966-984: the Donelan-Banner spreading.
-  - H. Mitsuyasu et al., *Observations of the directional spectrum of ocean waves using a
-    cloverleaf buoy*, J. Phys. Oceanogr. 5 (1975), 750-760: the first cos-2s.
-  - E. Bouws, H. Gunther, W. Rosenthal, C. L. Vincent, *Similarity of the wind wave spectrum in
-    finite depth water, part 2: statistical relations between shape and growth stage parameters*,
-    Dt. Hydrogr. Z. 40 (1987), 1-24: alpha and the peak in water of a depth.
-- Foam accumulation and cascades come from the video *I Tried Simulating The Entire Ocean*
-  (Acerola) and its repository GarrettGunnell/Water (MIT, © 2023 Garrett Gunnell). Its FFT and
-  JONSWAP credit gasgiant/FFT-Ocean (MIT, © 2020 Ivan Pensionerov). Two pieces are derived from
-  them, with the notice in THIRD_PARTY_NOTICES.md: the spreadings `Cos_2s` and `Donelan_Banner`,
-  and the Atlas scatter term.
+    Trans. R. Soc. Lond. A 315 (1985); M. L. Banner, *Equilibrium spectra of wind waves*, J. Phys.
+    Oceanogr. 20 (1990).
+- Foam accumulation and cascades come from the video *I Tried Simulating The Entire Ocean* (Acerola)
+  and its repository GarrettGunnell/Water (MIT, © 2023 Garrett Gunnell). Its FFT and JONSWAP credit
+  gasgiant/FFT-Ocean (MIT, © 2020 Ivan Pensionerov). The Atlas scatter term is derived from them,
+  with the notice in THIRD_PARTY_NOTICES.md; the spreadings, first taken from the repo, are now
+  written from their papers.
 
 ## 11. Comparative audit
 
@@ -330,7 +351,7 @@ before** the engine at `715bc56`; **Mirai now** this plan. Every model of the en
 | --- | --- | --- | --- | --- | --- |
 | Surface | Gerstner 26-30; FFT field 36 | sum of sines (fBM), then FFT | FFT; fBM shader kept, off | 8 Gerstner waves | Gerstner, or FFT (`Fourier`) |
 | Spectrum | Phillips 40-41 | Phillips named (8:18), JONSWAP used (8:42) | JONSWAP x TMA, two per cascade | Pierson-Moskowitz bands | Phillips, JONSWAP, TMA (exact phi_K) |
-| Spreading | `abs(k^.w^)^2`, p = 6 in §4.5 | "directional distribution" | cos-2s + swell, blended with `cos^2` | uniform +-spread 90 deg | `abs(k^.w^)^p`; for a wind sea [H] cos^2, cos-2s, Donelan-Banner, normalized |
+| Spreading | `abs(k^.w^)^2`, p = 6 in §4.5 | "directional distribution" | cos-2s + swell, blended with `cos^2` | uniform +-spread 90 deg | `abs(k^.w^)^p`; for a wind sea cos^2, Mitsuyasu, Hasselmann 1980, Donelan-Banner, flat, from their papers, with the swell of Horvath |
 | Dispersion | 31-33; quantized 34-35 | `sqrt(g k)` (13:00) | spectrum `tanh(k D)`, time `sqrt(g k)` quantized | `k c`, deep water | 31-33 product, quantized |
 | Amplitude | gaussian 42 | "two random numbers" (9:06) | Box-Muller `sqrt(2 S abs(dw/dk) / k dk^2)` | band `sqrt(2 S dw)`, set to Hs | gaussian 42 |
 | Evolution | 43 with conjugate | Euler rotation (12:03) | 43 with conjugate | phase `- k c t` | 43 with conjugate |

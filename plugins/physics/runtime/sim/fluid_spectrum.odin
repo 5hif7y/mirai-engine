@@ -52,15 +52,18 @@ Wave_Spectrum :: enum u32 {
     Phillips, // [T] 40, with the small-wave cutoff of [T] 41
     JONSWAP,  // [H] 2.4.1 of a wind that blew over a fetch ([H] 2.4.3-2.4.5), spread by Fluid_Spectrum.spreading
     TMA,      // JONSWAP in water of a depth: times phi_K of [B] 7, the depth of Fluid_Spectrum
+    TMA_1987, // TMA whose alpha is of the peak wavenumber in the depth, kappa = k_m U^2 / g (Bouws et al. 1987)
 }
 
 // D(theta) of a frequency spectrum of the wind (JONSWAP, TMA): how its energy spreads about the wind, of
 // integral 1 over the circle.
 Wave_Spreading :: enum u32 {
-    Hasselmann,     // (2 / pi) cos^2 theta on the half-plane the wind blows to ([H] 2.5)
-    Cos_2s,         // N(s) cos^2s(theta / 2), s of the frequency and the swell (the repository of the video, which takes it from Hasselmann et al. 1980)
-    Donelan_Banner, // beta / (2 tanh(beta pi)) sech^2(beta theta) (the repository of the video)
+    Cos2,           // (2 / pi) cos^2 theta on the half-plane the wind blows to ([H] 2.5; Horvath 2015 eq. 32)
+    Mitsuyasu,      // Q(s) cos^2s(theta / 2), s of the frequency and the wind at the peak (Mitsuyasu et al. 1975)
+    Hasselmann,     // Q(s) cos^2s(theta / 2), s of the frequency and U / c at the peak (Hasselmann et al. 1980)
+    Donelan_Banner, // beta / (2 tanh(beta pi)) sech^2(beta theta) (Donelan et al. 1985, past 1.6 of the peak Banner 1990)
     Power,          // |cos theta|^align of [T] 40, made of integral 1
+    Flat,           // 1 / (2 pi): every direction alike (Horvath 2015 eq. 39)
 }
 
 // A field of waves of the model Fourier, in the world.
@@ -81,9 +84,9 @@ Fluid_Spectrum :: struct {
     fetch:f32,       // m of JONSWAP and TMA: how far the wind has blown over the water ([H] 2.4.3-2.4.4)
     peak_enhancement:f32, // gamma of [H] 2.4.1: 3.3 the mean of JONSWAP ([H] 2.4.5)
     spreading:Wave_Spreading, // of JONSWAP and TMA
-    swell:f32,       // 0 to 1, of the spreading Cos_2s: narrower as a swell from far away
-    spread_blend:f32, // 0 to 1, of JONSWAP and TMA: the share of the spreading that is Hasselmann's cos^2, the
-                      // rest of `spreading` (the repository of the video blends its cos^2 and cos-2s so)
+    swell:f32,       // 0 to 1 (Horvath 2015 6.1): the long waves elongate, as a swell from far away
+    spread_blend:f32, // 0 to 1, of JONSWAP and TMA: the share of the spreading that is Cos2, the rest of
+                      // `spreading` (Horvath 2015 eq. 40)
     distant:Distant_Sea, // of JONSWAP and TMA: a second sea of another wind, as the repository of the video adds
     sigma:f32,      // m: the standard deviation of the height over all the modes of the GPU (spectrum_measure);
                      // the world measures it (fluid_put): what a description gives is not read
@@ -97,7 +100,7 @@ Distant_Sea :: struct {
     wind:[2]f32,   // m/s along x and z of the wind that raised it, toward where its waves go; zero none
     fetch:f32,     // m that wind blew over the water
     share:f32,     // of A, its share: 1 the sea that wind raises, at A = 1
-    swell:f32,     // 0 to 1, of the spreading Cos_2s
+    swell:f32,     // 0 to 1, as Fluid_Spectrum.swell
 }
 
 // A mode of a grid: its wavenumber, h~0(k) of [T] 42, the conjugate of
@@ -202,48 +205,110 @@ spectrum_group :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f64 {
     return f64(SPECTRUM_GRAVITY)/(2*omega)*(t*(1+3*kk*kk*l*l)+kk*d*sech2*(1+kk*kk*l*l))
 }
 
-// D(theta) of the spreading of a spectrum of the wind at theta from the wind, for waves of ratio times the
-// frequency of the peak, of a swell of 0 to 1 (Cos_2s): of integral 1 over the circle (jonswap_tma_equations.md
-// 1.1). A blend of spread_blend of Hasselmann's cos^2 and the rest of `spreading` is of integral 1 too.
-spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio:f64,swell:f32) -> f64 {
-    hasselmann:=abs(theta)<=0.5*cmath.PI?2/cmath.PI*cmath.cos(theta)*cmath.cos(theta):0
-    b:=f64(s.spread_blend)
-    return b*hasselmann+(1-b)*spectrum_spreading_of(s,theta,ratio,swell)
+// D(theta) of the spreading of a spectrum of the wind at theta from the wind, for waves of `ratio` times the
+// angular frequency of its peak `peak` (rad/s), of a wind of `speed` m/s, with a swell of 0 to 1: of integral
+// 1 over the circle (jonswap_tma_equations.md 1.1; [Ho] is Horvath 2015).
+//   - The base: `spreading`, blended with spread_blend of Cos2 ([Ho] 40).
+//   - The swell ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(1 / ratio) swell^2, which elongates
+//     the long waves the most, made of integral 1 again. Of a cos-2s base alone (Mitsuyasu, Hasselmann) the
+//     two powers add ([Ho] 44); of any other, by the integral at SPREADING_STEPS midpoints of the circle.
+spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,peak,speed:f64,swell:f32) -> f64 {
+    swelling:=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
+    closed:=s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)
+    if closed || !(swelling>0) {
+        shape:=spreading_shape(s,ratio,peak,speed,closed?swelling:0)
+        return spreading_at(&shape,theta)
+    }
+    shape:=spreading_shape(s,ratio,peak,speed,0)
+    elongate:=Spreading_Shape{kind=.Mitsuyasu,power=swelling,scale=cos_2s_scale(swelling)}
+    sum:f64
+    for i in 0..<SPREADING_STEPS {
+        t:=-cmath.PI+(f64(i)+0.5)*2*cmath.PI/SPREADING_STEPS
+        sum+=spreading_at(&shape,t)*spreading_at(&elongate,t)
+    }
+    sum*=2*cmath.PI/SPREADING_STEPS
+    if !(sum>0) {return 0}
+    return spreading_at(&shape,theta)*spreading_at(&elongate,theta)/sum
 }
 
+@(private) SPREADING_STEPS :: 128 // midpoints of the circle the spreading with a swell is made of integral 1 at
+
+// A spreading at one frequency, whatever the angle: its kind, the power of a cos-2s or the beta of a sech^2,
+// what makes it of integral 1, and the share of Cos2 blended in.
 @(private)
-spectrum_spreading_of :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio:f64,swell:f32) -> f64 {
-    // Of integral 1: Gamma(a + 1) / (2 sqrt(pi) Gamma(a + 1/2)) for cos^2a(theta / 2) and |cos theta|^2a alike.
-    normal :: proc "contextless" (a:f64) -> f64 {
-        top,_:=cmath.lgamma(a+1)
-        bottom,_:=cmath.lgamma(a+0.5)
-        return cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
-    }
+Spreading_Shape :: struct {
+    kind:Wave_Spreading,
+    power,scale,blend:f64,
+}
+
+// Q(s) of Q(s) |cos(theta / 2)|^2s, of integral 1: 2^(2s - 1) Gamma(s + 1)^2 / (pi Gamma(2s + 1)) ([Ho] 34,
+// Mitsuyasu et al. 1975 eq. 28), written Gamma(s + 1) / (2 sqrt(pi) Gamma(s + 1/2)) (the duplication formula).
+@(private)
+cos_2s_scale :: proc "contextless" (power:f64) -> f64 {
+    top,_:=cmath.lgamma(power+1)
+    bottom,_:=cmath.lgamma(power+0.5)
+    return cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
+}
+
+// The spreading chosen at a frequency, with `extra` added to the power of a cos-2s one.
+@(private)
+spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,peak,speed,extra:f64) -> (shape:Spreading_Shape) {
+    shape.kind,shape.blend=s.spreading,f64(s.spread_blend)
     switch s.spreading {
+    case .Cos2,.Flat:
+    case .Mitsuyasu:
+        // Mitsuyasu et al. 1975 eq. 22, 29-30: s_m = 11.5 (w_p U / g)^-2.5, by (w / w_p)^5 under the peak and
+        // ^-2.5 over it.
+        peaked:=11.5*cmath.pow(peak*speed/f64(SPECTRUM_GRAVITY),-2.5)
+        shape.power=peaked*cmath.pow(ratio,ratio<=1?5:-2.5)+extra
     case .Hasselmann:
-        c:=cmath.cos(theta)
-        return abs(theta)<=0.5*cmath.PI?2/cmath.PI*c*c:0
-    case .Cos_2s:
-        power:=ratio<1?6.97*cmath.pow(ratio,5):9.77*cmath.pow(ratio,-2.5)
-        power+=16*cmath.tanh(min(ratio,20))*f64(swell)*f64(swell)
-        return normal(power)*cmath.pow(abs(cmath.cos(0.5*theta)),2*power)
-    case .Donelan_Banner:
-        beta:f64
-        if ratio<0.95 {beta=2.61*cmath.pow(ratio,1.3)} else if ratio<1.6 {beta=2.28*cmath.pow(ratio,-1.3)} else {
-            beta=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(ratio*ratio)))
+        // Hasselmann et al. 1980 eq. 4.6-4.7: 6.97 (f / f_m)^4.06 up to 1.05 f_m, past it 9.77 (f / f_m)^mu,
+        // mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p.
+        if ratio<=1.05 {shape.power=6.97*cmath.pow(ratio,4.06)} else {
+            shape.power=9.77*cmath.pow(ratio,-2.33-1.45*(speed*peak/f64(SPECTRUM_GRAVITY)-1.17))
         }
-        sech:=1/cmath.cosh(beta*theta)
-        return beta/(2*cmath.tanh(beta*cmath.PI))*sech*sech
+        shape.power+=extra
+    case .Donelan_Banner:
+        // Donelan et al. 1985 eq. 9.2 (1.24 outside 0.56 to 1.6 of the peak), past 1.6 Banner 1990 eq. 2.9b
+        // of k / k_p = (w / w_p)^2 (deep water); made of integral 1 over the circle (Banner 1990 eq. 3.1).
+        switch {
+        case ratio<0.56: shape.power=1.24
+        case ratio<0.95: shape.power=2.61*cmath.pow(ratio,1.3)
+        case ratio<1.6:  shape.power=2.28*cmath.pow(ratio,-1.3)
+        case:            shape.power=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(ratio*ratio)))
+        }
+        shape.scale=shape.power/(2*cmath.tanh(shape.power*cmath.PI))
     case .Power:
-        return normal(0.5*f64(s.align))*cmath.pow(abs(cmath.cos(theta)),f64(s.align))
+        // |cos theta|^align, of integral 1 as cos^2a(theta / 2) of a = align / 2.
+        shape.power=f64(s.align)
+        shape.scale=cos_2s_scale(0.5*shape.power)
     }
-    return 0
+    if shape.kind==.Mitsuyasu || shape.kind==.Hasselmann {shape.scale=cos_2s_scale(shape.power)}
+    return
+}
+
+// A spreading at an angle from the wind.
+@(private)
+spreading_at :: proc "contextless" (shape:^Spreading_Shape,theta:f64) -> f64 {
+    c:=cmath.cos(theta)
+    cos2:=abs(theta)<=0.5*cmath.PI?2/cmath.PI*c*c:0
+    chosen:f64
+    switch shape.kind {
+    case .Cos2:                  chosen=cos2
+    case .Mitsuyasu,.Hasselmann: chosen=shape.scale*cmath.pow(abs(cmath.cos(0.5*theta)),2*shape.power)
+    case .Donelan_Banner:
+        sech:=1/cmath.cosh(shape.power*theta)
+        chosen=shape.scale*sech*sech
+    case .Power:                 chosen=shape.scale*cmath.pow(abs(c),shape.power)
+    case .Flat:                  chosen=1/(2*cmath.PI)
+    }
+    return shape.blend*cos2+(1-shape.blend)*chosen
 }
 
 // The mean square amplitude of a mode of JONSWAP or TMA: P = F(k) dk^2 / 2, F(k) = E(w) D(theta) (dw/dk) / k of
 // the frequency spectrum E (jonswap_tma_equations.md 4), so that the height has the variance of E; dk the step
 // of the cascade. Times the small-wave cutoff of [T] 41. Of the wind (m/s, toward where it blows) that blew
-// over a fetch (m), with the swell of Cos_2s: the sea of the plane's or its distant sea.
+// over a fetch (m), with a swell: the sea of the plane's or its distant sea.
 spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,number:f32,wind:[2]f32,fetch_m,swell:f32) -> f32 {
     speed:=cmath.sqrt(wind.x*wind.x+wind.y*wind.y)
     if !(speed>0) {return 0}
@@ -251,12 +316,26 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
     fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
     alpha:=0.076*cmath.pow(fetch,-0.22)               // [H] 2.4.4
     peak:=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33) // [H] 2.4.3, of f~ = f U / g
+    if s.kind==.TMA_1987 && s.depth>0 && peak>0 {
+        // Bouws et al. 1987 eq. 7 and 10, table 3 (all the TMA data): alpha = 0.86e-2 (kappa / 10^0.090)^0.49,
+        // kappa = k_m U^2 / g of the wavenumber of the peak in the depth, (w_p)^2 = g k tanh(k H). The paper
+        // gives no fetch law of the peak, which stays [H]'s.
+        k_m:=peak*peak/g
+        for _ in 0..<32 {
+            t:=cmath.tanh(k_m*f64(s.depth))
+            f:=g*k_m*t-peak*peak
+            df:=g*(t+k_m*f64(s.depth)*(1-t*t))
+            if !(df>0) {break}
+            k_m-=f/df
+        }
+        alpha=0.86e-2*cmath.pow(k_m*u*u/g/cmath.pow(10,0.090),0.49)
+    }
     omega:=f64(spectrum_frequency(s,number))
     if !(omega>0) || !(peak>0) {return 0}
     width:=omega<=peak?0.07:0.09                      // [H] 2.4.5
     shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
     e:=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
-    if s.kind==.TMA && s.depth>0 {
+    if (s.kind==.TMA || s.kind==.TMA_1987) && s.depth>0 {
         // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
         // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
         d:=f64(s.depth)
@@ -267,7 +346,7 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
         e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
     }
     theta:=cmath.atan2(f64(k.y)*f64(wind.x)-f64(k.x)*f64(wind.y),f64(k.x)*f64(wind.x)+f64(k.y)*f64(wind.y))
-    f:=e*spectrum_spreading(s,theta,omega/peak,swell)*spectrum_group(s,number)/kk
+    f:=e*spectrum_spreading(s,theta,omega/peak,peak,u,swell)*spectrum_group(s,number)/kk
     f*=cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])

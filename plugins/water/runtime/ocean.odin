@@ -79,7 +79,7 @@ Ocean_Textures :: struct {
     maps:[OCEAN_TEXTURES]render.Texture_Handle, // RGBA16F, map m of cascade c at c*OCEAN_MAPS+m
     foam:render.Texture_Handle,                 // R8: the grid of foam
     corner:render.Texture_Handle,               // RGBA8 2 x 1: the lowest texel of the world of the grid, x and z as i32
-    ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the plane of the ocean (phys.fluid_ripples)
+    ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the water of the frame that has them (ripples_record)
     ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
     renderer:^render.Renderer,                  // the textures are of
     pipelines:[5]render.Pipeline,               // spectrum, transform, resolve, foam, levels
@@ -108,9 +108,6 @@ Water_Ocean :: struct {
     eye:[3]f32,                   // of the view of the frame: the grid of foam is around it
     low:[2]i64,                   // texel of the world at the lowest corner of the grid of foam
     placed:bool,                  // low is that of a frame before
-    ripples:^[RIPPLE_GRID]f32,    // the heights of the ripples of its plane this frame, row by row from their lowest cell; nil none
-    ripple_low:[2]i32,            // world cell of that lowest cell
-    ripple_cell:f32,              // m
 }
 
 // A world that goes takes the buffers of its ocean with it: the renderer keeps
@@ -215,13 +212,7 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
     if renderer!=nil && t.corner==0 {
         t.corner,_=render.texture_add_dynamic(renderer,2,1,.RGBA8,false,"water ocean foam corner")
     }
-    if renderer!=nil && t.ripples==0 {
-        t.ripples,_=render.texture_add_dynamic(renderer,phys.RIPPLE_CELLS,phys.RIPPLE_CELLS,.RGBA16F,false,"water ocean ripples")
-    }
-    if renderer!=nil && t.ripples_corner==0 {
-        t.ripples_corner,_=render.texture_add_dynamic(renderer,3,1,.RGBA8,false,"water ocean ripples corner")
-    }
-    return t.maps[0]!=0 && t.foam!=0 && t.corner!=0 && t.ripples!=0 && t.ripples_corner!=0
+    return t.maps[0]!=0 && t.foam!=0 && t.corner!=0
 }
 
 // Of the ocean body of the frame relative to an origin: of each cascade, its side, x and z of the origin in
@@ -332,21 +323,6 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     corner:=[2]i32{i32(u32(u64(low.x)&0xffffffff)),i32(u32(u64(low.y)&0xffffffff))}
     if render.pass_buffer_write(pass,bytes,OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE,&corner,size_of(corner)) {
         render.pass_texture_copy(pass,bytes,OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE,t.corner)
-    }
-    // The ripples of its plane for its surface program, and where their grid is: no cell without them.
-    ripples:=render.Buffer_Desc{name=OCEAN_RIPPLES,size=u64(RIPPLE_GRID*size_of([4]f16)+size_of([3]i32))}
-    if ok,_:=render.pass_buffer(pass,5,ripples);!ok {return}
-    placed:=[3]i32{}
-    if o.ripples!=nil {
-        halves:[RIPPLE_GRID][4]f16
-        for h,i in o.ripples {halves[i].r=f16(clamp(h,-60000,60000))}
-        if render.pass_buffer_write(pass,ripples,0,&halves,size_of(halves)) {
-            render.pass_texture_copy(pass,ripples,0,t.ripples)
-            placed={o.ripple_low.x,o.ripple_low.y,transmute(i32)o.ripple_cell}
-        }
-    }
-    if render.pass_buffer_write(pass,ripples,RIPPLE_GRID*size_of([4]f16),&placed,size_of(placed)) {
-        render.pass_texture_copy(pass,ripples,RIPPLE_GRID*size_of([4]f16),t.ripples_corner)
     }
 }
 

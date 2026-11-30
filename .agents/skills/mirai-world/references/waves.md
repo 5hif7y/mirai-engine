@@ -132,11 +132,14 @@ places, `p` = 2, `l` = 0.02 m):
 - **A young sea with a fetch: `spectrum = JONSWAP`, `amplitude = 1`.** It is the sea a wind raises
   over `fetch` (Hasselmann et al. 1973), with physical heights. For example, 15 m/s over 100 km
   gives Hs 2.9 m, with a peak near 75 m. `peak_enhancement` (3.3) sharpens the peak and
-  `spreading` chooses how the waves fan about the wind, and `spread_blend` mixes Hasselmann's cos^2
-  into it. `TMA` is the same sea in water of `depth` (Bouws et al. 1985).
+  `spreading` chooses how the waves fan about the wind, each from its paper: `Cos2` (the half-plane
+  cos^2 of JONSWAP), `Mitsuyasu` (1975) and `Hasselmann` (1980) cos-2s, `Donelan_Banner` sech^2,
+  `Power`, `Flat`; `spread_blend` mixes `Cos2` into it and `swell` elongates the long waves (Horvath
+  2015). `TMA` is the same sea in water of `depth` (Bouws et al. 1985); `TMA_1987` takes its alpha
+  of the peak in that depth (Bouws et al. 1987).
 - **A swell from far away: `distant_share` > 0.** A second JONSWAP sea of its own wind
   (`distant_speed`, `distant_yaw`) and `distant_fetch` adds its energy, by its share of the
-  amplitude, as the repository of the video draws two spectra a cascade.
+  amplitude, as Horvath 2015 adds two seas.
   See [plan §4](../../../../docs/PLAN_SPECTRAL_OCEAN.md#jonswap-and-tma).
 
 ## Detail trains and caustics
@@ -197,13 +200,15 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   (`Water_Settings.light_unrippled` to compare). The fog's shafts take the same focus from a
   texture of 128^2 over the grid, one layer a caustic depth (`fog.Sun_Pattern.local`).
 - **State.** The grid is state of the world: snapshots copy it.
-- **Limits.** A river's ribbon is made once, so its surface does not show its ripples; they are
-  felt and they light what is under it.
+- **Rivers.** A river's `Fluid_Waves` gives it only ripples (its other waves report
+  `physics.fluid_waves`). Its ribbon is made once, so the `Water_Surface` program tilts it per pixel
+  by them (`ripple_map`, `ripple_corner`: the textures `ripples_record` writes each frame); a
+  sheet's vertices take them instead.
 
 ## Not implemented
 
-- Ripples drawn on the surface of a river (its ribbon is made once). The wakes and foam of
-  floating bodies also come from the catalog plugin `fluids` ([water](water.md#what-physics-shows)).
+- The wakes and foam of floating bodies also come from the catalog plugin `fluids`
+  ([water](water.md#what-physics-shows)).
 - `demo/assets/raft/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
   over 500 km at a quarter share, crossing it.
 - The Wallops spectrum (Liu 1985): it needs a measured energy and peak, which the wind does not

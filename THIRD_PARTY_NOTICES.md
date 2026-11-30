@@ -72,10 +72,9 @@ are kept here and, where the license asks for it, in the header of the file.
   checks of `plugins/physics/runtime/step.odin` and `geometry.odin`. Game.
 - **Water** (MIT; © 2023 Garrett Gunnell), <https://github.com/GarrettGunnell/Water>, and
   **FFT-Ocean** (MIT; © 2020 Ivan Pensionerov), <https://github.com/gasgiant/FFT-Ocean>, which the
-  first credits for its JONSWAP. The spreadings `Cos_2s` and `Donelan_Banner` of
-  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`spectrum_spreading`, with an exact
-  normalization), the blend of Hasselmann's cos^2 into them (`spread_blend`) and the second sea of
-  another wind (`Distant_Sea`), and the scatter term of Atlas with its Beckmann masking in
+  first credits for its JONSWAP. The second sea of another wind of
+  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`), and the scatter term of Atlas
+  with its Beckmann masking in
   `plugins/water/shaders/water_ocean_surface.slang` (`atlas_scatter`). Game.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.

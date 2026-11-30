@@ -19,6 +19,7 @@
 //! parameter atlas_color {"default":[0.016,0.0736,0.16],"min":0,"max":1,"color":true}
 //! parameter atlas_bubble {"default":[0,0.02,0.016],"min":0,"max":1,"color":true}
 #include "fresnel.slang"
+#include "water_ripple_surface.slang"
 namespace Water_Ocean {
 // The maps of the cascades of the ocean (water_ocean_resolve.comp), as indices of the texture table: A and
 // B of each; sides, metres of the patch of each; slopes, the mean square slope each adds (sum of
@@ -34,7 +35,6 @@ namespace Water_Ocean {
 struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;float4 slopes;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;float4 atlas;float4 atlas_more;float3 atlas_color;float3 atlas_bubble;};
 static const uint NONE = 0xffffffffu;
 static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE: texels a side of the grid of foam
-static const int RIPPLE_CELLS = 64; // physics.RIPPLE_CELLS
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
 int corner_of(float4 v) {
     uint4 b = uint4(round(saturate(v) * 255.0));
@@ -91,23 +91,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     }
     float3 n=float3(1.0+b.z,b.x,a.w);
     n=normalize(cross(float3(a.w,b.y,1.0+b.w),n));
-    // The ripples the bodies make tilt it by their slope, between the middles of their cells.
-    if (p.ripple_map!=NONE && p.ripple_corner!=NONE) {
-        float cell=asfloat(corner_of(mirai_sample_texture_level(p.ripple_corner,float2(5.0/6.0,0.5),0)));
-        if (cell>0) {
-            int2 low=int2(corner_of(mirai_sample_texture_level(p.ripple_corner,float2(1.0/6.0,0.5),0)),corner_of(mirai_sample_texture_level(p.ripple_corner,float2(0.5,0.5),0)));
-            int3 whole;float3 part;
-            origin_lattice(ctx.origin,float3(1.0/cell),whole,part);
-            float2 at=float2(whole.xz-low)+part.xz+rest/cell;
-            if (all(at>1.0) && all(at<float(RIPPLE_CELLS)-1.0)) {
-                float side=float(RIPPLE_CELLS);
-                float2 slope=float2(
-                    mirai_sample_texture_level(p.ripple_map,(at+float2(1,0))/side,0).x-mirai_sample_texture_level(p.ripple_map,(at-float2(1,0))/side,0).x,
-                    mirai_sample_texture_level(p.ripple_map,(at+float2(0,1))/side,0).x-mirai_sample_texture_level(p.ripple_map,(at-float2(0,1))/side,0).x)/(2.0*cell);
-                n=normalize(float3(n.x-slope.x*n.y,n.y,n.z-slope.y*n.y));
-            }
-        }
-    }
+    // The ripples the bodies make tilt it by their slope.
+    n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest,n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=n;
     s.base_color=p.tint;

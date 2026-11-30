@@ -104,13 +104,13 @@ Fluid_Waves :: struct {
     fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973); amplitude 1 is the sea it raises
     peak_enhancement:f32 `mirai:"min=1,max=10"`, // gamma of JONSWAP: 3.3 its mean
     spreading:Wave_Spreading,                    // JONSWAP and TMA: how the waves spread about the wind
-    swell:f32 `mirai:"min=0,max=1"`,             // of the spreading Cos_2s: narrower, as a swell from far away
+    swell:f32 `mirai:"min=0,max=1"`,             // Horvath 2015: the long waves elongate, as a swell from far away
     spread_blend:f32 `mirai:"min=0,max=1"`,      // JONSWAP and TMA: the share of the spreading that is Hasselmann's cos^2, the rest the spreading chosen
     distant_share:f32 `mirai:"section=Distant sea,min=0"`, // JONSWAP and TMA: of the amplitude, the share of a second sea raised by another wind far away; 0 none
     distant_speed:f32 `mirai:"min=0,unit=m/s"`,  // of the wind that raised it
     distant_yaw:f32 `mirai:"unit=rad"`,          // where its waves travel, about +Y from the forward (-Z) of the entity
     distant_fetch:f32 `mirai:"min=1,unit=m"`,    // how far that wind blew over the water
-    distant_swell:f32 `mirai:"min=0,max=1"`,     // of the spreading Cos_2s of it
+    distant_swell:f32 `mirai:"min=0,max=1"`,     // the same of it
     ripple_cell:f32 `mirai:"section=Ripples,min=0,unit=m"`, // on a Plane or a Box: the cells of a grid of RIPPLE_CELLS a side where the bodies in it make waves (Tessendorf's iWave), felt and drawn; 0 none
     ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
     ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
@@ -380,7 +380,12 @@ fluids_sync :: proc(
         } else if has_waves && shaped && desc.shape!=.Path {
             desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position))
         } else if has_waves && shaped {
-            core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across; remove the Fluid_Waves")
+            // A river takes only the ripples of its Fluid_Waves: its surface follows its points.
+            desc.waves.ripple_cell,desc.waves.ripple_damping=max(raised.ripple_cell,0),max(raised.ripple_damping,0)
+            desc.waves.ripple_follow,desc.waves.ripple_operator=u64(raised.ripple_follow),raised.ripple_operator
+            if !(raised.ripple_cell>0) {
+                core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across and takes only ripples; give it a ripple_cell, or remove the Fluid_Waves")
+            }
         }
         l:=core.entity_map_get(&state.fluids,e)
         if l==nil {

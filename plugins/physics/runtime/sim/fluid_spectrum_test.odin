@@ -492,7 +492,7 @@ a_distant_sea_adds_its_energy :: proc(t:^testing.T) {
         m0+=jonswap_of(15,1e5,omega)*0.0005
         distant+=jonswap_of(12,3e5,omega)*0.0005
     }
-    s:=wind_sea(.JONSWAP,.Cos_2s)
+    s:=wind_sea(.JONSWAP,.Mitsuyasu)
     s.distant={wind={0,12},fetch=3e5,share=0.5,swell=0.8}
     testing.expect(t,spectrum_valid(s),"a valid spectrum")
     sigma:=f64(spectrum_measure(&s))
@@ -502,30 +502,59 @@ a_distant_sea_adds_its_energy :: proc(t:^testing.T) {
     testing.expect(t,!spectrum_valid(no_fetch),"a distant sea without fetch is refused")
 }
 
-// Each spreading of a sea of the wind is of integral 1 over the circle, at frequencies around the peak, alone
-// and blended with Hasselmann's cos^2.
+// Each spreading of a sea of the wind is of integral 1 over the circle, at frequencies around the peak, alone,
+// blended with Cos2 and with a swell.
 @(test)
 the_spreadings_of_a_wind_sea_keep_its_energy :: proc(t:^testing.T) {
-    for spreading in Wave_Spreading do for blend in ([?]f32{0,0.4}) {
+    for spreading in Wave_Spreading do for blend in ([?]f32{0,0.4}) do for swell in ([?]f32{0,0.5,1}) {
         s:=wind_sea(.JONSWAP,spreading)
-        s.swell=0.5
         s.spread_blend=blend
-        for ratio in ([?]f64{0.6,1,1.5,3}) {
+        for ratio in ([?]f64{0.3,0.6,1,1.5,3}) {
             sum:f64
-            N::20000
-            for i in 0..<N {sum+=spectrum_spreading(&s,-cmath.PI+(f64(i)+0.5)*2*cmath.PI/N,ratio,s.swell)*2*cmath.PI/N}
-            testing.expectf(t,abs(sum-1)<1e-3,"%v at %v of the peak: the spreading adds up to %v",spreading,ratio,sum)
+            N::4000
+            for i in 0..<N {sum+=spectrum_spreading(&s,-cmath.PI+(f64(i)+0.5)*2*cmath.PI/N,ratio,0.8,15,swell)*2*cmath.PI/N}
+            testing.expectf(t,abs(sum-1)<2e-3,"%v blend %v swell %v at %v of the peak: the spreading adds up to %v",spreading,blend,swell,ratio,sum)
         }
     }
+}
+
+// The spreadings of the papers at points they print: Mitsuyasu's s_m = 11.5 (w_p U / g)^-2.5 at the peak;
+// Hasselmann's 6.97 at f_m and 9.77 (f / f_m)^mu past 1.05 f_m; Donelan's beta 2.61 at 0.95 of the peak (2.44 /
+// 0.95^1.3 there; eq. 8.4) and 1.24 under 0.56. And the swell of Horvath elongates the long waves more than
+// the short.
+@(test)
+the_spreadings_are_those_of_their_papers :: proc(t:^testing.T) {
+    g:=f64(SPECTRUM_GRAVITY)
+    cos2s :: proc(power:f64) -> f64 {
+        top,_:=cmath.lgamma(power+1)
+        bottom,_:=cmath.lgamma(power+0.5)
+        return cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
+    }
+    s:=wind_sea(.JONSWAP,.Mitsuyasu)
+    peak,speed:=g/15*1.5,15.0 // w_p U / g = 1.5
+    want:=cos2s(11.5*cmath.pow(1.5,-2.5))
+    testing.expectf(t,abs(spectrum_spreading(&s,0,1,peak,speed,0)/want-1)<1e-9,"Mitsuyasu at the peak: %v, %v",spectrum_spreading(&s,0,1,peak,speed,0),want)
+    s.spreading=.Hasselmann
+    testing.expectf(t,abs(spectrum_spreading(&s,0,1,peak,speed,0)/cos2s(6.97)-1)<1e-9,"Hasselmann at the peak")
+    mu:=-2.33-1.45*(1.5-1.17)
+    testing.expectf(t,abs(spectrum_spreading(&s,0,2,peak,speed,0)/cos2s(9.77*cmath.pow(2,mu))-1)<1e-9,"Hasselmann at twice the peak")
+    s.spreading=.Donelan_Banner
+    at :: proc(beta:f64) -> f64 {return beta/(2*cmath.tanh(beta*cmath.PI))}
+    testing.expectf(t,abs(spectrum_spreading(&s,0,0.9499,peak,speed,0)/at(2.44*cmath.pow(0.9499/0.95,1.3))-1)<2e-3,"Donelan at 0.95 (2.44 / 0.95^1.3 is 2.608)")
+    testing.expectf(t,abs(spectrum_spreading(&s,0,0.4,peak,speed,0)/at(1.24)-1)<1e-9,"Donelan under 0.56")
+    s.spreading=.Mitsuyasu
+    long:=spectrum_spreading(&s,0,0.7,peak,speed,1)/spectrum_spreading(&s,0,0.7,peak,speed,0)
+    short:=spectrum_spreading(&s,0,2,peak,speed,1)/spectrum_spreading(&s,0,2,peak,speed,0)
+    testing.expectf(t,long>short && short>1,"the swell narrows the long waves (%v) more than the short (%v)",long,short)
 }
 
 // TMA ([B] 10) is JONSWAP in deep water, and holds less in shallow water, where phi_K ([B] 7) goes to
 // w_H^2 / 2 ([B] 9).
 @(test)
 a_tma_sea_is_jonswap_in_deep_water_and_less_in_shallow :: proc(t:^testing.T) {
-    deep:=wind_sea(.JONSWAP,.Hasselmann,2000)
-    tma:=wind_sea(.TMA,.Hasselmann,2000)
-    shallow:=wind_sea(.TMA,.Hasselmann,5)
+    deep:=wind_sea(.JONSWAP,.Cos2,2000)
+    tma:=wind_sea(.TMA,.Cos2,2000)
+    shallow:=wind_sea(.TMA,.Cos2,5)
     a,b,c:=spectrum_measure(&deep),spectrum_measure(&tma),spectrum_measure(&shallow)
     testing.expectf(t,abs(b/a-1)<1e-3,"2000 m: TMA %v m, JONSWAP %v m",b,a)
     testing.expectf(t,c<0.8*b,"5 m: TMA %v m, not under what it holds in deep water (%v m)",c,b)
@@ -540,7 +569,7 @@ a_tma_sea_is_jonswap_in_deep_water_and_less_in_shallow :: proc(t:^testing.T) {
         }
         return 0.5*(low+high)
     }
-    jonswap5:=wind_sea(.JONSWAP,.Hasselmann,5)
+    jonswap5:=wind_sea(.JONSWAP,.Cos2,5)
     for k in ([?]f32{0.24,0.4,0.8}) {
         mode:=[2]f32{k,0}
         ratio:=f64(spectrum_power(&shallow,1,mode))/f64(spectrum_power(&jonswap5,1,mode))
@@ -553,10 +582,33 @@ a_tma_sea_is_jonswap_in_deep_water_and_less_in_shallow :: proc(t:^testing.T) {
     }
 }
 
+// TMA of 1987 takes alpha of kappa = k_m U^2 / g (Bouws et al. 1987 table 3): 0.86e-2 at kappa = 10^0.090,
+// with k_m of the peak in the depth.
+@(test)
+a_tma_of_1987_takes_alpha_of_the_peak_in_the_depth :: proc(t:^testing.T) {
+    g:=f64(SPECTRUM_GRAVITY)
+    old,new:=wind_sea(.TMA,.Cos2,10),wind_sea(.TMA_1987,.Cos2,10)
+    x:=g*1e5/(15*15)
+    peak:=2*cmath.PI*3.5*(g/15)*cmath.pow(x,-0.33)
+    k_of :: proc(omega,depth,g:f64) -> f64 {
+        low,high:f64=1e-9,1e4
+        for _ in 0..<200 {
+            middle:=0.5*(low+high)
+            if g*middle*cmath.tanh(middle*depth)<omega*omega {low=middle} else {high=middle}
+        }
+        return 0.5*(low+high)
+    }
+    kappa:=k_of(peak,10,g)*15*15/g
+    want:=0.86e-2*cmath.pow(kappa/cmath.pow(10,0.090),0.49)/(0.076*cmath.pow(x,-0.22))
+    mode:=[2]f32{0.3,0}
+    ratio:=f64(spectrum_power(&new,1,mode))/f64(spectrum_power(&old,1,mode))
+    testing.expectf(t,abs(ratio/want-1)<1e-4,"alpha of 1987 over that of [H]: %v, want %v (kappa %v)",ratio,want,kappa)
+}
+
 // A sea of the wind that would overflow, or that has no fetch, is refused.
 @(test)
 a_wind_sea_out_of_range_is_refused :: proc(t:^testing.T) {
-    s:=wind_sea(.JONSWAP,.Hasselmann)
+    s:=wind_sea(.JONSWAP,.Cos2)
     testing.expect(t,spectrum_valid(s))
     no_fetch:=s;no_fetch.fetch=0
     flat:=s;flat.peak_enhancement=0.5

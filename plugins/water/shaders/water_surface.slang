@@ -4,9 +4,14 @@
 //! parameter tint {"default":[1,1,1],"min":0,"max":1,"color":true}
 //! parameter roughness {"default":0.02,"min":0,"max":1}
 //! parameter detail {"default":1,"min":0,"max":4}
+//! parameter ripple_map {"default":4294967295}
+//! parameter ripple_corner {"default":4294967295}
 #include "water.slang"
+#include "water_ripple_surface.slang"
 namespace Water_Surface {
-struct Parameters {float3 tint;float roughness;float detail;};
+// ripple_map, ripple_corner: the ripples of a river, whose ribbon is made once (water_ripple_surface.slang);
+// none on a sheet, whose vertices take them.
+struct Parameters {float3 tint;float roughness;float detail;uint ripple_map;uint ripple_corner;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, the same the caustics follow). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
@@ -29,6 +34,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     slope*=p.detail;
     float3 bent=normalize(float3(-slope.x,1.0,-slope.y));
     s.normal=normalize(ctx.normal+bent-float3(0.0,1.0,0.0));
+    s.normal=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz,s.normal);
     s.base_color=p.tint;
     s.roughness=p.roughness;
     return s;

@@ -268,8 +268,9 @@ image_bytes :: proc(image:Imported_Image) -> (bytes:[]u8,made:textures.Source,ok
 // the meshes and of the images; nil, none), each a job of the job
 // system of options.worker (or one after the other without one). Their
 // arenas take their memory from that system, which any thread can call, or
-// from the allocator of the model.
-model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bool=nil,kept_images:[]bool=nil) {
+// from the allocator of the model. What holds them comes from holder: by
+// default the arena of the model, or the temp allocator.
+model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bool=nil,kept_images:[]bool=nil,holder:=mem.Allocator{}) {
     settings:=model_settings(model,options)
     mesh_settings:=mesh_settings_hash(settings)
     Item :: struct {mesh,image:int}
@@ -288,7 +289,8 @@ model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bo
     }
     if len(items)==0 {return}
     // The results live in the model, in memory of the caller's thread; each item writes only its own.
-    holder:=base.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator
+    holder:=holder
+    if holder.procedure==nil {holder=base.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator}
     for item in items {
         if item.mesh>=0 {
             mesh:=&model.meshes[item.mesh]

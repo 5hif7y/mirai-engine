@@ -25,6 +25,8 @@ instances, registry).
   [container](references/formats.md#container), [typed tables](references/formats.md#typed-tables),
   [asset types](references/formats.md#asset-types), [versions](references/formats.md#versions),
   [registry](references/formats.md#registry) and [text](references/formats.md#text).
+- Changing what a kind stores, or a component's layout past what field names follow, and the
+  files an older engine wrote: [upgrades](references/formats.md#upgrades).
 - The records of imports in the machine store (package and build manifests, `packages.mirai`
   and the manifest files a root carries), their refs and `packages_resolve`:
   [packages](references/formats.md#packages).
@@ -70,8 +72,9 @@ instances, registry).
      for an agent) and `mirai asset verify` prints it, with the scene, the component and the
      field.
    - A change in what an asset type stores (a field of its rows too) or in what a value means
-     raises its `*_VERSION`: files of another version fail with `Version` and are made again
-     ([version rule](references/formats.md#versions)).
+     raises its `*_VERSION` and ships the step that reads the version before, as does a change
+     of a component a scene stores that field names do not follow (a field that changes shape
+     or splits): raise `SCENE_VERSION` ([upgrades](references/formats.md#upgrades)).
 4. **Adding an asset type.** Choose a fourcc and extension, declare the flat structs of its tables,
    write them with `document_put`/`document_put_row` and read them with `asset_rows`/`asset_row`.
    Minimal example: `asset/texture.odin` (description, `*_document`, `*_view`, `*_check`).
@@ -161,7 +164,9 @@ instances, registry).
     `std/base/texts_test.odin` and `host/content_interface_test.odin`; the tools of the texts
     (keys, CSV, what is missing): `cook/author/texts_test.odin`; game data tables:
     `asset/records_test.odin`;
-  - versions: `asset/versions_test.odin`; a plugin's own steps, in its plugin (`.character`); a
+  - versions: `asset/versions_test.odin`; upgrades: `mirai test cook/upgrade --no-gpu` (the
+    steps reach the version of each kind, a scene of version 5, hostile files); a plugin's own
+    kind, in its plugin (`.character`); a
     renamed field and what a load reports it loses:
     `a_renamed_field_keeps_its_value_through_each_name_it_had` of `std/serial` and
     `a_scene_saved_with_another_layout_of_a_component_loads_it_by_field_names` of `engine/scene`;

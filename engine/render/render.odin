@@ -866,7 +866,17 @@ render_sync :: proc(
         sync.outline_styles=outline_styles.ptr^
     }
     view_postprocess_sync(a,r,0,look.layers,&sync.postprocess,view_volumes,problems)
+    values_refused_report(problems,gpu.scene_values_refused(r))
     if sync.starved {sync_fail(sync,r)}
+}
+
+// The instances the renderer draws without what their entities give them,
+// said as a problem of the world: an audit and whoever waits for a world
+// without problems see it, as engine.status does in renderer_problem.
+@(private)
+values_refused_report :: proc(problems:^core.Problems,refused:int) {
+    if refused<=0 {return}
+    core.report(problems,core.NONE,"render.instance_values","%d instances are drawn without the tint, the materials of slots or the values their entities give them: the index pool of the renderer has no room for them. Fewer sections loaded at once (Streaming_Settings) or fewer instances that override their mesh free it; renderer_problem of engine.status says what the pools hold",refused)
 }
 
 // The tables render_sync makes instances and lights from.

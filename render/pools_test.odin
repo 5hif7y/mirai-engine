@@ -127,6 +127,7 @@ a_pool_without_memory_leaves_out_what_asked_and_draws_the_rest :: proc(t: ^testi
 		kept := 0
 		for inst in s.instances[first:] {if inst.material_values != 0 {kept += 1}}
 		testing.expectf(t, s.refused.values > 0 && kept + s.refused.values == len(many), "%d kept and %d refused of %d", kept, s.refused.values, len(many))
+		testing.expect_value(t, scene_values_refused(r), s.refused.values)
 		testing.expect(t, len(s.indices) * size_of(u32) <= int(rhi.buffer_size(device, s.index_buffer)), "the pool takes no more than its buffer holds")
 		said: [1024]u8
 		problem := geometry_refused_problem(r, said[:])

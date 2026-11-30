@@ -32,7 +32,10 @@ unlit mode.
   word. A batch row holds one for its `Batch_Desc.tint` and `slot_materials`. Shaders read it
   via `material_of` (slots), `instance_tint`, `instance_emission`; the CPU via `instance_own`,
   `instance_slots`. A block that finds no room in the pool is refused whole
-  (`Geometry_Refused.values`, `Stats.problem`): the instance keeps what it held.
+  (`Geometry_Refused.values`, `Stats.problem`): the instance keeps what it held, and
+  `render_sync` reports the world problem `render.instance_values` (`scene_values_refused`), so
+  `engine.diagnostics`, `scene.audit` and `play.audit` list it beside `engine.status`
+  `renderer_problem`.
 - **Per-instance values (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
   `instance_material_values_hold` diffs `gpu_material` once on CPU and the block stores the
   changed row/layer/parameter words. Shaders read via `material_row`, `material_layers`,

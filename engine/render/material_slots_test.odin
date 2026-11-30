@@ -2,6 +2,7 @@ package render
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -84,4 +85,18 @@ an_entity_shows_in_each_slot_what_its_slots_its_renderer_or_its_mesh_give :: pro
     // A shape shows the material of its renderer, or of its first slot.
     plain:=host.Assets_Mesh{}
     testing.expect(t,slot_material({material=WHOLE},{},&plain,0)==WHOLE && slot_material({material=WHOLE},{materials={0=FIRST}},&plain,0)==FIRST)
+}
+
+// What the renderer had no room for of what entities give their instances is a problem of the world.
+@(test)
+instances_drawn_without_their_values_are_a_problem_of_the_world :: proc(t:^testing.T) {
+    problems:=new(core.Problems);defer free(problems)
+    values_refused_report(problems,0)
+    testing.expect_value(t,len(core.problems_list(problems)),0)
+    values_refused_report(problems,3)
+    values_refused_report(problems,3)
+    found:=core.problem_find(problems,core.NONE,"render.instance_values")
+    if testing.expect(t,found!=nil && len(core.problems_list(problems))==1) {
+        testing.expect(t,strings.contains(core.problem_text(found),"3 instances are drawn without") && strings.contains(core.problem_text(found),"materials of slots"),core.problem_text(found))
+    }
 }

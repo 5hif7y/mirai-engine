@@ -153,6 +153,11 @@ geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 		strings.join(missing[:count], "; ", context.temp_allocator), f64(geometry_pool_bytes(r)) / MB, f64(held) / MB, f64(r.textures.bytes) / MB)
 }
 
+// How many instances show their mesh without what their entities give them
+// (tint, materials of slots, values) since the index pool last had no room
+// for it; 0 once it has room again.
+scene_values_refused :: proc(r: ^Renderer) -> int {return r.scene.refused.values}
+
 // The bytes of the GPU buffers of the pools and of the table of meshes.
 @(private)
 geometry_pool_bytes :: proc(r: ^Renderer) -> (bytes: u64) {

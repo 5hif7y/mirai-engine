@@ -225,7 +225,8 @@ gpu_turn_mark :: proc(root:string,pid:int,open:bool,turn:=-1) -> (found:int) {
 
 // Marks process pid's turn as putting work on the GPU when no measurement it
 // is not part of runs and fewer than GPU_AGENTS other non-person holders are
-// working (under GPU_ADMISSION_LOCK, so admission and resuming work serialize).
+// working, those of the measurement it or its caller (part_of) is part of
+// aside (under GPU_ADMISSION_LOCK, so admission and resuming work serialize).
 // why is .None when it may work (found is its turn, -1 if none names pid),
 // .Measurement or .Gpu with holder when it must wait.
 gpu_work_try :: proc(root:string,pid:int,part_of:="",turn:=-1,allocator:=context.temp_allocator) -> (found:int,why:Measure_Wait,holder:string) {
@@ -235,11 +236,12 @@ gpu_work_try :: proc(root:string,pid:int,part_of:="",turn:=-1,allocator:=context
     defer lock_release(&admission)
     if what,measurer:=measured(root,true,part_of,allocator);what==.Wait {return -1,.Measurement,measurer}
     own:=fmt.tprintf("pid %d, ",pid)
+    mine:=measurement(context.temp_allocator)
     agents:=0
     first:=""
     for h in gpu_holders(root,context.temp_allocator) {
         if h.open || h.person || strings.has_prefix(h.holder,own) {continue}
-        if part_of!="" && gpu_holder_measurement(h.holder)==part_of {continue}
+        if of:=gpu_holder_measurement(h.holder);of!="" && (of==part_of || of==mine) {continue}
         if first=="" {first=h.holder}
         agents+=1
     }

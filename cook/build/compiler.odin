@@ -376,12 +376,23 @@ root_relative :: proc(text,root:string,folder:="") -> string {
         if root=="" {return text}
         slashed:=slashes(text,context.temp_allocator)
         when ODIN_OS==.Windows {
-            at:=strings.index(strings.to_lower(slashed,context.temp_allocator),strings.to_lower(root,context.temp_allocator))
+            searched,found:=strings.to_lower(slashed,context.temp_allocator),strings.to_lower(root,context.temp_allocator)
         } else {
-            at:=strings.index(slashed,root)
+            searched,found:=slashed,root
         }
-        if at<0 {return text}
-        return strings.concatenate({slashed[:at],name,slashed[at+len(root):]},context.temp_allocator)
+        if !strings.contains(searched,found) {return text}
+        // Every place: the flags of a linker name the root once per folder.
+        b:=strings.builder_make(context.temp_allocator)
+        from:=0
+        for {
+            at:=strings.index(searched[from:],found)
+            if at<0 {break}
+            strings.write_string(&b,slashed[from:from+at])
+            strings.write_string(&b,name)
+            from+=at+len(root)
+        }
+        strings.write_string(&b,slashed[from:])
+        return strings.to_string(b)
     }
     if len(folder)>len(root) {return named(named(text,folder,"<project>"),root,"<root>")}
     return named(named(text,root,"<root>"),folder,"<project>")

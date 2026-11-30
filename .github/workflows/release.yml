@@ -110,8 +110,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a -bd -tzip -mx=7 "$name.zip" "$name" > /dev/null; else tar -czf "$name.tar.gz" "$name"; fi
           ls -l
 
-      # A new project built with the package unpacked elsewhere: the plugins come
-      # built with it, so none compiles.
+      # A new project built with the package unpacked elsewhere: the plugins of the
+      # engine come built with it, so none compiles; one that did would be a new
+      # entry of its cache. The libraries of the project's own code do compile.
       - name: Try the package unpacked
         working-directory: ${{ runner.temp }}
         run: |
@@ -120,10 +121,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z x -bd -ounpacked "package/$name.zip" > /dev/null; else tar -xzf "package/$name.tar.gz" -C unpacked; fi
           mirai="unpacked/$name/bin/mirai"
           "$mirai" doctor || true
+          brought=$(ls "unpacked/$name/.mirai/cache/plugins" | wc -l)
           for template in game empty; do
             "$mirai" new "projects/$template" --template "$template"
-            "$mirai" build editor "projects/$template" | tee "projects/$template.log"
-            if grep -q "plugin libraries built" "projects/$template.log"; then
+            "$mirai" build editor "projects/$template"
+            if [ "$(ls "unpacked/$name/.mirai/cache/plugins" | wc -l)" -ne "$brought" ]; then
               echo "::error::the $template template compiled plugin libraries the package should bring"
               exit 1
             fi

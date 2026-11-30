@@ -89,20 +89,32 @@ a_plugin_library_is_the_same_in_every_project :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
     engine:=Engine_Paths{stamp=project.path(root,".mirai","engine","none",ENGINE_STAMP)}
-    hashes:[2]u64
-    for &hash in hashes {
-        folder:=base.test_folder(t,"plugin-project")
-        if folder=="" {return}
-        testing.expect(t,os.write_entire_file(project.path(folder,project.PROJECT_FILE),`{"name": "Shared", "plugins": ["ragdoll"]}`)==nil)
-        p,open_error:=project.open(folder,root)
-        if !testing.expectf(t,open_error.code==.None,"the project opens: %v",open_error) {return}
-        libraries:=plugin_libraries(&p,true)
-        found:=-1
-        for lib,i in libraries {if lib.path=="ragdoll/runtime" {found=i}}
-        if !testing.expect(t,found>=0 && len(libraries[found].needs)>0) {return}
-        hash,_=plugin_library_hashes(&p,libraries,found,"odin",plugin_flags(&p,true),engine,nil)
+    // Whatever order each project names its plugins in: spawn_physics links against two.
+    Case :: struct {manifests:[2]string,library:string}
+    cases:=[]Case{
+        {{`{"name": "Shared", "plugins": ["ragdoll"]}`,`{"name": "Shared", "plugins": ["ragdoll"]}`},"ragdoll/runtime"},
+        {{`{"name": "Shared", "plugins": ["spawn", "physics"]}`,`{"name": "Shared", "plugins": ["physics", "spawn"]}`},"spawn_physics/runtime"},
     }
-    testing.expect_value(t,hashes[1],hashes[0])
+    for c in cases {
+        hashes:[2]u64
+        for &hash,at in hashes {
+            folder:=base.test_folder(t,"plugin-project")
+            if folder=="" {return}
+            testing.expect(t,os.write_entire_file(project.path(folder,project.PROJECT_FILE),c.manifests[at])==nil)
+            p,open_error:=project.open(folder,root)
+            if !testing.expectf(t,open_error.code==.None,"the project opens: %v",open_error) {return}
+            libraries:=plugin_libraries(&p,true)
+            found:=-1
+            for &lib,i in libraries {
+                if lib.path==c.library {found=i}
+                // Named as a build names them, each by its own family here.
+                plugin_library_name(p.root,&lib,base.name_hash(lib.family),context.temp_allocator)
+            }
+            if !testing.expectf(t,found>=0 && len(libraries[found].needs)>0,"%s is a library of the project",c.library) {return}
+            hash,_=plugin_library_hashes(&p,libraries,found,"odin",plugin_flags(&p,true),engine,nil)
+        }
+        testing.expectf(t,hashes[1]==hashes[0],"%s: %x and %x",c.library,hashes[0],hashes[1])
+    }
 }
 
 // On Windows what links against a library links against an import library

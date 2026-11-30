@@ -90,6 +90,17 @@ jobs:
           brew install sdl3 spirv-tools spirv-cross
           uv run scripts/setup_macos_deps.py
 
+      # The archive's lib/darwin/*.a are lipo'd objects, not ar archives, which
+      # the ld of macos-15 refuses ("slice is not page aligned").
+      - name: The C libraries of Odin (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for library in stb cgltf; do
+            (cd ".deps/odin/dist/vendor/$library/src" && sh "build_$library.sh" unix)
+            mkdir -p ".deps/odin/dist/vendor/$library/lib/darwin"
+            cp .deps/odin/dist/vendor/$library/lib/*.a ".deps/odin/dist/vendor/$library/lib/darwin/"
+          done
+
       - name: Tools of SPIR-V (Windows)
         if: runner.os == 'Windows'
         run: |

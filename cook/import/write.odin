@@ -175,6 +175,7 @@ Writer :: struct {
     catalog_path:string,
     registry:^asset.Registry,    // the assets of the root, where documents are found by id; nil without a folder of the documents
     types:asset.Types,
+    objects_types:asset.Types,   // Codecs.None: what writes the parts that are objects alone (asset.import_cached) as the store keeps them
     report:^Import_Report,
     created:[dynamic]string,     // the documents the import wrote that were not there
     names:map[string]bool,       // files of the folder new parts took, in lower case
@@ -405,21 +406,21 @@ texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
     return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
 }
 
-// Builds one texture of source as the asset id at path, or takes the object it
-// had, and puts it in the store as output; false when the image cannot be
-// turned into one (a warning says why) or the store does not take it (the
-// writer failed).
+// Builds one texture of source as the asset id, or takes the object it had,
+// and puts it in the store as output; false when the image cannot be turned
+// into one (a warning says why) or the store does not take it (the writer
+// failed).
 @(private)
-write_texture :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,source:string,output:int) -> bool {
+write_texture :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,source:string,output:int) -> bool {
     writer_candidates(w)
-    return texture_written(w,job,texture_write(w,job,id,owner,path,source,w.options.worker),output)
+    return texture_written(w,job,texture_write(w,job,id,owner,source,w.options.worker),output)
 }
 
 // What building and saving a texture gave, for its writer to record.
 @(private)
 Texture_Write :: struct {
-    kept:bool,       // an object of a build was taken (hash)
-    hash:store.Hash,
+    kept:bool,       // an object of a build was taken
+    hash:store.Hash, // the object taken or put
     fast:bool,       // its blocks are Fast
     format:asset.Texture_Format,
     width,height,mips:int,
@@ -427,16 +428,17 @@ Texture_Write :: struct {
     saved:asset.Error,
 }
 
-// Builds and saves a texture as write_texture does, or finds the object to take
-// (writer_reuse), without changing w: on worker, so that the textures of a
-// model are written on the job system at once.
+// Builds a texture and puts it in the store as write_texture does, or finds the
+// object to take (writer_reuse), without changing w: on worker, so that the
+// textures of a model are written on the job system at once.
 @(private)
-texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,source:string,worker:jobs.Worker_Ref) -> (out:Texture_Write) {
+texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,source:string,worker:jobs.Worker_Ref) -> (out:Texture_Write) {
     import_options:=w.options
     import_options.worker=worker
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
+    types.codecs=.None
     options:=texture_options(w,job)
     info:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(options),job.version)
     if hash,found:=texture_reuse(w,&types,job,id,owner,source);found {
@@ -472,7 +474,7 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,sour
         _,out.saved=asset.document_put_row(&doc,&types,TEXTURE_FINAL,&cooked.final)
         if out.saved!=.None {return}
     }
-    out.saved=asset.document_save(&doc,path)
+    out.hash,out.saved=asset.object_put_document(w.options.store,&doc)
     return
 }
 
@@ -491,9 +493,9 @@ texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) 
         writer_warn(w,"image %s is not used: %v",job.name,out.built)
         return false
     case out.saved!=.None:
-        return save_failed(w,out.saved,w.paths[output])
+        return writer_fail(w,.Write,"image %s could not be put in the store at %s: %v",job.name,w.options.store.root,out.saved)
     }
-    if !(writer_take(w,output,out.hash) if out.kept else writer_put(w,output,w.paths[output])) {return false}
+    if !writer_take(w,output,out.hash) {return false}
     w.fast||=out.fast
     record(w,output,job.name,texture_detail(out.format,out.width,out.height,out.mips),kept=out.kept)
     return true
@@ -514,7 +516,7 @@ textures_write :: proc(w:^Writer,texture_jobs:[]Texture_Job,parts:[]Part,source:
             if part.given {continue}
             // What one texture takes is let go before the next on a worker.
             runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-            work.out[i]=texture_write(work.w,work.jobs[i],part.id,part.owner,part.path,work.source,ref)
+            work.out[i]=texture_write(work.w,work.jobs[i],part.id,part.owner,work.source,ref)
         }
     }
     if js:=w.options.worker.system;js!=nil {
@@ -546,6 +548,8 @@ writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^
     crypto.rand_bytes(mem.slice_to_bytes(seed[:]))
     w.rng=base.rng_make(seed[0],seed[1])
     asset.types_init(&w.types)
+    asset.types_init(&w.objects_types)
+    w.objects_types.codecs=.None
     zone(options,"import.scan")
     return writer_source(w,path,folder) && writer_changed(w)
 }
@@ -713,6 +717,7 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
         w.report.prefab_info=import_info(source,name,0,model.source_size,model.source_hash,0,model.version)
     }
 
+    images_zone:=zone_begin(w.options,"import.images")
     jobs:=make([dynamic]Texture_Job,context.temp_allocator)
     for image,i in model.images {
         job:=Texture_Job{name=image.name,srgb=image.srgb,normal_map=image.normal_map,green_down=image.green_down,keep_precision=image.keep_precision,alpha_cutoff=image.alpha_cutoff,alpha_fill=image.alpha_fill,channels=image.channels,index=i,version=model.version}
@@ -731,6 +736,8 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
         job.hash=base.hash64(job.bytes)
         append(&jobs,job)
     }
+    base.profile_end(images_zone)
+    plan_zone:=zone_begin(w.options,"import.plan")
     parts:=make([dynamic]Part,context.temp_allocator)
     // For Outputs, after those of the models before: an image file apart from
     // one of theirs of the same name is another output, by an index of its own.
@@ -760,6 +767,7 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
     // is taken, not built; the rest is built ahead on a job system. Without
     // one the writer builds each when it gets to it, holding one at a time.
     writer_candidates(w)
+    base.profile_end(plan_zone)
     kept_images:=make([]bool,len(model.images),context.temp_allocator)
     kept_meshes:=make([]store.Hash,len(model.meshes),context.temp_allocator)
     given_meshes:=make([]bool,len(model.meshes),context.temp_allocator)
@@ -785,19 +793,25 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
     if w.options.worker.system!=nil {
         cook_meshes:=make([]bool,len(model.meshes),context.temp_allocator)
         for &kept,i in cook_meshes {kept=given_meshes[i] || kept_meshes[i]!={}}
+        cook_zone:=zone_begin(w.options,"import.cook")
         model_cook(model,w.options,cook_meshes,kept_images)
+        base.profile_end(cook_zone)
     }
     for &job in jobs {job.cooked=model.images[job.index].cooked}
 
     image_ids:=make([]base.Asset_Id,len(model.images),w.allocator)
     w.report.image_ids=image_ids
     writes:=make([]Texture_Write,len(jobs),context.temp_allocator)
+    textures_zone:=zone_begin(w.options,"texture.write")
     textures_write(w,jobs[:],parts[:len(jobs)],source,writes)
+    base.profile_end(textures_zone)
+    taken_zone:=zone_begin(w.options,"texture.take")
     for job,i in jobs {
         part:=&parts[i]
         if part.given || texture_written(w,job,writes[i],part.output) {image_ids[job.index]=part.id}
         if w.error.code!=.None {return false}
     }
+    base.profile_end(taken_zone)
 
     material_ids:=make([]base.Asset_Id,len(model.materials),w.allocator)
     w.report.material_ids=material_ids
@@ -810,7 +824,9 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
         parameters:=material_given_parameters(&material,image_ids)
         material_zone:=zone_begin(w.options,"material.save")
         if error:=asset.material_save(part.path,&w.types,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data});error!=.None {return save_failed(w,error,part.path)}
+        material_put_zone:=zone_begin(w.options,"material.put")
         writer_put(w,part.output,part.path) or_return
+        base.profile_end(material_put_zone)
         record(w,part.output,material.name,fmt.tprintf("%s: %s",part.owner!={}?fmt.tprintf("part of %s",name):"of its own",reasons[i]))
         base.profile_end(material_zone)
     }
@@ -835,7 +851,7 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
     w.report.mesh_ids=make([]base.Asset_Id,len(model.meshes),w.allocator)
     for &mesh,i in model.meshes {
         part:=&parts[first_mesh+i]
-        id,path,owner:=part.id,part.path,part.owner
+        id,owner:=part.id,part.owner
         w.report.mesh_ids[i]=id
         if part.given {continue}
         skeleton:base.Asset_Id
@@ -863,7 +879,9 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
         cooked:=mesh.cooked
         own:Cooked_Mesh
         if cooked==nil || cooked.settings!=mesh_settings {
+            mesh_cook_zone:=zone_begin(w.options,"mesh.cook")
             mesh_cook(&mesh,chosen,w.options,&own,context.temp_allocator)
+            base.profile_end(mesh_cook_zone)
             cooked=&own
         }
         switch cooked.failure {
@@ -878,12 +896,12 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
             colliders=collision.colliders,collision_points=collision.points,collision_indices=collision.indices,source=&import_data,
         }
         save_zone:=zone_begin(w.options,"mesh.save")
-        saved:=asset.mesh_save(path,&w.types,desc)
+        object,saved:=mesh_put(w,desc)
         base.profile_end(save_zone)
         detail:=mesh_detail(geometry.levels,collision.colliders,len(collision.points),len(collision.indices))
         if cooked==&own {cooked_mesh_destroy(&own)}
-        if saved!=.None {return save_failed(w,saved,path)}
-        writer_put(w,part.output,path) or_return
+        if saved!=.None {return writer_fail(w,.Write,"mesh %s could not be put in the store at %s: %v",mesh.name,w.options.store.root,saved)}
+        writer_take(w,part.output,object) or_return
         record(w,part.output,mesh.name,detail)
     }
     if len(model.animations)>0 && parts[animation].given {w.report.animation_id=parts[animation].id}
@@ -904,6 +922,15 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
         record(w,part.output,name,fmt.tprintf("%d clips",len(model.animations)))
     }
     return true
+}
+
+// The object of a mesh, put in the store as it keeps it.
+@(private="file")
+mesh_put :: proc(w:^Writer,desc:asset.Mesh_Desc) -> (object:store.Hash,error:asset.Error) {
+    doc:asset.Document
+    asset.mesh_document(&doc,&w.objects_types,desc,context.temp_allocator) or_return
+    defer asset.document_destroy(&doc)
+    return asset.object_put_document(w.options.store,&doc)
 }
 
 // Only the clips of a model, as an .anim of its own bound to a skeleton the project has
@@ -1058,8 +1085,8 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
                 name=filepath.stem(path),bytes=data,size=u64(len(data)),hash=base.hash64(data),
                 srgb=use==.Color,normal_map=use==.Normal || use==.Normal_Green_Down,green_down=use==.Normal_Green_Down,vectors=use==.Vectors,alpha_cutoff=options.alpha_coverage,version=import_version(0),
             }
-            id,target,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
-            built:=write_texture(&w,job,id,{},target,source,output)
+            id,_,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
+            built:=write_texture(&w,job,id,{},source,output)
             if w.error.code!=.None {ok=false} else if !built {ok=writer_fail(&w,.Unsupported,"%s is not an image that can be decoded",path)}
             ok=ok && writer_finish(&w,job.name,"image")
         }

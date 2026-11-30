@@ -333,6 +333,7 @@ writer_close :: proc(w:^Writer) {
     textures.gpu_context_destroy(&w.gpu)
     if w.scratch!="" {_=os.remove_all(w.scratch)}
     asset.types_destroy(&w.types)
+    asset.types_destroy(&w.objects_types)
 }
 
 // The first of file (a path under the folder of the documents) there, then

@@ -19,12 +19,20 @@ Headless_Editor :: struct {
 }
 
 // Opens the editor of a project at size with its API on the first free port
-// from port, which moves past it, and waits for the API. On failure the
-// editor may still run: headless_close ends it.
-headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int) -> bool {
+// from port, which moves past it, and waits for the API. It holds the GPU turn
+// given (charged charge), or takes one. On failure the editor may still run:
+// headless_close ends it.
+headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0)) -> bool {
     for session_answers(port^) {port^+=1}
-    turn,charge,turned:=gpu_turn(checkout,project,fmt.tprintf("%s, %s in %s",tool,label,project))
-    if !turned {return false}
+    turn:workspace.Lock
+    charge:=charge
+    if given!=nil {
+        turn,given^=given^,{}
+    } else {
+        turned:bool
+        turn,charge,turned=gpu_turn(checkout,project,fmt.tprintf("%s, %s in %s",tool,label,project))
+        if !turned {return false}
+    }
     defer workspace.lock_release(&turn)
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,editor,"--project",project,"--headless","--api-port",fmt.tprintf("%d",port^),"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y))

@@ -165,10 +165,13 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 (last `PROFILE_CAPTURES` kept in `editor/profile.odin`).
 
 - `profile.capture`: `advance:true` runs frames inside the call, acquires `measure.lock` up to
-  `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), waits for
-  `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped frames
-  (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the previous
-  one (calls step them one by one, the GPU idles) make it `comparable:false` with a note. Refuses
+  `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), then waits
+  for `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped
+  frames (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the
+  previous one, the first after the frame before the capture included (calls step them, the GPU
+  idles), make it `comparable:false` with a note. So a manual editor's `advance:false` capture
+  is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such frames:
+  their times are no measurement. Refuses
   validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
   skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`

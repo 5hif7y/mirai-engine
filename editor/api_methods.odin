@@ -90,6 +90,7 @@ Api_Status :: struct {
     headless,manual,gpu_enabled,has_project:bool,
     document:[API_PATH_BYTES]u8 `mirai:"text"`,
     fps,gpu_ms:f32,
+    cold:bool `mirai:"label=The last frame ran on a GPU that idled and lowered its clock (frames a manual editor ran call by call): its times read high and are no measurement; profile.capture with advance warms it"`,
     ev100:f32 `mirai:"label=The exposure of the viewport before its compensation: what the meter took or the manual value"`,
     cpu:Api_Cpu `mirai:"label=Time of the main thread in the parts of the last frame in ms"`,
     render_width,render_height:int,
@@ -584,7 +585,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
     r.entities,r.selected=status_value.entities,status_value.selected
     r.headless,r.manual,r.gpu_enabled,r.has_project=s.headless,st.manual,app.renderer!=nil,s.has_project
     base.text_set(r.document[:],status_value.document)
-    r.fps=s.app.stats.fps
+    r.fps,r.cold=s.app.stats.fps,profile_cold(st.manual,profile_recent(s))
     r.undo,r.redo=status_value.undo,status_value.redo
     r.ticks_dropped,r.extras_dropped=app.stats.ticks_dropped,app.extras.dropped
     r.allocations={app.stats.allocations,app.stats.allocated_bytes}

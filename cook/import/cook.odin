@@ -200,7 +200,9 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
     }
 
     jobs.worker_zone(options.worker,"texture.build")
+    source_zone:=jobs.worker_zone_begin(options.worker,"texture.source")
     source,error:=texture_source(bytes,made,decoded,make,options.worker)
+    base.profile_end(source_zone)
     if error!=.None {cooked.error=error;return}
     defer textures.source_destroy(&source)
     cooked_set(cooked,textures.build(source,encode,allocator,options.worker,options.gpu))
@@ -212,7 +214,9 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
     } else {
         key=final_key
     }
+    cache_zone:=jobs.worker_zone_begin(options.worker,"texture.cache")
     _=textures.cache_write(c,key,&types,&cooked.built)
+    base.profile_end(cache_zone)
 }
 
 @(private="file")

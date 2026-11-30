@@ -5,10 +5,10 @@ import "core:testing"
 import "mirai:core"
 
 // An allocator that serves `remaining` requests of its owner and refuses the rest.
-@(private="file")
+@(private)
 Memory_Limit :: struct {owner:runtime.Allocator,remaining:int}
 
-@(private="file")
+@(private)
 memory_limit_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
     limit:=(^Memory_Limit)(data)
     if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {

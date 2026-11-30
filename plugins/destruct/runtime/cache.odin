@@ -96,9 +96,8 @@ Visual :: struct {
 Entry :: struct {
     prepared:^Prepared,
     visuals:[dynamic]Visual,
-    materials:[render.MATERIAL_SLOTS]base.Asset_Id, // of the Mesh_Renderer of the groups
     shadows:bool,                                   // of the Mesh_Renderer of the groups
-    generated:[asset.MESH_MAX_SLOTS]base.Asset_Id,  // of the meshes generated for them
+    generated:[asset.MESH_MAX_SLOTS]base.Asset_Id,  // of the meshes generated for them: what the entity shows in each slot
     slots:u32,                                      // material slots of those meshes; the last is the interior
     event:physics.Break_Event,                       // the strongest applied in event_tick: what Fracture tells
     event_tick:u64,
@@ -226,16 +225,17 @@ entry_release :: proc(job_system:^jobs.Job_System,entry:^Entry) {
 }
 
 // The material slots of the meshes of the pieces: those of the mesh of the
-// entity and one more, the last, for the faces the fracture opens.
+// entity, each with the material the entity shows in it (render.slot_material),
+// and one more, the last, for the faces the fracture opens. The meshes of the
+// pieces come with them: their Mesh_Renderer gives no other.
 @(private)
-slots_of :: proc(assets:^host.Assets,d:Destructible,mesh:base.Asset_Id) -> (slots,interior:u32,generated:[asset.MESH_MAX_SLOTS]base.Asset_Id) {
+slots_of :: proc(assets:^host.Assets,d:Destructible,static:render.Mesh_Renderer,given:render.Material_Slots) -> (slots,interior:u32,generated:[asset.MESH_MAX_SLOTS]base.Asset_Id) {
     slots=1
-    if mesh!={} && assets!=nil {
-        if found:=host.assets_mesh(assets,mesh);found!=nil && found.slot_count>0 {
-            slots=found.slot_count
-            generated=found.slot_materials
-        }
+    found:^host.Assets_Mesh
+    if static.mesh!={} && assets!=nil {
+        if found=host.assets_mesh(assets,static.mesh);found!=nil && found.slot_count>0 {slots=found.slot_count}
     }
+    for slot in 0..<int(slots) {generated[slot]=render.slot_material(static,given,found,slot)}
     interior=min(slots,asset.MESH_MAX_SLOTS-1)
     generated[interior]=d.interior!={}?d.interior:generated[0]
     return

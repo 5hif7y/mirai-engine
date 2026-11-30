@@ -191,6 +191,13 @@ Transform row (Rotation in degrees), `{"Spot_Light":{...}}` for a component and 
   own open state, the parameters of its material, with its Apply and its Revert; the color and
   the emission of the entity, which apply to all, go once above them. With a single one, Color and
   Emission show the material with them.
+- **Where a material goes (`material_slot_assign`).** A shape and a mesh of one slot keep it in
+  `Mesh_Renderer.material`; a mesh of several keeps the one of each slot in its `Material_Slots`
+  (`materials[slot]`, any of `asset.MESH_MAX_SLOTS`), a component the entity has only while it
+  gives some slot one, and shows an `All slots` row above them for `Mesh_Renderer.material`,
+  which stands for every slot given no other. `entity_slot_material` and
+  `erender.slot_material` give what a slot shows: the slot's, else the renderer's, else the one
+  the mesh came with.
 - Everything changed there belongs to the entity (its `Material_Values`): values, maps,
   program textures and overlays. The inspector never writes the material; Apply to material and the
   [material document](panels.md#material-document) change it for everyone.

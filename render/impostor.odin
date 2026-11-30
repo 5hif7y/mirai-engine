@@ -159,7 +159,7 @@ mesh_level0_corners :: proc(s: ^Scene_State, mesh: Mesh_Record, out: []Gpu_Verte
 @(private = "file")
 part_material :: proc "contextless" (part: Impostor_Part, word: u32) -> u32 {
 	slot := word >> 24
-	if slot > 0 && slot <= 32 && part.slot_materials[slot - 1] != 0 {return part.slot_materials[slot - 1] - 1}
+	if slot > 0 && int(slot) <= len(part.slot_materials) && part.slot_materials[slot - 1] != 0 {return part.slot_materials[slot - 1] - 1}
 	return u32(part.material) if part.material != 0 else word & 0xffffff
 }
 

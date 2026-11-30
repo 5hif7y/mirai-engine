@@ -26,6 +26,7 @@ FOLIAGE_SWAY_DEFAULT :: Foliage_Sway{wind=1}
 Sway_Key :: struct {
     transform:mm.Transform,
     renderer:render.Mesh_Renderer,
+    slots:u64, // hash of its Material_Slots; 0 without them
     mesh:render.Mesh_Handle, // of the renderer, which a reload of its asset changes
     sway:Foliage_Sway,
     values:u64, // hash of its Material_Values; 0 without them
@@ -42,7 +43,7 @@ Resident_Sway :: struct {
     drawn:bool,
 }
 
-Sway_Seen :: struct {sways,meshes,values,worlds,hidden,parents,layers,highlights,outlines:core.Seen}
+Sway_Seen :: struct {sways,meshes,slots,values,worlds,hidden,parents,layers,highlights,outlines:core.Seen}
 
 // The outline instance, of its mesh at rest, of each swaying entity at a
 // level that shows (highlight_levels_shown), given to every frame as they
@@ -59,7 +60,7 @@ Sway_Outlines :: struct {
 // while they have one, is that of their mesh at rest.
 @(step="late",loops="game editor",stage="end",after="foliage_render")
 foliage_sway_render :: proc(
-    resident:^Foliage_Resident,sways:^core.Table(Foliage_Sway,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),values:^core.Table(render.Material_Values,.Read),
+    resident:^Foliage_Resident,sways:^core.Table(Foliage_Sway,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),values:^core.Table(render.Material_Values,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),layers:^core.Table(render.Layers,.Read),
     elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),highlights:^core.Table(render.Highlight,.Read),outlines:^core.Table(render.Outline,.Read),
     commands:core.Commands,id:core.World_Id,app:^host.App,problems:^core.Problems,
@@ -72,7 +73,7 @@ foliage_sway_render :: proc(
     s:=&resident.sway_seen
     cw:=core.changes(worlds,&s.worlds)
     full:=cw.all || resident.sway_epoch!=render.batches_epoch(app.renderer) || resident.sway_structure!=a.structure || resident.sway_zones!=resident.zones_revision
-    full|=core.touched(sways,&s.sways) | core.touched(meshes,&s.meshes) | core.touched(values,&s.values)
+    full|=core.touched(sways,&s.sways) | core.touched(meshes,&s.meshes) | core.touched(slots,&s.slots) | core.touched(values,&s.values)
     full|=core.touched(hidden,&s.hidden) | core.touched(parents,&s.parents) | core.touched(layers,&s.layers)
     if resident.sway_epoch!=render.batches_epoch(app.renderer) {
         // The renderer forgot every batch: each is made anew.
@@ -80,7 +81,7 @@ foliage_sway_render :: proc(
         resident.sway_epoch=render.batches_epoch(app.renderer)
     }
     resident.sway_structure,resident.sway_zones=a.structure,resident.zones_revision
-    t:=Sway_Tables{sways,meshes,values,worlds,hidden,parents,layers,elsewhere}
+    t:=Sway_Tables{sways,meshes,slots,values,worlds,hidden,parents,layers,elsewhere}
     if full {
         resident.sway_outlines.stale=true
         for i:=len(resident.sways.entities)-1;i>=0;i-=1 {
@@ -100,6 +101,7 @@ foliage_sway_render :: proc(
 Sway_Tables :: struct {
     sways:^core.Table(Foliage_Sway,.Read),
     meshes:^core.Table(render.Mesh_Renderer,.Read),
+    slots:^core.Table(render.Material_Slots,.Read),
     values:^core.Table(render.Material_Values,.Read),
     worlds:^core.Table(core.World_Transform,.Read),
     hidden:^core.Table(render.Hidden,.Read),
@@ -130,6 +132,8 @@ sway_update :: proc(resident:^Foliage_Resident,t:Sway_Tables,commands:core.Comma
         held=put
     }
     key:=Sway_Key{transform=world.transform,renderer=static,sway=sway,hidden=render.is_hidden(t.hidden,t.parents,e)}
+    given,slotted:=core.get(t.slots,e)
+    if slotted {key.slots=hash.fnv64a(mem.ptr_to_bytes(&given))|1}
     shown:=render.MATERIAL_VALUES_DEFAULT
     if own,has_values:=core.get(t.values,e);has_values {
         shown=own
@@ -146,7 +150,7 @@ sway_update :: proc(resident:^Foliage_Resident,t:Sway_Tables,commands:core.Comma
     if held.handle!=0 && held.key==key {return}
     resident.sway_outlines.stale=true
     app:=resident.app
-    desc,known:=render.batch_desc(app.assets,static,shown)
+    desc,known:=render.batch_desc(app.assets,static,shown,given)
     if key.hidden || !known {
         if held.handle!=0 {render.batch_remove(app.renderer,held.handle)}
         held.handle=0

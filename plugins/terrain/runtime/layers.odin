@@ -374,18 +374,12 @@ source_layer_remove :: proc(s:^Source,index:int) -> bool {
     return true
 }
 
-// The material a piece shows on slot 0, the one a terrain has: that of the
+// The material a piece shows, the one of its Mesh_Renderer: that of the
 // layers of its source, or with holes (holed) the one that cuts them. A
 // program of its own cuts no holes: its piece keeps them in its triangles.
 piece_material :: proc "contextless" (s:^Source,holed:=false) -> base.Asset_Id {
     if s.layers_material!={} {return s.layers_material}
     return holed?LAYERS_HOLED_MATERIAL:LAYERS_MATERIAL
-}
-
-// The materials of the slots of a piece without holes.
-chunk_materials :: proc "contextless" (s:^Source) -> (materials:[render.MATERIAL_SLOTS]base.Asset_Id) {
-    materials[0]=piece_material(s)
-    return
 }
 
 // The table of the layers of a source the Terrain_Layers program reads

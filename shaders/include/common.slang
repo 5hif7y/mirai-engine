@@ -183,11 +183,8 @@ struct Instance {
     float3 bounds_min;    // world space AABB
     uint tested;          // the slots of its mesh whose materials rays and the maps of the shadows ask, a bit each (render.instance_alpha)
     float4 bounds_max;
-    float4 tint;          // rgb multiplies the base color
-    float4 emission;      // rgb radiance added to the material's
-    uint slot_materials[32]; // row+1 by source slot; zero inherits
     float wet;            // 0 dry to 1 soaked (render.scene_set_instance_wet)
-    uint material_values; // 1 + the word of the index pool where the values it gives over the rows of its materials start; 0: none
+    uint material_values; // 1 + the word of the index pool where what it alone shows starts: its tint, its emission, the rows of its slots and its values over the rows of its materials; 0: its mesh as it is
     uint colors;          // its own color of each vertex of its mesh in vertex_words, by index in the mesh (render.scene_set_instance_colors)
     uint color_count;     // 0: the colors of its mesh
 };

@@ -546,7 +546,7 @@ Material_Shown :: struct {parameter:u64,slot:u8}
 
 // The material slot and value a field of Material_Live names: "<value>" is of slot 0,
 // "<slot>.<value>" of that slot and "*.<value>" of every one (slot -1). False for a slot past
-// erender.MATERIAL_SLOTS, a value with a dot or an empty part.
+// asset.MESH_MAX_SLOTS, a value with a dot or an empty part.
 material_field :: proc "contextless" (field:string) -> (slot:int,parameter:string,ok:bool) {
     dot:=-1
     for i in 0..<len(field) {if field[i]=='.' {dot=i;break}}
@@ -558,7 +558,7 @@ material_field :: proc "contextless" (field:string) -> (slot:int,parameter:strin
     for i in 0..<dot {
         if field[i]<'0' || field[i]>'9' {return}
         slot=slot*10+int(field[i]-'0')
-        if slot>=erender.MATERIAL_SLOTS {return}
+        if slot>=asset.MESH_MAX_SLOTS {return}
     }
     return slot,parameter,true
 }
@@ -608,7 +608,7 @@ material_curves_apply :: proc(cache:^Skin_Runtime,instance:^Skin_Instance,
         library:=material_curves_of(cache,animation_playing_content(sources,app,player))
         if library==nil {continue}
         if library.invalid>0 {
-            core.report(problems,pose.entity,"animation.material_field","%d curves of the clips of this rig write a field of Material_Live that names no value of a material slot; name one as @field/Material_Live.<value>, .<slot>.<value> with a slot under %d, or .*.<value> for every slot",library.invalid,erender.MATERIAL_SLOTS)
+            core.report(problems,pose.entity,"animation.material_field","%d curves of the clips of this rig write a field of Material_Live that names no value of a material slot; name one as @field/Material_Live.<value>, .<slot>.<value> with a slot under %d, or .*.<value> for every slot",library.invalid,asset.MESH_MAX_SLOTS)
         }
         for &material in library.curves {
             if material.node!=0 && field_entity(player,material.node)!=entity {continue}

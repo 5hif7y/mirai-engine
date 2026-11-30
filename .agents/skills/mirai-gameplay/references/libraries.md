@@ -80,10 +80,20 @@ navmesh and foliage collision.
   form, with loaded/on/far counts.
 - **HLOD far mesh (`streaming_far`, `cook/far`):** displays `Section_Proxy` + transient
   `Mesh_Renderer` when a section is not active (warmed asynchronously up to `FAR_WARMS`; sections
-  wait via `scene.section_stay`). Shipped games read cooked `asset.far_mesh_id`; dev projects build
-  on demand into `project.FAR_CACHE` keyed by `asset.far_key` (`streaming_far_build`). Includes
-  static opaque/cutout meshes (`far.FAR_ERROR` DAG cut, paged like archive meshes); skips hidden/
-  dynamic/skinned meshes, terrain and foliage.
+  wait via `scene.section_stay`). Follows changes only (`Streaming_Far.index` by scene,
+  `Streaming_Far_Shown` per World: a reference, its pose, parent, proxy, view or far mesh); a frame
+  in which nothing changed looks at no section. **Only `streaming_far` reads a far mesh**
+  (`far_warm`): unloads, reloads and arrivals reach it through `host.Assets.structure`, but a
+  synchronous `host.assets_mesh` or a load job that names one tells nobody, so nothing else names a
+  far mesh id (no `Mesh_Renderer`, no load list); one found loaded while it waits is shown when
+  `far_warm` reaches it and reported as `streaming.far`. Stays (`Section_Stays`) are loaded sections
+  whose far mesh is still to read, so at most the loaded ones (bounded by the streaming distances)
+  and fewer as `FAR_WARMS` reads end; `scene_sections` looks through them linearly per loaded
+  section (10k sections, dev: ~0 us at 16, under 50 us at 100, ~0.8 ms at 1000 loaded and staying).
+  Shipped games read cooked `asset.far_mesh_id`; dev
+  projects build on demand into `project.FAR_CACHE` keyed by `asset.far_key`
+  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR` DAG cut, paged like
+  archive meshes); skips hidden/dynamic/skinned meshes, terrain and foliage.
 
 ## `render`
 

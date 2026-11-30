@@ -426,9 +426,8 @@ thumbnail_store_key :: proc(r:^asset.Registry,id:base.Asset_Id,subject:Thumbnail
     subject.revision=0
     key:=base.hash_combine(base.hash_combine(THUMBNAIL_RENDERER,u64(level)),programs)
     key=base.hash_combine(key,base.hash64(mem.ptr_to_bytes(&subject)))
-    named:=make([dynamic]base.Asset_Id,0,4+len(subject.mesh.materials),context.temp_allocator)
-    append(&named,id,subject.mesh.mesh,subject.pose,subject.document)
-    for material in subject.mesh.materials {append(&named,material)}
+    named:=make([dynamic]base.Asset_Id,0,5,context.temp_allocator)
+    append(&named,id,subject.mesh.mesh,subject.pose,subject.document,subject.mesh.material)
     needed:=make([dynamic]u32,context.temp_allocator)
     closure:=make([dynamic]u32,context.temp_allocator)
     for each in named {
@@ -645,14 +644,14 @@ Triangles :: enum u8 {
 // Appends the triangles a Mesh_Renderer shows, where place puts them, and the
 // materials they index, for an image of the studio: the primitive of its
 // shape, or the finest level of its mesh that fits in room (a skin poses only
-// the first), with a material for every slot, the one of the entity or the
-// one the mesh came with, and the values of the entity over the slot they
-// name. A mesh of the project is read from its
+// the first), with a material for every slot, the one of the entity (its
+// renderer's, or by slot those of `given`, its Material_Slots) or the one
+// the mesh came with, and the values of the entity over the slot they name. A mesh of the project is read from its
 // file, with its tangents and second UVs, also when it is not loaded; a
 // primitive or a mesh made at run time takes the tangents of its corners. A
 // corner without a normal takes that of its face. room: the vertices that
 // still fit.
-triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.Material_Values,place:mm.Transform,room:int,vertices:^[dynamic]gpu.Thumbnail_Vertex,materials:^[dynamic]gpu.Material_Desc) -> Triangles {
+triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.Material_Values,place:mm.Transform,room:int,vertices:^[dynamic]gpu.Thumbnail_Vertex,materials:^[dynamic]gpu.Material_Desc,given:=erender.Material_Slots{}) -> Triangles {
     first_vertex:=len(vertices)
     color,emission:=tint.color.rgb,tint.emission
     tint:=tint
@@ -675,7 +674,7 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
         if !asset.mesh_level_decode(view.geometry,shown,&points,&indices) {return .Nothing}
         came.count=u32(min(len(view.slots),asset.MESH_MAX_SLOTS))
         for slot,at in view.slots[:came.count] {came.materials[at]=slot.material}
-        first_material,slots:=slot_materials(a,mesh,override,came,materials)
+        first_material,slots:=slot_materials(a,mesh,given,override,came,materials)
         for index in indices {
             point:=points[index]
             tangent,sign:=mm.tangent_unpack(point.tangent)
@@ -692,7 +691,7 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
         if len(indices)>room {return .No_Room}
         tangents:=make([][4]f32,len(indices),context.temp_allocator)
         if !geom.corner_tangents(built.positions[:],built.normals[:],built.uvs[:],indices,tangents) {return .Nothing}
-        first_material,slots:=slot_materials(a,mesh,override,came,materials)
+        first_material,slots:=slot_materials(a,mesh,given,override,came,materials)
         for index,at in indices {
             vertex:=gpu.Thumbnail_Vertex{position=built.positions[index],tint=color,emission=emission,tangent=tangents[at],material=first_material}
             if int(index)<len(built.normals) {vertex.normal=built.normals[index]}
@@ -714,14 +713,16 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
     return len(added)>=3?.Added:.Nothing
 }
 
-// Appends the material of every slot of a Mesh_Renderer: the one of the
-// entity, else the one the mesh came with, with the values of the entity over
-// the slots they name. first: the index of the first; slots: how many.
+// Appends the material of every slot of a Mesh_Renderer: the one the entity
+// gives the slot (given), else that of the renderer, else the one the mesh
+// came with, with the values of the entity over the slots they name. first:
+// the index of the first; slots: how many.
 @(private="file")
-slot_materials :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,override:^erender.Material_Values,came:host.Assets_Slots,materials:^[dynamic]gpu.Material_Desc) -> (first,slots:u32) {
-    first,slots=u32(len(materials)),u32(clamp(int(came.count),1,erender.MATERIAL_SLOTS))
+slot_materials :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,given:erender.Material_Slots,override:^erender.Material_Values,came:host.Assets_Slots,materials:^[dynamic]gpu.Material_Desc) -> (first,slots:u32) {
+    first,slots=u32(len(materials)),u32(clamp(int(came.count),1,asset.MESH_MAX_SLOTS))
     for slot in 0..<int(slots) {
-        id:=mesh.materials[slot]
+        id:=given.materials[slot]
+        if id=={} {id=mesh.material}
         if id=={} {id=came.materials[slot]}
         append(materials,slot_values(a,id,override,slot))
     }
@@ -751,7 +752,7 @@ preview_render :: proc(s:^Session,subject:^Thumbnail_Subject,level:Thumbnail_Lev
     a:=s.app.assets
     if a==nil || a.renderer==nil {return false}
     vertices:=make([dynamic]gpu.Thumbnail_Vertex,0,1024,context.temp_allocator)
-    materials:=make([dynamic]gpu.Material_Desc,0,erender.MATERIAL_SLOTS+1,context.temp_allocator)
+    materials:=make([dynamic]gpu.Material_Desc,0,asset.MESH_MAX_SLOTS+1,context.temp_allocator)
     drawn:bool
     switch {
     case subject.document!={}: drawn=document_triangles(a,subject.document,subject.root,&vertices,&materials)
@@ -810,7 +811,7 @@ preview_material :: proc(s:^Session,material:base.Asset_Id,points:f32=0) -> ui.Q
 @(private)
 material_subject :: proc(material:base.Asset_Id) -> Thumbnail_Subject {
     subject:=Thumbnail_Subject{mesh={shape=.Sphere},tint={color={1,1,1,1}}}
-    subject.mesh.materials[0]=material
+    subject.mesh.material=material
     return subject
 }
 

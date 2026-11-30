@@ -25,6 +25,7 @@ ghosts_shown :: proc "contextless" (s:^Session) -> bool {return s.mode==.Edit ||
 
 Placement_Part :: struct {
     mesh:erender.Mesh_Renderer,
+    slots:erender.Material_Slots, // the materials its entity shows slot by slot
     tint:erender.Material_Values, // what its entity shows of its materials
     transform:mm.Transform,
 }
@@ -90,6 +91,7 @@ placement_prepare :: proc(s:^Session,d:Drag) -> ^Placement_Preview {
                 if entity_hidden(w,e) || entity_has(w,e,erender.Drawn_Elsewhere) {continue}
                 part:=Placement_Part{mesh=mesh,tint=erender.MATERIAL_VALUES_DEFAULT,transform=entity_world(w,e)}
                 if tint,ok:=entity_get(w,e,erender.Material_Values);ok {part.tint=tint}
+                part.slots,_=entity_get(w,e,erender.Material_Slots)
                 placement_measure(s,p,part)
             }
         }
@@ -164,7 +166,8 @@ hidden_ghosts_draw :: proc(s:^Session,w:core.World_Ref) {
         items:=scene_items(s,w,true)
         for item in scene_item_next(&items) {
             if !item.hidden || !item.body {continue}
-            instance,ok:=erender.mesh_instance(a,item.mesh,mm.transform_matrix(item.world))
+            given,_:=entity_get(w,item.entity,erender.Material_Slots)
+            instance,ok:=erender.mesh_instance(a,item.mesh,mm.transform_matrix(item.world),slots=given)
             if !ok {
                 // A mesh still loading is asked for again the next frame.
                 v.ghosts_key={}
@@ -207,7 +210,7 @@ ghost_draw :: proc(s:^Session,w:core.World_Ref) {
     for part,i in p.parts {
         transform:=part.transform
         transform.position+=point
-        if instance,ok:=erender.mesh_instance(s.app.assets,part.mesh,mm.transform_matrix(transform),part.tint);ok {
+        if instance,ok:=erender.mesh_instance(s.app.assets,part.mesh,mm.transform_matrix(transform),part.tint,nil,part.slots);ok {
             instance.copy_owner,instance.copy_variant=0x706c6163656d656e,u64(i+1)
             host.extras_instance_add(&s.app.extras,instance)
         }

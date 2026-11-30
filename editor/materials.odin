@@ -48,7 +48,7 @@ Material_Value :: enum u8 {
 }
 #assert(len(Material_Value)==len(asset.MATERIAL_VALUE_FIELDS))
 
-Material_List_Kind :: enum u8 {None,Material,Overlay,Texture,Asset}
+Material_List_Kind :: enum u8 {None,Material,Slot,Overlay,Texture,Asset}
 
 // The list of assets open for a slot of the material, a layer, a texture or
 // an asset field of a component (asset_list_open).
@@ -57,7 +57,7 @@ Material_List :: struct {
     asset:asset.Fourcc, // Asset: the kind it lists
     none:[32]u8,        // Asset: the first row, the zero id
     table:int,         // Material, Asset: of the world info
-    offset:int,        // Material, Asset: of the field in the component; Overlay: the id of the layer, 0 for a new one; Texture: the index of its row
+    offset:int,        // Material, Asset: of the field in the component; Overlay: the id of the layer, 0 for a new one; Texture: the index of its row; Slot: the slot of the meshes of the selection (material_slot_assign)
     owner:base.Asset_Id, // Overlay, Texture: the material that owns the layers or the slot
     entity:core.Entity,  // Overlay, Texture: the one that takes it
     name:u64,            // Texture: as Material_Values names it
@@ -177,18 +177,70 @@ entity_material_values :: proc(w:core.World_Ref,e:core.Entity) -> erender.Materi
     return defaults
 }
 
+// The mesh a Mesh_Renderer names, when it names one that is loaded, and the slots it has: one for a shape.
+@(private)
+renderer_mesh :: proc(s:^Session,mesh:erender.Mesh_Renderer) -> (loaded:^host.Assets_Mesh,slots:int) {
+    if s.app.assets!=nil && mesh.mesh!={} {loaded=host.assets_mesh(s.app.assets,mesh.mesh)}
+    return loaded,loaded!=nil?clamp(int(loaded.slot_count),1,asset.MESH_MAX_SLOTS):1
+}
+
+// The material an entity shows in a slot of its mesh, as the renderer draws
+// it (erender.slot_material): that of its Material_Slots, else that of its
+// Mesh_Renderer, else the one the mesh came with.
+entity_slot_material :: proc(s:^Session,w:core.World_Ref,e:core.Entity,mesh:erender.Mesh_Renderer,slot:int) -> base.Asset_Id {
+    loaded,_:=renderer_mesh(s,mesh)
+    slots,_:=entity_get(w,e,erender.Material_Slots)
+    return erender.slot_material(mesh,slots,loaded,slot)
+}
+
+// The material an entity was given for a slot of its mesh, zero while it
+// shows the one the mesh came with: where material_slot_assign keeps it.
+@(private)
+entity_slot_given :: proc(s:^Session,w:core.World_Ref,e:core.Entity,slot:int) -> base.Asset_Id {
+    mesh,_:=entity_get(w,e,erender.Mesh_Renderer)
+    slots,_:=entity_get(w,e,erender.Material_Slots)
+    if slot>=0 && slot<len(slots.materials) && slots.materials[slot]!={} {return slots.materials[slot]}
+    _,count:=renderer_mesh(s,mesh)
+    return count<=1?mesh.material:{}
+}
+
+// Gives entities the material they show in a slot of their meshes, as one
+// step; zero takes it away, and the one the mesh came with shows. A shape
+// and a mesh of one slot keep it in their Mesh_Renderer; a mesh of several,
+// in its Material_Slots, which the entity has while it gives some slot one.
+material_slot_assign :: proc(s:^Session,w:core.World_Ref,entities:[]core.Entity,slot:int,material:base.Asset_Id) {
+    if watching(s) || section_refused(s,..entities) || slot<0 || slot>=asset.MESH_MAX_SLOTS {return}
+    meshes,given:=core.world_table_of(w,erender.Mesh_Renderer),core.world_table_of(w,erender.Material_Slots)
+    if meshes==nil || given==nil {return}
+    opened,edit_ready:=edit_open(s,"Material")
+    if !edit_ready {return}
+    defer edit_close(s,opened)
+    for e in entities {
+        mesh:=core.edit(meshes,e)
+        if mesh==nil {continue}
+        slots,had:=core.get(given,e)
+        before:=slots
+        if _,count:=renderer_mesh(s,mesh^);count<=1 {
+            // What a slot gave would hide the material of the renderer.
+            mesh.material,slots.materials[0]=material,{}
+        } else {
+            slots.materials[slot]=material
+        }
+        if slots=={} {
+            if had {core.remove(given,e)}
+        } else if slots!=before || !had {
+            core.add(given,e,slots)
+        }
+    }
+}
+
 @(private)
 appearance_read :: proc(s:^Session,w:core.World_Ref,e:core.Entity,mesh:erender.Mesh_Renderer,slot:=0) -> (a:Appearance) {
-    a.entity,a.slot,a.slots,a.material=e,slot,1,mesh.materials[slot]
+    a.entity,a.slot,a.material=e,slot,entity_slot_material(s,w,e,mesh,slot)
+    _,a.slots=renderer_mesh(s,mesh)
     a.values=gpu.DEFAULT_MATERIAL
     assets:=s.app.assets
     if assets!=nil {
-        if mesh.mesh!={} {
-            if loaded:=host.assets_mesh(assets,mesh.mesh);loaded!=nil {
-                a.slots=clamp(int(loaded.slot_count),1,erender.MATERIAL_SLOTS)
-                if a.material=={} && slot<int(loaded.slot_count) {a.material=loaded.slot_materials[slot]}
-            }
-        }
         a.row=host.assets_material_row(assets,a.material)
         a.values=host.assets_material_values(assets,a.row)
         a.program=erender.surface_program(assets,a.values.program_id)
@@ -296,10 +348,7 @@ material_apply :: proc(s:^Session,e:core.Entity,slot:int) -> (material:base.Asse
     if !meshed || s.app.assets==nil {return {},"The entity shows no mesh"}
     given,rest:=override_split(&override,slot)
     if erender.material_values_plain(&given) {return {},"The entity changes nothing of the material of that slot"}
-    material=slot<erender.MATERIAL_SLOTS?mesh.materials[slot]:{}
-    if material=={} && mesh.mesh!={} {
-        if loaded:=host.assets_mesh(s.app.assets,mesh.mesh);loaded!=nil && slot<int(loaded.slot_count) {material=loaded.slot_materials[slot]}
-    }
+    material=entity_slot_material(s,w,e,mesh,slot)
     if _,found:=asset.registry_find(&s.app.assets.registry,material);!found {return {},"The default material has no file: give the entity a material to apply to"}
     opened,edit_ready:=edit_open(s,"Apply to material")
     if !edit_ready {return {},history.edits_error_text(s.edits.error)}
@@ -694,14 +743,24 @@ material_rows :: proc(c:^Inspect) {
     value:=(cast(^erender.Mesh_Renderer)c.value)^
     a:=appearance_read(s,c.w,active,value)
     slots:=single?a.slots:1
-    if slots>1 {tint_rows(s,&a,"Tint","Tint emission")}
-    for slot in 0..<slots {
-        offset:=int(offset_of(erender.Mesh_Renderer,materials))+slot*size_of(base.Asset_Id)
-        material,same:=material_common(c,offset)
-        shown:=material
-        if shown=={} && value.mesh!={} && s.app.assets!=nil {
-            if loaded:=host.assets_mesh(s.app.assets,value.mesh);loaded!=nil && slot<int(loaded.slot_count) {shown=loaded.slot_materials[slot]}
+    whole:=int(offset_of(erender.Mesh_Renderer,material))
+    if slots>1 {
+        tint_rows(s,&a,"Tint","Tint emission")
+        // The material of the renderer, which a mesh of several slots shows in all that are given no other.
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(MATERIAL_ROW),gap=4,align_y=.Center}) {
+            ui.label(ctx,"All slots",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))
+            l:=&s.materials.list
+            open:=l.kind==.Material && l.table==c.index && l.offset==whole
+            clicked,anchor,dropped:=asset_box(s,"material",0,asset_label_of(s,value.material,"Those of the mesh"),material_quad(s,value.material),open,value=value.material)
+            if clicked {material_list_open(s,{kind=.Material,table=c.index,offset=whole},anchor)}
+            if dropped!={} {inspect_write(c,whole,mem.ptr_to_bytes(&dropped))}
+            field_reset_button(c,whole,size_of(base.Asset_Id))
         }
+    }
+    for slot in 0..<slots {
+        // Several entities show their one row: the material of their renderers.
+        _,same:=material_common(c,whole)
+        shown:=entity_slot_material(s,c.w,active,value,slot)
         label:="Multiple"
         quad:ui.Quad
         if same {
@@ -719,11 +778,17 @@ material_rows :: proc(c:^Inspect) {
                 ui.label(ctx,name,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))
             }
             l:=&s.materials.list
-            open:=l.kind==.Material && l.table==c.index && l.offset==offset
+            open:=l.kind==.Slot && l.offset==slot
             clicked,anchor,dropped:=asset_box(s,"material",slot+1,label,quad,open,value=shown if same else {})
-            if clicked {material_list_open(s,{kind=.Material,table=c.index,offset=offset},anchor)}
-            if dropped!={} {inspect_write(c,offset,mem.ptr_to_bytes(&dropped))}
-            field_reset_button(c,offset,size_of(base.Asset_Id))
+            if clicked {material_list_open(s,{kind=.Slot,offset=slot},anchor)}
+            if dropped!={} {material_slot_assign(s,c.w,c.entities,slot,dropped)}
+            if slots<=1 {
+                field_reset_button(c,whole,size_of(base.Asset_Id))
+            } else if entity_slot_given(s,c.w,active,slot)=={} {
+                ui.spacer(ctx,REVERT_SIDE,1)
+            } else if ui.button(ctx,ui.id(ctx,"revert_slot",slot),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=REVERT_SIDE,height=REVERT_SIDE}).clicked {
+                material_slot_assign(s,c.w,c.entities,slot,{})
+            }
         }
         if !unfolded {continue}
         ui.id_push(ctx,ui.id(ctx,"slot",slot))
@@ -774,16 +839,11 @@ Material_Change :: struct {
 material_users :: proc(s:^Session,w:core.World_Ref,material:base.Asset_Id) -> (count:int) {
     t:=core.world_table_of(w,erender.Mesh_Renderer)
     if t==nil || material=={} {return}
-    each: for mesh in t.values[:core.count(t)] {
-        slots:=1
-        loaded:^host.Assets_Mesh
-        if s.app.assets!=nil && mesh.mesh!={} {
-            if loaded=host.assets_mesh(s.app.assets,mesh.mesh);loaded!=nil {slots=clamp(int(loaded.slot_count),1,erender.MATERIAL_SLOTS)}
-        }
+    each: for mesh,row in t.values[:core.count(t)] {
+        loaded,slots:=renderer_mesh(s,mesh)
+        given,_:=entity_get(w,core.entity_at(t,row),erender.Material_Slots)
         for slot in 0..<slots {
-            shown:=mesh.materials[slot]
-            if shown=={} && loaded!=nil {shown=loaded.slot_materials[slot]}
-            if shown==material {
+            if erender.slot_material(mesh,given,loaded,slot)==material {
                 count+=1
                 continue each
             }
@@ -1255,7 +1315,9 @@ material_list_build :: proc(s:^Session,w:core.World_Ref) {
     height:=f32(clamp(count,1,MATERIAL_LIST_ROWS))*MATERIAL_ROW
     chosen:=-1
     mesh_value:base.Asset_Id
-    if (l.kind==.Material || l.kind==.Asset) && l.table>=0 && l.table<len(w.info.tables) {
+    if l.kind==.Slot {
+        mesh_value=entity_slot_given(s,w,history.selection_active(s.selection),l.offset)
+    } else if (l.kind==.Material || l.kind==.Asset) && l.table>=0 && l.table<len(w.info.tables) {
         t:=&w.info.tables[l.table]
         if v:=core.raw_find(core.world_table_at(w,t),t.info,history.selection_active(s.selection));v!=nil {
             mesh_value=(cast(^base.Asset_Id)rawptr(uintptr(v)+uintptr(l.offset)))^
@@ -1272,7 +1334,7 @@ material_list_build :: proc(s:^Session,w:core.World_Ref) {
             if index>=first_row {file=files[index-first_row]}
             switch l.kind {
             case .None:
-            case .Material:
+            case .Material,.Slot:
                 row.label=file==nil?"Default":asset_name(file.path)
                 row.quad=material_quad(s,file==nil?base.Asset_Id{}:file.id)
                 row.checked=mesh_value==(file==nil?base.Asset_Id{}:file.id)
@@ -1308,6 +1370,8 @@ material_list_build :: proc(s:^Session,w:core.World_Ref) {
     id:=chosen_file==nil?base.Asset_Id{}:chosen_file.id
     switch kind {
     case .None:
+    case .Slot:
+        material_slot_assign(s,w,s.selection.entities[:],offset,id)
     case .Material,.Asset:
         if table<0 || table>=len(w.info.tables) {return}
         t:=&w.info.tables[table]

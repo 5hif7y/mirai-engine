@@ -117,6 +117,17 @@ Package_Written :: struct {
     hash:u64,
 }
 
+// What a Package_Written records of the bytes of a file: the content_hash of
+// its canonical form (document_written_as with Codecs.None), so a file
+// written again with other compression holds the same; 0 when it is not an
+// asset.
+written_hash :: proc(data:[]u8) -> u64 {
+    canonical,error:=document_written_as(data,.None,context.temp_allocator)
+    if error!=.None {return 0}
+    header,header_error:=header_read(canonical)
+    return header.content_hash if header_error==.None else 0
+}
+
 Packages :: struct {
     packages:[dynamic]Project_Package,
 }

@@ -15,7 +15,7 @@ import mm "mirai:std/math"
 @(step="render",loops="game editor",before="render_sync")
 portals_doubles :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
-    meshes:^core.Table(erender.Mesh_Renderer,.Read),tints:^core.Table(erender.Material_Values,.Read),hidden:^core.Table(erender.Hidden,.Read),
+    meshes:^core.Table(erender.Mesh_Renderer,.Read),slots:^core.Table(erender.Material_Slots,.Read),tints:^core.Table(erender.Material_Values,.Read),hidden:^core.Table(erender.Hidden,.Read),
     parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),assets:^host.Assets,extras:^host.Frame_Extras,frame:core.Frame_Time,
 ) {
     if assets==nil || core.count(portals)==0 || core.count(travelers)==0 {return}
@@ -29,9 +29,9 @@ portals_doubles :: proc(
         through:=mm.transform_matrix(through_of(entrance,erender.drawn_transform(exit_world,frame)))
         for t in 0..<core.count(travelers) {
             traveler:=core.entity_at(travelers,t)
-            double_draw(meshes,tints,hidden,parents,worlds,assets,extras,frame,traveler,e,entrance,through)
+            double_draw(meshes,slots,tints,hidden,parents,worlds,assets,extras,frame,traveler,e,entrance,through)
             for child:=core.first_child(hierarchy,traveler);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
-                double_draw(meshes,tints,hidden,parents,worlds,assets,extras,frame,child,e,entrance,through)
+                double_draw(meshes,slots,tints,hidden,parents,worlds,assets,extras,frame,child,e,entrance,through)
             }
         }
     }
@@ -40,7 +40,7 @@ portals_doubles :: proc(
 // The copy of the mesh of an entity behind the exit of a portal, when the mesh reaches across its opening.
 @(private)
 double_draw :: proc(
-    meshes:^core.Table(erender.Mesh_Renderer,$A),tints:^core.Table(erender.Material_Values,$B),hidden:^core.Table(erender.Hidden,$C),
+    meshes:^core.Table(erender.Mesh_Renderer,$A),slots:^core.Table(erender.Material_Slots,$F),tints:^core.Table(erender.Material_Values,$B),hidden:^core.Table(erender.Hidden,$C),
     parents:^core.Table(core.Parent,$D),worlds:^core.Table(core.World_Transform,$E),assets:^host.Assets,extras:^host.Frame_Extras,frame:core.Frame_Time,
     e,portal:core.Entity,entrance:mm.Transform,through:mm.Mat4,
 ) {
@@ -63,7 +63,8 @@ double_draw :: proc(
     if !(low.z<0 && high.z>0) || high.x< -0.5*size.x || low.x>0.5*size.x || high.y< -0.5*size.y || low.y>0.5*size.y {return}
     tint:=erender.MATERIAL_VALUES_DEFAULT
     if value,tinted:=core.get(tints,e);tinted {tint=value}
-    instance,ok:=erender.mesh_instance(assets,shown,through*mm.transform_matrix(drawn),tint)
+    given,_:=core.get(slots,e)
+    instance,ok:=erender.mesh_instance(assets,shown,through*mm.transform_matrix(drawn),tint,nil,given)
     if !ok {return}
     instance.object_id,instance.copy_owner,instance.copy_variant=u64(e),u64(portal),1
     host.extras_instance_add(extras,instance)

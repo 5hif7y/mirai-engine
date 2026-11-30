@@ -325,7 +325,7 @@ Resident_Owner :: struct {
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
     sides:[4]Owner_Side,  // the Heightfields beside it (adjacency.odin)
-    materials:[render.MATERIAL_SLOTS]base.Asset_Id, // its chunks show, chunk_materials
+    material:base.Asset_Id,          // its chunks without holes show, piece_material
     tint:render.Material_Values,     // the color and the light of its entity, which its chunks take
     override:render.Material_Values, // of its layers: what its chunks show over them
     solid:bool,

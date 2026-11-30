@@ -331,9 +331,8 @@ pass_mesh_programs :: proc(s: ^Stage_Pass, mesh: Mesh_Handle, material: Material
 	sc := &s.pass.r.scene
 	if int(mesh) >= len(sc.meshes) {return}
 	m := &sc.meshes[mesh]
-	palette: [32]u32
 	for packed in sc.indices[m.slot_word:][:m.slot_count] {
-		add(programs, &count, pass_material_program(s, Material_Handle(instance_row(packed, GPU_NONE, &palette))))
+		add(programs, &count, pass_material_program(s, Material_Handle(instance_row(packed, GPU_NONE, nil))))
 	}
 	if m.slot_count == 0 {add(programs, &count, 0)}
 	return
@@ -421,8 +420,9 @@ instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: 
 	if int(mesh) >= len(s.meshes) {return}
 	m := &s.meshes[mesh]
 	if m.slot_count == 0 {return {}, 1}
+	palette := instance_slots(s, inst.material_values)
 	for packed in s.indices[m.slot_word:][:m.slot_count] {
-		row := instance_row(packed, inst.meta.y, &inst.slot_materials)
+		row := instance_row(packed, inst.meta.y, palette)
 		if int(row) >= len(s.materials) || !alpha_blended(s.materials[row].alpha_mode) {continue}
 		program := s.materials[row].program_id
 		at := 0
@@ -451,7 +451,7 @@ instance_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rh
 	if int(mesh) >= len(s.meshes) {return}
 	m := &s.meshes[mesh]
 	program_of :: proc(s: ^Scene_State, inst: ^Gpu_Instance, packed: u32, blended: bool) -> u32 {
-		row := instance_row(packed, inst.meta.y, &inst.slot_materials)
+		row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
 		if int(row) >= len(s.materials) {return 0}
 		material := &s.materials[row]
 		return 0 if blended && !alpha_blended(material.alpha_mode) else material.program_id

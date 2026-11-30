@@ -14,9 +14,10 @@ import physics "plugins:physics/runtime"
 // the part from the root of the prefab composed with each instance's; it
 // sways as the Foliage_Sway of its root says, and collides as its colliders.
 
-// A Mesh_Renderer of a prefab and where it is from the root.
+// A Mesh_Renderer of a prefab, with the Material_Slots of its entity, and where it is from the root.
 Prefab_Part :: struct {
     renderer:render.Mesh_Renderer,
+    slots:render.Material_Slots,
     placement:mm.Mat4,
 }
 
@@ -53,6 +54,8 @@ prefab_parts :: proc(file:^asset.Asset,types:^asset.Types,out:^[dynamic]Prefab_P
     hidden:=make([]bool,count,context.temp_allocator)
     renderers:[]render.Mesh_Renderer
     renderer_rows:[]u32
+    slots:[]render.Material_Slots
+    slot_rows:[]u32
     shapes:[]physics.Collider
     shape_rows:[]u32
     for &component in view.components {
@@ -68,6 +71,9 @@ prefab_parts :: proc(file:^asset.Asset,types:^asset.Types,out:^[dynamic]Prefab_P
         case "Mesh_Renderer":
             renderer_rows=component.entities
             renderers=asset.asset_rows(file,types,component.name,asset.COLUMN_VALUE,render.Mesh_Renderer) or_else nil
+        case "Material_Slots":
+            slot_rows=component.entities
+            slots=asset.asset_rows(file,types,component.name,asset.COLUMN_VALUE,render.Material_Slots) or_else nil
         case "Collider":
             if colliders==nil {continue}
             shape_rows=component.entities
@@ -96,7 +102,10 @@ prefab_parts :: proc(file:^asset.Asset,types:^asset.Types,out:^[dynamic]Prefab_P
         if row>=count || renderer.mesh=={} && renderer.shape==.None {continue}
         placement,off,walked:=placed(view,locals,hidden,root,row)
         if !walked {return}
-        if !off && !is_off(view,row,"Mesh_Renderer") {append(out,Prefab_Part{renderer=renderer,placement=placement})}
+        if off || is_off(view,row,"Mesh_Renderer") {continue}
+        part:=Prefab_Part{renderer=renderer,placement=placement}
+        for given,j in slots[:min(len(slots),len(slot_rows))] {if int(slot_rows[j])==row && !is_off(view,row,"Material_Slots") {part.slots=given}}
+        append(out,part)
     }
     for shape,k in shapes[:min(len(shapes),len(shape_rows))] {
         row:=int(shape_rows[k])

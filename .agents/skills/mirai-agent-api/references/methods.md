@@ -53,9 +53,10 @@ Protocol and errors: [api.md](api.md).
   methods. `editor.tool` sets gizmo mode or plugin tool; `editor.select` replaces selection (undo
   step; bad entity -> `-32602`); `editor.watch` toggles watch mode on `task`.
 - Sections: `editor.section_edit` edits a `Scene_Reference` in place (Edit only; flush writes all
-  edited sections); `editor.sections` returns map/cost; `editor.section_view` (`Active`, `Loaded`,
-  `Unloaded`, `Auto`) and `editor.section_travel` wait until loaded; `editor.section_preview`
-  previews a section's `Sky`/`Sun`/box (Edit only).
+  edited sections); `editor.sections` returns map/cost; `editor.section_edit`,
+  `editor.section_view` (`Active`, `Loaded`, `Unloaded`, `Auto`) and `editor.section_travel` wait
+  until loaded (`api_sections_settle` runs the frames, also in a manual editor);
+  `editor.section_preview` previews a section's `Sky`/`Sun`/box (Edit only).
 - Material doc: `editor.material` opens/focuses a `.mat`, picks up to 16 `parameters` and sets
   preview `channel`; `editor.material.variants` sets up to 6 temporary `[{label,values}]` variants
   without editing the `.mat`.
@@ -268,6 +269,8 @@ Entity selectors and transactions: [api.md](api.md#method-conventions).
 ```
 
 - `scene.open`: opens a scene/prefab with empty history (omitted `path` reloads); fails as guest.
+  With `Spatial` sections it runs the frames in which streaming decides and loads them
+  (`api_streamed_settle`): none is left `Loading` on `Scene_Reference.streamed`'s zero, `Active`.
 
 ## Spatial queries
 

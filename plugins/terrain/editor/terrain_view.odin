@@ -156,7 +156,7 @@ terrain_overlay :: proc(s:^editor.Session,view:^Terrain_View,tool:^Terrain_Tool,
         }
         static,has_static:=core.get(statics,e)
         if !has_static || static.mesh=={} {continue}
-        static.materials[0]=WEIGHTS_MATERIAL
+        static.material=WEIGHTS_MATERIAL
         // The maps of the piece, which Terrain_Weights reads as Terrain_Layers does.
         look:=erender.MATERIAL_VALUES_DEFAULT
         if looks!=nil {if value,ok:=core.get(core.read(looks),e);ok {look=value}}

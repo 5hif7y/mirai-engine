@@ -40,6 +40,8 @@ subcommands with their usage.
   those whose key (the types of the game, the scene and its prefabs) moved since the last check
   of all of them. `mirai build editor` ends with one line when that check finds problems, and
   runs it only when a scene, a recipe or a library changed; it changes no scene.
+- **`upgrade <folder>`** writes the files of a folder an older engine wrote as this build reads
+  them ([upgrades](formats.md#upgrades)); a project needs none: opening it does.
 - **`set`** rewrites the file atomically, with the dependencies recomputed; if an assignment fails
   nothing is written. The value is JSON of the field's type; from a shell, texts, enum members and
   ids need no quotes, and in a struct the unnamed fields are kept. A number must fit exactly in its

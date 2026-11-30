@@ -2,6 +2,7 @@ package monitors
 
 import "core:math"
 import "core:math/linalg"
+import "mirai:asset"
 import "mirai:core"
 import scene "mirai:engine/scene"
 import volume "mirai:engine/volume"
@@ -238,6 +239,6 @@ monitors_render :: proc(
             if fed:=&state.fed[asked[feed].place];fed.shown>=0 {texture=fed.textures[fed.shown]}
         }
         // The slot of the screen gives the image as its light, and reflects none.
-        erender.material_screen(lives,e,{texture,u8(min(screen.slot,erender.MATERIAL_SLOTS-1)),true,screen.brightness})
+        erender.material_screen(lives,e,{texture,u8(min(screen.slot,asset.MESH_MAX_SLOTS-1)),true,screen.brightness})
     }
 }

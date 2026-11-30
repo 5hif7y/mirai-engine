@@ -153,7 +153,7 @@ applying_to_a_material_is_one_undo_step_whose_flush_writes_the_file :: proc(t:^t
     defer test_world_destroy(&world)
     e:=core.create(&world.entities)
     mesh:=erender.Mesh_Renderer{shape=.Cube}
-    mesh.materials[0]=wall
+    mesh.material=wall
     look:=erender.MATERIAL_VALUES_DEFAULT
     look.color={1,0,0,1}
     testing.expect(t,erender.material_value(&look,"roughness",0.2) && erender.material_value(&look,"metallic",1,1))

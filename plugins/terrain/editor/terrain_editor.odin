@@ -400,16 +400,15 @@ stroke_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref
         placed,has_pose:=core.get(worlds,e)
         if !has_pose || editor.entity_hidden(world,e) {continue}
         static,has_static:=core.get(statics,e)
-        if !has_static {static.materials=terrain.chunk_materials(&stroke.source)}
         look:=erender.MATERIAL_VALUES_DEFAULT
         if looks!=nil {
             if value,ok:=core.get(core.read(looks),e);ok {look=value} else if value,ok:=core.get(core.read(looks),chunk.owner);ok {look=value}
         }
         if preview.mesh!={} {static.mesh,static.shape=preview.mesh,.None}
         terrain.piece_values(&look,preview.maps,preview.shape)
-        static.materials[0]=terrain.piece_material(&stroke.source,preview.shape.holed)
+        static.material=terrain.piece_material(&stroke.source,preview.shape.holed)
         if overlay_weights(overlay) {
-            static.materials[0]=WEIGHTS_MATERIAL
+            static.material=WEIGHTS_MATERIAL
             weights_values(&look,overlay,tool.layer)
         }
         if instance,ok:=erender.mesh_instance(a,static,mm.transform_matrix(placed.transform),look);ok {

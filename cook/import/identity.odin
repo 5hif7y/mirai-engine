@@ -247,10 +247,7 @@ writer_changed :: proc(w:^Writer) -> bool {
 written_hash :: proc(file:string) -> u64 {
     data,read_error:=serial.file_read(file,context.temp_allocator)
     if read_error!=.None {return 0}
-    canonical,error:=asset.document_written_as(data,.None,context.temp_allocator)
-    if error!=.None {return 0}
-    header,header_error:=asset.header_read(canonical)
-    return header.content_hash if header_error==.None else 0
+    return asset.written_hash(data)
 }
 
 // Records in the report what the project's file of the document id holds as

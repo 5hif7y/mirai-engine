@@ -11,6 +11,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/author"
 import "mirai:cook/textures"
+import "mirai:cook/upgrade"
 import "mirai:core"
 import "mirai:editor/history"
 import eaudio "mirai:engine/audio"
@@ -426,12 +427,14 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     }
     if options.launcher && options.width==0 && options.height==0 {window.size,window.fixed_size,window.maximized=PROJECTS_WINDOW,true,false}
     has_project:=false
+    store_root:=options.store!=""?project.path_absolute(options.store,context.temp_allocator):store.default_root(context.temp_allocator)
     if p,error:=project.open(root,engine,context.temp_allocator);error.code==.None {
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
+        // Assets an older engine wrote, as this build reads them, before the editor reads any.
+        if !options.launcher && !options.check_api {_=upgrade.project_open(&p,store_root)}
     }
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
-    store_root:=options.store!=""?project.path_absolute(options.store,context.temp_allocator):store.default_root(context.temp_allocator)
     windowed:=!options.headless
     back:Launcher_Return
     if options.from_launcher && engine!="" {

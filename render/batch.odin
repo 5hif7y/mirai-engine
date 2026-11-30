@@ -781,9 +781,12 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	mesh := s.meshes[record.desc.mesh]
 	desc := &record.desc
 	material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
-	slots := desc.slot_materials
-	for &row in slots {if row > u32(len(s.materials)) {row = 0}}
-	a := instance_alpha(s, mesh, material, slots)
+	// Its tint and the rows of its slots, in the pool as those of an instance: without room for them it keeps what it had.
+	own := Instance_Own{tint = desc.tint}
+	copy(own.slots[:], desc.slot_materials[:min(int(mesh.slot_count), len(desc.slot_materials))])
+	instance_own_give(r, &b.rows[k], own, nil)
+	held := b.rows[k].material_values
+	a := instance_alpha(s, mesh, material, held)
 	// A batch draws no glass: blended triangles leave the G-buffer, and
 	// one all of glass is neither drawn nor traced.
 	classes := batch_classes(desc.flags, record.small) if !a.glass else 0
@@ -806,9 +809,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		bounds_min = low,
 		tested = a.tested,
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
-		tint = {desc.tint.x, desc.tint.y, desc.tint.z, 0},
-		emission = {0, 0, 0, 0},
-		slot_materials = slots,
+		material_values = held,
 	}
 	// A box that holds the one it had leaves no side of the box of all.
 	if had := b.boxes[k]; linalg.min(low, had.min) != low || linalg.max(high, had.max) != high {batch_bounds_leave(b, had)}
@@ -835,8 +836,12 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	batch_hooked(b, record, false)
 	record.drawn, record.groups = -1, 0
 	batch_lists(b, index, false)
+	instance_material_values_release(s, &b.rows[k])
 	if k != last {
-		b.drawn[k], b.rows[k], b.boxes[k] = b.drawn[last], b.rows[last], b.boxes[last]
+		// One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
+		b.drawn[k] = b.drawn[last]
+		b.rows[k] = b.rows[last]
+		b.boxes[k] = b.boxes[last]
 		moved := &b.records[b.drawn[k]]
 		moved.drawn = i32(k)
 		batch_groups_write(s, moved)

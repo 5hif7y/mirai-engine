@@ -87,6 +87,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     case result.has_mesh: result.mesh=fmt.aprintf("%v",shown.shape,allocator=call.allocator)
     }
     placed:=entity_world(w,e)
+    given,_:=entity_get(w,e,erender.Material_Slots)
     mesh:=result.has_mesh?pick_mesh(s.app.assets,shown):nil
     if mesh!=nil {
         box:=mm.aabb_transform({mesh.bounds_min,mesh.bounds_max},mm.transform_matrix(placed))
@@ -101,7 +102,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     case !result.has_mesh:                           result.culled_reason=.No_Mesh
     }
     if result.culled_reason!=.None {
-        api_render_inspect_materials(s,call,result,shown,mesh,-1)
+        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
         return
     }
     // Frames draw the world into the renderer; then frames more with the cull
@@ -115,7 +116,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     found,held:=gpu.renderer_instance_inspect(renderer,instance)
     if !held {
         result.culled_reason=.Not_In_Scene
-        api_render_inspect_materials(s,call,result,shown,mesh,-1)
+        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
         return
     }
     gpu.renderer_probe_set(renderer,instance)
@@ -125,7 +126,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     found,held=gpu.renderer_instance_inspect(renderer,instance)
     if !held {
         result.culled_reason=.Not_In_Scene
-        api_render_inspect_materials(s,call,result,shown,mesh,-1)
+        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
         return
     }
     result.aabb_min,result.aabb_max=found.low,found.high
@@ -141,7 +142,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     case .Untested: result.culled_reason=.Not_In_Scene
     }
     result.visible=result.culled_reason==.None
-    api_render_inspect_materials(s,call,result,shown,mesh,instance)
+    api_render_inspect_materials(s,call,result,shown,given,mesh,instance)
 }
 
 // The frames capture would draw of the world inspected, whose pixels go;
@@ -166,12 +167,12 @@ api_render_inspect_draw :: proc(s:^Session,call:^api.Call,r:^Run,game:bool) -> b
 // its instance, or without one as its assets say, with the textures of them
 // still streaming.
 @(private)
-api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Render_Inspect_Result,shown:erender.Mesh_Renderer,mesh:^host.Assets_Mesh,instance:int) {
+api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Render_Inspect_Result,shown:erender.Mesh_Renderer,given:erender.Material_Slots,mesh:^host.Assets_Mesh,instance:int) {
     instance:=instance
     if mesh==nil {return}
     renderer:=s.app.renderer
     if renderer==nil {instance=-1}
-    count:=clamp(int(mesh.slot_count),1,min(len(mesh.slot_materials),erender.MATERIAL_SLOTS))
+    count:=clamp(int(mesh.slot_count),1,len(mesh.slot_materials))
     result.materials=make([]Api_Render_Inspect_Material,count,call.allocator)
     material:gpu.Material_Handle
     slots:[32]u32
@@ -180,8 +181,7 @@ api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Rende
     pending:[8]gpu.Texture_Handle
     pending_count:=0
     for &out,slot in result.materials {
-        id:=shown.materials[slot]
-        if id=={} {id=mesh.slot_materials[slot]}
+        id:=erender.slot_material(shown,given,mesh,slot)
         desc:=gpu.DEFAULT_MATERIAL
         switch {
         case held:

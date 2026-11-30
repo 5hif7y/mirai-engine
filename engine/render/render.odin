@@ -9,7 +9,6 @@ import scene "mirai:engine/scene"
 import volume "mirai:engine/volume"
 import "mirai:host"
 import gpu "mirai:render"
-import "mirai:render/abi"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -19,7 +18,6 @@ import mm "mirai:std/math"
 // and otherwise the instances and the lights of the rows written, added or
 // gone.
 
-MATERIAL_SLOTS :: abi.MATERIAL_SLOTS
 POST_PROCESS_CAPACITY :: 8
 MATERIAL_VALUES_CAPACITY :: gpu.INSTANCE_VALUES_MAX // values among all the slots
 MATERIAL_VALUES_TEXTURES :: 8
@@ -28,18 +26,41 @@ OUTLINE_STYLES :: gpu.OUTLINE_STYLES
 
 Shape :: host.Shape
 
-// mesh, when set, wins over the primitive shape. Shared: the game and the
-// libraries that make what they draw (terrain chunks, broken pieces) write it,
-// each on its own entities.
-@(component,shared,description="Draws a mesh or primitive with its materials. A skinned mesh references its skeleton through the mesh asset.")
+// mesh, when set, wins over the primitive shape. The mesh comes with its
+// materials, one a slot. material, when set, shows in place of all of them,
+// and is the one a shape shows; what an entity shows slot by slot is its
+// Material_Slots. Shared: the game and the libraries that make what they draw
+// (terrain chunks, broken pieces) write it, each on its own entities.
+@(component,shared,description="Draws a mesh or primitive. Its material, when set, replaces those the mesh came with; a Material_Slots replaces them slot by slot. A skinned mesh references its skeleton through the mesh asset.")
 Mesh_Renderer :: struct {
     mesh:base.Asset_Id,
+    material:base.Asset_Id,
     shape:Shape,
-    materials:[MATERIAL_SLOTS]base.Asset_Id,
     shadows:bool, // it casts shadows; off, light goes through it and it is still seen, by the eye and by rays
 }
 
 MESH_RENDERER_DEFAULT :: Mesh_Renderer{shape=.Cube,shadows=true}
+
+// The material an entity shows in a slot of its mesh in place of the one the
+// mesh came with, and of the material of its Mesh_Renderer; zero keeps it. A
+// mesh without slots shows that of slot 0. An entity that shows its mesh as
+// it came has none: it is the range of its overrides, and costs nothing
+// without them.
+@(component,shared,description="The materials this entity shows slot by slot in place of those its mesh came with. A slot left empty keeps its own.")
+Material_Slots :: struct {
+    materials:[asset.MESH_MAX_SLOTS]base.Asset_Id,
+}
+
+// The material a Mesh_Renderer shows in a slot of its mesh: the one slots
+// gives it, else its material, else the one the mesh came with (none for a
+// slot the mesh lacks, a shape or a mesh not loaded). mesh_instance draws it
+// so.
+slot_material :: proc "contextless" (static:Mesh_Renderer,slots:Material_Slots,mesh:^host.Assets_Mesh,slot:int) -> base.Asset_Id {
+    if slot>=0 && slot<len(slots.materials) && slots.materials[slot]!={} {return slots.materials[slot]}
+    if static.material!={} {return static.material}
+    if mesh!=nil && slot>=0 && slot<int(mesh.slot_count) {return mesh.slot_materials[slot]}
+    return {}
+}
 
 // Not drawn, nor what hangs from it.
 @(component,description="Hides this entity and its descendants from rendering.")
@@ -625,7 +646,7 @@ world_light_forget :: proc(renderer:^Renderer,id:core.World_Id) {
 @(step="render",loops="game editor")
 render_sync :: proc(
     sync:^Render_Sync,app:^host.App,id:core.World_Id,frame:core.Frame_Time,view:core.View,
-    worlds:^core.Table(core.World_Transform,.Read),meshes:^core.Table(Mesh_Renderer,.Read),values:^core.Table(Material_Values,.Read),lives:^core.Table(Material_Live,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),meshes:^core.Table(Mesh_Renderer,.Read),slots:^core.Table(Material_Slots,.Read),values:^core.Table(Material_Values,.Read),lives:^core.Table(Material_Live,.Read),
     hidden:^core.Table(Hidden,.Read),carried:^core.Table(core.Carried,.Read),elsewhere:^core.Table(Drawn_Elsewhere,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
     suns:^core.Table(Sun,.Read),points:^core.Table(Point_Light,.Read),spots:^core.Table(Spot_Light,.Read),rects:^core.Table(Rect_Light,.Read),emissions:^core.Table(Light_Emission,.Read),skies:^core.Table(Sky,.Read),bounces:^core.Table(Bounce_Light,.Read),view_volumes:^core.Table(View_Volume,.Read),volumes:^core.Table(volume.Volume,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
     highlights:^core.Table(Highlight,.Read),outlines:^core.Table(Outline,.Read),outline_styles:core.Ref(Outline_Styles),
@@ -635,7 +656,7 @@ render_sync :: proc(
     a:=app.assets
     r:=app.renderer
     if a==nil || r==nil || app.ui_only {return}
-    t:=Sync_Tables{worlds,meshes,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels}
+    t:=Sync_Tables{worlds,meshes,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels}
     if bodies.ptr!=nil {t.owned=bodies.bodies}
     releases,local_assets:=host.assets_structure_changes(a,sync.assets_structure)
     for change in releases {if change.id=={} {local_assets=false}}
@@ -673,6 +694,9 @@ render_sync :: proc(
     }
     for e in c.elsewhere.gone {entity_changed(sync,e)}
     for row in core.each_changed(elsewhere,&c.elsewhere) {instance_changed(sync,core.entity_at(elsewhere,row))}
+    // The material of a slot given, changed or taken away: its instance shows other rows.
+    for e in c.slots.gone {instance_changed(sync,e)}
+    for row in core.each_changed(slots,&c.slots) {instance_changed(sync,core.entity_at(slots,row))}
     // Hiding, showing, moving under another or offsetting redraws what hangs from it.
     clear(&sync.under)
     changes_gather(sync,hierarchy,hidden,c.hidden,true)
@@ -715,7 +739,7 @@ render_sync :: proc(
         }
         // A material with other values: what derives a row from it derives it again.
         for e in sync.deriving {
-            if static,has_mesh:=core.get(meshes,e);has_mesh && instance_shows(a,static,change.id) {instance_changed(sync,e)}
+            if static,has_mesh:=core.get(meshes,e);has_mesh && instance_shows(a,static,entity_slots(t,e),change.id) {instance_changed(sync,e)}
         }
     }
 
@@ -842,7 +866,17 @@ render_sync :: proc(
         sync.outline_styles=outline_styles.ptr^
     }
     view_postprocess_sync(a,r,0,look.layers,&sync.postprocess,view_volumes,problems)
+    values_refused_report(problems,gpu.scene_values_refused(r))
     if sync.starved {sync_fail(sync,r)}
+}
+
+// The instances the renderer draws without what their entities give them,
+// said as a problem of the world: an audit and whoever waits for a world
+// without problems see it, as engine.status does in renderer_problem.
+@(private)
+values_refused_report :: proc(problems:^core.Problems,refused:int) {
+    if refused<=0 {return}
+    core.report(problems,core.NONE,"render.instance_values","%d instances are drawn without the tint, the materials of slots or the values their entities give them: the index pool of the renderer has no room for them. Fewer sections loaded at once (Streaming_Settings) or fewer instances that override their mesh free it; renderer_problem of engine.status says what the pools hold",refused)
 }
 
 // The tables render_sync makes instances and lights from.
@@ -850,6 +884,7 @@ render_sync :: proc(
 Sync_Tables :: struct {
     worlds:^core.Table(core.World_Transform,.Read),
     meshes:^core.Table(Mesh_Renderer,.Read),
+    slots:^core.Table(Material_Slots,.Read),
     values:^core.Table(Material_Values,.Read),
     lives:^core.Table(Material_Live,.Read),
     hidden:^core.Table(Hidden,.Read),
@@ -873,9 +908,9 @@ Sync_Tables :: struct {
 
 // What each table was when the sync last looked, and what it changed since.
 @(private)
-Sync_Seen :: struct {meshes,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Seen}
+Sync_Seen :: struct {meshes,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Seen}
 @(private)
-Sync_Changes :: struct {meshes,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Changes}
+Sync_Changes :: struct {meshes,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Changes}
 
 // What the tables changed since the last frame. whole: one of them is other
 // rows than the sync saw, and what it lost is not known.
@@ -883,14 +918,14 @@ Sync_Changes :: struct {meshes,worlds,values,lives,hidden,carried,elsewhere,pare
 sync_changes :: proc(sync:^Render_Sync,t:Sync_Tables) -> (c:Sync_Changes,whole:bool) {
     s:=&sync.seen
     c={
-        meshes=core.changes(t.meshes,&s.meshes),worlds=core.changes(t.worlds,&s.worlds),values=core.changes(t.values,&s.values),lives=core.changes(t.lives,&s.lives),
+        meshes=core.changes(t.meshes,&s.meshes),slots=core.changes(t.slots,&s.slots),worlds=core.changes(t.worlds,&s.worlds),values=core.changes(t.values,&s.values),lives=core.changes(t.lives,&s.lives),
         hidden=core.changes(t.hidden,&s.hidden),carried=core.changes(t.carried,&s.carried),elsewhere=core.changes(t.elsewhere,&s.elsewhere),parents=core.changes(t.parents,&s.parents),
         offsets=core.changes(t.offsets,&s.offsets),layers=core.changes(t.layers,&s.layers),
         highlights=core.changes(t.highlights,&s.highlights),outlines=core.changes(t.outlines,&s.outlines),points=core.changes(t.points,&s.points),
         spots=core.changes(t.spots,&s.spots),rects=core.changes(t.rects,&s.rects),emissions=core.changes(t.emissions,&s.emissions),
         viewmodels=core.changes(t.viewmodels,&s.viewmodels),
     }
-    whole=c.meshes.all || c.worlds.all || c.values.all || c.lives.all || c.hidden.all || c.carried.all || c.elsewhere.all || c.parents.all || c.offsets.all
+    whole=c.meshes.all || c.slots.all || c.worlds.all || c.values.all || c.lives.all || c.hidden.all || c.carried.all || c.elsewhere.all || c.parents.all || c.offsets.all
     whole||=c.layers.all || c.highlights.all || c.outlines.all || c.points.all || c.spots.all || c.rects.all || c.emissions.all
     return
 }
@@ -1058,7 +1093,7 @@ mesh_handle :: proc(a:^host.Assets,static:Mesh_Renderer) -> (handle:Mesh_Handle,
 instance_make :: proc(a:^host.Assets,t:Sync_Tables,e:core.Entity,static:Mesh_Renderer,world:core.World_Transform,frame:core.Frame_Time) -> (instance:gpu.Instance_Desc,derives,ok:bool) {
     values,live:=entity_values(t,e)
     anchor,transform:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,e)
-    instance,ok=mesh_instance(a,static,transform,values,&live)
+    instance,ok=mesh_instance(a,static,transform,values,&live,entity_slots(t,e))
     instance.anchor=anchor
     if !ok {return}
     // A pose whose mesh the renderer no longer has draws nothing: the mesh of the entity shows.
@@ -1082,6 +1117,13 @@ entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,li
     if own,has_values:=core.get(t.values,e);has_values {values=own}
     live,_=core.get(t.lives,e)
     return
+}
+
+// The materials an entity shows slot by slot; none without a Material_Slots.
+@(private)
+entity_slots :: proc(t:Sync_Tables,e:core.Entity) -> Material_Slots {
+    slots,_:=core.get(t.slots,e)
+    return slots
 }
 
 // The instance of the world at `at` as its rows are now, for the renderer,
@@ -1123,7 +1165,7 @@ values_settle :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Ta
         if at<0 || sync.drawn.values[at].changed {continue}
         static,has_mesh:=core.get(t.meshes,e)
         values,live:=entity_values(t,e)
-        made,usable:=mesh_instance(a,static,1,values,&live)
+        made,usable:=mesh_instance(a,static,1,values,&live,entity_slots(t,e))
         material,slots,overlays,held:=gpu.scene_instance_materials(r,u32(at))
         if !has_mesh || !usable || !held || made.material!=material || made.slot_materials!=slots || made.overlays!=overlays {
             instance_changed(sync,e)
@@ -1276,17 +1318,12 @@ instance_matrix :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets
 // Whether a mesh shows a material: in a slot, or as a layer of the material
 // of its first slot.
 @(private)
-instance_shows :: proc(a:^host.Assets,static:Mesh_Renderer,material:base.Asset_Id) -> bool {
+instance_shows :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slots,material:base.Asset_Id) -> bool {
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):nil
-    slots:=mesh!=nil?clamp(int(mesh.slot_count),1,MATERIAL_SLOTS):1
-    first:base.Asset_Id
-    for slot in 0..<slots {
-        shown:=static.materials[slot]
-        if shown=={} && mesh!=nil {shown=mesh.slot_materials[slot]}
-        if shown==material {return true}
-        if slot==0 {first=shown}
+    for slot in 0..<(mesh!=nil?max(int(mesh.slot_count),1):1) {
+        if slot_material(static,slots,mesh,slot)==material {return true}
     }
-    owner:=host.assets_material(a,first)
+    owner:=host.assets_material(a,slot_material(static,slots,mesh,0))
     if owner==nil {return false}
     for overlay in owner.overlays[:owner.overlay_count] {
         if overlay.material==material {return true}
@@ -1462,7 +1499,7 @@ emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Syn
         values,live=entity_values(t,e)
     }
     // A light is given a row: the one those values derive.
-    row:=mesh_slot_row(a,static,&shown,slot)
+    row:=mesh_slot_row(a,static,entity_slots(t,e),&shown,slot)
     desc:=host.assets_material_values(a,row)
     given:=desc
     material_values_apply(a,&given,&values,int(slot),true,&live)
@@ -1473,13 +1510,12 @@ emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Syn
 }
 
 // The row of the material a mesh is drawn with in a slot of an instance.
-mesh_slot_row :: proc(a:^host.Assets,static:Mesh_Renderer,instance:^gpu.Instance_Desc,slot:u32) -> u32 {
+mesh_slot_row :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slots,instance:^gpu.Instance_Desc,slot:u32) -> u32 {
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.slot_count==0 {return u32(instance.material)}
     index:=min(int(slot),int(mesh.slot_count)-1,len(instance.slot_materials)-1)
     if row:=instance.slot_materials[index];row>0 {return row-1}
-    material:=index<MATERIAL_SLOTS?static.materials[index]:base.Asset_Id{}
-    return host.assets_material_row(a,material!={}?material:mesh.slot_materials[index])
+    return host.assets_material_row(a,slot_material(static,slots,mesh,index))
 }
 
 // The instance of an entity; -1 when it is not drawn.
@@ -1655,7 +1691,7 @@ material_texture_find :: proc "contextless" (o:^Material_Values,slot:int,name:u6
 material_texture :: proc "contextless" (o:^Material_Values,name:u64,slot:int,texture:base.Asset_Id) -> bool {
     at:=material_texture_find(o,slot,name)
     if at<0 {
-        if int(o.texture_count)>=len(o.texture_names) || slot<0 || slot>=MATERIAL_SLOTS {return false}
+        if int(o.texture_count)>=len(o.texture_names) || slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
         at=int(o.texture_count)
         o.texture_count+=1
     }
@@ -1699,7 +1735,7 @@ material_value_hashed :: proc "contextless" (o:^$T,name:u64,value:[4]f32,slot:=0
         o.values[at]=value
         return true
     }
-    if int(o.count)>=len(o.names) || slot<0 || slot>=MATERIAL_SLOTS {return false}
+    if int(o.count)>=len(o.names) || slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
     o.slots[o.count],o.names[o.count],o.values[o.count]=u8(slot),name,value
     o.count+=1
     return true
@@ -1739,26 +1775,27 @@ sync_free :: proc(sync:^Render_Sync) {
 // The same geometry and appearance for world entities and temporary visual
 // instances. The instance holds the color, the fade, the light and the values
 // of `values`, and those of `live` over them, for the rows its slots show:
-// the slots that show one material share them.
-mesh_instance :: proc(a:^host.Assets,static:Mesh_Renderer,transform:mm.Mat4,values:=MATERIAL_VALUES_DEFAULT,live:^Material_Live=nil) -> (instance:gpu.Instance_Desc,ok:bool) {
+// the slots that show one material share them. slots: the materials it
+// shows slot by slot (slot_material), those of the Material_Slots of an entity.
+mesh_instance :: proc(a:^host.Assets,static:Mesh_Renderer,transform:mm.Mat4,values:=MATERIAL_VALUES_DEFAULT,live:^Material_Live=nil,slots:=Material_Slots{}) -> (instance:gpu.Instance_Desc,ok:bool) {
     values:=values
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return {},false}
     instance=gpu.Instance_Desc{mesh=mesh.handle,transform=transform,tint=values.color.rgb,emission=values.emission,shadowless=!static.shadows,kind=mesh.kind}
     instance.material_values.fade=1-clamp(values.color.a,0,1)
-    shown:=static.materials[0]
+    shown:=slot_material(static,slots,mesh,0)
     if mesh.slot_count==0 {
         row:=host.assets_material_row(a,shown)
         instance.material=gpu.Material_Handle(material_values_slot(&values,0,live)?slot_row(a,&instance,row,&values,live,0):row)
     } else {
-        if shown=={} {shown=mesh.slot_materials[0]}
-        for slot in 0..<mesh.slot_count {
-            material:=slot<MATERIAL_SLOTS?static.materials[slot]:base.Asset_Id{}
-            if material_values_slot(&values,int(slot),live) {
-                shown_row:=host.assets_material_row(a,material!={}?material:mesh.slot_materials[slot])
-                instance.slot_materials[slot]=slot_row(a,&instance,shown_row,&values,live,int(slot))+1
-            } else if material!={} {
-                instance.slot_materials[slot]=host.assets_material_row(a,material)+1
+        // The material of the renderer stands for every slot; a slot is given a row where the entity shows another there.
+        if static.material!={} {instance.material=gpu.Material_Handle(host.assets_material_row(a,static.material))}
+        for slot in 0..<int(mesh.slot_count) {
+            if material_values_slot(&values,slot,live) {
+                shown_row:=host.assets_material_row(a,slot_material(static,slots,mesh,slot))
+                instance.slot_materials[slot]=slot_row(a,&instance,shown_row,&values,live,slot)+1
+            } else if slots.materials[slot]!={} {
+                instance.slot_materials[slot]=host.assets_material_row(a,slots.materials[slot])+1
             }
         }
     }

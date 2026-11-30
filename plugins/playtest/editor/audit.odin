@@ -278,12 +278,12 @@ audit_materials :: proc(a:^Audit,blend_ratio:f32) {
         e:=renderers.entities[row]
         a.summary.mesh_entities+=1
         mesh:=audit_mesh(assets,r.mesh)
-        slots:=erender.MATERIAL_SLOTS
-        if mesh!=nil {slots=min(int(mesh.slot_count),slots)} else if r.mesh=={} {slots=1}
+        // A mesh that is not loaded shows the material of its renderer, if any.
+        slots:=mesh!=nil?min(int(mesh.slot_count),len(mesh.slot_materials)):1
+        given,_:=editor.entity_get(a.w,e,erender.Material_Slots)
         blended:=false
         for i in 0..<slots {
-            id:=r.materials[i]
-            if id=={} && mesh!=nil && i<len(mesh.slot_materials) {id=mesh.slot_materials[i]}
+            id:=erender.slot_material(r,given,mesh,i)
             m:=audit_material(assets,id)
             if m==nil {continue}
             if m.info.alpha_mode==.Blend {blended=true}

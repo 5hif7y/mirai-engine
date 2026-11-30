@@ -367,8 +367,10 @@ Numbered layers; a package only imports lower layers.
   importers, shaders,
   `cook/workspace` (a worktree's main checkout, the dependencies folder, shared cache and locks
   between processes), `cook/image` (PNG to RGBA8, difference, statistics, montage, crop, enlargement
-  and pixels of captures), `cook/movie` (the files of a recording: half EXR, 16-bit PNG and WAV) and
-  `cook/install` (a project's plugins that come from git, and the catalog). The importers are
+  and pixels of captures), `cook/movie` (the files of a recording: half EXR, 16-bit PNG and WAV),
+  `cook/install` (a project's plugins that come from git, and the catalog) and `cook/upgrade`
+  (the steps that bring the assets an older engine wrote to the versions the build reads, run
+  when a project opens). The importers are
   `cook/import` (core, no formats), one package per format (`cook/import/obj`, `gltf`, `usd`, `fbx`,
   which reads with the C library of `third_party/ufbx`) and `cook/import/sources` (the table of
   formats and `import_source`, on top of `cook/prefab`). `cook/kai` is what Kai knows of Mirai on

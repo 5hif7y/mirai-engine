@@ -524,7 +524,7 @@ a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_no
     bend:=BEND_DEFAULT
     bend.end,bend.start_tangent,bend.end_tangent={2,0,-2},{0,0,-3.3137},{3.3137,0,0}
     e:=core.create(&w.entities)
-    core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube,materials={0=base.Asset_Id{1,2}}})
+    core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube,material=base.Asset_Id{1,2}})
     core.add(&w.bends,e,bend)
 
     // Without a Collider nothing is made on the CPU: the entity draws its mesh bent on the GPU.

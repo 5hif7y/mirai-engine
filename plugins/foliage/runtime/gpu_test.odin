@@ -276,7 +276,8 @@ a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
 		camera: gpu.Camera,
 	}{
 		{"near", {position = {-0.5, 1.2, -1.65}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 70, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}},
-		{"far", {position = {-0.5, 55, -89.6}, forward = {0, -55, 87.3}, up = {0, 1, 0}, fov_y = 7, near = 0.05, far = 300, exposure = gpu.UNIT_EXPOSURE}},
+		// In a level whose texel is eight times that of the one near the eye, and still a sixth of the wall.
+		{"far", {position = {-0.5, 15, -24.6}, forward = {0, -15, 23.1}, up = {0, 1, 0}, fov_y = 20, near = 0.05, far = 300, exposure = gpu.UNIT_EXPOSURE}},
 	}
 	for c in cases {
 		pixels, ok := view_frames(t, f, c.camera, sun, 16)
@@ -289,9 +290,11 @@ a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
 		for k in 0 ..< 5 {
 			h := 1 + 0.4 * f32(k)
 			v := seen_at(f, pixels, c.camera, {-h * math.sin(f32(0.4)), 0, -h * math.cos(f32(0.4))})
-			testing.expectf(t, v >= 0 && v * 5 < lit * 3, "%s: the shadow of the leaned wall %v m up is %d against %d lit", c.name, h, v, lit)
+			// Far from the eye the filter of its level is a third as wide as the wall: its shadow is softer.
+			dark := lit * 3 / 5 if c.name == "near" else lit * 3 / 4
+			testing.expectf(t, v >= 0 && v < dark, "%s: the shadow of the leaned wall %v m up is %d against %d lit", c.name, h, v, lit)
 		}
-		testing.expectf(t, rest * 4 > lit * 3, "%s: where it would rest the floor is lit: %d against %d", c.name, rest, lit)
+		testing.expectf(t, rest * 8 > lit * 7, "%s: where it would rest the floor is lit: %d against %d", c.name, rest, lit)
 	}
 }
 

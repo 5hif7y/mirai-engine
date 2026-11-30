@@ -19,6 +19,9 @@ struct Fog_Params {
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint pad0, pad1;
+    float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
+    float4 pattern_depths; // m under the surface of its layers 0 to 3
+    float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -40,7 +43,7 @@ struct Fog_Volume {
     Gpu_Volume volume;
     float4 medium; // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    float4 carve;  // x priority, y FOG_CARVE_* bits, z 1/m it takes of the light of the sun that crosses it
+    float4 carve;  // x priority, y FOG_CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w the index of the surface over it (0 none)
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
     int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1

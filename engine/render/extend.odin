@@ -173,6 +173,13 @@ frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
     if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
 }
 
+// The height of the surface of a solid of glass over the eye of the next frame, as the plugin that shapes it
+// knows it (water on its waves): the glass takes the eye to be in it while under that height, not under the
+// top of its box. object and owner: of its instance (Instance_Desc.object_id, copy_owner). Ask in each frame.
+frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,top:f32) {
+    if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,top)}
+}
+
 // Tells the next frame that its Decal stage draws decals that emit: every
 // view has the emission target. Ask in each frame that draws them.
 frame_decal_emission :: proc(renderer:^Renderer) {
@@ -302,6 +309,7 @@ program_named :: proc(a:^host.Assets,name:string) -> ^Program {
 
 program_defaults :: gpu.program_defaults
 program_parameter :: gpu.program_parameter
+program_parameter_set :: gpu.program_parameter_set
 
 // Where a quad of the world is in the view of a pass: the pixels its corners
 // enclose, as x, y, width, height, or none (zero) when some corner is behind

@@ -293,4 +293,34 @@ bench_packing_and_curves :: proc(t:^testing.T) {
     bench_report("spring_critical (Vec3)",b,COUNT,value.x)
 }
 
+
+// The transforms of the spectral waves (physics) and of the binaural convolution (audio): a complex transform
+// of the sizes of a line of their grids, and a real one of the size of a window.
+@(test)
+bench_fft :: proc(t:^testing.T) {
+    for m in ([?]int{64,256}) {
+        f:Fft_Complex
+        if fft_complex_init(&f,m,context.allocator)!=nil {return}
+        defer fft_complex_destroy(&f,context.allocator)
+        data:=make([]f32,2*m);defer delete(data)
+        for &v,i in data {v=f32(i%7)*0.1}
+        COUNT :: 4096
+        b:Bench
+        // A forward and an inverse scaled back: the data stays as it was.
+        scale:=1/f32(m)
+        for bench_round(&b) {for _ in 0..<COUNT {fft_complex(&f,data,-1);fft_complex(&f,data,1);for &v in data {v*=scale}}}
+        bench_report(m==64?"fft_complex 64 (forward+inverse)":"fft_complex 256 (forward+inverse)",b,COUNT,data[2])
+    }
+    f:Fft
+    if fft_init(&f,1024,context.allocator)!=nil {return}
+    defer fft_destroy(&f,context.allocator)
+    signal:=make([]f32,1024);defer delete(signal)
+    spectrum:=make([]f32,1026);defer delete(spectrum)
+    for &v,i in signal {v=f32(i%11)*0.05}
+    COUNT :: 4096
+    b:Bench
+    for bench_round(&b) {for _ in 0..<COUNT {fft_forward(&f,signal,spectrum);fft_inverse(&f,spectrum,signal)}}
+    bench_report("fft_forward+fft_inverse real 1024",b,COUNT,signal[3])
+}
+
 }

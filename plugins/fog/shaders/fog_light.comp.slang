@@ -43,6 +43,49 @@
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> column_reach : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // rgb what the medium of the cell scatters in a metre, a what it stops.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
+// The sun pattern of a medium (fog.Sun_Pattern), one layer a depth under its surface.
+[[vk::binding(SLOT_PASS7, 0)]] Texture2DArray<float> sun_pattern : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+
+// A layer of the sun pattern at a point in texels, repeating, between its four nearest.
+float fog_pattern_at(float2 texel, uint layer) {
+    uint w, h, layers;
+    sun_pattern.GetDimensions(w, h, layers);
+    int2 n = int2(w, h);
+    float2 at = texel - 0.5;
+    int2 b = int2(floor(at));
+    float2 f = at - floor(at);
+    float a = sun_pattern.Load(int4(((b % n) + n) % n, int(layer), 0));
+    float c = sun_pattern.Load(int4((((b + int2(1, 0)) % n) + n) % n, int(layer), 0));
+    float d = sun_pattern.Load(int4((((b + int2(0, 1)) % n) + n) % n, int(layer), 0));
+    float e = sun_pattern.Load(int4((((b + int2(1, 1)) % n) + n) % n, int(layer), 0));
+    return lerp(lerp(a, c, f.x), lerp(d, e, f.x), f.y);
+}
+
+float fog_pattern_depth(uint layer) { return layer < 4u ? fog.pattern_depths[layer] : fog.pattern_more.x; }
+
+// What the sun pattern makes of the light of the sun at a point of the medium it lights: the sun crosses the
+// still surface bent by its index (Snell, Tessendorf eq. 56-58), and the point takes the pattern where it
+// crossed, between the layers around its depth by the logarithm of the depth; over the first, from 1 at the
+// surface; under the last, the last. 1 elsewhere.
+float fog_sun_pattern(float3 position) {
+    int at = int(fog.pattern_more.w);
+    if (at < 0 || uint(at) >= fog.grid.w) return 1.0;
+    if (!(fog_volume_share(fog_volumes[at], position) > 0.0)) return 1.0;
+    float under = fog.pattern_map.w - position.y;
+    if (!(under > 0.0)) return 1.0;
+    float3 down = refract(-frame.sun_direction.xyz, float3(0.0, 1.0, 0.0), 1.0 / max(fog.pattern_more.y, 1.0));
+    float rise = max(-down.y, 0.2);
+    float2 crossed = position.xz - down.xz * (under / rise);
+    float2 texel = crossed * fog.pattern_map.x + fog.pattern_map.yz;
+    uint layers = uint(fog.pattern_more.z);
+    float first = fog_pattern_depth(0u);
+    if (under <= first) return lerp(1.0, fog_pattern_at(texel, 0u), saturate(under / first));
+    uint low = 0u;
+    for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;
+    float a = fog_pattern_depth(low), b = fog_pattern_depth(low + 1u);
+    float t = saturate(log(under / a) / log(b / a));
+    return lerp(fog_pattern_at(texel, low), fog_pattern_at(texel, low + 1u), t);
+}
 
 // The media of the volumes at a point, without what dry boxes take out
 // (taken, fog_dry_at), for a cell footprint metres across: rgb what they
@@ -136,7 +179,7 @@ float3 fog_cell_sun(uint3 id, float3 first, float3 eye_ray, float g, float taken
         float along;
         float3 at = k == 0u ? first : fog_cell_point(id, k, uv, along);
         bool moved = false;
-        sun += media_sun(at, eye_ray, g, float3(fog_shade(at, frame.sun_direction.xyz, taken)), moved);
+        sun += media_sun(at, eye_ray, g, float3(fog_shade(at, frame.sun_direction.xyz, taken) * fog_sun_pattern(at)), moved);
         changed = changed || moved;
     }
     return sun / float(FOG_SUN_POINTS);
@@ -281,7 +324,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The volumes that take the light of the sun dim what reaches the point from above and from the sun.
     float3 sun = frame.sun_direction.w > 0.5 ? fog_cell_sun(id, position, eye_ray, g, taken, changed) : float3(0.0);
     float3 light = sun * mean_sun_only + render_units(glow);
-    if (luminance(mean.rgb) > 0.0) light += mean.rgb * (media_ambient(position, -eye_ray) * fog_shade(position, float3(0.0, 1.0, 0.0), taken) + media_local_light(position, eye_ray, g, changed) + sun);
+    if (luminance(mean.rgb) > 0.0) light += mean.rgb * (media_ambient(position, -eye_ray) * fog_shade(position, float3(0.0, 1.0, 0.0), taken, true) + media_local_light(position, eye_ray, g, changed) + sun);
     float4 now = float4(light / amount, 1.0);
     if (!changed && held) now = lerp(now, before, fog.history);
     light_now[id] = float4(finite_or_zero(now.rgb), saturate(now.a));

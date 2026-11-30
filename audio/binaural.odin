@@ -2,6 +2,7 @@
 package mirai_audio
 
 import "core:math"
+import mm "mirai:std/math"
 
 // Binaural output of spatial voices, translated from Steam Audio's
 // BinauralEffect and OverlapAddConvolutionEffect (binaural_effect.cpp,
@@ -58,7 +59,7 @@ binaural_add :: proc "contextless" (m:^Mixer,v:^Mix_Voice,index:u32,ears:[][]f32
         for i in 0..<kept {window[i]=dry[BINAURAL_OVERLAP-kept+i]*binaural_rise(m,i,kept)}
         for i in 0..<flat {window[kept+i]=x[i]}
         for j in 0..<fall {window[kept+flat+j]=x[flat+j]*binaural_rise(m,fall-1-j,fall)}
-        fft_forward(&m.conv,window,m.binaural_dry_spectrum[e*bins*2:][:bins*2])
+        mm.fft_forward(&m.conv,window,m.binaural_dry_spectrum[e*bins*2:][:bins*2])
         // The newest BINAURAL_OVERLAP samples of input stay for the rise of the next block.
         if count>=BINAURAL_OVERLAP {
             copy(dry,x[count-BINAURAL_OVERLAP:])
@@ -94,7 +95,7 @@ binaural_flush :: proc "contextless" (m:^Mixer,n:int) #no_bounds_check {
         if m.binaural_used[bus] {
             for ear in 0..<2 {
                 sum:=m.binaural_sums[(bus*2+ear)*bins*2:][:bins*2]
-                fft_inverse(&m.conv,sum,m.binaural_wet)
+                mm.fft_inverse(&m.conv,sum,m.binaural_wet)
                 for &x in sum {x=0}
                 ring:=raw_data(m.binaural_rings[(bus*2+ear)*ring_frames:])
                 wet:=raw_data(m.binaural_wet)

@@ -168,6 +168,20 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
   `fluid_bounds`, `fluid_surface`, `fluid_holds`. Integration `Fluid_Waves` generates
   Pierson-Moskowitz waves from `Wind` (`physics.fluid_waves` on river); overlapping fluids
   report `physics.fluid_overlap` (`fluids_meet`).
+- **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
+  spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its
+  Jacobian (Tessendorf 2004, eq. 36-47; design and every choice in
+  [the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md)). `spectrum_mode` is the one generator of
+  the CPU and the GPU; each step (and after a snapshot copy) `fluid_spectra_refresh` takes the
+  modes `|n|,|m| < SPECTRUM_CPU_MODES` of every cascade (grids of `SPECTRUM_CPU`) to the world time
+  into `World.spectra` (outside snapshots, derived) while a body reaches the waves
+  (`spectrum_wanted`; else the first query of a time takes them there, `spectrum_grid_at`, so the
+  answer never hangs on what asked before); `fluid_put` measures sigma as its spectrum changes; and
+  `fluid_spot` inverts
+  `x0 + lambda D(x0) = x` by Newton (`spectrum_surface`), keeping the unfolded iterate that misses
+  least. Reach is `SPECTRUM_REACH` standard deviations (`spectrum_measure`, measured when the
+  spectrum changes). Every wave model and its sources:
+  [waves](../../mirai-world/references/waves.md).
 - **Buoyancy & drag:** bodies sample up to 2 fluids (`fluid_find`), use tangent wave plane per
   step, exact clipped submerged volume/CoB (`prism_walls`), buoyancy `ρ V g` (scaled by
   `gravity_scale`), waterline damping (`FLUID_DAMPING_RATIO`), and implicit linear/angular drag

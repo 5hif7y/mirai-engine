@@ -24,16 +24,21 @@ bool fog_taken(Fog_Volume v, float taken) { return fog_carve(v, FOG_CARVE_CARVED
 
 // The share of the light along direction that the volumes that take the
 // light of the sun let reach a point, from where it enters them; 1 in
-// a dry box over them. taken: fog_dry_at of the point.
-float fog_shade(float3 position, float3 direction, float taken) {
+// a dry box over them. taken: fog_dry_at of the point. A volume with the
+// index of a surface over it (carve.w) also takes what that still surface
+// reflects (Tessendorf eq. 61-62): of a beam along direction, or with
+// diffuse, of light that comes evenly from the sky.
+float fog_shade(float3 position, float3 direction, float taken, bool diffuse = false) {
     if (fog.shade == 0u) return 1.0;
     float depth = 0.0;
+    float entering = 1.0;
     for (uint i = 0u; i < fog.grid.w; i++) {
         Fog_Volume v = fog_volumes[i];
         if (!(v.carve.z > 0.0) || fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
         depth += v.carve.z * fog_volume_exit(v, position, direction);
+        if (v.carve.w > 1.0) entering *= diffuse ? fresnel_diffuse_transmittance(v.carve.w) : 1.0 - fresnel_dielectric(direction.y, v.carve.w);
     }
-    return exp(-depth);
+    return exp(-depth) * entering;
 }
 
 #endif

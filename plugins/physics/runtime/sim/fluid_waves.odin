@@ -25,9 +25,15 @@ Fluid_Wave :: struct {
 }
 
 Fluid_Waves :: struct {
-    waves:[FLUID_WAVES]Fluid_Wave,
+    model:Wave_Model,
+    waves:[FLUID_WAVES]Fluid_Wave, // of Gerstner
     count:u32,
     steepness:f32, // 0 to 1: of what the water of a wave of Gerstner moves sideways, the share it does; 0 rounds the crests as sines
+    spectrum:Fluid_Spectrum, // of the model Fourier (fluid_spectrum.odin)
+    ripple_cell:f32,    // m of the cells of the grid of the waves bodies make on a plane (fluid_ripples.odin); 0 none
+    ripple_damping:f32, // a of that grid: 1/s its waves fade by
+    ripple_follow:u64,  // user_data of the body it follows; 0 none: where it is, or the middle of the fluid
+    ripple_operator:Ripple_Operator, // how the grid finds sqrt(-laplacian) of its heights
 }
 
 // A wave at a time, measured from an origin: what wave_point evaluates, on
@@ -41,7 +47,10 @@ Wave_Term :: struct {
 
 @(private)
 waves_valid :: proc "contextless" (waves:Fluid_Waves) -> bool {
-    if waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if waves.model>max(Wave_Model) || waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if !(waves.ripple_cell==0 || (waves.ripple_cell>=RIPPLE_FINEST && waves.ripple_cell<=RIPPLE_COARSEST)) ||
+       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) || waves.ripple_operator>max(Ripple_Operator) {return false}
+    if waves.model==.Fourier {return waves.count==0 && spectrum_valid(waves.spectrum)}
     for i in 0..<waves.count {
         wave:=waves.waves[i]
         d:=wave.direction
@@ -63,6 +72,8 @@ waves_of :: proc "contextless" (waves:Fluid_Waves) -> Fluid_Waves {
 
 // How far above the still surface the crests can reach, and below it the troughs.
 waves_reach :: proc "contextless" (waves:^Fluid_Waves) -> (reach:f32) {
+    if waves.ripple_cell>0 {reach=RIPPLE_RISE}
+    if waves.model==.Fourier {return reach+spectrum_reach(&waves.spectrum)}
     for wave in waves.waves[:waves.count] {reach+=wave.amplitude}
     return
 }
@@ -131,8 +142,7 @@ wave_surface :: proc "contextless" (terms:[]Wave_Term,x,z:f32) -> (height:f32,no
     return offset.y,n
 }
 
-// The origin a query of the solver near x and z measures the waves from.
-@(private)
+// The origin a query near x and z measures the waves from (the phases stay small in f32).
 wave_origin :: #force_inline proc "contextless" (x,z:f32) -> [2]f64 {
     return {cmath.round(f64(x)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP,cmath.round(f64(z)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP}
 }

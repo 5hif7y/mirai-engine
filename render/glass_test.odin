@@ -201,7 +201,17 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	testing.expectf(t, full.x > empty.x + 0.05, "a black coat mirrors the sun: %v over %v", full, empty)
 	testing.expectf(t, near(gleams[0], empty, full), "a card that covers nothing shows nothing: %v, without it %v", gleams[0], empty)
 	testing.expectf(t, near(gleams[1], 0.5 * (full + empty), full), "a card that covers half mirrors half: %v, whole %v, without it %v", gleams[1], full, empty)
-	testing.expectf(t, near(gleams[3], full + 0.96 * empty, full), "glass mirrors the sun whole: %v, a black coat %v", gleams[3], full)
+	// Glass seen from outside reflects as Fresnel says for its index (Tessendorf eq. 62): for 1.5 at the 45
+	// degrees of this sun and view, 0.0502 where Schlick's approximation of the same F0 gives 0.0421. With
+	// glass_outside_fresnel_schlick, as the coat does.
+	exact := (gleams[3].x - 0.96 * empty.x) / full.x
+	testing.expectf(t, exact > 1.1 && exact < 1.3, "glass mirrors the sun as Fresnel says: %v of a black coat, not about 1.19 (%v, %v)", exact, gleams[3], full)
+	settings := r.settings
+	settings.glass_outside_fresnel_schlick = true
+	testing.expect(t, renderer_apply_settings(r, settings))
+	scene_given(r, {{object_id = 1, mesh = sheet, transform = placed({}, {4, 1, 4}), material = Material_Handle(4), tint = {1, 1, 1}}}, nil, SUN, {})
+	schlick := shown(t, &f, mirror, {})
+	testing.expectf(t, near(schlick, full + 0.96 * empty, full), "by Schlick, glass mirrors the sun whole: %v, a black coat %v", schlick, full)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -262,7 +272,11 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 @(test)
 glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 	f: Fixture
-	if !fixture_init(t, &f, 64, 64, glass_settings(), reference = {.Lights}) {return}
+	// The base of the glass reflects by Schlick from its F0, as the opaque surface does: the layers are
+	// compared, not the Fresnel of the base (glass_filters_the_scene_where_a_coat_covers_it compares that).
+	settings := glass_settings()
+	settings.glass_outside_fresnel_schlick = true
+	if !fixture_init(t, &f, 64, 64, settings, reference = {.Lights}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
 	pane := glass_material({1, 1, 1}, 1, 0.5)

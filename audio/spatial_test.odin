@@ -106,33 +106,6 @@ doppler_raises_the_pitch_of_what_approaches :: proc(t:^testing.T) {
 }
 
 @(test)
-fft_matches_the_discrete_fourier_transform_and_inverts :: proc(t:^testing.T) {
-    for n in ([?]int{8,16,256,1024}) {
-        f:Fft
-        testing.expect_value(t,fft_init(&f,n,context.allocator),Error.None)
-        defer fft_destroy(&f,context.allocator)
-        signal:=make([]f32,n,context.temp_allocator)
-        for &x,i in signal {x=math.sin(f32(i)*0.37)+f32(i%5)*0.1}
-        spectrum:=make([]f32,n+2,context.temp_allocator)
-        fft_forward(&f,signal,spectrum)
-        for k in ([?]int{0,1,n/4,n/2}) {
-            want:complex128
-            for x,i in signal {
-                angle:=-2*math.PI*f64(k*i)/f64(n)
-                want+=complex(f64(x)*math.cos(angle),f64(x)*math.sin(angle))
-            }
-            test_near(t,spectrum[2*k],f32(real(want)),1e-3*f32(n))
-            test_near(t,spectrum[2*k+1],f32(imag(want)),1e-3*f32(n))
-        }
-        back:=make([]f32,n,context.temp_allocator)
-        fft_inverse(&f,spectrum,back)
-        for x,i in signal {
-            if !test_near(t,back[i],x,1e-4) {break}
-        }
-    }
-}
-
-@(test)
 hrtf_covers_every_direction_with_weights_that_add_up_to_one :: proc(t:^testing.T) {
     h:Hrtf
     testing.expect_value(t,hrtf_load(&h,RATE,context.allocator),Error.None)

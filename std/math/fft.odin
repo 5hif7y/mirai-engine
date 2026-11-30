@@ -1,19 +1,27 @@
-#+private
-package mirai_audio
+package mirai_math
 
 import "base:runtime"
 import "core:math"
 
-// A real Fourier transform of a power-of-two size, done as a complex one of
-// half that size. A spectrum holds n/2+1 bins; the inverse is scaled by 1/n,
-// so a forward and an inverse give the signal back. Complex values are
-// interleaved real and imaginary f32.
+// Fourier transforms of power-of-two sizes. Complex values are interleaved
+// real and imaginary f32. Neither direction scales: a forward and an inverse
+// of size m give the data back times m, except the real transform, whose
+// inverse scales by 1/n so that it gives the signal back.
+
+// A complex transform of size m, in place on m complex values.
+Fft_Complex :: struct {
+    m:int,
+    reverse:[]u32, // m: bit-reversed index
+    twiddle:[]f32, // m/2 complex: e^(-2*pi*i*k/m)
+}
+
+// A real transform of size n, done as a complex one of half that size. A
+// spectrum holds n/2+1 bins.
 Fft :: struct {
     n:int,
-    reverse:[]u32,  // n/2: bit-reversed index
-    twiddle:[]f32,  // n/4 complex: e^(-2*pi*i*k/(n/2))
-    post:[]f32,     // n/2 complex: e^(-2*pi*i*k/n)
-    work:[]f32,     // n/2 complex
+    half:Fft_Complex,
+    post:[]f32, // n/2 complex: e^(-2*pi*i*k/n)
+    work:[]f32, // n/2 complex
 }
 
 next_pow2 :: proc "contextless" (n:int) -> int {
@@ -22,44 +30,39 @@ next_pow2 :: proc "contextless" (n:int) -> int {
     return size
 }
 
-fft_init :: proc(f:^Fft,n:int,allocator:runtime.Allocator) -> Error {
-    f.n=max(next_pow2(n),8)
-    half:=f.n/2
-    failed:runtime.Allocator_Error
-    if f.reverse,failed=make([]u32,half,allocator);failed!=nil {return .Out_Of_Memory}
-    if f.twiddle,failed=make([]f32,half,allocator);failed!=nil {return .Out_Of_Memory}
-    if f.post,failed=make([]f32,f.n,allocator);failed!=nil {return .Out_Of_Memory}
-    if f.work,failed=make([]f32,f.n,allocator);failed!=nil {return .Out_Of_Memory}
+// m is rounded up to a power of two.
+fft_complex_init :: proc(f:^Fft_Complex,m:int,allocator:runtime.Allocator) -> (failed:runtime.Allocator_Error) {
+    f.m=next_pow2(max(m,1))
+    defer if failed!=nil {fft_complex_destroy(f,allocator)}
+    f.reverse=make([]u32,f.m,allocator) or_return
+    f.twiddle=make([]f32,max(f.m,2),allocator) or_return
     bits:=0
-    for 1<<uint(bits)<half {bits+=1}
-    for i in 0..<half {
+    for 1<<uint(bits)<f.m {bits+=1}
+    for i in 0..<f.m {
         r:=u32(0)
         for b in 0..<bits {r|=u32((i>>uint(b))&1)<<uint(bits-1-b)}
         f.reverse[i]=r
     }
-    for k in 0..<half/2 {
-        angle:=-2*math.PI*f64(k)/f64(half)
+    for k in 0..<f.m/2 {
+        angle:=-2*math.PI*f64(k)/f64(f.m)
         f.twiddle[2*k],f.twiddle[2*k+1]=f32(math.cos(angle)),f32(math.sin(angle))
     }
-    for k in 0..<half {
-        angle:=-2*math.PI*f64(k)/f64(f.n)
-        f.post[2*k],f.post[2*k+1]=f32(math.cos(angle)),f32(math.sin(angle))
-    }
-    return .None
+    return
 }
 
-fft_destroy :: proc(f:^Fft,allocator:runtime.Allocator) {
-    delete(f.reverse,allocator);delete(f.twiddle,allocator);delete(f.post,allocator);delete(f.work,allocator)
+fft_complex_destroy :: proc(f:^Fft_Complex,allocator:runtime.Allocator) {
+    delete(f.reverse,allocator);delete(f.twiddle,allocator)
     f^={}
 }
 
-// In place on f.work. sign: -1 forward, 1 inverse. Two radix-2 stages are
-// done at once, as a radix-4 butterfly on bit-reversed data.
-@(private="file")
-fft_complex :: proc "contextless" (f:^Fft,sign:f32) #no_bounds_check {
-    d:=raw_data(f.work)
+// data: f.m complex, in place. sign: -1 forward, 1 inverse. Two radix-2
+// stages are done at once, as a radix-4 butterfly on bit-reversed data.
+// False, and data untouched, when it holds fewer than f.m complex.
+fft_complex :: proc "contextless" (f:^Fft_Complex,data:[]f32,sign:f32) -> bool #no_bounds_check {
+    if f==nil || f.m==0 || len(data)<2*f.m || len(f.reverse)<f.m {return false}
+    d:=raw_data(data)
     w:=raw_data(f.twiddle)
-    m:=f.n/2
+    m:=f.m
     for i in 0..<m {
         j:=int(f.reverse[i])
         if j>i {
@@ -113,14 +116,38 @@ fft_complex :: proc "contextless" (f:^Fft,sign:f32) #no_bounds_check {
             }
         }
     }
+    return true
 }
 
-// signal: n samples; spectrum: n/2+1 complex.
-fft_forward :: proc "contextless" (f:^Fft,signal:[]f32,spectrum:[]f32) #no_bounds_check {
+// n is rounded up to a power of two of at least 8.
+fft_init :: proc(f:^Fft,n:int,allocator:runtime.Allocator) -> (failed:runtime.Allocator_Error) {
+    f.n=max(next_pow2(n),8)
+    half:=f.n/2
+    defer if failed!=nil {fft_destroy(f,allocator)}
+    fft_complex_init(&f.half,half,allocator) or_return
+    f.post=make([]f32,f.n,allocator) or_return
+    f.work=make([]f32,f.n,allocator) or_return
+    for k in 0..<half {
+        angle:=-2*math.PI*f64(k)/f64(f.n)
+        f.post[2*k],f.post[2*k+1]=f32(math.cos(angle)),f32(math.sin(angle))
+    }
+    return
+}
+
+fft_destroy :: proc(f:^Fft,allocator:runtime.Allocator) {
+    fft_complex_destroy(&f.half,allocator)
+    delete(f.post,allocator);delete(f.work,allocator)
+    f^={}
+}
+
+// signal: n samples; spectrum: n/2+1 complex. False, and spectrum untouched,
+// when either is shorter.
+fft_forward :: proc "contextless" (f:^Fft,signal:[]f32,spectrum:[]f32) -> bool #no_bounds_check {
+    if f==nil || f.n==0 || len(signal)<f.n || len(spectrum)<f.n+2 {return false}
     m:=f.n/2
     z:=raw_data(f.work)
     copy(f.work,signal[:f.n])
-    fft_complex(f,-1)
+    fft_complex(&f.half,f.work,-1)
     s:=raw_data(spectrum)
     p:=raw_data(f.post)
     zr,zi:=z[0],z[1]
@@ -136,10 +163,13 @@ fft_forward :: proc "contextless" (f:^Fft,signal:[]f32,spectrum:[]f32) #no_bound
         s[2*k]=er+pr*or_-pi*oi
         s[2*k+1]=ei+pr*oi+pi*or_
     }
+    return true
 }
 
-// spectrum: n/2+1 complex; signal: n samples.
-fft_inverse :: proc "contextless" (f:^Fft,spectrum:[]f32,signal:[]f32) #no_bounds_check {
+// spectrum: n/2+1 complex; signal: n samples. False, and signal untouched,
+// when either is shorter.
+fft_inverse :: proc "contextless" (f:^Fft,spectrum:[]f32,signal:[]f32) -> bool #no_bounds_check {
+    if f==nil || f.n==0 || len(signal)<f.n || len(spectrum)<f.n+2 {return false}
     m:=f.n/2
     z:=raw_data(f.work)
     s:=raw_data(spectrum)
@@ -156,8 +186,9 @@ fft_inverse :: proc "contextless" (f:^Fft,spectrum:[]f32,signal:[]f32) #no_bound
         z[2*k]=er-oi
         z[2*k+1]=ei+or_
     }
-    fft_complex(f,1)
+    fft_complex(&f.half,f.work,1)
     scale:=1/f32(m)
     out:=raw_data(signal)
     for i in 0..<f.n {out[i]=z[i]*scale}
+    return true
 }

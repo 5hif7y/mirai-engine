@@ -53,3 +53,49 @@ bench_fluids :: proc(t:^testing.T) {
             water?"floating":"on a floor",single.median,single.best,single.mean,single.stages[3],multi.median,multi.best,multi.mean,multi.stages[3],stats.awake_bodies,stats.active_contacts)
     }
 }
+
+// 16 boxes bobbing in a sea of ripples of 0.5 m cells (fluid_ripples.odin), by each operator, against the
+// same sea without ripples: what the grid adds to a step, on one thread, and what its step alone takes.
+@(private="file")
+bench_ripples_run :: proc(cell:f32,operator:Ripple_Operator,settle,measure:int) -> (step,ripples:Bench_Result) {
+    w:=new(World)
+    defer free(w)
+    if !test_world_threaded(w,nil,1024,8192,16) {return}
+    defer world_destroy(w)
+    w.desc.sleep_disabled=true
+    fluid_create(w,{shape=.Plane,density=1000,waves={ripple_cell=cell,ripple_damping=0.3,ripple_operator=operator}})
+    for i in 0..<16 {
+        desc:=BODY_DESC_DEFAULT
+        desc.position={f32(i%4)*3-4.5,0.8+0.1*f32(i%3),f32(i/4)*3-4.5}
+        body:=body_create(w,desc)
+        shape:=SHAPE_DESC_DEFAULT
+        shape.geometry=Box{{0.4,0.4,0.4}}
+        shape.density=500
+        shape_create(w,body,shape)
+    }
+    for _ in 0..<settle {world_step(w,1.0/60)}
+    times,alone:=new(Bench_Times),new(Bench_Times)
+    defer free(times)
+    defer free(alone)
+    for _ in 0..<measure {
+        lap:=time.tick_now()
+        world_step(w,1.0/60)
+        bench_record(times,time.duration_milliseconds(time.tick_since(lap)),world_profile(w))
+        // The grid's step once more, alone (it changes the state; the measure only needs its time).
+        lap=time.tick_now()
+        fluid_ripples_step(w,1.0/60)
+        bench_record(alone,time.duration_milliseconds(time.tick_since(lap)),{})
+    }
+    return bench_result(times),bench_result(alone)
+}
+
+@(test)
+bench_ripples :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    calm,_:=bench_ripples_run(0,.Exact,120,BENCH_STEPS)
+    fmt.printfln("BENCH ripples none: step median %.3f ms (best %.3f)",calm.median,calm.best)
+    for operator in Ripple_Operator {
+        step,alone:=bench_ripples_run(0.5,operator,120,BENCH_STEPS)
+        fmt.printfln("BENCH ripples %v: step median %.3f ms (best %.3f); the grid alone median %.3f ms (best %.3f)",operator,step.median,step.best,alone.median,alone.best)
+    }
+}

@@ -78,7 +78,7 @@ Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    carve:[4]f32,  // x priority, y CARVE_* bits, z 1/m it takes of the light of the sun that crosses it
+    carve:[4]f32,  // x priority, y CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w the index of the surface over it (0 none)
     glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
     cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of its wisps at the origin of the render now
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
@@ -143,6 +143,35 @@ Medium :: struct {
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
     shade:f32,         // 1/m it takes of the light of the sun that crosses it: the medium in it is darker deeper
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
+    top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade)
+    pattern:Sun_Pattern, // the light of the sun in it is gathered and spread as this says; of the first medium of a frame that has one
+}
+
+// How a surface over a medium gathers and spreads the light of the sun in it, at depths under the surface
+// (caustics; Tessendorf §7.2.2: the shafts of the sun under water are the light scattered out of the same
+// focused beams): a texture of the frame of another plugin, one layer a depth, which repeats across the world
+// every `side` metres. The sun crosses the still surface, bent by its index, and lights a point as the
+// texture says where it crossed, at the depth of the point.
+Sun_Pattern :: struct {
+    texture:render.Pass_Texture_Desc, // R16 floats in layers; no name: none
+    depths:[SUN_PATTERN_LAYERS]f32,   // m under the surface of each layer, deeper each
+    side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
+    surface:f32, // y of the still surface in the world
+    ior:f32,     // of the surface
+}
+
+SUN_PATTERN_LAYERS :: 5
+
+// Of a sun pattern, what the light of the fog reads it by from the origin of the render (Gpu_Params).
+@(private)
+pattern_params :: proc "contextless" (p:Sun_Pattern,origin:[3]f32) -> (at,depths,more:[4]f32) {
+    texels:=f32(p.texture.width)
+    // The texel of the origin of the render: where the world repeats the texture, in f64.
+    x,z:=f64(origin.x)/f64(p.side),f64(origin.z)/f64(p.side)
+    at={texels/p.side,f32(x-math.floor(x))*texels,f32(z-math.floor(z))*texels,render.origin_point({0,p.surface,0},origin).y}
+    depths={p.depths[0],p.depths[1],p.depths[2],p.depths[3]}
+    more={p.depths[4],p.ior,f32(max(p.texture.layers,1)),-1}
+    return
 }
 
 // fog.slang Fog_Params.
@@ -160,9 +189,12 @@ Gpu_Params :: struct {
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
     pad:[2]u32,
+    pattern_map:[4]f32,    // x texels of the sun pattern a metre, y and z the texel of the origin of the render, w y of its surface there
+    pattern_depths:[4]f32, // m under the surface of its layers 0 to 3
+    pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==112+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,host)
@@ -176,6 +208,8 @@ Fog_Gpu :: struct {
     dry:bool,   // some volume of the frame is a dry box
     shade:bool, // some volume of the frame takes the light of the sun
     outlines:volume.Gpu_Outlines,
+    pattern:Sun_Pattern, // of the medium pattern_volume
+    pattern_volume:i32,  // the volume whose sun pattern lights it; -1 none
 }
 
 // The media other plugins add to the frame.
@@ -194,6 +228,7 @@ fog_render :: proc(
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
     state.count,state.dry,state.shade,state.outlines.count=0,false,false,{}
+    state.pattern,state.pattern_volume={},-1
     state.turns=settings.turns==.Every_Fourth?4:1
     added:=core.take(&media.queue)
     if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
@@ -272,7 +307,10 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
         medium={color.r*density,color.g*density,color.b*density,density},
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
-        carve={f32(medium.priority),f32((medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)),medium.dry?0:max(medium.shade,0),0},
+        carve={f32(medium.priority),f32((medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)),medium.dry?0:max(medium.shade,0),medium.dry || !(medium.top_ior>1)?0:medium.top_ior},
+    }
+    if !medium.dry && medium.pattern.texture.name!="" && medium.pattern.side>0 && state.pattern_volume<0 {
+        state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
     }
     state.count+=1
     state.dry||=medium.dry
@@ -322,6 +360,15 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     held,_:=render.pass_texture(pass,4,medium)
     if !now || !before || !held {return}
     params.kept=kept?1:0
+    // The sun pattern of a medium, or a texture of two layers that nothing reads.
+    params.pattern_more.w=-1
+    if state.pattern_volume>=0 && render.pass_texture_sample(pass,7,state.pattern.texture) {
+        params.pattern_map,params.pattern_depths,params.pattern_more=pattern_params(state.pattern,pass.origin)
+        params.pattern_more.w=f32(state.pattern_volume)
+    } else {
+        none:=render.Pass_Texture_Desc{name="fog no sun pattern",format=.R16_Float,width=1,height=1,layers=2}
+        if ok,_:=render.pass_texture(pass,7,none);!ok || !render.pass_texture_sample(pass,7,none) {return}
+    }
     render.pass_timestamp(pass,"fog light")
     render.pass_surface_read(pass,5,.Shadow_Atlas)
     render.pass_shadow_data(pass,6)

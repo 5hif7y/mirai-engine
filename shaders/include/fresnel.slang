@@ -1,0 +1,19 @@
+// The Fresnel reflectance of a smooth face between two dielectrics, for the
+// lighting (brdf.slang) and for material programs, which include this alone.
+#ifndef MIRAI_FRESNEL_SLANG
+#define MIRAI_FRESNEL_SLANG
+
+// The share of unpolarized light a smooth face between two dielectrics reflects: the mean of its two
+// polarizations, (1/2) [sin^2(t - i) / sin^2(t + i) + tan^2(t - i) / tan^2(t + i)] (Fresnel; Tessendorf eq. 62),
+// written by cosines so it holds at normal incidence. cos_i: of the incoming ray with the normal on its
+// side; eta: the index of the far side over that of the near one. 1 past the critical angle.
+float fresnel_dielectric(float cos_i, float eta) {
+    cos_i = saturate(cos_i);
+    float sin2_t = (1.0 - cos_i * cos_i) / (eta * eta);
+    if (sin2_t >= 1.0) return 1.0;
+    float cos_t = sqrt(1.0 - sin2_t);
+    float s = (cos_i - eta * cos_t) / (cos_i + eta * cos_t);
+    float p = (eta * cos_i - cos_t) / (eta * cos_i + cos_t);
+    return 0.5 * (s * s + p * p);
+}
+#endif

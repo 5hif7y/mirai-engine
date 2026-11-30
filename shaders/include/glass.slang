@@ -35,6 +35,15 @@ Shading glass_shading(Material m, Glass g) {
     shading_layers(s, g.layers, g.metallic);
     s.footprint = frame.footprint.x + frame.footprint.y * max(view_depth(g.position), 0.0);
     s.transmit *= diffused;
+    // Glass, a dielectric seen from outside, reflects as Fresnel says (Tessendorf eq. 61-62) for the index
+    // its F0 is of, n = (1 + sqrt F0) / (1 - sqrt F0) of its largest channel, which the evaluated surface
+    // sets (its specular IOR, color and factor); with FRAME_FLAG_FRESNEL_SCHLICK, by Schlick from its F0
+    // (to compare).
+    float f0 = max(g.f0.r, max(g.f0.g, g.f0.b));
+    if ((frame.flags & FRAME_FLAG_FRESNEL_SCHLICK) == 0u && m.transmission > 0.0 && g.metallic <= 0.0 && f0 > 1e-6 && f0 < 0.5) {
+        float r = sqrt(f0);
+        s.eta = (1.0 + r) / (1.0 - r);
+    }
     return s;
 }
 

@@ -65,6 +65,8 @@ Settings :: struct {
 	page_pool_bytes:      u64,    // the most the slots of the vertex pool for the pages of streamed meshes out of their root take as they grow to what the views ask for (pages.odin); 0: they keep their root alone
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
+	glass_fresnel_schlick: bool, // a face of glass seen from inside reflects by Schlick's approximation from its F0, not the exact Fresnel of its index (to compare)
+	glass_outside_fresnel_schlick: bool, // glass seen from outside reflects by Schlick's approximation from its F0 (FRAME_FLAG_FRESNEL_SCHLICK), not the exact Fresnel of its material's index (to compare)
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 }
@@ -722,6 +724,8 @@ Renderer :: struct {
 	passes:          [FRAME_PASS_CAPACITY]Frame_Pass, // what extensions record in the next frame
 	pass_count:      int,
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
+	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
+	solid_top_count: int,
 	frame_eye:       Vec3, // Frame_Desc.camera.position of the frame drawn: the views drawn from it are in that medium
 	plans:           [RENDER_PIPELINE_CAPACITY]Render_Plan, // of the pipelines asked for
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,

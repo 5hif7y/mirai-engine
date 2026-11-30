@@ -463,14 +463,21 @@ COST_SHADOW_CLUSTERS  :: 5
 COST_SHADOW_TRIANGLES :: 6
 COST_TRANSLUCENT_FRAGMENTS :: 7
 
-// What an instance gives over the rows of its materials, in the index pool:
-// how many rows it shows otherwise than the table holds them, how much it
-// fades every row out, then INSTANCE_ROW_WORDS each: the row and its words
-// as the instance shows them, whole: the values shading holds
-// (MATERIAL_WORDS), the blocks of its layers (MATERIAL_BLOCK_WORDS) and the
-// parameters of its program. A shader reads of them what it reads of a row.
+// What an instance alone shows, in the index pool: a word with how many rows
+// it shows otherwise than the table holds them and, from INSTANCE_SLOTS_SHIFT,
+// how many slots of its mesh it gives a row; how much it fades every row
+// out; its tint, three floats; its emission, three more; then a word a slot,
+// the row it shows there plus one (0: the row of its mesh); then
+// INSTANCE_ROW_WORDS each row it shows otherwise: the row and its words as
+// the instance shows them, whole: the values shading holds (MATERIAL_WORDS),
+// the blocks of its layers (MATERIAL_BLOCK_WORDS) and the parameters of its
+// program. A shader reads of them what it reads of a row. An instance that
+// shows its mesh as it is, untinted, has no words there.
 INSTANCE_VALUES_MAX    :: 16
-INSTANCE_VALUES_HEADER :: 2
+INSTANCE_VALUES_HEADER :: 8
+INSTANCE_TINT_WORD     :: 2
+INSTANCE_EMISSION_WORD :: 5
+INSTANCE_SLOTS_SHIFT   :: 16
 // The materials of an entity's mesh, one a slot, which the cook reads from a scene.
 MATERIAL_SLOTS         :: 8
 INSTANCE_ROW_WORDS     :: 1 + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + PROGRAM_PARAMETER_BYTES / 4

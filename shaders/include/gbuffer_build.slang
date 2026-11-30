@@ -88,7 +88,7 @@ void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before)
 // the next level; else level 0 as it is.
 Gbuffer_Cluster gbuffer_cluster(uint index, Instance inst, Mesh mesh, Cluster c, bool cut) {
     float along = cut ? cluster_along(view_detail(), inst, instance_scale(inst), mesh, c, frame.cut.x) : 0.0;
-    return gbuffer_cluster_of(index, inst, mesh, material_of(instance_row(index), inst, cluster_material(mesh, c)), along);
+    return gbuffer_cluster_of(index, inst, mesh, material_of(inst, cluster_material(mesh, c)), along);
 }
 
 // Where the vertex hook puts a point of the world of an instance now, or in the frame before.
@@ -143,11 +143,11 @@ Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster
     output.out_normal = transform_normal(inst.world_inv, v.normal);
     output.out_tangent = instance_tangent(inst, k.mirrored, v.tangent);
     output.out_material = k.material;
-    output.out_color = (k.tinted ? v.color.rgb : float3(1.0)) * inst.tint.rgb;
+    output.out_color = (k.tinted ? v.color.rgb : float3(1.0)) * instance_tint(index, inst);
     output.out_vertex_color = v.color;
     // A far mesh: its emission joins that of the instance, and its roughness
     // and metallic replace those of its material.
-    output.out_emission = inst.emission.rgb + ((v.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(v.surface.y) : float3(0.0));
+    output.out_emission = instance_emission(inst) + ((v.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(v.surface.y) : float3(0.0));
     output.out_surface = v.surface.x;
     output.out_flags = k.flags;
     output.out_instance = index;

@@ -831,7 +831,7 @@ materials_lit :: proc(s: ^Scene_State, rows: []u32) {
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		found := false
 		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
-			if shows(rows, instance_row(packed, inst.meta.y, &inst.slot_materials)) {found = true;break}
+			if shows(rows, instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))) {found = true;break}
 		}
 		for layer in s.overlays[i].entries[:s.overlays[i].count] {
 			if layer.enabled && shows(rows, u32(layer.material)) {found = true}
@@ -846,12 +846,12 @@ materials_lit :: proc(s: ^Scene_State, rows: []u32) {
 }
 
 // The row of the table a material word of a mesh names in an instance: its
-// slot in the palette of the instance, else the material that replaces those
-// of the mesh (GPU_NONE: none), else the row of the word.
+// slot in the palette of the instance (instance_slots), else the material
+// that replaces those of the mesh (GPU_NONE: none), else the row of the word.
 @(private)
-instance_row :: #force_inline proc "contextless" (packed, material: u32, palette: ^[32]u32) -> u32 {
+instance_row :: #force_inline proc "contextless" (packed, material: u32, palette: []u32) -> u32 {
 	slot := packed >> 24
-	if slot > 0 && slot <= 32 && palette[slot - 1] != 0 {return palette[slot - 1] - 1}
+	if slot > 0 && int(slot) <= len(palette) && palette[slot - 1] != 0 {return palette[slot - 1] - 1}
 	if material != GPU_NONE {return material}
 	return packed & 0xffffff
 }
@@ -953,12 +953,12 @@ instances_classify :: proc(s: ^Scene_State) {
 	for &inst, i in s.instances {
 		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-		a := instance_alpha(s, mesh, inst.meta.y, inst.slot_materials, inst.material_values)
+		a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
 		a.translucent.instance = u32(i)
 		if a.shown_opaque != 0 {
-			palette := inst.slot_materials
+			palette := instance_slots(s, inst.material_values)
 			for packed, k in s.indices[mesh.slot_word:][:mesh.slot_count] {
-				row := instance_row(packed, inst.meta.y, &palette)
+				row := instance_row(packed, inst.meta.y, palette)
 				if a.shown_opaque & (1 << u32(k)) == 0 || int(row) >= len(s.materials) {continue}
 				if program := s.materials[row].program_id; program < POINTS_PROGRAM_CAPACITY {s.program_shown_opaque[program] = true}
 			}
@@ -1010,10 +1010,11 @@ Instance_Alpha :: struct {
 }
 
 // material is the row that replaces those of the mesh, or GPU_NONE; given:
-// what the instance gives its rows (Gpu_Instance.material_values).
+// what the instance alone shows (Gpu_Instance.material_values): the rows of
+// its slots and what it gives its rows.
 @(private)
-instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, slots:[32]u32, given: u32 = 0) -> (a: Instance_Alpha) {
-    palette:=slots
+instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given: u32 = 0) -> (a: Instance_Alpha) {
+    palette:=instance_slots(s,given)
     defaults:=asset.MATERIAL_DEFAULTS
     a.glass = mesh.slot_count > 0
     a.translucent.glass_smooth = true
@@ -1022,7 +1023,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, slots:
     // A fade leaves out, by a pattern, what rays and the maps of the shadows meet of every row.
     faded:=instance_values_fade(s,given)>0
     for packed, k in s.indices[mesh.slot_word:][:mesh.slot_count] {
-        row:=instance_row(packed,material,&palette)
+        row:=instance_row(packed,material,palette)
         m:=asset.Alpha_Mode.Opaque
         if int(row)<len(s.materials) {
             values:=instance_material(s,given,row)
@@ -1752,22 +1753,25 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 	classify := false
 	for index, at in descs {
 		inst := &s.instances[index]
-		tint := Vec4{tints[at].x, tints[at].y, tints[at].z, inst.tint.w}
-		emission := Vec4{emissions[at].x, emissions[at].y, emissions[at].z, inst.emission.w}
-		glowed := inst.emission != emission || instance_material_values_glow(s, inst.material_values)
-		changed := inst.tint != tint || inst.emission != emission
-		inst.tint, inst.emission = tint, emission
+		own := instance_own(s, inst.material_values)
+		glowed := own.emission != emissions[at] || instance_material_values_glow(s, inst.material_values)
+		own.tint, own.emission = tints[at], emissions[at]
+		given: ^Instance_Material_Values
+		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+		was: Instance_Alpha
+		fade: f32
 		if values != nil {
-			given := values[at]
-			mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-			was := instance_alpha(s, mesh, inst.meta.y, inst.slot_materials, inst.material_values)
-			fade := instance_values_fade(s, inst.material_values)
-			if instance_material_values_give(r, inst, &given) {changed = true}
-			classify ||= instance_alpha(s, mesh, inst.meta.y, inst.slot_materials, inst.material_values) != was
+			given = &values[at]
+			was = instance_alpha(s, mesh, inst.meta.y, inst.material_values)
+			fade = instance_values_fade(s, inst.material_values)
+		}
+		changes, _ := instance_own_give(r, inst, own, given)
+		if values != nil {
+			classify ||= instance_alpha(s, mesh, inst.meta.y, inst.material_values) != was
 			// The pattern of its fade is in the maps of the shadows that hold it.
 			if fade != instance_values_fade(s, inst.material_values) {occluder_moved(s, u32(index), inst^, inst^)}
 		}
-		if !changed {continue}
+		if changes == {} {continue}
 		instance_changed_near(s, inst, glowed || instance_material_values_glow(s, inst.material_values))
 		instance_touch(s, u32(index))
 	}
@@ -1775,15 +1779,56 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 	return true
 }
 
-// What an instance gives over its rows in the index pool
-// (Gpu_Instance.material_values): its header and the rows it shows otherwise
-// than the table holds them; none for 0.
+// What an instance alone shows in the index pool
+// (Gpu_Instance.material_values): its header, the rows of its slots and the
+// rows it shows otherwise than the table holds them; none for 0.
 @(private)
 instance_material_values_block :: proc "contextless" (s: ^Scene_State, values: u32) -> []u32 {
 	if values == 0 || int(values) + INSTANCE_VALUES_HEADER - 1 > len(s.indices) {return nil}
-	size := INSTANCE_VALUES_HEADER + int(min(s.indices[values - 1], INSTANCE_VALUES_MAX)) * INSTANCE_ROW_WORDS
+	slots, rows := instance_block_counts(s.indices[values - 1])
+	size := INSTANCE_VALUES_HEADER + slots + rows * INSTANCE_ROW_WORDS
 	if int(values) - 1 + size > len(s.indices) {return nil}
 	return s.indices[values - 1:][:size]
+}
+// The slots and the rows a block holds, by its first word.
+@(private = "file")
+instance_block_counts :: #force_inline proc "contextless" (head: u32) -> (slots, rows: int) {
+	return int(min(head >> abi.INSTANCE_SLOTS_SHIFT, asset.MESH_MAX_SLOTS)), int(min(head & (1 << abi.INSTANCE_SLOTS_SHIFT - 1), INSTANCE_VALUES_MAX))
+}
+// The row an instance shows in each slot of its mesh, plus one (0: that of
+// its mesh), up to the last slot it gives one: instance_row reads them. In
+// the pool: whoever holds them adds nothing to it meanwhile.
+@(private)
+instance_slots :: proc "contextless" (s: ^Scene_State, values: u32) -> []u32 {
+	block := instance_material_values_block(s, values)
+	if len(block) == 0 {return nil}
+	slots, _ := instance_block_counts(block[0])
+	return block[INSTANCE_VALUES_HEADER:][:slots]
+}
+// Of a block, the rows it shows otherwise than the table holds them, INSTANCE_ROW_WORDS each.
+@(private)
+instance_block_rows :: proc "contextless" (block: []u32) -> []u32 {
+	if len(block) == 0 {return nil}
+	slots, _ := instance_block_counts(block[0])
+	return block[INSTANCE_VALUES_HEADER + slots:]
+}
+// The tint, the emission and the rows of the slots an instance alone shows:
+// white, none and those of its mesh without a block.
+@(private)
+instance_own :: proc "contextless" (s: ^Scene_State, values: u32) -> (own: Instance_Own) {
+	own.tint = {1, 1, 1}
+	block := instance_material_values_block(s, values)
+	if len(block) == 0 {return}
+	own.tint = (cast(^Vec3)&block[abi.INSTANCE_TINT_WORD])^
+	own.emission = (cast(^Vec3)&block[abi.INSTANCE_EMISSION_WORD])^
+	copy(own.slots[:], instance_slots(s, values))
+	return
+}
+// The light an instance adds to that of its materials.
+@(private)
+instance_emission :: proc "contextless" (s: ^Scene_State, values: u32) -> Vec3 {
+	block := instance_material_values_block(s, values)
+	return (cast(^Vec3)&block[abi.INSTANCE_EMISSION_WORD])^ if len(block) > 0 else {}
 }
 
 // The words of a row as an instance shows it, in its block: the values
@@ -1791,9 +1836,9 @@ instance_material_values_block :: proc "contextless" (s: ^Scene_State, values: u
 // it shows as the table holds it.
 @(private)
 instance_row_words :: proc "contextless" (s: ^Scene_State, values, row: u32) -> []u32 {
-	block := instance_material_values_block(s, values)
-	for at := INSTANCE_VALUES_HEADER; at < len(block); at += INSTANCE_ROW_WORDS {
-		if block[at] == row {return block[at + 1:][:INSTANCE_ROW_WORDS - 1]}
+	rows := instance_block_rows(instance_material_values_block(s, values))
+	for at := 0; at < len(rows); at += INSTANCE_ROW_WORDS {
+		if rows[at] == row {return rows[at + 1:][:INSTANCE_ROW_WORDS - 1]}
 	}
 	return nil
 }
@@ -1819,9 +1864,9 @@ instance_values_fade :: proc "contextless" (s: ^Scene_State, values: u32) -> f32
 // Whether what an instance gives changes the emission of a row it shows: its glow reaches as far as that of a tint.
 @(private = "file")
 instance_material_values_glow :: proc "contextless" (s: ^Scene_State, values: u32) -> bool {
-	block := instance_material_values_block(s, values)
-	for at := INSTANCE_VALUES_HEADER; at < len(block); at += INSTANCE_ROW_WORDS {
-		if row := block[at]; int(row) < len(s.materials) && (cast(^Gpu_Material)&block[at + 1]).emission != s.materials[row].emission {return true}
+	rows := instance_block_rows(instance_material_values_block(s, values))
+	for at := 0; at < len(rows); at += INSTANCE_ROW_WORDS {
+		if row := rows[at]; int(row) < len(s.materials) && (cast(^Gpu_Material)&rows[at + 1]).emission != s.materials[row].emission {return true}
 	}
 	return false
 }
@@ -1848,22 +1893,22 @@ instance_material_values_hold :: proc(r: ^Renderer, held: ^Instance_Material_Val
 	}
 }
 
-// What an instance is given over its rows as the pool holds it, in `block`:
+// What an instance is given over its rows as the pool holds it, in `rows`:
 // each row it changes whole, as the table holds it now with the words the
 // instance gives in place of its own, so that a shader reads the row of an
 // instance as it reads one of the table. Nothing for one that gives nothing.
 // A row the table changes after is the instance's to be given again.
 @(private = "file")
-instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^Instance_Material_Values, block: []u32) -> []u32 {
-	size := INSTANCE_VALUES_HEADER
+instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^Instance_Material_Values, rows: []u32) -> []u32 {
+	size := 0
 	for &entry in given.entries[:min(int(given.count), len(given.entries))] {
 		if int(entry.row) >= len(s.materials) {continue}
-		at := INSTANCE_VALUES_HEADER
-		for at < size && block[at] != entry.row {at += INSTANCE_ROW_WORDS}
-		words := block[at + 1:][:INSTANCE_ROW_WORDS - 1]
+		at := 0
+		for at < size && rows[at] != entry.row {at += INSTANCE_ROW_WORDS}
+		words := rows[at + 1:][:INSTANCE_ROW_WORDS - 1]
 		if at == size {
 			held := cast([^]u32)&s.materials[entry.row]
-			block[at] = entry.row
+			rows[at] = entry.row
 			copy(words, held[:PARAMETERS_AT])
 			copy(words[PARAMETERS_AT:], held[abi.MATERIAL_PARAMETERS_WORD:][:PROGRAM_PARAMETER_BYTES / 4])
 			size += INSTANCE_ROW_WORDS
@@ -1875,36 +1920,61 @@ instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^In
 			if to < len(words) {words[to] = word}
 		}
 	}
-	fade := min(given.fade, 1) if given.fade > 0 else 0
-	if size == INSTANCE_VALUES_HEADER && fade == 0 {return nil}
-	block[0], block[1] = u32((size - INSTANCE_VALUES_HEADER) / INSTANCE_ROW_WORDS), transmute(u32)fade
-	return block[:size]
+	return rows[:size]
 }
 // Where the parameters of the program of a row start in the words an instance holds of it.
 @(private)
 PARAMETERS_AT :: abi.MATERIAL_WORDS + abi.MATERIAL_BLOCK_WORDS
 
-// Puts what an instance gives over its rows in the index pool in place of
-// what it had: over it when it is as much, else in room of its own. False
-// when it is what it had, or without room for it (stats.problem says what is
-// missing): the instance keeps what it had.
+// Puts what an instance alone shows in the index pool in place of what it
+// had: over it when it is as much, else in room of its own, and nothing for
+// one that shows its mesh as it is, untinted. given: what it gives over its
+// rows; nil: what it gave. A slot is given a row of the table or none.
+// Returns what of it changed; nothing, and refused, without room for it
+// (stats.problem says what is missing): the instance keeps what it had.
 @(private)
-instance_material_values_give :: proc(r: ^Renderer, inst: ^Gpu_Instance, given: ^Instance_Material_Values) -> (changed: bool) {
+instance_own_give :: proc(r: ^Renderer, inst: ^Gpu_Instance, own: Instance_Own, given: ^Instance_Material_Values) -> (changes: Instance_Changes, refused: bool) {
 	s := &r.scene
-	rows: [INSTANCE_VALUES_HEADER + INSTANCE_VALUES_MAX * INSTANCE_ROW_WORDS]u32 = ---
-	block := instance_material_values_rows(s, given, rows[:])
+	words: [INSTANCE_VALUES_HEADER + asset.MESH_MAX_SLOTS + INSTANCE_VALUES_MAX * INSTANCE_ROW_WORDS]u32 = ---
+	own := own
+	for &row in own.slots {if row > u32(len(s.materials)) {row = 0}}
+	slots := len(own.slots)
+	for slots > 0 && own.slots[slots - 1] == 0 {slots -= 1}
 	held := instance_material_values_block(s, inst.material_values)
-	if slice.equal(held, block) {return false}
+	was := instance_own(s, inst.material_values)
+	rows := words[INSTANCE_VALUES_HEADER + slots:][:0]
+	fade: f32
+	if given != nil {
+		rows = instance_material_values_rows(s, given, words[INSTANCE_VALUES_HEADER + slots:])
+		fade = min(given.fade, 1) if given.fade > 0 else 0
+	} else if len(held) > 0 {
+		kept := instance_block_rows(held)
+		rows = words[INSTANCE_VALUES_HEADER + slots:][:len(kept)]
+		copy(rows, kept)
+		fade = transmute(f32)held[1]
+	}
+	block: []u32
+	if own.tint != {1, 1, 1} || own.emission != {} || slots > 0 || len(rows) > 0 || fade != 0 {
+		words[0], words[1] = u32(len(rows) / INSTANCE_ROW_WORDS) | u32(slots) << abi.INSTANCE_SLOTS_SHIFT, transmute(u32)fade
+		(cast(^Vec3)&words[abi.INSTANCE_TINT_WORD])^, (cast(^Vec3)&words[abi.INSTANCE_EMISSION_WORD])^ = own.tint, own.emission
+		copy(words[INSTANCE_VALUES_HEADER:], own.slots[:slots])
+		block = words[:INSTANCE_VALUES_HEADER + slots + len(rows)]
+	}
+	if slice.equal(held, block) {return}
+	if was.tint != own.tint {changes += {.Tint}}
+	if was.emission != own.emission {changes += {.Emission}}
+	if was.slots != own.slots {changes += {.Slots}}
+	if !slice.equal(instance_block_rows(held), rows) || fade != instance_values_fade(s, inst.material_values) {changes += {.Values}}
 	if len(held) == len(block) {
 		copy(held, block)
 		range_add(&s.pool_dirty[.Index], {inst.material_values - 1, u32(len(held))})
-		return true
+		return
 	}
 	stored: u32
 	if len(block) > 0 {
 		if !pool_room(r, .Index, len(block)) || reserve(&s.indices, len(s.indices) + len(block)) != nil {
 			s.refused.values += 1
-			return false
+			return {}, true
 		}
 		first := u32(len(s.indices))
 		append(&s.indices, ..block)
@@ -1912,10 +1982,10 @@ instance_material_values_give :: proc(r: ^Renderer, inst: ^Gpu_Instance, given: 
 	}
 	instance_material_values_release(s, inst)
 	inst.material_values = stored
-	return true
+	return
 }
 
-// Gives back the words of what an instance gives over its rows: it gives nothing after.
+// Gives back the words of what an instance alone shows: it shows its mesh as it is after.
 @(private)
 instance_material_values_release :: proc(s: ^Scene_State, inst: ^Gpu_Instance) {
 	if block := instance_material_values_block(s, inst.material_values); len(block) > 0 {
@@ -1959,13 +2029,14 @@ scene_instance_placed :: proc(r: ^Renderer, descriptor: u32) -> (mesh: Mesh_Hand
 // The rows of the material table an instance of the scene shows, as its
 // description named them: its material, those of its slots and its layers.
 // False for a descriptor the scene does not have.
-scene_instance_materials :: proc(r: ^Renderer, descriptor: u32) -> (material: Material_Handle, slots: [32]u32, overlays: Instance_Overlays, ok: bool) {
+scene_instance_materials :: proc(r: ^Renderer, descriptor: u32) -> (material: Material_Handle, slots: [asset.MESH_MAX_SLOTS]u32, overlays: Instance_Overlays, ok: bool) {
 	s := &r.scene
 	if int(descriptor) >= len(s.instances) {return}
 	index := descriptor
 	inst := &s.instances[index]
 	if inst.meta.y != GPU_NONE {material = Material_Handle(inst.meta.y)}
-	return material, inst.slot_materials, s.overlays[index], true
+	copy(slots[:], instance_slots(s, inst.material_values))
+	return material, slots, s.overlays[index], true
 }
 
 // How wet an instance is, 0 dry to 1 soaked, by the descriptor of the
@@ -1986,12 +2057,14 @@ scene_set_instance_wet :: proc(r:^Renderer,descriptor:u32,wet:f32) -> bool {
     return true
 }
 
-// What extensions gave an instance, which it keeps with its identity.
+// What extensions gave an instance, which it keeps with its identity, and
+// the words it holds in the index pool (Gpu_Instance.material_values), which
+// what it is given next is written over.
 @(private)
-Instance_Given :: struct {wet:f32,colors,color_count:u32}
+Instance_Given :: struct {wet:f32,colors,color_count,held:u32}
 
 @(private)
-instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {return {inst.wet,inst.colors,inst.color_count}}
+instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {return {inst.wet,inst.colors,inst.color_count,inst.material_values}}
 
 // Room for count instances in every table that holds one of each, and in
 // those of what rays and glass need of them. False without memory.
@@ -2005,9 +2078,10 @@ instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
 }
 
 // False when the instance is past the tables and they have no room for it
-// (instances_reserve makes it): nothing is written.
+// (instances_reserve makes it): nothing is written. changes: what of what
+// it alone shows is other than given.held held.
 @(private)
-instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,given:Instance_Given) -> bool {
+instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,given:Instance_Given) -> (changes:Instance_Changes,ok:bool) {
     s:=&r.scene
     desc:=desc
     // An instance whose material programs move its vertices shows its own pose of its mesh.
@@ -2018,7 +2092,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
            resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil || resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
             base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before);base.truncate(&s.overlays,before)
             base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before);base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
-            return false
+            return {},false
         }
     }
 		mesh := s.meshes[desc.mesh]
@@ -2049,27 +2123,27 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		if desc.highlight != 0 {s.highlighted += 1}
 		if hidden {s.hidden_count += 1}
 		material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
-        slot_materials:=desc.slot_materials
-        for &row in slot_materials {if row>u32(len(s.materials)) {row=0}}
 		flags |= instance_small(bmin, bmax)
 		s.instances[index]=Gpu_Instance{
-			slot_materials=slot_materials,
 			world = rows_3x4(desc.transform),
 			world_inv = rows_3x4(inverse),
 			prev_world = rows_3x4(previous),
 			meta = {u32(desc.mesh) | cut, material, u32(desc.object_id), flags},
 			bounds_min = bmin,
 			bounds_max = {bmax.x, bmax.y, bmax.z, transmute(f32)u32(Draw_Kind.Skinned if desc.kind == .Static && mesh.skin != nil else desc.kind)},
-			tint = {desc.tint.x, desc.tint.y, desc.tint.z, 0},
-			emission = {desc.emission.x, desc.emission.y, desc.emission.z, 0},
 			wet = given.wet,
+			material_values = given.held,
 		}
 		// Colors of another mesh than the one it shows now are not its own.
 		if given.color_count == mesh.vertex_count {s.instances[index].colors, s.instances[index].color_count = given.colors, given.color_count}
-		// Without room for its values it shows its rows as they are (stats.problem says what is missing).
+		// Without room for what it alone shows it keeps what it held (stats.problem says what is missing).
+		// A slot its mesh does not have shows nothing.
+		own := Instance_Own{tint = desc.tint, emission = desc.emission}
+		copy(own.slots[:], desc.slot_materials[:min(int(mesh.slot_count), len(desc.slot_materials))])
 		values_given := desc.material_values
-		if instance_material_values_give(r, &s.instances[index], &values_given) && instance_material_values_glow(s, s.instances[index].material_values) {instance_changed_near(s, &s.instances[index], true)}
-		a := instance_alpha(s, mesh, material, slot_materials, s.instances[index].material_values)
+		changes, _ = instance_own_give(r, &s.instances[index], own, &values_given)
+		if .Values in changes && instance_material_values_glow(s, s.instances[index].material_values) {instance_changed_near(s, &s.instances[index], true)}
+		a := instance_alpha(s, mesh, material, s.instances[index].material_values)
 		a.translucent.instance = index
 		flags |= alpha_flags(a)
 		s.instances[index].meta.x |= instance_word_flags(a)
@@ -2095,7 +2169,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 			s.bounds_max = linalg.max(s.bounds_max, bmax)
 			s.has_bounds = true
 		}
-    return true
+    return changes,true
 }
 
 @(private)
@@ -2110,7 +2184,6 @@ instance_unlink :: proc(s:^Scene_State,index:u32) {
     if inst.meta.w&(INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)==0 {
         for layer in s.overlays[index].entries[:s.overlays[index].count] {if layer.enabled {s.overlay_count-=1}}
     }
-    instance_material_values_release(s,&s.instances[index])
 }
 
 // Replaces a range of the instances, optionally appending or truncating its
@@ -2147,24 +2220,33 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         given:Instance_Given
         before:Gpu_Instance
         layers:Instance_Overlays
+        glowed:bool
         if int(index)<old {
             inst:=s.instances[index]
             before=inst
             layers=s.overlays[index]
             flags=inst.meta.w
+            glowed=instance_emission(s,inst.material_values)!={}
             if s.instance_keys[index]==(Instance_Key{desc.object_id,desc.copy_owner,desc.copy_variant}) {
                 for row in 0..<3 {for col in 0..<4 {previous[row,col]=s.instances[index].world[row][col]}}
                 given=instance_given(inst)
-            } else {identities=true}
+            } else {
+                // Another instance keeps nothing of what this one held: without room for its own it shows its mesh as it is.
+                identities=true
+                instance_material_values_release(s,&s.instances[index])
+            }
             instance_unlink(s,index)
         }
         // Only an instance past the old ones takes room, and it was reserved.
-        if !instance_write(r,index,desc,previous,given) {written=false;break}
-        if int(index)<old && before==s.instances[index] && layers==s.overlays[index] {continue}
+        changes,wrote:=instance_write(r,index,desc,previous,given)
+        if !wrote {written=false;break}
+        // What it held in the pool is written over or gone: what it showed is in `changes`.
+        before.material_values=s.instances[index].material_values
+        if int(index)<old && before==s.instances[index] && changes=={} && layers==s.overlays[index] {continue}
         s.ray_cuts_stale=true
         // The light changes around one that comes or shows something else, where it was and where it is.
-        if int(index)>=old || !instance_lit_same(before,s.instances[index]) || layers!=s.overlays[index] {
-            if int(index)<old {instance_changed_near(s,&before)}
+        if int(index)>=old || !instance_lit_same(before,s.instances[index]) || changes&{.Tint,.Emission,.Slots}!={} || layers!=s.overlays[index] {
+            if int(index)<old {instance_changed_around(s,&before,glowed)}
             instance_changed_near(s,&s.instances[index])
         }
         if int(index)<old {
@@ -2174,8 +2256,8 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             if before.meta.x&INSTANCE_MESH_MASK!=mesh && mesh_displaced(s,before.meta.x&INSTANCE_MESH_MASK) {s.displaced_stale=true}
         }
         if int(index)>=old {before=INSTANCE_ABSENT}
-        if !instance_decals_same(before,s.instances[index]) {s.decals_stale=true}
-        if !instance_shades_same(before,s.instances[index]) {occluder_moved(s,index,before,s.instances[index])}
+        if !instance_decals_same(before,s.instances[index]) || changes&{.Slots,.Values}!={} {s.decals_stale=true}
+        if !instance_shades_same(before,s.instances[index]) || .Slots in changes {occluder_moved(s,index,before,s.instances[index])}
         changed:=flags~s.instances[index].meta.w
         classification||=changed&(INSTANCE_FLAG_BLENDED|INSTANCE_FLAG_HIDDEN)!=0
         ray_properties||=classification || changed&INSTANCE_FLAG_ALPHA_TESTED!=0 || before.tested!=s.instances[index].tested || (before.meta.x~s.instances[index].meta.x)&(INSTANCE_UNSHADOWED|INSTANCE_VIEWMODEL)!=0
@@ -2189,6 +2271,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             if mesh_displaced(s,s.instances[index].meta.x&INSTANCE_MESH_MASK) {s.displaced_stale=true}
             if s.instances[index].meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,u32(index),false)}
             instance_unlink(s,u32(index))
+            instance_material_values_release(s,&s.instances[index])
         }
         s.ray_cuts_stale=true
         base.truncate(&s.instances,end);base.truncate(&s.instance_next,end);base.truncate(&s.instance_prev,end);base.truncate(&s.overlays,end)
@@ -2211,34 +2294,40 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
 // else: its box and the reach of its glow, or of its shadow and color.
 @(private)
 instance_changed_near :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glowed := false) {
+	instance_changed_around(s, inst, glowed || instance_emission(s, inst.material_values) != {})
+}
+// The same of an instance as it was, whose words in the pool are no longer its own: glows says whether it glowed.
+@(private = "file")
+instance_changed_around :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glows: bool) {
 	radius := linalg.length(inst.bounds_max.xyz - inst.bounds_min.xyz) * 0.5
-	glows := glowed || inst.emission.xyz != {}
 	reach := LIGHT_CHANGE_REACH if glows else min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * radius)
 	scene_changed_seen(s, inst.bounds_min.xyz, inst.bounds_max.xyz, reach)
 }
 
 // Whether two instances give the decals of the scene the same entries: none
-// of either, or the same slots of the same mesh with the same materials.
+// of either, or the same slots of the same mesh with the same materials, as
+// far as their rows of the instance table say: what each alone shows is in
+// the pool (Instance_Changes), as for the next two.
 @(private = "file")
 instance_decals_same :: proc(a, b: Gpu_Instance) -> bool {
 	if (a.meta.x | b.meta.x) & INSTANCE_FLAG_DECAL == 0 {return true}
 	CLASS :: INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT
 	return a.meta.x & (INSTANCE_MESH_MASK | INSTANCE_FLAG_DECAL) == b.meta.x & (INSTANCE_MESH_MASK | INSTANCE_FLAG_DECAL) && a.meta.y == b.meta.y &&
-	       a.meta.w & CLASS == b.meta.w & CLASS && a.tested == b.tested && a.slot_materials == b.slot_materials && a.material_values == b.material_values
+	       a.meta.w & CLASS == b.meta.w & CLASS && a.tested == b.tested && a.material_values == b.material_values
 }
 
 // Whether two instances cast the same shadows.
 @(private = "file")
 instance_shades_same :: proc(a, b: Gpu_Instance) -> bool {
 	FLAGS :: INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_ALPHA_TESTED
-	return a.world == b.world && a.meta.x == b.meta.x && a.meta.y == b.meta.y && a.meta.w & FLAGS == b.meta.w & FLAGS && a.slot_materials == b.slot_materials
+	return a.world == b.world && a.meta.x == b.meta.x && a.meta.y == b.meta.y && a.meta.w & FLAGS == b.meta.w & FLAGS
 }
 
 // Whether two instances give the scene the same light: what a highlight
 // changes is drawn over the image and leaves it.
 @(private = "file")
 instance_lit_same :: proc(a, b: Gpu_Instance) -> bool {
-	return a.world == b.world && a.meta.x & (INSTANCE_MESH_MASK | INSTANCE_UNSHADOWED) == b.meta.x & (INSTANCE_MESH_MASK | INSTANCE_UNSHADOWED) && a.meta.y == b.meta.y && a.meta.w &~ INSTANCE_HIGHLIGHT_MASK == b.meta.w &~ INSTANCE_HIGHLIGHT_MASK && a.tint.xyz == b.tint.xyz && a.emission.xyz == b.emission.xyz && a.slot_materials == b.slot_materials
+	return a.world == b.world && a.meta.x & (INSTANCE_MESH_MASK | INSTANCE_UNSHADOWED) == b.meta.x & (INSTANCE_MESH_MASK | INSTANCE_UNSHADOWED) && a.meta.y == b.meta.y && a.meta.w &~ INSTANCE_HIGHLIGHT_MASK == b.meta.w &~ INSTANCE_HIGHLIGHT_MASK
 }
 
 // Lighting runs in render units: a luminance in nits by the light scale of

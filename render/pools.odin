@@ -144,7 +144,7 @@ geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	count := 0
 	if refused.meshes > 0 {missing[count] = fmt.tprintf("%d meshes of %d triangles are not drawn", refused.meshes, refused.triangles);count += 1}
 	if refused.batches > 0 {missing[count] = fmt.tprintf("%d batches are not drawn", refused.batches);count += 1}
-	if refused.values > 0 {missing[count] = "instances show their materials without what their entities give them";count += 1}
+	if refused.values > 0 {missing[count] = "instances show their meshes without what their entities give them (tints, materials of slots, values)";count += 1}
 	if refused.blases > 0 {missing[count] = fmt.tprintf("%d cuts that rays trace have no native BLAS, and rays miss them", refused.blases);count += 1}
 	_, _, _, _, name := pool_gpu(s, refused.pool)
 	if refused.bytes != 0 {missing[count] = fmt.tprintf("the %s asked for %.0f MB and holds %.0f MB", name, f64(refused.bytes) / MB, f64(refused.held) / MB);count += 1}

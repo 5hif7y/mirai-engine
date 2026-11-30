@@ -1825,6 +1825,31 @@ material_slots_instance_palette_preserves_triangle_partition_and_geometry :: pro
     a=read_albedo(t,&f,OVERHEAD,{.25,0,-.25});b=read_albedo(t,&f,OVERHEAD,{-.25,0,.25})
     testing.expect(t,a[2]>230 && b[2]>230,"A global assignment preserves the previous whole mesh behavior")
     testing.expect(t,len(r.scene.vertices)==geometry_vertices && len(r.scene.meshes)==geometry_meshes,"Palette changes reuse the registered geometry and BLAS")
+    // A mesh of twelve slots, a triangle each, red: the instance shows blue in its last slot alone, and a tint over all.
+    SLOTS :: 12
+    W :: f32(0.08)
+    strip:[SLOTS*3]Mesh_Vertex
+    strip_indices:[SLOTS*3]u32
+    for k in 0..<SLOTS {
+        x:=f32(k)*W-0.48
+        for p,c in ([3]Vec3{{x,0,0},{x+W,0,W},{x+W,0,0}}) {
+            strip[k*3+c]={position=p,normal={0,1,0},color={1,1,1},material=1,slot=u32(k+1)}
+            strip_indices[k*3+c]=u32(k*3+c)
+        }
+    }
+    many,made:=mesh_add(r,strip[:],strip_indices[:]);testing.expect(t,made,r.error)
+    wide:=Instance_Desc{object_id=2,mesh=many,transform=Mat4(1),tint={1,1,1}}
+    wide.slot_materials[SLOTS-1]=4
+    scene_given(r,{wide},nil,{},{})
+    testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
+    at :: proc(k:int) -> Vec3 {return {f32(k)*W-0.48+W*2/3,0,W/3}}
+    a=read_albedo(t,&f,OVERHEAD,at(SLOTS-2));b=read_albedo(t,&f,OVERHEAD,at(SLOTS-1))
+    testing.expectf(t,a[0]>230 && a[2]<10 && b[2]>230 && b[0]<10,"The twelfth slot alone shows the row its instance gives it: %v, %v",a,b)
+    wide.tint={0.5,0.5,0.5}
+    scene_given(r,{wide},nil,{},{})
+    testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
+    a=read_albedo(t,&f,OVERHEAD,at(0));b=read_albedo(t,&f,OVERHEAD,at(SLOTS-1))
+    testing.expectf(t,a[0]>150 && a[0]<220 && a[2]<10 && b[2]>150 && b[2]<220 && b[0]<10,"Its tint, in the pool with its slots, multiplies both: %v, %v",a,b)
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 

@@ -152,11 +152,8 @@ Gpu_Instance :: struct {
 	bounds_min: Vec3,
 	tested:     u32, // the slots of its mesh whose materials rays and the maps of the shadows ask, a bit each (instance_alpha)
 	bounds_max: Vec4,
-	tint:       Vec4,
-	emission:   Vec4,
-	slot_materials: [32]u32,
 	wet:        f32,    // 0 dry to 1 soaked, which the materials read (scene_set_instance_wet)
-	material_values: u32, // 1 + the word of the index pool where what it gives over the rows of its materials starts (Instance_Material_Values); 0: nothing
+	material_values: u32, // 1 + the word of the index pool where what it alone shows starts (instance_own_give): its tint, its emission, the rows of its slots and what it gives over the rows of its materials; 0: its mesh as it is, untinted
 	colors:     u32,    // its own color of each vertex of its mesh in the vertex pool, by index in the mesh (scene_set_instance_colors)
 	color_count: u32,   // the vertices of its mesh; 0: the colors of the mesh
 }
@@ -286,9 +283,11 @@ MESH_FLAG_STREAMED :: abi.MESH_FLAG_STREAMED
 // foliage changes without a pop.
 MESH_FLAG_ISLANDS :: abi.MESH_FLAG_ISLANDS
 
-// What an instance gives over the rows of its materials, which the shaders
-// read where they read one of those rows at a point of it. It costs the
-// instance its words in the index pool and no row of the material table.
+// What an instance alone shows, which the shaders read at a point of it: its
+// tint, its emission, the row of each slot of its mesh it shows another
+// material in, and what it gives over the rows of its materials. It costs the
+// instance its words in the index pool, none when it shows its mesh as it
+// is, and no row of the material table.
 INSTANCE_VALUES_MAX :: abi.INSTANCE_VALUES_MAX
 INSTANCE_VALUES_HEADER :: abi.INSTANCE_VALUES_HEADER
 INSTANCE_ROW_WORDS :: abi.INSTANCE_ROW_WORDS
@@ -305,7 +304,15 @@ Instance_Material_Values :: struct {
 	fade:    f32, // how much of the instance it fades out, 0 none to 1 all: the opacity of its blended rows, by a pattern the rest
 	entries: [INSTANCE_VALUES_MAX]Instance_Material_Value,
 }
-#assert(offset_of(Instance_Material_Values, entries) == abi.INSTANCE_VALUES_HEADER * size_of(u32))
+// What an instance alone shows beside those values: zero slots show the rows of its mesh.
+Instance_Own :: struct {
+	tint:     Vec3,
+	emission: Vec3,
+	slots:    [asset.MESH_MAX_SLOTS]u32, // row+1 per source slot; zero inherits
+}
+// What of it a write changed.
+Instance_Change :: enum u8 {Tint, Emission, Slots, Values}
+Instance_Changes :: bit_set[Instance_Change;u8]
 
 // uv' = linear * uv + offset: the transform of the material and that of the
 // map, composed. ray_lod: the texture level a ray adds for what they shrink.

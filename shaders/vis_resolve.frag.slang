@@ -113,11 +113,11 @@ Resolve_Triangle resolve_triangle(uint id) {
     t.b = resolve_corner(t.inst, mesh, cluster, block, k, corner + 1u, tangents);
     t.c = resolve_corner(t.inst, mesh, cluster, block, k, corner + 2u, tangents);
     t.edges = visibility_edges(t.a.position, t.b.position, t.c.position);
-    t.tint = t.inst.tint.rgb;
+    t.tint = instance_tint(entry.instance, t.inst);
     t.tinted = k.tinted;
     // A far mesh: its emission joins that of the instance, and its roughness
     // and metallic replace those of its material, as its first corner says.
-    t.emission = t.inst.emission.rgb + ((t.a.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(t.a.surface.y) : float3(0.0));
+    t.emission = instance_emission(t.inst) + ((t.a.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(t.a.surface.y) : float3(0.0));
     t.surface = t.a.surface.x;
     t.flags = k.flags;
     t.material = k.material;

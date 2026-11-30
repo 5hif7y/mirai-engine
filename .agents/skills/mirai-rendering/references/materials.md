@@ -16,14 +16,23 @@ unlit mode.
 - **Overlays (`overlay.frag.slang`):** Drawn over an instance's opaque base with the same mesh.
   `Alpha` covers lit; `Additive` adds light; `Multiply` filters base color unlit (independent of
   lighting and exposure).
-- Instances may override all mesh materials with one row, tint base color, and add emission;
-  material-less objects use row 0 tinted.
-- **Per-instance overrides (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
-  `instance_material_values_hold` / `instance_material_values_give` diff `gpu_material` once on
-  CPU and store changed row/layer/parameter words at `Gpu_Instance.material_values`. Shaders
-  read via `material_row`, `material_layers`, `material_parameters` (previews set
-  `MIRAI_NO_INSTANCES` and skip the pool). Layer blocks stay populated even at weight 0 so
-  instance overrides work.
+- Instances may override all mesh materials with one row (`meta.y`), any slot of their mesh
+  with a row of its own, tint base color, and add emission; material-less objects use row 0
+  tinted.
+- **What an instance alone shows (`Gpu_Instance.material_values`).** One optional block of the
+  index pool per instance, written by `instance_own_give`: header (`INSTANCE_VALUES_HEADER`
+  words: row and slot counts, fade, tint, emission), a word per slot up to the last one it
+  overrides (row + 1, 0 inherits; any of the `asset.MESH_MAX_SLOTS`), then the rows it shows
+  otherwise. An untinted instance with the materials of its mesh has no block (0) and costs no
+  word. A batch row holds one for its `Batch_Desc.tint` and `slot_materials`. Shaders read it
+  via `material_of` (slots), `instance_tint`, `instance_emission`; the CPU via `instance_own`,
+  `instance_slots`. A block that finds no room in the pool is refused whole
+  (`Geometry_Refused.values`, `Stats.problem`): the instance keeps what it held.
+- **Per-instance values (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
+  `instance_material_values_hold` diffs `gpu_material` once on CPU and the block stores the
+  changed row/layer/parameter words. Shaders read via `material_row`, `material_layers`,
+  `material_parameters` (previews set `MIRAI_NO_INSTANCES` and skip the pool). Layer blocks stay
+  populated even at weight 0 so instance overrides work.
 - **Fade (`Instance_Material_Values.fade`):** Scales opacity on blended rows. Opaque/masked rows
   stay out of blend passes: raster dithers pixels via `fade_pixel_left` (bit-reversed temporal
   phase, TAA resolves smoothly), shadows use fixed thresholds, rays use direction-hashed

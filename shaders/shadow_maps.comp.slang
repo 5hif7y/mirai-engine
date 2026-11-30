@@ -104,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     if (!shadow_map_draws(m, low, high) || shadow_culled(m, low, high, cull)) return;
     uint row = shadow_stat_row(map) * SHADOW_ROW_WORDS;
     InterlockedAdd(stats[0].shadow[SHADOW_STATS_INSTANCES], 1u);
-    InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES], 1u);
+    InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES + draw_kind(inst)], 1u);
     uint2 clusters = instance_clusters(shadow_map_detail(m), inst, mesh);
     uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;
     uint base;

@@ -48,11 +48,11 @@ uint draw_kind(Instance inst) { return min(asuint(inst.bounds_max.w), DRAW_KINDS
 #define SHADOW_STATS_SMALL (SHADOW_STATS_RASTERED + DRAW_KINDS)
 #define SHADOW_STATS (SHADOW_STATS_SMALL + DRAW_KINDS)
 // And of render.Shadow_Map_Stats, a row for each level of the sun and each
-// light with tiles (shadow_stat_row): its instances, its clusters, then by
-// kind its triangles drawn and those narrower than a texel.
+// light with tiles (shadow_stat_row): by kind its instances, its clusters,
+// then by kind its triangles drawn and those narrower than a texel.
 #define SHADOW_ROW_INSTANCES 0u
-#define SHADOW_ROW_CLUSTERS 1u
-#define SHADOW_ROW_RASTERED 2u
+#define SHADOW_ROW_CLUSTERS DRAW_KINDS
+#define SHADOW_ROW_RASTERED (SHADOW_ROW_CLUSTERS + 1u)
 #define SHADOW_ROW_SMALL (SHADOW_ROW_RASTERED + DRAW_KINDS)
 #define SHADOW_ROW_WORDS (SHADOW_ROW_SMALL + DRAW_KINDS)
 #define CULL_LIST_CHUNKS 0u

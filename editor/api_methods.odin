@@ -192,7 +192,7 @@ Api_Shadow_Maps :: struct {
 }
 
 Api_Shadow_Map :: struct {
-    instances:int `mirai:"label=Instances that handed clusters over"`,
+    instances:Api_Kind_Counts `mirai:"label=Instances that handed clusters over, by kind"`,
     clusters:int `mirai:"label=Clusters drawn"`,
     rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of its clusters, by kind, those narrower than a texel"`,
@@ -625,7 +625,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
         }
         r.small_triangles=api_kind_counts(stats.small_triangles)
         for row,k in stats.shadow_rows {
-            of:=Api_Shadow_Map{int(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
+            of:=Api_Shadow_Map{api_kind_counts(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
             if k<gpu.SHADOW_SUN_LEVELS {r.shadow_maps.levels[k]=of} else {r.shadow_maps.lights[k-gpu.SHADOW_SUN_LEVELS]=of}
         }
         r.textures.bytes,r.textures.view_bytes=stats.texture_bytes,stats.view_target_bytes

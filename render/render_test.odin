@@ -81,6 +81,13 @@ shadow_stats :: proc(t: ^testing.T, r: ^Renderer) -> (stats: Shadow_Stats, rows:
 	return read[0], rows
 }
 
+// The instances a map drew, of every kind.
+@(private = "file")
+shadow_casters :: proc(row: Shadow_Map_Stats) -> (count: u32) {
+	for n in row.instances {count += n}
+	return
+}
+
 // The frame as captured, and whether two of them are alike but for a
 // thousandth of their values.
 @(private = "file")
@@ -825,7 +832,8 @@ render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_cha
 		stats, rows := shadow_stats(t, r)
 		for block, light in blocks {
 			row := rows[SHADOW_SUN_LEVELS + block]
-			testing.expectf(t, (row.instances > 0) == c.drawn[light], "%s: the tiles of light %d drew %d instances, %d clusters", c.name, light, row.instances, row.clusters)
+			instances := shadow_casters(row)
+			testing.expectf(t, (instances > 0) == c.drawn[light], "%s: the tiles of light %d drew %d instances, %d clusters", c.name, light, instances, row.clusters)
 		}
 		faces := u32(0)
 		for drawn in c.drawn {if drawn {faces += SHADOW_LIGHT_MAPS}}
@@ -930,8 +938,9 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	levels := int(r.main.targets.shadow_atlas.levels)
 	with_slab := 0
 	for row, k in rows[:levels] {
-		testing.expectf(t, row.instances >= 1 && row.instances <= 2, "level %d draws %d instances of the floor and the slab", k, row.instances)
-		if row.instances == 2 {with_slab += 1}
+		instances := row.instances[.Static]
+		testing.expectf(t, instances >= 1 && instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
+		if instances == 2 {with_slab += 1}
 	}
 	testing.expectf(t, levels >= 7 && with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
 	expect_clean(t, f.device)

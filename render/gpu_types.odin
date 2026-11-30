@@ -555,13 +555,16 @@ Shadow_Stats :: struct {
 	rastered, small: [Draw_Kind]u32,
 }
 #assert(offset_of(Shadow_Stats, rastered) == 8 * size_of(u32) && size_of(Shadow_Stats) == (8 + 2 * abi.DRAW_KINDS) * size_of(u32))
-// And of them what one level of the sun, or the tiles of one light, drew
-// (SHADOW_ROW_* of cull_stats.slang).
+// And of them what one level of the sun, or the tiles of one light, drew: by
+// kind the instances that handed clusters over, its clusters, and by kind
+// the triangles drawn and those narrower than a texel (SHADOW_ROW_* of
+// cull_stats.slang).
 Shadow_Map_Stats :: struct {
-	instances, clusters: u32,
-	rastered, small:     [Draw_Kind]u32,
+	instances:                 [Draw_Kind]u32,
+	clusters:                  u32,
+	rastered, small:           [Draw_Kind]u32,
 }
-#assert(size_of(Shadow_Map_Stats) == (2 + 2 * abi.DRAW_KINDS) * size_of(u32))
+#assert(size_of(Shadow_Map_Stats) == (1 + 3 * abi.DRAW_KINDS) * size_of(u32))
 // Instances, clusters and triangles that passed the cull of a frame, of one kind.
 Visible_Kind :: struct {instances, clusters, triangles: u32}
 // What an instance draws, for the counts of the frames: a mesh at rest, one a

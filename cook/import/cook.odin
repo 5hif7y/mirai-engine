@@ -225,7 +225,7 @@ texture_source :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,ma
         return textures.rgba8(decoded.pixels,decoded.width,decoded.height),.None
     }
     if make!=nil {
-        source,ok:=make(bytes,context.temp_allocator)
+        source,ok:=make(bytes,context.temp_allocator,worker)
         return source,.None if ok else .Unsupported
     }
     if made.width>0 {

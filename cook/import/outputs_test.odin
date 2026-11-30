@@ -326,12 +326,12 @@ an_image_only_its_format_decodes_is_taken_from_the_cache_without_decoding :: pro
     // A store of its own holds no texture of the data.
     empty:=test_store(t,fmt.tprintf("%s/empty",root))
     if empty==nil {return}
-    texels_of :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {
+    texels_of :: proc(data:[]u8,allocator:mem.Allocator,_:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {
         texels:=make([]u8,4*4*4,allocator)
         for &texel,at in texels {texel=u8(at*7)+data[0]}
         return {texels=texels,width=4,height=4,format=.RGBA8},true
     }
-    refused :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {return}
+    refused :: proc(data:[]u8,allocator:mem.Allocator,_:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {return}
     written :: proc(t:^testing.T,s:^store.Store,root,assets,name:string,make:Image_Make) -> (texels:string,report:Import_Report) {
         source:=fmt.tprintf("%s/%s.map",assets,name)
         testing.expect(t,os.write_entire_file(source,name)==nil)

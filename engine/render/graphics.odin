@@ -125,10 +125,11 @@ GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
-// Metres from the eye the sun casts shadows within, by the detail: all it
-// holds is drawn again every frame, and a forest twice as far costs three
-// times as much.
-GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=64,.Medium=128,.High=256,.Ultra=1024}
+// Metres from the eye the sun casts shadows within, by the detail, each the
+// half width of a level (render.SHADOW_SUN_FIRST times a power of two): all
+// they hold is drawn again every frame, but a batch draws no farther than its
+// cull distance, so past a few hundred metres a level holds few casters.
+GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)

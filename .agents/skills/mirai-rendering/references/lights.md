@@ -195,7 +195,7 @@ frame before but the tiles of the lights.
 - **Levels of the sun (`shadow_sun_levels`):** up to `SHADOW_SUN_MAPS` squares of
   `SHADOW_SUN_SIDE` texels around the eye, the first `2 SHADOW_SUN_FIRST` metres wide and each
   twice the one before, as many as reach the scene, the camera's far plane and
-  `Settings.sun_distance` (the `detail` option: 64, 128, 256 or 1024 m, `GRAPHICS_SUN_DISTANCE`;
+  `Settings.sun_distance` (the `detail` option: 128, 512, 1024 or 2048 m, `GRAPHICS_SUN_DISTANCE`;
   0: no nearer than those). All are drawn
   again every frame from the camera and the sun alone, so a view that turns, an eye that jumps
   and a sun that turns cost what a still one costs and show nothing of the frame before. A

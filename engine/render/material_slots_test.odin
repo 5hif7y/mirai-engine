@@ -15,6 +15,8 @@ import "mirai:std/base"
 // Without either it holds nothing of its own in the renderer.
 @(test)
 an_entity_shows_in_each_slot_what_its_slots_its_renderer_or_its_mesh_give :: proc(t:^testing.T) {
+    // What an entity that shows its mesh as it came holds, and what one with overrides adds.
+    #assert(size_of(Mesh_Renderer)==40 && size_of(Material_Slots)==asset.MESH_MAX_SLOTS*size_of(base.Asset_Id))
     root:=base.test_folder(t,"material-slots")
     if root=="" {return}
     folder:=fmt.tprintf("%s/assets",root)

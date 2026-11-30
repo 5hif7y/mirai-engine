@@ -80,10 +80,12 @@ navmesh and foliage collision.
   form, with loaded/on/far counts.
 - **HLOD far mesh (`streaming_far`, `cook/far`):** displays `Section_Proxy` + transient
   `Mesh_Renderer` when a section is not active (warmed asynchronously up to `FAR_WARMS`; sections
-  wait via `scene.section_stay`). Shipped games read cooked `asset.far_mesh_id`; dev projects build
-  on demand into `project.FAR_CACHE` keyed by `asset.far_key` (`streaming_far_build`). Includes
-  static opaque/cutout meshes (`far.FAR_ERROR` DAG cut, paged like archive meshes); skips hidden/
-  dynamic/skinned meshes, terrain and foliage.
+  wait via `scene.section_stay`). Follows changes only (`Streaming_Far.index` by scene,
+  `Streaming_Far_Shown` per World: a reference, its pose, parent, proxy, view or far mesh); a frame
+  in which nothing changed looks at no section. Shipped games read cooked `asset.far_mesh_id`; dev
+  projects build on demand into `project.FAR_CACHE` keyed by `asset.far_key`
+  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR` DAG cut, paged like
+  archive meshes); skips hidden/dynamic/skinned meshes, terrain and foliage.
 
 ## `render`
 

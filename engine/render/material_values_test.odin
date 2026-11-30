@@ -33,7 +33,7 @@ each_writer_of_material_values_changes_only_the_names_it_gives :: proc(t:^testin
     testing.expect(t,!material_value(&o,"strength",1))
     testing.expect(t,material_value(&o,"emission",{3,3,3,0},1))
     material_value_drop(&o,emission,1)
-    testing.expect(t,!material_value(&o,"strength",1,MATERIAL_SLOTS) && !material_value(&o,"strength",1,-1))
+    testing.expect(t,!material_value(&o,"strength",1,asset.MESH_MAX_SLOTS) && !material_value(&o,"strength",1,-1))
     nan:=f32(0);nan/=nan
     testing.expect(t,!material_value(&o,"strength",nan) && !material_value(&o,"strength",{0,max(f32)*2,0,0}))
     testing.expect(t,material_value(&o,"strength",1))
@@ -78,8 +78,8 @@ values_and_textures_are_of_their_slot :: proc(t:^testing.T) {
     emission,normal:=base.name_hash("maps.emission"),base.name_hash("maps.normal")
     testing.expect(t,material_texture(&o,emission,2,{7,7}) && material_values_slot(&o,2))
     testing.expect(t,material_texture(&o,emission,2,{9,9}) && o.texture_count==1 && o.textures[0]==base.Asset_Id{9,9},"a texture given again takes its place")
-    for i in 1..<MATERIAL_VALUES_TEXTURES {testing.expect(t,material_texture(&o,normal,i%MATERIAL_SLOTS,{3,3}))}
-    testing.expect(t,!material_texture(&o,base.name_hash("maps.coat"),0,{3,3}) && !material_texture(&o,emission,MATERIAL_SLOTS,{3,3}))
+    for i in 1..<MATERIAL_VALUES_TEXTURES {testing.expect(t,material_texture(&o,normal,i%asset.MESH_MAX_SLOTS,{3,3}))}
+    testing.expect(t,!material_texture(&o,base.name_hash("maps.coat"),0,{3,3}) && !material_texture(&o,emission,asset.MESH_MAX_SLOTS,{3,3}))
     material_texture_drop(&o,emission,2)
     _,kept:=material_texture_of(&o,2,emission)
     testing.expect(t,o.texture_count==MATERIAL_VALUES_TEXTURES-1 && !kept && material_texture(&o,base.name_hash("maps.coat"),0,{3,3}))

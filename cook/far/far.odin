@@ -5,7 +5,6 @@ import "core:mem"
 import "core:strings"
 import "mirai:asset"
 import "mirai:core"
-import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
 import mm "mirai:std/math"
@@ -34,12 +33,14 @@ FAR_LEFT_OUT :: [?]string{"Hidden","Drawn_Elsewhere","Disabled","Rigid_Body","Ch
 // The extension of the file the cook writes beside a scene.
 FAR_EXTENSION :: ".far.mesh"
 
-// The fields of render.Mesh_Renderer a far mesh reads, by name.
+// The fields of render.Mesh_Renderer and of render.Material_Slots a far mesh reads, by name.
 @(private)
 Far_Renderer :: struct {
     mesh:base.Asset_Id,
-    materials:[abi.MATERIAL_SLOTS]base.Asset_Id,
+    material:base.Asset_Id,
 }
+@(private)
+Far_Slots :: struct {materials:[asset.MESH_MAX_SLOTS]base.Asset_Id}
 
 // The field of scene.Scene_Reference a far mesh reads, by name.
 @(private)
@@ -49,10 +50,12 @@ Far_Reference :: struct {scene:base.Asset_Id}
 // asked for and there was none.
 Far_Read :: struct {id:base.Asset_Id,hash:u64}
 
-// A mesh of a scene placed in it, and the materials its renderer gives its slots.
+// A mesh of a scene placed in it, the material its renderer shows in place
+// of those of the mesh and those its entity shows slot by slot.
 Far_Gathered :: struct {
     mesh:base.Asset_Id,
-    materials:[abi.MATERIAL_SLOTS]base.Asset_Id,
+    material:base.Asset_Id,
+    slots:Far_Slots,
     placement:matrix[4,4]f32,
     scene:base.Asset_Id, // where its entity is
     name:asset.Entity_Name,
@@ -166,8 +169,7 @@ far_wanted :: proc(b:^Far_Build,out:^[dynamic]base.Asset_Id) {
             continue
         }
         for slot,s in m.view.slots {
-            material:=part.materials[s] if s<abi.MATERIAL_SLOTS else {}
-            if material=={} {material=slot.material}
+            material:=far_slot_material(part,s,slot.material)
             far_ask(b,material,out)
             if info,known:=b.materials[material];known && !b.untextured {
                 far_ask(b,info.maps.base_color.texture,out)
@@ -248,12 +250,22 @@ far_scene_read :: proc(b:^Far_Build,id:base.Asset_Id,file:^asset.Asset) {
         place(&s,row,ids,parents,placements,placed,left,0)
         if left[row] {continue}
         if renderer,has:=asset.scene_get(&s,ids[row],"Mesh_Renderer",Far_Renderer);has && renderer.mesh!={} && !asset.scene_component_off(&s,ids[row],renderer_hash) {
-            append(&of.parts,Far_Gathered{mesh=renderer.mesh,materials=renderer.materials,placement=placements[row],scene=id,name=names[row]})
+            slots,_:=asset.scene_get(&s,ids[row],"Material_Slots",Far_Slots)
+            append(&of.parts,Far_Gathered{mesh=renderer.mesh,material=renderer.material,slots=slots,placement=placements[row],scene=id,name=names[row]})
         }
         if reference,has:=asset.scene_get(&s,ids[row],"Scene_Reference",Far_Reference);has && reference.scene!={} {
             append(&of.inner,Far_Inner{reference.scene,placements[row]})
         }
     }
+}
+
+// The material a part shows in a slot of its mesh, as render.slot_material:
+// the one its entity gives the slot, else that of its renderer, else the
+// one the mesh came with.
+@(private)
+far_slot_material :: proc "contextless" (part:Far_Gathered,slot:int,came:base.Asset_Id) -> base.Asset_Id {
+    if slot<len(part.slots.materials) && part.slots.materials[slot]!={} {return part.slots.materials[slot]}
+    return part.material if part.material!={} else came
 }
 
 // Makes the far mesh of what was read into out, in allocator; false without
@@ -274,8 +286,7 @@ far_make :: proc(b:^Far_Build,out:^asset.Mesh_Geometry,allocator:mem.Allocator) 
         p:=asset.Far_Part{geometry=m.view.geometry,placement=part.placement}
         for slot,s in m.view.slots {
             if s>=asset.MESH_MAX_SLOTS {break}
-            material:=part.materials[s] if s<abi.MATERIAL_SLOTS else {}
-            if material=={} {material=slot.material}
+            material:=far_slot_material(part,s,slot.material)
             info,known:=b.materials[material]
             if !known {info=asset.MATERIAL_DEFAULTS}
             p.materials[s]=asset.far_material(info,texture(b,info.maps.base_color.texture),texture(b,info.maps.metallic_roughness.texture),texture(b,info.maps.emission.texture))
@@ -350,8 +361,7 @@ far_flat_blends :: proc(registry:^asset.Registry,scene:base.Asset_Id) -> (count:
         }
         blended,solid:=false,len(m.view.slots)==0
         for slot,s in m.view.slots {
-            material:=part.materials[s] if s<abi.MATERIAL_SLOTS else {}
-            if material=={} {material=slot.material}
+            material:=far_slot_material(part,s,slot.material)
             info,known:=b.materials[material]
             if !known {info=asset.MATERIAL_DEFAULTS}
             if asset.alpha_blended(info.alpha_mode) {blended||=info.transmission<=0} else if info.alpha_mode!=.Decal {solid=true}
@@ -389,8 +399,7 @@ far_decals_left_out :: proc(registry:^asset.Registry,scene:base.Asset_Id,out:^[d
         m,read:=b.meshes[part.mesh]
         if part.scene==scene || !read {continue}
         for slot,s in m.view.slots {
-            material:=part.materials[s] if s<abi.MATERIAL_SLOTS else {}
-            if material=={} {material=slot.material}
+            material:=far_slot_material(part,s,slot.material)
             if info,known:=b.materials[material];!known || info.alpha_mode!=.Decal {continue}
             append(out,Far_Left_Out{part.scene,strings.clone(serial.text_field(part.name[:]),allocator)})
             break

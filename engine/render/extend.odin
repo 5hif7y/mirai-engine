@@ -584,9 +584,9 @@ batch_ray :: proc(renderer:^Renderer,world:core.World_Id,origin,direction:[3]f32
 }
 
 // The mesh, materials and tint of a batch from what a Mesh_Renderer shows with
-// its Material_Values, as an entity with them would be drawn. False while its mesh is not loaded.
-batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_DEFAULT) -> (desc:Batch_Desc,ok:bool) {
-    instance:=mesh_instance(a,static,1,values) or_return
+// its Material_Values and Material_Slots, as an entity with them would be drawn. False while its mesh is not loaded.
+batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_DEFAULT,slots:=Material_Slots{}) -> (desc:Batch_Desc,ok:bool) {
+    instance:=mesh_instance(a,static,1,values,nil,slots) or_return
     return {mesh=instance.mesh,material=instance.material,slot_materials=instance.slot_materials,tint=instance.tint},true
 }
 
@@ -594,14 +594,12 @@ batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_D
 // its mesh loaded and each material it shows settled
 // (host.assets_material_settled), as mesh_instance takes them. What captures
 // an image of it once (an impostor) waits for that.
-mesh_renderer_settled :: proc(a:^host.Assets,static:Mesh_Renderer) -> bool {
+mesh_renderer_settled :: proc(a:^host.Assets,static:Mesh_Renderer,slots:=Material_Slots{}) -> bool {
     if a==nil || a.renderer==nil {return true}
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return false}
-    if mesh.slot_count==0 {return host.assets_material_settled(a,static.materials[0])}
-    for slot in 0..<mesh.slot_count {
-        material:=slot<MATERIAL_SLOTS?static.materials[slot]:base.Asset_Id{}
-        if !host.assets_material_settled(a,material!={}?material:mesh.slot_materials[slot]) {return false}
+    for slot in 0..<max(int(mesh.slot_count),1) {
+        if !host.assets_material_settled(a,slot_material(static,slots,mesh,slot)) {return false}
     }
     return true
 }

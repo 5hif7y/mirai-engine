@@ -335,7 +335,7 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     testing.expect(t,core.count(&w.statics)>0)
     testing.expect_value(t,layered_chunks(&w),16)
     for row in 0..<core.count(&w.statics) {
-        if w.statics.entities[row]!=owner {testing.expect_value(t,w.statics.values[row].materials[0],LAYERS_MATERIAL)}
+        if w.statics.entities[row]!=owner {testing.expect_value(t,w.statics.values[row].material,LAYERS_MATERIAL)}
     }
     grass,rock:=LAYER_DEFAULT,LAYER_DEFAULT
     rock.tiling=8
@@ -355,7 +355,7 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
         e:=w.statics.entities[row]
         if e==owner {continue}
         shown:=w.statics.values[row]
-        testing.expect_value(t,shown.materials[0],LAYERS_MATERIAL)
+        testing.expect_value(t,shown.material,LAYERS_MATERIAL)
         look,_:=core.get(&w.looks,e)
         control,has:=render.material_texture_of(&look,0,base.name_hash("control"))
         testing.expect(t,has && control!={},"each chunk shows its maps")
@@ -400,7 +400,7 @@ a_program_of_the_source_blends_its_layers_in_place_of_terrain_layers :: proc(t:^
     _,loaded:=source_load(&read,path,&types)
     if !testing.expect(t,loaded) {return}
     testing.expect_value(t,read.layers_material,blend)
-    testing.expect_value(t,chunk_materials(&read)[0],blend)
+    testing.expect_value(t,piece_material(&read),blend)
     assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=256}));defer host.assets_destroy(&assets)
     app:=host.App{assets=&assets,allocator=context.allocator}
     w:Terrain_Test_World
@@ -413,9 +413,9 @@ a_program_of_the_source_blends_its_layers_in_place_of_terrain_layers :: proc(t:^
     test_world_settle(&w.w)
     terrain_test_update(&w,&resident,&app)
     testing.expect(t,core.count(&w.statics)>0)
-    for row in 0..<core.count(&w.statics) {testing.expect_value(t,w.statics.values[row].materials[0],blend)}
+    for row in 0..<core.count(&w.statics) {testing.expect_value(t,w.statics.values[row].material,blend)}
     testing.expect_value(t,layered_chunks(&w),0)
     // Without it, the layers blend their materials again.
     read.layers_material={}
-    testing.expect_value(t,chunk_materials(&read)[0],LAYERS_MATERIAL)
+    testing.expect_value(t,piece_material(&read),LAYERS_MATERIAL)
 }

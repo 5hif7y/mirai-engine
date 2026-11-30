@@ -57,11 +57,12 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     material(t,&types,project.path(assets,"stain.mat",allocator=context.temp_allocator),base.Asset_Id{1,10},"",.Decal)
     material(t,&types,project.path(assets,"rune.mat",allocator=context.temp_allocator),RUNE,"Rune",.Opaque)
     material(t,&types,project.path(assets,"tile.mat",allocator=context.temp_allocator),TILE,"Tile",.Opaque)
-    // One entity lays rune over a cube; another shows tile blended.
+    // One entity lays rune over a cube; another shows tile blended; a third
+    // shows stone in its twelfth slot alone, blended there.
     scene:asset.Scene
     testing.expect_value(t,asset.scene_init(&scene,&types,{1,8},context.temp_allocator),asset.Error.None)
     // The components of engine/render, with fields the cook does not read.
-    Renderer :: struct {mesh:base.Asset_Id,shape:u8,materials:[abi.MATERIAL_SLOTS]base.Asset_Id,shadows:bool}
+    Renderer :: struct {mesh:base.Asset_Id,material:base.Asset_Id,shape:u8,shadows:bool}
     Values :: struct {
         color:[4]f32,
         emission:[3]f32,
@@ -73,18 +74,25 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
         overlay_count:u32,
         overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay,
     }
-    looks:[2]struct{renderer:Renderer,values:Values}
+    Slots :: struct {materials:[asset.MESH_MAX_SLOTS]base.Asset_Id}
+    looks:[3]struct{renderer:Renderer,slots:Slots,values:Values}
     looks[0].values.own_overlays,looks[0].values.overlay_count=true,1
     looks[0].values.overlays[0]={id=1,material=RUNE,enabled=true}
-    looks[1].renderer.materials[0]=TILE
+    looks[1].renderer.material=TILE
     looks[1].values.count=1
     looks[1].values.names[0]=base.name_hash("alpha_mode")
     looks[1].values.values[0]={f32(asset.Alpha_Mode.Blend),0,0,0}
+    looks[2].slots.materials[11]=STONE
+    looks[2].values.count=1
+    looks[2].values.slots[0]=11
+    looks[2].values.names[0]=base.name_hash("alpha_mode")
+    looks[2].values.values[0]={f32(asset.Alpha_Mode.Blend),0,0,0}
     for &look,i in looks {
         id:=base.Entity_Id(i+1)
         asset.scene_entity_add(&scene,id,0,"look")
         testing.expect_value(t,asset.scene_set(&scene,id,"Mesh_Renderer",&look.renderer),asset.Error.None)
         testing.expect_value(t,asset.scene_set(&scene,id,"Material_Values",&look.values),asset.Error.None)
+        if look.slots!={} {testing.expect_value(t,asset.scene_set(&scene,id,"Material_Slots",&look.slots),asset.Error.None)}
     }
     level:=project.path(assets,"level.scene",allocator=context.temp_allocator)
     uses_write(t,level,text="")
@@ -106,7 +114,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     uses,features,problem:=program_uses(&p,context.temp_allocator)
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque}},{"Tile",{.Opaque,.Blend}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

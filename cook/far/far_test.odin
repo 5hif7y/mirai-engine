@@ -100,9 +100,13 @@ a_far_mesh_is_made_of_the_static_meshes_of_a_scene_and_of_the_scenes_it_referenc
         asset.scene_entity_add(&decals,entity,0,fmt.tprintf("sheet %d",id))
         pose:=core.Transform{position={0,5 if id==2 else 0.01*f32(id),0},rotation=1,scale={1,1,1}}
         asset.scene_set(&decals,entity,"Transform",&pose)
-        renderer:=Far_Renderer{mesh=FAR_SHEET}
-        renderer.materials[0]=material
+        // The material of the sheet: of its renderer, or of its first slot.
+        renderer:=Far_Renderer{mesh=FAR_SHEET,material=material if id%2==0 else {}}
         asset.scene_set(&decals,entity,"Mesh_Renderer",&renderer)
+        if id%2!=0 {
+            slots:=Far_Slots{materials={0=material}}
+            asset.scene_set(&decals,entity,"Material_Slots",&slots)
+        }
     }
     testing.expect_value(t,asset.scene_save(&decals,fmt.tprintf("%s/decals.scene",folder)),asset.Error.None)
     asset.scene_destroy(&decals)

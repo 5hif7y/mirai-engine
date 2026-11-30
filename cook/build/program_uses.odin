@@ -28,7 +28,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
     Material :: struct {program:string,info:asset.Material_Info,overlays:[]base.Asset_Id}
     Drawing :: struct {dependencies:[]base.Asset_Id,uses:abi.Program_Uses}
     // An entity whose Material_Values give it overlays or values of its own.
-    Look :: struct {renderer:Uses_Renderer,values:Uses_Values}
+    Look :: struct {renderer:Uses_Renderer,slots:Uses_Slots,values:Uses_Values}
     materials:=make(map[base.Asset_Id]Material,context.temp_allocator)
     meshes:=make(map[base.Asset_Id][]base.Asset_Id,context.temp_allocator)
     drawings:=make([dynamic]Drawing,context.temp_allocator)
@@ -76,8 +76,11 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
             if error!=.None {return}
             renderers,drawn:=scene_column(&file,&view,types,"Mesh_Renderer",Uses_Renderer)
             values,given:=scene_column(&file,&view,types,"Material_Values",Uses_Values)
+            slots,slotted:=scene_column(&file,&view,types,"Material_Slots",Uses_Slots)
             for row in 0..<len(view.ids) {
-                if drawn!=nil && given!=nil && drawn[row] && given[row] && (values[row].own_overlays || values[row].count>0) {append(looks,Look{renderers[row],values[row]})}
+                if drawn!=nil && given!=nil && drawn[row] && given[row] && (values[row].own_overlays || values[row].count>0) {
+                    append(looks,Look{renderers[row],slots[row] if slotted!=nil && slotted[row] else {},values[row]})
+                }
             }
         case ".mesh":
             dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -127,12 +130,14 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
         // The values of a slot over its material, or over every material of
         // the mesh when the slot takes the mesh's, whose slots it does not know.
         count:=min(int(v.count),len(v.names))
-        for slot in 0..<abi.MATERIAL_SLOTS {
-            if look.renderer.materials[slot]=={} && look.renderer.mesh=={} {continue}
+        for slot in 0..<asset.MESH_MAX_SLOTS {
+            // What the entity shows there: the material of the slot, else that of its renderer.
+            shown:=[1]base.Asset_Id{look.slots.materials[slot] if look.slots.materials[slot]!={} else look.renderer.material}
+            if shown[0]=={} && look.renderer.mesh=={} {continue}
             given:=false
             for k in 0..<count {given||=int(v.slots[k])==slot}
             if !given {continue}
-            candidates:=look.renderer.materials[slot:][:1] if look.renderer.materials[slot]!={} else meshes[look.renderer.mesh]
+            candidates:=shown[:] if shown[0]!={} else meshes[look.renderer.mesh]
             for id in candidates {
                 m,known:=materials[id]
                 if !known {continue}
@@ -158,13 +163,15 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
     return list[:],features,""
 }
 
-// The fields of the Mesh_Renderer and the Material_Values of engine/render
-// that program_uses reads from a scene, by name.
+// The fields of the Mesh_Renderer, the Material_Slots and the Material_Values
+// of engine/render that program_uses reads from a scene, by name.
 @(private="file")
 Uses_Renderer :: struct {
     mesh:base.Asset_Id,
-    materials:[abi.MATERIAL_SLOTS]base.Asset_Id,
+    material:base.Asset_Id,
 }
+@(private="file")
+Uses_Slots :: struct {materials:[asset.MESH_MAX_SLOTS]base.Asset_Id}
 @(private="file")
 Uses_Values :: struct {
     count:u32,

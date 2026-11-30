@@ -692,12 +692,12 @@ owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident
     }
     // A program of its own reads its parameters from its material.
     override:=entry.source.layers_material=={}?resident_layers_override(resident,source,&entry.source):render.MATERIAL_VALUES_DEFAULT
-    materials:=chunk_materials(&entry.source)
+    material:=piece_material(&entry.source)
     solid:=marker.solid && !owner.far
-    appearance:=materials!=owner.materials || tint!=owner.tint || override!=owner.override || solid!=owner.solid
+    appearance:=material!=owner.material || tint!=owner.tint || override!=owner.override || solid!=owner.solid
     full:=owner.full || appearance
     // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
-    owner.materials=materials
+    owner.material=material
     owner.tint=tint
     owner.override=override
     owner.solid=solid
@@ -780,9 +780,8 @@ owner_chunk_show :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resid
             starved_report(problems,owner.entity,resident.assets,entry.id,coord,kind,physics)
         } else if has {room_give(resident,collider.kind)}
     }
-    materials:=owner.materials
-    if chunk.shape.holed {materials[0]=piece_material(s,true)}
-    core.add(c.meshes,e,render.Mesh_Renderer{mesh=chunk.mesh,shape=.None,materials=materials,shadows=true})
+    material:=chunk.shape.holed?piece_material(s,true):owner.material
+    core.add(c.meshes,e,render.Mesh_Renderer{mesh=chunk.mesh,shape=.None,material=material,shadows=true})
     look:=owner.tint
     render.material_values_over(&look,&owner.override)
     piece_values(&look,chunk.maps,chunk.shape)

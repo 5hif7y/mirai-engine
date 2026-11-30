@@ -734,11 +734,11 @@ authored_points_absorb_promote_suppress_and_undo_leave_zero_residue :: proc(t:^t
     call_run(f,api_absorb,&bad_abs,Absorb_Result,`{"entity":"Forest","entities":["BadProp"]}`)
     testing.expect(t,f.call.failed && strings.contains(f.call.error.message,"Volume"))
     core.edit(&f.world.transforms,bad_e).position={2,0,2}
-    core.edit(&f.world.renderers,bad_e).materials[0]={9,9}
+    core.edit(&f.world.renderers,bad_e).material={9,9}
     places_settle(f)
     call_run(f,api_absorb,&bad_abs,Absorb_Result,`{"entity":"Forest","entities":["BadProp"]}`)
     testing.expect(t,f.call.failed && strings.contains(f.call.error.message,"material"))
-    core.edit(&f.world.renderers,bad_e).materials={}
+    core.edit(&f.world.renderers,bad_e).material={}
     core.add(&f.world.zones,bad_e,pcg.PCG_ZONE_DEFAULT)
     places_settle(f)
     call_run(f,api_absorb,&bad_abs,Absorb_Result,`{"entity":"Forest","entities":["BadProp"]}`)

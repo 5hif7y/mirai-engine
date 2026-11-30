@@ -19,6 +19,11 @@ unlit mode.
 - Instances may override all mesh materials with one row (`meta.y`), any slot of their mesh
   with a row of its own, tint base color, and add emission; material-less objects use row 0
   tinted.
+- **Components (`engine/render`).** The mesh owns its materials, one a slot (up to
+  `asset.MESH_MAX_SLOTS`). `Mesh_Renderer.material` replaces all of them (a shape shows it);
+  the optional `Material_Slots.materials[slot]` replaces one slot. `slot_material` resolves a
+  slot (slot's, renderer's, mesh's) and `mesh_instance` turns them into `Instance_Desc.material`
+  and `slot_materials`; the cook reads both by name (`cook/far`, `cook/build/program_uses`).
 - **What an instance alone shows (`Gpu_Instance.material_values`).** One optional block of the
   index pool per instance, written by `instance_own_give`: header (`INSTANCE_VALUES_HEADER`
   words: row and slot counts, fade, tint, emission), a word per slot up to the last one it

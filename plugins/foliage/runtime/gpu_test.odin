@@ -685,6 +685,7 @@ Sway_World :: struct {
 	using world: Test_World,
 	sways:      core.Table(Foliage_Sway),
 	meshes:     core.Table(render.Mesh_Renderer),
+	slots:      core.Table(render.Material_Slots),
 	values:     core.Table(render.Material_Values),
 	worlds:     core.Table(core.World_Transform),
 	hidden:     core.Table(render.Hidden),
@@ -698,7 +699,7 @@ Sway_World :: struct {
 
 @(private = "file")
 sway_step :: proc(f: ^Gpu_Fixture, w: ^Sway_World, problems: ^core.Problems) {
-	foliage_sway_render(&f.resident, core.read(&w.sways), core.read(&w.meshes), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), f.resident.world, &f.app, problems)
+	foliage_sway_render(&f.resident, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), f.resident.world, &f.app, problems)
 	test_world_settle(w)
 }
 
@@ -840,7 +841,7 @@ a_world_copied_for_play_draws_its_swaying_entities_once_and_leaves_nothing :: pr
 	defer free(play)
 	play.app, play.world = &f.app, {index = 2}
 	step :: proc(f: ^Gpu_Fixture, w: ^Sway_World, r: ^Foliage_Resident, problems: ^core.Problems) {
-		foliage_sway_render(r, core.read(&w.sways), core.read(&w.meshes), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), r.world, &f.app, problems)
+		foliage_sway_render(r, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), r.world, &f.app, problems)
 		test_world_settle(w)
 	}
 	step(f, &w, play, problems)

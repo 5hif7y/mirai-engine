@@ -594,8 +594,8 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
         fade,cull:=mesh_distances(look,false)
         fade,cull=fade*distance,cull*distance
         for piece in pieces {
-            settled&&=render.mesh_renderer_settled(assets,piece.renderer)
-            desc,ok:=render.batch_desc(assets,piece.renderer)
+            settled&&=render.mesh_renderer_settled(assets,piece.renderer,piece.slots)
+            desc,ok:=render.batch_desc(assets,piece.renderer,slots=piece.slots)
             if !ok {
                 core.report(problems,owner.entity,"foliage.mesh","layer %d of source %s places mesh %s, which is not loaded; give the layer a .mesh or a prefab of the assets",look.layer,host.assets_name(assets,entry.id,&name),host.assets_name(assets,piece.renderer.mesh,&other))
                 continue

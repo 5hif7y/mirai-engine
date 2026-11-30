@@ -478,8 +478,6 @@ INSTANCE_VALUES_HEADER :: 8
 INSTANCE_TINT_WORD     :: 2
 INSTANCE_EMISSION_WORD :: 5
 INSTANCE_SLOTS_SHIFT   :: 16
-// The materials of an entity's mesh, one a slot, which the cook reads from a scene.
-MATERIAL_SLOTS         :: 8
 INSTANCE_ROW_WORDS     :: 1 + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + PROGRAM_PARAMETER_BYTES / 4
 // The words of a row of the material table (render.Gpu_Material_Row): the
 // values shading holds, then the blocks of its layers, and from

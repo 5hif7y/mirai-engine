@@ -1036,7 +1036,7 @@ api_absorb :: proc(s:^editor.Session,call:^api.Call) {
             }
             mr,has_mr:=core.get(renderers,target)
             if !has_mr || mr.mesh=={} || mr.shape!=.None {api.call_failf(call,api.INVALID_PARAMS,"entities[%d] (%s) has no plain Mesh_Renderer with a mesh asset",i,given);return}
-            if mr.materials!={} {api.call_failf(call,api.INVALID_PARAMS,"entities[%d] (%s) has Mesh_Renderer material overrides: turn it into a prefab to preserve custom materials",i,given);return}
+            if mr.material!={} {api.call_failf(call,api.INVALID_PARAMS,"entities[%d] (%s) has a Mesh_Renderer material of its own: turn it into a prefab to preserve custom materials",i,given);return}
             for &tbl in world.info.tables {
                 // A derived component is what code adds, as the outline of the selection: nobody authored it.
                 if tbl.place!=world.place || tbl.derived || core.raw_row(core.world_table_at(world,&tbl),target)<0 {continue}

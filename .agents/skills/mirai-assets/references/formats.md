@@ -160,9 +160,20 @@ opens. `cook/upgrade` holds it all.
   was stored.
 - A kind without steps keeps the rule above: another version is `Version` and the file is made
   again. A plugin's kind names its steps in the same table by its fourcc.
+- **Streams have their step too** (`cook/upgrade/stream.odin`), for every kind at once: a change
+  of `STREAM_VERSION` adds there the decoder of the version before, which no reader of `asset`
+  keeps. The upgrade looks at the first stream of each file (`file_streams_0`); one of version 0
+  (4 MiB pieces and a table of sizes) is decoded (`streams_0`) into a file whose chunks are stored
+  as they are, before any step of its kind, and written with the streams of the build. The blocks
+  of the pages of a `.mesh` are streams inside `page_data` and are decoded and packed again
+  (`mesh_14_blocks`). A file of a kind of the engine without steps and of another version than
+  the build reads is left alone: it is made again anyway. Pieces of a format the compressor no
+  longer decodes (`ZSTD`, before MDC2) fail as `Codec_Missing`.
 - Tests: `the_steps_of_a_kind_reach_the_version_the_build_reads` fails when a version is
-  raised without its step; a step adds its table-driven case of old layouts and its hostile
-  files to `cook/upgrade/upgrade_test.odin`.
+  raised without its step, and `the_step_of_the_streams_leaves_the_version_the_build_reads` when
+  `STREAM_VERSION` is; a step adds its table-driven case of old layouts and its hostile files to
+  `cook/upgrade/upgrade_test.odin`. `cook/upgrade/stream_test.odin` reads files an engine before
+  `STREAM_VERSION` 1 wrote (`streams_0/`) against the hashes that engine gave them.
 
 ## Registry
 

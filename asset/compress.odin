@@ -36,6 +36,9 @@ profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {r
 //
 // A range of the decoded bytes reads the header, the ends of the pieces it covers and of the one
 // before them, and decodes only those pieces.
+//
+// Only this version is read here. Raising it adds to cook/upgrade/stream.odin the step that reads
+// the version before, which opening a project runs over the files that hold it.
 STREAM_VERSION :: 1
 @(private) STREAM_HEAD :: 9
 STORED :: data.Format(u32('N')|u32('O')<<8|u32('N')<<16|u32('E')<<24)

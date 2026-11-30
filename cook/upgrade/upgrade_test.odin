@@ -140,7 +140,7 @@ a_scene_of_version_5_is_written_with_its_material_and_its_slots :: proc(t:^testi
     r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
     if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
     report:=registry(&r,steps(),pins[:]);defer report_destroy(&report)
-    testing.expect_value(t,report_text(&report,context.temp_allocator),"2 scenes upgraded to version 6")
+    testing.expect_value(t,report_text(&report,context.temp_allocator),"scene: 2 upgraded to version 6")
     // The pin of the first follows what the upgrade wrote, so its import still writes over it;
     // the other stays changed for its import.
     upgraded,_:=os.read_entire_file(path,context.temp_allocator)

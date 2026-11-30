@@ -54,23 +54,46 @@ versions :: proc(table:[]Step,kind:asset.Fourcc) -> (first,last:u16,known:bool) 
     return
 }
 
-// The file an asset is, as the build reads it: data through the steps from
-// its version on. changed false: it is of that version already, or of a kind
-// without steps, and there are no bytes. Version: no step reads its version.
+// Whether a file of this kind and version is one no step reaches and the build
+// does not read: of a kind of the engine without steps, which reads one
+// version alone. It is made again, whatever its streams are.
+@(private)
+made_again :: proc(table:[]Step,kind:asset.Fourcc,version:u16) -> bool {
+    if _,_,known:=versions(table,kind);known {return false}
+    info,engine:=asset.kind_info(kind)
+    return engine && info.version!=version
+}
+
+// The file an asset is, as the build reads it: data with its streams of the
+// version the build reads (stream.odin) and through the steps of its kind
+// from its version on. changed false: it is all that already, or of a kind
+// without steps and of another version than the build reads, and there are
+// no bytes. Version: no step reads its version.
 bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) -> (out:[]u8,changed:bool,error:asset.Error) {
     header:=asset.header_read(data) or_return
     first,last,known:=versions(table,header.kind)
-    if !known || header.kind_version==last {return}
-    if header.kind_version<first || header.kind_version>last {return nil,false,.Version}
+    streams,has_streams:=streams_version(data)
+    old_streams:=has_streams && streams==0 && !made_again(table,header.kind,header.kind_version)
+    if !old_streams && (!known || header.kind_version==last) {return}
+    if known && (header.kind_version<first || header.kind_version>last) {return nil,false,.Version}
+    // The streams first: every step of a kind reads a file the build opens.
+    current:=data
+    opened:[]u8
+    defer mem.free_bytes(opened,allocator)
+    if old_streams {
+        opened=streams_0(data,allocator) or_return
+        current=opened
+    }
     a:asset.Asset
-    asset.asset_open(&a,data,allocator) or_return
+    asset.asset_open(&a,current,allocator) or_return
     defer asset.asset_close(&a)
     // Written again it would hash as whole: a file that is not what was written stays as it is.
     if !asset.blob_verify_hash(&a.blob) {return nil,false,.Corrupt}
     doc:asset.Document
     asset.document_from_asset(&doc,&a,allocator) or_return
     defer asset.document_destroy(&doc)
-    for doc.kind_version<last {
+    if old_streams {mesh_14_blocks(&doc) or_return}
+    for known && doc.kind_version<last {
         error=.Version
         for step in table {
             if step.kind!=doc.kind || step.from!=doc.kind_version {continue}
@@ -88,6 +111,7 @@ Report :: struct {
     upgraded:[dynamic]Upgraded,
     failures:[dynamic]string, // what a file was not upgraded for, each with its path
 }
+// version: what the steps of its kind left them at; 0 for those only their streams were old in.
 Upgraded :: struct {kind:asset.Fourcc,version:u16,count:int}
 
 report_destroy :: proc(report:^Report) {
@@ -96,12 +120,14 @@ report_destroy :: proc(report:^Report) {
     report^={}
 }
 
-// "12 scenes upgraded to version 6", one line a kind; "" when none was.
+// "scene: 12 upgraded to version 6" and "material: 3 written again with
+// streams of version 1", one line each; "" when none was.
 report_text :: proc(report:^Report,allocator:=context.allocator) -> string {
     b:=strings.builder_make(allocator)
     for u,i in report.upgraded {
-        name:=fourcc_name(u.kind)
-        fmt.sbprintf(&b,"%s%d %s%s upgraded to version %d",i>0?"\n":"",u.count,name,u.count==1?"":"s",u.version)
+        fmt.sbprintf(&b,"%s%s: %d ",i>0?"\n":"",fourcc_name(u.kind),u.count)
+        if u.version!=0 {fmt.sbprintf(&b,"upgraded to version %d",u.version)}
+        else {fmt.sbprintf(&b,"written again with streams of version %d",STREAMS_LAST)}
     }
     return strings.to_string(b)
 }
@@ -130,9 +156,13 @@ registry :: proc(r:^asset.Registry,table:[]Step,pins:[]Pins=nil,allocator:=conte
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
     for &found in r.files {
-        _,last,known:=versions(table,found.kind)
-        if !known || found.state!=.Asset || found.listed || found.kind_version==last {continue}
+        if found.state!=.Asset || found.listed {continue}
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
+        _,last,known:=versions(table,found.kind)
+        if !known || found.kind_version==last {
+            if made_again(table,found.kind,found.kind_version) {continue}
+            if !file_streams_0(asset.registry_file_path(r,found.path,context.temp_allocator)) {continue}
+        }
         append(&stale,Stale{found.path,found.id})
     }
     if len(stale)==0 {return}
@@ -154,16 +184,17 @@ registry :: proc(r:^asset.Registry,table:[]Step,pins:[]Pins=nil,allocator:=conte
             }
         }
         was:=pin!=nil?pin^:0
-        kind,version,error:=file(full,&c,table,pin)
+        kind,version,changed,error:=file(full,&c,table,pin)
         if error!=.None {
             append(&report.failures,failure_text(full,&types,error,allocator))
             continue
         }
+        if !changed {continue}
         if pin!=nil && pin^!=was {list.changed=true}
         append(&written,found.path)
         counted:=false
         for &u in report.upgraded {
-            if u.kind==kind {u.count+=1;counted=true}
+            if u.kind==kind && u.version==version {u.count+=1;counted=true}
         }
         if !counted {append(&report.upgraded,Upgraded{kind,version,1})}
     }
@@ -229,21 +260,24 @@ project_open :: proc(p:^project.Project,store_root:string) -> bool {
 }
 
 // Upgrades the file at path in place: a temporary beside it, renamed over it.
+// changed false: it was what the build reads already. version: what the steps
+// of its kind left it at; 0 when none ran.
 // pin: what its import recorded of it as it last wrote it
 // (asset.Package_Written), which follows a file that still held that.
-file :: proc(path:string,c:^Context,table:[]Step,pin:^u64=nil) -> (kind:asset.Fourcc,version:u16,error:asset.Error) {
+file :: proc(path:string,c:^Context,table:[]Step,pin:^u64=nil) -> (kind:asset.Fourcc,version:u16,changed:bool,error:asset.Error) {
     data:=asset.asset_file_read(path) or_return
     defer mem.free_bytes(data)
     header:=asset.header_read(data) or_return
-    out,changed:=bytes(data,c,table) or_return
+    kind=header.kind
+    out:[]u8
+    out,changed=bytes(data,c,table) or_return
     defer mem.free_bytes(out)
-    if changed {
-        as_written:=pin!=nil && asset.written_hash(data)==pin^
-        if serial.file_write_atomic(path,out)!=.None {return header.kind,0,.IO}
-        if as_written {pin^=asset.written_hash(out)}
-    }
-    _,last,_:=versions(table,header.kind)
-    return header.kind,last,.None
+    if !changed {return}
+    as_written:=pin!=nil && pin^!=0 && written_hash(data)==pin^
+    if serial.file_write_atomic(path,out)!=.None {return kind,0,false,.IO}
+    if as_written {pin^=asset.written_hash(out)}
+    if _,last,_:=versions(table,kind);header.kind_version!=last {version=last}
+    return
 }
 
 // Why a file was not upgraded, with its path; a version no step reads is told as

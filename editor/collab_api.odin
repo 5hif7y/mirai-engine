@@ -328,7 +328,10 @@ share_button :: proc(s:^Session,height:f32) {
     st:=collab_state(s)
     active:=st!=nil && st.role!=.None && st.phase!=.Ended
     tip:="Session"
-    if n:=collab_invites_pending(&collab_of(s).invites);n>0 {tip=fmt.tprintf("Session, %d invitations",n)} else if active {
+    // An editor without its world, as the shell drawn alone, has none.
+    invitations:=0
+    if c:=collab_of(s);c!=nil {invitations=collab_invites_pending(&c.invites)}
+    if invitations>0 {tip=fmt.tprintf("Session, %d invitations",invitations)} else if active {
         count:=0
         for &peer in st.peers {
             if peer.used && (st.role!=.Host || collab_editor_peer(&peer)) {count+=1}
@@ -340,7 +343,7 @@ share_button :: proc(s:^Session,height:f32) {
             anchor,_:=ui.widget_rect(ctx,id)
             ui.popup_open(ctx,share_popup(g),anchor)
         }
-        pending:=collab_invites_pending(&collab_of(s).invites)>0
+        pending:=invitations>0
         if active || pending {
             if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=ui.tone(ctx,pending?"accent":"success"),radius=3,float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={-4,4}}}) {}
         }

@@ -162,9 +162,9 @@ the_gpu_turns_follow_the_card_and_a_person_never_waits :: proc(t:^testing.T) {
     if root=="" {return}
     GB :: i64(1)<<30
     gpu_card_write(root,{8*GB,true,"card"})
-    first,first_taken,_:=gpu_try(root,"pid 11, mirai session in a",3*GB)
+    first,first_taken,_:=try_one(root,"pid 11, mirai session in a",3*GB)
     testing.expect(t,first_taken)
-    _,second_taken,waiting:=gpu_try(root,"pid 12, mirai capture in b",1*GB)
+    _,second_taken,waiting:=try_one(root,"pid 12, mirai capture in b",1*GB)
     testing.expect(t,!second_taken,"a second program no person runs waits, though it fits")
     testing.expect_value(t,len(waiting.holders),1)
     testing.expect_value(t,waiting.memory,8*GB)
@@ -172,7 +172,7 @@ the_gpu_turns_follow_the_card_and_a_person_never_waits :: proc(t:^testing.T) {
         testing.expect_value(t,waiting.holders[0].holder,gpu_holder_text("pid 11, mirai session in a",3*GB))
         testing.expect_value(t,waiting.holders[0].charge,3*GB)
     }
-    person,person_taken,_:=gpu_try(root,"pid 14, mirai edit in d",3*GB,person=true)
+    person,person_taken,_:=try_one(root,"pid 14, mirai edit in d",3*GB,person=true)
     testing.expect(t,person_taken,"a person takes a turn without the room for it")
     // An editor that starts again as another hands it its turn, and its name.
     gpu_turn_follow(root,14,17)
@@ -182,9 +182,9 @@ the_gpu_turns_follow_the_card_and_a_person_never_waits :: proc(t:^testing.T) {
     }
     testing.expect(t,named,"the turn names the editor that holds it now, of a person still")
     lock_release(&first)
-    _,fits_taken,_:=gpu_try(root,"pid 15, mirai test rhi",5*GB)
+    _,fits_taken,_:=try_one(root,"pid 15, mirai test rhi",5*GB)
     testing.expect(t,!fits_taken,"the turn of a person counts for the memory of the others")
-    small,small_taken,_:=gpu_try(root,"pid 15, mirai test rhi",2*GB)
+    small,small_taken,_:=try_one(root,"pid 15, mirai test rhi",2*GB)
     testing.expect(t,small_taken,"the turn of one that ended is free, and a person's holds no program back")
     lock_release(&small)
     lock_release(&person)
@@ -216,7 +216,9 @@ the_gpu_turn_goes_to_the_waiters_in_the_order_they_came :: proc(t:^testing.T) {
     threads:[2]^thread.Thread
     for &c,i in contenders {
         threads[i]=thread.create_and_start_with_poly_data(&c,proc(c:^Contender) {
-            lock,taken,_:=gpu_acquire(c.root,c.what,GB,limit=10*time.Second)
+            turns:[1]Lock
+            taken,_:=gpu_acquire(c.root,c.what,{GB},turns[:],limit=10*time.Second)
+            lock:=turns[0]
             c.taken,c.at=taken,time.tick_now()
             time.sleep(300*time.Millisecond)
             lock_release(&lock)
@@ -248,16 +250,16 @@ a_measurement_holds_the_new_gpu_turns_but_its_own :: proc(t:^testing.T) {
     other:=fmt.tprintf("pid %d, mirai bench compare",os.get_pid()+1)
     measure,ok:=lock_acquire(path,other)
     testing.expect(t,ok)
-    _,taken,waiting:=gpu_try(root,"pid 1, mirai session in a",GPU_CHARGE_DEFAULT)
+    _,taken,waiting:=try_one(root,"pid 1, mirai session in a",GPU_CHARGE_DEFAULT)
     testing.expect(t,!taken)
     testing.expect_value(t,waiting.measurement,other)
-    person,person_taken,_:=gpu_try(root,"pid 2, mirai edit in b",GPU_CHARGE_DEFAULT,person=true)
+    person,person_taken,_:=try_one(root,"pid 2, mirai edit in b",GPU_CHARGE_DEFAULT,person=true)
     testing.expect(t,person_taken,"a person does not wait for a measurement")
     lock_release(&person)
     lock_release(&measure)
     own,own_ok:=lock_acquire(path,measure_holder("mirai bench compare"))
     testing.expect(t,own_ok)
-    editor,editor_taken,_:=gpu_try(root,"pid 3, mirai bench compare in c",GPU_CHARGE_DEFAULT)
+    editor,editor_taken,_:=try_one(root,"pid 3, mirai bench compare in c",GPU_CHARGE_DEFAULT)
     testing.expect(t,editor_taken,"the measurement opens its own editors")
     lock_release(&editor)
     lock_release(&own)
@@ -291,7 +293,7 @@ what_would_use_the_gpu_waits_for_the_measurement_of_another_process :: proc(t:^t
         testing.expectf(t,what==c.what,"%s: %v",c.name,what)
         testing.expectf(t,(said==holder)==(c.what!=.Run),"%s: says %q",c.name,said)
         if c.gpu {
-            turn,taken,waiting:=gpu_try(root,"pid 1, mirai test rhi",GPU_CHARGE_DEVICE,part_of=c.part_of)
+            turn,taken,waiting:=try_one(root,"pid 1, mirai test rhi",GPU_CHARGE_DEVICE,part_of=c.part_of)
             testing.expectf(t,taken==(c.what==.Run) && (waiting.measurement==holder)==(c.what==.Wait),"%s: its GPU turn",c.name)
             lock_release(&turn)
             testing.expectf(t,measurement_wait(root,c.part_of,limit=time.Millisecond)==(c.what==.Run),"%s: waits",c.name)
@@ -395,8 +397,9 @@ a_measurement_and_the_memory_of_the_gpu_never_wait_for_each_other :: proc(t:^tes
             ask^={root=root,charge=c.charge}
             th:=thread.create_and_start_with_poly_data(ask,proc(ask:^Ask) {
                 start:=time.tick_now()
-                lock:Lock
-                lock,ask.taken,ask.refused=gpu_acquire(ask.root,"pid 1, mirai test render",ask.charge,limit=800*time.Millisecond)
+                turns:[1]Lock
+                ask.taken,ask.refused=gpu_acquire(ask.root,"pid 1, mirai test render",{ask.charge},turns[:],limit=800*time.Millisecond)
+                lock:=turns[0]
                 ask.took=time.tick_since(start)
                 // Released by the thread whose allocator made it.
                 lock_release(&lock)
@@ -547,7 +550,7 @@ a_holder_raises_its_charge_to_what_it_held :: proc(t:^testing.T) {
         {name="the turn of a measurement stays one",what="pid 45, the editor of mirai bench, head",charge=500*MIB,part_of="77",held={800*MIB},charge_after=800*MIB,held_after=800*MIB},
     }
     for c in cases {
-        lock,taken,_:=gpu_try(root,c.what,c.charge,person=true,part_of=c.part_of)
+        lock,taken,_:=try_one(root,c.what,c.charge,person=true,part_of=c.part_of)
         if !testing.expectf(t,taken,"%s: a turn",c.name) {continue}
         before:=gpu_holders(root,context.temp_allocator)
         turn:=-1
@@ -598,19 +601,49 @@ the_turns_of_a_measurement_share_the_card_when_alone :: proc(t:^testing.T) {
     if root=="" {return}
     GB :: i64(1)<<30
     gpu_card_write(root,{4*GB,true,"card"})
-    head,head_taken,_:=gpu_try(root,"pid 1, the editor of mirai bench, head",3*GB,part_of="77")
-    base_,base_taken,_:=gpu_try(root,"pid 2, the editor of mirai bench, base",3*GB,part_of="77")
+    head,head_taken,_:=try_one(root,"pid 1, the editor of mirai bench, head",3*GB,part_of="77")
+    base_,base_taken,_:=try_one(root,"pid 2, the editor of mirai bench, base",3*GB,part_of="77")
     testing.expect(t,head_taken && base_taken,"what a measurement compares opens at once")
     holders:=gpu_holders(root,context.temp_allocator)
     testing.expect_value(t,len(holders),2)
     if len(holders)>0 {testing.expect_value(t,gpu_holder_measurement(holders[0].holder),"77")}
     lock_release(&head)
     lock_release(&base_)
-    other,other_taken,_:=gpu_try(root,"pid 3, mirai session in a",3*GB)
+    other,other_taken,_:=try_one(root,"pid 3, mirai session in a",3*GB)
     testing.expect(t,other_taken)
-    _,refused,_:=gpu_try(root,"pid 1, the editor of mirai bench, head",3*GB,part_of="77")
+    _,refused,_:=try_one(root,"pid 1, the editor of mirai bench, head",3*GB,part_of="77")
     testing.expect(t,!refused,"beside another holder a measurement needs the room")
     lock_release(&other)
+}
+
+// The editors a measurement compares are admitted in one go or not at all:
+// while they wait for the room of both they hold none, and the wait names
+// who holds the card.
+@(test)
+the_turns_of_a_measurement_are_admitted_at_once :: proc(t:^testing.T) {
+    if measuring() {return}
+    root:=base.test_folder(t,"workspace")
+    if root=="" {return}
+    GB :: i64(1)<<30
+    gpu_card_write(root,{8*GB,true,"card"})
+    session,staged,_,_:=lock_take(gpu_turn_path(root,0,context.temp_allocator),gpu_holder_text("pid 41, the session of a",3*GB,open=true))
+    if !testing.expect(t,staged) {return}
+    defer lock_release(&session)
+    cases:=[]struct{name:string,charges:[]i64,taken:bool}{
+        {name="both fit beside the session",charges={2*GB,2*GB},taken=true},
+        {name="one fits, both do not",charges={3*GB,3*GB},taken=false},
+    }
+    for c in cases {
+        turns:[2]Lock
+        taken,refused:=gpu_acquire(root,"pid 1, mirai bench compare",c.charges,turns[:],limit=300*time.Millisecond)
+        holders:=gpu_holders(root,context.temp_allocator)
+        testing.expectf(t,taken==c.taken,"%s: taken %v",c.name,taken)
+        testing.expectf(t,len(holders)==(c.taken?3:1),"%s: %d holders",c.name,len(holders))
+        if !c.taken {
+            testing.expectf(t,refused.refused==.Limit && len(refused.holders)==1 && pid_of(refused.holders[0].holder)==41,"%s: names who holds the card",c.name)
+        }
+        for &turn in turns {lock_release(&turn)}
+    }
 }
 
 // An open and idle session counts for the memory of the card, not for the
@@ -623,17 +656,17 @@ an_open_and_idle_session_does_not_block_other_agents_when_memory_fits :: proc(t:
     if root=="" {return}
     GB :: i64(1)<<30
     gpu_card_write(root,{8*GB,true,"card"})
-    first,first_taken,_:=gpu_try(root,"pid 61, the session of a",2*GB)
+    first,first_taken,_:=try_one(root,"pid 61, the session of a",2*GB)
     if !testing.expect(t,first_taken) {return}
     defer lock_release(&first)
     // While working, a second agent waits even though memory fits.
-    _,busy_taken,_:=gpu_try(root,"pid 62, the session of b",2*GB)
+    _,busy_taken,_:=try_one(root,"pid 62, the session of b",2*GB)
     testing.expect(t,!busy_taken,"working agent holds the active slot")
     // Once open and idle, a second agent fits if memory admits it, not if it exceeds the card.
     testing.expect_value(t,gpu_turn_mark(root,61,true),0)
-    _,over_taken,_:=gpu_try(root,"pid 62, the session of b",6*GB)
+    _,over_taken,_:=try_one(root,"pid 62, the session of b",6*GB)
     testing.expect(t,!over_taken,"open session still counts for card memory")
-    second,second_taken,_:=gpu_try(root,"pid 62, the session of b",2*GB)
+    second,second_taken,_:=try_one(root,"pid 62, the session of b",2*GB)
     if !testing.expect(t,second_taken,"open session does not block an agent that fits") {return}
     defer lock_release(&second)
     // While the second works, the first cannot resume drawing; once the second goes idle, it can.
@@ -646,6 +679,14 @@ an_open_and_idle_session_does_not_block_other_agents_when_memory_fits :: proc(t:
     _,why3,holder3:=gpu_work_try(root,62)
     testing.expect_value(t,why3,Measure_Wait.Gpu)
     testing.expectf(t,strings.has_prefix(holder3,"pid 61, "),"now second waits for first, got %q",holder3)
+}
+
+// One turn, as gpu_try takes them.
+@(private="file")
+try_one :: proc(root,what:string,charge:i64,person:=false,part_of:="") -> (lock:Lock,taken:bool,waiting:Gpu_Wait) {
+    turns:[1]Lock
+    taken,waiting=gpu_try(root,what,{charge},turns[:],person,part_of)
+    return turns[0],taken,waiting
 }
 
 // The pid a holder's text names first.

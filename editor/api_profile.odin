@@ -196,6 +196,7 @@ Api_Profile_Frame :: struct {
 }
 Api_Profile_Frames :: struct {
     id:int,
+    cold:bool `mirai:"label=Some frames began on a GPU that idled and lowered its clock: their times read high and are no measurement; profile.capture with advance warms it"`,
     frames:[]Api_Profile_Frame,
 }
 
@@ -358,16 +359,8 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
             return
         }
     }
-    // While another capture records, profile_begin refuses: no frames run into it.
-    profile_collect(s)
-    warmup,settled:=0,true
-    if p.advance && s.profiles.recording==0 {
-        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
-        warmup,settled=profile_settle(s,p.dt)
-        // What the frames of the warmup found being made.
-        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
-    }
-    loaded:=make([dynamic]string,context.temp_allocator)
+    // Kept in the memory of the call: the frames that settle below free the temporary one.
+    loaded:=make([dynamic]string,call.allocator)
     if p.advance && s.engine_root!="" {
         // While it waits for the turn its GPU turn says it is idle (measure_try).
         ok:bool
@@ -380,7 +373,20 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
             return
         }
         // What else loads the GPU, said by the measurement that holds the turn.
-        if measure.held {workspace.gpu_load(&loaded,{os.get_pid()},"Before the frames",true)}
+        if measure.held {
+            context.allocator=call.allocator
+            workspace.gpu_load(&loaded,{os.get_pid()},"Before the frames",true)
+        }
+    }
+    // After the waits above, in which the GPU idles: the frames settle right before they are timed.
+    // While another capture records, profile_begin refuses: no frames run into it.
+    profile_collect(s)
+    warmup,settled:=0,true
+    if p.advance && s.profiles.recording==0 {
+        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
+        warmup,settled=profile_settle(s,p.dt)
+        // What the frames of the warmup found being made.
+        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
     c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
@@ -657,7 +663,7 @@ api_profile_frames :: proc(s:^Session,call:^api.Call) {
     } else {
         indices=profile_worst(c,p.worst)
     }
-    out:=Api_Profile_Frames{id=c.id,frames=make([]Api_Profile_Frame,len(indices))}
+    out:=Api_Profile_Frames{id=c.id,cold=c.cold>0,frames=make([]Api_Profile_Frame,len(indices))}
     for index,k in indices {out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))}
     api.call_result(call,Api_Profile_Frames)^=out
 }

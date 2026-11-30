@@ -110,6 +110,7 @@ Profile_Capture :: struct {
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
+    after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
 }
 
@@ -175,6 +176,10 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
         return nil,"The recorder could not reserve its memory"
     }
     ps.recording=c.id
+    // On the clock of the zones until profile_build moves it to the first frame; none ran: since time began.
+    before:time.Tick
+    if ps.recent_count>0 {before=ps.recent[(ps.recent_count-1)%PROFILE_RECENT].end}
+    c.after_ns=time.duration_nanoseconds(time.tick_diff({},before))-host.profile_epoch_ns(s.app)
     return c,""
 }
 
@@ -239,6 +244,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     if epoch==max(i64) {
         for zone in recording.zones {epoch=min(epoch,zone.start)}
     }
+    c.after_ns-=epoch
 
     // Zones end inner first, so what the children of a zone took is known when it ends.
     selfs:=make([]i64,len(recording.zones),context.temp_allocator)
@@ -342,11 +348,13 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
 
 // Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
 // the end of the one before: those a manual editor ran call by call (engine.step,
-// editor.input, play.step), after which the GPU had lowered its clock.
+// editor.input, play.step), after which the GPU had lowered its clock. In a
+// manual editor the first one counts after the frame before the capture too.
 @(private)
 profile_cold_count :: proc(c:^Profile_Capture) {
     c.cold=0
     gap:=i64(PROFILE_SETTLE_GAP/time.Nanosecond)
+    if c.conditions.manual && len(c.frames)>0 && c.frames[0].start_ns-c.after_ns>gap {c.cold+=1}
     for i in 1..<len(c.frames) {
         if c.frames[i].start_ns-(c.frames[i-1].start_ns+c.frames[i-1].ns)>gap {c.cold+=1}
     }
@@ -370,15 +378,28 @@ profile_sample :: proc(s:^Session,start:time.Tick) {
 profile_settle :: proc(s:^Session,dt:f32) -> (frames:int,settled:bool) {
     start:=time.tick_now()
     for {
-        ps:=&s.profiles
-        kept:=min(ps.recent_count,PROFILE_RECENT)
-        recent:=make([]Profile_Sample,kept,context.temp_allocator)
-        for &sample,i in recent {sample=ps.recent[(ps.recent_count-kept+i)%PROFILE_RECENT]}
-        if profile_settled(recent,time.tick_now()) {return frames,true}
+        if profile_settled(profile_recent(s),time.tick_now()) {return frames,true}
         // The frames free the temporary memory: nothing above outlives them.
         if time.tick_since(start)>=PROFILE_SETTLE_MAX || api_frames(s,1,dt)==0 || s.quit {return frames,false}
         frames+=1
     }
+}
+
+// The frames the API ran last, oldest first.
+@(private)
+profile_recent :: proc(s:^Session) -> []Profile_Sample {
+    ps:=&s.profiles
+    kept:=min(ps.recent_count,PROFILE_RECENT)
+    recent:=make([]Profile_Sample,kept,context.temp_allocator)
+    for &sample,i in recent {sample=ps.recent[(ps.recent_count-kept+i)%PROFILE_RECENT]}
+    return recent
+}
+
+// Whether the last frame of a manual editor, which ran the frames recent,
+// ran on a GPU that idled: those up to it did not run back to back until they
+// stopped getting faster.
+profile_cold :: proc(manual:bool,recent:[]Profile_Sample) -> bool {
+    return manual && (len(recent)==0 || !profile_settled(recent,recent[len(recent)-1].end))
 }
 
 // Whether the frames that ran back to back up to now, oldest first, stopped

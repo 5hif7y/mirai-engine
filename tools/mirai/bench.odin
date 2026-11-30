@@ -237,15 +237,20 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     // The editors opened are part of this measurement (MEASURE_ENV); they
     // open before it takes its turn, which other measurements, compilations
     // and the GPU work of others wait for, and which it holds from the first
-    // frame they draw to their end.
+    // frame they draw to their end. The card is given to both at once: one
+    // that held its room while it waited for the other's would starve.
     measure_env_set()
     layers_isolate(root)
     editors:[2]Headless_Editor
     defer {for &e in editors {headless_close(&e)}}
+    turns:[2]workspace.Lock
+    defer {for &turn in turns {workspace.lock_release(&turn)}}
+    charges:=[2]i64{workspace.gpu_charge(root,head.project),workspace.gpu_charge(root,base.project)}
+    if !gpu_turns(root,fmt.tprintf("bench compare, head and base in %s",relative),charges[:],turns[:]) {return 1}
     port:=RENDER_PORT
     for &e,i in editors {
         b:=report.runs[i]
-        if !headless_open(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port) {return 1}
+        if !headless_open(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port,&turns[i],charges[i]) {return 1}
     }
     measure:=measure_lock(root,"bench compare")
     defer workspace.lock_release(&measure)

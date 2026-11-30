@@ -283,9 +283,12 @@ glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 	clear := glass_material({1, 1, 1}, 1, 0.2)
 	tinted := layered(clear, 1)
 	tinted.coat.color = {1, 0.25, 0.25}
-	materials: [10]Material_Desc
+	// A pane that transmits diffusely: glass_light lights its back (Translucent.transmits), and only then.
+	leafy := pane
+	leafy.diffuse_transmission = {weight = 1, color = {1, 1, 1}}
+	materials: [11]Material_Desc
 	for i in 0 ..< 4 {materials[i], materials[4 + i] = layered(pane, i), layered(black, i)}
-	materials[8], materials[9] = clear, tinted
+	materials[8], materials[9], materials[10] = clear, tinted, leafy
 	materials_set(r, materials[:])
 	sheet := sheet_mesh(r)
 	mirror := Camera{position = {-3, 3, 0}, forward = {3, -3, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
@@ -296,7 +299,7 @@ glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 	plain := seen(t, &f, sheet, 0, mirror)
 	for name, i in NAMES {
 		glass := seen(t, &f, sheet, i, mirror)
-		testing.expectf(t, len(r.scene.translucent) == 1 && r.scene.translucent[0].layered == (i > 0), "%s: the pane is glass, with layers or without", name)
+		testing.expectf(t, len(r.scene.translucent) == 1 && r.scene.translucent[0].layered == (i > 0) && !r.scene.translucent[0].transmits, "%s: the pane is glass, with layers or without, and transmits nothing diffusely", name)
 		opaque := seen(t, &f, sheet, 4 + i, mirror)
 		testing.expectf(t, abs(glass.x - opaque.x) <= 0.05 * opaque.x + 2e-3 && abs(glass.z - opaque.z) <= 0.05 * opaque.z + 2e-3, "%s: glass %v, black opaque surface %v", name, glass, opaque)
 		// The fuzz changes least there: it takes a few percent of the lobe and adds its sheen.
@@ -309,6 +312,10 @@ glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 		scene_given(f.renderer, {floor, {object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = Material_Handle(material + 1), tint = {1, 1, 1}}}, nil, SUN, {})
 		return shown(t, f, camera, {0, 1, 0})
 	}
+	// The pane that transmits diffusely is marked so: glass_light lights its back, and compiles without the back
+	// (MIRAI_GLASS_LIGHT_FRONT) only while no glass in sight is.
+	seen(t, &f, sheet, 10, mirror)
+	testing.expectf(t, len(r.scene.translucent) == 1 && r.scene.translucent[0].transmits, "the pane that transmits diffusely is marked")
 	through := over(t, &f, floor, sheet, 8, above)
 	filtered := over(t, &f, floor, sheet, 9, above)
 	// The coat leaves the square root of its color crossed once face on, and

@@ -467,7 +467,9 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 			from, to := linalg.length(c - before.xyz), linalg.length(c - plan.cull.xyz)
 			stale = min(from, to) - reach < a.cull_far && max(from, to) + reach > a.cull_near
 		}
-		l.held, l.drawn = light, true
+		// One store per value until odin-lang/Odin#7937
+		l.held = light
+		l.drawn = true
 		side := abi.SHADOW_TILE << l.step
 		for face in 0 ..< u32(SHADOW_LIGHT_MAPS) {
 			if faces & (1 << face) == 0 && !(face == 0 && cone) {continue}

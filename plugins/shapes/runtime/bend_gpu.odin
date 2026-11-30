@@ -95,7 +95,9 @@ bend_place_copy :: proc(state:^Bend_Gpu,e:core.Entity,bend:Bend,source:render.Me
     if fresh || params!=bent.params || made!=bent.made {
         low,high:=bend_bounds(bend,bent.rest_min,bent.rest_max)
         if render.deformable_update(renderer,bent.mesh,low,high) {
-            bent.params,bent.made=params,made
+            // One store per value until odin-lang/Odin#7937
+            bent.params=params
+            bent.made=made
             params.rest=u32(at)
             state.jobs[state.job_count]=params
             state.job_count+=1

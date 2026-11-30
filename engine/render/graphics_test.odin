@@ -69,6 +69,10 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     testing.expect(t,s.sun_shadows)
     g.sun_shadows=false
     testing.expect(t,!graphics_render_settings(settings,g,{type=.Discrete}).sun_shadows)
+    // The switches that compare Schlick with the exact Fresnel of glass reach the renderer.
+    g.glass_fresnel_schlick,g.glass_outside_fresnel_schlick=true,true
+    s=graphics_render_settings(settings,g,{type=.Discrete})
+    testing.expect(t,s.glass_fresnel_schlick && s.glass_outside_fresnel_schlick)
 }
 
 @(test)

@@ -177,42 +177,25 @@ Api_Light_Lists :: struct {
 }
 
 Api_Shadow_Maps :: struct {
-    clusters:int `mirai:"label=The clusters the cache drew, once for each page they cover"`,
+    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
+    clusters:int `mirai:"label=The clusters the maps drew, once for each map"`,
     clusters_masked:int `mirai:"label=Of them, of masked materials"`,
-    clusters_moving:int `mirai:"label=The clusters of what moves the atlas drew over the cache"`,
-    clusters_over:int `mirai:"label=Clusters a draw had no room for within the clusters of a frame; their pages wait"`,
-    pages_drawn:int `mirai:"label=Pages the cache drew again"`,
-    pages_composed:int `mirai:"label=Pages the atlas composed again"`,
-    pages_asked:int `mirai:"label=Pages newly asked for"`,
-    pages_left:int `mirai:"label=Of them, left out of the pool"`,
-    pages_waiting:int `mirai:"label=Pages not drawn whole this frame, which wait for the frames after"`,
-    pages_short:int `mirai:"label=Pages the clusters of a frame grow for: read with no page drawn to hold their points, or waiting in a still view"`,
-    pages_stale:int `mirai:"label=Pages drawn before that what stays changing under them draws again"`,
+    triangles:int `mirai:"label=The triangles of those clusters"`,
+    clusters_left:int `mirai:"label=Clusters left out for lack of room in a list, which grows for the frames after"`,
+    raster_vertices:int `mirai:"label=Vertices the raster placed for them"`,
+    raster_triangles:int `mirai:"label=Triangles it kept: those that cover a texel of their map"`,
     rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of them, by kind, those whose box spans less than a texel each way"`,
-    stale:[len(gpu.Shadow_Stale_Source)]Api_Shadow_Stale `mirai:"label=The boxes of what stays changed between the last two frames, by what raised them"`,
-    levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Level `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
-    points_changed_level:int `mirai:"label=Points of the sun of the main view that read another level than where they lay the frame before"`,
-    points:int `mirai:"label=Points of the sun of the main view"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, by kind, those whose box spans less than a texel each way"`,
+    levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Map `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
+    lights:[gpu.SHADOW_LIGHTS]Api_Shadow_Map `mirai:"label=Of the tiles of each light that holds some, by its block, of the last view that drew maps"`,
 }
 
-Api_Shadow_Level :: struct {
-    read:int `mirai:"label=Pages its points read"`,
-    asked:int `mirai:"label=Pages newly asked for"`,
-    left:int `mirai:"label=Of them, left out of the pool"`,
-    drawn:int `mirai:"label=Pages composed whole this frame"`,
-    short:int `mirai:"label=Pages its points read that no page drawn holds whole"`,
-    wait_units:int `mirai:"label=Pages that wait: past the units of the bound"`,
-    wait_threads:int `mirai:"label=Pages that wait: their level past the threads of the culls by instance"`,
-    wait_chunks:int `mirai:"label=Pages that wait: past the chunks the grant or the list of the cull holds"`,
-    wait_over:int `mirai:"label=Pages that wait: a draw past its units or the room of the lists"`,
-    wait_band:int `mirai:"label=Pages that wait: drawn in bands over frames"`,
-    wait_refresh:int `mirai:"label=Pages composed again for what sways that showed what the atlas last composed"`,
-}
-
-Api_Shadow_Stale :: struct {
-    source:[16]u8 `mirai:"text"`,
-    boxes:int,
+Api_Shadow_Map :: struct {
+    instances:Api_Kind_Counts `mirai:"label=Instances that handed clusters over, by kind"`,
+    clusters:int `mirai:"label=Clusters drawn"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of its clusters, by kind, those narrower than a texel"`,
 }
 
 Api_Textures :: struct {
@@ -635,13 +618,15 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
         r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}
         sh:=stats.shadow
-        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),api_kind_counts(sh.rastered),api_kind_counts(sh.small),{},{},0,0}
+        r.shadow_maps={
+            maps=int(sh.maps),instances=int(sh.instances),clusters=int(sh.clusters),clusters_masked=int(sh.clusters_masked),triangles=int(sh.triangles),
+            clusters_left=int(sh.clusters_left),raster_vertices=int(sh.raster_vertices),raster_triangles=int(sh.raster_triangles),
+            rastered_triangles=api_kind_counts(sh.rastered),small_triangles=api_kind_counts(sh.small),
+        }
         r.small_triangles=api_kind_counts(stats.small_triangles)
-        for l,k in stats.shadow_levels {r.shadow_maps.levels[k]={int(l.read),int(l.asked),int(l.left),int(l.drawn),int(l.short),int(l.wait_units),int(l.wait_threads),int(l.wait_chunks),int(l.wait_over),int(l.wait_band),int(l.wait_refresh)}}
-        r.shadow_maps.points_changed_level,r.shadow_maps.points=int(stats.sun_levels[0]),int(stats.sun_levels[1])
-        for count,source in stats.shadow_stale {
-            r.shadow_maps.stale[source].boxes=int(count)
-            base.text_set(r.shadow_maps.stale[source].source[:],fmt.tprint(source))
+        for row,k in stats.shadow_rows {
+            of:=Api_Shadow_Map{api_kind_counts(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
+            if k<gpu.SHADOW_SUN_LEVELS {r.shadow_maps.levels[k]=of} else {r.shadow_maps.lights[k-gpu.SHADOW_SUN_LEVELS]=of}
         }
         r.textures.bytes,r.textures.view_bytes=stats.texture_bytes,stats.view_target_bytes
         r.textures.pending,r.textures.reduced=int(stats.textures_pending),int(stats.textures_reduced)

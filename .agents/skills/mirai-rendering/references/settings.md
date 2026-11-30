@@ -24,6 +24,9 @@
   - the histories that hold what the change alters: TAA with `sun_shadows`. The direct light keeps
     none;
   - the texture levels with `texture_max_size` and `texture_pool_megabytes`.
+- `sun_distance` (metres; `Graphics_Settings.detail` sets it, `GRAPHICS_SUN_DISTANCE`) is how far
+  from the eye the [levels of the sun](lights.md#the-shadow-atlas) reach: they are drawn again
+  every frame, so it is read each frame and recreates nothing. Past it the sun casts no shadow.
 - `page_pool_bytes` recreates nothing: it is the most the
   [pages](scene.md#scene-and-instances) region grows to, read when it grows; a region already
   past a lower value keeps its slots.

@@ -122,7 +122,7 @@ struct Frame_Data {
     uint4 moved_lights[LIGHT_MOVES_MAX / 4];
     float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
-    uint4 sun_maps;          // x the maps of the shadows of the sun the view drew this frame, the nearest cascade first (sun_shadow_seen of shadow_maps.slang), 0: none; y where the rows of the maps start in their buffer; z the side of their atlas, texels, while the view drew maps, else 0; w the bits of the texel of a point at the reach of what sways (render.shadow_sway_texel): a map no wider where it reads a point draws what sways as it sways
+    uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
     uint4 sun_map_rows[SUN_MAP_ROWS];
 #ifdef MIRAI_FRAME_NESTED
     Nested_View nested[NESTED_VIEW_CAPACITY]; // nested[i - 1] for the pixels whose view index is i
@@ -223,8 +223,7 @@ struct Mesh {
     float4 bounds_max;
     Mesh_Ray rays[MESH_RAY_LEVELS];
     uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    uint area_word;      // the area of the triangles of each of its clusters in the index pool, square metres of its space (render.mesh_cluster_areas); INVALID: not known
-    uint pad1; uint pad2;
+    uint pad1; uint pad2; uint pad3;
 };
 
 // The maps of a material (MATERIAL_MAP_* of the schema, asset.Material_Maps

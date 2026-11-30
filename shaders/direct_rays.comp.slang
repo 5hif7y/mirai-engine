@@ -54,10 +54,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
     // The weights of the items and of the sun, the sun last; none for one a map holds here.
-    direct_across = frame.footprint.x + frame.footprint.y * depth_distance(depth);
-    float sun = direct_sun_weight(pixel.position, normal);
-    Shadow_Map held;
-    if (sun > 0.0 && sun_map_given(pixel.position, direct_across, swayed)) sun = 0.0;
+    float sun = sun_levels() != 0u ? 0.0 : direct_sun_weight(pixel.position, normal);
     float total = sun;
     for (uint i = 0u; i < count; i++) {
         total += direct_sampled_weight(row, direct_item(row, i), pixel.position, normal, swayed);

@@ -151,6 +151,15 @@ the_wind_reaches_as_far_as_the_detail_and_nowhere_off :: proc(t:^testing.T) {
         s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
         testing.expectf(t,s.wind_distance==c.distance,"%v with the wind %v: %v m, not %v",c.detail,c.wind,s.wind_distance,c.distance)
     }
+    // The shadows of the sun reach as far as the detail, each step twice the one before or more.
+    reach:=f32(0)
+    for detail in Detail {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.detail=detail
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        testing.expectf(t,s.sun_distance>=2*reach && s.sun_distance>0,"%v: the sun casts %v m, the step below %v m",detail,s.sun_distance,reach)
+        reach=s.sun_distance
+    }
     testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.wind)
     calm:=GRAPHICS_SETTINGS_DEFAULT
     calm.wind=false

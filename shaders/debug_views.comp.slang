@@ -78,17 +78,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         color = float3(part >= 1.5 ? part - 2.0 : part);
         break;
     }
-    // The level of the sun each point read (sun_levels.comp): a hue for each
-    // level, darker where it read a coarser one than its own, red where rays
-    // told, the image itself where no level of the sun lights it.
-    case DEBUG_SUN_LEVELS: {
-        uint width, height;
-        source.GetDimensions(width, height);
-        uint level = uint(source.Load(int3(p * int2(width, height) / int2(frame.resolution), 0)).r + 0.5);
-        if (level == 1u) color = float3(1.0, 0.0, 0.0);
-        else if (level >= 2u) color = heat(float((level - 2u) & 31u) / float(SHADOW_SUN_MAPS - 1u)) * (level >= 64u ? 0.4 : 1.0);
-        break;
-    }
     case DEBUG_LIGHTS: {
         Pixel pixel = pixel_at(p, uv, depth);
         float3 normal = gbuffer_normal(p);

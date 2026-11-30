@@ -208,8 +208,6 @@ OCCLUDERS_MANY :: abi.OCCLUDERS_MANY
 Occluder_Change :: struct {
 	low, high: Vec3,
 	instance:  u32, // OCCLUDERS_MANY: several, or one that is gone
-	fine:      f32, // of the maps of the shadows, those whose texel there is narrower than this alone (a sway); 0: every map
-	error:     f32, // and of them, those whose texel there is narrower than this alone: pages of a streamed mesh at another detail; 0: every map
 }
 Occluder_Changes :: struct {
 	boxes:       [OCCLUDER_CHANGES_MAX]Occluder_Change,
@@ -220,67 +218,28 @@ Occluder_Changes :: struct {
 	covers:      bool, // a masked material changed what its casters cover, wherever they are
 }
 
-// What the maps of the shadows follow of each instance (shadow_movers_update).
-@(private)
-Shadow_Track :: struct {
-	change: i32,  // its place in Scene_State.shadow_changes + 1 while it has one; 0: none
-	frame:  u64,  // the frame its shadow last changed in while the maps follow it; 0: they do not
-	moving: bool, // it changed again within SHADOW_MOVER_FRAMES: the caches leave it out
-}
-
 // An instance that casts shadows covered low to high in the frame before, or
-// covers it now: the box it changed in grows by it, for the samples, and the
-// maps of the shadows follow it apart, each instance on its own however many
-// change (shadow_changed).
+// covers it now: the box it changed in grows by it, for the samples and for
+// the tiles of the lights it lies within (Scene_State.shadow_stale).
 @(private)
 occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3) {
 	occluder_add(&s.occluders, instance, low, high)
-	shadow_changed(s, instance, low, high)
-}
-
-// The change of an instance for the maps of the shadows, with the box it
-// covered before and covers now; one that is not an instance (OCCLUDERS_MANY)
-// is stale where it is. Its room is that of the instances (instances_reserve).
-@(private)
-shadow_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3) {
-	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
-	if instance == OCCLUDERS_MANY || int(instance) >= len(s.instances) {
-		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high)
-		return
-	}
-	if int(instance) >= len(s.shadow_tracks) && resize(&s.shadow_tracks, len(s.instances)) != nil {
-		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high)
-		return
-	}
-	track := &s.shadow_tracks[instance]
-	if track.change > 0 {
-		box := &s.shadow_changes[track.change - 1]
-		box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
-		return
-	}
-	if len(s.shadow_changes) >= cap(s.shadow_changes) {
-		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high)
-		return
-	}
-	append(&s.shadow_changes, Occluder_Change{low = low, high = high, instance = instance})
-	track.change = i32(len(s.shadow_changes))
+	occluder_add(&s.shadow_stale, instance, low, high)
 }
 
 // The box of an instance (OCCLUDERS_MANY: of several) joins a list of changes.
-// fine, error: as Occluder_Change.
 @(private)
-occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, high: Vec3, fine := f32(0), error := f32(0)) {
+occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, high: Vec3) {
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
-	joined :: proc "contextless" (a, b: f32) -> f32 {return 0 if a == 0 || b == 0 else max(a, b)}
 	if instance != OCCLUDERS_MANY {
 		for &box in o.boxes[:o.count] {
 			if box.instance != instance {continue}
-			box.low, box.high, box.fine, box.error = linalg.min(box.low, low), linalg.max(box.high, high), joined(box.fine, fine), joined(box.error, error)
+			box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
 			return
 		}
 	}
 	if o.count < OCCLUDER_CHANGES_MAX {
-		o.boxes[o.count] = {low, high, instance, fine, error}
+		o.boxes[o.count] = {low, high, instance}
 		o.count += 1
 		return
 	}
@@ -291,7 +250,7 @@ occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, hi
 		if grown < growth {best, growth = i, grown}
 	}
 	box := &o.boxes[best]
-	box.low, box.high, box.instance, box.fine, box.error = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY, joined(box.fine, fine), joined(box.error, error)
+	box.low, box.high, box.instance = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY
 }
 
 // What an instance that came or went covers in the frame it is not there.
@@ -509,8 +468,9 @@ Scene_State :: struct {
 	raster_ids:           rhi.Buffer, // and the word the visibility target names each by
 	cluster_candidate_buffer: rhi.Buffer, // the clusters phase 0 found hidden
 	program_draws:        rhi.Buffer, // Gpu_Program_Draw of the resolve of each Surface program, POINTS_PROGRAM_CAPACITY of them
-	shadow_chunks:        rhi.Buffer, // the chunks the instance pass of the cull of the maps of the shadows hands its cluster pass
-	shadow_entries:       rhi.Buffer, // the clusters the maps of the shadows draw into each page (shadow_cull.slang)
+	shadow_groups:        rhi.Buffer, // the groups of slots of the batches the pass by batch of the cull of the maps of the shadows lists for each map
+	shadow_chunks:        rhi.Buffer, // the chunks the instance pass of that cull hands its cluster pass
+	shadow_entries:       rhi.Buffer, // the clusters each map of the shadows draws (shadow_cull.slang)
 	shadow_raster_entries: rhi.Buffer, // what each keeps between the passes that list its triangles for the raster (abi.RASTER_ENTRY_WORDS)
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
@@ -565,56 +525,10 @@ Scene_State :: struct {
 	indirect:             f32,      // what multiplies the light of the probe volume where the views take it (scene_set_indirect)
 	changes:              Light_Changes, // where the light of the world changed since the GI last looked
 	occluders:            Occluder_Changes, // what casts shadows and changed since the last frame drew the scene
-	// What changed since then for the maps of the shadows (shadow_changed):
-	// each instance once, the room of the instances; what is not one instance
-	// (batches, the instances of the meshes whose pages came or went, instances
-	// gone) and the masked materials whose coverage changed.
-	shadow_changes:       [dynamic]Occluder_Change,
-	shadow_tracks:        [dynamic]Shadow_Track, // of each instance
-	shadow_followed:      [dynamic]u32,          // the instances whose track has a frame
-	// What the culls by instance of the maps of a view go over (shadow_reach):
-	// the ranges of instances, written each time they are planned; the
-	// batches drawn that cast, by the middle of their box along x, taken
-	// again with the tables of the batches, the widest half of their boxes;
-	// the batches that move in a frame, and those a slot reaches.
-	shadow_ranges:        [dynamic][2]u32,
-	shadow_casters:       [dynamic]Shadow_Caster, // of each batch drawn (shadow_casters_update)
-	shadow_casters_tables: u64,
-	shadow_casters_half:  f32,
-	shadow_casters_cull:  bool, // a caster has a cull distance
-	shadow_casters_low:   Vec3,
-	shadow_casters_high:  Vec3,
-	shadow_order:         [dynamic]u32,
-	shadow_all:           [dynamic][2]u32,
-	shadow_all_threads:   u32,
-	shadow_merge:         [dynamic]u32,
-	shadow_keys:          [dynamic]Shadow_Key,
-	shadow_marks:         [dynamic]u64,
-	shadow_near:          [dynamic]u32,
-	shadow_band:          [dynamic]u32, // the batches drawn of shadow_order
-	shadow_band_keys:     [dynamic]f32, // and twice the middle of their box along x
-	shadow_sun_boxes:     [dynamic][2]Vec3, // of each caster on the axes of the levels of the sun, while the tables and the axes stay
-	shadow_sun_tables:    u64,
-	shadow_sun_axes:      [3]Vec3,
-	shadow_movers:        [dynamic]Shadow_Mover,
-	shadow_mover_bits:    [dynamic]u32, // a bit for each instance that moves in the maps, of the scene then of the batches drawn (Shadow_Plan.movers words)
-	shadow_batch_bits:    [dynamic]u32, // and of the batches that move alone, found with them (shadow_movers_find)
-	shadow_mover_of:      [dynamic]i32, // of each batch drawn, its place in shadow_movers; -1: it does not move
-	shadow_movers_fine:   f32, // the widest sway of them
-	shadow_movers_last:   u32, // past the bit of the last of them
-	shadow_movers_key:    [3]u64, // what they were found from: shadow_movers_version, the tables and the instances of the scene
-	shadow_movers_found:  u64, // counts the times they were found
-	shadow_movers_version: u64, // counts the changes of the batches drawn that move in the maps (Batch_Record.shadow_moving)
-	shadow_sway_tables:   u64, // the tables of the batches those were last found in (Batch_State.tables)
-	shadow_views:         [dynamic]Shadow_View_Reach, // what the culls of the slots of each view go over, kept (Shadow_Raster.reach)
-	shadow_cull_boxes:    [dynamic]mm.Aabb,         // of the plan of a view: where instances of batches came or went past their cull distance (shadow_cull_changes)
-	shadow_cull_cells:    map[[2]i32]u32,           // and the box of each cell of SHADOW_CULL_STEP they lie in
+	// And since the tiles of the lights were last given it (shadow_changes_give):
+	// what they draw again where it reaches them. covers: a masked material
+	// changed what its casters cover, wherever they are.
 	shadow_stale:         Occluder_Changes,
-	shadow_stale_by:      [Shadow_Stale_Source]u32, // the boxes of what stays changed since the last frame began, by what raised them
-	// The rows of masked materials that changed what their casters cover since
-	// the maps last drew; past their room every caster is stale (shadow_stale.covers).
-	shadow_rows:          [OCCLUDER_CHANGES_MAX]u32,
-	shadow_row_count:     int,
 	sun:                  Sun_Desc,
 	environment:          Environment,
 
@@ -657,27 +571,6 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.instances = make([dynamic]Gpu_Instance, a)
 	s.instance_next=make([dynamic]i32,a)
 	s.instance_prev=make([dynamic]i32,a)
-	s.shadow_changes = make([dynamic]Occluder_Change, a)
-	s.shadow_tracks = make([dynamic]Shadow_Track, a)
-	s.shadow_followed = make([dynamic]u32, a)
-	s.shadow_ranges = make([dynamic][2]u32, a)
-	s.shadow_casters = make([dynamic]Shadow_Caster, a)
-	s.shadow_movers = make([dynamic]Shadow_Mover, a)
-	s.shadow_mover_bits = make([dynamic]u32, a)
-	s.shadow_batch_bits = make([dynamic]u32, a)
-	s.shadow_mover_of = make([dynamic]i32, a)
-	s.shadow_order = make([dynamic]u32, a)
-	s.shadow_all = make([dynamic][2]u32, a)
-	s.shadow_merge = make([dynamic]u32, a)
-	s.shadow_keys = make([dynamic]Shadow_Key, a)
-	s.shadow_marks = make([dynamic]u64, a)
-	s.shadow_near = make([dynamic]u32, a)
-	s.shadow_band = make([dynamic]u32, a)
-	s.shadow_band_keys = make([dynamic]f32, a)
-	s.shadow_sun_boxes = make([dynamic][2]Vec3, a)
-	s.shadow_views = make([dynamic]Shadow_View_Reach, a)
-	s.shadow_cull_boxes = make([dynamic]mm.Aabb, a)
-	s.shadow_cull_cells = make(map[[2]i32]u32, allocator = a)
 	s.overlays = make([dynamic]Instance_Overlays, a)
 	s.reflective = make([dynamic]Reflective_Instance, a)
 	s.materials = make([dynamic]Gpu_Material_Row, a)
@@ -885,14 +778,7 @@ material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, chang
 	}
 	changes.class ||= material_class(held^) != material_class(value)
 	// What a masked row covers is in the maps of the shadows that hold its casters.
-	if held.alpha_mode != value.alpha_mode || value.alpha_mode == u32(asset.Alpha_Mode.Mask) {
-		if s.shadow_row_count < len(s.shadow_rows) {
-			s.shadow_rows[s.shadow_row_count] = row
-			s.shadow_row_count += 1
-		} else {
-			s.shadow_stale.covers = true
-		}
-	}
+	if held.alpha_mode != value.alpha_mode || value.alpha_mode == u32(asset.Alpha_Mode.Mask) {s.shadow_stale.covers = true}
 	if held.program_id != value.program_id || held.alpha_mode != value.alpha_mode {
 		program_rows_count(s, held^, false)
 		program_rows_count(s, value, true)
@@ -2112,7 +1998,6 @@ instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {retu
 @(private="file")
 instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
     return reserve(&s.instances,count)==nil && reserve(&s.instance_next,count)==nil && reserve(&s.instance_prev,count)==nil &&
-           reserve(&s.shadow_changes,count)==nil && reserve(&s.shadow_tracks,count)==nil && reserve(&s.shadow_followed,count)==nil &&
            reserve(&s.overlays,count)==nil && reserve(&s.instance_keys,count)==nil && reserve(&s.tlas_items,count)==nil &&
            reserve(&s.hw_instances,count)==nil && reserve(&s.touched,(count+63)/64)==nil &&
            reserve(&s.translucent,count)==nil && reserve(&s.reflective,count)==nil &&
@@ -2731,7 +2616,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	pages_region_need(r)
 	start, most := CULL_START, CULL_MOST
 	for list in Cull_List {
-		buffer := [Cull_List]^rhi.Buffer{.Chunks = &s.chunk_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Chunks = &s.shadow_chunks, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
+		buffer := [Cull_List]^rhi.Buffer{.Chunks = &s.chunk_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Groups = &s.shadow_groups, .Shadow_Chunks = &s.shadow_chunks, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
 		wanted := s.cull_wanted[list]
 		// The raster holds the share of a view and, at once, a round of the maps.
 		if list >= .Raster_Vertices {
@@ -2744,8 +2629,8 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		if buffer^ != 0 && wanted <= s.cull_capacity[list] {continue}
 		capacity := min(max(wanted + wanted / 2 if list < .Raster_Vertices else wanted, start[list], s.cull_capacity[list]), most[list])
 		if buffer^ != 0 {rhi.buffer_destroy(d, buffer^)}
-		names := [Cull_List]string{.Chunks = "cull chunks", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Chunks = "shadow map chunks", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
-		entries := [Cull_List]u64{.Chunks = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Chunks = size_of([4]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}
+		names := [Cull_List]string{.Chunks = "cull chunks", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Groups = "shadow map batch groups", .Shadow_Chunks = "shadow map chunks", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
+		entries := [Cull_List]u64{.Chunks = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Groups = size_of(u32), .Shadow_Chunks = size_of([4]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}
 		buffer^ = rhi.buffer_create(d, {size = u64(capacity) * entries[list], usage = {.Storage, .Index} if list == .Raster_Triangles else {.Storage}, name = names[list]})
 		made := buffer^ != 0
 		// What a list holds besides, an entry for each of its own.
@@ -3060,7 +2945,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	delete(s.vertices)
@@ -3081,36 +2966,6 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.viewmodel_list_words)
 	delete(s.instance_next)
 	delete(s.instance_prev)
-	delete(s.shadow_changes)
-	delete(s.shadow_tracks)
-	delete(s.shadow_followed)
-	delete(s.shadow_ranges)
-	delete(s.shadow_casters)
-	delete(s.shadow_movers)
-	delete(s.shadow_mover_bits)
-	delete(s.shadow_batch_bits)
-	delete(s.shadow_mover_of)
-	delete(s.shadow_order)
-	delete(s.shadow_all)
-	delete(s.shadow_merge)
-	delete(s.shadow_keys)
-	delete(s.shadow_marks)
-	delete(s.shadow_near)
-	delete(s.shadow_band)
-	delete(s.shadow_band_keys)
-	delete(s.shadow_sun_boxes)
-	for &view in s.shadow_views {
-		for &kept in view.slots {
-			delete(kept.ranges)
-			delete(kept.casters)
-			delete(kept.moves)
-			delete(kept.moving)
-		}
-		delete(view.mover_slots)
-	}
-	delete(s.shadow_views)
-	delete(s.shadow_cull_boxes)
-	delete(s.shadow_cull_cells)
 	delete(s.overlays)
 	delete(s.reflective)
 	delete(s.materials)

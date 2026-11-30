@@ -45,7 +45,6 @@ SLOT_SURFACE        :: abi.SLOT_SURFACE
 SLOT_VIEWS          :: abi.SLOT_VIEWS
 SLOT_LAYERS         :: abi.SLOT_LAYERS
 SLOT_DISTANCE       :: abi.SLOT_DISTANCE
-SLOT_SHADOW_TABLE   :: abi.SLOT_SHADOW_TABLE
 SLOT_LIGHT_LISTS    :: abi.SLOT_LIGHT_LISTS
 SLOT_REST           :: abi.SLOT_REST
 SLOT_AERIAL         :: abi.SLOT_AERIAL
@@ -140,7 +139,6 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_REST, p.t.rest if p.t.rest != 0 else r.dummy_rest)
 	// Without an atmosphere no pass reads the aerial perspective: any volume stands for it.
 	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
-	rhi.cmd_bind_texture(cmd, SLOT_SHADOW_TABLE, p.t.shadow_raster.table if p.t.shadow_raster.table != 0 else r.dummy_uint)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHTS, or_dummy(r, s.light_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_TREE, or_dummy(r, s.light_tree_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_BLAS_NODES, or_dummy(r, s.blas_node_buffer))
@@ -205,7 +203,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.resolved_pixels, r.stats.resolve_helpers, r.stats.resolve_quads_again = stats.resolved[0], stats.resolved[1], stats.resolved[2]
 		r.stats.light_lists = stats.lists
 		r.stats.shadow = stats.views_shadow
-		r.stats.shadow_levels, r.stats.sun_levels = stats.shadow_levels, stats.sun_levels
+		r.stats.shadow_rows = stats.shadow_rows
 		r.probe.found = stats.probe
 	}
 	r.stats.timings, _, _ = rhi.frame_timings(r.device)
@@ -441,7 +439,7 @@ projected_box :: proc(box: mm.Aabb, projection: Mat4, eye: Vec3) -> Vec4 {
 @(private)
 bind_light_maps :: proc(p: ^Pass, maps: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_raster.atlas if maps else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, r.shadow_buffers.table if maps else r.dummy_buffer)
 }
 
@@ -608,10 +606,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
-    zone=render_zone_begin(r,"shadow movers")
-    if !frame.ui_only {shadow_movers_update(r)}
-    shadow_bound_update(r,slot,frame.refresh_hz)
-    base.profile_end(zone)
+    if !frame.ui_only {shadow_changes_give(r)}
     zone=render_zone_begin(r,"readbacks")
     textures_feedback_read(r,slot)
     extension_counters_begin(r,cmd,slot)
@@ -622,9 +617,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     extension_readbacks_take(r,slot)
     r.stats.counters=r.counters.counters[:r.counters.count]
     r.stats.ui_vertices_dropped,r.stats.debug_vertices_dropped=0,0
-    r.stats.shadow_movers=0
-    r.stats.shadow_marked=0
-    r.stats.shadow_stale,r.scene.shadow_stale_by=r.scene.shadow_stale_by,{}
     r.stats.ui_shapes_dropped,r.stats.ui_layers_dropped=0,0
     r.ui_shape_written,r.ui_shape_cache_count,r.ui_vertex_cache_count=0,0,0
     ui_written:=0
@@ -1150,13 +1142,13 @@ raster_margin :: proc "contextless" (subpixel_bits: u32) -> f32 {
 // What a round of the passes of raster_lists.slang reads and writes: the
 // state of its cull, the list of its clusters and what each keeps between
 // the passes. shadow: of a round of the maps of the shadows, its parameters,
-// which raster_vertices.comp places the vertices with for the pages of the
-// pool (shadow_cull.slang); nil for the view.
+// which raster_vertices.comp places the vertices with for the squares of the
+// atlas (shadow_cull.slang); nil for the view.
 @(private)
 Raster_Round_Lists :: struct {
 	state, visible, entries: rhi.Buffer,
 	shadow:                  ^Shadow_Params,
-	pages, maps:             rhi.Buffer, // of the maps: the buffer of the pages of the view and the words of the maps
+	maps:                    rhi.Buffer, // of the maps: the words of the lights and the maps
 }
 
 // A round of the passes of raster_lists.slang: it takes the clusters of the
@@ -1186,7 +1178,6 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 		params.vertex_capacity, params.triangle_capacity = s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles]
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Vertices_Shadow_Cost if cost != 0 else .Raster_Vertices_Shadow])
 		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, l.pages)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS7, l.maps)
 	} else {
 		Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, pad: [3]u32}
@@ -1557,7 +1548,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, pad1, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32, shadow: Shadow_Maps}
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, pad1, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1573,10 +1564,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
 	zone := render_zone_begin(r, "shadow maps")
-	params.shadow = shadow_maps_pass(p, &params, scale, grid)
+	mapped := shadow_atlas_pass(p)
 	base.profile_end(zone)
-	atlas := t.shadow_raster.atlas if params.shadow.on != 0 else r.dummy_texture
-	table := r.shadow_buffers.table if params.shadow.on != 0 else r.dummy_buffer
+	atlas := t.shadow_atlas.depth if mapped else r.dummy_texture
+	table := r.shadow_buffers.table if mapped else r.dummy_buffer
 	unlayered := rhi.Shader_Constants{} if p.layered else {DIRECT_MAPS_COMP_UNLAYERED}
 	#assert(DIRECT_MAPS_COMP_UNLAYERED == DIRECT_SAMPLES_COMP_UNLAYERED && DIRECT_MAPS_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	// The light of what the maps hold, while the view drew them: the samples
@@ -1617,7 +1608,6 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, table)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
 		rhi.cmd_dispatch(cmd, tiles_across.x, tiles_across.y)
-		if !sun_levels_pass(p, scale, points) {return false}
 	}
 	rhi.cmd_timestamp(cmd, "direct rays")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Rays)^)
@@ -1679,7 +1669,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	Spread :: struct {axis, scale, samples, even: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Spread])
 	for axis in u32(0) ..< 2 {
-		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if params.shadow.on != 0 else 0}
+		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if mapped else 0}
 		set_params(cmd, &spread)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

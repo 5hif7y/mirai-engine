@@ -123,7 +123,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
         float3 irradiance = sun_light(pixel.position) * cosine;
         if (luminance(irradiance) > 0.0) {
             // Where no point of its surface tells, its map does, as it tells the points.
-            float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, normal, frame.footprint.x + frame.footprint.y * pixel.distance, false, swayed) : sun;
+            float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, normal, false) : sun;
             irradiance *= (seen < 0.0 ? 1.0 : seen) * sun_contact;
             light += irradiance * shading_response(s, frame.sun_direction.xyz);
             known += luminance(irradiance);

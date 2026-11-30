@@ -1,6 +1,6 @@
 #include "native.slang"
 // shadow: of a round of the maps of the shadows, whose list holds the
-// clusters their cull hands each page (shadow_clusters.comp).
+// clusters their cull hands each map (shadow_clusters.comp).
 //! variant shadow MIRAI_RASTER_SHADOW=1
 // cost: counts by mesh and material too (cost.slang), in the frame of a
 // request alone, of the view and of the maps.
@@ -20,12 +20,12 @@
 // after it, and counts what it leaves out. What the view would hold in one
 // round, what its clusters write and what the last leaves out, is what the
 // lists grow to (Stats_Block.raster_need). Of the maps, a cluster is placed
-// as the maps draw it (at rest or as its pose has it, with its islands as
-// the cut of its map sees them) for one page of a map, and a triangle kept
-// where it covers a texel center of the part of the page the round draws,
-// both faces; the round is the last of its cull, and a cluster it leaves out
-// leaves its page to wait for the next frame (SHADOW_COST_OVER), and what
-// the round would hold is what the lists grow to (Stats_Block.shadow_need).
+// as its map draws it (at rest or as its pose and the vertex hook have it,
+// with its islands as the cut of its map sees them), and a triangle kept
+// where it covers a texel center of the square of its map, both faces; the
+// round is the last of its cull, a cluster it leaves out is counted, and
+// what the round would hold is what the lists grow to
+// (Stats_Block.shadow_need).
 #define MIRAI_BATCHES
 #include "gbuffer_vertex.slang"
 #include "visibility.slang"
@@ -35,8 +35,6 @@
 #include "cost.slang"
 #endif
 #ifdef MIRAI_RASTER_SHADOW
-#define SHADOW_PAGES_SLOT SLOT_PASS6
-#define SHADOW_PAGES_WRITTEN
 #include "shadow_cull.slang"
 [[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<uint4> shadow_data : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 #endif
@@ -108,12 +106,10 @@ void raster_need(uint vertices, uint triangles) {
 }
 
 // A cluster that found no room in a list: the next round takes it, or, with
-// none to follow, it is left out and what it lacked of each list is counted;
-// of the maps, its page waits.
-void cluster_left(uint e, uint vertices, uint triangles, uint pool) {
+// none to follow, it is left out and what it lacked of each list is counted.
+void cluster_left(uint e, uint vertices, uint triangles) {
 #ifdef MIRAI_RASTER_SHADOW
-    InterlockedAdd(stats[0].shadow[9], 1u);
-    if (pool < SHADOW_POOL_PAGES) InterlockedOr(shadow_pages[shadow_cost_word(pool)], SHADOW_COST_OVER);
+    InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
 #else
     if (params.last == 0u) {
         InterlockedMin(cull_state[CULL_RASTER_PENDING], e);
@@ -136,11 +132,10 @@ void cluster_left(uint e, uint vertices, uint triangles, uint pool) {
 // What the count of a request adds of a cluster as its round decides it: of
 // the view, the cluster and its triangles once it is drawn or left out for
 // good, and the triangles that show of one drawn; of the maps, the triangles
-// of one drawn into its page, or one left out.
+// of one drawn into its map.
 void raster_cost(Visible_Cluster entry, uint mesh, bool listed, uint shown, uint triangles) {
 #ifdef MIRAI_RASTER_SHADOW
     if (listed) cost_add(mesh, entry.material, COST_SHADOW_TRIANGLES, shown);
-    else cost_add(mesh, entry.material, COST_SHADOW_OVER, 1u);
 #else
     if (!listed && params.last == 0u) return;
     cost_add(mesh, entry.material, COST_CLUSTERS, 1u);
@@ -169,11 +164,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // what the cluster would write, which it counts.
     if (lane.x == 0u) {
         full = params.last == 0u && (cull_state[CULL_RASTER_VERTICES] >= params.vertex_capacity || cull_state[CULL_RASTER_TRIANGLES] >= params.triangle_capacity) ? 1u : 0u;
-        if (full != 0u) cluster_left(e, 0u, 0u, INVALID);
+        if (full != 0u) cluster_left(e, 0u, 0u);
 #if defined(MIRAI_HOOK_VERTEX) && defined(MIRAI_RASTER_SHADOW)
         // The maps leave the vertex hook of a batch out, but where they draw
-        // one that sways as it sways.
-        bool hooked = full == 0u && !rest && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0;
+        // one that sways as it sways (shadow_map_sways).
+        bool hooked = full == 0u && !rest && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
+            && shadow_map_sways(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), batch_swayed(batch_row(batch_of(entry.instance))));
         cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, frame.time.x) : float4(0.0);
 #endif
     }
@@ -186,15 +182,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // What mirrors its mesh, or a view that mirrors the world, turns its winding around.
     bool mirrored = instance_mirrored(inst) != view_mirrored();
 #ifdef MIRAI_RASTER_SHADOW
-    // Where the page lies in the pool and the part of it the round draws;
-    // a page with no place in the pool draws nothing.
-    Shadow_Page_Draw page;
-    if (!shadow_page_draw(shadow_data, entry.program & ~SHADOW_ENTRY_REST, page)) triangle_count = 0u;
-    // The tile of the page in the layer of what sways, its texels as many times fewer.
-    float scale = (entry.program & SHADOW_ENTRY_LAYER) != 0u ? float(1u << params.coarser) : 1.0;
-    float4 window = page.window / scale;
-    float2 resolution = float2(SHADOW_POOL, frame.sun_maps.z) / scale;
-    uint pool = page.pool;
+    // The square of its map in the atlas.
+    Shadow_Map map = shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP);
+    float4 window = shadow_atlas_window(map);
+    float2 resolution = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
     // The maps draw both faces of every triangle.
     bool two_sided = true;
     Gbuffer_Cluster k = (Gbuffer_Cluster)0;
@@ -207,7 +198,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #else
     float4 window = float4(0.0, 0.0, frame.resolution);
     float2 resolution = frame.resolution;
-    uint pool = INVALID;
     bool two_sided = (bin & RASTER_BIN_TWO_SIDED) != 0u;
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
 #ifdef MIRAI_HOOK_VERTEX
@@ -223,7 +213,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         worlds[turn] = gbuffer_local_place(inst, mesh, c, b, k, local).world;
 #ifdef MIRAI_RASTER_SHADOW
         float4 inside;
-        clips[local] = shadow_page_clip(page, worlds[turn], inside);
+        clips[local] = shadow_atlas_clip(map, worlds[turn], inside);
 #else
         clips[local] = view_clip(worlds[turn]);
 #endif
@@ -266,8 +256,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
             if (listed || params.last != 0u) raster_need(vertices, triangles);
             if (listed) {
 #ifdef MIRAI_RASTER_SHADOW
-                InterlockedAdd(stats[0].shadow[13], vertices);
-                InterlockedAdd(stats[0].shadow[14], triangles);
+                InterlockedAdd(stats[0].shadow[SHADOW_STATS_VERTICES], vertices);
+                InterlockedAdd(stats[0].shadow[SHADOW_STATS_RASTER_TRIANGLES], triangles);
 #else
                 InterlockedAdd(stats[0].raster[0], vertices);
                 InterlockedAdd(stats[0].raster[1], triangles);
@@ -278,7 +268,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
                     InterlockedAdd(depth_buckets[raster_depth_word(bin & RASTER_BIN_TWO_SIDED, bucket)], triangles);
                 }
             } else {
-                cluster_left(e, room ? 0u : vertices, room_triangles ? 0u : triangles, pool);
+                cluster_left(e, room ? 0u : vertices, room_triangles ? 0u : triangles);
             }
         }
 #ifdef MIRAI_COST
@@ -287,8 +277,15 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // Once: a cluster left to the next round is tested again there.
         uint kind = draw_kind(inst);
 #ifdef MIRAI_RASTER_SHADOW
-        if (listed && triangles != 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_RASTERED + kind], triangles);
-        if (listed && small_count != 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_SMALL + kind], small_count);
+        uint row = shadow_stat_row(entry.program & SHADOW_ENTRY_MAP) * SHADOW_ROW_WORDS;
+        if (listed && triangles != 0u) {
+            InterlockedAdd(stats[0].shadow[SHADOW_STATS_RASTERED + kind], triangles);
+            InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_RASTERED + kind], triangles);
+        }
+        if (listed && small_count != 0u) {
+            InterlockedAdd(stats[0].shadow[SHADOW_STATS_SMALL + kind], small_count);
+            InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_SMALL + kind], small_count);
+        }
 #else
         if (listed && triangles != 0u) InterlockedAdd(stats[0].rastered[kind], triangles);
         if (listed && small_count != 0u) InterlockedAdd(stats[0].small[kind], small_count);

@@ -160,16 +160,10 @@ are kept here and, where the license asks for it, in the header of the file.
   <https://github.com/facebook/zstd>. MDC2's Huffman entropy coder and its supporting bitstreams,
   histogram and FSE weight coding in `std/compressor/data` derive from the upstream Huffman and
   entropy libraries. See `std/compressor/data/LICENSE-zstd.txt`. Game.
-- **Frogfood** (MIT; © 2023 Jake Ryan), <https://github.com/JuanDiegoMontoya/Frogfood>. The
-  level of the sun a point takes by the width of its footprint, in `sun_pick` of
-  `shaders/include/shadow_maps.slang`, altered. Game.
 - **Bevy** (MIT or Apache-2.0; © the Bevy contributors), <https://github.com/bevyengine/bevy>.
-  The band over which a level of the sun or a mip of a light blends into the next, in
+  The band over which a level of the sun blends into the next, in
   `shaders/include/shadow_maps.slang` and `shaders/direct_maps.comp.slang`, and the auto-exposure
   speed and transition defaults of `shaders/exposure_adapt.comp.slang`, altered. Game.
-- **The Forge** (Apache-2.0; © 2017 - 2025 The Forge Interactive Inc.),
-  <https://github.com/ConfettiFX/The-Forge>. The order in which pages of the shadow pool are taken
-  back, those unread the longest first, in `shaders/shadow_pages.comp.slang`, altered. Game.
 - **Filament** (Apache-2.0; © Google LLC), <https://github.com/google/filament>. Multi-scattering
   energy compensation and anisotropic bent reflection references in `shaders/include/brdf.slang`,
   altered. Game.

@@ -194,7 +194,6 @@ pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
 pass_surface_read :: gpu.pass_surface_read
 pass_shadow_data :: gpu.pass_shadow_data
-pass_shadow_marks :: gpu.pass_shadow_marks
 pass_image_bind :: gpu.pass_image_bind
 pass_image_write :: gpu.pass_image_write
 pass_texture :: gpu.pass_texture

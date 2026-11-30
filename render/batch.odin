@@ -58,12 +58,11 @@ Batch_Desc :: struct {
 	cull_distance:  f32,  // metres from the eye where they are gone; 0: never
 	vertex:         Vec4, // the four numbers the vertex hook of the shaders reads of it (wind)
 	reach:          f32,  // metres the vertex hook moves a point of an instance at most: the boxes the views cull its instances by grow by it
-	// Metres in the space of its mesh the vertex hook, or its deformable,
-	// moves a point of an instance at most from where it is at rest: the
-	// shadow maps whose texel there is narrower, near the eye
-	// (SHADOW_SWAY_REACH), draw it as it sways, the others at rest. A batch
-	// of the hook sways while its wind blows (batches_wind), and every ray
-	// meets it at rest. 0: it casts at rest; of a deformable, it moves anywhere.
+	// Metres in the space of its mesh the vertex hook moves a point of an
+	// instance at most from where it is at rest: the levels of the sun whose
+	// texel is narrower than it sways now draw it as it sways while its wind
+	// blows (batches_wind), the tiles of the lights at rest, and every ray
+	// meets it at rest. 0: it casts at rest.
 	sway:           f32,
 	wind:           u32,  // of one of the hook that sways, the wind it sways in
 	object_id:      u64,  // what its instances give as object id
@@ -175,9 +174,6 @@ Batch_Record :: struct {
 	listed:                 [Batch_List]u32, // its entry in each list of Batch_State, plus one; 0: none
 	queued:                 bool, // in Batch_State.queue
 	filled:                 bool, // the GPU fills it (batch_reserve): count is its room, and the word before words its count
-	// Of one that casts shadows and sways, or whose deformable moves: it
-	// moves in the maps (batch_moving), as of the last frame that drew them.
-	shadow_moving:          bool,
 }
 
 // The batches of the renderer and the tables of those drawn: the next frame
@@ -209,7 +205,6 @@ Batch_State :: struct {
 	tables:          u64,                        // counts the changes of the tables of the batches drawn
 	changed:         bool,                       // a batch left the tables since they were built
 	winds:           [dynamic]f32,               // by wind, the share of their sway the batches that sway in it take now (batches_wind)
-	winds_changed:   bool,                       // a share went from 0 or to 0 since the last frame that drew the maps
 	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): the resolve leaves where its pixels rest
 	hooks:           int,                        // the batches drawn that give them
 	counts:          [dynamic]u32,               // the words of the counts of the batches drawn the GPU fills, which each view zeroes
@@ -301,10 +296,7 @@ batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
 	offset := batch_offset(r, record)
 	scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))
 	sway := record.desc.sway * record.scale
-	if .Casts_Shadow in record.desc.flags {
-		r.scene.shadow_stale_by[.Batches] += 1
-		occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway)
-	}
+	if .Casts_Shadow in record.desc.flags {occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway)}
 }
 
 // Where the anchor of a batch is from the origin: what takes its instances,
@@ -593,16 +585,13 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 
 // Says how much of their sway the batches that sway in `wind` take now
 // (Batch_Desc.sway): 0, still, to 1, the most; the vertex hook sways them as
-// the wind is, and this says to the maps whether they move and how far. A
-// frame that drew the maps does not look at the batches again while each
-// share stays above 0 or at 0. Grows the winds known: a load transaction for
-// a wind not given before.
+// the wind is, and this says to the levels of the sun how far they sway now.
+// Grows the winds known: a load transaction for a wind not given before.
 batches_wind :: proc(r: ^Renderer, wind: u32, share: f32) -> bool {
 	b := &r.scene.batch
 	if !(share >= 0) || !(share <= 1) || wind >= BATCH_INDICES_MAX {return false}
 	if int(wind) >= len(b.winds) && resize(&b.winds, int(wind) + 1) != nil {return false}
 	if b.winds[wind] == share {return true}
-	if (b.winds[wind] > 0) != (share > 0) {b.winds_changed = true}
 	b.winds[wind] = share
 	swayed := false
 	for index, k in b.drawn {
@@ -623,12 +612,6 @@ batches_wind :: proc(r: ^Renderer, wind: u32, share: f32) -> bool {
 batch_swayed :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record) -> f32 {
 	if !(record.desc.sway > 0) || int(record.desc.wind) >= len(b.winds) {return 0}
 	return record.desc.sway * record.scale * b.winds[record.desc.wind]
-}
-
-// Whether a batch sways in the maps now: it says how far, and its wind blows.
-@(private)
-batch_swaying :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record) -> bool {
-	return record.desc.sway > 0 && int(record.desc.wind) < len(b.winds) && b.winds[record.desc.wind] > 0
 }
 
 // Takes a batch out of the renderer: its instances leave the pool and the
@@ -816,7 +799,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 			{bits(record.order), desc.fade_distance, desc.cull_distance, desc.sway},
 			{0, 0, 0, bits(classes)},
 		},
-		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), 0}},
+		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
 		prev_world = batch_basis_rows(desc),
 		// Rays meet the instances of a batch in the cut its mesh always has.
 		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},

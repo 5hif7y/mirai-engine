@@ -25,6 +25,7 @@ struct Fog_Params {
     float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none); w m of the patches of its second reading (0 none)
     float4 pattern_varied; // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
     float4 pattern_look;   // x strength, y the one layer it reads at every depth (-1: by depth), zw its fade
+    float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w across its local texture
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -49,7 +50,8 @@ struct Fog_Volume {
     float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
     float4 shade;  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (FOG_CARVE_SURFACE)
-    float4 start;  // x metres from the eye where its medium begins
+    float4 start;  // x metres from the eye where its medium begins; y of the light of the sky, the share its surface lets in (1 without one)
+    float4 light;  // of the sun this frame: xyz toward it at a point inside, bent by the surface over it; w the share that surface lets in (1 without one)
     int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1
 };

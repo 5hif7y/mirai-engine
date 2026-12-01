@@ -1,6 +1,7 @@
 package fog
 
 import "core:math"
+import "core:math/linalg"
 import "core:testing"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
@@ -53,7 +54,7 @@ a_fog_gives_the_shaders_where_it_begins_from_the_eye :: proc(t:^testing.T) {
         fog:=FOG_VOLUME_DEFAULT
         fog.start_distance=c.start
         volume_gpu(&state,fog,volume.box({10,5,10}),pose,nil)
-        testing.expectf(t,state.volumes[0].start==[4]f32{c.expected,0,0,0},"a start of %v: %v",c.start,state.volumes[0].start)
+        testing.expectf(t,state.volumes[0].start==[4]f32{c.expected,1,0,0},"a start of %v: %v",c.start,state.volumes[0].start)
     }
     testing.expect_value(t,FOG_VOLUME_DEFAULT.start_distance,f32(0))
 }
@@ -110,6 +111,30 @@ fog_media_under_a_surface_keep_their_colours_and_their_surface :: proc(t:^testin
     testing.expect_value(t,clear.volumes[0].shade,[4]f32{})
 }
 
+// What the sun and the sky let into a medium under a surface is computed once a frame for the shaders: the sun
+// bent by Snell's law and let in as 1 - R of Fresnel, all of it when the surface reflects none, the sky as the
+// hemispherical transmittance unless it is let in whole; without a surface the sun as it is.
+@(test)
+fog_media_take_the_sun_and_the_sky_through_their_surface_once_a_frame :: proc(t:^testing.T) {
+    state:Fog_Gpu
+    box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true,top_ior=1.333,surface=0}))
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true,top_ior=1.333,surface=0,sun_unreflected=true,sky_unreflected=true}))
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true}))
+    sun:=linalg.normalize([3]f32{0.6,0.5,0})
+    state.sun=sun
+    v:=volumes_relative(&state,{})
+    testing.expectf(t,abs(v[0].start.y-0.9333)<3e-4,"the sky through water: %v",v[0].start.y)
+    testing.expect_value(t,v[1].start.y,f32(1))
+    testing.expect_value(t,v[2].start.y,f32(1))
+    testing.expectf(t,abs(v[0].light.w-(1-mm.fresnel_dielectric(sun.y,1.333)))<1e-6,"the sun through water: %v",v[0].light.w)
+    testing.expect_value(t,v[1].light.w,f32(1))
+    // Snell: sin of the bent sun from the vertical is that of the sun over 1.333, and it stays in its plane.
+    bent:=v[0].light.xyz
+    testing.expectf(t,abs(linalg.length(bent.xz)-linalg.length(sun.xz)/1.333)<1e-5 && bent.y>sun.y && bent.z==0,"bent: %v",bent)
+    testing.expect_value(t,v[2].light,[4]f32{sun.x,sun.y,sun.z,1})
+}
+
 // A layer of the wisps is where the world and the time put it, whatever the
 // origin the renderer draws from: a place far from the centre of the world
 // falls on the same point of the noise from two origins, and the layer moves
@@ -146,7 +171,7 @@ fog_wisps_stay_in_the_world_whatever_the_origin :: proc(t:^testing.T) {
 a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t:^testing.T) {
     p:=Sun_Pattern{texture={width=256,height=256,layers=5},depths={1.5,3,6,12,24},side=8,surface=2,ior=1.333,strength=0.7,patches=280}
     for origin in ([][3]f32{{0,0,0},{-17408,0,9216},{1024,512,-3072}}) {
-        at,_,_,varied,look:=pattern_params(p,origin)
+        at,_,_,varied,look,_:=pattern_params(p,origin,{0,1,0})
         world:=[2]f64{f64(origin.x),f64(origin.z)}/8*256
         for axis in 0..<2 {
             plain:=world[axis]-f64(at[1+axis])
@@ -160,7 +185,7 @@ a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t:^testing.T) {
     }
     p.patches=0
     p.one_layer,p.layer,p.fade=true,2,{0.5,12}
-    _,_,_,varied,look:=pattern_params(p,{1024,0,0})
+    _,_,_,varied,look,_:=pattern_params(p,{1024,0,0},{0,1,0})
     testing.expect_value(t,varied,[4]f32{})
     testing.expect_value(t,look,[4]f32{0.7,2,0.5,12})
 }

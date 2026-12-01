@@ -21,10 +21,11 @@
 // point of the cell (dynamic_lights_lighting): each an entry of
 // LIGHT_ENTRY_DYNAMIC and the light, which a point takes whole.
 //
-// A list keeps as many nodes of each walk as the walk visits at most
-// (LIGHT_WALK_MAX): where the bounds of a cell are those of a point, what a
-// walk gives the point fits its list. A cell with more to list has none: its
-// count is LIGHT_LIST_WALK, and each of its points walks the tree.
+// A list keeps up to LIGHT_LIST_ROUGH nodes of the estimate and
+// LIGHT_LIST_FINE of the light, and only while each cell walk visits at most
+// LIGHT_WALK_MAX nodes (a tree with 64 leaves visits 127), so no cell lists a
+// walk that would cut short at a point of it. A cell past either limit has no
+// list: its count is LIGHT_LIST_WALK, and each of its points walks the tree.
 #ifndef MIRAI_LIGHT_LISTS_SLANG
 #define MIRAI_LIGHT_LISTS_SLANG
 #include "lighting.slang"

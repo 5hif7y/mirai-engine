@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -1394,7 +1395,7 @@ gi_dump :: proc(name: string, image: []f32, width, height: int, scale: f32) {
 		pixels[i] = u8(clamp(math.pow(x / (1 + x), 1 / 2.2) * 255, 0, 255))
 	}
 	path := strings.clone_to_cstring(fmt.tprintf("%s/%s.png", folder, name), context.temp_allocator)
-	stbi.write_png(path, i32(width), i32(height), 1, raw_data(pixels), i32(width))
+	stbi.write_png(path, i32(width), i32(height), 1, raw_data(pixels), c.ptrdiff_t(width))
 }
 
 @(private = "file")
@@ -1410,7 +1411,7 @@ gi_dump_rgb :: proc(name: string, image: []Vec3, width, height: int, scale: f32)
 		}
 	}
 	path := strings.clone_to_cstring(fmt.tprintf("%s/%s.png", folder, name), context.temp_allocator)
-	stbi.write_png(path, i32(width), i32(height), 3, raw_data(pixels), i32(width * 3))
+	stbi.write_png(path, i32(width), i32(height), 3, raw_data(pixels), c.ptrdiff_t(width * 3))
 }
 
 // What a case measures of the indirect light and of the image.

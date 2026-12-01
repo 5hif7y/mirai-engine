@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -81,7 +82,7 @@ area_dump :: proc(f: ^Area_Fixture, values: []Vec3, name: string) {
 		for channel in 0 ..< 3 {pixels[i * 3 + channel] = u8(clamp(math.pow(value[channel] / (1 + value[channel]), 1 / 2.2) * 255, 0, 255))}
 	}
 	path := strings.clone_to_cstring(fmt.tprintf("%s/%s.png", folder, name), context.temp_allocator)
-	stbi.write_png(path, i32(width), i32(height), 3, raw_data(pixels), i32(width * 3))
+	stbi.write_png(path, i32(width), i32(height), 3, raw_data(pixels), c.ptrdiff_t(width * 3))
 }
 
 // The pixels of a grid over the view where the reference is lit, at least

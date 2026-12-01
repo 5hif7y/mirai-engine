@@ -149,12 +149,14 @@ static uint walk_under[LIGHT_TREE_DEPTH];
 // Lists what the walk of the estimate, or with `fine` that of the light,
 // visits for the points of the cell: a group before what lies under it, its
 // first child and what lies under that before its second. False when they
-// are more than `room`.
+// are more than `room` or the walk would visit more than LIGHT_WALK_MAX
+// nodes, so no cell lists a walk that would cut short at a point of it.
 bool cell_walk(bool fine, float total, uint room) {
     walk_count = 0u;
     uint depth = 0u;
     uint at = frame.shadowless_lights;
     uint under = 0u;
+    uint visits = 1u;
     [loop]
     while (true) {
         Light_Node node = light_nodes[at];
@@ -168,6 +170,8 @@ bool cell_walk(bool fine, float total, uint room) {
                 walk_count++;
             }
             if (group != GROUP_STANDS) {
+                if (visits + 2u > LIGHT_WALK_MAX) return false;
+                visits += 2u;
                 if (group == GROUP_MAY_OPEN) under++;
                 if (under >= LIGHT_LIST_DEPTH || depth >= LIGHT_TREE_DEPTH) return false;
                 walk_pending[depth] = node.child;

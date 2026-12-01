@@ -161,12 +161,43 @@ void fog_volume_segment(Fog_Volume v, float3 a, float3 b, out float start, out f
         end = min(-half_b + root, 1.0);
         return;
     }
+    if (g.kind.x == 3u) {
+        // Everything under the plane: the part of the segment where its local y is not above 0.
+        if (abs(d.y) <= 1e-20) {
+            if (o.y > 0.0) {
+                start = 1.0;
+                end = 0.0;
+            }
+            return;
+        }
+        float t = -o.y / d.y;
+        if (d.y > 0.0) end = min(t, 1.0);
+        else start = max(t, 0.0);
+        return;
+    }
     float3 inverse = 1.0 / select(abs(d) > 1e-20, d, float3(1e-20));
     float3 t0 = (-g.shape.xyz - o) * inverse;
     float3 t1 = (g.shape.xyz - o) * inverse;
     float3 low = min(t0, t1), high = max(t0, t1);
     start = max(max(low.x, low.y), max(low.z, 0.0));
     end = min(min(high.x, high.y), min(high.z, 1.0));
+}
+
+// How many places of a segment its mean weight in a volume is taken at.
+#define FOG_SEGMENT_POINTS 4u
+
+// The mean weight of a volume over the share of a segment from a to b in it,
+// from start to end: its blend thins it towards its border. 1 for a volume
+// without a blend.
+float fog_segment_weight(Fog_Volume v, float3 a, float3 b, float start, float end) {
+    if (!(v.volume.shape.w > 0.0) || v.volume.kind.x == 0u) return 1.0;
+    Fog_Outlines outlines;
+    float w = 0.0;
+    for (uint k = 0u; k < FOG_SEGMENT_POINTS; k++) {
+        float at = lerp(start, end, (float(k) + 0.5) / float(FOG_SEGMENT_POINTS));
+        w += volume_weight(v.volume, lerp(a, b, at), outlines);
+    }
+    return w / float(FOG_SEGMENT_POINTS);
 }
 
 // The share of a cell around a point, `footprint` metres along the view,
@@ -220,6 +251,7 @@ float fog_volume_exit(Fog_Volume v, float3 position, float3 direction) {
         float b = dot(o, d);
         return max(-b + sqrt(max(b * b - dot(o, o) + g.shape.x * g.shape.x, 0.0)), 0.0);
     }
+    if (g.kind.x == 3u) return d.y > 1e-12 ? max(-o.y / d.y, 0.0) : FOG_ENDLESS;
     float3 t = (sign(d) * g.shape.xyz - o) / max(abs(d), 1e-12) * sign(d);
     float3 far = select(abs(d) > 1e-12, t, float3(1e30));
     return max(min(far.x, min(far.y, far.z)), 0.0);

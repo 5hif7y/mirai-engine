@@ -196,7 +196,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
   the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
   `profile.summary` `allocating_frames` counts the frames that allocated.
-- CLI benchmarks:
+- CLI benchmarks (`bench compare` and `bench flight` set `MIRAI_NO_MACHINE_SETTINGS=1` for the
+  editors they open unless it is set already, `0` to read the machine's file):
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
     x,y,z,tx,ty,tz]`: any project folder, inside the engine or not. Each engine measures its own
     copy, `<checkout>/.mirai/bench/<name>-<hash>`, kept between runs and brought up to date with
@@ -464,8 +465,9 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
   `id`), `records.set`/`add`/`remove`/`move` (dotted paths patch leaf fields; `core.Record` accepts
   `{table,row}`, `row`, or `table/row`; `core.Text` takes `{key}` with `texts.set`/`texts.missing`),
   and RFC 4180 CSV `records.import`/`export`.
-- Every asset edit flushes to disk at step end: experiment on `mirai session start --copy` or
-  `asset.move {copy:true}` ([AGENTS.md](../../../../AGENTS.md#verification)).
+- Every asset edit flushes to disk at step end: use Kai by default (`mirai session start --sandbox`
+  or `mirai kai sandbox`, never publishing unless asked;
+  [AGENTS.md](../../../../AGENTS.md#verification)).
 
 ## Graphics and settings
 

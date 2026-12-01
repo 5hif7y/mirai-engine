@@ -7,7 +7,8 @@
 // it in its slice (fog_tent).
 // Past the grid the same volumes go on along the ray of the column in
 // fog.far slices, the last without end, each in closed form: what the mean
-// density of each volume stops between where the slice enters and leaves it,
+// density of each volume, thinned by its blend, stops between where the slice
+// enters and leaves it,
 // and what it scatters of the sun, by what of it reaches the slice through
 // the scene (fog_light.comp, by the same tent), and of the light around where
 // the grid ends, with its phase. The light of the end of the grid and that of
@@ -62,7 +63,8 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
         fog_volume_segment(v, a, b, start, end);
         fog_start_segment(v, a, b, start);
         if (!(end > start)) continue;
-        float stopped = fog_optical_depth(v, lerp(a.y, b.y, start), lerp(a.y, b.y, end), (end - start) * length);
+        float weight = fog_segment_weight(v, a, b, start, end);
+        float stopped = weight * fog_optical_depth(v, lerp(a.y, b.y, start), lerp(a.y, b.y, end), (end - start) * length);
         float3 light = sun * media_phase(cosine, v.params.y);
         if (!fog_carve(v, FOG_CARVE_SUN_ONLY)) light += ambient;
         // What it sends for each of what it stops: the share it scatters of its light, and its glow.
@@ -80,8 +82,9 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
             depth += stopped;
             sent += by;
         } else {
-            depth = depth * (1.0 - (end - start)) + stopped;
-            sent = sent * (1.0 - (end - start)) + by;
+            float share = (end - start) * weight;
+            depth = depth * (1.0 - share) + stopped;
+            sent = sent * (1.0 - share) + by;
         }
     }
     return float4(sent, depth);

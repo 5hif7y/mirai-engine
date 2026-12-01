@@ -12,7 +12,7 @@ import "core:os"
 remove_all :: proc(path:string) -> os.Error {
     if path=="" {return nil}
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    info,error:=os.lstat(path,context.temp_allocator)
+    info,error:=lstat(path,context.temp_allocator)
     if error==.Not_Exist {return nil}
     if error!=nil {return error}
     if info.type==.Directory {

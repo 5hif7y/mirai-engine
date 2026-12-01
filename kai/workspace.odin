@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:store"
 
@@ -610,7 +611,7 @@ touched_scan :: proc(w:^Workspace,out:^[dynamic]Found,report:^Snapshot_Report) -
     }
     for t,k in w.touched {
         if slice.contains(w.touched[:k],t) || !own_path(w,t) || !path_valid(t) {continue}
-        info,e:=os.lstat(path_join(w.root,t),context.temp_allocator)
+        info,e:=base.lstat(path_join(w.root,t),context.temp_allocator)
         if e!=nil {continue}
         #partial switch info.type {
         case .Directory:
@@ -775,7 +776,7 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     row,known:=stat_find(sibling,relative)
     if !known || row.address!=address || row.flags&STAT_RACY!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
     path:=strings.concatenate({w.options.sibling,"/",relative},context.temp_allocator)
-    info,e:=os.lstat(path,context.temp_allocator)
+    info,e:=base.lstat(path,context.temp_allocator)
     if e!=nil || info.type!=.Regular || u64(max(info.size,0))!=row.size || time.to_unix_nanoseconds(info.modification_time)!=row.mtime_ns || file_inode(info)!=row.inode {return false}
     return file_clone(path,temp)==.None
 }
@@ -885,7 +886,7 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
 checkout_safe :: proc(w:^Workspace,relative:string) -> (found:os.File_Type,here:bool,error:Error) {
     for i in 0..=len(relative) {
         if i<len(relative) && relative[i]!='/' {continue}
-        info,e:=os.lstat(path_join(w.root,relative[:i]),context.temp_allocator)
+        info,e:=base.lstat(path_join(w.root,relative[:i]),context.temp_allocator)
         if e!=nil {return}
         if i==len(relative) {return info.type,true,.None}
         if info.type==.Symlink {return {},false,.Unsupported}

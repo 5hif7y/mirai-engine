@@ -269,7 +269,10 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
     }
     file,code:=session_open(root,opened,options.mode,options.no_build,options.timeout,options.editor_args,options.size)
     if code!=0 {
-        if options.copy {session_copy_remove(opened,"session start")}
+        if options.copy {
+            workspace.lock_release(&copy_lock)
+            session_copy_remove(opened,"session start")
+        }
         if options.sandbox {_=session_sandbox_leave(folder,"session start")}
         return code
     }
@@ -581,7 +584,7 @@ session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock
 // against its own engine stays. A file is a clone of the project's where the
 // volume shares blocks (session_file_clone), else a copy. With
 // read_only_assets the assets folder of the copy is a link to the project's
-// (session_folder_link), which session_copy_remove deletes alone, and
+// (base.folder_link), which session_copy_remove deletes alone, and
 // otherwise a folder of its own, whichever of both it was before. folder is
 // only read; problem says what failed.
 session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:string) {
@@ -589,12 +592,12 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
     assets:=project.FOLDER_NAMES[.Assets]
     shared:=project.path(copy,assets,allocator=context.temp_allocator)
-    if there,error:=os.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
+    if there,error:=base.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
         // base.remove_all deletes a link without what it points to.
         if error=base.remove_all(shared);error!=nil {return fmt.tprintf("could not delete %s (%v)",shared,error)}
     }
     if source:=project.path_absolute(project.path(folder,assets,allocator=context.temp_allocator));read_only_assets && os.is_dir(source) {
-        if error:=session_folder_link(source,shared);error!=nil {return fmt.tprintf("could not link %s to %s (%v)",shared,source,error)}
+        if error:=base.folder_link(source,shared);error!=nil {return fmt.tprintf("could not link %s to %s (%v)",shared,source,error)}
     }
     // Each relative path of from it takes, with its info; problem says what failed.
     walk :: proc(from:string,fresh,read_only_assets:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {

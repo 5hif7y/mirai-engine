@@ -66,6 +66,8 @@ cmd_play_audit :: proc(root:string,args:[]string) -> int {
     defer workspace.lock_release(&copy_lock)
     defer if owned {
         session_close(opened,file,true,"play audit")
+        // Windows deletes no file a process holds open, its lock among them.
+        workspace.lock_release(&copy_lock)
         if options.copy {session_copy_remove(opened,"play audit")}
     }
     if options.copy {
@@ -76,6 +78,7 @@ cmd_play_audit :: proc(root:string,args:[]string) -> int {
         given:=[2]string{"--store",store_root}
         code:int
         if file,code=session_open(root,opened,mode,false,180,given[:] if store_root!="" else nil);code!=0 {
+            workspace.lock_release(&copy_lock)
             session_copy_remove(opened,"play audit")
             return 2
         }

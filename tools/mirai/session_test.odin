@@ -238,7 +238,9 @@ a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc
         defer os.walker_destroy(&walker)
         for info in os.walker_walk(&walker) {
             data,_:=os.read_entire_file(info.fullpath,context.temp_allocator)
-            fmt.sbprintfln(&b,"%s %v %d %v %s",info.fullpath,info.type,info.size,info.modification_time,string(data))
+            // The time of a folder as its parent lists it lags behind its own on NTFS.
+            changed:=info.modification_time if info.type!=.Directory else {}
+            fmt.sbprintfln(&b,"%s %v %d %v %s",info.fullpath,info.type,info.size,changed,string(data))
         }
         return strings.to_string(b)
     }
@@ -257,7 +259,7 @@ a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc
         copy,lock,problem:=session_copy(folder,read_only_assets=true)
         if !testing.expect_value(t,problem,"") {return}
         workspace.lock_release(&lock)
-        shared,_:=os.lstat(project.path(copy,"assets"),context.temp_allocator)
+        shared,_:=base.lstat(project.path(copy,"assets"),context.temp_allocator)
         testing.expect_value(t,shared.type,os.File_Type.Symlink)
         for file in files {
             data,_:=os.read_entire_file(project.path(copy,file),context.temp_allocator)

@@ -94,14 +94,14 @@ scratch_held :: proc(path:string,folder:bool) -> bool {
 // be read did.
 @(private="file")
 scratch_changed_since :: proc(path:string,since:time.Time) -> bool {
-    info,error:=os.lstat(path,context.temp_allocator)
+    info,error:=base.lstat(path,context.temp_allocator)
     if error!=nil || time.diff(since,info.modification_time)>=0 {return true}
     if info.type!=.Directory {return false}
-    walker:=os.walker_create(path)
-    defer os.walker_destroy(&walker)
-    for inner in os.walker_walk(&walker) {
-        if time.diff(since,inner.modification_time)>=0 {return true}
+    // A whole listing per folder: a walker left midway keeps its folder open (odin-lang/Odin#8112).
+    entries,list_error:=os.read_all_directory_by_path(path,context.temp_allocator)
+    if list_error!=nil {return true}
+    for entry in entries {
+        if scratch_changed_since(entry.fullpath,since) {return true}
     }
-    _,walk_error:=os.walker_error(&walker)
-    return walk_error!=nil
+    return false
 }

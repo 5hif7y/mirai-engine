@@ -79,7 +79,7 @@ a_checkout_writes_nothing_outside_its_root_or_into_kai :: proc(t:^testing.T) {
     // A file where the link was: the link goes, what it points at stays.
     over:=tree(t,&s,file(t,&s,"a.txt","alpha"),file(t,&s,"leaf","a file now"))
     testing.expect_value(t,checkout(&w,over),Error.None)
-    info,le:=os.lstat(leaf,context.temp_allocator)
+    info,le:=base.lstat(leaf,context.temp_allocator)
     testing.expect(t,le==nil && info.type==.Regular,"the link is replaced by the file")
     kept,_=os.read_entire_file(keep,context.temp_allocator)
     testing.expect_value(t,string(kept),"mine")

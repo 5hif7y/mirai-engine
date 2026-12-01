@@ -659,7 +659,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     // No stamp says what the stage, the declarations and the programs there were written from.
     if desc.force || !plan.stamped {
-        for folder in ([3]string{paths.stage,paths.decl,project.path(paths.folder,"programs",allocator=context.temp_allocator)}) {_=base.remove_all(folder)}
+        for folder in ([3]string{paths.stage,paths.decl,project.path(paths.folder,"programs",allocator=context.temp_allocator)}) {_=os.remove_all(folder)}
         _=os.remove(paths.declared)
     }
     if os.make_directory_all(paths.folder)!=nil && !os.is_dir(paths.folder) {
@@ -766,7 +766,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
 
     linking,link_error:=os.make_directory_temp(paths.folder,".link-*",context.temp_allocator)
     if link_error!=nil {return engine_fail(.Write_Failed,paths.folder,"")}
-    defer base.remove_all(linking)
+    defer os.remove_all(linking)
     tasks:=make([dynamic]Engine_Task,context.temp_allocator)
     for library,which in libraries {
         output,_:=engine_library_files(paths,library,context.temp_allocator)
@@ -957,7 +957,7 @@ engine_publish :: proc(task:^Engine_Task) -> bool {
         return publish_with_pdb(staged,task.output,binary_pdb(staged,program),binary_pdb(task.output,program))
     } else when ODIN_OS==.Darwin {
         from,to:=fmt.tprintf("%s.dSYM",staged),fmt.tprintf("%s.dSYM",task.output)
-        if os.is_dir(from) && (base.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
+        if os.is_dir(from) && (os.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
     }
     return publish(staged,task.output)
 }
@@ -1013,7 +1013,7 @@ engine_cache_store :: proc(entry:string,paths:Engine_Paths,library:Engine_Librar
     if !fresh {return}
     binary,_:=engine_library_files(paths,library,context.temp_allocator)
     if !cache_binary_copy(project.path(staging,os.base(binary),allocator=context.temp_allocator),binary) {
-        _=base.remove_all(staging)
+        _=os.remove_all(staging)
         return
     }
     cache_entry_commit(entry,staging)
@@ -1042,7 +1042,7 @@ cache_entry_used :: proc(entry:string) {
 cache_entry_begin :: proc(entry:string) -> (staging:string,fresh:bool) {
     if cache_entry_complete(entry) {return "",false}
     staging=fmt.tprintf("%s.part-%d",entry,os.get_pid())
-    _=base.remove_all(staging)
+    _=os.remove_all(staging)
     if base.make_directory_all(staging)!=nil {return "",false}
     return staging,true
 }
@@ -1054,7 +1054,7 @@ cache_entry_begin :: proc(entry:string) -> (staging:string,fresh:bool) {
 @(private)
 cache_entry_commit :: proc(entry,staging:string,keep:=0) {
     if os.write_entire_file(project.path(staging,CACHE_COMPLETE,allocator=context.temp_allocator),"")!=nil || os.rename(staging,entry)!=nil {
-        _=base.remove_all(staging)
+        _=os.remove_all(staging)
         return
     }
     if keep>0 {cache_trim(entry[:strings.last_index_byte(entry,'/')],keep)}

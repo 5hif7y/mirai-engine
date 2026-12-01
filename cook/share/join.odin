@@ -474,7 +474,7 @@ link_on :: proc(folder,relative:string) -> string {
     for at in 1..=len(relative) {
         if at<len(relative) && relative[at]!='/' {continue}
         path:=project.path(folder,relative[:at],allocator=context.temp_allocator)
-        info,error:=base.lstat(path,context.temp_allocator)
+        info,error:=os.lstat(path,context.temp_allocator)
         // What does not exist holds nothing below it.
         if error!=nil {return ""}
         if info.type==.Symlink {return path}

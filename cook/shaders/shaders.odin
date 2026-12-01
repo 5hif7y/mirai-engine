@@ -25,7 +25,6 @@ import "core:time"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import "mirai:rhi"
-import "mirai:std/base"
 import job_system "mirai:std/jobs"
 import "mirai:render/abi"
 import "mirai:std/serial"
@@ -597,7 +596,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     temporary,temporary_error:=os.make_directory_temp("","mirai-shader-*",context.temp_allocator)
     if temporary_error!=nil {job_fail(job,allocator,"%s: could not create a temporary folder",name);return}
     temporary=path_clean(temporary,context.temp_allocator)
-    defer base.remove_all(temporary)
+    defer os.remove_all(temporary)
     reflection:=path_join(temporary,"reflection.json",allocator=context.temp_allocator)
     metal_spv:=path_join(temporary,"metal.spv",allocator=context.temp_allocator)
 
@@ -1047,7 +1046,7 @@ stages_run :: proc(work:^Stages_Work,first,last:int,worker:int) {
 @(private)
 early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
     if runner_cancelled(g.runner) {return}
-    if os.exists(folder) && base.remove_all(folder)!=nil {return}
+    if os.exists(folder) && os.remove_all(folder)!=nil {return}
     if os.make_directory_all(folder)!=nil {return}
     entries:[3][dynamic]Shader
     for jobs,i in ([3][]Job{g.shader_jobs,g.program_jobs,g.extension_jobs}) {
@@ -1116,7 +1115,7 @@ publish :: proc(replacements:[]Publication,move:Publish_Move=nil,user_data:rawpt
     recovered=true
     for i:=len(replacements)-1;i>=0;i-=1 {
         replacement:=&replacements[i]
-        if replacement.installed && base.remove_all(replacement.target)!=nil {recovered=false;continue}
+        if replacement.installed && os.remove_all(replacement.target)!=nil {recovered=false;continue}
         if replacement.saved && os.rename(replacement.backup,replacement.target)!=nil {recovered=false}
     }
     return false,recovered
@@ -1273,7 +1272,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     staging=path_clean(staging,scratch)
     g.staging=staging
     cleanup:=true
-    defer if cleanup {base.remove_all(staging)}
+    defer if cleanup {os.remove_all(staging)}
 
     copies:=make([dynamic]Base,scratch)
     programs_folder:=path_join(staging,"include/programs",allocator=scratch)
@@ -1437,7 +1436,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     outputs:=make([dynamic]string,scratch)
     replacements:=make([dynamic]Publication,scratch)
     tables_folder:string
-    defer if cleanup && tables_folder!="" {base.remove_all(tables_folder)}
+    defer if cleanup && tables_folder!="" {os.remove_all(tables_folder)}
     shipped:=false
     compiled:[4][]Shader
     for jobs,i in ([4][]Job{shader_jobs,program_jobs,extension_jobs,test_jobs}) {

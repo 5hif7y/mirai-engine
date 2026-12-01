@@ -385,7 +385,7 @@ plugin_cache_store :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) {
 	staging,fresh:=cache_entry_begin(entry)
 	if !fresh {return}
 	if !cache_binary_copy(project.path(staging,os.base(lib.library),allocator=context.temp_allocator),lib.library) {
-		_=base.remove_all(staging)
+		_=os.remove_all(staging)
 		return
 	}
 	// The job trims the cache once it ends (plugin_cache_trim).

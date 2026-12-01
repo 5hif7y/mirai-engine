@@ -6,7 +6,6 @@ import "core:strings"
 import "core:time"
 import "mirai:cook/workspace"
 import "mirai:project"
-import "mirai:std/base"
 
 // <folder>/.mirai/tmp is scratch, of the engine and of whoever works in the
 // folder. What a command makes there for its own run it removes when it
@@ -55,7 +54,7 @@ scratch_sweep :: proc(folder:string,now:=time.Time{}) -> (swept,kept:int) {
         } else if scratch_held(path,entry.type==.Directory) || scratch_changed_since(path,time.time_add(now,-SCRATCH_AGE)) {
             continue
         }
-        if base.remove_all(path)!=nil {kept+=1;continue}
+        if os.remove_all(path)!=nil {kept+=1;continue}
         swept+=1
     }
     return
@@ -94,7 +93,7 @@ scratch_held :: proc(path:string,folder:bool) -> bool {
 // be read did.
 @(private="file")
 scratch_changed_since :: proc(path:string,since:time.Time) -> bool {
-    info,error:=base.lstat(path,context.temp_allocator)
+    info,error:=os.lstat(path,context.temp_allocator)
     if error!=nil || time.diff(since,info.modification_time)>=0 {return true}
     if info.type!=.Directory {return false}
     walker:=os.walker_create(path)

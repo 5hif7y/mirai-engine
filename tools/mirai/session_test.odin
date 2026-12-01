@@ -259,7 +259,7 @@ a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc
         copy,lock,problem:=session_copy(folder,read_only_assets=true)
         if !testing.expect_value(t,problem,"") {return}
         workspace.lock_release(&lock)
-        shared,_:=base.lstat(project.path(copy,"assets"),context.temp_allocator)
+        shared,_:=os.lstat(project.path(copy,"assets"),context.temp_allocator)
         testing.expect_value(t,shared.type,os.File_Type.Symlink)
         for file in files {
             data,_:=os.read_entire_file(project.path(copy,file),context.temp_allocator)

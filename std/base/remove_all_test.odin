@@ -21,7 +21,7 @@ remove_all_takes_a_path_with_everything_under_it_and_nothing_a_link_points_to ::
     testing.expect(t,folder_link(outside,at(tree,"a/link"))==nil)
     top:=at(root,"top-link")
     testing.expect(t,folder_link(outside,top)==nil)
-    linked,_:=lstat(top,context.temp_allocator)
+    linked,_:=os.lstat(top,context.temp_allocator)
     testing.expect_value(t,linked.type,os.File_Type.Symlink)
     file:=at(root,"file.txt")
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("file"))==nil)
@@ -34,7 +34,7 @@ remove_all_takes_a_path_with_everything_under_it_and_nothing_a_link_points_to ::
         {tree,true},
     }
     for c in cases {
-        testing.expectf(t,remove_all(c.path)==nil,"%q",c.path)
+        testing.expectf(t,os.remove_all(c.path)==nil,"%q",c.path)
         if c.gone {testing.expectf(t,!os.exists(c.path),"%q is gone",c.path)}
     }
     testing.expect(t,os.is_dir(root),"what is beside it stays")

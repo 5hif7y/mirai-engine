@@ -132,8 +132,10 @@ across reimports (`asset.detach` clears it) unless overridden by `--parts auto|a
   (`asset.build_complete`: an output for every cached asset of the pinned manifest); one under the
   key that lacks some (another ingest, e.g. without `/Engine`) makes the refresh take the peer's
   `builds/<build_select>` instead.
-- CLI: `mirai import <file>... [--project P] [--folder F] [--final] [--release] [--from S]` and
-  `mirai import --refresh <root>`. Project builds auto-refresh packages (`build.job_imports`).
+- CLI: `mirai import <file>... [--project P] [--folder F] [--final] [--release]` and
+  `mirai import --refresh <root> [--project P] [--from S]`. For refresh, `--project` selects the
+  compiled library and its schema when the pins belong to a plugin. Project builds auto-refresh
+  packages (`build.job_imports`).
   Several files of one command share its options and its process (`import_file` per file:
   the import program, the editor library and the peers of the project start once), each with its
   report; one that fails is said, the others go on, and the exit code is the worst. Group a bulk

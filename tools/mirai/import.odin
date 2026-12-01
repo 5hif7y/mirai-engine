@@ -12,9 +12,9 @@ import "mirai:project"
 // the editor and the player: the importers and the prefab they write are
 // engine code, and the tool builds without it. The engine is built first
 // unless it is current, in the mode of build_mode_take,
-// taking its turn only then; what that build says goes to stderr, so stdout holds the report
-// of the import alone. The program loads the editor library of the project
-// of what it imports (its importers and the types of its game): one built
+// taking its turn only then; what that build says goes to stderr. The import
+// program owns the machine's import turn once these builds finish. It loads
+// the project's editor library for its importers and game types: one built
 // from other sources, of the engine or of the project, is built again first,
 // without refreshing packages, checking the assets its code names (which the
 // import may be making) or opening the editor.

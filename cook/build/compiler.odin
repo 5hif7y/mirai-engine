@@ -478,7 +478,11 @@ Stamp_Desc :: struct {
 // ran is not what was built: without the stamp the next build compiles again.
 @(private)
 publish_and_stamp :: proc(staged,published,retired:string,sources:[]string,stamp:Stamp_Desc) -> (published_ok,stamped:bool) {
-    if !publish(staged,published,retired) {return false,false}
+    if ODIN_OS==.Windows && strings.has_suffix(staged,".exe") {
+        if !publish_with_pdb(staged,published,binary_pdb(staged),binary_pdb(published),retired) {
+            return false,false
+        }
+    } else if !publish(staged,published,retired) {return false,false}
     hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,tests=stamp.tests,project_folder=stamp.project)
     if stamp.sources_staged!="" {_=os.remove(stamp.sources_file)}
     stamped=len(sources)>0 && time.diff(latest,stamp.started)>=0 && (stamp.sources_staged=="" || os.rename(stamp.sources_staged,stamp.sources_file)==nil)

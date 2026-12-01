@@ -6,10 +6,12 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 
 // A headless session, of a copy or not, opens its API on a free port, never the default one of
 // the user's editor, unless the arguments name a port or no API.
@@ -388,4 +390,42 @@ session_reads_the_last_count_of_shaders_compiled :: proc(t:^testing.T) {
         made,total,found:=session_compiling(c.text)
         testing.expectf(t,made==c.made && total==c.total && found==c.found,"%q: %d/%d %v",c.text,made,total,found)
     }
+}
+
+// --sandbox enters a Kai sandbox on the project in place, refuses --copy beside
+// it, and restores every edited file on leave without creating any copy folder.
+@(test)
+a_session_sandbox_restores_edits_in_place_without_copying :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    _,conflict:=session_options({"--copy","--sandbox"})
+    testing.expect(t,conflict!="","--copy and --sandbox are mutually exclusive")
+    opts,ok_problem:=session_options({"--sandbox"})
+    testing.expect(t,ok_problem=="" && opts.sandbox,"--sandbox parses")
+
+    root:=base.test_folder(t,"session-sandbox")
+    if root=="" {return}
+    proj:=project.path(root,"proj")
+    sr:=project.path(root,"store")
+    if !testing.expect(t,os.make_directory_all(project.path(proj,"assets"))==nil) {return}
+    if !testing.expect(t,os.write_entire_file(project.path(proj,project.PROJECT_FILE),`{"name":"Demo","plugins":[]}`)==nil) {return}
+    asset_file:=project.path(proj,"assets","note.txt")
+    if !testing.expect(t,os.write_entire_file(asset_file,"original")==nil) {return}
+    s,se:=store.open(sr)
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    kp:ka.Project
+    if !testing.expect(t,ka.project_create(&kp,proj,&s)==.None) {
+        store.close(&s)
+        return
+    }
+    ka.project_close(&kp)
+    store.close(&s)
+
+    if !testing.expect_value(t,session_sandbox_enter(proj,sr),"") {return}
+    testing.expect(t,session_sandboxed(proj))
+    testing.expect(t,os.write_entire_file(asset_file,"mutated")==nil)
+    testing.expect(t,!os.exists(project.path(proj,".mirai","tmp")))
+    testing.expect(t,session_sandbox_leave(proj,"session stop"))
+    testing.expect(t,!session_sandboxed(proj))
+    got,_:=os.read_entire_file(asset_file,context.temp_allocator)
+    testing.expect_value(t,string(got),"original")
 }

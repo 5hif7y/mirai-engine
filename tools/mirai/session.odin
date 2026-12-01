@@ -8,14 +8,17 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:std/base"
+import "mirai:store"
 
-SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy|--sandbox] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_SANDBOX_FILE :: "session.sandbox"
 
 SESSION_FILE :: api.SESSION_FILE
 Session_Record :: api.Session_Record
@@ -74,9 +77,10 @@ cmd_session :: proc(root:string,args:[]string) -> int {
 // What start and restart take; what is not theirs goes to the editor.
 Session_Options :: struct {
     mode:Build_Mode,
-    no_build,force,orphans,copy:bool,
+    no_build,force,orphans,copy,sandbox:bool,
     timeout:int, // seconds for the API to answer
     size:[2]int, // pixels its view renders; 0: the window the editor opens with
+    store_root:string,
     editor_args:[]string,
 }
 
@@ -92,6 +96,7 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         case "--force":    options.force=true
         case "--orphans":  options.orphans=true
         case "--copy":     options.copy=true
+        case "--sandbox":  options.sandbox=true
         case "--size":
             valid:bool
             if i+1<len(args) {options.size,valid=render_size_parse(args[i+1])}
@@ -106,10 +111,15 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         // The build and the editor take it, absolute: the editor runs in the engine.
         case "--store":
             if i+1>=len(args) || args[i+1]=="" || !positional(args[i+1]) {return {},"--store needs the folder of a store"}
-            append(&editor_args,"--store",project.path_absolute(args[i+1],context.temp_allocator))
+            abs:=project.path_absolute(args[i+1],context.temp_allocator)
+            options.store_root=abs
+            append(&editor_args,"--store",abs)
             i+=1
         case: append(&editor_args,args[i])
         }
+    }
+    if options.copy && options.sandbox {
+        return {},"--copy and --sandbox are alternatives: give one or the other"
     }
     if options.size!={} && (slice.contains(editor_args[:],"--width") || slice.contains(editor_args[:],"--height")) {
         return {},"--size is what the view renders, and --width and --height the window it is in: give one or the other"
@@ -251,12 +261,20 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
         if copy_problem!="" {fmt.eprintfln("mirai session: %s",copy_problem);return 1}
         opened,copy_lock=copy,lock
     }
+    if options.sandbox {
+        if problem:=session_sandbox_enter(folder,options.store_root);problem!="" {
+            fmt.eprintfln("mirai session: %s",problem)
+            return 1
+        }
+    }
     file,code:=session_open(root,opened,options.mode,options.no_build,options.timeout,options.editor_args,options.size)
     if code!=0 {
         if options.copy {session_copy_remove(opened,"session start")}
+        if options.sandbox {_=session_sandbox_leave(folder,"session start")}
         return code
     }
     if options.copy {fmt.eprintfln("mirai session: opened a copy of %s; mirai rpc --project %s drives it and mirai session stop %s closes and deletes it",folder,opened,opened)}
+    if options.sandbox {fmt.eprintfln("mirai session: opened %s in a Kai sandbox; mirai session stop %s closes it and restores every file",folder,folder)}
     session_print(opened,file)
     return 0
 }
@@ -264,7 +282,7 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
 @(private="file")
 session_restart :: proc(root,folder:string,args:[]string) -> int {
     options,problem:=session_options(args)
-    if problem=="" && (options.orphans || options.copy) {problem="--orphans belongs to stop, and --copy to start"}
+    if problem=="" && (options.orphans || options.copy || options.sandbox) {problem="--orphans belongs to stop, and --copy and --sandbox to start"}
     if problem!="" {fmt.eprintfln("mirai session restart: %s. Usage: mirai %s",problem,SESSION_USAGE);return 2}
     mode,editor_args:=options.mode,options.editor_args
     // The session opens again with the arguments it was opened with, unless others are given.
@@ -707,12 +725,18 @@ session_stop :: proc(root,folder:string,args:[]string) -> int {
     }
     if orphans {return session_stop_orphans(root,folder)}
     copied:=session_copied(folder)
+    sandboxed:=session_sandboxed(folder)
     file,alive:=session_find(folder)
     if !alive {
         _=os.remove(project.path(folder,".mirai",api.PORT_FILE,allocator=context.temp_allocator))
         if copied {
             if !session_copy_remove(folder,"session stop") {return 1}
             fmt.println("There was no open session; its copy was deleted.")
+            return 0
+        }
+        if sandboxed {
+            if !session_sandbox_leave(folder,"session stop") {return 1}
+            fmt.println("There was no open session; its Kai sandbox was restored.")
             return 0
         }
         fmt.println("There is no open session.")
@@ -728,8 +752,65 @@ session_stop :: proc(root,folder:string,args:[]string) -> int {
         fmt.println("Session closed and its copy deleted.")
         return 0
     }
+    if sandboxed {
+        if !session_sandbox_leave(folder,"session stop") {return 1}
+        fmt.println("Session closed and Kai sandbox restored.")
+        return 0
+    }
     fmt.println("Session closed.")
     return 0
+}
+
+// Enters a Kai sandbox owned by a session on folder, recording the store root
+// in <folder>/.mirai/session.sandbox so session stop restores it.
+session_sandbox_enter :: proc(folder,store_root:string) -> string {
+    sr:=store_root
+    if sr=="" {sr=store.default_root(context.temp_allocator)}
+    s,se:=store.open(sr)
+    if se!=.None {return fmt.tprintf("the store at %s does not open (%v): pass another with --store",sr,se)}
+    defer store.close(&s)
+    why:string
+    if e:=ka.sandbox_enter(folder,&s,&why);e!=.None {
+        if why!="" {return why}
+        return fmt.tprintf("could not start a Kai sandbox on %s (%v); use --copy for a non-Kai project or when an editor holds it",folder,e)
+    }
+    marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
+    if os.make_directory_all(os.dir(marker))!=nil && !os.is_dir(os.dir(marker)) {
+        _,_=ka.sandbox_leave(folder,&s,false)
+        return fmt.tprintf("could not create %s",os.dir(marker))
+    }
+    if os.write_entire_file(marker,transmute([]u8)strings.concatenate({sr,"\n"},context.temp_allocator))!=nil {
+        _,_=ka.sandbox_leave(folder,&s,false)
+        return fmt.tprintf("could not write %s",marker)
+    }
+    return ""
+}
+
+// Whether folder has a Kai sandbox started by mirai session start --sandbox.
+session_sandboxed :: proc(folder:string) -> bool {
+    return os.is_file(project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator))
+}
+
+// Restores the Kai sandbox recorded by session_sandbox_enter and removes its marker.
+session_sandbox_leave :: proc(folder,command:string) -> bool {
+    marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
+    bytes,read_err:=os.read_entire_file(marker,context.temp_allocator)
+    if read_err!=nil {return true}
+    sr:=strings.trim_space(string(bytes))
+    if sr=="" {sr=store.default_root(context.temp_allocator)}
+    s,se:=store.open(sr)
+    if se!=.None {
+        fmt.eprintfln("mirai %s: the store at %s does not open (%v); run `mirai kai sandbox stop --project %s`",command,sr,se,folder)
+        return false
+    }
+    defer store.close(&s)
+    why:string
+    if _,e:=ka.sandbox_leave(folder,&s,false,&why);e!=.None {
+        fmt.eprintfln("mirai %s: %s",command,why!=""?why:fmt.tprintf("could not restore the Kai sandbox (%v)",e))
+        return false
+    }
+    _=os.remove(marker)
+    return true
 }
 
 @(private="file")

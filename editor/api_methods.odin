@@ -891,6 +891,16 @@ api_input_step :: proc(call:^api.Call,event:Api_Editor_Input_Params_Events,at:in
     return step,true
 }
 
+// A synthetic mouse event without a prior pointer lands inside the viewport
+// rather than at (0,0) on the top bar.
+@(private)
+api_input_default_position :: proc(s:^Session,frame:^platform.Input_Frame) -> [2]f32 {
+    size:=s.viewport!=nil && s.viewport.window.x>0 && s.viewport.window.y>0?s.viewport.window:[2]f32{f32(frame.window.size.x),f32(frame.window.size.y)}
+    if s.gui==nil {return size*0.5}
+    free:=free_region(s.gui,size)
+    return {free.x+free.w*0.5,free.y+free.h*0.5}
+}
+
 @(private)
 api_editor_input :: proc(s:^Session,call:^api.Call) {
     if !api_manual_required(s,call) {return}
@@ -914,7 +924,7 @@ api_editor_input :: proc(s:^Session,call:^api.Call) {
     for &step in steps {
         frame:=platform.input_frame(p)
         held_keys,held_buttons:=frame.keys_down,frame.mouse_down
-        position:=frame.mouse_inside?frame.mouse_position:[2]f32{}
+        position:=frame.mouse_inside?frame.mouse_position:api_input_default_position(s,frame)
         if step.has_position {
             position=step.position
             platform.input_inject(p,platform.Mouse_Motion_Event{position=position})

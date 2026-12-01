@@ -59,6 +59,11 @@ follow their entity's transform.
 - Scales by abs world scale (negative scale mirrors geometry/normals; mirrored heightfield ->
   `physics.collider_mirrored`; sheared transform -> `physics.collider_sheared`; non-finite ->
   `physics.transform`). `convex_radius` must stay within shape bounds (`physics.convex_radius`).
+- A hull (and each piece) is made once per mesh at the signs of the scale and shared; its shape
+  takes the scale per axis. Its rounding is made at unit scale, so a non-uniform scale shrinks the
+  core per axis while the contact radius is `convex_radius*min(scale)`. A flat hull or piece has no
+  volume: it collides from both sides as the mesh of its polygon at the scale and adds no mass (on
+  a moving body it does not touch static meshes, as no mesh pair collides).
 - `group` entity suppresses self-collision (remapped across prefabs/saves/net). `drag`,
   `surface_speed` (conveyor), `one_way` (`+Y`) and `dominance` update via `shape_set_surface`
   without rebuilding shapes or dropping contacts.

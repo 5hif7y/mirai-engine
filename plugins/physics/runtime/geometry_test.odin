@@ -1063,8 +1063,67 @@ the_hulls_of_a_mesh_are_shared_at_every_scale :: proc(t:^testing.T) {
     }
 }
 
+// A flat piece of a Hull collider, first or after a solid one, collides as the mesh of its polygon at the
+// scale of its entity, as a flat hull alone does, and adds no mass: the solid pieces still share their
+// hulls at every scale, and each flat one is a mesh per scale, shared by the colliders of that scale.
+@(test)
+a_flat_piece_of_a_hull_collides_as_its_polygon :: proc(t:^testing.T) {
+    f:Physics_Test
+    assets:host.Assets
+    defer physics_test_destroy(&f)
+    defer host.assets_destroy(&assets)
+    if !testing.expect(t,pieces_test_init(t,&f,&assets)) {return}
+    f.settings.hulls,f.settings.meshes=3,5
+    solid,plate:=[2][3]f32{{0,0,-1},{2,1,1}},[2][3]f32{{3,0,-1},{4,0,1}}
+    after:=[2][2][3]f32{solid,plate}
+    first:=[2][2][3]f32{plate,solid}
+    after_mesh,_:=pieces_mesh(&assets,after[:])
+    first_mesh,made:=pieces_mesh(&assets,first[:])
+    if !testing.expect(t,made) {return}
+    Case :: struct {mesh:base.Asset_Id,scale:[3]f32,moves:bool}
+    cases:=[?]Case{
+        {after_mesh,{1,1,1},false},
+        {after_mesh,{1,1,1},false},
+        {after_mesh,{2,1,1},false},
+        {after_mesh,{-1,1,1},false},
+        {first_mesh,{1,1,1},false},
+        {first_mesh,{1,2,1},true},
+    }
+    entities:[len(cases)]core.Entity
+    for c,at in cases {
+        e:=core.create(&f.entities)
+        core.add(&f.transforms,e,core.Transform{{f32(at)*20,0,0},1,c.scale})
+        core.add(&f.colliders,e,collider_hull())
+        core.add(&f.statics,e,render.Mesh_Renderer{mesh=c.mesh})
+        if c.moves {core.add(&f.rigids,e,RIGID_BODY_DYNAMIC)}
+        entities[at]=e
+    }
+    physics_test_step(&f,0)
+    testing.expect_value(t,f.problems.count,0)
+    meshes,_:=geometry_budget({&f.state},.Mesh)
+    testing.expect_value(t,hulls_used(&f),3)
+    testing.expect_value(t,meshes,5)
+    for c,at in cases {
+        e:=entities[at]
+        if !testing.expectf(t,collider_ready({&f.state},e),"the collider at scale %v is made",c.scale) {continue}
+        l:=link_find(&f.state,e)
+        testing.expect(t,l.pieces.count==1 && sim.shape_valid(&f.state.world,l.shape) && sim.shape_valid(&f.state.world,pieces_of(&f.state,l)[0].shape))
+        // The top of the solid piece and the plate, in the frame of the mesh, and the plate from below.
+        rays:=[3][2][3]f32{{{1,1,0},{0,-1,0}},{{3.5,0,0},{0,-1,0}},{{3.5,0,0},{0,1,0}}}
+        for ray in rays {
+            probe:=[3]f32{f32(at)*20,0,0}+ray[0]*c.scale
+            hit,hit_ok:=raycast({&f.state},probe-10*ray[1],ray[1])
+            testing.expectf(t,hit_ok && hit.collider==e && abs(hit.point.y-probe.y)<1e-3,"a ray along %v at %v at scale %v: %v",ray[1],ray[0],c.scale,hit)
+        }
+        if c.moves {
+            mass,_,_:=sim.body_mass_properties(&f.state.world,body_of({&f.state},e))
+            testing.expectf(t,abs(mass-8000)<1,"the mass of the solid piece at twice its height alone: %v",mass)
+        }
+    }
+}
+
 // A change of the mesh makes the pieces again and the removal of the collider frees them all; a copy of the
-// world keeps them, a full budget leaves the link without a shape and a piece without volume is refused.
+// world keeps them and a full budget leaves the link without a shape.
 @(test)
 the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) {
     f:Physics_Test
@@ -1076,11 +1135,9 @@ the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) 
     two:=PIECES_L
     three:=[3][2][3]f32{two[0],two[1],{{1,1,-1},{1.5,1.5,1}}}
     four:=[4][2][3]f32{two[0],two[1],three[2],{{3,0,-1},{4,1,1}}}
-    flat:=[2][2][3]f32{two[0],{{0,1,-1},{1,1,1}}}
     l_mesh,_:=pieces_mesh(&assets,two[:])
     step_mesh,_:=pieces_mesh(&assets,three[:])
-    big_mesh,_:=pieces_mesh(&assets,four[:])
-    flat_mesh,made:=pieces_mesh(&assets,flat[:])
+    big_mesh,made:=pieces_mesh(&assets,four[:])
     if !testing.expect(t,made) {return}
     e:=pieces_entity(&f,l_mesh,{},RIGID_BODY_DYNAMIC)
     physics_test_step(&f,0)
@@ -1110,14 +1167,6 @@ the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) 
     testing.expect_value(t,sim.body_shapes(w,l.body,shapes[:]),0)
     testing.expect_value(t,hulls_used(&f),0)
     for piece in f.state.pieces {testing.expect_value(t,piece,Piece{})}
-
-    // A piece without volume is not a part of a body.
-    core.edit(&f.statics,e).mesh=flat_mesh
-    physics_test_step(&f,0)
-    testing.expect(t,core.problem_find(&f.problems,e,"physics.collider_hull")!=nil)
-    testing.expect(t,l.shape=={} && hulls_used(&f)==0)
-    meshes,_:=geometry_budget({&f.state},.Mesh)
-    testing.expect_value(t,meshes,0)
 
     // Removed, every slot is free; back from the copy, the L is there and collides.
     core.edit(&f.statics,e).mesh=l_mesh

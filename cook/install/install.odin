@@ -345,6 +345,28 @@ checkout_ensure :: proc(root:string,source:^project.Source) -> string {
     return ""
 }
 
+// The first plugin from git the manifest at root pins whose checkout here
+// holds its pinned commit while no remote-tracking branch of it does: a pin
+// that a machine pulling the project cannot fetch. why says how to push it;
+// "" when every pin is pushed or cannot be told (no checkout, no git).
+pin_unpushed :: proc(root:string) -> (why:string) {
+    m,e:=project.manifest_read(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator))
+    if e.code!=.None {return ""}
+    for &source in m.sources {
+        name,commit:=base.text_get(source.name[:]),base.text_get(source.commit[:])
+        if name=="" || commit=="" {continue}
+        folder:=project.path(root,"plugins",name,allocator=context.temp_allocator)
+        if !os.exists(project.path(folder,".git",allocator=context.temp_allocator)) {continue}
+        if _,failure:=git(folder,"cat-file","-e",strings.concatenate({commit,"^{commit}"},context.temp_allocator));failure!="" {continue}
+        held,failure:=git(folder,"for-each-ref","--format=%(refname)","--contains",commit,"refs/remotes")
+        if failure!="" || held!="" {continue}
+        branch,_:=git(folder,"rev-parse","--abbrev-ref","HEAD")
+        if branch=="" || branch=="HEAD" {branch="<branch>"}
+        return fmt.tprintf("plugin %s is pinned at commit %s, which no remote branch of plugins/%s holds, so the machines that pull the project cannot fetch it: push it (git -C %s push origin %s:refs/heads/%s), then publish",name,commit[:min(12,len(commit))],name,folder,commit,branch)
+    }
+    return ""
+}
+
 // Makes the folder of source, a copy of its checkout without .git (what a
 // pull of a project published with the files of the checkout brings), the
 // checkout of the commit the project names: its history comes from a clone,

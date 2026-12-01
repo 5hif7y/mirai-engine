@@ -502,7 +502,8 @@ SESSION_COPY_PREFIX :: "session-copy-"
 
 // Whether a path relative to the project, with forward slashes, stays out of
 // a copy: what is not the project's (project.own_path) and the generated folder
-// except its caches, its thumbnails and what the builds of the project left
+// except its caches, its thumbnails, its shader generation (which a copy opened
+// without a build loads) and what the builds of the project left
 // (build.build_state_kept), so that neither the port file, the record,
 // the locks nor the libraries of the editor that holds the project go with it.
 session_copy_skips :: proc(relative:string) -> bool {
@@ -511,7 +512,7 @@ session_copy_skips :: proc(relative:string) -> bool {
     if rest=="" {return false}
     if build.build_state_kept(rest) {return false}
     kept,_,_:=strings.partition(rest,"/")
-    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER {return true}
+    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER && kept!=project.SHADERS_BUILT {return true}
     return strings.has_suffix(relative,".lock")
 }
 
@@ -524,8 +525,9 @@ SESSION_COPY_LOCK :: "copy.lock"
 // session_copy_skips leaves out, with what the builds of the project left
 // naming the copy, and its SESSION_COPY_LOCK, which the caller
 // releases once the editor of the copy answers; problem says why it could not
-// and what to do.
-session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:string) {
+// and what to do. read_only_assets shares the assets folder (session_mirror)
+// for a command that never writes in it.
+session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock:workspace.Lock,problem:string) {
     temporary:=project.path(folder,".mirai","tmp",allocator=context.temp_allocator)
     if error:=os.make_directory_all(temporary);error!=nil && error!=.Exist {
         return "",{},fmt.tprintf("could not create %s (%v); check that the project folder is writable",temporary,error)
@@ -545,7 +547,7 @@ session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:
         _=base.remove_all(copy)
         return "",{},problem
     }
-    if problem=session_mirror(folder,copy);problem!="" {
+    if problem=session_mirror(folder,copy,read_only_assets);problem!="" {
         workspace.lock_release(&lock)
         _=base.remove_all(copy)
         return "",{},fmt.tprintf("%s; free the disk or close what holds the file, and start again",problem)
@@ -558,12 +560,26 @@ session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:
 // builds of the project left naming the copy. Into one that has it, only the
 // files of the project outside its generated folder that differ in size or
 // time, and it deletes those the project no longer has, so what the copy built
-// against its own engine stays. folder is only read; problem says what failed.
-session_mirror :: proc(folder,copy:string) -> (problem:string) {
+// against its own engine stays. A file is a clone of the project's where the
+// volume shares blocks (session_file_clone), else a copy. With
+// read_only_assets the assets folder of the copy is a link to the project's
+// (session_folder_link), which session_copy_remove deletes alone, and
+// otherwise a folder of its own, whichever of both it was before. folder is
+// only read; problem says what failed.
+session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:string) {
     fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
+    assets:=project.FOLDER_NAMES[.Assets]
+    shared:=project.path(copy,assets,allocator=context.temp_allocator)
+    if there,error:=os.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
+        // base.remove_all deletes a link without what it points to.
+        if error=base.remove_all(shared);error!=nil {return fmt.tprintf("could not delete %s (%v)",shared,error)}
+    }
+    if source:=project.path_absolute(project.path(folder,assets,allocator=context.temp_allocator));read_only_assets && os.is_dir(source) {
+        if error:=session_folder_link(source,shared);error!=nil {return fmt.tprintf("could not link %s to %s (%v)",shared,source,error)}
+    }
     // Each relative path of from it takes, with its info; problem says what failed.
-    walk :: proc(from:string,fresh:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {
+    walk :: proc(from:string,fresh,read_only_assets:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {
         walker:=os.walker_create(from)
         defer os.walker_destroy(&walker)
         for info in os.walker_walk(&walker) {
@@ -572,7 +588,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
             if relative_error!=nil {return fmt.tprintf("%s is not inside %s (%v)",info.fullpath,from,relative_error)}
             relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
             first,_,_:=strings.partition(relative,"/")
-            if session_copy_skips(relative) || !fresh && first==project.FOLDER_NAMES[.Generated] {
+            if session_copy_skips(relative) || !fresh && first==project.FOLDER_NAMES[.Generated] || read_only_assets && first==project.FOLDER_NAMES[.Assets] {
                 if info.type==.Directory {os.walker_skip_dir(&walker)}
                 continue
             }
@@ -583,7 +599,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
     }
     Mirror :: struct {folder,copy:string,fresh:bool}
     m:=Mirror{folder,copy,fresh}
-    problem=walk(folder,fresh,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+    problem=walk(folder,fresh,read_only_assets,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
         m:=(^Mirror)(data)
         to:=project.path(m.copy,relative,allocator=context.temp_allocator)
         failed:os.Error
@@ -591,7 +607,10 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
         case .Directory: failed=os.make_directory_all(to)
         case .Regular:
             if there,error:=os.stat(to,context.temp_allocator);!m.fresh && error==nil && there.size==info.size && there.modification_time==info.modification_time {return ""}
-            if failed=os.copy_file(to,info.fullpath);failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
+            // A clone is made only where no file is.
+            if !m.fresh {_=os.remove(to)}
+            if !session_file_clone(info.fullpath,to) {failed=os.copy_file(to,info.fullpath)}
+            if failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
         }
         if failed!=nil && failed!=.Exist {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
         return ""
@@ -601,7 +620,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
         if !build.build_state_rebase(folder,copy) {return fmt.tprintf("could not write the paths of %s as those of the copy in %s",folder,copy)}
         return ""
     }
-    return walk(copy,false,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+    return walk(copy,false,read_only_assets,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
         m:=(^Mirror)(data)
         if info.type!=.Regular || os.exists(project.path(m.folder,relative,allocator=context.temp_allocator)) {return ""}
         if error:=os.remove(info.fullpath);error!=nil {return fmt.tprintf("could not delete %s, which the project no longer has (%v)",info.fullpath,error)}
@@ -651,7 +670,8 @@ session_copied :: proc(folder:string) -> bool {
     return os.is_file(project.path(os.dir(generated),project.PROJECT_FILE,allocator=context.temp_allocator))
 }
 
-// Deletes a copy whose editor ended; false after saying why it could not.
+// Deletes a copy whose editor ended, and of a shared assets folder only its
+// link (base.remove_all); false after saying why it could not.
 session_copy_remove :: proc(copy,command:string) -> bool {
     if error:=base.remove_all(copy);error!=nil {
         fmt.eprintfln("mirai %s: could not delete the copy %s (%v); delete the folder once no process holds its files",command,copy,error)

@@ -152,7 +152,7 @@ rollback. The emitters of each channel draw their births with their effect:
   the spectral sea its fold (`phys.fluid_fold`); where its foam is made (J under the
   `Water.foam_bias` of the sea) the crest throws spray to `CHANNEL_SPRAY`, more the further under,
   up, thrown along the direction the water folds (e-, eq. 46-47, turned to the wind) and carried by
-  the wind, and `raft/raft_spray.particle` draws it as puffs of mist. Where the map
+  the wind, and `raft_oceanography/raft_spray.particle` draws it as puffs of mist. Where the map
   folds over (J < 0, where Tessendorf §4.6 puts spray) is too rare to be seen: 1.1 % of a storm sea
   at lambda 1.6, about five crests a second within `SPRAY_RADIUS`; under the bias of 0.4, 11 %;
 - a body with more than `BUBBLE_UNDER` below the surface that moves faster than `BUBBLE_SPEED` (a

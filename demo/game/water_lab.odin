@@ -7,7 +7,7 @@ import inp "mirai:engine/input"
 import phys "plugins:physics/runtime"
 import water "plugins:water/runtime"
 
-// The water lab of the raft scenes: L shows assets/raft/water_lab.ui over the game, a screen on an entity
+// The water lab of the raft scenes: L shows assets/raft_oceanography/water_lab.ui over the game, a screen on an entity
 // named WATER_LAB whose UI_Screen.entity is the sea. Its controls show the Fluid_Waves and Water of the sea
 // and the Water_Settings of the world, and change every method of the water to compare them while playing:
 // the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws past their data, the

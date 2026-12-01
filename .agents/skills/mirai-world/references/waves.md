@@ -129,7 +129,7 @@ places, `p` = 2, `l` = 0.02 m):
   model raises (`0.209 (1.026 V)^2 / g`); more is a sea steeper than a fully developed one, as a
   sea a storm is raising is.
 - A storm: wind 15-20 m/s, A 1e-7, lambda 1.3-1.6 (folds where [T] §4.6 puts breaking crests), and
-  foam slower to fade. `demo/assets/raft/raft_storm_study.scene` is that sea.
+  foam slower to fade. `demo/assets/raft_oceanography/raft_storm_study.scene` is that sea.
 - At 31 m/s (the gale of [T] §4.5) the peak reaches the patch of 1024 m: the swell is one or two
   modes and looks regular.
 - **A young sea with a fetch: `spectrum = JONSWAP`, `amplitude = 1`.** It is the sea a wind raises
@@ -215,9 +215,9 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
 
 ## Demo
 
-- `demo/assets/raft/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
+- `demo/assets/raft_oceanography/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
   over 500 km at a quarter share, crossing it.
-- The water lab (`demo/game/water_lab.odin`, `demo/assets/raft/water_lab.ui`): in every raft scene,
+- The water lab (`demo/game/water_lab.odin`, `demo/assets/raft_oceanography/water_lab.ui`): in every raft scene,
   L shows a menu over the game, an entity `Water lab` whose `UI_Screen.entity` is the sea. It
   changes while playing the model, spectrum, spreading, blend, swell, fetch, depth, `extrapolate`,
   wind, choppiness and the ripples (cell, operator) of the sea, its Atlas term, each switch of

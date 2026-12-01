@@ -61,6 +61,12 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         {{"kai","join"},2},
         {{"kai","pull","studio","game"},2},
         {{"kai","bookmarks","move","main"},2},
+        {{"kai","sandbox"},2},
+        {{"kai","sandbox","begin"},2},
+        {{"kai","workspace","add"},2},
+        {{"kai","workspace","drop","x"},2},
+        {{"kai","peers","x"},2},
+        {{"kai","update","x"},2},
     }
     // The tool lets a command's allocations go with its process.
     context.allocator=context.temp_allocator

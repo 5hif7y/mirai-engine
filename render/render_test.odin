@@ -2087,6 +2087,160 @@ render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A foreground object casts no shadow from lights without shadows: every
+// unobstructed floor pixel inside an 8x8 tile straddling the object's depth
+// silhouette must receive the same direct light as without the object (no 8x8
+// blocky discontinuity when a depth-edge tile overflows to a per-pixel walk),
+// and the walk must stay close to the exact per-light reference without
+// blowing up near un-opened groups.
+@(test)
+render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 128, 96, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+
+	lights := make([dynamic]Light_Desc, context.temp_allocator)
+	// Deterministic mix of shadowless lights centered around the floor behind
+	// the foreground post (z in [-4, 5]): bright orange wall lights spanning
+	// the alley with a wide group radius, mid-alley fill lights so flat-floor
+	// tiles stay under 64 listed entries while exceeding LIGHT_WALK_MAX visits
+	// on a per-pixel walk, plus short-range lights near the foreground post
+	// (z = 8.5) so 8x8 tiles straddling the post silhouette overflow to
+	// LIGHT_LIST_WALK.
+	for i in 0 ..< 8 {
+		side := f32(-1) if i % 2 == 0 else f32(1)
+		append(&lights, Light_Desc{
+			position   = {side * (8.0 + 2.0 * f32(i % 2)), 0.35, 0.5 + f32(i / 2) * 1.4},
+			color      = {1, 0.45, 0.1},
+			intensity  = 120 * math.PI,
+			range      = 24,
+			radius     = 0.08,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+	for side in ([2]f32{-1, 1}) {
+		append(&lights, Light_Desc{
+			position   = {side * 45.0, 0.35, 2.0},
+			color      = {1, 0.45, 0.1},
+			intensity  = 0.1 * math.PI,
+			range      = 24,
+			radius     = 0.08,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+	for i in 0 ..< 44 {
+		x := (f32(i % 7) - 3.0) * 2.8 + 0.3 * math.sin(f32(i) * 1.7)
+		z := 2.0 + (f32(i / 7) - 2.5) * 2.3 + 0.3 * math.cos(f32(i) * 2.3)
+		rng := f32(5.5) if i % 3 == 0 else (f32(12.0) if i % 3 == 1 else f32(20.0))
+		bright := (i % 11 == 0)
+		inten := (f32(14.0) if bright else f32(0.25)) * math.PI
+		col := Vec3{1, 0.5, 0.15} if bright else Vec3{0.3, 0.5, 1.0}
+		l := Light_Desc{position = {x, 0.5 + 0.3 * f32(i % 6), z}, color = col, intensity = inten, range = rng, radius = 0.06, indirect = 1, scattering = 1, shadowless = true}
+		if i % 2 == 1 {
+			l.position.y += 0.4
+			l.direction = linalg.normalize(Vec3{math.sin(f32(i) * 1.1) * 0.45, -1, math.cos(f32(i) * 1.3) * 0.45})
+			l.cone = 0.8
+			l.inner = 0.6
+		}
+		append(&lights, l)
+	}
+	for i in 0 ..< 64 {
+		x := 0.35 + (f32(i % 8) - 3.5) * 0.25
+		z := 8.5 + (f32(i / 8) - 3.5) * 0.25
+		append(&lights, Light_Desc{
+			position   = {x, 2.35 + 0.1 * f32(i % 4), z},
+			color      = {0.5, 0.7, 1.0},
+			intensity  = 0.2 * math.PI,
+			range      = 1.6,
+			radius     = 0.05,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+
+	camera := Camera{position = {0, 2.2, 12}, forward = {0, -0.32, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.1, far = 100, exposure = UNIT_EXPOSURE}
+	post_pos := Vec3{0.35, 1.0, 8.5}
+	post_size := Vec3{0.35, 2.0, 0.35}
+	instances := [2]Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {32, 0.2, 32}), tint = {0.5, 0.5, 0.5}},
+		{object_id = 2, mesh = f.cube, transform = trs(post_pos, post_size), tint = {0.5, 0.5, 0.5}},
+	}
+
+	// Render unobstructed floor without the foreground post.
+	scene_given(r, instances[:1], lights[:], {}, {})
+	exact, ok_ref := reference_image(t, &f, camera, 1, .Direct)
+	if !ok_ref {return}
+	defer delete(exact)
+	renderer_camera_cut(r)
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Direct}}), r.error)}
+	rhi.device_wait_idle(f.device)
+	without_post, w, h, ok1 := golden_capture(r)
+	testing.expect(t, ok1, r.error)
+	if !ok1 {return}
+	defer delete(without_post)
+
+	// Render with the foreground post creating a sharp depth silhouette.
+	scene_given(r, instances[:2], lights[:], {}, {})
+	renderer_camera_cut(r)
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Direct}}), r.error)}
+	rhi.device_wait_idle(f.device)
+	with_post, _, _, ok2 := golden_capture(r)
+	testing.expect(t, ok2, r.error)
+	if !ok2 {return}
+	defer delete(with_post)
+
+	// Project the post's 8 corners to exclude pixels covered by the post itself.
+	x0, y0, x1, y1 := w, h, 0, 0
+	half := 0.5 * post_size
+	for sx in ([2]f32{-1, 1}) {
+		for sy in ([2]f32{-1, 1}) {
+			for sz in ([2]f32{-1, 1}) {
+				pt := project(r, camera, post_pos + {sx * half.x, sy * half.y, sz * half.z})
+				x0 = min(x0, pt.x)
+				y0 = min(y0, pt.y)
+				x1 = max(x1, pt.x)
+				y1 = max(y1, pt.y)
+			}
+		}
+	}
+	// Margin of 2 px around the projected post; still well inside the 8x8 tiles
+	// straddling x0 and x1.
+	x0 -= 2; y0 -= 2; x1 += 2; y1 += 2
+
+	max_tile_diff := 0
+	max_ref_diff := 0
+	checked := 0
+	for y in max(y0, 0) ..< min(y1, h) {
+		for x in 0 ..< w {
+			if x >= x0 && x <= x1 {continue}
+			// Check floor pixels in the tiles straddling the post silhouette
+			// and one tile beside them.
+			tx := x / LIGHT_LIST_TILE
+			if tx < x0 / LIGHT_LIST_TILE - 1 || tx > x1 / LIGHT_LIST_TILE + 1 {continue}
+			idx := (y * w + x) * 4
+			if max(exact[idx], exact[idx + 1], exact[idx + 2]) < 4 {continue}
+			checked += 1
+			for c in 0 ..< 3 {
+				max_tile_diff = max(max_tile_diff, abs(int(with_post[idx + c]) - int(without_post[idx + c])))
+				max_ref_diff = max(max_ref_diff, abs(int(with_post[idx + c]) - int(exact[idx + c])))
+			}
+		}
+	}
+	testing.expect(t, checked > 32, "floor pixels inside silhouette-straddling tiles were checked")
+	testing.expectf(t, max_tile_diff <= 1, "unobstructed floor pixels beside the depth edge changed by %d of 255 across the 8x8 tile", max_tile_diff)
+	testing.expectf(t, max_ref_diff <= 24, "direct light beside the depth edge differed from exact reference by %d of 255", max_ref_diff)
+	expect_clean(t, f.device)
+}
+
 // Where a point covers more of the ground than the penumbra at it, the sun
 // tells the share of the point that is lit. A scene that reaches high
 // towards the sun widens the search for blockers far past a narrow shadow:

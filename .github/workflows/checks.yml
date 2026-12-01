@@ -61,10 +61,10 @@ jobs:
           done
           exit $failed
 
-      # GPU cases skip on runners without a device.
+      # CPU suites on the GPU-less runner.
       - name: Tests on the headless runner
         run: |
-          ./mirai test \
+          ./mirai test --no-gpu \
             std/base std/jobs std/math std/anim std/ai std/input std/geom std/spatial std/serial std/subprocess \
             std/diff core net store exchange kai kai/hub project rhi \
             cook/image cook/textures cook/import cook/shaders cook/kai cook/share editor tools/mirai \

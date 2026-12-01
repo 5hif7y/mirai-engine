@@ -91,8 +91,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     }
     float3 n=float3(1.0+b.z,b.x,a.w);
     n=normalize(cross(float3(a.w,b.y,1.0+b.w),n));
-    // The ripples the bodies make tilt it by their slope.
-    n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest,n);
+    // The ripples the bodies make tilt it by their slope, of the place the water is (a.x, a.z: lambda D), as
+    // the physics feels them.
+    n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z),n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=n;
     s.base_color=p.tint;

@@ -106,9 +106,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     float3 moved = p + w.offset;
     float3 n = w.normal;
-    // Over the waves, the ripples the bodies make: their height, and their slope tilts the normal.
+    // Over the waves, the ripples the bodies make: their height, and their slope tilts the normal. They are of
+    // the place the water is (the physics feels them at the place it asks), not where it rests.
     float2 slope;
-    moved.y += sheet_ripple(plane, p.xz, slope);
+    moved.y += sheet_ripple(plane, moved.xz, slope);
     n = normalize(float3(n.x - slope.x * n.y, n.y, n.z - slope.y * n.y));
     // The cell of the ring of the vertex, whose triangles reach that far from it.
     float ring = params.cell * exp2(max(0.0, ceil(log2(max(max(abs(p.x), abs(p.z)), 1e-6) / (params.cell * params.half_cells)))));

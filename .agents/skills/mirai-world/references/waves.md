@@ -161,10 +161,11 @@ the waves of physics; the lattice repeats every 8 m but the time never loops (no
 
 `demo/shaders/ocean.slang` (`Ocean` material of the demo's ocean scene): six octaves of sines (three
 for rays), frequency x1.83, weight x0.78, direction turned by the golden angle;
-`phase = k.x + 1.7 sqrt(f) t`. Shading only (normal, crest color and foam tint), faded by pixel
-footprint with Toksvig. Against [T]: the speed constant 1.7 is not from g; the `+ w t` phase makes
-the ripples travel against their direction ([T] uses `- w t`); the slope lacks the wavenumber
-factor, so it is not the gradient of the height it sums.
+`phase = k.x - 1.7 sqrt(f) t`, each along its direction as [T] 26-27. Shading only (normal, crest
+color and foam tint), faded by pixel footprint, the mean square slope it leaves out added to
+alpha^2. An octave of slope weight w is a height of w / f, so the slope is the gradient of the
+height. Against [T]: the speed constant 1.7 is not from g. (Until 30 Nov the phase was `+ w t`, the
+slope was not the gradient of the height, and the variance counted twice.)
 
 ## Deform ripple and wave
 
@@ -179,8 +180,8 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
 `plugins/physics/runtime/sim/fluid_ripples.odin`.
 
 - **The grid.** A grid of `RIPPLE_CELLS` (64) heights stays around `ripple_follow` (or around the
-  middle of the fluid). It is stepped with the world, with the damping `ripple_damping` (0.3 in the
-  paper), by `ripple_operator`:
+  middle of the fluid). It is stepped with the world, with the damping `ripple_damping` (0.3 by
+  default, as in the paper's code), by `ripple_operator`:
   - `Exact` (default): g sqrt(-laplacian) tanh(sqrt(-laplacian) D) by FFT on a grid twice as wide,
     so every wave of the grid keeps the speed of eq. 31-32 (a test holds a quarter period within
     3 %). D is the depth of a prism or of the spectrum of a plane.
@@ -216,5 +217,11 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   ([water](water.md#what-physics-shows)).
 - `demo/assets/raft/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
   over 500 km at a quarter share, crossing it.
+- The water lab (`demo/game/water_lab.odin`, `demo/assets/raft/water_lab.ui`): in every raft scene,
+  L shows a menu over the game, an entity `Water lab` whose `UI_Screen.entity` is the sea. It
+  changes while playing the model, spectrum, spreading, blend, swell, fetch, depth, `extrapolate`,
+  wind, choppiness and the ripples (cell, operator) of the sea, its Atlas term, each switch of
+  `Water_Settings` and the two glass Fresnel switches of `Graphics_Settings`. A change of spectrum
+  to or from Phillips sets the amplitude at its own scale (Phillips' default A, or 1).
 - The Wallops spectrum (Liu 1985): it needs a measured energy and peak, which the wind does not
   give.

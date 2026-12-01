@@ -110,7 +110,9 @@ float2 water_crossed(Water_Body b, float3 position, float3 toward, out float und
     under = (plane ? water_surface_at(b, position.xz, normal) : b.surface.x) - position.y;
     float rise = max(toward.y, 0.2);
     float2 crossed = position.xz + toward.xz * (under / rise);
-    if (plane && under > 0.0 && water_wave_count(b) > 0u) {
+    // Over waves (of Gerstner or of the spectral ocean, whose look.w counts no trains) the surface where the way
+    // crosses it; a still plane gives the same again.
+    if (plane && under > 0.0) {
         under = max(water_surface_at(b, crossed, normal) - position.y, 0.0);
         crossed = position.xz + toward.xz * (under / rise);
     }

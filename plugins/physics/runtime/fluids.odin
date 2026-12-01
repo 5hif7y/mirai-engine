@@ -122,6 +122,7 @@ Fluid_Waves :: struct {
 }
 
 RIPPLE_CELLS :: sim.RIPPLE_CELLS
+RIPPLE_FINEST :: sim.RIPPLE_FINEST
 Ripple_Grid :: sim.Ripple_Grid
 Ripple_Operator :: sim.Ripple_Operator
 
@@ -139,7 +140,7 @@ Wave_Train :: struct {
     yaw:f32 `mirai:"unit=rad"`,           // where it travels, about +Y from the forward (-Z) of the entity
 }
 
-FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6}
+FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3}
 
 @(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves
 @(private) WAVE_PEAK_LOW :: f32(0.8) // of the frequency at the peak of the sea of the wind, the lowest of its waves

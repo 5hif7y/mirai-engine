@@ -1,0 +1,67 @@
+package game
+
+import "mirai:core"
+import "mirai:engine/gui"
+import render "mirai:engine/render"
+import inp "mirai:engine/input"
+import phys "plugins:physics/runtime"
+import water "plugins:water/runtime"
+
+// The water lab of the raft scenes: L shows assets/raft/water_lab.ui over the game, a screen on an entity
+// named WATER_LAB whose UI_Screen.entity is the sea. Its controls show the Fluid_Waves and Water of the sea
+// and the Water_Settings of the world, and change every method of the water to compare them while playing:
+// the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws past their data, the
+// ripples and their operator, the storm (amplitude, choppiness), the light (each switch of Water_Settings,
+// the Atlas term) and the Fresnel of glass (Graphics_Settings). A control is named as the field it writes.
+
+WATER_LAB :: "Water lab"
+WATER_LAB_ATLAS :: [4]f32{1,1,0.5,1} // k1 to k4 of the Atlas term, as the sample scene of its repository
+
+@(step="fixed",stage="react")
+water_lab :: proc(
+    screens:^core.Table(gui.UI_Screen,.Read),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
+    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),settings:^water.Water_Settings,graphics:^render.Graphics_Settings,
+    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,
+) {
+    lab:=core.entity_named(names,WATER_LAB)
+    screen,found:=core.get(screens,lab)
+    if !found {return}
+    events:=ui_events
+    if inp.pressed(actions,.Water_Lab) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
+    if gui.back(events,lab) || gui.clicked(events,lab,"close",interface) {render.set_hidden(hidden,lab,true)}
+
+    if sea:=core.edit(waves,screen.entity);sea!=nil {
+        if v,ok:=gui.changed_value(events,lab,"model");ok {sea.model=phys.Wave_Model(clamp(int(v),0,len(phys.Wave_Model)-1))}
+        if v,ok:=gui.changed_value(events,lab,"spectrum");ok {
+            // Each spectrum at its own scale: A of Phillips is of its patch; 1 is the sea the wind raises of the others.
+            was:=sea.spectrum
+            sea.spectrum=phys.Wave_Spectrum(clamp(int(v),0,len(phys.Wave_Spectrum)-1))
+            if (was==.Phillips)!=(sea.spectrum==.Phillips) {sea.amplitude=sea.spectrum==.Phillips?phys.FLUID_WAVES_DEFAULT.amplitude:1}
+        }
+        if v,ok:=gui.changed_value(events,lab,"spreading");ok {sea.spreading=phys.Wave_Spreading(clamp(int(v),0,len(phys.Wave_Spreading)-1))}
+        if v,ok:=gui.changed_value(events,lab,"swell");ok {sea.swell=f32(clamp(v,0,1))}
+        if v,ok:=gui.changed_value(events,lab,"spread_blend");ok {sea.spread_blend=f32(clamp(v,0,1))}
+        if v,ok:=gui.changed_value(events,lab,"choppiness");ok {sea.choppiness=f32(clamp(v,-4,4))}
+        if v,ok:=gui.changed_value(events,lab,"wind");ok {sea.wind=f32(clamp(v,0,2))}
+        if v,ok:=gui.changed_value(events,lab,"depth");ok {sea.depth=f32(max(v,0))}
+        if on,ok:=gui.changed(events,lab,"extrapolate",interface);ok {sea.extrapolate=on}
+        if v,ok:=gui.changed_value(events,lab,"fetch");ok {sea.fetch=f32(max(v,1))}
+        // Ripples: cells of 0 none, from sim.RIPPLE_FINEST on a grid; by the exact operator or the appendix's kernel.
+        if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:f32(v)}
+        if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
+    }
+    if sea:=core.edit(seas,screen.entity);sea!=nil {
+        // The Atlas term at the strengths of the sample of its repository, or none.
+        if on,ok:=gui.changed(events,lab,"atlas",interface);ok {sea.atlas=on?WATER_LAB_ATLAS:{}}
+    }
+    switches:=[?]struct{name:string,field:^bool}{
+        {"sun_flat_fresnel",&settings.sun_flat_fresnel},{"sun_unreflected",&settings.sun_unreflected},
+        {"sky_unreflected",&settings.sky_unreflected},{"caustics_one_plane",&settings.caustics_one_plane},
+        {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
+        {"light_unrippled",&settings.light_unrippled},{"detail_caustics",&settings.detail_caustics},
+        {"glass_fresnel_schlick",&graphics.glass_fresnel_schlick},{"glass_outside_fresnel_schlick",&graphics.glass_outside_fresnel_schlick},
+    }
+    for s in switches {
+        if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}
+    }
+}

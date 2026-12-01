@@ -227,9 +227,9 @@ not line up).
   `x0 + lambda D(x0)`, height `h(x0)`. The surface program `Water_Ocean` reads slopes, Jacobian
   and foam at x0 (the rest point is the vertex UV plus the grid middle). `water_surface_at` in
   the shaders inverts the map as the physics does.
-- **Reach.** [E] The fields are gaussian, so the reach of the waves is `6 sigma_h` up and down and
-  `6 lambda sigma_D` sideways, with sigma^2 the sum of `|h~0|^2` of the modes: exceeded with
-  probability ~2e-9 per point.
+- **Reach.** [E] The fields are gaussian, so the reach of the waves is `6 sigma max(1, |lambda|)`
+  (`spectrum_reach`), the same up, down and sideways (D has the sigma of h), with sigma^2 the sum of
+  `|h~0|^2` of the modes: exceeded with probability ~2e-9 per point.
 
 ## 9. Decisions made while implementing
 
@@ -238,17 +238,18 @@ not line up).
   `(L_0 / L_c)^2` (its modes stand for that much more area of k): the spectral density is
   continuous across cascades and cascade 0 is exactly [T] 40 with A.
 - [E] **Nyquist mode.** On a grid of N the mode n = -N/2 has no partner n = +N/2, so [T] 43
-  cannot keep h real; it is zero on the GPU grid. The CPU grid keeps |n| < 36 of 64 and never
+  cannot keep h real; it is zero on the GPU grid. The CPU grid keeps |n| < 36 of 128 and never
   reaches it.
-- **Foam** from the Jacobian of the whole map `x -> x + lambda D`, every cascade summed ([T] 45).
-  A first version took each cascade's own Jacobian: measured on the GPU, no cascade alone goes
-  under J = 0.6 even in a storm (each holds one band), so it never made foam. The combined J is a
-  field of the world (the patches do not share a period), so foam is kept in a grid of the world
-  around the camera, 1024^2 texels of 0.25 m, texel w at w mod 1024, cleared as it enters:
-  [E] `foam <- foam exp(-dt / decay) + rate max(0, bias - J) dt`, clamped to [0, 1] (accumulation
-  and the bias from the video, not [T]). Past the grid the surface program shows the steady state
-  of that equation, `rate decay max(0, bias - J)`. Foam lies as fuzz over the glass (glass diffuses
-  nothing). `bias`, `rate` and `decay` are of `Water` (defaults 0.4, 20 /s, 2.5 s).
+- **Foam** from the Jacobian of the whole map `x -> x + lambda D`, every cascade summed ([T] 45). A
+  first version took each cascade's own Jacobian: measured on the GPU, no cascade alone goes under J
+  = 0.6 even in a storm (each holds one band), so it never made foam. The combined J is a field of
+  the world (the patches do not share a period), so foam is kept in a grid of the world around the
+  camera, 1024^2 texels of 0.25 m, texel w at w mod 1024, cleared as it enters: [E] `foam <- foam
+  exp(-dt / decay) + rate max(0, bias - J) dt`, clamped to [0, 1] (accumulation and the bias from
+  the video, not [T]). The surface program shows everywhere the greater of the steady state of that
+  equation, `rate decay max(0, bias - J)`, and of what the grid kept spread by 1 / J. Foam lies as
+  fuzz over the glass (glass diffuses nothing). `bias`, `rate` and `decay` are of `Water` (defaults
+  0.4, 20 /s, 2.5 s).
 - **Measured on the GPU** (`a_storm_folds_its_crests_into_foam_and_a_calm_sea_makes_none`):
   Phillips at 20 m/s and A 1e-8 folds (combined J < 0) only from lambda ~2.5, at the edge (a
   realization folds or not); at 12 m/s and lambda 0.9 the least J is near 0.4. The test's storm is
@@ -279,7 +280,7 @@ not line up).
 - **Toksvig.** `slopes` is the mean square slope over both axes, `sum |k|^2 E|h~|^2`; `alpha^2`
   grows by that sum (twice the variance of one axis), not twice it.
 - **Newton** keeps, among the iterates where the map does not fold, the one that misses least; at a
-  place where the map folds already it gives the water over it.
+  place where the map folds already it gives the height of the water that rests there.
 - **Measuring sigma** walks every mode (8 ms): the world measures it when a fluid is made or its
   modes change (`fluid_put`), not when a transform moves; what a description gives is not read.
 - **A and lambda are not of the modes.** The modes are of A = 1 (`spectrum_mode`) and every field,
@@ -411,7 +412,7 @@ Findings:
 | Fresnel 62 (exact) | exact (`fresnel_dielectric`) for glass from outside (the water from above) and inside, the sun at the normal where it crosses, the sky by its hemispherical mean, the shafts; Schlick in the GGX lobe of opaque surfaces |
 | §7.1 beam `exp(-c s)`; scatter b = albedo c | as written, the sun first let in by 1 - R (eq. 61); the shafts of the fog scatter b |
 | §7.1 K, a < K < c (deep down) | K near the surface: c (1 - s (1 + g) / 2) / 0.8, over c in clear water |
-| §7.2.1 caustics, 1 / area | as written, on planes 1.5 to 24 m down, between them by the depth; the ocean's own cascade 2 |
+| §7.2.1 caustics, 1 / area | as written, on planes 1.5 to 24 m down, between them by log2 of the depth; the ocean's own cascade 2 |
 | §7.2.2 sunbeams modulated by the caustics | the shafts take the pattern where the sun crossed, at their depth (`fog.Sun_Pattern`) |
 | §5 iWave, 50-52, appendix §8 | a grid around a body on a plane or in a prism, of eq. 52 exactly by FFT (or the appendix's kernel), felt by the physics, drawn and crossed by the light under the water (`fluid_ripples.odin`) |
 | Video: SSS of Atlas, PBR specular, foam as a colour | the Atlas term, off by default (`Water.atlas`), over the volume scatter; GGX; white fuzz |
@@ -425,9 +426,12 @@ Findings:
   measures it.
 - Exact Fresnel (eq. 62, `brdf.slang` `fresnel_dielectric`, written by cosines; a GPU test holds it
   to the paper's sines and tangents) for the faces of glass seen from inside (`render` setting
-  `glass_fresnel_schlick` keeps Schlick from F0, to compare) and the sun entering the water, `1 - R`
-  of the sun's angle on the still surface (`Water_Settings.sun_unreflected` lets it in whole). The
-  view from above keeps the split-sum GGX of every material (Schlick inside its table).
+  `glass_fresnel_schlick` keeps Schlick from F0, to compare), the view from above (R of eq. 62 times
+  the albedo of the split-sum lobe; only the table of the lobe is built with Schlick), and the sun
+  entering the water, `1 - R` at the normal where its way crosses the surface, ripples included
+  (`Water_Settings.sun_unreflected` lets it in whole). The audit of 30 Nov found that under a
+  spectral ocean the crossing was not refined (the depth and normal were those straight over the
+  point, as for a still plane): it now is, for every plane.
 - What each switch compares, all off by default:
   - `render` setting `glass_outside_fresnel_schlick` (frame flag): glass from outside reflects by
     Schlick from F0. With the exact Fresnel, the base reflects R(eq. 62) for the index its own F0
@@ -453,8 +457,11 @@ Findings:
   `ripple_cell` metres (the appendix is that with 1 m). Choices no source makes, each found by
   measuring:
   - The source is the water a body displaces more than a step before, raised over a ring 4 cells
-    wide outside its waterline. The waterline is taken as that of a sphere as deep (the share
-    submerged).
+    wide outside its waterline, evenly over the cells of the ring in the grid (the grid gains just
+    the volume displaced, as with `fluid_ripple_push`). The waterline is that of a sphere of radius
+    `reach` with the same share of its volume under the surface (the depth f of a cap of share f^2
+    (3 - 2f)). The audit of 30 Nov found the share taken as the depth and the ring divided by its
+    analytic area: both fixed.
     - Taking the vertical speed instead pumped the swell into the grid (1.5 m peaks).
     - A ring under the hull fed the body back.
   - The body obstructs a disc of half that radius. It feels the grid as drawn, so it does not ride
@@ -482,7 +489,8 @@ Findings:
   m beside boxes the swell tosses.
 - The caustic planes are the mean of 1/area over a disc at their depth (`caustics_sharp` keeps a
   point sun), once it passes a texel: the sun's, and under a spectral ocean, in quadrature, twice
-  the spread of the cascades finer than the pattern's, d (1 - 1/n) sqrt(S / 2) along each axis with
+  the spread of the cascades finer than the pattern's, w (1 - 1/n) sqrt(S / 2) along each axis, w =
+  d / |t_y| the length of the refracted way to the plane, with
   S their mean square slope (`Gpu_Body.waves[c].w`). A slope s turns the refracted light by (1 -
   1/n) s for small slopes; the finer slopes are taken as gaussian, as the field is ([T] §4.3).
 - Ripples and waves focus together: the light pass lands the light of a patch of half a ripple cell
@@ -523,9 +531,16 @@ Findings:
   transmit diffusely (`Translucent.transmits`, of the layers of its material and program): 11 ms,
   the frame 34 ms, the image the same (`mirai render check`: raft views -30 %, main_vitral -32 %).
 - The light under the water crosses the ripples: their slope at the crossing tilts the normal of
-  the sun's Fresnel, and their second derivatives focus it, 1 / det(I - (1 - 1/n) d H), capped at
-  6, times the pattern (`light_unrippled` to compare). A capture shows their rings on the floor.
-  The Gerstner program takes them by the sheet's vertex normals; the shafts of the fog do not.
+  the sun's Fresnel, and they focus it: the area a patch of half a cell lands on with the slopes of
+  the waves alone over that with the waves and the ripples, by finite differences, capped at 6 (to
+  first order 1 / det(I - (1 - 1/n) w H)), times the pattern (`light_unrippled` to compare). A
+  capture shows their rings on the floor. The Gerstner program takes them by the sheet's vertex
+  normals; the shafts of the fog take their focus from `water_ripple_caustics.comp`.
+- Known approximations of the shafts, against the floor: their 1 - R is that of the still surface,
+  their way through the water is along the unrefracted sun to the top of the box, and their
+  extinction is grey (the mean of c over the colors); the floor takes the refracted way, the real
+  surface and c of each color. The index outside glass is the one its F0 is of; inside, and for the
+  sun and the sky, the material's IOR: the same when the specular color and factor are 1.
 - Equations of [T] checked against the pages: `tessendorf2004_equations.md` next to the PDF (not in
   the repository: written from the notes). Where the paper is inconsistent with itself: (44) as
   printed sharpens troughs, not the peaks its text names; the engine takes the sign of Gerstner

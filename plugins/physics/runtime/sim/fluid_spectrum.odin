@@ -817,8 +817,8 @@ spectrum_point_of :: proc "contextless" (v:[8]f32,l:f32) -> (offset:Vec3,normal:
 Spectrum_Fields :: #type proc "contextless" (data:rawptr,x,z:f64) -> [8]f32
 
 // The height over a place of the world above the still surface, and the normal there: the place where the
-// water that reaches it rests, found by Newton from it. Where the map folds at the place itself, the water
-// over it; else the iterate where the map does not fold that misses least.
+// water that reaches it rests, found by Newton from it. Where the map folds at the place itself, the height of
+// the water that rests there (moved by lambda D); else the iterate where the map does not fold that misses least.
 @(private)
 spectrum_invert :: proc "contextless" (fields:Spectrum_Fields,data:rawptr,l:f32,x,z:f64) -> (height:f32,normal:Vec3) {
     p:=[2]f64{x,z}

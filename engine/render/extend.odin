@@ -378,10 +378,11 @@ nested_faces_nearest :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f
     return
 }
 
-// The angular radius of the sun, radians, which gives its shadows their penumbra.
+// The angular radius of the sun, radians, which gives its shadows their penumbra: that of the frame, never under
+// the sun's own (gpu.SUN_RADIUS).
 sun_radius :: proc(renderer:^Renderer) -> f32 {
-    if renderer==nil {return 0}
-    return renderer.settings.sun_radius
+    if renderer==nil {return gpu.SUN_RADIUS}
+    return max(renderer.settings.sun_radius,gpu.SUN_RADIUS)
 }
 
 // The mesh an instance of the renderer shows and where it draws it, a

@@ -9,24 +9,38 @@ import math "mirai:std/math"
 // prism or a path (a river, whose current carries them), RIPPLE_CELLS a side of Fluid_Waves.ripple_cell metres, around the body the fluid names to follow
 // (ripple_follow), stepped with the world:
 //
-//   h(n+1) = o [ (h(n) (2 - a dt) - h(n-1) - g dt^2 v(n)) / (1 + a dt) + s ]
+//   h(n+1) = o e [ (h(n) (2 - a dt) - h(n-1) - g dt^2 v(n)) / (1 + a dt) + s ]
 //
 // v = sqrt(-laplacian) tanh(sqrt(-laplacian) D) h ([T] 50-52; D the depth of the spectrum of a plane or of a
 // prism, deep water without one), by Fluid_Waves.ripple_operator: Exact, by FFT on a grid of twice the side
 // holding the heights and zeros, so the operator wraps only past RIPPLE_CELLS cells; Appendix, (G * h) / cell
-// with G the 13 x 13 kernel the appendix builds, of G(0) = 1 in cells of the grid (so with cells of a metre
+// with G the 13 x 13 kernel the appendix builds, of k up to 10 by 0.01, divided by its sum G0 of deep water
+// (G(0) = 1 there, under 1 with tanh(k D) of a depth), in cells of the grid (so with cells of a metre
 // this is the appendix), which follows eq. 31 only for waves a few cells long. a the damping
 // (ripple_damping, 0.3 in it); o the obstruction, 0 under the bodies and past the shore of a prism or the
-// banks of a path, 1 in open water, fractional at their edges; s the source (the bodies, and
+// banks of a path, 1 in open water, fractional at the edges of bodies and shores (whole cells at the banks of a
+// path); e the fade of the last RIPPLE_EDGE cells to the edge of the grid; s the source (the bodies, and
 // fluid_ripple_push). On a path the heights of both steps are first carried by its current over the step,
 // from where the water of each cell was (semi-Lagrangian, bilinear), and D is its depth at the middle of
 // the grid (no source makes this choice: [T] §5 is of still water). The grid is state of the world (snapshots copy it) and the heights add to
 // the surface fluid_spot finds. Choices no source makes: a body obstructs a disc in the middle of its
-// waterline, half the radius of a sphere as deep in the water as it is (by the share of it under the
-// surface), so it does not ride the waves it makes and still feels those that reach its sides; its source is the
+// waterline, half the radius of that of a sphere with the same share of its volume under the surface, so it does not ride the waves it makes and still feels those that reach its sides; its source is the
 // water it displaces more than a step before (its volume under the surface grows as it goes down into
-// the water, not as it rides a wave), raised over a ring around it; the grid is 0 past its edge, and its
+// the water, not as it rides a wave), raised evenly over the cells of a ring around it; the grid is 0 past its edge, and its
 // waves fade out over its last RIPPLE_EDGE cells.
+
+// f(1 - f) of the depth f (a share of the diameter) of a cap of a sphere whose volume is the share s of it, s =
+// f^2 (3 - 2f), square-rooted: the radius of its waterline over that of the sphere is 2 sqrt(f (1 - f)).
+@(private)
+ripple_cap_chord :: proc "contextless" (s:f32) -> f32 {
+    lo,hi:=f32(0),f32(1)
+    for _ in 0..<24 {
+        f:=0.5*(lo+hi)
+        if f*f*(3-2*f)<s {lo=f} else {hi=f}
+    }
+    f:=0.5*(lo+hi)
+    return cmath.sqrt(f*(1-f))
+}
 
 RIPPLE_CELLS :: 64 // cells across the grid of a fluid
 RIPPLE_FINEST :: f32(0.05) // m: the least cell; at a tick of 1/15 s g dt^2 |k| stays under 4 there
@@ -204,21 +218,31 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             for r in g.riding[:g.riding_count] {if r.body==b.body {pushed=b.volume-r.volume}}
             riding[riding_count]={b.body,b.volume}
             riding_count+=1
-            share:=clamp(b.volume/b.whole,0,1)
-            waterline:=b.reach*2*cmath.sqrt(share*(1-share))
+            // The waterline of a sphere of radius reach with this share of its volume under the surface: the depth
+            // f (of the diameter) of a cap of volume share s = f^2 (3 - 2f), a chord of radius 2 reach sqrt(f (1 - f)).
+            waterline:=b.reach*2*ripple_cap_chord(clamp(b.volume/b.whole,0,1))
             radius:=0.5*waterline // what it obstructs
             if !(radius>0) {continue}
             ring:=waterline+RIPPLE_RING*cell
-            ring_area:=cmath.PI*(ring*ring-waterline*waterline)
             lo_i,lo_j:=i32(cmath.floor((b.center.x-ring)/cell))-g.low.x,i32(cmath.floor((b.center.z-ring)/cell))-g.low.y
             hi_i,hi_j:=i32(cmath.floor((b.center.x+ring)/cell))-g.low.x,i32(cmath.floor((b.center.z+ring)/cell))-g.low.y
-            for j in max(lo_j,0)..=min(hi_j,i32(N-1)) {
-                for i in max(lo_i,0)..=min(hi_i,i32(N-1)) {
-                    px,pz:=(f32(g.low.x+i)+0.5)*cell-b.center.x,(f32(g.low.y+j)+0.5)*cell-b.center.z
-                    d:=cmath.sqrt(px*px+pz*pz)
-                    at:=int(j)*N+int(i)
-                    open[at]*=clamp((d-radius)/cell+0.5,0,1)
-                    if d>=waterline && d<ring {source[at]+=pushed/ring_area}
+            // The volume is raised evenly over the cells of the ring in the grid, so the grid gains just what it
+            // displaced (as fluid_ripple_push), whatever the cells of a disc of its size come to.
+            cells:int
+            for pass in 0..<2 {
+                for j in max(lo_j,0)..=min(hi_j,i32(N-1)) {
+                    for i in max(lo_i,0)..=min(hi_i,i32(N-1)) {
+                        px,pz:=(f32(g.low.x+i)+0.5)*cell-b.center.x,(f32(g.low.y+j)+0.5)*cell-b.center.z
+                        d:=cmath.sqrt(px*px+pz*pz)
+                        in_ring:=d>=waterline && d<ring
+                        if pass==0 {
+                            if in_ring {cells+=1}
+                            continue
+                        }
+                        at:=int(j)*N+int(i)
+                        open[at]*=clamp((d-radius)/cell+0.5,0,1)
+                        if in_ring {source[at]+=pushed/(f32(cells)*cell*cell)}
+                    }
                 }
             }
         }

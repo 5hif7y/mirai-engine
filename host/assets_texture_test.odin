@@ -519,3 +519,58 @@ textures_materials_name_and_meshes_drawn_arrive_from_jobs :: proc(t:^testing.T) 
     testing.expect(t,direct!=nil && direct.handle!=ASSETS_MESH_NONE && !assets_arriving(&a,pebble),"asked for directly, it loads now")
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
+
+// While a scene is not resident, a mesh larger than the bytes of a frame
+// arrives with the frame it is taken in costing nothing, and what arrived
+// after it goes in the same frame.
+@(test)
+a_large_arriving_mesh_lets_what_follows_it_arrive_in_its_frame :: proc(t:^testing.T) {
+    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    if device==nil {return}
+    r:=new(render.Renderer);defer free(r)
+    if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}
+    defer render.renderer_destroy(r)
+    root:=base.test_folder(t,"host-arrivals-large")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    vertices:=make([]asset.Vertex,COUNT);defer delete(vertices)
+    indices:=make([]u32,COUNT-COUNT%3);defer delete(indices)
+    for &v,i in vertices {v={position={f32(i%1000),f32(i/1000),0},normal=mm.normal_pack({0,0,1})}}
+    for &index,i in indices {index=u32(i)}
+    big,stone,material:=base.Asset_Id{4,4},base.Asset_Id{3,3},base.Asset_Id{2,2}
+    testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/big.mesh",root),&types,big,vertices,indices),asset.Error.None)
+    level:=make([]u8,64*64*4,context.temp_allocator)
+    mips:=[1][]u8{level}
+    testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/stone.tex",root),&types,{id=stone,width=64,height=64,format=.RGBA8,flags={.Srgb},mips=mips[:]}),asset.Error.None)
+    info:=asset.MATERIAL_DEFAULTS
+    info.maps.base_color.texture=stone
+    testing.expect_value(t,asset.material_save(fmt.tprintf("%s/stone.mat",root),&types,{id=material,info=info}),asset.Error.None)
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r})) {return}
+    defer assets_destroy(&a)
+    a.arrive=true
+    app:=App{allocator=context.allocator,assets=&a,renderer=r}
+    defer app_assets_releases_stop(&app)
+    defer app_textures_stream_stop(&app)
+    testing.expect(t,assets_mesh_shown(&a,big)==nil && assets_material_row(&a,material)!=0)
+    testing.expect(t,assets_arriving(&a,big) && assets_arriving(&a,stone))
+    // What the jobs of app_textures_stream read, in the order they arrive.
+    st:=&app.texture_streaming
+    for id,i in ([]base.Asset_Id{big,stone}) {
+        read:=&st.arrivals[i]
+        found:bool
+        read.prepared.source,found=assets_source(&a,id,context.allocator)
+        if !testing.expect(t,found) {return}
+        assets_prepare(&read.prepared,assets_limits(&a,tail=true),&types)
+        read.busy,read.ready=true,true
+    }
+    st.arrived=len(a.arrivals)
+    testing.expect(t,st.arrivals[0].prepared.cost>LOAD_FRAME_BYTES)
+    app.stats.frames=1
+    app.load_profile.loading=true
+    app_textures_stream(&app)
+    testing.expect(t,!assets_arriving(&a,big),"the mesh goes over the frames that follow")
+    testing.expect(t,!assets_arriving(&a,stone),"the texture after it arrives in the same frame")
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}

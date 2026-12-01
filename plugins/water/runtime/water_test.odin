@@ -185,7 +185,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
     dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
-    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade=0.3,glass=true}
+    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
     clear:=fog.Medium{carved=true,sun_only=true,glass=true}
     air:=fog.Medium{priority=1,dry=true}
     Case :: struct {

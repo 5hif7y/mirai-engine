@@ -22,23 +22,42 @@ float fog_dry_at(float3 position) {
 
 bool fog_taken(Fog_Volume v, float taken) { return fog_carve(v, FOG_CARVE_CARVED) && dry_takes(taken, v.carve.x); }
 
-// The share of the light along direction that the volumes that take the
-// light of the sun let reach a point, from where it enters them; 1 in
-// a dry box over them. taken: fog_dry_at of the point. A volume with the
-// index of a surface over it (carve.w) also takes what that still surface
-// reflects (Tessendorf eq. 61-62): of a beam along direction, or with
-// diffuse, of light that comes evenly from the sky.
-float fog_shade(float3 position, float3 direction, float taken, bool diffuse = false) {
-    if (fog.shade == 0u) return 1.0;
-    float depth = 0.0;
+// The share of each colour of the light along direction that the volumes that take the light of the sun let
+// reach a point, from where it enters them; 1 in a dry box over them. taken: fog_dry_at of the point. A
+// volume with the index of a surface over it (carve.w) also takes what that still surface reflects
+// (Tessendorf eq. 61-62): of a beam along direction, or with diffuse, of light that comes evenly from the sky.
+// A beam goes down it refracted (Snell, eq. 56-60), and from its surface (shade.w) where the box keeps under
+// the waves.
+// toward: where the beam comes from at the point, bent by the surface of the medium it is in (direction when
+// none bends it), for the phase of what it scatters.
+float3 fog_shade(float3 position, float3 direction, float taken, out float3 toward, bool diffuse = false) {
+    toward = direction;
+    if (fog.shade == 0u) return float3(1.0);
+    float3 depth = float3(0.0);
     float entering = 1.0;
     for (uint i = 0u; i < fog.grid.w; i++) {
         Fog_Volume v = fog_volumes[i];
-        if (!(v.carve.z > 0.0) || fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
-        depth += v.carve.z * fog_volume_exit(v, position, direction);
-        if (v.carve.w > 1.0) entering *= diffuse ? fresnel_diffuse_transmittance(v.carve.w) : 1.0 - fresnel_dielectric(direction.y, v.carve.w);
+        if (!(v.carve.z > 0.0 || fog_carve(v, FOG_CARVE_SURFACE)) || fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
+        float n = v.carve.w;
+        float3 way = direction;
+        if (n > 1.0 && !diffuse) {
+            float3 bent = refract(-direction, float3(0.0, 1.0, 0.0), 1.0 / n);
+            if (bent.y < 0.0) way = -bent;
+            toward = way;
+        }
+        float length = fog_volume_exit(v, position, way);
+        if (fog_carve(v, FOG_CARVE_SURFACE) && way.y > 1e-3) length = max(length, (v.shade.w - position.y) / way.y);
+        depth += v.shade.rgb * (diffuse && v.glow.w > 0.0 ? v.glow.w : 1.0) * length;
+        if (n > 1.0) {
+            if (diffuse) { if (!fog_carve(v, FOG_CARVE_SKY_WHOLE)) entering *= fresnel_diffuse_transmittance(n); }
+            else if (!fog_carve(v, FOG_CARVE_SUN_WHOLE)) entering *= 1.0 - fresnel_dielectric(direction.y, n);
+        }
     }
     return exp(-depth) * entering;
+}
+float3 fog_shade(float3 position, float3 direction, float taken, bool diffuse = false) {
+    float3 toward;
+    return fog_shade(position, direction, taken, toward, diffuse);
 }
 
 #endif

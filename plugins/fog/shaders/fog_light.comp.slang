@@ -200,7 +200,9 @@ float3 fog_cell_sun(uint3 id, float3 first, float3 eye_ray, float g, float taken
         float along;
         float3 at = k == 0u ? first : fog_cell_point(id, k, uv, along);
         bool moved = false;
-        sun += media_sun(at, eye_ray, g, float3(fog_shade(at, frame.sun_direction.xyz, taken) * fog_sun_pattern(at)), moved);
+        float3 toward;
+        float3 kept = fog_shade(at, frame.sun_direction.xyz, taken, toward) * fog_sun_pattern(at);
+        sun += media_sun(at, eye_ray, g, kept, moved, toward);
         changed = changed || moved;
     }
     return sun / float(FOG_SUN_POINTS);

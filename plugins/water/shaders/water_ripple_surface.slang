@@ -13,8 +13,16 @@ int water_ripple_bytes(float4 v) {
     return asint(b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u));
 }
 
+// The height of a cell of the ripples (0 off their grid, as the physics takes it).
+float water_ripple_texel(uint map, float2 cell) {
+    float side = float(WATER_RIPPLE_SIDE);
+    if (any(cell < 0.0) || any(cell > side - 1.0)) return 0.0;
+    return mirai_sample_texture_level(map, (cell + 0.5) / side, 0).x;
+}
+
 // A normal tilted by the slope of the ripples over `place` (x and z from the origin of the render, whose steps
-// are `origin`), between the middles of their cells; as it is off their grid or without them.
+// are `origin`), between the middles of their cells, the cells off their grid 0 as the physics takes them; as
+// it is past their grid or without them.
 float3 water_ripple_tilt(uint map, uint corner, int3 origin, float2 place, float3 n) {
     if (map == 0xffffffffu || corner == 0xffffffffu) return n;
     float cell = asfloat(water_ripple_bytes(mirai_sample_texture_level(corner, float2(5.0 / 6.0, 0.5), 0)));
@@ -23,12 +31,18 @@ float3 water_ripple_tilt(uint map, uint corner, int3 origin, float2 place, float
     int3 whole;
     float3 part;
     origin_lattice(origin, float3(1.0 / cell), whole, part);
-    float2 at = float2(whole.xz - low) + part.xz + place / cell;
-    if (!(all(at > 1.0) && all(at < float(WATER_RIPPLE_SIDE) - 1.0))) return n;
+    // The slope of the bilinear surface between the middles of the cells, as the physics feels it
+    // (fluid_ripple_at): the derivative of the interpolation, not a difference over neighbours.
+    float2 u = float2(whole.xz - low) + part.xz + place / cell - 0.5;
+    float2 first = floor(u);
+    float2 f = u - first;
     float side = float(WATER_RIPPLE_SIDE);
-    float2 slope = float2(
-        mirai_sample_texture_level(map, (at + float2(1, 0)) / side, 0).x - mirai_sample_texture_level(map, (at - float2(1, 0)) / side, 0).x,
-        mirai_sample_texture_level(map, (at + float2(0, 1)) / side, 0).x - mirai_sample_texture_level(map, (at - float2(0, 1)) / side, 0).x) / (2.0 * cell);
+    if (!(all(first >= -1.0) && all(first <= side - 1.0))) return n;
+    float a = water_ripple_texel(map, first);
+    float b = water_ripple_texel(map, first + float2(1, 0));
+    float c = water_ripple_texel(map, first + float2(0, 1));
+    float d = water_ripple_texel(map, first + float2(1, 1));
+    float2 slope = float2((b - a) * (1.0 - f.y) + (d - c) * f.y, (c - a) * (1.0 - f.x) + (d - b) * f.x) / cell;
     return normalize(float3(n.x - slope.x * n.y, n.y, n.z - slope.y * n.y));
 }
 #endif

@@ -112,7 +112,9 @@ names the Surface program of a water without its own material (empty or unknown:
     at their depth (`fog.Sun_Pattern`, [T] §7.2.2; `shafts_unpatterned` to compare).
   - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed
     (`sun_flat_fresnel`: of the still surface). It lets in the hemispherical mean of 1 - R of the
-    sky the probes give (`sky_unreflected`: whole). The shafts take 1 - R through `Medium.top_ior`.
+    sky the probes give (`sky_unreflected`: whole). The shafts take 1 - R through
+    `Medium.top_ior`, which also bends the sun down them; they take each colour by its c from the
+    still surface (`Medium.surface`), diffuse light by K (`Medium.diffuse_share`).
   - **Atlas.** `Water.atlas` adds to the spectral ocean the scatter term of the Atlas game, as the
     video shows it, unshadowed. It is off by default because it counts the volume's scatter
     twice.

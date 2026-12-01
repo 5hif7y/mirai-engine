@@ -100,7 +100,10 @@ Donelan et al. 1985; [Ba] Banner 1990.
     128 midpoints of the circle. Long waves elongate most. That integral depends on the frequency
     alone, so the modes of one n^2 + m^2 of a cascade share it (`Spectrum_Sums`): the modes of the
     CPU grid of a swell over Donelan-Banner went from 316 to 39 ms, its measure from 1.4 s to 0.16 s
-    (`the_shared_sums_of_a_swell_give_the_same_modes`).
+    (`the_shared_sums_of_a_swell_give_the_same_modes`). Every part of a mode but D(theta) depends on
+    |k| alone too (E(w), dw/dk, the cutoff, the shapes of the spreading with their lgamma), so each
+    ring keeps them (`Spectrum_Ring`, of the n^2 + m^2 a grid has): measuring a sea went from 93 ms
+    on average to 49 ms, the worst (a swell over a blend) from 247 to 161 ms, the same numbers.
 - **TMA** evaluates [B] 7 exactly from the dispersion of gravity waves of the depth. The repo's
   piecewise approximation (that of [Ho] after Thompson and Vincent) is within 0.02 of it. Its alpha
   and peak are [H]'s. `TMA_1987` takes alpha of the growth of the sea in the depth: [B2] eq. 7, 10
@@ -536,11 +539,34 @@ Findings:
   first order 1 / det(I - (1 - 1/n) w H)), times the pattern (`light_unrippled` to compare). A
   capture shows their rings on the floor. The Gerstner program takes them by the sheet's vertex
   normals; the shafts of the fog take their focus from `water_ripple_caustics.comp`.
-- Known approximations of the shafts, against the floor: their 1 - R is that of the still surface,
-  their way through the water is along the unrefracted sun to the top of the box, and their
-  extinction is grey (the mean of c over the colors); the floor takes the refracted way, the real
-  surface and c of each color. The index outside glass is the one its F0 is of; inside, and for the
-  sun and the sky, the material's IOR: the same when the specular color and factor are 1.
+- The shafts take the sun down as the floor does: refracted by the still surface (Snell, [T]
+  56-60), from that surface (`fog.Medium.surface`; the box of a plane keeps under the troughs, and
+  went to its top, short by the reach of the waves), and each colour by its own c
+  (`fog.Medium.shade` is of red, green and blue). Diffuse light coming down takes K of §7.1
+  (`Medium.diffuse_share`), as the floor's. `sun_unreflected` and `sky_unreflected` reach the fog
+  as they reach the floor; before, `sun_unreflected` also took the sky's 1 - R off the shafts and
+  `sky_unreflected` did not reach them. Their 1 - R stays that of the still surface: the pattern
+  already gathers and spreads by the real one. The index outside glass is the one its F0 is of;
+  inside, and for the sun and the sky, the material's IOR: the same when the specular color and
+  factor are 1.
+- The water's lens under the surface sums the modes the physics keeps at the time of the frame.
+  On their lattice exp(i k.x) is the product of a factor of n and one of m, each of its own sine
+  and cosine (568 a query, not 16 580), and what each mode needs besides is found once a query,
+  not at every step of Newton (`Spectrum_Now`): 1.72 to 0.92 ms a query in release, 2.92 to 2.51
+  in dev (`bench_spectra`), the same sum.
+- Gerstner's Newton keeps the iterate that misses least, on the CPU and on the GPU.
+- The ripples' slope where it tilts a normal (the ocean's program and the sun's Fresnel under the
+  water) is the derivative of the bilinear surface between the middles of the cells, cells off the
+  grid 0, as the physics feels it (they took differences over one or two cells, and dropped the tilt
+  on the outer half cell). Their focus keeps a difference over a cell: the derivative of a bilinear
+  surface is constant across a cell along its axis, so its landing would focus by cell edges alone.
+- The shafts scatter by the phase of the refracted sun (`media_sun` takes the way the light goes),
+  and a medium with an index and no absorption still bends and reflects it. Their shadows stay
+  those of the maps of the unbent sun.
+- `mirai render check`'s raft views played the scene, and Play shows the swimmer's camera, not the
+  editor's: the four showed one image above the water. They no longer play (the waves still move by
+  the clock of the application), so `raft_under` is under the water
+  (`fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it` tests the shafts on the GPU).
 - Equations of [T] checked against the pages: `tessendorf2004_equations.md` next to the PDF (not in
   the repository: written from the notes). Where the paper is inconsistent with itself: (44) as
   printed sharpens troughs, not the peaks its text names; the engine takes the sign of Gerstner

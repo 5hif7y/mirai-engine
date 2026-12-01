@@ -127,19 +127,23 @@ wave_point :: proc "contextless" (terms:[]Wave_Term,p:[2]f32) -> (offset:Vec3,no
 
 // The height of the surface over x and z (from the origin of the terms) above
 // the still surface, and its normal: the place where the water that reaches
-// there rests, found by Newton from that point.
+// there rests, found by Newton from that point; of its iterates, the one that
+// misses least. A place it cannot measure (not finite) gives the still surface.
 wave_surface :: proc "contextless" (terms:[]Wave_Term,x,z:f32) -> (height:f32,normal:Vec3) {
-    if len(terms)==0 {return 0,UP}
+    normal=UP
+    if len(terms)==0 {return}
     p:=[2]f32{x,z}
-    for _ in 0..<WAVE_ITERATIONS {
-        offset,_,j:=wave_point(terms,p)
+    best:=max(f32)
+    for i in 0..=WAVE_ITERATIONS {
+        offset,n,j:=wave_point(terms,p)
         miss:=p+{offset.x,offset.z}-{x,z}
+        far:=miss.x*miss.x+miss.y*miss.y
+        if far<best {best,height,normal=far,offset.y,n}
         det:=j[0,0]*j[1,1]-j[0,1]*j[1,0]
-        if !(abs(det)>1e-6) {break}
+        if i==WAVE_ITERATIONS || !(abs(det)>1e-6) {break}
         p-={j[1,1]*miss.x-j[0,1]*miss.y,j[0,0]*miss.y-j[1,0]*miss.x}/det
     }
-    offset,n,_:=wave_point(terms,p)
-    return offset.y,n
+    return
 }
 
 // The origin a query near x and z measures the waves from (the phases stay small in f32).

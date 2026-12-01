@@ -268,7 +268,7 @@ the_physics_feels_the_surface_that_is_drawn :: proc(t:^testing.T) {
             }
         }
     }
-    now:=make([][2]f32,len(drawn))
+    now:=make([]Spectrum_Now,len(drawn))
     defer delete(now)
     POINTS :: 64
     miss,square,worst:f64
@@ -422,7 +422,7 @@ the_surface_summed_at_a_place_is_that_of_the_grids :: proc(t:^testing.T) {
     all:[dynamic]Spectrum_Mode
     defer delete(all)
     if !testing.expect(t,spectrum_modes_kept(&s,&all)) {return}
-    now:=make([][2]f32,len(all))
+    now:=make([]Spectrum_Now,len(all))
     defer delete(now)
     g:Spectrum_Grid
     if !testing.expect(t,spectrum_grid_make(&g,context.allocator)) {return}
@@ -678,6 +678,14 @@ a_wind_sea_out_of_range_is_refused :: proc(t:^testing.T) {
     for bad in ([?]Fluid_Spectrum{no_fetch,flat,loud}) {testing.expect(t,!spectrum_valid(bad))}
 }
 
+// Whether the spreading of a spectrum, with its swell, is made of integral 1 by an integral: of a swell over a
+// base that is not a cos-2s alone (spectrum_spreading).
+@(private="file")
+spectrum_swell_integrated :: proc "contextless" (s:^Fluid_Spectrum) -> bool {
+    if s.kind==.Phillips || (s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)) {return false}
+    return s.swell>0 || (s.distant.share>0 && s.distant.swell>0)
+}
+
 // The integrals of a spreading with a swell, shared by the modes of one |k| (Spectrum_Sums), give the modes each
 // mode's own integral gives, for both seas and every cascade; and TMA's peak wavenumber, found until Newton
 // stops moving, is that of the dispersion.
@@ -689,7 +697,7 @@ the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
     testing.expect(t,spectrum_swell_integrated(&s))
     sums:=spectrum_sums_make(&s,context.allocator)
     defer spectrum_sums_free(&sums,context.allocator)
-    testing.expect(t,len(sums.sums)>0)
+    testing.expect(t,len(sums.rings)>0)
     worst:f64
     for c in 0..<SPECTRUM_CASCADES {
         for m in -40..<40 {
@@ -739,4 +747,68 @@ a_donelan_sea_holds_the_variance_of_its_paper :: proc(t:^testing.T) {
     testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1e7)-0.83)<1e-12,"held fully developed")
     far.extrapolate=true
     testing.expect(t,spectrum_donelan_driven(&far,10,1e7)<0.83,"extrapolated past it")
+}
+
+// The rings of a spectrum (Spectrum_Ring) give every mode its own numbers give it, for every sea of the wind
+// and every spreading, with and without a swell and a distant sea, across the whole grid of the GPU; a
+// distant sea the rings were not made for is not kept in them.
+@(test)
+the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
+    for kind in Wave_Spectrum do for spreading in Wave_Spreading do for swell in ([?]f32{0,0.6}) do for distant in ([?]f32{0,0.5}) {
+        if kind==.Phillips {continue}
+        s:=wind_sea(kind,spreading,kind==.TMA || kind==.TMA_1987?12:0)
+        s.swell,s.spread_blend=swell,0.25
+        if distant>0 {s.distant={wind={0,9},fetch=3e5,share=distant,swell=swell}}
+        sums:=spectrum_sums_make(&s,context.allocator)
+        defer spectrum_sums_free(&sums,context.allocator)
+        if !testing.expect(t,len(sums.rings)>0) {return}
+        worst:f64
+        for c in 0..<SPECTRUM_CASCADES {
+            for m:=-SPECTRUM_SIZE/2+1;m<SPECTRUM_SIZE/2;m+=21 {
+                for n:=-SPECTRUM_SIZE/2+1;n<SPECTRUM_SIZE/2;n+=17 {
+                    shared,own:=spectrum_mode(&s,c,n,m,&sums),spectrum_mode(&s,c,n,m)
+                    for v in ([?][2][2]f32{{shared.h0,own.h0},{shared.h0_minus,own.h0_minus}}) {
+                        size:=max(abs(f64(v[1].x))+abs(f64(v[1].y)),1e-30)
+                        worst=max(worst,(abs(f64(v[0].x-v[1].x))+abs(f64(v[0].y-v[1].y)))/size)
+                    }
+                }
+            }
+        }
+        testing.expectf(t,worst<1e-5,"%v %v swell %v distant %v: the modes differ by %v of their size",kind,spreading,swell,distant,worst)
+        if distant==0 {testing.expect(t,spectrum_ring_at(&sums,1,0,spectrum_k(0,3,4))==nil,"no ring of a distant sea it was not made for")}
+    }
+}
+
+// The water's lens sums the modes the physics keeps by the tables of their lattice: every one of them is in the
+// tables, and a mode off the lattice (summed by its own sine) and the tables give what the sum of the modes by
+// their own sines gives.
+@(test)
+the_lens_sums_the_modes_by_the_tables_of_their_lattice :: proc(t:^testing.T) {
+    s:=wind_sea(.JONSWAP,.Hasselmann)
+    s.choppiness=0
+    kept:[dynamic]Spectrum_Mode
+    defer delete(kept)
+    if !testing.expect(t,spectrum_modes_kept(&s,&kept)) {return}
+    now:=make([]Spectrum_Now,len(kept)+1)
+    defer delete(now)
+    _,_=spectrum_surface_at(kept[:],now,&s,12.5,40,-70)
+    tabled:=0
+    for at in now[:len(kept)] {if at.inverse>0 && at.table {tabled+=1} else if at.inverse>0 {testing.fail_now(t,"a kept mode out of the tables")}}
+    testing.expect(t,tabled>1000)
+    off:=kept[len(kept)/2]
+    off.k*=1.37 // off every lattice
+    append(&kept,off)
+    for place in ([?][2]f64{{0,0},{40,-70},{1234.5,-987.25}}) {
+        got,_:=spectrum_surface_at(kept[:],now,&s,12.5,place.x,place.y)
+        if !testing.expect(t,!now[len(kept)-1].table,"the mode off the lattice is summed by its own sine") {return}
+        turn:=12.5/f64(s.repeat)
+        turn-=cmath.floor(turn)
+        want:f64
+        for mode in kept {
+            h:=spectrum_evolve(mode,turn)*spectrum_gain(&s)
+            a:=f64(mode.k.x)*place.x+f64(mode.k.y)*place.y
+            want+=f64(h.x)*cmath.cos(a)-f64(h.y)*cmath.sin(a)
+        }
+        testing.expectf(t,abs(f64(got)-want)<1e-4,"at %v: %v by the tables, %v by the sines",place,got,want)
+    }
 }

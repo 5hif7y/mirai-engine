@@ -113,6 +113,18 @@ Distant_Sea :: struct {
     swell:f32,     // 0 to 1, as Fluid_Spectrum.swell
 }
 
+// What spectrum_surface_at keeps of a mode at a time, the scratch its caller owns: h~ (A included), 1 / |k|, and
+// where its exp(i k.x) is among the products of the tables of its cascade (table false: of its own sine).
+Spectrum_Now :: struct {
+    h:[2]f32,
+    inverse:f32, // 0: a mode that adds nothing
+    cascade:u8,
+    n,m:i8,
+    table:bool,
+}
+
+SPECTRUM_TABLE :: SPECTRUM_CPU_MODES-1 // the |n|, |m| the tables of spectrum_surface_at hold: those the physics keeps
+
 // A mode of a grid: its wavenumber, h~0(k) of [T] 42, the conjugate of
 // h~0(-k) that [T] 43 adds, and its quantized frequency as a whole multiple
 // of 2 pi / repeat ([T] 35).
@@ -236,28 +248,45 @@ spectrum_group :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f64 {
 //   - The swell ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(1 / ratio) swell^2, which elongates
 //     the long waves the most, made of integral 1 again. Of a cos-2s base alone (Mitsuyasu, Hasselmann) the
 //     two powers add ([Ho] 44); of any other, by the integral at SPREADING_STEPS midpoints of the circle.
-// `waves` is k / k_p, of the wavenumbers in the depth: (w / w_p)^2 in deep water without tension. `found`, when
-// given, keeps that integral: one already there (over 0) is taken, else the one found is left there.
-spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,waves,peak,speed:f64,swell:f32,found:^f64=nil) -> f64 {
+// `waves` is k / k_p, of the wavenumbers in the depth: (w / w_p)^2 in deep water without tension.
+spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,waves,peak,speed:f64,swell:f32) -> f64 {
+    ring:=spreading_ring(s,ratio,waves,peak,speed,swell)
+    return spreading_ring_at(&ring,theta)
+}
+
+// A spreading at one frequency, whatever the angle: its base, the cos-2s of the swell that elongates it, and
+// the integral of their product over the circle that makes it of integral 1 (sum 0: no elongation to make so).
+@(private)
+Spreading_Ring :: struct {
+    shape,elongate:Spreading_Shape,
+    sum:f64,
+    none:bool, // the elongated spreading integrates to nothing: every direction 0
+}
+
+@(private)
+spreading_ring :: proc "contextless" (s:^Fluid_Spectrum,ratio,waves,peak,speed:f64,swell:f32) -> (ring:Spreading_Ring) {
     swelling:=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
     closed:=s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)
     if closed || !(swelling>0) {
-        shape:=spreading_shape(s,ratio,waves,peak,speed,closed?swelling:0)
-        return spreading_at(&shape,theta)
+        ring.shape=spreading_shape(s,ratio,waves,peak,speed,closed?swelling:0)
+        return
     }
-    shape:=spreading_shape(s,ratio,waves,peak,speed,0)
-    elongate:=Spreading_Shape{kind=.Mitsuyasu,power=swelling,scale=cos_2s_scale(swelling)}
-    sum:f64
-    if found!=nil && found^>0 {sum=found^} else {
-        for i in 0..<SPREADING_STEPS {
-            t:=-cmath.PI+(f64(i)+0.5)*2*cmath.PI/SPREADING_STEPS
-            sum+=spreading_at(&shape,t)*spreading_at(&elongate,t)
-        }
-        sum*=2*cmath.PI/SPREADING_STEPS
-        if found!=nil {found^=sum}
+    ring.shape=spreading_shape(s,ratio,waves,peak,speed,0)
+    ring.elongate=Spreading_Shape{kind=.Mitsuyasu,power=swelling,scale=cos_2s_scale(swelling)}
+    for i in 0..<SPREADING_STEPS {
+        t:=-cmath.PI+(f64(i)+0.5)*2*cmath.PI/SPREADING_STEPS
+        ring.sum+=spreading_at(&ring.shape,t)*spreading_at(&ring.elongate,t)
     }
-    if !(sum>0) {return 0}
-    return spreading_at(&shape,theta)*spreading_at(&elongate,theta)/sum
+    ring.sum*=2*cmath.PI/SPREADING_STEPS
+    ring.none=!(ring.sum>0)
+    return
+}
+
+@(private)
+spreading_ring_at :: proc "contextless" (ring:^Spreading_Ring,theta:f64) -> f64 {
+    if ring.none {return 0}
+    if ring.sum>0 {return spreading_at(&ring.shape,theta)*spreading_at(&ring.elongate,theta)/ring.sum}
+    return spreading_at(&ring.shape,theta)
 }
 
 @(private) SPREADING_STEPS :: 128 // midpoints of the circle the spreading with a swell is made of integral 1 at
@@ -340,13 +369,28 @@ spreading_at :: proc "contextless" (shape:^Spreading_Shape,theta:f64) -> f64 {
 // D(theta) (dw/dk) / k of the frequency spectrum E (jonswap_tma_equations.md 4), so that the height has the
 // variance of E; dk the step of the cascade. Times the small-wave cutoff of [T] 41. Of the wind (m/s, toward
 // where it blows) that blew over a fetch (m), with a swell: the sea of the plane's or its distant sea.
-// found: as spectrum_spreading takes it, the integral of the spreading with a swell at this |k|.
-spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,number:f32,wind:[2]f32,fetch_m,swell:f32,found:^f64=nil) -> f32 {
+// ring: where the part of the mode that depends on |k| alone is kept (Spectrum_Sums): taken when made, else made
+// and left there.
+spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,number:f32,wind:[2]f32,fetch_m,swell:f32,ring:^Spectrum_Ring=nil) -> f32 {
+    r:Spectrum_Ring
+    if ring!=nil && ring.made {r=ring^} else {
+        r=spectrum_ring(s,cascade,number,wind,fetch_m,swell)
+        if ring!=nil {ring^=r}
+    }
+    if !(r.radial>0) {return 0}
+    theta:=cmath.atan2(f64(k.y)*f64(wind.x)-f64(k.x)*f64(wind.y),f64(k.x)*f64(wind.x)+f64(k.y)*f64(wind.y))
+    return f32(r.radial*spreading_ring_at(&r.spreading,theta))
+}
+
+// What a mode of the sea of a wind is at |k| = number, whatever its direction: P = radial D(theta).
+@(private)
+spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wind:[2]f32,fetch_m,swell:f32) -> (r:Spectrum_Ring) {
+    r.made=true
     speed:=cmath.sqrt(wind.x*wind.x+wind.y*wind.y)
-    if !(speed>0) {return 0}
+    if !(speed>0) {return}
     g,u,kk:=f64(SPECTRUM_GRAVITY),f64(speed),f64(number)
     omega:=f64(spectrum_frequency(s,number))
-    if !(omega>0) {return 0}
+    if !(omega>0) {return}
     e,peak:f64
     if s.kind==.Pierson_Moskowitz {
         // Horvath 2015 eq. 18; its peak is at (4 beta / 5)^(1/4) w_0.
@@ -384,17 +428,16 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
             t:=cmath.tanh(kk*d)
             gravity:=cmath.sqrt(g*kk*t)
             group:=g/(2*gravity)*(t+kk*d*(1-t*t))
-            if !(group>0) {return 0}
+            if !(group>0) {return}
             e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
         }
     }
-    if !(peak>0) {return 0}
-    theta:=cmath.atan2(f64(k.y)*f64(wind.x)-f64(k.x)*f64(wind.y),f64(k.x)*f64(wind.x)+f64(k.y)*f64(wind.y))
-    f:=e*spectrum_spreading(s,theta,omega/peak,kk/spectrum_peak_number(s,peak),peak,u,swell,found)*spectrum_group(s,number)/kk
-    f*=cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))
+    if !(peak>0) {return}
+    r.spreading=spreading_ring(s,omega/peak,kk/spectrum_peak_number(s,peak),peak,u,swell)
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])
-    return f32(0.5*f*step*step)
+    r.radial=0.5*e*spectrum_group(s,number)/kk*cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))*step*step
+    return
 }
 
 // U / c_p of a sea of Donelan et al. 1985 of a wind of `speed` m/s over `fetch` m: 11.6 x~^-0.23 (eq. 5.5), held to
@@ -431,46 +474,65 @@ spectrum_peak_number :: proc "contextless" (s:^Fluid_Spectrum,omega:f64) -> f64 
     return k
 }
 
-// The integrals that make a spreading with a swell of integral 1 (spectrum_spreading): they depend on the
-// frequency alone, so the modes of one |k| (one n^2 + m^2 of a cascade) share one, found the first time a mode
-// asks, of each sea (Horvath 2015 §6 suggests a table). Without it every mode integrates its own.
+// What the modes of one |k| (one n^2 + m^2 of a cascade) of a sea of the wind share: all of P but D(theta), and
+// the spreading at that frequency (its shapes and, with a swell, its integral; Horvath 2015 §6 suggests a
+// table). Each is made the first time a mode asks. Without them every mode makes its own: the same numbers.
+Spectrum_Ring :: struct {
+    made:bool,
+    radial:f64, // E(w) (dw/dk) / k exp(-k^2 l^2) dk_c^2 / 2 (spectrum_wind_sea)
+    spreading:Spreading_Ring,
+}
+
 Spectrum_Sums :: struct {
-    sums:[]f64, // SPECTRUM_SEAS * SPECTRUM_CASCADES * SPECTRUM_RINGS; 0 not found yet
+    rings:[]Spectrum_Ring, // seas * SPECTRUM_CASCADES * slots
+    slot:[]i32,            // of each n^2 + m^2 of a grid (SPECTRUM_RINGS), its place among those a grid has; -1 none
+    slots:int,
 }
 
 @(private) SPECTRUM_RINGS :: 2*(SPECTRUM_SIZE/2)*(SPECTRUM_SIZE/2)+1 // n^2 + m^2 of a mode of a grid
 @(private) SPECTRUM_SEAS :: 2 // the sea of the wind of the plane, and its distant sea
 
-// Whether the spreading of a spectrum, with its swell, is made of integral 1 by an integral: of a swell over a
-// base that is not a cos-2s alone (spectrum_spreading).
-spectrum_swell_integrated :: proc "contextless" (s:^Fluid_Spectrum) -> bool {
-    if s.kind==.Phillips || (s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)) {return false}
-    return s.swell>0 || (s.distant.share>0 && s.distant.swell>0)
-}
-
-// The sums of a spectrum whose spreading takes them; empty for one that does not, or without memory (each
-// mode then integrates its own).
+// The rings of a spectrum of the wind; empty for Phillips, or without memory (each mode then makes its own).
 spectrum_sums_make :: proc(s:^Fluid_Spectrum,allocator:mem.Allocator) -> (sums:Spectrum_Sums) {
-    if !spectrum_swell_integrated(s) {return}
-    sums.sums,_=make([]f64,SPECTRUM_SEAS*SPECTRUM_CASCADES*SPECTRUM_RINGS,allocator)
+    if s.kind==.Phillips {return}
+    slot,failed:=make([]i32,SPECTRUM_RINGS,allocator)
+    if failed!=nil {return}
+    for &x in slot {x=-1}
+    half:=SPECTRUM_SIZE/2
+    for m in 0..=half {
+        for n in 0..=half {
+            at:=&slot[n*n+m*m]
+            if at^<0 {at^=i32(sums.slots);sums.slots+=1}
+        }
+    }
+    seas:=s.distant.share>0?SPECTRUM_SEAS:1
+    rings,lost:=make([]Spectrum_Ring,seas*SPECTRUM_CASCADES*sums.slots,allocator)
+    if lost!=nil {
+        delete(slot,allocator)
+        return {}
+    }
+    sums.rings,sums.slot=rings,slot
     return
 }
 
 spectrum_sums_free :: proc(sums:^Spectrum_Sums,allocator:mem.Allocator) {
-    delete(sums.sums,allocator)
+    delete(sums.rings,allocator)
+    delete(sums.slot,allocator)
     sums^={}
 }
 
-// The slot of the sum of a sea at a wavenumber of a cascade; nil without sums.
+// The ring of a sea at a wavenumber of a cascade; nil without rings.
 @(private)
-spectrum_sum_at :: proc "contextless" (sums:^Spectrum_Sums,sea,cascade:int,k:[2]f32) -> ^f64 {
-    if sums==nil || len(sums.sums)==0 {return nil}
+spectrum_ring_at :: proc "contextless" (sums:^Spectrum_Sums,sea,cascade:int,k:[2]f32) -> ^Spectrum_Ring {
+    if sums==nil || len(sums.rings)==0 {return nil}
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/sides[cascade]
     n,m:=int(cmath.round(k.x/step)),int(cmath.round(k.y/step))
     ring:=n*n+m*m
-    if ring>=SPECTRUM_RINGS {return nil}
-    return &sums.sums[(sea*SPECTRUM_CASCADES+cascade)*SPECTRUM_RINGS+ring]
+    if ring>=SPECTRUM_RINGS || sums.slot[ring]<0 {return nil}
+    at:=(sea*SPECTRUM_CASCADES+cascade)*sums.slots+int(sums.slot[ring])
+    if at>=len(sums.rings) {return nil}
+    return &sums.rings[at]
 }
 
 // The mean square amplitude of a mode of a cascade. Of Phillips, [T] 40 times [T] 41, of the patch of the first
@@ -480,8 +542,8 @@ spectrum_power :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,sum
     number:=cmath.sqrt(k.x*k.x+k.y*k.y)
     if !(number>0) || !spectrum_keeps(cascade,number) {return 0}
     if s.kind!=.Phillips {
-        p:=spectrum_wind_sea(s,cascade,k,number,s.wind,s.fetch,s.swell,spectrum_sum_at(sums,0,cascade,k))
-        if d:=s.distant;d.share>0 {p+=d.share*spectrum_wind_sea(s,cascade,k,number,d.wind,d.fetch,d.swell,spectrum_sum_at(sums,1,cascade,k))}
+        p:=spectrum_wind_sea(s,cascade,k,number,s.wind,s.fetch,s.swell,spectrum_ring_at(sums,0,cascade,k))
+        if d:=s.distant;d.share>0 {p+=d.share*spectrum_wind_sea(s,cascade,k,number,d.wind,d.fetch,d.swell,spectrum_ring_at(sums,1,cascade,k))}
         return s.amplitude*p
     }
     speed:=cmath.sqrt(s.wind.x*s.wind.x+s.wind.y*s.wind.y)
@@ -908,31 +970,62 @@ spectrum_modes_kept :: proc(s:^Fluid_Spectrum,modes:^[dynamic]Spectrum_Mode) -> 
 
 // The surface over a place at any time, as spectrum_surface finds it on the grids of the physics at the
 // time of the world, but summing the modes (spectrum_modes_kept) at each place, [T] 36, 37 and 44: what
-// draws the water at the time of a frame asks it. now: as long as modes, h~ of each at the time.
-// now: as long as modes for h~ of each to be found once, else each is found at every step of Newton.
-spectrum_surface_at :: proc "contextless" (modes:[]Spectrum_Mode,now:[][2]f32,s:^Fluid_Spectrum,time:f64,x,z:f64) -> (height:f32,normal:Vec3) {
+// draws the water at the time of a frame asks it. now: scratch as long as modes (the still surface without it).
+spectrum_surface_at :: proc "contextless" (modes:[]Spectrum_Mode,now:[]Spectrum_Now,s:^Fluid_Spectrum,time:f64,x,z:f64) -> (height:f32,normal:Vec3) {
+    if len(now)<len(modes) {return 0,UP}
     turn:=time/f64(s.repeat)
     turn-=cmath.floor(turn)
     gain:=spectrum_gain(s)
-    kept:=len(now)>=len(modes)
-    if kept {for mode,i in modes {now[i]=spectrum_evolve(mode,turn)*gain}}
-    Sum :: struct {modes:[]Spectrum_Mode,now:[][2]f32,kept:bool,turn:f64,gain:f32}
-    sum:=Sum{modes,now,kept,turn,gain}
-    summed :: proc "contextless" (data:rawptr,x,z:f64) -> (v:[8]f32) {
+    sides:=SPECTRUM_SIDES
+    for mode,i in modes {
+        at:=&now[i]
+        at^={h=spectrum_evolve(mode,turn)*gain}
+        k:=cmath.sqrt(mode.k.x*mode.k.x+mode.k.y*mode.k.y)
+        if !(k>0) || (mode.h0=={} && mode.h0_minus=={}) {continue}
+        at.inverse=1/k
+        cascade:=0
+        for cascade<SPECTRUM_CASCADES-1 && !spectrum_keeps(cascade,k) {cascade+=1}
+        step:=2*cmath.PI/sides[cascade]
+        n,m:=int(cmath.round(mode.k.x/step)),int(cmath.round(mode.k.y/step))
+        at.cascade=u8(cascade)
+        at.table=abs(n)<=SPECTRUM_TABLE && abs(m)<=SPECTRUM_TABLE && f32(n)*step==mode.k.x && f32(m)*step==mode.k.y
+        if at.table {at.n,at.m=i8(n),i8(m)}
+    }
+    Sum :: struct {modes:[]Spectrum_Mode,now:[]Spectrum_Now}
+    sum:=Sum{modes,now}
+    summed :: proc "contextless" (data:rawptr,x,z:f64) -> (v:[8]f32) #no_bounds_check {
         sum:=cast(^Sum)data
         f:[8]f64
+        // The modes lie on the lattice of their cascade, k = (n, m) 2 pi / L_c: exp(i k.x) = ex[n] ez[m], each
+        // factor of its own sine and cosine, so a mode is a product, not a sine and a cosine of its own.
+        R :: SPECTRUM_TABLE
+        sides:=SPECTRUM_SIDES
+        ex,ez:[SPECTRUM_CASCADES][2*R+1][2]f64
+        for c in 0..<SPECTRUM_CASCADES {
+            step:=2*cmath.PI/sides[c]
+            for n in -R..=R {
+                kn:=f64(f32(n)*step)
+                ax,az:=kn*x,kn*z
+                ex[c][n+R]={cmath.cos(ax),cmath.sin(ax)}
+                ez[c][n+R]={cmath.cos(az),cmath.sin(az)}
+            }
+        }
         for mode,i in sum.modes {
-            if mode.h0=={} && mode.h0_minus=={} {continue}
-            kx,kz:=f64(mode.k.x),f64(mode.k.y)
-            k:=cmath.sqrt(kx*kx+kz*kz)
-            if !(k>0) {continue}
-            a:=kx*x+kz*z
-            c,s:=cmath.cos(a),cmath.sin(a)
-            h:=sum.kept?sum.now[i]:spectrum_evolve(mode,sum.turn)*sum.gain
-            re,im:=f64(h.x)*c-f64(h.y)*s,f64(h.x)*s+f64(h.y)*c
+            at:=sum.now[i]
+            if !(at.inverse>0) {continue}
+            kx,kz,inverse:=f64(mode.k.x),f64(mode.k.y),f64(at.inverse)
+            c,s:f64
+            if at.table {
+                a,b:=ex[at.cascade][int(at.n)+R],ez[at.cascade][int(at.m)+R]
+                c,s=a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x
+            } else {
+                a:=kx*x+kz*z
+                c,s=cmath.cos(a),cmath.sin(a)
+            }
+            re,im:=f64(at.h.x)*c-f64(at.h.y)*s,f64(at.h.x)*s+f64(at.h.y)*c
             // Real parts of h~, +i k^ h~ (D, spectrum_packed), i k h~ and the derivatives of D ([T] 36, 44, 37).
-            f[0]+=re;f[1]-=kx/k*im;f[2]-=kz/k*im;f[3]-=kx*im;f[4]-=kz*im
-            f[5]-=kx*kx/k*re;f[6]-=kz*kz/k*re;f[7]-=kx*kz/k*re
+            f[0]+=re;f[1]-=kx*inverse*im;f[2]-=kz*inverse*im;f[3]-=kx*im;f[4]-=kz*im
+            f[5]-=kx*kx*inverse*re;f[6]-=kz*kz*inverse*re;f[7]-=kx*kz*inverse*re
         }
         for value,i in f {v[i]=f32(value)}
         return

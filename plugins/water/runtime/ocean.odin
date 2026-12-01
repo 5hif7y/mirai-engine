@@ -98,7 +98,7 @@ Water_Ocean :: struct {
     key:u64,                      // of the spectrum; 0 none
     modes:[]Gpu_Ocean_Mode,       // SPECTRUM_CASCADES grids of SPECTRUM_SIZE^2, made the first time
     kept:[dynamic]phys.Spectrum_Mode, // the modes the physics keeps (phys.spectrum_modes_kept)
-    now:[dynamic][2]f32,              // as many: h~ of each at a time, scratch of phys.spectrum_surface_at
+    now:[dynamic]phys.Spectrum_Now,   // as many: scratch of phys.spectrum_surface_at
     upload:bool,                  // the modes changed since they were uploaded
     slopes:[phys.SPECTRUM_CASCADES]f32, // the mean square slope of each cascade at A = 1: the sum of |k|^2 |h~|^2 of its modes
     slot:int,                     // the ocean among the bodies of the frame, plus one; 0 none

@@ -177,4 +177,19 @@ bench_spectra :: proc(t:^testing.T) {
         best=min(best,time.duration_milliseconds(time.tick_since(lap)))
     }
     fmt.printfln("BENCH spectrum fields of a time on the CPU (any spectrum): %.3f ms",best)
+    // The exact sum of the modes the physics keeps at a place, as the water's lens asks it under the surface.
+    kept:[dynamic]Spectrum_Mode
+    defer delete(kept)
+    s.choppiness=1.2
+    s.sigma=spectrum_measure(&s)
+    if !spectrum_modes_kept(&s,&kept) {return}
+    now:=make([]Spectrum_Now,len(kept))
+    defer delete(now)
+    best=max(f64)
+    for i in 0..<20 {
+        lap:=time.tick_now()
+        _,_=spectrum_surface_at(kept[:],now,&s,f64(i)*0.1,f64(i)*3.1+1200,-f64(i)*2.3-800)
+        best=min(best,time.duration_milliseconds(time.tick_since(lap)))
+    }
+    fmt.printfln("BENCH spectrum exact surface of %v modes at a place: %.3f ms",len(kept),best)
 }

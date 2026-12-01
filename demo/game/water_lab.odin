@@ -11,7 +11,7 @@ import water "plugins:water/runtime"
 // named WATER_LAB whose UI_Screen.entity is the sea. Its controls show the Fluid_Waves and Water of the sea
 // and the Water_Settings of the world, and change every method of the water to compare them while playing:
 // the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws past their data, the
-// ripples and their operator, the storm (amplitude, choppiness), the light (each switch of Water_Settings,
+// ripples and their operator, the storm (the share of the wind's sea, choppiness), the light (each switch of Water_Settings,
 // the Atlas term) and the Fresnel of glass (Graphics_Settings). A control is named as the field it writes.
 
 WATER_LAB :: "Water lab"
@@ -32,12 +32,7 @@ water_lab :: proc(
 
     if sea:=core.edit(waves,screen.entity);sea!=nil {
         if v,ok:=gui.changed_value(events,lab,"model");ok {sea.model=phys.Wave_Model(clamp(int(v),0,len(phys.Wave_Model)-1))}
-        if v,ok:=gui.changed_value(events,lab,"spectrum");ok {
-            // Each spectrum at its own scale: A of Phillips is of its patch; 1 is the sea the wind raises of the others.
-            was:=sea.spectrum
-            sea.spectrum=phys.Wave_Spectrum(clamp(int(v),0,len(phys.Wave_Spectrum)-1))
-            if (was==.Phillips)!=(sea.spectrum==.Phillips) {sea.amplitude=sea.spectrum==.Phillips?phys.FLUID_WAVES_DEFAULT.amplitude:1}
-        }
+        if v,ok:=gui.changed_value(events,lab,"spectrum");ok {water_lab_spectrum(sea,v)}
         if v,ok:=gui.changed_value(events,lab,"spreading");ok {sea.spreading=phys.Wave_Spreading(clamp(int(v),0,len(phys.Wave_Spreading)-1))}
         if v,ok:=gui.changed_value(events,lab,"swell");ok {sea.swell=f32(clamp(v,0,1))}
         if v,ok:=gui.changed_value(events,lab,"spread_blend");ok {sea.spread_blend=f32(clamp(v,0,1))}
@@ -47,7 +42,7 @@ water_lab :: proc(
         if on,ok:=gui.changed(events,lab,"extrapolate",interface);ok {sea.extrapolate=on}
         if v,ok:=gui.changed_value(events,lab,"fetch");ok {sea.fetch=f32(max(v,1))}
         // Ripples: cells of 0 none, from sim.RIPPLE_FINEST on a grid; by the exact operator or the appendix's kernel.
-        if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:f32(v)}
+        if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:min(f32(v),phys.RIPPLE_COARSEST)}
         if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {
@@ -64,4 +59,12 @@ water_lab :: proc(
     for s in switches {
         if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}
     }
+}
+
+// The spectrum a control chose (its index), each at its own scale: A of Phillips is of its patch (its default);
+// 1 is the sea the wind raises of the others. A change between two of the others keeps A.
+water_lab_spectrum :: proc "contextless" (sea:^phys.Fluid_Waves,value:f64) {
+    was:=sea.spectrum
+    sea.spectrum=phys.Wave_Spectrum(clamp(int(value),0,len(phys.Wave_Spectrum)-1))
+    if (was==.Phillips)!=(sea.spectrum==.Phillips) {sea.amplitude=sea.spectrum==.Phillips?phys.FLUID_WAVES_DEFAULT.amplitude:1}
 }

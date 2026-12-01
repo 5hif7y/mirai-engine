@@ -41,6 +41,7 @@ spectrum_modes_kept :: sim.spectrum_modes_kept
 spectrum_key :: sim.spectrum_key
 spectrum_gain :: sim.spectrum_gain
 spectrum_surface_at :: sim.spectrum_surface_at
+Spectrum_Now :: sim.Spectrum_Now
 wave_origin :: sim.wave_origin
 FLUID_PATH_POINTS :: sim.FLUID_PATH_POINTS
 #assert(FLUID_PATH_POINTS==volume.SPLINE_POINTS)
@@ -123,6 +124,7 @@ Fluid_Waves :: struct {
 
 RIPPLE_CELLS :: sim.RIPPLE_CELLS
 RIPPLE_FINEST :: sim.RIPPLE_FINEST
+RIPPLE_COARSEST :: sim.RIPPLE_COARSEST
 Ripple_Grid :: sim.Ripple_Grid
 Ripple_Operator :: sim.Ripple_Operator
 

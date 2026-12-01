@@ -564,8 +564,8 @@ water_render :: proc(
         // around; the fog scatters the light of the sun in the water, with its shafts, and takes what the
         // water takes of it on its way down.
         medium:=fog.Medium{box=box,priority=desc.priority,dry=true}
-        if !dry {medium={box=box,density=extinction(look),color=look.scatter_color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,sun_only=true,shade=extinction(look),glass=true,
-            top_ior=settings.sun_unreflected?0:made.ior}}
+        if !dry {medium={box=box,density=extinction(look),color=look.scatter_color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,sun_only=true,shade=absorption(look),diffuse_share=diffuse_share(look),glass=true,
+            top_ior=made.ior,surface=top,sun_unreflected=settings.sun_unreflected,sky_unreflected=settings.sky_unreflected}}
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
         to_world:=mm.transform_matrix(box)

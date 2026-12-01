@@ -419,7 +419,7 @@ fluid_ripple_push :: proc "contextless" (w:^World,h:Fluid_Handle,x,z,radius,volu
 }
 
 @(private) RIPPLE_WIDE :: 2*RIPPLE_CELLS // side of the grid of the FFT of ripple_exact
-@(private) RIPPLE_COARSEST :: f32(1e3)  // m: the largest cell
+RIPPLE_COARSEST :: f32(1e3)  // m: the largest cell
 @(private) RIPPLE_DAMPEST :: f32(1e3)   // 1/s: the most damping
 @(private) RIPPLE_RISE :: f32(1)        // m the ripples add to the reach of the waves of a fluid
 @(private) RIPPLE_LOUDEST :: f32(1e6)   // m3: the most a push raises

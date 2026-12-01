@@ -37,7 +37,8 @@ length, amplitude, speed, phase}` and one `steepness` s in [0, 1].
   `normalize(T_z x T_x)` of the displaced surface's tangents `T_x = (Jxx, dy/dx, Jzx)`,
   `T_z = (Jxz, dy/dz, Jzz)`.
 - `wave_surface` inverts `p + D(p) = x` by Newton (`WAVE_ITERATIONS` = 3, stops at `|det| <= 1e-6`)
-  and gives `y(p)` and the normal: the height over a fixed place.
+  and gives `y(p)` and the normal of the iterate that misses least (of four): the height over a
+  fixed place.
 - GPU: `water_waves.slang` is the twin line for line (`water_wave_point`, `water_surface_at`), fed
   the CPU's own `wave_terms` (`bodies_relative`), so phases are reduced once, in f64. The sheet
   moves each vertex forward (no inversion) and fades a wave shorter than 4 cells of its ring, so far

@@ -673,13 +673,13 @@ the_water_draws_the_surface_of_the_physics :: proc(t: ^testing.T) {
 						if mode.h0 != {} || mode.h0_minus != {} {append(&modes, mode)}
 					}
 				}
-				now := make([][2]f32, len(modes), context.temp_allocator)
+				now := make([]phys.Spectrum_Now, len(modes), context.temp_allocator)
 				step := f64(sides[c]) / N
 				for p, i in run.points {
 					at := [2]f64{f64(p.x) / step, f64(p.y) / step}
 					low := [2]f64{math.floor(at.x), math.floor(at.y)}
 					w := at - low
-					node :: proc(modes: []phys.Spectrum_Mode, now: [][2]f32, s: ^phys.Fluid_Spectrum, time, x, z: f64) -> f64 {
+					node :: proc(modes: []phys.Spectrum_Mode, now: []phys.Spectrum_Now, s: ^phys.Fluid_Spectrum, time, x, z: f64) -> f64 {
 						h, _ := phys.spectrum_surface_at(modes, now, s, time, x, z)
 						return f64(h)
 					}

@@ -78,8 +78,9 @@ Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    carve:[4]f32,  // x priority, y CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w the index of the surface over it (0 none)
-    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
+    carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
+    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
+    shade:[4]f32,  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (CARVE_SURFACE)
     cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of its wisps at the origin of the render now
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
 }
@@ -89,6 +90,9 @@ Gpu_Volume :: struct {
 @(private) CARVE_CARVED :: 2
 @(private) CARVE_SUN_ONLY :: 4
 @(private) CARVE_GLASS :: 8
+@(private) CARVE_SUN_WHOLE :: 16 // its surface reflects none of the sun (Medium.sun_unreflected)
+@(private) CARVE_SKY_WHOLE :: 32 // nor of the sky
+@(private) CARVE_SURFACE :: 64   // shade.w is the still surface over it, where the light of the sun enters
 
 // The volumes of the frame for its shaders, whose places are relative to the
 // origin the renderer draws from: built in the world, they move by it. The
@@ -99,6 +103,7 @@ volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin:[3]f32) -> (volume
         volumes[i]=v
         volumes[i].volume=volume.gpu_volume_relative(v.volume,origin)
         volumes[i].params.w=render.origin_point({0,v.params.w,0},origin).y
+        if u32(v.carve.y)&CARVE_SURFACE!=0 {volumes[i].shade.w=render.origin_point({0,v.shade.w,0},origin).y}
         if v.params.x>0 {
             for k in 0..<WISP_OCTAVES {
                 volumes[i].cells[k],volumes[i].within[k]=wisp_lattice(state.drift[i],1/f64(v.params.x),k,origin,state.time)
@@ -107,7 +112,7 @@ volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin:[3]f32) -> (volume
     }
     return
 }
-#assert(size_of(Gpu_Volume)==240)
+#assert(size_of(Gpu_Volume)==256)
 
 // Where layer k of the wisps of a volume is at the origin of the render at a
 // time, in cells of the layer: a place of the world p is in the layer at
@@ -141,9 +146,13 @@ Medium :: struct {
     dry:bool,
     carved:bool,       // dry boxes of higher priority take it out
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
-    shade:f32,         // 1/m it takes of the light of the sun that crosses it: the medium in it is darker deeper
+    shade:[3]f32,      // 1/m it takes of each colour of the light of the sun that crosses it: the medium in it is darker deeper
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
-    top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade)
+    top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade) and bends it (Snell): the sun goes down it refracted
+    surface:f32,       // with top_ior: the height of that surface (world y), where the light of the sun enters, above the box when the box keeps under waves; not finite: the top of the box
+    sun_unreflected:bool, // the surface reflects none of the sun: it enters whole, still bent (to compare)
+    sky_unreflected:bool, // nor of the light of the sky (to compare)
+    diffuse_share:f32, // of shade, what it takes of diffuse light coming down (K / c); 0: as of the sun
     pattern:Sun_Pattern, // the light of the sun in it is gathered and spread as this says; of the first medium of a frame that has one
 }
 
@@ -306,19 +315,27 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         local:=[3]f32{f32(corner&1),f32(corner>>1&1),f32(corner>>2&1)}-0.5
         low=min(low,mm.transform_point(medium.box,local).y)
     }
+    shade:=medium.dry?[3]f32{}:linalg.max(medium.shade,0)
+    top:=medium.dry || !(medium.top_ior>1) || !(medium.top_ior<1e6)?0:medium.top_ior
+    bits:=(medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)
+    finite:=medium.surface-medium.surface==0 // else the light enters at the top of the box
+    surface:=finite?medium.surface:0
+    if top>1 {bits|=(medium.sun_unreflected?u32(CARVE_SUN_WHOLE):0)|(medium.sky_unreflected?u32(CARVE_SKY_WHOLE):0)|(finite?u32(CARVE_SURFACE):0)}
     state.drift[state.count]={}
     state.volumes[state.count]={
         volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
         medium={color.r*density,color.g*density,color.b*density,density},
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
-        carve={f32(medium.priority),f32((medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)),medium.dry?0:max(medium.shade,0),medium.dry || !(medium.top_ior>1)?0:medium.top_ior},
+        carve={f32(medium.priority),f32(bits),medium.dry?0:max(shade.r,shade.g,shade.b),top},
+        glow={0,0,0,medium.dry?0:max(medium.diffuse_share,0)},
+        shade={shade.r,shade.g,shade.b,top>1?surface:0},
     }
     if !medium.dry && medium.pattern.texture.name!="" && medium.pattern.side>0 && state.pattern_volume<0 {
         state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
     }
     state.count+=1
     state.dry||=medium.dry
-    state.shade||=medium.shade>0 && !medium.dry
+    state.shade||=(max(shade.r,shade.g,shade.b)>0 || top>1) && !medium.dry
     return true
 }
 

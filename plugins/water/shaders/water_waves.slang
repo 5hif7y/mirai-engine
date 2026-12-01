@@ -163,17 +163,21 @@ float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
         return b.surface.x + kept.offset.y;
     }
     if (water_wave_count(b) == 0u) return b.surface.x;
+    // Newton from the place, physics.WAVE_ITERATIONS steps; of its iterates the one that misses least
+    // (physics.wave_surface).
     float2 p = xz;
-    for (int k = 0; k < 3; k++) {
+    float best = 3.4e38;
+    float height = 0.0;
+    for (int k = 0; k <= 3; k++) {
         Water_Point w = water_wave_point(b, p);
         float2 miss = p + w.offset.xz - xz;
+        float far = dot(miss, miss);
+        if (far < best) { best = far; height = w.offset.y; normal = w.normal; }
         float det = w.j[0][0] * w.j[1][1] - w.j[0][1] * w.j[1][0];
-        if (!(abs(det) > 1e-6)) break;
+        if (k == 3 || !(abs(det) > 1e-6)) break;
         p -= float2(w.j[1][1] * miss.x - w.j[0][1] * miss.y, w.j[0][0] * miss.y - w.j[1][0] * miss.x) / det;
     }
-    Water_Point w = water_wave_point(b, p);
-    normal = w.normal;
-    return b.surface.x + w.offset.y;
+    return b.surface.x + height;
 }
 
 float water_surface_at(Water_Body b, float2 xz) {

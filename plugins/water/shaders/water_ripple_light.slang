@@ -27,6 +27,16 @@ float ripple_height(float2 at) {
     return lerp(lerp(ripple_cell(i0), ripple_cell(i0 + int2(1, 0)), f.x), lerp(ripple_cell(i0 + int2(0, 1)), ripple_cell(i0 + int2(1, 1)), f.x), f.y);
 }
 
+// The slope of the ripples at xz in cells of their grid: the derivative of the bilinear surface between the
+// middles of the cells, cells off the grid 0, as the physics feels it (fluid_ripple_at).
+float2 ripple_slope(float2 at, float cell) {
+    at -= 0.5;
+    int2 i0 = int2(floor(at));
+    float2 f = at - float2(i0);
+    float a = ripple_cell(i0), b = ripple_cell(i0 + int2(1, 0)), c = ripple_cell(i0 + int2(0, 1)), d = ripple_cell(i0 + int2(1, 1));
+    return float2((b - a) * (1.0 - f.y) + (d - c) * f.y, (c - a) * (1.0 - f.x) + (d - b) * f.x) / cell;
+}
+
 // The slope of the waves the caustic pattern is made of at a crossing: one repeat of the cascade of a spectral
 // ocean where it is, or the detail waves (as pattern_varied reads them).
 float2 pattern_slope(float2 crossed) {
@@ -63,6 +73,8 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     for (uint i = 0u; i < 4u; i++) {
         float2 xz = crossed + corners[i] * step;
         float2 c = at + corners[i] * 0.5;
+        // A difference over a cell, not ripple_slope: the derivative of the bilinear surface is constant across
+        // a cell along its axis, so its landing would focus by cell edges alone.
         float2 rippled = float2(ripple_height(c + float2(0.5, 0)) - ripple_height(c - float2(0.5, 0)),
             ripple_height(c + float2(0, 0.5)) - ripple_height(c - float2(0, 0.5))) / cell;
         float2 own = pattern_slope(xz);
@@ -81,8 +93,7 @@ float3 ripple_normal(Water_Body b, float2 crossed, float3 normal) {
     if (!(b.ripples.x > 0.5) || !(b.ripples.y > 0.0) || (water.flags & WATER_LIGHT_UNRIPPLED) != 0u) return normal;
     float cell = b.ripples.y;
     float2 at = (crossed - b.ripples.zw) / cell;
-    float2 slope = float2(ripple_height(at + float2(0.5, 0)) - ripple_height(at - float2(0.5, 0)),
-        ripple_height(at + float2(0, 0.5)) - ripple_height(at - float2(0, 0.5))) / cell;
+    float2 slope = ripple_slope(at, cell);
     return normalize(float3(normal.x - slope.x * normal.y, normal.y, normal.z - slope.y * normal.y));
 }
 #endif

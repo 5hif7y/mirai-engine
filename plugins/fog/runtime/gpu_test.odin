@@ -225,7 +225,7 @@ fog_draws_nothing_for_volumes_that_stop_no_light :: proc(t: ^testing.T) {
 	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0.2, 0.2, 0.2}}}, true)
 	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
 	box := mm.Transform{position = {0, 0, -6}, rotation = 1, scale = {4, 3, 5}}
-	water := Medium{box = box, density = 0.3, color = {0.1, 0.6, 0.7}, anisotropy = 0.6, carved = true, sun_only = true, shade = 0.3, glass = true}
+	water := Medium{box = box, density = 0.3, color = {0.1, 0.6, 0.7}, anisotropy = 0.6, carved = true, sun_only = true, shade = {0.3, 0.3, 0.3}, glass = true}
 	Case :: struct {
 		name:  string,
 		media: []Medium,
@@ -671,5 +671,48 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 		testing.expectf(t, unlit == 0 && apart(shown, sum) < 0.03, "%s: the frame the wall goes, each cell has its light: %d without, %.3f apart", what, unlit, apart(shown, sum))
 		free_all(context.temp_allocator)
 	}
+	expect_clean(t, f.device)
+}
+
+// The shafts of the sun in a medium under a surface of water (fog.Medium with top_ior): each colour fades by
+// its own shade; the sun goes down refracted, on a shorter way than unbent, so more of it reaches the cells;
+// and its way starts at the surface: one 2 m over the top of the box dims it as 2 m more of water would.
+@(test)
+fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
+	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
+	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
+	grey := [3]f32{0.2, 0.2, 0.2}
+	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium) -> (sum: [3]f32) {
+		for frame in 0 ..< 6 {
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+			testing.expect(t, medium_gpu(&f.state, medium))
+			fog_submit(&f.state, &f.app)
+			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
+		}
+		for cell in fog_light_read(t, f) {sum += cell.rgb}
+		return
+	}
+	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = grey}
+	unbent := shafts(t, f, camera, water)
+	coloured := water
+	coloured.shade = {0.4, 0.1, 0.05}
+	tinted := shafts(t, f, camera, coloured)
+	bending := water
+	bending.top_ior, bending.surface = 1.333, 0
+	bent := shafts(t, f, camera, bending)
+	high := bending
+	high.surface = 2
+	deeper := shafts(t, f, camera, high)
+	testing.expectf(t, unbent.g > 0, "the sun lights the medium: %v", unbent)
+	testing.expectf(t, tinted.r / tinted.b < 0.5 * unbent.r / unbent.b, "red fades faster than blue: %v, grey %v", tinted, unbent)
+	testing.expectf(t, bent.g > 1.08 * unbent.g, "the sun bent down crosses less water: %v, unbent %v", bent.g, unbent.g)
+	testing.expectf(t, deeper.g < 0.8 * bent.g && deeper.g > 0.4 * bent.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, bent.g)
 	expect_clean(t, f.device)
 }

@@ -48,7 +48,7 @@ the_base_of_a_fog_is_over_the_bottom_of_its_volume :: proc(t:^testing.T) {
 fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     state:Fog_Gpu
     box:=mm.Transform{position={3,-2,1},rotation=1,scale={4,2,6}}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.5,color={1,1,1},carved=true,sun_only=true,shade=0.25}))
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.5,color={1,1,1},carved=true,sun_only=true,shade={0.25,0.25,0.25}}))
     testing.expect(t,medium_gpu(&state,{box=box,priority=1,dry=true}))
     testing.expect(t,!medium_gpu(&state,{box={rotation=1,scale={1,0,1}},density=1}))
     testing.expect_value(t,state.count,2)
@@ -60,6 +60,37 @@ fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     testing.expect_value(t,dry.medium,[4]f32{})
     testing.expect_value(t,dry.carve,[4]f32{1,f32(CARVE_DRY),0,0})
     testing.expect(t,state.shade && state.dry)
+}
+
+// A medium under the surface of water takes each colour of the sun as its own shade says, and keeps the index
+// of that surface, which bends and reflects the sun, the height of it where the sun enters (relative to the
+// origin the renderer draws from, as its box) and what of the sun and of the sky it lets in whole.
+@(test)
+fog_media_under_a_surface_keep_their_colours_and_their_surface :: proc(t:^testing.T) {
+    state:Fog_Gpu
+    box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
+    shade:=[3]f32{0.3,0.09,0.07}
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.15,color={1,1,1},carved=true,sun_only=true,shade=shade,top_ior=1.333,surface=0.5,
+        sky_unreflected=true,diffuse_share=0.78}))
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.15,color={1,1,1},sun_only=true,shade=shade}))
+    under,plain:=state.volumes[0],state.volumes[1]
+    testing.expect_value(t,under.shade,[4]f32{0.3,0.09,0.07,0.5})
+    testing.expect_value(t,under.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY|CARVE_SKY_WHOLE|CARVE_SURFACE),0.3,1.333})
+    testing.expect_value(t,under.glow.w,f32(0.78))
+    testing.expect_value(t,plain.shade,[4]f32{0.3,0.09,0.07,0})
+    testing.expect_value(t,plain.carve.y,f32(CARVE_SUN_ONLY))
+    relative:=volumes_relative(&state,{0,8,0})
+    testing.expect_value(t,relative[0].shade.w,relative[0].params.w+0.5-state.volumes[0].params.w)
+    testing.expect_value(t,relative[1].shade.w,f32(0))
+    // Clear water (no shade) still bends and reflects the sun; the sun let in whole; a surface not finite
+    // leaves the light entering at the top of the box.
+    clear:Fog_Gpu
+    nan:=f32(0)
+    nan=nan/nan
+    testing.expect(t,medium_gpu(&clear,{box=box,density=0.15,color={1,1,1},sun_only=true,top_ior=1.333,surface=nan,sun_unreflected=true}))
+    testing.expect(t,clear.shade,"a surface with an index shades with no absorption")
+    testing.expect_value(t,clear.volumes[0].carve,[4]f32{0,f32(CARVE_SUN_ONLY|CARVE_SUN_WHOLE),0,1.333})
+    testing.expect_value(t,clear.volumes[0].shade,[4]f32{})
 }
 
 // A layer of the wisps is where the world and the time put it, whatever the

@@ -2092,7 +2092,9 @@ assets_material_derive :: proc(a:^Assets,desc:render.Material_Desc) -> (row:u32,
     key:=base.hash64(mem.ptr_to_bytes(&values))
     for {
         known:=a.derived[key] or_break
-        if a.material_descs[known-1]==values {
+        // By their bytes, as the key: the parameters of a program hold integers whose bits are no number as a
+        // float (a texture none, 0xFFFFFFFF, is a NaN), which no == finds equal to itself.
+        if mem.compare(mem.ptr_to_bytes(&a.material_descs[known-1]),mem.ptr_to_bytes(&values))==0 {
             a.row_marks[known-1]=a.appearance
             return known,true
         }

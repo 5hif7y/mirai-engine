@@ -144,6 +144,28 @@ on_image :: proc(p: [2]f32, height: f32 = 0) -> (x, y: int) {
 @(private = "file")
 differs :: proc(a, b: [3]i32) -> bool {return abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b) > 12}
 
+// A dry box that draws nothing (no water around its floor, the camera out of it) derives no material: a row
+// nothing draws is freed by each round of derived rows and derived again, which opened a round every frame
+// that the renderer took for materials changing (the probes traced again each frame).
+@(test)
+a_dry_box_that_draws_nothing_derives_no_material :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	room := core.create(&w.entities)
+	core.add(&w.fluids, room, phys.Fluid{density = 0})
+	core.add(&w.volumes, room, volume.box({4, 3, 4}))
+	core.add(&w.transforms, room, core.Transform{{0, 1.5, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	before := f.assets.stats.derived
+	pixels, ok := water_frame(t, f)
+	if !ok {return}
+	delete(pixels)
+	testing.expect_value(t, w.state.world.fluid_count, 1)
+	testing.expectf(t, f.assets.stats.derived == before, "rows derived for a dry box that draws nothing: %v", f.assets.stats.derived - before)
+}
+
 // A lake is a box drawn within its walls, and water along a path a ribbon
 // along it: each changes the floor where its fluid is and leaves it as it was
 // away from it. Probe lighting is off because the added surfaces also change

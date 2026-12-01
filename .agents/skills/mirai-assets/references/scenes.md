@@ -22,7 +22,8 @@ type with the component's name, `scene` (`Scene_Info`), those of instances if th
 - `Scene.stamp` is the hash of the content of the file it was read from or last written to (0:
   none).
 - If the file stores a component with another layout, `scene_get` migrates on reading and
-  `scene_set` writes in the file's layout.
+  `scene_set` writes in the file's layout. A layout field names cannot follow has its
+  [upgrade step](formats.md#upgrades).
 - Removing a component or an entity forgets that it was off; `engine/scene` loads the off ones off
   and saves them as they are in the world.
 - `scene_view` is the copy-free read for loading: it validates rows in range and ordered;

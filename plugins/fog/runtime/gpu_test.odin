@@ -213,6 +213,41 @@ a_fog_shows_its_glow_without_any_light :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// Looking at a black wall 400 m away through a fog that glows with no light:
+// nearer the eye than its start distance it holds no medium, so the farther
+// it begins, the less of it shows, in the grid and past it, and one that
+// begins past the wall shows nothing.
+@(test)
+a_fog_begins_at_its_start_distance :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -400}, {800, 800, 1}), tint = {0, 0, 0}}}, true)
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({300, 300, 250})}
+	poses := []mm.Transform{{position = {0, 0, -150}, rotation = 1, scale = 1}}
+	// Within the grid, past it, and past the wall.
+	starts := [4]f32{0, 60, render.MEDIA_DISTANCE + 170, 1000}
+	shown: [len(starts)]f32
+	for start, k in starts {
+		fogs := []Fog_Volume{{density = 0.004, glow = {1, 1, 1}, start_distance = start}}
+		for i in 0 ..< 30 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses, cut = i == 0)}
+		image, ok := capture(t, f)
+		if !ok {return}
+		defer delete(image.pixels)
+		shown[k] = luma(image, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, shown[0] > 40, "a fog from the eye shows its glow: %v", shown)
+	for k in 1 ..< len(starts) {
+		testing.expectf(t, shown[k] < shown[k - 1] - 2, "a fog that begins at %v m shows less than one at %v m: %v", starts[k], starts[k - 1], shown)
+	}
+	testing.expectf(t, shown[len(starts) - 1] < 3, "a fog that begins past the wall shows nothing: %v", shown)
+	expect_clean(t, f.device)
+}
+
 // A frame whose volumes stop no light, dry boxes and media without density,
 // draws no fog; one with a medium or a fog of the world that stops some does.
 @(test)
@@ -555,14 +590,6 @@ fog_past_the_grid_scatters_no_sun_the_scene_hides :: proc(t: ^testing.T) {
 		if !ok {return}
 		seen[k] = block(image, low, high)
 		delete(image.pixels)
-		// Its cells marked the pages of the maps of the sun they read, which the next frame draws.
-		if c.share > 0 {
-			marks := make([]u32, abi.SHADOW_SUN_MAPS * abi.SHADOW_MASK_WORDS, context.temp_allocator)
-			testing.expect(t, rhi.buffer_read_slice(f.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_WORDS_LATE) * 4, marks))
-			marked := 0
-			for word in marks {marked += int(word != 0)}
-			testing.expectf(t, marked > 0, "case %d: the fog marks the pages of the sun it reads", k)
-		}
 	}
 	shown := seen[2] - seen[1]
 	testing.expectf(t, shown > 30, "with the roof off, the fog down the hall shows the sun: %.1f, %.1f without it", seen[2], seen[1])
@@ -804,5 +831,47 @@ fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
 	testing.expectf(t, dark < 0.03 * plain, "one layer of 0 at every depth puts the shafts out: %v of %v", dark, plain)
 	testing.expectf(t, abs(bright - plain) < 0.01 * plain, "one layer of 1 leaves them: %v of %v", bright, plain)
 	testing.expectf(t, abs(faded - plain) < 0.02 * plain, "faded out within a centimetre, it leaves them deeper down: %v of %v", faded, plain)
+	expect_clean(t, f.device)
+}
+
+// Exposed scene-linear gray of an encoded gray, back through sRGB and PBR
+// Neutral below its highlights.
+@(private = "file")
+gray_linear :: proc(encoded: f32) -> f32 {
+	c := encoded / 255
+	shown := c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
+	return shown + 0.04 >= 0.08 ? shown + 0.04 : math.sqrt(shown / 6.25)
+}
+
+// Looking at a black wall 60 m away through a uniform fog that glows with no
+// light: what shows is its glow times the share it stops, 1 - e^(-density * 60),
+// against the glow of a fog too thick to see through.
+@(test)
+a_fog_lets_through_what_its_density_says :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -60.5}, {800, 800, 1}), tint = {0, 0, 0}}}, true)
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({300, 300, 250})}
+	poses := []mm.Transform{{position = {0, 0, -150}, rotation = 1, scale = 1}}
+	densities := [3]f32{1, 0.01, 0.004}
+	shown: [len(densities)]f32
+	for density, k in densities {
+		fogs := []Fog_Volume{{density = density, glow = {0.4, 0.4, 0.4}}}
+		for i in 0 ..< 30 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses, cut = i == 0)}
+		image, ok := capture(t, f)
+		if !ok {return}
+		defer delete(image.pixels)
+		shown[k] = gray_linear(f32(image.pixels[(HEIGHT / 2 * image.width + WIDTH / 2) * 4 + 1]))
+	}
+	for k in 1 ..< len(densities) {
+		through := 1 - shown[k] / shown[0]
+		expected := math.exp(-densities[k] * 60)
+		testing.expectf(t, abs(through - expected) < 0.03, "density %v over 60 m lets through %v, not %v (glow seen %v)", densities[k], through, expected, shown)
+	}
 	expect_clean(t, f.device)
 }

@@ -12,8 +12,7 @@
 #ifdef SUN_SHADOW_SLOT
 #include "shadow_maps.slang"
 #endif
-// How wide the place of a medium the pass lights is, metres: it reads the
-// level of the sun and the mip of a light whose texel is about as wide.
+// How wide the place of a medium the pass lights is, metres.
 static float media_across = 0.0;
 
 // The most nodes of the tree of the lights with shadows a point of a medium
@@ -65,12 +64,12 @@ bool media_sun_changed(float3 position) {
 
 // What of the sun reaches a point of a medium through the scene: 1 where
 // nothing stops it. A pass with the maps of the view (SUN_SHADOW_SLOT) takes
-// from them what stops the sun, and a ray where no cascade holds the point.
+// from them what stops the sun, and a ray in a view that drew no level of it.
 // changed: as for media_local_light.
 float media_sun_through(float3 position, inout bool changed) {
     float reach = sun_reach(position, frame.sun_direction.xyz);
 #ifdef SUN_SHADOW_SLOT
-    float known = sun_shadow_seen(position, float3(0.0), media_across);
+    float known = sun_shadow_seen(position, float3(0.0));
     float through = known < 0.0 ? float(trace_visible(position, frame.sun_direction.xyz, reach)) : known;
 #else
     float through = float(trace_visible(position, frame.sun_direction.xyz, reach));

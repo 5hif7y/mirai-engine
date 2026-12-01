@@ -47,8 +47,8 @@ sources_that_do_not_fit_are_a_problem_and_only_a_move_is_looked_at_again :: proc
     testing.expect_value(t,sources.revision,revision+1)
 }
 
-// What comes within the reach of a source is resident, stays until every
-// source is RESIDENT_KEEP times its reach away, and past a budget only the
+// What comes within RESIDENT_ADMIT times the reach of a source is resident,
+// stays until every source is RESIDENT_KEEP times its reach away, and past a budget only the
 // nearest stay. A placed box sees the sources in its frame, scale and all.
 @(test)
 a_box_is_resident_near_a_source_and_goes_only_well_past_its_reach :: proc(t:^testing.T) {
@@ -62,13 +62,51 @@ a_box_is_resident_near_a_source_and_goes_only_well_past_its_reach :: proc(t:^tes
     at:=box_near(&near,{-1,-1,-1},{1,1,1})
     testing.expect(t,abs(at-1.8)<1e-4,"18 m away, with a reach of 10 m")
     testing.expect(t,!resident(at,false) && !resident(at,true))
-    testing.expect(t,resident(1.2,true) && !resident(1.2,false),"what was resident stays a while past its reach")
+    testing.expect(t,resident(1.2,false) && !resident(1.4,false),"what comes near its reach is resident before it is within")
+    testing.expect(t,resident(1.4,true) && !resident(1.6,true),"what was resident stays a while past where it came")
     sources.count=2
     near=sources_near(&sources,placed,10)
     testing.expect(t,box_near(&near,{-1,-1,-1},{1,1,1})<1,"a source with a distance of its own reaches as far as it says")
     order:=[]Resident_Order{{3,0},{1,1},{2,2}}
     past:=residents_past(order,2)
     testing.expect(t,len(past)==1 && past[0].index==0,"the farthest goes")
+}
+
+// What a source walks toward is resident RESIDENT_ADMIT-1 reaches before it
+// comes within reach, also when its motion is not known (a body without a
+// Motion, a view that jumped): what takes RESIDENT_LEAD seconds to build is
+// built before the source reaches it at up to (RESIDENT_ADMIT-1)*reach/LEAD
+// metres a second, 18 m/s for a reach of 30 m.
+@(test)
+a_walking_source_finds_what_is_within_reach_already_built :: proc(t:^testing.T) {
+    REACH :: f32(30)
+    CELL :: f32(8)
+    DT :: f32(1)/60
+    LEAD :: f32(0.5) // s from becoming resident to built
+    CELLS :: 24      // a side of the grid of cells around the walk
+    Walk :: struct {speed:f32,seconds:f32}
+    for walk in ([]Walk{{1.5,8},{6,4},{12,3},{18,2}}) {
+        admitted:[CELLS*CELLS]f32 // s since it became resident; -1: it is not
+        for &a in admitted {a=-1}
+        sources:Streaming_Sources
+        sources.count=1
+        late:=0
+        for frame in 0..<int((1+walk.seconds)/DT) {
+            // A second at rest, which builds what is near, then the walk along x.
+            x:=-60+max(f32(frame)*DT-1,0)*walk.speed
+            sources.items[0]={position={x,0,0},ahead={x,0,0}}
+            near:=sources_near(&sources,1,REACH)
+            for &a,i in admitted {
+                low:=[3]f32{f32(i%CELLS-CELLS/2)*CELL,-100,f32(i/CELLS-CELLS/2)*CELL}
+                high:=low+{CELL,200,CELL}
+                n:=box_near(&near,low,high)
+                if !resident(n,a>=0) {a=-1;continue}
+                a=a<0?0:a+DT
+                if f32(frame)*DT>=1 && n<=1 && a<LEAD {late+=1}
+            }
+        }
+        testing.expectf(t,late==0,"at %v m/s, %d times a cell within reach was not built yet",walk.speed,late)
+    }
 }
 
 // The view goes where it went since the frame before, SOURCE_PREFETCH

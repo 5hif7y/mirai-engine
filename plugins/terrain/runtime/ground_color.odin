@@ -60,7 +60,7 @@ terrain_ground_color :: proc(
         index:=render.instance_of(sync,e)
         if chunk.depth!=0 || entry==nil || entry.source.kind!=.Heightfield || !placed || !drawn || index<0 {continue}
         if abs(world.rotation.w)<0.99999 || world.scale.x!=world.scale.z {continue}
-        revision:=base.hash64(mem.ptr_to_bytes(&look),base.hash64(mem.ptr_to_bytes(&mesh.materials),u64(chunk.revision)))
+        revision:=base.hash64(mem.ptr_to_bytes(&look),base.hash64(mem.ptr_to_bytes(&mesh.material),u64(chunk.revision)))
         size:=f32(entry.source.chunk_cells)*entry.source.cell*world.scale.x
         low:=[2]f32{world.position.x,world.position.z}
         append(&wanted,Wanted{{instance=u32(index),low=low,size=size,revision=revision},away(low,size,view)})

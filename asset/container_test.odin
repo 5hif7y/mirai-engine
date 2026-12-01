@@ -444,7 +444,7 @@ a_large_chunk_decodes_its_pieces_on_the_job_workers :: proc(t:^testing.T) {
     // Where each piece starts in the stream.
     found:[3]int
     found[0]=s.first
-    for piece in 1..<3 {found[piece]=found[piece-1]+int(u32_read(s.table[(piece-1)*4:]))}
+    for piece in 1..<3 {found[piece]=s.first+stream_end(s,piece-1)}
     js:jobs.Job_System
     testing.expect(t,jobs.system_init(&js,{threads=3}))
     defer jobs.system_destroy(&js)

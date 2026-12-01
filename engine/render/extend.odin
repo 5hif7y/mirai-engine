@@ -55,6 +55,8 @@ Texture_Handle :: gpu.Texture_Handle
 Material_Handle :: gpu.Material_Handle
 Instance_Desc :: gpu.Instance_Desc
 Gpu_Timing :: rhi.Gpu_Timing
+Pass_Commands :: rhi.Pass_Commands
+Draw_Kind :: gpu.Draw_Kind
 Gpu_Backend :: rhi.Backend
 Light_Desc :: gpu.Light_Desc
 LIGHT_POINT :: gpu.GPU_LIGHT_POINT
@@ -199,7 +201,6 @@ pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
 pass_surface_read :: gpu.pass_surface_read
 pass_shadow_data :: gpu.pass_shadow_data
-pass_shadow_marks :: gpu.pass_shadow_marks
 pass_image_bind :: gpu.pass_image_bind
 pass_image_write :: gpu.pass_image_write
 pass_texture :: gpu.pass_texture
@@ -559,6 +560,10 @@ batches_wind :: proc(renderer:^Renderer,wind:u32,share:f32) -> bool {
     return renderer!=nil && gpu.batches_wind(renderer,wind,share)
 }
 
+// Metres from the eye the wind moves what sways within (gpu.Settings.wind_distance,
+// Graphics_Settings.wind); 0: the wind moves nothing, nor without a renderer.
+wind_distance :: proc(renderer:^Renderer) -> f32 {return renderer!=nil?renderer.settings.wind_distance:0}
+
 // Changes when the renderer forgets every batch, along with every mesh (a
 // scene loaded again): those who keep batches set them again.
 batches_epoch :: proc(renderer:^Renderer) -> u64 {return renderer!=nil?gpu.batches_epoch(renderer):0}
@@ -588,9 +593,9 @@ batch_ray :: proc(renderer:^Renderer,world:core.World_Id,origin,direction:[3]f32
 }
 
 // The mesh, materials and tint of a batch from what a Mesh_Renderer shows with
-// its Material_Values, as an entity with them would be drawn. False while its mesh is not loaded.
-batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_DEFAULT) -> (desc:Batch_Desc,ok:bool) {
-    instance:=mesh_instance(a,static,1,values) or_return
+// its Material_Values and Material_Slots, as an entity with them would be drawn. False while its mesh is not loaded.
+batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_DEFAULT,slots:=Material_Slots{}) -> (desc:Batch_Desc,ok:bool) {
+    instance:=mesh_instance(a,static,1,values,nil,slots) or_return
     return {mesh=instance.mesh,material=instance.material,slot_materials=instance.slot_materials,tint=instance.tint},true
 }
 
@@ -598,14 +603,12 @@ batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_D
 // its mesh loaded and each material it shows settled
 // (host.assets_material_settled), as mesh_instance takes them. What captures
 // an image of it once (an impostor) waits for that.
-mesh_renderer_settled :: proc(a:^host.Assets,static:Mesh_Renderer) -> bool {
+mesh_renderer_settled :: proc(a:^host.Assets,static:Mesh_Renderer,slots:=Material_Slots{}) -> bool {
     if a==nil || a.renderer==nil {return true}
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return false}
-    if mesh.slot_count==0 {return host.assets_material_settled(a,static.materials[0])}
-    for slot in 0..<mesh.slot_count {
-        material:=slot<MATERIAL_SLOTS?static.materials[slot]:base.Asset_Id{}
-        if !host.assets_material_settled(a,material!={}?material:mesh.slot_materials[slot]) {return false}
+    for slot in 0..<max(int(mesh.slot_count),1) {
+        if !host.assets_material_settled(a,slot_material(static,slots,mesh,slot)) {return false}
     }
     return true
 }

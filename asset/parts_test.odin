@@ -387,8 +387,8 @@ texture_stream_promotions_read_only_the_covering_pieces :: proc(t:^testing.T) {
     stream,stream_error:=stream_read(stored,int(entry.uncompressed_size))
     if !testing.expect_value(t,stream_error,Error.None) {return}
     start:=int(expected.mips[0].offset)
-    if !testing.expect(t,stream.count>1 && start>PACK_PIECE && start<2*PACK_PIECE &&
-        int(u32_read(stream.table))>store.CHUNK_MAX) {return}
+    covering:=start/PACK_PIECE
+    if !testing.expect(t,stream.count>covering && covering>0) {return}
 
     // A Store can supply a Stream container through its native groups.
     writer,begin_error:=store.put_begin(&full)
@@ -397,9 +397,7 @@ texture_stream_promotions_read_only_the_covering_pieces :: proc(t:^testing.T) {
     cuts: [dynamic]int
     defer delete(cuts)
     append(&cuts,stream.first)
-    for piece in 0..<stream.count {
-        append(&cuts,cuts[len(cuts)-1]+int(u32_read(stream.table[piece*4:])))
-    }
+    for piece in 0..<stream.count {append(&cuts,stream.first+stream_end(stream,piece))}
     count:=int(file.blob.header.chunk_count)
     for i in 0..<count {
         e:=blob_chunk(&file.blob,i)
@@ -415,7 +413,7 @@ texture_stream_promotions_read_only_the_covering_pieces :: proc(t:^testing.T) {
     if !testing.expect_value(t,open_error,store.Error.None) {return}
     defer store.object_close(&original)
     main_offset:=store.object_groups(&original)[main].offset
-    skip_start,skip_end:=main_offset+u64(cuts[0]),main_offset+u64(cuts[1])
+    skip_start,skip_end:=main_offset+u64(cuts[0]),main_offset+u64(cuts[covering])
     nodes,leaves:=leaves_of(&full,object)
     for node in nodes {chunk_copy(&full,&partial,node)}
     omitted:=0
@@ -435,12 +433,18 @@ texture_stream_promotions_read_only_the_covering_pieces :: proc(t:^testing.T) {
     testing.expect(t,texture_check(view) && mem.compare(texture_mip(view,0),levels[0])==0)
     testing.expect(t,texture_mip(view,1)==nil && len(view.texels)==len(levels[0]))
 
-    // The first piece is smaller than the promotion. Corruption there is immaterial to it.
-    for &byte in stored[cuts[0]:cuts[1]] {byte=0}
+    // The pieces before the promotion are not read: corruption there is immaterial to it.
+    for &byte in stored[cuts[0]:cuts[covering]] {byte=0}
     testing.expect_value(t,texture_decode(&file,&types,&expected,0,1),Error.None)
-    for &byte in stored[cuts[1]:cuts[2]] {byte=0}
+    kept:=make([]u8,cuts[covering+1]-cuts[covering],context.temp_allocator)
+    copy(kept,stored[cuts[covering]:])
+    for &byte in stored[cuts[covering]:cuts[covering+1]] {byte=0}
     testing.expect_value(t,texture_decode(&file,&types,&expected,0,1),Error.Corrupt)
-    u32_write(raw_data(stored[STREAM_HEAD:]),u32_read(raw_data(stored[STREAM_HEAD:]))+1)
+    copy(stored[cuts[covering]:],kept)
+    testing.expect_value(t,texture_decode(&file,&types,&expected,0,1),Error.None)
+    // The end of the piece before the promotion is where its first piece starts.
+    end:=raw_data(stored[STREAM_HEAD+(covering-1)*4:])
+    u32_write(end,u32_read(end)+1)
     testing.expect_value(t,texture_decode(&file,&types,&expected,0,1),Error.Corrupt)
 }
 

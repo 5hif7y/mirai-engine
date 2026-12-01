@@ -9,6 +9,7 @@ import "core:time"
 import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
+import "mirai:cook/upgrade"
 import kai_assets "mirai:cook/kai"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
@@ -393,6 +394,9 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         return 1,"",false
     }
     defer project.close(&p)
+    // Assets an older engine wrote, as this build reads them, before the build reads any. What
+    // it could not upgrade it said, and those files fail as they are read.
+    _=upgrade.project_open(&p,store_root)
     // The binaries of the engine the libraries are built against.
     engine:=build.engine_mode_resolve(root,mode)
     paths:=build.project_engine(&p,engine,context.temp_allocator)

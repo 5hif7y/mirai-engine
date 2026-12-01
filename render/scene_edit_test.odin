@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "core:testing"
@@ -153,7 +154,8 @@ mesh_remove_preserves_other_ranges_and_instances_and_reuses_the_freed_space :: p
 	middle := s.meshes[handles[1]]
 	for &ranges in s.pool_dirty {clear(&ranges)}
 	clear(&s.mesh_dirty)
-	scene_given(r,[]Instance_Desc{{object_id=1,mesh=handles[0],transform=Mat4(1)},{object_id=2,mesh=handles[1],transform=Mat4(1)},{object_id=3,mesh=handles[2],transform=Mat4(1)}},nil,{},{})
+	// Untinted, they hold no word of the pools.
+	scene_given(r,[]Instance_Desc{{object_id=1,mesh=handles[0],transform=Mat4(1),tint={1,1,1}},{object_id=2,mesh=handles[1],transform=Mat4(1),tint={1,1,1}},{object_id=3,mesh=handles[2],transform=Mat4(1),tint={1,1,1}}},nil,{},{})
 	touched_settle(s);touched_settle(s)
 	s.instances_dirty=false
 	kept_instance:=s.instances[2]
@@ -402,6 +404,19 @@ program_catalog_names_the_programs_and_packs_their_parameters :: proc(t: ^testin
 	vfx_over, vfx_over_ok := program_catalog_parse(catalog_text(`[{"id":1024,"name":"Particle","domain":"Vfx","size":0,"parameters":[]}]`))
 	testing.expect(t, vfx_over_ok, "the Surface program ceiling applies to Surface programs alone")
 	if vfx_over_ok {program_catalog_destroy(&vfx_over)}
+	Detail :: struct {text: string, valid: bool}
+	for c in ([]Detail{
+		{`[{"id":1,"name":"Fine","domain":"Surface","size":0,"parameters":[],"detail":0.02}]`, true},
+		{`[{"id":1,"name":"Inside","domain":"Surface","size":0,"parameters":[],"detail":-1}]`, false},
+		{`[{"id":1,"name":"Graded","domain":"Postprocess","size":0,"parameters":[],"detail":0.02}]`, false},
+	}) {
+		detailed, valid := program_catalog_parse(catalog_text(c.text))
+		testing.expectf(t, valid == c.valid, "%s: a detail is metres of a Surface program", c.text)
+		if valid {
+			testing.expect_value(t, detailed.programs[0].detail, f32(0.02))
+			program_catalog_destroy(&detailed)
+		}
+	}
 }
 
 @(test)
@@ -854,7 +869,7 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     tinted:=rough
     tinted.roughness=0.5
     testing.expect(t,scene_tint(r,{7},{{0.5,0.5,0.5}},{{}},{held(r,tinted)}))
-    testing.expect_value(t,s.instances[7].tint.xyz,Vec3{0.5,0.5,0.5})
+    testing.expect_value(t,instance_own(s,s.instances[7].material_values).tint,Vec3{0.5,0.5,0.5})
     testing.expect_value(t,instance_material(s,s.instances[7].material_values,1).roughness,f32(0.5))
     // An emission is light: it changes around the instance that gives it.
     glow:=rough
@@ -912,6 +927,92 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     testing.expect_value(t,len(s.indices)-words,INSTANCE_VALUES_HEADER+INSTANCE_ROW_WORDS)
 }
 
+// The rows an instance shows in place of those of its mesh are a range of the
+// index pool, as long as the last slot it gives one: none for an instance
+// that gives none, and any slot its mesh has, past the eighth too. A slot the
+// mesh does not have and a row the table does not have give nothing.
+@(test)
+the_slots_of_an_instance_are_a_range_of_the_pool_and_none_without_overrides :: proc(t:^testing.T) {
+    r:=new(Renderer);defer free(r)
+    r.allocator=context.allocator
+    scene_init(r)
+    defer scene_destroy(r)
+    // What every instance costs the instance table, whatever it shows.
+    #assert(size_of(Gpu_Instance)==208)
+    // A triangle a slot, every slot with row 1.
+    SLOTS :: 12
+    vertices:[SLOTS*3]Mesh_Vertex
+    indices:[SLOTS*3]u32
+    for &v,i in vertices {
+        v={position={f32(i/3)+f32(i%3)*0.5,0,f32(i%3%2)},normal={0,1,0},color={1,1,1},material=1,slot=u32(i/3+1)}
+        indices[i]=u32(i)
+    }
+    handle,added:=mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added,r.error) {return}
+    materials_set(r,{DEFAULT_MATERIAL,DEFAULT_MATERIAL,DEFAULT_MATERIAL,DEFAULT_MATERIAL})
+    s:=&r.scene
+    if !testing.expect(t,s.meshes[handle].slot_count==SLOTS && len(s.materials)==5) {return}
+    words:=len(s.indices)
+    // The row each slot of the mesh shows in instance 0.
+    shown :: proc(s:^Scene_State,handle:Mesh_Handle) -> (rows:[SLOTS]u32) {
+        inst:=s.instances[0]
+        mesh:=s.meshes[handle]
+        for packed,k in s.indices[mesh.slot_word:][:mesh.slot_count] {rows[k]=instance_row(packed,inst.meta.y,instance_slots(s,inst.material_values))}
+        return
+    }
+    Give :: struct {slot:int,row:u32} // row+1, as Instance_Desc.slot_materials takes it
+    cases:=[]struct{name:string,gives:[]Give,material:Material_Handle,tint:Vec3,words:int,rows:[SLOTS]u32}{
+        {"no override costs no word",nil,0,{1,1,1},0,{0..<SLOTS=1}},
+        {"the first slot is a range of one",{{0,3}},0,{1,1,1},INSTANCE_VALUES_HEADER+1,{0=2,1..<SLOTS=1}},
+        {"a slot past the eighth is one of its mesh",{{11,4}},0,{1,1,1},INSTANCE_VALUES_HEADER+12,{0..<11=1,11=3}},
+        {"two slots, as long as the last",{{2,3},{9,4}},0,{1,1,1},INSTANCE_VALUES_HEADER+10,{0..<2=1,2=2,3..<9=1,9=3,10..<SLOTS=1}},
+        {"a slot wins over the material of the instance",{{1,4}},2,{1,1,1},INSTANCE_VALUES_HEADER+2,{0=2,1=3,2..<SLOTS=2}},
+        {"a slot its mesh does not have is not kept",{{SLOTS,3},{31,4}},0,{1,1,1},0,{0..<SLOTS=1}},
+        {"a row the table does not have is not kept",{{5,6},{6,max(u32)}},0,{1,1,1},0,{0..<SLOTS=1}},
+        {"a tint alone has no slots",nil,0,{0.5,0.25,1},INSTANCE_VALUES_HEADER,{0..<SLOTS=1}},
+    }
+    for c in cases {
+        desc:=Instance_Desc{object_id=1,mesh=handle,transform=Mat4(1),tint=c.tint,material=c.material}
+        for give in c.gives {desc.slot_materials[give.slot]=give.row}
+        if !testing.expect(t,scene_given(r,{desc},nil,{},{}),c.name) {return}
+        held:=len(instance_material_values_block(s,s.instances[0].material_values))
+        testing.expectf(t,held==c.words && (held>0)==(s.instances[0].material_values!=0),"%s: %d words of the pool, not %d",c.name,held,c.words)
+        testing.expectf(t,shown(s,handle)==c.rows,"%s: it shows %v",c.name,shown(s,handle))
+        testing.expectf(t,instance_own(s,s.instances[0].material_values).tint==c.tint,"%s: its tint",c.name)
+        _,slots,_,_:=scene_instance_materials(r,0)
+        for give in c.gives {
+            kept:=give.slot<SLOTS && give.row<=u32(len(s.materials))
+            testing.expectf(t,slots[give.slot]==(give.row if kept else 0),"%s: slot %d answers %d",c.name,give.slot,slots[give.slot])
+        }
+        // Given again as it is, it goes nowhere.
+        for &ranges in s.pool_dirty {clear(&ranges)}
+        touched_settle(s);touched_settle(s)
+        testing.expect(t,scene_given(r,{desc},nil,{},{}) && len(s.pool_dirty[.Index])==0 && s.touched_count==0,c.name)
+    }
+    // Another row in a slot it gives: its words alone go, where they were.
+    desc:=Instance_Desc{object_id=1,mesh=handle,transform=Mat4(1),tint={1,1,1}}
+    desc.slot_materials[11]=4
+    testing.expect(t,scene_given(r,{desc},nil,{},{}))
+    block:=s.instances[0].material_values
+    for &ranges in s.pool_dirty {clear(&ranges)}
+    s.changes={}
+    desc.slot_materials[11]=3
+    testing.expect(t,scene_given(r,{desc},nil,{},{}) && s.instances[0].material_values==block)
+    testing.expect(t,len(s.pool_dirty[.Index])==1 && s.pool_dirty[.Index][0]==Pool_Range{block-1,INSTANCE_VALUES_HEADER+12},"the words of its range")
+    testing.expect(t,shown(s,handle)[11]==2 && (s.changes.all || s.changes.count>0),"what it shows changed the light around it")
+    // Words that are not a range of the pool show the mesh as it is.
+    head:=s.indices[block-1]
+    s.indices[block-1]=max(u32)
+    testing.expect(t,len(instance_slots(s,block))==0 && shown(s,handle)==[SLOTS]u32{0..<SLOTS=1})
+    s.indices[block-1]=head
+    testing.expect(t,len(instance_slots(s,max(u32)))==0 && len(instance_slots(s,u32(len(s.indices))+1))==0)
+    // Another instance at its place keeps none of its words, and what goes gives them back.
+    other:=Instance_Desc{object_id=2,mesh=handle,transform=Mat4(1),tint={1,1,1}}
+    testing.expect(t,scene_given(r,{other},nil,{},{}) && s.instances[0].material_values==0 && len(s.indices)==words)
+    testing.expect(t,scene_given(r,{desc},nil,{},{}) && len(s.indices)>words && scene_given(r,nil,nil,{},{}))
+    testing.expect_value(t,len(s.indices),words)
+}
+
 // With hardware ray tracing (tlas_off), tlas_settle updates scene bounds once
 // when instances change and never rebuilds or dirties the software TLAS on
 // steady frames.
@@ -941,4 +1042,58 @@ hardware_rt_skips_software_tlas_and_settles_bounds_once :: proc(t: ^testing.T) {
     testing.expect(t, scene_move(r, {0}, {moved}))
     testing.expect(t, s.has_bounds && !s.bounds_stale && s.bounds_min.x > 9, "scene_move updates bounds")
     testing.expect(t, !s.tlas_nodes_dirty && !s.tlas_refs_dirty, "scene_move skips software TLAS refit when tlas_off")
+}
+
+@(test)
+light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:          string,
+		lights, boxes: int, // changes of lights only, then of boxes
+		spread:        f32, // metres across which they fall
+		all, seen:     bool,
+	}
+	cases := []Case{
+		{name = "boxes in a corner", boxes = 3 * LIGHT_CHANGES_MAX, spread = 20},
+		{name = "lights, then boxes in a corner", lights = LIGHT_CHANGES_MAX, boxes = LIGHT_CHANGES_MAX, spread = 20},
+		{name = "boxes over the world", boxes = 3 * LIGHT_CHANGES_MAX, spread = 8000, all = true, seen = true},
+		{name = "lights over the world", lights = 3 * LIGHT_CHANGES_MAX, spread = 8000, all = true},
+	}
+	CORNER :: Vec3{900, 0, 900}
+	FAR :: Vec3{0, 0, 0}
+	place :: proc(i: int, spread: f32) -> Vec3 {
+		return CORNER + spread * Vec3{f32(i * 37 % 101) / 101, f32(i * 53 % 103) / 412, f32(i * 71 % 107) / 107}
+	}
+	within :: proc(inner, outer: Vec4) -> bool {return linalg.length(inner.xyz - outer.xyz) + inner.w <= outer.w + 1e-3}
+	s := new(Scene_State)
+	defer free(s)
+	for c in cases {
+		s.changes = {}
+		for i in 0 ..< c.lights {scene_changed_near(s, place(i, c.spread), 3)}
+		for i in 0 ..< c.boxes {
+			p := place(c.lights + i, c.spread)
+			scene_changed_seen(s, p - 0.5, p + 0.5, 2)
+		}
+		got := &s.changes
+		testing.expectf(t, got.all == c.all && (!c.all || got.seen == c.seen), "%s: everywhere %v (seen %v)", c.name, got.all, got.seen)
+		if c.all {continue}
+		testing.expectf(t, got.count <= LIGHT_CHANGES_MAX, "%s: %d places", c.name, got.count)
+		for i in 0 ..< c.lights + c.boxes {
+			p := place(i, c.spread)
+			boxed := i >= c.lights
+			sphere := Vec4{p.x, p.y, p.z, (linalg.length(Vec3{1, 1, 1}) * 0.5 + 2) if boxed else 3}
+			kept := false
+			for listed, n in got.spheres[:got.count] {
+				low, high := got.boxes[n][0].xyz, got.boxes[n][1].xyz
+				has_box := low.x <= high.x && low.y <= high.y && low.z <= high.z
+				if has_box != boxed || !within(sphere, listed) {continue}
+				if boxed && min(linalg.min(p - 0.5 - low), linalg.min(high - p - 0.5)) < -1e-3 {continue}
+				kept = true
+				break
+			}
+			testing.expectf(t, kept, "%s: change %d keeps a place of its kind around it", c.name, i)
+		}
+		for listed in got.spheres[:got.count] {
+			testing.expectf(t, linalg.length(FAR - listed.xyz) > listed.w, "%s: %v reaches the far point", c.name, listed)
+		}
+	}
 }

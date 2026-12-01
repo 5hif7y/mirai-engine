@@ -233,7 +233,10 @@ sources); infers image usage (`sources.image_use`, overridable via `asset.import
 
 Popup editing machine `Graphics_Settings` (Quality & Frame rate sections). Presets
 (`GRAPHICS_PRESETS`) set quality fields (GPU default via `graphics_settings_for_device`);
-Resolution and Antialiasing stay outside presets (unavailable AA falls back to TAA). Rows auto-bind
+Render resolution and Antialiasing stay outside presets (unavailable AA falls back to TAA). Under
+Render resolution a read-only line says what the window's views render, the size they are shown
+at and what scales (`erender.graphics_views`), e.g. `Renders 1280x720, shown at 1920x1080 by TAA`,
+`Renders 1280x720, stretched to 1920x1080` (Off) or `Renders and shows 1920x1080`. Rows auto-bind
 from `graphics=Label` / `choices=...` field tags. Applies instantly and saves to machine
 `settings.mirai` (project overrides win on reload; no undo). API: `graphics.status`, `settings.set`.
 

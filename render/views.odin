@@ -124,11 +124,18 @@ texture_views_evict :: proc(r:^Renderer,views:[]Frame_View) {
 @(private)
 texture_views_count :: proc(r:^Renderer) {
     bytes:u64
-    // A target of the frame they share counts once.
+    // A target of the frame they share counts once, and so does a heap of transient targets.
     counted:[TEXTURE_VIEW_CAPACITY*FRAME_TARGETS]rhi.Texture
     count:=0
+    heaps:[TEXTURE_VIEW_CAPACITY]int
+    heap_count:=0
     for &state in r.texture_views {
         if state.texture==0 {continue}
+        if at:=state.targets.transient;at>0 && !slice.contains(heaps[:heap_count],at) {
+            heaps[heap_count]=at
+            heap_count+=1
+            bytes+=rhi.heap_size(r.device,r.transients[at-1].heap)
+        }
         base,glass:=targets_textures(&state.targets),glass_textures(&state.targets)
         for texture in base {bytes+=rhi.texture_bytes(r.device,texture)}
         for texture in targets_frame(&state.targets.frame) {
@@ -236,11 +243,12 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
     // that is a part of it is drawn and composed as several are.
     windows:=0
     whole:=false
-    top,bottom:=max(i32),min(i32)
+    left,right,top,bottom:=max(i32),min(i32),max(i32),min(i32)
     for view in views {
         if view.texture!=0 {continue}
         windows+=1
         whole=view.rect=={0,0,i32(r.window_width),i32(r.window_height)}
+        left,right=min(left,view.rect.x),max(right,view.rect.x+view.rect.z)
         top,bottom=min(top,view.rect.y),max(bottom,view.rect.y+view.rect.w)
     }
     count:=windows if windows>1 || windows==1 && !whole else 0
@@ -260,6 +268,7 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         r.view_count=count
     }
     // All take one scale, from what they span together.
+    r.views_span={u32(right-left),u32(bottom-top)} if count>0 else {r.window_width,r.window_height}
     scale:=window_render_scale(r,f32(bottom-top))
     index:=0
     for view in views {

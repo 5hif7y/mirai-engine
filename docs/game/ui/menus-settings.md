@@ -66,21 +66,21 @@ fields; the engine brings the window and the renderer to them at once:
 
 ```odin
 render.graphics_preset_apply(graphics,.Medium) // ^render.Graphics_Settings: the fields of a preset
-graphics.resolution=720         // the lines the window aims for, never above a pixel per point
+graphics.resolution=720         // the lines drawn; antialiasing scales them to the window
 graphics.sun_shadows=false      // no ray goes to the sun
 graphics.frame_limit,graphics.vsync=60,true // 0: no limit
 display.mode=.Fullscreen        // ^render.Display_Settings; .Project as authored
 ```
 
-`resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps` do not count
-for a preset.
-No setting stores the preset: `render.graphics_preset_apply` writes its fields, the fields written
+`resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps` do not count for a preset. No
+setting stores the preset: `render.graphics_preset_apply` writes its fields, the fields written
 after it stay on top, and `render.graphics_quality_of(graphics^)` gives the preset the fields are
 at, `Custom` when a field was changed by hand. A preset selector is a `Selector` of its own name
 (inside a `select_row` every control is named `control`), bound to a field the game fills with
-that value; on `Changed` the game calls `render.graphics_preset_apply`. `resolution` is a height
-of lines over the window, never above a pixel per point; 0, Native, is the window's. The default
-is 1080.
+that value; on `Changed` the game calls `render.graphics_preset_apply`. `resolution` (Render
+resolution, default 1080) is the lines drawn, never above a pixel per point (0, Native: the
+window's); TAA or FSR (no scale of its own) shows them at the window's size, or off stretches them.
+`render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
 ## Persist
 

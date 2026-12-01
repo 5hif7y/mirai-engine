@@ -45,7 +45,6 @@ SLOT_SURFACE        :: abi.SLOT_SURFACE
 SLOT_VIEWS          :: abi.SLOT_VIEWS
 SLOT_LAYERS         :: abi.SLOT_LAYERS
 SLOT_DISTANCE       :: abi.SLOT_DISTANCE
-SLOT_SHADOW_TABLE   :: abi.SLOT_SHADOW_TABLE
 SLOT_LIGHT_LISTS    :: abi.SLOT_LIGHT_LISTS
 SLOT_REST           :: abi.SLOT_REST
 SLOT_AERIAL         :: abi.SLOT_AERIAL
@@ -141,7 +140,6 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_REST, p.t.rest if p.t.rest != 0 else r.dummy_rest)
 	// Without an atmosphere no pass reads the aerial perspective: any volume stands for it.
 	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
-	rhi.cmd_bind_texture(cmd, SLOT_SHADOW_TABLE, p.t.shadow_raster.table if p.t.shadow_raster.table != 0 else r.dummy_uint)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHTS, or_dummy(r, s.light_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_TREE, or_dummy(r, s.light_tree_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_BLAS_NODES, or_dummy(r, s.blas_node_buffer))
@@ -179,7 +177,10 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.visible_instances = stats.visible_instances
 		r.stats.visible_triangles = stats.visible_triangles
 		r.stats.visible_clusters = stats.visible_clusters
-		for kind, k in stats.kinds {r.stats.visible_kinds[Visible_Kind_Id(k)] = kind}
+		// One store per value until odin-lang/Odin#7937
+		r.stats.visible_kinds = stats.kinds
+		r.stats.tested_kinds = stats.tested
+		r.stats.rastered_triangles, r.stats.small_triangles = stats.rastered, stats.small
 		r.stats.visible_late = stats.late
 		r.stats.cull_dropped = stats.most_dropped
 		r.stats.raster_vertices, r.stats.raster_triangles, r.stats.raster_deferred = stats.raster[0], stats.raster[1], stats.raster[2]
@@ -205,9 +206,11 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.resolved_pixels, r.stats.resolve_helpers, r.stats.resolve_quads_again = stats.resolved[0], stats.resolved[1], stats.resolved[2]
 		r.stats.light_lists = stats.lists
 		r.stats.shadow = stats.views_shadow
+		r.stats.shadow_rows = stats.shadow_rows
 		r.probe.found = stats.probe
 	}
 	r.stats.timings, _, _ = rhi.frame_timings(r.device)
+	r.stats.commands = rhi.frame_commands(r.device)
 	total: f32
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
@@ -262,13 +265,21 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	render_zone(r, "material resolve")
 	s := &r.scene
+	// A nested view, whose depth is not kept, shows its programs everywhere.
+	details, detailed := program_details(r, cmd)
+	detailed &&= !nested && s.programmed_rows > 0
 	classify := rhi.Render_Pass_Desc{name = "program depth"}
 	classify.depth = {texture = t.program_depth, load = .Clear, store = .Store, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &classify)
 	if p.draw {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Depth])
+		Classify :: struct {detailed, pad0, pad1, pad2: u32}
+		params := Classify{detailed = 1 if detailed else 0}
+		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if details != 0 else r.dummy_buffer)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.depth if detailed else r.dummy_texture)
 		rhi.cmd_draw(cmd, 3)
 	}
 	rhi.cmd_end_render_pass(cmd)
@@ -292,9 +303,9 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.visible_moved)
 		// The decals of the view, which a nested view does not show.
 		decals := p.decals && !nested
-		textures, _ := decal_textures(p)
+		textures, drawn := decal_textures(p)
 		for texture, target in textures {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS5 + u32(target), texture if decals && texture != 0 else r.dummy_texture)
+			rhi.cmd_bind_texture(cmd, SLOT_PASS5 + u32(target), texture if decals && target in drawn && texture != 0 else r.dummy_texture)
 		}
 		textures_feedback_bind(r, cmd)
 		resolve_programs_draw(r, cmd, id, decals)
@@ -431,7 +442,7 @@ projected_box :: proc(box: mm.Aabb, projection: Mat4, eye: Vec3) -> Vec4 {
 @(private)
 bind_light_maps :: proc(p: ^Pass, maps: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_raster.atlas if maps else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, r.shadow_buffers.table if maps else r.dummy_buffer)
 }
 
@@ -585,8 +596,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"gpu slot")
     cmd,began:=rhi.frame_begin(d,!frame.offscreen)
     base.profile_end(zone)
-    gpu_submission_keep(r)
     if !began {
+        gpu_submission_keep(r,false)
         set_error(r,"the device gave no frame to draw: %s",rhi.device_error(d)!=""?rhi.device_error(d):"the window is being resized or its image is not ready")
         return false
     }
@@ -594,13 +605,11 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
     read_stats(r,slot)
+    gpu_submission_keep(r,true)
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
-    zone=render_zone_begin(r,"shadow movers")
-    if !frame.ui_only {shadow_movers_update(r)}
-    shadow_bound_update(r,slot,frame.refresh_hz)
-    base.profile_end(zone)
+    if !frame.ui_only {shadow_changes_give(r)}
     zone=render_zone_begin(r,"readbacks")
     textures_feedback_read(r,slot)
     extension_counters_begin(r,cmd,slot)
@@ -611,9 +620,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     extension_readbacks_take(r,slot)
     r.stats.counters=r.counters.counters[:r.counters.count]
     r.stats.ui_vertices_dropped,r.stats.debug_vertices_dropped=0,0
-    r.stats.shadow_movers=0
-    r.stats.shadow_marked=0
-    r.stats.shadow_stale,r.scene.shadow_stale_by=r.scene.shadow_stale_by,{}
     r.stats.ui_shapes_dropped,r.stats.ui_layers_dropped=0,0
     r.ui_shape_written,r.ui_shape_cache_count,r.ui_vertex_cache_count=0,0,0
     ui_written:=0
@@ -941,7 +947,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shadowless_lights = light_tree_shadowless(s.light_tree[:]),
 		dynamic_lights = dynamic_lights_of(r),
 		instance_count = u32(len(s.instances)),
-		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, 0, 0},
+		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, settings.wind_distance, 0},
 		batches = {s.batch.slots, s.batch.groups.first, u32(len(s.batch.drawn)), u32(len(s.batch.traced))},
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,
@@ -1021,7 +1027,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.subsurface && !subsurface_targets(r, t) {return false}
 	p.decals = (p.draw && len(s.decals) > 0 || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
 	p.decal_emission = p.decals && (s.decal_emission || r.decal_emission_asked)
-	if !decal_targets(r, t, p.decals, p.decal_emission) {return false}
+	if !decal_targets(r, t, p.decals) {return false}
 	if r.frame_layout.instance_ids && !ensure_instance_target(r, t) {return false}
 	if s.batch.hooked && !ensure_rest_target(r, t) {return false}
 	if p.reflectance {f.flags |= FRAME_FLAG_REFLECTANCE}
@@ -1140,13 +1146,13 @@ raster_margin :: proc "contextless" (subpixel_bits: u32) -> f32 {
 // What a round of the passes of raster_lists.slang reads and writes: the
 // state of its cull, the list of its clusters and what each keeps between
 // the passes. shadow: of a round of the maps of the shadows, its parameters,
-// which raster_vertices.comp places the vertices with for the pages of the
-// pool (shadow_cull.slang); nil for the view.
+// which raster_vertices.comp places the vertices with for the squares of the
+// atlas (shadow_cull.slang); nil for the view.
 @(private)
 Raster_Round_Lists :: struct {
 	state, visible, entries: rhi.Buffer,
 	shadow:                  ^Shadow_Params,
-	pages, maps:             rhi.Buffer, // of the maps: the buffer of the pages of the view and the words of the maps
+	maps:                    rhi.Buffer, // of the maps: the words of the lights and the maps
 }
 
 // A round of the passes of raster_lists.slang: it takes the clusters of the
@@ -1176,7 +1182,6 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 		params.vertex_capacity, params.triangle_capacity = s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles]
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Vertices_Shadow_Cost if cost != 0 else .Raster_Vertices_Shadow])
 		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, l.pages)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS7, l.maps)
 	} else {
 		Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, pad: [3]u32}
@@ -1294,8 +1299,10 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	s := &r.scene
 	threads := p.instance_count + p.batch_slots
 	occlusion := threads > 0
+	// The classify of the resolve reads the depth where a program has a detail.
+	_, detailed := program_details(r, cmd)
 	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
-	              stage_asked(r, .Gbuffer) || r.pass_count > 0 && .Nested in p.plan.stages
+	              stage_asked(r, .Gbuffer) || r.pass_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), 0, 0} if p.draw_glass else {}
 	p.pyramid_previous = t.hiz_valid
@@ -1545,7 +1552,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, pad1, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32, shadow: Shadow_Maps}
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, pad1, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1561,10 +1568,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
 	zone := render_zone_begin(r, "shadow maps")
-	params.shadow = shadow_maps_pass(p, &params, scale, grid)
+	mapped := shadow_atlas_pass(p)
 	base.profile_end(zone)
-	atlas := t.shadow_raster.atlas if params.shadow.on != 0 else r.dummy_texture
-	table := r.shadow_buffers.table if params.shadow.on != 0 else r.dummy_buffer
+	atlas := t.shadow_atlas.depth if mapped else r.dummy_texture
+	table := r.shadow_buffers.table if mapped else r.dummy_buffer
 	unlayered := rhi.Shader_Constants{} if p.layered else {DIRECT_MAPS_COMP_UNLAYERED}
 	#assert(DIRECT_MAPS_COMP_UNLAYERED == DIRECT_SAMPLES_COMP_UNLAYERED && DIRECT_MAPS_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	// The light of what the maps hold, while the view drew them: the samples
@@ -1666,7 +1673,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	Spread :: struct {axis, scale, samples, even: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Spread])
 	for axis in u32(0) ..< 2 {
-		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if params.shadow.on != 0 else 0}
+		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if mapped else 0}
 		set_params(cmd, &spread)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1774,9 +1781,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
-	ok := target(r, cmd, &t.contact_rays, points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact rays", shared = true)
-	ok &&= target(r, cmd, &t.contact_points[0], points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact light", shared = true)
-	ok &&= target(r, cmd, &t.contact_points[1], points.x, points.y, .RGBA16_Float, {.Sampled, .Storage}, "contact specular", shared = true)
+	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	if !ok {return false}
 	Params :: struct {scale, pad0, pad1, pad2: u32}
@@ -2049,8 +2054,8 @@ update_stats :: proc(r: ^Renderer) {
 	s.device_name = info.name
 	s.device_type = info.type
 	s.hardware_rt = r.hardware_rt
-	s.render_width = t.width
-	s.render_height = t.height
+	rendered, _ := renderer_window_views(r)
+	s.render_width, s.render_height = rendered.x, rendered.y
 	s.instances = u32(len(r.scene.instances))
 	s.tlas_instances = u32(len(r.scene.hw_instances) + r.scene.batch.hw_count) if r.hardware_rt else u32(len(r.scene.tlas_refs))
 	s.meshes = u32(len(r.scene.meshes))
@@ -2070,7 +2075,11 @@ update_stats :: proc(r: ^Renderer) {
 	geometry := geometry_refused_problem(r, r.problem_buffer[:])
 	s.problem = geometry
 	memory := ""
-	if host := rhi.device_stats(r.device).host_memory; host > 0 {
+	device := rhi.device_stats(r.device)
+	s.transient_bytes, s.transient_ring_bytes = rhi.frame_transient_bytes(r.device)
+	compiled := device.pipelines_made - device.pipelines_kept
+	s.pipelines_compiled, r.pipelines_compiled = u32(max(compiled - r.pipelines_compiled, 0)), compiled
+	if host := device.host_memory; host > 0 {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""
@@ -2107,10 +2116,23 @@ RENDER_GPU_SUBMISSIONS :: 8   // whose timings wait between two renderer_gpu_cle
 RENDER_GPU_TIMINGS :: 1024
 
 // The GPU timings of one submission of the device, copied out of it, which
-// reuses its own at the next frame.
+// reuses its own at the next frame, with what the GPU counted of it.
 Gpu_Submission :: struct {
 	frame:   u64, // the rhi.frame_number it was
 	timings: []rhi.Gpu_Timing,
+	counted: bool, // counts holds its own
+	counts:  Frame_Counts,
+}
+
+// What the GPU counted of a frame, as Stats has it once it is read back: what
+// the cull of its last view tested and drew by kind and why it left out the
+// rest, the triangles its raster drew and those smaller than a pixel, and what
+// the maps of the shadows of its views drew.
+Frame_Counts :: struct {
+	tested, visible:                                      [Draw_Kind]Visible_Kind,
+	rastered_triangles, small_triangles:                  [Draw_Kind]u32,
+	culled_instances, occluded_instances:                  u32,
+	shadow:                                               Shadow_Stats,
 }
 
 Gpu_Submissions :: struct {
@@ -2131,7 +2153,7 @@ renderer_gpu_submissions :: proc(r: ^Renderer) -> []Gpu_Submission {return r.sub
 renderer_gpu_clear :: proc(r: ^Renderer) {r.submissions.count, r.submissions.timing_count = 0, 0}
 
 @(private)
-gpu_submission_keep :: proc(r: ^Renderer) {
+gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 	timings, frame, measured := rhi.frame_timings(r.device)
 	g := &r.submissions
 	// A frame_begin that fails before the device collects leaves the timings of the one before.
@@ -2145,7 +2167,9 @@ gpu_submission_keep :: proc(r: ^Renderer) {
 		g.timings[k].name = string(g.names[k][:copy(g.names[k][:], timing.name)])
 	}
 	g.timing_count += len(timings)
-	g.list[g.count] = {frame, g.timings[first:g.timing_count]}
+	s := &r.stats
+	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.rastered_triangles, s.small_triangles, s.culled_instances, s.occluded_instances, s.shadow}
+	g.list[g.count] = {frame, g.timings[first:g.timing_count], counted, counts if counted else {}}
 	g.count += 1
 }
 

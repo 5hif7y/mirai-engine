@@ -156,12 +156,19 @@ setup_test_bodies :: proc(f:^Setup_Test,rig:core.Entity) -> map[string]core.Enti
     return found
 }
 
-// The Joint of a body: on a child of it.
+// The structural Joint of a body: on a child of it (skipping all-free collision filter joints).
 @(private)
 setup_test_joint :: proc(w:^Setup_Test_World,body:core.Entity) -> (e:core.Entity,joint:phys.Joint,found:bool) {
+    is_filter :: proc(j:phys.Joint) -> bool {
+        for a in j.linear {if a.motion!=.Free {return false}}
+        for a in j.angular {if a.motion!=.Free {return false}}
+        return true
+    }
     for row in 0..<len(w.joints.values) {
         e=w.joints.entities[row]
-        if parent,ok:=core.get(&w.parents,e);ok && parent.entity==body {return e,w.joints.values[row],true}
+        if parent,ok:=core.get(&w.parents,e);ok && parent.entity==body && !is_filter(w.joints.values[row]) {
+            return e,w.joints.values[row],true
+        }
     }
     return core.NONE,{},false
 }
@@ -176,7 +183,15 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
     bodies:=setup_test_bodies(f,f.figure)
     testing.expect_value(t,len(bodies),16)
     testing.expect_value(t,len(w.rigids.values),16)
-    testing.expect_value(t,len(w.joints.values),15)
+    structural_joints:=0
+    for row in 0..<len(w.joints.values) {
+        j:=w.joints.values[row]
+        all_free:=true
+        for a in j.linear {if a.motion!=.Free {all_free=false}}
+        for a in j.angular {if a.motion!=.Free {all_free=false}}
+        if !all_free {structural_joints+=1}
+    }
+    testing.expect_value(t,structural_joints,15)
     config,configured:=core.get(&w.configs,f.figure)
     testing.expect(t,configured && config.mode==.Simulated && config.max_torque==rag.RAGDOLL_DEFAULT.max_torque)
     testing.expect_value(t,f.edits.cursor,1)
@@ -213,7 +228,9 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
         e:=w.bones.entities[row];binding:=w.bones.values[row]
         pose:=core.to_math(core.at(&w.transforms,core.row_of(&w.transforms,e)))
         rigid:=core.at(&w.rigids,core.row_of(&w.rigids,e));collider:=core.at(&w.colliders,core.row_of(&w.colliders,e))
-        testing.expect(t,rigid.type==.Dynamic && rigid.mass>0 && collider.group==f.figure && rag.ragdoll_bone_valid(binding))
+        testing.expect(t,rigid.type==.Dynamic && rigid.mass>0 && collider.group==core.NONE && rag.ragdoll_bone_valid(binding))
+        testing.expect(t,rigid.inertia.x>0 && rigid.inertia.y>0 && rigid.inertia.z>0)
+        testing.expect(t,binding.torque_scale>0)
         mass+=rigid.mass
         for &bone,i in bones {
             if base.text_get(bone.path[:])!=base.text_get(binding.bone.path[:]) {continue}
@@ -222,6 +239,10 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
         }
         joint_entity,joint,jointed:=setup_test_joint(w,e)
         if !jointed {continue}
+        testing.expect(t,binding.friction_torque>0)
+        parent_rigid:=core.at(&w.rigids,core.row_of(&w.rigids,joint.b))
+        ratio:=rigid.mass/parent_rigid.mass
+        testing.expectf(t,ratio>=0.8-1e-4 && ratio<=1.2+1e-4,"parent-child mass ratio %v out of [0.8, 1.2]",ratio)
         testing.expect_value(t,phys.joint_configuration_error(joint),phys.Joint_Error.None)
         frame:=mm.transform_compose(pose,core.to_math(core.at(&w.transforms,core.row_of(&w.transforms,joint_entity))))
         target:=core.to_math(core.at(&w.transforms,core.row_of(&w.transforms,joint.b)))
@@ -270,8 +291,35 @@ ragdoll_setup_replaces_the_ragdoll_of_a_rig_in_one_step_of_undo :: proc(t:^testi
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     testing.expectf(t,strings.contains(strings.join(strings.fields(text,context.temp_allocator),"",context.temp_allocator),`"removed":16`),"%s",text)
     for _,e in first {testing.expect(t,!core.alive(&w.entities,e))}
-    testing.expectf(t,len(w.bones.values)==16 && len(w.rigids.values)==16 && len(w.joints.values)==15,"%v %v %v",len(w.bones.values),len(w.rigids.values),len(w.joints.values))
+    testing.expectf(t,len(w.bones.values)==16 && len(w.rigids.values)==16 && len(w.joints.values)>=15,"%v %v %v",len(w.bones.values),len(w.rigids.values),len(w.joints.values))
     testing.expect(t,core.at(&w.configs,core.row_of(&w.configs,f.figure)).mode==.Driven && f.edits.cursor==2)
     testing.expect(t,history.undo(&f.edits,test_world_ref(&f.world),&f.selection))
     testing.expect(t,len(w.bones.values)==16 && core.at(&w.configs,core.row_of(&w.configs,f.figure)).mode==.Simulated)
+}
+
+@(test)
+ragdoll_setup_selective_rest_overlap_and_inertia_floor :: proc(t:^testing.T) {
+    // Overlapping boxes/spheres/capsules report rest overlap; separated ones do not.
+    a:=Plan_Body{present=true,pose={{0,0,0},1,{1,1,1}},collider={kind=.Sphere},size_world={0.2,0,0}}
+    b:=Plan_Body{present=true,pose={{0.35,0,0},1,{1,1,1}},collider={kind=.Sphere},size_world={0.2,0,0}}
+    c:=Plan_Body{present=true,pose={{1.0,0,0},1,{1,1,1}},collider={kind=.Sphere},size_world={0.2,0,0}}
+    testing.expect(t,rest_shapes_overlap(a,b,0.005))
+    testing.expect(t,!rest_shapes_overlap(a,c,0.005))
+    cap:=Plan_Body{present=true,pose={{0,0.4,0},1,{1,1,1}},collider={kind=.Capsule},size_world={0.1,0.3,0}}
+    testing.expect(t,rest_shapes_overlap(a,cap,0.005))
+    box:=Plan_Body{present=true,pose={{0.25,0,0},1,{1,1,1}},collider={kind=.Box},size_world={0.1,0.1,0.1}}
+    testing.expect(t,rest_shapes_overlap(a,box,0.005))
+    // Bottom-up inertia floor raises pelvis inertia above raw primitive inertia.
+    f:=new(Setup_Test);defer free(f)
+    if !setup_test_init(f,t,"inertia") {return};defer setup_test_destroy(f)
+    result,_:=setup_test_call(f,`{"entity":"0000000000000011","mass":70}`)
+    if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
+    bodies:=setup_test_bodies(f,f.figure)
+    pelvis:=bodies["pelvis"]
+    pr:=core.at(&f.world.rigids,core.row_of(&f.world.rigids,pelvis))
+    pc:=core.at(&f.world.colliders,core.row_of(&f.world.colliders,pelvis))
+    raw:=part_principal_inertia(pc.kind,pc.size,pr.mass)
+    min_raw:=min(raw.x,raw.y,raw.z)
+    min_floored:=min(pr.inertia.x,pr.inertia.y,pr.inertia.z)
+    testing.expectf(t,min_floored>min_raw*1.2,"pelvis min inertia %v should be floored above raw %v",min_floored,min_raw)
 }

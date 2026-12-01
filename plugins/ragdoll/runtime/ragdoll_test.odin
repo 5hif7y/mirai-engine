@@ -252,3 +252,75 @@ bodies_wait_for_the_first_pose_of_their_rig :: proc(t:^testing.T) {
     ragdoll_fixture_step(&f)
     testing.expect(t,core.problem_find(&f.problems,f.upper,"ragdoll.rig")!=nil,"the bodies of an entity that is no rig are a problem")
 }
+
+@(test)
+ragdoll_driven_keeps_hinges_locked_uses_feedforward_and_torque_scale :: proc(t:^testing.T) {
+    // 1. Driven 1D hinge never unlocks its locked angular axes and honors per-bone torque_scale.
+    {
+        f:Ragdoll_Fixture
+        if !ragdoll_fixture_init(t,&f) {return}
+        defer ragdoll_fixture_free(&f)
+        j:=core.edit(&f.joints,f.joint)
+        j.angular[0]={motion=.Locked}
+        j.angular[1]={motion=.Limited,lower=-1.2,upper=1.2}
+        j.angular[2]={motion=.Locked}
+        core.edit(&f.bones,f.lower).torque_scale=0.25
+        core.edit(&f.configs,f.rig).mode=.Driven
+        // Target rotates about Y (hinge) AND X/Z (locked off-axes).
+        anim.playing_pose(&f.playback.states[0],.Sampled)[2].rotation=mm.quat_axis_angle({0,1,0},0.6)*mm.quat_axis_angle({1,0,0},0.8)*mm.quat_axis_angle({0,0,1},-0.7)
+        for _ in 0..<40 {ragdoll_fixture_step(&f)}
+        joint_after,_:=core.get(&f.joints,f.joint)
+        testing.expect_value(t,joint_after.angular[0].motion,phys.Joint_Motion.Locked)
+        testing.expect_value(t,joint_after.angular[2].motion,phys.Joint_Motion.Locked)
+        testing.expect_value(t,joint_after.angular[1].motion,phys.Joint_Motion.Limited)
+        testing.expectf(t,abs(joint_after.angular[1].max_force-250)<1e-3,"torque_scale=0.25 should yield 250 N m, got %v",joint_after.angular[1].max_force)
+        // Lower body stayed aligned with upper along locked X/Z while turning along Y.
+        u_tf,_:=core.get(&f.transforms,f.upper)
+        l_tf,_:=core.get(&f.transforms,f.lower)
+        rel:=conj(u_tf.rotation)*l_tf.rotation
+        off_tilt:=linalg.length(mm.quat_rotate(rel,{0,1,0})-[3]f32{0,1,0})
+        testing.expectf(t,off_tilt<0.04,"locked hinge axes tilted by %v",off_tilt)
+    }
+    // 2. Angular velocity feedforward records previous frame pose and tracks a rotating target closely.
+    {
+        f:Ragdoll_Fixture
+        if !ragdoll_fixture_init(t,&f) {return}
+        defer ragdoll_fixture_free(&f)
+        core.edit(&f.configs,f.rig).mode=.Driven
+        core.edit(&f.configs,f.rig).hertz=8
+        dt:=f32(1.0/60)
+        for step in 1..=30 {
+            target:=mm.quat_axis_angle({0,0,1},1.5*f32(step)*dt)
+            anim.playing_pose(&f.playback.states[0],.Sampled)[2].rotation=target
+            ragdoll_fixture_step(&f)
+        }
+        st,_:=core.get(&f.states,f.lower)
+        testing.expect(t,st.has_prev)
+        u_tf,_:=core.get(&f.transforms,f.upper)
+        l_tf,_:=core.get(&f.transforms,f.lower)
+        target:=mm.quat_axis_angle({0,0,1},1.5*30*dt)
+        rel:=conj(u_tf.rotation)*l_tf.rotation
+        dot_err:=abs(linalg.dot(rel,target))
+        testing.expectf(t,dot_err>0.995,"feedforward driven joint lagged behind moving target: dot=%v",dot_err)
+    }
+}
+
+@(test)
+ragdoll_simulated_applies_passive_friction_torque :: proc(t:^testing.T) {
+    run_swing :: proc(t:^testing.T,friction:f32) -> f32 {
+        f:Ragdoll_Fixture
+        if !ragdoll_fixture_init(t,&f) {return 0}
+        defer ragdoll_fixture_free(&f)
+        core.edit(&f.rigids,f.upper).type=.Kinematic
+        core.edit(&f.bones,f.lower).friction_torque=friction
+        core.edit(&f.configs,f.rig).mode=.Simulated
+        ragdoll_fixture_step(&f)
+        phys.apply_impulse(&f.requests,f.lower,{8,0,0})
+        for _ in 0..<20 {ragdoll_fixture_step(&f)}
+        m,_:=core.get(&f.bodies,f.lower)
+        return linalg.length(m.angular)
+    }
+    free_speed:=run_swing(t,0)
+    damped_speed:=run_swing(t,12)
+    testing.expectf(t,free_speed>0.2 && damped_speed<free_speed*0.1,"passive friction (%v rad/s) should damp free swing (%v rad/s)",damped_speed,free_speed)
+}

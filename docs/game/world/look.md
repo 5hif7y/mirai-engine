@@ -37,7 +37,8 @@ heat :: proc(looks:^core.Table(render.Material_Values),e:core.Entity,amount:f32)
 A color and its alpha, a light, a program parameter and a value of the standard model are a few
 bytes the entity holds: change them every frame on a thousand entities. A texture takes a copy of
 the material that the entities giving the same share: set it once, do not animate it on many
-entities. To show another material, change `Mesh_Renderer.materials`.
+entities. To show another material, set `Mesh_Renderer.material`, which replaces all those the
+mesh came with; for one slot of 32, `materials[slot]` of an optional `render.Material_Slots`.
 
 A mesh that must be seen and not stop light (a sky dome, a card of glow, a shell around a lamp)
 turns off `Mesh_Renderer.shadows`. A surface that only adds light (a slash, a hologram, a shield,

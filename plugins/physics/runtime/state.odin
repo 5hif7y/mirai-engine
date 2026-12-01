@@ -99,7 +99,7 @@ Geometry_Mark :: struct {generation,revision:u32,hash:u64} // revision: of a hul
 // A convex piece of a Hull collider whose mesh has several, after the first: its own hull and shape on the
 // body of the link.
 @(private)
-Piece :: struct {shape:sim.Shape_Handle,hull:sim.Hull_Handle}
+Piece :: struct {shape:sim.Shape_Handle,hull:sim.Hull_Handle,mesh:sim.Mesh_Handle} // mesh: of a flat piece
 
 @(private)
 Piece_Run :: struct {first,count:u32}

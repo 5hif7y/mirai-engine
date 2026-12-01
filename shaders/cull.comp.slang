@@ -83,7 +83,10 @@ void cull_batch(uint b) {
     Instance row = batch_row(b);
     float reach = batch_reach(row);
     if (!view_draws_box(row, true, row, row.bounds_min.xyz - reach, row.bounds_max.xyz + reach)) {
-        if ((row.meta.w & INSTANCE_FLAG_BLENDED) == 0u) InterlockedAdd(stats[0].culled_instances, batch_count(row));
+        if ((row.meta.w & INSTANCE_FLAG_BLENDED) == 0u) {
+            InterlockedAdd(stats[0].culled_instances, batch_count(row));
+            InterlockedAdd(stats[0].tested[draw_kind(row) * 3u], batch_count(row));
+        }
         return;
     }
     uint count = (batch_count(row) + BATCH_GROUP - 1u) / BATCH_GROUP, at;
@@ -136,6 +139,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         visible = in_frustum && !hidden;
         if (!MIRAI_CULL_VIEWMODEL) candidates[i] = hidden ? 1u : 0u;
         if (!in_frustum && !blended) InterlockedAdd(stats[0].culled_instances, 1u);
+        if (!blended) InterlockedAdd(stats[0].tested[draw_kind(inst) * 3u], 1u);
     } else {
         bool candidate = candidates[i] != 0u;
         visible = candidate && !(params.occlusion != 0u && occluded(inst.bounds_min.xyz, inst.bounds_max.xyz, frame.view_proj_unjittered, frame.camera_position.xyz));
@@ -155,7 +159,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
 #ifdef MIRAI_COST
     cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
 #endif
-    InterlockedAdd(stats[0].kinds[cull_kind(batched, mesh) * 3u], 1u);
+    InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
     if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
     uint2 clusters = instance_clusters(view_detail(), inst, mesh);
     uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;

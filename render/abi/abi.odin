@@ -49,8 +49,6 @@ SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
-// The table of the pages of the maps of the shadows of the view.
-SLOT_SHADOW_TABLE     :: 35
 // The lists of the lights that cast no shadows of the view (render/light_lists.odin).
 SLOT_LIGHT_LISTS      :: 36
 // Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
@@ -252,254 +250,45 @@ DIRECT_TILES_RAYS_LIST     :: 3
 DIRECT_TILES_SPREAD_LIST   :: 4
 DIRECT_TILES_REGIONS       :: 5
 
-// The maps of the shadows of a view. The buffer of the maps (uint4 rows): a
-// word for each light, four to a row, 0 for a light without maps, else its
-// first map + 1 and, from bit SHADOW_LIGHT_FACES, which faces of its cube have
-// one; then SHADOW_MAP_ROWS for each map, a Shadow_Slot_Plan for each, the
-// boxes of what changed (SHADOW_BOX_ROWS each), the slots in use, a word each,
-// what the culls by instance of each slot go over (SHADOW_REACH_WORDS), the
-// ranges of instances they go over (the first instance, then the thread of
-// its list it takes from, two words each). The constants of a view hold the
-// rows of the levels of the sun, SUN_MAP_ROWS.
+// The maps of the shadows of a view, all in one atlas of depth (render/
+// shadow_atlas.odin): the levels of the sun, squares around the eye each twice
+// as wide as the one before, drawn again every frame, and the tiles of the
+// local lights that light much of the view, a map for each face of the cube
+// around a light or one along the cone of a spot, drawn again only when what
+// they hold changed. The buffer of the maps (uint4 rows): a word for each
+// light, four to a row, 0 for a light without maps, else its first map + 1
+// and, from bit SHADOW_LIGHT_FACES, which faces of its cube have one
+// (SHADOW_SPOT_FACE: the one map of a spot, its first); then SHADOW_MAP_ROWS
+// for each map, and the maps a frame draws, a word each. The constants of a
+// view hold the rows of the levels of the sun, SUN_MAP_ROWS.
 SHADOW_MAP_ROWS            :: 6
 SHADOW_LIGHT_FACES         :: 16
-// The face of a spot whose one map lies along its cone, after the six of the cube.
 SHADOW_SPOT_FACE           :: 6
 SHADOW_MAP_ORTHOGRAPHIC    :: 1
-// The side of a page of a map, texels; the pages along a side of the finest
-// mip of a map (SHADOW_MAP_SIDE texels), and its mips, each half as wide, the
-// last one page.
-SHADOW_PAGE                :: u32(128)
-SHADOW_MAP_PAGES           :: 64
-// The texel of the level of the sun or of the mip a point takes spans from
-// half of this many pixels of the view across to all of them (sun_pick).
-SHADOW_TEXEL_PIXELS        :: f32(2)
-SHADOW_MAP_SIDE            :: SHADOW_PAGE * SHADOW_MAP_PAGES
-SHADOW_MIPS                :: 7
-// The levels of the sun, each twice as wide as the one before around the eye.
-SHADOW_SUN_MAPS            :: 18
+// The levels of the sun, at most, and the side of each, texels: they fill the
+// top of the atlas, SHADOW_ATLAS texels wide, in rows.
+SHADOW_SUN_MAPS            :: 12
+SHADOW_SUN_SIDE            :: u32(1024)
 SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
-// The maps of a view lie in slots, each of the pages of its mips, of which the
-// pages points read lie in a pool, the atlas, SHADOW_POOL texels wide and as
-// many rows of pages tall as the view needs (render.shadow_pool_pages), up to
-// SHADOW_POOL_PAGES, which the buffer of the pages holds and the steps sort in
-// one group: the levels of the sun (the finest mip alone), then
-// SHADOW_LIGHT_SLOTS for each light rasterized (the faces of its cube, then
-// the one along a spot).
-SHADOW_POOL                :: u32(8192)
-SHADOW_POOL_ROW            :: SHADOW_POOL / SHADOW_PAGE
-SHADOW_POOL_PAGES          :: u32(4096)
-SHADOW_LIGHT_SLOTS         :: 7
-SHADOW_RASTER_LIGHTS       :: 32
-SHADOW_SLOTS               :: SHADOW_SUN_MAPS + SHADOW_RASTER_LIGHTS * SHADOW_LIGHT_SLOTS
-SHADOW_LOCAL_SLOTS         :: SHADOW_SLOTS - SHADOW_SUN_MAPS
-// The entries of the table of a slot, its mips the coarsest first; the first of the finest.
-SHADOW_SLOT_ENTRIES        :: (SHADOW_MAP_PAGES * SHADOW_MAP_PAGES * 4 - 1) / 3
-SHADOW_FINEST_ENTRY        :: SHADOW_SLOT_ENTRIES - SHADOW_MAP_PAGES * SHADOW_MAP_PAGES
-// The table of the pages (render.Shadow_Raster.table, a texel for each entry
-// of each slot, a row a slot): the page of the pool + 1 that holds it (0:
-// none), SHADOW_PAGE_CACHED while what stays is drawn in the cache there and
-// SHADOW_PAGE_COMPOSED while the atlas holds it with what moves; from bit
-// SHADOW_ENTRY_COARSER how many levels of the sun or mips coarser the nearest
-// page drawn this frame lies, where its own is not (0: none), which a tap
-// reads; and from bit SHADOW_ENTRY_HELD, of an entry a point reads, 1 + how
-// many levels or mips coarser the nearest page drawn lies whose eight pages
-// around each hold something a tap reads: the page that holds a point there
-// (0: none, its light is traced).
-SHADOW_PAGE_CACHED         :: u32(1) << 16
-SHADOW_PAGE_COMPOSED       :: u32(1) << 17
-// Of an entry asked for that the pool could not give, until the pages are given again.
-SHADOW_PAGE_LEFT           :: u32(1) << 18
-// Of an entry the cache draws again for a change the atlas may show the frame
-// before of (render.Shadow_Box.moved): it holds what it held until the atlas
-// composed it again.
-SHADOW_PAGE_SOFT           :: u32(1) << 19
-SHADOW_ENTRY_COARSER       :: 20
-SHADOW_ENTRY_HELD          :: 24
-// What the plan tells a slot (render.Shadow_Slot_Plan.flags): every page lets
-// go of what it held; what stays changed everywhere in it; it keeps the
-// pages of the safety net, the 2x2 of a level of the sun nearest the eye
-// (Shadow_Slot_Plan.net) or the one page of the coarsest mip of a face.
-SHADOW_PLAN_RESET          :: u32(1)
-SHADOW_PLAN_STALE          :: u32(2)
-SHADOW_PLAN_NET            :: u32(4)
-// What the culls by instance of a slot go over (render.Shadow_Reach): of what
-// stays and of what moves, each its first range, how many and the threads of
-// them in all.
-SHADOW_REACH_LISTS         :: 2
-SHADOW_REACH_WORDS         :: 3 * SHADOW_REACH_LISTS
-// Of a slot a cull by instance goes over (SHADOW_WORDS_SLOTS): the slot, and
-// from bit SHADOW_WORK_SHIFT the thread of the dispatch its own start at; the
-// groups of the dispatch lie in rows of SHADOW_CULL_ROW.
-SHADOW_WORK_SHIFT          :: 8
-SHADOW_CULL_ROW            :: u32(32768)
-SHADOW_BOX_ROWS            :: 3
-// The farthest depth the cache holds over blocks of each page of its pool
-// (render.Shadow_Raster.hiz): SHADOW_HIZ_BLOCK texels a side at its first
-// mip, each mip after twice as wide, the last the whole page.
-SHADOW_HIZ_BLOCK           :: u32(8)
-SHADOW_HIZ_MIPS            :: 5
-// The words of the buffer of the pages of a view (render.Shadow_Raster.pages):
-// the slot and entry each page of the pool holds + 1, the frame it was last
-// read in, how much of it the cache holds while it is drawn in bands over
-// frames (SHADOW_BAND_*), the units its band took the last time and those
-// the atlas took to compose it the last time (0: not known), the chunks the
-// cull by instance of the cache and of the atlas foresaw it hands over for
-// it; of the cache and of the atlas, what their draws took of the units the
-// cull by instance foresaw, in 1/SHADOW_SCALE_ONE (0: as much); of each page
-// of the pool, the frame the atlas last composed it and whether it holds a
-// batch that sways there (SHADOW_SWAY_*); of each slot, the frames in a row
-// the cull by instance of the cache and of the atlas left it out;
-// and a bit for each entry of each slot (SHADOW_MASK_WORDS a slot)
-// that a pass after the maps read this frame, for the next; then what each
-// frame writes again: a bit for each entry that points read, where what stays
-// changed, where what moves was or is, that holds one read at a coarser level
-// or mip or lies around that one, asked for a page of the pool, asked for
-// first (the safety net), that the cache draws, that the atlas composes and,
-// of those the cache draws, whose clusters are not foreseen yet; a word for
-// each slot of each of the last three, whether it has one (1) and whether its
-// cull by instance fits the bound of the frame too (2), and four for each
-// mip of each, the pages of it they span; four for each page of the pool the cache draws, the texels of it it
-// draws (SHADOW_PAGE less its first column and row, then its last + 1: where
-// what stays changed in a part of a page it held, that part alone, or the
-// band of it drawn this frame); two for each page of the pool, the units the
-// cache and the atlas would draw into it this frame as the cull by instance
-// foresees them, then the most its draws may take (SHADOW_COST_*,
-// render.SHADOW_FRAME_UNITS); and two more, the units they did take;
-// the counts (SHADOW_COUNT_*) and the arguments of the dispatches and
-// draws (SHADOW_ARGS_*); then of each cull by instance, the cull of what
-// stays, of what moves and the foresight of what stays, the slots it goes
-// over within the bound of the frame, their count and an entry each
-// (SHADOW_WORK_SHIFT), the coarsest first; the pages
-// the cache draws and the atlas composes, the rank of the first request of
-// each word of SHADOW_RANK_WORDS and of each group of them, and the pages of
-// the pool in the order they are given; then the arguments of the steps of
-// the pages (render.Shadow_Pages_Step) after the first, three words each,
-// whether a point asked for a page not drawn since they last ran, and how many
-// times they ran.
-SHADOW_MASK_WORDS          :: (SHADOW_SLOT_ENTRIES + 31) / 32
-SHADOW_MASKS               :: SHADOW_SLOTS * SHADOW_MASK_WORDS
-SHADOW_WORDS_OWNER         :: 0
-SHADOW_WORDS_AGE           :: SHADOW_WORDS_OWNER + SHADOW_POOL_PAGES
-SHADOW_WORDS_BAND          :: SHADOW_WORDS_AGE + SHADOW_POOL_PAGES
-SHADOW_WORDS_KNOWN         :: SHADOW_WORDS_BAND + SHADOW_POOL_PAGES
-SHADOW_WORDS_REACH         :: SHADOW_WORDS_KNOWN + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_SCALE         :: SHADOW_WORDS_REACH + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_SWAY          :: SHADOW_WORDS_SCALE + 4
-SHADOW_WORDS_SKIPPED       :: SHADOW_WORDS_SWAY + SHADOW_POOL_PAGES
-SHADOW_WORDS_LATE          :: SHADOW_WORDS_SKIPPED + 2 * SHADOW_SLOTS
-SHADOW_WORDS_NEEDED        :: SHADOW_WORDS_LATE + SHADOW_MASKS
-SHADOW_WORDS_STALE         :: SHADOW_WORDS_NEEDED + SHADOW_MASKS
-SHADOW_WORDS_MOVED         :: SHADOW_WORDS_STALE + SHADOW_MASKS
-SHADOW_WORDS_SOFT          :: SHADOW_WORDS_MOVED + SHADOW_MASKS
-SHADOW_WORDS_ANCESTORS     :: SHADOW_WORDS_SOFT + SHADOW_MASKS
-SHADOW_WORDS_ASKED         :: SHADOW_WORDS_ANCESTORS + SHADOW_MASKS
-SHADOW_WORDS_FIRST         :: SHADOW_WORDS_ASKED + SHADOW_MASKS
-SHADOW_WORDS_DRAWN         :: SHADOW_WORDS_FIRST + SHADOW_MASKS
-SHADOW_WORDS_COMPOSE       :: SHADOW_WORDS_DRAWN + SHADOW_MASKS
-SHADOW_WORDS_FORESEE       :: SHADOW_WORDS_COMPOSE + SHADOW_MASKS
-SHADOW_WORDS_HAS           :: SHADOW_WORDS_FORESEE + SHADOW_MASKS
-SHADOW_WORDS_BOUNDS        :: SHADOW_WORDS_HAS + 3 * SHADOW_SLOTS
-SHADOW_WORDS_PART          :: SHADOW_WORDS_BOUNDS + 3 * SHADOW_SLOTS * SHADOW_MIPS * 4
-SHADOW_WORDS_COST          :: SHADOW_WORDS_PART + 4 * SHADOW_POOL_PAGES
-SHADOW_WORDS_TAKEN         :: SHADOW_WORDS_COST + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_COUNTS        :: SHADOW_WORDS_TAKEN + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_ARGS          :: SHADOW_WORDS_COUNTS + 17
-SHADOW_WORDS_SLOTS         :: SHADOW_WORDS_ARGS + 20
-SHADOW_WORDS_JOBS          :: SHADOW_WORDS_SLOTS + 3 * (SHADOW_SLOTS + 1)
-SHADOW_WORDS_RANK          :: SHADOW_WORDS_JOBS + 2 * SHADOW_POOL_PAGES
-SHADOW_WORDS_GROUPS        :: SHADOW_WORDS_RANK + SHADOW_RANK_WORDS
-SHADOW_WORDS_VICTIMS       :: SHADOW_WORDS_GROUPS + SHADOW_RANK_GROUPS
-SHADOW_WORDS_STEPS         :: SHADOW_WORDS_VICTIMS + SHADOW_POOL_PAGES
-SHADOW_STEPS               :: 13
-SHADOW_STEP_NEW            :: SHADOW_WORDS_STEPS + 3 * SHADOW_STEPS
-SHADOW_STEP_RUNS           :: SHADOW_STEP_NEW + 1
-SHADOW_WORDS               :: SHADOW_STEP_RUNS + 1
-// The words of the masks of the pages asked for, in the order their pages are
-// given: those of the safety net, the levels of the sun from the coarsest
-// (the words of their finest mip alone, from SHADOW_SUN_WORD) then the first
-// word of each face; then the other pages so, and those of the faces word by
-// word, each word of every face before the next. A group of the rank takes
-// SHADOW_RANK_GROUP of them.
-SHADOW_SUN_WORD            :: SHADOW_FINEST_ENTRY / 32
-SHADOW_SUN_WORDS           :: SHADOW_MASK_WORDS - SHADOW_SUN_WORD
-SHADOW_RANK_FIRST          :: SHADOW_SUN_MAPS * SHADOW_SUN_WORDS + SHADOW_LOCAL_SLOTS
-SHADOW_RANK_WORDS          :: 2 * SHADOW_RANK_FIRST - SHADOW_LOCAL_SLOTS + SHADOW_LOCAL_SLOTS * SHADOW_MASK_WORDS
-SHADOW_RANK_GROUP          :: 256
-SHADOW_RANK_GROUPS         :: (SHADOW_RANK_WORDS + SHADOW_RANK_GROUP - 1) / SHADOW_RANK_GROUP
-#assert(SHADOW_RANK_GROUPS <= SHADOW_RANK_GROUP && SHADOW_SLOTS < 256 && SHADOW_RANK_WORDS < 0xFFFF)
-#assert(SHADOW_POOL_PAGES < SHADOW_PAGE_CACHED)
-#assert(SHADOW_POOL_PAGES & (SHADOW_POOL_PAGES - 1) == 0)
-#assert(SHADOW_POOL_PAGES % SHADOW_POOL_ROW == 0)
-#assert(SHADOW_POOL_PAGES <= SHADOW_POOL_ROW * SHADOW_POOL_ROW)
-// The counts: pages the cache draws, the atlas composes, asked for, of the
-// pool that can be given (free, then those no point read, the oldest read
-// first), of them free, asked for and left out; the threads the culls by
-// instance ran; pages the cache or the atlas did not draw whole this frame,
-// which wait for the frames after; and
-// the pages the bound of a frame grows for: those points read where no page
-// drawn holds them, and in a still view those that wait.
-SHADOW_COUNT_DRAWN         :: 0
-SHADOW_COUNT_COMPOSED      :: 1
-SHADOW_COUNT_REQUESTS      :: 2
-SHADOW_COUNT_GIVEN         :: 3
-SHADOW_COUNT_FREE          :: 4
-SHADOW_COUNT_LEFT          :: 5
-SHADOW_COUNT_THREADS       :: 6
-SHADOW_COUNT_WAITING       :: 7
-SHADOW_COUNT_FORESEEN      :: 8 // two: of the pages the cache and the atlas granted as foreseen, what was foreseen
-SHADOW_COUNT_MEASURED      :: 10 // two: and what they took
-SHADOW_COUNT_SHORT         :: 12
-SHADOW_COUNT_DROPPED       :: 13 // two: chunks the cull of the cache and of the atlas had no room for
-SHADOW_COUNT_REFRESHED     :: 15 // pages the atlas composed again for what sways in them alone
-SHADOW_COUNT_STALE         :: 16 // pages drawn before that what stays changing under them draws again
-SHADOW_SCALE_ONE           :: 256
-// Of a page of the pool drawn in bands (SHADOW_WORDS_BAND): the rows of it the
-// cache holds from its top, from bit SHADOW_BAND_SHIFT how many times the page
-// was halved for its band, SHADOW_PAGE >> that rows each, and SHADOW_BAND_STUCK
-// where a draw had no room for its one row, which then waits behind the others.
-SHADOW_BAND_SHIFT          :: 8
-SHADOW_BAND_STUCK          :: u32(1) << 16
-// Of a word of SHADOW_WORDS_KNOWN: what it holds was foreseen, not measured.
-SHADOW_KNOWN_FORESEEN      :: u32(1) << 31
-// Of a word of SHADOW_WORDS_SWAY: the frame the atlas last composed the page
-// (Params_Block.frame of shadow_pages.comp, its low bits); what the atlas
-// composed there holds a batch that sways in the map (a map whose texel there
-// is narrower than its sway), which the atlas composes again while it is read,
-// as often as the bound leaves room; and the cull of this frame found one there.
-SHADOW_SWAY_FRAME          :: u32(1) << 24 - 1
-SHADOW_SWAY_SWAYS          :: u32(1) << 31
-SHADOW_SWAY_NOW            :: u32(1) << 30
-// Of a page of the pool listed for the atlas (SHADOW_WORDS_JOBS), that what
-// sways in it is all it is composed again for: while it waits for room it
-// shows what the atlas last composed there.
-SHADOW_JOB_REFRESH         :: u32(1) << 18
-// Of a word of SHADOW_WORDS_COST: a draw of the round had no room for a
-// cluster of the page; the page waits for a frame with room for it; it was
-// granted as foreseen; and its units.
-SHADOW_COST_OVER           :: u32(1) << 31
-SHADOW_COST_WAITS          :: u32(1) << 30
-SHADOW_COST_GUESS          :: u32(1) << 29
-SHADOW_COST_UNITS          :: u32(1) << 24 - 1
-// What the draws of a page cost is counted in units of raster work, which
-// the bound of a frame grants (render.Shadow_Bound), and is known before
-// they draw: of each cluster, a unit for each SHADOW_UNIT_TEXELS texels its
-// triangles cover in the part of the page drawn, SHADOW_MASKED_COST times as
-// many where its material is masked (its mask is read for each texel, and
-// the depth test waits for it), and one for each SHADOW_UNIT_VERTICES of its
-// vertices, twice: the lists of the raster place each once for the page, and
-// its draw runs those of the triangles that cover a texel there, as many at
-// most.
-SHADOW_UNIT_TEXELS         :: 64
-SHADOW_UNIT_VERTICES       :: 8
-SHADOW_MASKED_COST         :: 4
-// The arguments: the dispatches of the cull of the cache, of the atlas and of
-// the foresight of the cache, three words each, then the draws of the pages
-// the cache clears and the atlas copies from it, four each, and the dispatch
-// of the farthest depth of the pages the cache drew.
-SHADOW_ARGS_DISPATCH       :: 0
-SHADOW_ARGS_DRAW           :: 9
-SHADOW_ARGS_HIZ            :: 17
+SHADOW_ATLAS               :: u32(4096)
+SHADOW_SUN_HEIGHT          :: (SHADOW_SUN_MAPS * SHADOW_SUN_SIDE + SHADOW_ATLAS - 1) / SHADOW_ATLAS * SHADOW_SUN_SIDE
+// The tiles of the lights lie under the levels, in cells of SHADOW_TILE
+// texels a side, SHADOW_TILE_ROWS rows of them: a tile is a square of 1, 2, 4
+// or 8 cells a side (SHADOW_TILE_STEPS sizes).
+SHADOW_TILE                :: u32(128)
+SHADOW_TILE_STEPS          :: 4
+SHADOW_TILE_COLUMNS        :: SHADOW_ATLAS / SHADOW_TILE
+SHADOW_TILE_ROWS           :: u32(16)
+SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_HEIGHT + SHADOW_TILE_ROWS * SHADOW_TILE
+// The lights that hold tiles at once, at most, and the maps of each: the
+// faces of its cube.
+SHADOW_LIGHTS              :: 32
+SHADOW_LIGHT_MAPS          :: 6
+SHADOW_MAPS                :: SHADOW_SUN_MAPS + SHADOW_LIGHTS * SHADOW_LIGHT_MAPS
+#assert(SHADOW_MAPS < 0x10000 && SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
+// What the maps of a view drew in a frame is counted for each level of the
+// sun and for each light with tiles (render.Shadow_Map_Stats), a row each.
+SHADOW_STAT_ROWS           :: SHADOW_SUN_MAPS + SHADOW_LIGHTS
 
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
@@ -590,6 +379,9 @@ HEAD_WORDS         :: 8
 RASTER_BIN_TWO_SIDED :: 1
 RASTER_BIN_TESTED    :: 2
 RASTER_BINS          :: 4
+// The kinds of what instances draw (render.Draw_Kind), which the counts of
+// the cull and of the raster split their numbers by.
+DRAW_KINDS           :: 6
 // The tested bins draw their clusters nearest first: by buckets of the
 // logarithm of their depth from the near plane of the view to its far one.
 RASTER_DEPTH_BUCKETS :: 256
@@ -620,10 +412,12 @@ CULL_RASTER_TRIANGLES   :: 120 // the triangles it listed, past the capacity too
 CULL_RASTER_COUNTS      :: 121 // the triangles it listed of each raster bin
 CULL_RASTER_CURSORS     :: 125 // where the next triangle of each raster bin goes
 CULL_DROPPED            :: 129 // of each list of the cull (render.Cull_List)
-CULL_RASTER_NEED        :: 136 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
-CULL_SHADOW_TAKEN       :: 138 // of a cull of the maps of the shadows, the units the clusters it listed take (shadow_clusters.comp)
-CULL_INSTANCE_DISPATCH  :: 139 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
-// The phase of cull.comp that tests each batch by its box before phase 0.
+CULL_RASTER_NEED        :: 137 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
+CULL_SHADOW_GROUPS      :: 139 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
+CULL_INSTANCE_DISPATCH  :: 140 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
+// The groups in a row of a dispatch of the cull that takes more of them than a dispatch has across.
+CULL_DISPATCH_X         :: u32(32768)
+// The phase of cull.comp, and of shadow_maps.comp, that tests each batch by its box before phase 0.
 CULL_PHASE_BATCHES      :: 2
 
 // How cull.comp treated the instance it probes (Gpu_Cull_Stats.probe): phase 0
@@ -660,7 +454,7 @@ RASTER_ENTRY_USED      :: 8
 // COST_ROW_WORDS for each mesh and after them one for each material, a word
 // for each count (render.Cost_Row).
 COST_FIRST_ROW        :: 4
-COST_ROW_WORDS        :: 10
+COST_ROW_WORDS        :: 8
 COST_INSTANCES        :: 0
 COST_CLUSTERS         :: 1
 COST_TRIANGLES        :: 2
@@ -668,20 +462,23 @@ COST_RASTER_TRIANGLES :: 3
 COST_PIXELS           :: 4
 COST_SHADOW_CLUSTERS  :: 5
 COST_SHADOW_TRIANGLES :: 6
-COST_SHADOW_UNITS     :: 7
-COST_SHADOW_OVER      :: 8
-COST_TRANSLUCENT_FRAGMENTS :: 9
+COST_TRANSLUCENT_FRAGMENTS :: 7
 
-// What an instance gives over the rows of its materials, in the index pool:
-// how many rows it shows otherwise than the table holds them, how much it
-// fades every row out, then INSTANCE_ROW_WORDS each: the row and its words
-// as the instance shows them, whole: the values shading holds
-// (MATERIAL_WORDS), the blocks of its layers (MATERIAL_BLOCK_WORDS) and the
-// parameters of its program. A shader reads of them what it reads of a row.
+// What an instance alone shows, in the index pool: a word with how many rows
+// it shows otherwise than the table holds them and, from INSTANCE_SLOTS_SHIFT,
+// how many slots of its mesh it gives a row; how much it fades every row
+// out; its tint, three floats; its emission, three more; then a word a slot,
+// the row it shows there plus one (0: the row of its mesh); then
+// INSTANCE_ROW_WORDS each row it shows otherwise: the row and its words as
+// the instance shows them, whole: the values shading holds (MATERIAL_WORDS),
+// the blocks of its layers (MATERIAL_BLOCK_WORDS) and the parameters of its
+// program. A shader reads of them what it reads of a row. An instance that
+// shows its mesh as it is, untinted, has no words there.
 INSTANCE_VALUES_MAX    :: 16
-INSTANCE_VALUES_HEADER :: 2
-// The materials of an entity's mesh, one a slot, which the cook reads from a scene.
-MATERIAL_SLOTS         :: 8
+INSTANCE_VALUES_HEADER :: 8
+INSTANCE_TINT_WORD     :: 2
+INSTANCE_EMISSION_WORD :: 5
+INSTANCE_SLOTS_SHIFT   :: 16
 INSTANCE_ROW_WORDS     :: 1 + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + PROGRAM_PARAMETER_BYTES / 4
 // The words of a row of the material table (render.Gpu_Material_Row): the
 // values shading holds, then the blocks of its layers, and from
@@ -738,7 +535,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 9
+SHADER_CATALOG_VERSION :: 10
 
 Shader_Catalog :: struct {
     version:int,
@@ -871,12 +668,14 @@ Program :: struct {
     prepare:bool,                 // of a Vfx program: it prepares each frame what its emitter keeps
     vertex:Program_Vertex,        // of a Surface program: its function vertex, which moves the vertices of what shows it
     uses:Program_Uses,            // of a Surface program: what it is drawn as, which its stages are compiled for
+    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, the resolve shows the row (vis_classify.frag); 0: the program everywhere
 }
 
 // What a Surface program reads of the context of a point or of a vertex, as
 // the generation finds by compiling it with stand-ins and keeping what the
 // optimizer leaves: a read behind a branch a parameter turns off counts.
-// Time: time, previous_time. View: screen, screen_size, depth, scene_depth.
+// Time: time, previous_time. View: screen, screen_size, depth, scene_depth,
+// eye_distance, view_direction.
 // Place: world_position, origin and the object. Particle: what the particle
 // that draws the point gives.
 Program_Read :: enum u8 {Time,View,Place,Particle}

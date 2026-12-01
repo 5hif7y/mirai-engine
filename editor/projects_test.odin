@@ -575,7 +575,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
     _,je:=ka.project_join(&kp,team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,pe:=ka.publish(&kp,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,_,pe:=ka.publish(&kp,team,ka.BOOKMARK_DEFAULT,"first",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     ka.project_close(&kp)
     testing.expect(t,os.write_entire_file(join(proj,"notes.txt"),transmute([]u8)string("not published\n"))==nil)
@@ -656,7 +656,7 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect_value(t,ka.project_create(&a,first,&s.store),vcs.Error.None) {return}
     defer ka.project_close(&a)
     link,_:=ka.project_join(&a,team,org,false)
-    _,_,pe:=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,_,pe:=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"first",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     b:ka.Project
     if !testing.expect_value(t,ka.project_clone(&b,team,second,&s.store,org,link.repo),vcs.Error.None) {return}
@@ -664,7 +664,7 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     ka.project_close(&b)
     testing.expectf(t,ce==.None,"checkout: %s",team.why)
     testing.expect(t,os.write_entire_file(project.path(first,"notes.txt",allocator=context.temp_allocator),transmute([]u8)string("from main\n"))==nil)
-    _,_,pe=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"second",nil)
+    _,_,_,pe=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"second",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
 
     ctx:ui.Context

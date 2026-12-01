@@ -38,6 +38,13 @@ session_options_take_their_flags_and_leave_the_rest_to_the_editor :: proc(t:^tes
     testing.expect(t,options.mode==.Dev,"dev unless --release is asked for")
     testing.expect_value(t,options.timeout,180)
     testing.expect_value(t,len(options.editor_args),0)
+    // --size is what the view renders: the window is the session's to choose.
+    options,problem=session_options({"--size","1920x1080"})
+    testing.expect(t,problem=="" && options.size==[2]int{1920,1080} && len(options.editor_args)==0,problem)
+    for wrong in ([][]string{{"--size","1920"},{"--size","10x10"},{"--size","1920x1080","--width","800"}}) {
+        _,problem=session_options(wrong)
+        testing.expectf(t,problem!="","%v is refused",wrong)
+    }
 }
 
 // Every command that builds or picks engine binaries takes its mode from

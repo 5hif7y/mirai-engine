@@ -16,10 +16,8 @@ Cost_Row :: struct {
 	triangles:        u32, // of those clusters
 	raster_triangles: u32, // of them the raster drew: those that may cover a pixel
 	pixels:           u32, // of the visibility target it ends up owning
-	shadow_clusters:  u32, // the maps of the shadows of the view drew, once for each page they cover
+	shadow_clusters:  u32, // the maps of the shadows of the view drew, once for each map
 	shadow_triangles: u32, // the raster of the maps drew of them
-	shadow_units:     u32, // of raster work they took (abi.SHADOW_UNIT_TEXELS)
-	shadow_over:      u32, // clusters left over the bound of the frame or the room of the lists: their pages wait
 	translucent_fragments: u32, // behind the peeled layers, once per filter and light pair
 }
 #assert(size_of(Cost_Row) == abi.COST_ROW_WORDS * size_of(u32))
@@ -30,8 +28,6 @@ Cost_Row :: struct {
 #assert(offset_of(Cost_Row, pixels) == abi.COST_PIXELS * size_of(u32))
 #assert(offset_of(Cost_Row, shadow_clusters) == abi.COST_SHADOW_CLUSTERS * size_of(u32))
 #assert(offset_of(Cost_Row, shadow_triangles) == abi.COST_SHADOW_TRIANGLES * size_of(u32))
-#assert(offset_of(Cost_Row, shadow_units) == abi.COST_SHADOW_UNITS * size_of(u32))
-#assert(offset_of(Cost_Row, shadow_over) == abi.COST_SHADOW_OVER * size_of(u32))
 #assert(offset_of(Cost_Row, translucent_fragments) == abi.COST_TRANSLUCENT_FRAGMENTS * size_of(u32))
 
 // A count: a row for each Mesh_Handle and each Material_Handle the scene had

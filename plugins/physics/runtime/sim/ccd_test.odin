@@ -278,3 +278,48 @@ bullets_land_on_moving_bodies :: proc(t:^testing.T) {
     testing.expect(t,body_position(&w,on_plate).y>body_position(&w,plate).y)
     testing.expect(t,body_linear_velocity(&w,plate).y<0)
 }
+
+@(test)
+ccd_subtracts_unused_gravity_and_lifts_clipped_body_rigidly_with_snapshot_determinism :: proc(t:^testing.T) {
+    w,kept:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    defer world_destroy(&kept)
+    world_set_gravity(&w,{0,-100,0})
+    test_body(&w,Box{{10,0.05,10}},{0,-0.05,0},.Static,0,0)
+    // Non-bullet fast sphere falling toward the floor at y=0: clipped mid-step by CCD.
+    desc:=BODY_DESC_DEFAULT
+    desc.position={0,0.4,0}
+    desc.linear_velocity={0,-60,0}
+    desc.gravity_scale=1
+    ball:=body_create(&w,desc)
+    shape:=SHAPE_DESC_DEFAULT
+    shape.geometry=Sphere{0.1}
+    shape.friction,shape.restitution=0,0
+    shape_create(&w,ball,shape)
+
+    dt:f32=1.0/60
+    world_step(&w,dt)
+    // Clipped near y = 0.1 (surface of sphere touches floor at y=0) with fraction ~= 0.3 / 1.0 = 0.3.
+    y1:=body_position(&w,ball).y
+    v1:=body_linear_velocity(&w,ball).y
+    testing.expectf(t,y1>=0.095 && y1<=0.12,"clipped y=%v",y1)
+    // Without gravity subtraction v1 would be -60 - 100/60 = -61.667; with subtraction over (1-fraction)*dt
+    // it stays near -60 - fraction*100/60 (~ -60.5).
+    testing.expectf(t,v1>-61.0 && v1< -60.1,"unused gravity not subtracted: v1=%v",v1)
+    testing.expect(t,body_had_toi(w.bodies[body_slot(ball)].flags))
+
+    // Snapshot taken right after TOI clip must replay identically on the next step (TOI flag preserved).
+    testing.expect(t,test_keep(&kept,&w))
+    world_step(&w,dt)
+    y2:=body_position(&w,ball).y
+    // Rigid speculative lift stops the fast body cleanly at the surface without soft sinking.
+    testing.expectf(t,y2>=0.095,"clipped body sank on next step: y2=%v",y2)
+    testing.expect(t,!body_had_toi(w.bodies[body_slot(ball)].flags))
+    after_hash:=world_hash(&w)
+
+    testing.expect(t,test_restore(&w,&kept))
+    testing.expect(t,body_had_toi(w.bodies[body_slot(ball)].flags))
+    world_step(&w,dt)
+    testing.expect_value(t,world_hash(&w),after_hash)
+}

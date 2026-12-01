@@ -8,7 +8,8 @@ import phys "plugins:physics/runtime"
 // What the bodies in the water show of it, read from the physics after its
 // step and never given back: one that enters the water fast throws a splash
 // through the channel CHANNEL_SPLASHES, one that moves under the surface
-// leaves bubbles through CHANNEL_BUBBLES, a camera under the water has
+// leaves bubbles through CHANNEL_BUBBLES, one that moves across it leaves a
+// wake through CHANNEL_WAKES (wake.odin), a camera under the water has
 // motes around it through CHANNEL_MOTES, and the crests of a spectral sea that
 // fold over around the camera throw spray through CHANNEL_SPRAY: the emitters of each channel start
 // the particles. A body stays wet after it leaves the water and dries in
@@ -197,6 +198,7 @@ bodies_step :: proc(wet:^Water_Wet,found:[]phys.Fluid_Body,physics:core.Ref(phys
             core.birth(births,birth)
             mark.bubbles=BUBBLE_PAUSE
         }
+        if birth,wakes:=wake_of(body);wakes {core.birth(births,birth)}
         marks[count]=mark
         count+=1
     }

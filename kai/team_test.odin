@@ -370,6 +370,40 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
     testing.expect(t,refs_address==two && refs.bookmarks[0].target==Revision{0=7},"the newest record holds")
     rb,_:=object_get(&s,two,.Repo_Refs,context.temp_allocator)
     expect_refused(t,rb,proc(b:[]u8) -> Error {_,e:=repo_refs_decode(b,context.temp_allocator);return e},"shared bookmarks")
+
+    // Commits: each writer's own record, taken only as told by that device and
+    // never moving the shared bookmarks.
+    commit_record :: proc(t:^testing.T,s:^store.Store,org:Org_Id,repo:Repo_Id,by:^Identity,bookmarks:[]Bookmark_Ref,seq:u64) -> store.Hash {
+        r:=Repo_Refs{org=org,repo=repo,seq=seq,signer=by.key,time=i64(seq),bookmarks=bookmarks}
+        bytes,e:=repo_refs_encode(&r,by,context.temp_allocator)
+        testing.expect_value(t,e,Error.None)
+        address,_:=object_put(s,.Repo_Refs,bytes)
+        return address
+    }
+    Commit_Case :: struct {name:string,by:^Identity,told:Key,repo:Repo_Id,bookmarks:[]Bookmark_Ref,seq:u64,changed:bool,error:Error}
+    commit_cases:=[]Commit_Case{
+        {"a writer's commit",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=3}}},2,true,.None},
+        {"an older one of the same device",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.None},
+        {"a reader's commit",&eve,eve.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.Unauthorized},
+        {"a stranger's commit",&stranger,stranger.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},1,false,.Unauthorized},
+        {"told as another device",&cal,ana.key,{0=1},{{COMMIT_BOOKMARK,{0=4}}},3,false,.Invalid_Argument},
+        {"two bookmarks",&cal,cal.key,{0=1},{{COMMIT_BOOKMARK,{0=4}},{"main",{0=4}}},3,false,.Invalid_Argument},
+        {"a bookmark not named commit",&cal,cal.key,{0=1},{{"main",{0=4}}},3,false,.Invalid_Argument},
+        {"a repository the org lacks",&cal,cal.key,{0=9},{{COMMIT_BOOKMARK,{0=4}}},3,false,.Invalid_Argument},
+    }
+    for c in commit_cases {
+        address:=commit_record(t,&peer,now.id,c.repo,c.by,c.bookmarks,c.seq)
+        copy_object(t,&peer,&s,address)
+        changed,ce:=commit_accept(&s,&now,commit_tell_id(c.repo,c.told),address)
+        testing.expectf(t,changed==c.changed && ce==c.error,"%s: %v %v",c.name,changed,ce)
+    }
+    heads:=make([dynamic]Commit_Head,context.temp_allocator)
+    testing.expect_value(t,commits_list(&s,now.id,{0=1},&heads),Error.None)
+    testing.expectf(t,len(heads)==1 && heads[0].key==cal.key && heads[0].target==Revision{0=3},"one commit holds, the writer's newest: %v",heads)
+    _,main_after,_:=repo_refs_head(&s,now.id,{0=1},context.temp_allocator)
+    testing.expect(t,main_after==two,"a commit moves no shared bookmark")
+    _,se:=commit_share(&s,&now,{0=1},&eve,{0=5},8)
+    testing.expect_value(t,se,Error.Unauthorized)
 }
 
 @(private="file")
@@ -1387,10 +1421,11 @@ two_agents_of_one_key_keep_a_connection_each :: proc(t:^testing.T) {
 }
 
 // A Peers message whose count passes GOSSIP_MAX, whose length is not that of
-// its entries or that names port zero ends the connection; a good one does
+// its entries or that names port zero ends the connection, as does a Tell of
+// a kind past Commit or with fewer entries than it counts; a good one does
 // not.
 @(test)
-a_malformed_peers_message_ends_the_connection :: proc(t:^testing.T) {
+a_malformed_peers_or_tell_message_ends_the_connection :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-gossip-hostile")
     if folder=="" {return}
     mac,pc:Machine
@@ -1416,27 +1451,40 @@ a_malformed_peers_message_ends_the_connection :: proc(t:^testing.T) {
     for &e in many {e=entry}
     zero:=entry
     zero.at.port=0
-    bad:=[][]u8{
-        {},
-        {1},
-        message(1,{}),
-        message(1,{entry},{0}),
-        message(2,{entry}),
-        message(GOSSIP_MAX+1,many),
-        message(1,{zero}),
+    tell :: proc(count:int,entries:[]Tell_Entry) -> []u8 {
+        out:=make([dynamic]u8,context.temp_allocator)
+        append(&out,u8(count),u8(count>>8))
+        append(&out,..slice.to_bytes(entries))
+        return out[:]
+    }
+    commit_entry:=Tell_Entry{kind=.Commit,org=org,id=commit_tell_id({0=1},pc.team.identity.key)}
+    past:=commit_entry
+    (^u8)(&past.kind)^=u8(max(Tell_Kind))+1
+    Bad :: struct {kind:Msg,body:[]u8}
+    bad:=[]Bad{
+        {.Peers,{}},
+        {.Peers,{1}},
+        {.Peers,message(1,{})},
+        {.Peers,message(1,{entry},{0})},
+        {.Peers,message(2,{entry})},
+        {.Peers,message(GOSSIP_MAX+1,many)},
+        {.Peers,message(1,{zero})},
+        {.Tell,tell(1,{past})},
+        {.Tell,tell(2,{commit_entry})},
+        {.Tell,tell(1,{commit_entry})[:20]},
     }
     buffer:=make([]u8,FRAME_MAX+NOISE_TAG,context.temp_allocator)
-    for body,k in bad {
+    for x,k in bad {
         c,e:=conn_dial(address,pc.team.identity,mac.team.identity.key)
         if !testing.expect_value(t,e,Error.None) {return}
         hello_send(c,"Ben")
-        conn_send(c,.Peers,body)
+        conn_send(c,x.kind,x.body)
         net.set_option(c.socket,.Receive_Timeout,5*time.Second)
         started:=time.tick_now()
         for {
             if _,_,ok:=conn_receive(c,buffer);!ok {break}
         }
-        testing.expectf(t,time.tick_since(started)<4*time.Second,"malformed Peers %d ends the connection",k)
+        testing.expectf(t,time.tick_since(started)<4*time.Second,"malformed %v %d ends the connection",x.kind,k)
         conn_free(c)
     }
     // A good one keeps it: an ask after it is answered.
@@ -1487,4 +1535,118 @@ a_ddc_ask_waits_for_every_peer_it_asked :: proc(t:^testing.T) {
     ddc_wait_answer(&w,&a,store.Hash{0=2})
     hit,_=w.hit.?
     testing.expect(t,hit.from==&b,"a later one does not take its place")
+}
+
+// Who takes part in a repository's sessions: a member of its org who reads it
+// (a server, Node, does not), and only for a repository the org lists.
+@(test)
+share_allowed_takes_members_who_read_the_repository :: proc(t:^testing.T) {
+    repo,other:=random_id(Repo_Id),random_id(Repo_Id)
+    keys:[5]Key
+    for &k,i in keys {k[0]=u8(i+1)}
+    o:=Org{
+        members={{key=keys[0],role=.Admin},{key=keys[1],role=.Writer},{key=keys[2],role=.Reader},{key=keys[3],role=.Node}},
+        repos={{id=repo,name="game"}},
+    }
+    Case :: struct {key:Key,repo:Repo_Id,allowed:bool}
+    for c in ([]Case{{keys[0],repo,true},{keys[1],repo,true},{keys[2],repo,true},{keys[3],repo,false},{keys[4],repo,false},{keys[1],other,false}}) {
+        testing.expectf(t,share_allowed(&o,c.repo,c.key)==c.allowed,"key %d, repo listed %v: allowed %v",c.key[0],c.repo==repo,c.allowed)
+    }
+}
+
+// A Share body parses only whole: a known kind, the code its length says and
+// nothing after it, an offer with a code and a decline without one.
+@(test)
+share_bodies_parse_only_whole :: proc(t:^testing.T) {
+    org,repo:=random_id(Org_Id),random_id(Repo_Id)
+    from:Key
+    from[0]=9
+    buffer:[1+size_of(Org_Id)+size_of(Repo_Id)+8+1+SHARE_CODE_MAX]u8
+    body,ok:=share_encode(.Offer,org,repo,42,"CODE",&buffer)
+    if !testing.expect(t,ok) {return}
+    note,parsed:=share_decode(body,from)
+    testing.expect(t,parsed && note.kind==.Offer && note.from==from && note.org==org && note.repo==repo && note.id==42 && string(note.code[:note.code_len])=="CODE","an offer reads back")
+    long:=strings.repeat("x",SHARE_CODE_MAX+1,context.temp_allocator)
+    for refused in ([]struct{kind:Share_Kind,code:string}{{.Offer,""},{.Decline,"CODE"},{.Offer,long}}) {
+        _,encoded:=share_encode(refused.kind,org,repo,1,refused.code,&buffer)
+        testing.expectf(t,!encoded,"%v with %d bytes of code is not encoded",refused.kind,len(refused.code))
+    }
+    hostile:=make([dynamic][]u8,context.temp_allocator)
+    append(&hostile,body[:len(body)-1])                                    // the code cut
+    append(&hostile,slice.concatenate([][]u8{body,{0}},context.temp_allocator)) // a byte after the code
+    bad_kind:=slice.clone(body,context.temp_allocator)
+    bad_kind[0]=u8(max(Share_Kind))+1
+    append(&hostile,bad_kind)
+    decline_code:=slice.clone(body,context.temp_allocator)
+    decline_code[0]=u8(Share_Kind.Decline)
+    append(&hostile,decline_code)
+    append(&hostile,[]u8{})
+    for h,i in hostile {
+        _,read:=share_decode(h,from)
+        testing.expectf(t,!read,"hostile body %d is refused",i)
+    }
+}
+
+// Two members of an org see each other online for a repository, offer a live
+// session over their connection and decline it. A device of no org both hold,
+// a repository the org does not list and a message for one are refused; the
+// connection that carried the refused message keeps working.
+@(test)
+members_offer_and_decline_live_sessions_of_a_repository :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-share")
+    if folder=="" {return}
+    mac,pc,stranger:Machine
+    if !machine_open(t,&mac,folder,"Ana") || !machine_open(t,&pc,folder,"Ben") || !machine_open(t,&stranger,folder,"Eve") {return}
+    defer machine_close(&mac)
+    defer machine_close(&pc)
+    defer machine_close(&stranger)
+    org,oe:=team_org_create(&mac.team,"studio")
+    testing.expect_value(t,oe,Error.None)
+    repo,other:=random_id(Repo_Id),random_id(Repo_Id)
+    testing.expect_value(t,team_repo_set(&mac.team,org,{id=repo,name="game"}),Error.None)
+    if !machine_start(t,&mac,0) || !machine_start(t,&pc,-1) {return}
+    text,ie:=team_invite(&mac.team,org,.Writer,"",{fmt.tprintf("127.0.0.1:%d",agent_port(&mac.agent))},context.temp_allocator)
+    if !testing.expect_value(t,ie,Error.None) {return}
+    why:string
+    if _,je:=agent_join(&pc.agent,text,&why);!testing.expectf(t,je==.None,"the invite joins: %v %s",je,why) {return}
+    Online :: struct {a:^Agent,org:Org_Id,repo:Repo_Id,peers:[4]Share_Peer,count:int}
+    online:=Online{a=&mac.agent,org=org,repo=repo}
+    until(10,&online,proc(data:rawptr) -> bool {
+        x:=(^Online)(data)
+        x.count=agent_share_peers(x.a,x.org,x.repo,x.peers[:])
+        return x.count==1
+    })
+    if !testing.expect_value(t,online.count,1) {return}
+    ben:=online.peers[0]
+    testing.expect(t,ben.key==pc.team.identity.key && string(ben.name[:ben.name_len])=="Ben" && string(ben.device[:ben.device_len])=="Ben-laptop","the member online is named by the org record")
+    none:[4]Share_Peer
+    testing.expect_value(t,agent_share_peers(&mac.agent,org,other,none[:]),0)
+    // Refused before anything travels.
+    testing.expect_value(t,agent_share_send(&mac.agent,stranger.team.identity.key,.Offer,org,repo,1,"CODE"),Error.Unauthorized)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,other,1,"CODE"),Error.Unauthorized)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,repo,1,""),Error.Invalid_Argument)
+    // A message for a repository the org does not list is dropped where it arrives.
+    buffer:[1+size_of(Org_Id)+size_of(Repo_Id)+8+1+SHARE_CODE_MAX]u8
+    forged,_:=share_encode(.Offer,org,other,2,"FORGED",&buffer)
+    live:=peers_live(&mac.agent)
+    for p in live {conn_send(p.conn,.Share,forged)}
+    peers_unpin(&mac.agent,live)
+    testing.expect_value(t,agent_share_send(&mac.agent,ben.key,.Offer,org,repo,7,"CODE"),Error.None)
+    Inbox :: struct {a:^Agent,notes:[SHARE_NOTES_MAX]Share_Note,count:int}
+    inbox:=Inbox{a=&pc.agent}
+    taking :: proc(data:rawptr) -> bool {
+        x:=(^Inbox)(data)
+        x.count+=agent_share_take(x.a,x.notes[x.count:])
+        return x.count>0
+    }
+    until(10,&inbox,taking)
+    if !testing.expect_value(t,inbox.count,1) {return}
+    n:=inbox.notes[0]
+    testing.expect(t,n.kind==.Offer && n.from==mac.team.identity.key && n.id==7 && string(n.code[:n.code_len])=="CODE","the offer came, and the forged one before it did not")
+    testing.expect(t,string(n.name[:n.name_len])=="Ana" && string(n.repo_name[:n.repo_name_len])=="game","the receiver names sender and repository by its own record")
+    testing.expect_value(t,agent_share_take(&pc.agent,inbox.notes[:]),0)
+    testing.expect_value(t,agent_share_send(&pc.agent,mac.team.identity.key,.Decline,org,repo,7,""),Error.None)
+    back:=Inbox{a=&mac.agent}
+    until(10,&back,taking)
+    testing.expect(t,back.count==1 && back.notes[0].kind==.Decline && back.notes[0].id==7 && back.notes[0].from==pc.team.identity.key,"the decline names the offer")
 }

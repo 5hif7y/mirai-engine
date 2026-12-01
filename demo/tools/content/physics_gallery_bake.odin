@@ -21,6 +21,7 @@ Physics_Bake :: struct {
     transforms:core.Table(core.Transform),
     parents:core.Table(core.Parent),
     meshes:core.Table(render.Mesh_Renderer),
+    slots:core.Table(render.Material_Slots),
     tints:core.Table(render.Material_Values),
     configs:core.Table(destruct.Destructible),
     colliders:core.Table(phys.Collider),
@@ -35,7 +36,7 @@ Physics_Bake :: struct {
 physics_bake_settle :: proc(world,shared,editor:rawptr) {
     w:=cast(^Physics_Bake)world
     core.table_settle(&w.transforms,&w.entities);core.table_settle(&w.parents,&w.entities)
-    core.table_settle(&w.meshes,&w.entities);core.table_settle(&w.tints,&w.entities)
+    core.table_settle(&w.meshes,&w.entities);core.table_settle(&w.slots,&w.entities);core.table_settle(&w.tints,&w.entities)
     core.table_settle(&w.configs,&w.entities);core.table_settle(&w.colliders,&w.entities);core.table_settle(&w.states,&w.entities);core.table_settle(&w.groups,&w.entities)
     core.table_settle(&w.elsewhere,&w.entities);core.table_settle(&w.ids,&w.entities)
     core.entities_settle(&w.entities)
@@ -43,7 +44,7 @@ physics_bake_settle :: proc(world,shared,editor:rawptr) {
 
 @(private)
 physics_bake_free :: proc(w:^Physics_Bake) {
-    core.table_destroy(&w.transforms);core.table_destroy(&w.parents);core.table_destroy(&w.meshes);core.table_destroy(&w.tints)
+    core.table_destroy(&w.transforms);core.table_destroy(&w.parents);core.table_destroy(&w.meshes);core.table_destroy(&w.slots);core.table_destroy(&w.tints)
     core.table_destroy(&w.configs);core.table_destroy(&w.colliders);core.table_destroy(&w.rigids);core.table_destroy(&w.states);core.table_destroy(&w.groups)
     core.table_destroy(&w.elsewhere);core.table_destroy(&w.ids);core.entities_destroy(&w.entities)
 }
@@ -115,7 +116,7 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
             }
         }
         destruct.destruct_step(&physics,&geometry,&requests,&events,core.ref(&alone),app.assets,&app.jobs,{playing=true,dt=1.0/30,tick=u64(frame)},core.commands(&world,&info),
-            core.read(&world.configs),&world.meshes,&world.tints,core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},nil)
+            core.read(&world.configs),&world.meshes,core.read(&world.slots),&world.tints,core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},nil)
         physics_bake_settle(&world,nil,nil)
         if frame==15 || frame==30 {phys.apply_area(&bodies,volume.sphere(4),{position={0,2.5,0}},.6,impulse=true,per_mass=true)}
         error:=capture.capture_destructible(&record,f32(frame)/30,source[:],destruct.Destruct_View{core.ref(&physics),core.read(&world.states),core.read(&world.groups)},core.ref(&geometry))

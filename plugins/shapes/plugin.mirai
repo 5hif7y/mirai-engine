@@ -2,5 +2,5 @@
   "name": "shapes",
   "version": "0.1.0",
   "dependencies": ["physics"],
-  "parts": ["Runtime", "Editor", "Recipes"]
+  "parts": ["Runtime", "Editor", "Shaders", "Recipes"]
 }

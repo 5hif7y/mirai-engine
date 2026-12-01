@@ -28,7 +28,10 @@ offset, sizes), and aligned chunks.
 
 ### Compression
 
-Streams (`asset/compress.odin`): version byte, `data.Format` (`STORED` or MDC2), piece count/sizes.
+Streams (`asset/compress.odin`): version byte, `data.Format` (`STORED` or MDC2), piece count and
+a `u32` end offset per piece. Pieces are `PACK_PIECE` (64 KiB) raw bytes, each decoding alone: a
+range read (`asset_stream_range`, texture mips) reads the header, the ends around the range and the
+covering pieces only.
 `pack`, `Stream_Encoder`, `unpack` compress non-chunk data (mesh pages, net journals, thumbnails,
 embedded shaders).
 
@@ -39,9 +42,10 @@ embedded shaders).
   `Ultra` (ship cook), `profile_streamed` (`Speed` for streamed assets). `Codecs` is `None` or
   `Compressed` (cook uses `build.compression`; unknown format -> `Codec_Missing`).
 - **Block tables & pieces**: `<name>_blocks` + `<name>_pages` (`Block_Record`) self-code and skip
-  outer/store compression. Chunks `> PACK_PIECE` split into independent parallel pieces
-  (`Piece_Decoders`). Reuse `Decoder` / `Stream_Decoder` per worker thread. `texels` stores
-  smallest mip first ([texture](kinds.md#texture), `texture_decode`).
+  outer/store compression. The pieces of a chunk compress (`pack` with a `Worker_Ref`) and decode
+  (`Piece_Decoders`) at once on the job workers, to the same bytes as one thread. Reuse
+  `Decoder` / `Stream_Decoder` per worker thread. `texels` stores smallest mip first
+  ([texture](kinds.md#texture), `texture_decode`).
 
 ## Typed tables
 
@@ -114,12 +118,62 @@ reads header + `IMPT` before bulk chunks.
 - **Exact version**: every `*_view` calls `kind_check(&a, KIND, VERSION)` (`Invalid` wrong kind,
   `Version` mismatch). Plugin kinds get `<STEM>_VERSION` from manifest `asset_kinds`
   ([manifests](../../mirai-projects/references/projects.md#manifests)).
-- **Bump = rebuild**: format/meaning changes bump version; next build refreshes imports
-  ([library](../../mirai-imports/references/imports.md#library)). `version_message` reports the
-  reimport command (`mirai asset verify`, `asset_errors`).
+- **Bump = upgrade or rebuild**: a format/meaning change bumps the version and ships its
+  [upgrade step](#upgrades); what packages list is derived, and the next build refreshes those
+  imports ([library](../../mirai-imports/references/imports.md#library)). `version_message`
+  reports a file no step reaches, with its reimport command (`mirai asset verify`,
+  `asset_errors`).
 - **Schema migration**: game types migrate by field name (`serial.Migration`, missing fields get
   `default`); asset-kind rows require `whole=true` (missing field -> `Version`); optional tables
   use `table_rows`. Typed saves stamp current version; generic `Document` preserves file version.
+
+### Upgrades
+
+Asset formats are the one thing that keeps compatibility: a project made with an older engine
+opens. `cook/upgrade` holds it all.
+
+- **A step per version.** `upgrade.steps()` is the one table: `{kind, from, run}`, where `run`
+  takes the `asset.Document` of version `from` and leaves that of `from+1`. A change of what a
+  kind stores adds the step that reads the version before, in the same task as the bump; so does
+  a component of a scene whose layout field names cannot follow (`serial.Migration` pairs fields
+  by name: a field that changes shape, splits or moves to another component is lost), which bumps
+  `SCENE_VERSION`. A step is frozen: it declares the layouts of its two versions itself, with the
+  defaults a field had then, and reads the old one by field names
+  (`scene_5`: `Mesh_Renderer.materials[8]` to `material` + `Material_Slots`).
+  `asset.scene_from_document` adopts a scene of the version a step reads.
+- **Opening a project runs them.** `upgrade.project_open` scans the assets of the project, of
+  its plugins and the recipes of both; each file older than the build goes through the steps from
+  its version on, in order, and is written whole over itself (temporary + rename). `mirai build`
+  and all that builds first (`edit`, `play`, `session start`), the editor at its start and
+  `cook/author.project_open` (`mirai scene|ui|records`, content tools) call it before they read
+  an asset. It says what it upgraded by kind on stderr and each file it could not as an error
+  with its path, which stays as it was and fails where it is read: older than the first step of
+  its kind, newer than the build, or with a content hash that does not match. A second pass
+  writes nothing. What packages list is not a file: its import makes it again. A document an
+  import wrote into the project and nobody changed since stays so: its pin
+  (`Package_Written.hash`, `asset.written_hash`) follows what the upgrade wrote and
+  `packages.mirai` is saved, so the next import still writes over it; one a person changed is
+  upgraded and stays changed.
+- **A step reads the project**, not only its file: `Context.registry` (`mesh_slots`). A file on
+  its own (`upgrade.bytes`, `mirai asset upgrade <folder>` for a folder of no project, as the
+  recipes of the engine) upgrades without it, and a step then keeps what it cannot know as it
+  was stored.
+- A kind without steps keeps the rule above: another version is `Version` and the file is made
+  again. A plugin's kind names its steps in the same table by its fourcc.
+- **Streams have their step too** (`cook/upgrade/stream.odin`), for every kind at once: a change
+  of `STREAM_VERSION` adds there the decoder of the version before, which no reader of `asset`
+  keeps. The upgrade looks at the first stream of each file (`file_streams_0`); one of version 0
+  (4 MiB pieces and a table of sizes) is decoded (`streams_0`) into a file whose chunks are stored
+  as they are, before any step of its kind, and written with the streams of the build. The blocks
+  of the pages of a `.mesh` are streams inside `page_data` and are decoded and packed again
+  (`mesh_14_blocks`). A file of a kind of the engine without steps and of another version than
+  the build reads is left alone: it is made again anyway. Pieces of a format the compressor no
+  longer decodes (`ZSTD`, before MDC2) fail as `Codec_Missing`.
+- Tests: `the_steps_of_a_kind_reach_the_version_the_build_reads` fails when a version is
+  raised without its step, and `the_step_of_the_streams_leaves_the_version_the_build_reads` when
+  `STREAM_VERSION` is; a step adds its table-driven case of old layouts and its hostile files to
+  `cook/upgrade/upgrade_test.odin`. `cook/upgrade/stream_test.odin` reads files an engine before
+  `STREAM_VERSION` 1 wrote (`streams_0/`) against the hashes that engine gave them.
 
 ## Registry
 
@@ -169,7 +223,8 @@ Import records in the [machine store](../../mirai-store/SKILL.md) (`asset/packag
   re-ingest). No engine-version data.
 - **`Build` manifest**: `imports/<import_key>` (Final), `imports-fast/<import_key>`, and
   `builds/<build_select>` (chosen by refresh). Lists outputs and generated shader program objects.
-- **`Packages` list**: versioned `packages.mirai`, written only by `project_pin`/`project_unpin`.
+- **`Packages` list**: versioned `packages.mirai`, written only by `project_pin`/`project_unpin`
+  and by an [upgrade](#upgrades) whose pins follow the documents it wrote.
   Projects pin manifests, never builds; `package_load` verifies manifest file bytes against pin
   hash; `packages_resolve` lists outputs read-only.
 

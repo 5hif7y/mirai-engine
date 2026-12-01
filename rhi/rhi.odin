@@ -50,6 +50,7 @@ Texture  :: distinct base.Handle
 Sampler  :: distinct base.Handle
 Pipeline :: distinct base.Handle
 Accel    :: distinct base.Handle
+Heap     :: distinct base.Handle
 
 MAX_FRAMES_IN_FLIGHT :: 2
 MAX_LABEL_DEPTH :: 16 // labels open at once; deeper ones are not kept
@@ -231,6 +232,21 @@ Buffer_Desc :: struct {
 Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst}
 Texture_Usage :: bit_set[Texture_Usage_Flag; u8]
 
+// Memory of the device that textures take ranges of (Texture_Desc.heap):
+// those whose ranges overlap share it, as targets whose contents live in
+// parts of a frame that do not overlap. The first access to one after
+// another was accessed finds its texels undefined, and waits for every access
+// to the others; nothing accesses two of them at once.
+Heap_Desc :: struct {
+	size: u64, // bytes
+	name: string,
+}
+
+// The heaps a device holds at most.
+HEAP_CAPACITY :: 64
+// The textures one heap holds at most.
+HEAP_TEXTURES :: 32
+
 // The texels of a new texture are undefined until an upload, a clear or a
 // pass writes them: nothing reads a texture it did not write.
 Texture_Desc :: struct {
@@ -242,6 +258,8 @@ Texture_Desc :: struct {
 	format:        Format,
 	usage:         Texture_Usage,
 	name:          string,
+	heap:          Heap, // the memory it takes a range of, from offset; 0: memory of its own
+	offset:        u64,  // bytes into the heap, a multiple of the alignment texture_placement gives
 }
 
 // Why a texture cannot be made, "" when it can: it has up to MAX_TEXTURE_MIPS
@@ -826,8 +844,9 @@ Transient :: struct {
 }
 
 Gpu_Timing :: struct {
-	name: string,
-	ms:   f32,
+	name:     string,
+	ms:       f32,
+	commands: Pass_Commands, // what the pass recorded; zeros in a frame without passes
 	// The interval on the clock of time.tick_now, in nanoseconds. GPU
 	// timestamps are converted with a CPU and GPU pair sampled at collection
 	// (Metal, and Vulkan with calibrated timestamps); without calibration Vulkan
@@ -841,13 +860,26 @@ MAX_TIMESTAMPS :: 256
 // Bytes of the name of a timestamp that are kept; a longer one is cut.
 MAX_TIMESTAMP_NAME_BYTES :: 64
 
+// The commands of a pass or a frame that reach the GPU: draws whose
+// arguments the CPU gave, commands that draw what the GPU wrote and their
+// records (a command may hold several), compute dispatches of both kinds, and
+// binds that changed the pipeline bound.
+Pass_Commands :: struct {
+	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds: u32,
+}
+
+@(private)
+Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind}
+
 // The cmd_timestamp names a frame recorded, in order, kept on the CPU on every
 // device: its timings name their intervals by them and the watchdog lists them.
 @(private)
 Frame_Passes :: struct {
-	count: u32,
-	names: [MAX_TIMESTAMPS]string,
-	bytes: [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
+	count:    u32,
+	names:    [MAX_TIMESTAMPS]string,
+	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
+	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
+	total:    Pass_Commands, // of the whole frame, the commands before its first pass included
 }
 
 // Records the next pass of a frame; false past MAX_TIMESTAMPS.
@@ -855,8 +887,25 @@ Frame_Passes :: struct {
 frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
 	if p.count >= MAX_TIMESTAMPS {return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
+	p.commands[p.count] = {}
 	p.count += 1
 	return true
+}
+
+// Counts a command of the frame in its total and in the pass it is recorded in.
+@(private)
+frame_passes_count :: proc "contextless" (p: ^Frame_Passes, command: Gpu_Command, records: u32 = 1) {
+	add :: proc "contextless" (c: ^Pass_Commands, command: Gpu_Command, records: u32) {
+		switch command {
+		case .Draw:              c.draws += 1
+		case .Indirect_Draw:     c.indirect_draws += 1; c.indirect_records += records
+		case .Dispatch:          c.dispatches += 1
+		case .Indirect_Dispatch: c.indirect_dispatches += 1
+		case .Pipeline_Bind:     c.pipeline_binds += 1
+		}
+	}
+	add(&p.total, command, records)
+	if p.count > 0 {add(&p.commands[p.count - 1], command, records)}
 }
 
 // Oversized transients one frame holds.
@@ -898,6 +947,13 @@ frame_oversized_release :: proc(d: ^Device) {
 	f.oversized_count = 0
 }
 
+// Of the last frame recorded, the bytes of transient memory it took from its
+// ring and the size of the ring; what went past the ring is in Device_Stats.oversized.
+frame_transient_bytes :: proc(d: ^Device) -> (used, ring: u64) {
+	f := &d.frames[(d.slot + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT]
+	return f.upload_used, f.upload_size
+}
+
 // Optional helper for typed transient writes.
 frame_alloc_typed :: proc(d: ^Device, $T: typeid, count: int) -> ([]T, Transient) {
 	t := frame_alloc(d, u64(size_of(T) * count), 16)
@@ -925,8 +981,25 @@ texture_desc_bytes :: proc(desc: Texture_Desc) -> (bytes: u64) {
 }
 
 // What a texture holds of the memory of the device, less what its driver
-// pads: texture_desc_bytes of it. 0 for one that is not there.
-texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {return texture_desc_bytes(texture_desc(d, texture))}
+// pads: texture_desc_bytes of it. 0 for one that is not there, and for one
+// in a heap, whose memory heap_size counts.
+texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {
+	desc := texture_desc(d, texture)
+	return 0 if desc.heap != 0 else texture_desc_bytes(desc)
+}
+
+// Where each of the textures of descs starts in a heap that holds them all
+// at once, one after another, and the bytes of that heap.
+texture_places :: proc(d: ^Device, descs: []Texture_Desc, offsets: []u64) -> (size: u64, ok: bool) {
+	if len(offsets) < len(descs) {return}
+	for desc, i in descs {
+		bytes, align := texture_placement(d, desc)
+		if bytes == 0 {return 0, false}
+		offsets[i] = (size + align - 1) / align * align
+		size = offsets[i] + bytes
+	}
+	return size, true
+}
 
 // The format that holds the same bytes without the sRGB encoding.
 format_linear :: proc "contextless" (f: Format) -> Format {

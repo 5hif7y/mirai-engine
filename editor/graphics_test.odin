@@ -13,7 +13,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),13) {return}
+    if !testing.expect_value(t,len(rows),14) {return}
     Case :: struct {label:string, change:proc(g:^erender.Graphics_Settings), choice:string, rate:bool}
     cases:=[?]Case{
         {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native",false},
@@ -26,6 +26,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Light resolution",proc(g:^erender.Graphics_Settings) {g.light_half_resolution=false},"Full",false},
         {"Glass layers",proc(g:^erender.Graphics_Settings) {g.glass_layers=2},"2",false},
         {"Textures",proc(g:^erender.Graphics_Settings) {g.textures=.Ultra},"8K",false},
+        {"Wind",proc(g:^erender.Graphics_Settings) {g.wind=false},"Off",false},
         {"Frame limit",proc(g:^erender.Graphics_Settings) {g.frame_limit=0},"Off",true},
         {"Frame generation",proc(g:^erender.Graphics_Settings) {g.frame_generation=false},"Off",true},
         {"Show FPS",proc(g:^erender.Graphics_Settings) {g.show_fps=true},"On",true},
@@ -43,4 +44,20 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         }
         testing.expectf(t,found,"a row %s",c.label)
     }
+}
+
+// Under the choices of the Render resolution, the row says what the views of
+// the window draw, the size they are shown at and what takes the one to the other.
+@(test)
+the_render_resolution_says_what_is_drawn_and_what_shows_it :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    Case :: struct {views:erender.Graphics_Views, text:string}
+    cases:=[?]Case{
+        {{rendered={1280,720},shown={1920,1080},scaler="TAA"},"Renders 1280x720, shown at 1920x1080 by TAA"},
+        {{rendered={1920,1080},shown={3840,2160},scaler="FSR 3.1"},"Renders 1920x1080, shown at 3840x2160 by FSR 3.1"},
+        {{rendered={1280,720},shown={1920,1080}},"Renders 1280x720, stretched to 1920x1080"},
+        {{rendered={1400,787},shown={1400,787},scaler="TAA"},"Renders and shows 1400x787"},
+        {{},""},
+    }
+    for c in cases {testing.expect_value(t,graphics_views_text(c.views),c.text)}
 }

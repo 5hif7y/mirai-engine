@@ -265,14 +265,18 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
 	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
 	hash=compile
+	// In the order of their names: a project lists its plugins in its own.
+	linked:=make([dynamic]string,context.temp_allocator)
 	for &other in libraries[:index] {
 		needs:=lib.project_needs if other.project else lib.needs
 		for path in other.packages {
 			if !slice.contains(needs,path) {continue}
-			hash=base.hash_combine(hash,base.name_hash(other.file))
+			append(&linked,other.file)
 			break
 		}
 	}
+	slice.sort(linked[:])
+	for file in linked {hash=base.hash_combine(hash,base.name_hash(file))}
 	return
 }
 

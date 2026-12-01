@@ -117,6 +117,51 @@ sections_step_has :: proc(step:^history.Edit_Step,e:core.Entity) -> bool {
     return slice.contains(step.entities.indices[:],u32(core.entity_index(e)))
 }
 
+// editor.section_edit of a section that is not loaded turns it on in the
+// view, and answers once the frames that load it ran: a manual editor runs
+// none by itself, and the section would stay Loading with what the caller
+// writes into it next.
+@(test)
+a_section_the_api_edits_in_its_world_is_loaded_when_the_call_answers :: proc(t:^testing.T) {
+    f:=new(Sections_Fixture)
+    defer free(f)
+    if !testing.expect(t,sections_fixture_init(t,f,"edit-loads",.Unloaded)) {return}
+    defer sections_fixture_destroy(f)
+    s:=&f.s
+    w:=edited_world(s)
+    // Far from the view: streaming wants it unloaded.
+    reference:=core.edit(&f.world.references,f.r)
+    reference.rule,reference.streamed=.Spatial,.Unloaded
+    core.world_settle(w)
+    testing.expect_value(t,section_shown(s,w,f.r),Section_Shown.Unloaded)
+    state:Api_State
+    surface:=Api{state=&state}
+    s.api=&surface
+    defer s.api=nil
+    // A frame of the editor, as scene.scene_sections leaves a section the view asks for once its load joined.
+    state.step_frame=proc(s:^Session) -> bool {
+        w:=edited_world(s)
+        references:=core.world_table_of(w,scene.Scene_Reference)
+        views:=core.world_storage_of(w,scene.Section_Views)
+        for row in 0..<core.count(references) {
+            r:=core.at(references,row)
+            if r.loaded=={} && scene.section_wanted(views,core.entity_at(references,row),r)==.Active {core.edit_at(references,row).loaded=r.scene}
+        }
+        core.world_settle(w)
+        return true
+    }
+    server:=api.Server{max_response=1<<16}
+    method:=api.Method{params_id=Api_Section_Edit_Params,result_id=Api_Section_Edit_Result}
+    params:Api_Section_Edit_Params;copy(params.entity[:],"0000000000000002")
+    edited:Api_Section_Edit_Result
+    call:=api.Call{server=&server,method=&method,params=&params,result=&edited,allocator=context.temp_allocator}
+    api_section_edit(s,&call)
+    testing.expect(t,!call.failed && edited.editing==2,call.error.message)
+    testing.expect_value(t,section_shown(s,w,f.r),Section_Shown.Active)
+    reference=core.edit(&f.world.references,f.r)
+    testing.expect(t,reference.streamed==.Unloaded && reference.state==.Unloaded,"the reference keeps what it and streaming ask")
+}
+
 @(test)
 a_section_turned_on_or_off_in_the_view_is_no_edit_and_its_reference_keeps_what_it_asks :: proc(t:^testing.T) {
     f:=new(Sections_Fixture)

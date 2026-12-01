@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:time"
 import "mirai:cook/workspace"
@@ -19,16 +20,22 @@ import "mirai:std/subprocess"
 // watchdog, with the limit of the tools unless one is set: nobody is there to
 // see a submission hang before the driver resets the card.
 gpu_turn :: proc(root,folder,what:string,person:=false,limit:=time.Duration(0),own:="") -> (lock:workspace.Lock,charge:i64,ok:bool) {
+    turns:[1]workspace.Lock
+    charges:=[1]i64{workspace.gpu_charge(root,folder)}
+    ok=gpu_turns(root,what,charges[:],turns[:],person,limit,own)
+    return turns[0],charges[0],ok
+}
+
+// The turns of charges in turns, admitted at once (gpu_turn).
+gpu_turns :: proc(root,what:string,charges:[]i64,turns:[]workspace.Lock,person:=false,limit:=time.Duration(0),own:="") -> bool {
     if _,limited:=os.lookup_env(rhi.WATCHDOG_VARIABLE,context.temp_allocator);!person && !limited {
         _=os.set_env(rhi.WATCHDOG_VARIABLE,fmt.tprintf("%d",rhi.WATCHDOG_UNWATCHED_MS))
     }
-    charge=workspace.gpu_charge(root,folder)
-    held:bool
-    refused:workspace.Gpu_Wait
-    lock,held,refused=workspace.gpu_acquire(root,fmt.tprintf("pid %d, mirai %s",os.get_pid(),what),charge,person,gpu_wait_notice,limit,own)
+    charge:=math.sum(charges)
+    held,refused:=workspace.gpu_acquire(root,fmt.tprintf("pid %d, mirai %s",os.get_pid(),what),charges,turns,person,gpu_wait_notice,limit,own)
     if person && !held {fmt.eprintfln("mirai: the %d GPU turns are held; opening without one (mirai locks says who holds them)",workspace.GPU_TURNS)}
     switch refused.refused {
-    case .None: return lock,charge,true
+    case .None: return true
     case .Own:
         fmt.eprintfln("mirai: %s needs %.1f GiB of the GPU (%s), and what holds it waits for this command to end:",what,f64(charge)/(1<<30),gpu_card_text(refused))
         gpu_holders_say(refused.holders)
@@ -43,7 +50,7 @@ gpu_turn :: proc(root,folder,what:string,person:=false,limit:=time.Duration(0),o
         }
         fmt.eprintfln("Run it again when they end, or give it more time.")
     }
-    return {},charge,false
+    return false
 }
 
 @(private="file")

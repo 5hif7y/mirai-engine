@@ -2,9 +2,13 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
+import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 @(private="file")
@@ -177,4 +181,103 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
     two_dev.runs={{name="head"},{name="base"}}
     bench_conditions(&two_dev,{`{"optimization":"Minimal","validation":false}`,`{"optimization":"Minimal","validation":false}`})
     testing.expect_value(t,len(two_dev.warnings),0)
+}
+
+// A project outside the engine is measured in a copy per engine checkout,
+// under the generated folder of each: neither shares a folder with the other
+// nor writes the project. A comparison again brings only what changed and
+// what the project deleted, and keeps what each copy built.
+@(test)
+an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    scratch:=base.test_folder(t,"bench-outside")
+    if scratch=="" {return}
+    folder,head,base_checkout:=join(scratch,"games","dream"),join(scratch,"head"),join(scratch,"base")
+    write :: proc(t:^testing.T,root,file,text:string) {
+        path:=project.path(root,file)
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.write_entire_file(path,text)==nil)
+    }
+    read :: proc(root,file:string) -> string {
+        data,_:=os.read_entire_file(project.path(root,file),context.temp_allocator)
+        return string(data)
+    }
+    // Every file of a folder with its size and time; those of folders change with what is in them.
+    listing :: proc(folder:string) -> string {
+        b:=strings.builder_make(context.temp_allocator)
+        walker:=os.walker_create(folder)
+        defer os.walker_destroy(&walker)
+        for info in os.walker_walk(&walker) {
+            if info.type==.Regular {fmt.sbprintfln(&b,"%s %d %v",info.fullpath,info.size,info.modification_time)}
+        }
+        return strings.to_string(b)
+    }
+    files:=[]string{project.PROJECT_FILE,"game/game.odin","assets/a.scene","assets/old.tex",".mirai/api.json",".mirai/editor.dll"}
+    for file in files {write(t,folder,file,file)}
+    before:=listing(folder)
+
+    copies:=[2]string{bench_copy(head,folder),bench_copy(base_checkout,folder)}
+    testing.expect(t,copies[0]!=copies[1],"one copy per engine")
+    for copy,i in copies {
+        testing.expect(t,path_inside(copy,join([]string{head,base_checkout}[i],".mirai")),copy)
+        testing.expect_value(t,bench_copy([]string{head,base_checkout}[i],strings.to_upper(folder)),copy)
+        if !testing.expect_value(t,session_mirror(folder,copy),"") {return}
+        testing.expect_value(t,read(copy,"assets/a.scene"),"assets/a.scene")
+        testing.expect(t,!os.exists(project.path(copy,".mirai/api.json")),"never the port file of an editor of the project")
+        // What the engine of the copy builds.
+        write(t,copy,".mirai/build/editor.stamp","built against its engine")
+    }
+    testing.expect(t,listing(folder)==before,"the project is only read")
+    kept,_:=os.stat(project.path(copies[0],"game/game.odin"),context.temp_allocator)
+
+    // The project changes between two comparisons.
+    time.sleep(20*time.Millisecond)
+    write(t,folder,"assets/a.scene","edited")
+    write(t,folder,".mirai/build/editor.stamp","built against the engine of the user")
+    testing.expect(t,os.remove(project.path(folder,"assets/old.tex"))==nil)
+    changed:=listing(folder)
+    for copy in copies {
+        if !testing.expect_value(t,session_mirror(folder,copy),"") {return}
+        testing.expect_value(t,read(copy,"assets/a.scene"),"edited")
+        testing.expect(t,!os.exists(project.path(copy,"assets/old.tex")),"what the project deleted leaves the copy")
+        testing.expect_value(t,read(copy,".mirai/build/editor.stamp"),"built against its engine")
+    }
+    again,_:=os.stat(project.path(copies[0],"game/game.odin"),context.temp_allocator)
+    testing.expect(t,again.modification_time==kept.modification_time,"what did not change is not copied again")
+    testing.expect(t,listing(folder)==changed,"the project is only read")
+}
+
+// A comparison measures the size asked in both editors, or fails saying how they differ.
+@(test)
+a_bench_whose_editors_render_different_sizes_fails :: proc(t:^testing.T) {
+    cases:=[?]struct {rendered:[2][2]int,problem:string}{
+        {{{1920,1080},{1920,1080}},""},
+        {{{1920,1080},{1572,996}},"head renders 1920x1080 and base 1572x996"},
+        {{{1572,996},{1572,996}},"both render 1572x996, not the 1920x1080 asked"},
+    }
+    for c in cases {
+        problem:=bench_sizes_problem({1920,1080},c.rendered)
+        testing.expectf(t,c.problem=="" && problem=="" || c.problem!="" && strings.contains(problem,c.problem),"%v: %q",c.rendered,problem)
+    }
+}
+
+// The size asked is the size the view renders: the window grows by what the
+// panels and the bars take, once; a build that does not say what its view
+// renders, and a Render resolution with fewer lines, are refused.
+@(test)
+the_window_is_fitted_so_that_the_view_renders_the_size_asked :: proc(t:^testing.T) {
+    asked:=[2]int{1920,1080}
+    cases:=[?]struct {window,rendered,shown:[2]int,said:bool,fitted:[2]int,problem:string}{
+        {{1920,1080},{1572,996},{1572,996},true,{2268,1164},""},
+        {{2268,1164},{1920,1080},{1920,1080},true,{2268,1164},""},
+        {{2268,1164},{1280,720},{1920,1080},true,{2268,1164},"Render resolution"},
+        {{1920,1080},{},{},true,{1920,1080},"does not say"},
+        {{1920,1080},{},{},false,{1920,1080},"does not say"},
+    }
+    for c in cases {
+        fitted,problem:=view_window(asked,c.window,c.rendered,c.shown,c.said)
+        testing.expectf(t,fitted==c.fitted,"%v: %v",c,fitted)
+        testing.expectf(t,c.problem=="" && problem=="" || c.problem!="" && strings.contains(problem,c.problem),"%v: %q",c,problem)
+    }
+    testing.expect_value(t,BENCH_SIZE,[2]int{1920,1080})
 }

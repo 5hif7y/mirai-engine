@@ -5,6 +5,7 @@ import "core:math"
 import "core:mem"
 import "core:testing"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "mirai:std/serial"
 
 @(private)
@@ -208,17 +209,17 @@ Scene :: struct {
     tp:Test_Protocol,
     w:Test_World,
     server:^Host,
-    clients:[8]^Host,
-    on_server,on_client:[8]Connection,
+    clients:[16]^Host,
+    on_server,on_client:[16]Connection,
     count:int,
 }
 @(private)
-scene_init :: proc(s:^Scene,clients:int,replication:Replication_Desc={},seed:u64=1) {
+scene_init :: proc(s:^Scene,clients:int,replication:Replication_Desc={},seed:u64=1,on:=jobs.Worker_Ref{}) {
     test_protocol_init(&s.tp)
-    test_world_init(&s.w,9,seed)
+    test_world_init(&s.w,max(9,clients+1),seed)
     replication:=replication
     if replication.max_objects==0 {replication.max_objects=256}
-    s.server=test_host(&s.w,{mode=.Server,protocol=&s.tp.protocol,replication=replication,max_connections=8})
+    s.server=test_host(&s.w,{mode=.Server,protocol=&s.tp.protocol,replication=replication,max_connections=max(8,clients),jobs=on})
     for i in 0..<clients {scene_join(s)}
 }
 @(private)

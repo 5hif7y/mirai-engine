@@ -144,7 +144,7 @@ geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	count := 0
 	if refused.meshes > 0 {missing[count] = fmt.tprintf("%d meshes of %d triangles are not drawn", refused.meshes, refused.triangles);count += 1}
 	if refused.batches > 0 {missing[count] = fmt.tprintf("%d batches are not drawn", refused.batches);count += 1}
-	if refused.values > 0 {missing[count] = "instances show their materials without what their entities give them";count += 1}
+	if refused.values > 0 {missing[count] = "instances show their meshes without what their entities give them (tints, materials of slots, values)";count += 1}
 	if refused.blases > 0 {missing[count] = fmt.tprintf("%d cuts that rays trace have no native BLAS, and rays miss them", refused.blases);count += 1}
 	_, _, _, _, name := pool_gpu(s, refused.pool)
 	if refused.bytes != 0 {missing[count] = fmt.tprintf("the %s asked for %.0f MB and holds %.0f MB", name, f64(refused.bytes) / MB, f64(refused.held) / MB);count += 1}
@@ -152,6 +152,11 @@ geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	return fmt.bprintf(buffer, "the GPU has no memory for more geometry: %s (the pools hold %.0f MB, ray structures %.0f MB, textures %.0f MB). Fewer sections loaded at once (Streaming_Settings), meshes imported with fewer triangles (max_triangles) or rays traced by software (Settings.trace_mode = .Software) avoid it",
 		strings.join(missing[:count], "; ", context.temp_allocator), f64(geometry_pool_bytes(r)) / MB, f64(held) / MB, f64(r.textures.bytes) / MB)
 }
+
+// How many instances show their mesh without what their entities give them
+// (tint, materials of slots, values) since the index pool last had no room
+// for it; 0 once it has room again.
+scene_values_refused :: proc(r: ^Renderer) -> int {return r.scene.refused.values}
 
 // The bytes of the GPU buffers of the pools and of the table of meshes.
 @(private)

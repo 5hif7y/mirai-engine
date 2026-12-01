@@ -49,6 +49,9 @@ Profile_Frame :: struct {
     latency_ms:f32,        // from the start of the last frame shown to its image going to the display
     pass_first,pass_count:int,
     memory:Profile_Memory, // of a recording with memory
+    counted:bool,          // counts came back with its passes
+    counts:render.Frame_Counts,
+    allocations,allocated_bytes:u64, // App_Stats of the frame
 }
 
 // The memory at the end of a frame, in bytes. world: what the tables and
@@ -63,6 +66,7 @@ Profile_Memory :: struct {
 Profile_Pass :: struct {
     name:int, // into the names of the pass of the Profiler
     start_ns,end_ns:i64, // on the clock of the zones
+    commands:rhi.Pass_Commands,
 }
 
 // Whether every submission of the frame gave back its GPU passes.
@@ -248,7 +252,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     }
     if opened && p.late==0 && p.frame_count<len(p.frames) {
         frame:=&p.frames[p.frame_count]
-        frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample}
+        frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes}
         if app.device!=nil {
             frame.device_first,frame.device_end=p.device_first,rhi.frame_number(app.device)
             shown:=rhi.present_stats(app.device)
@@ -271,7 +275,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     }
     if r:=app.renderer;r!=nil {
         epoch:=profile_epoch_ns(app)
-        for submission in render.renderer_gpu_submissions(r) {profile_gpu_add(p,submission.frame,submission.timings,epoch)}
+        for submission in render.renderer_gpu_submissions(r) {profile_gpu_add(p,submission,epoch)}
         render.renderer_gpu_clear(r)
     }
     for &cursor,thread in p.cursors {
@@ -312,7 +316,8 @@ profile_memory_sample :: proc(app:^App) -> (m:Profile_Memory) {
 // submitted it. Batches come in the order they were submitted, so the passes
 // of a frame stay together; those of a submission between frames, or of
 // one before the recording, belong to no frame and are left out.
-profile_gpu_add :: proc(p:^Profiler,frame:u64,timings:[]rhi.Gpu_Timing,epoch_ns:i64) {
+profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i64) {
+    frame,timings:=submission.frame,submission.timings
     for p.gpu_next<p.frame_count {
         f:=&p.frames[p.gpu_next]
         if frame<f.device_first {return}
@@ -320,11 +325,12 @@ profile_gpu_add :: proc(p:^Profiler,frame:u64,timings:[]rhi.Gpu_Timing,epoch_ns:
         if f.gpu_submissions==0 {f.pass_first=p.pass_count}
         for timing in timings {
             if p.pass_count>=len(p.passes) {break}
-            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns}
+            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands}
             p.pass_count+=1
             f.gpu_ms+=timing.ms
         }
         f.pass_count=p.pass_count-f.pass_first
+        if submission.counted {f.counted=true;f.counts=submission.counts} // One store per value until odin-lang/Odin#7937
         f.gpu_submissions+=1
         return
     }

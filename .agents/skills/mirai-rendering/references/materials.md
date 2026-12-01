@@ -16,14 +16,31 @@ unlit mode.
 - **Overlays (`overlay.frag.slang`):** Drawn over an instance's opaque base with the same mesh.
   `Alpha` covers lit; `Additive` adds light; `Multiply` filters base color unlit (independent of
   lighting and exposure).
-- Instances may override all mesh materials with one row, tint base color, and add emission;
-  material-less objects use row 0 tinted.
-- **Per-instance overrides (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
-  `instance_material_values_hold` / `instance_material_values_give` diff `gpu_material` once on
-  CPU and store changed row/layer/parameter words at `Gpu_Instance.material_values`. Shaders
-  read via `material_row`, `material_layers`, `material_parameters` (previews set
-  `MIRAI_NO_INSTANCES` and skip the pool). Layer blocks stay populated even at weight 0 so
-  instance overrides work.
+- Instances may override all mesh materials with one row (`meta.y`), any slot of their mesh
+  with a row of its own, tint base color, and add emission; material-less objects use row 0
+  tinted.
+- **Components (`engine/render`).** The mesh owns its materials, one a slot (up to
+  `asset.MESH_MAX_SLOTS`). `Mesh_Renderer.material` replaces all of them (a shape shows it);
+  the optional `Material_Slots.materials[slot]` replaces one slot. `slot_material` resolves a
+  slot (slot's, renderer's, mesh's) and `mesh_instance` turns them into `Instance_Desc.material`
+  and `slot_materials`; the cook reads both by name (`cook/far`, `cook/build/program_uses`).
+- **What an instance alone shows (`Gpu_Instance.material_values`).** One optional block of the
+  index pool per instance, written by `instance_own_give`: header (`INSTANCE_VALUES_HEADER`
+  words: row and slot counts, fade, tint, emission), a word per slot up to the last one it
+  overrides (row + 1, 0 inherits; any of the `asset.MESH_MAX_SLOTS`), then the rows it shows
+  otherwise. An untinted instance with the materials of its mesh has no block (0) and costs no
+  word. A batch row holds one for its `Batch_Desc.tint` and `slot_materials`. Shaders read it
+  via `material_of` (slots), `instance_tint`, `instance_emission`; the CPU via `instance_own`,
+  `instance_slots`. A block that finds no room in the pool is refused whole
+  (`Geometry_Refused.values`, `Stats.problem`): the instance keeps what it held, and
+  `render_sync` reports the world problem `render.instance_values` (`scene_values_refused`), so
+  `engine.diagnostics`, `scene.audit` and `play.audit` list it beside `engine.status`
+  `renderer_problem`.
+- **Per-instance values (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
+  `instance_material_values_hold` diffs `gpu_material` once on CPU and the block stores the
+  changed row/layer/parameter words. Shaders read via `material_row`, `material_layers`,
+  `material_parameters` (previews set `MIRAI_NO_INSTANCES` and skip the pool). Layer blocks stay
+  populated even at weight 0 so instance overrides work.
 - **Fade (`Instance_Material_Values.fade`):** Scales opacity on blended rows. Opaque/masked rows
   stay out of blend passes: raster dithers pixels via `fade_pixel_left` (bit-reversed temporal
   phase, TAA resolves smoothly), shadows use fixed thresholds, rays use direction-hashed
@@ -192,7 +209,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `quiet` pipeline without recording). Mesh decals report it; projected decals, particles, sky,
   and UI do not.
 - **Hysteresis & budget:** Promotions apply immediately; demotions wait `TEXTURE_FEEDBACK_FRAMES`
-  at `TEXTURE_KEEP_LEVELS` coarser (`RESIDENT_KEEP`), bounded by `texture_max_size` and
+  at `TEXTURE_KEEP_LEVELS` (1.25 times) coarser, bounded by `texture_max_size` and
   `TEXTURE_TAIL`. Unseen textures keep levels until pool pressure evicts them first, then
   farthest sampled ones (`texture_targets`, `textures_reduced`, `textures_pending`).
 - **Streaming transaction:** `textures_update` runs between frames when feedback/pool/textures
@@ -346,6 +363,16 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   `the_table_of_the_ground_names_the_baked_chunks_from_the_lowest_cell` (`--no-gpu`);
   `the_color_of_the_ground_is_baked_on_its_samples_and_read_with_a_fallback`,
   `the_color_of_the_ground_waits_for_the_pipelines_of_its_programs` (GPU).
+
+### Detail
+
+- `//! detail <metres>` (`abi.Program.detail`): past a pixel footprint of twice that, the
+  classify (`vis_classify.frag`) gives the pixel to the base resolve of its row; between once and
+  twice, in the `fade_pixel_left` pattern the TAA blends. Generation refuses it unless the
+  program builds on `mirai_surface_standard`, reads no time, view or particle, gives no layers
+  and no reflectance. Nested views run the program everywhere.
+- **Focal tests:** `programs_with_a_detail_are_those_their_rows_stand_for` (`cook/shaders`),
+  `material_program_gives_its_far_pixels_to_its_row` (GPU, `render/testdata/detailed.slang`).
 
 ### Vertex functions
 

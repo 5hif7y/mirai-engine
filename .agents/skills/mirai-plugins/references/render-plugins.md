@@ -158,7 +158,8 @@ AMD FSR 3.1 (`fsr3`, [antialiasing technique][techniques]): replaces `Resolve` w
 pipeline passes from `shaders/fsr3` + `shaders/fsr3_*.comp.slang` (`jitter = .Upscale`, 1×1
 `fsr3_exposure`, `Fsr_Settings.sharpness` enables RCAS). With `Graphics_Settings.frame_generation`
 (requires `fsr3`), `runtime/framegen.odin` appends optical flow + interpolation after `Output`
-reading UI-free `Ldr` into `Generated` ([frame generation][fg]). No FSR 1 or 2.2.
+reading UI-free `Ldr` into `Generated` ([frame generation][fg]). No FSR 1 or 2.2. FSR has no
+quality mode or scale of its own: `Graphics_Settings.resolution` sets the size it upscales from.
 
 ## Lens
 

@@ -86,6 +86,7 @@ Assets_Mesh :: struct {
     failed:bool,    // the stand-in of an asset that did not load
     generated:bool, // made by assets_mesh_generate: it has no file
     label:[ASSETS_LABEL_BYTES]u8, // of a generated one: what it is, as its maker said
+    kind:render.Draw_Kind, // of a generated one: what its instances are, for the counts of the frames
     arriving:bool,  // what draws it asked for it and a job reads it (Assets.arrivals): no handle yet
     collision:geom.Mesh,
     disabled_edges:[]u8,
@@ -117,6 +118,7 @@ Mesh_Generate_Options :: struct {
     tangents:[][4]f32, // one per vertex, with the sign of the bitangent in w, as MikkTSpace gives them; empty: MikkTSpace's over the uvs
     render_geometry:^Mesh_Render_Geometry, // what assets_render_geometry_make made of the mesh ahead; nil: made here
     label:string, // what the mesh is, for whoever names it ("terrain chunk"); the entity that shows it says whose. Cut to ASSETS_LABEL_BYTES
+    kind:render.Draw_Kind, // what the instances that show it are, for the counts of the frames
 }
 
 // What the renderer takes of a mesh made at run time: its clusters, as
@@ -920,7 +922,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
         assets_fail(a,{},.Mesh,.Capacity)
         return
     }
-    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,vertex_count=u32(count),index_count=u32(len(mesh.indices)),slot_count=u32(slots),generated=true}
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,vertex_count=u32(count),index_count=u32(len(mesh.indices)),slot_count=u32(slots),generated=true,kind=options.kind}
     base.text_set(entry.label[:],options.label)
     success:=false
     defer if !success {assets_generated_free(&entry,a.allocator)}

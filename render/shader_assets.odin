@@ -47,18 +47,27 @@ shader_assets_destroy :: proc(assets:^Shader_Assets) {
 // PROGRAM_SHADERS, before their code packed: the tables say nothing of the
 // code. It allocates bytes alone, and nothing when it fails.
 embedded_shaders_decode :: proc(codes:^[Shader_Id]rhi.Shader_Code,programs:^[len(PROGRAM_SHADERS)]rhi.Shader_Code,allocator:=context.allocator)->(bytes:[]u8,error:string) {
+    return packed_shaders_decode(shaders_packed(),codes,programs,allocator)
+}
+
+// embedded_shaders_decode of the bytes packed, which a test may alter.
+@(private)
+packed_shaders_decode :: proc(packed:[]u8,codes:^[Shader_Id]rhi.Shader_Code,programs:^[len(PROGRAM_SHADERS)]rhi.Shader_Code,allocator:=context.allocator)->(bytes:[]u8,error:string) {
     count:=len(Shader_Id)+len(PROGRAM_SHADERS)
-    packed:=shaders_packed()
     if len(packed)<4*(count+1) || int(endian.unchecked_get_u32le(packed))!=count {return nil,"the embedded shaders are of other stages than this engine has: build the engine again"}
     sizes:=packed[4:]
     total:=0
     for stage in 0..<count {total+=int(endian.unchecked_get_u32le(sizes[4*stage:]))}
     if total>0 {
+        stream:=sizes[4*count:]
+        if len(stream)>0 && stream[0]!=asset.STREAM_VERSION {
+            return nil,fmt.tprintf("the embedded shaders are streams of version %d and this engine reads version %d: the library that embeds them is stale, build the engine again",stream[0],asset.STREAM_VERSION)
+        }
         allocation_error:runtime.Allocator_Error
         if bytes,allocation_error=make([]u8,total,allocator);allocation_error!=nil {return nil,"out of memory for the embedded shaders"}
         decoder:asset.Stream_Decoder
         if asset.stream_decoder_init(&decoder,allocator)!=.None {delete(bytes,allocator);return nil,"out of memory for the embedded shaders"}
-        unpack_error:=asset.unpack(&decoder,sizes[4*count:],bytes)
+        unpack_error:=asset.unpack(&decoder,stream,bytes)
         asset.stream_decoder_destroy(&decoder)
         if unpack_error!=.None {delete(bytes,allocator);return nil,"the embedded shaders do not decode: build the engine again"}
     }
@@ -300,6 +309,28 @@ preview_shader :: proc "contextless" (id:Shader_Id) -> bool {
     return false
 }
 
+// The stages that gather the light of the probe volume: a generation that
+// changes none of them leaves what the probes hold, which they gathered with
+// the same code.
+gi_shader :: proc "contextless" (id:Shader_Id) -> bool {
+    #partial switch id {case .Ddgi_Distance_Comp,.Ddgi_Irradiance_Comp,.Ddgi_Keep_Comp,.Ddgi_Mark_Comp,.Ddgi_Relocate_Comp,.Ddgi_Select_Comp,.Ddgi_Touch_Comp,.Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp: return true}
+    return false
+}
+
+// What a generation changes of what the renderer draws with: the stages of
+// the image of the scene (scene) and, of those, the ones of the probe volume
+// (gi).
+@(private)
+shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> (scene,gi:bool) {
+    idle:=renderer_shaders_idle(r)
+    for code,id in codes^ {
+        if preview_shader(id) || idle[id] || shader_code_matches(code,r.shader_codes[id]) {continue}
+        scene=true
+        gi||=gi_shader(id)
+    }
+    return
+}
+
 // False, with r.error, when the pipelines of a tracer the renderer switched
 // to while the candidate was made are not made: the generation is not taken.
 renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candidate:^Renderer)->bool {
@@ -309,11 +340,7 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
         set_error(r,"the new shaders lack the pipeline %s of the tracer in use, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
         return false
     }
-    scene:=false
-    idle:=renderer_shaders_idle(r)
-    for code,id in candidate.shader_codes {
-        if !preview_shader(id) && !idle[id] && !shader_code_matches(code,r.shader_codes[id]) {scene=true;break}
-    }
+    scene,gi:=shader_reload_changes(r,&candidate.shader_codes)
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
     pipelines_destroy(r)
@@ -333,7 +360,7 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     if !scene {return true}
     r.targets.taa_valid=false
     renderer_camera_cut(r)
-    world_light_stale(r)
+    if gi {world_light_stale(r)}
     return true
 }
 renderer_reload_shaders :: proc(r:^Renderer,assets:^Shader_Assets)->bool {

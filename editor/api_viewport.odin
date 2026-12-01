@@ -79,6 +79,7 @@ Api_Capture_Seen :: struct {
     instances_drawn:int `mirai:"label=Instances drawn in the image; 0 with instances_culled above 0: the camera sees none of what is there; all three 0: nothing is there for it to see"`,
     instances_culled:int `mirai:"label=Instances outside the view of its camera or hidden from it"`,
     instances_occluded:int `mirai:"label=Instances in its view behind something drawn"`,
+    settling:bool `mirai:"label=The GI probes or the exposure still gathered when the image was taken: after a shader reload that changed the probes, a scene shown anew or a camera cut; with frames given, capture again with frames left automatic before comparing it"`,
 }
 
 Api_Capture_Result :: struct {
@@ -375,7 +376,7 @@ api_pending_text :: proc(pending:host.App_Pending) -> string {
 @(private)
 api_capture_seen :: proc(app:^host.App) -> Api_Capture_Seen {
     stats:=gpu.renderer_stats_of_last_frame(app.renderer)
-    return {int(stats.textures_pending),int(stats.visible_instances),int(stats.culled_instances),int(stats.occluded_instances)}
+    return {int(stats.textures_pending),int(stats.visible_instances),int(stats.culled_instances),int(stats.occluded_instances),gpu.renderer_gi_settling(app.renderer) || gpu.renderer_exposure_settling(app.renderer)}
 }
 
 // What capture answers for one image; shown: MCP also gives the image. path

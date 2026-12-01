@@ -89,10 +89,10 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [glass in rays](references/materials.md#glass-in-rays)
 - Local lights, shadows → [lights](references/lights.md#local-lights);
   direct light of a view (grid, samples, shadow maps) →
-  [direct light](references/lights.md#direct-light-of-a-view); their pages, what a frame draws of
-  them at most, a still view, the cache and reading them →
-  [pages](references/lights.md#pages-of-the-shadow-maps); what sways (the wind) and the reach its
-  shadows follow it within → [what sways](references/lights.md#what-sways-in-the-maps)
+  [direct light](references/lights.md#direct-light-of-a-view); the atlas of the shadow maps (the
+  levels of the sun, the tiles of the lights and what draws them again, their cull, their filter
+  and their counts) → [atlas](references/lights.md#the-shadow-atlas); what sways (the wind) in
+  them → [what sways](references/lights.md#what-sways-in-the-maps)
 - GI, BVH, probe volume, sky →
   [GI](references/gi.md#lighting-techniques-and-optimization); contact occlusion, small instances
   outside the volume → [contact](references/gi.md#contact-occlusion)
@@ -149,27 +149,30 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   ([constants and variants](references/shaders.md#compilation)).
 - The engine has no Surface program: those of the tests are in `render/testdata/`.
 - A view's direct light costs its samples, not its lights: no pixel traces or reads one per light.
-- The maps of the shadows draw only what changed, in the frame it changed: no map shows a caster
-  or a light where it was in a frame before ([cache](references/lights.md#direct-light-of-a-view)),
-  but a page that waits for room to follow a batch that sways, which shows the sway it last drew,
-  and one that waits to take a surface at another detail or a batch past its cull distance, which
-  shows what it last drew, never a lit page or a hole. A surface shown at another detail draws
-  again only the pages whose texel is finer than its error. What sways obeys the bound of the
-  frame like the rest, and its plan looks at no batch while none starts or stops swaying.
-- Shadows of what sways move only where they read: within a fixed reach of the eye
-  (`SHADOW_SWAY_REACH`), never farther because the frame has time to spare; small plants cast at
-  rest. What sways is drawn a fixed number of levels coarser (`SHADOW_SWAY_COARSER`) and the atlas
-  takes the nearer of it and the cache: what stays is exact. What the vertex hook sways has no
-  swayed copy: rays meet it at rest, and a point shown swayed is tested against what rests from
-  where it rests, never by skipping what lies near.
+- The maps of the shadows hold no state a frame could show late: the levels of the sun are
+  drawn whole every frame, from the camera and the sun of that frame alone, and the tile of a
+  light is drawn whole in the frame the light or a caster in its range changed
+  ([atlas](references/lights.md#the-shadow-atlas)). No map shows a caster, a light or a camera
+  where it was a frame before, and none waits for room or for a turn.
+- A map of the shadows is a view of its own: its casters are culled by its volume and its
+  texel, never by the depth pyramid of the camera or by what the camera draws. A caster the
+  camera cannot see still shadows what it can.
+- The shadow of a map has one filter, the same for the sun and for a local light: a disc of a
+  radius of the world, from the size of the light, bounded in texels of the map, with no search
+  for what hides the point. Blurry and even is the look; no map is sharpened by resolution the
+  filter then hides.
+- What sways (the vertex hook) sways in the levels of the sun, which are drawn again anyway,
+  where it shows in their texels; the tiles of the lights draw it at rest. Rays meet it at
+  rest, and a point shown swayed is tested against what rests from where it rests, never by
+  skipping what lies near.
 - Shadows are never colored or darkened by the glass they pass, in the maps or in the rays: colored
   light through glass comes from the light, one that projects a texture.
 - A decal changes the surface under it before it is lit and is never lit itself: no decal is a
   forward blend. Its order is decided once, on change, the same in every view; a frame looks at
   no entry. Without a decal in the scene and without the `Decal` stage a view has no decal target,
   no decal pass and the resolve of before ([decals](references/materials.md#decals)).
-- Forward blends trace no shadow rays: the maps of the view shadow them, they mark the pages they
-  read, and a light that no map holds at a point reaches it whole.
+- Forward blends trace no shadow rays: the maps of the view shadow them, and a light that no
+  map holds at a point reaches it whole.
 - What is decided per instance (its class, the row of its material with its own values) is built
   on the CPU when the instance is given: no stage builds it again per pixel or per hit.
 - A graphics option keeps a choice, and a preset a step above another, only where the image
@@ -224,6 +227,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   does not change gives the same every frame; there is no on-screen history of the indirect or
   bounce factor, and the scene changes are marked by `Scene_State.changes`
   ([GI](references/gi.md#temporal-and-denoising)).
+- Reflections stay deterministic, soft and visually readable from DDGI probes (no mirror-sharp
+  Screen-Space Reflections / SSR, which add screen-edge fade, specular noise and visual clutter);
+  explicit mirror surfaces use `plugins/portals`. Never propose or add SSR.
 - Another world, or the same one replaced by another scene, is announced with `scene_world` before
   its scene is given; without it, what the scene is given is only an edit.
 - No engine stage evaluates a Surface program except its own (`//! per surface program`): raster

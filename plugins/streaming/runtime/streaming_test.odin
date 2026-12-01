@@ -35,8 +35,9 @@ Streaming_World :: struct {
 Crossing_Test_Body :: struct {}
 
 // A source that comes near turns a section on, one at mid distance loads it
-// off, and one that goes away turns it off or drops it only once it is
-// scene.RESIDENT_KEEP times as far.
+// off, each from scene.RESIDENT_ADMIT times its distance on, and one that
+// goes away turns it off or drops it only once it is scene.RESIDENT_KEEP
+// times as far.
 @(test)
 a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     w:Streaming_World
@@ -62,19 +63,19 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
         return state
     }
     testing.expect_value(t,want(&w,100,&settings,&seen,&sources),scene.Section_State.Unloaded)
-    testing.expect_value(t,want(&w,50,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,25,&settings,&seen,&sources),scene.Section_State.Active)
-    testing.expect_value(t,want(&w,33,&settings,&seen,&sources),scene.Section_State.Active)
-    testing.expect_value(t,want(&w,40,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,62,&settings,&seen,&sources),scene.Section_State.Loaded)
-    testing.expect_value(t,want(&w,75,&settings,&seen,&sources),scene.Section_State.Unloaded)
+    testing.expect_value(t,want(&w,70,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,35,&settings,&seen,&sources),scene.Section_State.Active)
+    testing.expect_value(t,want(&w,38,&settings,&seen,&sources),scene.Section_State.Active)
+    testing.expect_value(t,want(&w,45,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,80,&settings,&seen,&sources),scene.Section_State.Loaded)
+    testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     // A section with a distance of its own loads at it, and turns on at the same share of it.
     testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     core.edit(&w.references,e).distance=100
     testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Loaded)
     testing.expect_value(t,want(&w,45,&settings,&seen,&sources),scene.Section_State.Active)
     core.edit(&w.references,e).distance=0
-    testing.expect_value(t,want(&w,75,&settings,&seen,&sources),scene.Section_State.Unloaded)
+    testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     // Once it looked, nothing is looked at again until a source or a section moves.
     streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
     clear(&w.requests.queue.items)
@@ -154,6 +155,8 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
     core.world_settle(world)
     far:Streaming_Far
     defer streaming_far_free(&far)
+    followed:Streaming_Far_Shown
+    defer streaming_far_shown_free(&followed)
     loads:scene.Section_Loads
     defer scene.section_loads_free(&loads)
     requests:scene.Section_Requests
@@ -162,16 +165,16 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
     defer delete(stays.queue.items)
     loading:scene.Section_Loading
     problems:core.Problems
-    frame :: proc(app:^host.App,world:core.World_Ref,w:^Far_World,requests:^scene.Section_Requests,loads:^scene.Section_Loads,loading:^scene.Section_Loading,far:^Streaming_Far,stays:^scene.Section_Stays,problems:^core.Problems) {
+    frame :: proc(app:^host.App,world:core.World_Ref,w:^Far_World,requests:^scene.Section_Requests,loads:^scene.Section_Loads,loading:^scene.Section_Loading,far:^Streaming_Far,shown:^Streaming_Far_Shown,stays:^scene.Section_Stays,problems:^core.Problems) {
         app.stats.frames+=1
         scene.scene_sections(world,app,&w.references,requests,{},core.read(&w.worlds),core.read(&w.ids),loads,loading,{},{},nil,stays,problems)
         core.world_settle(world)
-        streaming_far(world,app,core.read(&w.references),{},&w.transforms,core.read(&w.parents),core.read(&w.proxies),core.read(&w.renderers),far,stays)
+        streaming_far(world,app,core.read(&w.references),{},&w.transforms,core.read(&w.parents),core.read(&w.proxies),core.read(&w.renderers),far,shown,stays,problems)
         core.world_settle(world)
     }
     shown:=false
     for frame_at in 0..<64 {
-        frame(&app,world,w,&requests,&loads,&loading,&far,&stays,&problems)
+        frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
         reference,_:=core.get(&w.references,e)
         proxied:=core.count(&w.proxies)>0
         if proxied {testing.expect(t,host.assets_loaded(&assets,core.at(&w.renderers,0).mesh),"the proxy names its far mesh once it is loaded")}
@@ -187,16 +190,16 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
     // Asked on again and, once its jobs read it, off again in the frame it joins: it goes in the next,
     // once what joined hangs from it, and its far mesh shows all along.
     scene.section_request(&requests,e,.Active)
-    frame(&app,world,w,&requests,&loads,&loading,&far,&stays,&problems)
+    frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     if !testing.expect(t,loads.items[0].job!=nil && core.count(&w.proxies)==1,"it loads behind its far mesh") {return}
     jobs.wait(&app.jobs,jobs.OWNER,&loads.items[0].job.counter)
     scene.section_request(&requests,e,.Unloaded)
     alive:=core.world_entities(world).alive
-    frame(&app,world,w,&requests,&loads,&loading,&far,&stays,&problems)
+    frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     reference,_=core.get(&w.references,e)
     testing.expect(t,loads.items[0].job==nil && reference.loaded==ROOM,"it joined")
     testing.expect_value(t,core.count(&w.proxies),1)
-    frame(&app,world,w,&requests,&loads,&loading,&far,&stays,&problems)
+    frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     reference,_=core.get(&w.references,e)
     testing.expect(t,reference.loaded=={} && core.count(&w.proxies)==1,"it went, its far mesh in its place")
     testing.expect_value(t,core.world_entities(world).alive,alive)

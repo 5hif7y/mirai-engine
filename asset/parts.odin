@@ -51,7 +51,7 @@ object_put :: proc(s:^store.Store,original:[]u8) -> (address:store.Hash,error:Er
     a:Asset
     asset_open(&a,data,context.temp_allocator) or_return
     defer asset_close(&a)
-    if !blob_verify_hash(&a.blob) {return {},.Hash}
+    if raw_data(data)!=raw_data(original) && !blob_verify_hash(&a.blob) {return {},.Hash}
     count:=int(a.blob.header.chunk_count)
     if count>OBJECT_CHUNKS_MAX {return {},.Too_Large}
     types:Types
@@ -121,6 +121,14 @@ document_written_as :: proc(data:[]u8,codecs:Codecs,allocator:=context.allocator
     return document_repack(data,.Fast,codecs,allocator)
 }
 
+// object_put of the file doc is, without one written between. Made with Types of
+// Codecs.None, it is the object as it is; else it is written again so.
+object_put_document :: proc(s:^store.Store,doc:^Document) -> (address:store.Hash,error:Error) {
+    bytes:=document_bytes(doc,context.temp_allocator) or_return
+    defer mem.free_bytes(bytes,context.temp_allocator)
+    return object_put(s,bytes)
+}
+
 // object_put of the file at path.
 object_put_file :: proc(s:^store.Store,path:string) -> (address:store.Hash,error:Error) {
     data:=asset_file_read(path,context.temp_allocator) or_return
@@ -140,12 +148,8 @@ object_cuts :: proc(a:^Asset,types:^Types,index:int,entry:Chunk_Entry,stored:[]u
     }
     if entry.compression==.Stream {
         s:=stream_read(stored,int(entry.uncompressed_size)) or_return
-        at:=u64(s.first)
-        add(cuts,at) or_return
-        for piece in 0..<s.count {
-            at+=u64(u32_read(s.table[piece*4:]))
-            add(cuts,at) or_return
-        }
+        add(cuts,u64(s.first)) or_return
+        for piece in 0..<s.count {add(cuts,u64(s.first+stream_end(s,piece))) or_return}
     } else {
         table:=object_table_of(a,index)
         switch {
@@ -367,54 +371,41 @@ asset_range_alloc :: proc(a:^Asset,size,alignment:int,temporary:^[]u8) ->
     return bytes,.None
 }
 
-// The decoded range of a stream, reading only its directory and covering pieces.
+// The decoded range of a stream, reading only its header, the ends of the pieces that cover the
+// range and of the one before them, and those pieces.
 @(private)
 asset_stream_range :: proc(a:^Asset,index,start,end:int,alignment:int,temporary:^[]u8) ->
     (bytes:[]u8,error:Error) {
     entry:=blob_chunk(&a.blob,index)
     total:=int(entry.uncompressed_size)
     if start<0 || end<=start || end>total || entry.size<STREAM_HEAD {return nil,.Corrupt}
-    head:[STREAM_HEAD+PACK_MAX_PIECES*4]u8
-    if a.object!=nil && !a.object.here[index] {
-        if e:=store.group_read(&a.object.object,index,0,head[:STREAM_HEAD]);e!=.None {
-            return nil,object_error(e)
-        }
-    } else {
-        prefix:=asset_stored_range(a,index,0,STREAM_HEAD) or_return
-        copy(head[:STREAM_HEAD],prefix)
+    head_buffer:[]u8
+    defer mem.free_bytes(head_buffer,a.allocator)
+    head:=asset_stored_range(a,index,0,STREAM_HEAD,temporary=&head_buffer) or_return
+    format,count:=stream_head_read(head,total) or_return
+    payload_first:=STREAM_HEAD+count*4
+    if u64(payload_first)>entry.size {return nil,.Corrupt}
+    stored:=int(entry.size)-payload_first
+    if format==STORED {
+        if stored!=total {return nil,.Corrupt}
+        return asset_stored_range(a,index,payload_first+start,payload_first+end,alignment,temporary)
     }
-    count:=int(u32_read(&head[5]))
-    if count<1 || count>PACK_MAX_PIECES {return nil,.Corrupt}
-    first_byte:=STREAM_HEAD+count*4
-    if u64(first_byte)>entry.size {return nil,.Corrupt}
-    if a.object!=nil && !a.object.here[index] {
-        if e:=store.group_read(&a.object.object,index,STREAM_HEAD,head[STREAM_HEAD:first_byte]);
-            e!=.None {return nil,object_error(e)}
-    } else {
-        table:=asset_stored_range(a,index,STREAM_HEAD,first_byte) or_return
-        copy(head[STREAM_HEAD:first_byte],table)
-    }
-    stream:=stream_read(head[:first_byte],total,int(entry.size)) or_return
-    if stream.format==STORED {
-        return asset_stored_range(a,index,stream.first+start,stream.first+end,alignment,temporary)
-    }
-
     first,last:=start/PACK_PIECE,(end-1)/PACK_PIECE+1
-    offset:=stream.first
-    for piece in 0..<first {offset+=int(u32_read(stream.table[piece*4:]))}
-    limit:=offset
-    for piece in first..<last {limit+=int(u32_read(stream.table[piece*4:]))}
+    before:=1 if first>0 else 0
+    table_buffer:[]u8
+    defer mem.free_bytes(table_buffer,a.allocator)
+    table:=asset_stored_range(a,index,STREAM_HEAD+(first-before)*4,STREAM_HEAD+last*4,temporary=&table_buffer) or_return
+    run:=Stream_Run{format=format,total=total,first=first,last=last,ends=raw_data(table[before*4:])}
+    if before>0 {run.start=int(u32_read(raw_data(table)))}
+    run_end:=int(u32_read(raw_data(table[len(table)-4:])))
+    if run.start>run_end || run_end>stored {return nil,.Corrupt}
     payload_buffer:[]u8
     defer mem.free_bytes(payload_buffer,a.allocator)
-    payload:=asset_stored_range(a,index,offset,limit,temporary=&payload_buffer) or_return
+    payload:=asset_stored_range(a,index,payload_first+run.start,payload_first+run_end,temporary=&payload_buffer) or_return
     raw_start,raw_end:=first*PACK_PIECE,min(total,last*PACK_PIECE)
     decoded:=asset_range_alloc(a,raw_end-raw_start,alignment,temporary) or_return
     decoder:=asset_decoder(a) or_return
-    if first==0 && last==stream.count {
-        stream_chunk_pieces(decoder,stream,payload,decoded) or_return
-    } else {
-        stream_decode_pieces(&decoder.stream,stream,payload,decoded,total,first,last) or_return
-    }
+    stream_chunk_pieces(decoder,run,payload,decoded) or_return
     return decoded[start-raw_start:end-raw_start],.None
 }
 

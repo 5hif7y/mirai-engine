@@ -47,14 +47,17 @@ kai_launcher_publish :: proc(s:^Session,folder:string) {
         notify(s,message)
         return
     }
-    change,ddc,e:=ka.project_publish_folder(&s.store,t,folder,kai_types(s))
+    if message=kai_agent_start(s);message!="" {
+        notify(s,message)
+        return
+    }
+    change,revision,link,ddc,e:=ka.project_publish_folder(&s.store,t,folder,&s.kai.team.agent,kai_types(s))
     if e!=.None {
         notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))
         return
     }
-    kai_team_wrote(s)
+    if message,_=kai_publish_start(s,link,ka.BOOKMARK_DEFAULT,revision,change[:min(len(change),8)]);message!="" {notify(s,message)}
     if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
-    notify(s,fmt.tprintf("Published %s to %s",change[:min(len(change),8)],ka.BOOKMARK_DEFAULT))
     if missing:=ka.ddc_missing_text(ddc);missing!="" {notify(s,fmt.tprintf("Kai: %s",missing))}
 }
 

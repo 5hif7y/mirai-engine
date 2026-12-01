@@ -1,9 +1,11 @@
 package mirai_render
 
+import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:rhi"
 import "mirai:std/base"
 
@@ -13,6 +15,23 @@ embedded :: proc(t:^testing.T) -> (codes:[Shader_Id]rhi.Shader_Code,programs:[le
     _,problem:=embedded_shaders_decode(&codes,&programs,context.temp_allocator)
     testing.expect_value(t,problem,"")
     return
+}
+
+// A library built before the streams changed names the version of its shaders and the one read.
+@(test)
+embedded_shaders_of_another_stream_version_name_both :: proc(t:^testing.T) {
+    count:=len(Shader_Id)+len(PROGRAM_SHADERS)
+    packed:=make([]u8,4*(count+1)+16,context.temp_allocator)
+    endian.unchecked_put_u32le(packed,u32(count))
+    endian.unchecked_put_u32le(packed[4:],16)
+    packed[4*(count+1)]=asset.STREAM_VERSION-1
+    codes:[Shader_Id]rhi.Shader_Code
+    programs:[len(PROGRAM_SHADERS)]rhi.Shader_Code
+    bytes,problem:=packed_shaders_decode(packed,&codes,&programs,context.temp_allocator)
+    testing.expect(t,bytes==nil)
+    old:=fmt.tprintf("version %d ",asset.STREAM_VERSION-1)
+    read:=fmt.tprintf("version %d:",asset.STREAM_VERSION)
+    testing.expectf(t,strings.contains(problem,old) && strings.contains(problem,read) && strings.contains(problem,"stale"),"%s",problem)
 }
 
 @(test)

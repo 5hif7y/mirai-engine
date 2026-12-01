@@ -58,6 +58,7 @@ Import_Status_Result :: struct {
     scene:string `mirai:"label=The scene a map became; empty for another source"`,
     message:string,
     warnings:[]string `mirai:"label=What the last import that ended warned of: what it left out or assumed, and how to change it"`,
+    documents:string `mirai:"label=One line: how many files of documents the last import wrote again, which it left because they changed and how many for another reason, and how to write over them"`,
     seconds:f64 `mirai:"label=From the request until the editor took what it wrote"`,
     unzoned:f64 `mirai:"label=Of seconds, those no zone covers on the thread that imports and the editor's; with profile"`,
     publishing:bool `mirai:"label=The programs the last import wrote are being published; with profile, programs.publish is a zone once they are"`,
@@ -84,14 +85,17 @@ Graphics_Status :: struct {
     vsync:bool,
     frame_generation:bool `mirai:"label=Asked for: only a technique that offers it (FSR 3.1) generates frames"`,
     generated:bool `mirai:"label=The last frame drew an image shown before its own"`,
-    resolution:u32 `mirai:"label=The lines the views of the window aim for, never above one pixel per point; 0, Native: those they span"`,
+    resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Native: those they span"`,
     antialiasing:[24]u8 `mirai:"text,label=The technique of the setting: off or taa or one a plugin offers"`,
+    rendered:[2]u32 `mirai:"label=Device pixels the views of the window draw the scene at now, width and height"`,
+    shown:[2]u32 `mirai:"label=Device pixels the views of the window span together, the size their image is shown at"`,
+    scaler:[24]u8 `mirai:"text,label=What takes the image from rendered to shown: TAA or the label of a technique a plugin offers; empty with antialiasing off, which stretches it"`,
     options:[GRAPHICS_ROWS_CAPACITY]Api_Graphics_Option `mirai:"trim,label=Every option of the popup with its choices"`,
     fps,gpu_ms:f32,
 }
 
 Api_Graphics_Option :: struct {
-    name:[16]u8 `mirai:"text,label=The option as the graphics popup names it"`,
+    name:[32]u8 `mirai:"text,label=The option as the graphics popup names it"`,
     choice:[32]u8 `mirai:"text,label=Its choice now; empty when its values are none of the choices"`,
     choices:[8][32]u8 `mirai:"text,trim,label=The choices of the option"`,
 }
@@ -113,7 +117,7 @@ tools_api_register :: proc(s:^Session,st:^Api_State) {
     import_default:=Import_Params{seconds=API_IMPORT_SECONDS}
     api_register(s,st,{name="asset.import",flags={.Core},summary="Imports a source file from anywhere on disk into the asset folder as the Import button of the content browser does: a model, an image, a sound, a font, prompts or a source a plugin imports. Answers when it ends, with whether it wrote its assets, what it said and what it wrote; importing it again updates those assets.",params=type_info_of(Import_Params),result=type_info_of(Import_Status_Result),defaults=&import_default,run=api_asset_import})
     api_register(s,st,{name="asset.import_status",summary="Whether an import runs, and of the last one that ended: whether it wrote its assets, what it said and what it wrote.",result=type_info_of(Import_Status_Result),flags={.Read_Only},run=api_asset_import_status})
-    api_register(s,st,{name="graphics.status",summary="The graphics settings the renderer runs with (those of the game that plays while one does), the pacing of the frames and the cost of the last ones.",result=type_info_of(Graphics_Status),flags={.Read_Only},run=api_graphics_status})
+    api_register(s,st,{name="graphics.status",summary="The graphics settings the renderer runs with (those of the game that plays while one does), the size the views of the window draw at and are shown at, the pacing of the frames and the cost of the last ones.",result=type_info_of(Graphics_Status),flags={.Read_Only},run=api_graphics_status})
 }
 
 // A source is absolute or relative to the project, not to where the editor runs.
@@ -199,7 +203,7 @@ api_import_status_answer :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Import_Status_Result)
     r^={
         importing=status.importing,ok=status.ok,path=base.text_get(status.path[:]),scene=base.text_get(status.scene[:]),message=base.text_get(status.message[:]),
-        warnings=s.importer.warnings[:],seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
+        warnings=s.importer.warnings[:],documents=s.importer.documents,seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
         assets=make([]Import_Status_Asset,len(s.importer.written),call.allocator),zones=make([]Import_Status_Zone,len(s.importer.zones),call.allocator),
     }
     for written,i in s.importer.written {r.assets[i]={written.path,written.id,api_asset_kind_name(s,written.kind),written.kept}}
@@ -214,6 +218,9 @@ api_graphics_fill :: proc(s:^Session,result:^Graphics_Status,g:^erender.Graphics
     result.frame_generation=g.frame_generation
     technique:=g.antialiasing
     base.text_set(result.antialiasing[:],base.text_get(technique[:]))
+    views:=erender.graphics_views(g^,s.app.renderer)
+    result.rendered,result.shown=views.rendered,views.shown
+    base.text_set(result.scaler[:],views.scaler)
     rows:=graphics_rows_of(s,erender.antialiasing_offered(s.app.renderer))
     for &each,at in rows[:min(len(rows),len(result.options))] {
         option:=&result.options[at]

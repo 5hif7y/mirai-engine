@@ -73,8 +73,9 @@ OS-released locks live in `<main>/.mirai/cache/locks/` (`<lock>.owner` shown by 
   outranks integrated; mismatched non-`MIRAI_GPU` sessions close with reason. Editors inherit
   turns via `--gpu-turn` (`lock_hand_over`) and auto-close after `api.SESSION_IDLE`. User windowed
   `edit`/`play` never waits. Measurements take GPU turns *before* `measure.lock` (`measure_try`
-  marks own turn idle) so deadlocks cannot occur and `bench compare` runs both editors together;
-  a turn of a measurement that already holds one does not queue.
+  marks own turn idle) so deadlocks cannot occur; `bench compare` takes the turns of both editors
+  in one admission (`gpu_acquire` with two charges), holding none while it waits. A turn of a
+  measurement that already holds one does not queue.
 - `bin/mirai` self-refresh serializes via `bin/.refresh.lock`.
 
 ### Implicit Vulkan layers

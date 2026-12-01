@@ -4,12 +4,13 @@ import "core:testing"
 import "mirai:std/compressor/data"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/jobs"
 
 // Every profile a write may compress with, as every codecs allow, makes a stream of the format
 // they say that decodes to what was written; with None, the bytes as they are.
 @(test)
 a_stream_is_of_the_format_its_write_says_and_decodes_to_what_was_written :: proc(t:^testing.T) {
-    raw:=make([]u8,PACK_PIECE+3000,context.temp_allocator)
+    raw:=make([]u8,3*PACK_PIECE+3000,context.temp_allocator)
     state:=u64(3)
     for &b,i in raw {b=u8(i/9) if i%5!=0 else u8(test_random(&state))}
     encoder:Stream_Encoder
@@ -25,6 +26,9 @@ a_stream_is_of_the_format_its_write_says_and_decodes_to_what_was_written :: proc
             if !testing.expectf(t,error==.None,"%v %v: %v",codecs,profile,error) {continue}
             testing.expectf(t,pack_matches(packed[:size],profile,codecs),"%v %v",codecs,profile)
             testing.expect(t,(codecs==.None)==(stream_format(profile,codecs)==STORED))
+            s,read:=stream_read(packed[:size],len(raw))
+            testing.expect_value(t,read,Error.None)
+            testing.expect_value(t,s.count,1 if codecs==.None else 4)
             out:=make([]u8,len(raw),context.temp_allocator)
             testing.expect_value(t,unpack(&decoder,packed[:size],out),Error.None)
             testing.expectf(t,string(out)==string(raw),"%v %v decodes to what was written",codecs,profile)
@@ -33,11 +37,11 @@ a_stream_is_of_the_format_its_write_says_and_decodes_to_what_was_written :: proc
     free_all(context.temp_allocator)
 }
 
-// A stream cut, or whose header and table of pieces are changed, is refused or decodes without
+// A stream cut, or whose header and table of ends are changed, is refused or decodes without
 // reaching outside its bytes; one of a format nothing decodes says so.
 @(test)
 a_stream_that_lies_about_its_pieces_is_refused :: proc(t:^testing.T) {
-    raw:=make([]u8,PACK_PIECE+50,context.temp_allocator)
+    raw:=make([]u8,2*PACK_PIECE+50,context.temp_allocator)
     for &b,i in raw {b=u8(i/7)}
     encoder:Stream_Encoder
     testing.expect_value(t,stream_encoder_init(&encoder),Error.None)
@@ -55,28 +59,172 @@ a_stream_that_lies_about_its_pieces_is_refused :: proc(t:^testing.T) {
         testing.expectf(t,unpack(&decoder,stream[:cut],out)!=.None,"cut at %d",cut)
     }
     envelope,envelope_error:=stream_read(stream,len(raw))
-    if !testing.expect_value(t,envelope_error,Error.None) {return}
-    first_piece:=envelope.first+int(u32_read(envelope.table))
+    if !testing.expect_value(t,envelope_error,Error.None) || !testing.expect_value(t,envelope.count,3) {return}
+    first_piece:=envelope.first+stream_end(envelope,0)
     prefix,prefix_error:=stream_read(stream[:first_piece],len(raw),size)
     if !testing.expect_value(t,prefix_error,Error.None) {return}
-    testing.expect_value(t,stream_decode_pieces(&decoder,prefix,
-        stream[prefix.first:first_piece],out[:PACK_PIECE],len(raw),0,1),Error.None)
-    testing.expect_value(t,stream_decode_pieces(&decoder,prefix,
-        stream[prefix.first:first_piece-1],out[:PACK_PIECE],len(raw),0,1),Error.Truncated)
+    testing.expect_value(t,stream_decode_pieces(&decoder,stream_run(prefix,0,1),
+        stream[prefix.first:first_piece],out[:PACK_PIECE]),Error.None)
+    testing.expect_value(t,stream_decode_pieces(&decoder,stream_run(prefix,0,1),
+        stream[prefix.first:first_piece-1],out[:PACK_PIECE]),Error.Truncated)
+    testing.expect_value(t,stream_decode_pieces(&decoder,stream_run(prefix,0,1),
+        stream[prefix.first:first_piece],out[:PACK_PIECE-1]),Error.Invalid)
     _,wrong_size:=stream_read(stream[:first_piece],len(raw),size+1)
     testing.expect_value(t,wrong_size,Error.Corrupt)
+    // Ends that go back are refused by a read of the table and by a decode of the pieces alone.
+    backwards:=make([]u8,size,context.temp_allocator)
+    copy(backwards,stream)
+    u32_write(&backwards[STREAM_HEAD],u32(stream_end(envelope,1)))
+    u32_write(&backwards[STREAM_HEAD+4],u32(stream_end(envelope,0)))
+    _,backwards_error:=stream_read(backwards,len(raw))
+    testing.expect_value(t,backwards_error,Error.Corrupt)
+    run:=stream_run(envelope,1,2)
+    run.ends=raw_data(backwards[STREAM_HEAD+4:])
+    run.start=stream_end(envelope,1)
+    testing.expect_value(t,stream_decode_pieces(&decoder,run,stream[envelope.first+run.start:],
+        out[:PACK_PIECE]),Error.Corrupt)
     unknown:=make([]u8,size,context.temp_allocator)
     copy(unknown,stream)
     u32_write(&unknown[1],u32('?'))
     testing.expect_value(t,unpack(&decoder,unknown,out),Error.Codec_Missing)
+    old:=make([]u8,size,context.temp_allocator)
+    copy(old,stream)
+    old[0]=STREAM_VERSION-1
+    testing.expect_value(t,unpack(&decoder,old,out),Error.Corrupt)
     state:=u64(9)
     for _ in 0..<4000 {
         mutated:=make([]u8,size,context.temp_allocator)
         copy(mutated,stream)
-        for _ in 0..<3 {mutated[test_random(&state)%u64(STREAM_HEAD+16)]=u8(test_random(&state))}
+        for _ in 0..<3 {mutated[test_random(&state)%u64(envelope.first+16)]=u8(test_random(&state))}
         unpack(&decoder,mutated,out)
     }
     free_all(context.temp_allocator)
+}
+
+// A document of one bulk column of size bytes, compressed with profile, open in a, and the chunk
+// of the column.
+@(private="file")
+range_asset :: proc(t:^testing.T,a:^Asset,raw:[]u8,profile:data.Profile) -> (chunk:int,ok:bool) {
+    types:Types
+    types_init(&types,context.temp_allocator)
+    types.codecs=.Compressed
+    doc:Document
+    document_init(&doc,fourcc("TEST"),{1,2},context.temp_allocator)
+    _,put:=document_put(&doc,&types,"values",raw,{.Bulk})
+    if !testing.expect_value(t,put,Error.None) {return}
+    bytes,error:=document_bytes(&doc,context.temp_allocator,profile)
+    if !testing.expect_value(t,error,Error.None) {return}
+    if !testing.expect_value(t,asset_open(a,bytes,context.temp_allocator),Error.None) {return}
+    table,_:=asset_table(a,"values")
+    chunk=table.columns[0].chunk
+    return chunk,testing.expect_value(t,blob_chunk(&a.blob,chunk).compression,Compression.Stream)
+}
+
+// A range of a stream decodes only the pieces of PACK_PIECE bytes that cover it: the others may
+// hold anything, and a covering piece that changes fails it.
+@(test)
+a_range_of_a_stream_decodes_only_its_covering_pieces :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    raw:=make([]u8,16*PACK_PIECE+777,context.temp_allocator)
+    state:=u64(5)
+    for &b,i in raw {b=u8(test_random(&state)) if i%7==0 else u8(i>>6)}
+    a:Asset
+    chunk,ok:=range_asset(t,&a,raw,.Balanced)
+    if !ok {return}
+    defer asset_close(&a)
+    entry:=blob_chunk(&a.blob,chunk)
+    stored:=blob_stored(&a.blob,entry)
+    s,read:=stream_read(stored,len(raw))
+    if !testing.expect_value(t,read,Error.None) || !testing.expect_value(t,s.count,17) {return}
+    Case :: struct {start,end:int}
+    cases:=[?]Case{
+        {0,1},
+        {5*PACK_PIECE+10,5*PACK_PIECE+20},
+        {5*PACK_PIECE-3,5*PACK_PIECE+3},
+        {7*PACK_PIECE,9*PACK_PIECE},
+        {16*PACK_PIECE+1,len(raw)},
+        {0,len(raw)},
+    }
+    for c in cases {
+        got,error:=asset_stream_range(&a,chunk,c.start,c.end,1,nil)
+        if testing.expectf(t,error==.None,"%v: %v",c,error) {
+            testing.expectf(t,string(got)==string(raw[c.start:c.end]),"%v decodes to its bytes",c)
+        }
+    }
+    original:=make([]u8,len(stored),context.temp_allocator)
+    copy(original,stored)
+    // Every piece but 5 holds nothing it was written with.
+    for piece in 0..<s.count {
+        if piece==5 {continue}
+        for &b in stored[s.first+(stream_end(s,piece-1) if piece>0 else 0):s.first+stream_end(s,piece)] {b=0xa5}
+    }
+    for c in ([?]Case{{5*PACK_PIECE,5*PACK_PIECE+1},{5*PACK_PIECE+100,6*PACK_PIECE}}) {
+        got,error:=asset_stream_range(&a,chunk,c.start,c.end,1,nil)
+        testing.expectf(t,error==.None && string(got)==string(raw[c.start:c.end]),"%v: %v",c,error)
+    }
+    _,beyond:=asset_stream_range(&a,chunk,5*PACK_PIECE,6*PACK_PIECE+1,1,nil)
+    testing.expect(t,beyond!=.None)
+    copy(stored,original)
+    for &b in stored[s.first+stream_end(s,4):s.first+stream_end(s,5)] {b=0}
+    _,changed:=asset_stream_range(&a,chunk,5*PACK_PIECE+10,5*PACK_PIECE+20,1,nil)
+    testing.expect_value(t,changed,Error.Corrupt)
+    // Ends beyond the stored bytes, or that go back, fail the range, whatever the rest says.
+    copy(stored,original)
+    u32_write(&stored[STREAM_HEAD+5*4],u32(len(stored)))
+    _,past:=asset_stream_range(&a,chunk,5*PACK_PIECE,5*PACK_PIECE+1,1,nil)
+    testing.expect_value(t,past,Error.Corrupt)
+    copy(stored,original)
+    u32_write(&stored[STREAM_HEAD+4*4],u32(stream_end(s,5)+1))
+    _,back:=asset_stream_range(&a,chunk,5*PACK_PIECE,5*PACK_PIECE+1,1,nil)
+    testing.expect_value(t,back,Error.Corrupt)
+    // Changed headers and tables never read outside the stream.
+    for _ in 0..<2000 {
+        copy(stored,original)
+        for _ in 0..<2 {stored[test_random(&state)%u64(s.first)]=u8(test_random(&state))}
+        start:=int(test_random(&state)%u64(len(raw)))
+        asset_stream_range(&a,chunk,start,min(len(raw),start+1+int(test_random(&state)%u64(3*PACK_PIECE))),1,nil)
+    }
+}
+
+// The pieces of a large stream compress and decode at once on the workers of a job system, to
+// the bytes of one thread, and a range of many pieces decodes on them too.
+@(test)
+the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    raw:=make([]u8,40*PACK_PIECE+12345,context.temp_allocator)
+    state:=u64(11)
+    for &b,i in raw {b=u8(test_random(&state)>>60) if i%3==0 else u8(i>>10)}
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=4})) {return}
+    defer jobs.system_destroy(&js)
+    encoder:Stream_Encoder
+    testing.expect_value(t,stream_encoder_init(&encoder),Error.None)
+    defer stream_encoder_destroy(&encoder)
+    for profile in data.Profile {
+        alone:=make([]u8,pack_bound(len(raw)),context.temp_allocator)
+        apart:=make([]u8,pack_bound(len(raw)),context.temp_allocator)
+        na,ea:=pack(&encoder,profile,.Compressed,raw,alone)
+        nb,eb:=pack(&encoder,profile,.Compressed,raw,apart,{&js,jobs.OWNER,nil})
+        testing.expectf(t,ea==.None && eb==.None && na==nb && string(alone[:na])==string(apart[:nb]),"%v",profile)
+    }
+    pieces:Piece_Decoders
+    testing.expect_value(t,piece_decoders_init(&pieces,&js),Error.None)
+    defer piece_decoders_destroy(&pieces)
+    decoder:Decoder
+    testing.expect_value(t,decoder_init(&decoder),Error.None)
+    defer decoder_destroy(&decoder)
+    decoder.pieces,decoder.worker=&pieces,jobs.OWNER
+    a:Asset
+    chunk,ok:=range_asset(t,&a,raw,.Balanced)
+    if !ok {return}
+    defer asset_close(&a)
+    a.decoder=&decoder
+    whole:=make([]u8,len(raw),context.temp_allocator)
+    testing.expect_value(t,blob_read(&a.blob,blob_chunk(&a.blob,chunk),whole,&decoder),Error.None)
+    testing.expect(t,string(whole)==string(raw))
+    got,error:=asset_stream_range(&a,chunk,3*PACK_PIECE+9,31*PACK_PIECE+5,1,nil)
+    testing.expect(t,error==.None && string(got)==string(raw[3*PACK_PIECE+9:31*PACK_PIECE+5]))
+    a.decoder=nil
 }
 
 // A document compresses with the codecs of the Types it was made with.

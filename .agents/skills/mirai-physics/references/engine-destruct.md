@@ -49,7 +49,10 @@ simulation starts. A breakable is a body that can break: its pieces replace the 
   collision of the `Collider` re-filters all pieces without rebuilding. The breakable is the
   reference: nothing keeps a copy of what it was made from.
 - With `.fracture`, geometry, anchors and clusters come from the source (its hull points scale with
-  the entity) and the `Mesh_Renderer` still gives materials and intact exterior mesh. A source with
+  the entity) and the `Mesh_Renderer` still gives materials and intact exterior mesh. The meshes
+  generated for the pieces come with the material the entity shows in each slot
+  (`render.slot_material` over its `Mesh_Renderer` and `Material_Slots`, `slots_of`), so their
+  group entities carry no material of their own. A source with
   a `source_mesh` different from the `Mesh_Renderer` is rejected.
 - Voronoi is computed as a transaction in a job, with a key of mesh, shape, pieces, seed, pattern,
   scale, interior slot and source; while it is pending, `waiting` is active.

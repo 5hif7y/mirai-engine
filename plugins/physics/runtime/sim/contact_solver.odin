@@ -3,6 +3,13 @@ package mirai_physics
 import "base:intrinsics"
 import cmath "core:math"
 import "core:simd"
+import "core:sync"
+
+// Rigid speculative lift for contacts involving a body clipped by CCD in the previous step: lifts
+// shallow contact points slightly above zero separation so the first substep solves them rigidly
+// instead of softly sinking, while leaving deeper overlaps soft.
+@(private) TOI_RIGID_SEPARATION :: 0.01*LINEAR_SLOP
+@(private) TOI_RIGID_SEPARATION_LIMIT :: -2*LINEAR_SLOP
 
 // Contact constraints are solved four at a time: the manifolds of one graph color share no body they move,
 // so each lane of a block holds one of them. The manifolds that found no color share bodies and run in order,
@@ -41,7 +48,7 @@ import "core:simd"
 
 @(private) Point_Wide :: struct($N:int) {
     ra,rb:[3]#simd[N]f32,
-    base_separation,relative_velocity,normal_impulse,total_impulse,normal_mass,lever_arm:#simd[N]f32,
+    base_separation,relative_velocity,normal_impulse,total_impulse,restitution_impulse,normal_mass,lever_arm:#simd[N]f32,
 }
 
 // A lane without a manifold has no bodies and zero data, which solves to zero impulses.
@@ -250,6 +257,7 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
         lane_set(&c.bias_rate,lane,softness.mass_scale*softness.bias_rate)
         lane_set(&c.mass_scale,lane,softness.mass_scale)
         lane_set(&c.impulse_scale,lane,softness.impulse_scale)
+        had_toi:=body_had_toi(body_a.flags) || body_had_toi(body_b.flags)
         center_a,center_b:Vec3
         total_weight:f32
         for i in 0..<int(manifold.count) {
@@ -262,10 +270,12 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
             center_a+=weight*ra
             center_b+=weight*rb
             total_weight+=weight
+            sep:=point.separation
+            if had_toi && sep>TOI_RIGID_SEPARATION_LIMIT {sep=max(sep,TOI_RIGID_SEPARATION)}
             wide:=&c.points[i]
             lane_set3(&wide.ra,lane,ra)
             lane_set3(&wide.rb,lane,rb)
-            lane_set(&wide.base_separation,lane,point.separation-dot(rb-ra,normal))
+            lane_set(&wide.base_separation,lane,sep-dot(rb-ra,normal))
             lane_set(&wide.relative_velocity,lane,dot(normal,body_b.v+cross(body_b.w,rb)-body_a.v-cross(body_a.w,ra)))
             lane_set(&wide.normal_impulse,lane,state.normal_impulses[i])
             lane_set(&wide.normal_mass,lane,k>0?1/k:0)
@@ -416,31 +426,52 @@ contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Blo
     bodies_scatter(st.bodies,c.write_b,&b)
 }
 
-// Bounce: points that approached faster than the threshold and carried load leave with the restitution speed.
+// Bounce: points that approached faster than the threshold and carried compression impulse leave with the
+// restitution speed, capped by restitution * compression_impulse so multi-iteration restitution in elastic
+// stacks or chains cannot inject energy.
 @(private)
 contact_block_restitution :: #force_inline proc "contextless" (st:^Step,c:^Contact_Block($N),restitution_threshold:f32) #no_bounds_check {
     if !c.bounce {return}
     rest:=SOLVER_BODY_REST
+    inv_h:#simd[N]f32=st.inv_h
     threshold:#simd[N]f32=-restitution_threshold
     zero:#simd[N]f32=0
-    a:=bodies_gather(st.bodies,c.a,&rest,false)
-    b:=bodies_gather(st.bodies,c.b,&rest,false)
-    when N==1 {contact_turn_in(c,&a,&b,false)}
+    a:=bodies_gather(st.bodies,c.a,&rest,true)
+    b:=bodies_gather(st.bodies,c.b,&rest,true)
+    when N==1 {contact_turn_in(c,&a,&b,true)}
     n:=c.normal
-    bouncy:=simd.lanes_ne(c.restitution,zero)
+    na:=rotate_inverse4(a.dq,n)
+    nb:=rotate_inverse4(b.dq,n)
+    travel:=dot4(b.dp-a.dp,n)
+    approach:=dot4(b.v-a.v,n)
+    bouncy:=simd.lanes_gt(c.restitution,zero)
     for &point in c.points[:c.count] {
-        rna,rnb:=cross4(point.ra,n),cross4(point.rb,n)
-        vn:=dot4(b.v-a.v,n)+dot4(b.w,rnb)-dot4(a.w,rna)
-        applies:=simd.bit_and(bouncy,simd.bit_and(simd.lanes_le(point.relative_velocity,threshold),simd.lanes_ne(point.total_impulse,zero)))
+        ra,rb:=point.ra,point.rb
+        s:=travel+dot4(rb,nb)-dot4(ra,na)+point.base_separation
+        compression:=point.total_impulse-point.restitution_impulse
+        armed:=simd.bit_and(bouncy,simd.bit_and(simd.lanes_le(point.relative_velocity,threshold),simd.lanes_gt(compression,zero)))
+        spec_bias:=simd.max(zero,s*inv_h)
+        velocity_bias:=simd.select(armed,c.restitution*point.relative_velocity,spec_bias)
+        rna,rnb:=cross4(ra,n),cross4(rb,n)
+        vn:=approach+dot4(b.w,rnb)-dot4(a.w,rna)
+        normal_mass:=simd.select(bouncy,point.normal_mass,zero)
         old:=point.normal_impulse
-        new:=simd.min(simd.max(old-point.normal_mass*(vn+c.restitution*point.relative_velocity),zero),c.push_cap)
-        impulse:=simd.select(applies,new-old,zero)
-        point.normal_impulse=simd.select(applies,new,old)
+        new:=simd.min(simd.max(old-normal_mass*(vn+velocity_bias),zero),c.push_cap)
+        impulse:=simd.select(bouncy,new-old,zero)
+        approach_impulse:=simd.min(simd.max(-normal_mass*vn,zero),simd.max(impulse,zero))
+        allowance:=c.restitution*(compression+approach_impulse)-point.restitution_impulse
+        max_impulse:=approach_impulse+simd.max(allowance,zero)
+        impulse=simd.select(armed,simd.min(impulse,max_impulse),impulse)
+        point.normal_impulse=old+impulse
+        point.restitution_impulse=simd.max(point.restitution_impulse+(impulse-approach_impulse),zero)
         point.total_impulse+=impulse
-        a.v-=(c.inv_mass_a*impulse)*n
+        da:=c.inv_mass_a*impulse
+        db:=c.inv_mass_b*impulse
+        a.v-=da*n
         a.w-=sym_mul4(c.inv_inertia_a,impulse*rna)
-        b.v+=(c.inv_mass_b*impulse)*n
+        b.v+=db*n
         b.w+=sym_mul4(c.inv_inertia_b,impulse*rnb)
+        approach+=da+db
     }
     when N==1 {contact_turn_out(c,&a,&b)}
     bodies_scatter(st.bodies,c.write_a,&a)
@@ -465,7 +496,7 @@ contact_block_store :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref)
         manifold:=ref.manifold==0?&w.manifolds[ref.contact]:&w.extra_manifolds[contact.extra][ref.manifold-1]
         state:=ref.manifold==0?&contact.manifold:&w.blocks[contact.extra].manifolds[ref.manifold-1]
         for i in 0..<int(manifold.count) {
-            state.normal_impulses[i]=lane_get(&c.points[i].normal_impulse,lane)
+            state.normal_impulses[i]=max(lane_get(&c.points[i].normal_impulse,lane)-lane_get(&c.points[i].restitution_impulse,lane),0)
             manifold.points[i].impulse=lane_get(&c.points[i].total_impulse,lane)
             manifold.points[i].approach=-lane_get(&c.points[i].relative_velocity,lane)
         }
@@ -478,13 +509,25 @@ contact_block_store :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref)
 @(private)
 contacts_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
-    for index in first..<last {contact_block_prepare(w,&w.step.wide[index],w.step.refs[index*WIDE:][:WIDE])}
+    has_restitution:=false
+    for index in first..<last {
+        block:=&w.step.wide[index]
+        contact_block_prepare(w,block,w.step.refs[index*WIDE:][:WIDE])
+        if block.bounce {has_restitution=true}
+    }
+    if has_restitution {sync.atomic_store(&w.step.any_restitution,1)}
 }
 
 @(private)
 contacts_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
-    for index in first..<last {contact_block_prepare(w,&w.step.singles[index],w.step.ref_scratch[index:][:1])}
+    has_restitution:=false
+    for index in first..<last {
+        block:=&w.step.singles[index]
+        contact_block_prepare(w,block,w.step.ref_scratch[index:][:1])
+        if block.bounce {has_restitution=true}
+    }
+    if has_restitution {sync.atomic_store(&w.step.any_restitution,1)}
 }
 
 // One pass over the blocks of a color, from step.stage_offset.

@@ -123,7 +123,7 @@ a_decal_changes_only_what_it_writes_of_the_surface_under_it :: proc(t: ^testing.
 	under, beside := Vec3{0.1, 0, 0.1}, Vec3{1.2, 0, 0}
 	scene_given(r, {ground}, nil, {}, {})
 	bare := decal_seen(t, &f, DECAL_ABOVE, under)
-	testing.expect(t, r.targets.decal_color == 0 && len(r.scene.decals) == 0, "without a decal the view has no decal targets")
+	testing.expect(t, len(r.scene.decals) == 0 && decal_memory(r) == 0, "without a decal the view holds no memory for decals")
 
 	for decal, i in ([4]Material_Handle{2, 3, 4, 5}) {
 		top := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = decal, tint = 1}
@@ -131,7 +131,7 @@ a_decal_changes_only_what_it_writes_of_the_surface_under_it :: proc(t: ^testing.
 		seen := decal_seen(t, &f, DECAL_ABOVE, under)
 		outside := decal_seen(t, &f, DECAL_ABOVE, beside)
 		testing.expectf(t, outside == bare, "decal %d: beside it the surface is as it was: %v, %v", i, outside, bare)
-		testing.expect(t, len(r.scene.decals) == 1 && r.targets.decal_color != 0 && r.targets.decal_emission == 0, "a decal that emits nothing takes no emission target")
+		testing.expect(t, len(r.scene.decals) == 1 && r.targets.decal_color != 0 && decal_memory(r) == 0, "the decal targets take ranges of the heap of the transient targets, no memory of their own")
 		switch i {
 		case 0:
 			testing.expectf(t, seen.albedo.rgb == {255, 0, 0} && seen.normal == bare.normal, "a color decal changes the color alone: %v", seen)
@@ -157,9 +157,9 @@ a_decal_changes_only_what_it_writes_of_the_surface_under_it :: proc(t: ^testing.
 	}
 	testing.expect_value(t, len(r.scene.decals), 2)
 	batch_remove(r, batch)
-	// The decals go: so do the targets, and the surface is as it was.
+	// The decals go, and the surface is as it was.
 	testing.expect(t, scene_given(r, {ground}, nil, {}, {}), r.error)
-	testing.expect(t, decal_seen(t, &f, DECAL_ABOVE, under) == bare && r.targets.decal_color == 0 && len(r.scene.decals) == 0)
+	testing.expect(t, decal_seen(t, &f, DECAL_ABOVE, under) == bare && decal_memory(r) == 0 && len(r.scene.decals) == 0)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -241,7 +241,9 @@ decal_layers_compose_in_their_order_from_every_side :: proc(t: ^testing.T) {
 }
 
 // A scene that has had decals and has none again draws the same image, byte
-// for byte, as before it had them, with no decal target and no decal pass.
+// for byte, as before it had them, with no decal pass: the decal targets
+// share the memory of the other transient targets, which each stage writes
+// before it reads.
 @(test)
 a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testing.T) {
 	f: Fixture
@@ -267,13 +269,20 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	}
 	testing.expect(t, scene_given(r, {ground}, nil, sun, {}), r.error)
 	before, drawn := image(t, &f)
-	testing.expect(t, !drawn && r.targets.decal_color == 0 && r.targets.decal_emission == 0, "no decal pass, no decal target")
+	testing.expect(t, !drawn && decal_memory(r) == 0, "no decal pass, no memory for decals")
 	decal := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({0.3, 0, 0}, {1, 1, 1}), material = 2, tint = 1}
 	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
 	with, drawn_with := image(t, &f)
-	testing.expect(t, drawn_with && r.targets.decal_emission != 0 && !slice.equal(with, before), "a decal that emits has its pass and the emission target")
+	testing.expect(t, drawn_with && r.targets.decal_emission != 0 && decal_memory(r) == 0 && !slice.equal(with, before), "a decal that emits has its pass and the emission target, in the heap")
 	testing.expect(t, scene_given(r, {ground}, nil, sun, {}), r.error)
 	after, drawn_after := image(t, &f)
-	testing.expect(t, !drawn_after && r.targets.decal_color == 0 && r.targets.decal_emission == 0 && slice.equal(after, before), "without decals again: the image of before, byte for byte")
+	testing.expect(t, !drawn_after && decal_memory(r) == 0 && slice.equal(after, before), "without decals again: the image of before, byte for byte")
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The memory the decal targets of the view hold of their own.
+@(private = "file")
+decal_memory :: proc(r: ^Renderer) -> (bytes: u64) {
+	for texture in ([]rhi.Texture{r.targets.decal_color, r.targets.decal_normal, r.targets.decal_surface, r.targets.decal_emission}) {bytes += rhi.texture_bytes(r.device, texture)}
+	return
 }

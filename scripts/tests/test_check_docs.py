@@ -26,6 +26,58 @@ class LineWidthTest(unittest.TestCase):
         self.assertTrue(errors[0].startswith("a.md:1:"))
 
 
+class RewrapTest(unittest.TestCase):
+    words = " ".join(f"w{n}" for n in range(60))
+
+    def test_a_long_item_or_paragraph_is_filled_again_from_its_long_line_keeping_its_indents(self):
+        text = "\n".join(
+            [
+                "intro line that stays",
+                "  - " + self.words + " `a code span` end",
+                "    short tail",
+                "",
+                "kept short line",
+                "1. " + self.words,
+            ]
+        )
+        fixed = checker.rewrap(text)
+        lines = fixed.split("\n")
+        self.assertEqual(lines[0], "intro line that stays")
+        self.assertTrue(lines[1].startswith("  - w0 "))
+        item = lines[1 : lines.index("")]
+        self.assertTrue(all(line.startswith("    ") for line in item[1:]))
+        self.assertTrue(all(len(line) <= checker.LINE_WIDTH for line in lines))
+        self.assertIn("`a code span`", fixed)
+        self.assertTrue(fixed.split("\n")[-1].startswith("   "))
+        self.assertEqual(" ".join(fixed.split()), " ".join(text.split()))
+        self.assertEqual(checker.rewrap(fixed), fixed)
+        self.assertEqual(checker.width_errors("a.md", fixed), [])
+
+    def test_code_tables_headings_front_matter_lone_tokens_and_definitions_stay(self):
+        long = "x " * 60
+        text = "\n".join(
+            [
+                "---",
+                "description: " + long,
+                "---",
+                "# " + long,
+                "| " + long + " |",
+                "```",
+                long,
+                "```",
+                "https://example.com/" + "a" * 120,
+                "[ref]: https://example.com/a " + '"' + long + '"',
+                "",
+            ]
+        )
+        self.assertEqual(checker.rewrap(text), text)
+
+    def test_no_line_is_made_to_start_a_list_item_or_a_heading(self):
+        text = "a " * 49 + "b - c"
+        for line in checker.rewrap(text).split("\n")[1:]:
+            self.assertIsNone(checker.OPENS_BLOCK.match(line.split()[0]), line)
+
+
 class DuplicateHeadingTest(unittest.TestCase):
     def test_two_headings_with_one_anchor_fail_but_a_fenced_one_does_not(self):
         text = "# T\n\n## Widgets\n\n```\n## Widgets\n```\n\n### `Widgets`\n"

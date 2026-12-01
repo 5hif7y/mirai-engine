@@ -42,17 +42,19 @@ Msg :: enum u8 {
     Org_Register,  // org, count u16 × (u32 len, org record) oldest-to-newest: an admin attaches a server to its org
     Invite_Grant,  // Invite_Grant bytes: an admin registers a 1-use offline invite on its org's server
     Peers,         // count u16 × Gossip_Entry: where this end and the members it is connected to listen
+    Share,         // kind u8, org, repo, id u64, code_len u8, code: a live session invitation between two members, or its decline (share.odin)
 }
 
 // A head one end holds: an org's record, a repository's shared bookmarks,
-// the derived data set of a key (address zero: none, the answer to an ask),
+// a writer's newest commit of a repository (commit_tell_id), the derived
+// data set of a key (address zero: none, the answer to an ask),
 // or a verified offline admission.
-Tell_Kind :: enum u8 {Org,Repo,Ddc,Admit}
+Tell_Kind :: enum u8 {Org,Repo,Ddc,Admit,Commit}
 
 Tell_Entry :: struct #packed {
     kind:Tell_Kind,
     org:Org_Id,
-    id:store.Hash,      // a repository's id in its first 16 bytes, a derived data key, or an admission's secret_hash
+    id:store.Hash,      // a repository's id in its first 16 bytes, a commit_tell_id, a derived data key, or an admission's secret_hash
     address:store.Hash,
 }
 

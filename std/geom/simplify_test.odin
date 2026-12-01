@@ -1,5 +1,6 @@
 package geom
 
+import "core:math"
 import "core:testing"
 
 // A primitive welded by position: a closed surface with one vertex per point.
@@ -408,4 +409,421 @@ simplify_is_deterministic_and_works_in_place :: proc(t:^testing.T) {
     testing.expect(t,first_error==second_error && first_error==in_place_error && len(first)/3<=150)
     testing.expect(t,bytes_equal(first,second) && bytes_equal(first,in_place[:count]))
     testing.expect(t,mesh_is_closed(torus.positions[:],first),"a torus keeps its hole and stays closed")
+}
+
+// Exact squared distance from point p to triangle (a, b, c) in f64.
+@(private="file")
+point_triangle_dist_sq :: proc(p,a,b,c:Vec3) -> f64 {
+    P:=[3]f64{f64(p.x),f64(p.y),f64(p.z)}
+    A:=[3]f64{f64(a.x),f64(a.y),f64(a.z)}
+    B:=[3]f64{f64(b.x),f64(b.y),f64(b.z)}
+    C:=[3]f64{f64(c.x),f64(c.y),f64(c.z)}
+    dot :: #force_inline proc(u,v:[3]f64) -> f64 {return u.x*v.x+u.y*v.y+u.z*v.z}
+    ab,ac,ap:=B-A,C-A,P-A
+    d1,d2:=dot(ab,ap),dot(ac,ap)
+    if d1<=0 && d2<=0 {return dot(ap,ap)}
+    bp:=P-B
+    d3,d4:=dot(ab,bp),dot(ac,bp)
+    if d3>=0 && d4<=d3 {return dot(bp,bp)}
+    vc:=d1*d4-d3*d2
+    if vc<=0 && d1>=0 && d3<=0 {
+        v:=d1/(d1-d3)
+        q:=A+ab*v-P
+        return dot(q,q)
+    }
+    cp:=P-C
+    d5,d6:=dot(ab,cp),dot(ac,cp)
+    if d6>=0 && d5<=d6 {return dot(cp,cp)}
+    vb:=d5*d2-d1*d6
+    if vb<=0 && d2>=0 && d6<=0 {
+        w:=d2/(d2-d6)
+        q:=A+ac*w-P
+        return dot(q,q)
+    }
+    va:=d3*d6-d5*d4
+    if va<=0 && (d4-d3)>=0 && (d5-d6)>=0 {
+        w:=(d4-d3)/((d4-d3)+(d5-d6))
+        q:=B+(C-B)*w-P
+        return dot(q,q)
+    }
+    denom:=1/(va+vb+vc)
+    v:=vb*denom;w:=vc*denom
+    q:=A+ab*v+ac*w-P
+    return dot(q,q)
+}
+
+// Root-mean-square distance from triangle centroids of a simplified mesh to the
+// dense reference triangle surface.
+@(private="file")
+surface_rms_error :: proc(ref_positions:[]Vec3,ref_indices:[]u32,positions:[]Vec3,indices:[]u32) -> f64 {
+    if len(indices)==0 || len(ref_indices)==0 {return 0}
+    sum_sq:f64
+    samples:=0
+    for t:=0;t<len(indices);t+=3 {
+        a,b,c:=positions[indices[t]],positions[indices[t+1]],positions[indices[t+2]]
+        centroid:=Vec3{(a.x+b.x+c.x)/3,(a.y+b.y+c.y)/3,(a.z+b.z+c.z)/3}
+        best:=max(f64)
+        for rt:=0;rt<len(ref_indices);rt+=3 {
+            d:=point_triangle_dist_sq(centroid,ref_positions[ref_indices[rt]],ref_positions[ref_indices[rt+1]],ref_positions[ref_indices[rt+2]])
+            if d<best {best=d}
+        }
+        sum_sq+=best
+        samples+=1
+    }
+    return math.sqrt(sum_sq/f64(samples))
+}
+
+@(test)
+simplify_optimal_placement_reduces_geometric_and_volume_error_on_curved_meshes :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        build:proc(out:^Mesh_Buffer),
+        targets:[]int,
+        max_volume_drift:f64,
+    }
+    cases:=[]Case{
+        {
+            name="icosphere",
+            build=proc(out:^Mesh_Buffer) {icosphere_build(out,1,3)},
+            targets={320,120,40},
+            max_volume_drift=0.02,
+        },
+        {
+            name="torus",
+            build=proc(out:^Mesh_Buffer) {torus_build(out,1,0.35,32,16)},
+            targets={256,128},
+            max_volume_drift=0.025,
+        },
+        {
+            name="capsule",
+            build=proc(out:^Mesh_Buffer) {capsule_build(out,0.4,1.2,24,12)},
+            targets={160,64},
+            max_volume_drift=0.02,
+        },
+        {
+            name="organic_blob",
+            build=proc(out:^Mesh_Buffer) {blob_build(out,{1.0,0.8,0.9},3,0.3,42)},
+            targets={320,120},
+            max_volume_drift=0.03,
+        },
+    }
+    for tc in cases {
+        mesh:Mesh_Buffer
+        mesh_buffer_init(&mesh)
+        defer mesh_buffer_destroy(&mesh)
+        welded(&mesh,tc.build)
+        positions:=mesh.positions[:]
+        indices:=mesh.indices[:]
+        orig_vol:=f64(mesh_volume(positions,indices))
+        testing.expect(t,orig_vol>0)
+
+        for target in tc.targets {
+            sub_dst:=make([]u32,len(indices),context.temp_allocator)
+            sub_res,sub_err:=simplify(sub_dst,indices,positions,target*3,max(f32),{.Error_Absolute})
+            testing.expect_value(t,sub_err,Simplify_Error.None)
+
+            opt_dst:=make([]u32,len(indices),context.temp_allocator)
+            opt_pos:=make([]Vec3,len(positions),context.temp_allocator)
+            opt_res,opt_err:=simplify(opt_dst,indices,positions,target*3,max(f32),{.Error_Absolute},out_positions=opt_pos)
+            testing.expect_value(t,opt_err,Simplify_Error.None)
+
+            // Determinism and in-place parity.
+            ip_dst:=make([]u32,len(indices),context.temp_allocator)
+            ip_pos:=make([]Vec3,len(positions),context.temp_allocator)
+            copy(ip_dst,indices)
+            copy(ip_pos,positions)
+            ip_res,ip_err:=simplify(ip_dst,ip_dst,ip_pos,target*3,max(f32),{.Error_Absolute},out_positions=ip_pos)
+            testing.expect_value(t,ip_err,Simplify_Error.None)
+            testing.expect_value(t,ip_res,opt_res)
+            testing.expect(t,bytes_equal(opt_dst[:opt_res.index_count],ip_dst[:ip_res.index_count]))
+            testing.expect(t,bytes_equal(opt_pos,ip_pos))
+
+            sub_idx:=sub_dst[:sub_res.index_count]
+            opt_idx:=opt_dst[:opt_res.index_count]
+            testing.expectf(t,len(opt_idx)/3<=target,"%s target %d: got %d tris",tc.name,target,len(opt_idx)/3)
+            testing.expectf(t,mesh_is_closed(opt_pos,opt_idx),"%s target %d: placed mesh must stay closed",tc.name,target)
+            for p in opt_pos {testing.expect(t,finite3(p))}
+
+            sub_vol_err:=abs(f64(mesh_volume(positions,sub_idx))-orig_vol)/orig_vol
+            opt_vol_err:=abs(f64(mesh_volume(opt_pos,opt_idx))-orig_vol)/orig_vol
+            testing.expectf(t,opt_vol_err<sub_vol_err && opt_vol_err<=tc.max_volume_drift,
+                "%s target %d: volume drift placed=%.5f vs subset=%.5f (limit %.3f)",tc.name,target,opt_vol_err,sub_vol_err,tc.max_volume_drift)
+
+            sub_geom_err:=surface_rms_error(positions,indices,positions,sub_idx)
+            opt_geom_err:=surface_rms_error(positions,indices,opt_pos,opt_idx)
+            testing.expectf(t,opt_geom_err<sub_geom_err,
+                "%s target %d: geometric RMS error placed=%.5f vs subset=%.5f",tc.name,target,opt_geom_err,sub_geom_err)
+            testing.expectf(t,opt_res.position_error<=sub_res.position_error,
+                "%s target %d: quadric position_error placed=%.5f vs subset=%.5f",tc.name,target,opt_res.position_error,sub_res.position_error)
+        }
+    }
+}
+
+@(test)
+simplify_f64_quadrics_stay_accurate_on_large_offset_and_thin_meshes :: proc(t:^testing.T) {
+    // 1) Large coordinate offset: translated unit icosphere far from origin.
+    ball:Mesh_Buffer
+    mesh_buffer_init(&ball)
+    defer mesh_buffer_destroy(&ball)
+    welded(&ball,proc(out:^Mesh_Buffer) {icosphere_build(out,1,3)})
+    offset:=Vec3{100000,-200000,300000}
+    shifted:=make([]Vec3,len(ball.positions),context.temp_allocator)
+    for p,i in ball.positions {shifted[i]=p+offset}
+    orig_vol:=f64(mesh_volume(ball.positions[:],ball.indices[:]))
+
+    opt_dst:=make([]u32,len(ball.indices),context.temp_allocator)
+    opt_pos:=make([]Vec3,len(shifted),context.temp_allocator)
+    res,err:=simplify(opt_dst,ball.indices[:],shifted,120*3,max(f32),{.Error_Absolute},out_positions=opt_pos)
+    testing.expect_value(t,err,Simplify_Error.None)
+    testing.expect(t,res.index_count/3<=120)
+    testing.expect(t,mesh_is_closed(opt_pos,opt_dst[:res.index_count]))
+    recentered:=make([]Vec3,len(opt_pos),context.temp_allocator)
+    for p,i in opt_pos {recentered[i]=p-offset}
+    vol_drift:=abs(f64(mesh_volume(recentered,opt_dst[:res.index_count]))-orig_vol)/orig_vol
+    testing.expectf(t,vol_drift<0.02,"large-offset sphere volume drift %.5f",vol_drift)
+
+    // 2) High-aspect thin curved sheet (1000 x 0.02 x 1000) with smooth UVs:
+    // subtle height variation (2e-5 of extent) falls below f32 squared cancellation floor.
+    N :: 16
+    thin_pos:=make([dynamic]Vec3,context.temp_allocator)
+    thin_uv:=make([dynamic]f32,context.temp_allocator)
+    thin_idx:=make([dynamic]u32,context.temp_allocator)
+    for z in 0..=N {for x in 0..=N {
+        fx,fz:=f32(x)/N,f32(z)/N
+        // Gentle parabolic dome of height 0.02 over a 1000-unit span.
+        dx,dz:=fx-0.5,fz-0.5
+        y:=0.02*(1-4*(dx*dx+dz*dz))
+        append(&thin_pos,Vec3{fx*1000,y,fz*1000})
+        append(&thin_uv,fx,fz)
+    }}
+    for z in 0..<N {for x in 0..<N {
+        a:=u32(x+(N+1)*z);b:=a+1;c:=a+u32(N+1);d:=c+1
+        append(&thin_idx,a,c,b,b,c,d)
+    }}
+    weights:=[]f32{1,1}
+    thin_dst:=make([]u32,len(thin_idx),context.temp_allocator)
+    thin_out_pos:=make([]Vec3,len(thin_pos),context.temp_allocator)
+    thin_out_uv:=make([]f32,len(thin_uv),context.temp_allocator)
+    // Error bound 1e-4 (smaller than the 0.02 dome height): must not flatten dome into 2 triangles.
+    thin_res,thin_err:=simplify(thin_dst,thin_idx[:],thin_pos[:],2*3,1e-4,{.Error_Absolute,.Lock_Border},thin_uv[:],weights,nil,thin_out_pos,thin_out_uv)
+    testing.expect_value(t,thin_err,Simplify_Error.None)
+    testing.expectf(t,thin_res.index_count/3>8,"thin curved dome must not collapse flat under tight absolute error: got %d tris",thin_res.index_count/3)
+    testing.expect(t,thin_res.position_error<=1e-4)
+    for p in thin_out_pos {testing.expect(t,finite3(p))}
+    for uv in thin_out_uv {testing.expect(t,uv-uv==0)}
+}
+
+@(test)
+simplify_optimal_placement_preserves_locked_border_seam_and_sparse_constraints :: proc(t:^testing.T) {
+    // 1) Locked vertices never move even when surrounding interior manifold vertices optimize.
+    ball:Mesh_Buffer
+    mesh_buffer_init(&ball)
+    defer mesh_buffer_destroy(&ball)
+    welded(&ball,proc(out:^Mesh_Buffer) {icosphere_build(out,1,3)})
+    lock:=make([]Simplify_Vertex,len(ball.positions),context.temp_allocator)
+    for v in 0..<len(lock) {if v%9==0 {lock[v]={.Lock}}}
+    ball_dst:=make([]u32,len(ball.indices),context.temp_allocator)
+    ball_pos:=make([]Vec3,len(ball.positions),context.temp_allocator)
+    ball_res,ball_err:=simplify(ball_dst,ball.indices[:],ball.positions[:],120*3,max(f32),{.Error_Absolute},nil,nil,lock,ball_pos)
+    testing.expect_value(t,ball_err,Simplify_Error.None)
+    moved_unlocked:=0
+    for p,v in ball.positions {
+        if .Lock in lock[v] {
+            testing.expect(t,ball_pos[v]==p,"locked vertex moved")
+            testing.expect(t,references(ball_dst[:ball_res.index_count],u32(v)),"locked vertex disappeared")
+        } else if ball_pos[v]!=p {
+            moved_unlocked+=1
+        }
+    }
+    testing.expect(t,moved_unlocked>0,"interior unlocked vertices should move with optimal placement")
+
+    // 2) Seam and border vertices keep exact positions while interior vertices optimize.
+    // With Permissive, Protect keeps the UV seam from collapsing onto locked border corners.
+    N :: 24
+    grid:Mesh_Buffer;mesh_buffer_init(&grid);defer mesh_buffer_destroy(&grid)
+    bumpy_grid(&grid,N,N/2)
+    uvs:=make([]f32,len(grid.uvs)*2,context.temp_allocator)
+    for uv,v in grid.uvs {uvs[v*2],uvs[v*2+1]=uv.x,uv.y}
+    seam_protect:=make([]Simplify_Vertex,len(grid.positions),context.temp_allocator)
+    for p,v in grid.positions {if p.x==f32(N/2) {seam_protect[v]={.Protect}}}
+    weights:=[]f32{1,1}
+    target:=len(grid.indices)/3/4
+    for options in ([]Simplify_Options{{.Lock_Border},{.Lock_Border,.Permissive}}) {
+        g_dst:=make([]u32,len(grid.indices),context.temp_allocator)
+        g_pos:=make([]Vec3,len(grid.positions),context.temp_allocator)
+        g_uv:=make([]f32,len(uvs),context.temp_allocator)
+        locks:=.Permissive in options?seam_protect:nil
+        g_res,g_err:=simplify(g_dst,grid.indices[:],grid.positions[:],target*3,max(f32),options,uvs,weights,locks,g_pos,g_uv)
+        testing.expect_value(t,g_err,Simplify_Error.None)
+        testing.expect(t,g_res.index_count/3<=target)
+        out:=g_dst[:g_res.index_count]
+        for p,v in grid.positions {
+            on_border:=p.x==0 || p.z==0 || p.x==f32(N) || p.z==f32(N)
+            on_seam:=p.x==f32(N/2)
+            if on_border || on_seam {
+                testing.expectf(t,g_pos[v]==p,"%v: border/seam vertex %d moved",options,v)
+                testing.expectf(t,g_uv[v*2]==uvs[v*2] && g_uv[v*2+1]==uvs[v*2+1],"%v: border/seam uv %d changed",options,v)
+            }
+        }
+        testing.expect_value(t,inner_open_edges(g_pos,out,N),0)
+        testing.expectf(t,!triangles_span(g_pos,out,N/2),"%v: a triangle crosses the seam of uvs",options)
+    }
+
+    // 3) Sparse mode with out_positions matches dense placement and leaves untouched vertices exact.
+    torus:Mesh_Buffer
+    mesh_buffer_init(&torus)
+    defer mesh_buffer_destroy(&torus)
+    welded(&torus,proc(out:^Mesh_Buffer) {torus_build(out,1,0.35,32,16)})
+    part:=make([dynamic]u32,context.temp_allocator)
+    in_part:=make([]bool,len(torus.positions),context.temp_allocator)
+    for j:=0;j<len(torus.indices);j+=3 {
+        if torus.positions[torus.indices[j]].x>0.2 {
+            for k in 0..<3 {
+                idx:=torus.indices[j+k]
+                append(&part,idx)
+                in_part[idx]=true
+            }
+        }
+    }
+    alone:=make([dynamic]Vec3,context.temp_allocator)
+    local:=make([dynamic]u32,context.temp_allocator)
+    number:=make(map[u32]u32,context.temp_allocator)
+    order:=make([dynamic]u32,context.temp_allocator)
+    for idx in part {
+        at,found:=number[idx]
+        if !found {
+            at=u32(len(alone))
+            number[idx]=at
+            append(&alone,torus.positions[idx])
+            append(&order,idx)
+        }
+        append(&local,at)
+    }
+    sp_target:=len(part)/3/3
+    sp_dst:=make([]u32,len(part),context.temp_allocator)
+    sp_pos:=make([]Vec3,len(torus.positions),context.temp_allocator)
+    sp_res,sp_err:=simplify(sp_dst,part[:],torus.positions[:],sp_target*3,max(f32),{.Sparse,.Error_Absolute,.Lock_Border},out_positions=sp_pos)
+    testing.expect_value(t,sp_err,Simplify_Error.None)
+
+    dn_dst:=make([]u32,len(local),context.temp_allocator)
+    dn_pos:=make([]Vec3,len(alone),context.temp_allocator)
+    dn_res,dn_err:=simplify(dn_dst,local[:],alone[:],sp_target*3,max(f32),{.Error_Absolute,.Lock_Border},out_positions=dn_pos)
+    testing.expect_value(t,dn_err,Simplify_Error.None)
+    testing.expect_value(t,sp_res,dn_res)
+    for idx,at in dn_dst[:dn_res.index_count] {
+        testing.expect_value(t,order[idx],sp_dst[at])
+    }
+    for orig,local_i in order {
+        testing.expect_value(t,sp_pos[orig],dn_pos[local_i])
+    }
+    for p,v in torus.positions {
+        if !in_part[v] {testing.expect_value(t,sp_pos[v],p)}
+    }
+
+    // 4) Validation of out_positions and out_attributes.
+    points:=[]Vec3{{0,0,0},{1,0,0},{0,1,0}}
+    dst:[3]u32
+    short_pos:[2]Vec3
+    attrs:=[]f32{0,1,2}
+    short_attrs:[2]f32
+    _,err1:=simplify(dst[:],{0,1,2},points,0,0,out_positions=short_pos[:])
+    testing.expect_value(t,err1,Simplify_Error.Invalid_Mesh)
+    _,err2:=simplify(dst[:],{0,1,2},points,0,0,{},attrs,[]f32{1},nil,nil,attrs)
+    testing.expect_value(t,err2,Simplify_Error.Invalid_Attributes)
+    full_pos:[3]Vec3
+    _,err3:=simplify(dst[:],{0,1,2},points,0,0,{},attrs,[]f32{1},nil,full_pos[:],short_attrs[:])
+    testing.expect_value(t,err3,Simplify_Error.Invalid_Attributes)
+}
+
+@(test)
+simplify_optimal_placement_falls_back_safely_on_sharp_and_degenerate_geometry :: proc(t:^testing.T) {
+    // 1) Tessellated box: sharp corners and flat faces stay exact under optimal placement.
+    N :: 6
+    grid:Mesh_Buffer
+    mesh_buffer_init(&grid)
+    defer mesh_buffer_destroy(&grid)
+    index:=make(map[[3]int]u32,context.temp_allocator)
+    vertex :: proc(grid:^Mesh_Buffer,index:^map[[3]int]u32,p:[3]int) -> u32 {
+        if found,ok:=index[p];ok {return found}
+        index[p]=u32(len(grid.positions))
+        append(&grid.positions,Vec3{f32(p.x),f32(p.y),f32(p.z)}/N)
+        return index[p]
+    }
+    for axis in 0..<3 {
+        u,v:=(axis+1)%3,(axis+2)%3
+        for side in 0..<2 {
+            for i in 0..<N {for j in 0..<N {
+                corner:[4][3]int
+                for k in 0..<4 {
+                    corner[k][axis]=side*N
+                    corner[k][u]=i+(k==1||k==2?1:0)
+                    corner[k][v]=j+(k>=2?1:0)
+                }
+                a,b,c,d:=vertex(&grid,&index,corner[0]),vertex(&grid,&index,corner[1]),vertex(&grid,&index,corner[2]),vertex(&grid,&index,corner[3])
+                if side==1 {append(&grid.indices,a,b,c,a,c,d)} else {append(&grid.indices,a,c,b,a,d,c)}
+            }}
+        }
+    }
+    box_dst:=make([]u32,len(grid.indices),context.temp_allocator)
+    box_pos:=make([]Vec3,len(grid.positions),context.temp_allocator)
+    box_res,box_err:=simplify(box_dst,grid.indices[:],grid.positions[:],0,1e-3,{.Error_Absolute},out_positions=box_pos)
+    testing.expect_value(t,box_err,Simplify_Error.None)
+    testing.expectf(t,box_res.index_count/3>=12 && box_res.index_count/3<=16,"box left %d tris",box_res.index_count/3)
+    testing.expect(t,mesh_is_closed(box_pos,box_dst[:box_res.index_count]))
+    testing.expect(t,abs(mesh_volume(box_pos,box_dst[:box_res.index_count])-1)<1e-4)
+
+    // 2) Coplanar flat sheet with optimal placement keeps area and outline.
+    sheet:Mesh_Buffer
+    mesh_buffer_init(&sheet)
+    defer mesh_buffer_destroy(&sheet)
+    plane_build(&sheet,{4,2},16,8)
+    s_dst:=make([]u32,len(sheet.indices),context.temp_allocator)
+    s_pos:=make([]Vec3,len(sheet.positions),context.temp_allocator)
+    s_res,s_err:=simplify(s_dst,sheet.indices[:],sheet.positions[:],0,1e-3,{.Error_Absolute},out_positions=s_pos)
+    testing.expect_value(t,s_err,Simplify_Error.None)
+    testing.expect(t,s_res.index_count/3>=2 && s_res.index_count/3<=8)
+    testing.expect(t,abs(mesh_area(s_pos,s_dst[:s_res.index_count])-8)<1e-4)
+
+    // 3) Degenerate coincident points and non-manifold fan never produce NaN/Inf.
+    same:=[]Vec3{{1,1,1},{1,1,1},{1,1,1},{1,1,1}}
+    d_dst:[12]u32
+    d_pos:[4]Vec3
+    d_res,d_err:=simplify(d_dst[:],{0,1,2,0,2,3,0,3,1,1,3,2},same,0,1,{.Error_Absolute},out_positions=d_pos[:])
+    testing.expect_value(t,d_err,Simplify_Error.None)
+    testing.expect_value(t,d_res.result_error,0)
+    for p in d_pos {testing.expect(t,finite3(p))}
+
+    // 4) Thin double-sided sheet (opposing normals cancel nv) falls back cleanly.
+    shell_pos:=make([dynamic]Vec3,context.temp_allocator)
+    shell_idx:=make([dynamic]u32,context.temp_allocator)
+    M :: 8
+    for layer in 0..<2 {
+        y:=f32(layer)*1e-4
+        for z in 0..=M {for x in 0..=M {append(&shell_pos,Vec3{f32(x),y,f32(z)})}}
+    }
+    ring:=(M+1)*(M+1)
+    for z in 0..<M {for x in 0..<M {
+        a:=u32(x+(M+1)*z);b:=a+1;c:=a+u32(M+1);d:=c+1
+        append(&shell_idx,a,c,b,b,c,d)
+        a2,b2,c2,d2:=a+u32(ring),b+u32(ring),c+u32(ring),d+u32(ring)
+        append(&shell_idx,a2,b2,c2,b2,d2,c2)
+    }}
+    sh_dst:=make([]u32,len(shell_idx),context.temp_allocator)
+    sh_pos:=make([]Vec3,len(shell_pos),context.temp_allocator)
+    sh_res,sh_err:=simplify(sh_dst,shell_idx[:],shell_pos[:],16*3,max(f32),{.Error_Absolute,.Lock_Border},out_positions=sh_pos)
+    testing.expect_value(t,sh_err,Simplify_Error.None)
+    testing.expect(t,sh_res.index_count%3==0 && sh_res.index_count>0)
+    for p in sh_pos {
+        testing.expect(t,finite3(p))
+        testing.expect(t,p.x>=-1 && p.x<=f32(M)+1 && p.y>=-1 && p.y<=1 && p.z>=-1 && p.z<=f32(M)+1)
+    }
+
+    // 5) Extreme finite coordinates (near +-max(f32)) stay finite without overflow.
+    big:=f32(1e37)
+    extreme:=[]Vec3{{-big,-big,0},{big,-big,0},{0,big,0},{0,0,big}}
+    e_dst:[12]u32
+    e_pos:[4]Vec3
+    _,e_err:=simplify(e_dst[:],{0,1,2,0,2,3,0,3,1,1,3,2},extreme,6,max(f32),{.Error_Absolute},out_positions=e_pos[:])
+    testing.expect_value(t,e_err,Simplify_Error.None)
+    for p in e_pos {testing.expect(t,finite3(p))}
 }

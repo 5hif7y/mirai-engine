@@ -114,10 +114,11 @@ bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape
     box_transformed(s.world, row.low.xyz, row.high.xyz, low, high);
     s.appear = max(box_faded(low, high, row.low.w, row.high.w), box_small_faded(low, high));
     s.gone = box_faded(low, high, row.far.x, row.far.y);
-    if (row.far.z > 0.0) {
-        float3 pivot = float3(s.world[0].w, s.world[1].w, s.world[2].w);
+    float3 pivot = float3(s.world[0].w, s.world[1].w, s.world[2].w);
+    float fade = row.far.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;
+    if (fade > 0.0) {
         float4 wind = wind_at(frame.foliage_wind.wind, pivot);
-        lean = foliage_wind_lean(wind.xyz, wind.w, 1.0, row.far.z, foliage_wave(pivot, frame.origin.xyz), frame.time.x);
+        lean = foliage_wind_lean(wind.xyz, wind.w, fade, row.far.z, foliage_wave(pivot, frame.origin.xyz), frame.time.x);
         impostor_lean(lean, s.world, s.inverse);
     }
     s.center = transform_point(s.world, row.sphere.xyz);

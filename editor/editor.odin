@@ -11,6 +11,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/author"
 import "mirai:cook/textures"
+import "mirai:cook/upgrade"
 import "mirai:core"
 import "mirai:editor/history"
 import eaudio "mirai:engine/audio"
@@ -426,19 +427,21 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     }
     if options.launcher && options.width==0 && options.height==0 {window.size,window.fixed_size,window.maximized=PROJECTS_WINDOW,true,false}
     has_project:=false
+    store_root:=options.store!=""?project.path_absolute(options.store,context.temp_allocator):store.default_root(context.temp_allocator)
     if p,error:=project.open(root,engine,context.temp_allocator);error.code==.None {
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
+        // Assets an older engine wrote, as this build reads them, before the editor reads any.
+        if !options.launcher && !options.check_api {_=upgrade.project_open(&p,store_root)}
     }
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
-    store_root:=options.store!=""?project.path_absolute(options.store,context.temp_allocator):store.default_root(context.temp_allocator)
     windowed:=!options.headless
     back:Launcher_Return
     if options.from_launcher && engine!="" {
         program,_:=os.get_executable_path(context.temp_allocator)
         back={program=program,template=build.template_folder(engine,allocator=context.temp_allocator),args=options_passed(args)}
     }
-    app,app_error:=host.app_create({
+    app,app_error,cause:=host.app_create({
         info=info,root=root,engine_root=engine,threads=jobs.THREADS_AUTO,
         window=windowed,gpu=!options.no_gpu,gpu_validation=options.validation,
         window_desc=window,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
@@ -456,7 +459,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         render_later={.Previews,.Debug,.Glass,.Decals},
     })
     if app==nil {
-        fmt.eprintfln("mirai: the editor could not start: %v",app_error)
+        fmt.eprintfln("mirai: the editor could not start (%v): %s",app_error,cause)
         return nil,EDITOR_FAILED
     }
     edit_world:=host.app_world_create(app)
@@ -571,6 +574,7 @@ start_run :: proc(s:^Session) {
 // editor ends.
 advance :: proc(s:^Session) -> bool {
     app:=s.app
+    context.allocator=app.allocator
     if api_idle(s) {return !s.quit}
     // Behind other windows, out of Play and without an agent driving it, the editor runs slow:
     // the transfers of its session go on in their own thread (collab_project.odin).

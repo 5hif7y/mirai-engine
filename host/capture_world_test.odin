@@ -21,7 +21,7 @@ capture_seen_ui :: proc(world,shared,editor,app:rawptr) {
 @(test)
 a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
     shared_device.hold(t)
-    app,error:=app_create({gpu=true,window=true,window_desc={size={64,48},hidden=true},fixed_dt=1.0/60,threads=1})
+    app,error,_:=app_create({gpu=true,window=true,window_desc={size={64,48},hidden=true},fixed_dt=1.0/60,threads=1})
     if app==nil {
         testing.expectf(t,rhi.gpu_skip_allowed(),"no application with a GPU: %v (set MIRAI_ALLOW_GPU_SKIP=1 to skip)",error)
         return

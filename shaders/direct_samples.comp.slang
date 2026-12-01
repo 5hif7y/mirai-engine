@@ -18,7 +18,7 @@
 // through the whole scene. What it leaves of the local lights: their light
 // with nothing in the way over the reflectance, and the part of it that got
 // there, plus 2 where a sample met what changed (occluder_changed). Of the sun
-// no map holds it leaves only how much of it its samples find: its light is
+// of a view without its levels it leaves only how much of it its samples find: its light is
 // taken at the pixels (direct_filter.comp), whose normals and materials shape
 // it. Glass casts no shadow: the samples go through it.
 #define GBUFFER_ALBEDO SLOT_PASS3
@@ -37,9 +37,7 @@
 // samples: those of a pixel; sun_radius: angular radius of the sun, radians;
 // hard: the shadow rays of a point that traces its own (direct_lighting);
 // the grid of the lights (render.Light_Grid) and its cells.
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint pad1; uint pad2; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells;
-    // The maps of the shadows of this frame (render.Shadow_Maps).
-    uint shadow_on; uint shadow_rows; uint shadow_maps; uint shadow_sun; };
+struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint pad1; uint pad2; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_samples : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -232,17 +230,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     bool traced_open = (stopped & ~DIRECT_CHANGED) == DIRECT_NONE;
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
-    // The sun: where a map of the view holds the point, direct_maps.comp gave
-    // how much of it gets there; elsewhere it takes samples as a light more,
-    // for that alone.
-    float sun = direct_sun_weight(pixel.position, normal);
+    // The sun: in a view that drew its levels, direct_maps.comp gave how much
+    // of it gets there; in one that drew none it takes samples as a light
+    // more, for that alone.
+    bool sun_given = sun_levels() != 0u;
+    float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, normal);
     float sun_part = -1.0, sun_wide = 0.0;
-    bool sun_given = false;
-    direct_across = frame.footprint.x + frame.footprint.y * depth_distance(depth);
-    if (sun > 0.0) {
-        sun_given = sun_map_given(pixel.position, direct_across, swayed);
-        if (sun_given) sun = 0.0;
-    }
     float total = sun;
     for (uint i = 0u; i < count; i++) {
         float w = direct_sampled_weight(row, direct_item(row, i), pixel.position, normal, swayed);

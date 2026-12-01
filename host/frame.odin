@@ -8,6 +8,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import audio "mirai:audio"
 import "mirai:core"
@@ -77,7 +78,7 @@ Font_Key :: struct {
 }
 
 @(private)
-app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
+app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     p:=app.platform
     source:=platform.surface_source(p)
     app.density=platform.input_frame(p).window.density
@@ -111,19 +112,18 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
         surface=surface,
     })
     if device==nil {
-        log.errorf("GPU device: %s",device_error)
-        return .Device_Failed
+        return .Device_Failed,fmt.tprintf("GPU device: %s",device_error)
     }
     app.device=device
     renderer,allocation_error:=new(render.Renderer,app.allocator)
-    if allocation_error!=nil {return .Out_Of_Memory}
+    if allocation_error!=nil {return .Out_Of_Memory,"out of memory for the renderer"}
     app.renderer=renderer
     generation:render.Shader_Assets
     shaders,opened:=app_shaders_open(app,desc,&generation)
     if !opened {
         app.renderer=nil
         free(renderer,app.allocator)
-        return .Out_Of_Memory
+        return .Out_Of_Memory,"out of memory for the shaders"
     }
     wait:=Pipelines_Wait{app=app,started=platform.clock_ns(),chrome=desc.window_desc.chrome,cancel=desc.on_pipelines_cancel,cancel_user=desc.on_pipelines_cancel_user}
     initialized:=render.renderer_init(renderer,{
@@ -141,12 +141,11 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> App_Error {
     })
     pipelines_wait_end(&wait)
     if !initialized {
-        log.errorf("renderer: %s",renderer.error)
-        return .Renderer_Failed
+        return .Renderer_Failed,fmt.tprintf("renderer: %s",renderer.error)
     }
     render.renderer_resize(renderer,u32(app.drawable.x),u32(app.drawable.y),app.density,app.pixel_density)
     app.camera=CAMERA_DEFAULT
-    return .None
+    return .None,""
 }
 
 @(private)
@@ -211,6 +210,7 @@ Frame_Script :: struct {
 // The player's frame, with the phases of the game loop it runs. False once
 // the application was asked to end.
 app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool {
+    context.allocator=app.allocator
     if !app_frame_begin(app) {
         profile_frame_close(app)
         return false
@@ -226,6 +226,7 @@ app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool 
 
 // Events of the platform and what follows the window. False once the application was asked to end.
 app_frame_begin :: proc(app:^App) -> bool {
+    app.counted={sync.atomic_load(&app.counter.count),sync.atomic_load(&app.counter.bytes)}
     profile_frame_open(app)
     started:=time.tick_now()
     app.stats.platform_ms=0
@@ -554,6 +555,8 @@ app_frame_end :: proc(app:^App) {
     platform.frame_end(app.platform,drawn || app.renderer==nil,images)
     base.profile_end(zone)
     app.stats.frame_ms=app.stats.platform_ms+app.stats.watch_ms+app.stats.game_ms+app.stats.editor_ms+f32(time.duration_milliseconds(time.tick_since(started)))
+    app.stats.allocations=sync.atomic_load(&app.counter.count)-app.counted[0]
+    app.stats.allocated_bytes=sync.atomic_load(&app.counter.bytes)-app.counted[1]
     profile_frame_end(app,drawn)
 }
 

@@ -19,10 +19,25 @@ Protocol and errors: [api.md](api.md).
     `last` against a saved `serial` after advancing to verify a fix. Opening a document or starting
     Play clears its problems. Validation classification:
     [rhi](../../mirai-rendering/references/rhi.md#device).
-- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings`, GPU plugin `counters` (2
-  frames behind, e.g. `vfx.particles`), viewport `ev100`, top-16 loop `functions`, `geometry` pool
-  and page stats, `assets` counts, and `pending` (`programs`, `pipelines`, `assets` currently
-  drawing stand-ins; wait with `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings` with the `commands` each
+  pass recorded, GPU plugin `counters` (2 frames behind, e.g. `vfx.particles`), viewport `ev100`,
+  top-16 loop `functions`, `geometry` pool and page stats, `assets` counts, and `pending`
+  (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
+  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+  - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
+    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`static`,
+    `skinned`, `terrain`, `foliage`, `impostors` (crowns; impostor cards draw in foliage's own
+    passes), `grass`) `tested_kinds` (instances tested, clusters and triangles the levels of those
+    visible gave) against `visible_kinds`: the difference was culled; `culled_instances` and
+    `occluded_instances` say why. `rastered_triangles` and `small_triangles` (and the same in
+    `shadow_maps`, in texels, for the frame and in `levels` and `lights` for each level of the
+    sun and each light with tiles, with their `instances` and `clusters`) count, by kind, the
+    triangles the raster drew and those whose box spans under a pixel each way: detail past what the
+    view shows, exact, from the raster's own test. `pipelines_compiled` since the frame before is 0
+    when stable; `transient` is what the last frame took of its upload ring. Particles do not pass
+    through the cull: the `particles` counter and the commands of their passes give them.
+    `allocations` is what the allocator of the application gave in the last frame (count and bytes,
+    the temporary allocator aside): 0 in a stable frame.
 - `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: simulates device loss on next submission so the editor restarts
@@ -38,9 +53,10 @@ Protocol and errors: [api.md](api.md).
   methods. `editor.tool` sets gizmo mode or plugin tool; `editor.select` replaces selection (undo
   step; bad entity -> `-32602`); `editor.watch` toggles watch mode on `task`.
 - Sections: `editor.section_edit` edits a `Scene_Reference` in place (Edit only; flush writes all
-  edited sections); `editor.sections` returns map/cost; `editor.section_view` (`Active`, `Loaded`,
-  `Unloaded`, `Auto`) and `editor.section_travel` wait until loaded; `editor.section_preview`
-  previews a section's `Sky`/`Sun`/box (Edit only).
+  edited sections); `editor.sections` returns map/cost; `editor.section_edit`,
+  `editor.section_view` (`Active`, `Loaded`, `Unloaded`, `Auto`) and `editor.section_travel` wait
+  until loaded (`api_sections_settle` runs the frames, also in a manual editor);
+  `editor.section_preview` previews a section's `Sky`/`Sun`/box (Edit only).
 - Material doc: `editor.material` opens/focuses a `.mat`, picks up to 16 `parameters` and sets
   preview `channel`; `editor.material.variants` sets up to 6 temporary `[{label,values}]` variants
   without editing the `.mat`.
@@ -49,7 +65,8 @@ Protocol and errors: [api.md](api.md).
   are mutually exclusive; Mac Cmd is `Left_Super`.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
   stream in (fails past timeout listing pending items). Adds `textures_pending`, `instances_drawn`,
-  `instances_culled`, `instances_occluded` when nothing drew or textures remain.
+  `instances_culled`, `instances_occluded` when nothing drew or textures remain, and `settling`
+  when GI probes or exposure still gathered (given `frames` stopped early; `mirai capture` warns).
   - `ui:true`: full window with editor chrome (forbids `width`, `height`, `of`).
   - Without `ui`: `of` is `Auto` (`Game` if caller has Play, else `Scene`), `Game` (offscreen game
     camera + game UI), or `Scene` (viewport camera + inspection mode, no chrome/gizmos/game UI).
@@ -149,28 +166,49 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
 (last `PROFILE_CAPTURES` kept in `editor/profile.odin`).
 
 - `profile.capture`: `advance:true` runs frames inside the call, acquires `measure.lock` up to
-  `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), waits for
-  `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped frames
-  (fails if already recording). Refuses validation, VSync or frame limits unless
-  `allow_limited:true` (marks `comparable:false`); headless skips display pacing. `memory:true`
-  samples world/process/GPU memory (leave off for timing).
+  `wait` ([turns](../../mirai-projects/references/build.md#turns-between-processes)), then waits
+  for `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped
+  frames (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the
+  previous one, the first after the frame before the capture included (calls step them, the GPU
+  idles), make it `comparable:false` with a note. So a manual editor's `advance:false` capture
+  is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such frames:
+  their times are no measurement. Refuses
+  validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
+  skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
+  Its `conditions` carry `window` (drawable pixels) and `render`, what the views draw the scene at
+  (`graphics.status` `rendered`).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
-  opaque/translucent pixels, shadow redraws); fails if viewport is occluded.
+  opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
   `driver_bytes`, `outside_bytes`) without advancing a frame.
 - Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones; Metal
-  reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries).
+  reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries). Each GPU
+  pass carries the `commands` it recorded: `profile.summary` `gpu[].commands` the most a frame
+  recorded in that pass.
+- Breakdown of one frame (a still camera): `profile.capture` with `advance`, then
+  `profile.frames`: each frame lists every GPU pass as it ran (their `ms` sum to `gpu_ms`) with its
+  `commands`, their sum, and `drawn`, what the GPU counted of that same frame (`tested` and
+  `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
+  the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
+  `profile.summary` `allocating_frames` counts the frames that allocated.
 - CLI benchmarks:
-  - `mirai bench compare [project] --base main [--scene S] [--camera x,y,z,tx,ty,tz]`: builds head
-    and base alike, acquires `measure.lock`, alternates `--pairs` captures and prints a Markdown
-    table (JSON in `--out`).
-  - `mirai bench flight [project] <flight> [--limit MS]`: runs `tests/flights/<flight>.mirai`
-    segments through `editor.input` + `profile.capture`, printing hitch/settle tables (exit 1 past
-    `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
+  - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
+    x,y,z,tx,ty,tz]`: any project folder, inside the engine or not. Each engine measures its own
+    copy, `<checkout>/.mirai/bench/<name>-<hash>`, kept between runs and brought up to date with
+    the changed files only (`session_mirror`), so what is current is not rebuilt; the project is
+    only read and an editor open on it does not matter. The base is `.worktrees/render-base` at
+    the ref (or the checkout given), whose own tool builds its copy; a project of the engine is the
+    base's own version there. `--size` (default 1920x1080) is what the views render
+    ([sizes](api.md#sessions)); the table header states what each editor read back, and it fails
+    when they differ or are not the size asked. Built alike, it acquires `measure.lock`,
+    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`).
+  - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
+    `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
+    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History
@@ -231,6 +269,8 @@ Entity selectors and transactions: [api.md](api.md#method-conventions).
 ```
 
 - `scene.open`: opens a scene/prefab with empty history (omitted `path` reloads); fails as guest.
+  With `Spatial` sections it runs the frames in which streaming decides and loads them
+  (`api_streamed_settle`): none is left `Loading` on `Scene_Reference.streamed`'s zero, `Active`.
 
 ## Spatial queries
 
@@ -365,7 +405,10 @@ Project saves folder ([save](../../mirai-gameplay/references/libraries.md#save))
 
 - `build.start`: compiles `editor` library in background (even during Play) and hot-reloads in
   place keeping scene, Play, history and turns (restarts only when data migration cannot stay in
-  place; `restarting:true`). `target:"shaders"` publishes project shaders; `target:"game"` builds
+  place; `restarting:true`). `target:"shaders"` publishes project shaders and returns the
+  `generation` folder in use, the `engine` it compiles and `settling` (probes or exposure still
+  gather; a reload restarts the probes only for a changed `Ddgi_*` stage; `mirai shaders` prints
+  all three); `target:"game"` builds
   shipped binary to `out` (default `.mirai/game`). One build job runs at a time.
 - `build.check`: type-checks project packages without compiling/reloading.
 - `build.test`: runs `@(test)`s of `package_folder` (default `game`, optional `tests` filter).
@@ -403,7 +446,8 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 - `asset.import` / `asset.import_status`: ingests source into session store and pins in `folder`
   (blocks other asset writes while running). Reimport preserves ids; modified project documents
   fail unless `discard_changes:true`. `image` overrides channel use (`color`, `data`, `normal`,
-  `normal_green_down`).
+  `normal_green_down`). `documents` is one line: files written again, left because they changed
+  (first names, then a count) or because the source no longer gives them.
 - `packages.list` / `packages.add` / `packages.peers` / `packages.peer_add`: browse and pin store
   or peer library packages into a folder.
 - `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct
@@ -424,7 +468,9 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 
 ## Graphics and settings
 
-- `graphics.status` (`read_only`): active graphics options/choices.
+- `graphics.status` (`read_only`): active graphics options/choices; `rendered` and `shown` (device
+  pixels the window's views draw at and span) and `scaler` (`TAA`, a plugin's label, or empty when
+  off stretches the image).
 - `settings.get` / `settings.set {layer, settings, graphics_preset}`: `layer` is `"project"`
   (default) or `"engine"` (`machine` sections only; project overrides win). Applies immediately and
   persists diffs; unknown section/field, bad `Input_Settings` action/binding, or out-of-range value

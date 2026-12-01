@@ -9,6 +9,7 @@ import "core:strings"
 import "mirai:asset"
 import audio "mirai:audio"
 import "mirai:cook/build"
+import "mirai:cook/upgrade"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
@@ -39,6 +40,7 @@ ASSET_COMMANDS :: [?]Asset_Command{
     {"unpack","unpack <file> <folder>","asset.json and one file per bulk column",asset_unpack},
     {"pack","pack <folder> <file>","The binary file of an unpack folder",asset_pack},
     {"repack","repack <file>...","Rewrites files in the store's canonical asset representation",asset_repack},
+    {"upgrade","upgrade <folder>","Writes the files of a folder an older engine wrote as this build reads them, as opening a project does of its own",asset_upgrade},
 }
 
 cmd_asset :: proc(root:string,args:[]string) -> int {
@@ -631,6 +633,22 @@ packages_beside :: proc(folder,store_root:string) -> asset.Root_Packages {
     if os.base(absolute)!=names[.Assets] {return {}}
     packages,_:=asset.root_packages(os.dir(absolute),store_root,context.temp_allocator)
     return packages
+}
+
+// Brings the files of a folder to the versions the build reads (cook/upgrade):
+// what opening a project does of its assets, for a folder that is of none.
+asset_upgrade :: proc(root:string,args:[]string) -> int {
+    if code:=positionals("upgrade",args);code!=0 {return code}
+    if len(args)!=1 {return misuse("upgrade")}
+    r:asset.Registry
+    asset.registry_init(&r,args[0])
+    defer asset.registry_destroy(&r)
+    if error:=asset.registry_scan(&r);error!=.None {return failed("upgrade",args[0],asset.error_text(error))}
+    report:=upgrade.registry(&r,upgrade.steps())
+    defer upgrade.report_destroy(&report)
+    if text:=upgrade.report_text(&report,context.temp_allocator);text!="" {fmt.println(text)}
+    for failure in report.failures {fmt.eprintfln("mirai asset upgrade: %s",failure)}
+    return len(report.failures)==0?0:1
 }
 
 // Writes each asset in the store's canonical representation (Codecs.None).

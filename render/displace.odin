@@ -29,16 +29,16 @@ Instance_Vertex :: struct {
 
 // What the programs of the materials of an instance of mesh do to its
 // vertices. material: the row in place of the slots' (GPU_NONE: theirs);
-// values: those the instance gives over its rows (Gpu_Instance.material_values).
+// palette: the rows of its slots (instance_slots); values: what the instance
+// alone shows (Gpu_Instance.material_values), for what it gives over its rows.
 @(private)
-instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, slots: [32]u32, values: u32 = 0) -> (v: Instance_Vertex) {
+instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, palette: []u32, values: u32 = 0) -> (v: Instance_Vertex) {
 	s := &r.scene
-	palette := slots
 	v.inputs = base.HASH_SEED
 	given := values
-	for word in instance_material_values_block(s, given) {v.inputs = base.hash_mix(v.inputs, u64(word))}
+	for word in instance_block_rows(instance_material_values_block(s, given)) {v.inputs = base.hash_mix(v.inputs, u64(word))}
 	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
-		row := instance_row(packed, material, &palette)
+		row := instance_row(packed, material, palette)
 		if int(row) >= len(s.materials) || s.materials[row].program_id == 0 {continue}
 		values := &s.materials[row]
 		program := program_of_id(r, values.program_id)
@@ -77,7 +77,7 @@ displaced_mesh :: proc(r: ^Renderer, desc: Instance_Desc) -> Mesh_Handle {
 	material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
 	slots := desc.slot_materials
 	for &row in slots {if row > u32(len(s.materials)) {row = 0}}
-	wants := instance_vertex(r, source, material, slots).moves
+	wants := instance_vertex(r, source, material, slots[:]).moves
 	pose, has := s.displaced[Instance_Key{desc.object_id, desc.copy_owner, desc.copy_variant}]
 	if has && wants && mesh_displaced(s, u32(pose)) && s.meshes[pose].skin.source == desc.mesh {return pose}
 	if has || wants {s.displaced_stale = true}
@@ -143,7 +143,7 @@ displaced_reconcile :: proc(r: ^Renderer) {
 		if m.skin != nil && !m.skin.displaced {continue}
 		has := m.skin != nil
 		source := m.skin.source if has else Mesh_Handle(mesh)
-		wants := instance_vertex(r, m, inst.meta.y, inst.slot_materials).moves
+		wants := instance_vertex(r, m, inst.meta.y, instance_slots(s, inst.material_values)).moves
 		if has == wants {continue}
 		if has {
 			if int(source) < len(s.meshes) && s.meshes[source].vertex_count > 0 && s.meshes[source].skin == nil {
@@ -197,7 +197,7 @@ displaced_prepare :: proc(r: ^Renderer) {
 		v: Instance_Vertex
 		if index := m.first_instance; index >= 0 {
 			inst := &s.instances[index]
-			v = instance_vertex(r, m^, inst.meta.y, inst.slot_materials, inst.material_values)
+			v = instance_vertex(r, m^, inst.meta.y, instance_slots(s, inst.material_values), inst.material_values)
 			for row in inst.world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
 			for row in inst.prev_world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
 			if v.timed {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
@@ -237,7 +237,7 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		if skin == nil || skin.external || mesh.first_instance < 0 || mesh_pending(s, u32(handle)) {continue}
 		if skin.displaced {if !skin.dirty {continue}} else if !skin.moves || !(skin.dirty || skin.settle) {continue}
 		index := u32(mesh.first_instance)
-		palette := s.instances[index].slot_materials
+		palette := instance_slots(s, s.instances[index].material_values)
 		material := s.instances[index].meta.y
 		written := true
 		// The programs of its materials that move vertices, in order of id, each once.
@@ -245,7 +245,7 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		for {
 			next := max(u32)
 			for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
-				row := instance_row(packed, material, &palette)
+				row := instance_row(packed, material, palette)
 				if int(row) >= len(s.materials) {continue}
 				id := s.materials[row].program_id
 				if id <= last || id >= next {continue}

@@ -4,25 +4,31 @@ import "mirai:core"
 import mm "mirai:std/math"
 import sim "plugins:physics/runtime/sim"
 
-Joint_Request_Kind :: enum u8 {Pose,Axes,Repair,Drive_Enabled,World_Rotation,Configure}
+Joint_Request_Kind :: enum u8 {Pose,Axes,Repair,Drive_Enabled,World_Rotation,Configure,Angular_Friction}
 Joint_Request :: struct {
     entity:core.Entity,
     kind:Joint_Request_Kind,
     position:[3]f32,
     rotation,rotation_b:mm.Quat,
+    angular_velocity:[3]f32, // rad/s feedforward: in frame A for Pose, world space (wb - wa) for World_Rotation
     hertz,damping_ratio,max_force,max_torque:f32,
     enabled:bool,
+    use_velocity:bool,
     configuration:Joint,
 }
 @(storage,queue)
 Joint_Requests :: struct {queue:core.Queue(Joint_Request)}
 
-set_joint_drive :: proc(requests:^Joint_Requests,e:core.Entity,translation:[3]f32,rotation:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_force:f32=1000,max_torque:f32=1000) {
-    core.push(&requests.queue,Joint_Request{entity=e,kind=.Pose,position=translation,rotation=rotation,hertz=hertz,damping_ratio=damping_ratio,max_force=max_force,max_torque=max_torque})
+set_joint_drive :: proc(requests:^Joint_Requests,e:core.Entity,translation:[3]f32,rotation:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_force:f32=1000,max_torque:f32=1000,angular_velocity:[3]f32={},use_velocity:=false) {
+    core.push(&requests.queue,Joint_Request{entity=e,kind=.Pose,position=translation,rotation=rotation,angular_velocity=angular_velocity,hertz=hertz,damping_ratio=damping_ratio,max_force=max_force,max_torque=max_torque,use_velocity=use_velocity})
 }
 // Drives the turns of a joint toward the rotations of its bodies a and b in the world: the pose an animation gives them.
-set_joint_world_rotation :: proc(requests:^Joint_Requests,e:core.Entity,rotation_a,rotation_b:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_torque:f32=1000) {
-    core.push(&requests.queue,Joint_Request{entity=e,kind=.World_Rotation,rotation=rotation_a,rotation_b=rotation_b,hertz=hertz,damping_ratio=damping_ratio,max_torque=max_torque})
+// angular_velocity is the relative world angular velocity (wb - wa) in rad/s for feedforward when use_velocity is set or it is non-zero.
+set_joint_world_rotation :: proc(requests:^Joint_Requests,e:core.Entity,rotation_a,rotation_b:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_torque:f32=1000,angular_velocity:[3]f32={},use_velocity:=false) {
+    core.push(&requests.queue,Joint_Request{entity=e,kind=.World_Rotation,rotation=rotation_a,rotation_b=rotation_b,angular_velocity=angular_velocity,hertz=hertz,damping_ratio=damping_ratio,max_torque=max_torque,use_velocity=use_velocity})
+}
+set_joint_angular_friction :: proc(requests:^Joint_Requests,e:core.Entity,friction_torque:f32) {
+    core.push(&requests.queue,Joint_Request{entity=e,kind=.Angular_Friction,max_torque=friction_torque})
 }
 set_joint_configuration :: proc(requests:^Joint_Requests,e:core.Entity,joint:Joint) {
     core.push(&requests.queue,Joint_Request{entity=e,kind=.Configure,configuration=joint})
@@ -57,23 +63,27 @@ joint_requests_apply :: proc(s:^Sync,joints:^core.Table(Joint),states:^core.Tabl
         next:=joints.values[row]
         error:Joint_Error
         switch request.kind {
-        case .Pose: error=joint_drive_pose(&next,request.position,request.rotation,request.hertz,request.damping_ratio,request.max_force,request.max_torque)
+        case .Pose: error=joint_drive_pose(&next,request.position,request.rotation,request.hertz,request.damping_ratio,request.max_force,request.max_torque,request.angular_velocity,request.use_velocity)
         case .Configure: next=request.configuration
         case .World_Rotation:
             for q in ([2]mm.Quat{request.rotation,request.rotation_b}) {
                 for value in ([4]f32{q.x,q.y,q.z,q.w}) {if !(abs(value)<=max(f32)) {error=.Invalid_Value}}
             }
-            if error==.None {error=joint_drive_pose(&next,{},1,request.hertz,request.damping_ratio,0,request.max_torque)}
+            for value in request.angular_velocity {if !(abs(value)<=max(f32)) {error=.Invalid_Value}}
+            if error==.None {error=joint_drive_pose(&next,{},1,request.hertz,request.damping_ratio,0,request.max_torque,{},request.use_velocity)}
             if error==.None && !s.playing {error=.Invalid_Bodies}
             if error==.None {
                 if link:=core.entity_map_get(&s.state.joints,request.entity);link==nil {error=.Invalid_Bodies} else {
                     frame_a,frame_b,valid:=sim.joint_local_frames(&s.state.world,link.joint)
                     if !valid {error=.Invalid_Bodies} else {
-                        target:=mm.quat_inverse(joint_quat(request.rotation)*frame_a.q)*joint_quat(request.rotation_b)*frame_b.q
-                        error=joint_drive_pose(&next,{},target,request.hertz,request.damping_ratio,0,request.max_torque)
+                        qa:=joint_quat(request.rotation)*frame_a.q
+                        target:=mm.quat_inverse(qa)*joint_quat(request.rotation_b)*frame_b.q
+                        omega_a:=mm.quat_rotate(mm.quat_inverse(qa),request.angular_velocity)
+                        error=joint_drive_pose(&next,{},target,request.hertz,request.damping_ratio,0,request.max_torque,omega_a,request.use_velocity)
                     }
                 }
             }
+        case .Angular_Friction: error=joint_angular_friction(&next,request.max_torque)
         case .Axes: next.linear,next.angular=request.configuration.linear,request.configuration.angular
         case .Drive_Enabled:
             for &axis in next.linear {

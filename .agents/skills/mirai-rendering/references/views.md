@@ -30,8 +30,13 @@
   camera from `Renderer`. Technique targets allocate lazily (`ensure_*_targets`).
 - Transient within-frame targets (`targets_frame`: G-buffer, direct, display, frame rays,
   contact, post stack) are shared across same-size views; persistent targets (histories, LDR,
-  coverage, highlight) are per view. Main view drops scene targets/shadow pool once window views
+  coverage, highlight) are per view. Main view drops scene targets/shadow atlas once window views
   take over (`main_scene_release`).
+- Targets that live within one stage (`render/targets.odin`, `Transient_Stage`: decals, direct
+  but its points, contact rays/light, post stack) take ranges of one `rhi.Heap` per size and
+  scale (`Transient_Key`), sized for the stage that needs most (39 MiB for 124 MiB at 1440x900):
+  each stage writes before it reads and nothing reads them after it. Focal test:
+  `gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most`.
 
 ## Cameras and layers
 

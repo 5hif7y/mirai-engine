@@ -75,13 +75,12 @@ Flight_Frame :: struct {
     gpu_measured:bool,
     bound:string,
     zones:[]Flight_Zone,
-    gpu:[]Flight_Pass, // its costliest passes
+    gpu:[]Flight_Pass, // its passes
 }
 
 // What engine.status says at the end of a segment.
 Flight_Status :: struct {
     pending:struct {programs,pipelines,assets:int},
-    shadow_maps:struct {pages_drawn,pages_asked,pages_waiting:int},
     validation_errors:int,
     renderer_problem:string,
 }
@@ -478,9 +477,9 @@ flight_status :: proc(e:^Flight_Editor,run:^Flight_Run) -> (status:Flight_Status
     return
 }
 
-// What the frames still wait for: what is being made and the shadow pages not drawn whole.
+// What the frames still wait for: what is being made.
 flight_busy :: proc(s:Flight_Status) -> int {
-    return s.pending.programs+s.pending.pipelines+s.pending.assets+s.shadow_maps.pages_waiting
+    return s.pending.programs+s.pending.pipelines+s.pending.assets
 }
 
 @(private="file")
@@ -594,7 +593,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     // compilations and the GPU work of others wait for, and which it holds
     // from the scene the flight opens to the end of the flight.
     measure_env_set()
-    file,code:=session_open(root,copy,mode,true,180,{"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y)})
+    file,code:=session_open(root,copy,mode,true,180,nil,size)
     workspace.lock_release(&copy_lock)
     if code!=0 {
         session_copy_remove(copy,"bench flight")
@@ -662,7 +661,7 @@ flight_markdown :: proc(run:Flight_Run) -> string {
         case s.settle>0:                 settled=fmt.tprintf("not in %d",s.count)
         }
         st:=s.status
-        end:=fmt.tprintf("pending %d, shadow pages waiting %d, asked %d, drawn %d",st.pending.programs+st.pending.pipelines+st.pending.assets,st.shadow_maps.pages_waiting,st.shadow_maps.pages_asked,st.shadow_maps.pages_drawn)
+        end:=fmt.tprintf("pending %d",flight_busy(st))
         if st.validation_errors>0 {end=fmt.tprintf("%s, %d validation errors",end,st.validation_errors)}
         if st.renderer_problem!="" {end=fmt.tprintf("%s, the renderer: %s",end,st.renderer_problem)}
         row(&b,fmt.tprintf("%d %s",i+1,s.label),flight_stat(run.frames[s.first:][:s.count]),settled,end)

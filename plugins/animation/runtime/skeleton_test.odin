@@ -172,7 +172,7 @@ skeleton_discovery_preserves_logical_rigs_on_unrelated_changes_and_retries_alloc
     testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),app.assets))
     stamp:=w.playback.rigs_stamp;pointer:=raw_data(w.playback.rigs)
     testing.expect(t,rig_find(&w.playback,first)>=0 && rig_find(&w.playback,second)>=0 && rig_find(&w.playback,third)<0)
-    assets.revision+=1;core.edit(&w.meshes,first).materials[0]={0xab,0xcd}
+    assets.revision+=1;core.edit(&w.meshes,first).material={0xab,0xcd}
     saved_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),app.assets))
     context=saved_context

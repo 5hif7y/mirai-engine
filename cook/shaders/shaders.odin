@@ -1254,7 +1254,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         return
     }
     strings.builder_init(&g.warnings,scratch)
-    g.peaks,g.ledger=peaks_read(g.shared,scratch),path_join(g.shared,CACHE_LEDGER,allocator=scratch)
+    // One store per value until odin-lang/Odin#7937
+    g.peaks=peaks_read(g.shared,scratch)
+    g.ledger=path_join(g.shared,CACHE_LEDGER,allocator=scratch)
     defer peaks_write(&g.peaks,time.now())
     {
         sync.guard(&g.runner.lock)

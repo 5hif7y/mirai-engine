@@ -14,8 +14,8 @@ import mm "mirai:std/math"
 // The view has to move this far for the levels to be chosen again.
 @(private) LOD_MOVE :: f32(0.25)
 // A chunk shown this near a viewer, in reaches, is deep: its borders may read
-// samples (Border_Levels). Its pages came while it went from 1 to this.
-@(private) DEEP_REACH :: 1/scene.RESIDENT_KEEP
+// samples (Border_Levels). Its pages came while it went from RESIDENT_ADMIT to this.
+@(private) DEEP_REACH :: 1/scene.RESIDENT_ADMIT
 
 @(private)
 split_before :: proc(a,b:Split) -> bool {

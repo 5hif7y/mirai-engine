@@ -60,7 +60,7 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         if !ok {return 1}
         options.project,options.sources,options.uses=opened,sources,uses
         if !whole && store_root=="" && options.output=="" && options.cache=="" && options.backends=={} {
-            if file,alive:=session_find(opened);alive {return shaders_publish_editor(opened,file.port)}
+            if file,alive:=session_find(opened);alive {return shaders_publish_editor(opened,file.port,root)}
         }
         generated,problem:=build.shaders_generated(uses,store_root,roots,context.temp_allocator)
         if problem!="" {fmt.eprintfln("mirai shaders: %s",problem);return 1}
@@ -87,15 +87,19 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
 // viewport runs first, and the command ends once it draws with them: the
 // others go on compiling in the editor. --whole generates them all here.
 @(private="file")
-shaders_publish_editor :: proc(folder:string,port:int) -> int {
+shaders_publish_editor :: proc(folder:string,port:int,root:string) -> int {
     result,err,called:=api.rpc_call(port,"build.start",`{"target":"shaders"}`,1,SHADERS_EDITOR_MS,context.temp_allocator)
     if !called || err.code!=0 {
         fmt.eprintfln("mirai shaders: the editor of %s did not publish them: %s",folder,err.message!=""?err.message:"it did not answer")
         return 1
     }
-    reply:struct {seconds:f64,publishing:bool}
+    reply:struct {seconds:f64,publishing,settling:bool,generation,engine:string}
     serial.text_decode(result,&reply,context.temp_allocator,skip_unknown=true)
-    fmt.printfln("shaders: the editor of %s draws with them after %.1f s%s",folder,reply.seconds,reply.publishing?"; the stages it does not run go on compiling there":"")
+    fmt.printfln("shaders: the editor of %s draws with %s after %.1f s%s",folder,reply.generation!=""?reply.generation:"the shaders of its executable",reply.seconds,reply.publishing?"; the stages it does not run go on compiling there":"")
+    if reply.engine!="" && !project.path_same(reply.engine,root) {
+        fmt.printfln("shaders: that editor compiles the shaders of the engine at %s, not of this checkout (%s): edits here are not in them; start its session from this checkout",reply.engine,root)
+    }
+    if reply.settling {fmt.println("shaders: the GI probes or the exposure still gather (a changed Ddgi stage starts the probes anew): mirai capture --frames 0 waits for them")}
     return 0
 }
 

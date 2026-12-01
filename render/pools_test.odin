@@ -103,18 +103,37 @@ a_pool_without_memory_leaves_out_what_asked_and_draws_the_rest :: proc(t: ^testi
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	vertices := u64((8 + 1) * (8 + 1)) * size_of(u32)
 	testing.expectf(t, r.stats.geometry_free >= before + vertices && r.stats.geometry_free_largest >= vertices && r.stats.geometry_free_largest <= r.stats.geometry_free, "free %d, largest %d", r.stats.geometry_free, r.stats.geometry_free_largest)
-	// What instances give over their rows lives in the index pool: without room for it they show their rows as they are, and the renderer says so.
+	// What an instance alone shows lives in the index pool: without room for
+	// it, it shows its mesh as it is, and the renderer says so. Its values
+	// fill the pool to less than those of one more; then a row of its own in
+	// a slot and a tint, a few words each, find no room either.
 	s.pool_bytes_max = 1
+	words := len(s.indices)
 	given: Instance_Material_Values
 	given.count = INSTANCE_VALUES_MAX
 	for &entry in given.entries {entry = {row = 0, word = 1 << INSTANCE_VALUE_COUNT_SHIFT}}
+	slot: [32]u32
+	slot[0] = 1
 	many := make([]Instance_Desc, 4096)
 	defer delete(many)
-	for &desc, i in many {desc = {object_id = u64(i + 1), mesh = large, transform = Mat4(1), material_values = given}}
-	scene_given(r, many, nil, {}, {})
-	said: [1024]u8
-	problem := geometry_refused_problem(r, said[:])
-	testing.expect(t, strings.contains(problem, "what their entities give"), problem)
+	for own, at in ([]Instance_Desc{{tint = {1, 1, 1}, material_values = given}, {tint = {1, 1, 1}, slot_materials = slot}, {tint = {0.5, 0.5, 0.5}}}) {
+		first := at * len(many)
+		for &desc, i in many {
+			desc = own
+			desc.object_id, desc.mesh, desc.transform = u64(first + i + 1), large, Mat4(1)
+		}
+		s.refused.values = 0
+		testing.expect(t, scene_update(r, u32(first), many), r.error)
+		kept := 0
+		for inst in s.instances[first:] {if inst.material_values != 0 {kept += 1}}
+		testing.expectf(t, s.refused.values > 0 && kept + s.refused.values == len(many), "%d kept and %d refused of %d", kept, s.refused.values, len(many))
+		testing.expect_value(t, scene_values_refused(r), s.refused.values)
+		testing.expect(t, len(s.indices) * size_of(u32) <= int(rhi.buffer_size(device, s.index_buffer)), "the pool takes no more than its buffer holds")
+		said: [1024]u8
+		problem := geometry_refused_problem(r, said[:])
+		testing.expect(t, strings.contains(problem, "what their entities give"), problem)
+	}
+	testing.expect(t, scene_given(r, nil, nil, {}, {}) && len(s.indices) == words, "what goes gives its words back")
 }
 
 // A mesh at rest traced by hardware has its BLAS made smaller frames after

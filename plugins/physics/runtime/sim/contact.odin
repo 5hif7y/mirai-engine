@@ -1,10 +1,131 @@
 package mirai_physics
 
 import cmath "core:math"
+import "core:mem"
 import "core:slice"
 import "core:sync"
 import "mirai:std/spatial"
 import math "mirai:std/math"
+
+// Flat open-addressed hash table mapping canonical shape pairs (min<<32 | max) to contact slots.
+// Scratch outside snapshots; rebuilt lazily after a state copy (static_log_restart sets dirty).
+@(private)
+Pair_Entry :: struct {
+    key:u64,     // 0 when empty; live shape indices satisfy min < max so key is never 0
+    contact:i32, // slot in World.contacts
+    hash:u32,
+}
+
+@(private)
+Pair_Set :: struct {
+    entries:[]Pair_Entry, // power-of-two length >= max(32, 2*contact_capacity)
+    mask:u32,
+    dirty:bool,
+}
+
+@(private)
+pair_set_init :: proc(ps:^Pair_Set,contact_capacity:int,a:mem.Allocator) -> bool {
+    ps^={}
+    cap:=32
+    target:=max(32,2*contact_capacity)
+    for cap<target {cap<<=1}
+    entries,err:=make([]Pair_Entry,cap,a)
+    if err!=nil {return false}
+    ps.entries=entries
+    ps.mask=u32(cap-1)
+    return true
+}
+
+@(private)
+pair_set_destroy :: proc(ps:^Pair_Set,a:mem.Allocator) {
+    delete(ps.entries,a)
+    ps^={}
+}
+
+@(private)
+pair_set_key :: #force_inline proc "contextless" (a,b:i32) -> u64 {
+    return u64(u32(min(a,b)))<<32|u64(u32(max(a,b)))
+}
+
+@(private)
+pair_set_hash :: #force_inline proc "contextless" (key:u64) -> u32 {
+    x:=key
+    x~=x>>33
+    x*=0xff51afd7ed558ccd
+    x~=x>>33
+    x*=0xc4ceb9fe1a85ec53
+    return u32(x~(x>>33))
+}
+
+@(private)
+pair_set_find :: #force_inline proc "contextless" (ps:^Pair_Set,shape_a,shape_b:i32) -> i32 #no_bounds_check {
+    if len(ps.entries)==0 {return -1}
+    key:=pair_set_key(shape_a,shape_b)
+    mask:=ps.mask
+    slot:=pair_set_hash(key)&mask
+    entries:=ps.entries
+    for {
+        entry:=entries[slot]
+        if entry.key==0 {return -1}
+        if entry.key==key {return entry.contact}
+        slot=(slot+1)&mask
+    }
+}
+
+@(private)
+pair_set_insert :: #force_inline proc "contextless" (ps:^Pair_Set,shape_a,shape_b,contact_index:i32) #no_bounds_check {
+    if len(ps.entries)==0 {return}
+    key:=pair_set_key(shape_a,shape_b)
+    h:=pair_set_hash(key)
+    mask:=ps.mask
+    slot:=h&mask
+    entries:=ps.entries
+    for entries[slot].key!=0 && entries[slot].key!=key {slot=(slot+1)&mask}
+    entries[slot]={key,contact_index,h}
+}
+
+@(private)
+pair_set_remove :: proc "contextless" (ps:^Pair_Set,shape_a,shape_b:i32) #no_bounds_check {
+    if len(ps.entries)==0 {return}
+    key:=pair_set_key(shape_a,shape_b)
+    mask:=ps.mask
+    i:=pair_set_hash(key)&mask
+    entries:=ps.entries
+    for {
+        if entries[i].key==0 {return}
+        if entries[i].key==key {break}
+        i=(i+1)&mask
+    }
+    entries[i]={}
+    // Backward-shift deletion keeps probe chains compact without tombstones.
+    j:=i
+    for {
+        j=(j+1)&mask
+        if entries[j].key==0 {break}
+        k:=entries[j].hash&mask
+        if i<=j?(i<k && k<=j):(i<k || k<=j) {continue}
+        entries[i]=entries[j]
+        entries[j]={}
+        i=j
+    }
+}
+
+@(private)
+pair_set_sync :: #force_inline proc "contextless" (w:^World) {
+    if !w.step.pair_set.dirty {return}
+    pair_set_rebuild(w)
+}
+
+@(private)
+pair_set_rebuild :: proc "contextless" (w:^World) #no_bounds_check {
+    ps:=&w.step.pair_set
+    mem.zero_slice(ps.entries)
+    for i in 0..<w.contact_high {
+        c:=&w.contacts[i]
+        if c.shape_b>=0 {pair_set_insert(ps,c.shape_a,c.shape_b,i)}
+    }
+    ps.dirty=false
+}
 
 @(private)
 contact_mix_material :: proc "contextless" (w:^World,contact:^Contact) {
@@ -19,6 +140,7 @@ contact_mix_material :: proc "contextless" (w:^World,contact:^Contact) {
 // the narrow phase needs one routine per unordered pair of types.
 @(private)
 contact_create :: proc(w:^World,shape_a,shape_b:i32) -> i32 {
+    pair_set_sync(w)
     index:=w.contact_free
     if index>=0 {
         w.contact_free=w.contacts[index].shape_a
@@ -34,6 +156,7 @@ contact_create :: proc(w:^World,shape_a,shape_b:i32) -> i32 {
     if w.shapes[a].type<w.shapes[b].type || (w.shapes[a].type==w.shapes[b].type && a>b) {a,b=b,a}
     contact:=&w.contacts[index]
     contact^={shape_a=a,shape_b=b,body_a=w.shapes[a].body,body_b=w.shapes[b].body,extra=-1}
+    pair_set_insert(&w.step.pair_set,a,b,index)
     if filter_response(w.shapes[a].filter,w.shapes[b].filter)==.Overlap {contact.flags+={.Overlap}}
     contact_mix_material(w,contact)
     if w.shapes[a].type>=.Mesh {
@@ -63,7 +186,9 @@ contact_create :: proc(w:^World,shape_a,shape_b:i32) -> i32 {
 
 @(private)
 contact_destroy :: proc(w:^World,index:i32,wake:=true) {
+    pair_set_sync(w)
     contact:=&w.contacts[index]
+    pair_set_remove(&w.step.pair_set,contact.shape_a,contact.shape_b)
     if contact.flags&{.Touching,.Overlap}=={.Touching} {island_unlink(w,contact.body_a,contact.body_b)}
     if wake && contact.flags&{.Touching,.Overlap}=={.Touching} {
         for body_index in ([2]i32{contact.body_a,contact.body_b}) {
@@ -121,17 +246,13 @@ shapes_should_collide :: proc "contextless" (w:^World,a,b:^Shape) -> bool #no_bo
 
 @(private)
 contact_find :: proc "contextless" (w:^World,shape_a,shape_b:i32) -> i32 #no_bounds_check {
-    body_a,body_b:=&w.bodies[w.shapes[shape_a].body],&w.bodies[w.shapes[shape_b].body]
-    body:=body_a.contact_count<=body_b.contact_count?body_a:body_b
-    for key:=body.contact_list;key>=0; {
-        contact:=&w.contacts[key>>1]
-        if (contact.shape_a==shape_a && contact.shape_b==shape_b) || (contact.shape_a==shape_b && contact.shape_b==shape_a) {return key>>1}
-        key=contact.edges[key&1].next
-    }
-    return -1
+    if shape_a==shape_b {return -1}
+    pair_set_sync(w)
+    return pair_set_find(&w.step.pair_set,shape_a,shape_b)
 }
 
 @(private) PAIR_BATCH :: 64 // pairs a worker gathers before it takes room in the shared buffer
+@(private) CROSS_SEED_CAPACITY :: 64
 
 // Takes room for a batch of pairs in the shared buffer and writes the part that fits. The room taken goes on
 // past the buffer when the pairs do not fit: the broad phase then runs again on one thread, which fills it
@@ -144,38 +265,60 @@ pairs_flush :: proc "contextless" (st:^Step,batch:[]u64) {
 }
 
 @(private)
-pairs_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    w:=(^World)(data)
-    st:=&w.step
-    batch:[PAIR_BATCH]u64=---
-    count:=0
-    for i in first..<last {
-        index:=st.moved[i]
-        shape:=&w.shapes[index]
-        is_static:=w.bodies[shape.body].type==.Static
-        for tree in ([2]int{DYNAMIC_TREE,STATIC_TREE}) {
-            if tree==STATIC_TREE && is_static {continue}
-            query:=spatial.dynamic_tree_query(&w.trees[tree],shape.fat)
-            for _,user in spatial.tree_query_next(&query) {
-                other_index:=i32(user)
-                if other_index==index {continue}
-                other:=&w.shapes[other_index]
-                // When both moved, each finds the other: the lower index reports the pair.
-                if .Moved in other.flags && other_index<index {continue}
-                if !shapes_should_collide(w,shape,other) || contact_find(w,index,other_index)>=0 {continue}
-                batch[count]=u64(min(index,other_index))<<32|u64(max(index,other_index))
-                count+=1
-                if count==PAIR_BATCH {
-                    pairs_flush(st,batch[:])
-                    count=0
-                }
-            }
-        }
-    }
-    pairs_flush(st,batch[:count])
+Pair_Gather :: struct {
+    w:^World,
+    batch:[PAIR_BATCH]u64,
+    count:int,
 }
 
-// Broad phase: new contacts for the shapes that were created or left their fat boxes.
+@(private)
+pair_visit :: proc(data:rawptr,user_a,user_b:u64) #no_bounds_check {
+    g:=(^Pair_Gather)(data)
+    a,b:=i32(user_a),i32(user_b)
+    if a==b {return}
+    w:=g.w
+    if pair_set_find(&w.step.pair_set,a,b)>=0 {return}
+    if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {return}
+    g.batch[g.count]=pair_set_key(a,b)
+    g.count+=1
+    if g.count==PAIR_BATCH {
+        pairs_flush(&w.step,g.batch[:])
+        g.count=0
+    }
+}
+
+// Collides the two child subtrees of each moved internal node in DYNAMIC_TREE: every overlapping pair
+// with at least one moved leaf is visited once at its lowest common ancestor.
+@(private)
+self_pairs_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    w:=(^World)(data)
+    st:=&w.step
+    tree:=&w.trees[DYNAMIC_TREE]
+    gather:=Pair_Gather{w=w}
+    for i in first..<last {
+        node:=&tree.nodes[st.dyn_internals[i]]
+        spatial.dynamic_tree_collide_subtrees(tree,tree,node.child1,node.child2,st.dyn_moved_bits,st.dyn_moved_bits,&gather,pair_visit)
+    }
+    pairs_flush(st,gather.batch[:gather.count])
+}
+
+// Collides disjoint subtree seed pairs between DYNAMIC_TREE and STATIC_TREE.
+@(private)
+cross_pairs_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    w:=(^World)(data)
+    st:=&w.step
+    dyn_tree:=&w.trees[DYNAMIC_TREE]
+    static_tree:=&w.trees[STATIC_TREE]
+    gather:=Pair_Gather{w=w}
+    for i in first..<last {
+        seed:=st.cross_seeds[i]
+        spatial.dynamic_tree_collide_subtrees(dyn_tree,static_tree,seed.a,seed.b,st.dyn_moved_bits,st.static_moved_bits,&gather,pair_visit)
+    }
+    pairs_flush(st,gather.batch[:gather.count])
+}
+
+// Broad phase: new contacts for the shapes that were created or left their fat boxes, followed by an
+// incremental rebuild of the moved subtrees of DYNAMIC_TREE.
 @(private)
 pairs_update :: proc(w:^World) {
     st:=&w.step
@@ -185,13 +328,37 @@ pairs_update :: proc(w:^World) {
         moved+=1
     }
     if moved==0 {return}
+    pair_set_sync(w)
+    dyn_tree:=&w.trees[DYNAMIC_TREE]
+    static_tree:=&w.trees[STATIC_TREE]
+    dyn_internal_count,static_internal_count:=0,0
+    dyn_moved_count,static_moved_count:=0,0
+    for i in st.moved[:moved] {
+        shape:=&w.shapes[i]
+        if shape.proxy<0 {continue}
+        if w.bodies[shape.body].type==.Static {
+            st.static_moved[static_moved_count]=shape.proxy
+            static_moved_count+=1
+            spatial.dynamic_tree_mark_moved(static_tree,shape.proxy,st.static_moved_bits,st.static_internals,&static_internal_count)
+        } else {
+            st.dyn_moved[dyn_moved_count]=shape.proxy
+            dyn_moved_count+=1
+            spatial.dynamic_tree_mark_moved(dyn_tree,shape.proxy,st.dyn_moved_bits,st.dyn_internals,&dyn_internal_count)
+        }
+    }
+    st.cross_seed_count=0
+    if dyn_tree.proxy_count>0 && static_tree.proxy_count>0 {
+        st.cross_seed_count=spatial.dynamic_tree_gather_cross_seeds(dyn_tree,static_tree,st.dyn_moved_bits,st.static_moved_bits,st.cross_seeds[:])
+    }
     st.pair_count=0
-    world_parallel(w,moved,64,w,pairs_task)
+    world_parallel(w,dyn_internal_count,32,w,self_pairs_task)
+    world_parallel(w,st.cross_seed_count,1,w,cross_pairs_task)
     overflow:=st.pair_count>len(st.pairs)
     if overflow {
-        // Which pairs fit must not depend on how the workers split the shapes.
+        // Which pairs fit must not depend on how the workers split the subtrees.
         st.pair_count=0
-        pairs_task(w,0,moved,0)
+        if dyn_internal_count>0 {self_pairs_task(w,0,dyn_internal_count,0)}
+        if st.cross_seed_count>0 {cross_pairs_task(w,0,st.cross_seed_count,0)}
     }
     total:=min(st.pair_count,len(st.pairs))
     // Sorted, the pairs do not depend on the order in which the workers found them.
@@ -204,6 +371,11 @@ pairs_update :: proc(w:^World) {
         for i in st.moved[:moved] {stamp(w,.Shapes,i);w.shapes[i].flags-={.Moved}}
         w.moved_head=-1
     }
+    if dyn_internal_count>=2 {
+        spatial.dynamic_tree_rebuild_incremental(dyn_tree,st.dyn_moved_bits,&st.tree_scratch)
+    }
+    spatial.dynamic_tree_clear_moved(st.dyn_moved[:dyn_moved_count],st.dyn_internals[:dyn_internal_count],st.dyn_moved_bits)
+    spatial.dynamic_tree_clear_moved(st.static_moved[:static_moved_count],st.static_internals[:static_internal_count],st.static_moved_bits)
 }
 
 @(private)

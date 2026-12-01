@@ -22,6 +22,7 @@ Body_Locks :: bit_set[Body_Lock;u8]
 Rigid_Body :: struct {
     type:Body_Type,
     mass:f32 `mirai:"min=0,unit=kg"`, // 0: from the density of the colliders
+    inertia:[3]f32 `mirai:"min=0,unit=kg m2"`, // optional principal local inertia override; zero: from the colliders
     linear_damping:f32 `mirai:"min=0"`,
     angular_damping:f32 `mirai:"min=0"`,
     gravity_scale:f32,
@@ -264,10 +265,22 @@ joint_configuration_error :: proc "contextless" (joint:Joint) -> Joint_Error {
 }
 
 // Drives a joint toward a translation and a rotation of b in its frame: sim.joint_drive_pose.
-joint_drive_pose :: proc "contextless" (joint:^Joint,translation:[3]f32,rotation:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_force:f32=1000,max_torque:f32=1000) -> Joint_Error {
+joint_drive_pose :: proc "contextless" (joint:^Joint,translation:[3]f32,rotation:mm.Quat,hertz:f32=5,damping_ratio:f32=1,max_force:f32=1000,max_torque:f32=1000,angular_velocity:[3]f32={},use_velocity:=false) -> Joint_Error {
     if joint==nil {return .Invalid_Value}
     desc:=sim.Joint_Desc{linear=joint.linear,angular=joint.angular}
-    if error:=sim.joint_drive_pose(&desc,translation,rotation,hertz,damping_ratio,max_force,max_torque);error!=.None {return error}
+    if error:=sim.joint_drive_pose(&desc,translation,rotation,hertz,damping_ratio,max_force,max_torque,angular_velocity,use_velocity);error!=.None {return error}
+    next:=joint^
+    next.linear,next.angular=desc.linear,desc.angular
+    if error:=joint_configuration_error(next);error!=.None {return error}
+    joint^=next
+    return .None
+}
+
+// Configures passive angular resistance on all non-locked angular axes: sim.joint_angular_friction.
+joint_angular_friction :: proc "contextless" (joint:^Joint,friction_torque:f32) -> Joint_Error {
+    if joint==nil {return .Invalid_Value}
+    desc:=sim.Joint_Desc{linear=joint.linear,angular=joint.angular}
+    if error:=sim.joint_angular_friction(&desc,friction_torque);error!=.None {return error}
     next:=joint^
     next.linear,next.angular=desc.linear,desc.angular
     if error:=joint_configuration_error(next);error!=.None {return error}

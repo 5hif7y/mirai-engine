@@ -432,7 +432,7 @@ material_live_curves_give_the_meshes_of_a_rig_their_look_in_the_render_phase :: 
         {"@field/Material_Live.1.frame",.Float,frames},
         {"@field/Material_Live.*.emission",.Vector,glow},
         {"@field/Material_Live.roughness",.Float,rough},
-        {"@field/Material_Live.9.frame",.Float,frames}, // past the slots: written nowhere
+        {"@field/Material_Live.32.frame",.Float,frames}, // past the slots a mesh may have: written nowhere
     }) {return}
     if !timeline_content(t,&app,plain_id,{{"",.Position,rough}}) {return}
     w:Timeline_World
@@ -500,8 +500,8 @@ a_material_live_field_names_a_slot_and_a_value :: proc(t:^testing.T) {
     Case :: struct {field:string,slot:int,parameter:string,ok:bool}
     cases:=[]Case{
         {"emission",0,"emission",true},{"1.frame",1,"frame",true},{"*.emission",-1,"emission",true},
-        {"7.base_color",7,"base_color",true},
-        {field="8.frame"},{field="12.frame"},{field=""},{field=".frame"},{field="1."},{field="a.frame"},
+        {"7.base_color",7,"base_color",true},{"12.frame",12,"frame",true},{"31.frame",31,"frame",true},
+        {field="32.frame"},{field="255.frame"},{field=""},{field=".frame"},{field="1."},{field="a.frame"},
         {field="1.a.b"},{field="*."},{field="-1.frame"},
     }
     for c in cases {

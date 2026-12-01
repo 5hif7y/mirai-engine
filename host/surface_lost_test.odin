@@ -44,7 +44,7 @@ present_one :: proc(d: ^rhi.Device) -> bool {
 @(test)
 a_lost_window_surface_is_made_again_and_the_next_frame_presents :: proc(t: ^testing.T) {
 	shared_device.hold(t)
-	app, error := app_create({gpu = true, gpu_validation = true, window = true, window_desc = {size = {64, 48}, hidden = true}, fixed_dt = 1.0 / 60, threads = 1})
+	app, error, _ := app_create({gpu = true, gpu_validation = true, window = true, window_desc = {size = {64, 48}, hidden = true}, fixed_dt = 1.0 / 60, threads = 1})
 	if app == nil {
 		testing.expectf(t, rhi.gpu_skip_allowed(), "no application with a GPU: %v (set MIRAI_ALLOW_GPU_SKIP=1 to skip)", error)
 		return

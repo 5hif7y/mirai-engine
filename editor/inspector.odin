@@ -872,7 +872,7 @@ geometry_row :: proc(c:^Inspect) {
     if ui.box(s.gui.ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
         ui.label(s.gui.ctx,"Mesh",ui.metric(s.gui.ctx,"font_small"),ui.tone(s.gui.ctx,"text_label"),ui.metric(s.gui.ctx,"label_width"))
         if geometry_choice(s,ui.id(s.gui.ctx,"geometry"),&mesh,mixed) {geometry_set(s,c.t,c.entities,mesh.shape,mesh.mesh)}
-        field_reset_button(c,0,int(offset_of(erender.Mesh_Renderer,materials)))
+        field_reset_button(c,0,int(offset_of(erender.Mesh_Renderer,material)))
     }
 }
 
@@ -974,8 +974,8 @@ fields_rows :: proc(c:^Inspect,type:serial.Type_Index,origin:uintptr,depth:int,p
         if !field_shown(field) {continue}
         if modes:=field.mode;modes!="" && !mode_shows(c,fields,origin,modes) {continue}
         if c.sections && depth==0 && current!=c.section {continue}
-        // Its mesh, shape and materials have rows of their own (geometry_row, material_rows).
-        if c.type==erender.Mesh_Renderer && depth==0 && (field.name=="mesh" || field.name=="shape" || field.name=="materials") {continue}
+        // Its mesh, shape and material have rows of their own (geometry_row, material_rows).
+        if c.type==erender.Mesh_Renderer && depth==0 && (field.name=="mesh" || field.name=="shape" || field.name=="material") {continue}
         offset:=origin+uintptr(field.offset)
         if c.sections && depth==0 && (.Advanced in field.hints)!=c.advanced {continue}
         label:=field_label(field)

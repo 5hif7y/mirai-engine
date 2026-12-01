@@ -12,6 +12,7 @@ import erender "mirai:engine/render"
 import "mirai:editor/history"
 import "mirai:host"
 import gpu "mirai:render"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/serial"
@@ -118,6 +119,52 @@ the_summary_ranks_zones_by_their_own_time_and_reads_what_bounds_the_frames :: pr
     testing.expect(t,len(summary.notes)>0,"two frames are too few for percentiles")
 }
 
+// A pass keeps the commands it recorded: a frame answers the sum of its
+// passes, and the summary and the panel the most a frame recorded in each.
+@(test)
+the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=context.temp_allocator
+    names:=[]string{"cull","shadows"}
+    passes:=[]Profile_Pass_Record{
+        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2}},
+        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1}},
+    }
+    c.pass_names,c.passes=names,passes
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
+    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,1,true
+    Case :: struct {pass:string,most:rhi.Pass_Commands}
+    cases:=[]Case{
+        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2}},
+        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+    }
+    most:=profile_pass_commands(&c)
+    summary:=profile_summary(&c,4)
+    for w,i in cases {
+        testing.expect_value(t,most[i],w.most)
+        for pass in summary.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
+    }
+    // A frame lists every pass as it ran, and what the GPU counted of it.
+    c.frames[0].counted=true
+    c.frames[0].counts.small_triangles[.Grass]=7
+    c.frames[0].counts.shadow.small[.Terrain]=3
+    frame:=profile_frame_out(&c,0,2,0)
+    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
+    if testing.expect_value(t,len(frame.gpu),2) {
+        testing.expect_value(t,frame.gpu[0].name,"cull")
+        testing.expect_value(t,frame.gpu[1].name,"shadows")
+    }
+    testing.expect_value(t,frame.drawn.small_triangles.grass,7)
+    testing.expect_value(t,frame.drawn.shadow.small_triangles.terrain,3)
+    // A frame that allocated says so, and the summary counts it.
+    c.frames[1].allocations,c.frames[1].allocated_bytes=2,96
+    testing.expect_value(t,profile_frame_out(&c,1,2,0).allocations,Api_Allocations{2,96})
+    testing.expect_value(t,profile_summary(&c,4).allocating_frames,1)
+}
+
 @(test)
 frames_and_zones_answer_where_a_slow_frame_went :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -218,6 +265,24 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     testing.expect(t,!drew.comparable && drew.conditions.pending.pipelines==1)
     testing.expect(t,strings.contains(strings.join(drew.notes,"\n",context.temp_allocator),"stand-ins"))
     free.conditions.pending={}
+    // Frames a manual editor ran call by call, apart by more than the GPU keeps its clock.
+    stepped:Profile_Capture
+    if !testing.expect(t,capture_fixture(&stepped,4,4,manual=true)) {return}
+    defer profile_capture_free(&stepped)
+    testing.expect(t,stepped.cold==0 && profile_summary(&stepped,4).comparable)
+    second:=i64(time.Second/time.Nanosecond)
+    // Apart from one another, or the first from the frame the API ran before the capture.
+    gaps:=[]struct{frame,after:i64}{{frame=second},{after=-second}}
+    for gap in gaps {
+        stepped.frames[1].start_ns+=gap.frame
+        stepped.after_ns+=gap.after
+        profile_cold_count(&stepped)
+        cold:=profile_summary(&stepped,4)
+        testing.expectf(t,stepped.cold==1 && !cold.comparable,"%v: %d cold",gap,stepped.cold)
+        testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
+        stepped.frames[1].start_ns-=gap.frame
+        stepped.after_ns-=gap.after
+    }
     result:=compare_of(&limited,&other)
     testing.expect_value(t,len(result.differences),0)
     testing.expect(t,!result.comparable,"both waited for the display")
@@ -261,6 +326,22 @@ frames_add :: proc(samples:^[dynamic]Profile_Sample,count:int,ms:f32,gpu_ms:=f32
 
 @(private="file")
 tick_after :: proc(samples:[]Profile_Sample,ms:i64) -> time.Tick {return {samples[len(samples)-1].end._nsec+ms*MS}}
+
+// The last frame of a manual editor reads cold unless the frames up to it ran
+// back to back until they stopped getting faster; a live editor never does.
+@(test)
+the_last_frame_of_stepped_calls_reads_cold :: proc(t:^testing.T) {
+    stepped,warm:=make([dynamic]Profile_Sample,context.temp_allocator),make([dynamic]Profile_Sample,context.temp_allocator)
+    for _ in 0..<20 {frames_add(&stepped,1,4.5,after_ms=600)}
+    frames_add(&warm,300,4.5)
+    cases:=[]struct{name:string,manual:bool,recent:[]Profile_Sample,cold:bool}{
+        {name="no frame ran",manual=true,cold=true},
+        {name="one frame per call",manual=true,recent=stepped[:],cold=true},
+        {name="frames back to back that settled",manual=true,recent=warm[:],cold=false},
+        {name="a live editor",manual=false,recent=stepped[:],cold=false},
+    }
+    for c in cases {testing.expectf(t,profile_cold(c.manual,c.recent)==c.cold,"%s",c.name)}
+}
 
 @(test)
 a_capture_records_once_the_frames_that_ran_back_to_back_stop_getting_faster :: proc(t:^testing.T) {

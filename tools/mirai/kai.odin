@@ -11,7 +11,7 @@ import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:store"
 
-KAI_USAGE :: "kai init|status|snapshot|log [-n N]|diff [change]|undo|conflicts | kai prune | kai new [change...] [-m text] | kai describe [change] -m text | kai split [-r change] [-m text] <path...> | kai restore <change> | kai bookmarks [move <name> <change>] | kai publish [bookmark] [-m text] [--project P] [--store S]"
+KAI_USAGE :: "kai init|status|snapshot|log [-n N]|diff [change]|undo|conflicts | kai prune | kai commit [-m text] [path...] | kai new <change...> [-m text] | kai describe [change] -m text | kai split [-r change] [-m text] <path...> | kai restore <change> | kai bookmarks [move <name> <change>] | kai publish [bookmark] [-m text] [--project P] [--store S]"
 KAI_TEAM_USAGE :: "kai profile <name> <device> | kai org list | kai org new <name> | kai org show <org> | kai org add public|org [--org O] | kai org role <org> <member> reader|writer|admin|node | kai org remove <org> <member> | kai invite <org> [--role R] [--mine] [--at host:port] | kai join <invite> | kai pull <org> <repository> <folder> | kai agent [--port N] [--public host:port] | kai web-login <server host:port> <name> | kai serve [options] [--store S]"
 
 // What the verbs of mirai kai take, besides --store and their positionals.
@@ -27,7 +27,7 @@ Kai_Args :: struct {
 @(private="file")
 KAI_OPTIONS :: [?][2]string{
     {"init","--project"},{"status","--project"},{"snapshot","--project"},{"log","--project -n"},{"diff","--project"},
-    {"undo","--project"},{"conflicts","--project"},{"new","--project -m"},{"describe","--project -m"},
+    {"undo","--project"},{"conflicts","--project"},{"commit","--project -m"},{"new","--project -m"},{"describe","--project -m"},
     {"split","--project -r -m"},{"restore","--project"},{"bookmarks","--project"},{"publish","--project -m"},
     {"prune",""},{"profile",""},{"org","--project --org"},{"invite","--role --mine --at"},{"join",""},
     {"pull",""},{"agent","--port --public"},{"web-login",""},
@@ -98,6 +98,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
     case "status","snapshot","log","undo","conflicts","prune","agent": fits=n==0
     case "init","diff","describe","publish": fits=n<=1
     case "restore","join","invite": fits=n==1
+    case "new": fits=n>=1
     case "profile","web-login": fits=n==2
     case "pull": fits=n==3
     case "bookmarks": fits=n==0 || (sub=="move" && n==3)
@@ -206,6 +207,11 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if e!=.None {return kai_failed(verb,e)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.printfln("Working copy %s, a new change.",ka.change_text(c.id))
+    case "commit":
+        revision,shared,e:=ka.commit(p,&t,nil,a.message,positionals,nil)
+        if e!=.None {return kai_why(verb,&t)}
+        c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
+        fmt.println(ka.commit_text(ka.change_text(c.id),shared))
     case "split":
         if len(positionals)==0 {fmt.eprintln("mirai kai split: name the files or folders the first change takes");return 2}
         return kai_split(w,a.change,a.message,positionals)
@@ -257,9 +263,10 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if len(positionals)==3 {
             target,ok:=find(p,&t,verb,positionals[2])
             if !ok {return 1}
-            if ka.bookmark_move(p,&t,positionals[1],target)!=.None {return kai_why("bookmarks move",&t)}
+            published,e:=ka.publish_move(p,&t,nil,positionals[1],target)
+            if e!=.None {return kai_why("bookmarks move",&t)}
             c,_:=vcs.change_get(w.repo.s,target,context.temp_allocator)
-            fmt.printfln("%s moved to %s for the whole org.",positionals[1],ka.change_text(c.id))
+            fmt.println(ka.publish_text(ka.change_text(c.id),positionals[1],published))
             return 0
         }
         for &b in w.repo.view.bookmarks {
@@ -275,14 +282,14 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         for b in list {
             id:="(not all here yet)"
             if c,e:=vcs.change_get(w.repo.s,b.target,context.temp_allocator);e==.None && b.here {id=ka.change_text(c.id)}
-            fmt.printfln("%s %s (shared)",b.name,id)
+            fmt.printfln("%s %s (%s)",b.name,id,b.by=={}?"shared":"commit")
         }
     case "publish":
         name:=len(positionals)==1?positionals[0]:ka.BOOKMARK_DEFAULT
-        revision,ddc,e:=ka.publish(p,&t,name,a.message,nil)
+        revision,ddc,published,e:=ka.publish(p,&t,name,a.message,nil)
         if e!=.None {return kai_why(verb,&t)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
-        fmt.printfln("%s is %s for the whole org; a running agent (the editor, or mirai kai agent) sends it to the org's machines.",name,ka.change_text(c.id))
+        fmt.println(ka.publish_text(ka.change_text(c.id),name,published))
         if missing:=ka.ddc_missing_text(ddc);missing!="" {fmt.eprintfln("mirai kai publish: warning: %s",missing)}
     }
     return 0

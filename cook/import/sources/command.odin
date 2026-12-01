@@ -245,6 +245,7 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
         options=options,library_options=library_options,root=root,folder=folder,given=given,changed=changed,profiled=profiled,
         library=library,peers=peers,output=output,errors=errors,
     }
+    run.documents.changed.allocator=context.temp_allocator
     defer import_project_end(&run)
     code,done:=0,0
     for file in files {
@@ -253,6 +254,7 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
         if result==0 {done+=1}
     }
     if len(files)>1 {fmt.wprintfln(output,"%d of %d files imported",done,len(files))}
+    if line:=importer.documents_tally_line(run.documents);line!="" {fmt.wprintln(output,line)}
     return code
 }
 
@@ -281,6 +283,7 @@ Import_Run :: struct {
     formats:[]importer.Format, // those of the engine and of plugins
     shared:cache.Source,
     close:cache.Peers_Close,
+    documents:importer.Documents_Tally, // of every file, which closes the output
 }
 
 // Ends what the run holds of a project: its plugins, and its peers, saying what went each way.
@@ -391,6 +394,8 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
     }
     defer importer.report_destroy(&report)
     ingest_print(&report,output)
+    importer.documents_tally_add(&run.documents,report.documents)
+    importer.documents_tally_add(&run.documents,added.documents)
     return library_print(&added,root,output,errors)
 }
 
@@ -408,6 +413,9 @@ ingest_print :: proc(report:^importer.Import_Report,output:io.Writer) {
 @(private="file")
 refresh_command :: proc(roots:[]string,options:Library_Options,peers:cache.Peers_Open,output,errors:io.Writer) -> int {
     code:=0
+    documents:importer.Documents_Tally
+    documents.changed.allocator=context.temp_allocator
+    defer if line:=importer.documents_tally_line(documents);line!="" {fmt.wprintln(output,line)}
     seen:=make([dynamic]string,0,len(roots),context.temp_allocator)
     each: for root in roots {
         top:=project.path_absolute(root,context.temp_allocator)
@@ -428,6 +436,7 @@ refresh_command :: proc(roots:[]string,options:Library_Options,peers:cache.Peers
         report:=project_refresh(root,options)
         defer library_report_destroy(&report)
         if library_print(&report,root,output,errors)!=0 {code=1}
+        importer.documents_tally_add(&documents,report.documents)
         if report.packages>0 {
             fmt.wprintfln(output,"%s: %d packages, %d ingested, %d builds fetched (%.1f s).",root,report.packages,report.ingested,report.fetched,time.duration_seconds(time.tick_since(started)))
         }

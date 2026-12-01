@@ -40,6 +40,8 @@ import "mirai:std/serial"
 // vertex (Mirai_Vertex_Context, mirai_material.slang): reach is how far it
 // moves a vertex from its rest, in the space of the mesh, a number or a float
 // parameter. What it reads of its context, the probe of the program says.
+// A Surface program whose row stands for it where its own detail is finer
+// than a pixel says `//! detail <metres>` (abi.Program.detail).
 
 MAX_PARAMETERS :: 32
 PARAMETER_BYTES :: abi.PROGRAM_PARAMETER_BYTES
@@ -106,14 +108,14 @@ program_domain :: proc(name:string) -> (domain:Program_Domain,ok:bool) {
 // line that declares them, its `//! parameter field {json}` metadata, its
 // `//! resource` and `//! stage` lines, as words, whether it says
 // `//! moves`, `//! births` and `//! prepare`, and the words of its
-// `//! vertex` line (nil without one).
+// `//! vertex` and `//! detail` lines (nil without one).
 Program_Directives :: struct {
     domain,name:string,
     line:int, // from 1
     metadata:[dynamic][2]string, // field, json
     resources,stages:[dynamic][]string,
     moves,births,prepare,rebase:bool,
-    vertex:[]string,
+    vertex,detail:[]string,
     uses:[dynamic]string, // the words of its `//! use` lines
 }
 
@@ -145,6 +147,7 @@ program_directives :: proc(text:string,allocator:=context.temp_allocator) -> (d:
         case "resource": append(&d.resources,words)
         case "stage": append(&d.stages,words)
         case "vertex": if d.vertex==nil {d.vertex=words}
+        case "detail": if d.detail==nil {d.detail=words}
         case "use": append(&d.uses,..words[2:])
         case "mirai":
             if d.name!="" || len(words)!=4 || !identifier_valid(words[3]) {continue}
@@ -265,6 +268,32 @@ program_vertex :: proc(program:string,words:[]string,parameters:Layout,allocator
         }
     }
     return vertex,""
+}
+
+// The detail of a Surface program, from the words of its `//! detail
+// <metres>` line, or what is wrong with it. Its row stands for it only where
+// the row gives what it shows from afar: a program that builds on the
+// standard model of its material (mirai_surface_standard), whose look does
+// not change with time, the view or a particle, and that gives no layers nor
+// a reflectance of its own. Without the line, 0.
+@(private)
+program_detail :: proc(program:string,words:[]string,standard,reflectance:bool,layers:asset.Material_Layers,reads:abi.Program_Reads,allocator:=context.allocator) -> (detail:f32,problem:string) {
+    if words==nil {return}
+    value:f64
+    number:=false
+    if len(words)==3 {value,number=strconv.parse_f64(words[2])}
+    if len(words)!=3 || !number || !(value>0) || value>MAX_PARAMETER_RANGE {
+        return 0,fmt.aprintf("%s: declare its detail as `//! detail <metres>`, metres above 0 and up to %v",program,f64(MAX_PARAMETER_RANGE),allocator=allocator)
+    }
+    why:=""
+    switch {
+    case !standard:                         why="it does not build on the standard model of its material (mirai_surface_standard)"
+    case reads&{.Time,.View,.Particle}!={}: why=fmt.tprintf("its look changes with %v",reads&{.Time,.View,.Particle})
+    case layers!={}:                        why=fmt.tprintf("it gives the layers %v",layers)
+    case reflectance:                       why="it gives a reflectance of its own"
+    }
+    if why!="" {return 0,fmt.aprintf("%s: `//! detail` lets its row stand for it from afar, and %s, which its row does not show; remove the line",program,why,allocator=allocator)}
+    return f32(value),""
 }
 
 // What a new program of a domain starts as: the least that compiles and
@@ -888,7 +917,7 @@ surface_probe :: proc(
     strings.write_string(&text,"c.lod=mirai_probe_inputs[4].x;c.lod1=mirai_probe_inputs[4].y;c.ray=mirai_probe_inputs[4].z>0.0;c.wet=mirai_probe_inputs[4].w;c.position_dx=mirai_probe_inputs[5].xyz;c.position_dy=mirai_probe_inputs[6].xyz;\n")
     strings.write_string(&text,"c.vertex_color=mirai_probe_inputs[7];c.material_values=asuint(mirai_probe_inputs[8].x);c.material=asuint(mirai_probe_inputs[8].y);\n")
     strings.write_string(&text,"c.time=mirai_probe_time[0].x;c.previous_time=mirai_probe_time[0].y;\n")
-    strings.write_string(&text,"c.screen=mirai_probe_view[0].xy;c.screen_size=mirai_probe_view[0].zw;c.depth=mirai_probe_view[1].x;c.scene_depth=mirai_probe_view[1].y;c.view_direction=mirai_probe_view[2].xyz;\n")
+    strings.write_string(&text,"c.screen=mirai_probe_view[0].xy;c.screen_size=mirai_probe_view[0].zw;c.depth=mirai_probe_view[1].x;c.scene_depth=mirai_probe_view[1].y;c.eye_distance=mirai_probe_view[1].z;c.view_direction=mirai_probe_view[2].xyz;\n")
     strings.write_string(&text,"c.world_position=mirai_probe_place[0].xyz;c.origin=asint(mirai_probe_place[1].xyz);c.object_position=mirai_probe_place[2].xyz;c.object_x=mirai_probe_place[3].xyz;c.object_y=mirai_probe_place[4].xyz;c.object_z=mirai_probe_place[5].xyz;\n")
     strings.write_string(&text,"c.object_center=mirai_probe_place[6].xyz;c.object_radius=mirai_probe_place[6].w;c.object_low=mirai_probe_place[7].xyz;c.object_high=mirai_probe_place[8].xyz;\n")
     strings.write_string(&text,"for (uint i=0u;i<4u;i++) {c.particle_data[i]=mirai_probe_particle[i];}c.particle_given=asuint(mirai_probe_particle[4].x);c.particle_random=mirai_probe_particle[4].y;c.particle_radius=mirai_probe_particle[4].z;c.particle_life=mirai_probe_particle[4].w;c.particle_color=mirai_probe_particle[5];c.particle_frame=mirai_probe_particle[6].x;\nreturn c;}\n")
@@ -1521,15 +1550,22 @@ programs_generate :: proc(
         attribute_fields:[]abi.Program_Attribute
         vertex:abi.Program_Vertex
         drawn:abi.Program_Uses
+        standard:=of==.Surface && word_in(e.text,"mirai_surface_standard")
+        reflectance:=of==.Surface && program_reflectance(e.text)
+        detail:f32
         if of==.Surface {
             problem:string
             if vertex,problem=program_vertex(name,e.said.vertex,layout,allocator);problem!="" {append(&refused,problem);continue}
             if vertex.declared {vertex.reads=e.vertex_reads}
+            if detail,problem=program_detail(name,e.said.detail,standard,reflectance,layers,e.reads,allocator);problem!="" {append(&refused,problem);continue}
             if drawn,problem=program_uses_declared(name,e.said.uses[:],allocator);problem!="" {append(&refused,problem);continue}
             drawn+=every
             for each in uses {if each.program==name {drawn+=each.uses}}
         } else if e.said.vertex!=nil {
             append(&refused,fmt.aprintf("%s: only a Surface program moves vertices (`//! vertex`)",name,allocator=allocator))
+            continue
+        } else if e.said.detail!=nil {
+            append(&refused,fmt.aprintf("%s: only a Surface program has a detail its row stands for (`//! detail`)",name,allocator=allocator))
             continue
         } else if len(e.said.uses)>0 && of!=.Vfx {
             append(&refused,fmt.aprintf("%s: only a Surface program says what it is drawn as (`//! use`)",name,allocator=allocator))
@@ -1602,7 +1638,7 @@ programs_generate :: proc(
             dispatchers_add(&dispatchers,of,id,name,relative,layout)
         }
         moves,births,prepare:=of==.Vfx && e.said.moves,of==.Vfx && e.said.births,of==.Vfx && e.said.prepare
-        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=of==.Surface && word_in(e.text,"mirai_surface_standard"),reflectance=of==.Surface && program_reflectance(e.text),reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn})
+        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,reflectance=reflectance,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
     }
     // A project does without a program of its own that fails; nothing does without one of the engine.
     if len(broken)>0 {

@@ -152,7 +152,7 @@ api_material_instance_set :: proc(s:^Session,call:^api.Call) {
         return
     }
     p:=api.call_params(call,Api_Material_Instance_Set_Params)
-    slot:=min(p.slot,erender.MATERIAL_SLOTS)
+    slot:=min(p.slot,asset.MESH_MAX_SLOTS)
     values,parameters,textures:=string(p.values),string(p.parameters),string(p.textures)
     w:=edited_world(s)
     e,found:=material_instance_entity(s,w,call,p.entity[:],slot)

@@ -63,7 +63,7 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		mesh_handle := inst.meta.x & INSTANCE_MESH_MASK
 		mesh := s.meshes[mesh_handle]
 		for packed, k in s.indices[mesh.slot_word:][:mesh.slot_count] {
-			row := instance_row(packed, inst.meta.y, &inst.slot_materials)
+			row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
 			if int(row) >= len(s.materials) {continue}
 			values := instance_material(s, inst.material_values, row)
 			if values.alpha_mode != u32(asset.Alpha_Mode.Decal) {continue}
@@ -91,7 +91,7 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		if row.meta.w >> INSTANCE_LAYERS_SHIFT == 0 || int(row.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		record := &s.batch.records[s.batch.drawn[drawn]]
 		mesh := s.meshes[row.meta.x & INSTANCE_MESH_MASK]
-		if instance_alpha(s, mesh, row.meta.y, row.slot_materials).decals == 0 {continue}
+		if instance_alpha(s, mesh, row.meta.y, row.material_values).decals == 0 {continue}
 		if !add(r, &row, u32(len(s.instances)) + transmute(u32)row.world[0].z, record.count) {return false}
 	}
 	slice.sort_by(s.decals[:], proc(a, b: Decal_Entry) -> bool {
@@ -149,25 +149,11 @@ decals_meshes_ask :: proc(s: ^Scene_State, asked: u64) {
 	}
 }
 
-// The decal targets of a view while it draws decals, and none while it does
-// not: they are shared with the views of its size.
+// The decal targets of a view while it draws decals: transient targets
+// (targets.odin), which take no memory of their own.
 @(private)
-decal_targets :: proc(r: ^Renderer, t: ^Targets, decals, emission: bool) -> bool {
-	if !decals {
-		shared_targets_release(r, targets_frame(&t.decal_targets))
-		return true
-	}
-	if !emission && t.decal_emission != 0 {
-		shared_target_release(r, t.decal_emission)
-		t.decal_emission = 0
-	}
-	formats := DECAL_FORMATS
-	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
-	ok := target(r, nil, &t.decal_color, t.width, t.height, formats[.Color], usage, "decal color", shared = true)
-	ok &&= target(r, nil, &t.decal_normal, t.width, t.height, formats[.Normal], usage, "decal normal", shared = true)
-	ok &&= target(r, nil, &t.decal_surface, t.width, t.height, formats[.Surface], usage, "decal surface", shared = true)
-	ok &&= !emission || target(r, nil, &t.decal_emission, t.width, t.height, formats[.Emission], usage, "decal emission", shared = true)
-	return ok
+decal_targets :: proc(r: ^Renderer, t: ^Targets, decals: bool) -> bool {
+	return !decals || transient_targets(r, t)
 }
 
 // The decal targets of the view: those it has, in the order of Decal_Target.

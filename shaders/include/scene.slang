@@ -340,6 +340,7 @@ float4 batch_vertex(Instance row) { return row.world_inv[0]; }       // what the
 float3 batch_anchor(Instance row) { return row.world_inv[1].xyz; }   // what its instances in the pool, its tree and its box are relative to, relative to the origin
 float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres the vertex hook moves a point of its instances at most
 uint batch_colors(Instance row) { return asuint(row.world_inv[2].x); } // 1 + the word of the color of its first instance in the pool; 0: none
+float batch_widest(Instance row) { return row.world_inv[2].w; }      // metres of the world the box of its largest instance spans from corner to corner
 float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres of the world its largest instance sways as its wind blows now (render.batch_swayed)
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
 // Its prev_world: the basis its instances take (batch_basis_placement), zero without one.
@@ -373,17 +374,13 @@ uint scene_mesh_word(uint index) {
 
 // The instance an index names, of the scene or of a batch: that of a batch
 // is the row of its batch with its own transforms and box, at rest, and its
-// own tint and wetness when its batch has colors.
+// own wetness when its batch has colors (its tint: instance_tint).
 Instance scene_instance(uint index) {
     if (!instance_batched(index)) return instances[index];
     Instance inst = batch_row(batch_of(index));
     uint k = index - frame.instance_count - batch_first(inst);
     uint colors = batch_colors(inst);
-    if (colors != 0u) {
-        uint c = indices[colors - 1u + k];
-        inst.tint.rgb *= float3(float(c & 255u), float((c >> 8u) & 255u), float((c >> 16u) & 255u)) / 255.0;
-        inst.wet = float(c >> 24u) / 255.0;
-    }
+    if (colors != 0u) inst.wet = float(indices[colors - 1u + k] >> 24u) / 255.0;
     float4 basis[3] = inst.prev_world;
     batch_placement(batch_records(inst) + k * BATCH_WORDS, batch_anchor(inst), inst.world, inst.world_inv);
     batch_basis_placement(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), basis, inst.world, inst.world_inv);
@@ -439,19 +436,19 @@ struct Material_Sample {
     Material_Layers layers;
 };
 
-// The row of the instances whose slots an instance of the scene or of a
-// batch takes: its own, or that of its batch.
-uint instance_row(uint index) { return instance_batched(index) ? frame.instance_count + batch_of(index) : index; }
-
-// The slots are read from the row of the instances (instance_row), not from
-// the copy inst: an array of a copy indexed by a value is local memory once
-// for every place this is inlined.
-uint material_of(uint row, Instance inst, uint vertex_material) {
+// The row of the table a material word of a mesh names in an instance: the
+// one the instance gives the slot of the word, else the material it shows in
+// place of those of its mesh, else the row of the word. An instance of a
+// batch gives what the row of its batch does.
+uint material_of(Instance inst, uint vertex_material) {
     uint slot = vertex_material >> 24;
-    if (slot > 0u && slot <= 32u) {
-        uint given = instances[row].slot_materials[slot - 1u];
+#ifndef MIRAI_NO_INSTANCES
+    uint block = inst.material_values;
+    if (slot > 0u && block != 0u && slot <= indices[block - 1u] >> INSTANCE_SLOTS_SHIFT) {
+        uint given = indices[block - 1u + INSTANCE_VALUES_HEADER + slot - 1u];
         if (given != 0u) return given - 1u;
     }
+#endif
     return inst.meta.y != INVALID ? inst.meta.y : (vertex_material & 0xffffffu);
 }
 
@@ -482,14 +479,44 @@ uint material_values_of(uint instance_index) {
 uint material_given(uint block, uint row) {
 #ifndef MIRAI_NO_INSTANCES
     if (block != 0u) {
-        uint rows = min(indices[block - 1u], INSTANCE_VALUES_MAX);
+        uint head = indices[block - 1u];
+        uint rows = min(head & ((1u << INSTANCE_SLOTS_SHIFT) - 1u), INSTANCE_VALUES_MAX);
+        uint first = block - 1u + INSTANCE_VALUES_HEADER + (head >> INSTANCE_SLOTS_SHIFT);
         for (uint i = 0u; i < rows; i++) {
-            uint at = block - 1u + INSTANCE_VALUES_HEADER + i * INSTANCE_ROW_WORDS;
+            uint at = first + i * INSTANCE_ROW_WORDS;
             if (indices[at] == row) return at + 1u;
         }
     }
 #endif
     return 0u;
+}
+// Three floats of what an instance alone shows (block: Instance.material_values), from a word of its header.
+float3 material_values_color(uint block, uint word) {
+#ifdef MIRAI_NO_INSTANCES
+    return float3(0.0);
+#else
+    return asfloat(uint3(indices[block - 1u + word], indices[block + word], indices[block + 1u + word]));
+#endif
+}
+// What multiplies the base color of an instance: its own tint and, of an
+// instance of a batch with colors, the color its batch gives it.
+float3 instance_tint(uint index, Instance inst) {
+    float3 tint = inst.material_values != 0u ? material_values_color(inst.material_values, INSTANCE_TINT_WORD) : float3(1.0);
+#ifndef MIRAI_NO_INSTANCES
+    if (instance_batched(index)) {
+        Instance row = batch_row(batch_of(index));
+        uint colors = batch_colors(row);
+        if (colors != 0u) {
+            uint c = indices[colors - 1u + index - frame.instance_count - batch_first(row)];
+            tint *= float3(float(c & 255u), float((c >> 8u) & 255u), float((c >> 16u) & 255u)) / 255.0;
+        }
+    }
+#endif
+    return tint;
+}
+// The radiance an instance adds to that of its materials.
+float3 instance_emission(Instance inst) {
+    return inst.material_values != 0u ? material_values_color(inst.material_values, INSTANCE_EMISSION_WORD) : float3(0.0);
 }
 // The N words of the pool from `at`, as a T: a stage loads those it reads.
 T material_words<T, let N : int>(uint at) {
@@ -1044,7 +1071,7 @@ Mirai_Surface mirai_surface_standard(Mirai_Surface_Context ctx) {
 // tangent in the world, w the side of its bitangent.
 Mirai_Surface_Context material_context(float3 position, float3 normal, float3 vertex_normal, float4 tangent, float2 uv0, float2 uv1, float2 lod, bool ray) {
     Mirai_Surface_Context ctx;
-    ctx.world_position = position; ctx.view_direction = to_eye(position); ctx.origin = frame.origin.xyz; ctx.normal = normal; ctx.vertex_normal = vertex_normal; ctx.tangent = tangent; ctx.uv0 = uv0; ctx.uv1 = uv1;
+    ctx.world_position = position; ctx.view_direction = to_eye(position); ctx.eye_distance = eye_distance(position); ctx.origin = frame.origin.xyz; ctx.normal = normal; ctx.vertex_normal = vertex_normal; ctx.tangent = tangent; ctx.uv0 = uv0; ctx.uv1 = uv1;
     ctx.time = frame.time.x; ctx.previous_time = frame.time.y; ctx.lod = lod.x; ctx.lod1 = lod.y; ctx.ray = ray;
     ctx.sun_direction = frame.sun_direction; ctx.sun_color = frame.sun_color.rgb;
     ctx.position_dx = float3(0.0); ctx.position_dy = float3(0.0);
@@ -1356,8 +1383,8 @@ float3 material_vertex_tint(Material m, float3 vertex_color) {
     return m.program_id != 0u ? float3(1.0) : vertex_color;
 }
 // The same color override applies to raster, ray hits and the filters of glass.
-float3 instance_color(Instance inst, Material m, float3 vertex_color) {
-    return ((inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) != 0u ? float3(1.0) : material_vertex_tint(m, vertex_color)) * inst.tint.rgb;
+float3 instance_color(Instance inst, float3 tint, Material m, float3 vertex_color) {
+    return ((inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) != 0u ? float3(1.0) : material_vertex_tint(m, vertex_color)) * tint;
 }
 
 Surface surface_from_triangle(uint instance_index, uint primitive, float2 bary, float footprint);
@@ -1369,7 +1396,7 @@ float3 triangle_face(uint instance_index, uint primitive, out uint material) {
     float3 a, b, c;
     uint word;
     mesh_triangle_positions(meshes[instance_mesh(inst)], primitive, a, b, c, word);
-    material = material_of(instance_row(instance_index), inst, word);
+    material = material_of(inst, word);
     return transform_normal(inst.world_inv, cross(b - a, c - a));
 }
 
@@ -1399,6 +1426,7 @@ struct Hit_Point {
     float3 normal;           // the input normal of the material: the interpolated one under its normal map
     float3 geometric_normal; // from the triangle winding (robust for front/back tests)
     float4 color;            // of the vertices
+    float3 tint;             // of the instance (instance_tint)
     uint2 surface;           // of a far mesh (Mesh_Point.surface), the same in the three vertices
     Mirai_Surface_Context ctx;
 };
@@ -1418,7 +1446,7 @@ Hit_Point hit_point(uint instance_index, uint primitive, float2 bary, float foot
     float3 edge2 = tri.c.position - tri.a.position;
     float3 face = cross(edge1, edge2);
     h.geometric_normal = dot(face, face) > 1e-20 ? transform_normal(h.inst.world_inv, face) : h.normal;
-    h.m = material_row(material_of(instance_row(instance_index), h.inst, tri.material), h.inst.material_values);
+    h.m = material_row(material_of(h.inst, tri.material), h.inst.material_values);
     float3 world_edge1 = transform_vector(h.inst.world, edge1);
     float3 world_edge2 = transform_vector(h.inst.world, edge2);
     float2 lod = float2(hit_lod(world_edge1, world_edge2, tri.b.uv - tri.a.uv, tri.c.uv - tri.a.uv, footprint), hit_lod(world_edge1, world_edge2, tri.b.uv1 - tri.a.uv1, tri.c.uv1 - tri.a.uv1, footprint));
@@ -1431,6 +1459,7 @@ Hit_Point hit_point(uint instance_index, uint primitive, float2 bary, float foot
 #endif
         h.normal = material_ray_normal(h.m, h.inst, h.normal, w, tri, uv, uv1, lod);
     h.surface = tri.a.surface.xy;
+    h.tint = instance_tint(instance_index, h.inst);
     h.ctx = material_context_cone(material_context_instance(material_context(h.position, h.normal, vertex_normal, hit_tangent(h.inst, w, tri), uv, uv1, lod, true), h.inst, h.color), footprint);
     return h;
 }
@@ -1455,9 +1484,9 @@ Surface surface_from_hit(Hit_Point h, bool given, Mirai_Surface program) {
     s.normal = h.normal;
     s.geometric_normal = h.geometric_normal;
     // A far mesh keeps its surface in its vertices, the same in the three of a triangle.
-    float3 added_emission = h.inst.emission.rgb + ((h.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(h.surface.y) : float3(0.0));
+    float3 added_emission = instance_emission(h.inst) + ((h.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(h.surface.y) : float3(0.0));
     Material m = h.m;
-    Material_Sample material = material_sample_given(m, h.ctx, instance_color(h.inst, m, h.color.rgb), added_emission, s.normal, given, program);
+    Material_Sample material = material_sample_given(m, h.ctx, instance_color(h.inst, h.tint, m, h.color.rgb), added_emission, s.normal, given, program);
     material_surface_apply(material, m, h.surface.x);
     s.albedo = sample_albedo(material, s.normal);
     s.emission = hit_emission(material);

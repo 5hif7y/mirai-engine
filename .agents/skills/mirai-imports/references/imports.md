@@ -104,7 +104,9 @@ Project pins record each written document's `content_hash` (`asset.Package_Writt
 and materials excluded). `Import_Options.changed` controls conflicts: `Refuse` (default ->
 `Error_Code.Changed`), `Discard` (`--discard-changes` / `discard_changes`, still keeping manual
 skeleton body/sockets and clip roots), or `Keep` (used by refresh/add: keeps user edits, warns,
-still writes build objects).
+still writes build objects). `Documents_Tally` (`Import_Report`/`Library_Report.documents`) counts
+files written again, left because changed, or left because the source dropped them;
+`mirai import` and `asset.import_status.documents` close with its `documents_tally_line`.
 
 ### Parts
 
@@ -147,9 +149,14 @@ mirai import --refresh demo --final --release
 ## In parallel
 
 `model_cook` runs `mesh_cook` and `texture_cook` in parallel via `Import_Options.worker`
-(`jobs.Worker_Ref`), while ids, files and parts run deterministically on one thread. Fast->Final
-finalization bounds in-flight textures to worker count. `--profile` / `asset.import {profile:true}`
-reports per-zone timings (`importer.profile_totals`). Refreshes share one `Import_Options.registry`.
+(`jobs.Worker_Ref`), while ids, files and parts run deterministically on one thread. Meshes and
+textures are written as the store keeps them (`Codecs.None`) and put from memory on the jobs that
+build them. `output_model_ahead` plans a model's ids at once and builds and puts its objects in a
+job while the caller goes on; `outputs_settle` (called by `output_model`, `output_written` and
+`outputs_end`) takes them in call order, so objects, documents and report match `output_model`.
+Fast->Final finalization bounds in-flight textures to worker count. `--profile` /
+`asset.import {profile:true}` reports per-zone timings (`importer.profile_totals`). Refreshes share
+one `Import_Options.registry`.
 
 ### Texture cache
 

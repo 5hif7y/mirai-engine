@@ -7,10 +7,11 @@ import mm "mirai:std/math"
 
 // The sections whose rule is Spatial load by where the players of this end
 // are, with the residency of the sources (scene.resident): a section loads off
-// once a source, or where its motion takes it, comes within its distance of
-// its box (Scene_Reference.distance, or load; or the distance of the source),
-// turns on within the share of it that active is of load, and turns off or
-// drops once every source is scene.RESIDENT_KEEP times either away. Each end
+// once a source, or where its motion takes it, comes within
+// scene.RESIDENT_ADMIT times its distance of its box (Scene_Reference.distance,
+// or load; or the distance of the source), turns on within the share of it
+// that active is of load, and turns off or drops once every source is
+// scene.RESIDENT_KEEP times either away. Each end
 // streams its own: the state of a Spatial section does not travel. Only what
 // moved is looked at again: all of them when the sources moved, one whose
 // box moved otherwise.

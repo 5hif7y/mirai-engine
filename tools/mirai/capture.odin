@@ -197,15 +197,19 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     if text,ok:=capture_call(file.port,"engine.diagnostics",struct{min_level:string,limit:int}{"Warning",20});ok {
         serial.text_decode(text,&diagnostics,context.temp_allocator,skip_unknown=true)
     }
-    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int}
+    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool}
     size:Size
     serial.text_decode(captured,&size,context.temp_allocator,skip_unknown=true)
+    if size.settling && frames>0 {
+        fmt.eprintfln("mirai capture: the GI probes or the exposure still gathered after %d frames: pass --frames 0 to wait for them before comparing the image",frames)
+    }
 
     Repeat :: struct {png:string,ssim,max_error:f64}
     Report :: struct {
         png:string,
         width,height:int,
         textures_pending,instances_drawn,instances_culled,instances_occluded:int `mirai:"optional"`, // when it counted them
+        settling:bool `mirai:"optional"`,
         validation_errors,loader_errors:int,
         validation_messages:[]string,
         console:[]Entry,
@@ -214,7 +218,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         diff:image.Image_Diff `mirai:"optional"`,
         repeat:Repeat `mirai:"optional"`,
     }
-    report:=Report{png=out,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
+    report:=Report{png=out,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,settling=size.settling,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
     picture,load_error:=image.image_load(out)
     if load_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",out,image.error_message(load_error));return 1}
     report.stats,_=image.image_stats(picture,{})

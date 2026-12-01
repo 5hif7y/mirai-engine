@@ -90,3 +90,28 @@ host_calls_without_memory_fail_whole :: proc(t:^testing.T) {
         testing.expectf(t,done && refused,"%v: refused without memory, and with it it goes through",call)
     }
 }
+
+// A frame says what the allocator of the application gave in it, on any
+// thread, the temporary one aside: a frame with nothing to do gives nothing,
+// one that allocates each allocation and its bytes.
+@(test)
+a_frame_counts_what_the_allocator_of_the_application_gave :: proc(t:^testing.T) {
+    app,error,_:=app_create({fixed_dt=1.0/60,threads=1})
+    if !testing.expectf(t,app!=nil,"no application: %v",error) {return}
+    defer app_destroy(app)
+    for _ in 0..<4 {testing.expect(t,app_frame(app))}
+    testing.expect_value(t,app.stats.allocations,u64(0))
+    Case :: struct {count,size:int}
+    for c in ([]Case{{0,0},{3,64},{1,4096}}) {
+        context.allocator=app.allocator
+        testing.expect(t,app_frame_begin(app))
+        for _ in 0..<c.count {
+            bytes,_:=make([]u8,c.size)
+            _,_=make([]u8,8,context.temp_allocator)
+            delete(bytes)
+        }
+        app_frame_end(app)
+        testing.expect_value(t,app.stats.allocations,u64(c.count))
+        testing.expect_value(t,app.stats.allocated_bytes,u64(c.count*c.size))
+    }
+}

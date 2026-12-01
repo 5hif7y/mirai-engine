@@ -38,7 +38,7 @@ PACKAGES_FILE :: "packages.mirai"
 PACKAGE_FILES :: "packages" // the folder of a root, beside PACKAGES_FILE, with <package id>.mirai of each manifest it pins
 PACKAGES_VERSION :: 2
 PACKAGE_MANIFEST_VERSION :: 1
-BUILD_MANIFEST_VERSION :: 5
+BUILD_MANIFEST_VERSION :: 6
 RECORD_BYTES :: 16<<20 // the most a record takes as text: a larger one is refused unread
 
 // Namespaces of the refs of the records.
@@ -115,6 +115,17 @@ Project_Package :: struct {
 Package_Written :: struct {
     id:base.Asset_Id,
     hash:u64,
+}
+
+// What a Package_Written records of the bytes of a file: the content_hash of
+// its canonical form (document_written_as with Codecs.None), so a file
+// written again with other compression holds the same; 0 when it is not an
+// asset.
+written_hash :: proc(data:[]u8) -> u64 {
+    canonical,error:=document_written_as(data,.None,context.temp_allocator)
+    if error!=.None {return 0}
+    header,header_error:=header_read(canonical)
+    return header.content_hash if header_error==.None else 0
 }
 
 Packages :: struct {

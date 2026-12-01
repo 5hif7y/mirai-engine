@@ -13,6 +13,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "mirai:std/serial"
 import wire "mirai:net"
 
@@ -355,6 +356,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     host_desc.replication.max_objects=d.max_objects
     host_desc.frame_ops=max(4096,d.max_objects*8)
     host_desc.frame_bytes=max(256<<10,d.max_objects*512)
+    if jobs.worker_count(&app.jobs)>0 {host_desc.jobs={&app.jobs,jobs.OWNER,nil}}
     if wire.host_init(&s.host,host_desc)!=.None {
         refused=s.host.refused
         session_destroy(s)

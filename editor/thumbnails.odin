@@ -277,8 +277,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
         if p.loads>=THUMBNAIL_LOADS {return thumbnail_quad(cell,slot)}
         p.loads+=1
         if thumbnail_store_load(&s.store,side,wanted,&p.file,&p.image) {
-            thumbnail_put(p,slot,p.image[:])
-            cell.signature,cell.stored,cell.ready=signature,wanted,true
+            cell.signature,cell.stored,cell.ready=signature,wanted,thumbnail_put(p,slot,p.image[:])
             return thumbnail_quad(cell,slot)
         }
         cell.absent=wanted
@@ -292,10 +291,9 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
         // Read on the processor from its smallest levels, not drawn.
         p.drawn=frame+1
         cell.signature,cell.stored=signature,0
-        resize(&p.image,side*side*4)
         texture:base.Asset_Id
         mem.copy(&texture,&subject.data[0],size_of(texture))
-        cell.ready=thumbnail_texture_image(s,texture,side,p.image[:])
+        cell.ready=resize(&p.image,side*side*4)==nil && thumbnail_texture_image(s,texture,side,p.image[:])
         thumbnail_drawn(s,slot,side,wanted)
         return thumbnail_quad(cell,slot)
     }
@@ -309,8 +307,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     }
     p.drawn=frame+1
     cell.signature,cell.stored=signature,0
-    resize(&p.image,side*side*4)
-    cell.ready=preview_render(s,subject,level,p.image[:])
+    cell.ready=resize(&p.image,side*side*4)==nil && preview_render(s,subject,level,p.image[:])
     thumbnail_drawn(s,slot,side,wanted)
     return thumbnail_quad(cell,slot)
 }
@@ -343,9 +340,8 @@ thumbnail_picture_draw :: proc(s:^Session) {
     level,_,_:=thumbnail_cell(picture.slot)
     sides:=THUMBNAIL_SIDES
     side:=sides[level]
-    resize(&p.image,side*side*4)
     cell.stored=0
-    cell.ready=provider.image(s,&picture.subject,side,p.image[:])
+    cell.ready=resize(&p.image,side*side*4)==nil && provider.image(s,&picture.subject,side,p.image[:])
     thumbnail_drawn(s,picture.slot,side,picture.wanted)
 }
 
@@ -356,7 +352,7 @@ thumbnail_drawn :: proc(s:^Session,slot,side:int,wanted:u64) {
     p:=s.thumbnails
     cell:=&p.cells[slot]
     if !cell.ready {mem.zero_slice(p.image[:])}
-    thumbnail_put(p,slot,p.image[:])
+    if !thumbnail_put(p,slot,p.image[:]) {cell.ready=false}
     if cell.ready && wanted!=0 && s.store.root!="" && thumbnail_store_save(&s.store,side,wanted,p.image[:],&p.file) {cell.stored=wanted}
 }
 
@@ -387,8 +383,8 @@ thumbnail_image_put :: proc(s:^Session,key:u64,level:Thumbnail_Level,image:[]u8)
     }
     if slot<0 {slot=free>=0?free:oldest}
     if slot<0 {return -1}
+    if !thumbnail_put(p,slot,image) {return -1}
     p.cells[slot]={key=key,seen=s.frame,ready=true}
-    thumbnail_put(p,slot,image)
     return slot
 }
 
@@ -426,9 +422,8 @@ thumbnail_store_key :: proc(r:^asset.Registry,id:base.Asset_Id,subject:Thumbnail
     subject.revision=0
     key:=base.hash_combine(base.hash_combine(THUMBNAIL_RENDERER,u64(level)),programs)
     key=base.hash_combine(key,base.hash64(mem.ptr_to_bytes(&subject)))
-    named:=make([dynamic]base.Asset_Id,0,4+len(subject.mesh.materials),context.temp_allocator)
-    append(&named,id,subject.mesh.mesh,subject.pose,subject.document)
-    for material in subject.mesh.materials {append(&named,material)}
+    named:=make([dynamic]base.Asset_Id,0,5,context.temp_allocator)
+    append(&named,id,subject.mesh.mesh,subject.pose,subject.document,subject.mesh.material)
     needed:=make([dynamic]u32,context.temp_allocator)
     closure:=make([dynamic]u32,context.temp_allocator)
     for each in named {
@@ -495,7 +490,7 @@ thumbnail_decode :: proc(head:[]u8,side:int,key:u64,file:^Thumbnail_File,image:^
     if file.decoder.allocator.procedure==nil {
         if asset.stream_decoder_init(&file.decoder)!=.None {return false}
     }
-    resize(image,pixels)
+    if resize(image,pixels)!=nil {return false}
     return asset.unpack(&file.decoder,head[THUMBNAIL_FILE_HEADER:],image[:])==.None
 }
 
@@ -602,13 +597,16 @@ thumbnail_key_of :: proc(s:^Session,id:base.Asset_Id,subject:Thumbnail_Subject,l
     return thumbnail_store_key(r,id,subject,level,programs)
 }
 
-// The image of a cell in the atlas, which goes to the renderer with the next flush.
+// The image of a cell in the atlas, which goes to the renderer with the next
+// flush. False when the image is not of the side of the cell or the atlas
+// cannot be allocated.
 @(private)
-thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) {
-    if len(p.pixels)==0 {resize(&p.pixels,THUMBNAIL_ATLAS*THUMBNAIL_HEIGHT*4)}
+thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) -> bool {
     level,x,y:=thumbnail_cell(slot)
     sides:=THUMBNAIL_SIDES
     side:=sides[level]
+    if len(image)!=side*side*4 {return false}
+    if len(p.pixels)==0 && resize(&p.pixels,THUMBNAIL_ATLAS*THUMBNAIL_HEIGHT*4)!=nil {return false}
     stride:=THUMBNAIL_ATLAS*4
     for row in 0..<side {
         copy(p.pixels[(y+row)*stride+x*4:][:side*4],image[row*side*4:][:side*4])
@@ -616,6 +614,7 @@ thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) {
     cell:=[4]int{x,y,x+side,y+side}
     p.changed=p.dirty?{min(p.changed[0],cell[0]),min(p.changed[1],cell[1]),max(p.changed[2],cell[2]),max(p.changed[3],cell[3])}:cell
     p.dirty=true
+    return true
 }
 
 // The values a slot shows: its material with those of the entity over them, as the extraction of the scene reads them.
@@ -645,14 +644,14 @@ Triangles :: enum u8 {
 // Appends the triangles a Mesh_Renderer shows, where place puts them, and the
 // materials they index, for an image of the studio: the primitive of its
 // shape, or the finest level of its mesh that fits in room (a skin poses only
-// the first), with a material for every slot, the one of the entity or the
-// one the mesh came with, and the values of the entity over the slot they
-// name. A mesh of the project is read from its
+// the first), with a material for every slot, the one of the entity (its
+// renderer's, or by slot those of `given`, its Material_Slots) or the one
+// the mesh came with, and the values of the entity over the slot they name. A mesh of the project is read from its
 // file, with its tangents and second UVs, also when it is not loaded; a
 // primitive or a mesh made at run time takes the tangents of its corners. A
 // corner without a normal takes that of its face. room: the vertices that
 // still fit.
-triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.Material_Values,place:mm.Transform,room:int,vertices:^[dynamic]gpu.Thumbnail_Vertex,materials:^[dynamic]gpu.Material_Desc) -> Triangles {
+triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.Material_Values,place:mm.Transform,room:int,vertices:^[dynamic]gpu.Thumbnail_Vertex,materials:^[dynamic]gpu.Material_Desc,given:=erender.Material_Slots{}) -> Triangles {
     first_vertex:=len(vertices)
     color,emission:=tint.color.rgb,tint.emission
     tint:=tint
@@ -675,7 +674,7 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
         if !asset.mesh_level_decode(view.geometry,shown,&points,&indices) {return .Nothing}
         came.count=u32(min(len(view.slots),asset.MESH_MAX_SLOTS))
         for slot,at in view.slots[:came.count] {came.materials[at]=slot.material}
-        first_material,slots:=slot_materials(a,mesh,override,came,materials)
+        first_material,slots:=slot_materials(a,mesh,given,override,came,materials)
         for index in indices {
             point:=points[index]
             tangent,sign:=mm.tangent_unpack(point.tangent)
@@ -692,7 +691,7 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
         if len(indices)>room {return .No_Room}
         tangents:=make([][4]f32,len(indices),context.temp_allocator)
         if !geom.corner_tangents(built.positions[:],built.normals[:],built.uvs[:],indices,tangents) {return .Nothing}
-        first_material,slots:=slot_materials(a,mesh,override,came,materials)
+        first_material,slots:=slot_materials(a,mesh,given,override,came,materials)
         for index,at in indices {
             vertex:=gpu.Thumbnail_Vertex{position=built.positions[index],tint=color,emission=emission,tangent=tangents[at],material=first_material}
             if int(index)<len(built.normals) {vertex.normal=built.normals[index]}
@@ -714,14 +713,16 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
     return len(added)>=3?.Added:.Nothing
 }
 
-// Appends the material of every slot of a Mesh_Renderer: the one of the
-// entity, else the one the mesh came with, with the values of the entity over
-// the slots they name. first: the index of the first; slots: how many.
+// Appends the material of every slot of a Mesh_Renderer: the one the entity
+// gives the slot (given), else that of the renderer, else the one the mesh
+// came with, with the values of the entity over the slots they name. first:
+// the index of the first; slots: how many.
 @(private="file")
-slot_materials :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,override:^erender.Material_Values,came:host.Assets_Slots,materials:^[dynamic]gpu.Material_Desc) -> (first,slots:u32) {
-    first,slots=u32(len(materials)),u32(clamp(int(came.count),1,erender.MATERIAL_SLOTS))
+slot_materials :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,given:erender.Material_Slots,override:^erender.Material_Values,came:host.Assets_Slots,materials:^[dynamic]gpu.Material_Desc) -> (first,slots:u32) {
+    first,slots=u32(len(materials)),u32(clamp(int(came.count),1,asset.MESH_MAX_SLOTS))
     for slot in 0..<int(slots) {
-        id:=mesh.materials[slot]
+        id:=given.materials[slot]
+        if id=={} {id=mesh.material}
         if id=={} {id=came.materials[slot]}
         append(materials,slot_values(a,id,override,slot))
     }
@@ -751,7 +752,7 @@ preview_render :: proc(s:^Session,subject:^Thumbnail_Subject,level:Thumbnail_Lev
     a:=s.app.assets
     if a==nil || a.renderer==nil {return false}
     vertices:=make([dynamic]gpu.Thumbnail_Vertex,0,1024,context.temp_allocator)
-    materials:=make([dynamic]gpu.Material_Desc,0,erender.MATERIAL_SLOTS+1,context.temp_allocator)
+    materials:=make([dynamic]gpu.Material_Desc,0,asset.MESH_MAX_SLOTS+1,context.temp_allocator)
     drawn:bool
     switch {
     case subject.document!={}: drawn=document_triangles(a,subject.document,subject.root,&vertices,&materials)
@@ -765,7 +766,7 @@ preview_render :: proc(s:^Session,subject:^Thumbnail_Subject,level:Thumbnail_Lev
     sides,samples:=THUMBNAIL_SIDES,THUMBNAIL_SAMPLES
     size,n:=sides[level],samples[level]
     side:=size*n
-    resize(&p.readback,side*side*4)
+    if resize(&p.readback,side*side*4)!=nil {return false}
     p.renderer=a.renderer
     if !gpu.renderer_thumbnail(a.renderer,&p.targets[level],vertices[:],materials[:],u32(side),u32(side),p.readback[:]) {return false}
     covered:=false
@@ -810,7 +811,7 @@ preview_material :: proc(s:^Session,material:base.Asset_Id,points:f32=0) -> ui.Q
 @(private)
 material_subject :: proc(material:base.Asset_Id) -> Thumbnail_Subject {
     subject:=Thumbnail_Subject{mesh={shape=.Sphere},tint={color={1,1,1,1}}}
-    subject.mesh.materials[0]=material
+    subject.mesh.material=material
     return subject
 }
 

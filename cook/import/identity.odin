@@ -68,6 +68,9 @@ writer_source :: proc(w:^Writer,path,folder:string) -> bool {
     w.previous_manifest=manifest
     w.stored=found
     w.package_id=previous.id if found else writer_id(w)
+    // The library folder is part of the manifest and, as the ids, decided at the first ingest:
+    // derived again, it would follow the name of whichever project imports the package.
+    if found {w.catalog_path=previous.catalog_path}
     w.taken=make([]bool,len(previous.assets),context.temp_allocator)
     if documents:=w.options.documents;documents!="" {
         w.folder=documents if folder=="" else fmt.tprintf("%s/%s",documents,folder)
@@ -230,6 +233,7 @@ writer_changed :: proc(w:^Writer) -> bool {
         w.keeping=make(map[base.Asset_Id]u64,context.temp_allocator)
         for id,at in changed {
             w.keeping[id]=written_of(w.options.written,id)
+            append(&w.report.documents.changed,strings.clone(paths[at],w.allocator))
             writer_warn(w,"%s changed since its import last wrote it and was left as it is: import %s with discard_changes to write over it",paths[at],w.source)
         }
     case .Discard:
@@ -243,10 +247,7 @@ writer_changed :: proc(w:^Writer) -> bool {
 written_hash :: proc(file:string) -> u64 {
     data,read_error:=serial.file_read(file,context.temp_allocator)
     if read_error!=.None {return 0}
-    canonical,error:=asset.document_written_as(data,.None,context.temp_allocator)
-    if error!=.None {return 0}
-    header,header_error:=asset.header_read(canonical)
-    return header.content_hash if header_error==.None else 0
+    return asset.written_hash(data)
 }
 
 // Records in the report what the project's file of the document id holds as
@@ -290,6 +291,7 @@ writer_take :: proc(w:^Writer,output:int,hash:store.Hash) -> bool {
         if follow_error!=.None {return save_failed(w,follow_error,target)}
         if warning!="" {writer_warn(w,"%s",warning)}
         if !existed {append(&w.created,strings.clone(target,w.keep))}
+        w.report.documents.written+=1
         writer_written(w,o.id,o.kind,written_hash(target))
     } else if _,keeping:=w.keeping[o.id];keeping {
         writer_written(w,o.id,o.kind,0)
@@ -309,7 +311,10 @@ writer_finish :: proc(w:^Writer,name,importer:string) -> bool {
         if asset.import_cached(a.kind) {
             writer_warn(w,"%s %s is no longer in the source: its asset is gone, and what named it names nothing",kind_name(a.kind),a.name)
         } else if w.registry!=nil {
-            if file,found:=asset.registry_find(w.registry,a.id);found {writer_warn(w,"%s is no longer in the source: it was left as it is",file.path)}
+            if file,found:=asset.registry_find(w.registry,a.id);found {
+                w.report.documents.gone+=1
+                writer_warn(w,"%s is no longer in the source: it was left as it is",file.path)
+            }
         }
     }
     return writer_publish(w,name,importer)

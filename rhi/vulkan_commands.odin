@@ -214,6 +214,7 @@ vk_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, m
 // run of mips in one state: a texture used whole takes one.
 @(private)
 vk_barrier_levels :: proc(c: ^Command_List, t: ^Vk_Texture, access: Access, first, count: u32, stages: Shader_Stages = {}) {
+	if t.desc.heap != 0 && !t.held {vk_alias_take(c, t, vk_access_info(access, stages))}
 	for at := first; at < first + count; {
 		run := at + 1
 		for run < first + count && t.levels[run] == t.levels[at] {run += 1}
@@ -221,6 +222,32 @@ vk_barrier_levels :: proc(c: ^Command_List, t: ^Vk_Texture, access: Access, firs
 		for &l in t.levels[at:run] {l = level}
 		at = run
 	}
+}
+
+// A texture of a heap takes its range from the textures that overlap it,
+// before its access dst: what they held is gone, and its mips start
+// undefined after every access to them, whose writes a memory barrier
+// makes available to it.
+@(private)
+vk_alias_take :: proc(c: ^Command_List, t: ^Vk_Texture, dst: Access_Info) {
+	d := c.device
+	heap := pool_get(&d.heaps, base.Handle(t.desc.heap))
+	if heap == nil {return}
+	src: Access_Info
+	for handle in heap.textures[:heap.count] {
+		other := pool_get(&d.textures, base.Handle(handle))
+		if other == nil || other == t || !other.held || other.desc.offset >= t.desc.offset + t.placed || t.desc.offset >= other.desc.offset + other.placed {continue}
+		for &level in other.levels[:other.desc.mip_levels] {
+			before := vk_source_info(level.hazard, true)
+			src.stages += before.stages
+			src.access += before.access
+			level = {layout = .UNDEFINED}
+		}
+		other.held = false
+	}
+	t.held = true
+	for &level in t.levels[:t.desc.mip_levels] {level = {layout = .UNDEFINED, hazard = {write_stages = src.stages}}}
+	if src.access != {} {vk_queue_memory_barrier(c, src, dst)}
 }
 
 // The barrier a run of mips in state `level` needs for an access, and their state after it.
@@ -399,6 +426,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		case .Pipeline:
 			c.pipeline = command.pipeline
 			if p := pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
+				vk_count(c, .Pipeline_Bind)
 				vk_pipeline_bind(c, p)
 				vk_mark(c, .Pipeline, vk_pipeline_name(p))
 			}
@@ -415,14 +443,15 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			vk_scissor(c, i32(r.x), i32(r.y), r.z, r.w)
 		case .Draw:
 			v := command.draw.values
-			if vk_flush_bindings(c, .GRAPHICS) {d.dvk.CmdDraw(c.cmd, v.x, v.y, v.z, v.w)}
+			if vk_flush_bindings(c, .GRAPHICS) {vk_count(c, .Draw); d.dvk.CmdDraw(c.cmd, v.x, v.y, v.z, v.w)}
 		case .Draw_Indexed:
 			v := command.draw.values
-			if vk_flush_bindings(c, .GRAPHICS) {d.dvk.CmdDrawIndexed(c.cmd, v.x, v.y, v.z, 0, v.w)}
+			if vk_flush_bindings(c, .GRAPHICS) {vk_count(c, .Draw); d.dvk.CmdDrawIndexed(c.cmd, v.x, v.y, v.z, 0, v.w)}
 		case .Draw_Indirect, .Draw_Indexed_Indirect:
 			b := pool_get(&d.buffers, base.Handle(command.draw.buffer))
 			if b == nil || !vk_flush_bindings(c, .GRAPHICS) {continue}
 			offset, count, stride := vk.DeviceSize(command.draw.offset), command.draw.values.x, command.draw.values.y
+			vk_count(c, .Indirect_Draw, count)
 			if command.kind == .Draw_Indirect {d.dvk.CmdDrawIndirect(c.cmd, b.handle, offset, count, stride)} else {d.dvk.CmdDrawIndexedIndirect(c.cmd, b.handle, offset, count, stride)}
 		case .Push_Label: vk_label_push(c, command.name)
 		case .Pop_Label:  vk_label_pop(c)
@@ -539,6 +568,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	c.pipeline = bound
 	c.dirty = true
 	if c.in_render_pass {vk_pass_record(c, {kind = .Pipeline, pipeline = bound})} else if p != nil {
+		vk_count(c, .Pipeline_Bind)
 		vk_pipeline_bind(c, p)
 		vk_mark(c, .Pipeline, vk_pipeline_name(p))
 	}
@@ -787,6 +817,7 @@ cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {
 	assert(!c.in_render_pass, "rhi: dispatch inside a render pass")
 	if x == 0 || y == 0 || z == 0 {return}
 	if !vk_flush_bindings(c, .COMPUTE) {return}
+	vk_count(c, .Dispatch)
 	c.device.dvk.CmdDispatch(c.cmd, x, y, z)
 }
 
@@ -796,6 +827,7 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil {return}
 	if !vk_flush_bindings(c, .COMPUTE) {return}
+	vk_count(c, .Indirect_Dispatch)
 	c.device.dvk.CmdDispatchIndirect(c.cmd, b.handle, vk.DeviceSize(offset))
 }
 
@@ -925,30 +957,10 @@ cmd_timestamp :: proc(c: ^Command_List, name: string) {
 	if c.in_render_pass {vk_pass_record(c, {kind = .Timestamp, name = name})} else {vk_section(c, name)}
 }
 
-// Marks the start of an interval that frame_timings reports under this name
-// in every frame, also one that does not want timings, until cmd_measure_end:
-// what the renderer paces its own work by. Outside a render pass. In a frame
-// that wants timings it is a cmd_timestamp, which the next one ends.
-cmd_measure_begin :: proc(c: ^Command_List, name: string) {
-	if c.immediate || c.in_render_pass {return}
-	f := &c.device.frames[c.device.slot]
-	if f.passes {vk_section(c, name); return}
-	vk_measure(f, name)
-}
-
-// Ends the interval of the last cmd_measure_begin.
-cmd_measure_end :: proc(c: ^Command_List) {
-	if c.immediate || c.in_render_pass {return}
-	f := &c.device.frames[c.device.slot]
-	if !f.passes {vk_measure(f, "frame")}
-}
-
-// A timestamp of a frame without passes and the name of the interval it
-// begins, leaving one for frame_end.
+// Counts a command that reaches the GPU in its frame; a list outside the frames counts nothing.
 @(private)
-vk_measure :: proc(f: ^Vk_Frame, name: string) {
-	if f.queries == 0 || f.query_count + 1 >= MAX_TIMESTAMPS {return}
-	if frame_passes_add(&f.measured, name) {vk_timestamp_write(f)}
+vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
+	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
 }
 
 @(private)

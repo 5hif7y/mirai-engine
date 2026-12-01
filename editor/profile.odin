@@ -75,6 +75,9 @@ Profile_Frame_Record :: struct {
     worker_ns:i64,      // time of the other threads in jobs
     jobs:int,
     memory:host.Profile_Memory, // at its end, of a capture with memory
+    counted:bool,       // counts came back with its passes
+    counts:gpu.Frame_Counts,
+    allocations,allocated_bytes:u64, // what the allocator of the application gave in it
 }
 
 Profile_Zone_Record :: struct {
@@ -85,6 +88,7 @@ Profile_Zone_Record :: struct {
 Profile_Pass_Record :: struct {
     name:int,
     start_ns,ns:i64, // where it ran on the GPU, on the clock of the zones
+    commands:rhi.Pass_Commands,
 }
 
 Profile_Capture :: struct {
@@ -105,6 +109,8 @@ Profile_Capture :: struct {
     lost:u64,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
+    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
+    after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
 }
 
@@ -170,6 +176,10 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
         return nil,"The recorder could not reserve its memory"
     }
     ps.recording=c.id
+    // On the clock of the zones until profile_build moves it to the first frame; none ran: since time began.
+    before:time.Tick
+    if ps.recent_count>0 {before=ps.recent[(ps.recent_count-1)%PROFILE_RECENT].end}
+    c.after_ns=time.duration_nanoseconds(time.tick_diff({},before))-host.profile_epoch_ns(s.app)
     return c,""
 }
 
@@ -234,6 +244,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     if epoch==max(i64) {
         for zone in recording.zones {epoch=min(epoch,zone.start)}
     }
+    c.after_ns-=epoch
 
     // Zones end inner first, so what the children of a zone took is known when it ends.
     selfs:=make([]i64,len(recording.zones),context.temp_allocator)
@@ -308,7 +319,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             append(&pass_names,strings.clone(host.profile_pass_name(app,pass.name)))
             pass_ids[pass.name]=index
         }
-        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0)}
+        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
     }
     c.pass_names=pass_names[:]
     for frame,i in recording.frames {
@@ -322,13 +333,32 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.interval_total_ms,record.interval_square,record.latency_ms=frame.interval_total_ms,frame.interval_square,frame.latency_ms
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
+        // One store per value until odin-lang/Odin#7937
+        record.counted=frame.counted
+        record.counts=frame.counts
+        record.allocations,record.allocated_bytes=frame.allocations,frame.allocated_bytes
     }
+    profile_cold_count(c)
     // A manual editor waits for the next request between frames: that is not part of a frame.
     if !c.conditions.manual {
         for i in 0..<len(c.frames)-1 {
             record:=&c.frames[i]
             record.between_ns=max(c.frames[i+1].start_ns-(record.start_ns+record.ns),0)
         }
+    }
+}
+
+// Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
+// the end of the one before: those a manual editor ran call by call (engine.step,
+// editor.input, play.step), after which the GPU had lowered its clock. In a
+// manual editor the first one counts after the frame before the capture too.
+@(private)
+profile_cold_count :: proc(c:^Profile_Capture) {
+    c.cold=0
+    gap:=i64(PROFILE_SETTLE_GAP/time.Nanosecond)
+    if c.conditions.manual && len(c.frames)>0 && c.frames[0].start_ns-c.after_ns>gap {c.cold+=1}
+    for i in 1..<len(c.frames) {
+        if c.frames[i].start_ns-(c.frames[i-1].start_ns+c.frames[i-1].ns)>gap {c.cold+=1}
     }
 }
 
@@ -350,15 +380,28 @@ profile_sample :: proc(s:^Session,start:time.Tick) {
 profile_settle :: proc(s:^Session,dt:f32) -> (frames:int,settled:bool) {
     start:=time.tick_now()
     for {
-        ps:=&s.profiles
-        kept:=min(ps.recent_count,PROFILE_RECENT)
-        recent:=make([]Profile_Sample,kept,context.temp_allocator)
-        for &sample,i in recent {sample=ps.recent[(ps.recent_count-kept+i)%PROFILE_RECENT]}
-        if profile_settled(recent,time.tick_now()) {return frames,true}
+        if profile_settled(profile_recent(s),time.tick_now()) {return frames,true}
         // The frames free the temporary memory: nothing above outlives them.
         if time.tick_since(start)>=PROFILE_SETTLE_MAX || api_frames(s,1,dt)==0 || s.quit {return frames,false}
         frames+=1
     }
+}
+
+// The frames the API ran last, oldest first.
+@(private)
+profile_recent :: proc(s:^Session) -> []Profile_Sample {
+    ps:=&s.profiles
+    kept:=min(ps.recent_count,PROFILE_RECENT)
+    recent:=make([]Profile_Sample,kept,context.temp_allocator)
+    for &sample,i in recent {sample=ps.recent[(ps.recent_count-kept+i)%PROFILE_RECENT]}
+    return recent
+}
+
+// Whether the last frame of a manual editor, which ran the frames recent,
+// ran on a GPU that idled: those up to it did not run back to back until they
+// stopped getting faster.
+profile_cold :: proc(manual:bool,recent:[]Profile_Sample) -> bool {
+    return manual && (len(recent)==0 || !profile_settled(recent,recent[len(recent)-1].end))
 }
 
 // Whether the frames that ran back to back up to now, oldest first, stopped
@@ -481,6 +524,23 @@ profile_passes_by_name :: proc(c:^Profile_Capture,allocator:=context.temp_alloca
         i+=1
     }
     return values
+}
+
+// Of each pass by name, the most commands of each kind a frame recorded in it.
+profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> []rhi.Pass_Commands {
+    most:=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+    for frame in c.frames {
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {most[pass.name]=profile_commands_add(most[pass.name],pass.commands,most=true)}
+    }
+    return most
+}
+
+// The sum of two counts of commands, or the most of each.
+profile_commands_add :: proc "contextless" (a,b:rhi.Pass_Commands,most:bool) -> rhi.Pass_Commands {
+    #assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
+    x,y:=transmute([6]u32)a,transmute([6]u32)b
+    for &v,i in x {v=max(v,y[i]) if most else v+y[i]}
+    return transmute(rhi.Pass_Commands)x
 }
 
 profile_gpu_frames :: proc(c:^Profile_Capture) -> (measured:int) {

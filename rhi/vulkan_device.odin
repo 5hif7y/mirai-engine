@@ -55,6 +55,16 @@ Vk_Texture :: struct {
 	shared:      uintptr, // the handle a shared texture exports, held while it lives (a file descriptor plus one, or a HANDLE)
 	table:       Table_Refs,
 	name:        Resource_Name,
+	placed:      u64,  // bytes of its range of desc.heap
+	held:        bool, // of a texture of a heap: its range holds its texels, it was accessed after the textures that overlap it
+}
+
+// The memory of textures that take ranges of it (Heap_Desc).
+Vk_Heap :: struct {
+	memory:   Vk_Memory, // an allocation of its own
+	textures: [HEAP_TEXTURES]Texture,
+	count:    int,
+	name:     Resource_Name,
 }
 
 Slot_Info :: struct {
@@ -137,7 +147,6 @@ Vk_Frame :: struct {
 	passes:       bool, // the frame writes the timestamps of cmd_timestamp: timestamps_want was on when it began
 	query_count:  u32,
 	recorded:     Frame_Passes, // its cmd_timestamp marks, which name its queries when it has passes
-	measured:     Frame_Passes, // without passes, its cmd_measure_begin marks and "frame" for each cmd_measure_end
 	image_index:  u32,
 	acquired:     bool,
 	paced:        bool, // the frame draws into a pair of the presenter
@@ -238,6 +247,7 @@ Device :: struct {
 	samplers:          Pool(vk.Sampler),
 	pipelines:         Pool(Vk_Pipeline),
 	accels:            Pool(Vk_Accel),
+	heaps:             Pool(Vk_Heap),
 	immediate_pool:    vk.CommandPool,
 	immediate_cmds:    [VK_IMMEDIATE_SLOTS]vk.CommandBuffer,
 	immediate_fences:  [VK_IMMEDIATE_SLOTS]vk.Fence,
@@ -267,6 +277,7 @@ Device :: struct {
 	timing_count:      int,
 	timing_frame:      u64,  // the frame_number the timings measured
 	timing_measured:   bool, // the timings are of a submitted frame
+	timing_commands:   Pass_Commands, // of the frame the timings measured
 	timestamps_wanted: bool,
 	timestamp_bits:    u32, // timestampValidBits of the queue: a GPU timestamp wraps past them
 	// VK_KHR or VK_EXT_calibrated_timestamps with the device and host domains; nil without them.
@@ -423,6 +434,7 @@ vk_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
+	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
 		f.deletions, err = make([dynamic]Vk_Deferred, 0, c.deletions, d.allocator)
@@ -1008,6 +1020,7 @@ device_destroy :: proc(d: ^Device) {
 		modules := base.hash_map_iterator(&d.modules)
 		for _, m in base.hash_map_iterate(&modules) {d.dvk.DestroyShaderModule(d.handle, m.handle, nil)}
 		for &t, i in d.textures.items {if d.textures.alive[i] && !t.swapchain {vk_release_texture(d, &t)}}
+		for &h, i in d.heaps.items {if d.heaps.alive[i] {vk_memory_unbind(d, h.memory)}}
 		for &b, i in d.buffers.items {
 			if d.buffers.alive[i] {
 				d.dvk.DestroyBuffer(d.handle, b.handle, nil)
@@ -1052,6 +1065,7 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.samplers, d.allocator)
 	pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
+	pool_destroy(&d.heaps, d.allocator)
 	watchdog_stop(d)
 	free(d, d.allocator)
 }
@@ -1216,6 +1230,7 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	f.query_count = 0
 	d.timing_count = 0
 	d.timing_frame, d.timing_measured = f.number, f.submitted && f.queries != 0
+	d.timing_commands = f.recorded.total if f.submitted else {}
 	f.submitted = false
 	if f.queries == 0 || count < 2 {return}
 	values: [MAX_TIMESTAMPS]u64
@@ -1251,10 +1266,11 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	for i in 0 ..< d.timing_count {
 		start_ns := tick_of(values[i], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns)
 		end_ns := max(tick_of(values[i + 1], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns), start_ns)
-		// Without passes the frame is one interval but for those it measured.
-		label := f.recorded.names[i] if f.passes else ("frame" if i == 0 || i > int(f.measured.count) else f.measured.names[i - 1])
+		// Without passes the frame is one interval.
+		label := f.recorded.names[i] if f.passes else "frame"
 		name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], label)])
 		d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
+		if f.passes {d.timings[i].commands = f.recorded.commands[i]}
 	}
 }
 
@@ -1265,6 +1281,9 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
 	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
 }
+
+// The commands of the frame frame_timings measured, which its passes split.
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
@@ -1312,7 +1331,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	d.dvk.BeginCommandBuffer(f.cmd, &begin)
 	vk_list_reset(&f.list)
 	f.marks.serial, f.marks.sent, f.marks.count, f.marks.named = u32(d.frame_number) + 1, false, 0, 0
-	f.recorded.count, f.measured.count = 0, 0
+	f.recorded.count, f.recorded.total = 0, {}
 	f.passes = false
 	if f.queries != 0 {
 		d.dvk.CmdResetQueryPool(f.cmd, f.queries, 0, MAX_TIMESTAMPS)

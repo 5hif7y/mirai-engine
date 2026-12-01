@@ -1,7 +1,8 @@
 # Collaboration
 
-Code: `collab.odin`, `collab_api.odin`, `collab_project.odin` (the project that travels) and
-`collab_play.odin` (the host's networked games).
+Code: `collab.odin`, `collab_api.odin`, `collab_project.odin` (the project that travels),
+`collab_play.odin` (the host's networked games) and `collab_invites.odin` (invitations between
+the members of the project's Kai org).
 
 - Several editors share one's scene. The **host** owns the file and orders the edits; a **guest**
   receives the whole scene on entering and keeps its copy in memory.
@@ -34,6 +35,29 @@ Code: `collab.odin`, `collab_api.odin`, `collab_project.odin` (the project that 
 - `collab.host` and `collab.join` return while the project is being prepared. Query `collab.status`
   for the host's invitation or the guest's `Joined` phase. `Ended` gives the reason the session
   stopped. In `Updating`, the host prepares its first offer or the guest brings its folder to it.
+
+## Invitations between members
+
+- `collab_invites.odin`. When the open project is a workspace of a repository of a Kai org and
+  the machine's agent runs, a host's Session popup lists under ONLINE MEMBERS the members its
+  agent is connected to who read the repository (`vcs.agent_share_peers`, read again once the
+  agent moved, at most every `COLLAB_MEMBERS_EVERY`), each with Invite: one click sends the
+  session's code to that member over Kai
+  ([session invitations](../../mirai-kai/references/sync.md#session-invitations)).
+  It reads Invited until the member declines (Declined, and Invite again); offers last as long as
+  the host's session.
+- Each frame the editor takes what its agent kept into `Collab.invites`: one invitation per
+  sender, the newest, up to `COLLAB_INVITES`. While one waits the Session button shows an accent
+  dot in place of the green one, and the popup lists INVITATIONS (who invites, to which
+  repository) with Accept (joins as Session > Join into the open project; a refused join keeps
+  the invitation), Decline (tells the sender and drops it) and Ignore (drops it, telling nobody,
+  blocking nothing).
+- `collab.status` gives `members` and `invites`; `collab.invite` offers to a member and
+  `collab.answer` answers an invitation, each by a name or at least 4 hex digits of a key.
+- Tests: `collab_invites_keep_one_offer_per_sender_and_mark_declines`,
+  `collab_invite_answers_move_the_invitation` and
+  `the_share_popup_lists_invitations_with_their_answers` (`collab_invites_test.odin`);
+  `accepting_an_invitation_joins_the_hosts_session` (`collab_share_test.odin`).
 
 ## The project
 

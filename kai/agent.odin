@@ -107,6 +107,8 @@ Agent :: struct {
     wakes:bit_set[Agent_Wake], // what the look thread does at its next turn
     generation:u64, // one more each time what agent_peers, agent_pulls, agent_events or the heads give changes
     instance:u64,   // random, not zero, said in its Hello: tells apart two agents of one device key (an editor's and an import's)
+    shares:[SHARE_NOTES_MAX]Share_Note, // under lock: session invitations that arrived, oldest first (share.odin)
+    share_count:int, // atomic, written under lock: of shares
     dialed:bool,    // under lock: the look thread began its first dial of the members (agent_org_wait)
     allocator:runtime.Allocator,
 }
@@ -193,6 +195,7 @@ Peer :: struct {
     reader,server,puller:^thread.Thread,
     refs:int,               // under the agent's lock: callers holding it, which the reaper waits for
     serving:Maybe(Peer_Serving),
+    sent:i64,               // atomic: bytes of the chunks served to it (agent_publish)
 }
 
 @(private)
@@ -836,12 +839,15 @@ agent_heads :: proc(a:^Agent,key:Key,out:^[dynamic]Tell_Entry) {
             }
         }
         for r in o.repos {
-            _,refs,re:=repo_refs_head(s,id,r.id,context.temp_allocator)
-            if re!=.None {continue}
-            entry:=Tell_Entry{kind=.Repo,org=id,address=refs}
-            repo:=r.id
-            copy(entry.id[:16],repo[:])
-            append(out,entry)
+            if _,refs,re:=repo_refs_head(s,id,r.id,context.temp_allocator);re==.None {
+                entry:=Tell_Entry{kind=.Repo,org=id,address=refs}
+                repo:=r.id
+                copy(entry.id[:16],repo[:])
+                append(out,entry)
+            }
+            commits:=make([dynamic]Commit_Head,context.temp_allocator)
+            commits_list(s,id,r.id,&commits)
+            for c in commits {append(out,Tell_Entry{kind=.Commit,org=id,id=commit_tell_id(r.id,c.key),address=c.address})}
         }
     }
 }
@@ -1086,6 +1092,8 @@ peer_read_run :: proc(p:^Peer) {
             entries,ok:=gossip_parse(body)
             if !ok {return}
             if vouched || agent_knows(a,c.peer) {agent_heard(a,p,entries)}
+        case .Share:
+            if !agent_share_receive(a,p,body) {return}
         case .Web_Login,.Server_Info,.Org_Register,.Invite_Grant:
             return // only as an initiator's first message
         }
@@ -1327,6 +1335,7 @@ peer_serve_run :: proc(p:^Peer) {
             served+=1
             served_bytes+=i64(size)
             sync.atomic_add(&a.served,1)
+            sync.atomic_add(&p.sent,i64(size))
         }
         if n>0 && !serve_flush(p,buffer,at,n) {return}
         if served>0 {
@@ -1412,9 +1421,13 @@ peer_pull :: proc(p:^Peer,told:[]Tell_Entry) -> (changed:bool) {
         if oe!=.None || org_member(&o,a.team.identity.key)<0 {continue}
         switch e.kind {
         case .Org,.Admit:
-        case .Repo:
+        case .Repo,.Commit:
             if !peer_fetch(p,e.org,s,{e.address}) {continue}
-            moved,_:=repo_refs_accept(s,&o,e.address)
+            // A node takes a record only once all it names is here: a
+            // publisher that hears it back knows the node holds it whole.
+            if a.options.node && !peer_refs_whole(p,&o,s,e) {continue}
+            moved:bool
+            if e.kind==.Repo {moved,_=repo_refs_accept(s,&o,e.address)} else {moved,_=commit_accept(s,&o,e.id,e.address)}
             changed||=moved
         case .Ddc:
             _,moved:=peer_ddc_take(p,&o,s,e.id,e.address)
@@ -1452,10 +1465,14 @@ peer_pull :: proc(p:^Peer,told:[]Tell_Entry) -> (changed:bool) {
                 }
                 continue
             }
-            refs,_,re:=repo_refs_head(s,id,r.id,context.temp_allocator)
-            if re!=.None {continue}
             roots:=make([dynamic]Walk_Item,context.temp_allocator)
-            for b in refs.bookmarks {append(&roots,Walk_Item{b.target,.Change})}
+            if refs,_,re:=repo_refs_head(s,id,r.id,context.temp_allocator);re==.None {
+                for b in refs.bookmarks {append(&roots,Walk_Item{b.target,.Change})}
+            }
+            commits:=make([dynamic]Commit_Head,context.temp_allocator)
+            commits_list(s,id,r.id,&commits)
+            for c in commits {append(&roots,Walk_Item{c.target,.Change})}
+            if len(roots)==0 {continue}
             before:=agent_pull_chunks(a,id,r.id)
             whole:=peer_whole(p,id,s,roots[:],r.id,agent_sources(a,id,r.id))
             seen:=agent_pull_chunks(a,id,r.id)
@@ -1473,6 +1490,23 @@ peer_pull :: proc(p:^Peer,told:[]Tell_Entry) -> (changed:bool) {
         }
     }
     return
+}
+
+// Whether every object the record of e (shared bookmarks or a commit), here
+// already, names is here, fetched from p when not: what a node holds before
+// it takes the record. A record held already is whole, and one no writer of
+// org signed takes nothing.
+@(private)
+peer_refs_whole :: proc(p:^Peer,o:^Org,s:^store.Store,e:Tell_Entry) -> bool {
+    r,re:=repo_refs_get(s,e.address,context.temp_allocator)
+    if re!=.None {return false}
+    if role,ok:=org_role(o,r.signer);!ok || role<.Writer || org_repo(o,r.repo)<0 {return false}
+    held:store.Hash
+    if e.kind==.Repo {_,held,_=repo_refs_head(s,o.id,r.repo,context.temp_allocator)} else {_,held,_=commit_head(s,o.id,r.repo,r.signer,context.temp_allocator)}
+    if held==e.address {return true}
+    roots:=make([dynamic]Walk_Item,context.temp_allocator)
+    for b in r.bookmarks {append(&roots,Walk_Item{b.target,.Change})}
+    return peer_whole(p,o.id,s,roots[:],r.repo,agent_sources(p.agent,o.id,r.repo))
 }
 
 // Takes the derived data set of key at address from p: the set, then whole

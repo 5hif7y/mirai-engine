@@ -35,9 +35,9 @@ omit or interleave stages.
    culls the decal list, `decal.vert`/`decal.frag` draw it into the decal targets against the
    final depth, then the `Decal` stage; the resolve applies them (constant `decals`).
 5. **direct.** Sun, local and [extension](views.md#extension-hooks-and-constants) lights (diffuse +
-   GGX): light grid, shadow maps, `direct_rays` (1/2x2), `direct_samples`, `direct_points`,
-   `direct_spread`, `direct_filter`, shadowless `light_lists`
-   ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
+   GGX): light grid, shadow maps (`shadow cull`, `shadow lists`, `shadow raster`), `direct_rays`
+   (1/2x2), `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
+   `light_lists` ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
    `direct_lighting`.
 6. **ddgi.** First window view updates [probe volume](gi.md#probe-volume) by priority; still scenes
    update only time-reading Surface programs in turns.
@@ -116,13 +116,38 @@ inst.highlight = render.outline_level(1)
 ## Statistics
 
 - `renderer_stats` reports GPU intervals (`cmd_timestamp` under `host.profile_request` /
-  `rhi.timestamps_want`, else `frame` + always-on `cmd_measure_begin`/`cmd_measure_end` for shadow
-  maps), cull/probe/ray counts, capacity drops ([UI](ui.md#capacities)), textures/memory/compression
-  ([materials](materials.md#textures)) and `Stats.counters`.
+  `rhi.timestamps_want`, else `frame`), cull/probe/ray counts, capacity drops
+  ([UI](ui.md#capacities)), textures/memory/compression ([materials](materials.md#textures)) and
+  `Stats.counters`.
 - Intervals align to `time.tick_now` (Metal encoder boundaries + CPU/GPU pair; Vulkan
   `VK_KHR_calibrated_timestamps`/EXT, else placed late at collect). `renderer_gpu_submissions` /
   `renderer_gpu_clear` (`rhi.frame_timings`) capture every submission of a host frame
   (`Stats.timings` holds only the last finished).
+- **Commands.** The RHI counts on the CPU, where a command reaches the GPU (Vulkan: when a render
+  pass replays), the draws, indirect draws and their records, dispatches and pipeline binds of each
+  `cmd_timestamp` pass and of the whole frame, in the frame slot (`rhi.Pass_Commands`): no query,
+  no readback. `Gpu_Timing.commands` splits them by pass in a frame with passes;
+  `rhi.frame_commands` / `Stats.commands` give the frame's total either way.
+  `Stats.pipelines_compiled` counts the pipelines compiled since the frame before that the store
+  did not hold; `Stats.transient_bytes` what the last frame took of its upload ring
+  (`rhi.frame_transient_bytes`).
+- **Kinds.** Each count splits by `Draw_Kind` (Static, Skinned, Terrain, Foliage, Impostor,
+  Grass), which whoever draws names: `Instance_Desc.kind`, `Batch_Desc.kind`, or for a mesh made
+  at run time `host.Mesh_Generate_Options.kind`, which `engine/render` gives its instances. A Static
+  instance of a skinned mesh counts as Skinned. `Gpu_Instance.bounds_max.w` holds it; an instance
+  of a batch takes that of its row.
+- **Tested and visible.** `Stats.tested_kinds` (per `Draw_Kind`, the last view culled):
+  instances `cull.comp` tested in phase 0 (a batch culled whole counts its instances), and the
+  clusters and triangles `cull_clusters.comp` received from the levels of visible instances (phase
+  1 candidates are not counted again). Tested minus `visible_kinds` is what culling removed.
+- **Small triangles.** `raster_vertices.comp` tests every triangle of a drawn cluster
+  (`raster_triangle_shows`) and counts, by kind, those whose box spans less than a pixel each way
+  (`Stats.small_triangles`; texels of the maps in `Shadow_Stats.small`, and by level of the sun
+  and light in `Stats.shadow_rows`) and those it drew (`rastered_triangles`,
+  `Shadow_Stats.rastered`), once per cluster: a wave
+  count and one atomic per group, no pass of its own. They measure detail past what the view
+  shows. Each kept submission (`renderer_gpu_submissions`) carries the `Frame_Counts` of its own
+  frame, which a profile capture keeps with its passes.
 - **Per-mesh/material cost (`profile.cost`).** `renderer_cost_ask` / `renderer_cost` bind `cost`
   variants on the first non-cut frame of the first window view (visibility pixels + forward
   fragments per filter/light pair). GPU timings name peels `glass layers` and forward `translucent`.

@@ -118,6 +118,7 @@ document_triangles :: proc(a:^host.Assets,document:base.Asset_Id,root:base.Entit
     identity:=core.TRANSFORM_IDENTITY
     transforms,placed:=document_column(&data,&view,&a.types,"Transform",core.Transform,&identity)
     tints,tinted:=document_column(&data,&view,&a.types,"Material_Values",erender.Material_Values)
+    slots,slotted:=document_column(&data,&view,&a.types,"Material_Slots",erender.Material_Slots)
     hidden:=make([]bool,count,context.temp_allocator)
     for &component in view.components {
         if component.name!="Hidden" {continue}
@@ -162,9 +163,10 @@ document_triangles :: proc(a:^host.Assets,document:base.Asset_Id,root:base.Entit
         if !shown[row] || hidden[row] || under!=nil && !under[row] {continue}
         room:=THUMBNAIL_TRIANGLES*3-len(vertices)
         if room<3 {break}
-        Look :: struct {mesh:erender.Mesh_Renderer,tint:erender.Material_Values}
+        Look :: struct {mesh:erender.Mesh_Renderer,slots:erender.Material_Slots,tint:erender.Material_Values}
         look:=Look{mesh=renderers[row],tint=erender.MATERIAL_VALUES_DEFAULT}
         if tinted!=nil && tinted[row] {look.tint=tints[row]}
+        if slotted!=nil && slotted[row] {look.slots=slots[row]}
         key:=base.hash64(mem.ptr_to_bytes(&look))
         shape:Document_Mesh
         read:=false
@@ -173,7 +175,7 @@ document_triangles :: proc(a:^host.Assets,document:base.Asset_Id,root:base.Entit
         }
         if !read {
             shape={key=key,first=len(locals)}
-            triangles_append(a,look.mesh,look.tint,mm.TRANSFORM_IDENTITY,THUMBNAIL_TRIANGLES*3-len(locals),&locals,materials)
+            triangles_append(a,look.mesh,look.tint,mm.TRANSFORM_IDENTITY,THUMBNAIL_TRIANGLES*3-len(locals),&locals,materials,look.slots)
             shape.count=len(locals)-shape.first
             append(&meshes,shape)
         }
@@ -335,7 +337,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
     sides:=THUMBNAIL_SIDES
     for side,level in sides {
         n:=THUMBNAIL_CAPTURE_SIDE/side
-        resize(&p.image,side*side*4)
+        if resize(&p.image,side*side*4)!=nil {return}
         for y in 0..<side {
             for x in 0..<side {
                 sum:[3]u32
@@ -358,7 +360,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
         cells:=p.cells[:THUMBNAIL_SMALL_CELLS] if level==.Small else p.cells[THUMBNAIL_SMALL_CELLS:]
         for &cell,at in cells {
             if cell.key!=key {continue}
-            thumbnail_put(p,first+at,p.image[:])
+            if !thumbnail_put(p,first+at,p.image[:]) {continue}
             cell.stored,cell.ready,cell.absent=THUMBNAIL_CAPTURED,true,0
         }
     }

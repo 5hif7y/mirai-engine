@@ -28,8 +28,7 @@ import "mirai:rhi"
 // what a load brings first (assets of a section). A .tex stores them so that
 // they decode alone.
 TEXTURE_TAIL :: asset.TEXTURE_TAIL
-// log2(1.25): a level stays until the frames read it 1.25 times coarser, as
-// what streams by distance (scene.RESIDENT_KEEP).
+// log2(1.25): a level stays until the frames read it 1.25 times coarser.
 TEXTURE_KEEP_LEVELS :: f32(0.32192809)
 // Frames whose feedback a texture takes the coarsest level of before it lets
 // levels go, and after which one no frame read is unseen.

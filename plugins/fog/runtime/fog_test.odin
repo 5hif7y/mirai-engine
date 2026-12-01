@@ -42,6 +42,22 @@ the_base_of_a_fog_is_over_the_bottom_of_its_volume :: proc(t:^testing.T) {
     }
 }
 
+// Where a fog begins from the eye goes to the shaders in metres, none below
+// the eye: by default it begins at the eye.
+@(test)
+a_fog_gives_the_shaders_where_it_begins_from_the_eye :: proc(t:^testing.T) {
+    pose:=mm.Transform{rotation=1,scale=1}
+    cases:=[]struct{start,expected:f32}{{0,0},{15.7,15.7},{-3,0}}
+    for c in cases {
+        state:Fog_Gpu
+        fog:=FOG_VOLUME_DEFAULT
+        fog.start_distance=c.start
+        volume_gpu(&state,fog,volume.box({10,5,10}),pose,nil)
+        testing.expectf(t,state.volumes[0].start==[4]f32{c.expected,0,0,0},"a start of %v: %v",c.start,state.volumes[0].start)
+    }
+    testing.expect_value(t,FOG_VOLUME_DEFAULT.start_distance,f32(0))
+}
+
 // A medium another plugin adds is a box whose sides are the scale of its
 // transform, added to what is there; a dry one holds nothing and takes out
 // what carves.

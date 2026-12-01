@@ -119,6 +119,12 @@ stats := rhi.present_stats(dev)
   and reads through the texture table would escape a tracker of bindings. Clip space is Y-up,
   depth `[0, 1]` (reversed Z in `render`). `cmd_fill_buffer` repeats one byte (copy
   `dispatch_start` for structured words).
+- **Heaps (`Heap_Desc`, `Texture_Desc.heap`/`offset`, `texture_placement`, `texture_places`):**
+  textures take ranges of one allocation (Vulkan) or placement heap (Metal, tracked as one
+  resource). The first access to a texture after an overlapping one was accessed transitions from
+  undefined and waits for the other's accesses (`vk_alias_take`); never access two at once. A
+  placed texture has `texture_bytes` 0; the heap counts once in `device_memory_report`. Focal
+  test: `rhi_textures_of_a_heap_share_its_memory_in_turn` (`rhi/tests`).
 
 ## Textures shared between processes
 

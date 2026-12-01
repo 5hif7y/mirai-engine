@@ -149,13 +149,18 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	r.world_key = 7
 	batches_build(r)
 	b := &r.scene.batch
-	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count == 2, "its room in groups of slots")
+	testing.expect(t, len(b.drawn) == 1 && b.slots == 2 * BATCH_GROUP && b.groups.count >= 2, "its room in groups of slots")
 	testing.expect_value(t, batch_row_word(b.rows[0], 1), 100)
 	testing.expect_value(t, transmute(u32)b.rows[0].world_inv[2].z, record.words)
 	testing.expect(t, len(b.counts) == 1 && b.counts[0] == record.words - 1, "each view zeroes its count")
 	testing.expect(t, len(b.traced) == 0 && len(b.hw) == 0 && batch_row_word(b.rows[0], 11) == 0, "no ray meets it")
 	_, met := batch_ray(r, 7, {1000, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, !met, "the picker does not know its instances")
+	// Reserved again as it is, it changes nothing.
+	revision, tables := b.revision, b.tables
+	_, again := batch_reserve(r, handle, 7, {mesh = mesh, tint = 1}, 100, {990, 0, -10}, {1010, 2, 10})
+	batches_build(r)
+	testing.expect(t, again == "" && b.revision == revision && b.tables == tables, "the same room, box and description change nothing")
 	// Other room takes other words and gives the old back; a CPU batch in its place has no count.
 	old := record.words
 	_, grown := batch_reserve(r, handle, 7, {mesh = mesh}, 200, 0, 1)
@@ -192,7 +197,7 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	testing.expect_value(t, len(b.drawn), 2)
 	// Two groups of 64 slots for 70 instances, then one for 3.
 	testing.expect_value(t, b.slots, 3 * BATCH_GROUP)
-	testing.expect_value(t, b.groups.count, 3)
+	testing.expect(t, b.groups.count >= 3, "a word for each group, with room to grow")
 	testing.expect(t, r.scene.indices[b.groups.first] == 0 && r.scene.indices[b.groups.first + 1] == 0 && r.scene.indices[b.groups.first + 2] == 1)
 
 	first := b.rows[0]
@@ -242,6 +247,81 @@ the_tables_of_the_batches_drawn_follow_the_world_shown_and_the_instances :: proc
 	testing.expect(t, batch_remove(r, shown) && batch_remove(r, traced))
 }
 
+// Setting, growing, taking out or adding one batch among many writes its own
+// row and group words, and the row that takes the place of one that goes:
+// as many whatever the number of batches, once the group table has grown
+// (by half again what it holds, so it moves rarely). The tables stay what writing every
+// row again gives: each row names its batch, each word of a group the row
+// of its batch, and the lists rays read and the box of all hold what a look
+// at every row finds.
+@(test)
+one_batch_among_many_writes_its_own_rows_alone :: proc(t: ^testing.T) {
+	Change :: enum {Set, Grow, Remove, Add}
+	for n in ([]int{16, 256, 2048}) {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		mesh := batch_box(r)
+		r.hardware_rt, r.scene.tlas_off = true, true
+		instances: [BATCH_GROUP + 6]Batch_Instance
+		for &b, i in instances {b = batch_instance({f32(i) * 2, 0, 0}, 1, {1, 1, 1})}
+		handles := make([]Batch_Handle, n)
+		defer delete(handles)
+		placed := make([]Batch_Instance, n)
+		defer delete(placed)
+		desc :: proc(mesh: Mesh_Handle, i: int) -> Batch_Desc {
+			return {mesh = mesh, object_id = u64(i), flags = {.Casts_Shadow} if i % 2 == 0 else {}, vertex = {1, 0, 0, 0} if i % 5 == 0 else {}}
+		}
+		for &h, i in handles {
+			placed[i] = batch_instance({f32(i % 64) * 3, f32(i % 7), f32(i / 64) * 3}, 1, {1, 1, 1})
+			h, _ = batch_set(r, 0, 0, desc(mesh, i), {placed[i]})
+		}
+		batches_build(r)
+		s := &r.scene
+		b := &s.batch
+		for round in 0 ..< 2 {
+			target := n / 2 + round * 4
+			for change in Change {
+				clear(&b.dirty)
+				clear(&s.pool_dirty[.Index])
+				switch change {
+				case .Set:    _, _ = batch_set(r, handles[target], 0, {mesh = mesh, tint = 0.5}, {placed[target]})
+				case .Grow:   _, _ = batch_set(r, handles[target], 0, {mesh = mesh, flags = {.Ray_Visible}}, instances[:])
+				case .Remove: testing.expect(t, batch_remove(r, handles[target + 1]))
+				case .Add:    _, _ = batch_set(r, 0, 0, {mesh = mesh, flags = {.Casts_Shadow}}, instances[:2])
+				}
+				batches_build(r)
+				rows, words := 0, 0
+				for range in b.dirty {rows += int(range.count)}
+				for range in s.pool_dirty[.Index] {
+					low, high := max(range.first, b.groups.first), min(range.first + range.count, b.groups.first + b.groups.count)
+					if low < high {words += int(high - low)}
+				}
+				testing.expectf(t, round == 0 || rows <= 2 && words <= 3, "%d batches, %v: %d rows and %d words of groups written", n, change, rows, words)
+				low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
+				rays, rayed, hooked := 0, 0, false
+				for index, k in b.drawn {
+					record := &b.records[index]
+					testing.expect(t, record.drawn == i32(k) && transmute(u32)b.rows[k].world[0].z == record.slot)
+					for g in 0 ..< record.groups {testing.expect(t, s.indices[b.groups.first + record.slot / BATCH_GROUP + g] == u32(k))}
+					low, high = linalg.min(low, b.boxes[k].min), linalg.max(high, b.boxes[k].max)
+					hooked ||= record.desc.vertex != {}
+					if record.classes == 0 {continue}
+					rays += 1
+					rayed += int(record.count)
+					at := record.listed[.Hw]
+					testing.expect(t, at > 0 && b.hw[at - 1].record == index && b.hw[at - 1].slot == record.slot && b.hw[at - 1].count == record.count)
+				}
+				testing.expectf(t, len(b.hw) == rays && b.hw_count == rayed && b.hooked == hooked, "%d batches, %v: the list of the native TLAS", n, change)
+				testing.expectf(t, b.bounds_min == low && b.bounds_max == high, "%d batches, %v: the box of all", n, change)
+			}
+		}
+		testing.expect_value(t, len(b.drawn), n)
+	}
+}
+
 @(test)
 batches_rays_meet_change_the_light_and_others_do_not :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
@@ -266,6 +346,45 @@ batches_rays_meet_change_the_light_and_others_do_not :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.scene.changes.count, 1)
 	testing.expect(t, batch_remove(r, raster))
 	testing.expect_value(t, r.scene.changes.count, 1)
+}
+
+// A batch set to what it holds already, its description, instances and
+// colors, changes nothing: no light, no shadow, no table, no revision. Any
+// difference sets it again.
+@(test)
+a_batch_set_to_what_it_holds_changes_nothing :: proc(t: ^testing.T) {
+	r:=new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instances := [2]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({30, 0, 0}, 1, {1, 1, 1})}
+	moved := [2]Batch_Instance{instances[0], batch_instance({31, 0, 0}, 1, {1, 1, 1})}
+	colors := [2]u32{batch_color({1, 0.5, 0.25}, 1), BATCH_COLOR_PLAIN}
+	desc := Batch_Desc{mesh = mesh, flags = {.Casts_Shadow, .Ray_Visible}, fade_distance = 40, cull_distance = 60}
+	faded := desc
+	faded.cull_distance = 70
+	Set :: struct {desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, changes: bool}
+	cases := [?]Set{
+		{desc, instances[:], colors[:], false},
+		{faded, instances[:], colors[:], true},
+		{desc, moved[:], colors[:], true},
+		{desc, instances[:], nil, true},
+		{desc, instances[:1], colors[:1], true},
+	}
+	for c, i in cases {
+		handle, error := batch_set(r, 0, 0, desc, instances[:], colors[:])
+		if !testing.expect_value(t, error, "") {return}
+		batches_build(r)
+		r.scene.changes, r.scene.shadow_stale = {}, {}
+		revision, tables := r.scene.batch.revision, r.scene.batch.tables
+		again, refused := batch_set(r, handle, 0, c.desc, c.instances, c.colors)
+		testing.expect(t, refused == "" && again == handle)
+		batches_build(r)
+		changed := r.scene.changes.count > 0 || r.scene.shadow_stale.count > 0 || r.scene.batch.revision != revision || r.scene.batch.tables != tables
+		testing.expectf(t, changed == c.changes, "case %d: changed %v", i, changed)
+		testing.expect(t, batch_remove(r, handle))
+	}
 }
 
 @(test)
@@ -367,7 +486,7 @@ a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^
 	revision := batches_revision(r)
 	info, ok := batch_info(r, 0)
 	testing.expect(t, ok && info.handle == handle && info.object_id == 42 && info.count == 2)
-	batch_set(r, handle, 0, {mesh = mesh, object_id = 42}, instances[:])
+	batch_set(r, handle, 0, {mesh = mesh, object_id = 43}, instances[:])
 	testing.expect(t, batches_revision(r) > revision)
 	testing.expect(t, batch_remove(r, handle))
 	_, ok = batch_info(r, 0)
@@ -470,156 +589,4 @@ a_jump_of_the_origin_moves_the_row_of_a_batch_and_not_its_instances :: proc(t: ^
 	hit, found := batch_ray(r, 0, far + {4, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, found && hit.instance == 1 && abs(hit.distance - 9) < 1e-3)
 	testing.expect(t, batch_remove(r, handle))
-}
-
-// What the culls of the maps of the shadows keep of what reaches each slot
-// (shadow_reach) is what the maps give found anew, frame after frame, through
-// a sequence of changes: the eye moving or jumping, the sun turning, lights
-// moving, changing range or cone or trading their slots, slots letting go of
-// their pages, batches set again, coming, going, casting or not and reaching
-// farther, batches moving and swaying, instances of the scene coming and
-// going, another world shown, a jump of the origin, the targets of a view
-// made anew and two views; and none of the casters a map reaches is left out.
-@(test)
-the_kept_reach_of_the_shadow_maps_is_what_the_maps_give :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	r.allocator = context.allocator
-	scene_init(r)
-	defer scene_destroy(r)
-	box := batch_box(r)
-	random := u32(12345)
-	next :: proc(random: ^u32, n: int) -> int {
-		random^ = random^ * 1664525 + 1013904223
-		return int(random^ >> 8) % max(n, 1)
-	}
-	instances: [12]Batch_Instance
-	place :: proc(instances: []Batch_Instance, random: ^u32) {
-		corner := Vec3{f32(next(random, 120)) - 60, f32(next(random, 4)), f32(next(random, 120)) - 60}
-		for &instance, k in instances {instance = batch_instance(corner + {f32(k % 4) * 1.5, 0, f32(k / 4) * 1.5}, 1, {1, f32(1 + next(random, 3)), 1})}
-	}
-	handles: [dynamic]Batch_Handle
-	defer delete(handles)
-	set :: proc(r: ^Renderer, handle: Batch_Handle, box: Mesh_Handle, instances: []Batch_Instance, random: ^u32) -> Batch_Handle {
-		flags := Batch_Flags{.Ray_Visible} if next(random, 5) == 0 else {.Casts_Shadow, .Ray_Visible}
-		made, _ := batch_set(r, handle, u64(1 if next(random, 6) == 0 else 0), {mesh = box, flags = flags, reach = f32(next(random, 3)) * 0.5}, instances)
-		return made
-	}
-	for _ in 0 ..< 80 {
-		place(instances[:], &random)
-		append(&handles, set(r, 0, box, instances[:next(&random, 12) + 1], &random))
-	}
-	descs: [40]Instance_Desc
-	scene :: proc(r: ^Renderer, descs: []Instance_Desc, box: Mesh_Handle, random: ^u32) {
-		count := next(random, len(descs))
-		for &desc, i in descs[:count] {desc = {object_id = u64(i + 1), mesh = box, transform = linalg.matrix4_translate_f32({f32(next(random, 80)) - 40, 1, f32(next(random, 80)) - 40}), tint = 1}}
-		scene_given(r, descs[:count], nil, {}, {})
-	}
-	scene(r, descs[:], box, &random)
-	lights: [SHADOW_RASTER_LIGHTS]Gpu_Light
-	for &l in lights {
-		l = {position_range = {f32(next(&random, 100)) - 50, 3, f32(next(&random, 100)) - 50, f32(5 + next(&random, 20))}, size = {0.1, 0, 0, 0}, direction_cone = {0, -1, 0, GPU_LIGHT_POINT}}
-	}
-	blocks: [SHADOW_RASTER_LIGHTS]int
-	for &block, k in blocks {block = k}
-	eye, toward := Vec3{0, 12, 0}, Vec3{-0.3, -1, -0.2}
-	views: [2]Shadow_Raster
-	fresh: Shadow_Raster
-	defer for &b in views {shadow_reach_release(r, &b)}
-	defer shadow_reach_release(r, &fresh)
-	for frame in 0 ..< 120 {
-		view := &views[1 if frame % 3 == 2 else 0]
-		// The changes of this frame.
-		for _ in 0 ..< 1 + next(&random, 3) {
-			switch next(&random, 14) {
-			case 0: eye += {f32(next(&random, 5)) - 2, 0, f32(next(&random, 5)) - 2}
-			case 1: eye = {f32(next(&random, 400)) - 200, 12, f32(next(&random, 400)) - 200}
-			case 2: toward = linalg.normalize(toward + {f32(next(&random, 3) - 1) * 0.2, 0, 0.1})
-			case 3: lights[next(&random, len(lights))].position_range.xz += {f32(next(&random, 9)) - 4, f32(next(&random, 9)) - 4}
-			case 4: lights[next(&random, len(lights))].position_range.w = f32(3 + next(&random, 30))
-			case 5:
-				l := &lights[next(&random, len(lights))]
-				l.direction_cone.w = GPU_LIGHT_POINT if l.direction_cone.w > -1.5 else 0.6 + 0.3 * f32(next(&random, 2))
-			case 6:
-				a, b := next(&random, len(blocks)), next(&random, len(blocks))
-				blocks[a], blocks[b] = blocks[b], blocks[a]
-			case 7:
-				at := next(&random, len(handles))
-				place(instances[:], &random)
-				handles[at] = set(r, handles[at], box, instances[:next(&random, 12) + 1], &random)
-			case 8:
-				at := next(&random, len(handles))
-				batch_remove(r, handles[at])
-				place(instances[:], &random)
-				handles[at] = set(r, 0, box, instances[:next(&random, 12) + 1], &random)
-			case 9:
-				for _ in 0 ..< 4 {
-					record := &r.scene.batch.records[next(&random, len(r.scene.batch.records))]
-					record.shadow_moving = !record.shadow_moving
-				}
-				r.scene.shadow_movers_version += 1
-			case 10: scene(r, descs[:], box, &random)
-			case 11: r.world_key = u64(next(&random, 2))
-			case 12: renderer_origin_set(r, {f32(next(&random, 3) - 1) * ORIGIN_STEP * 2, 0, 0})
-			case 13: shadow_reach_release(r, view)
-			}
-		}
-		batches_build(r)
-		low, high := scene_box(r)
-		wants: [SHADOW_SLOTS]Shadow_Want
-		plans: [SHADOW_SLOTS]Shadow_Slot_Plan
-		levels := shadow_sun_levels(&wants, toward, eye, r.origin, 3000, low, high, low.x <= high.x, view.held[:SHADOW_SUN_LEVELS])
-		for &h, k in view.held[:levels] {h = {m = wants[k].m, grid = wants[k].grid}}
-		forward := linalg.normalize(Vec3{0, -0.3, -1})
-		right := linalg.normalize(linalg.cross(forward, Vec3{0, 1, 0}))
-		up := linalg.cross(right, forward)
-		for l, light in lights {
-			faces: [abi.SHADOW_LIGHT_SLOTS]Shadow_Want
-			shadow_light_faces(&faces, l, 0.1, eye, forward, right, up, 1, 0.6, 0.1, low, high, low.x <= high.x)
-			for &w, face in faces {
-				if w.weight <= 0 {continue}
-				slot := SHADOW_SUN_LEVELS + blocks[light] * abi.SHADOW_LIGHT_SLOTS + face
-				w.m.rect = {u32(slot), 0, SHADOW_MAP_SIDE, u32(light)}
-				wants[slot] = w
-			}
-		}
-		for &p in plans {if next(&random, 8) == 0 {p.flags = abi.SHADOW_PLAN_RESET}}
-		// The reach of what sways of the view: none, near, or every map.
-		reaches := [3]f32{0, 0.02, max(f32)}
-		if next(&random, 8) == 0 {view.sway = reaches[next(&random, 3)]}
-		fresh.sway = view.sway
-		kept, anew: [SHADOW_SLOTS]Shadow_Reach
-		if !testing.expect(t, shadow_reach(r, view, wants[:], plans[:], kept[:])) {return}
-		ranges := make([][2]u32, len(r.scene.shadow_ranges), context.temp_allocator)
-		copy(ranges, r.scene.shadow_ranges[:])
-		shadow_reach_release(r, &fresh)
-		if !testing.expect(t, shadow_reach(r, &fresh, wants[:], plans[:], anew[:])) {return}
-		same := kept == anew && len(ranges) == len(r.scene.shadow_ranges) && shadow_view_reach(r, view).mover_threads == shadow_view_reach(r, &fresh).mover_threads
-		for range, i in ranges {same = same && range == r.scene.shadow_ranges[i]}
-		if !testing.expectf(t, same, "frame %d: what was kept differs from what the maps give found anew", frame) {return}
-		// None of what a map reaches is left out: the instances of each caster
-		// that reaches it lie within a range of its list.
-		holds :: proc(ranges: [][2]u32, list: Shadow_Reach_List, first, count: u32) -> bool {
-			for range, i in ranges[list.first:][:list.count] {
-				past := range.x + ((ranges[list.first + u32(i) + 1].y if u32(i) + 1 < list.count else list.threads) - range.y)
-				if first >= range.x && first + count <= past {return true}
-			}
-			return false
-		}
-		s := &r.scene
-		for w, slot in wants {
-			if w.m.rect.z == 0 {continue}
-			lists := kept[slot]
-			if len(s.instances) > 0 && !testing.expectf(t, holds(ranges, lists[Shadow_Round.Stays], 0, u32(len(s.instances))), "frame %d, slot %d: the instances of the scene are left out", frame, slot) {return}
-			for record, k in s.batch.drawn {
-				low, high, casts := shadow_batch_box(s, k)
-				first, count := shadow_batch_instances(s, k)
-				// Of a light, what lies past its range blocks none of what it lights.
-				within := slot < SHADOW_SUN_LEVELS || linalg.length(linalg.max(linalg.max(low - w.m.origin, w.m.origin - high), Vec3{})) <= w.m.far
-				if casts && within && shadow_map_reaches(w.m, low, high) && !testing.expectf(t, holds(ranges, lists[Shadow_Round.Stays], first, count), "frame %d, slot %d: a batch that casts into the map is left out", frame, slot) {return}
-				moving := s.batch.records[record].shadow_moving && casts && within && shadow_change_reaches(w.m, shadow_batch_change(s, k), view.sway, shadow_coarser(view))
-				if moving && !testing.expectf(t, holds(ranges, lists[Shadow_Round.Moves], first, count), "frame %d, slot %d: a batch that moves in the map is left out of what moves", frame, slot) {return}
-			}
-		}
-	}
 }

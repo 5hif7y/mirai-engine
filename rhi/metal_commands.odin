@@ -134,12 +134,8 @@ mtl_sample_slot :: proc(c: ^Command_List) -> (buffer: ^MTL.CounterSampleBuffer, 
 	if c.immediate {return}
 	d := c.device
 	f := &d.frames[d.slot]
-	if f.queries == nil || f.encoder_count >= MAX_TIMESTAMPS {return}
-	switch {
-	case f.passes && f.recorded.count > 0: f.encoder_marks[f.encoder_count] = u16(f.recorded.count - 1)
-	case !f.passes && f.measuring: f.encoder_marks[f.encoder_count] = u16(f.measured.count - 1)
-	case: return
-	}
+	if f.queries == nil || f.encoder_count >= MAX_TIMESTAMPS || !f.passes || f.recorded.count == 0 {return}
+	f.encoder_marks[f.encoder_count] = u16(f.recorded.count - 1)
 	index = NS.UInteger(f.encoder_count) * 2
 	f.encoder_count += 1
 	return f.queries, index, true
@@ -342,6 +338,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	p := pool_get(&c.device.pipelines, base.Handle(pipeline))
 	if p == nil {set_error(c.device, "bind of an invalid pipeline"); c.pipeline = 0; return}
 	if c.pipeline == pipeline {return}
+	mtl_count(c, .Pipeline_Bind)
 	c.pipeline = pipeline
 	c.pipeline_applied = false
 	// Stage masks differ between pipelines; re-apply every slot.
@@ -554,6 +551,7 @@ cmd_draw :: proc(c: ^Command_List, vertex_count: u32, instance_count: u32 = 1, f
 	assert(c.in_render_pass)
 	if vertex_count == 0 || instance_count == 0 {return}
 	if !mtl_flush_bindings(c, false) {return}
+	mtl_count(c, .Draw)
 	MTL.RenderCommandEncoder_drawPrimitives(c.render, mtl_primitive(c), NS.UInteger(first_vertex), NS.UInteger(vertex_count), NS.UInteger(instance_count), NS.UInteger(first_instance))
 }
 
@@ -564,6 +562,7 @@ cmd_draw_indexed :: proc(c: ^Command_List, index_count: u32, instance_count: u32
 	index_buffer := mtl_index_buffer(c)
 	if index_buffer == nil || !mtl_flush_bindings(c, false) {return}
 	offset := NS.UInteger(c.index_offset + u64(first_index) * size_of(u32))
+	mtl_count(c, .Draw)
 	MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, mtl_primitive(c), NS.UInteger(index_count), .UInt32, index_buffer, offset, NS.UInteger(instance_count), 0, NS.UInteger(first_instance))
 }
 
@@ -576,6 +575,7 @@ cmd_draw_indexed_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64,
 	if b == nil || draw_count == 0 {return}
 	index_buffer := mtl_index_buffer(c)
 	if index_buffer == nil || !mtl_flush_bindings(c, false) {return}
+	mtl_count(c, .Indirect_Draw, draw_count)
 	primitive := mtl_primitive(c)
 	for i in 0 ..< u64(draw_count) {
 		MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, primitive, .UInt32, index_buffer, NS.UInteger(c.index_offset), b.handle, NS.UInteger(offset + i * u64(stride)))
@@ -589,6 +589,7 @@ cmd_draw_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64, draw_co
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || draw_count == 0 {return}
 	if !mtl_flush_bindings(c, false) {return}
+	mtl_count(c, .Indirect_Draw, draw_count)
 	primitive := mtl_primitive(c)
 	for i in 0 ..< u64(draw_count) {
 		MTL.RenderCommandEncoder_drawPrimitives(c.render, primitive, b.handle, NS.UInteger(offset + i * u64(stride)))
@@ -599,6 +600,7 @@ cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {
 	assert(!c.in_render_pass, "rhi: dispatch inside a render pass")
 	if x == 0 || y == 0 || z == 0 {return}
 	if !mtl_flush_bindings(c, true) {return}
+	mtl_count(c, .Dispatch)
 	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline))
 	MTL.ComputeCommandEncoder_dispatchThreadgroups(c.compute, MTL.Size{NS.UInteger(x), NS.UInteger(y), NS.UInteger(z)}, p.threadgroup)
 }
@@ -608,6 +610,7 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil {return}
 	if !mtl_flush_bindings(c, true) {return}
+	mtl_count(c, .Indirect_Dispatch)
 	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline))
 	MTL.ComputeCommandEncoder_dispatchThreadgroupsWithIndirectBuffer(c.compute, b.handle, NS.UInteger(offset), p.threadgroup)
 }
@@ -725,27 +728,10 @@ cmd_pop_label :: proc(c: ^Command_List) {
 	c.labels[c.label_count] = nil
 }
 
-// Marks the start of an interval that frame_timings reports under this name
-// in every frame, also one that does not want timings, until cmd_measure_end:
-// what the renderer paces its own work by. Outside a render pass. In a frame
-// that wants timings it is a cmd_timestamp, which the next one ends; in one
-// that does not, its encoders are sampled.
-cmd_measure_begin :: proc(c: ^Command_List, name: string) {
-	if c.immediate || c.in_render_pass {return}
-	f := &c.device.frames[c.device.slot]
-	if f.passes {cmd_timestamp(c, name); return}
-	if f.queries == nil || f.measuring || !frame_passes_add(&f.measured, name) {return}
-	f.measuring = true
-	mtl_end_encoder(c)
-}
-
-// Ends the interval of the last cmd_measure_begin.
-cmd_measure_end :: proc(c: ^Command_List) {
-	if c.immediate || c.in_render_pass {return}
-	f := &c.device.frames[c.device.slot]
-	if f.passes || !f.measuring {return}
-	f.measuring = false
-	mtl_end_encoder(c)
+// Counts a command that reaches the GPU in its frame; a list outside the frames counts nothing.
+@(private)
+mtl_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
+	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
 }
 
 // Marks the start of an interval that frame_timings reports under this name

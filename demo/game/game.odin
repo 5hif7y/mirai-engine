@@ -241,11 +241,7 @@ game_swatches :: proc(meshes:^core.Table(render.Mesh_Renderer),swatches:^core.Ta
         at:=core.row_of(meshes,core.entity_at(swatches,row))
         wanted,found:=host.assets_id(assets,paths[swatch_index(core.at(swatches,row))])
         if at<0 || !found {continue}
-        for material in core.view_at(meshes,at).materials {
-            if material==wanted {continue}
-            for &value in core.edit_at(meshes,at).materials {value=wanted}
-            break
-        }
+        if core.view_at(meshes,at).material!=wanted {core.edit_at(meshes,at).material=wanted}
     }
 }
 

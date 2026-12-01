@@ -245,7 +245,7 @@ agent_roots :: proc(a:^Agent,heads:[]Tell_Entry) {
         switch h.kind {
         case .Org,.Admit: append(&roots,struct{address:store.Hash,root:Transfer_Root}{h.address,{kind=.Sync,org=h.org}})
         case .Ddc: append(&roots,struct{address:store.Hash,root:Transfer_Root}{h.address,{kind=.Ddc,org=h.org}})
-        case .Repo:
+        case .Repo,.Commit:
             repo:Repo_Id
             id:=h.id
             copy(repo[:],id[:16])

@@ -20,7 +20,7 @@ a_recording_reads_its_frames_wide_before_and_after_the_tonemap :: proc(t:^testin
     defer test_world_destroy(&world)
     settings:=gpu.DEFAULT_SETTINGS
     settings.gi_enabled,settings.taa=false,false
-    app,error:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={96,64}},threads=1,render_settings=settings})
+    app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={96,64}},threads=1,render_settings=settings})
     if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
     defer host.app_destroy(app)
     app.info=test_world_info(&world)

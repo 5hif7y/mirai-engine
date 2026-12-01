@@ -49,15 +49,18 @@ build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts ::
         if root=="" {return}
         if !testing.expect(t,base.make_directory_all(project.path(root,"core",allocator=context.temp_allocator))==nil) {return}
     }
-    hashes:[2]u64
+    hashes,linked:[2]u64
     for root,i in roots {
         source:=project.path(root,"core","core.odin",allocator=context.temp_allocator)
         if !testing.expect(t,os.write_entire_file(source,"package core")==nil) {return}
         if !testing.expect(t,os.change_times(source,time.unix(i64(100+i),0),time.unix(i64(100+i),0))==nil) {return}
         flags:=[]string{"-o:speed",fmt.tprintf("-collection:mirai=%s",root)}
         hashes[i],_=fingerprint(root,"odin",flags,{source})
+        // A flag of the linker names the root twice.
+        linked[i],_=fingerprint(root,"odin",{fmt.tprintf(`-extra-linker-flags:-L"%s/lib" -Wl,-rpath,"%s/lib"`,root,root)},{source})
     }
     testing.expect_value(t,hashes[1],hashes[0])
+    testing.expect_value(t,linked[1],linked[0])
     // A project in the checkout and its copy under its own generated folder build the same.
     copies:[2]u64
     for folder,i in ([2]string{project.path(roots[0],"demo",allocator=context.temp_allocator),project.path(roots[0],"demo",".mirai","tmp","copy",allocator=context.temp_allocator)}) {

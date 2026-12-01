@@ -49,6 +49,12 @@ Api_Timing :: struct {
     ms:f32,
 }
 
+Api_Pass_Timing :: struct {
+    name:[32]u8 `mirai:"text"`,
+    ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=Draws, indirect draws and their records, dispatches and pipeline binds the pass recorded"`,
+}
+
 API_COUNTERS :: gpu.EXTENSION_COUNTER_CAPACITY
 
 // What the passes of a plugin count on the GPU under a name; its plugin says
@@ -84,6 +90,7 @@ Api_Status :: struct {
     headless,manual,gpu_enabled,has_project:bool,
     document:[API_PATH_BYTES]u8 `mirai:"text"`,
     fps,gpu_ms:f32,
+    cold:bool `mirai:"label=The last frame ran on a GPU that idled and lowered its clock (frames a manual editor ran call by call): its times read high and are no measurement; profile.capture with advance warms it"`,
     ev100:f32 `mirai:"label=The exposure of the viewport before its compensation: what the meter took or the manual value"`,
     cpu:Api_Cpu `mirai:"label=Time of the main thread in the parts of the last frame in ms"`,
     render_width,render_height:int,
@@ -94,13 +101,24 @@ Api_Status :: struct {
     raster_vertices:int `mirai:"label=Vertices the raster of the visibility target drew of them, 16 bytes each"`,
     raster_triangles:int `mirai:"label=Triangles it drew of them, those that may show, 16 bytes each"`,
     raster_deferred:int `mirai:"label=Clusters a round of it left to the next, their lists full; 0 once the lists hold a frame"`,
-    visible_kinds:Api_Visible_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
+    visible_kinds:Api_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
+    visible_late:Api_Visible `mirai:"label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
+    cull_dropped:[len(gpu.Cull_List)]int `mirai:"label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
+    culled_instances:int `mirai:"label=Of those tested, out of the view: frustum, layers, distance or fade"`,
+    occluded_instances:int `mirai:"label=Of those tested, hidden by the depth of the frame"`,
+    tested_kinds:Api_Kinds `mirai:"label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those the raster drew: they cover a pixel center and face the eye"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
+    commands:rhi.Pass_Commands `mirai:"label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
+    pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
+    allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
+    transient:Api_Transient `mirai:"label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
     probes_traced:int `mirai:"label=Two frames ago"`,
     probe_rays_traced:int `mirai:"label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
     probe_hits_lit:int `mirai:"label=Hits they took the direct light of"`,
     light_lists:Api_Light_Lists `mirai:"label=The lists of the lights without shadows of the tiles of the last view two frames ago"`,
     shadow_maps:Api_Shadow_Maps `mirai:"label=What the shadow maps of the views of a frame drew, two frames ago"`,
-    gpu_timings:[API_TIMINGS]Api_Timing `mirai:"trim,label=By pass in the order of the frame"`,
+    gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=By pass in the order of the frame"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,label=What the passes of extensions counted two frames ago by name"`,
     functions:[API_FUNCTIONS]Api_Timing `mirai:"trim,label=The costliest functions of the loops per frame since the last status; settle included"`,
     backend:[16]u8 `mirai:"text"`,
@@ -126,15 +144,29 @@ Api_Status :: struct {
 
 Api_Gpu_Memory :: struct {used_mb,budget_mb:f32}
 
+Api_Allocations :: struct {count,bytes:u64}
+
+Api_Transient :: struct {
+    bytes:u64 `mirai:"label=Taken from the ring of the frame"`,
+    ring_bytes:u64 `mirai:"label=The size of that ring; what goes past it takes a buffer of its own for the frame"`,
+}
+
 Api_Assets :: struct {meshes,textures,materials,scenes,unloads:int}
 
 Api_Visible :: struct {instances,clusters,triangles:int}
-Api_Visible_Kinds :: struct {
-    levels:Api_Visible `mirai:"label=Instances of the scene whose mesh has levels of detail"`,
-    single:Api_Visible `mirai:"label=Instances of the scene whose mesh has one level: terrain pieces and other meshes made at run time"`,
-    batches:Api_Visible `mirai:"label=Instances of batches"`,
-    late:Api_Visible `mirai:"label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
-    dropped:[len(gpu.Cull_List)]int `mirai:"label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
+// By render.Draw_Kind: meshes at rest, meshes a pose moves, terrain, foliage
+// meshes, their far crowns (impostor cards draw in the passes of foliage), and grass.
+Api_Kinds :: struct {static,skinned,terrain,foliage,impostors,grass:Api_Visible}
+Api_Kind_Counts :: struct {static,skinned,terrain,foliage,impostors,grass:int}
+#assert(len(gpu.Draw_Kind)==6)
+
+api_kinds :: proc(from:[gpu.Draw_Kind]gpu.Visible_Kind) -> Api_Kinds {
+    of :: proc(v:gpu.Visible_Kind) -> Api_Visible {return {int(v.instances),int(v.clusters),int(v.triangles)}}
+    return {of(from[.Static]),of(from[.Skinned]),of(from[.Terrain]),of(from[.Foliage]),of(from[.Impostor]),of(from[.Grass])}
+}
+
+api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
+    return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Impostor]),int(from[.Grass])}
 }
 
 Api_Light_Lists :: struct {
@@ -145,23 +177,25 @@ Api_Light_Lists :: struct {
 }
 
 Api_Shadow_Maps :: struct {
-    clusters:int `mirai:"label=The clusters the cache drew, once for each page they cover"`,
+    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
+    clusters:int `mirai:"label=The clusters the maps drew, once for each map"`,
     clusters_masked:int `mirai:"label=Of them, of masked materials"`,
-    clusters_moving:int `mirai:"label=The clusters of what moves the atlas drew over the cache"`,
-    clusters_over:int `mirai:"label=Clusters a draw had no room for within the clusters of a frame; their pages wait"`,
-    pages_drawn:int `mirai:"label=Pages the cache drew again"`,
-    pages_composed:int `mirai:"label=Pages the atlas composed again"`,
-    pages_asked:int `mirai:"label=Pages newly asked for"`,
-    pages_left:int `mirai:"label=Of them, left out of the pool"`,
-    pages_waiting:int `mirai:"label=Pages not drawn whole this frame, which wait for the frames after"`,
-    pages_short:int `mirai:"label=Pages the clusters of a frame grow for: read with no page drawn to hold their points, or waiting in a still view"`,
-    pages_stale:int `mirai:"label=Pages drawn before that what stays changing under them draws again"`,
-    stale:[len(gpu.Shadow_Stale_Source)]Api_Shadow_Stale `mirai:"label=The boxes of what stays changed between the last two frames, by what raised them"`,
+    triangles:int `mirai:"label=The triangles of those clusters"`,
+    clusters_left:int `mirai:"label=Clusters left out for lack of room in a list, which grows for the frames after"`,
+    raster_vertices:int `mirai:"label=Vertices the raster placed for them"`,
+    raster_triangles:int `mirai:"label=Triangles it kept: those that cover a texel of their map"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, by kind, those whose box spans less than a texel each way"`,
+    levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Map `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
+    lights:[gpu.SHADOW_LIGHTS]Api_Shadow_Map `mirai:"label=Of the tiles of each light that holds some, by its block, of the last view that drew maps"`,
 }
 
-Api_Shadow_Stale :: struct {
-    source:[16]u8 `mirai:"text"`,
-    boxes:int,
+Api_Shadow_Map :: struct {
+    instances:Api_Kind_Counts `mirai:"label=Instances that handed clusters over, by kind"`,
+    clusters:int `mirai:"label=Clusters drawn"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of its clusters, by kind, those narrower than a texel"`,
 }
 
 Api_Textures :: struct {
@@ -295,6 +329,9 @@ Api_Build_Result :: struct {
     building:bool `mirai:"label=It still runs: the wait of build.start ran out or build.status asked while it runs"`,
     restarting:bool `mirai:"label=What was built is not taken in place (a declaration of the engine changed or the worlds do not fit their room): the editor starts again now on it with its documents"`,
     publishing:bool `mirai:"label=Target shaders: the stages the frames do not run are still being compiled"`,
+    generation:[512]u8 `mirai:"text,label=Target shaders: the folder of the generation the renderer draws with; empty: the shaders of the executable"`,
+    engine:[512]u8 `mirai:"text,label=Target shaders: the engine checkout whose shaders the editor compiles"`,
+    settling:bool `mirai:"label=Target shaders: the GI probes or the exposure still gather after them, as after new shaders that changed a stage of the probes: capture with frames left automatic waits for them"`,
     target:[8]u8 `mirai:"text,label=editor or game: of the build that runs or ran last"`,
     game:[512]u8 `mirai:"text,label=The executable of the game the last build of the game left; player.start with shipped runs it"`,
     phase:Build_Phase,
@@ -429,7 +466,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="engine.shutdown",summary="Stops Play and quits the editor after answering.",result=type_info_of(Api_Shutdown_Result),flags={.Destructive,.As_User},run=api_shutdown})
     api_register(s,st,{name="engine.gpu_lose",summary="Makes the next submission to the GPU report the device lost, as a reset of the GPU does, to test what follows: the editor starts again with its documents, and ends if it was started again for a loss less than a minute before.",result=type_info_of(Api_Gpu_Lose_Result),flags={.Destructive,.As_User},run=api_gpu_lose})
     api_register(s,st,{name="editor.inspect",summary="What the editor shows and the entries of its menus, shortcuts and buttons: the method each one calls, with what params, and whether it is off or checked for the person now.",result=type_info_of(Api_Editor_Inspect),flags={.Read_Only},run=api_editor_inspect})
-    api_register(s,st,{name="editor.section_edit",summary="Edits the section of a Scene_Reference in its world: its entities are edited here, its scene is written too, and everything else reads only. id 0 stops. Returns the reference edited.",params=type_info_of(Api_Section_Edit_Params),result=type_info_of(Api_Section_Edit_Result),run=api_section_edit})
+    api_register(s,st,{name="editor.section_edit",summary="Edits the section of a Scene_Reference in its world: its entities are edited here, its scene is written too, and everything else reads only; a section that was not loaded is loaded and on when the call answers. id 0 stops. Returns the reference edited.",params=type_info_of(Api_Section_Edit_Params),result=type_info_of(Api_Section_Edit_Result),run=api_section_edit})
     api_register(s,st,{name="editor.section_preview",summary="Draws the sky and the sun of the section of a Scene_Reference instead of those on, in the view of the editor only: not an edit, not saved, and Play starts without it. id 0 goes back. Returns the sky and the sun drawn.",params=type_info_of(Api_Section_Preview_Params),result=type_info_of(Api_Section_Preview_Result),run=api_section_preview})
     api_register(s,st,{name="editor.sections",summary="The sections of the scene as the World panel maps them: each Scene_Reference with its rule, the state it asks, what the view of the editor asks of it (view; Auto for nothing) and what it shows, its box, and what it costs (entities, meshes and textures of its scene, GPU bytes they hold now and bytes of their files); with the sources the sections stream around and the camera of the editor.",flags={.Read_Only},result=type_info_of(Api_Sections_Result),run=api_sections})
     api_register(s,st,{name="editor.section_view",summary="Turns a section on (Active), loaded and off (Loaded) or off (Unloaded) in the view of the editor alone, or gives it back to what its reference asks (Auto): not an edit, not in the undo and not saved; Play starts with what the references ask. It loads over the next frames: shown in editor.sections says when it is there. Returns the section.",params=type_info_of(Api_Section_View_Params),flags={.Idempotent,.View},result=type_info_of(Api_Section),run=api_section_view})
@@ -548,9 +585,10 @@ api_status :: proc(s:^Session,call:^api.Call) {
     r.entities,r.selected=status_value.entities,status_value.selected
     r.headless,r.manual,r.gpu_enabled,r.has_project=s.headless,st.manual,app.renderer!=nil,s.has_project
     base.text_set(r.document[:],status_value.document)
-    r.fps=s.app.stats.fps
+    r.fps,r.cold=s.app.stats.fps,profile_cold(st.manual,profile_recent(s))
     r.undo,r.redo=status_value.undo,status_value.redo
     r.ticks_dropped,r.extras_dropped=app.stats.ticks_dropped,app.extras.dropped
+    r.allocations={app.stats.allocations,app.stats.allocated_bytes}
     a:=api_of(s)
     functions_fill(s,st,r)
     r.cpu={
@@ -567,22 +605,30 @@ api_status :: proc(s:^Session,call:^api.Call) {
         for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
         r.visible_triangles=int(stats.visible_triangles)
         r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
-        for kind,k in ([3]^Api_Visible{&r.visible_kinds.levels,&r.visible_kinds.single,&r.visible_kinds.batches}) {
-            from:=stats.visible_kinds[gpu.Visible_Kind_Id(k)]
-            kind^={int(from.instances),int(from.clusters),int(from.triangles)}
-        }
+        // One store per value until odin-lang/Odin#7937
+        r.visible_kinds=api_kinds(stats.visible_kinds)
+        r.tested_kinds=api_kinds(stats.tested_kinds)
+        r.rastered_triangles=api_kind_counts(stats.rastered_triangles)
+        r.commands,r.pipelines_compiled=stats.commands,int(stats.pipelines_compiled)
+        r.culled_instances,r.occluded_instances=int(stats.culled_instances),int(stats.occluded_instances)
+        r.transient={stats.transient_bytes,stats.transient_ring_bytes}
         late:=stats.visible_late
-        r.visible_kinds.late={int(late.instances),int(late.clusters),int(late.triangles)}
-        for dropped,k in stats.cull_dropped {r.visible_kinds.dropped[k]=int(dropped)}
+        r.visible_late={int(late.instances),int(late.clusters),int(late.triangles)}
+        for dropped,k in stats.cull_dropped {r.cull_dropped[k]=int(dropped)}
         r.gpu_ms,r.ev100=stats.gpu_ms,stats.ev100
         r.probes_traced=int(stats.probes_traced)
         r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
         r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}
         sh:=stats.shadow
-        r.shadow_maps={int(sh.clusters),int(sh.clusters_masked),int(sh.clusters_moving),int(sh.clusters_over),int(sh.pages_drawn),int(sh.pages_composed),int(sh.pages_asked),int(sh.pages_left),int(sh.pages_waiting),int(sh.pages_short),int(sh.pages_stale),{}}
-        for count,source in stats.shadow_stale {
-            r.shadow_maps.stale[source].boxes=int(count)
-            base.text_set(r.shadow_maps.stale[source].source[:],fmt.tprint(source))
+        r.shadow_maps={
+            maps=int(sh.maps),instances=int(sh.instances),clusters=int(sh.clusters),clusters_masked=int(sh.clusters_masked),triangles=int(sh.triangles),
+            clusters_left=int(sh.clusters_left),raster_vertices=int(sh.raster_vertices),raster_triangles=int(sh.raster_triangles),
+            rastered_triangles=api_kind_counts(sh.rastered),small_triangles=api_kind_counts(sh.small),
+        }
+        r.small_triangles=api_kind_counts(stats.small_triangles)
+        for row,k in stats.shadow_rows {
+            of:=Api_Shadow_Map{api_kind_counts(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
+            if k<gpu.SHADOW_SUN_LEVELS {r.shadow_maps.levels[k]=of} else {r.shadow_maps.lights[k-gpu.SHADOW_SUN_LEVELS]=of}
         }
         r.textures.bytes,r.textures.view_bytes=stats.texture_bytes,stats.view_target_bytes
         r.textures.pending,r.textures.reduced=int(stats.textures_pending),int(stats.textures_reduced)
@@ -595,7 +641,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         for timing,i in stats.timings[:min(len(stats.timings),API_TIMINGS)] {
             base.text_set(r.gpu_timings[i].name[:],timing.name)
-            r.gpu_timings[i].ms=timing.ms
+            r.gpu_timings[i].ms,r.gpu_timings[i].commands=timing.ms,timing.commands
         }
         backend,_:=reflect.enum_name_from_value(stats.backend)
         base.text_set(r.backend[:],backend)
@@ -1580,6 +1626,10 @@ api_build_shaders :: proc(s:^Session,call:^api.Call,seconds:int) {
     result.seconds=time.duration_seconds(time.tick_since(started))
     result.publishing=programs_publishing(s)
     base.text_set(result.target[:],"shaders")
+    base.text_set(result.generation[:],s.app.shaders.folder)
+    base.text_set(result.engine[:],s.engine_root)
+    r:=s.app.renderer
+    result.settling=gpu.renderer_gi_settling(r) || gpu.renderer_exposure_settling(r)
 }
 
 Api_Build_Check_Params :: struct {

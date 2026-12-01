@@ -12,6 +12,22 @@ import math "mirai:std/math"
 @(private) CCD_SAFETY :: 0.5         // of its smallest extent: a dynamic that moves more in a step is swept
 @(private) CCD_CORE :: 0.25          // of its smallest extent: the core swept when the shapes start touching
 
+// High bit of Body.flags (u32): set when CCD clips a body mid-step, cleared on the next finalize.
+// Lives in Body.flags so snapshots copy and hash it without altering Body's size or layout.
+@(private) BODY_FLAG_TOI_BIT :: u32(1)<<31
+
+@(private)
+body_had_toi :: #force_inline proc "contextless" (flags:Body_Flags) -> bool {
+    return (transmute(u32)flags&BODY_FLAG_TOI_BIT)!=0
+}
+
+@(private)
+body_set_toi :: #force_inline proc "contextless" (body:^Body,set:bool) {
+    raw:=transmute(u32)body.flags
+    if set {raw|=BODY_FLAG_TOI_BIT} else {raw&=~BODY_FLAG_TOI_BIT}
+    body.flags=transmute(Body_Flags)raw
+}
+
 @(private) CCD_Hit :: struct {fraction:f32,shape_a,shape_b:i32}
 
 // A bullet of the step and what its search found in the current pass.
@@ -29,6 +45,7 @@ import math "mirai:std/math"
 // What the continuous run knows of a body: valid only with the stamp of the run.
 @(private) CCD_Body :: struct {
     sweep:Sweep,
+    gravity_gain:Vec3,  // net gravity delta added to linear_velocity over [start, fraction]
     start,fraction:f32, // in time of the step: the sweep spans [start,1], and the body stopped at fraction
     stamp:u32,
     bullet:i32,         // its record in bullets, or -1
@@ -273,6 +290,7 @@ continuous_update :: proc(w:^World) #no_bounds_check {
         count+=1
     }
     if count==0 {return}
+    pair_set_sync(w)
     c.stamp+=1
     if c.stamp==0 {
         for &entry in c.bodies {entry.stamp=0}
@@ -374,12 +392,27 @@ continuous_continue :: proc(w:^World,index:i32,start:f32) {
     body:=&w.bodies[index]
     rest:=(1-start)*st.dt
     v,om:=body.linear_velocity,body.angular_velocity
+    gravity_added:=body.type==.Dynamic && body.gravity_scale!=0
+    gravity_gain:Vec3
+    if gravity_added {
+        gravity_gain=(rest*body.gravity_scale)*body_gravity_of(w,body)
+        v+=gravity_gain
+        if body.flags&BODY_LOCKS!={} {
+            v,_=locks_apply(body.flags,v,om)
+            gravity_gain,_=locks_apply(body.flags,gravity_gain,{})
+        }
+    }
     max_linear,max_angular:=w.desc.max_linear_speed,MAX_ROTATION*st.inv_dt
     if s:=length2(v);s>max_linear*max_linear {v*=max_linear/cmath.sqrt(s)}
     if s:=length2(om);s>max_angular*max_angular {om*=max_angular/cmath.sqrt(s)}
+    if gravity_added {
+        stamp(w,body)
+        body.linear_velocity=v
+    }
     sweep:=Sweep{body.local_center,body.center,body.center+v*rest,body.rotation,q_integrate(body.rotation,om*rest)}
     entry:=&c.bodies[index]
     entry.sweep=sweep
+    entry.gravity_gain=gravity_gain
     entry.start,entry.fraction=start,1
     continuous_place(w,index,sweep_transform(sweep,1))
     for s:=body.shape_list;s>=0;s=w.shapes[s].next {
@@ -429,6 +462,32 @@ continuous_crossings :: proc(w:^World,bullets:int) #no_bounds_check {
     }
 }
 
+// Clips one body to `fraction`, removes the unused gravity integrated over (old_fraction - fraction)*dt,
+// and flags it so the next step lifts shallow contacts into the rigid speculative band.
+@(private)
+continuous_clip_body :: proc(w:^World,index:i32,fraction:f32) {
+    st:=&w.step
+    c:=&st.ccd
+    old_fraction:=continuous_fraction(c,index)
+    continuous_stop(w,index,fraction)
+    entry:=&c.bodies[index]
+    if !entry.moving {return}
+    continuous_place(w,index,sweep_transform(entry.sweep,max(fraction-entry.start,0)/(1-entry.start)))
+    body:=&w.bodies[index]
+    if body.type!=.Dynamic {return}
+    if fraction>entry.start {body_set_toi(body,true)}
+    if span:=old_fraction-entry.start;span>0 && entry.gravity_gain!={} {
+        undo_ratio:=clamp((old_fraction-fraction)/span,0,1)
+        if undo_ratio>0 {
+            undo:=undo_ratio*entry.gravity_gain
+            entry.gravity_gain-=undo
+            v:=body.linear_velocity-undo
+            if body.flags&BODY_LOCKS!={} {v,_=locks_apply(body.flags,v,body.angular_velocity)}
+            body.linear_velocity=v
+        }
+    }
+}
+
 // Stops a body at time `fraction` of the step, where its sweep had it then. Joint neighbours share the time:
 // stopping one link alone tears the solved chain apart.
 @(private)
@@ -438,22 +497,19 @@ continuous_clip :: proc(w:^World,index:i32,fraction:f32) {
     if w.bodies[index].type==.Static || continuous_fraction(c,index)<=fraction {return}
     queue:=st.island_head
     queue[0]=index
-    continuous_stop(w,index,fraction)
+    continuous_clip_body(w,index,fraction)
     count,visited:=1,0
     for visited<count {
         current:=queue[visited]
         visited+=1
         body:=&w.bodies[current]
-        if entry:=&c.bodies[current];entry.moving {
-            continuous_place(w,current,sweep_transform(entry.sweep,max(fraction-entry.start,0)/(1-entry.start)))
-        }
         for key:=body.joint_list;key>=0; {
             joint:=&w.joints[key>>1]
             side:=key&1
             key=joint.edges[side].next
             other:=side==0?joint.body_b:joint.body_a
             if w.bodies[other].type!=.Dynamic || continuous_fraction(c,other)<=fraction {continue}
-            continuous_stop(w,other,fraction)
+            continuous_clip_body(w,other,fraction)
             queue[count]=other
             count+=1
         }
@@ -469,7 +525,17 @@ continuous_enter :: proc(w:^World,index:i32,insert:bool) {
     i:=body.solver_index
     sweep:=Sweep{body.local_center,body.center-st.bodies[i].dp,body.center,st.params[i].q0,body.rotation}
     if sweep.q1.w*sweep.q2.w+sweep.q1.x*sweep.q2.x+sweep.q1.y*sweep.q2.y+sweep.q1.z*sweep.q2.z<0 {sweep.q1=-sweep.q1}
-    c.bodies[index]={sweep=sweep,fraction=1,stamp=c.stamp,bullet=-1,moving=true}
+    gravity_gain:Vec3
+    if body.type==.Dynamic && body.gravity_scale!=0 {
+        g_step:=(st.dt*body.gravity_scale)*body_gravity_of(w,body)
+        if g_len2:=length2(g_step);g_len2>0 {
+            // Only undo gravity that actually accelerated this body during the step;
+            // contacts supporting a sliding or resting body already cancelled it.
+            alpha:=clamp(dot(body.linear_velocity-st.params[i].v0,g_step)/g_len2,0,1)
+            gravity_gain=alpha*g_step
+        }
+    }
+    c.bodies[index]={sweep=sweep,gravity_gain=gravity_gain,fraction=1,stamp=c.stamp,bullet=-1,moving=true}
     for s:=body.shape_list;s>=0;s=w.shapes[s].next {
         c.bounds[s]=continuous_bound(w,&w.shapes[s],body,sweep)
         if insert {c.proxies[s],_=spatial.dynamic_tree_insert(&c.tree,c.bounds[s],u64(s))}

@@ -24,7 +24,11 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   `rhi` targets Metal/Vulkan; window/input/audio use SDL3; OS splits use build tags with identical
   signatures. One Slang source generates SPIR-V, MSL and bindings (never hand-edit).
 - **No legacy or backward compatibility.** Version formats/APIs and update all consumers in the same
-  task. Deleted items leave no alias, flag or fallback. Decide defaults on merit.
+  task. Deleted items leave no alias, flag or fallback. Decide defaults on merit. Sole exception,
+  asset formats: code, APIs and protocols still keep none, but a change of one (a kind's version,
+  a serialized component's layout) ships its step vN->vN+1 in `cook/upgrade`, and opening a
+  project runs the steps of its older assets in order (`.mesh` v11->v12->v13) and rewrites them
+  ([upgrades](.agents/skills/mirai-assets/references/formats.md#upgrades)).
 - **Generic components & simple surface.** Identity, transform and hierarchy are base; presets are
   recipes ([core](.agents/skills/mirai-core/SKILL.md)), type rules live in generator attributes.
   Keep complexity inside the engine (`core`, `host`, `engine/*`, `std`, `ui`, `asset`), with no game
@@ -91,7 +95,7 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 | Role | Required checks | Forbidden |
 | --- | --- | --- |
-| **Subagent / Worktree** | `mirai check` + focal `mirai test <pkg> <file>_test.odin` (`--no-gpu` unless GPU changed) + domain smoke check (`check_docs.py`, `check_ui_style.py`, or project build); live verify in `mirai session start --copy` and stop it when done. | **NEVER** `mirai render check`, `mirai bench`, or full-package GPU sweeps. |
+| **Subagent / Worktree** | `mirai check` + focal `mirai test <pkg> <file>_test.odin` (`--no-gpu` unless GPU changed) + domain smoke check (`check_docs.py --fix` rewraps long lines then checks, `check_ui_style.py`, or project build); live verify in `mirai session start --copy` and stop it when done. | **NEVER** `mirai render check`, `mirai bench`, or full-package GPU sweeps. |
 | **Integrator (per batch)** | `mirai build editor`, touched packages (`--no-gpu`), `mirai play test`, `mirai scene check`; if GPU changed, GPU suite with validation + `mirai render check --fast` (or `--views`) once at batch close. Clean conflict-free merges need only `mirai check`. | Duplicating prior clean runs or running suites unaffected by the diff. |
 | **Release / Multi-branch close** | Full test suite with validation + full [render check](.agents/skills/mirai-rendering/references/verification.md#render-check) + game build on an idle machine. | Running while other GPU jobs are active. |
 

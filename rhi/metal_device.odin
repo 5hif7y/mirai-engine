@@ -35,6 +35,16 @@ Mtl_Texture :: struct {
 	name:      Resource_Name,
 }
 
+// The memory of textures that take ranges of it (Heap_Desc): a placement
+// heap whose hazards Metal tracks as one resource, which orders the
+// accesses to the textures that overlap.
+Mtl_Heap :: struct {
+	handle:   ^MTL.Heap,
+	textures: [HEAP_TEXTURES]Texture,
+	count:    int,
+	name:     Resource_Name,
+}
+
 Mtl_Slot :: struct {
 	used:   bool,
 	kind:   Binding_Kind,
@@ -106,10 +116,8 @@ Mtl_Frame :: struct {
 	queries:     ^MTL.CounterSampleBuffer, // two samples per encoder, at its start and its end; nil without stage boundary sampling
 	passes:      bool, // the frame samples its encoders: timestamps_want was on when it began
 	recorded:    Frame_Passes, // its cmd_timestamp marks
-	measured:    Frame_Passes, // without passes, its cmd_measure_begin marks
-	measuring:   bool,         // without passes, between a cmd_measure_begin and its end: its encoders are sampled
 	encoder_count: u32,
-	encoder_marks: [MAX_TIMESTAMPS]u16, // of each sampled encoder: the mark it runs after, or the measure it runs in
+	encoder_marks: [MAX_TIMESTAMPS]u16, // of each sampled encoder: the mark it runs after
 	number:        u64,  // the frame_number it committed
 	submitted:     bool, // until frame_begin collects its timings
 	paced:         bool, // the frame draws into a pair of the presenter
@@ -225,6 +233,7 @@ Device :: struct {
 	pipelines:      Pool(Mtl_Pipeline),
 	shaders:        Pool(Mtl_Shader),
 	accels:         Pool(Mtl_Accel),
+	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,
 	immediate_pool: ^NS.AutoreleasePool,
 	scratch:        Buffer,
@@ -249,6 +258,7 @@ Device :: struct {
 	timing_count:   int,
 	timing_frame:   u64,  // the frame_number the timings measured
 	timing_measured: bool, // the timings are of a committed frame
+	timing_commands: Pass_Commands, // of the frame the timings measured
 	timestamps_wanted: bool,
 	clock_cpu, clock_gpu: MTL.Timestamp, // sampled together when the device was made: the rate of the GPU clock
 	error_buffer:   [512]u8,
@@ -362,6 +372,7 @@ mtl_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.shaders, c.pipelines * 2, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
+	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
 		f.deletions, err = make([dynamic]^NS.Object, 0, c.deletions, d.allocator)
@@ -633,6 +644,9 @@ device_destroy :: proc(d: ^Device) {
 	for &b, i in d.buffers.items {
 		if d.buffers.alive[i] {mtl_release(b.handle)}
 	}
+	for &h, i in d.heaps.items {
+		if d.heaps.alive[i] {mtl_release(h.handle)}
+	}
 	for &s, i in d.samplers.items {
 		if d.samplers.alive[i] {mtl_release(s)}
 	}
@@ -663,6 +677,7 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.shaders, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
+	pool_destroy(&d.heaps, d.allocator)
 	free(d, d.allocator)
 }
 
@@ -829,6 +844,9 @@ frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measure
 	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
 }
 
+// The commands of the frame frame_timings measured, which its passes split.
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
+
 // Asks for one timing per cmd_timestamp interval in the frames that begin
 // from now on; without it a frame reports only its whole GPU time.
 timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
@@ -847,8 +865,9 @@ MTL_COUNTER_ERROR :: max(u64)
 mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	NS.scoped_autoreleasepool()
 	d.timing_count = 0
-	marks, encoders, measures := f.recorded.count, f.encoder_count, f.measured.count
-	f.recorded.count, f.encoder_count, f.measured.count, f.measuring = 0, 0, 0, false
+	marks, encoders := f.recorded.count, f.encoder_count
+	d.timing_commands = f.recorded.total if f.submitted else {}
+	f.recorded.count, f.recorded.total, f.encoder_count = 0, {}, 0
 	if begun, ended := MTL.CommandBuffer_GPUStartTime(f.cmd), MTL.CommandBuffer_GPUEndTime(f.cmd); ended > begun && begun > 0 {
 		present_latency(d, f.begun_ns, f.submitted_ns, i64((ended - begun) * 1e9))
 	}
@@ -883,7 +902,7 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 					previous = end
 					start_ns, end_ns := tick_of(start, gpu, now, rate), tick_of(end, gpu, now, rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
+					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
 				}
 				d.timing_count = intervals
 				return
@@ -899,29 +918,6 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 		d.timings[0] = {name = "frame", ms = f32((end_seconds - start_seconds) * 1000), start_ns = start_ns, end_ns = end_ns}
 		d.timing_count = 1
 	}
-	// The intervals it measured, each from the start of its first encoder to
-	// the end of its last, which the frame interval leaves out.
-	if d.timing_count == 0 || f.passes || measures == 0 || encoders == 0 || f.queries == nil {return}
-	data := MTL.CounterSampleBuffer_resolveCounterRange(f.queries, NS.Range{0, NS.UInteger(encoders * 2)})
-	if data == nil || u32(NS.Data_length(data)) < encoders * 2 * size_of(u64) {return}
-	samples := cast([^]u64)NS.Data_bytes(data)
-	starts, ends: [MAX_TIMESTAMPS]u64
-	for i in 0 ..< int(measures) {starts[i] = max(u64)}
-	for k in 0 ..< int(encoders) {
-		mark := int(f.encoder_marks[k])
-		first, last := samples[2 * k], samples[2 * k + 1]
-		if mark >= int(measures) || first == 0 || last == 0 || first == MTL_COUNTER_ERROR || last == MTL_COUNTER_ERROR {continue}
-		starts[mark] = min(starts[mark], first)
-		ends[mark] = max(ends[mark], max(first, last))
-	}
-	for i in 0 ..< int(measures) {
-		if ends[i] == 0 || d.timing_count >= MAX_TIMESTAMPS {continue}
-		start_ns, end_ns := tick_of(starts[i], gpu, now, rate), tick_of(ends[i], gpu, now, rate)
-		name := string(d.timing_bytes[d.timing_count][:copy(d.timing_bytes[d.timing_count][:], f.measured.names[i])])
-		d.timings[d.timing_count] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
-		d.timings[0].ms = max(d.timings[0].ms - d.timings[d.timing_count].ms, 0)
-		d.timing_count += 1
-	}
 }
 
 // Begins recording a frame. Without present it takes no image of the
@@ -930,7 +926,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
 	f := &d.frames[d.slot]
 	d.timing_count = 0
-	d.timing_frame, d.timing_measured = f.number, false
+	d.timing_frame, d.timing_measured, d.timing_commands = f.number, false, {}
 	if f.cmd != nil {
 		if mtl_wait(d, f.cmd, "frame") {
 			mtl_collect_timestamps(d, f)

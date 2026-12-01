@@ -102,6 +102,7 @@ Library_Report :: struct {
     missing:[dynamic]string,  // a package with no build here and no source on this machine, by name, and what gives it
     failures:[dynamic]string, // what could not be read or imported, with the reason
     warnings:[dynamic]string,
+    documents:importer.Documents_Tally,
     allocator:mem.Allocator,
 }
 
@@ -112,6 +113,7 @@ library_report_destroy :: proc(report:^Library_Report) {
     delete(report.missing)
     delete(report.failures)
     delete(report.warnings)
+    importer.documents_tally_destroy(&report.documents)
     report^={}
 }
 
@@ -911,8 +913,11 @@ library_ingest :: proc(l:^Library_State,path:string,manifest:store.Hash,settings
             }
         }
     }
+    // An import looks up its caches for every mesh and texture: it reads the
+    // root once, and sees what it writes.
+    index:=store.read_index(s)
     options:=importer.Import_Options{
-        store=s,cache_source=l.options.source,manifest=manifest,exact=exact,documents=documents,root=l.options.root,
+        store=&index,cache_source=l.options.source,manifest=manifest,exact=exact,documents=documents,root=l.options.root,
         rebuild=l.options.rebuild,fast_textures=l.options.fast_textures,worker=l.options.worker,gpu=l.options.gpu,hashes=&hashes,
     }
     if documents!="" {options.registry,options.world,options.written,options.changed=l.registry,l.plugins.world,written,changed}
@@ -1127,8 +1132,11 @@ documents_write :: proc(l:^Library_State,top:string,entry:^asset.Project_Package
         return
     }
     recorded:=make([dynamic]asset.Package_Written,context.temp_allocator)
+    names:=project.FOLDER_NAMES
     for w in written {
         if w.warning!="" {report_line(&report.warnings,"package %s: %s",p.name,w.warning)}
+        if !w.kept {report.documents.written+=1}
+        else if file,found:=asset.registry_find(l.registry,w.id);found {report_line(&report.documents.changed,"%s/%s",names[.Assets],file.path)}
         if w.hash!=0 {append(&recorded,asset.Package_Written{w.id,w.hash})}
     }
     written_pin(l,top,entry,recorded[:],p,report)
@@ -1220,16 +1228,20 @@ reingest :: proc(l:^Library_State,top:string,entry:^asset.Project_Package,p:^ass
     started:=time.tick_now()
     model:=prefab && plugins_world(l)!=nil
     changed:=importer.Changed.Discard if l.options.changed==.Discard else .Keep
+    // The import runs in the memory of the caller, as mirai import does: what
+    // it lets go goes back. The scratch of the package is an arena, which
+    // would keep all a whole source ever took until the package ends.
     written,error:=library_ingest(
         l,source,entry.manifest,nil,documents if model && !objects_only else "",entry.written[:],changed,
-        context.temp_allocator,exact=objects_only)
+        context.allocator,exact=objects_only)
+    defer importer.report_destroy(&written)
     if error.code!=.None {
         report_line(&report.failures,"package %s: %s",p.name,error.message)
         return
     }
-    defer importer.report_destroy(&written)
     report.ingested+=1
     for warning in written.warnings {report_line(&report.warnings,"package %s: %s",p.name,warning)}
+    importer.documents_tally_add(&report.documents,written.documents)
     if l.options.progress.procedure!=nil {fmt.wprintfln(l.options.progress,"  %s: %d assets, %.1f s",p.name,len(written.assets),time.duration_seconds(time.tick_since(started)))}
     if written.manifest!=entry.manifest {
         entry.manifest=written.manifest
@@ -1286,6 +1298,7 @@ prefab_id :: proc(p:^asset.Package) -> base.Asset_Id {
 report_begin :: proc(report:^Library_Report,allocator:mem.Allocator) {
     report.allocator=allocator
     report.missing.allocator,report.failures.allocator,report.warnings.allocator=allocator,allocator,allocator
+    report.documents.changed.allocator=allocator
 }
 
 @(private="file")

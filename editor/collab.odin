@@ -250,6 +250,7 @@ Collab :: struct {
     error:Collab_Error,
     client:u64,   // who this editor is in every session: one that joins again takes its place back
     pings:[COLLAB_PEERS]Collab_Ping, // the last of each editor, by its place in the session; this one alone is 0
+    invites:Collab_Invites, // between members of the project's Kai org (collab_invites.odin)
 }
 
 @(private)
@@ -617,6 +618,7 @@ collab_peer_name :: proc(s:^Session,id:int) -> string {
 // Called every frame between frames, after the editor: network, edits, presence.
 @(private)
 collab_update :: proc(s:^Session) {
+    collab_invites_poll(s)
     st:=collab_state(s)
     if st==nil || st.role==.None || st.phase==.Ended {return}
     now:=collab_now(st)

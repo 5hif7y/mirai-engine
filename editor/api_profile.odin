@@ -10,6 +10,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:project"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -131,10 +132,11 @@ Api_Profile_Summary :: struct {
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
     parts:[]Api_Profile_Stat `mirai:"optional,label=The parts of the frame by their mean time; other: what the frame took besides them; between: what ran between frames"`,
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
-    gpu:[]Api_Profile_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
+    gpu:[]Api_Profile_Pass_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
+    allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
     notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
 }
 
@@ -149,6 +151,29 @@ Api_Profile_Pass :: struct {
     name:string,
     start_ms:f32 `mirai:"label=When it ran on the GPU, since the frame began on the CPU"`,
     ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=Draws, indirect draws and their records, dispatches and pipeline binds it recorded"`,
+}
+Api_Profile_Drawn :: struct {
+    tested:Api_Kinds `mirai:"label=What the cull of its last view tested by kind: instances, and the clusters the levels of those visible gave with their triangles"`,
+    visible:Api_Kinds `mirai:"label=What it drew of them; the rest was culled"`,
+    culled_instances:int `mirai:"label=Out of the view: frustum, layers, distance or fade"`,
+    occluded_instances:int `mirai:"label=Hidden by the depth of the frame"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those its raster drew: they cover a pixel center and face the eye"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those whose box spans less than a pixel each way"`,
+    shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
+}
+Api_Profile_Shadow_Drawn :: struct {
+    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
+    clusters:int `mirai:"label=The clusters the maps drew, once for each map, those of masked materials too"`,
+    triangles:int `mirai:"label=Their triangles"`,
+    rastered_triangles:Api_Kind_Counts `mirai:"label=Of those triangles, by kind, those that cover a texel center"`,
+    small_triangles:Api_Kind_Counts `mirai:"label=Of them, those whose box spans less than a texel each way, by kind"`,
+}
+Api_Profile_Pass_Stat :: struct {
+    name:string,
+    mean_ms,p95_ms,max_ms:f32,
+    commands:rhi.Pass_Commands `mirai:"label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches and pipeline binds"`,
 }
 Api_Profile_Frame :: struct {
     index:int `mirai:"label=In the capture"`,
@@ -164,11 +189,15 @@ Api_Profile_Frame :: struct {
     jobs:int,
     zones:[]Api_Profile_Tree `mirai:"label=Of the main thread by start"`,
     hidden_zones:int `mirai:"label=Deeper or shorter than asked or past the most listed"`,
-    gpu:[]Api_Profile_Pass `mirai:"label=The passes that took the longest"`,
+    gpu:[]Api_Profile_Pass `mirai:"label=Its passes in the order they ran; their ms sum to gpu_ms"`,
+    commands:rhi.Pass_Commands `mirai:"label=Of all its passes: draws, indirect draws and their records, dispatches and pipeline binds"`,
+    drawn:Api_Profile_Drawn `mirai:"optional,label=What the GPU counted of it, when that came back with its passes"`,
+    allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in it; a stable frame gives nothing"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
 }
 Api_Profile_Frames :: struct {
     id:int,
+    cold:bool `mirai:"label=Some frames began on a GPU that idled and lowered its clock: their times read high and are no measurement; profile.capture with advance warms it"`,
     frames:[]Api_Profile_Frame,
 }
 
@@ -331,16 +360,8 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
             return
         }
     }
-    // While another capture records, profile_begin refuses: no frames run into it.
-    profile_collect(s)
-    warmup,settled:=0,true
-    if p.advance && s.profiles.recording==0 {
-        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
-        warmup,settled=profile_settle(s,p.dt)
-        // What the frames of the warmup found being made.
-        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
-    }
-    loaded:=make([dynamic]string,context.temp_allocator)
+    // Kept in the memory of the call: the frames that settle below free the temporary one.
+    loaded:=make([dynamic]string,call.allocator)
     if p.advance && s.engine_root!="" {
         // While it waits for the turn its GPU turn says it is idle (measure_try).
         ok:bool
@@ -353,7 +374,20 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
             return
         }
         // What else loads the GPU, said by the measurement that holds the turn.
-        if measure.held {workspace.gpu_load(&loaded,{os.get_pid()},"Before the frames",true)}
+        if measure.held {
+            context.allocator=call.allocator
+            workspace.gpu_load(&loaded,{os.get_pid()},"Before the frames",true)
+        }
+    }
+    // After the waits above, in which the GPU idles: the frames settle right before they are timed.
+    // While another capture records, profile_begin refuses: no frames run into it.
+    profile_collect(s)
+    warmup,settled:=0,true
+    if p.advance && s.profiles.recording==0 {
+        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
+        warmup,settled=profile_settle(s,p.dt)
+        // What the frames of the warmup found being made.
+        if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
     c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
@@ -415,8 +449,9 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.id,out.label,out.state=c.id,c.label,c.state
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
-    out.comparable=profile_limits(c.conditions)=={}
+    out.comparable=profile_limits(c.conditions)=={} && c.cold==0
     out.lost_zones=c.lost
+    for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
     if n==0 {
         notes:=make([]string,1)
@@ -480,12 +515,13 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.zones=zones[:min(len(zones),top)]
 
     passes:=profile_passes_by_name(c)
-    gpu_list:=make([dynamic]Api_Profile_Stat)
+    most:=profile_pass_commands(c)
+    gpu_list:=make([dynamic]Api_Profile_Pass_Stat)
     for values,i in passes {
         pass:=profile_spread(values)
-        append(&gpu_list,Api_Profile_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max)})
+        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),most[i]})
     }
-    slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Stat) -> bool {return a.mean_ms>b.mean_ms})
+    slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Pass_Stat) -> bool {return a.mean_ms>b.mean_ms})
     out.gpu=gpu_list[:min(len(gpu_list),top)]
 
     out.workers.threads=c.conditions.workers
@@ -586,6 +622,9 @@ profile_notes :: proc(c:^Profile_Capture,out:Api_Profile_Summary) -> []string {
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}
     if k.backend=="" {append(&notes,"No GPU: render and gpu are empty")}
     if k.pending!={} {append(&notes,fmt.tprintf("The frames drew stand-ins for %s: neither the times nor what was drawn are those of the scene",api_pending_text(k.pending)))}
+    if c.cold>0 {
+        append(&notes,fmt.tprintf("%d of %d frames began more than %v after the one before, as calls run them one at a time: the GPU idled and lowered its clock, so their GPU times are inflated and the capture is not comparable; profile.capture with advance runs the frames back to back after warming the GPU",c.cold,len(c.frames),PROFILE_SETTLE_GAP))
+    }
     if c.unsettled {
         append(&notes,fmt.tprintf("The frames were still getting faster after %d frames (%v) run to let the GPU reach its clock: another program loads it or the scene gets cheaper as it runs; a second capture says whether the time holds",c.warmup,PROFILE_SETTLE_MAX))
     } else if c.warmup>0 {
@@ -625,7 +664,7 @@ api_profile_frames :: proc(s:^Session,call:^api.Call) {
     } else {
         indices=profile_worst(c,p.worst)
     }
-    out:=Api_Profile_Frames{id=c.id,frames=make([]Api_Profile_Frame,len(indices))}
+    out:=Api_Profile_Frames{id=c.id,cold=c.cold>0,frames=make([]Api_Profile_Frame,len(indices))}
     for index,k in indices {out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))}
     api.call_result(call,Api_Profile_Frames)^=out
 }
@@ -659,10 +698,17 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
         append(&zones,Api_Profile_Tree{c.names[zone.name],zone.depth,profile_ms(f64(zone.start_ns-f.start_ns)/1e6),profile_ms(ms),profile_ms(f64(zone.self_ns)/1e6)})
     }
     out.zones=zones[:]
-    passes:=make([dynamic]Api_Profile_Pass)
-    for pass in c.passes[f.pass_first:][:f.pass_count] {append(&passes,Api_Profile_Pass{c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6)})}
-    slice.sort_by(passes[:],proc(a,b:Api_Profile_Pass) -> bool {return a.ms>b.ms})
-    out.gpu=passes[:min(len(passes),8)]
+    out.gpu=make([]Api_Profile_Pass,f.pass_count)
+    for pass,i in c.passes[f.pass_first:][:f.pass_count] {
+        out.gpu[i]={c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6),pass.commands}
+        out.commands=profile_commands_add(out.commands,pass.commands,most=false)
+    }
+    out.allocations={f.allocations,f.allocated_bytes}
+    if n:=f.counts;f.counted {
+        sh:=n.shadow
+        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.rastered_triangles),api_kind_counts(n.small_triangles),
+            {int(sh.maps),int(sh.instances),int(sh.clusters+sh.clusters_masked),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small)}}
+    }
     return
 }
 

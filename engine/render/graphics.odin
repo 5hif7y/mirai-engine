@@ -26,8 +26,8 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window aim for together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. No preset changes it
-    antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and upscales it: "off", "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
     sun_shadows:bool,                          // the sun casts shadows; off, it lights everything it faces
@@ -36,6 +36,7 @@ Graphics_Settings :: struct {
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
     detail:Detail `mirai:"graphics=Detail"`,
+    wind:bool `mirai:"graphics=Wind"`, // the wind moves foliage, as far from the eye as the detail reaches (GRAPHICS_WIND_DISTANCE); off, it stands still and its shadows stay drawn
     frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
     vsync:bool `mirai:"graphics=VSync"`,
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
@@ -46,11 +47,11 @@ Graphics_Settings :: struct {
     glass_outside_fresnel_schlick:bool `mirai:"advanced"`, // glass seen from outside (the water from above) reflects by Schlick's approximation from its F0 (to compare)
 }
 
-// Without a device: the High preset. The views aim for 1080 lines, so a
+// Without a device: the High preset. The views draw 1080 lines, so a
 // larger display costs what a 1080 one does, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     resolution=1080,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
-    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
+    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
 // The presets, in their order, and Custom: none. No setting stores one: a
@@ -123,6 +124,14 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
+// Metres from the eye the wind moves foliage within, by the detail: past
+// them a plant is too few pixels for its sway to read.
+GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
+// Metres from the eye the sun casts shadows within, by the detail, each the
+// half width of a level (render.SHADOW_SUN_FIRST times a power of two): all
+// they hold is drawn again every frame, but a batch draws no farther than its
+// cull distance, so past a few hundred metres a level holds few casters.
+GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -130,7 +139,7 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,sizes,pixels:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS
+    probes,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -146,6 +155,8 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
+    s.wind_distance=winds[quality.detail] if quality.wind else 0
+    s.sun_distance=suns[quality.detail]
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)
@@ -153,6 +164,34 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     }
     s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes
     return s
+}
+
+// What the views of the window draw the scene at and are shown at, in device
+// pixels, and what takes the image from the one size to the other: of the
+// settings the renderer runs with, which on a device that renders on the CPU
+// are its own. Computed when read.
+Graphics_Views :: struct {
+    rendered,shown:[2]u32, // width and height; shown: what the views span together
+    scaler:string,         // the label of the technique that resolves the image (graphics_scaler); "" when antialiasing is off and the image is stretched
+}
+
+// What graphics, the settings of the world, give with the renderer; none without one.
+graphics_views :: proc(graphics:Graphics_Settings,renderer:^Renderer) -> Graphics_Views {
+    if renderer==nil {return {}}
+    rendered,shown:=gpu.renderer_window_views(renderer)
+    technique:=graphics.antialiasing
+    named:=base.text_get(technique[:]) if renderer.settings.taa else ANTIALIASING_OFF
+    return {rendered=rendered,shown=shown,scaler=graphics_scaler(named,antialiasing_offered(renderer))}
+}
+
+// The label of the technique named, among those offered, that resolves the
+// image: "TAA" for one none offers, which draws then, and "" for off.
+graphics_scaler :: proc(technique:string,offered:[]Antialiasing_Desc) -> string {
+    if technique==ANTIALIASING_OFF {return ""}
+    for &d in offered {
+        if base.text_get(d.name[:])==technique {return base.text_get(d.label[:])}
+    }
+    return "TAA"
 }
 
 // Brings the renderer and the pacing to the graphics settings of the world when they change.

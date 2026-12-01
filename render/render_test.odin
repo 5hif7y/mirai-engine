@@ -52,17 +52,6 @@ trs :: proc(position, scale: Vec3) -> Mat4 {
 	return m
 }
 
-// What the maps of the main view drew in the last frame: the pages the cache
-// drew again, those the atlas composed again, and those asked for and left
-// out of the pool (shadow_pages.comp).
-@(private = "file")
-shadow_counts :: proc(r: ^Renderer) -> (drawn, composed, left: u32) {
-	rhi.device_wait_idle(r.device)
-	counts: [8]u32
-	if r.main.targets.shadow_raster.pages == 0 || !rhi.buffer_read_slice(r.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_WORDS_COUNTS) * 4, counts[:]) {return}
-	return counts[abi.SHADOW_COUNT_DRAWN], counts[abi.SHADOW_COUNT_COMPOSED], counts[abi.SHADOW_COUNT_LEFT]
-}
-
 // A deformable whose vertices are those of its mesh at rest moved along x by
 // x, written by sway_write in the geometry stage of a frame.
 @(private = "file")
@@ -81,56 +70,38 @@ sway_write :: proc(s: ^Stage_Pass, user: rawptr) {
 	rhi.cmd_copy_buffer(s.pass.cmd, at.buffer, at.offset, r.scene.vertex_buffer, u64(written) * 4, u64(count) * size_of(Gpu_Posed_Vertex))
 }
 
-// Of the pages the atlas of the main view listed in the last frame to compose
-// again for what sways in them alone: how many, how many it composed, and the
-// most frames since one was last composed.
+// What the maps of the last view drew in the last frame (Shadow_Stats), and
+// of them each level of the sun and each light with tiles (Shadow_Map_Stats).
 @(private = "file")
-sway_refreshes :: proc(t: ^testing.T, r: ^Renderer) -> (listed, refreshed, worst: u32) {
+shadow_stats :: proc(t: ^testing.T, r: ^Renderer) -> (stats: Shadow_Stats, rows: [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats) {
 	rhi.device_wait_idle(r.device)
-	b := &r.main.targets.shadow_raster
-	counts: [16]u32
-	jobs, sway: [abi.SHADOW_POOL_PAGES]u32
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_COUNTS) * 4, counts[:]))
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_JOBS + abi.SHADOW_POOL_PAGES) * 4, jobs[:]))
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_SWAY) * 4, sway[:]))
-	for job in jobs[:min(counts[abi.SHADOW_COUNT_COMPOSED], abi.SHADOW_POOL_PAGES)] {
-		if job & abi.SHADOW_JOB_REFRESH == 0 || job & 0xFFFF >= abi.SHADOW_POOL_PAGES {continue}
-		listed += 1
-		worst = max(worst, (b.frame - sway[job & 0xFFFF]) & abi.SHADOW_SWAY_FRAME)
-	}
-	return listed, counts[abi.SHADOW_COUNT_REFRESHED], worst
-}
-
-// What the maps of the main view drew in the last frame (Shadow_Stats).
-@(private = "file")
-shadow_stats :: proc(t: ^testing.T, r: ^Renderer) -> Shadow_Stats {
 	read: [1]Shadow_Stats
 	testing.expect(t, rhi.buffer_read_slice(r.device, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), read[:]))
-	return read[0]
+	testing.expect(t, rhi.buffer_read_slice(r.device, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow_rows)), rows[:]))
+	return read[0], rows
 }
 
-// The most units a cluster costs in a page (render.shadow_units): its
-// triangles over all of its texels, masked, and its vertices, placed and drawn.
+// The instances a map drew, of every kind.
 @(private = "file")
-PAGE_UNITS :: asset.CLUSTER_TRIANGLES * SHADOW_PAGE * SHADOW_PAGE * abi.SHADOW_MASKED_COST / abi.SHADOW_UNIT_TEXELS + 2 * asset.CLUSTER_VERTICES / abi.SHADOW_UNIT_VERTICES
-
-// The clusters the cache of the maps of the last view drew in the last frame,
-// once for each page they cover (Shadow_Stats).
-@(private = "file")
-shadow_clusters :: proc(r: ^Renderer) -> u32 {
-	rhi.device_wait_idle(r.device)
-	stats: [1]Shadow_Stats
-	if !rhi.buffer_read_slice(r.device, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), stats[:]) {return max(u32)}
-	return stats[0].clusters + stats[0].clusters_masked
+shadow_casters :: proc(row: Shadow_Map_Stats) -> (count: u32) {
+	for n in row.instances {count += n}
+	return
 }
 
-// How many times the steps of the pages of the main view gave them (shadow_pages.comp).
+// The frame as captured, and whether two of them are alike but for a
+// thousandth of their values.
 @(private = "file")
-shadow_page_runs :: proc(r: ^Renderer) -> u32 {
+shadow_frame_read :: proc(t: ^testing.T, r: ^Renderer) -> []u8 {
 	rhi.device_wait_idle(r.device)
-	runs: [1]u32
-	if r.main.targets.shadow_raster.pages == 0 || !rhi.buffer_read_slice(r.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_STEP_RUNS) * 4, runs[:]) {return max(u32)}
-	return runs[0]
+	pixels, _, _, ok := golden_capture(r)
+	testing.expect(t, ok, r.error)
+	return pixels
+}
+@(private = "file")
+shadow_frames_alike :: proc(a, b: []u8) -> (differ: int, alike: bool) {
+	if len(a) != len(b) || len(a) == 0 {return len(a), false}
+	for v, k in a {if abs(int(v) - int(b[k])) > 2 {differ += 1}}
+	return differ, differ * 1000 <= len(a)
 }
 
 @(private = "file")
@@ -246,47 +217,52 @@ render_a_mesh_without_shadows_lets_the_sun_through :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// The border of a shadow of a map is evenly soft: as wide where it falls far
+// from its caster as at its foot, no narrower than its filter shows and as
+// wide as the light is, a wider sun casting a softer one.
 @(test)
-render_soft_shadow_blurs_with_the_distance_to_its_caster :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.sun_radius = 0.05
-	settings.gi_enabled = false
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 256, 192, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
+render_a_soft_shadow_is_as_wide_far_from_its_caster_as_near_it :: proc(t: ^testing.T) {
 	// A wall 4 m tall under a sun 45 degrees high: the side of its shadow runs
 	// from the foot of the wall, where the caster touches the floor, to 4 m
 	// away, where the caster is the top of the wall, 5.7 m up the ray.
-	instances := []Instance_Desc{
-		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
-		{object_id = 2, mesh = f.cube, transform = trs({0, 2, 0}, {0.2, 4, 6}), tint = {0.5, 0.5, 0.5}},
-	}
-	scene_given(r, instances, nil, {direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0, 0, 0}})
-	camera := Camera{position = {-2, 7, 0.001}, forward = {0, -7, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := golden_capture(r)
-	testing.expect(t, ok, r.error)
-	if !ok {return}
-	defer delete(pixels)
 	// Metres across the side of the shadow over which the floor goes from 10 % to 90 % of its light.
 	penumbra :: proc(r: ^Renderer, camera: Camera, pixels: []u8, w: int, x: f32) -> (width, dark, lit: f32) {
-		dark = pixel(pixels, w, project(r, camera, {x, 0.001, 2.2}))[0]
-		lit = pixel(pixels, w, project(r, camera, {x, 0.001, 3.8}))[0]
-		for i in 0 ..< 80 {
-			v := pixel(pixels, w, project(r, camera, {x, 0.001, 2.2 + 0.02 * f32(i)}))[0]
+		dark = pixel(pixels, w, project(r, camera, {x, 0.001, 2.0}))[0]
+		lit = pixel(pixels, w, project(r, camera, {x, 0.001, 4.0}))[0]
+		for i in 0 ..< 100 {
+			v := pixel(pixels, w, project(r, camera, {x, 0.001, 2.0 + 0.02 * f32(i)}))[0]
 			if v > dark + 0.1 * (lit - dark) && v < dark + 0.9 * (lit - dark) {width += 0.02}
 		}
 		return
 	}
-	near, near_dark, near_lit := penumbra(r, camera, pixels, w, -0.5)
-	far, far_dark, far_lit := penumbra(r, camera, pixels, w, -3.5)
-	testing.expectf(t, near_lit > near_dark + 40 && far_lit > far_dark + 40, "the wall casts a shadow: %f to %f near it, %f to %f far from it", near_dark, near_lit, far_dark, far_lit)
-	testing.expectf(t, near < 0.2, "the shadow is sharp at the foot of the wall: %f m of penumbra", near)
-	testing.expectf(t, far > 2 * near && far > 0.2 && far < 0.7, "the shadow blurs away from its caster: %f m of penumbra, %f m at the foot", far, near)
-	expect_clean(t, f.device)
+	widths: [2]f32
+	for radius, k in ([2]f32{0.0125, 0.05}) {
+		f: Cube_Fixture
+		settings := test_settings()
+		settings.sun_radius = radius
+		settings.gi_enabled = false
+		settings.taa = false
+		if !cube_fixture_init(t, &f, 256, 192, settings) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		instances := []Instance_Desc{
+			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
+			{object_id = 2, mesh = f.cube, transform = trs({0, 2, 0}, {0.2, 4, 6}), tint = {0.5, 0.5, 0.5}},
+		}
+		scene_given(r, instances, nil, {direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0, 0, 0}})
+		camera := Camera{position = {-2, 7, 0.001}, forward = {0, -7, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		pixels := shadow_frame_read(t, r)
+		defer delete(pixels)
+		near, near_dark, near_lit := penumbra(r, camera, pixels, 256, -0.5)
+		far, far_dark, far_lit := penumbra(r, camera, pixels, 256, -3.5)
+		testing.expectf(t, near_lit > near_dark + 40 && far_lit > far_dark + 40, "sun of %v: the wall casts a shadow: %f to %f near it, %f to %f far from it", radius, near_dark, near_lit, far_dark, far_lit)
+		testing.expectf(t, near > 0.03 && far > 0.03 && abs(far - near) <= 0.35 * max(far, near) + 0.04, "sun of %v: the border of the shadow is %f m wide at the foot of the wall and %f m far from it", radius, near, far)
+		widths[k] = 0.5 * (near + far)
+		expect_clean(t, f.device)
+	}
+	// The radius of the disc is the angle of the sun over SHADOW_SUN_SOFT metres: 0.05 and 0.2 m.
+	testing.expectf(t, widths[1] > 1.8 * widths[0] && widths[1] > 0.2 && widths[1] < 0.9, "a wider sun casts a softer shadow: %f m against %f m", widths[1], widths[0])
 }
 
 @(test)
@@ -346,8 +322,8 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		{object_id = 4, mesh = f.cube, transform = trs({3, 0.15, 2}, {0.2, 0.3, 0.2}), tint = {0.5, 0.5, 0.5}},
 	}
 	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
-	// Too small in the view for a map: its samples trace.
-	small := Light_Desc{position = {3.3, 0.5, 2.2}, color = {1, 0.8, 0.6}, intensity = 4 * math.PI, range = 0.8, radius = 0.05, indirect = 1, scattering = 1}
+	// Too small in the view for a map (SHADOW_LIGHT_SHARE): its samples trace.
+	small := Light_Desc{position = {3.3, 0.5, 2.2}, color = {1, 0.8, 0.6}, intensity = 4 * math.PI, range = 0.6, radius = 0.05, indirect = 1, scattering = 1}
 	wide := Light_Desc{position = {2, 3, 1}, color = {0.6, 0.8, 1}, intensity = 30 * math.PI, range = 10, radius = 0.4, indirect = 1, scattering = 1}
 	camera := Camera{position = {0, 8, 7}, forward = {0, -8, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	above := Camera{position = {0, 10, 0.001}, forward = {0, -10, -0.001}, up = {0, 0, -1}, near = 0.05, far = 100, projection = .Orthographic, height = 12, exposure = UNIT_EXPOSURE}
@@ -436,9 +412,10 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The maps of the shadows keep what does not move: a caster that moves once,
-// one that keeps moving, one that stops and a light that moves each change the
-// shadow in the frame they change it.
+// The tiles of a light keep what does not move: a caster that moves once, one
+// that keeps moving, one that stops and a light that moves each change the
+// shadow in the frame they change it, and a frame nothing changes in draws
+// no tile.
 @(test)
 render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -479,16 +456,16 @@ render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 		testing.expect(t, scene_move(r, moved, []Mat4{slab(x)}))
 		expect_shadow(t, &f, camera, 2 * x, -2 * x, "moving")
 	}
-	for _ in 0 ..< SHADOW_MOVER_FRAMES {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	expect_shadow(t, &f, camera, 2, -2, "stopped")
 	// The light 1 m to the side: the slab at 1 shades the floor at 3, which
 	// the light lit as it lit the floor at -1.
 	light.position = {-1, 3, 0}
 	testing.expect(t, scene_light_update(r, 0, light))
 	expect_shadow(t, &f, camera, 3, -5, "the light moved")
-	// More casters move than the samples keep boxes of and than the maps once
-	// followed: each is drawn over the cache, which draws nothing again, and
-	// the image is that of maps drawn whole.
+	// More casters move than the samples keep boxes of: the tiles of the light
+	// are drawn again in the frame they move, and the image is that of tiles
+	// drawn anew.
 	many: [301]Instance_Desc
 	many[0] = instances[0]
 	place :: proc(k: int, shift: f32) -> Mat4 {return trs({f32(k % 20) * 0.4 - 3.8 + shift, 1.2, f32(k / 20) * 0.4 - 3}, {0.15, 0.1, 0.15})}
@@ -502,77 +479,22 @@ render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 		testing.expect(t, scene_move(r, indices[:], moves[:]))
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	}
-	drawn, composed, _ := shadow_counts(r)
-	testing.expectf(t, r.stats.shadow_movers == 300 && drawn == 0 && composed > 0, "300 moving casters: %d drawn as movers, %d pages of the cache drawn again, %d composed", r.stats.shadow_movers, drawn, composed)
-	// Still for a frame, they compose no page of the atlas again.
+	// One caster among them moves once more, and nothing after it.
+	testing.expect(t, scene_move(r, {150}, {place(149, 0.1)}))
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	drawn, composed, _ = shadow_counts(r)
-	testing.expectf(t, composed == 0 && drawn == 0, "300 still movers: %d pages composed, %d drawn again", composed, drawn)
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
-	cached := read(t, &f)
-	defer delete(cached)
-	r.main.targets.shadow_raster.forget = true
+	drawn, _ := shadow_stats(t, r)
+	testing.expectf(t, drawn.maps > 0 && drawn.clusters > 0, "one caster of 300 moved and the tiles of its light drew %d maps, %d clusters", drawn.maps, drawn.clusters)
+	kept := shadow_frame_read(t, r)
+	defer delete(kept)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	whole := read(t, &f)
+	still, _ := shadow_stats(t, r)
+	testing.expectf(t, still.maps == 0 && still.clusters == 0, "nothing moved and the tiles drew %d maps, %d clusters", still.maps, still.clusters)
+	r.main.targets.shadow_atlas.forget = true
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	whole := shadow_frame_read(t, r)
 	defer delete(whole)
-	differ := 0
-	for v, k in cached {if k < len(whole) && abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(cached) == len(whole) && differ * 1000 <= len(cached), "%d of %d values differ from the maps drawn whole", differ, len(cached))
-	// What moves under what stays casts nothing the cache does not hide there:
-	// a cube moving under a roof the light shines on gives the round of what
-	// moves no cluster, and the image is that of maps drawn whole.
-	roofed := []Instance_Desc{
-		instances[0],
-		{object_id = 2, mesh = f.cube, transform = trs({0, 2.2, 0}, {6, 0.2, 6}), tint = {0.5, 0.5, 0.5}},
-		{object_id = 3, mesh = f.cube, transform = trs({0.5, 0.5, 0}, {0.4, 0.4, 0.4}), tint = {0.5, 0.5, 0.5}},
-	}
-	testing.expect(t, scene_given(r, roofed, []Light_Desc{light}, {}, {}))
-	// What moved before stays long enough to join the cache again.
-	for _ in 0 ..< SHADOW_MOVER_FRAMES {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	for k in 0 ..< 6 {
-		testing.expect(t, scene_move(r, {2}, {trs({0.5 + 0.1 * f32(k % 2), 0.5, 0}, {0.4, 0.4, 0.4})}))
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	}
-	rhi.device_wait_idle(f.device)
-	state: [1]Gpu_Cull_State
-	testing.expect(t, rhi.buffer_read_slice(f.device, r.shadow_buffers.state, 0, state[:]))
-	entries := state[0].listed[0]
-	testing.expectf(t, r.stats.shadow_movers == 1 && entries == 0, "a cube moving under a roof: %d movers, %d clusters drawn as what moves", r.stats.shadow_movers, entries)
-	hidden := read(t, &f)
-	defer delete(hidden)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	fresh := read(t, &f)
-	defer delete(fresh)
-	differ = 0
-	for v, k in hidden {if k < len(fresh) && abs(int(v) - int(fresh[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(hidden) == len(fresh) && differ * 1000 <= len(hidden), "under a roof %d of %d values differ from the maps drawn whole", differ, len(hidden))
-	// One caster among many that stay moves once: the cache draws again the
-	// texels of its pages its boxes cover, not what else lies in those pages,
-	// and the image is that of maps drawn whole.
-	testing.expect(t, scene_given(r, many[:], []Light_Desc{light}, {}, {}))
-	for _ in 0 ..< SHADOW_MOVER_FRAMES + 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	testing.expect(t, scene_move(r, {150}, {place(149, 0.05)}))
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	part := shadow_clusters(r)
-	one := read(t, &f)
-	defer delete(one)
-	// Maps drawn whole draw into the atlas alone, and their cache the frame after.
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	all := read(t, &f)
-	defer delete(all)
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	every := shadow_clusters(r)
-	testing.expectf(t, part > 0 && part * 8 < every, "one caster of 300 moved: the cache drew %d clusters again, %d when drawn whole", part, every)
-	differ = 0
-	for v, k in one {if k < len(all) && abs(int(v) - int(all[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(one) == len(all) && differ * 1000 <= len(one), "after one caster moved %d of %d values differ from the maps drawn whole", differ, len(one))
+	differ, alike := shadow_frames_alike(kept, whole)
+	testing.expectf(t, alike, "%d of %d values differ from the tiles drawn anew", differ, len(kept))
 	expect_clean(t, f.device)
 }
 
@@ -633,7 +555,7 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 		testing.expectf(t, open > 40 && shaded < 0.5 * open, "%s, frame %d: the floor at %v has %f against %f at %v", what, frame^, dark, shaded, open, lit, loc = loc)
 	}
 	testing.expect(t, pose(r, skin, -1))
-	for _ in 0 ..< SHADOW_MOVER_FRAMES + 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	expect_shadow(t, &f, camera, other, &frame, -2, 2, "still")
 	// It walks: the instance moves, and the pose with it.
 	for k in 0 ..< 6 {
@@ -645,24 +567,23 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 	}
 	// It stops: the instance stays, and the pose goes on.
 	at, x := f32(0.3), f32(-1)
-	for _ in 0 ..< SHADOW_MOVER_FRAMES + 4 {
+	for _ in 0 ..< 8 {
 		x = -x
 		testing.expect(t, pose(r, skin, x - at))
 		expect_shadow(t, &f, camera, other, &frame, 2 * x, -2 * x, "posed in place")
 	}
-	// Its pose stays: the shadow stays where it was last posed, and joins what stays.
-	for _ in 0 ..< SHADOW_MOVER_FRAMES + 2 {expect_shadow(t, &f, camera, other, &frame, 2 * x, -2 * x, "still again")}
-	// Once no pose changes, the maps draw no page again.
-	for _ in 0 ..< SHADOW_MOVER_FRAMES + 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	drawn, composed, _ := shadow_counts(r)
-	testing.expectf(t, drawn == 0 && composed == 0, "still poses: %d pages drawn again, %d composed", drawn, composed)
+	// Its pose stays: the shadow stays where it was last posed.
+	for _ in 0 ..< 4 {expect_shadow(t, &f, camera, other, &frame, 2 * x, -2 * x, "still again")}
+	// Once no pose changes, the tiles draw nothing again.
+	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	drawn, _ := shadow_stats(t, r)
+	testing.expectf(t, drawn.maps == 0, "still poses: %d maps drawn again", drawn.maps)
 	expect_clean(t, f.device)
 }
 
-// A batch of a deformable that casts shadows and sways (the wind), near the
-// eye: where its sway is wider than a texel of the maps they draw it as it is
-// each frame it sways; where it is narrower they draw it at rest and keep it,
-// drawing nothing again.
+// A batch of a deformable whose vertices move each frame: the levels of the
+// sun, drawn again every frame, shade where it is in the frame it moves; the
+// tile of a light, which is kept, shades where it rests.
 @(test)
 render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -674,17 +595,15 @@ render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 	r := f.renderer
 	floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {16, 0.2, 16}), tint = {0.8, 0.8, 0.8}}
 	light := Light_Desc{position = {0, 2, 0}, color = {1, 1, 1}, intensity = 15 * math.PI, range = 14, indirect = 1, scattering = 1}
-	testing.expect(t, scene_given(r, {floor}, []Light_Desc{light}, {}, {}))
-	// Near enough that the maps follow what sways (SHADOW_SWAY_REACH), from
-	// beside the slab, which hides none of its shadow.
+	sun := Sun_Desc{direction = {0, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	// From beside the slab, which hides none of its shadow.
 	camera := Camera{position = {0, 1.6, 1.2}, forward = {0, -1.6, -1.2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	for wide in ([]bool{true, false}) {
-		// Wide: it sways up to 0.6 m, wider than any texel; narrow, it says it
-		// sways a tenth of a millimetre, narrower than every texel, and the maps keep it at rest.
+	for of_sun in ([]bool{true, false}) {
+		testing.expect(t, scene_given(r, {floor}, nil if of_sun else []Light_Desc{light}, sun if of_sun else {}, {sky = {0, 0, 0}}))
 		mesh, made := deformable_create(r, f.cube)
 		if !testing.expect(t, made) {return}
 		defer mesh_remove(r, mesh)
-		batch, problem := batch_set(r, 0, 0, {mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.6 if wide else 0.0001}, {batch_instance({0, 1, 0}, 1, {1, 0.2, 1})})
+		batch, problem := batch_set(r, 0, 0, {mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.6}, {batch_instance({0, 1, 0}, 1, {1, 0.2, 1})})
 		if !testing.expectf(t, problem == "", "%s", problem) {return}
 		defer batch_remove(r, batch)
 		sway := Sway{mesh = mesh}
@@ -695,20 +614,16 @@ render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 			testing.expect(t, frame_pass(r, .Geometry, sway_write, &sway))
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 			if k < 4 {continue}
-			rhi.device_wait_idle(f.device)
-			pixels, w, _, ok := golden_capture(r)
-			if !testing.expect(t, ok, r.error) {return}
+			pixels := shadow_frame_read(t, r)
 			defer delete(pixels)
-			at :: proc(r: ^Renderer, pixels: []u8, w: int, camera: Camera, x: f32) -> f32 {return pixel(pixels, w, project(r, camera, {x, 0.001, 0}))[0]}
-			if wide {
-				shaded, open := at(r, pixels, w, camera, 2 * sway.x), at(r, pixels, w, camera, -2 * sway.x)
+			at :: proc(r: ^Renderer, pixels: []u8, camera: Camera, x: f32) -> f32 {return pixel(pixels, 192, project(r, camera, {x, 0.001, 0}))[0]}
+			if of_sun {
+				// Straight under where it is: the sun stands overhead.
+				shaded, open := at(r, pixels, camera, sway.x), at(r, pixels, camera, sway.x - math.sign(sway.x) * 1.4)
 				testing.expectf(t, open > 40 && shaded < 0.5 * open, "frame %d: the floor under where it sways has %f against %f where it was", k, shaded, open)
-				testing.expectf(t, r.stats.shadow_movers == 1, "frame %d: the swaying batch is drawn as what moves: %d movers", k, r.stats.shadow_movers)
 			} else {
-				shaded, open := at(r, pixels, w, camera, 0), at(r, pixels, w, camera, 3.5 * sway.x)
+				shaded, open := at(r, pixels, camera, 0), at(r, pixels, camera, 3.5 * sway.x)
 				testing.expectf(t, open > 40 && shaded < 0.5 * open, "frame %d: the floor under its rest has %f against %f where it sways", k, shaded, open)
-				drawn, composed, _ := shadow_counts(r)
-				testing.expectf(t, r.stats.shadow_movers == 0 && drawn == 0 && composed == 0, "frame %d: at rest in every map it moves nothing: %d movers, %d pages drawn again, %d composed", k, r.stats.shadow_movers, drawn, composed)
 			}
 		}
 	}
@@ -717,8 +632,8 @@ render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 
 // A batch casts into the maps as far as the view draws it: past its cull
 // distance from the eye its shadow is gone too; the eye that comes near
-// brings it back, and the one that goes away takes it from the pages the
-// maps keep, each in the frame it moves; nothing else is drawn again.
+// brings it back, and the one that goes away takes it, each in the frame it
+// moves.
 @(test)
 render_a_batch_casts_no_shadow_past_its_cull_distance :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -755,39 +670,14 @@ render_a_batch_casts_no_shadow_past_its_cull_distance :: proc(t: ^testing.T) {
 		under, beside = floor_at(t, &f, far)
 		testing.expectf(t, beside > 40 && abs(under - beside) < 12, "round %d, the eye far again: no shadow stays of the slab, %f under it, %f beside it", k, under, beside)
 	}
-	// An eye that goes to another cell of the cull draws no page again where no
-	// instance came or went, though the box of a batch reaches past its cull
-	// distance from both: one slab near, one far past it.
-	batch_remove(r, batch)
-	pair := []Batch_Instance{batch_instance({8, 1.5, -4}, 1, {2, 0.2, 2}), batch_instance({8, 1.5, -100}, 1, {2, 0.2, 2})}
-	batch, problem = batch_set(r, 0, 0, {mesh = f.cube, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, fade_distance = 25, cull_distance = 30}, pair)
-	if !testing.expectf(t, problem == "", "%s", problem) {return}
-	from := Camera{position = {4, 6, 4}, forward = {0, -0.6, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	to := from
-	to.position.x = 12
-	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = from}), r.error)}
-	testing.expect(t, shadow_cull_cell(from.position, r.origin) != shadow_cull_cell(to.position, r.origin))
-	testing.expect(t, renderer_frame(r, {camera = to}), r.error)
-	rhi.device_wait_idle(f.device)
-	counts: [abi.SHADOW_COUNT_STALE + 1]u32
-	testing.expect(t, rhi.buffer_read_slice(r.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_WORDS_COUNTS) * 4, counts[:]))
-	testing.expectf(t, counts[abi.SHADOW_COUNT_STALE] == 0, "the eye left its cell and %d pages were drawn again where nothing came or went", counts[abi.SHADOW_COUNT_STALE])
-	// An eye that goes to and fro across the border of its cell, within the
-	// margin, keeps the cell: nothing comes or goes.
-	held := r.main.targets.shadow_raster.cull
-	for k in 0 ..< 8 {
-		to.position.x = 16 + (SHADOW_CULL_MARGIN * 0.5 if k % 2 == 0 else -SHADOW_CULL_MARGIN * 0.5)
-		testing.expect(t, renderer_frame(r, {camera = to}), r.error)
-		testing.expectf(t, r.main.targets.shadow_raster.cull == held, "frame %d: the eye %f m across the border took another cell", k, to.position.x - 16)
-	}
 	expect_clean(t, f.device)
 }
 
-// A cascade of the sun the eye moves by whole texels keeps what it held where
-// it still holds it and draws what came in: the image is the one of maps
-// drawn whole.
+// The levels of the sun hold nothing of the frame before: in the frame the
+// eye steps, turns around or jumps far, or the sun turns, the image is the one
+// the same view gives once it has stood still.
 @(test)
-render_moved_cascades_give_what_whole_ones_give :: proc(t: ^testing.T) {
+render_the_levels_of_the_sun_are_whole_in_the_frame_the_view_or_the_sun_changes :: proc(t: ^testing.T) {
 	f: Cube_Fixture
 	settings := test_settings()
 	settings.gi_enabled = false
@@ -795,82 +685,98 @@ render_moved_cascades_give_what_whole_ones_give :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
-	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
-	instances: [10]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}}
+	instances: [20]Instance_Desc
+	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {400, 0.2, 400}), tint = {0.8, 0.8, 0.8}}
 	for k in 1 ..< len(instances) {
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32(k % 3) * 2.3 - 2.3, 0.8, f32(k / 3) * 2.1 - 3}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
+		// Posts around the eye, and the same far from it.
+		at := Vec3{f32(k % 3) * 2.3 - 2.3, 0.8, f32((k % 9) / 3) * 2.1 - 3} + (Vec3{0, 0, 0} if k < 10 else Vec3{120, 0, -90})
+		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs(at, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
+	}
+	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	environment := Environment{sky = {0, 0, 0}}
+	testing.expect(t, scene_given(r, instances[:], nil, sun, environment))
+	camera := Camera{position = {0, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	turned, far, low := camera, camera, sun
+	turned.forward = {0, -5, 7}
+	far.position += {120, 0, -90}
+	low.direction = {-0.9, 0.5, 0.2}
+	stepped := camera
+	stepped.position.x += 0.37
+	cases := []struct {
+		name:   string,
+		camera: Camera,
+		sun:    Sun_Desc,
+	}{{"the eye steps", stepped, sun}, {"the eye turns around", turned, sun}, {"the eye jumps far", far, sun}, {"the sun turns", far, low}, {"back at once", camera, sun}}
+	for c in cases {
+		scene_set_environment(r, c.sun, environment)
+		testing.expect(t, renderer_frame(r, {camera = c.camera}), r.error)
+		first := shadow_frame_read(t, r)
+		defer delete(first)
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = c.camera}), r.error)}
+		settled := shadow_frame_read(t, r)
+		defer delete(settled)
+		differ, alike := shadow_frames_alike(first, settled)
+		testing.expectf(t, alike, "%s: %d of %d values of its frame differ from the view standing still", c.name, differ, len(first))
+	}
+	expect_clean(t, f.device)
+}
+
+// How much the levels of the sun draw in the frame the eye walks or turns
+// into a view against a frame of the same view standing still, at most, each
+// way: the levels are drawn whole either way, so they draw the same.
+@(private = "file")
+SHADOW_MOVING_FACTOR :: f32(1.05)
+
+// The frame a view walks or turns into draws as much of the levels of the sun
+// as a frame of the same view standing still, within SHADOW_MOVING_FACTOR: no
+// frame draws what another left for it, and none leaves any.
+@(test)
+render_a_moving_view_draws_as_much_of_the_sun_as_a_still_one :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	instances: [257]Instance_Desc
+	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {400, 0.2, 400}), tint = {0.8, 0.8, 0.8}}
+	for k in 1 ..< len(instances) {
+		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32((k - 1) % 16) * 3 - 24, 0.8, f32((k - 1) / 16) * 3 - 24}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
 	}
 	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
 	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-	camera := Camera{position = {0, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
+	camera := Camera{position = {0, 1.7, 0}, forward = {0, -0.2, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	for k in 0 ..< 12 {
-		camera.position.x = 0.013 * f32(k)
+		// 1 m a frame, then turning 30 degrees a frame, then a jump across the scene.
+		switch {
+		case k < 4: camera.position += {0.6, 0, -0.8}
+		case k < 10:
+			angle := math.to_radians(f32(30 * (k - 3)))
+			camera.forward = {math.sin(angle), -0.2, -math.cos(angle)}
+		case: camera.position = {f32(k - 9) * 15 - 20, 1.7, 18}
+		}
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		moving, _ := shadow_stats(t, r)
+		for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		still, _ := shadow_stats(t, r)
+		testing.expectf(t, still.maps > 0 && still.clusters > 0 && still.raster_triangles > 0, "frame %d: a still view draws its levels: %v", k, still)
+		for pair in ([][2]u32{{moving.maps, still.maps}, {moving.instances, still.instances}, {moving.clusters, still.clusters}, {moving.raster_triangles, still.raster_triangles}}) {
+			testing.expectf(t, f32(pair[0]) <= SHADOW_MOVING_FACTOR * f32(pair[1]) && f32(pair[1]) <= SHADOW_MOVING_FACTOR * f32(pair[0]), "frame %d: the moving view drew %d (maps %d, instances %d, clusters %d, triangles %d), the same view still %d", k, pair[0], moving.maps, moving.instances, moving.clusters, moving.raster_triangles, pair[1])
+		}
+		testing.expectf(t, moving.clusters_left == 0, "frame %d: %d clusters left out", k, moving.clusters_left)
 	}
-	moved := read(t, &f)
-	defer delete(moved)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	whole := read(t, &f)
-	defer delete(whole)
-	if len(moved) != len(whole) || len(moved) == 0 {return}
-	differ := 0
-	for v, k in moved {if abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-	testing.expectf(t, differ * 1000 <= len(moved), "%d of %d values differ from the maps drawn whole", differ, len(moved))
-	// A post that moves a little draws again the pages of each cascade its
-	// boxes cover, no more than four, and gives what maps drawn whole give;
-	// the frame after maps drawn whole draws their cache first.
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	testing.expect(t, scene_move(r, {5}, {trs({f32(5 % 3) * 2.3 - 2.25, 0.8, f32(5 / 3) * 2.1 - 3}, {0.3, 1.6, 0.3})}))
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	levels := 0
-	for h in r.main.targets.shadow_raster.held[:SHADOW_SUN_LEVELS] {if h.m.rect.z != 0 {levels += 1}}
-	drawn, _, _ := shadow_counts(r)
-	testing.expectf(t, drawn > 0 && int(drawn) <= 4 * levels, "a post that moved drew again %d pages of %d levels", drawn, levels)
-	paged := read(t, &f)
-	defer delete(paged)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	again := read(t, &f)
-	defer delete(again)
-	differ = 0
-	for v, k in paged {if k < len(again) && abs(int(v) - int(again[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(paged) == len(again) && differ * 1000 <= len(paged), "%d of %d values differ from the maps drawn whole after a page", differ, len(paged))
-	// The frame after maps drawn whole draws the cache of every page read.
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	whole_drawn, _, _ := shadow_counts(r)
-	// Another post lifted a little above the top of the scene: the levels keep how
-	// far they reach towards the sun, and draw again only where its boxes are.
-	testing.expect(t, scene_move(r, {7}, {trs({f32(7 % 3) * 2.3 - 2.3, 1.7, f32(7 / 3) * 2.1 - 3}, {0.3, 1.6, 0.3})}))
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	drawn, _, _ = shadow_counts(r)
-	testing.expectf(t, drawn > 0 && drawn < whole_drawn, "a post lifted above the scene drew %d pages, the maps drawn whole %d", drawn, whole_drawn)
-	lifted := read(t, &f)
-	defer delete(lifted)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	fresh := read(t, &f)
-	defer delete(fresh)
-	differ = 0
-	for v, k in lifted {if k < len(fresh) && abs(int(v) - int(fresh[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(lifted) == len(fresh) && differ * 1000 <= len(lifted), "%d of %d values differ from the maps drawn whole after a lift", differ, len(lifted))
 	expect_clean(t, f.device)
 }
 
-// The maps draw only the pages points read: the eye turns to a place no
-// point read before, and in the frame it first sees it its posts shade the
-// ground there as maps drawn whole do, while the pages nothing reads were
-// never drawn.
+// The tiles of a light are drawn again only when the light or a caster
+// within its range changed: the boxes of what changed against the spheres of
+// the lights. A frame that draws none allocates nothing, nor does reading
+// what the maps drew.
 @(test)
-render_a_page_first_read_is_drawn_in_its_frame :: proc(t: ^testing.T) {
+render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_changed :: proc(t: ^testing.T) {
 	f: Cube_Fixture
 	settings := test_settings()
 	settings.gi_enabled = false
@@ -878,594 +784,173 @@ render_a_page_first_read_is_drawn_in_its_frame :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
-	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
-	instances: [10]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {120, 0.2, 120}), tint = {0.8, 0.8, 0.8}}
-	for k in 1 ..< len(instances) {
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({30 + f32(k % 3) * 2.3, 0.8, f32(k / 3) * 2.1 - 3}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
+	cube :: proc(f: ^Cube_Fixture, id: u64, at: Vec3) -> Instance_Desc {return {object_id = id, mesh = f.cube, transform = trs(at, {0.4, 0.4, 0.4}), tint = {0.5, 0.5, 0.5}}}
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {60, 0.2, 60}), tint = {0.8, 0.8, 0.8}},
+		cube(&f, 2, {-6, 0.5, 0}), // in the range of the first light
+		cube(&f, 3, {6, 0.5, 0}),  // of the second
+		cube(&f, 4, {0, 0.5, -20}), // of neither
 	}
-	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-	away := Camera{position = {-30, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = away}), r.error)}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
+	lights := []Light_Desc{
+		{position = {-6, 2, 0}, color = {1, 1, 1}, intensity = 15 * math.PI, range = 4, indirect = 1, scattering = 1},
+		{position = {6, 2, 0}, color = {1, 1, 1}, intensity = 15 * math.PI, range = 4, indirect = 1, scattering = 1},
 	}
-	posts := away
-	posts.position.x = 32
-	testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-	_, composed, left := shadow_counts(r)
-	testing.expectf(t, composed > 0 && left == 0, "the pages first read are drawn: %d, %d left out", composed, left)
-	seen := read(t, &f)
-	defer delete(seen)
-	w := int(r.targets.output_width)
-	shaded, lit := pixel(seen, w, project(r, posts, {31.9, 0.001, -3.3}))[0], pixel(seen, w, project(r, posts, {36, 0.001, 3}))[0]
-	testing.expectf(t, lit > 40 && shaded < 0.5 * lit, "a post shades the ground first seen: %f against %f", shaded, lit)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-	whole := read(t, &f)
-	defer delete(whole)
-	if len(seen) != len(whole) || len(seen) == 0 {return}
-	differ := 0
-	for v, k in seen {if abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-	testing.expectf(t, differ * 1000 <= len(seen), "%d of %d values differ from the maps drawn whole", differ, len(seen))
-	// The frame after maps drawn whole draws their cache, and a still frame
-	// after it draws nothing again.
-	testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-	testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-	drawn, _, _ := shadow_counts(r)
-	testing.expectf(t, drawn == 0, "a still frame drew %d pages again", drawn)
-	// Still frames mark no page and give none again.
-	runs := shadow_page_runs(r)
-	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = posts}), r.error)}
-	testing.expectf(t, r.stats.shadow_marked == 0 && shadow_page_runs(r) == runs, "still frames marked %d views and gave the pages %d times", r.stats.shadow_marked, shadow_page_runs(r) - runs)
-	// A pool smaller than what the points ask for leaves out the finest pages,
-	// the same ones each time the pages are given anew; their points read the
-	// coarser pages drawn, or trace, and a post still shades the ground.
-	b := &r.main.targets.shadow_raster
-	b.pool = 12
-	owners: [2][abi.SHADOW_POOL_PAGES]u32
-	for &owner, k in owners {
-		b.forget = true
-		testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-		_, _, left = shadow_counts(r)
-		testing.expectf(t, left > 0, "run %d: a small pool leaves pages out: %d", k, left)
-		testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_OWNER) * 4, owner[:]))
-	}
-	testing.expect(t, owners[0] == owners[1], "a small pool gives the same pages each time")
-	small := read(t, &f)
-	defer delete(small)
-	testing.expect(t, renderer_frame(r, {camera = posts}), r.error)
-	again := read(t, &f)
-	defer delete(again)
-	testing.expect(t, slice.equal(small, again), "a small pool gives the same image two frames running")
-	shaded, lit = pixel(small, w, project(r, posts, {31.9, 0.001, -3.3}))[0], pixel(small, w, project(r, posts, {36, 0.001, 3}))[0]
-	testing.expectf(t, lit > 40 && shaded < 0.5 * lit, "with a small pool a post shades the ground: %f against %f", shaded, lit)
-	b.pool = 0
-	expect_clean(t, f.device)
-}
-
-// A pool smaller than what two ways of looking ask for, with the jitter of
-// the view on: a page the points of one frame miss and those of the next read
-// keeps its place, so looking back and forth draws no page again; and once
-// the eye stays for a cycle of the jitter, the pool holds only what its
-// points read.
-@(test)
-render_a_full_pool_keeps_the_pages_of_a_jitter_cycle :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
-	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
-	instances: [10]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {120, 0.2, 120}), tint = {0.8, 0.8, 0.8}}
-	for k in 1 ..< len(instances) {
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32(k % 3) * 2.3 - 2.3, 0.8, f32(k / 3) * 2.1 - 3}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
-	}
-	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-	views := [2]Camera {
-		{position = {0, 5, 7}, forward = {-4, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE},
-		{position = {0, 5, 7}, forward = {4, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE},
-	}
-	testing.expect(t, renderer_frame(r, {camera = views[0]}), r.error)
-	b := &r.main.targets.shadow_raster
-	levels := 0
-	for h in b.held[:SHADOW_SUN_LEVELS] {if h.m.rect.z != 0 {levels += 1}}
-	// The safety net of every level, and a few of the pages the points read.
-	pool := 4 * levels + 8
-	b.pool, b.forget = u32(pool), true
-	for k in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = views[k % 2]}), r.error)}
-	_, _, left := shadow_counts(r)
-	testing.expectf(t, left > 0, "the pool of %d pages leaves pages out: %d", pool, left)
-	again := u32(0)
-	for k in 0 ..< 6 {
-		testing.expect(t, renderer_frame(r, {camera = views[k % 2]}), r.error)
-		drawn, _, _ := shadow_counts(r)
-		again += drawn
-	}
-	testing.expectf(t, again == 0, "looking back and forth drew %d pages again", again)
-	for _ in 0 ..< 3 * TAA_JITTER_PHASES {testing.expect(t, renderer_frame(r, {camera = views[0]}), r.error)}
-	rhi.device_wait_idle(f.device)
-	owners, ages: [abi.SHADOW_POOL_PAGES]u32
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_OWNER) * 4, owners[:pool]))
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_AGE) * 4, ages[:pool]))
-	stale := 0
-	for age, k in ages[:pool] {if owners[k] == 0 || age != ages[0] {stale += 1}}
-	testing.expectf(t, stale == 0, "after the eye stayed %d pages of the pool are not those its points read", stale)
-	expect_clean(t, f.device)
-}
-
-// The pool of a view follows the pixels it renders: a view drawn into a small
-// texture takes a smaller one than the window. The window grown keeps every
-// page of the pool where it was with what its cache held; shrunk, it makes its
-// pool anew and shows what it showed at that size before.
-@(test)
-render_the_pool_of_a_view_follows_its_size :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 640, 360, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	instances: [10]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {120, 0.2, 120}), tint = {0.8, 0.8, 0.8}}
-	for k in 1 ..< len(instances) {
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32(k % 3) * 2.3 - 2.3, 0.8, f32(k / 3) * 2.1 - 3}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
-	}
-	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-	camera := Camera{position = {0, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	image, made := view_texture_add(r, 64, 64, "small view")
-	testing.expect(t, made, r.error)
-	views := []Frame_View{{camera = camera, texture = image, rect = {0, 0, 64, 64}}, {camera = camera, rect = {0, 0, 640, 360}}}
-	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera, views = views}), r.error)}
-	b := &r.main.targets.shadow_raster
-	small := texture_view_find(r, image)
-	testing.expect(t, small != nil && small.targets.shadow_raster.rows != 0, "the small view draws maps")
-	if small == nil {return}
-	pages :: proc(t: ^Targets) -> u32 {return shadow_pool_pages(t.width, t.height)}
-	for view in ([?]^Targets{&r.main.targets, &small.targets}) {
-		rows := view.shadow_raster.rows
-		testing.expectf(t, rows * abi.SHADOW_POOL_ROW == pages(view) && rhi.texture_desc(r.device, view.shadow_raster.cache).height == rows * SHADOW_PAGE, "a pool of %d rows for %dx%d pixels", rows, view.width, view.height)
-	}
-	testing.expectf(t, small.targets.shadow_raster.rows < b.rows, "the small view takes %d rows, the window %d", small.targets.shadow_raster.rows, b.rows)
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
-	before := read(t, &f)
-	defer delete(before)
-	rows := b.rows
-	held := make([]u32, rows * abi.SHADOW_POOL_ROW)
-	cache := make([]f32, SHADOW_POOL * rows * SHADOW_PAGE)
-	defer {delete(held); delete(cache)}
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_OWNER) * 4, held) && rhi.texture_read(r.device, b.cache, mem.slice_to_bytes(cache)))
-	renderer_resize(r, 960, 540)
-	views[1].rect = {0, 0, 960, 540}
-	testing.expect(t, renderer_frame(r, {camera = camera, views = views}), r.error)
-	rhi.device_wait_idle(f.device)
-	testing.expectf(t, b.rows > rows && b.rows * abi.SHADOW_POOL_ROW == pages(&r.main.targets), "the window grown takes %d rows, %d before", b.rows, rows)
-	kept := make([]u32, len(held))
-	grown := make([]f32, SHADOW_POOL * b.rows * SHADOW_PAGE)
-	defer {delete(kept); delete(grown)}
-	testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_OWNER) * 4, kept) && rhi.texture_read(r.device, b.cache, mem.slice_to_bytes(grown)))
-	moved, lost := 0, 0
-	for owner, pool in held {
-		if owner == 0 {continue}
-		if kept[pool] != owner {moved += 1; continue}
-		corner := [2]int{pool % int(abi.SHADOW_POOL_ROW), pool / int(abi.SHADOW_POOL_ROW)} * int(SHADOW_PAGE)
-		for y in corner.y ..< corner.y + int(SHADOW_PAGE) {
-			at := y * int(SHADOW_POOL) + corner.x
-			if !slice.equal(cache[at:][:SHADOW_PAGE], grown[at:][:SHADOW_PAGE]) {lost += 1; break}
-		}
-	}
-	testing.expectf(t, moved == 0 && lost == 0, "as the pool grows %d pages left their places and %d lost what the cache held", moved, lost)
-	renderer_resize(r, 640, 360)
-	views[1].rect = {0, 0, 640, 360}
-	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera, views = views}), r.error)}
-	testing.expectf(t, b.rows == rows, "the window shrunk back takes %d rows, %d before", b.rows, rows)
-	after := read(t, &f)
-	defer delete(after)
-	differ := 0
-	for v, k in before {if k < len(after) && abs(int(v) - int(after[k])) > 2 {differ += 1}}
-	testing.expectf(t, len(before) == len(after) && differ * 1000 <= len(before), "%d of %d values differ from those at that size before", differ, len(before))
-	expect_clean(t, f.device)
-}
-
-// The GPU time the rounds of the maps took in the frame frame_timings last
-// gave back, milliseconds, as the bound reads it (shadow_bound_update).
-@(private = "file")
-shadow_maps_ms :: proc(r: ^Renderer) -> (ms: f32, frame: u64) {
-	timings, at, measured := rhi.frame_timings(r.device)
-	if !measured {return}
-	for t in timings {if strings.has_prefix(t.name, "shadow ") && t.name != SHADOW_PAGES_TIMING {ms += t.ms}}
-	return ms, at
-}
-
-// Casters as the reference of the pages takes them: three corners in the
-// world a triangle, and the grid the vertices of their mesh lie on, metres.
-@(private = "file")
-Page_Casters :: struct {
-	triangles: [dynamic]Vec3,
-	step:      f32,
-}
-
-// The pages of the levels of the sun the atlas of the main view holds,
-// against the triangles of the casters: a texel whose center a triangle
-// covers holds the nearest such triangle along the light, and one whose
-// center none covers holds nothing. Where the edge of a triangle nearer than
-// those that cover a center passes within a twentieth of a texel of it, or
-// within twice the grid of its vertices, or a triangle lies there at the near
-// or the far plane of the map, a device may place it either side, and the
-// texel is left out; so are the levels whose texel is wider than the smallest
-// caster (smallest, metres), which the maps leave out. Returns the texels
-// compared and those that differ.
-@(private = "file")
-shadow_pages_against :: proc(r: ^Renderer, casters: []Page_Casters, smallest: f32) -> (compared, differ: int) {
-	ALONG :: f32(2e-3) // metres along the light a texel may lie off the triangle
-	PAGE :: int(SHADOW_PAGE)
-	ROW :: int(SHADOW_POOL) / PAGE
-	b := &r.main.targets.shadow_raster
-	rhi.device_wait_idle(r.device)
-	table := make([]u32, abi.SHADOW_SLOT_ENTRIES * SHADOW_SLOTS)
-	atlas := make([]f32, int(SHADOW_POOL * b.rows * SHADOW_PAGE))
-	// Of each texel of the atlas, the nearest along the light a triangle that
-	// covers its center lies, and a triangle that may cover it.
-	sure := make([]f32, len(atlas))
-	maybe := make([]f32, len(atlas))
-	defer {delete(table);delete(atlas);delete(sure);delete(maybe)}
-	if !rhi.texture_read(r.device, b.table, mem.slice_to_bytes(table)) || !rhi.texture_read(r.device, b.atlas, mem.slice_to_bytes(atlas)) {return 0, -1}
-	slice.fill(sure, max(f32))
-	slice.fill(maybe, max(f32))
-	for level in 0 ..< SHADOW_SUN_LEVELS {
-		m := b.held[level].m
-		texel := (m.span.z - m.span.x) / f32(max(m.rect.z, 1))
-		if m.rect.z == 0 || texel > smallest {continue}
-		side := int(m.rect.z)
-		// The page of the pool of each page of the map drawn; -1: none.
-		pages: [SHADOW_MAP_PAGES * SHADOW_MAP_PAGES]int
-		slice.fill(pages[:], -1)
-		n, ox, oy := u32(SHADOW_MAP_PAGES), m.rect.y & 0xFF, (m.rect.y >> 8) & 0xFF
-		for at in 0 ..< n * n {
-			e := table[u32(level) * abi.SHADOW_SLOT_ENTRIES + abi.SHADOW_FINEST_ENTRY + at]
-			if e & abi.SHADOW_PAGE_COMPOSED == 0 || e & 0xFFFF == 0 || (e >> abi.SHADOW_ENTRY_COARSER) & 0xF != 0 {continue}
-			x, y := (at % n + n - ox % n) % n, (at / n + n - oy % n) % n
-			pages[y * n + x] = int(e & 0xFFFF) - 1
-		}
-		for caster in casters {
-			margin := max(0.05, 2 * caster.step / texel)
-			for k := 0; k + 2 < len(caster.triangles); k += 3 {
-				// The corners in texels of the map, rows down, and along the light.
-				p: [3]Vec3
-				for j in 0 ..< 3 {
-					v := caster.triangles[k + j] - m.origin
-					l := Vec3{linalg.dot(v, m.right), linalg.dot(v, m.up), linalg.dot(v, m.forward)}
-					p[j] = {(l.x - m.span.x) / texel, (m.span.w - l.y) / texel, l.z}
-				}
-				e1, e2 := p[1].xy - p[0].xy, p[2].xy - p[0].xy
-				area := e1.x * e2.y - e1.y * e2.x
-				if abs(area) < 1e-12 {continue}
-				lo := linalg.min(p[0].xy, linalg.min(p[1].xy, p[2].xy)) - margin
-				hi := linalg.max(p[0].xy, linalg.max(p[1].xy, p[2].xy)) + margin
-				x0, y0 := max(int(math.ceil(lo.x - 0.5)), 0), max(int(math.ceil(lo.y - 0.5)), 0)
-				x1, y1 := min(int(math.floor(hi.x - 0.5)), side - 1), min(int(math.floor(hi.y - 0.5)), side - 1)
-				if x1 < x0 || y1 < y0 {continue}
-				// Each edge as a line whose distance, in texels, is positive inside.
-				edges: [3]Vec3
-				for j in 0 ..< 3 {
-					a, d := p[j].xy, p[(j + 1) % 3].xy - p[j].xy
-					normal := Vec2{-d.y, d.x} * math.sign(area) / linalg.length(d)
-					edges[j] = {normal.x, normal.y, -linalg.dot(normal, a)}
-				}
-				for py in y0 / PAGE ..= y1 / PAGE {
-					for px in x0 / PAGE ..= x1 / PAGE {
-						pool := pages[py * SHADOW_MAP_PAGES + px]
-						if pool < 0 {continue}
-						cx, cy := pool % ROW * PAGE - px * PAGE, pool / ROW * PAGE - py * PAGE
-						for ty in max(y0, py * PAGE) ..= min(y1, py * PAGE + PAGE - 1) {
-							for tx in max(x0, px * PAGE) ..= min(x1, px * PAGE + PAGE - 1) {
-								c := Vec2{f32(tx) + 0.5, f32(ty) + 0.5}
-								inside := max(f32)
-								for e in edges {inside = min(inside, e.x * c.x + e.y * c.y + e.z)}
-								if inside < -margin {continue}
-								q := c - p[0].xy
-								u, v := (q.x * e2.y - q.y * e2.x) / area, (e1.x * q.y - e1.y * q.x) / area
-								z := p[0].z + u * (p[1].z - p[0].z) + v * (p[2].z - p[0].z)
-								// The map holds what lies between its near and far planes alone.
-								if z < m.near - ALONG || z > m.far + ALONG {continue}
-								at := (cy + ty) * int(SHADOW_POOL) + cx + tx
-								if inside > margin && z >= m.near + ALONG && z <= m.far - ALONG {sure[at] = min(sure[at], z)}
-								maybe[at] = min(maybe[at], z)
-							}
-						}
-					}
-				}
-			}
-		}
-		for pool in pages {
-			if pool < 0 {continue}
-			for j in 0 ..< PAGE {
-				for i in 0 ..< PAGE {
-					at := (pool / ROW * PAGE + j) * int(SHADOW_POOL) + pool % ROW * PAGE + i
-					if maybe[at] < sure[at] - ALONG {continue}
-					compared += 1
-					if sure[at] == max(f32) {
-						if atlas[at] != 0 {differ += 1}
-					} else if abs(m.far - atlas[at] * (m.far - m.near) - sure[at]) > ALONG {differ += 1}
-				}
-			}
-		}
-	}
-	return
-}
-
-// Masked cards stacked over the same texels of a map cost the raster what
-// the area of their triangles over those texels costs, which neither their
-// count nor their boxes say: cards of one layer that each cover pages
-// around, cards of many layers inside the box of one cluster, which a tree
-// is, and the two together. Under the bound of the renderer each frame's
-// rounds take within the time they may, the rest comes in the frames after,
-// and the picture ends that of a bound that holds all of them. Of dense
-// small triangles the rounds raster only the few that cover a texel center
-// of their page, and the pages hold what every triangle gives at those
-// centers, none else.
-@(test)
-render_a_round_of_stacked_masked_cards_keeps_within_its_time :: proc(t: ^testing.T) {
-	// The side of a card, metres, the layers of its one cluster, how many; of
-	// specks, the side of each of the layers, scattered over the card, and
-	// how far apart the specks are laid out in rows (0: over each other).
-	Cards :: struct {size: f32, layers, count: int, speck, apart: f32}
-	cases := [?]struct {
-		name:      string,
-		cards:     [2]Cards,
-		frames:    u64,  // the cards cost more than this many frames of the most the bound draws
-		rastered:  f64,  // the most share of the triangles listed into pages the rounds raster; 0: any
-		reference: bool, // the pages are compared with what the triangles give at each texel
+	testing.expect(t, scene_given(r, instances, lights, {}, {}))
+	camera := Camera{position = {0, 9, 9}, forward = {0, -9, -9}, up = {0, 1, 0}, fov_y = 70, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	a := &r.main.targets.shadow_atlas
+	blocks: [2]int = {-1, -1}
+	for l, block in a.lights {if l.light == 1 || l.light == 2 {blocks[l.light - 1] = block}}
+	if !testing.expectf(t, blocks[0] >= 0 && blocks[1] >= 0, "both lights hold tiles: %v", blocks) {return}
+	moved := lights[1]
+	moved.position.z = 0.5
+	Change :: enum {None, Caster, Light}
+	cases := []struct {
+		name:     string,
+		change:   Change,
+		instance: u32,
+		drawn:    [2]bool, // the tiles of each light
 	}{
-		{"cards over the pages around", {{4, 1, 24000, 0, 0.04}, {}}, 4, 0, false},
-		{"layers in the box of a cluster", {{1, 128, 800, 0, 0}, {}}, 4, 0, false},
-		{"both", {{4, 1, 12000, 0, 0}, {1, 128, 400, 0, 0}}, 4, 0, false},
-		// Vertex-bound: many clusters of small triangles, each over several pages,
-		// laid out apart so that what a ray of the sun meets stays small. Each
-		// vertex placed once and few triangles drawn, the bound grows with the
-		// room the rounds leave: the specks take a few frames of it.
-		{"specks over the pages around", {{2, 64, 9000, 0.01, 0.1}, {}}, 2, 0.25, true},
+		{"nothing changes", .None, 0, {false, false}},
+		{"a caster in the range of the first", .Caster, 1, {true, false}},
+		{"a caster in the range of the second", .Caster, 2, {false, true}},
+		{"a caster out of every range", .Caster, 3, {false, false}},
+		{"the second light moves", .Light, 0, {false, true}},
+		{"nothing changes again", .None, 0, {false, false}},
 	}
 	for c in cases {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 512, 512, settings) {return}
-		r := f.renderer
-		masked := DEFAULT_MATERIAL
-		masked.alpha_mode = .Mask
-		testing.expect(t, materials_set(r, {masked}))
-		instances := make([dynamic]Instance_Desc)
-		append(&instances, Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}})
-		// What the reference of the pages draws: the floor and the cards.
-		casters: [3]Page_Casters
-		smallest := max(f32)
-		if c.reference {
-			vertices, indices := cube_mesh()
-			for index in indices {append(&casters[0].triangles, (instances[0].transform * Vec4{vertices[index].position.x, vertices[index].position.y, vertices[index].position.z, 1}).xyz)}
-			casters[0].step = r.scene.meshes[f.cube].position_step * 40
+		switch c.change {
+		case .None:
+		case .Caster:
+			at := instances[c.instance]
+			at.transform[1, 3] += 0.3
+			testing.expect(t, scene_move(r, {c.instance}, {at.transform}))
+		case .Light:
+			testing.expect(t, scene_light_update(r, 1, moved))
 		}
-		for kind, n in c.cards {
-			if kind.count == 0 {continue}
-			vertices := make([]Mesh_Vertex, 4 * kind.layers)
-			indices := make([]u32, 6 * kind.layers)
-			for l in 0 ..< kind.layers {
-				side, at := kind.size, Vec2{}
-				if kind.speck > 0 {
-					// Spread over the card by the golden ratio.
-					side = kind.speck
-					at = {(math.mod(f32(l) * 0.618034, 1) - 0.5) * kind.size, (math.mod(f32(l) * 0.381966 * 1.7, 1) - 0.5) * kind.size}
-				}
-				for i in 0 ..< 4 {vertices[4 * l + i] = {position = {at.x + (f32(i & 1) - 0.5) * side, f32(l) * 1e-4, at.y + (f32(i >> 1) - 0.5) * side}, normal = {0, 1, 0}, uv = {f32(i & 1), f32(i >> 1)}, color = 1, tangent = {1, 0, 0, 1}}}
-				for corner, j in ([6]u32{0, 2, 1, 1, 2, 3}) {indices[6 * l + j] = u32(4 * l) + corner}
-			}
-			mesh, added := mesh_add(r, vertices, indices)
-			testing.expect(t, added)
-			low, high := Vec3(max(f32)), Vec3(min(f32))
-			for v in vertices {low, high = linalg.min(low, v.position), linalg.max(high, v.position)}
-			smallest = min(smallest, linalg.length(high - low))
-			if c.reference && added {casters[1 + n].step = r.scene.meshes[mesh].position_step}
-			for k in 0 ..< kind.count {
-				// Turned a little each, so that none lies in another's plane.
-				at := trs({f32(k % 7) * 0.01 + f32(k % 80) * kind.apart - 20 * kind.apart, 0.5 + f32(k) * 1e-5, f32(k % 5) * 0.01 + f32(k / 80) * kind.apart - 20 * kind.apart}, {1, 1, 1})
-				append(&instances, Instance_Desc{object_id = u64(len(instances) + 1), mesh = mesh, transform = at, material = 1, tint = {0.5, 0.5, 0.5}})
-				if c.reference {
-					for index in indices {append(&casters[1 + n].triangles, (at * Vec4{vertices[index].position.x, vertices[index].position.y, vertices[index].position.z, 1}).xyz)}
-				}
-			}
-			delete(vertices)
-			delete(indices)
+		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		stats, rows := shadow_stats(t, r)
+		for block, light in blocks {
+			row := rows[SHADOW_SUN_LEVELS + block]
+			instances := shadow_casters(row)
+			testing.expectf(t, (instances > 0) == c.drawn[light], "%s: the tiles of light %d drew %d instances, %d clusters", c.name, light, instances, row.clusters)
 		}
-		defer for caster in casters {delete(caster.triangles)}
-		sun := Sun_Desc{direction = {0.1, 1, 0.05}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-		delete(instances)
-		camera := Camera{position = {2.5, 4, 2.5}, forward = {-0.4, -1, -0.4}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-			rhi.device_wait_idle(f.device)
-			pixels, _, _, ok := golden_capture(f.renderer)
-			testing.expect(t, ok, f.renderer.error)
-			return pixels
-		}
-		b := &r.main.targets.shadow_raster
-		// Until the pages are no longer given, the most the rounds of a frame took.
-		// Of the frames from the first, the first included, what comes back,
-		// and the triangles the rounds listed into pages and rastered.
-		settle :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) -> (frames: int, most: f32, units: u32, total: u64, clusters: u32, frame: f32, listed, rastered: u64) {
-			runs, still := u32(0), 0
-			first := rhi.frame_number(r.device)
-			for frames < 600 && still < 8 {
-				testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-				frames += 1
-				ms, at := shadow_maps_ms(r)
-				if at < first {continue}
-				most = max(most, ms)
-				units = max(units, r.stats.shadow.units)
-				total += u64(r.stats.shadow.units)
-				clusters = max(clusters, r.stats.shadow.clusters + r.stats.shadow.clusters_masked)
-				frame = max(frame, r.stats.gpu_ms)
-				listed += u64(r.stats.shadow.triangles)
-				rastered += u64(r.stats.shadow.raster_triangles)
-				now := shadow_page_runs(r)
-				still = still + 1 if now == runs else 0
-				runs = now
-			}
-			return
-		}
-		b.budget = abi.SHADOW_COST_UNITS
-		whole_frames, whole_ms, whole_units, whole_total, clusters_most, whole_frame, listed, rastered := settle(t, r, camera)
-		whole := read(t, &f)
-		log.infof("%s: the rounds listed %d triangles into pages and rastered %d", c.name, listed, rastered)
-		testing.expectf(t, rastered > 0 && (c.rastered == 0 || f64(rastered) <= c.rastered * f64(listed)), "%s: the rounds rastered %d of the %d triangles they listed into pages", c.name, rastered, listed)
-		if c.reference {
-			compared, differ := shadow_pages_against(r, casters[:], smallest)
-			log.infof("%s: %d texels of the pages compared with what the triangles give there, %d differ", c.name, compared, differ)
-			testing.expectf(t, compared > 0 && differ == 0, "%s: %d of %d texels of the pages differ from what the triangles give there", c.name, differ, compared)
-		}
-		rhi.device_wait_idle(f.device)
-		destroy_shadow_maps(r, &r.main.targets)
-		b.budget = 0
-		r.shadow_bound = {}
-		frames, most, units, total, _, frame, _, _ := settle(t, r, camera)
-		settled := read(t, &f)
-		log.infof("%s: under a bound that holds all %d frames, %.2f ms, %d units a frame at most, %d in all; under that of the renderer %d frames, %.2f ms, %d units a frame at most, %d in all", c.name, whole_frames, whole_ms, whole_units, whole_total, frames, most, units, total)
-		log.infof("%s: %d clusters drawn into pages a frame at most; the GPU frame took %.2f ms at most, %.2f under the bound", c.name, clusters_most, whole_frame, frame)
-		// What no fixture of the table passes: the frame stays far from the watchdog.
-		testing.expectf(t, max(whole_frame, frame) < 100, "%s: a frame took %.2f ms", c.name, max(whole_frame, frame))
-		testing.expectf(t, most <= 3 * SHADOW_MAPS_MOST_MS && units <= SHADOW_FRAME_UNITS_MOST + PAGE_UNITS, "%s: under the bound the rounds of a frame took %.2f ms and %d units", c.name, most, units)
-		testing.expectf(t, frames < 600 && total > c.frames * u64(units), "%s: the cards cost %d units in %d frames, no more than %d frames of the bound", c.name, total, frames, c.frames)
-		differ := 0
-		for v, k in settled {if k < len(whole) && abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-		testing.expectf(t, len(settled) == len(whole) && differ * 300 <= len(settled), "%s: %d of %d values differ from the cards under a bound that holds all", c.name, differ, len(settled))
-		delete(whole)
-		delete(settled)
-		expect_clean(t, f.device)
-		fixture_destroy(&f)
+		faces := u32(0)
+		for drawn in c.drawn {if drawn {faces += SHADOW_LIGHT_MAPS}}
+		testing.expectf(t, stats.maps == faces, "%s: %d maps drawn, not %d", c.name, stats.maps, faces)
 	}
+	// What the renderer reads back is of two frames before.
+	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	{
+		context.allocator = mem.tracking_allocator(&tracker)
+		for _ in 0 ..< 4 {
+			renderer_frame(r, {camera = camera})
+			read := renderer_stats(r)
+			testing.expectf(t, read.shadow.maps == 0 && read.shadow_rows[SHADOW_SUN_LEVELS + blocks[0]].clusters == 0, "a still frame drew %d maps", read.shadow.maps)
+		}
+	}
+	testing.expect_value(t, tracker.total_allocation_count, i64(0))
+	expect_clean(t, f.device)
 }
 
-// Many batches over a wide ground, most of them outside the maps of a few
-// lights, and enough lights to list many slots: a light that moves resets its
-// slots, and a turn of the view changes the lights chosen. Under a small
-// bound each cull by instance of every frame keeps within it, the slots past
-// it waiting, and the pages complete over the frames after into the picture
-// of a bound that holds every slot at once.
+// A caster the camera cannot see still shadows what it can: one behind the
+// eye whose shadow falls before it, and one a wall hides whose shadow falls
+// beside the wall. The maps cull by their own volume, not by what the view
+// draws or what hides it there.
 @(test)
-render_the_culls_of_the_maps_keep_within_the_bound :: proc(t: ^testing.T) {
-	BOUND :: u32(1 << 16)
-	CELLS :: 20 // a side of the square of batches, each 100 instances over 10 m
-	cases := [?]struct {
-		name:  string,
-		turn:  bool, // the view turns to other lights; else one light moves
-	}{{"a light that moves resets its slots", false}, {"a turn changes the lights chosen", true}}
+render_a_caster_the_camera_cannot_see_shadows_what_it_can :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {60, 0.2, 60}), tint = {0.8, 0.8, 0.8}}
+	camera := Camera{position = {0, 1.6, 6}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	cases := []struct {
+		name:      string,
+		instances: []Instance_Desc,
+		toward:    Vec3, // the sun
+		dark, lit: Vec3,
+	}{
+		// A post 4 m tall 3 m behind the eye, the sun behind it: its shadow runs 8 m past it, before the eye.
+		{"behind the eye", {floor, {object_id = 2, mesh = f.cube, transform = trs({0, 2, 9}, {0.8, 4, 0.8}), tint = {0.5, 0.5, 0.5}}}, {0, 0.5, 1}, {0, 0.001, 3}, {2.5, 0.001, 3}},
+		// A post behind a wall that hides it whole, the sun from the left: its shadow runs out beside the wall.
+		{
+			"behind a wall",
+			{floor, {object_id = 2, mesh = f.cube, transform = trs({0, 1.5, 2}, {3, 3, 0.2}), tint = {0.5, 0.5, 0.5}}, {object_id = 3, mesh = f.cube, transform = trs({0, 1, 0}, {0.5, 2, 0.5}), tint = {0.5, 0.5, 0.5}}},
+			{-1, 0.5, 0},
+			{3, 0.001, 0},
+			{3, 0.001, -1.5},
+		},
+	}
 	for c in cases {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 192, 128, settings) {return}
-		r := f.renderer
-		floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {CELLS * 10, 0.2, CELLS * 10}), tint = {0.8, 0.8, 0.8}}
-		// Two groups of six lights over the ground, apart.
-		lights: [12]Light_Desc
-		for &light, k in lights {
-			at := Vec3{f32(k % 3) * 4 - 4, 2.5, f32(k / 3 % 2) * 4 - 2} + Vec3{-40 if k < 6 else 40, 0, 0}
-			light = {position = at, color = {1, 1, 1}, intensity = 10 * math.PI, range = 6, indirect = 1, scattering = 1}
+		sun := Sun_Desc{direction = linalg.normalize(c.toward), color = {1, 1, 1}, illuminance = 2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+		testing.expect(t, scene_given(r, c.instances, nil, sun, {sky = {0, 0, 0}}))
+		// Enough frames for the pyramid of the view to hide what it hides.
+		for _ in 0 ..< 6 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		if len(c.instances) > 2 {
+			renderer_stats_of_last_frame(r)
+			testing.expectf(t, r.stats.visible_instances == 2, "%s: the view draws the floor and the wall alone: %d instances", c.name, r.stats.visible_instances)
 		}
-		sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 0.5 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, {floor}, lights[:], sun, {sky = {0, 0, 0}}), r.error)
-		batched: [100]Batch_Instance
-		for cell in 0 ..< CELLS * CELLS {
-			corner := Vec3{f32(cell % CELLS) * 10 - CELLS * 5, 0, f32(cell / CELLS) * 10 - CELLS * 5}
-			for &b, k in batched {b = batch_instance(corner + {f32(k % 10) + 0.5, 0.4, f32(k / 10) + 0.5}, 1, {0.3, 0.8, 0.3})}
-			_, problem := batch_set(r, 0, r.world_key, {mesh = f.cube, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}}, batched[:])
-			if !testing.expectf(t, problem == "", "%s", problem) {return}
-		}
-		look :: proc(x: f32) -> Camera {
-			return {position = {x, 14, 6}, forward = {0, -14, -6}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
-		}
-		read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-			rhi.device_wait_idle(f.device)
-			pixels, _, _, ok := golden_capture(f.renderer)
-			testing.expect(t, ok, f.renderer.error)
-			return pixels
-		}
-		// Until the pages are no longer given: the frames, and the most threads
-		// the culls by instance of a frame ran.
-		settle :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) -> (frames: int, most: u32) {
-			runs, still := u32(0), 0
-			for frames < 600 && still < 8 {
-				testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-				frames += 1
-				most = max(most, r.stats.shadow.cull_threads)
-				now := shadow_page_runs(r)
-				still = still + 1 if now == runs else 0
-				runs = now
-			}
-			return
-		}
-		b := &r.main.targets.shadow_raster
-		b.budget = BOUND
-		camera := look(-40)
-		settle(t, r, camera)
-		if c.turn {
-			camera = look(40)
-		} else {
-			lights[0].position += {0.5, 0, 0.5}
-			testing.expect(t, scene_lights_given(r, lights[:], sun, {sky = {0, 0, 0}}), r.error)
-		}
-		frames, most := settle(t, r, camera)
-		bounded := read(t, &f)
-		rhi.device_wait_idle(f.device)
-		destroy_shadow_maps(r, &r.main.targets)
-		b.budget = abi.SHADOW_COST_UNITS
-		r.shadow_bound = {}
-		whole_frames, whole_most := settle(t, r, camera)
-		whole := read(t, &f)
-		slots := 0
-		for h in b.held {if h.m.rect.z != 0 {slots += 1}}
-		log.infof("%s: under the bound %d threads a frame at most over %d frames; under one that holds all %d over %d frames; every instance in each of the %d slots with a map, four times: %d", c.name, most, frames, whole_most, whole_frames, slots, 4 * (len(r.scene.instances) + int(r.scene.batch.slots)) * slots)
-		// The four culls by instance of a frame, each within the bound: no slot here passes it alone.
-		testing.expectf(t, most > 0 && most <= 4 * BOUND, "%s: the culls by instance of a frame ran %d threads, past four times %d", c.name, most, BOUND)
-		testing.expectf(t, whole_most > 4 * BOUND, "%s: the fixture culls %d threads a frame at most, within the bound", c.name, whole_most)
-		testing.expectf(t, frames < 600 && whole_frames < 600, "%s: the pages settle in %d and %d frames", c.name, frames, whole_frames)
-		differ := 0
-		for v, k in bounded {if k < len(whole) && abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-		testing.expectf(t, len(bounded) == len(whole) && differ * 300 <= len(bounded), "%s: %d of %d values differ from the picture under a bound that holds all", c.name, differ, len(bounded))
-		delete(bounded)
-		delete(whole)
-		expect_clean(t, f.device)
-		fixture_destroy(&f)
+		pixels := shadow_frame_read(t, r)
+		defer delete(pixels)
+		shaded, open := pixel(pixels, 192, project(r, camera, c.dark))[0], pixel(pixels, 192, project(r, camera, c.lit))[0]
+		testing.expectf(t, open > 40 && shaded < 0.5 * open, "%s: the floor in its shadow has %f against %f beside it", c.name, shaded, open)
 	}
+	expect_clean(t, f.device)
 }
 
-// A still view whose pages the maps cannot hold at once: a pool smaller than
-// what its points read, and a list of the chunks of the cull with no room in
-// the first frame after the maps are made anew. No point reads lit where a
-// post shades it: a page the pool leaves out or that waits stands in a
-// coarser one drawn with the pages around it, or its points trace, so the
-// image is that of a pool and lists that hold everything within what the
-// coarser pages tell; and the view settles: the frames after it are alike,
-// and no page is given again.
+// A caster is drawn into the levels of the sun around where it stands across
+// the light, not into every coarser one that holds it: the points of those
+// lie past it. It still shades what lies far from the eye along the light,
+// which takes the level the caster is in.
 @(test)
-render_a_view_the_maps_cannot_hold_shows_no_lit_hole :: proc(t: ^testing.T) {
+render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_light :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// The eye 60 m over the ground, a slab 5 m under it, the sun overhead: the
+	// ground under the slab is 60 m from the eye and next to it across the light.
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {600, 0.2, 600}), tint = {0.8, 0.8, 0.8}},
+		{object_id = 2, mesh = f.cube, transform = trs({1.5, 55, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}},
+	}
+	sun := Sun_Desc{direction = {0.02, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	camera := Camera{position = {0, 60, 0.001}, forward = {0.35, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	pixels := shadow_frame_read(t, r)
+	defer delete(pixels)
+	// Along the light from the slab, and beside it.
+	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
+	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
+	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
+	_, rows := shadow_stats(t, r)
+	levels := int(r.main.targets.shadow_atlas.levels)
+	with_slab := 0
+	for row, k in rows[:levels] {
+		instances := row.instances[.Static]
+		testing.expectf(t, instances >= 1 && instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
+		if instances == 2 {with_slab += 1}
+	}
+	testing.expectf(t, levels >= 7 && with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
+	expect_clean(t, f.device)
+}
+
+// A list of the cull of the maps without room for a view leaves casters out
+// of the frame that finds it short, counted, and grows: the frames after give
+// what lists with room give.
+@(test)
+render_a_list_of_the_maps_without_room_grows_and_gives_what_one_with_room_gives :: proc(t: ^testing.T) {
 	f: Cube_Fixture
 	settings := test_settings()
 	settings.gi_enabled = false
@@ -1481,178 +966,21 @@ render_a_view_the_maps_cannot_hold_shows_no_lit_hole :: proc(t: ^testing.T) {
 	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
 	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
 	camera := Camera{position = {4, 5, 11}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
-	b := &r.main.targets.shadow_raster
 	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	whole := read(t, &f)
+	whole := shadow_frame_read(t, r)
 	defer delete(whole)
-	levels := 0
-	for h in b.held[:SHADOW_SUN_LEVELS] {if h.m.rect.z != 0 {levels += 1}}
-	cases := [?]struct {
-		name:   string,
-		pool:   u32, // the pages of the pool it gives; 0: all
-		chunks: u32, // the chunks the first frame of maps made anew has room for; 0: as they grow
-	}{{"a pool smaller than what the points read", u32(4 * levels + 8), 0}, {"a list of chunks without room", 0, 2}}
-	for c in cases {
+	for list in ([]Cull_List{.Shadow_Chunks, .Shadow_Entries}) {
 		rhi.device_wait_idle(f.device)
-		destroy_shadow_maps(r, &r.main.targets)
-		b.pool = c.pool
-		if c.chunks != 0 {r.scene.cull_capacity[.Shadow_Chunks] = c.chunks}
-		frames, still := 0, 0
-		runs := u32(0)
-		for frames < 400 && still < 8 {
-			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-			frames += 1
-			now := shadow_page_runs(r)
-			still = still + 1 if now == runs else 0
-			runs = now
-		}
-		testing.expectf(t, still >= 8, "%s: the pages were still given after %d frames", c.name, frames)
-		before := read(t, &f)
+		r.scene.cull_capacity[list], r.scene.cull_wanted[list] = 2, 2
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		after := read(t, &f)
-		testing.expectf(t, slice.equal(before, after) && shadow_page_runs(r) == runs, "%s: a settled view changes from a frame to the next (pages given %d times more)", c.name, shadow_page_runs(r) - runs)
-		// Lit where the maps of a pool that holds all shade it: brighter by far
-		// than a coarser page blurs the border of a shadow.
-		holes := 0
-		for k := 0; k + 2 < len(after) && k + 2 < len(whole); k += 4 {
-			if int(after[k + 1]) > int(whole[k + 1]) + 48 {holes += 1}
-		}
-		testing.expectf(t, holes * 200 <= len(after) / 4, "%s: %d of %d pixels lit where the post shades them", c.name, holes, len(after) / 4)
-		delete(before)
-		delete(after)
-		b.pool = 0
+		short, _ := shadow_stats(t, r)
+		for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		grown := shadow_frame_read(t, r)
+		defer delete(grown)
+		differ, alike := shadow_frames_alike(grown, whole)
+		testing.expectf(t, alike && r.scene.cull_capacity[list] > 2, "%v with room for 2 (%d clusters drawn that frame): %d of %d values differ once it grew to %d", list, short.clusters, differ, len(grown), r.scene.cull_capacity[list])
 	}
 	expect_clean(t, f.device)
-}
-
-// What the table of the pages holds addresses only words of its own region:
-// a table made anew holds what the memory of the texture held before it and
-// no page until its first entries are written, and an entry past the pool
-// names no page, whoever wrote it. Here every texel names a page of the pool
-// whose words of what the cache draws again would lie on the arguments of a
-// step of the pages, which dispatched over them would not end; a caster comes
-// in that frame, so that what changed reads the table.
-@(test)
-render_a_table_holds_no_page_past_its_pool :: proc(t: ^testing.T) {
-	cases := [?]struct {
-		anew: bool,
-		step: Shadow_Pages_Step,
-	}{{true, .Settle}, {false, .Settle}, {false, .Propagate}, {false, .Grant}}
-	for c in cases {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		if !cube_fixture_init(t, &f, 128, 96, settings) {return}
-		r := f.renderer
-		instances := [2]Instance_Desc{
-			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}},
-			{object_id = 2, mesh = f.cube, transform = trs({0, 1, 0}, {0.4, 2, 0.4}), tint = {0.5, 0.5, 0.5}},
-		}
-		sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, instances[:1], nil, sun, {sky = {0, 0, 0}}))
-		camera := Camera{position = {0, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		rhi.device_wait_idle(f.device)
-		b := &r.main.targets.shadow_raster
-		target := abi.SHADOW_WORDS_STEPS + 3 * u32(c.step) + 1
-		pool := (target - abi.SHADOW_WORDS_PART) / 4
-		entries := make([]u32, abi.SHADOW_SLOT_ENTRIES * SHADOW_SLOTS)
-		for &e in entries {e = abi.SHADOW_PAGE_CACHED | abi.SHADOW_PAGE_COMPOSED | (pool + 1)}
-		testing.expect(t, rhi.texture_upload(f.device, b.table, mem.slice_to_bytes(entries), u32(abi.SHADOW_SLOT_ENTRIES * 4)))
-		delete(entries)
-		if c.anew {
-			rhi.buffer_destroy(f.device, b.pages)
-			b.pages = 0
-		}
-		testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		rhi.device_wait_idle(f.device)
-		steps: [3 * abi.SHADOW_STEPS]u32
-		testing.expect(t, rhi.buffer_read_slice(f.device, b.pages, u64(abi.SHADOW_WORDS_STEPS) * 4, steps[:]))
-		for step in 1 ..< abi.SHADOW_STEPS {
-			testing.expectf(t, steps[3 * step + 1] == 1 && steps[3 * step + 2] == 1, "%v: the step %v is dispatched over %d x %d x %d groups", c, Shadow_Pages_Step(step), steps[3 * step], steps[3 * step + 1], steps[3 * step + 2])
-		}
-		expect_clean(t, f.device)
-		fixture_destroy(&f)
-	}
-}
-
-@(test)
-render_a_large_shadow_pool_gives_and_grants_its_high_pages :: proc(t: ^testing.T) {
-	f: Fixture
-	if !fixture_init(t, &f, 32, 32, test_settings()) {return}
-	defer fixture_destroy(&f)
-	d := f.device
-	pages := rhi.buffer_create(d, {size = u64(abi.SHADOW_WORDS) * 4,
-		usage = {.Storage, .Transfer_Dst, .Transfer_Src}, name = "test shadow pages"})
-	defer rhi.buffer_destroy(d, pages)
-	REACH :: 4 * abi.SHADOW_MAP_ROWS
-	map_data: [(REACH + SHADOW_SLOTS * abi.SHADOW_REACH_WORDS + 3) / 4][4]u32
-	maps := rhi.buffer_create(d, {size = size_of(map_data),
-		usage = {.Storage, .Transfer_Dst}, name = "test shadow maps"})
-	defer rhi.buffer_destroy(d, maps)
-	table := rhi.texture_create(d, {width = 1, height = 1, format = .R32_Uint,
-		usage = {.Storage}, name = "test shadow table"})
-	defer rhi.texture_destroy(d, table)
-	if !testing.expect(t, pages != 0 && maps != 0 && table != 0, rhi.device_error(d)) {return}
-
-	COUNT :: abi.SHADOW_POOL_PAGES
-	GRANTED :: COUNT - 128
-	words := make([]u32, abi.SHADOW_WORDS)
-	defer delete(words)
-	if !testing.expect(t, rhi.buffer_upload_slice(d, maps, 0, map_data[:])) {return}
-	dispatch :: proc(t: ^testing.T, f: ^Fixture, pages, maps: rhi.Buffer, table: rhi.Texture,
-		step: Shadow_Pages_Step, words: []u32) -> bool {
-		d, r := f.device, f.renderer
-		if !testing.expect(t, rhi.buffer_upload_slice(d, pages, 0, words)) {return false}
-		cmd, began := rhi.frame_begin(d, present = false)
-		if !testing.expect(t, began, rhi.device_error(d)) {return false}
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shadow_Pages_Sort])
-		params := Shadow_Pages_Params{
-			step = u32(step), pool = COUNT, reach = REACH, budget = 2 * GRANTED, chunks = COUNT,
-		}
-		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, maps)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, pages)
-		rhi.cmd_bind_texture(cmd, SLOT_SHADOW_TABLE, r.dummy_uint)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, table)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, r.dummy_texture)
-		rhi.cmd_dispatch(cmd, 1)
-		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return false}
-		rhi.device_wait_idle(d)
-		return true
-	}
-
-	if !dispatch(t, &f, pages, maps, table, .Pool, words) {return}
-	result: [COUNT]u32
-	if !testing.expect(t, rhi.buffer_read_slice(d, pages, u64(abi.SHADOW_WORDS_VICTIMS) * 4,
-		result[:])) {return}
-	for victim, page in result {
-		if !testing.expectf(t, victim == u32(page), "victim %d is page %d", page, victim) {return}
-	}
-
-	words[abi.SHADOW_WORDS_COUNTS + abi.SHADOW_COUNT_DRAWN] = COUNT
-	words[abi.SHADOW_WORDS_HAS] = 2
-	for page in 0 ..< COUNT {
-		words[abi.SHADOW_WORDS_OWNER + page] = abi.SHADOW_FINEST_ENTRY + page + 1
-		words[abi.SHADOW_WORDS_KNOWN + page] = 1
-		words[abi.SHADOW_WORDS_JOBS + page] = COUNT - 1 - page
-	}
-	if !dispatch(t, &f, pages, maps, table, .Grant, words) {return}
-	if !testing.expect(t, rhi.buffer_read_slice(d, pages, u64(abi.SHADOW_WORDS_COST) * 4,
-		result[:])) {return}
-	for cost, page in result {
-		want := 2 if page < int(GRANTED) else abi.SHADOW_COST_WAITS
-		if !testing.expectf(t, cost == want, "page %d has cost %#x, expected %#x",
-			page, cost, want) {return}
-	}
-	expect_clean(t, d)
 }
 
 // A frame asked for counts what each mesh and each material of the view cost
@@ -1696,9 +1024,6 @@ render_a_frame_asked_for_counts_its_cost_by_mesh_and_material :: proc(t: ^testin
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	if !testing.expect_value(t, renderer_cost_ask(r), "") {return}
 	testing.expect(t, renderer_frame(r, {camera = camera, camera_cut = true}), r.error)
-	// The maps of a still view keep what they drew: the frame counted draws them whole again.
-	b := &r.main.targets.shadow_raster
-	b.budget, b.forget = 1 << 20, true
 	cost: Cost
 	ready := false
 	for _ in 0 ..< 8 {
@@ -1715,10 +1040,10 @@ render_a_frame_asked_for_counts_its_cost_by_mesh_and_material :: proc(t: ^testin
 	for row, name in ([2]Cost_Row{floor, cubes}) {
 		testing.expectf(t, row.clusters > 0 && row.raster_triangles > 0 && row.triangles >= row.raster_triangles && row.pixels > 0, "mesh %d: %v", name, row)
 	}
-	testing.expectf(t, cubes.shadow_clusters > 0 && cubes.shadow_triangles > 0 && cubes.shadow_units > 0, "the maps drew nothing of the cubes: %v", cubes)
+	testing.expectf(t, cubes.shadow_clusters > 0 && cubes.shadow_triangles > 0, "the maps drew nothing of the cubes: %v", cubes)
 	// The red cubes alone are of the red material, which counts no instances.
 	shown := cost.materials[1]
-	testing.expect_value(t, shown, Cost_Row{clusters = cubes.clusters, triangles = cubes.triangles, raster_triangles = cubes.raster_triangles, pixels = cubes.pixels, shadow_clusters = cubes.shadow_clusters, shadow_triangles = cubes.shadow_triangles, shadow_units = cubes.shadow_units, shadow_over = cubes.shadow_over})
+	testing.expect_value(t, shown, Cost_Row{clusters = cubes.clusters, triangles = cubes.triangles, raster_triangles = cubes.raster_triangles, pixels = cubes.pixels, shadow_clusters = cubes.shadow_clusters, shadow_triangles = cubes.shadow_triangles})
 	// Every pixel of the target is of one mesh and one material, or of the sky.
 	mesh_pixels, material_pixels: u32
 	for row in cost.meshes {mesh_pixels += row.pixels}
@@ -1728,611 +1053,6 @@ render_a_frame_asked_for_counts_its_cost_by_mesh_and_material :: proc(t: ^testin
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	again, still := renderer_cost(r)
 	testing.expect(t, still && again.frame == counted, "a frame nobody asked about counted")
-}
-
-// No round of the maps draws more clusters in a frame than its bound, also in
-// the first frame of a still view that asks for many times more, where a
-// page alone passes it too; the pages past it wait, the coarsest first, and
-// are all drawn within the frames the bound gives, the image then that of the
-// maps drawn whole. A bound that grows while the frames have room, never past
-// its most, settles in half the frames or fewer.
-@(test)
-render_a_frame_draws_no_more_than_its_bound_and_the_rest_comes_after :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	instances: [65]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {160, 0.2, 160}), tint = {0.8, 0.8, 0.8}}
-	for k in 1 ..< len(instances) {
-		// Within one page of the levels of the sun the view reads, which they pass alone.
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32((k - 1) % 8) * 0.9 + 0.8, 0.8, f32((k - 1) / 8) * 0.9 + 0.8}, {0.2, 1.6, 0.2}), tint = {0.5, 0.5, 0.5}}
-	}
-	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
-	camera := Camera{position = {4, 5, 11}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	stats :: proc(r: ^Renderer) -> (s: Shadow_Stats, waiting: u32) {
-		rhi.device_wait_idle(r.device)
-		read: [1]Shadow_Stats
-		count: [1]u32
-		if !rhi.buffer_read_slice(r.device, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), read[:]) {return {}, max(u32)}
-		if !rhi.buffer_read_slice(r.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_WORDS_COUNTS + abi.SHADOW_COUNT_WAITING) * 4, count[:]) {return {}, max(u32)}
-		return read[0], count[0]
-	}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
-	// Drawn whole in its first frame: what that frame asks for.
-	b := &r.main.targets.shadow_raster
-	b.budget = 1 << 20
-	// A frame that lets go of every page draws them whole into the atlas, and the cache the next.
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	b.forget = true
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	whole_frame, _ := stats(r)
-	asked := whole_frame.units
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	whole := read(t, &f)
-	defer delete(whole)
-	// A bound a 256th of that, less than the posts in one page: held,
-	// and growing while the frames have room, up to eight times as much.
-	bound := max(asked / 256, 4)
-	cases := [?]struct {
-		name:  string,
-		grows: bool,
-	}{{"a held bound", false}, {"a bound that grows", true}}
-	took: [len(cases)]int
-	for c, n in cases {
-		most_bound := 8 * bound if c.grows else bound
-		b.budget, b.forget = 0 if c.grows else bound, true
-		if c.grows {r.shadow_bound = {least = bound, most = most_bound}}
-		frames, most, banded, narrowed := 0, u32(0), false, false
-		foreseen: [SHADOW_SLOTS]bool
-		for frames < 2048 {
-			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-			frames += 1
-			s, waiting := stats(r)
-			bands: [abi.SHADOW_POOL_PAGES]u32
-			testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_BAND) * 4, bands[:]))
-			for band in bands {banded ||= (band >> abi.SHADOW_BAND_SHIFT) & 0xFF != 0}
-			// Past the bound by the units of a cluster at most, which begins within it.
-			most = max(most, s.units, s.units_moving)
-			testing.expectf(t, s.units <= most_bound + PAGE_UNITS && s.units_moving <= most_bound + PAGE_UNITS, "%s, frame %d: the cache drew %d units and the atlas %d past the bound of %d", c.name, frames, s.units, s.units_moving, most_bound)
-			// A page that waits is foreseen once, and the culls go over the slots of
-			// the pages granted alone: the frames it waits cost no instance of it.
-			args: [9]u32
-			work: [3 * (SHADOW_SLOTS + 1)]u32
-			has: [SHADOW_SLOTS]u32
-			testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_ARGS + abi.SHADOW_ARGS_DISPATCH) * 4, args[:]))
-			testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_SLOTS) * 4, work[:]))
-			testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_HAS) * 4, has[:]))
-			listed := 0
-			for h in has {if h != 0 {listed += 1}}
-			if frames > 2 && waiting > 0 {
-				// The slots the foresight of this frame went over, where it ran.
-				foresee := work[2 * (SHADOW_SLOTS + 1):]
-				for entry in foresee[1:][:min(foresee[0], SHADOW_SLOTS) if args[6] != 0 else 0] {
-					slot := entry & (1 << abi.SHADOW_WORK_SHIFT - 1)
-					testing.expectf(t, slot < SHADOW_SLOTS && !foreseen[slot], "%s, frame %d: the cache foresees the pages of slot %d again", c.name, frames, slot)
-					if slot < SHADOW_SLOTS {foreseen[slot] = true}
-				}
-				narrowed ||= args[0] != 0 && int(work[0]) < listed
-			}
-			if waiting == 0 {break}
-		}
-		took[n] = frames
-		if !c.grows {
-			testing.expect(t, narrowed, "the culls of a frame go over the slots of the pages it grants")
-			// Each frame draws near its bound but for what its bands and estimates leave.
-			given := 4 * (int(asked) + int(bound) - 1) / int(bound) + 4
-			testing.expectf(t, asked > 256 * bound - 256 && most > 0 && banded && frames <= given, "%d clusters asked for under a bound of %d took %d frames, the rule gives %d (a page drawn in bands: %v)", asked, bound, frames, given, banded)
-		}
-		for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		settled := read(t, &f)
-		differ := 0
-		for v, k in settled {if k < len(whole) && abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-		testing.expectf(t, len(settled) == len(whole) && differ * 1000 <= len(settled), "%s: %d of %d values differ from the maps drawn whole", c.name, differ, len(settled))
-		delete(settled)
-		r.shadow_bound = {}
-	}
-	testing.expectf(t, took[1] * 2 <= took[0], "a bound that grows with the room of the frames settled in %d frames, a held one in %d", took[1], took[0])
-	b.budget = 0
-	expect_clean(t, f.device)
-}
-
-// Under the bound of a frame, a batch that sways over a still floor composes
-// the same pages every frame, those its instances cover: the points there
-// read their own pages every frame, never a coarser one in between, and the
-// pages of the floor between its instances, under the box of the batch, stay
-// as the cache drew them. One batch over two groups composes no more pages
-// than a batch for each group. Where the bound holds a third of what many
-// masked batches that sway take, every frame draws within it, the cache draws
-// nothing again, a page that waits keeps what the atlas last composed there
-// (the table does not change), and each is composed again within the frames
-// the others take once, and a few more (refresh_order of shadow_pages.comp).
-@(test)
-render_a_swaying_batch_keeps_its_pages_under_the_bound :: proc(t: ^testing.T) {
-	cases := [?]struct {
-		name:    string,
-		batches: int, // the groups in one batch, or a batch for each
-		room:    u32, // how many times what they take the bound holds less
-	}{{"one batch", 1, 1}, {"a batch for each group", 2, 1}, {"many masked batches past the bound", 64, 3}}
-	composed: [len(cases)]u32
-	for c, n in cases {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 192, 128, settings) {return}
-		r := f.renderer
-		if c.room > 1 {
-			masked := DEFAULT_MATERIAL
-			masked.alpha_mode = .Mask
-			testing.expect(t, materials_set(r, {masked}))
-		}
-		// Wide enough that the levels of the sun near the eye are not its coarsest.
-		floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {600, 0.2, 600}), tint = {0.8, 0.8, 0.8}}
-		sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, {floor}, nil, sun, {sky = {0, 0, 0}}))
-		// Near enough that the maps follow what sways (SHADOW_SWAY_REACH).
-		camera := Camera{position = {0, 3, 0.001}, forward = {0, -3, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		mesh, made := deformable_create(r, f.cube)
-		if !testing.expect(t, made) {fixture_destroy(&f); return}
-		// Groups of four posts, the floor between them still: two 2.4 m apart,
-		// or 64 on a grid of 1.2 m.
-		groups := make([][4]Batch_Instance, max(c.batches, 2))
-		for &group, g in groups {
-			corner := Vec3{f32(g) * 2.4 - 1.6, 0.6, -0.4} if len(groups) == 2 else Vec3{f32(g % 8) * 1.2 - 4.6, 0.6, f32(g / 8) * 1.2 - 4.6}
-			for &instance, k in group {instance = batch_instance(corner + {f32(k % 2) * 0.8, 0, f32(k / 2) * 0.8}, 1, {0.3, 1.2, 0.3})}
-		}
-		desc := Batch_Desc{mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.3}
-		handles := make([]Batch_Handle, c.batches)
-		problem: string
-		if c.batches == 1 {
-			all := [8]Batch_Instance{}
-			copy(all[:4], groups[0][:])
-			copy(all[4:], groups[1][:])
-			handles[0], problem = batch_set(r, 0, 0, desc, all[:])
-		} else {
-			for &h, g in handles {if problem == "" {h, problem = batch_set(r, 0, 0, desc, groups[g][:])}}
-		}
-		testing.expectf(t, problem == "", "%s: %s", c.name, problem)
-		sway := Sway{mesh = mesh}
-		b := &r.main.targets.shadow_raster
-		// The posts sway to one side and the other, a frame each.
-		frame :: proc(t: ^testing.T, r: ^Renderer, cube: Mesh_Handle, sway: ^Sway, camera: Camera) {
-			sway.x = -sway.x if sway.x != 0 else 0.2
-			low, high, _ := mesh_bounds(r, cube)
-			testing.expect(t, deformable_update(r, sway.mesh, low - 0.3, high + 0.3))
-			testing.expect(t, frame_pass(r, .Geometry, sway_write, sway))
-			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		}
-		// What the swaying posts take with room to spare.
-		b.budget = 1 << 20
-		for _ in 0 ..< 8 {frame(t, r, f.cube, &sway, camera)}
-		_, pages, _ := shadow_counts(r)
-		// A bound with room for them but little more, or for a part of them, from the start again.
-		bound := 2 * ((32 * pages + shadow_stats(t, r).units_moving) * 4 / 3 + 64) / c.room
-		b.budget, b.forget = bound, true
-		entries := make([]u32, abi.SHADOW_SLOT_ENTRIES * SHADOW_SLOTS)
-		before := make([]u32, len(entries))
-		if c.room == 1 {
-			waiting := u32(1)
-			for k := 0; k < 64 && waiting != 0; k += 1 {
-				frame(t, r, f.cube, &sway, camera)
-				count: [1]u32
-				testing.expect(t, rhi.buffer_read_slice(r.device, b.pages, u64(abi.SHADOW_WORDS_COUNTS + abi.SHADOW_COUNT_WAITING) * 4, count[:]))
-				waiting = count[0]
-			}
-			testing.expectf(t, waiting == 0, "%s: under a bound of %d the pages still wait", c.name, bound)
-		} else {
-			// Until the cache draws nothing again and the table stays.
-			for k := 0; k < 64; k += 1 {
-				frame(t, r, f.cube, &sway, camera)
-				drawn, _, _ := shadow_counts(r)
-				testing.expect(t, rhi.texture_read(f.device, b.table, mem.slice_to_bytes(entries)))
-				if drawn == 0 && slice.equal(entries, before) {break}
-				copy(before, entries)
-			}
-		}
-		frame(t, r, f.cube, &sway, camera)
-		testing.expect(t, rhi.texture_read(f.device, b.table, mem.slice_to_bytes(before)))
-		most_listed, least_refreshed, worst := u32(0), max(u32), u32(0)
-		for k in 0 ..< 16 {
-			frame(t, r, f.cube, &sway, camera)
-			drawn, moved, _ := shadow_counts(r)
-			composed[n] = max(composed[n], moved)
-			s := shadow_stats(t, r)
-			testing.expectf(t, drawn == 0 && s.units == 0 && moved > 0, "%s, frame %d: the cache drew %d pages again (%d units) and the atlas composed %d", c.name, k, drawn, s.units, moved)
-			testing.expectf(t, s.units_moving <= bound + PAGE_UNITS, "%s, frame %d: the atlas drew %d units past the bound of %d", c.name, k, s.units_moving, bound)
-			testing.expect(t, rhi.texture_read(f.device, b.table, mem.slice_to_bytes(entries)))
-			changed := 0
-			for e, i in entries {if e != before[i] {changed += 1}}
-			testing.expectf(t, changed == 0, "%s, frame %d: %d entries of the table changed while the posts swayed", c.name, k, changed)
-			listed, refreshed, oldest := sway_refreshes(t, r)
-			most_listed, least_refreshed, worst = max(most_listed, listed), min(least_refreshed, refreshed), max(worst, oldest)
-		}
-		if c.room > 1 {
-			// Within the frames the others take to be composed once, and a few
-			// more for the pages farther from the eye.
-			testing.expectf(t, least_refreshed > 0 && most_listed > least_refreshed, "%s: of %d pages that sway at most %d were composed again in a frame at least: the bound holds them all", c.name, most_listed, least_refreshed)
-			given := (most_listed + max(least_refreshed, 1) - 1) / max(least_refreshed, 1) + 3
-			testing.expectf(t, worst <= given, "%s: a page that sways waited %d frames, the order gives %d (%d pages, %d composed in a frame at least)", c.name, worst, given, most_listed, least_refreshed)
-		}
-		delete(entries)
-		delete(before)
-		b.budget = 0
-		for h in handles {if h != 0 {batch_remove(r, h)}}
-		delete(handles)
-		delete(groups)
-		mesh_remove(r, mesh)
-		expect_clean(t, f.device)
-		fixture_destroy(&f)
-	}
-	testing.expectf(t, composed[0] <= composed[1], "one batch over both groups composes %d pages, a batch for each %d", composed[0], composed[1])
-}
-
-// Of the pages of the levels of the sun the atlas of the main view composed,
-// the texels where it is not the cache bit for bit: in all, those past a
-// texel of the layer of what sways around the boxes of what sways (boxes,
-// low then high), and those farther from the light than the cache.
-@(private = "file")
-sway_atlas_against_cache :: proc(t: ^testing.T, r: ^Renderer, boxes: [][2]Vec3) -> (changed, outside, farther: int) {
-	PAGE :: int(SHADOW_PAGE)
-	ROW :: int(SHADOW_POOL) / PAGE
-	b := &r.main.targets.shadow_raster
-	rhi.device_wait_idle(r.device)
-	table := make([]u32, abi.SHADOW_SLOT_ENTRIES * SHADOW_SLOTS)
-	atlas := make([]f32, int(SHADOW_POOL * b.rows * SHADOW_PAGE))
-	cache := make([]f32, int(SHADOW_POOL * b.rows * SHADOW_PAGE))
-	defer {delete(table);delete(atlas);delete(cache)}
-	if !testing.expect(t, rhi.texture_read(r.device, b.table, mem.slice_to_bytes(table)) && rhi.texture_read(r.device, b.atlas, mem.slice_to_bytes(atlas)) && rhi.texture_read(r.device, b.cache, mem.slice_to_bytes(cache))) {return -1, -1, -1}
-	grow := f32(u32(1) << shadow_coarser(b)) + 1
-	for level in 0 ..< SHADOW_SUN_LEVELS {
-		m := b.held[level].m
-		if m.rect.z == 0 {continue}
-		texel := (m.span.z - m.span.x) / f32(m.rect.z)
-		// The boxes in texels of the map, rows down.
-		rects := make([][4]f32, len(boxes), context.temp_allocator)
-		for box, k in boxes {
-			rects[k] = {max(f32), max(f32), -max(f32), -max(f32)}
-			for corner in 0 ..< 8 {
-				p := Vec3{box[corner & 1].x, box[(corner >> 1) & 1].y, box[corner >> 2].z} - m.origin
-				at := Vec2{(linalg.dot(p, m.right) - m.span.x) / texel, (m.span.w - linalg.dot(p, m.up)) / texel}
-				rects[k] = {min(rects[k].x, at.x - grow), min(rects[k].y, at.y - grow), max(rects[k].z, at.x + grow), max(rects[k].w, at.y + grow)}
-			}
-		}
-		n, ox, oy := u32(SHADOW_MAP_PAGES), m.rect.y & 0xFF, (m.rect.y >> 8) & 0xFF
-		for at in 0 ..< n * n {
-			e := table[u32(level) * abi.SHADOW_SLOT_ENTRIES + abi.SHADOW_FINEST_ENTRY + at]
-			if e & abi.SHADOW_PAGE_COMPOSED == 0 || e & 0xFFFF == 0 || (e >> abi.SHADOW_ENTRY_COARSER) & 0xF != 0 {continue}
-			px, py := int((at % n + n - ox % n) % n), int((at / n + n - oy % n) % n)
-			pool := int(e & 0xFFFF) - 1
-			for j in 0 ..< PAGE {
-				for i in 0 ..< PAGE {
-					k := (pool / ROW * PAGE + j) * int(SHADOW_POOL) + pool % ROW * PAGE + i
-					if atlas[k] == cache[k] {continue}
-					changed += 1
-					if atlas[k] < cache[k] {farther += 1}
-					c := Vec2{f32(px * PAGE + i) + 0.5, f32(py * PAGE + j) + 0.5}
-					near := false
-					for rect in rects {near ||= c.x >= rect.x && c.x <= rect.z && c.y >= rect.y && c.y <= rect.w}
-					if !near {outside += 1}
-				}
-			}
-		}
-	}
-	return
-}
-
-// The maps follow what sways only near the eye (SHADOW_SWAY_REACH), drawn
-// into a layer of what sways coarser than their pages, for each number of
-// levels it may be (SHADOW_SWAY_COARSER): a slab that sways over bare ground
-// near the camera and far within the reach moves its sun shadow every frame, each of
-// its pages composed again every frame, and no light shows inside its shadow
-// where it crosses pages; past the reach it casts at rest, and no page is
-// drawn or composed again while it sways. Beside it, the shadow of a still
-// post stays as it was, and every texel of the atlas is that of the cache
-// but around what sways, where it is nearer. A post that sways standing on
-// the floor shades the floor from its base as the still post does, within
-// half a texel of the layer. The camera that goes from near to past the reach
-// moves the edge of the shadow of the slab from where it sways to where it
-// rests, never farther than the sway and a texel of the layer, with neither a
-// hole nor a shadow past both.
-@(test)
-render_a_swaying_batch_follows_its_sway_only_near_the_eye :: proc(t: ^testing.T) {
-	looking :: proc(at: Vec3) -> Camera {
-		return {position = at, forward = Vec3{0, 0.2, 1.2} - at, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 200, exposure = UNIT_EXPOSURE}
-	}
-	frame :: proc(t: ^testing.T, r: ^Renderer, cube: Mesh_Handle, sway: ^Sway, camera: Camera) {
-		low, high, _ := mesh_bounds(r, cube)
-		testing.expect(t, deformable_update(r, sway.mesh, low - 0.3, high + 0.3))
-		testing.expect(t, frame_pass(r, .Geometry, sway_write, sway))
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	}
-	// The floor at some places, after a frame.
-	shade :: proc(t: ^testing.T, r: ^Renderer, camera: Camera, at: []Vec3, out: []f32) -> bool {
-		rhi.device_wait_idle(r.device)
-		pixels, w, _, ok := golden_capture(r)
-		if !testing.expect(t, ok, r.error) {return false}
-		defer delete(pixels)
-		for p, i in at {out[i] = pixel(pixels, w, project(r, camera, p))[0]}
-		return true
-	}
-	floor_at :: proc(x, z: f32) -> Vec3 {return {x, 0.001, z}}
-	// Metres a pixel of the view spans at a distance.
-	HEIGHT :: 1080
-	pixel_at :: proc(distance: f32) -> f32 {return distance * 2 * math.tan(f32(math.PI / 6)) / HEIGHT}
-	for coarser in ([?]u32{1, 2}) {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 1920, HEIGHT, settings) {return}
-		r := f.renderer
-		r.main.targets.shadow_raster.coarser = coarser
-		// Wide enough that the levels of the sun near the eye are not its
-		// coarsest, which holds every point past it too and draws what sways at
-		// rest; and a still post 1.2 m tall on it.
-		instances := []Instance_Desc{
-			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {600, 0.2, 600}), tint = {0.8, 0.8, 0.8}},
-			{object_id = 2, mesh = f.cube, transform = trs({1.6, 0.6, 0}, {0.6, 1.2, 0.6}), tint = {0.5, 0.5, 0.5}},
-		}
-		// From above and behind the slab: its shadow falls 1.2 m towards +z,
-		// those of the posts from their faces at 0.3 m to 1.26 m.
-		sun := Sun_Desc{direction = {0, 1, -0.8}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}), r.error)
-		mesh, made := deformable_create(r, f.cube)
-		if !testing.expect(t, made) {fixture_destroy(&f); return}
-		// The slab, and a post like the still one standing on the floor, which
-		// sways along x and keeps its face towards the shadow.
-		posts := []Batch_Instance{batch_instance({0, 1.5, 0}, 1, {1, 0.2, 1}), batch_instance({-1.6, 0.6, 0}, 1, {0.6, 1.2, 0.6})}
-		boxes := [][2]Vec3{{{-0.7, 1.4, -0.5}, {0.7, 1.6, 0.5}}, {{-2.02, 0, -0.3}, {-1.18, 1.2, 0.3}}}
-		batch, problem := batch_set(r, 0, 0, {mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.3}, posts)
-		if !testing.expectf(t, problem == "", "%s", problem) {mesh_remove(r, mesh); fixture_destroy(&f); return}
-		sway := Sway{mesh = mesh}
-		cases := [?]struct {
-			name: string,
-			eye:  Vec3,
-			near: bool, // within the reach: its shadow follows the sway
-		}{{"near", {0, 2.2, 3}, true}, {"far within the reach", {0, 0.2, 1.2} + linalg.normalize(Vec3{0, 2, 1.8}) * 0.7 * SHADOW_SWAY_REACH, true}, {"past the reach", {0, 0.2, 1.2} + linalg.normalize(Vec3{0, 2, 1.8}) * 1.6 * SHADOW_SWAY_REACH, false}}
-		for c in cases {
-			camera := looking(c.eye)
-			sway.x = 0.2
-			for _ in 0 ..< 12 {
-				sway.x = -sway.x
-				frame(t, r, f.cube, &sway, camera)
-			}
-			// Between where the edge of the slab is swayed one way and the other;
-			// well inside and well outside of its shadow; across the edges of
-			// the shadow of the still post; along the shadows of both posts from
-			// a pixel past their faces at 0.3 m, whose pixel the face may take, a
-			// millimetre apart.
-			at := make([dynamic]Vec3, context.temp_allocator)
-			append(&at, floor_at(0.5, 1.2), floor_at(0.1, 1.2), floor_at(0.9, 1.2))
-			for i in 0 ..< 200 {append(&at, floor_at(1.2 + f32(i) * 0.004, 0.8))}
-			face := 0.3 + pixel_at(linalg.length(c.eye - {1.6, 0, 0.3}))
-			for side in ([2]f32{1.6, -1.6}) {for i in 0 ..< 200 {append(&at, floor_at(side, face + f32(i) * 0.001))}}
-			// Inside the shadow of the slab whichever way it sways, by more than
-			// its penumbra and a texel of the layer.
-			inside := len(at)
-			for z := f32(0.85); z <= 1.55; z += 0.003 {for x := f32(-0.15); x <= 0.15; x += 0.003 {append(&at, floor_at(x, z))}}
-			places := len(at) - inside
-			before := make([]f32, len(at), context.temp_allocator)
-			for k in 0 ..< 8 {
-				sway.x = -sway.x
-				frame(t, r, f.cube, &sway, camera)
-				now := make([]f32, len(at), context.temp_allocator)
-				if !shade(t, r, camera, at[:], now) {break}
-				drawn, composed, _ := shadow_counts(r)
-				listed, refreshed, worst := sway_refreshes(t, r)
-				lit := now[2]
-				if c.near {
-					// Swayed to +x the slab covers the floor at 0.5, to -x it leaves it lit.
-					over, away := now[0] if sway.x > 0 else before[0], now[0] if sway.x < 0 else before[0]
-					if k > 0 {testing.expectf(t, over < 0.5 * away, "%d levels coarser, %s, frame %d: where the edge sways the floor is %f swayed over and %f swayed away", coarser, c.name, k, over, away)}
-					testing.expectf(t, drawn == 0 && composed > 0 && listed == refreshed && worst <= 1, "%d levels coarser, %s, frame %d: the cache drew %d pages again, the atlas composed %d, %d of %d that sway, the oldest %d frames ago", coarser, c.name, k, drawn, composed, refreshed, listed, worst)
-					seams := 0
-					for v in now[inside:] {if v >= 0.5 * lit {seams += 1}}
-					testing.expectf(t, seams == 0, "%d levels coarser, %s, frame %d: %d of %d places inside the shadow of the slab read lit", coarser, c.name, k, seams, places)
-				} else {
-					testing.expectf(t, drawn == 0 && composed == 0, "%d levels coarser, %s, frame %d: at rest past the reach it moves nothing: %d pages drawn again, %d composed", coarser, c.name, k, drawn, composed)
-					if k > 0 {testing.expectf(t, abs(now[0] - before[0]) <= 2, "%d levels coarser, %s, frame %d: the edge of its shadow went from %f to %f", coarser, c.name, k, before[0], now[0])}
-				}
-				testing.expectf(t, now[1] < 0.5 * lit, "%d levels coarser, %s, frame %d: under the slab %f, beside its shadow %f", coarser, c.name, k, now[1], lit)
-				if k > 0 {
-					moved := 0
-					for i in 3 ..< 203 {if now[i] != before[i] {moved += 1}}
-					testing.expectf(t, moved == 0, "%d levels coarser, %s, frame %d: %d places across the shadow of the still post changed", coarser, c.name, k, moved)
-				}
-				if c.name == "near" {
-					// Where each post begins to shade the floor from its face.
-					gaps: [2]f32
-					for &gap, side in gaps {
-						gap = 0.2
-						for v, i in now[203 + 200 * side:][:200] {if v < 0.5 * lit {gap = face + f32(i) * 0.001 - 0.3; break}}
-					}
-					bound := f32(u32(1) << (coarser - 1)) * 2 * pixel_at(linalg.length(c.eye - {-1.6, 0, 0.3})) + pixel_at(linalg.length(c.eye - {-1.6, 0, 0.3}))
-					if k == 7 {log.infof("%d levels coarser: the swaying post shades the floor from %.1f mm past its face, the still one from %.1f mm (half a texel of the layer and a pixel: %.1f mm)", coarser, 1000 * gaps[1], 1000 * gaps[0], 1000 * bound)}
-					testing.expectf(t, gaps[1] <= gaps[0] + bound, "%d levels coarser, frame %d: the floor is lit %f m from the base of the swaying post, %f m from that of the still one, more than %f apart", coarser, k, gaps[1], gaps[0], bound)
-					changed, outside, farther := sway_atlas_against_cache(t, r, boxes)
-					testing.expectf(t, changed > 0 && outside == 0 && farther == 0, "%d levels coarser, frame %d: of %d texels of the atlas not the cache, %d lie away from what sways and %d are farther", coarser, k, changed, outside, farther)
-				}
-				copy(before, now)
-			}
-			free_all(context.temp_allocator)
-		}
-		// From near to past the reach with the slab swayed 0.2 m to +x: the edge
-		// of its shadow there goes from 0.7 m to 0.5 m, where it rests.
-		sway.x = 0.2
-		xs: [64]Vec3
-		for &x, i in xs {x = floor_at(f32(i) * 0.025, 1.2)}
-		edges: [16]f32
-		for &edge, step in edges {
-			distance := 2.8 + (1.6 * SHADOW_SWAY_REACH - 2.8) * f32(step) / f32(len(edges) - 1)
-			eye := Vec3{0, 0.2, 1.2} + linalg.normalize(Vec3{0, 2, 1.8}) * distance
-			camera := looking(eye)
-			for _ in 0 ..< 3 {frame(t, r, f.cube, &sway, camera)}
-			values: [len(xs)]f32
-			beside: [1]f32
-			if !shade(t, r, camera, xs[:], values[:]) || !shade(t, r, camera, {floor_at(1.6, 2.2)}, beside[:]) {break}
-			edge = -1
-			for v, i in values {
-				if v > 0.5 * (values[0] + beside[0]) {edge = xs[i].x; break}
-			}
-			// Two pixels of the view there, a texel of the layer.
-			within := max(f32(u32(1) << coarser) * 2 * pixel_at(linalg.length(eye - {0.6, 0, 1.2})), 0.025)
-			testing.expectf(t, values[0] < 0.5 * beside[0], "%d levels coarser, eye %v: the floor under the slab is %f against %f beside its shadow", coarser, eye, values[0], beside[0])
-			testing.expectf(t, edge >= 0.5 - within && edge <= 0.7 + within, "%d levels coarser, eye %v: the edge of the shadow at %f m, past where it sways (0.7) or rests (0.5) by more than %f", coarser, eye, edge, within)
-		}
-		testing.expectf(t, edges[0] > 0.6 && edges[len(edges) - 1] < 0.6, "%d levels coarser: the edge goes from %f near to %f past the reach: it follows the sway near and rests far", coarser, edges[0], edges[len(edges) - 1])
-		expect_clean(t, f.device)
-		batch_remove(r, batch)
-		mesh_remove(r, mesh)
-		fixture_destroy(&f)
-	}
-}
-
-// A dense forest of masked posts that sway, seen from among them at the
-// height of an eye: the maps compose again only the pages of what sways near
-// the eye (SHADOW_SWAY_REACH), each of them every frame, into the layer of
-// what sways for each number of levels coarser it may be
-// (SHADOW_SWAY_COARSER), and the rounds of the maps draw well within the
-// bound of the renderer.
-@(test)
-render_a_swaying_forest_composes_again_only_what_is_near :: proc(t: ^testing.T) {
-	for coarser in ([?]u32{1, 2}) {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 1920, 1080, settings) {return}
-		r := f.renderer
-		b := &r.main.targets.shadow_raster
-		b.coarser = coarser
-		// Fix the budget to the default floor so external GPU load cannot shrink it below normal operation.
-		b.budget = SHADOW_FRAME_UNITS
-		masked := DEFAULT_MATERIAL
-		masked.alpha_mode = .Mask
-		testing.expect(t, materials_set(r, {masked}))
-		floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {600, 0.2, 600}), tint = {0.8, 0.8, 0.8}}
-		sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-		testing.expect(t, scene_given(r, {floor}, nil, sun, {sky = {0, 0, 0}}), r.error)
-		mesh, made := deformable_create(r, f.cube)
-		if !testing.expect(t, made) {fixture_destroy(&f); return}
-		// Posts 3 m tall every 1.5 m over 60 m, a batch for each cell of 7.5 m.
-		CELLS :: 8
-		handles: [CELLS * CELLS]Batch_Handle
-		for &h, c in handles {
-			posts: [25]Batch_Instance
-			for &post, k in posts {
-				at := Vec3{f32(c % CELLS) * 7.5 - 30 + f32(k % 5) * 1.5 + 0.4, 1.5, f32(c / CELLS) * 7.5 - 30 + f32(k / 5) * 1.5 + 0.7}
-				post = batch_instance(at, 1, {0.6, 3, 0.6})
-			}
-			problem: string
-			h, problem = batch_set(r, 0, 0, {mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.4}, posts[:])
-			testing.expectf(t, problem == "", "%s", problem)
-		}
-		camera := Camera{position = {0, 1.7, 0}, forward = {0, -0.35, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 200, exposure = UNIT_EXPOSURE}
-		rhi.timestamps_want(f.device, true)
-		sway := Sway{mesh = mesh, x = 0.2}
-		FRAMES :: 30
-		composed, refreshed, waiting, units, ms, bound: f64
-		worst_age, most_units := u32(0), u32(0)
-		each: [FRAMES]f64
-		for k in 0 ..< 2 * FRAMES {
-			sway.x = -sway.x
-			low, high, _ := mesh_bounds(r, f.cube)
-			testing.expect(t, deformable_update(r, mesh, low - 0.4, high + 0.4))
-			testing.expect(t, frame_pass(r, .Geometry, sway_write, &sway))
-			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-			if k < FRAMES {continue}
-			_, moved, _ := shadow_counts(r)
-			listed, again, worst := sway_refreshes(t, r)
-			stats := shadow_stats(t, r)
-			maps: f64
-			for timing in r.stats.timings {if strings.has_prefix(timing.name, "shadow ") && timing.name != SHADOW_PAGES_TIMING {maps += f64(timing.ms)}}
-			composed += f64(moved)
-			refreshed += f64(again)
-			waiting += f64(stats.pages_waiting)
-			units += f64(stats.units + stats.units_moving)
-			ms += maps
-			each[k - FRAMES] = maps
-			bound += f64(shadow_frame_units(r, b))
-			worst_age, most_units = max(worst_age, worst), max(most_units, stats.units_moving)
-			testing.expectf(t, listed == again && worst <= 1, "%d levels coarser, frame %d: %d of the %d pages that sway were composed again, the oldest %d frames ago", coarser, k, again, listed, worst)
-		}
-		// The texels of the layer what sways covers in the last frame.
-		rhi.device_wait_idle(f.device)
-		layer := make([]f32, int((SHADOW_POOL >> coarser) * ((b.rows * SHADOW_PAGE) >> coarser)))
-		testing.expect(t, rhi.texture_read(f.device, b.layer, mem.slice_to_bytes(layer)))
-		covered := 0
-		for v in layer {if v > 0 {covered += 1}}
-		delete(layer)
-		slice.sort(each[:])
-		log.infof("a swaying forest, its layer %d levels coarser: %.1f pages composed a frame, %.1f of them for what sways alone, %.1f waiting; %.0f units of a bound of %.0f, %d at most for what moves; %d texels of the layer covered; the rounds of the maps %.3f ms, %.3f in the middle frame; a page that sways waited %d frames at most", coarser, composed / FRAMES, refreshed / FRAMES, waiting / FRAMES, units / FRAMES, bound / FRAMES, most_units, covered, ms / FRAMES, each[FRAMES / 2], worst_age)
-		testing.expectf(t, units * 2 <= bound, "%d levels coarser: the maps drew %.0f units a frame, a bound of %.0f", coarser, units / FRAMES, bound / FRAMES)
-		expect_clean(t, f.device)
-		rhi.timestamps_want(f.device, false)
-		for h in handles {if h != 0 {batch_remove(r, h)}}
-		mesh_remove(r, mesh)
-		fixture_destroy(&f)
-	}
-}
-
-// The search of the blockers of a point reaches far where something may
-// stand far above it: its far taps read a coarser level, so a tall scene asks
-// for hardly more pages of the level its points read than a low one, where
-// the whole reach of the taps would ask for a ring of pages around them.
-@(test)
-render_a_wide_search_asks_for_coarser_pages_not_more_of_the_finest :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	settings.taa = false
-	settings.sun_radius = 1e-6
-	if !cube_fixture_init(t, &f, 128, 96, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	// A floor seen from just above, and a post 20 m tall far to the side of what is seen.
-	instances := []Instance_Desc{
-		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {80, 0.2, 80}), tint = {0.8, 0.8, 0.8}},
-		{object_id = 2, mesh = f.cube, transform = trs({30, 10, 30}, {0.2, 20, 0.2}), tint = {0.5, 0.5, 0.5}},
-	}
-	sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
-	camera := Camera{position = {10.3, 0.36, 7.7}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	// The pages of each level of the sun the points of the last frame marked.
-	marked :: proc(t: ^testing.T, r: ^Renderer) -> (counts: [SHADOW_SUN_LEVELS]int) {
-		rhi.device_wait_idle(r.device)
-		words: [SHADOW_SUN_LEVELS * abi.SHADOW_MASK_WORDS]u32
-		testing.expect(t, rhi.buffer_read_slice(r.device, r.main.targets.shadow_raster.pages, u64(abi.SHADOW_WORDS_NEEDED) * 4, words[:]))
-		for word, k in words {
-			for bit in 0 ..< u32(32) {if word & (1 << bit) != 0 {counts[k / abi.SHADOW_MASK_WORDS] += 1}}
-		}
-		return
-	}
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	low := marked(t, r)
-	own := 0
-	for count, level in low {if count > low[own] {own = level}}
-	settings.sun_radius = 0.05
-	testing.expect(t, renderer_apply_settings(r, settings))
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	tall := marked(t, r)
-	coarser := 0
-	for count in tall[own + 1:] {coarser += count}
-	before := 0
-	for count in low[own + 1:] {before += count}
-	testing.expectf(t, low[own] > 0 && tall[own] < 2 * low[own] + 3, "level %d: %d pages marked under a narrow sun, %d under a wide one", own, low[own], tall[own])
-	testing.expectf(t, coarser > before, "the wide search marked %d pages of coarser levels, the narrow one %d", coarser, before)
-	expect_clean(t, f.device)
 }
 
 // A sun low over open ground: a line on the ground away from the eye crosses
@@ -2375,9 +1095,10 @@ render_a_low_sun_shows_no_line_between_levels :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// A jump of the origin keeps no map of the shadows measured from the old one:
-// the far cascades of a wide scene, which the eye would not move out of, give
-// what maps drawn whole give.
+// A jump of the origin moves no shadow: the texels of the levels of the sun
+// lie on the world, not on the origin, and the tiles of the lights, measured
+// from the old one, are drawn again; far from the first origin too, the image
+// is that of the frames after.
 @(test)
 render_an_origin_jump_gives_what_whole_maps_give :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -2393,83 +1114,22 @@ render_an_origin_jump_gives_what_whole_maps_give :: proc(t: ^testing.T) {
 		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32(k % 3) * 300 - 300, 150, -500 - f32(k / 3) * 500}, {40, 300, 40}), tint = {0.5, 0.5, 0.5}}
 	}
 	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
+	lamp := Light_Desc{position = {0, 45, 150}, color = {1, 1, 1}, intensity = 4000 * math.PI, range = 120, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, instances[:], []Light_Desc{lamp}, sun, {sky = {0, 0, 0}}))
 	camera := Camera{position = {0, 40, 200}, forward = {0, -0.08, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 5000, exposure = UNIT_EXPOSURE}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	before := shadow_frame_read(t, r)
+	defer delete(before)
 	renderer_origin_set(r, {ORIGIN_STEP, 0, 0})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	jumped := read(t, &f)
+	jumped := shadow_frame_read(t, r)
 	defer delete(jumped)
-	r.main.targets.shadow_raster.forget = true
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	whole := read(t, &f)
-	defer delete(whole)
-	if len(jumped) != len(whole) || len(jumped) == 0 {return}
-	differ := 0
-	for v, k in jumped {if abs(int(v) - int(whole[k])) > 2 {differ += 1}}
-	testing.expectf(t, differ * 1000 <= len(jumped), "%d of %d values differ from the maps drawn whole", differ, len(jumped))
-	expect_clean(t, f.device)
-}
-
-// A turning sun draws again, in the frame it turns, the pages its levels
-// hold that the points read, whole into the atlas alone, and the cache the
-// next still frame: each frame gives what maps drawn whole give.
-@(test)
-render_a_turning_sun_gives_what_whole_maps_give :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	// Keep the default frame budget fixed so external GPU load cannot starve a 10-post correctness check.
-	r.main.targets.shadow_raster.budget = SHADOW_FRAME_UNITS
-	instances: [10]Instance_Desc
-	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {40, 0.2, 40}), tint = {0.8, 0.8, 0.8}}
-	for k in 1 ..< len(instances) {
-		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32(k % 3) * 2.3 - 2.3, 0.8, f32(k / 3) * 2.1 - 3}, {0.3, 1.6, 0.3}), tint = {0.5, 0.5, 0.5}}
-	}
-	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true}
-	environment := Environment{sky = {0, 0, 0}}
-	testing.expect(t, scene_given(r, instances[:], nil, sun, environment))
-	camera := Camera{position = {0, 5, 7}, forward = {0, -5, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	read :: proc(t: ^testing.T, f: ^Cube_Fixture) -> []u8 {
-		rhi.device_wait_idle(f.device)
-		pixels, _, _, ok := golden_capture(f.renderer)
-		testing.expect(t, ok, f.renderer.error)
-		return pixels
-	}
-	for k in 0 ..< 4 {
-		still := k == 3
-		if !still {
-			sun.direction.x = 0.4 + 0.1 * f32(k + 1)
-			scene_set_environment(r, sun, environment)
-		}
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		drawn, composed, _ := shadow_counts(r)
-		if still {
-			testing.expectf(t, drawn > 0, "the still frame after the turns draws the cache: %d pages", drawn)
-		} else {
-			testing.expectf(t, drawn == 0 && composed > 0, "turn %d draws the atlas alone: %d pages of the cache, %d of the atlas", k, drawn, composed)
-		}
-		turned := read(t, &f)
-		defer delete(turned)
-		r.main.targets.shadow_raster.forget = true
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		whole := read(t, &f)
-		defer delete(whole)
-		if len(turned) != len(whole) || len(turned) == 0 {return}
-		differ := 0
-		for v, i in turned {if abs(int(v) - int(whole[i])) > 2 {differ += 1}}
-		testing.expectf(t, differ * 1000 <= len(turned), "turn %d: %d of %d values differ from the maps drawn whole", k, differ, len(turned))
+	settled := shadow_frame_read(t, r)
+	defer delete(settled)
+	for pair in ([][2][]u8{{jumped, settled}, {jumped, before}}) {
+		differ, alike := shadow_frames_alike(pair[0], pair[1])
+		testing.expectf(t, alike, "%d of %d values of the frame of the jump differ", differ, len(jumped))
 	}
 	expect_clean(t, f.device)
 }
@@ -3008,6 +1668,21 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// What the cull tested is what it drew and what it culled: every instance
+// tested is visible, out of the view or occluded, and of the clusters the
+// levels of those visible gave, those not drawn were culled.
+expect_tested :: proc(t: ^testing.T, r: ^Renderer, loc := #caller_location) {
+	tested, visible: Visible_Kind
+	for kind in Draw_Kind {
+		k, v := r.stats.tested_kinds[kind], r.stats.visible_kinds[kind]
+		testing.expectf(t, k.clusters >= v.clusters && k.triangles >= v.triangles, "%v: tested %v, drawn %v", kind, k, v, loc = loc)
+		tested.instances += k.instances
+		visible.instances += v.instances
+	}
+	s := r.stats
+	testing.expectf(t, tested.instances == visible.instances + s.culled_instances + s.occluded_instances, "tested %d: visible %d, culled %d, occluded %d", tested.instances, visible.instances, s.culled_instances, s.occluded_instances, loc = loc)
+}
+
 @(test)
 render_culls_and_keeps_steady_frames_allocation_free :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -3026,6 +1701,10 @@ render_culls_and_keeps_steady_frames_allocation_free :: proc(t: ^testing.T) {
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expect_value(t, r.stats.culled_instances, u32(1))
 	testing.expect_value(t, r.stats.visible_instances, u32(1))
+	expect_tested(t, r)
+	c := r.stats.commands
+	testing.expectf(t, c.draws + c.indirect_records > 0 && c.dispatches > 0 && c.pipeline_binds > 0, "the frame counts what it recorded: %v", c)
+	testing.expectf(t, r.stats.transient_bytes > 0 && r.stats.transient_bytes <= r.stats.transient_ring_bytes, "the frame took %d bytes of its ring of %d", r.stats.transient_bytes, r.stats.transient_ring_bytes)
 	// The cull reports on the instance behind the camera without allocating.
 	renderer_probe_set(r, 1)
 	tracker: mem.Tracking_Allocator
@@ -3059,6 +1738,7 @@ render_two_phase_occlusion_culls_without_popping :: proc(t: ^testing.T) {
 	scene_given(r, []Instance_Desc{wall, hidden_cube}, nil, sun, {sky = {0.2, 0.2, 0.2}})
 	for _ in 0 ..< 5 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, r.stats.occluded_instances == 1 && r.stats.visible_instances == 1, "wall hides the cube: occluded %d visible %d", r.stats.occluded_instances, r.stats.visible_instances)
+	expect_tested(t, r)
 	// What the cull did with each, as the inspection of an instance reads it back.
 	probed :: proc(t: ^testing.T, f: ^Cube_Fixture, camera: Camera, instance: int) -> Instance_Inspect {
 		renderer_probe_set(f.renderer, instance)
@@ -3407,55 +2087,6 @@ render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The sun is half a degree wide. Low over the horizon, the shadow of a
-// figure blurs little along its sides and much at its end, where the head
-// is far from the ground and the penumbra falls along the shadow: what the
-// image shows there is what every point of the disc gives.
-@(test)
-render_a_low_sun_draws_out_the_end_of_a_shadow :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.gi_enabled = false
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 480, 300, settings, programs = true) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	instances := []Instance_Desc{
-		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {20, 0.2, 40}), tint = {0.6, 0.55, 0.45}},
-		{object_id = 2, mesh = f.cube, transform = trs({-0.15, 0.45, -8}, {0.14, 0.9, 0.14}), tint = {0.3, 0.3, 0.3}},
-		{object_id = 3, mesh = f.cube, transform = trs({0.15, 0.45, -8}, {0.14, 0.9, 0.14}), tint = {0.3, 0.3, 0.3}},
-		{object_id = 4, mesh = f.cube, transform = trs({0, 1.3, -8}, {0.45, 0.8, 0.25}), tint = {0.3, 0.3, 0.3}},
-	}
-	elevation := f32(12) * math.RAD_PER_DEG
-	sun := Sun_Desc{direction = {0, math.sin(elevation), -math.cos(elevation)}, color = {1, 0.85, 0.6}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}
-	scene_given(r, instances, nil, sun, {sky = {0.05, 0.05, 0.06}})
-	camera := Camera{position = {0.6, 1.7, 3}, forward = {-0.6, -1.7, -6}, up = {0, 1, 0}, fov_y = 55, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	reference, ok := reference_image(t, &f, camera, 16)
-	if !ok {return}
-	defer delete(reference)
-	renderer_camera_cut(r)
-	for _ in 0 ..< 32 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	rhi.device_wait_idle(f.device)
-	lit, w, h, ok2 := golden_capture(r)
-	testing.expect(t, ok2, r.error)
-	if !ok2 {return}
-	defer delete(lit)
-	// Around the end of the shadow of the head.
-	tip := project(r, camera, {0, 0, -8 + 1.7 / math.tan(elevation)})
-	squares: f64
-	count := 0
-	for y in max(tip.y - 16, 0) ..< min(tip.y + 16, h) {for x in max(tip.x - 24, 0) ..< min(tip.x + 24, w) {
-		a, b := pixel(lit, w, {x, y}), pixel(reference, w, {x, y})
-		for c in 0 ..< 3 {squares += f64((a[c] - b[c]) * (a[c] - b[c]))}
-		count += 3
-	}}
-	rms := math.sqrt(squares / f64(max(count, 1)))
-	// The blocks of shadows trace fixed points of the disc, the same each frame:
-	// the penumbra is a little coarser than the reference, and still.
-	testing.expectf(t, rms < 13, "the end of the shadow is %v of 255 from what the disc of the sun gives", rms)
-	expect_clean(t, f.device)
-}
-
 // Where a point covers more of the ground than the penumbra at it, the sun
 // tells the share of the point that is lit. A scene that reaches high
 // towards the sun widens the search for blockers far past a narrow shadow:
@@ -3684,10 +2315,9 @@ render_a_light_with_no_place_takes_no_shadow_map :: proc(t: ^testing.T) {
 	scene_given(r, []Instance_Desc{floor}, []Light_Desc{lamp, lost}, {}, {})
 	camera := Camera{position = {0, 6, 0.01}, forward = {0, -6, -0.01}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	b := &r.targets.shadow_raster
-	rastered := 0
-	for light in b.raster {if light != 0 {rastered += 1}}
-	testing.expectf(t, rastered == 1 && b.raster[0] == 1, "only the placed light takes maps: %v", b.raster)
+	held := 0
+	for l in r.targets.shadow_atlas.lights {if l.light != 0 {held += 1}}
+	testing.expectf(t, held == 1 && r.targets.shadow_atlas.lights[0].light == 1, "only the placed light takes tiles: %d lights hold some", held)
 	expect_clean(t, f.device)
 }
 
@@ -3731,7 +2361,8 @@ render_a_light_without_shadows_lights_through_what_holds_it :: proc(t: ^testing.
 				light[i][k] = pixel(pixels, w, project(r, c.camera, c.at))[0]
 				delete(pixels)
 			}
-			for h in r.targets.shadow_raster.held {if h.m.rect.z != 0 {maps[i] += 1}}
+			for l in r.targets.shadow_atlas.lights {if l.light != 0 {maps[i] += 1}}
+			maps[i] += int(r.targets.shadow_atlas.levels)
 		}
 		testing.expectf(t, light[0][0] < 4 && light[1][0] > 30, "sun %v: the direct light there, with shadows and without: %v", c.sun, light)
 		// The sun lights the floor around both ways: what it bounces is near alike.
@@ -3891,7 +2522,7 @@ views_of_one_size_share_the_targets_of_a_frame :: proc(t:^testing.T) {
     testing.expect(t,window.taa[0]!=0 && window.depth!=0,"a window without views draws its scene")
     views:=[2]Frame_View{{camera=cameras[0],rect={0,0,64,64}},{camera=cameras[1],rect={64,0,64,64}}}
     for _ in 0..<4 {testing.expect(t,renderer_frame(r,{views=views[:]}),r.error)}
-    testing.expect(t,window.ldr!=0 && window.taa[0]==0 && window.hiz[0]==0 && window.depth==0 && window.shadow_raster.cache==0,"the window its views cover holds only what shows them")
+    testing.expect(t,window.ldr!=0 && window.taa[0]==0 && window.hiz[0]==0 && window.depth==0 && window.shadow_atlas.depth==0,"the window its views cover holds only what shows them")
     pixels,w,_,ok:=renderer_capture(r)
     testing.expect(t,ok)
     if ok {
@@ -5390,8 +4021,12 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	defer {free(centre); free(centre_next); free(far); free(jumped)}
 	testing.expect_value(t, at_centre, Vec3{})
 	testing.expect_value(t, at_far, Vec3{15360, 0, -12288})
+	// The texels of the maps of the sun lie on the world: a scene elsewhere meets
+	// them at another phase, and a pixel at the border of a shadow differs by a
+	// tap of its filter (BORDER), no more.
+	BORDER :: 0.12
 	mean, most := difference(centre, far)
-	testing.expectf(t, mean < 0.002 && most < 0.05, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
+	testing.expectf(t, mean < 0.002 && most < BORDER, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
 	still, still_most := difference(centre, centre_next)
 	mean, most = difference(far, jumped)
 	testing.expectf(t, mean <= still * 1.5 + 1e-4 && most <= still_most * 1.5 + 1e-3, "the frame after a jump goes on from the one before as any other: mean %v, most %v; without a jump %v, %v", mean, most, still, still_most)
@@ -5401,7 +4036,7 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	defer {free(away); free(away_next)}
 	testing.expect_value(t, at_away, Vec3{})
 	mean, most = difference(centre, away)
-	testing.expectf(t, mean < 0.002 && most < 0.05, "a view 15 km from the origin is the one at it: mean %v, most %v", mean, most)
+	testing.expectf(t, mean < 0.002 && most < BORDER, "a view 15 km from the origin is the one at it: mean %v, most %v", mean, most)
 }
 
 // A highlight narrower than a pixel, jittered over the frames: the resolve

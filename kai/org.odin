@@ -19,9 +19,14 @@ import "mirai:store"
 // A repository's shared bookmarks are a Repo_Refs record any writer signs
 // with the next seq; a peer takes a record only when its signer writes the
 // org now and its seq is newer than the one held (then the lower address).
+// Each writer's newest commit of a repository is a Repo_Refs record of its
+// own, one bookmark named COMMIT_BOOKMARK, that only its device signs: the
+// org's machines see and take it, and the shared bookmarks stay as they are.
 
 ORG_NAMESPACE :: "kai-org"    // name: an org's hex; names its newest record
 REPO_PREFIX :: "kai-repo-"    // + an org's hex; name: a repository's hex; names its Repo_Refs
+COMMIT_PREFIX :: "kai-commit-" // + an org's hex; name: a repository's hex then a device key's; names that device's newest commit
+COMMIT_BOOKMARK :: "commit"   // the one bookmark of a device's commit record
 GRANT_PREFIX :: "kai-grant-"  // + an org's hex; name: first 16 bytes of secret_hash hex
 ADMIT_PREFIX :: "kai-admit-"  // + an org's hex; name: secret_hash hex
 NAME_MAX :: 64                // bytes of the name of an org, a repository, a person or a device
@@ -492,24 +497,32 @@ repo_refs_head :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,allocator:=context
 // Signs the shared bookmarks of a repository of org as the next record after
 // the one held, which a writer of the org publishes.
 repo_refs_publish :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,bookmarks:[]Bookmark_Ref,time:i64) -> (address:store.Hash,error:Error) {
+    address=repo_refs_sign(s,org,repo,identity,bookmarks,time) or_return
+    ns:[len(REPO_PREFIX)+32]u8
+    name:[32]u8
+    if e:=store.ref_set(s,repo_namespace(org.id,&ns),repo_ref_name(repo,&name),address);e!=.None {return {},store_error(e)}
+    return address,.None
+}
+
+// The record repo_refs_publish signs, put in the store and named by no ref:
+// what a publish sends the org's nodes before main moves here.
+repo_refs_sign :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,bookmarks:[]Bookmark_Ref,time:i64) -> (address:store.Hash,error:Error) {
+    held,held_address,e:=repo_refs_head(s,org.id,repo,context.temp_allocator)
+    if e!=.None && e!=.Missing {return {},e}
+    return refs_sign(s,org,repo,identity,bookmarks,time,held.seq,held_address)
+}
+
+@(private)
+refs_sign :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,bookmarks:[]Bookmark_Ref,time:i64,held_seq:u64,held:store.Hash) -> (address:store.Hash,error:Error) {
     if role,ok:=org_role(org,identity.key);!ok || role<.Writer {return {},.Unauthorized}
     if org_repo(org,repo)<0 {return {},.Missing}
-    r:=Repo_Refs{org=org.id,repo=repo,seq=1,signer=identity.key,time=time}
-    if old,old_address,e:=repo_refs_head(s,org.id,repo,context.temp_allocator);e==.None {
-        r.seq,r.prev=old.seq+1,old_address
-    } else if e!=.Missing {
-        return {},e
-    }
+    r:=Repo_Refs{org=org.id,repo=repo,seq=held_seq+1,prev=held,signer=identity.key,time=time}
     sorted,clone_error:=slice.clone(bookmarks,context.temp_allocator)
     if clone_error!=nil {return {},.Out_Of_Memory}
     slice.sort_by(sorted,proc(a,b:Bookmark_Ref) -> bool {return a.name<b.name})
     r.bookmarks=sorted
     bytes:=repo_refs_encode(&r,identity,context.temp_allocator) or_return
-    address=object_put(s,.Repo_Refs,bytes) or_return
-    ns:[len(REPO_PREFIX)+32]u8
-    name:[32]u8
-    if e:=store.ref_set(s,repo_namespace(org.id,&ns),repo_ref_name(repo,&name),address);e!=.None {return {},store_error(e)}
-    return address,.None
+    return object_put(s,.Repo_Refs,bytes)
 }
 
 // Takes the record a peer named at address, already in the store: signed by
@@ -518,16 +531,110 @@ repo_refs_accept :: proc(s:^store.Store,org:^Org,address:store.Hash) -> (changed
     r:=repo_refs_get(s,address,context.temp_allocator) or_return
     if r.org!=org.id || org_repo(org,r.repo)<0 {return false,.Invalid_Argument}
     if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return false,.Unauthorized}
+    held,held_address,e:=repo_refs_head(s,org.id,r.repo,context.temp_allocator)
+    if e!=.None && e!=.Missing {return false,e}
+    if e==.None && !refs_newer(&r,address,&held,held_address) {return false,.None}
     ns:[len(REPO_PREFIX)+32]u8
     name:[32]u8
-    namespace:=repo_namespace(org.id,&ns)
-    if held,held_address,e:=repo_refs_head(s,org.id,r.repo,context.temp_allocator);e==.None {
-        if held_address==address || r.seq<held.seq || r.seq==held.seq && !hash_less(address,held_address) {return false,.None}
-    } else if e!=.Missing {
-        return false,e
-    }
-    if e:=store.ref_set(s,namespace,repo_ref_name(r.repo,&name),address);e!=.None {return false,store_error(e)}
+    if e:=store.ref_set(s,repo_namespace(org.id,&ns),repo_ref_name(r.repo,&name),address);e!=.None {return false,store_error(e)}
     return true,.None
+}
+
+// Whether the record r at address follows the one held: a higher seq, or the
+// same one at a lower address, so two signed apart settle alike everywhere.
+refs_newer :: proc(r:^Repo_Refs,address:store.Hash,held:^Repo_Refs,held_address:store.Hash) -> bool {
+    return held_address!=address && (r.seq>held.seq || r.seq==held.seq && hash_less(address,held_address))
+}
+
+// --- Commits shared ---
+
+commit_namespace :: proc(org:Org_Id,buffer:^[len(COMMIT_PREFIX)+32]u8) -> string {
+    copy(buffer[:],COMMIT_PREFIX)
+    o:=org
+    hex_text(o[:],buffer[len(COMMIT_PREFIX):])
+    return string(buffer[:])
+}
+
+commit_ref_name :: proc(repo:Repo_Id,key:Key,buffer:^[96]u8) -> string {
+    r,k:=repo,key
+    hex_text(r[:],buffer[:32])
+    hex_text(k[:],buffer[32:])
+    return string(buffer[:])
+}
+
+// What a commit record is told by: its repository, then the first half of
+// the device key that signs it.
+commit_tell_id :: proc(repo:Repo_Id,key:Key) -> (id:store.Hash) {
+    r,k:=repo,key
+    copy(id[:16],r[:])
+    copy(id[16:],k[:16])
+    return
+}
+
+// The newest commit the device key shared of a repository of org; Missing
+// when none.
+commit_head :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,key:Key,allocator:=context.allocator) -> (r:Repo_Refs,address:store.Hash,error:Error) {
+    ns:[len(COMMIT_PREFIX)+32]u8
+    name:[96]u8
+    a,e:=store.ref_get(s,commit_namespace(org,&ns),commit_ref_name(repo,key,&name))
+    if e!=.None {return {},{},store_error(e)}
+    r,error=repo_refs_get(s,a,allocator)
+    return r,a,error
+}
+
+// Signs target as this device's newest commit of a repository of org, which
+// a writer of the org shares; the shared bookmarks do not move.
+commit_share :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,target:Revision,time:i64) -> (address:store.Hash,error:Error) {
+    held,held_address,e:=commit_head(s,org.id,repo,identity.key,context.temp_allocator)
+    if e!=.None && e!=.Missing {return {},e}
+    if e==.None && held.bookmarks[0].target==target {return held_address,.None}
+    bookmark:=[1]Bookmark_Ref{{COMMIT_BOOKMARK,target}}
+    address=refs_sign(s,org,repo,identity,bookmark[:],time,held.seq,held_address) or_return
+    ns:[len(COMMIT_PREFIX)+32]u8
+    name:[96]u8
+    if e:=store.ref_set(s,commit_namespace(org.id,&ns),commit_ref_name(repo,identity.key,&name),address);e!=.None {return {},store_error(e)}
+    return address,.None
+}
+
+// Takes the commit record a peer told by id at address, already in the
+// store: one bookmark, of a repository of org, signed by a writer of org now
+// whose key id names, and newer than the one held of that device.
+commit_accept :: proc(s:^store.Store,org:^Org,id,address:store.Hash) -> (changed:bool,error:Error) {
+    r:=repo_refs_get(s,address,context.temp_allocator) or_return
+    if r.org!=org.id || org_repo(org,r.repo)<0 || len(r.bookmarks)!=1 || r.bookmarks[0].name!=COMMIT_BOOKMARK || commit_tell_id(r.repo,r.signer)!=id {return false,.Invalid_Argument}
+    if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return false,.Unauthorized}
+    held,held_address,e:=commit_head(s,org.id,r.repo,r.signer,context.temp_allocator)
+    if e!=.None && e!=.Missing {return false,e}
+    if e==.None && !refs_newer(&r,address,&held,held_address) {return false,.None}
+    ns:[len(COMMIT_PREFIX)+32]u8
+    name:[96]u8
+    if e:=store.ref_set(s,commit_namespace(org.id,&ns),commit_ref_name(r.repo,r.signer,&name),address);e!=.None {return false,store_error(e)}
+    return true,.None
+}
+
+// The newest commit a device shared of a repository.
+Commit_Head :: struct {
+    key:Key,            // the device that committed it
+    target:Revision,
+    time:i64,           // ns, when it shared it
+    address:store.Hash, // of its record
+}
+
+// The newest commit each device shared of a repository of org, into out.
+commits_list :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,out:^[dynamic]Commit_Head) -> Error {
+    ns:[len(COMMIT_PREFIX)+32]u8
+    refs,e:=store.ref_list(s,commit_namespace(org,&ns),context.temp_allocator)
+    if e!=.None {return store_error(e)}
+    prefix:[32]u8
+    id:=repo
+    hex_text(id[:],prefix[:])
+    for ref in refs {
+        if len(ref.name)!=96 || ref.name[:32]!=string(prefix[:]) {continue}
+        r,re:=repo_refs_get(s,ref.hash,context.temp_allocator)
+        if re!=.None || len(r.bookmarks)!=1 {continue}
+        if _,ae:=append(out,Commit_Head{r.signer,r.bookmarks[0].target,r.time,ref.hash});ae!=nil {return .Out_Of_Memory}
+    }
+    return .None
 }
 
 // --- Offline 1-use invites and verified admissions ---

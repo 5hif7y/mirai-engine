@@ -70,9 +70,10 @@ kind_info :: proc(kind:Fourcc) -> (info:Kind_Info,found:bool) {
 //     older or newer, fails with Version and version_message says how to make
 //     it again.
 //   - A change of what a kind stores (a table, a column, a field of a row,
-//     what a value means) raises its version, and every file of the kind is
-//     made again. A row that does not store a field of its kind fails with
-//     Version too (asset_row with whole).
+//     what a value means) raises its version and adds the step that reads
+//     the version before (cook/upgrade), which opening a project runs over
+//     its files; what an import derives is made again. A row that does not
+//     store a field of its kind fails with Version too (asset_row with whole).
 //   - Rows are read by the schema the file carries, by the names of their
 //     fields: a game changes its types (a component, a record) while its
 //     files stay.

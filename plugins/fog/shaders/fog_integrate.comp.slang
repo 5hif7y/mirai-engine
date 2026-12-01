@@ -60,6 +60,7 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
         if (fog_carve(v, FOG_CARVE_DRY) || !(v.medium.a > 0.0)) continue;
         float start, end;
         fog_volume_segment(v, a, b, start, end);
+        fog_start_segment(v, a, b, start);
         if (!(end > start)) continue;
         float stopped = fog_optical_depth(v, lerp(a.y, b.y, start), lerp(a.y, b.y, end), (end - start) * length);
         float3 light = sun * media_phase(cosine, v.params.y);

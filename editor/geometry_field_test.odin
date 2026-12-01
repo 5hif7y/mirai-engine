@@ -18,8 +18,8 @@ geometry_selector_works_without_selection_and_preserves_materials :: proc(t:^tes
     selection:history.Selection
     session:=Session{app=&app,gui=&g,inspector=&ins,selection=&selection}
     field:=ui.Id(123)
-    mesh:=erender.Mesh_Renderer{shape=.Cube,materials={0=1,1=2}}
-    materials:=mesh.materials
+    mesh:=erender.Mesh_Renderer{shape=.Cube,material={1,2}}
+    material:=mesh.material
     other:=erender.Mesh_Renderer{shape=.Cylinder}
     list_open(&session,{key=123,table=-1,geometry=true,field=field},{20,20,260,40})
     for _ in 0..<3 {
@@ -44,7 +44,7 @@ geometry_selector_works_without_selection_and_preserves_materials :: proc(t:^tes
     testing.expect(t,geometry_field(&session,field,&mesh))
     ui.frame_end(&ctx)
     testing.expect_value(t,mesh.shape,erender.Shape.Sphere)
-    testing.expect_value(t,mesh.materials,materials)
+    testing.expect_value(t,mesh.material,material)
     testing.expect_value(t,other.shape,erender.Shape.Cylinder)
     testing.expect_value(t,ins.geometry_choice.field,ui.Id(0))
     testing.expect_value(t,len(selection.entities),0)

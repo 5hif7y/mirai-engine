@@ -28,10 +28,8 @@ Api_Profile_Cost_Row :: struct {
     raster_triangles:int `mirai:"label=Of them the raster drew: those that may cover a pixel"`,
     pixels:int `mirai:"label=Opaque pixels its material shades"`,
     translucent_fragments:int `mirai:"label=Fragments behind the glass layers, once per pair"`,
-    shadow_clusters:int `mirai:"label=The maps of the shadows drew, once for each page they cover"`,
+    shadow_clusters:int `mirai:"label=The maps of the shadows drew, once for each map"`,
     shadow_triangles:int `mirai:"label=The raster of the maps drew of them"`,
-    shadow_units:int `mirai:"label=Of raster work they took in the maps"`,
-    shadow_over:int `mirai:"label=Clusters left over the bound of the frame of the maps: their pages wait"`,
 }
 Api_Profile_Cost :: struct {
     frame:u64 `mirai:"label=Of the renderer, that drew what it counts"`,
@@ -70,7 +68,6 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
             triangles=int(row.triangles),raster_triangles=int(row.raster_triangles),
             pixels=int(row.pixels),translucent_fragments=int(row.translucent_fragments),
             shadow_clusters=int(row.shadow_clusters),shadow_triangles=int(row.shadow_triangles),
-            shadow_units=int(row.shadow_units),shadow_over=int(row.shadow_over),
         }
     }
     mesh_names,material_names:=profile_cost_names(a,w,len(cost.meshes),len(cost.materials))
@@ -83,7 +80,6 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
         total.raster_triangles+=row.raster_triangles;total.pixels+=row.pixels
         total.translucent_fragments+=row.translucent_fragments
         total.shadow_clusters+=row.shadow_clusters;total.shadow_triangles+=row.shadow_triangles
-        total.shadow_units+=row.shadow_units;total.shadow_over+=row.shadow_over
     }
     materials:=make([dynamic]Named,context.temp_allocator)
     for row,index in cost.materials {
@@ -107,8 +103,7 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
     out.materials=make([]Api_Profile_Cost_Row,min(top,len(materials)))
     for &row,i in out.materials {row=row_of(materials[i].row,materials[i].name)}
     notes:=make([dynamic]string)
-    append(&notes,"One frame of the viewport, as it was drawn: a still view keeps the pages of the maps it drew before, so shadow_* count only what that frame drew again")
-    if total.shadow_over>0 {append(&notes,fmt.aprintf("%d clusters were left over the bound of the maps: their pages wait for the next frames",total.shadow_over))}
+    append(&notes,"One frame of the viewport, as it was drawn: the levels of the sun are drawn every frame and the tiles of the lights only when their casters change, so shadow_* count the levels and the tiles that frame drew again")
     out.notes=notes[:]
     return
 }

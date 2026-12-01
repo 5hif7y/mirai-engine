@@ -1,0 +1,307 @@
+package upgrade
+
+import "core:fmt"
+import "core:math/rand"
+import "core:mem"
+import "core:os"
+import "core:testing"
+import "mirai:asset"
+import "mirai:std/base"
+import "mirai:std/serial"
+
+@(private="file") Shape :: enum u8 {None,Cube,Sphere,Cylinder,Cone,Capsule,Plane,Prism,Pyramid}
+// Mesh_Renderer as a scene of version 5 stored it, and as one of version 6 does.
+@(private="file") Renderer_5 :: struct {mesh:base.Asset_Id,shape:Shape,materials:[8]base.Asset_Id,shadows:bool}
+@(private="file") Renderer_6 :: struct {mesh,material:base.Asset_Id,shape:Shape,shadows:bool}
+@(private="file") Slots_6 :: struct {materials:[asset.MESH_MAX_SLOTS]base.Asset_Id}
+
+@(private="file") A :: base.Asset_Id{0xa,1}
+@(private="file") B :: base.Asset_Id{0xb,1}
+@(private="file") MESH_1 :: base.Asset_Id{0x101,1}       // one slot
+@(private="file") MESH_2 :: base.Asset_Id{0x102,1}       // two
+@(private="file") MESH_3 :: base.Asset_Id{0x103,1}       // three
+@(private="file") MESH_0 :: base.Asset_Id{0x100,1}       // none
+@(private="file") MESH_UNKNOWN :: base.Asset_Id{0x1ff,1} // no asset of the project
+
+@(private="file")
+Case :: struct {
+    name:string,
+    mesh:base.Asset_Id,
+    materials:[4]base.Asset_Id,
+    material:base.Asset_Id, // what its renderer holds after the upgrade
+    slots:bool,             // whether it takes a Material_Slots with its materials where they were
+}
+
+@(private="file")
+CASES :: [?]Case{
+    {"shape without material",{},{},{},false},
+    {"shape",{},{A,{},{},{}},A,false},
+    {"mesh as it came",MESH_2,{},{},false},
+    {"mesh of one slot",MESH_1,{A,{},{},{}},A,false},
+    {"mesh without slots",MESH_0,{A,{},{},{}},A,false},
+    {"mesh of two slots, one material",MESH_2,{A,A,{},{}},A,false},
+    {"mesh of two slots, two materials",MESH_2,{A,B,{},{}},{},true},
+    {"mesh of two slots, the first given",MESH_2,{A,{},{},{}},{},true},
+    {"mesh of two slots, the second given",MESH_2,{{},B,{},{}},{},true},
+    {"mesh of three slots, two given",MESH_3,{A,A,{},{}},{},true},
+    {"mesh that is not found",MESH_UNKNOWN,{A,{},{},{}},{},true},
+}
+
+// A mesh of the project with `slots` slots: what the step reads of it.
+@(private="file")
+mesh_write :: proc(t:^testing.T,types:^asset.Types,folder:string,id:base.Asset_Id,slots:int) -> bool {
+    Slot :: struct {material:base.Asset_Id}
+    doc:asset.Document;asset.document_init(&doc,asset.KIND_MESH,id);defer asset.document_destroy(&doc)
+    doc.kind_version=asset.MESH_VERSION
+    rows:[3]Slot
+    _,put:=asset.document_put(&doc,types,"slots",rows[:slots])
+    return testing.expect(t,put==.None && asset.document_save(&doc,fmt.tprintf("%s/%x.mesh",folder,id[0]))==.None)
+}
+
+// A scene of version 5 with an entity for each case, its Id the row of its case plus one.
+@(private="file")
+scene_5_bytes :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id,prefab:=false,allocator:=context.allocator) -> []u8 {
+    s:asset.Scene;asset.scene_init(&s,types,id);defer asset.scene_destroy(&s)
+    s.doc.kind_version=5
+    if prefab {s.doc.flags+={.Prefab}}
+    cases:=CASES
+    for &c,i in cases {
+        entity:=base.Entity_Id(i+1)
+        asset.scene_entity_add(&s,entity,i==0?0:1,c.name)
+        old:=Renderer_5{mesh=c.mesh,shape=c.mesh=={}?.Sphere:.None,shadows=i%2==0}
+        copy(old.materials[:],c.materials[:])
+        testing.expect_value(t,asset.scene_set(&s,entity,"Mesh_Renderer",&old),asset.Error.None)
+    }
+    asset.scene_component_turn(&s,2,base.name_hash("Mesh_Renderer"),true)
+    data,error:=asset.scene_bytes(&s,allocator)
+    testing.expect_value(t,error,asset.Error.None)
+    return data
+}
+
+@(private="file")
+project_folder :: proc(t:^testing.T,types:^asset.Types,name:string) -> (folder:string,ok:bool) {
+    folder=base.test_folder(t,name)
+    ok=mesh_write(t,types,folder,MESH_0,0) && mesh_write(t,types,folder,MESH_1,1) && mesh_write(t,types,folder,MESH_2,2) && mesh_write(t,types,folder,MESH_3,3)
+    return
+}
+
+// The steps of a kind follow one another and end at the version the build reads.
+@(test)
+the_steps_of_a_kind_reach_the_version_the_build_reads :: proc(t:^testing.T) {
+    for info in asset.KINDS {
+        first,last,known:=versions(steps(),info.kind)
+        if !known {continue}
+        testing.expectf(t,last==info.version,"the steps of a %s end at version %d and the build reads %d",info.name,last,info.version)
+        for version in first..<last {
+            count:=0
+            for step in steps() {
+                if step.kind==info.kind && step.from==version {count+=1}
+            }
+            testing.expectf(t,count==1,"%d steps read a %s of version %d",count,info.name,version)
+        }
+    }
+    for step in steps() {
+        _,engine:=asset.kind_info(step.kind)
+        testing.expect(t,engine && step.run!=nil,"a step of no kind of the engine, or without its function")
+    }
+}
+
+// Opening a project writes its scenes of version 5 as the build reads them:
+// each renderer with its material or, where its slots differ from its mesh's,
+// the Material_Slots that holds them; nothing else of the scene changes, and
+// a second pass finds nothing to do.
+@(test)
+a_scene_of_version_5_is_written_with_its_material_and_its_slots :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    folder,made:=project_folder(t,&types,"upgrade")
+    if !made {return}
+    scene_id:=base.Asset_Id{0x5ce,1}
+    path:=fmt.tprintf("%s/level.scene",folder)
+    old:=scene_5_bytes(t,&types,scene_id,prefab=true);defer delete(old)
+    if !testing.expect(t,os.write_entire_file(path,old)==nil) {return}
+    // A file no step reaches is named and stays as it was.
+    older:=fmt.tprintf("%s/older.scene",folder)
+    ancient:=scene_5_bytes(t,&types,{0x5cf,1});defer delete(ancient)
+    ancient[10]=3
+    if !testing.expect(t,os.write_entire_file(older,ancient)==nil) {return}
+
+    // An import wrote the scene and nobody changed it since; another it wrote was changed.
+    edited_id:=base.Asset_Id{0x5cb,1}
+    edited_path:=fmt.tprintf("%s/edited.scene",folder)
+    edited:=scene_5_bytes(t,&types,edited_id);defer delete(edited)
+    if !testing.expect(t,os.write_entire_file(edited_path,edited)==nil) {return}
+    list:asset.Packages
+    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
+    entry:=asset.Project_Package{id={0xac,1},written=make([dynamic]asset.Package_Written,context.temp_allocator)}
+    append(&entry.written,asset.Package_Written{scene_id,asset.written_hash(old)},asset.Package_Written{edited_id,0xed17ed})
+    append(&list.packages,entry)
+    pins:=[1]Pins{{list=&list}}
+
+    r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
+    if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
+    report:=registry(&r,steps(),pins[:]);defer report_destroy(&report)
+    testing.expect_value(t,report_text(&report,context.temp_allocator),"scene: 2 upgraded to version 6")
+    // The pin of the first follows what the upgrade wrote, so its import still writes over it;
+    // the other stays changed for its import.
+    upgraded,_:=os.read_entire_file(path,context.temp_allocator)
+    testing.expect(t,pins[0].changed && list.packages[0].written[0].hash==asset.written_hash(upgraded) && list.packages[0].written[0].hash!=asset.written_hash(old),"the pin does not follow the upgraded file")
+    testing.expect_value(t,list.packages[0].written[1].hash,u64(0xed17ed))
+    if testing.expect_value(t,len(report.failures),1) {
+        testing.expect(t,report.failures[0]==fmt.tprintf("%s is a scene of version 3, older than this build reads (version 6); it was not imported: make it again",older),report.failures[0])
+    }
+    if at,listed:=r.by_path["level.scene"];testing.expect(t,listed) {testing.expect_value(t,r.files[at].kind_version,asset.SCENE_VERSION)}
+    kept,_:=os.read_entire_file(older,context.temp_allocator)
+    testing.expect(t,string(kept)==string(ancient),"a file that was not upgraded was written")
+
+    s:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&s,&types,path),asset.Error.None) {return}
+    defer asset.scene_destroy(&s)
+    testing.expect(t,.Prefab in s.doc.flags && s.doc.id==scene_id && asset.scene_entity_count(&s)==len(CASES))
+    testing.expect(t,asset.scene_component_off(&s,2,base.name_hash("Mesh_Renderer")),"a component turned off is on")
+    cases:=CASES
+    for &c,i in cases {
+        entity:=base.Entity_Id(i+1)
+        record:=asset.scene_entity(&s,i)
+        shown,has:=asset.scene_get(&s,entity,"Mesh_Renderer",Renderer_6)
+        wanted:=Renderer_6{mesh=c.mesh,material=c.material,shape=c.mesh=={}?.Sphere:.None,shadows=i%2==0}
+        testing.expectf(t,has && shown==wanted && record.name==c.name && record.parent==(i==0?0:1),"%s: %v",c.name,shown)
+        slots,slotted:=asset.scene_get(&s,entity,"Material_Slots",Slots_6)
+        given:Slots_6
+        if c.slots {copy(given.materials[:],c.materials[:])}
+        testing.expectf(t,slotted==c.slots && slots==given,"%s: its slots %v, %v",c.name,slotted,slots.materials[:4])
+    }
+    // The file stores no field of the layout it had.
+    table,_:=asset.scene_component(&s,"Mesh_Renderer")
+    testing.expect(t,serial.schema_field(&s.doc.schema,s.doc.tables[table].columns[1].type,base.name_hash("materials"))==nil)
+
+    written,_:=os.read_entire_file(path,context.temp_allocator)
+    again:=registry(&r,steps());defer report_destroy(&again)
+    after,_:=os.read_entire_file(path,context.temp_allocator)
+    testing.expect(t,len(again.upgraded)==0 && len(again.failures)==1 && string(written)==string(after),"a second pass wrote a file")
+}
+
+// A file on its own knows no mesh: every material a mesh was given stays in its slot.
+@(test)
+a_scene_outside_a_project_keeps_the_materials_of_a_mesh_in_their_slots :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    old:=scene_5_bytes(t,&types,{0x5ce,1});defer delete(old)
+    c:=Context{types=&types}
+    out,changed,error:=bytes(old,&c,steps());defer delete(out)
+    if !testing.expect(t,changed && error==.None) {return}
+    s:asset.Scene
+    if !testing.expect_value(t,asset.scene_read(&s,&types,out),asset.Error.None) {return}
+    defer asset.scene_destroy(&s)
+    for k,i in CASES {
+        shown,_:=asset.scene_get(&s,base.Entity_Id(i+1),"Mesh_Renderer",Renderer_6)
+        _,slotted:=asset.scene_get(&s,base.Entity_Id(i+1),"Material_Slots",Slots_6)
+        given:=k.materials!={}
+        testing.expectf(t,slotted==(given && k.mesh!={}) && shown.material==(k.mesh=={}?k.materials[0]:base.Asset_Id{}),"%s",k.name)
+    }
+    // A renderer stored before it had its shadows casts them, as it read then.
+    Renderer_Before :: struct {mesh:base.Asset_Id,materials:[8]base.Asset_Id}
+    before:asset.Scene;asset.scene_init(&before,&types,{0x5cc,1});defer asset.scene_destroy(&before)
+    before.doc.kind_version=5
+    asset.scene_entity_add(&before,1,0,"before")
+    asset.scene_set(&before,1,"Mesh_Renderer",&Renderer_Before{materials={0=A}})
+    earlier,_:=asset.scene_bytes(&before);defer delete(earlier)
+    later,_,later_error:=bytes(earlier,&c,steps());defer delete(later)
+    read:asset.Scene
+    if testing.expect(t,later_error==.None && asset.scene_read(&read,&types,later)==.None) {
+        shown,_:=asset.scene_get(&read,1,"Mesh_Renderer",Renderer_6)
+        testing.expect_value(t,shown,Renderer_6{material=A,shape=.Cube,shadows=true})
+        asset.scene_destroy(&read)
+    }
+    // What the build reads already, what is newer and what is of no kind with steps is not touched.
+    _,current,current_error:=bytes(out,&c,steps())
+    testing.expect(t,!current && current_error==.None)
+    newer:=make([]u8,len(out),context.temp_allocator)
+    copy(newer,out)
+    newer[10]=u8(asset.SCENE_VERSION+1)
+    _,_,newer_error:=bytes(newer,&c,steps())
+    testing.expect_value(t,newer_error,asset.Error.Version)
+    newer[4],newer[5],newer[6],newer[7]='M','A','T',' '
+    _,other,other_error:=bytes(newer,&c,steps())
+    testing.expect(t,!other && other_error==.None)
+}
+
+// What an instance fixed of the slots of a renderer over its prefab is what
+// it fixes after the upgrade: the slot of a Material_Slots of its own, or the
+// material of its renderer.
+@(test)
+an_instance_keeps_the_materials_it_fixed_over_its_prefab :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    renderer,slots:=base.name_hash("Mesh_Renderer"),base.name_hash("Material_Slots")
+    s:asset.Scene;asset.scene_init(&s,&types,{0x1e,1});defer asset.scene_destroy(&s)
+    s.doc.kind_version=5
+    // Members 1 (the root, a shape), 2 (a mesh with a slot fixed) and 3 (a mesh with nothing fixed).
+    for entity in base.Entity_Id(1)..=3 {
+        asset.scene_entity_add(&s,entity,entity==1?0:1,"member")
+        asset.scene_member_set(&s,entity,1,entity+10)
+    }
+    asset.scene_instance_set(&s,1,{prefab={0x9,1},stamp=7})
+    asset.scene_set(&s,1,"Mesh_Renderer",&Renderer_5{shape=.Cube,materials={0=A}})
+    asset.scene_set(&s,2,"Mesh_Renderer",&Renderer_5{mesh=MESH_UNKNOWN,materials={1=B}})
+    asset.scene_set(&s,3,"Mesh_Renderer",&Renderer_5{mesh=MESH_UNKNOWN})
+    testing.expect_value(t,asset.scene_override_add(&s,1,renderer,"materials[0]"),asset.Error.None)
+    testing.expect_value(t,asset.scene_override_add(&s,1,renderer,"shadows"),asset.Error.None)
+    testing.expect_value(t,asset.scene_override_add(&s,2,renderer,"materials[1]"),asset.Error.None)
+    testing.expect_value(t,asset.scene_override_add(&s,2,renderer,"materials[5]"),asset.Error.None)
+    old,_:=asset.scene_bytes(&s);defer delete(old)
+    c:=Context{types=&types}
+    out,changed,error:=bytes(old,&c,steps());defer delete(out)
+    if !testing.expect(t,changed && error==.None) {return}
+    new:asset.Scene
+    if !testing.expect_value(t,asset.scene_read(&new,&types,out),asset.Error.None) {return}
+    defer asset.scene_destroy(&new)
+    Want :: struct {entity:base.Entity_Id,component:u64,kind:asset.Override_Kind,path:string}
+    wanted:=[?]Want{{1,renderer,.Field,"shadows"},{1,renderer,.Field,"material"},{2,slots,.Added,""},{2,slots,.Field,"materials[1]"},{2,slots,.Field,"materials[5]"}}
+    testing.expect_value(t,len(new.overrides),len(wanted))
+    for w in wanted {
+        found:=false
+        for &o in new.overrides {found||=o.entity==w.entity && o.component==w.component && o.kind==w.kind && serial.text_field(o.path[:])==w.path}
+        testing.expectf(t,found,"%v is not fixed",w)
+    }
+}
+
+// Whatever a file of version 5 holds, the steps give an error or a file that opens.
+@(test)
+hostile_scenes_fail_or_upgrade_whole :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    folder,made:=project_folder(t,&types,"upgrade-hostile")
+    if !made {return}
+    r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
+    if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
+    c:=Context{types=&types,registry=&r};defer delete(c.slots)
+    old:=scene_5_bytes(t,&types,{0x5ce,1});defer delete(old)
+    // Whatever it writes opens as a file of the version the build reads.
+    check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
+        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        if error!=.None || !changed {return}
+        a:asset.Asset
+        opened:=asset.asset_open(&a,out,context.temp_allocator)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.SCENE_VERSION,"%s at %d: what it wrote does not open",what,at)
+    }
+    for length in 0..<len(old) {check(t,&c,old[:length],"truncated",length)}
+    hostile:=make([]u8,len(old));defer delete(hostile)
+    for round in 0..<4000 {
+        copy(hostile,old)
+        for _ in 0..<1+round%4 {hostile[rand.int_max(len(hostile))]=u8(rand.uint32())}
+        // Half of them hash as whole, so that the step reads what the bytes say.
+        if round%2==0 {
+            if header,read:=asset.header_read(hostile);read==.None {
+                header.content_hash=asset.blob_hash(hostile)
+                mem.copy(raw_data(hostile),&header,size_of(header))
+            }
+        }
+        check(t,&c,hostile,"mutated",round)
+    }
+    // A scene that holds the slots of version 6 beside the renderers of version 5 is no scene of either.
+    s:asset.Scene;asset.scene_init(&s,&types,{0x5cd,1});defer asset.scene_destroy(&s)
+    s.doc.kind_version=5
+    asset.scene_entity_add(&s,1,0,"both")
+    asset.scene_set(&s,1,"Mesh_Renderer",&Renderer_5{materials={0=A}})
+    asset.scene_set(&s,1,"Material_Slots",&Slots_6{})
+    both,_:=asset.scene_bytes(&s);defer delete(both)
+    _,_,error:=bytes(both,&c,steps())
+    testing.expect_value(t,error,asset.Error.Invalid)
+}

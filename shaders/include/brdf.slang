@@ -119,6 +119,10 @@ struct Shading {
     // towards view what the phase function of its anisotropy (media_phase)
     // gives of the light from each direction, and nothing of a lobe.
     bool medium;
+    // The other side of a thin transmitting surface (shading_back): its
+    // diffuse holds what it transmits and its response uses wrapped diffuse
+    // with a view-dependent forward-scattering lobe.
+    bool transmission;
     float anisotropy;
     float across;      // how wide the place of the medium it stands for is, metres: the maps of the shadows read a texel about as wide
     float footprint;   // a surface of a view: how wide its pixel is there, metres
@@ -509,10 +513,37 @@ float3 subsurface_kept(Shading s) {
     return kept;
 }
 
-// The other side of a thin surface as the lights there see it: a Lambert
-// reflector of what it transmits, facing away from the side the view is on.
+// Energy-bounded wrapped cosine and forward-scattering lobe for thin-surface
+// transmission (Lambert-normalized units: the GGX distribution is multiplied
+// by pi). Wrap 0.5 keeps the spherical integral equal to Lambert's while
+// allowing upward-facing foliage and grass normals to transmit low-angle light.
+static const float TRANSMISSION_WRAP = 0.5;
+static const float TRANSMISSION_SCATTER_A2 = 0.36;
+
+float transmission_wrap(float3 normal, float3 light) {
+    float inv = 1.0 / (1.0 + TRANSMISSION_WRAP);
+    return saturate((-dot(normal, light) + TRANSMISSION_WRAP) * (inv * inv));
+}
+
+float transmission_scatter(float3 view, float3 light) {
+    float c = saturate(-dot(view, light));
+    float d = (c * TRANSMISSION_SCATTER_A2 - c) * c + 1.0;
+    return TRANSMISSION_SCATTER_A2 / (d * d);
+}
+
+// Radiance transmitted towards s.view per unit of Lambert-normalized light
+// irradiance (without the surface cosine) from unit direction `light`.
+float3 shading_transmission(Shading s, float3 light) {
+    return s.transmit * (transmission_wrap(s.normal, light) * transmission_scatter(s.view, light));
+}
+
+// The other side of a thin surface as the lights there see it: keeps s.view
+// and marks transmission so shading_response applies wrapped diffuse and
+// forward scattering.
 Shading shading_back(Shading s) {
     Shading back = shading_diffuse(s.position, -s.normal, s.transmit);
+    back.view = s.view;
+    back.transmission = true;
     back.across = s.across;
     back.footprint = s.footprint;
     return back;
@@ -608,6 +639,12 @@ float stylized_terminator(Shading s, float3 light) {
 void shading_lobes(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
     diffuse = s.diffuse;
     specular = float3(0.0);
+    if (s.transmission) {
+        float cosine = dot(s.normal, light);
+        float wrap = transmission_wrap(-s.normal, light);
+        diffuse *= (cosine > 0.0 ? min(wrap / max(cosine, 1e-3), 4.0) : 0.0) * transmission_scatter(s.view, light);
+        return;
+    }
     if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
         diffuse *= stylized_terminator(s, light);
         return;
@@ -645,6 +682,11 @@ void shading_lobes(Shading s, float3 light, Highlight base, Highlight coat, out 
 // energy (Karis 2013).
 float3 shading_response(Shading s, float3 light, float distance = 0.0, float radius = 0.0) {
     if (s.medium) return float3(media_phase(dot(-s.view, light), s.anisotropy));
+    if (s.transmission) {
+        float cosine = dot(s.normal, light);
+        float wrap = transmission_wrap(-s.normal, light);
+        return s.diffuse * ((cosine > 0.0 ? min(wrap / max(cosine, 1e-3), 4.0) : 0.0) * transmission_scatter(s.view, light));
+    }
     if (!s.glossy && s.layers == 0u) return s.diffuse;
     Highlight base = highlight_at(light), coat = highlight_at(light);
     if (radius > 0.0 && distance > 0.0) sphere_highlights(s, light * distance, radius, base, coat);

@@ -406,7 +406,6 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, s.light_grid_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.translucent_entries)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, s.translucent_lists)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, t.shadow_raster.pages if p.frame.sun_maps.z != 0 else r.scratch_buffer)
 	params_forward := rhi.frame_alloc(r.device, size_of(Params))
 	if params_forward.ptr == nil {return}
 	(^Params)(params_forward.ptr)^ = params
@@ -494,7 +493,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_timestamp(cmd, "glass light")
 		rhi.cmd_bind_pipeline(cmd, light)
 		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_raster.atlas if maps else r.dummy_texture)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS8, r.shadow_buffers.table if maps else r.dummy_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)

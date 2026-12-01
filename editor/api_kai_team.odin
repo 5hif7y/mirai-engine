@@ -80,6 +80,7 @@ Api_Kai_Publish_Params :: struct {
 Api_Kai_Published :: struct {
     change:string,
     bookmark:string,
+    stage:string `mirai:"label=done (main moved for the org), or waiting while it uploads to the org's server, which moves main once the server holds it whole; kai.peers says how it went"`,
     secrets:[]string `mirai:"label=Files named like secrets that a public repository now shows: remove them and publish again"`,
     missing_builds:int `mirai:"optional,label=Pinned packages with no whole build in this store to share in the org's derived data: the machines that pull build them"`,
 }
@@ -123,6 +124,7 @@ Api_Kai_Peers :: struct {
     peers:[]Api_Kai_Peer,
     pulls:[]Api_Kai_Pull,
     transfers:[]Api_Kai_Transfer `mirai:"label=What moves with each peer now, or moved in the last seconds, with its speed"`,
+    publish:Api_Kai_Task `mirai:"label=The last publish that uploaded to the org's server: none, waiting, done (main moved) or failed (main did not move)"`,
 }
 Api_Kai_Web_Login_Params :: struct {
     server:string `mirai:"optional,label=The host:port of the server's agent, as the org lists it; none: says how the last sign-in went"`,
@@ -140,7 +142,7 @@ kai_team_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.org",summary="This machine's orgs with their members and repositories; makes one, sets a member's role or removes it first when asked.",params=type_info_of(Api_Kai_Org_Params),result=type_info_of(Api_Kai_Orgs),run=api_kai_org})
     api_register(s,st,{name="kai.invite",summary="A one-time invite to an org for another machine: its address, this device's key and a secret only it carries; the other machine joins with kai.join while this editor runs.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
     api_register(s,st,{name="kai.join",summary="Joins the org of an invite on a thread of the agent: reaches the machine that made it, proves the invite and waits for the org's record that lists this machine; asked again with no invite, how it went.",params=type_info_of(Api_Kai_Join_Params),result=type_info_of(Api_Kai_Joined),run=api_kai_join})
-    api_register(s,st,{name="kai.publish",summary="Publishes the working copy to main for the whole org: closes the working change when it changed a file, and moves main; a project in no org goes into one first, in the same call.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Published),run=api_kai_publish})
+    api_register(s,st,{name="kai.publish",summary="Publishes the working copy to main for the whole org: commits the working change when it changed a file, uploads it to the org's server and only then moves main (with no server, moves main and the org's machines take it from this one); a project in no org goes into one first, in the same call.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Published),run=api_kai_publish})
     api_register(s,st,{name="kai.clone",summary="Pulls a repository of an org into a folder: it is a workspace at once, and its files are written once the agent has every object of main; asked again, how far it is.",params=type_info_of(Api_Kai_Clone_Params),result=type_info_of(Api_Kai_Clone),run=api_kai_clone})
     api_register(s,st,{name="kai.peers",summary="The agent of this machine: where it listens, the machines connected now, how far each repository's pull is and what moves with each peer, with its speed.",result=type_info_of(Api_Kai_Peers),flags={.Read_Only},run=api_kai_peers})
     api_register(s,st,{name="kai.web_login",summary="Sets the name and password this machine signs in with on the web view of a Kai server of its org, on a thread of the agent, which proves the server's key first; asked again with no params, how it went.",params=type_info_of(Api_Kai_Web_Login_Params),result=type_info_of(Api_Kai_Task),run=api_kai_web_login})
@@ -460,8 +462,12 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
             return
         }
     }
+    if message:=kai_agent_start(s);message!="" {
+        api.call_fail(call,api.SERVER_ERROR,message)
+        return
+    }
     changed:=make([dynamic]string,context.temp_allocator)
-    revision,ddc,e:=ka.publish(&st.project,t,bookmark,strings.trim_space(p.description),&changed)
+    revision,ddc,e:=ka.publish_prepare(&st.project,t,bookmark,strings.trim_space(p.description),&changed,&s.kai.team.agent)
     kai_wrote(s,changed[:])
     if e!=.None {
         kai_team_wrote(s)
@@ -474,22 +480,25 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Api_Kai_Published)
     r.change=api_kai_text(&st.project.workspace,revision,call)
     r.bookmark=strings.clone(bookmark,call.allocator)
+    l,_:=vcs.team_link_of(t,st.project.workspace.repo.id)
+    message,done:=kai_publish_start(s,l,bookmark,revision,r.change[:min(len(r.change),8)])
+    if message!="" {
+        api.call_fail(call,api.SERVER_ERROR,message)
+        return
+    }
+    r.stage=done?"done":"waiting"
     r.missing_builds=ddc.missing
     if missing:=ka.ddc_missing_text(ddc);missing!="" {notify(s,fmt.tprintf("Kai: %s",missing))}
-    l,_:=vcs.team_link_of(t,st.project.workspace.repo.id)
-    warned:=false
     if o,_,oe:=vcs.team_org(t,l.org);oe==.None {
         if i:=vcs.org_repo(&o,l.repo);i>=0 && o.repos[i].public {
             secrets:=ka.secret_paths(&st.project,revision)
             r.secrets=make([]string,len(secrets),call.allocator)
             for x,k in secrets {r.secrets[k]=strings.clone(x,call.allocator)}
             if len(secrets)>0 {
-                warned=true
                 notify(s,strings.concatenate({"Kai: this public repository shows files named like secrets: ",strings.join(secrets,", ",context.temp_allocator)},context.temp_allocator))
             }
         }
     }
-    if !warned {notify(s,fmt.tprintf("Published %s to %s",r.change[:min(len(r.change),8)],bookmark))}
 }
 
 @(private)
@@ -568,6 +577,7 @@ api_kai_peers :: proc(s:^Session,call:^api.Call) {
         }
         r.transfers[i]={x.direction==.Upload?"upload":"download",kind,x.label,x.peer_name,x.bytes,x.chunks,x.left,x.bytes_per_second,x.seconds,x.active}
     }
+    r.publish.stage,r.publish.why=api_kai_task_state(&k.tasks[.Publish],call)
 }
 
 @(private)
@@ -632,10 +642,14 @@ api_kai_bookmark_team :: proc(s:^Session,call:^api.Call,p:^Api_Kai_Bookmarks_Par
         api.call_failf(call,api.INVALID_PARAMS,"%q names no single change: @, @-, a bookmark or a prefix of at least %d digits of a change id",p.change,ka.CHANGE_TEXT_MIN)
         return false
     }
-    if e=ka.bookmark_move(&s.kai.state.project,t,p.move,revision);e!=.None {
-        api_kai_why(call,t,e)
+    l,linked:=vcs.team_link_of(t,w.repo.id)
+    if !linked {
+        api.call_fail(call,api.INVALID_PARAMS,"this project is in no org yet: kai.publish shares it with one of your orgs")
         return false
     }
-    kai_team_wrote(s)
+    if message,_=kai_publish_start(s,l,p.move,revision,api_kai_text(w,revision,call));message!="" {
+        api.call_fail(call,api.SERVER_ERROR,message)
+        return false
+    }
     return true
 }

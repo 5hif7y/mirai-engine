@@ -74,11 +74,11 @@ runs, `scene_move`, `scene_tint`, then frame visual instances.
 | Call | Effect & invalidation |
 | --- | --- |
 | `scene_move(r, descs, transforms, anchors)` | Shifts `prev_world` (motion 1 frame, rest next); updates hw TLAS; refits sw TLAS (rebuilds past `TLAS_REFIT_SLACK` 1.5). Atomic validation. |
-| `scene_tint(r, descs, tints, emissions, values)` | Updates tint, emission and optional `Instance_Material_Values`; marks light near changed rows. |
-| `scene_update(r, first, instances, truncate)` | Replaces range, appends or truncates. Matching `(object_id, copy_owner, copy_variant)` keeps motion/extension state; unchanged rows are no-ops. Settles TLAS once (`tlas_settle`). Marks light in box + `LIGHT_CHANGE_SIZES` (10x radius, max `LIGHT_CHANGE_REACH` 8 m; full 8 m if glowing). |
+| `scene_tint(r, descs, tints, emissions, values)` | Updates tint, emission and optional `Instance_Material_Values` in the instance's block of the index pool ([block](materials.md#material-row)), in place when its size stays; marks light near changed rows. |
+| `scene_update(r, first, instances, truncate)` | Replaces range, appends or truncates. Matching `(object_id, copy_owner, copy_variant)` keeps motion/extension state and its block of the pool, written over where it is; unchanged rows are no-ops. Settles TLAS once (`tlas_settle`). Marks light in box + `LIGHT_CHANGE_SIZES` (10x radius, max `LIGHT_CHANGE_REACH` 8 m; full 8 m if glowing). |
 | `scene_light_update(r, i, light)` / `scene_light_remove(r, i)` | Adds/replaces/swap-removes light; rejects `!light_gives`. Settles units, blackout and [light tree](lights.md#light-tree) once (`scene_lights_settle`). |
 | `scene_set_environment` | Updates sun, sky, background and light units without rebuilding TLAS. |
-| `materials_set(r, mats)` / `materials_update(r, mats, rows)` | Row `n` <- `mats[n - 1]`; uploads changed ranges (full past `MATERIAL_RANGES_MAX`); reclassifies only on class change; wakes GI only on lit fields (`materials_lit`, full past `MATERIAL_LIT_ROWS` or `LIGHT_CHANGES_MAX`). |
+| `materials_set(r, mats)` / `materials_update(r, mats, rows)` | Row `n` <- `mats[n - 1]`; uploads changed ranges (full past `MATERIAL_RANGES_MAX`); reclassifies only on class change; wakes GI only on lit fields (`materials_lit`, full past `MATERIAL_LIT_ROWS`). Past `LIGHT_CHANGES_MAX` places a GI change joins the place of its kind (boxed or lights-only) it grows least; full only past `LIGHT_CHANGE_WIDEST` (256 m radius). |
 
 - Queries: `scene_instance_materials`, `scene_instance_placed`, `scene_instance_was(r, dst, from)`,
   `instance_revision`. Uploads send touched runs (`Scene_State.touched`); software uploads nodes
@@ -109,7 +109,8 @@ G-buffer and rays with scene instances.
 
 - **API.** `batch_set(r, handle, world, desc, instances, colors)` (handle 0 = new; load
   transaction; descriptive error without mutating on bad mesh, non-finite values, negative
-  distances or `Rays_Only` without ray flags), `batch_remove` (generational), `batch_count`,
+  distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
+  nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
@@ -117,10 +118,19 @@ G-buffer and rays with scene instances.
   `batch_anchor`; one row after scene instances + `BATCH_GROUP` slots/group. Shaders read all
   instances via `scene_instance` (`index < instance_count` = scene, else batch). Belongs to
   `scene_world` (`batches_build`); `meshes_clear` forgets all (`batches_epoch`).
+- **Tables on change.** `batches_build` writes the row and group words of each batch queued
+  (`batch_queue`: set, reserved, removed) alone; a batch keeps its slots while its groups do,
+  the last row takes the place of one that goes, and only dirty row ranges upload
+  (`batches_upload`). The lists rays and targets read (`traced`, `hw`, `reflective`, `counts`)
+  keep one entry per batch (`Batch_Record.listed`), and the box of all is made again only when a
+  box on its side goes: one change costs the same at any number of batches. Every row is
+  written again in its slots when the world shown, the origin, material classes or meshes change
+  (`built = false`); the group table grows by half.
 - **Filled by the GPU.** `batch_reserve(r, handle, world, desc, capacity, low, high)` takes room
   for `capacity` instances and a count word before them (`pool_take`: no CPU writes, no upload;
-  the same room again only takes the new box/desc). Each view zeroes the counts of those drawn
-  (`Batch_State.counts`) and runs the `Instances` stage before its cull; `pass_batch_target`
+  the same room again only takes the new box/desc; the same room, box and desc change nothing).
+  Each view zeroes the counts of those drawn (`Batch_State.counts`) and runs the `Instances`
+  stage before its cull; `pass_batch_target`
   binds the pool to write and gives `first`, `count`, `capacity` and `anchor`, and the cull reads
   `batch_count` (the count, up to the room; row `world_inv[2].z` = first word). No flags: rays,
   maps and `batch_ray` never meet them. Nested views draw what the main view wrote.

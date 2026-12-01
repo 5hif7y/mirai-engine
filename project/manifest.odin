@@ -22,7 +22,7 @@ PLUGIN_COMPANIONS :: "plugins"
 
 // Changes with every release whose shared structures or procedures are not
 // compatible with the previous one.
-ENGINE_VERSION :: "0.1.0"
+ENGINE_VERSION :: "0.2.0"
 
 MAX_PLUGINS :: 64      // plugins a project names; their dependencies come besides
 MAX_DEPENDENCIES :: 16

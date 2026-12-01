@@ -37,6 +37,7 @@ Ctx :: struct {
     rigids:^core.Table(physics.Rigid_Body,.Read),
     collision:^physics.Collision_Settings,
     meshes:^core.Table(render.Mesh_Renderer),
+    slots:^core.Table(render.Material_Slots,.Read),
     tints:^core.Table(render.Material_Values),
     parents:^core.Table(core.Parent,.Read),
     locals:^core.Table(core.Transform,.Read),
@@ -56,7 +57,7 @@ Ctx :: struct {
 destruct_step :: proc(
     state:^physics.Physics_State,cache:^Destruct_Cache,requests:^Destruct_Requests,events:^Destruct_Events,
     authority:core.Ref(core.Network),assets:^host.Assets,job_system:^jobs.Job_System,time:core.Time,commands:core.Commands,
-    destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer),tints:^core.Table(render.Material_Values),parents:^core.Table(core.Parent,.Read),
+    destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer),slots:^core.Table(render.Material_Slots,.Read),tints:^core.Table(render.Material_Values),parents:^core.Table(core.Parent,.Read),
     states:^core.Table(Destructible_State),groups:^core.Table(Destructible_Group),
     elsewhere:^core.Table(render.Drawn_Elsewhere),transforms:^core.Table(core.Transform),ids:^core.Table(core.Id),
     colliders:^core.Table(physics.Collider,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),collision:core.Ref(physics.Collision_Settings),problems:^core.Problems,
@@ -80,7 +81,7 @@ destruct_step :: proc(
     c:=Ctx{
         state=state,view=core.ref(state),cache=cache,events=events,assets=assets,job_system=job_system,time=time,es=commands.entities,commands=commands,
         authority=authority.role,
-        destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,tints=tints,parents=parents,
+        destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,slots=slots,tints=tints,parents=parents,
         states=states,groups=groups,elsewhere=elsewhere,transforms=transforms,ids=ids,problems=problems,
     }
     if left:=core.changes(groups,&cache.seen[.Groups]);!left.all && len(left.gone)>0 {
@@ -184,7 +185,8 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     rigid,has_rigid:=core.get(c.rigids,e)
     if !has_rigid {rigid=physics.RIGID_BODY_DYNAMIC}
     filter:=physics.collision_filter(c.collision,collider)
-    _,interior,generated:=slots_of(c.assets,d,static.mesh)
+    given,_:=core.get(c.slots,e)
+    _,interior,generated:=slots_of(c.assets,d,static,given)
     key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,interior=interior}
     same:=!remake && (entry.prepared==nil || entry.prepared.key==key)
     if density,friction,restitution,made_filter,valid:=physics.breakable_surface(c.view,st.handle);valid {
@@ -217,9 +219,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     entry.slots=interior+1
     entry.generated=generated
-    entry.materials=static.materials
     entry.shadows=static.shadows
-    if interior<render.MATERIAL_SLOTS && d.interior=={} {entry.materials[interior]=static.materials[0]}
     if entry.prepared==nil || entry.prepared.key!=key {
         if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {
             name:[base.ASSET_ID_TEXT]u8
@@ -320,11 +320,11 @@ cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Ren
     st:=core.edit(c.states,e)
     if st==nil {return}
     if entry.prepared==nil {
-        _,interior,generated:=slots_of(c.assets,d,static.mesh)
+        given,_:=core.get(c.slots,e)
+        _,interior,generated:=slots_of(c.assets,d,static,given)
         // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         entry.slots=interior+1
         entry.generated=generated
-        entry.materials=static.materials
         entry.shadows=static.shadows
         if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {st.failed=true;return}
     }
@@ -432,7 +432,7 @@ group_sync :: proc(c:^Ctx,owner:core.Entity,entry:^Entry,group:^Scratch_Group) {
         }
         row.members=hash
         if row.mesh!={} {
-            core.add(c.meshes,group.entity,render.Mesh_Renderer{mesh=row.mesh,shape=.None,materials=entry.materials,shadows=entry.shadows})
+            core.add(c.meshes,group.entity,render.Mesh_Renderer{mesh=row.mesh,shape=.None,shadows=entry.shadows})
         } else if core.has(c.meshes,group.entity) {
             core.remove(c.meshes,group.entity)
         }

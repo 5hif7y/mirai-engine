@@ -425,6 +425,7 @@ Api_Camera_Set_Params :: struct {
     ev100:f32 `mirai:"optional,min=-10,max=24,label=exposure value at ISO 100 of manual; alone, it chooses manual"`,
     frame:[API_SPATIAL_LIMIT]Api_Entity_Text `mirai:"text,entity,optional,label=entities by name, path or id the camera frames with what hangs from them, looking the way it looks now; excludes position, target and entity"`,
     from:[3]f32 `mirai:"optional,label=with frame: the direction from what is framed to the camera"`,
+    game:bool `mirai:"optional,label=while playing: true gives the view back to the camera of the game; otherwise the camera this sets shows the game until Play stops"`,
 }
 
 Api_Probe_Diagnostic :: struct {
@@ -1043,6 +1044,8 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     if has_fov {orbit.fov=fov}
     orbit_sanitize(&orbit)
     v.orbit=orbit
+    // While the game is viewed, the camera set shows it, held until Play stops; game gives the view back.
+    if play_shown(s) {s.play_camera_held=!p.game}
     v.exposure,v.exposure_source,v.ev100=exposure,source,ev100
     viewport_camera(v)
     s.view_cut=true

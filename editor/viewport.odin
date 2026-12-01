@@ -402,7 +402,7 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     if s.mode!=.Paused {s.paused_view={}}
     view:=core.world_storage_of(w,core.View)
     if view==nil {return}
-    if (play_viewed(s) || s.mode==.Watch || camera_previewing(s)) && view.camera!=core.NONE {return}
+    if (play_viewed(s) && !s.play_camera_held || s.mode==.Watch || camera_previewing(s)) && view.camera!=core.NONE {return}
     if s.mode==.Paused {
         if view.camera!=core.NONE {s.paused_view=view^}
         if s.viewport.game_detail && s.paused_view.camera!=core.NONE && s.app!=nil {

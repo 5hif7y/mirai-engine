@@ -801,7 +801,7 @@ expect_close :: proc(t:^testing.T,value,expected:f32,loc:=#caller_location) {
 }
 
 @(test)
-colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testing.T) {
+colliders_of_the_same_mesh_share_one_slot_of_geometry :: proc(t:^testing.T) {
     g:Geometry_Test
     if !geometry_test_init(t,&g) {return}
     defer geometry_test_destroy(&g)
@@ -817,7 +817,7 @@ colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testi
     walls:[6]core.Entity
     for &e,at in walls {
         e=core.create(&g.entities)
-        // The last one is twice as large: geometry of its own.
+        // The last one is twice as large: its shape scales the same hull.
         size:f32=at==len(walls)-1?2:1
         core.add(&g.transforms,e,core.Transform{{f32(at)*3,0,0},1,{size,size,size}})
         core.add(&g.colliders,e,collider_hull())
@@ -835,9 +835,9 @@ colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testi
     for e in chunks {testing.expect(t,collider_ready({&g.state},e))}
     hulls,_:=geometry_budget({&g.state},.Hull)
     fields,_:=geometry_budget({&g.state},.Heightfield)
-    testing.expect_value(t,hulls,2)
+    testing.expect_value(t,hulls,1)
     testing.expect_value(t,fields,1)
-    testing.expect_value(t,link_find(&g.state,walls[0]).hull,link_find(&g.state,walls[4]).hull)
+    testing.expect_value(t,link_find(&g.state,walls[0]).hull,link_find(&g.state,walls[5]).hull)
 
     // The copy of the world for Play or a rollback shares the same, and a snapshot of the solver keeps it.
     copy:Physics_State
@@ -847,7 +847,7 @@ colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testi
     testing.expect(t,core.value_flat(type_info_of(Link)) && core.value_flat(type_info_of(Joint_Link)) && core.value_flat(type_info_of(Fluid_Link)))
     for wall in walls {testing.expect(t,link_find(&copy,wall)!=nil && link_find(&copy,wall)^==link_find(&g.state,wall)^)}
     copied,_:=geometry_budget({&copy},.Hull)
-    testing.expect_value(t,copied,2)
+    testing.expect_value(t,copied,1)
     buffer:sim.World
     defer sim.world_destroy(&buffer)
     testing.expect(t,sim.world_kept_init(&buffer,&g.state.world,context.allocator))
@@ -859,7 +859,7 @@ colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testi
     for e in walls[:4] {core.remove(&g.colliders,e)}
     geometry_test_step(&g)
     hulls,_=geometry_budget({&g.state},.Hull)
-    testing.expect_value(t,hulls,2)
+    testing.expect_value(t,hulls,1)
     for e in walls[4:] {core.remove(&g.colliders,e)}
     for e in chunks {core.remove(&g.colliders,e)}
     geometry_test_step(&g)
@@ -872,7 +872,7 @@ colliders_of_the_same_mesh_and_scale_share_one_slot_of_geometry :: proc(t:^testi
     // step lets them go.
     testing.expect(t,state_copy(&g.state,&copy))
     hulls,_=geometry_budget({&g.state},.Hull)
-    testing.expect_value(t,hulls,2)
+    testing.expect_value(t,hulls,1)
     geometry_test_step(&g)
     hulls,_=geometry_budget({&g.state},.Hull)
     testing.expect_value(t,hulls,0)
@@ -997,6 +997,69 @@ the_pieces_of_a_hull_are_shapes_of_every_kind_of_body :: proc(t:^testing.T) {
     for e in ([2]core.Entity{entities[2],holder}) {
         mass,_,_:=sim.body_mass_properties(w,body_of({&f.state},e))
         testing.expectf(t,abs(mass-6000)<1,"the mass of two boxes of 4 and 2 m3: %v",mass)
+    }
+}
+
+// The Hull colliders of a mesh share its hulls at every scale, one set per mirroring: each shape takes its
+// own scale, so an L of two pieces and a cube placed at six scales fit in the hulls of one of each and its
+// mirror, and each collides where it is drawn, with the mass of its size.
+@(test)
+the_hulls_of_a_mesh_are_shared_at_every_scale :: proc(t:^testing.T) {
+    f:Physics_Test
+    assets:host.Assets
+    defer physics_test_destroy(&f)
+    defer host.assets_destroy(&assets)
+    if !testing.expect(t,pieces_test_init(t,&f,&assets)) {return}
+    f.settings.hulls=6
+    boxes:=PIECES_L
+    l_mesh,_:=pieces_mesh(&assets,boxes[:])
+    cube:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&cube,context.temp_allocator)
+    geom.cube_build(&cube)
+    cube_mesh,made:=host.assets_mesh_generate(&assets,{positions=cube.positions[:],indices=cube.indices[:]},options={no_lods=true,collision=true})
+    if !testing.expect(t,made) {return}
+    Case :: struct {mesh:base.Asset_Id,scale:[3]f32,moves:bool}
+    // Where a ray down meets the top of a piece, in the frame of the mesh.
+    L_TOPS :: [2][3]f32{{1.5,1,0},{0.5,2,0}}
+    CUBE_TOPS :: [1][3]f32{{0.25,0.5,0.25}}
+    cases:=[?]Case{
+        {l_mesh,{1,1,1},false},
+        {l_mesh,{2,2,2},false},
+        {l_mesh,{0.5,3,1},false},
+        {l_mesh,{2,1,1},true},
+        {l_mesh,{-1,1,1},false},
+        {l_mesh,{-2,0.5,2},false},
+        {cube_mesh,{1,1,1},false},
+        {cube_mesh,{3,0.5,2},false},
+        {cube_mesh,{-1,2,1},false},
+    }
+    entities:[len(cases)]core.Entity
+    for c,at in cases {
+        e:=core.create(&f.entities)
+        core.add(&f.transforms,e,core.Transform{{f32(at)*20,0,0},1,c.scale})
+        core.add(&f.colliders,e,collider_hull())
+        core.add(&f.statics,e,render.Mesh_Renderer{mesh=c.mesh})
+        if c.moves {core.add(&f.rigids,e,RIGID_BODY_DYNAMIC)}
+        entities[at]=e
+    }
+    physics_test_step(&f,0)
+    testing.expect_value(t,f.problems.count,0)
+    testing.expect_value(t,hulls_used(&f),6)
+    for c,at in cases {
+        e:=entities[at]
+        testing.expectf(t,collider_ready({&f.state},e),"the collider at scale %v is made",c.scale)
+        origin:=[3]f32{f32(at)*20,0,0}
+        l_tops,cube_tops:=L_TOPS,CUBE_TOPS
+        tops:=c.mesh==l_mesh?l_tops[:]:cube_tops[:]
+        for top in tops {
+            probe:=origin+top*c.scale
+            hit,hit_ok:=raycast({&f.state},probe+{0,10,0},{0,-1,0})
+            testing.expectf(t,hit_ok && hit.collider==e && abs(hit.point.y-probe.y)<1e-3,"a ray down on %v at scale %v: %v",top,c.scale,hit)
+        }
+        if c.moves {
+            mass,_,_:=sim.body_mass_properties(&f.state.world,body_of({&f.state},e))
+            testing.expectf(t,abs(mass-12000)<1,"the mass of the L at twice its length: %v",mass)
+        }
     }
 }
 

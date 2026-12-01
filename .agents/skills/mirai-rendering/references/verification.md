@@ -168,7 +168,9 @@ While working, `--views` and `--quality`.
 - **Views** (`render_check.mirai`): window sizes (the demo measures only 1440×900; another with
   `--sizes` when the doubt is about scale), frames and, per view, scene, editor camera and `luma`,
   the mean luminance of its art direction. A view with `play` advances Play and leaves it
-  paused: only the render changes. One with `fly` flies the camera like a person
+  paused: only the render changes. Its editor camera is placed after Play, and `camera.set` while
+  playing holds it over the game's camera, so the view is that camera and not the game's. One
+  with `fly` flies the camera like a person
   (`editor.input`), with a fixed `ev100` to compare the light and not the eye adapting. One with
   `push` moves an entity of the scene (`scene.write`) one step per frame with the camera
   still, with a fixed `ev100`.

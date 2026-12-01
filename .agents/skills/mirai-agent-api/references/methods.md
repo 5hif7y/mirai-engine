@@ -104,7 +104,8 @@ Protocol and errors: [api.md](api.md).
   modes (case-insensitive except layer; prefab -> `-32602`; Play forces Lit).
 - `camera.set` (`idempotent`): `position` != `target`, `fov` 1..170 deg (no roll), or `entity`
   (copies camera pose/FOV/`Exposure`; excludes `position`/`target`/`yaw`/`pitch`). `exposure`:
-  `scene`, `camera`, or `manual` (`ev100` -10..24).
+  `scene`, `camera`, or `manual` (`ev100` -10..24). While Play is shown, the camera it sets
+  shows the game in place of the game's own until Play stops or `game: true` gives it back.
 
 ## Collision
 

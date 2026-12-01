@@ -306,7 +306,7 @@ effect_rows :: proc(s:^editor.Session,p:^Effect_Document,assets:^host.Assets) {
         key=KEY_EFFECT+u64(p.layer),info=type_info_of(effect.Particle_Info),
         value=value,defaults=defaults,
     }
-    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(runtime.Type_Info_Struct)
+    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(^runtime.Type_Info_Struct)
     for group in Particle_Group {
         if !kit.collapsible(ctx,ui.id(ctx,"group",int(group)+1),titles[group],&p.open[group]).open {continue}
         of:Particle_Group

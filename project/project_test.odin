@@ -129,7 +129,7 @@ an_installed_engine_is_told_by_its_manifest :: proc(t:^testing.T) {
     base.text_set(m.version[:],ENGINE_VERSION)
     base.text_set(m.commit[:],"8ddf7a96ab537fe5d94c9f83c9b5760747080b0c")
     base.text_set(m.platform[:],ENGINE_PLATFORM)
-    base.text_set(m.odin[:],"dev-2026-11")
+    base.text_set(m.odin[:],"dev-2026-12")
     base.text_set(m.slang[:],"2026.20")
     testing.expect_value(t,engine_manifest_write(installed,&m).code,Error_Code.None)
     testing.expect(t,engine_installed(installed) && engine_root_is(installed))

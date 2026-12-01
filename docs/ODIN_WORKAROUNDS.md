@@ -7,7 +7,7 @@ requires the user's confirmation.
 
 ## Odin
 
-Entries are for Odin `dev-2026-11`.
+Entries are for Odin `dev-2026-12`.
 
 | Marker in code | Upstream | Remove when |
 | --- | --- | --- |

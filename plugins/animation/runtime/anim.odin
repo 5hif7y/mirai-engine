@@ -1536,7 +1536,7 @@ playing_copy :: proc(dst,src:^Playing) -> bool {
 // core.value_copy of a struct but for the fields at skipped, which dst keeps as they are.
 @(private)
 value_copy_except :: proc(dst,src:rawptr,info:^runtime.Type_Info,skipped:..uintptr) -> bool {
-    fields:=runtime.type_info_base(info).variant.(runtime.Type_Info_Struct)
+    fields:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Struct)
     copied:=true
     next: for i in 0..<int(fields.field_count) {
         offset:=fields.offsets[i]

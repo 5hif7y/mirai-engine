@@ -23,7 +23,7 @@ png_sink :: proc "c" (user:rawptr,data:rawptr,size:c.int) {
 @(private="file")
 png_of :: proc(pixels:[]u8,width,height:int) -> []u8 {
     sink:=Png_Sink{allocator=context.allocator}
-    stbi.write_png_to_func(png_sink,&sink,c.int(width),c.int(height),4,raw_data(pixels),c.int(width*4))
+    stbi.write_png_to_func(png_sink,&sink,c.int(width),c.int(height),4,raw_data(pixels),c.ptrdiff_t(width*4))
     return sink.bytes[:]
 }
 

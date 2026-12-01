@@ -423,7 +423,7 @@ audit_scales :: proc(a:^Audit) {
 @(private)
 audit_asset_field :: proc(type:^runtime.Type_Info,name:string) -> (offset:uintptr,found:bool) {
     if type==nil {return}
-    s,is_struct:=runtime.type_info_base(type).variant.(runtime.Type_Info_Struct)
+    s,is_struct:=runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
     if !is_struct {return}
     for i in 0..<int(s.field_count) {
         if s.names[i]==name && s.types[i].size==size_of(base.Asset_Id) {return s.offsets[i],true}

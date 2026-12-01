@@ -1029,7 +1029,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
 assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limits) -> bool {
     render.mesh_ahead_destroy(&out.ahead)
     if !limits.renderer {return true}
-    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),base.dynamic_arena_allocator(&out.arena))
+    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),mem.dynamic_arena_allocator(&out.arena))
     out.ahead=ahead
     return made
 }
@@ -1140,7 +1140,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     }
     render.mesh_ahead_destroy(&out.ahead)
     mem.dynamic_arena_free_all(&out.arena)
-    allocator:=base.dynamic_arena_allocator(&out.arena)
+    allocator:=mem.dynamic_arena_allocator(&out.arena)
     out.geometry={}
     out.ahead={}
     out.slots=slots

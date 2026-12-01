@@ -198,7 +198,7 @@ polygon_triangulate :: proc(r:^Reader,points:[][3]f32,out:^[dynamic][3]int,scrat
     loops:=[1]int{count}
     // std/geom works in scratch memory of its own, which is released after each polygon.
     saved:=context.temp_allocator
-    context.temp_allocator=base.dynamic_arena_allocator(&r.polygon_arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&r.polygon_arena)
     geom.polygon_triangulate(scratch[:],loops[:],result)
     context.temp_allocator=saved
     mem.dynamic_arena_free_all(&r.polygon_arena)

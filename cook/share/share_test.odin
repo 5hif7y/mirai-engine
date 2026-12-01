@@ -135,7 +135,7 @@ test_arena :: proc(t:^testing.T) -> mem.Allocator {
         mem.dynamic_arena_destroy(arena)
         free(arena,runtime.heap_allocator())
     },arena)
-    return base.dynamic_arena_allocator(arena)
+    return mem.dynamic_arena_allocator(arena)
 }
 
 // Runs a join of peer k on a thread while the network steps, at most 600

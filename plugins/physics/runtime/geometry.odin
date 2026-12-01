@@ -473,7 +473,7 @@ collider_mesh_build :: proc(entry:^Collider_Mesh,worker:int) {
 }
 
 // What a slot of geometry of the simulation was made from. Colliders made from the same (kind, mesh or
-// shape, scale and rounding, of the same file) share the slot: the simulation counts the shapes that use
+// shape, scale (hull_signs of it for a hull) and rounding, of the same file) share the slot: the simulation counts the shapes that use
 // it and frees it with the last one. Plain data in Physics_State, copied with the simulation.
 @(private)
 Geometry_Source :: struct {
@@ -549,13 +549,22 @@ geometry_remember :: proc(state:^Physics_State,geometry:sim.Geometry,source:Geom
     slot_stamp(state,state.source_stamps[:],at)
 }
 
-// Collision geometry of the Mesh_Renderer, scaled and copied into the simulation; a hull rounded by
-// `round`. A collider made from what another one already has takes its slot.
+// The scale a hull of a collider is made at: the signs of the scale of its entity, whose sizes its shapes
+// take along their own axes (Shape_Desc.scale). The colliders of a mesh at every scale share its hulls.
+@(private)
+hull_signs :: proc "contextless" (scale:[3]f32) -> [3]f32 {
+    return {scale.x<0?-1:1,scale.y<0?-1:1,scale.z<0?-1:1}
+}
+
+// Collision geometry of the Mesh_Renderer copied into the simulation: a mesh or heightfield at the scale,
+// a hull at hull_signs of it rounded by `round` (unscaled), and a flat hull, which has no volume to scale,
+// as the mesh of its polygon at the scale. A collider made from what another one already has takes its slot.
 @(private)
 collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale:[3]f32,round:f32) -> (geometry:sim.Geometry,origin:[3]f32,failure:Shape_Failure) {
     static,has_mesh:=core.get(s.statics,e)
     if !has_mesh {return {},{},.No_Mesh}
-    source,shareable:=geometry_source_of(s.app.assets,kind,static,scale,round)
+    at:=kind==.Hull?hull_signs(scale):scale
+    source,shareable:=geometry_source_of(s.app.assets,kind,static,at,round)
     if kind==.Heightfield {
         field,found:=host.assets_heightfield(s.app.assets,static.mesh)
         if !found {return {},{},.No_Heightfield}
@@ -563,31 +572,52 @@ collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale
         origin=field.origin*scale
         for value in origin {if value-value!=0 {return {},{},.No_Heightfield}}
     }
-    if shareable {
-        if shared,found:=geometry_shared(s.state,source);found {
-            #partial switch g in shared {
-            case sim.Hull_Handle:        l.hull=g
-            case sim.Mesh_Handle:        l.mesh=g
-            case sim.Heightfield_Handle: l.heightfield=g
-            }
-            return shared,origin,.None
+    // A mesh found or made for a hull at its signs is flat: then it is made again at the scale.
+    if shared,found:=geometry_take(s,l,source,shareable);found {
+        if _,flat:=shared.(sim.Mesh_Handle);!flat || at==scale {return shared,origin,.None}
+        l.mesh={}
+    } else {
+        if geometry,failure=collider_geometry_make(s,l,kind,static,at,round);failure!=.None {return {},origin,failure}
+        mesh,flat:=geometry.(sim.Mesh_Handle)
+        if !flat || at==scale {
+            if shareable {geometry_remember(s.state,geometry,source)}
+            return geometry,origin,.None
         }
+        sim.mesh_destroy(&s.state.world,mesh)
+        l.mesh={}
     }
+    source.scale=scale
+    if shared,found:=geometry_take(s,l,source,shareable);found {return shared,origin,.None}
     geometry,failure=collider_geometry_make(s,l,kind,static,scale,round)
     if failure==.None && shareable {geometry_remember(s.state,geometry,source)}
     return geometry,origin,failure
 }
 
+// The slot of a shareable source, given to the link.
+@(private="file")
+geometry_take :: proc(s:^Sync,l:^Link,source:Geometry_Source,shareable:bool) -> (geometry:sim.Geometry,found:bool) {
+    if !shareable {return}
+    geometry=geometry_shared(s.state,source) or_return
+    #partial switch g in geometry {
+    case sim.Hull_Handle:        l.hull=g
+    case sim.Mesh_Handle:        l.mesh=g
+    case sim.Heightfield_Handle: l.heightfield=g
+    }
+    return geometry,true
+}
+
 // Makes the hulls of a Hull collider whose mesh has several convex pieces, or of the sensor of an outline
-// (zone_collider): the first in l.hull, the others in a run of Physics_State.pieces, each of a mesh shared as
-// a whole collider is; decomposed, the pieces of collision_hulls decomposed (an Auto collider that moves).
-// pieces is false when the mesh has fewer than two: the collider is then one hull of all its points. On a
-// failure the caller releases what was made.
+// (zone_collider), at hull_signs of the scale and rounded by `round` (unscaled): the first in l.hull, the
+// others in a run of Physics_State.pieces, each of a mesh shared as a whole collider is; decomposed, the
+// pieces of collision_hulls decomposed (an Auto collider that moves). pieces is false when the mesh has
+// fewer than two: the collider is then one hull of all its points. On a failure the caller releases what
+// was made.
 @(private)
 collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f32,decomposed:=false) -> (pieces:bool,failure:Shape_Failure) {
     points:=make([dynamic]geom.Vec3,context.temp_allocator)
     sizes:=make([dynamic]u32,context.temp_allocator)
     static,has_mesh:=core.get(s.statics,e)
+    signs:=hull_signs(scale)
     source:Geometry_Source
     shareable:=false
     // A Hull without a Collider is the sensor of an outline zone (zone_collider).
@@ -596,7 +626,7 @@ collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f3
         if !zone_pieces(volume.spline_outline(s.splines,e),zone.extents.y,&points,&sizes) {return true,.Hull}
     } else {
         if !has_mesh || !collision_hulls(s,static.mesh,static.shape,&points,&sizes,decomposed) || len(sizes)<2 {return}
-        source,shareable=geometry_source_of(s.app.assets,decomposed?.Auto:.Hull,static,scale,round)
+        source,shareable=geometry_source_of(s.app.assets,decomposed?.Auto:.Hull,static,signs,round)
     }
     run,taken:=pieces_take(s.state,len(sizes)-1)
     if !taken {return true,.Geometry_Budget}
@@ -612,7 +642,7 @@ collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f3
             if shared,found:=geometry_shared(s.state,source);found {hull,_=shared.(sim.Hull_Handle)}
         }
         if hull=={} {
-            for &point in piece {point*=scale}
+            for &point in piece {point*=signs}
             made:sim.Geometry
             if made,failure=hull_make(&s.state.world,piece,round);failure!=.None {return true,failure}
             solid:bool

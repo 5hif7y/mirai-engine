@@ -1143,15 +1143,18 @@ collider_shapes_make :: proc(s:^Sync,l:^Link,e:core.Entity,body:sim.Body_Handle,
     desc:=collider_desc(collider,scale,filter,e)
     failure:=collider_round_fits(collider,scale)?Shape_Failure.None:.Convex_Radius
     pieces:bool
-    if failure==.None && (collider.kind==.Hull || collider.kind==.Auto) {
-        pieces,failure=collider_pieces_make(s,l,e,scale,desc.convex_radius,collider.kind==.Auto)
+    hulls:=collider.kind==.Hull || collider.kind==.Auto
+    if failure==.None && hulls {
+        pieces,failure=collider_pieces_make(s,l,e,scale,collider.convex_radius,collider.kind==.Auto)
         if pieces {desc.geometry=l.hull}
     }
-    if failure==.None && !pieces && (collider.kind==.Hull || collider.kind==.Mesh || collider.kind==.Heightfield || collider.kind==.Auto) {
+    if failure==.None && !pieces && (hulls || collider.kind==.Mesh || collider.kind==.Heightfield) {
         origin:[3]f32
-        desc.geometry,origin,failure=collider_geometry(s,l,collider.kind==.Auto?.Hull:collider.kind,e,scale,desc.convex_radius)
+        desc.geometry,origin,failure=collider_geometry(s,l,hulls?.Hull:collider.kind,e,scale,hulls?collider.convex_radius:desc.convex_radius)
         desc.transform.p+=origin
     }
+    // A hull is made at the signs of the scale (hull_signs): its shapes take the sizes.
+    if _,hull:=desc.geometry.(sim.Hull_Handle);hull {desc.scale=linalg.abs(scale)}
     if relative!=nil {desc.transform={relative.position+mm.quat_rotate(relative.rotation,desc.transform.p),relative.rotation}}
     l.shape=failure==.None?sim.shape_create(w,body,desc):{}
     if failure==.None && l.shape=={} {failure=int(w.shape_count)<w.desc.shape_capacity?.Shapes:.Shapes_Full}

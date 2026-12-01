@@ -119,7 +119,7 @@ owned_shape_create :: proc(state:^Physics_State,collision:^Collision_Settings,bo
 // The convex hulls of what a mesh shows, at scale 1, appended to out for owned shapes of Hull colliders to
 // share at their own scales: the shapes its mesh stores from its source; without them, the convex pieces
 // of a decomposition of its triangles (an owned shape is convex), read and decomposed in a job of meshes;
-// or one hull of all its points. A collider of any body made from the same mesh at scale 1 shares them too.
+// or one hull of all its points. A Hull collider of the same mesh without rounding or mirror shares them too.
 // Whoever asks for them gives each to owned_hull_release once its shapes are gone. False, with nothing
 // appended, when the mesh cannot be read, a piece has no volume, or the simulation has no room for them
 // (Physics_Settings.hulls); waiting, while the job reads its file: ask again in a later tick.

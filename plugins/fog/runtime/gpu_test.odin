@@ -119,15 +119,21 @@ expect_clean :: proc(t: ^testing.T, d: ^rhi.Device) {
 	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(d), rhi.device_validation_message(d))
 }
 
-// Looking down at a dark ground under a fog of the whole world, the fog of
-// the ground thickens with the distance past the 128 m of the grid, without
-// a step where the grid ends: the medium past it goes on in closed form.
+// Looking down at a dark ground under a fog of the whole world, or of
+// everything under a plane high over it, the fog of the ground thickens with
+// the distance past the 128 m of the grid, without a step where the grid
+// ends: the medium past it goes on in closed form.
 @(test)
 fog_goes_on_past_the_grid_without_a_seam :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
 	defer gpu_fixture_destroy(f)
+	for place in ([2]volume.Volume{{shape = .Unbounded}, volume.plane()}) {fog_past_the_grid(t, f, place)}
+}
+
+@(private = "file")
+fog_past_the_grid :: proc(t: ^testing.T, f: ^Gpu_Fixture, place: volume.Volume) {
 	r := &f.renderer
 	gpu.scene_set_environment(r,{direction = linalg.normalize([3]f32{0.4, 0.5, 0.6}), color = {1, 1, 1}, illuminance = 2 * math.PI, enabled = true, indirect = 1, scattering = 1},{sky = {0.3, 0.4, 0.6}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, -2000}, {8000, 0.2, 8000}), tint = {0.02, 0.02, 0.02}}},true)
@@ -136,9 +142,9 @@ fog_goes_on_past_the_grid_without_a_seam :: proc(t: ^testing.T) {
 	camera := gpu.Camera{position = {0, HIGH, 0}, forward = forward, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
 	haze := Fog_Volume{density = 0.004, color = {1, 1, 1}, anisotropy = 0.3, wisp_size = 3}
 	fogs := []Fog_Volume{haze}
-	places := []volume.Volume{{shape = .Unbounded}}
-	poses := []mm.Transform{{rotation = 1, scale = 1}}
-	for i in 0 ..< 40 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses)}
+	places := []volume.Volume{place}
+	poses := []mm.Transform{{position = {0, 1000, 0}, rotation = 1, scale = 1}}
+	for i in 0 ..< 40 {fog_frame(t, f, camera, f32(i) / 60, fogs, places, poses, cut = i == 0)}
 	image, ok := capture(t, f)
 	if !ok {return}
 	defer delete(image.pixels)
@@ -170,7 +176,7 @@ fog_goes_on_past_the_grid_without_a_seam :: proc(t: ^testing.T) {
 		if depths[y] < 600 && depths[y] > 400 {far = y; break}
 	}
 	if testing.expect(t, far >= 0) {
-		testing.expectf(t, lumas[far] > lumas[boundary] + 8, "the ground %.0f m away (%.1f) must be foggier than at the end of the grid (%.1f)", depths[far], lumas[far], lumas[boundary])
+		testing.expectf(t, lumas[far] > lumas[boundary] + 8, "%v: the ground %.0f m away (%.1f) must be foggier than at the end of the grid (%.1f)", place.shape, depths[far], lumas[far], lumas[boundary])
 	}
 	// Each row further is foggier.
 	for y in far + 1 ..< boundary {

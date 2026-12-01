@@ -42,6 +42,14 @@ material_values_change_in_memory_one_row_at_a_time :: proc(t:^testing.T) {
     derived.base_color={1,0,0}
     _,made:=assets_material_derive(&a,derived)
     testing.expect(t,made)
+    // The same values give the same row, also with a parameter of a program whose bits are a NaN as a float
+    // (an integer as 0xFFFFFFFF): no new row, no round of derived rows opened again by it.
+    with_none:=derived
+    with_none.custom_params[0]=transmute(f32)u32(0xFFFFFFFF)
+    first,_:=assets_material_derive(&a,with_none)
+    count:=a.stats.derived
+    again,_:=assets_material_derive(&a,with_none)
+    testing.expect(t,first!=0 && again==first && a.stats.derived==count,"the same values with a NaN find their row")
     assets_commit(&a)
     changed.metallic=1
     testing.expect(t,assets_material_set(&a,stone,changed,nil))

@@ -190,7 +190,6 @@ effect_sync :: proc(a:^host.Assets,p:^Effect_Document) {
         p.held=now
         p.base=now
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     p.file=now
     p.read=true
 }

@@ -429,7 +429,6 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
         if s.layer_count==head.info.layer_count && s.layers==head.info.layers && s.layers_material==head.info.layers_material && s.interior==head.info.interior {return}
         work_wait(data,s)
         before:=source_cost(s)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         s.layer_count=head.info.layer_count
         s.layers=head.info.layers
         s.layers_material=head.info.layers_material

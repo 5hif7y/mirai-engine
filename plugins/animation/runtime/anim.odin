@@ -505,7 +505,6 @@ animation_tick :: proc(
             }
             state.asset,state.generation=content_id,generation
             state.curves_ready=false
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             if mapped==0 {
                 state.fader=lib.Fader{}
                 state.clip=-1
@@ -540,7 +539,6 @@ animation_tick :: proc(
         }
 
         state.motion=ROOT_DELTA_DEFAULT;state.root_enabled=false;state.body_motion={}
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         state.root={}
         if !stack_asks(actions,state,animation,content) {memory_problem(problems,e,"the stack of its layers")}
         state.held=false

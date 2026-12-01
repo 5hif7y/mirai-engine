@@ -25,8 +25,7 @@ Diagnostic :: struct {
 }
 
 // What each process of the compiler may commit. Past it LLVM stops saying it
-// ran out of memory, instead of taking the memory of the machine as a
-// multiple assignment of a large value makes it do (odin-lang/Odin#7937).
+// ran out of memory, instead of taking the memory of the machine.
 // COMPILER_MEMORY_ENV sets it in GiB, 0 for none; by default it is half the
 // memory of the machine within COMPILER_MEMORY_LEAST and COMPILER_MEMORY_MOST,
 // above the 3.2 GB of the largest build (a library of the engine at -o:speed).

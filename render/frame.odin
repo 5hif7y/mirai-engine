@@ -176,7 +176,6 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.visible_instances = stats.visible_instances
 		r.stats.visible_triangles = stats.visible_triangles
 		r.stats.visible_clusters = stats.visible_clusters
-		// One store per value until odin-lang/Odin#7937
 		r.stats.visible_kinds = stats.kinds
 		r.stats.tested_kinds = stats.tested
 		r.stats.rastered_triangles, r.stats.small_triangles = stats.rastered, stats.small

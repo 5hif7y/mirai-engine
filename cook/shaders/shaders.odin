@@ -572,7 +572,6 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     names:=[Backend]string{.Vulkan=spv_name,.Metal=msl_name}
     if stored,files,found:=cache_stage_read(g.shared,digest,backends,allocator);found && artifacts_stage(files,names,job.staging,backends) {
         stored.id,stored.name,stored.spv,stored.msl=identifier(name,allocator),name,spv_name,msl_name
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         job.result=shader_trim(stored,backends)
         job.reused=true
         job.result.staged=true
@@ -581,7 +580,6 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     }
     if job.has_prior {
         if files,found:=artifacts_read(job.prior,digest,job.out,backends);found && artifacts_stage(files,names,job.staging,backends) {
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             job.result=shader_trim(job.prior,backends)
             job.reused=true
             job.result.staged=true
@@ -826,13 +824,11 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
             for &built in engine {
                 if built.name!=name {continue}
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 job.engine=built
                 job.has_engine=shader_valid(built)
             }
             for &prior in previous {
                 if prior.name!=name {continue}
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 job.prior=prior
                 job.has_prior=shader_valid(prior)
             }
@@ -1253,7 +1249,6 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         return
     }
     strings.builder_init(&g.warnings,scratch)
-    // One store per value until odin-lang/Odin#7937
     g.peaks=peaks_read(g.shared,scratch)
     g.ledger=path_join(g.shared,CACHE_LEDGER,allocator=scratch)
     defer peaks_write(&g.peaks,time.now())

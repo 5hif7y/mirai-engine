@@ -238,7 +238,6 @@ texture_source :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,ma
     return textures.source_decode(bytes,context.temp_allocator)
 }
 
-// One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
 @(private="file")
 cooked_set :: proc(cooked:^Cooked_Texture,built:textures.Built,error:textures.Error) {
     cooked.built=built

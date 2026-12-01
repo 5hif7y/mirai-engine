@@ -33,8 +33,7 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
   `vendor/sdl3` (Windows).
 - **Compiler memory cap (`compiler_memory`):** Half of RAM by default; `MIRAI_COMPILER_MEMORY`
   sets GiB (`0` = uncapped; unsupported on macOS, reported by `mirai doctor`). LLVM OOM fails with
-  `Out_Of_Memory` (hints odin-lang/Odin#7937 and `no_store_of_an_aggregate_of_more_than_64_bytes`);
-  hard OOM (`0xC0000005` on Windows) reports exit code and cap hint.
+  `Out_Of_Memory`; hard OOM (`0xC0000005` on Windows) reports exit code and cap hint.
 - **Tools:** Compiler from `Desc.compiler`, `MIRAI_ODIN`, `deps_folder(root)`, or `PATH`. Slang and
   SPIR-V tools come from `deps_folder(root)` (`mirai setup slang`).
 - **`mirai build editor --no-import`:** Compiles the engine and project libraries as needed.

@@ -605,7 +605,6 @@ api_status :: proc(s:^Session,call:^api.Call) {
         for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
         r.visible_triangles=int(stats.visible_triangles)
         r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
-        // One store per value until odin-lang/Odin#7937
         r.visible_kinds=api_kinds(stats.visible_kinds)
         r.tested_kinds=api_kinds(stats.tested_kinds)
         r.rastered_triangles=api_kind_counts(stats.rastered_triangles)
@@ -1496,7 +1495,6 @@ api_step_tick :: proc(s:^Session,owner,player:int,step:^Api_Step_Input,at:int) {
         }
         if first {given.wheel=step.wheel}
         other.held_keys,other.held_buttons=step.keys,step.buttons
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         other.input=given
         other.has_input=true
         other.ui=api_play_ui_input(given,first?step.text:"")

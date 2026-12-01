@@ -249,7 +249,6 @@ sync_needed :: proc(root:string) -> bool {
 // links, a range of the engine that takes this one, and the same of each of
 // its companions. name: the one it must have; empty: any.
 plugin_check :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,problem:string) {
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     checked,failure:=plugin_check_one(folder,name)
     plugin=checked;problem=failure
     if problem!="" {return}
@@ -267,7 +266,6 @@ plugin_check :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,prob
 
 @(private)
 plugin_check_one :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,problem:string) {
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     read,error:=project.plugin_read(project.path(folder,project.PLUGIN_FILE,allocator=context.temp_allocator))
     plugin=read
     if error.code!=.None {

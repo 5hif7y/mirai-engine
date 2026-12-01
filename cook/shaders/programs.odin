@@ -1530,7 +1530,6 @@ programs_generate :: proc(
         for field,index in layout.fields {
             parameter,problem:=program_parameter(field,metadata[field.name],allocator)
             if problem!="" {append(&refused,fmt.aprintf("%s.%s: %s",name,field.name,problem,allocator=allocator));continue programs_loop}
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             parameters[index]=parameter
         }
         id:=len(programs)+1

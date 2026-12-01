@@ -601,7 +601,6 @@ engine_build :: proc(desc:Engine_Desc,allocator:=context.allocator) -> (result:E
     done.mode=desc.mode
     compiled:=make([dynamic]string,allocator)
     result=engine_build_parts(desc,&done,&compiled)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     result.shaders=done.shaders
     result.mode,result.restored,result.programs=done.mode,done.restored,done.programs
     result.folder=engine_paths(desc.engine_root,desc.mode,allocator,desc.defines).folder

@@ -155,7 +155,7 @@ process_end :: proc(pid:int,wait:time.Duration) {
     start:=time.tick_now()
     for subprocess.process_alive(pid) {
         if time.tick_since(start)>=wait {
-            process_kill_pid(pid)
+            subprocess.process_kill(pid)
             return
         }
         time.sleep(250*time.Millisecond)
@@ -426,7 +426,7 @@ session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_arg
         time.sleep(250*time.Millisecond)
     }
     // Left open, it would run out of reach, holding the binaries of the engine.
-    process_kill_pid(process.pid)
+    subprocess.process_kill(process.pid)
     if compiled>=0 {
         fmt.eprintfln("mirai session: the editor compiled no shader for %d s at %d/%d and was closed (pid %d); one alone takes minutes on some drivers: pass --timeout S with more seconds. Most of what it compiled is kept for the next start; its log:",timeout,compiled,compiling,process.pid)
     } else {
@@ -894,7 +894,7 @@ session_stop_orphans :: proc(root,folder:string) -> int {
             fmt.eprintfln("mirai session: not closing %s",engine_process_text(p,.Orphan))
             continue
         }
-        if !process_kill_pid(p.pid) {
+        if !subprocess.process_kill(p.pid) {
             failed+=1
             fmt.eprintfln("mirai session: could not close the orphan editor pid %d",p.pid)
             continue

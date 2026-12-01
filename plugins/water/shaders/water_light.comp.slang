@@ -12,6 +12,7 @@
 #include "water.slang"
 #include "depth.slang"
 #include "water_ripple_light.slang"
+#include "fog_pattern.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -35,7 +36,7 @@ float pattern_at(float2 texel, uint plane) {
 }
 
 // A second reading of the pattern turned against the first, chosen in patches (WATER_CAUSTIC_TURNS, in
-// water_ripple_light.slang).
+// water_ripple_light.slang; fog_pattern.slang, which the shafts read it by too).
 float pattern_varied(float2 crossed, uint plane) {
     // Of a spectral ocean: one repeat of its cascade, where that cascade is (its origin in repeats), as drawn.
     if (water.caustic_body >= 0) {
@@ -45,10 +46,9 @@ float pattern_varied(float2 crossed, uint plane) {
     float2 place = crossed + origin_wrap(frame.origin.xyz, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz;
     float2 texel = place / WATER_DETAIL_SIZE * float(water.texels);
     float a = pattern_at(texel, plane);
-    float b = pattern_at(float2(0.6 * texel.x - 0.8 * texel.y, 0.8 * texel.x + 0.6 * texel.y), plane);
-    float2 far = (crossed + origin_wrap(frame.origin.xyz, float3(WATER_CAUSTIC_PATCHES)).xz) * (6.2831853 / WATER_CAUSTIC_PATCHES);
-    float patches = sin(21.0 * far.x + 9.0 * far.y) + sin(-8.0 * far.x + 20.0 * far.y);
-    return lerp(a, b, smoothstep(-0.6, 0.6, patches));
+    float b = pattern_at(sun_pattern_turn(texel), plane);
+    float2 turns = (crossed + origin_wrap(frame.origin.xyz, float3(WATER_CAUSTIC_PATCHES)).xz) / WATER_CAUSTIC_PATCHES;
+    return lerp(a, b, sun_pattern_choice(turns));
 }
 
 // The pattern at a depth under the surface: between the planes around it, by the logarithm of the depth (the
@@ -113,7 +113,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (sun && b.look.x > 0.0) {
         float gathered, strength;
         if ((water.flags & WATER_CAUSTICS_ONE_PLANE) != 0u) {
-            // One plane 6 m down, sharp a little under the surface and softer deep down (to compare).
+            // One plane 6 m down, sharp a little under the surface and softer deep down (to compare;
+            // water.CAUSTIC_ONE_PLANE and CAUSTIC_ONE_FADE, which the shafts take too).
             gathered = pattern_varied(crossed, 2u);
             strength = b.look.x * saturate(under / 0.5) * exp(-under / 12.0);
         } else {

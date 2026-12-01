@@ -702,6 +702,19 @@ glass_seen_from_inside_bends_out_reflects_past_the_critical_angle_absorbs_and_sc
 		mirror := look(inside, critical + 0.1)
 		reflected := shown(t, &f, mirror, mirror.position + mirror.forward, 16)
 		testing.expectf(t, reflected.g > 2 * reflected.b && reflected.g > 0.05, "%v: past the critical angle the top reflects the floor inside: %v", provider, reflected)
+		// Just within the window, at 48 degrees, a view leaving the water reflects 0.39 as Fresnel says
+		// (Tessendorf eq. 62) where Schlick's approximation from F0 gives 0.45: the sky through it is about a
+		// tenth brighter than with glass_fresnel_schlick.
+		edge := look(inside, critical - 0.013)
+		exact := shown(t, &f, edge, edge.position + edge.forward)
+		settings.glass_fresnel_schlick = true
+		testing.expect(t, renderer_apply_settings(r, settings))
+		scene_given(r, {block, floor}, nil, SUN, sky)
+		schlick := shown(t, &f, edge, edge.position + edge.forward)
+		settings.glass_fresnel_schlick = false
+		testing.expect(t, renderer_apply_settings(r, settings))
+		scene_given(r, {block, floor}, nil, SUN, sky)
+		testing.expectf(t, exact.b > 1.04 * schlick.b && exact.b < 1.2 * schlick.b, "%v: near the critical angle the exact Fresnel lets more of the sky out: %v, by Schlick %v", provider, exact, schlick)
 		// Looking down at the floor a metre away, with nothing of the glass between.
 		down := Camera{position = {0, -0.9, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 		clear := shown(t, &f, down, {0, -1.9, 0})

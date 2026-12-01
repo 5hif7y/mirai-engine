@@ -170,19 +170,34 @@ Sun_Pattern :: struct {
     local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world, as ripples there focus it; no name: none
     local_low:[2]f64,               // m: x and z of the lowest corner of that square in the world
     local_side:f32,                 // m across it
+    strength:f32, // how much it changes the light of the sun: by 1 + (pattern - 1) strength
+    // Patches of `patches` m of the world choose between it and a second reading turned by the angle of a
+    // 3-4-5 triangle (fog_pattern.slang), whose grid it shares every 5 repeats; 0: one reading.
+    patches:f32,
+    one_layer:bool, // the layer `layer` at every depth, not those around the depth of a point (to compare)
+    layer:u32,
+    fade:[2]f32,    // m: of one layer, its strength grows over fade[0] under the surface and falls by 1/e in fade[1]
 }
 
 SUN_PATTERN_LAYERS :: 5
 
 // Of a sun pattern, what the light of the fog reads it by from the origin of the render (Gpu_Params).
 @(private)
-pattern_params :: proc "contextless" (p:Sun_Pattern,origin:[3]f32) -> (at,depths,more:[4]f32) {
+pattern_params :: proc "contextless" (p:Sun_Pattern,origin:[3]f32) -> (at,depths,more,varied,look:[4]f32) {
     texels:=f32(p.texture.width)
     // The texel of the origin of the render: where the world repeats the texture, in f64.
     x,z:=f64(origin.x)/f64(p.side),f64(origin.z)/f64(p.side)
     at={texels/p.side,f32(x-math.floor(x))*texels,f32(z-math.floor(z))*texels,render.origin_point({0,p.surface,0},origin).y}
     depths={p.depths[0],p.depths[1],p.depths[2],p.depths[3]}
     more={p.depths[4],p.ior,f32(max(p.texture.layers,1)),-1}
+    // Of the second reading: the texel of the origin where the turned grid repeats (5 repeats), and the origin
+    // in turns of the patches.
+    if p.patches>0 {
+        tx,tz:=x/5,z/5
+        px,pz:=f64(origin.x)/f64(p.patches),f64(origin.z)/f64(p.patches)
+        varied={f32(tx-math.floor(tx))*5*texels,f32(tz-math.floor(tz))*5*texels,f32(px-math.floor(px)),f32(pz-math.floor(pz))}
+    }
+    look={p.strength,p.one_layer?f32(p.layer):-1,p.fade[0],p.fade[1]}
     return
 }
 
@@ -204,10 +219,12 @@ Gpu_Params :: struct {
     pattern_map:[4]f32,    // x texels of the sun pattern a metre, y and z the texel of the origin of the render, w y of its surface there
     pattern_depths:[4]f32, // m under the surface of its layers 0 to 3
     pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
-    pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none)
+    pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none), w m of the patches of its second reading (0 none)
+    pattern_varied:[4]f32, // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
+    pattern_look:[4]f32,   // x strength, y the one layer it reads at every depth (-1: by depth), zw its fade
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==128+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==160+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,host)
@@ -385,7 +402,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     params.pattern_more.w=-1
     none:=render.Pass_Texture_Desc{name="fog no sun pattern",format=.R16_Float,width=1,height=1,layers=2}
     if state.pattern_volume>=0 && render.pass_texture_sample(pass,7,state.pattern.texture) {
-        params.pattern_map,params.pattern_depths,params.pattern_more=pattern_params(state.pattern,pass.origin)
+        params.pattern_map,params.pattern_depths,params.pattern_more,params.pattern_varied,params.pattern_look=pattern_params(state.pattern,pass.origin)
         params.pattern_more.w=f32(state.pattern_volume)
     } else {
         if ok,_:=render.pass_texture(pass,7,none);!ok || !render.pass_texture_sample(pass,7,none) {return}
@@ -395,6 +412,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     if state.pattern_volume>=0 && p.local.name!="" && p.local_side>0 && render.pass_texture_sample(pass,8,p.local) {
         params.pattern_local={f32(p.local_low.x-f64(pass.origin.x)),f32(p.local_low.y-f64(pass.origin.z)),p.local_side,0}
     } else if ok,_:=render.pass_texture(pass,8,none);!ok || !render.pass_texture_sample(pass,8,none) {return}
+    if state.pattern_volume>=0 {params.pattern_local.w=max(p.patches,0)}
     render.pass_timestamp(pass,"fog light")
     render.pass_surface_read(pass,5,.Shadow_Atlas)
     render.pass_shadow_data(pass,6)

@@ -109,7 +109,9 @@ names the Surface program of a water without its own material (empty or unknown:
   - **Ripples.** Where the sun crosses the ripples the bodies make, they tilt the normal of its
     Fresnel and focus its light ([waves](waves.md#ripples-of-bodies-iwave); `light_unrippled`).
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
-    at their depth (`fog.Sun_Pattern`, [T] §7.2.2; `shafts_unpatterned` to compare).
+    at their depth (`fog.Sun_Pattern`, [T] §7.2.2; `shafts_unpatterned` to compare), read as the
+    floor reads it: at the strength `Water.caustics`, twice in patches over the detail waves
+    (`fog_pattern.slang`, shared), and of one plane, faded, with `caustics_one_plane`.
   - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed
     (`sun_flat_fresnel`: of the still surface). It lets in the hemispherical mean of 1 - R of the
     sky the probes give (`sky_unreflected`: whole). The shafts take 1 - R through

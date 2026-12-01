@@ -1,5 +1,6 @@
 package fog
 
+import "core:math"
 import "core:testing"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
@@ -119,4 +120,31 @@ fog_wisps_stay_in_the_world_whatever_the_origin :: proc(t:^testing.T) {
         moved:=f64(drift.x)*f64(shares[k])+f64(changes[k].x)*1.5
         testing.expectf(t,abs((a.x-later.x)*size-moved)<1e-3,"layer %d moves %v m in a second along x",k,(a.x-later.x)*size)
     }
+}
+
+// What the light of the fog reads a sun pattern by, from the origin of the render: the texel of the origin on
+// the grid of the texture, on the grid of its turned reading (which repeats every 5 repeats of the texture,
+// so that the turned reading of the world is the same from any origin), and the origin in turns of its
+// patches; its strength, and its one layer or -1.
+@(test)
+a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t:^testing.T) {
+    p:=Sun_Pattern{texture={width=256,height=256,layers=5},depths={1.5,3,6,12,24},side=8,surface=2,ior=1.333,strength=0.7,patches=280}
+    for origin in ([][3]f32{{0,0,0},{-17408,0,9216},{1024,512,-3072}}) {
+        at,_,_,varied,look:=pattern_params(p,origin)
+        world:=[2]f64{f64(origin.x),f64(origin.z)}/8*256
+        for axis in 0..<2 {
+            plain:=world[axis]-f64(at[1+axis])
+            testing.expectf(t,abs(plain-256*math.round(plain/256))<1e-3,"%v: the texel of the origin is on the grid of the texture: %v",origin,at)
+            turned:=world[axis]-f64(varied[axis])
+            testing.expectf(t,abs(turned-1280*math.round(turned/1280))<1e-3 && varied[axis]>=0 && varied[axis]<1280,"%v: and on the grid of its turned reading: %v",origin,varied)
+            patch:=f64(axis==0?origin.x:origin.z)/280-f64(varied[2+axis])
+            testing.expectf(t,abs(patch-math.round(patch))<1e-4,"%v: the origin in turns of the patches: %v",origin,varied)
+        }
+        testing.expect_value(t,look,[4]f32{0.7,-1,0,0})
+    }
+    p.patches=0
+    p.one_layer,p.layer,p.fade=true,2,{0.5,12}
+    _,_,_,varied,look:=pattern_params(p,{1024,0,0})
+    testing.expect_value(t,varied,[4]f32{})
+    testing.expect_value(t,look,[4]f32{0.7,2,0.5,12})
 }

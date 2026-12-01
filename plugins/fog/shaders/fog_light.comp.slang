@@ -30,6 +30,7 @@
 #include <extension_hooks.slang>
 #define FOG_VOLUMES_SLOT SLOT_PASS2
 #include "fog_volumes.slang"
+#include "fog_pattern.slang"
 #define MIRAI_GROUP_X 4
 #define MIRAI_GROUP_Y 4
 #define MIRAI_GROUP_Z 4
@@ -81,13 +82,29 @@ float fog_pattern_at(float2 texel, uint layer) {
     return lerp(lerp(a, c, f.x), lerp(d, e, f.x), f.y);
 }
 
+// A layer of the sun pattern where the sun crossed, with its second reading where it has one
+// (fog_pattern.slang), scaled by what scales it there.
+float fog_pattern_read(float2 crossed, uint layer) {
+    float patches = fog.pattern_local.w;
+    float g;
+    if (!(patches > 0.0)) {
+        g = fog_pattern_at(crossed * fog.pattern_map.x + fog.pattern_map.yz, layer);
+    } else {
+        float2 texel = crossed * fog.pattern_map.x + fog.pattern_varied.xy;
+        float a = fog_pattern_at(texel, layer);
+        float b = fog_pattern_at(sun_pattern_turn(texel), layer);
+        g = lerp(a, b, sun_pattern_choice(crossed / patches + fog.pattern_varied.zw));
+    }
+    return g * fog_local_at(crossed, layer);
+}
+
 float fog_pattern_depth(uint layer) { return layer < 4u ? fog.pattern_depths[layer] : fog.pattern_more.x; }
 
 // What the sun pattern makes of the light of the sun at a point of the medium it lights: the sun crosses the
 // still surface bent by its index (Snell, Tessendorf eq. 56-58), and the point takes the pattern where it
 // crossed, between the layers around its depth by the logarithm of the depth; over the first, from 1 at the
-// surface; under the last, the last; scaled the same way by what scales it where the sun crossed. 1
-// elsewhere.
+// surface; under the last, the last; or one layer at every depth, faded. Its strength scales what it changes.
+// 1 elsewhere.
 float fog_sun_pattern(float3 position) {
     int at = int(fog.pattern_more.w);
     if (at < 0 || uint(at) >= fog.grid.w) return 1.0;
@@ -97,15 +114,25 @@ float fog_sun_pattern(float3 position) {
     float3 down = refract(-frame.sun_direction.xyz, float3(0.0, 1.0, 0.0), 1.0 / max(fog.pattern_more.y, 1.0));
     float rise = max(-down.y, 0.2);
     float2 crossed = position.xz - down.xz * (under / rise);
-    float2 texel = crossed * fog.pattern_map.x + fog.pattern_map.yz;
+    float strength = fog.pattern_look.x;
     uint layers = uint(fog.pattern_more.z);
+    if (fog.pattern_look.y >= 0.0) {
+        uint one = min(uint(fog.pattern_look.y), layers - 1u);
+        float fade = saturate(under / max(fog.pattern_look.z, 1e-3)) * exp(-under / max(fog.pattern_look.w, 1e-3));
+        return 1.0 + (fog_pattern_read(crossed, one) - 1.0) * strength * fade;
+    }
     float first = fog_pattern_depth(0u);
-    if (under <= first) return lerp(1.0, fog_pattern_at(texel, 0u) * fog_local_at(crossed, 0u), saturate(under / first));
-    uint low = 0u;
-    for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;
-    float a = fog_pattern_depth(low), b = fog_pattern_depth(low + 1u);
-    float t = saturate(log(under / a) / log(b / a));
-    return lerp(fog_pattern_at(texel, low) * fog_local_at(crossed, low), fog_pattern_at(texel, low + 1u) * fog_local_at(crossed, low + 1u), t);
+    float g;
+    if (under <= first) {
+        g = lerp(1.0, fog_pattern_read(crossed, 0u), saturate(under / first));
+    } else {
+        uint low = 0u;
+        for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;
+        float a = fog_pattern_depth(low), b = fog_pattern_depth(low + 1u);
+        float t = saturate(log(under / a) / log(b / a));
+        g = lerp(fog_pattern_read(crossed, low), fog_pattern_read(crossed, low + 1u), t);
+    }
+    return 1.0 + (g - 1.0) * strength;
 }
 
 // The media of the volumes at a point, without what dry boxes take out

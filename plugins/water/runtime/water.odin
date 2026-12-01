@@ -41,8 +41,8 @@ Water :: struct {
     foam_decay:f32 `mirai:"min=0,unit=s"`,           // it fades by 1/e in this long
     // Of a spectral ocean, the scatter term of Atlas (the video of Acerola, ch. 6), unshadowed, over the light the
     // volume scatters (which it counts twice): k1 of the wave peaks lit from behind, k2 of the faces toward the
-    // eye, k3 toward the sun, k4 of bubbles; all 0 none. The sample scene of the repository has 1, 1, 0.5, 1.
-    atlas:[4]f32 `mirai:"min=0"`,
+    // eye, k3 toward the sun, k4 of bubbles. The sample scene of the repository has 1, 1, 0.5, 1.
+    atlas:[4]f32 `mirai:"min=0"`,                    // of a spectral ocean, the strengths k1 to k4 of the scatter term of Atlas; all 0 none
     atlas_height:f32 `mirai:"min=0"`,                // of the height of a wave over the still surface, the share k1 takes
     atlas_roughness:f32 `mirai:"min=0,max=1"`,       // of the lobe of Beckmann whose masking dims k1 and k2
     atlas_color:[3]f32 `mirai:"color"`,              // what k1, k2 and k3 scatter of the sun
@@ -135,6 +135,9 @@ WATER_CAUSTICS_SHARP :: u32(16)    // Gpu_Params.flags: the caustic planes of a 
 WATER_LIGHT_UNRIPPLED :: u32(32)   // Gpu_Params.flags: the light under the water does not see the ripples (Water_Settings.light_unrippled)
 CAUSTIC_PLANES :: 5 // layers of the caustic pattern, one a depth (water.slang WATER_CAUSTIC_DEPTHS)
 CAUSTIC_DEPTHS :: [CAUSTIC_PLANES]f32{1.5,3,6,12,24} // water.slang WATER_CAUSTIC_DEPTHS
+CAUSTIC_PATCHES :: f32(280)                 // m: water_ripple_light.slang WATER_CAUSTIC_PATCHES
+CAUSTIC_ONE_PLANE :: 2                      // the plane of Water_Settings.caustics_one_plane (water_light.comp)
+CAUSTIC_ONE_FADE :: [2]f32{0.5,12}          // m: how it grows under the surface and fades deeper (water_light.comp)
 DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the detail waves
 
 // The caustic pattern of the frame (water_caustics.comp), as under_record makes it and the fog reads it.
@@ -159,6 +162,10 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     p.side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:DETAIL_SIZE
     p.surface=state.bodies[body].surface.x
     p.ior=state.bodies[body].look.z
+    p.strength=state.bodies[body].look.x
+    // The detail waves read it twice, as the light under the water does; a cascade of the ocean once.
+    if state.caustic_body<0 {p.patches=CAUSTIC_PATCHES}
+    if state.one_plane {p.one_layer,p.layer,p.fade=true,CAUSTIC_ONE_PLANE,CAUSTIC_ONE_FADE}
     if body==state.ripple_body && !state.unrippled {
         p.local,p.local_low,p.local_side=ripple_focus_desc(),state.ripple_low,state.bodies[body].ripples.y*phys.RIPPLE_CELLS
     }
@@ -603,11 +610,11 @@ water_render :: proc(
         }
     }
     state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
+    state.one_plane=settings.caustics_one_plane
     water_media(state,media,pending[:pending_count],view,!settings.detail_caustics,!settings.shafts_unpatterned)
     state.sun_whole=settings.sun_unreflected
     state.sun_flat=settings.sun_flat_fresnel
     state.sky_whole=settings.sky_unreflected
-    state.one_plane=settings.caustics_one_plane
     state.sun_radius=render.sun_radius(app.renderer)
     for info,i in kept[:state.count] {
         desc:=info.desc

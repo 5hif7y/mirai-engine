@@ -212,10 +212,8 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   by them (`ripple_map`, `ripple_corner`: the textures `ripples_record` writes each frame); a
   sheet's vertices take them instead.
 
-## Not implemented
+## Demo
 
-- The wakes and foam of floating bodies also come from the catalog plugin `fluids`
-  ([water](water.md#what-physics-shows)).
 - `demo/assets/raft/raft_swell.scene` is the JONSWAP sea of the raft with a distant swell of 10 m/s
   over 500 km at a quarter share, crossing it.
 - The water lab (`demo/game/water_lab.odin`, `demo/assets/raft/water_lab.ui`): in every raft scene,
@@ -224,6 +222,13 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   wind, choppiness and the ripples (cell, operator) of the sea, its Atlas term, each switch of
   `Water_Settings` and the two glass Fresnel switches of `Graphics_Settings`. A change of spectrum
   to or from Phillips sets the amplitude at its own scale (Phillips' default A, or 1). Its texts
-  are the keys `water_lab.*` of `demo/assets/texts.strings`, in English and Spanish.
+  are the keys `water_lab.*` of `demo/assets/texts.strings`, in English and Spanish. Its Atlas
+  checkbox shows `Water_Lab_State.atlas`; turning it on gives the scene's own strengths, or the
+  repository's sample where the scene has none.
+
+## Not implemented
+
+- The wakes and foam of floating bodies also come from the catalog plugin `fluids`
+  ([water](water.md#what-physics-shows)).
 - The Wallops spectrum (Liu 1985): it needs a measured energy and peak, which the wind does not
   give.

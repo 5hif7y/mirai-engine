@@ -17,11 +17,20 @@ import water "plugins:water/runtime"
 WATER_LAB :: "Water lab"
 WATER_LAB_ATLAS :: [4]f32{1,1,0.5,1} // k1 to k4 of the Atlas term, as the sample scene of its repository
 
+// What the water lab keeps of the sea it shows: whether its Atlas term is on, which its checkbox shows, and
+// the strengths that turning it on gives: those of the scene, or WATER_LAB_ATLAS where it has none.
+@(storage)
+Water_Lab_State :: struct {
+    sea:core.Entity,
+    atlas:bool,
+    strengths:[4]f32,
+}
+
 @(step="fixed",stage="react")
 water_lab :: proc(
     screens:^core.Table(gui.UI_Screen,.Read),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
     waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),settings:^water.Water_Settings,graphics:^render.Graphics_Settings,
-    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,
+    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
     screen,found:=core.get(screens,lab)
@@ -46,8 +55,13 @@ water_lab :: proc(
         if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {
-        // The Atlas term at the strengths of the sample of its repository, or none.
-        if on,ok:=gui.changed(events,lab,"atlas",interface);ok {sea.atlas=on?WATER_LAB_ATLAS:{}}
+        if state.sea!=screen.entity {
+            state.sea,state.atlas,state.strengths=screen.entity,sea.atlas!={},sea.atlas!={}?sea.atlas:WATER_LAB_ATLAS
+        }
+        if on,ok:=gui.changed(events,lab,"atlas",interface);ok {
+            state.atlas=on
+            sea.atlas=on?state.strengths:{}
+        }
     }
     switches:=[?]struct{name:string,field:^bool}{
         {"sun_flat_fresnel",&settings.sun_flat_fresnel},{"sun_unreflected",&settings.sun_unreflected},

@@ -424,17 +424,13 @@ shaders_fingerprint :: proc(root:string) -> u64 {
 @(private="file")
 files_fingerprint :: proc(path,extension:string,hash:^u64,depth:int) {
     if depth>12 {return}
-    if depth==0 {
-        // Odin's Windows iterator closes a null handle on regular files (odin-lang/Odin#8112).
-        info,error:=os.stat(path,context.temp_allocator)
-        if error!=nil {return}
-        if info.type!=.Directory {
-            hash^+=file_fingerprint(path,info.size,info.modification_time)
-            return
-        }
-    }
     entries,error:=os.read_all_directory_by_path(path,context.temp_allocator)
-    if error!=nil {return}
+    if error!=nil {
+        if depth>0 {return}
+        info,stat_error:=os.stat(path,context.temp_allocator)
+        if stat_error==nil && info.type!=.Directory {hash^+=file_fingerprint(path,info.size,info.modification_time)}
+        return
+    }
     for entry in entries {
         if entry.name=="" || entry.name[0]=='.' {continue}
         if entry.type==.Directory {

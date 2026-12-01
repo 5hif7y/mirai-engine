@@ -68,11 +68,10 @@ Shaders_Job :: struct {
 // p.active. own tells whether the project has Slang sources itself.
 shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sources:[]shaders.Source,own:bool) {
     has_slang :: proc(folder:string) -> bool {
-        // A whole listing per folder: a walker left midway keeps its folder open (odin-lang/Odin#8112).
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-        if error!=nil {return false}
-        for entry in entries {
-            if entry.type==.Regular && strings.has_suffix(entry.name,".slang") || entry.type==.Directory && has_slang(entry.fullpath) {return true}
+        walker:=os.walker_create(folder)
+        defer os.walker_destroy(&walker)
+        for info in os.walker_walk(&walker) {
+            if info.type==.Regular && strings.has_suffix(info.name,".slang") {return true}
         }
         return false
     }

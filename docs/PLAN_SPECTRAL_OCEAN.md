@@ -5,6 +5,9 @@ SIGGRAPH 2004 course notes, by equation number. **[E]** marks an engineering cho
 source makes; each says why. Sources still missing are listed at the end; nothing here is taken
 from memory in their place.
 
+The mathematics as the code now evaluates it, with every switch, is in
+[docs/oceanography](oceanography/README.md).
+
 ## 1. Models
 
 `Fluid_Waves.model` chooses how a plane's surface is made:

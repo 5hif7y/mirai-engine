@@ -78,7 +78,8 @@ not [T]'s `|k^.w^|^2`; amplitudes are deterministic, not the gaussians of eq. 42
 
 `Fluid_Waves.model = Fourier` on a plane: a gaussian random field of the Phillips spectrum taken
 to space by inverse FFT, with choppy displacement and its Jacobian. Every equation and choice,
-with its number, is in [the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md); in short:
+with its number, is in [the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md) and, as the code
+evaluates it, in [docs/oceanography](../../../../docs/oceanography/README.md); in short:
 
 - Modes (`spectrum_mode`, the one generator of the CPU and the GPU): `h~0 = (xi_r + i xi_i)
   sqrt(P_h / 2)` [T] 42 with Box-Muller from a PCG stream keyed by seed, cascade and (n, m);

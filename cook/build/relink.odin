@@ -32,8 +32,8 @@ Link_Record :: struct {
 }
 
 // The folder of the objects of every compile a project keeps:
-// <project>/.mirai/build/o/<compile>, short so that the objects stay within
-// MAX_PATH on Windows (see ODIN_WORKAROUNDS).
+// <project>/.mirai/build/o/<compile>, short so that what a compile writes
+// there stays within MAX_PATH on Windows.
 @(private)
 objects_root :: proc(root:string,allocator:=context.allocator) -> string {
     return project.path(project.folder_path(root,.Generated,context.temp_allocator),"build","o",allocator=allocator)

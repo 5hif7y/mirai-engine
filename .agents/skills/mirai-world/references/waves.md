@@ -223,6 +223,7 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   changes while playing the model, spectrum, spreading, blend, swell, fetch, depth, `extrapolate`,
   wind, choppiness and the ripples (cell, operator) of the sea, its Atlas term, each switch of
   `Water_Settings` and the two glass Fresnel switches of `Graphics_Settings`. A change of spectrum
-  to or from Phillips sets the amplitude at its own scale (Phillips' default A, or 1).
+  to or from Phillips sets the amplitude at its own scale (Phillips' default A, or 1). Its texts
+  are the keys `water_lab.*` of `demo/assets/texts.strings`, in English and Spanish.
 - The Wallops spectrum (Liu 1985): it needs a measured energy and peak, which the wind does not
   give.

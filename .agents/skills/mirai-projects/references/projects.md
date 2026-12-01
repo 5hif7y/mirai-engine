@@ -196,9 +196,6 @@ failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
   (`host.engine_library_swap`). `mirai build editor` pushes rebuilt libraries + shaders to the
   open session (`build.start` `built`); `build.engine_swap` restarts the editor if decls/layouts,
   compiler/flags, or `pinned` (C lib/globals/`@(thread_local)`) libraries changed.
-- **LLVM workaround (odin-lang/Odin#7937):** Avoid multi-assignment/swaps of >64-byte values under
-  `-o:speed` (use single stores + `slice.ptr_swap_non_overlapping`; caught by `mirai test
-  cook/build`, see [ODIN_WORKAROUNDS.md](../../../../docs/ODIN_WORKAROUNDS.md)).
 
 ## Installed engine
 
@@ -246,12 +243,12 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Import / Refresh | `mirai import <file> [--project P] [--folder F]` / `mirai import --refresh <root> [--final]` |
 | Share / Join | `mirai share [project] [--port N] [--store S]` / `mirai join <invite> [dir] [--address A]` |
-| Kai VCS & sync | `mirai kai init\|status\|snapshot\|commit\|new\|describe\|split\|log\|diff\|undo\|restore\|conflicts\|prune\|bookmarks\|publish\|profile\|org\|invite\|join\|pull\|agent\|web-login\|serve ...` |
+| Kai VCS & sync | `mirai kai init\|status\|snapshot\|commit\|new\|describe\|split\|log\|diff\|undo\|restore\|conflicts\|prune\|bookmarks\|publish\|update\|sandbox\|workspace\|profile\|org\|invite\|join\|pull\|agent\|peers\|web-login\|serve ...` |
 | Docs without editor | `mirai ui\|scene read\|write\|check ... [--project P]`, `mirai records create\|read\|write\|check ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
 | Run tests | `mirai test [<pkg>] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--quiet] [-flag...]` |
-| Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--copy] [--store dir]` |
+| Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
 | RPC / Capture | `mirai rpc <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
 | Locks / Measure | `mirai measure -- <cmd>` / `mirai locks` / `mirai doctor [project]` / `mirai setup path\|rg` / `mirai package engine --out dir` |

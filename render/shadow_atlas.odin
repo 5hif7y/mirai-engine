@@ -467,7 +467,6 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 			from, to := linalg.length(c - before.xyz), linalg.length(c - plan.cull.xyz)
 			stale = min(from, to) - reach < a.cull_far && max(from, to) + reach > a.cull_near
 		}
-		// One store per value until odin-lang/Odin#7937
 		l.held = light
 		l.drawn = true
 		side := abi.SHADOW_TILE << l.step

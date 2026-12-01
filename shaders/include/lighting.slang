@@ -587,7 +587,8 @@ float node_need(Light_Node node, float distance_squared, float3 position, float3
     float distance = sqrt(distance_squared);
     float radius = node.center_radius.w;
     float rising = node_rising(normal, node.center_radius.xyz - position, distance, radius);
-    return luminance(node.power_reach.rgb) * node_share(node, share) * node_aim(node, position) * rising / max(distance_squared, radius * radius) * min(radius / max(distance, 1e-6), 1.0);
+    float window = light_window(max(distance - radius, 0.0), node.range_high);
+    return luminance(node.power_reach.rgb) * node_share(node, share) * node_aim(node, position) * rising * window / max(distance_squared, node.spread * node.spread) * min(radius / max(distance, 1e-6), 1.0);
 }
 
 // A walk of the tree visits at most LIGHT_WALK_MAX nodes. It holds the
@@ -600,7 +601,7 @@ float node_need(Light_Node node, float distance_squared, float3 position, float3
 // half. Where few lights reach a point the order does not matter, as every
 // group it holds opens: a walk first opens the last group it held, with no
 // needs to weigh, and only one cut short (`cut`) starts again in order.
-static const uint LIGHT_WALK_MAX = 64u;
+static const uint LIGHT_WALK_MAX = 128u;
 static const uint LIGHT_WALK_HELD = LIGHT_WALK_MAX / 2u;
 struct Light_Walk {
     uint at[LIGHT_WALK_HELD];
@@ -745,7 +746,10 @@ float3 group_radiance(Light_Node node, Shading s, out float doubt) {
 // The same from what group_contribution gave the point.
 float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 direction, float distance) {
     if (!(luminance(irradiance) > 0.0)) return float3(0.0);
-    irradiance *= 1.0 + node.spread * node.spread / max(distance * distance, 1e-8);
+    // The curvature correction holds while the point lies outside the group;
+    // an un-opened group left by a cut walk must not diverge near its center.
+    float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
+    irradiance *= 1.0 + bend * bend;
     return irradiance * shading_response(s, direction, distance, node.spread);
 }
 

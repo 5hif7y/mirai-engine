@@ -586,7 +586,7 @@ editor_methods_register :: proc(root,folder:string,engine:build.Engine_Paths) ->
 out_of_memory_text :: proc(command:string) -> string {
     memory,_:=build.compiler_memory()
     stopped:=memory>0?fmt.tprintf("went past its limit of %.1f GiB of memory and was stopped",f64(memory)/(1<<30)):"ran out of memory"
-    return fmt.tprintf("%s: the compiler %s. Most likely it is a multiple assignment of values larger than 64 bytes (odin-lang/Odin#7937), like a,b=b,a with large structs or a ternary between them: write one value per assignment. mirai test cook/build no_store_of_an_aggregate_of_more_than_64_bytes finds it in the engine and the demo. If the build really needs more, raise %s (GiB; 0: no limit).",
+    return fmt.tprintf("%s: the compiler %s. If the build really needs more, raise %s (GiB; 0: no limit).",
         command,stopped,build.COMPILER_MEMORY_ENV)
 }
 

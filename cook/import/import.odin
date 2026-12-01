@@ -29,9 +29,9 @@ import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allo
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
 
-    r:=Reader{out=base.dynamic_arena_allocator(arena),options=options}
+    r:=Reader{out=mem.dynamic_arena_allocator(arena),options=options}
     r.options.settings=settings
     mem.dynamic_arena_init(&r.polygon_arena,allocator,allocator,block_size=64<<10,out_band_size=64<<10)
     defer mem.dynamic_arena_destroy(&r.polygon_arena)

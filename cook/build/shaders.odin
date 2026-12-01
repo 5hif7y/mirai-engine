@@ -68,11 +68,10 @@ Shaders_Job :: struct {
 // p.active. own tells whether the project has Slang sources itself.
 shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sources:[]shaders.Source,own:bool) {
     has_slang :: proc(folder:string) -> bool {
-        // A whole listing per folder: a walker left midway keeps its folder open (odin-lang/Odin#8112).
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-        if error!=nil {return false}
-        for entry in entries {
-            if entry.type==.Regular && strings.has_suffix(entry.name,".slang") || entry.type==.Directory && has_slang(entry.fullpath) {return true}
+        walker:=os.walker_create(folder)
+        defer os.walker_destroy(&walker)
+        for info in os.walker_walk(&walker) {
+            if info.type==.Regular && strings.has_suffix(info.name,".slang") {return true}
         }
         return false
     }
@@ -121,7 +120,7 @@ shaders_start :: proc(
     job.result.features=features
     if !own && len(sources)==0 && len(job.package_roots)==0 && !shaders_have_generated(uses) {
         if os.is_file(project.path(job.result.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)) {
-            if base.remove_all(job.result.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
+            if os.remove_all(job.result.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
         }
         return finish(job,.None,"")
     }
@@ -275,7 +274,7 @@ shaders_work :: proc(job:^Shaders_Job) {
     if !job.own && len(job.options.sources)==0 && len(generated)==0 {
         r.status=.None
         manifest:=project.path(r.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
-        if os.is_file(manifest) && base.remove_all(r.output)!=nil {
+        if os.is_file(manifest) && os.remove_all(r.output)!=nil {
             r.status,r.message=.Failed,"the generation of an earlier build could not be removed"
         }
         return
@@ -349,8 +348,8 @@ shaders_run :: proc(p:^project.Project,allocator:=context.allocator,store_root:=
 shaders_destroy :: proc(job:^Shaders_Job) {
     if job==nil {return}
     shaders_join(job)
-    if job.first!="" {_=base.remove_all(job.first)}
-    if job.active!="" {_=base.remove_all(job.active)}
+    if job.first!="" {_=os.remove_all(job.first)}
+    if job.active!="" {_=os.remove_all(job.active)}
     virtual.arena_destroy(&job.arena)
     free(job,job.allocator)
 }

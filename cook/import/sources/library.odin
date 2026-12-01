@@ -376,7 +376,7 @@ project_refresh :: proc(root:string,options:Library_Options,allocator:=context.a
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         if options.progress.procedure!=nil {fmt.wprintfln(options.progress,"package %d of %d",at+1,len(list.packages))}
         package_refresh(&l,top,entry,&report,false)
     }
@@ -397,7 +397,7 @@ pins_collapse :: proc(l:^Library_State,top:string,list:^asset.Packages,report:^L
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None || p.origin.path=="" {continue}
         origins[at]=fmt.aprintf("%s\x00%s",p.origin.importer,p.origin.path,allocator=l.temp)
@@ -572,7 +572,7 @@ library_begin :: proc(l:^Library_State,options:Library_Options,allocator:mem.All
     l.options=options
     if l.options.gpu==nil {l.options.gpu=&l.gpu}
     mem.dynamic_arena_init(&l.scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    l.temp=base.dynamic_arena_allocator(&l.scratch)
+    l.temp=mem.dynamic_arena_allocator(&l.scratch)
     l.formats=FORMATS[:]
     l.asked=make(map[string]cache.Fetch_Status,l.temp)
 }
@@ -823,7 +823,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entry
         if _,error:=asset.package_load(s,top,&entry,context.temp_allocator);error==.Not_Found {
             digits:[64]u8
@@ -839,7 +839,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entry
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None {continue}
@@ -862,7 +862,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entries[at]
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None {continue}

@@ -453,9 +453,9 @@ job_plugin_restore :: proc(job:^Job,index:int) -> bool {
 }
 
 // What the job compiles of a library of a plugin is named after the job and
-// the index of the library, not its file: the compiler names the object of
-// each module after it, and its link does not find an object whose path
-// reaches MAX_PATH on Windows (see ODIN_WORKAROUNDS).
+// the index of the library, not its file: a relink rewrites every
+// "<family>-<hash>" of the command it runs again (link_command_rename), and
+// the folder of the objects is in it.
 @(private)
 job_plugin_name :: proc(job:^Job,index:int) -> string {
     return fmt.tprintf("%s-p%d",job.prefix,index)
@@ -1073,7 +1073,7 @@ job_files_remove :: proc(job:^Job) {
             remove=strings.has_suffix(entry.name,".old") || stale && (debug || !subprocess.process_alive(job_file_pid(entry.name[len(target):])))
         }
         if !remove {continue}
-        if entry.type==.Directory {_=base.remove_all(entry.fullpath)}
+        if entry.type==.Directory {_=os.remove_all(entry.fullpath)}
         else {_=os.remove(entry.fullpath)}
     }
 }

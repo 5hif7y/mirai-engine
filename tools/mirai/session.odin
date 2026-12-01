@@ -155,7 +155,7 @@ process_end :: proc(pid:int,wait:time.Duration) {
     start:=time.tick_now()
     for subprocess.process_alive(pid) {
         if time.tick_since(start)>=wait {
-            process_kill_pid(pid)
+            subprocess.process_kill(pid)
             return
         }
         time.sleep(250*time.Millisecond)
@@ -426,7 +426,7 @@ session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_arg
         time.sleep(250*time.Millisecond)
     }
     // Left open, it would run out of reach, holding the binaries of the engine.
-    process_kill_pid(process.pid)
+    subprocess.process_kill(process.pid)
     if compiled>=0 {
         fmt.eprintfln("mirai session: the editor compiled no shader for %d s at %d/%d and was closed (pid %d); one alone takes minutes on some drivers: pass --timeout S with more seconds. Most of what it compiled is kept for the next start; its log:",timeout,compiled,compiling,process.pid)
     } else {
@@ -565,12 +565,12 @@ session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock
     if copies_locked {workspace.lock_release(&copies)}
     if error!=nil {return "",{},fmt.tprintf("could not create a copy in %s (%v); check that it is writable",temporary,error)}
     if problem!="" {
-        _=base.remove_all(copy)
+        _=os.remove_all(copy)
         return "",{},problem
     }
     if problem=session_mirror(folder,copy,read_only_assets);problem!="" {
         workspace.lock_release(&lock)
-        _=base.remove_all(copy)
+        _=os.remove_all(copy)
         return "",{},fmt.tprintf("%s; free the disk or close what holds the file, and start again",problem)
     }
     return copy,lock,""
@@ -592,9 +592,9 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
     assets:=project.FOLDER_NAMES[.Assets]
     shared:=project.path(copy,assets,allocator=context.temp_allocator)
-    if there,error:=base.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
-        // base.remove_all deletes a link without what it points to.
-        if error=base.remove_all(shared);error!=nil {return fmt.tprintf("could not delete %s (%v)",shared,error)}
+    if there,error:=os.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
+        // os.remove_all deletes a link without what it points to.
+        if error=os.remove_all(shared);error!=nil {return fmt.tprintf("could not delete %s (%v)",shared,error)}
     }
     if source:=project.path_absolute(project.path(folder,assets,allocator=context.temp_allocator));read_only_assets && os.is_dir(source) {
         if error:=base.folder_link(source,shared);error!=nil {return fmt.tprintf("could not link %s to %s (%v)",shared,source,error)}
@@ -692,9 +692,9 @@ session_copied :: proc(folder:string) -> bool {
 }
 
 // Deletes a copy whose editor ended, and of a shared assets folder only its
-// link (base.remove_all); false after saying why it could not.
+// link (os.remove_all); false after saying why it could not.
 session_copy_remove :: proc(copy,command:string) -> bool {
-    if error:=base.remove_all(copy);error!=nil {
+    if error:=os.remove_all(copy);error!=nil {
         fmt.eprintfln("mirai %s: could not delete the copy %s (%v); delete the folder once no process holds its files",command,copy,error)
         return false
     }
@@ -894,7 +894,7 @@ session_stop_orphans :: proc(root,folder:string) -> int {
             fmt.eprintfln("mirai session: not closing %s",engine_process_text(p,.Orphan))
             continue
         }
-        if !process_kill_pid(p.pid) {
+        if !subprocess.process_kill(p.pid) {
             failed+=1
             fmt.eprintfln("mirai session: could not close the orphan editor pid %d",p.pid)
             continue

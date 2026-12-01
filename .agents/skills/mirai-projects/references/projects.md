@@ -196,9 +196,6 @@ failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
   (`host.engine_library_swap`). `mirai build editor` pushes rebuilt libraries + shaders to the
   open session (`build.start` `built`); `build.engine_swap` restarts the editor if decls/layouts,
   compiler/flags, or `pinned` (C lib/globals/`@(thread_local)`) libraries changed.
-- **LLVM workaround (odin-lang/Odin#7937):** Avoid multi-assignment/swaps of >64-byte values under
-  `-o:speed` (use single stores + `slice.ptr_swap_non_overlapping`; caught by `mirai test
-  cook/build`, see [ODIN_WORKAROUNDS.md](../../../../docs/ODIN_WORKAROUNDS.md)).
 
 ## Installed engine
 

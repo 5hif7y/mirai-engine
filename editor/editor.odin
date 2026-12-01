@@ -789,7 +789,6 @@ game_ui_frame :: proc(s:^Session,r:^Run) {
     app.ui_input=run_ui_input(r,window)
     app.game_input_blocked=true
     host.app_game_frame(app,r.world,{.Ui},dt=0)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     app.ui_input=window
     app.game_input_blocked=blocked
 }

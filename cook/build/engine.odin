@@ -943,7 +943,7 @@ engine_program_command :: proc(compiler:string,paths:Engine_Paths,program:Engine
     append(&command,..flags)
     append(&command,"-json-errors")
     // The program of the editor has the name of its library, and so would their PDBs.
-    when ODIN_OS==.Windows {append(&command,fmt.tprintf("-pdb-name:%s",engine_pdb(output,true)))}
+    when ODIN_OS==.Windows {append(&command,fmt.tprintf("-pdb-name:%s",binary_pdb(output,true)))}
     when ODIN_OS==.Linux {linker_flags_append(&command,"-Wl,-rpath,$ORIGIN",context.temp_allocator)}
     else when ODIN_OS==.Darwin {linker_flags_append(&command,"-Wl,-rpath,@executable_path",context.temp_allocator)}
     return command[:]
@@ -954,21 +954,12 @@ engine_publish :: proc(task:^Engine_Task) -> bool {
     staged:=task.compile.staged
     when ODIN_OS==.Windows {
         program:=task.compile.library<0
-        pdb:=engine_pdb(staged,program)
-        if os.is_file(pdb) && !publish(pdb,engine_pdb(task.output,program)) {return false}
+        return publish_with_pdb(staged,task.output,binary_pdb(staged,program),binary_pdb(task.output,program))
     } else when ODIN_OS==.Darwin {
         from,to:=fmt.tprintf("%s.dSYM",staged),fmt.tprintf("%s.dSYM",task.output)
         if os.is_dir(from) && (base.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
     }
     return publish(staged,task.output)
-}
-
-when ODIN_OS==.Windows {
-    @(private="file")
-    engine_pdb :: proc(output:string,program:bool) -> string {
-        stem:=strings.trim_suffix(output,program?project.EXECUTABLE_SUFFIX:project.LIBRARY_SUFFIX)
-        return fmt.tprintf("%s%s",stem,program?"-program.pdb":".pdb")
-    }
 }
 
 // Whether an installed engine has every binary its package carries.
@@ -999,18 +990,8 @@ ENGINE_CACHE_ENTRIES :: 1024
 @(private)
 engine_cache_entry :: proc(root:string,library:Engine_Library,mode:Engine_Mode,built_from:Library_Stamp,against:u64) -> string {
     key:=base.hash_combine(base.hash_combine(base.hash_combine(DECLARE_VERSION,built_from.sources),built_from.tools),against)
+    when ODIN_OS==.Windows {key=base.hash_combine(key,CACHE_PDB_VERSION)}
     return project.path(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),fmt.tprintf("%s-%v-%x",library.file,mode,key),allocator=context.temp_allocator)
-}
-
-// The files a library leaves in the folder of the engine: itself and its
-// debug information on Windows. What links against it there is made from its
-// declarations (import_libraries_make).
-@(private)
-engine_cache_files :: proc(library:Engine_Library) -> [2]string {
-    files:[2]string
-    files[0]=project.library_file(library.file,context.temp_allocator)
-    when ODIN_OS==.Windows {files[1]=strings.concatenate({library.file,".pdb"},context.temp_allocator)}
-    return files
 }
 
 // Copies the library of an entry into the folder of the engine; false when
@@ -1018,14 +999,8 @@ engine_cache_files :: proc(library:Engine_Library) -> [2]string {
 @(private)
 engine_cache_take :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) -> bool {
     if !cache_entry_complete(entry) {return false}
-    for name,at in engine_cache_files(library) {
-        if name=="" {continue}
-        from:=project.path(entry,name,allocator=context.temp_allocator)
-        // The debug information is there only when the library was built with it.
-        if at==1 && !os.is_file(from) {continue}
-        to:=project.path(paths.folder,name,allocator=context.temp_allocator)
-        if !copy_binary(to,from) {return false}
-    }
+    binary,_:=engine_library_files(paths,library,context.temp_allocator)
+    if !cached_binary_publish(binary,project.path(entry,os.base(binary),allocator=context.temp_allocator)) {return false}
     cache_entry_used(entry)
     return true
 }
@@ -1036,11 +1011,10 @@ engine_cache_take :: proc(entry:string,paths:Engine_Paths,library:Engine_Library
 engine_cache_store :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) {
     staging,fresh:=cache_entry_begin(entry)
     if !fresh {return}
-    for name,at in engine_cache_files(library) {
-        if name=="" {continue}
-        from:=project.path(paths.folder,name,allocator=context.temp_allocator)
-        if at==1 && !os.is_file(from) {continue}
-        if os.copy_file(project.path(staging,name,allocator=context.temp_allocator),from)!=nil {_=base.remove_all(staging);return}
+    binary,_:=engine_library_files(paths,library,context.temp_allocator)
+    if !cache_binary_copy(project.path(staging,os.base(binary),allocator=context.temp_allocator),binary) {
+        _=base.remove_all(staging)
+        return
     }
     cache_entry_commit(entry,staging)
 }

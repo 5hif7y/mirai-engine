@@ -537,7 +537,10 @@ water_render :: proc(
         dry:=desc.density<=0
         // A river's ribbon is made once: its program tilts it by the ripples, of the first water that has them.
         river_ripples:=desc.shape==.Path && desc.waves.ripple_cell>0 && state.ripple_textures
-        made:=look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,river_ripples?&state.ocean_textures:nil)
+        // A dry box draws no surface of its own: its row is derived only where its floor is drawn, below. A row
+        // derived and drawn by nothing would be freed by every round of derived rows and derived again, a new
+        // round each frame that the renderer takes for materials changing (the probes trace again).
+        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,river_ripples?&state.ocean_textures:nil)
         if desc.shape==.Path {
             if river_ripples && !state.rippled {ripples_gather(state,physics,info,time,frame)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
@@ -627,8 +630,11 @@ water_render :: proc(
             // box crosses the surface of a water, the sheet of the water goes down to it instead.
             box:=fluid_box(info)
             floor:=mm.Transform{box.position-{0,0.5*box.scale.y,0},1,{box.scale.x,1,box.scale.z}}
-            if instance,usable:=render.mesh_instance(app.assets,{shape=.Plane},mm.transform_matrix(floor));usable {
-                instance.material=render.Material_Handle(materials[i])
+            look,custom:=core.get(waters,info.entity)
+            if !custom {look=WATER_DEFAULT}
+            row:=look_of(state,app.assets,info.entity,look,program).row
+            if instance,usable:=render.mesh_instance(app.assets,{shape=.Plane},mm.transform_matrix(floor));usable && row!=0 {
+                instance.material=render.Material_Handle(row)
                 instance.object_id,instance.copy_owner=u64(info.entity),base.name_hash("water floor")
                 render.instance_add(&app.extras,instance)
             }

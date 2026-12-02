@@ -2,6 +2,7 @@ package mirai_math
 
 import "core:math"
 import "core:math/linalg"
+import "core:simd"
 
 // Right-handed, Y up, meters, seconds, radians, column vectors. The types are
 // Odin built-ins, so every package shares them without conversion, and
@@ -41,9 +42,20 @@ mat4_rows :: #force_inline proc "contextless" (m:Mat4) -> [3][4]f32 {
 // Rotations are unit quaternions. q1*q2 applies q2 first.
 
 quat_rotate :: #force_inline proc "contextless" (q:Quat,v:Vec3) -> Vec3 {
-    u:=Vec3{q.x,q.y,q.z}
-    t:=2*linalg.cross(u,v)
-    return v+q.w*t+linalg.cross(u,t)
+    F4 :: #simd[4]f32
+    axis:=F4{q.x,q.y,q.z,0}
+    point:=F4{v.x,v.y,v.z,0}
+    yzx :: #force_inline proc "contextless" (value:F4) -> F4 {
+        return simd.shuffle(value,value,1,2,0,3)
+    }
+    axis_yzx:=yzx(axis)
+    cross :: #force_inline proc "contextless" (a,a_yzx,b:F4) -> F4 {
+        product:=a*yzx(b)-a_yzx*b
+        return yzx(product)
+    }
+    twice:=2*cross(axis,axis_yzx,point)
+    rotated:=point+q.w*twice+cross(axis,axis_yzx,twice)
+    return (transmute([4]f32)rotated).xyz
 }
 // The inverse of a unit quaternion.
 quat_inverse :: #force_inline proc "contextless" (q:Quat) -> Quat {return conj(q)}

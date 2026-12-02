@@ -160,7 +160,16 @@ pose_world_branch :: proc "contextless" (hierarchy:Pose_Hierarchy,local,world:[]
 skeleton_palette :: proc "contextless" (world:[]math.Transform,inverse_bind:[]math.Mat4,out:[]math.Mat4) -> bool {
     if len(world)!=len(inverse_bind) || len(out)!=len(world) || !anim_pose_valid(world) {return false}
     for m in inverse_bind {for r in 0..<4 {for c in 0..<4 {if !anim_finite(m[r,c]) {return false}}}}
-    for transform,i in world {out[i]=math.transform_matrix(transform)*inverse_bind[i]}
+    // Odin's matrices are column-major. Each lane is a row of the result.
+    for transform,i in world {
+        basis:=transmute([4]Pose_F4)math.transform_matrix(transform)
+        bind:=inverse_bind[i]
+        columns:[4]Pose_F4
+        #unroll for c in 0..<4 {
+            columns[c]=basis[0]*bind[0,c]+basis[1]*bind[1,c]+basis[2]*bind[2,c]+basis[3]*bind[3,c]
+        }
+        out[i]=transmute(math.Mat4)columns
+    }
     return true
 }
 

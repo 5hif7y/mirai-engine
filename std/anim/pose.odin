@@ -1,7 +1,24 @@
 package mirai_anim
 
 import "core:math/linalg"
+import "core:simd"
 import math "mirai:std/math"
+
+@(private)
+Pose_F4 :: #simd[4]f32
+
+@(private)
+pose_accumulate_vector :: #force_inline proc "contextless" (sum:math.Vec3,value,reference:Pose_F4,weight:f32) -> math.Vec3 {
+    lanes:=Pose_F4{sum.x,sum.y,sum.z,0}+(value-reference)*weight
+    return (transmute([4]f32)lanes).xyz
+}
+
+@(private)
+pose_rotation_sum :: #force_inline proc "contextless" (sum,value:math.Vec4,weight:f32,align:bool) -> math.Vec4 {
+    a,b:=transmute(Pose_F4)sum,transmute(Pose_F4)value
+    signed:= -weight if align && simd.reduce_add_ordered(a*b)<0 else weight
+    return transmute(math.Vec4)(a+b*signed)
+}
 
 // What a clip blends for a target instead of its tracks, on the channels it keeps: the root of a
 // clip moved in place stays at its reference even while the clip fades out.
@@ -65,13 +82,13 @@ bones_blend :: proc "contextless" (bones:[]Bone_Blend,track_bones:[]i32,lib:^Lib
         #partial switch track.property {
         case .Position:
             if locked && lock.position {value.xyz=lock.value.position}
-            bone.position+=value.xyz*weight;bone.weights.x+=weight
+            bone.position=pose_accumulate_vector(bone.position,transmute(Pose_F4)value,{},weight);bone.weights.x+=weight
         case .Rotation:
             if locked && lock.rotation {value=quat_vec4(lock.value.rotation)}
-            if bone.weights.y>0 {value=quat_align(value,bone.rotation)}
-            bone.rotation+=value*weight;bone.weights.y+=weight
+            bone.rotation=pose_rotation_sum(bone.rotation,value,weight,bone.weights.y>0)
+            bone.weights.y+=weight
         case .Scale:
-            bone.scale+=value.xyz*weight;bone.weights.z+=weight
+            bone.scale=pose_accumulate_vector(bone.scale,transmute(Pose_F4)value,{},weight);bone.weights.z+=weight
         }
     }
 }
@@ -125,12 +142,12 @@ bones_blend_additive :: proc "contextless" (bones:[]Bone_Blend,track_bones:[]i32
         rest:=clip_evaluate(lib,source,reference)
         #partial switch track.property {
         case .Position:
-            bone.position+=(now.xyz-rest.xyz)*weight;bone.weights.x+=weight
+            bone.position=pose_accumulate_vector(bone.position,transmute(Pose_F4)now,transmute(Pose_F4)rest,weight);bone.weights.x+=weight
         case .Rotation:
             turn:=math.quat_slerp(1,conj(vec4_quat(rest))*vec4_quat(now),weight)
             bone.rotation=quat_vec4((vec4_quat(bone.rotation) if bone.weights.y>0 else 1)*turn);bone.weights.y+=weight
         case .Scale:
-            bone.scale+=(now.xyz-rest.xyz)*weight;bone.weights.z+=weight
+            bone.scale=pose_accumulate_vector(bone.scale,transmute(Pose_F4)now,transmute(Pose_F4)rest,weight);bone.weights.z+=weight
         }
     }
     return true

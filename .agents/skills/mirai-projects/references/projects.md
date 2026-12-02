@@ -339,8 +339,8 @@ engine dependency). Wrap timed scripts with `mirai measure -- uv run scripts/<sc
 
 - `scripts/check_docs.py` (tested by `scripts/tests/test_check_docs.py`): validates doc links,
   anchors, frontmatter, 100-char width, headings, tracked source names, Verification test names,
-  `README.md` skill table, and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width
-  in place (never code, tables, headings, front matter or lone tokens).
+  and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width in place (never code,
+  tables, headings, front matter or lone tokens).
 - `scripts/bench_compare.py`: custom benchmarks (`mirai bench compare`/`flight` handle standard).
 - `scripts/video_frames.py` (Windows): extracts reference strips/audio into
   `.mirai/tmp/video_frames` ([scratch](#scratch)).

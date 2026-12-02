@@ -121,25 +121,40 @@ bench_waves :: proc(t:^testing.T) {
     two:=sea(.JONSWAP,.Hasselmann)
     two.spectrum.distant={wind={0,10},fetch=1e6,share=0.25,swell=1}
     surfaces[7]={"Fourier JONSWAP + distant sea",two}
-    for surface in surfaces {
+    // Each by what runs its transforms (Fluid_Waves.simd): Scalar keeps the lines of the runs before it.
+    for surface in surfaces do for kind in Wave_Simd {
         for operator in 0..=len(Ripple_Operator) {
+            // without ripples and without a Fourier sea nothing is transformed
+            if kind!=.Scalar && operator==len(Ripple_Operator) && surface.waves.model!=.Fourier {continue}
             waves:=surface.waves
+            waves.simd=kind
             name:="none"
             if operator<len(Ripple_Operator) {
                 waves.ripple_cell,waves.ripple_damping,waves.ripple_operator=0.5,0.3,Ripple_Operator(operator)
                 name=fmt.tprint(Ripple_Operator(operator))
             }
             step,alone:=bench_waves_run(waves,120,BENCH_STEPS)
-            fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
+            if kind==.Scalar {
+                fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
+            } else {
+                fmt.printfln("BENCH waves | %s | ripples %s | simd %v | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,kind,step.median,step.best,alone.median)
+            }
         }
     }
     // On 4 threads: the cascades of a Fourier sea take their fields in parallel.
     pool:Test_Pool
     test_pool_init(&pool,4)
     defer test_pool_destroy(&pool)
-    for surface in surfaces {
-        step,_:=bench_waves_run(surface.waves,120,BENCH_STEPS,&pool)
-        fmt.printfln("BENCH waves 4 threads | %s | step median %.3f ms | best %.3f",surface.name,step.median,step.best)
+    for surface in surfaces do for kind in Wave_Simd {
+        if kind!=.Scalar && surface.waves.model!=.Fourier {continue}
+        waves:=surface.waves
+        waves.simd=kind
+        step,_:=bench_waves_run(waves,120,BENCH_STEPS,&pool)
+        if kind==.Scalar {
+            fmt.printfln("BENCH waves 4 threads | %s | step median %.3f ms | best %.3f",surface.name,step.median,step.best)
+        } else {
+            fmt.printfln("BENCH waves 4 threads | %s | simd %v | step median %.3f ms | best %.3f",surface.name,kind,step.median,step.best)
+        }
     }
 }
 
@@ -170,13 +185,19 @@ bench_spectra :: proc(t:^testing.T) {
     }
     s:=Fluid_Spectrum{kind=.JONSWAP,wind={12,0},amplitude=1,align=2,cutoff=0.02,repeat=200,seed=7,fetch=1e5,peak_enhancement=3.3}
     spectrum_grid_modes(&g,&s)
-    best:=max(f64)
-    for i in 0..<20 {
-        lap:=time.tick_now()
-        spectrum_grid_evaluate(&g,&s,f64(i)*0.1)
-        best=min(best,time.duration_milliseconds(time.tick_since(lap)))
+    best:f64
+    for kind in Wave_Simd {
+        g.kind=kind
+        best=max(f64)
+        for i in 0..<20 {
+            lap:=time.tick_now()
+            spectrum_grid_evaluate(&g,&s,f64(i)*0.1)
+            best=min(best,time.duration_milliseconds(time.tick_since(lap)))
+        }
+        if kind==.Scalar {fmt.printfln("BENCH spectrum fields of a time on the CPU (any spectrum): %.3f ms",best)}
+        else {fmt.printfln("BENCH spectrum fields of a time on the CPU (any spectrum) | simd %v: %.3f ms",kind,best)}
     }
-    fmt.printfln("BENCH spectrum fields of a time on the CPU (any spectrum): %.3f ms",best)
+    g.kind=.Scalar
     // The exact sum of the modes the physics keeps at a place, as the water's lens asks it under the surface.
     kept:[dynamic]Spectrum_Mode
     defer delete(kept)

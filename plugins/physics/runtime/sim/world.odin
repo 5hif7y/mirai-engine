@@ -4,6 +4,7 @@ import "core:mem"
 import "core:time"
 import "mirai:std/base"
 import math "mirai:std/math"
+import simd "mirai:std/simd"
 import "mirai:std/spatial"
 
 // Counters and list heads of the pools. Copied by snapshots with the arrays they describe.
@@ -75,6 +76,8 @@ World :: struct {
     ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
     ripple_scratch:^Ripple_Scratch, // what a step of a grid works in, made with them
     ripple_factors:^Ripple_Factors, // the factors of ripple_exact of the last depth and cell, made with them
+    ripple_batch:simd.Fft_Batch,    // RIPPLE_WIDE sequences of RIPPLE_WIDE: ripple_exact's transforms at once (Fluid_Waves.simd), made with them
+    ripple_conv:simd.Conv13,        // the Appendix kernel's scratch of Integer, made with them
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,

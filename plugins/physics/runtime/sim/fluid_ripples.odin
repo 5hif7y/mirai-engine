@@ -4,6 +4,7 @@ import "base:runtime"
 import cmath "core:math"
 import math "mirai:std/math"
 import base "mirai:std/base"
+import simd "mirai:std/simd"
 
 // The waves the bodies in water make, felt by the bodies and drawn by the water: Tessendorf's iWave ([T]
 // §5, eq. 50-52, and the code of his appendix, §8). A grid of heights over the surface of a plane, a
@@ -283,7 +284,7 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             v:=&sc.v
             gravity:=SPECTRUM_GRAVITY*h_dt*h_dt
             if f.waves.ripple_operator==.Exact {
-                ripple_exact(w,g,cell,depth,v)
+                ripple_exact(w,g,cell,depth,v,f.waves.simd)
             } else {
                 kernel:=&w.ripple_kernels[index]
                 if !kernel.made || kernel.depth!=depth/cell {ripple_kernel_make(kernel,depth/cell)}
@@ -294,7 +295,9 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
                 for j in 0..<i32(N) {
                     for i in 0..<i32(N) {padded[int(j+RIPPLE_REACH)*P+int(i+RIPPLE_REACH)]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
                 }
-                for j in 0..<N {
+                // Through std/simd unless Scalar (Float: the same sums in the same order, the same bits).
+                if f.waves.simd!=.Scalar {simd.conv13(f.waves.simd,&w.ripple_conv,v[:],padded[:],&kernel.taps)}
+                else do for j in 0..<N {
                     for i in 0..<N {
                         sum:f32
                         for dj in 0..<RIPPLE_KERNEL {
@@ -380,7 +383,7 @@ ripple_carry :: proc "contextless" (g:^Ripple_Grid,sc:^Ripple_Scratch,points:[]P
 // the lowest quarter of a grid of RIPPLE_WIDE a side and zeros elsewhere, so a wave of the grid wraps into
 // none of it. Its scratch is made with the grids (ripples_make).
 @(private)
-ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) #no_bounds_check {
+ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32,kind:=Wave_Simd.Scalar) #no_bounds_check {
     N,M::RIPPLE_CELLS,RIPPLE_WIDE
     work:=w.ripple_work[:M*M*2]
     column:=w.ripple_work[M*M*2:][:M*2]
@@ -389,9 +392,8 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
         for i in 0..<i32(N) {work[(int(j)*M+int(i))*2]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
     }
     // The rows of heights out (the rest are zero), every column out and back with |k| tanh(|k| D) between,
-    // then the rows of the grid back. The factor of a wave depends on |kx| and |kz| alone: a table of them for
+    // then the rows of the grid back (through std/simd, each pass at once, unless Scalar). The factor of a wave depends on |kx| and |kz| alone: a table of them for
     // the depth and the cell, made again only when those change (outside snapshots: derived from them).
-    for j in 0..<N {math.fft_complex(&w.ripple_fft,work[j*M*2:][:M*2],-1)}
     F::M/2+1
     factors:=w.ripple_factors
     if !factors.made || factors.depth!=depth || factors.cell!=cell {
@@ -406,6 +408,11 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
         factors.depth,factors.cell,factors.made=depth,cell,true
     }
     away :: #force_inline proc "contextless" (i:int) -> int {return i<M/2?i:M-i} // |the signed index of i|
+    if kind!=.Scalar {
+        ripple_exact_batched(w,kind,work,factors,v)
+        return
+    }
+    for j in 0..<N {math.fft_complex(&w.ripple_fft,work[j*M*2:][:M*2],-1)}
     for i in 0..<M {
         for j in 0..<M {column[j*2],column[j*2+1]=work[(j*M+i)*2],work[(j*M+i)*2+1]}
         math.fft_complex(&w.ripple_fft,column,-1)
@@ -442,6 +449,8 @@ ripples_make :: proc(w:^World) -> bool {
         fft:math.Fft_Complex
         scratch:^Ripple_Scratch
         factors:^Ripple_Factors
+        batch:simd.Fft_Batch
+        conv:simd.Conv13
         if ok && !w.kept {
             M::RIPPLE_WIDE
             e2,e3,e4:runtime.Allocator_Error
@@ -449,13 +458,16 @@ ripples_make :: proc(w:^World) -> bool {
             scratch,e3=new(Ripple_Scratch,a)
             factors,e4=new(Ripple_Factors,a)
             ok=e2==nil && e3==nil && e4==nil && math.fft_complex_init(&fft,M,a)==nil
+            // what std/simd works in (Fluid_Waves.simd): the batch of the exact operator, the kernel's scratch
+            ok=ok && simd.fft_batch_init(&batch,M,M,a)==nil && simd.conv13_init(&conv,RIPPLE_CELLS,RIPPLE_CELLS,a)==nil
         }
         if !ok {
             delete(grids,a);delete(kernels,a);delete(work,a);free(scratch,a);free(factors,a);math.fft_complex_destroy(&fft,a)
+            simd.fft_batch_destroy(&batch,a);simd.conv13_destroy(&conv,a)
             return false
         }
         w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=grids,kernels,work,fft,scratch
-        w.ripple_factors=factors
+        w.ripple_factors,w.ripple_batch,w.ripple_conv=factors,batch,conv
     } else if !w.rippled {
         for &g in w.fluid_ripples {g={}}
     }
@@ -470,8 +482,50 @@ ripples_make :: proc(w:^World) -> bool {
 ripples_free :: proc(w:^World) {
     a:=w.allocator
     delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);free(w.ripple_scratch,a);free(w.ripple_factors,a)
-    math.fft_complex_destroy(&w.ripple_fft,a)
+    math.fft_complex_destroy(&w.ripple_fft,a);simd.fft_batch_destroy(&w.ripple_batch,a);simd.conv13_destroy(&w.ripple_conv,a)
     w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch,w.ripple_factors=nil,nil,nil,{},nil,nil
+    w.ripple_batch,w.ripple_conv={},{}
+}
+
+// ripple_exact's transforms through std/simd, each pass of rows or columns at once: the scalar's
+// passes on the same values in work (rows of heights out, every column out, times the same factor of the
+// same table, and back, the rows of the grid back), so Float gives the scalar's bits.
+@(private="file")
+ripple_exact_batched :: proc "contextless" (w:^World,kind:Wave_Simd,work:[]f32,factors:^Ripple_Factors,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) #no_bounds_check {
+    N,M,F::RIPPLE_CELLS,RIPPLE_WIDE,RIPPLE_WIDE/2+1
+    away :: #force_inline proc "contextless" (i:int) -> int {return i<M/2?i:M-i}
+    b:=&w.ripple_batch
+    rows :: proc "contextless" (b:^simd.Fft_Batch,kind:Wave_Simd,work:[]f32,sign:f32) #no_bounds_check {
+        n:=simd.fft_batch_use(b,N)
+        for j in 0..<N {
+            for i in 0..<M {b.planar[2*i*n+j],b.planar[(2*i+1)*n+j]=work[(j*M+i)*2],work[(j*M+i)*2+1]}
+        }
+        simd.fft_batch(kind,b,sign)
+        for j in 0..<N {
+            for i in 0..<M {work[(j*M+i)*2],work[(j*M+i)*2+1]=b.planar[2*i*n+j],b.planar[(2*i+1)*n+j]}
+        }
+    }
+    rows(b,kind,work,-1)
+    n:=simd.fft_batch_use(b,M)
+    for j in 0..<M {
+        for i in 0..<M {b.planar[2*j*n+i],b.planar[(2*j+1)*n+i]=work[(j*M+i)*2],work[(j*M+i)*2+1]}
+    }
+    simd.fft_batch(kind,b,-1)
+    for i in 0..<M {
+        for j in 0..<M {
+            factor:=factors.table[away(j)*F+away(i)]
+            b.planar[2*j*n+i]*=factor
+            b.planar[(2*j+1)*n+i]*=factor
+        }
+    }
+    simd.fft_batch(kind,b,1)
+    for j in 0..<N {
+        for i in 0..<M {work[(j*M+i)*2],work[(j*M+i)*2+1]=b.planar[2*j*n+i],b.planar[(2*j+1)*n+i]}
+    }
+    rows(b,kind,work,1)
+    for j in 0..<N {
+        for i in 0..<N {v[j*N+i]=work[(j*M+i)*2]}
+    }
 }
 
 // Raises the water of a fluid with ripples by a volume (m3; under 0 it sinks) over a disc of a radius (m)

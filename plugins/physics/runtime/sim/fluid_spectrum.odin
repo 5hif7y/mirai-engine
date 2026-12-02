@@ -6,6 +6,7 @@ import "core:mem"
 import "core:sync"
 import "mirai:std/base"
 import math "mirai:std/math"
+import simd "mirai:std/simd"
 
 // The waves of a plane as a random field built in the frequency domain and
 // taken to space by an inverse FFT: Tessendorf, Simulating Ocean Water (2004),
@@ -625,6 +626,8 @@ Spectrum_Grid :: struct {
     fields:[]f32,          // SPECTRUM_CASCADES * 4 grids * SPECTRUM_CPU^2 complex
     column:[]f32,          // of each cascade, SPECTRUM_COLUMNS columns of SPECTRUM_CPU complex: cascades run in parallel
     fft:math.Fft_Complex,
+    kind:Wave_Simd,        // what runs the transforms (Fluid_Waves.simd); the fields are of it
+    batch:[SPECTRUM_CASCADES]simd.Fft_Batch, // of each cascade, Float and Integer: its columns or rows at once
 }
 
 @(private) SPECTRUM_GRID :: SPECTRUM_CPU*SPECTRUM_CPU
@@ -634,6 +637,7 @@ Spectrum_Grid :: struct {
 spectrum_grid_free :: proc(g:^Spectrum_Grid,allocator:mem.Allocator) {
     delete(g.modes,allocator);delete(g.fields,allocator);delete(g.column,allocator)
     math.fft_complex_destroy(&g.fft,allocator)
+    for &b in g.batch {simd.fft_batch_destroy(&b,allocator)}
     g^={}
 }
 
@@ -646,6 +650,9 @@ spectrum_grid_make :: proc(g:^Spectrum_Grid,allocator:mem.Allocator) -> bool {
     if g.fields,failed=make([]f32,SPECTRUM_CASCADES*4*SPECTRUM_GRID*2,allocator);failed!=nil {return false}
     if g.column,failed=make([]f32,SPECTRUM_CASCADES*2*SPECTRUM_CPU*SPECTRUM_COLUMNS,allocator);failed!=nil {return false}
     if failed=math.fft_complex_init(&g.fft,SPECTRUM_CPU,allocator);failed!=nil {return false}
+    for &b in g.batch {
+        if failed=simd.fft_batch_init(&b,SPECTRUM_CPU,SPECTRUM_CPU,allocator);failed!=nil {return false}
+    }
     return true
 }
 
@@ -739,6 +746,10 @@ spectrum_grid_cascade :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum,
             if abs(n)<SPECTRUM_CPU_MODES && abs(m)<SPECTRUM_CPU_MODES {p=spectrum_packed(g.modes[c*SPECTRUM_GRID+index],turn)}
             for f in 0..<4 {grids[(f*SPECTRUM_GRID+index)*2],grids[(f*SPECTRUM_GRID+index)*2+1]=p[f].x,p[f].y}
         }
+        if g.kind!=.Scalar {
+            for f in 0..<4 {spectrum_grid_batched(g,grids[f*SPECTRUM_GRID*2:][:SPECTRUM_GRID*2],c)}
+            return
+        }
         for f in 0..<4 {
             grid:=grids[f*SPECTRUM_GRID*2:][:SPECTRUM_GRID*2]
             // Columns first, then rows (the transform is separable): a column of modes all zero stays zero,
@@ -760,6 +771,42 @@ spectrum_grid_cascade :: proc "contextless" (g:^Spectrum_Grid,s:^Fluid_Spectrum,
             }
             for row in 0..<N {math.fft_complex(&g.fft,grid[row*N*2:][:N*2],1)}
         }
+    }
+}
+
+// The two passes of spectrum_grid_cascade on a grid, each at once through std/simd (g.kind): the
+// same columns the scalar passes transform, the groups of SPECTRUM_COLUMNS holding kept modes (a
+// column of zeros transformed can come out with zeros of the other sign, so Float transforms just
+// those and gives the scalar's bits), then every row.
+@(private)
+spectrum_grid_batched :: proc "contextless" (g:^Spectrum_Grid,grid:[]f32,c:int) #no_bounds_check {
+    N::SPECTRUM_CPU
+    b:=&g.batch[c]
+    columns:[N]int
+    count:=0
+    for first:=0;first<N;first+=SPECTRUM_COLUMNS {
+        if abs(spectrum_index(first,N))>=SPECTRUM_CPU_MODES && abs(spectrum_index(first+SPECTRUM_COLUMNS-1,N))>=SPECTRUM_CPU_MODES {continue}
+        for x in first..<first+SPECTRUM_COLUMNS {columns[count]=x;count+=1}
+    }
+    n:=simd.fft_batch_use(b,count)
+    for row in 0..<N {
+        for t in 0..<count {
+            b.planar[2*row*n+t],b.planar[(2*row+1)*n+t]=grid[(row*N+columns[t])*2],grid[(row*N+columns[t])*2+1]
+        }
+    }
+    simd.fft_batch(g.kind,b,1)
+    for row in 0..<N {
+        for t in 0..<count {
+            grid[(row*N+columns[t])*2],grid[(row*N+columns[t])*2+1]=b.planar[2*row*n+t],b.planar[(2*row+1)*n+t]
+        }
+    }
+    n=simd.fft_batch_use(b,N)
+    for row in 0..<N {
+        for x in 0..<N {b.planar[2*x*n+row],b.planar[(2*x+1)*n+row]=grid[(row*N+x)*2],grid[(row*N+x)*2+1]}
+    }
+    simd.fft_batch(g.kind,b,1)
+    for row in 0..<N {
+        for x in 0..<N {grid[(row*N+x)*2],grid[(row*N+x)*2+1]=b.planar[2*x*n+row],b.planar[(2*x+1)*n+row]}
     }
 }
 
@@ -815,6 +862,10 @@ fluid_spectra_refresh :: proc(w:^World,allocate:=true) -> bool {
                 continue
             }
             g.key=key
+            g.time=cmath.nan_f64()
+        }
+        if g.kind!=f.waves.simd {
+            g.kind=f.waves.simd
             g.time=cmath.nan_f64()
         }
         if g.time!=w.time && spectrum_wanted(w,&f) {spectrum_grid_evaluate_parallel(w,g,&f.waves.spectrum,w.time)}

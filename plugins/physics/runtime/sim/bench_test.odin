@@ -360,7 +360,9 @@ bench_spectrum_fidelity :: proc(t:^testing.T) {
     testing.expect(t,spectrum_grid_make(&g,context.allocator))
     defer spectrum_grid_free(&g,context.allocator)
     POINTS :: 400
-    for keep in ([]int{SPECTRUM_CPU_MODES}) {
+    // each by what runs its transforms (Fluid_Waves.simd): Scalar keeps the line of the runs before it
+    for kind in Wave_Simd do for keep in ([]int{SPECTRUM_CPU_MODES}) {
+        g.kind=kind
         spectrum_grid_modes(&g,&s)
         for &mode,i in g.modes {
             j:=(i/SPECTRUM_CPU)%SPECTRUM_CPU;n,m:=spectrum_index(i%SPECTRUM_CPU,SPECTRUM_CPU),spectrum_index(j,SPECTRUM_CPU)
@@ -389,7 +391,8 @@ bench_spectrum_fidelity :: proc(t:^testing.T) {
             e_sk+=(f64(v[3])-hxk)*(f64(v[3])-hxk)+(f64(v[4])-hzk)*(f64(v[4])-hzk)
             v_h+=h*h;v_s+=hx*hx+hz*hz
         }
-        fmt.printfln("BENCH spectrum fidelity, grid of %d, keep |n|<%2d: vs drawn: height %.3f, slope %.3f of their rms | vs the same modes exactly (sampling only): height %.3f, slope %.3f | drawn rms height %.3f m, slope %.3f",
+        line:=fmt.tprintf("BENCH spectrum fidelity, grid of %d, keep |n|<%2d: vs drawn: height %.3f, slope %.3f of their rms | vs the same modes exactly (sampling only): height %.3f, slope %.3f | drawn rms height %.3f m, slope %.3f",
             SPECTRUM_CPU,keep,cmath.sqrt(e_h/v_h),cmath.sqrt(e_s/v_s),cmath.sqrt(e_hk/v_h),cmath.sqrt(e_sk/v_s),cmath.sqrt(v_h/POINTS),cmath.sqrt(v_s/POINTS))
+        if kind==.Scalar {fmt.println(line)} else {fmt.printfln("%s | simd %v",line,kind)}
     }
 }

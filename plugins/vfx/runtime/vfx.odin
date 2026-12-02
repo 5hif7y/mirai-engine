@@ -43,6 +43,7 @@ Particle_Emitter :: struct {
     preview:bool,           // in the editor, while the world does not play, it emits and starts over when it is done
     preset:effect.Particle_Preset,
     destroy_when_done:bool, // while playing, the entity and what hangs from it go once every emitter there is done
+    bindings:[RESOURCES]Binding, // named Vfx program resource bindings (entity or grid)
 }
 
 PARTICLE_EMITTER_DEFAULT :: Particle_Emitter{active=true,loop=true,preview=true}
@@ -111,6 +112,7 @@ Particle_Sync :: struct {
     time:f64,          // seconds of the world at its last frame: of its ticks while it plays
     timed:bool,
     fields_seen:[7]core.Seen,
+    fields_fluid_stamp:u64,
     fields_ready,fields_dirty:bool,
     fields_origin:[3]f32,
     fields:Gpu_Fields, // the gravity and the wind of the world, as the frame found them
@@ -124,15 +126,15 @@ Particle_Sync :: struct {
     world_id:core.World_Id,
     pool:Pool,
     surfaces:Surfaces,
-    resource_bindings:map[[2]u64]core.Entity,
-    bindings_seen:core.Seen,
     surface_extras:map[u64]int,
     surface_frame:u64,
     grids:Grids,
     stage_rows:[dynamic]Gpu_Stage, // of the emitters whose programs have stages, PROGRAM_STAGES each
     resources:[dynamic]Resource_Desc, // of the emitters that read some in this frame, RESOURCE_ROWS each
-    bones:[dynamic]Gpu_Bone,          // the skeletons bones resources read in this frame, in the world
-    bone_sources:[dynamic]Bone_Source, // whose they are
+    bone_sources:[dynamic]Bone_Source, // unique skinned poses referenced in this frame
+    bone_jobs:[dynamic]Gpu_Bone_Job,   // per-frame GPU bone unpack jobs
+    bones_used,bones_capacity:u32,
+    rig_metas:map[base.Asset_Id]Rig_Meta,
     pipelines:Particle_Pipelines,
     world_textures:[WORLD_TEXTURES]u64, // the names of the grids whose textures the renderer keeps
     world_texture_handles:[WORLD_TEXTURES]erender.Texture_Handle, // of each, RGBA16F of its cells along x and z; 0: not made yet
@@ -160,10 +162,10 @@ particle_sync_free :: proc(sync:^Particle_Sync) {
     pool_free(&sync.pool)
     surfaces_free(&sync.surfaces)
     delete(sync.surface_extras)
-    delete(sync.resource_bindings)
     grids_free(&sync.grids)
     delete(sync.resources);delete(sync.stage_rows)
-    delete(sync.bones);delete(sync.bone_sources)
+    delete(sync.bone_sources);delete(sync.bone_jobs)
+    rig_metas_free(&sync.rig_metas)
     delete(sync.pipelines.groups);delete(sync.pipelines.by_program)
     sync^={}
 }
@@ -203,7 +205,7 @@ particles_tick :: proc(
     }
     dt:=time.playing?time.dt:max(frame.dt,0)
     effects_read(sync,assets)
-    requests_apply(requests,emitters,overrides,clocks,sync,problems,assets,time.playing)
+    requests_apply(requests,emitters,overrides,clocks,sync,problems,assets,time.playing,hierarchy)
     done:[dynamic]core.Entity
     done.allocator=context.temp_allocator
     // Which emitters wait: those past the cull_distance of their effect from
@@ -344,11 +346,11 @@ emitter_tick :: proc(clock:^Emitter_Clock,emitter:Particle_Emitter,listener:Part
 particles_sync :: proc(
     emitters:^core.Table(Particle_Emitter,.Read),overrides:^core.Table(Particle_Override,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
-    bindings:^core.Table(Particle_Bindings,.Read),sources:^core.Table(Particle_Binding,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),drawn:core.Ref(erender.Render_Sync),listeners:^core.Table(Particle_Channel,.Read),grids:^core.Table(Particle_Grid,.Read),volumes:^core.Table(Particle_Volume,.Read),textures:^core.Table(Particle_World_Texture,.Read),
+    bindings:^core.Table(Particle_Bindings,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),drawn:core.Ref(erender.Render_Sync),listeners:^core.Table(Particle_Channel,.Read),grids:^core.Table(Particle_Grid,.Read),volumes:^core.Table(Particle_Volume,.Read),textures:^core.Table(Particle_World_Texture,.Read),
     clocks:core.Ref(Particle_Clocks),settings:core.Ref(Particle_Settings),sync:^Particle_Sync,ui_effects:^UI_Particles,ui_requests:core.Ref(gui.UI_Effects),id:core.World_Id,time:core.Time,frame:core.Frame_Time,
     view:core.View,problems:^core.Problems,app:^host.App,
     winds:^core.Table(volume.Wind,.Read),places:^core.Table(volume.Volume,.Read),gravities:^core.Table(volume.Gravity,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
-    bones:core.Ref(Particle_Bones),
+    world_read:core.World_Read,queries:core.Ref(core.World_Queries),
 ) {
     if sync==nil {return}
     r,a:=app.renderer,app.assets
@@ -356,10 +358,9 @@ particles_sync :: proc(
     sync.world,sync.world_id=erender.world_key(id),id
     clear(&sync.resources)
     clear(&sync.stage_rows)
-    clear(&sync.bones);clear(&sync.bone_sources)
-    bindings_sync(sync,sources,problems)
+    clear(&sync.bone_sources);sync.bones_used=0
     grids_sync(&sync.grids,grids,volumes,textures,worlds,view,problems)
-    fields_sync(sync,gravities,winds,{places,worlds,parents,sections,splines})
+    fields_sync(sync,gravities,winds,{places,worlds,parents,sections,splines},world_read,queries)
     // Stronger fields take particles farther: the boxes of the emitters grow.
     if gravity,wind:=fields_reach(&sync.fields);gravity!=sync.pool.gravity_reach || wind!=sync.pool.wind_reach {
         sync.pool.gravity_reach,sync.pool.wind_reach=gravity,wind
@@ -389,7 +390,7 @@ particles_sync :: proc(
         }
     }
     f:=Sync_Frame{
-        sync=sync,emitters=emitters,overrides=overrides,worlds=worlds,hidden=hidden,parents=parents,bindings=bindings,sources=sources,bones=bones.ptr,meshes=meshes,listeners=listeners,
+        sync=sync,emitters=emitters,overrides=overrides,worlds=worlds,hidden=hidden,parents=parents,bindings=bindings,meshes=meshes,listeners=listeners,
         drawn=drawn.ptr,clocks=clocks.ptr,frame=frame,problems=problems,app=app,id=id,shaders=app.shaders.reloads,pooled=pooled,
     }
     effects_read(sync,a)
@@ -427,8 +428,6 @@ Sync_Frame :: struct {
     hidden:^core.Table(erender.Hidden,.Read),
     parents:^core.Table(core.Parent,.Read),
     bindings:^core.Table(Particle_Bindings,.Read),
-    sources:^core.Table(Particle_Binding,.Read),
-    bones:^Particle_Bones,
     meshes:^core.Table(erender.Mesh_Renderer,.Read),
     listeners:^core.Table(Particle_Channel,.Read),
     drawn:^erender.Render_Sync,
@@ -518,6 +517,7 @@ sync_gather :: proc(f:^Sync_Frame,hierarchy:core.Ref(core.Hierarchy)) {
     revision:=f.app.assets.revision if f.app.assets!=nil else 0
     reloaded:=f.shaders!=sync.shaders
     if revision!=sync.revision || reloaded {
+        if revision!=sync.revision {rig_metas_clear(&sync.rig_metas)}
         sync.revision,sync.shaders=revision,f.shaders
         for &shown,i in sync.shown.values {
             if reloaded || shown.inputs!=sync.effects[shown.particle].inputs {
@@ -660,7 +660,8 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
     desc.resources,desc.stages,desc.births=0,0,{}
     if shown.desc.info.shape==.Surface || shown.needs.resources[0].kind!=.None || shown.needs.stages[0].kind!=.None {
         bound,_:=core.get(f.bindings,e)
-        rows:=emitter_resources(sync,shown,&bound,f.sources,f.bones,e,host.extras_instances(&f.app.extras),f.drawn,f.meshes,f.worlds,f.id,f.frame,a,r)
+        emitter_copy:=emitter
+        rows:=emitter_resources(sync,shown,&emitter_copy,&bound,e,host.extras_instances(&f.app.extras),f.drawn,f.meshes,f.worlds,f.id,f.frame,a,r,f.problems)
         desc.resources=u32(len(sync.resources))+1
         append(&sync.resources,..rows[:])
     }

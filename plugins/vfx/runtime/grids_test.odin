@@ -10,7 +10,6 @@ import mm "mirai:std/math"
 Grids_World :: struct {
     using world:Test_World,
     grids:core.Table(Particle_Grid),
-    sources:core.Table(Particle_Binding),
     volumes:core.Table(Particle_Volume),
     textures:core.Table(Particle_World_Texture),
     worlds:core.Table(core.World_Transform),
@@ -108,35 +107,23 @@ emitters_read_the_grids_they_bind_or_their_own :: proc(t:^testing.T) {
     shown.needs.resources[1]={name=base.name_hash("volume"),kind=.Grid}
     shown.needs.stages[0]={kind=.Cells,over=0}
     shown.needs.stages[1]={kind=.Cells,over=1}
-    read :: proc(sync:^Particle_Sync,shown:^Emitter_Shown,bindings:^Particle_Bindings,e:core.Entity,
-        sources:^core.Table(Particle_Binding,.Read)=nil) -> (grids:[2]int) {
-        resources:=emitter_resources(sync,shown,bindings,sources,nil,e,nil,nil,nil,nil,{},{},nil,nil)
+    read :: proc(sync:^Particle_Sync,shown:^Emitter_Shown,emitter:^Particle_Emitter,bindings:^Particle_Bindings,e:core.Entity) -> (grids:[2]int) {
+        resources:=emitter_resources(sync,shown,emitter,bindings,e,nil,nil,nil,nil,{},{},nil,nil)
         for &g,at in grids {g=resources[1+at].kind==.Grid?int(resources[1+at].first):-1}
         return
     }
     entry :: proc(sync:^Particle_Sync,e:core.Entity) -> int {return grid_of_entity(&sync.grids,e)}
     // Unbound, on the river: the river is what its stages go over first; the volume of the world after it.
     unbound:Particle_Bindings
-    testing.expect_value(t,read(&sync,&shown,&unbound,river),[2]int{entry(&sync,river),entry(&sync,volume)})
+    em:Particle_Emitter
+    testing.expect_value(t,read(&sync,&shown,&em,&unbound,river),[2]int{entry(&sync,river),entry(&sync,volume)})
     // On an entity without a grid: the grids of the world of their names.
-    testing.expect_value(t,read(&sync,&shown,&unbound,core.NONE),[2]int{entry(&sync,fluid),entry(&sync,volume)})
-    // Bound by name and by entity.
-    sources:=&f.sources
-    defer delete(sync.resource_bindings)
-    fluid_bind:=Particle_Binding{emitter=river}
-    base.text_set(fluid_bind.resource[:],"fluid")
-    base.text_set(fluid_bind.grid[:],"river")
-    volume_bind:=Particle_Binding{emitter=river,entity=smoke}
-    base.text_set(volume_bind.resource[:],"volume")
-    core.add(sources,river,fluid_bind)
-    core.add(sources,volume,volume_bind)
-    grids_fixture_settle(&f)
-    bindings_sync(&sync,core.read(sources),nil)
-    testing.expect_value(t,read(&sync,&shown,&unbound,river,core.read(sources)),
+    testing.expect_value(t,read(&sync,&shown,&em,&unbound,core.NONE),[2]int{entry(&sync,fluid),entry(&sync,volume)})
+    // Multiple inline bindings on one emitter: one by name, one by entity.
+    testing.expect(t,binding_set(&em,"fluid",grid="river"))
+    testing.expect(t,binding_set(&em,"volume",entity=smoke))
+    testing.expect_value(t,read(&sync,&shown,&em,&unbound,river),
         [2]int{entry(&sync,river),entry(&sync,smoke)})
-    base.text_set(fluid_bind.grid[:],"lake")
-    core.add(sources,river,fluid_bind)
-    grids_fixture_settle(&f)
-    bindings_sync(&sync,core.read(sources),nil)
-    testing.expect_value(t,read(&sync,&shown,&unbound,river,core.read(sources)),[2]int{-1,entry(&sync,smoke)})
+    testing.expect(t,binding_set(&em,"fluid",grid="lake"))
+    testing.expect_value(t,read(&sync,&shown,&em,&unbound,river),[2]int{-1,entry(&sync,smoke)})
 }

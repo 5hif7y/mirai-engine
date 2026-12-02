@@ -45,6 +45,7 @@ steps :: proc() -> []Step {
         {asset.Fourcc(0x52414843),13,character_13},
         {asset.KIND_UI,12,ui_12},
         {PCG_KIND,2,pcg_2},
+        {PARTICLE_KIND,14,particle_14},
     }
     return table[:]
 }

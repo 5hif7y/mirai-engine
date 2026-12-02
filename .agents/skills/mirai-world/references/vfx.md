@@ -158,23 +158,28 @@ surface|channel|grid|bones|transform` in declaration order.
   once and rebuilt on `erender.vertices_made`.
 - **Bones**: the world pose of the skeleton the bound entity shows (`mirai_vfx_bone`, `_count`,
   `_sample`: position, turn, signed scale, velocity, angular velocity, parent; `valid` false past
-  the bones or unbound). `vfx_animation_bones` (render, after `animation_skin`) publishes into
-  `Particle_Bones`, only for entities a `Particle_Binding` names, non-owning slices of
-  `anim.animation_shown_pose` (the drawn skin pose, else the rig's last tick; every bone, sockets
-  included, not the skinning deltas) without the pose's entity, with velocities from the previous
-  pose (discrete tick poses keep smooth velocity across sub-tick render frames via pose tick
-  epoch); `particles_sync` gathers each skeleton once into `Particle_Sync.bones`, uploaded once per
-  frame in `particle_frame` as direct TRS + velocity + angular velocity + parent (`Gpu_Bone`, 80
-  bytes). Steady frames allocate nothing; entries go after two idle frames.
+  the bones or unbound). Consumed directly from the renderer's persistent GPU bone pool via
+  `erender.skin_bones_range` / `erender.pass_skin_bones_bind` (no CPU pose copy or per-frame
+  upload); static mesh bind poses and parent links are cached once per `.mesh` asset in
+  `Particle_Sync.rig_metas`, and `particle_bones.comp.slang` unpacks each unique referenced pose
+  once per frame into `particle_world_bytes` (`Gpu_Bone`, 80 bytes).
 - **Transform**: the world transform of any bound entity (including `Bone_Attachment` entities),
   with previous-frame history (`mirai_vfx_transform`, `mirai_vfx_transform_at(ctx, resource, t)`
   interpolating position, scale, and shortest-hemisphere rotation from `previous` at `t=0` to
   current at `t=1`; `valid` false when unbound or missing). Uses `Gpu_Resource`'s existing `world`
   and `previous` rows with zero per-frame allocations.
-- **Bindings**: `Particle_Bindings` selects the shape surface (default: own entity).
-  `Particle_Binding` binds a named program resource to an entity or grid; missing target reads
-  nothing (no fallback). Unbound grids default to own entity's grid for the first walked grid, else
-  world grid by name. Previous+current poses provide `inherit_velocity`.
+- **Bindings**: `Particle_Bindings` selects the shape surface (default: own entity). Inline
+  multi-slot `Particle_Emitter.bindings` (`[RESOURCES]Binding`, edited via `binding_set` /
+  `binding_clear`) binds named program resources to entities or grids on the emitter entity itself;
+  duplicate resource names report `vfx.binding`, and missing targets read nothing (no fallback).
+  Unbound grids default to own entity's grid for the first walked grid, else world grid by name.
+  Previous+current poses provide `inherit_velocity`.
+- **Tree trigger & medium**: `vfx.run_tree(requests, root, restart_live)` triggers every
+  `Particle_Emitter` in `root`'s `core.Hierarchy` subtree in one call. Active `Fluid` planes/boxes
+  and dry boxes are read via `core.World_Query.fluids` into `Gpu_Fields.fluid`;
+  `Particle_Info.medium` (`Any`, `Air`, `Fluid`, `.particle` v15) rejects out-of-medium births and
+  kills/triggers `.Collision` events when particles cross fluid surfaces. `PARTICLE_FLAG_RESET`
+  clears both live particles and all 512 bytes of `PARTICLE_STATES_AT` before `prepare`.
 
 ## Grids and stages
 
@@ -373,37 +378,27 @@ the pose's +Y across the path, else toward the camera. Rate/distance births join
 ## Mesh particles
 
 Drawn in `Gbuffer` via `particle_mesh.vert` + engine/Surface fragment (1 draw/mesh/program via
-`pass_mesh_programs`, `frame_gbuffer_mesh`, `MESH_DRAWS_AT`). `frame_mesh_whole` keeps all level-0
-pages resident (read through `geometry.slang`); motion vectors use velocity. Of program `render`,
-the look (color, size, `scale`, `orientation`) reaches G-buffer meshes; `visual.data` does not.
-Local-space meshes take motion vectors from the emitter's `previous` rows
-(`particle_mesh_vector_by`).
+`pass_mesh_programs`, `frame_gbuffer_mesh`, `MESH_DRAWS_AT`). Blended meshes and `.Distort` meshes
+stay out of the G-buffer and draw through `particle_mesh_blend.vert` (+ `particle_distort.frag` for
+`.Distort`, using the material normal map or view-transverse geometric normal when none is bound).
+`frame_mesh_whole` keeps all level-0 pages resident (read through `geometry.slang`); motion vectors
+use velocity. Of program `render`, the look (color, size, `scale`, `orientation`) reaches G-buffer
+meshes; `visual.data` does not. Local-space meshes take motion vectors from the emitter's `previous`
+rows (`particle_mesh_vector_by`).
 
 ## Verification
 
 - `mirai test plugins/vfx/runtime/effect`: format, validation, value paths.
 - `mirai test plugins/vfx/runtime` (`MIRAI_VALIDATION=1`, `-define:ODIN_TEST_THREADS=1`): CPU
-  (`vfx_test.odin`: animated values without allocations or regrouping, layer paths and parameter
-  propagation over a device-less catalog, analytical bounds, culling) and GPU (`gpu_test.odin`,
-  shaders in `.mirai/test-shaders/vfx`): births/steps/pause/events/pools/capacity, ribbons
-  (`two_ribbons.slang`), `Surface` on a posed skin (`testdata/stick.slang`), `World`
-  hits/friction, sprite Surface programs (`hand_over.slang`, `particle_data.slang`,
-  `particle_seen.slang`: life, color, mesh vertex color, view direction), grid
-  stages/splats (`tally.slang`, `spread.slang`), weighted velocity-facing meshes, stage rays
-  (`probe.slang`), program births (`sprinkle.slang`), volumes (`puff.slang`), world textures
-  (`count_ground.slang`), channel rollback (`testdata/gather.slang`), bones (`bone_probe.slang`,
-  TRS + negative scale), transforms and degenerate `particle_turn_of` (`transform_probe.slang`),
-  fog/glass sorting, zero-alloc frames, debugger (`glitch.slang`),
-  additive meshes, `Multiply`, ribbon segments, `Emitter_Up` and tiles (`trail_stripes.slang`),
-  `Emitter` facing with `scale`, program turn and scale of meshes (`lay_across.slang`),
-  local-space motion vectors and inheritance, distortion (shift, overlaps without a double image,
-  foreground kept, reactive, targets freed) and both sides of glass, per-pixel normal-mapped sun on
-  billboards, horizontal quads and ribbons with transmission from behind, flipbook motion
-  (`flip_probe.slang`: still motion, tile clamp, `ctx.particle_frame`).
+  (`vfx_test.odin`, `fields_test.odin`: inline multi-slot bindings, `run_tree`, fluid fields,
+  animated values without allocations or regrouping, layer paths, analytical bounds, culling) and
+  GPU (`gpu_test.odin`, shaders in `.mirai/test-shaders/vfx`): direct GPU bone reads
+  (`bone_probe.slang`), `PARTICLE_FLAG_RESET` clearing live particles and `PARTICLE_STATES_AT`
+  (`state_probe.slang`), `.Mesh` distortion, fluid `medium` culling and splash events, births/steps,
+  ribbons, `Surface` on posed skins, `World` collisions, grids, volumes, world textures, transforms,
+  fog/glass sorting, zero-alloc frames, lit normal-mapped particles, and flipbook motion.
 - `mirai test plugins/vfx/editor -collection:plugins=<root>/plugins`: `document_test.odin`.
 - `mirai test plugins/vfx_animation/runtime --no-gpu`: `span_test.odin` (duration spans, paired
-  markers, action filtering, interruption, source destruction, zero-alloc steady ticks),
-  `bones_test.odin` (published pose, parents, velocity, smooth tick-pose fallback across sub-tick
-  render frames, render-interpolated velocity, zero-alloc steady frames, pruning).
+  markers, action filtering, interruption, source destruction, zero-alloc steady ticks).
 - Demo editor (headless + validation): `physics_gallery/physics_burst.scene` (station 11),
   `particle.*`, and `Surface` + `Particle_Bindings` capture.

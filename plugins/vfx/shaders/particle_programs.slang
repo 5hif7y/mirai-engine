@@ -390,11 +390,11 @@ Mirai_Vfx_Bone mirai_vfx_bone(Mirai_Vfx_Context ctx, uint resource, uint index) 
     bone.parent = INVALID;
     if (r.kind != PARTICLE_RESOURCE_BONES || index >= r.count) return bone;
     uint at = r.mesh + index * PARTICLE_BONE_BYTES;
-    float4 pos_parent = particle_frame_row(at);
-    float4 rot = particle_frame_row(at + 16u);
-    float4 scl = particle_frame_row(at + 32u);
-    float4 vel = particle_frame_row(at + 48u);
-    float4 angular = particle_frame_row(at + 64u);
+    float4 pos_parent = asfloat(particle_world_bytes.Load4(at));
+    float4 rot = asfloat(particle_world_bytes.Load4(at + 16u));
+    float4 scl = asfloat(particle_world_bytes.Load4(at + 32u));
+    float4 vel = asfloat(particle_world_bytes.Load4(at + 48u));
+    float4 angular = asfloat(particle_world_bytes.Load4(at + 64u));
     bone.position = pos_parent.xyz;
     bone.rotation = rot;
     bone.scale = scl.xyz;

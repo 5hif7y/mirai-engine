@@ -28,7 +28,6 @@ Emitters_World :: struct {
     hidden:core.Table(erender.Hidden),
     parents:core.Table(core.Parent),
     bindings:core.Table(Particle_Bindings),
-    resource_bindings:core.Table(Particle_Binding),
     listeners:core.Table(Particle_Channel),
     grids:core.Table(Particle_Grid),
     volumes:core.Table(Particle_Volume),
@@ -86,7 +85,7 @@ fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
 
 @(private="file")
 fixture_sync :: proc(f:^Emitters_Fixture,id:core.World_Id,time:core.Time,frame:=FRAME) {
-    particles_sync(core.read(&f.emitters),core.read(&f.overrides),core.read(&f.worlds),core.read(&f.hidden),core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.bindings),core.read(&f.resource_bindings),core.read(&f.meshes),core.ref(&f.drawn),core.read(&f.listeners),core.read(&f.grids),core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),core.ref(&f.settings),&f.sync,nil,{},id,time,frame,{},&f.problems,&f.app,{},{},{},{},{},{})
+    particles_sync(core.read(&f.emitters),core.read(&f.overrides),core.read(&f.worlds),core.read(&f.hidden),core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.bindings),core.read(&f.meshes),core.ref(&f.drawn),core.read(&f.listeners),core.read(&f.grids),core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),core.ref(&f.settings),&f.sync,nil,{},id,time,frame,{},&f.problems,&f.app,{},{},{},{},{},{},{})
 }
 
 @(private="file")
@@ -1430,23 +1429,20 @@ transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T
     f:Emitters_Fixture
     if !fixture_init(t,&f) {return}
     defer fixture_destroy(&f)
-    emitter:=fixture_emitter(&f,Particle_Emitter{active=true})
+    em:=Particle_Emitter{active=true}
     target:=core.create(&f.entities)
     t0:=mm.Transform{position={1,2,3},rotation=1,scale={1,1,1}}
     core.add(&f.worlds,target,core.World_Transform{transform=t0,previous=t0})
-    binding:=Particle_Binding{emitter=emitter,entity=target}
-    base.text_set(binding.resource[:],"blade")
-    core.add(&f.resource_bindings,emitter,binding)
-    fixture_settle(&f)
+    testing.expect(t,binding_set(&em,"blade",entity=target))
+    emitter:=fixture_emitter(&f,em)
 
     shown:Emitter_Shown
     shown.needs.resources[0]={name=base.name_hash("blade"),kind=.Transform}
     shown.needs.resources[1]={name=base.name_hash("missing"),kind=.Transform}
     no_surface:Particle_Bindings
-    bindings_sync(&f.sync,core.read(&f.resource_bindings),&f.problems)
 
     // Frame 1: previous equals current; unbound stays None.
-    rows1:=emitter_resources(&f.sync,&shown,&no_surface,core.read(&f.resource_bindings),nil,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=0.5},nil,nil)
+    rows1:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=0.5},nil,nil,&f.problems)
     testing.expect_value(t,rows1[1].kind,Resource_Kind.Transform)
     testing.expect_value(t,rows1[1].transform,mm.transform_matrix(t0))
     testing.expect_value(t,rows1[1].previous,mm.transform_matrix(t0))
@@ -1455,7 +1451,7 @@ transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T
     // Frame 2: interpolates with alpha and keeps frame 1 as previous.
     t1:=mm.Transform{position={5,2,3},rotation=1,scale={1,1,1}}
     core.edit(&f.worlds,target)^=core.World_Transform{transform=t1,previous=t0}
-    rows2:=emitter_resources(&f.sync,&shown,&no_surface,core.read(&f.resource_bindings),nil,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=0.5},nil,nil)
+    rows2:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=0.5},nil,nil,&f.problems)
     mid:=mm.Transform{position={3,2,3},rotation=1,scale={1,1,1}}
     testing.expect_value(t,rows2[1].kind,Resource_Kind.Transform)
     testing.expect_value(t,rows2[1].transform,mm.transform_matrix(mid))
@@ -1467,7 +1463,7 @@ transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T
     defer mem.tracking_allocator_destroy(&tracker)
     {
         context.allocator=mem.tracking_allocator(&tracker)
-        rows3:=emitter_resources(&f.sync,&shown,&no_surface,core.read(&f.resource_bindings),nil,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil)
+        rows3:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil,&f.problems)
         testing.expect_value(t,rows3[1].kind,Resource_Kind.Transform)
         testing.expect_value(t,rows3[1].transform,mm.transform_matrix(t1))
         testing.expect_value(t,rows3[1].previous,rows2[1].transform)
@@ -1477,7 +1473,102 @@ transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T
     // Target loses its transform: resource goes None and clears placed history.
     core.remove(&f.worlds,target)
     fixture_settle(&f)
-    rows4:=emitter_resources(&f.sync,&shown,&no_surface,core.read(&f.resource_bindings),nil,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil)
+    rows4:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil,&f.problems)
     testing.expect_value(t,rows4[1].kind,Resource_Kind.None)
     testing.expect(t,!shown.resource_placed[1])
+}
+
+// One Particle_Emitter binds multiple named resources inline without spawning
+// child entities, updates/clears slots cleanly, and reports duplicate names.
+@(test)
+inline_multi_slot_bindings_resolve_multiple_targets_and_report_duplicates :: proc(t:^testing.T) {
+    f:Emitters_Fixture
+    if !fixture_init(t,&f) {return}
+    defer fixture_destroy(&f)
+    a:=core.create(&f.entities)
+    b:=core.create(&f.entities)
+    ta:=mm.Transform{position={1,0,0},rotation=1,scale={1,1,1}}
+    tb:=mm.Transform{position={0,4,0},rotation=1,scale={1,1,1}}
+    core.add(&f.worlds,a,core.World_Transform{ta,ta})
+    core.add(&f.worlds,b,core.World_Transform{tb,tb})
+    em:=Particle_Emitter{active=true}
+    testing.expect(t,binding_set(&em,"tip",entity=a))
+    testing.expect(t,binding_set(&em,"base",entity=b))
+    emitter:=fixture_emitter(&f,em)
+
+    shown:Emitter_Shown
+    shown.needs.resources[0]={name=base.name_hash("tip"),kind=.Transform}
+    shown.needs.resources[1]={name=base.name_hash("base"),kind=.Transform}
+    no_surface:Particle_Bindings
+    rows:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil,&f.problems)
+    testing.expect_value(t,rows[1].kind,Resource_Kind.Transform)
+    testing.expect_value(t,rows[1].transform,mm.transform_matrix(ta))
+    testing.expect_value(t,rows[2].kind,Resource_Kind.Transform)
+    testing.expect_value(t,rows[2].transform,mm.transform_matrix(tb))
+    testing.expect(t,core.problem_find(&f.problems,emitter,"vfx.binding")==nil)
+
+    // Clearing one slot leaves the other intact.
+    binding_clear(&em,"tip")
+    rows2:=emitter_resources(&f.sync,&shown,&em,&no_surface,emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},{dt=1.0/60,alpha=1},nil,nil,&f.problems)
+    testing.expect_value(t,rows2[1].kind,Resource_Kind.None)
+    testing.expect_value(t,rows2[2].kind,Resource_Kind.Transform)
+
+    // Duplicate resource name across two inline slots reports vfx.binding.
+    base.text_set(em.bindings[3].resource[:],"base")
+    em.bindings[3].entity=a
+    _,_=binding_find(&em,base.name_hash("base"),emitter,&f.problems)
+    testing.expect(t,core.problem_find(&f.problems,emitter,"vfx.binding")!=nil)
+}
+
+// vfx.run_tree triggers all Particle_Emitter entities under a root entity in
+// one call (including nested children, inactive/paused/done emitters, without
+// requiring the root itself to have a Particle_Emitter), and restart_live
+// restarts active generations cleanly.
+@(test)
+run_tree_triggers_all_emitters_in_subtree :: proc(t:^testing.T) {
+    f:Emitters_Fixture
+    if !fixture_init(t,&f) {return}
+    defer fixture_destroy(&f)
+
+    root:=core.create(&f.entities)
+    child_a:=fixture_emitter(&f,Particle_Emitter{active=false,loop=false})
+    child_b:=fixture_emitter(&f,Particle_Emitter{active=false,loop=true})
+    grandchild:=fixture_emitter(&f,Particle_Emitter{active=false,loop=false})
+    unrelated:=fixture_emitter(&f,Particle_Emitter{active=false,loop=false})
+    core.add(&f.parents,child_a,core.Parent{entity=root})
+    core.add(&f.parents,child_b,core.Parent{entity=root})
+    core.add(&f.parents,grandchild,core.Parent{entity=child_a})
+    fixture_settle(&f)
+    core.hierarchy_settle(&f.hierarchy,&f.parents,&f.entities)
+
+    // Idle for 1 second before triggering: clocks advance past t=0 while inactive.
+    for _ in 0..<60 {fixture_tick(&f,TICK)}
+    pause(&f.requests,child_b)
+    fixture_tick(&f,TICK)
+
+    // One run_tree(root) starts child_a, child_b (unpausing it) and grandchild from t=0.
+    run_tree(&f.requests,root)
+    for _ in 0..<10 {fixture_tick(&f,TICK)}
+    for e in ([3]core.Entity{child_a,child_b,grandchild}) {
+        em,_:=core.get(&f.emitters,e)
+        s,ok:=status(&f.clocks,em,e)
+        testing.expectf(t,ok && em.active && s.state==.Playing && s.emitted>0,"subtree emitter %v running: %v (emitted %d)",e,s.state,s.emitted)
+    }
+    un_em,_:=core.get(&f.emitters,unrelated)
+    testing.expect(t,!un_em.active,"unrelated emitter stays inactive")
+    testing.expect(t,core.problem_find(&f.problems,root,"vfx.request")==nil)
+
+    // With restart_live=true, already-active subtree emitters bump generation cleanly.
+    gen_before,_:=status(&f.clocks,Particle_Emitter{active=true},child_a)
+    run_tree(&f.requests,root,restart_live=true)
+    fixture_tick(&f,TICK)
+    gen_after,_:=status(&f.clocks,Particle_Emitter{active=true},child_a)
+    testing.expect_value(t,gen_after.generation,gen_before.generation+1)
+
+    // A subtree with no emitters reports vfx.request.
+    empty:=core.create(&f.entities)
+    fixture_settle(&f)
+    run_tree(&f.requests,empty)
+    fixture_tick(&f,TICK)
+    testing.expect(t,core.problem_find(&f.problems,empty,"vfx.request")!=nil)
 }

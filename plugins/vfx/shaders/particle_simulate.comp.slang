@@ -208,6 +208,14 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         v.position = next;
         v.velocity = velocity;
     }
+    if (particle_medium_reject(slot, params.fields, v.position)) {
+        if (particle_emitters[slot].program.z == PARTICLE_MEDIUM_AIR) {
+            event_push(slot, PARTICLE_EVENT_COLLISION, v.position, v.velocity, p.color, v.seed);
+        }
+        event_push(slot, PARTICLE_EVENT_DEATH, v.position, v.velocity, p.color, v.seed);
+        release(index, slot, range.xy);
+        return;
+    }
     particle_program_store(slot, v, program.x != 0u, p);
     if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH && particle_emitters[slot].mesh.y == PARTICLE_FACING_VELOCITY && length(v.velocity) > PARTICLE_MESH_FACING_SPEED) {
         p.flags = (p.flags & ((1u << RIBBON_SHIFT) - 1u)) | particle_heading_pack(normalize(v.velocity));

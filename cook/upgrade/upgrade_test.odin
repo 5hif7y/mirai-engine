@@ -631,3 +631,123 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
         verify(t,&c,hostile)
     }
 }
+
+@(test)
+particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^testing.T) {
+    Particle_Info_14 :: struct {
+        duration:f32 `mirai:"section=Spawn,min=0,unit=s"`,
+        prewarm:bool,
+        max_instances:u16,
+        max_particles:u32,
+        cull_distance:f32 `mirai:"min=0,unit=m"`,
+        rate:f32 `mirai:"min=0,unit=1/s"`,
+        rate_over_distance:f32 `mirai:"min=0,unit=1/m"`,
+        bursts:[4]Particle_Burst_15,
+        shape:Particle_Shape_15 `mirai:"section=Shape"`,
+        shape_size:[3]f32 `mirai:"min=0,unit=m"`,
+        shape_angle:f32 `mirai:"angle,min=0"`,
+        shell:f32 `mirai:"min=0,max=1"`,
+        lifetime:[2]f32 `mirai:"section=Motion,min=0,unit=s"`,
+        speed:[2]f32 `mirai:"unit=m/s"`,
+        velocity:[2][3]f32 `mirai:"unit=m/s"`,
+        size:[2]f32 `mirai:"section=Look,min=0,unit=m"`,
+        rotation:[2]f32 `mirai:"angle"`,
+        spin:[2]f32 `mirai:"angle"`,
+        colors:[2][4]f32 `mirai:"color"`,
+        intensity:f32 `mirai:"min=0"`,
+        emission_mode:asset.Emission_Mode,
+        inherit_velocity:f32 `mirai:"section=Motion"`,
+        local_space:bool,
+        gravity:f32,
+        acceleration:[3]f32 `mirai:"unit=m/s²"`,
+        drag:f32 `mirai:"min=0,unit=1/s"`,
+        noise:f32 `mirai:"unit=m/s²"`,
+        noise_frequency:f32 `mirai:"min=0,unit=1/m"`,
+        noise_speed:f32 `mirai:"unit=1/s"`,
+        attractor:[3]f32 `mirai:"unit=m"`,
+        attractor_strength:f32 `mirai:"unit=m/s²"`,
+        collision:Particle_Collision_15 `mirai:"section=Collision"`,
+        bounce:f32 `mirai:"min=0,max=1"`,
+        friction:f32 `mirai:"min=0,max=1"`,
+        collision_life:f32 `mirai:"min=0,max=1"`,
+        render:Particle_Render_15 `mirai:"section=Look"`,
+        blend:Particle_Blend_15,
+        distortion:f32 `mirai:"min=0,unit=m"`,
+        lit:bool,
+        sort:bool,
+        material:base.Asset_Id,
+        meshes:[4]base.Asset_Id,
+        mesh_weights:[4]f32 `mirai:"min=0"`,
+        facing:Particle_Facing_15,
+        scale:[3]f32 `mirai:"min=0"`,
+        ribbon_axis:Particle_Ribbon_Axis_15,
+        ribbon_tile:f32 `mirai:"min=0,unit=m"`,
+        stretch:f32 `mirai:"min=0,unit=s"`,
+        soft:f32 `mirai:"min=0,unit=m"`,
+        flipbook:[2]u32,
+        flipbook_speed:f32 `mirai:"min=0"`,
+        flipbook_motion:base.Asset_Id `mirai:"kind=.tex"`,
+        flipbook_motion_scale:f32 `mirai:"min=0"`,
+        size_over_life:Particle_Curve_15,
+        color_over_life:Particle_Gradient_15,
+        trigger:Particle_Event_15 `mirai:"section=Collision"`,
+        sub_particle:base.Asset_Id,
+        sub_count:u32,
+        beam_end:[3]f32 `mirai:"section=Look,unit=m"`,
+        beam_arc:f32 `mirai:"unit=m"`,
+        cutout:[8][2]f32 `mirai:"section=Look,min=0,max=1"`,
+        cutout_count:u32 `mirai:"min=0,max=8"`,
+        light:Particle_Light_15 `mirai:"section=Light"`,
+        program:[64]u8 `mirai:"section=Program,text"`,
+    }
+    ID :: base.Asset_Id{0x70617274,14}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    doc:asset.Document;asset.document_init(&doc,PARTICLE_KIND,ID);defer asset.document_destroy(&doc)
+    doc.kind_version=14
+    layers:=[2]Particle_Info_14{
+        {duration=2.5,rate=40,lifetime={1,2},render=.Billboard,blend=.Alpha,material=A,collision=.World,bounce=0.5,scale={1,1,1}},
+        {duration=1.0,rate=10,lifetime={0.5,1},render=.Mesh,blend=.Distort,distortion=0.2,scale={1,2,1}},
+    }
+    base.text_set(layers[0].program[:],"Orbit")
+    _,put:=asset.document_put(&doc,&types,"particle",layers[:])
+    if !testing.expect_value(t,put,asset.Error.None) {return}
+    old,written:=asset.document_bytes(&doc)
+    defer delete(old)
+    if !testing.expect_value(t,written,asset.Error.None) {return}
+    c:=Context{types=&types}
+    verify :: proc(t:^testing.T,c:^Context,data:[]u8,want:[]Particle_Info_14=nil) {
+        out,changed,err:=bytes(data,c,steps())
+        defer delete(out)
+        if want!=nil && !testing.expect(t,changed && err==.None) {return}
+        if !changed || err!=.None {testing.expect(t,out==nil);return}
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&a,out),asset.Error.None) {return}
+        defer asset.asset_close(&a)
+        testing.expect(t,a.blob.header.kind_version==15 && asset.blob_verify_hash(&a.blob))
+        rows,read:=asset.asset_rows(&a,c.types,"particle","",Particle_Info_15,whole=true)
+        if want!=nil {
+            testing.expect_value(t,a.blob.header.id,ID)
+            if testing.expect(t,read==.None && len(rows)==len(want)) {
+                testing.expect(t,rows[0].duration==2.5 && rows[0].rate==40 && rows[0].material==A && rows[0].collision==.World && rows[0].bounce==0.5 && rows[0].program==want[0].program)
+                testing.expect(t,rows[1].render==.Mesh && rows[1].blend==.Distort && rows[1].distortion==0.2 && rows[1].scale=={1,2,1})
+            }
+            second,rewritten,read_err:=bytes(out,c,steps())
+            defer delete(second)
+            testing.expect(t,!rewritten && read_err==.None && second==nil)
+        }
+        for &row in rows {testing.expect_value(t,row.medium,Particle_Medium_15.Any)}
+    }
+    verify(t,&c,old,layers[:])
+    for length in 0..<min(len(old),128) {verify(t,&c,old[:length])}
+    hostile:=make([]u8,len(old))
+    defer delete(hostile)
+    for i in 0..<256 {
+        copy(hostile,old)
+        for _ in 0..<1+i%4 {hostile[rand.int_max(len(hostile))]~=u8(1<<uint(rand.int_max(8)))}
+        if header,read:=asset.header_read(hostile);read==.None && i%2==0 {
+            header.content_hash=asset.blob_hash(hostile)
+            mem.copy(raw_data(hostile),&header,size_of(header))
+        }
+        verify(t,&c,hostile)
+    }
+}

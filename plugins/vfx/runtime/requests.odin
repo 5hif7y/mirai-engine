@@ -19,6 +19,7 @@ Particle_Command :: enum u8 {
     Value,            // a value of its instance, of hash name (value_put)
     Value_Remove,
     Values_Clear,
+    Run_Tree,         // starts every Particle_Emitter in entity's subtree (root and descendants)
 }
 
 Particle_Request :: struct {
@@ -40,6 +41,12 @@ stop :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.que
 restart :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Restart})}
 pause :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Pause})}
 resume :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Resume})}
+// Triggers every Particle_Emitter in root's subtree (root and descendants) in
+// one call. Inactive or finished emitters start from t=0; with restart_live,
+// already-active emitters also restart their generation.
+run_tree :: proc(requests:^Particle_Requests,root:core.Entity,restart_live:=false) {
+    core.push(&requests.queue,Particle_Request{entity=root,command=.Run_Tree,count=1 if restart_live else 0})
+}
 // count particles now in every layer of the effect, or in the layer it names
 // (0 the primary).
 burst :: proc(requests:^Particle_Requests,e:core.Entity,count:u32,layer:=-1) {
@@ -71,8 +78,36 @@ request_values_clear :: proc(requests:^Particle_Requests,e:core.Entity) {core.pu
 requests_apply :: proc(
     requests:^Particle_Requests,emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
     clocks:^Particle_Clocks,sync:^Particle_Sync,problems:^core.Problems,assets:^host.Assets=nil,playing:=true,
+    hierarchy:core.Ref(core.Hierarchy)={},
 ) {
     for &request in core.take(&requests.queue) {
+        if request.command==.Run_Tree {
+            matched:=0
+            restart_live:=request.count!=0
+            for e:=request.entity;e!=core.NONE;e=core.subtree_next(hierarchy,request.entity,e) {
+                if !core.has(emitters,e) {continue}
+                emitter:=core.edit(emitters,e)
+                clock:=clocks_resolve(clocks,sync,overrides,assets,e,emitter^)
+                if clock==nil {continue}
+                was_active:=emitter.active if playing else emitter.preview
+                if playing {emitter.active=true} else {emitter.preview=true}
+                for layer in 0..=int(clock.layers) {
+                    c:=clock_find(clocks,e,layer)
+                    if c==nil {continue}
+                    c.paused=false
+                    if restart_live {
+                        clock_restart(c)
+                    } else if !was_active || c.done || !emitter.loop && c.time>=f64(c.emission.duration) {
+                        c.time,c.pending,c.done,c.program_until=0,0,false,0
+                    }
+                }
+                matched+=1
+            }
+            if matched==0 {
+                core.report(problems,request.entity,"vfx.request","a %v request of Particle_Requests did nothing on this entity (%v): %s",request.command,Error.Invalid_Entity,error_message(.Invalid_Entity))
+            }
+            continue
+        }
         error:=Error.None
         if !core.has(emitters,request.entity) {error=.Invalid_Entity}
         clock:^Emitter_Clock
@@ -81,7 +116,7 @@ requests_apply :: proc(
             if clock=clocks_resolve(clocks,sync,overrides,assets,request.entity,emitter);clock==nil {error=.Invalid_Entity}
         }
         if error==.None {
-            switch request.command {
+            #partial switch request.command {
             case .Start,.Stop:
                 emitter:=core.edit(emitters,request.entity)
                 active:=request.command==.Start

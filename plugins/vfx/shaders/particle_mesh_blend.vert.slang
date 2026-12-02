@@ -21,7 +21,8 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     uint override_material = particle_emitters[params.emitter].mesh.w;
     uint material = override_material != 0u ? override_material : (cluster_material(mesh, c) & 0xffffffu);
     Material row = material_row(material);
-    if (!material_blended(row) || (params.pad1 != INVALID && row.program_id != params.pad1)) {
+    bool distorting = (particle_emitters[params.emitter].range.w & FLAG_DISTORT) != 0u;
+    if ((!distorting && !material_blended(row)) || (params.pad1 != INVALID && row.program_id != params.pad1)) {
         output.position = float4(2.0, 2.0, 2.0, 1.0);
         return output;
     }

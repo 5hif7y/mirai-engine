@@ -24,37 +24,67 @@ Particle_Bindings :: struct {
     surface:core.Entity,
 }
 
-@(component,description="Binds one named Vfx resource to an entity or a grid.")
-Particle_Binding :: struct {
-    emitter:core.Entity, // NONE uses the entity that holds this binding
+// One inline binding of a named Vfx program resource (`//! resource name kind`)
+// to an entity or a world grid on a Particle_Emitter.
+Binding :: struct {
     resource:[32]u8 `mirai:"text"`,
     entity:core.Entity,
     grid:[GRID_NAME_BYTES]u8 `mirai:"text"`,
 }
 
-@(private)
-bindings_sync :: proc(sync:^Particle_Sync,bindings:^core.Table(Particle_Binding,.Read),
-    problems:^core.Problems,
-) {
-    if bindings==nil || !core.touched(bindings,&sync.bindings_seen) {return}
-    clear(&sync.resource_bindings)
-    for row in 0..<core.count(bindings) {
-        binding:=core.at(bindings,row)
-        name:=base.text_get(binding.resource[:])
-        if name=="" {continue}
-        owner:=core.entity_at(bindings,row)
-        emitter:=binding.emitter if binding.emitter!=core.NONE else owner
-        key:=[2]u64{u64(emitter),base.name_hash(name)}
-        if _,exists:=sync.resource_bindings[key];exists {
-            core.report(problems,owner,"vfx.binding","give emitter %v one binding for %s",emitter,name)
+// Sets or updates the inline binding for `resource` on `emitter`. False when
+// `resource` is empty or all RESOURCES slots are occupied by other names.
+binding_set :: proc(emitter:^Particle_Emitter,resource:string,entity:core.Entity=core.NONE,grid:string="") -> bool {
+    if emitter==nil || resource=="" {return false}
+    want:=base.name_hash(resource)
+    free:=-1
+    for &b,i in emitter.bindings {
+        name:=base.text_get(b.resource[:])
+        if name=="" {
+            if free<0 {free=i}
             continue
         }
-        if _,err:=map_insert(&sync.resource_bindings,key,owner);err!=nil {
-            sync.bindings_seen={}
-            core.report(problems,owner,"vfx.memory","out of memory for particle bindings: free memory")
-            return
+        if base.name_hash(name)==want {
+            base.text_set(b.resource[:],resource)
+            b.entity=entity
+            base.text_set(b.grid[:],grid)
+            return true
         }
     }
+    if free<0 {return false}
+    b:=&emitter.bindings[free]
+    b^={}
+    base.text_set(b.resource[:],resource)
+    b.entity=entity
+    base.text_set(b.grid[:],grid)
+    return true
+}
+
+// Clears the inline binding for `resource` on `emitter`.
+binding_clear :: proc(emitter:^Particle_Emitter,resource:string) {
+    if emitter==nil || resource=="" {return}
+    want:=base.name_hash(resource)
+    for &b in emitter.bindings {
+        name:=base.text_get(b.resource[:])
+        if name!="" && base.name_hash(name)==want {b={}}
+    }
+}
+
+// Looks up an inline binding on `emitter` by resource name hash. Reports
+// vfx.binding if duplicate slots name the same resource.
+binding_find :: proc(emitter:^Particle_Emitter,name_hash:u64,owner:core.Entity=core.NONE,problems:^core.Problems=nil) -> (found:Binding,ok:bool) {
+    if emitter==nil || name_hash==0 {return}
+    for &b in emitter.bindings {
+        if b.resource[0]==0 {continue}
+        name:=base.text_get(b.resource[:])
+        if name=="" || base.name_hash(name)!=name_hash {continue}
+        if ok {
+            if problems!=nil {core.report(problems,owner,"vfx.binding","give emitter %v one binding for %s",owner,name)}
+            continue
+        }
+        found,ok=b,true
+    }
+    return
 }
 
 Resource_Kind :: enum u32 {None,Surface,Channel,Grid,Bones,Transform}
@@ -85,22 +115,19 @@ Gpu_Resource :: struct {
 #assert(size_of(Gpu_Resource)==128)
 
 // The resources an emitter reads in this frame: the surface of its shape and
-// those its program needs, from what the entity binds. A
-// resource without a source has kind None: the program reads nothing from it.
+// those its program needs, from what the entity binds inline on Particle_Emitter.
+// A resource without a source has kind None: the program reads nothing from it.
 @(private)
 emitter_resources :: proc(
-    sync:^Particle_Sync,shown:^Emitter_Shown,bindings:^Particle_Bindings,
-    sources:^core.Table(Particle_Binding,.Read),bones:^Particle_Bones,
-    e:core.Entity,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),id:core.World_Id,frame:core.Frame_Time,assets:^host.Assets,renderer:^erender.Renderer,
+    sync:^Particle_Sync,shown:^Emitter_Shown,emitter:^Particle_Emitter,bindings:^Particle_Bindings,
+    e:core.Entity,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),id:core.World_Id,frame:core.Frame_Time,assets:^host.Assets,renderer:^erender.Renderer,problems:^core.Problems=nil,
 ) -> (resources:[RESOURCE_ROWS]Resource_Desc) {
     source:=bindings.surface if bindings.surface!=core.NONE else e
     shape:=shown.desc.info.shape if shown.desc.spec!=nil else effect.Particle_Shape.Point
     if shape==.Surface {resources[0]=entity_surface(sync,extras,drawn,meshes,worlds,id,assets,renderer,source)}
     for need,at in shown.needs.resources {
         source,named:=core.NONE,""
-        bound:Particle_Binding
-        if owner,found:=sync.resource_bindings[[2]u64{u64(e),need.name}];found && sources!=nil {
-            bound,_=core.get(sources,owner)
+        if bound,found:=binding_find(emitter,need.name,e,problems);found {
             source,named=bound.entity,base.text_get(bound.grid[:])
         }
         // A grid: that of the entity the emitter binds, or of the name it binds; else, the
@@ -126,7 +153,9 @@ emitter_resources :: proc(
             continue
         }
         if need.kind==.Bones {
-            resources[1+at]=bones_resource(sync,bones,source)
+            if source!=core.NONE {
+                resources[1+at]=bones_resource(sync,extras,drawn,meshes,id,assets,renderer,source,shown.resource_previous[1+at],shown.resource_placed[1+at])
+            }
             continue
         }
         if need.kind==.Transform && source!=core.NONE {
@@ -142,7 +171,7 @@ emitter_resources :: proc(
     }
     // Where each was the frame before: the first frame, where it is.
     for &resource,row in resources {
-        if resource.kind!=.Surface && resource.kind!=.Transform {shown.resource_placed[row]=false;continue}
+        if resource.kind!=.Surface && resource.kind!=.Transform && resource.kind!=.Bones {shown.resource_placed[row]=false;continue}
         resource.previous=shown.resource_previous[row] if shown.resource_placed[row] else resource.transform
         shown.resource_previous[row],shown.resource_placed[row]=resource.transform,true
     }
@@ -159,31 +188,42 @@ first_over :: proc "contextless" (needs:^Program_Needs) -> int {
     return first
 }
 
+// The mesh, pose handle and world transform an entity draws in the frame, from
+// extras or the renderer's scene instances. False when not drawn in this world.
+@(private)
+entity_drawn_pose :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,id:core.World_Id,renderer:^erender.Renderer,e:core.Entity) -> (mesh:erender.Mesh_Handle,pose:erender.Pose_Handle,transform:mm.Mat4,ok:bool) {
+    if drawn==nil || drawn.world!=id {return}
+    if sync.surface_frame!=sync.frame {
+        clear(&sync.surface_extras)
+        for &extra,i in extras {
+            if extra.replace_source && extra.object_id!=0 {
+                if _,err:=map_insert(&sync.surface_extras,extra.object_id,i);err!=nil {
+                    break
+                }
+            }
+        }
+        sync.surface_frame=sync.frame
+    }
+    if i,found:=sync.surface_extras[u64(e)];found {
+        extra:=&extras[i]
+        return extra.mesh,extra.pose,extra.transform,true
+    }
+    if at:=core.entity_map_index(&drawn.drawn,e);at>=0 {
+        if m,tr,held:=erender.instance_placed(renderer,at);held {
+            return m,erender.instance_pose(renderer,at),tr,true
+        }
+    }
+    return
+}
+
 // The surface an entity draws in the frame: the mesh a visual instance draws
 // in its place, or that of its own instance (its pose, when a library poses
 // it), where the renderer draws it. Without the scene of its world in the
 // renderer, its Mesh_Renderer where it is.
 @(private)
 entity_surface :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,meshes:^core.Table(erender.Mesh_Renderer,$A),worlds:^core.Table(core.World_Transform,$B),id:core.World_Id,assets:^host.Assets,renderer:^erender.Renderer,e:core.Entity) -> (result:Resource_Desc) {
-    if drawn!=nil && drawn.world==id {
-        if sync.surface_frame!=sync.frame {
-            clear(&sync.surface_extras)
-            for &extra,i in extras {
-                if extra.replace_source && extra.object_id!=0 {
-                    if _,err:=map_insert(&sync.surface_extras,extra.object_id,i);err!=nil {
-                        break
-                    }
-                }
-            }
-            sync.surface_frame=sync.frame
-        }
-        if i,found:=sync.surface_extras[u64(e)];found {
-            extra:=&extras[i]
-            return surface_of(renderer,extra.mesh,extra.pose,extra.transform)
-        }
-        if at:=core.entity_map_index(&drawn.drawn,e);at>=0 {
-            if mesh,transform,held:=erender.instance_placed(renderer,at);held {return surface_of(renderer,mesh,erender.instance_pose(renderer,at),transform)}
-        }
+    if mesh,pose,transform,ok:=entity_drawn_pose(sync,extras,drawn,id,renderer,e);ok {
+        return surface_of(renderer,mesh,pose,transform)
     }
     shown,has_mesh:=core.get(meshes,e)
     world,placed:=core.get(worlds,e)

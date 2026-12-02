@@ -43,7 +43,7 @@ Pose_Tangent_Job pose_tangent_job(uint group_index) {
 
 float corner_angle(float3 a, float3 b) {
     float la = dot(a, a), lb = dot(b, b);
-    if (la <= 1e-24 || lb <= 1e-24) return 0.0;
+    if (!(la > 1e-24) || !(lb > 1e-24)) return 0.0;
     return acos(clamp(dot(a, b) * rsqrt(la * lb), -1.0, 1.0));
 }
 
@@ -67,7 +67,8 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const float FIXED_SCALE = 16384.0;
+    // A corner adds at most pi of it to a component: a welded vertex takes hundreds within 32 bits.
+    const float FIXED_SCALE = 1048576.0;
     uint tcount = cluster_triangle_count(c);
     for (uint t = lane.x; t < tcount; t += MIRAI_GROUP_X) {
         uint3 corners = block_triangle(block, t);
@@ -78,7 +79,8 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         float3 e2 = p2 - p0;
         float3 fn = cross(e1, e2);
         float fn2 = dot(fn, fn);
-        if (fn2 <= 1e-24) continue;
+        // Written to refuse what is not a number too.
+        if (!(fn2 > 1e-24)) continue;
         float3 face_n = fn * rsqrt(fn2);
 
         float angles[3] = {
@@ -111,7 +113,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
 
         for (uint k = 0u; k < 3u; ++k) {
             float w = angles[k] * FIXED_SCALE;
-            if (w <= 0.0) continue;
+            if (!(w > 0.0)) continue;
             uint2 wd = vertex_welds[cv[k]];
             uint nslot = job.normal_accum_base + wd.x * 4u;
             int3 qn = int3(round(face_n * w));

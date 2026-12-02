@@ -275,6 +275,29 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
     frame(f,&posed)
     testing.expect_value(t,pose_of(s,1),gpu.GPU_NONE)
 
+    // A deformer of another mesh: the pose the entity held of the first leaves the renderer.
+    sphere:=host.assets_shape(&f.assets,.Sphere).handle
+    level0 :: proc(s:^gpu.Scene_State,pose:gpu.Pose_Handle) -> bool {return s.poses[base.handle_index(base.Handle(pose))].flags&gpu.POSE_FLAG_LEVEL0!=0}
+    of_cube,cube_ok:=posed_acquire_deform(&posed,&f.renderer,b,cube)
+    of_sphere,sphere_ok:=posed_acquire_deform(&posed,&f.renderer,b,sphere,level0_only=true)
+    testing.expect(t,cube_ok && sphere_ok && !gpu.pose_valid(&f.renderer,of_cube) && posed_pose(&posed,b)==of_sphere,"the pose of the mesh it had before stays in the renderer")
+    testing.expect(t,level0(s,of_sphere),"asked for level 0 alone, the pose holds every level")
+    posed_release_deform(&posed,&f.renderer,b,of_sphere)
+    testing.expect(t,posed_pose(&posed,b)==0 && !gpu.pose_valid(&f.renderer,of_sphere))
+    // Level 0 alone is asked of the deformer: a skin poses every level until one that drives level 0 joins it.
+    skinned,_:=posed_acquire_skin(&posed,&f.renderer,b,cube,infs,1)
+    testing.expect(t,!level0(s,skinned))
+    every,_:=posed_acquire_deform(&posed,&f.renderer,b,cube)
+    testing.expect(t,every==skinned && !level0(s,skinned),"a deformer of every level left the pose at level 0")
+    locked,locked_ok:=posed_acquire_deform(&posed,&f.renderer,b,cube,level0_only=true)
+    testing.expect(t,locked_ok && locked==skinned && level0(s,skinned),"the pose a skin shares is not held at level 0")
+    posed_release_deform(&posed,&f.renderer,b,locked)
+    posed_release_deform(&posed,&f.renderer,b,every)
+    posed_release_skin(&posed,&f.renderer,b,skinned)
+    testing.expect(t,posed_pose(&posed,b)==0 && !gpu.pose_valid(&f.renderer,skinned))
+    frame(f,&posed)
+    testing.expect_value(t,pose_of(s,1),gpu.GPU_NONE)
+
     hidden :: proc(s:^gpu.Scene_State,at:int) -> bool {return s.instances[at].meta.w&gpu.INSTANCE_FLAG_HIDDEN!=0}
     for pass in 0..<4 {
         shown:=pass==1 || pass==2
@@ -347,7 +370,7 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     vertices:=[3]asset.Vertex{{position={0,0,0},normal=mm.normal_pack({0,1,0})},{position={1,0,0},normal=mm.normal_pack({0,1,0})},{position={0,0,1},normal=mm.normal_pack({0,1,0})}}
     rock:=base.Asset_Id{0x726f636b,1}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},{0,2,1},nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},{0,2,1},&g,context.temp_allocator)) {return}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rock.mesh",root),&types,{id=rock,geometry=g}),asset.Error.None)
     f:=new(Sync_Fixture);defer free(f)
     if !testing.expect(t,gpu.renderer_init(&f.renderer,{device=device,width=64,height=64}),f.renderer.error) {return}

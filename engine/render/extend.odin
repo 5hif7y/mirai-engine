@@ -445,9 +445,9 @@ mesh_uploading :: proc(renderer:^Renderer,mesh:Mesh_Handle) -> bool {
 }
 
 // Creates an external-deformer Pose_Slot sharing source's topology/clusters/DAG.
-deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle,first_level:u32=0) -> (Pose_Handle,bool) {
+deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle,first_level:u32=0,level0_only:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
-    return gpu.deformable_create(renderer,source,first_level)
+    return gpu.deformable_create(renderer,source,first_level,level0_only)
 }
 
 // Updates a deformable Pose_Slot's object-space bounds and marks it dirty.

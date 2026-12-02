@@ -36,9 +36,11 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     uint posed_word = INVALID, previous_word = INVALID, first_vertex = 0u;
     if (r.pose_slot != INVALID) {
         Pose_Slot p = pose_at(r.pose_slot);
-        posed_word = p.posed_word;
-        previous_word = p.previous_word;
-        first_vertex = p.first_vertex;
+        if (pose_holds(p, cluster)) {
+            posed_word = p.posed_word;
+            previous_word = p.previous_word;
+            first_vertex = p.first_vertex;
+        }
     }
     Mesh_Point a = cluster_point_at(m, cluster, corner.x, posed_word, first_vertex);
     Mesh_Point b = cluster_point_at(m, cluster, corner.y, posed_word, first_vertex);

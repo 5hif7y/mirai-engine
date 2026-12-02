@@ -54,7 +54,7 @@ a_source_without_colliders_gives_a_mesh_of_levels_without_any :: proc(t:^testing
     testing.expect_value(t,view_error,asset.Error.None)
     testing.expect(t,asset.mesh_check_indices(view))
     // A static mesh is a DAG: the detail names the triangles of each of its levels.
-    testing.expect(t,len(view.levels)>2 && .Levels not_in view.info.flags)
+    testing.expect(t,len(view.levels)>2)
     testing.expect(t,strings.count(written.detail,"/")==len(view.levels)-1,written.detail)
     testing.expect(t,len(view.colliders)==0 && len(view.collision_points)==0,"the import makes no collider the source does not give")
     testing.expect(t,view.source!=nil && view.source.settings_hash==importer.mesh_build_hash(model.settings) && view.source.settings_hash!=importer.mesh_build_hash({}),"the asset names the settings it was made with")

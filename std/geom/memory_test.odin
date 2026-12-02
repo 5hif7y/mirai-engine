@@ -119,7 +119,7 @@ memory_call :: proc(t:^testing.T,r:^Memory_Rig,s:^Memory_Source,call:Memory_Call
         error:=cluster_dag_build(&r.dag,{positions=ball.positions,indices=ball.indices},r.allocator)
         refused,other=error==.Out_Of_Memory,error==.Invalid_Mesh || error==.Invalid_Attributes
     case .Cluster_Levels:
-        error:=cluster_levels_build(&r.dag,ball.positions,ball.indices,{{0,u32(len(ball.indices)),0}},{{0,1,0}},r.allocator)
+        error:=cluster_level_build(&r.dag,ball.positions,ball.indices,{{0,u32(len(ball.indices)),0}},r.allocator)
         refused,other=error==.Out_Of_Memory,error==.Invalid_Mesh || error==.Invalid_Attributes
     case .Surface_Edit:
         _,error:=mesh_surface_edit(&r.work,cube,{kind=.Smooth,radius=2,amount=0.5},&r.buffers[0])

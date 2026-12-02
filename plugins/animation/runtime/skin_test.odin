@@ -137,7 +137,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
     gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
     if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
     for instance,i in state.instances.values {
-        slot:=renderer.scene.poses[instance.pose_handle-1]
+        slot:=renderer.scene.poses[base.handle_index(base.Handle(instance.pose_handle))]
         result:[3]gpu.Gpu_Posed_Vertex
         testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,result[:]))
         for v,j in vertices {testing.expect_value(t,result[j].position,v.position+[3]f32{0,f32(i)+0.5,0})}
@@ -164,7 +164,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
         if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
         for instance,i in state.instances.values {
-            slot:=renderer.scene.poses[instance.pose_handle-1]
+            slot:=renderer.scene.poses[base.handle_index(base.Handle(instance.pose_handle))]
             result:[3]gpu.Gpu_Posed_Vertex
             testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,result[:]))
             for vertex,j in vertices {testing.expect(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,f32(i)+0.5+alpha,0}))<1e-5)}
@@ -195,7 +195,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
         if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
         result:[3]gpu.Gpu_Posed_Vertex
-        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(renderer.scene.poses[instance.pose_handle-1].posed_word)*4,result[:]))
+        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(renderer.scene.poses[base.handle_index(base.Handle(instance.pose_handle))].posed_word)*4,result[:]))
         for vertex,j in vertices {testing.expectf(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,1.5+alpha,0}))<1e-5,"alpha %v: %v",alpha,result[j].position)}
     }
     testing.expect_value(t,problems.count,0)
@@ -240,7 +240,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     desc:=asset.Mesh_Desc{id=id,skeleton=skeleton_id,joints=joints[:]}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},
         morph_deltas={{vertex=0,position={0,.25,0}}}}
-    if !testing.expect(t,asset.mesh_build(source,{0,1,2},nil,&desc.geometry,context.temp_allocator)) ||
+    if !testing.expect(t,asset.mesh_build(source,{0,1,2},&desc.geometry,context.temp_allocator)) ||
         !testing.expect_value(t,asset.mesh_save(path,&types,desc),asset.Error.None) {return}
     device:=shared_device.take_or_skip(t,hardware_rt=false)
     if device==nil {return}
@@ -284,7 +284,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     gpu.scene_set_environment(renderer,{},gpu.Environment{sky={1,1,1}})
     gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
     if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={0,1,8},forward={0,0,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
-    slot:=renderer.scene.poses[instance.pose_handle-1]
+    slot:=renderer.scene.poses[base.handle_index(base.Handle(instance.pose_handle))]
     whole,collapsed:[3]gpu.Gpu_Posed_Vertex
     testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,whole[:]))
     testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.part_word)*4,collapsed[:]))
@@ -313,7 +313,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
             app.assets,app.renderer,&posed,&app.jobs,app.allocator,{},core.FRAME_TIME_DEFAULT,
             core.ref(&w.playback),core.ref(&morphs),&problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,
             core.read(&w.parts),{},{},nil,{},{},nil,nil,nil,nil)
-        live:=&renderer.scene.poses[instance.pose_handle-1]
+        live:=&renderer.scene.poses[base.handle_index(base.Handle(instance.pose_handle))]
         testing.expect_value(t,live.part_layers,u32(1<<15))
         testing.expect_value(t,renderer.scene.skin_joints.data[slot.part_joint_first].current,part_joint)
         testing.expect_value(t,renderer.scene.morph_weights.data[slot.morph_weight_first].x,weight)
@@ -326,7 +326,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
 @(private)
 rig_mesh_save :: proc(path:string,types:^asset.Types,desc:asset.Mesh_Desc,vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex) -> asset.Error {
     desc:=desc
-    if !asset.mesh_build({vertices=vertices,skin=skin},indices,nil,&desc.geometry,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_build({vertices=vertices,skin=skin},indices,&desc.geometry,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,desc)
 }
 

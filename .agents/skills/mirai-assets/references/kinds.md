@@ -28,13 +28,14 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
   finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
   with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page
   (`asset/mesh_page_code.odin`, `coded_bytes` 0 = raw; `Codecs.None` still codes if valid). Pages
-  from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands/`Levels` are all root).
+  from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands are all root).
   `mesh_pages_pack` writes `page_data`.
 - **Builders & LOD**: `mesh_build` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot
   index) and indices; `mesh_level_decode` unpacks a level; `mesh_tangents` runs
-  `geom.corner_tangents`. `Mesh_Level` DAG replaces by `error`/`parent_error` spheres (`Levels` =
-  whole-mesh levels; [LOD](../../mirai-imports/references/imports.md#levels-of-detail));
-  `ray_errors` cuts DAG for tracing.
+  `geom.corner_tangents`. `Mesh_Level` DAG replaces by `error`/`parent_error` spheres, the one form
+  of levels a mesh has, static or skinned
+  ([LOD](../../mirai-imports/references/imports.md#levels-of-detail)); `ray_errors` cuts DAG for
+  tracing.
 - **Collision**: `colliders` hold authored shapes
   ([collision](../../mirai-imports/references/imports.md#collision)). Cooked `piece_points` /
   `piece_sizes` come from [cooking](../../mirai-projects/references/build.md#asset-cooking);
@@ -51,7 +52,7 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 
 ```odin
 desc := asset.Mesh_Desc{id = id}
-if asset.mesh_build(source, indices, nil, &desc.geometry, context.temp_allocator) {
+if asset.mesh_build(source, indices, &desc.geometry, context.temp_allocator) {
     err := asset.mesh_save(out_path, &types, desc)
     _ = err
 }

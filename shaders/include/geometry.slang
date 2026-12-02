@@ -192,6 +192,12 @@ Pose_Slot pose_at(uint slot) {
     return p;
 }
 uint pose_first_level(Pose_Slot p) { return p.flags >> POSE_LEVEL_SHIFT; }
+// Whether a pose holds the vertices of a cluster: one that starts at a coarser
+// level or stays at level 0 holds some of those of its mesh alone, and the
+// others are where they rest.
+bool pose_holds(Pose_Slot p, Cluster c) {
+    return p.posed_word != INVALID && c.vertex_first >= p.first_vertex && (c.vertex_first - p.first_vertex) < p.vertices_posed;
+}
 
 // The box and the cone of the normals of cluster k of a pose as posed now;
 // false where the pose has none for it.
@@ -373,8 +379,10 @@ void mesh_triangle_positions_posed(Mesh mesh, uint pose_slot, uint primitive, ou
     uint first_vertex = 0u;
     if (pose_slot != INVALID) {
         Pose_Slot p = pose_at(pose_slot);
-        posed_word = p.posed_word;
-        first_vertex = p.first_vertex;
+        if (pose_holds(p, c)) {
+            posed_word = p.posed_word;
+            first_vertex = p.first_vertex;
+        }
     }
     if (posed_word != INVALID) {
         a = posed_position(posed_word, c.vertex_first + corners.x - first_vertex);

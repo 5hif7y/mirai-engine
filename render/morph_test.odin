@@ -148,7 +148,7 @@ gpu_skins_with_influences_of_every_level_pose_each_level_and_keep_its_history_an
     for vertex,i in high {vertices[i]=vertex}
     for vertex,i in low {vertices[4+i]=vertex}
     indices:=[9]u32{0,1,2,0,2,3,4,5,6}
-    levels:=[2]asset.Level_Source{{0,6,0},{6,3,.03}}
+    levels:=[2]Test_Level{{0,6,0},{6,3,.03}}
     // A mesh removed before leaves a hole where the source lands: the pose goes elsewhere.
     filler:[20]Mesh_Vertex
     for &vertex,i in filler {vertex=high[i%len(high)]}
@@ -238,7 +238,7 @@ gpu_posed_mesh_keeps_visible_cut_when_pose_leaves_rest_bounds :: proc(t:^testing
     copy(vertices[:4],low[:]);copy(vertices[4:],coarse_verts[:])
     indices:=[9]u32{0,2,1,0,3,2,4,6,5}
     // Error right at the cut boundary so omitting level 0 leaves 0 clusters drawn.
-    levels:=[2]asset.Level_Source{{0,6,0},{6,3,0.032}}
+    levels:=[2]Test_Level{{0,6,0},{6,3,0.032}}
     source,origins,added:=test_mesh_add(r,vertices[:],indices[:],levels[:])
     if !testing.expect(t,added) {return}
     given:[7]Skin_Influence
@@ -283,18 +283,12 @@ gpu_skin_benchmark_reports_the_cost_of_posing_every_level_and_morph_targets :: p
         defer renderer_destroy(&r)
         vertices,indices,grid:=skin_test_grid(128)
         defer delete(vertices);defer delete(indices);defer delete(grid)
-        // Level 1 every other quad of level 0.
-        all:=make([dynamic]u32,0,len(indices)*2,context.temp_allocator)
-        append(&all,..indices)
-        for q:=0;q<len(indices)/6;q+=2 {append(&all,..indices[q*6:][:6])}
-        grid_levels:=[]asset.Level_Source{{0,u32(len(indices)),0},{u32(len(indices)),u32(len(all)-len(indices)),0.02}}
-        grid_indices:=all[:]
         Variant :: struct {name:string,levels,morphs:bool}
         variants:=[3]Variant{{"level 0",false,false},{"every level",true,false},{"every level, 4 targets",true,true}}
         camera:=Camera{position={0,6,10},forward={0,-6,-10},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
         sun:=Sun_Desc{direction={0.5,1,0.5},color={1,1,1},illuminance=math.PI,enabled=true,indirect=1,scattering=1}
         for variant in variants {
-            source,_,_:=test_mesh_add(&r,vertices,grid_indices,grid_levels)
+            source,_,_:=test_mesh_add(&r,vertices,indices,dag=true)
             record:=r.scene.meshes[source]
             if !testing.expect(t,record.level_count>1,"the grid has levels") {return}
             level0,_:=level0_vertices(&r.scene,record)

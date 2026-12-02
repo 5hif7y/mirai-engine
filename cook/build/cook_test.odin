@@ -95,7 +95,7 @@ project_write :: proc(t:^testing.T,types:^asset.Types,assets:string) {
     corners:=[3]asset.Vertex{{position={0,0,0},color=0xffffffff},{position={1,0,0},color=0xffffffff},{position={0,0,1},color=0xffffffff}}
     slots:=[1]asset.Material_Slot{{id=1,material=WOOD}}
     geometry:asset.Mesh_Geometry
-    testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},nil,&geometry,context.temp_allocator))
+    testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},&geometry,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/models/crate.mesh",assets),types,{id=CRATE,geometry=geometry,slots=slots[:]}),asset.Error.None)
     scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),asset.KIND_SCENE,MAIN,CRATE)
     scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),asset.KIND_SCENE,PROP,CRATE)
@@ -447,7 +447,7 @@ a_cook_ships_the_convex_pieces_of_a_mesh_a_body_moves :: proc(t:^testing.T) {
         for index in faces {append(&indices,first+index)}
     }
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&g,context.temp_allocator)) {return}
     for id,name in ([2]base.Asset_Id{MOVED,STILL}) {
         testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%s.mesh",assets,name==0?"moved":"still"),&types,{id=id,geometry=g}),asset.Error.None)
     }
@@ -526,7 +526,7 @@ retarget_cook_assets :: proc(t:^testing.T,folder:string,types:^asset.Types) -> (
         for &v in skin {v.weights[0]=255}
         joints:=[1]asset.Rig_Joint{{node=0,inverse_bind=1}}
         desc:=asset.Mesh_Desc{id=MESHES[i],skeleton=SOURCE if i==0 else TARGET,joints=joints[:]}
-        if !testing.expect(t,asset.mesh_build({vertices=vertices[:],skin=skin[:]},{0,1,2},nil,&desc.geometry,context.temp_allocator)) {return}
+        if !testing.expect(t,asset.mesh_build({vertices=vertices[:],skin=skin[:]},{0,1,2},&desc.geometry,context.temp_allocator)) {return}
         testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig%d.mesh",assets,i),types,desc),asset.Error.None)
     }
     bend:=[3]anim.Keyframe{{time=0,value=anim.quat_vec4(1)},{time=.5,value=anim.quat_vec4(mm.quat_axis_angle({1,0,0},.8))},{time=1,value=anim.quat_vec4(1)}}

@@ -22,7 +22,8 @@ import "mirai:render/abi"
 Mesh_Handle :: distinct u32
 
 // Live pose slot sharing topology/clusters/DAG with its source Mesh_Handle; 0 = static/unposed.
-Pose_Handle :: distinct u32
+// A Pose_Slot and the generation it was made at: the handle of a pose that is gone names none.
+Pose_Handle :: distinct base.Handle
 
 // Row of the material table. 0 is the default material: white, rough, not
 // metallic and without textures.
@@ -1252,8 +1253,12 @@ meshes_clear :: proc(r: ^Renderer) {
 		delete(p.traced_morph, p.allocator)
 		skin_binding_release(r, p.binding)
 	}
-	clear(&s.poses)
+	// The slots stay, each past the generation of the pose it held.
 	clear(&s.free_poses)
+	for &p, i in s.poses {
+		p = {first_instance = -1, generation = p.generation + 1 if p.alive else p.generation}
+		append(&s.free_poses, u32(i))
+	}
 	clear(&s.pose_active)
 	skin_pool_clear(&s.skin_joints)
 	skin_pool_clear(&s.skin_influences)

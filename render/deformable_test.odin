@@ -26,17 +26,16 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 			append(&indices, a, a + SIDE, a + 1, a + 1, a + SIDE, a + SIDE + 1)
 		}
 	}
-	whole := len(indices)
-	for q := 0; q < whole / 6; q += 2 {append(&indices, ..indices[q * 6:][:6])}
-	levels := [2]asset.Level_Source{{0, u32(whole), 0}, {u32(whole), u32(len(indices) - whole), 0.1}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices[:], levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices}, indices[:], &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	original := r.scene.meshes[source]
 	mesh_count_before := len(r.scene.meshes)
-	testing.expect_value(t, original.level_count, 2)
-	pose, made := deformable_create(r, source)
+	testing.expect(t, original.level_count >= 2, "the grid has a DAG")
+	// Asked for level 0 alone, as what its topology drives does.
+	testing.expect(t, !first(deformable_create(r, source, 1, true)), "level 0 alone starts at level 0")
+	pose, made := deformable_create(r, source, level0_only = true)
 	if !testing.expect(t, made) {return}
 	testing.expect_value(t, len(r.scene.meshes), mesh_count_before)
 	p := pose_get(&r.scene, pose)
@@ -52,7 +51,23 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 	testing.expect_value(t, gpu_pose(p^).previous_word, written + count * POSED_WORDS)
 	testing.expect(t, pose_remove(r, pose))
 	testing.expect(t, !pose_valid(r, pose))
+	// Not asked, it poses every level; locked later it holds level 0 in the words it has.
+	every, every_made := deformable_create(r, source)
+	if !testing.expect(t, every_made) {return}
+	testing.expect(t, !pose_valid(r, pose), "the handle of the pose that left names no other in its slot")
+	q := pose_get(&r.scene, every)
+	span := q.vertex_span
+	testing.expect(t, q.flags & POSE_FLAG_LEVEL0 == 0 && q.vertices_posed == original.vertex_count && q.cluster_count == original.cluster_count)
+	q.fresh, q.dirty = false, false
+	testing.expect(t, pose_level0_lock(r, every) && pose_level0_lock(r, every))
+	testing.expect(t, q.flags & POSE_FLAG_LEVEL0 != 0 && q.vertices_posed == count && q.cluster_count == clusters && q.vertex_span == span)
+	testing.expect(t, q.fresh && q.dirty && q.ray_cut == 0 && q.ray_cut_pinned, "it is posed again, and its rays stay at level 0")
+	testing.expect_value(t, gpu_pose(q^).previous_word, q.posed_word + original.vertex_count * POSED_WORDS)
+	testing.expect(t, pose_remove(r, every))
 }
+
+@(private = "file")
+first :: proc(handle: Pose_Handle, ok: bool) -> bool {return ok}
 
 // An instance whose material program moves vertices gets a Pose_Slot over its
 // shared source mesh, kept while it keeps its identity, mesh and program, with
@@ -72,8 +87,7 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	}
 	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
 	g: asset.Mesh_Geometry
-	levels := [1]asset.Level_Source{{0, u32(len(indices)), 0}}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	if !fixture_catalog(t, r) {return}

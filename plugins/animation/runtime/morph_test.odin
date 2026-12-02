@@ -9,6 +9,7 @@ import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/geom"
 
 @(test)
 morph_weights_compose_the_mesh_the_default_the_curve_and_the_overrides_without_allocations :: proc(t:^testing.T) {
@@ -332,11 +333,15 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     id:=base.Asset_Id{613,617}
     // Level 0 names vertices 6 to 9 and level 1 vertices 1 to 3: the mesh holds them in that order.
     indices:=[9]u32{6,7,8,6,8,9,1,2,3}
-    levels:=[2]asset.Level_Source{{index_count=6},{first_index=6,index_count=3,error=.1}}
+    sphere:=[4]f32{5,0,0,5}
+    clusters:=[2]asset.Cluster_Source{
+        {index_count=6,lod=sphere,parent=sphere,parent_error=.1,generator=geom.NONE},
+        {first_index=6,index_count=3,level=1,group=1,generator=0,lod=sphere,error=.1,parent=sphere,parent_error=asset.CLUSTER_ROOT},
+    }
     deltas:=[3]asset.Morph_Delta{{vertex=1,position={0,.1,0}},{vertex=6,position={0,.6,0},tangent={0,0,.5}},{vertex=9,position={0,.9,0}}}
     description:=asset.Mesh_Desc{id=id,skeleton={619,631},joints={{node=0,inverse_bind=1},{node=1,inverse_bind=1}}}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},morph_deltas=deltas[:]}
-    if !testing.expect(t,asset.mesh_build(source,indices[:],levels[:],&description.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_encode(source,clusters[:],indices[:],&description.geometry,context.temp_allocator)) {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,description),asset.Error.None) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}

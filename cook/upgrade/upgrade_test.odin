@@ -8,6 +8,8 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
+import "mirai:std/geom"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import uf "mirai:std/ui_format"
 
@@ -749,5 +751,241 @@ particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^
             mem.copy(raw_data(hostile),&header,size_of(header))
         }
         verify(t,&c,hostile)
+    }
+}
+
+// Mesh_Info as a mesh of version 14 stored it.
+@(private="file")
+Mesh_Info_14 :: struct {
+    vertex_count,triangle_count,cluster_count:u32,
+    bounds_min,bounds_max:[3]f32,
+    flags:bit_set[Mesh_Flag_14;u32],
+    skeleton:base.Asset_Id,
+    position_step,uv_step,uv1_step:f32,
+    ray_errors:[asset.MESH_RAY_LEVELS-1]f32,
+    root_page:u32,
+    morph_step:f32,
+}
+
+@(private="file") MESH_14_ID :: base.Asset_Id{0x3e54,14}
+@(private="file") MESH_14_OWNER :: base.Asset_Id{0x3e54,1}
+@(private="file") MESH_14_SKELETON :: base.Asset_Id{0x5ce1,1}
+// The quads a side of the grid a mesh of version 14 is made of here, a vertex each eighth of a meter.
+@(private="file") MESH_14_SIDE :: 16
+@(private="file") MESH_14_MOVED :: [3]f32{0,0.25,0}
+
+// The vertex of the grid at a place a mesh decoded.
+@(private="file")
+mesh_14_vertex :: proc(position:[3]f32) -> int {
+    return int(position.z*8+0.5)*(MESH_14_SIDE+1)+int(position.x*8+0.5)
+}
+
+// The skin of a vertex of the grid: more of the second joint the further along x.
+@(private="file")
+mesh_14_skin :: proc(vertex:int) -> asset.Skin_Vertex {
+    second:=u8(vertex%(MESH_14_SIDE+1)*255/MESH_14_SIDE)
+    return {joints={0=0,1=1},weights={0=255-second,1=second}}
+}
+
+// A mesh as the engine of version 14 wrote it. levels: skinned, with a target that moves its
+// first row and whole levels (Levels): the grid, and every other quad of it. Else a static
+// box, closed and with colors, of level 0 alone.
+@(private="file")
+mesh_14_bytes :: proc(t:^testing.T,types:^asset.Types,levels:bool,allocator:=context.allocator) -> (file:[]u8,level0_triangles:u32,ok:bool) {
+    scratch:=context.temp_allocator
+    g:asset.Mesh_Geometry
+    slots:=[1]asset.Material_Slot{{id=7,material=A}}
+    base.text_set(slots[0].label[:],"skin")
+    joints:[]asset.Rig_Joint
+    doc:asset.Document;asset.document_init(&doc,asset.KIND_MESH,MESH_14_ID);defer asset.document_destroy(&doc)
+    doc.kind_version,doc.owner=14,MESH_14_OWNER
+    if levels {
+        vertices:=make([dynamic]asset.Vertex,scratch)
+        skin:=make([dynamic]asset.Skin_Vertex,scratch)
+        indices:=make([dynamic]u32,scratch)
+        deltas:=make([dynamic]asset.Morph_Delta,scratch)
+        for z in 0..=MESH_14_SIDE {for x in 0..=MESH_14_SIDE {
+            uv:=[2]f32{f32(x),f32(z)}/MESH_14_SIDE
+            if z==0 {append(&deltas,asset.Morph_Delta{vertex=u32(len(vertices)),position=MESH_14_MOVED})}
+            append(&skin,mesh_14_skin(len(vertices)))
+            append(&vertices,asset.Vertex{position={f32(x)/8,0,f32(z)/8},normal=mm.normal_pack({0,1,0}),uv=uv,uv1=uv,color=0xffffffff,tangent=mm.tangent_pack({1,0,0},1)})
+        }}
+        for z in 0..<u32(MESH_14_SIDE) {for x in 0..<u32(MESH_14_SIDE) {
+            a:=z*(MESH_14_SIDE+1)+x
+            append(&indices,a,a+MESH_14_SIDE+1,a+1,a+1,a+MESH_14_SIDE+1,a+MESH_14_SIDE+2)
+        }}
+        level0_triangles=u32(len(indices)/3)
+        for quad:=0;quad<int(level0_triangles)/2;quad+=2 {append(&indices,..indices[quad*6:][:6])}
+        // Whole levels: clusters of one sphere, none made of those of the level before.
+        clusters:=make([dynamic]asset.Cluster_Source,scratch)
+        sphere:=[4]f32{1,0,1,2}
+        ranges:=[2][2]u32{{0,level0_triangles*3},{level0_triangles*3,u32(len(indices))-level0_triangles*3}}
+        for range,level in ranges {
+            for first:=u32(0);first<range[1];first+=96 {
+                append(&clusters,asset.Cluster_Source{
+                    first_index=range[0]+first,index_count=min(96,range[1]-first),level=u32(level),group=u32(len(clusters)),generator=geom.NONE,
+                    lod=sphere,parent=sphere,error=level==0?0:0.1,parent_error=level==0?0.1:asset.CLUSTER_ROOT,
+                })
+            }
+        }
+        target:=[1]asset.Morph_Target{{count=u32(len(deltas))}}
+        base.text_set(target[0].name[:],"lift")
+        source:=asset.Mesh_Source{vertices=vertices[:],skin=skin[:],morphs=target[:],morph_deltas=deltas[:]}
+        if !testing.expect(t,asset.mesh_encode(source,clusters[:],indices[:],&g,scratch,true)) {return}
+        joints=make([]asset.Rig_Joint,2,scratch)
+        joints[0]={node=0,inverse_bind=1}
+        joints[1]={node=3,inverse_bind=1}
+        joints[1].inverse_bind[0,3]=-2
+    } else {
+        vertices:[8]asset.Vertex
+        for &v,i in vertices {
+            corner:=[3]f32{f32(i&1),f32(i>>1&1),f32(i>>2&1)}
+            v={position=corner,normal=mm.normal_pack(corner*2-1),color=0xff0000ff if i==0 else 0xffffffff,tangent=mm.tangent_pack({1,0,0},1)}
+        }
+        indices:=[36]u32{0,2,1,1,2,3,4,5,6,5,7,6,0,1,4,1,5,4,2,6,3,3,6,7,0,4,2,2,4,6,1,3,5,3,7,5}
+        level0_triangles=12
+        if !testing.expect(t,asset.mesh_build({vertices=vertices[:],flags={.Has_Colors}},indices[:],&g,scratch)) {return}
+        if !testing.expect(t,.Closed in g.flags,"the box is closed") {return}
+    }
+    if !testing.expect(t,asset.mesh_pages_pack(&g,scratch)) {return}
+    info:=Mesh_Info_14{
+        vertex_count=u32(len(g.vertices)),cluster_count=u32(len(g.clusters)),bounds_min=g.bounds_min,bounds_max=g.bounds_max,
+        position_step=g.position_step,uv_step=g.uv_step,uv1_step=g.uv1_step,morph_step=g.morph_step,
+    }
+    for c in g.clusters {info.triangle_count+=asset.cluster_triangle_count(c)}
+    if levels {info.flags,info.skeleton={.Skinned,.Levels},MESH_14_SKELETON}
+    else {info.flags={.Has_Colors,.Closed}}
+    colliders:=[1]asset.Collider{{kind=.Box,center={1,0,1},rotation=1,size={1,0.5,1}}}
+    error:asset.Error
+    put :: proc(doc:^asset.Document,types:^asset.Types,error:^asset.Error,name:string,values:[]$T,flags:=asset.Table_Flags{}) {
+        if error^!=.None {return}
+        _,error^=asset.document_put(doc,types,name,values,flags,.Bulk in flags?asset.MESH_BULK_ALIGNMENT:0)
+    }
+    put(&doc,types,&error,"mesh",([]Mesh_Info_14{info}),{.Single})
+    put(&doc,types,&error,"clusters",g.clusters,{.Bulk})
+    put(&doc,types,&error,"levels",g.levels)
+    put(&doc,types,&error,"slots",slots[:])
+    if levels {
+        put(&doc,types,&error,"joints",joints)
+        put(&doc,types,&error,"morphs",g.morphs)
+        put(&doc,types,&error,"morph_deltas",g.morph_deltas,{.Bulk})
+    }
+    put(&doc,types,&error,"colliders",colliders[:])
+    if levels && error==.None {
+        table:int
+        table,error=asset.document_table_add(&doc,"vertices",{.Bulk})
+        if error==.None {error=asset.document_resize(&doc,table,len(g.skin))}
+        if error==.None {_,error=asset.document_column_put(&doc,types,table,"skin",g.skin,{},asset.MESH_BULK_ALIGNMENT)}
+    }
+    put(&doc,types,&error,"pages",g.pages,{.Bulk})
+    put(&doc,types,&error,"page_data",g.page_data,{.Bulk})
+    if !testing.expect_value(t,error,asset.Error.None) {return}
+    file,error=asset.document_bytes(&doc,allocator)
+    return file,level0_triangles,testing.expect_value(t,error,asset.Error.None)
+}
+
+// A mesh of version 14 is one of the version the build reads: its flags by their names, and one
+// of whole levels with the level 0 it had, its skin and its targets on the same vertices, under
+// the levels of a DAG made of it. What is not of its levels stays, and a second pass writes nothing.
+@(test)
+a_mesh_of_version_14_keeps_its_level_0_and_takes_a_dag :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    c:=Context{types=&types}
+    for levels in ([2]bool{false,true}) {
+        old,level0_triangles,made:=mesh_14_bytes(t,&types,levels);defer delete(old)
+        if !made {continue}
+        out,changed,error:=bytes(old,&c,steps());defer delete(out)
+        if !testing.expectf(t,changed && error==.None,"levels %v: %v",levels,error) {continue}
+        _,again,again_error:=bytes(out,&c,steps())
+        testing.expect(t,!again && again_error==.None,"a second pass wrote it")
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
+        defer asset.asset_close(&a)
+        testing.expect(t,asset.blob_verify_hash(&a.blob) && a.blob.header.id==MESH_14_ID && a.blob.header.owner==MESH_14_OWNER)
+        view,read:=asset.mesh_view(&a,&types)
+        if !testing.expectf(t,read==.None && asset.mesh_check_indices(view),"levels %v: %v",levels,read) {continue}
+        testing.expect(t,len(view.slots)==1 && view.slots[0].id==7 && view.slots[0].material==A && base.text_get(view.slots[0].label[:])=="skin")
+        testing.expect(t,len(view.colliders)==1 && view.colliders[0].kind==.Box && view.colliders[0].size==[3]f32{1,0.5,1})
+        testing.expect_value(t,view.levels[0].triangle_count,level0_triangles)
+        if !levels {
+            testing.expect_value(t,view.info.flags,asset.Mesh_Flags{.Has_Colors,.Closed})
+            // Nothing but its flags changed.
+            before,after:asset.Document
+            if !testing.expect(t,asset.document_read(&before,old)==.None && asset.document_read(&after,out)==.None) {continue}
+            defer {asset.document_destroy(&before);asset.document_destroy(&after)}
+            testing.expect_value(t,len(after.tables),len(before.tables))
+            for &table in before.tables {
+                if table.name=="mesh" {continue}
+                at,found:=asset.document_table(&after,table.name)
+                testing.expectf(t,found && string(after.tables[at].columns[0].data)==string(table.columns[0].data),"%s holds something else",table.name)
+            }
+            continue
+        }
+        testing.expect_value(t,view.info.flags,asset.Mesh_Flags{.Skinned})
+        testing.expect(t,view.info.skeleton==MESH_14_SKELETON && len(view.joints)==2 && view.joints[1].node==3 && view.joints[1].inverse_bind[0,3]==-2)
+        testing.expect(t,len(view.levels)>=2 && view.levels[1].triangle_count<level0_triangles,"the levels after the first are those of a DAG")
+        replaced:=0
+        for cluster in view.clusters[:view.levels[0].cluster_count] {
+            if cluster.parent_error!=asset.CLUSTER_ROOT {replaced+=1}
+        }
+        testing.expect(t,replaced>0,"no cluster of level 0 gives way to one of the DAG")
+        // Level 0 is the grid, each vertex with the skin it had and moved by its target as it was.
+        vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
+        indices:=make([dynamic]u32,context.temp_allocator)
+        if !testing.expect(t,asset.mesh_level_decode(view.geometry,0,&vertices,&indices)) {continue}
+        seen:[(MESH_14_SIDE+1)*(MESH_14_SIDE+1)]bool
+        for vertex,at in vertices {
+            origin:=mesh_14_vertex(vertex.position)
+            if !testing.expect(t,origin<len(seen) && vertex.position.y==0,"a vertex out of the grid") {break}
+            seen[origin]=true
+            testing.expectf(t,view.skin[at]==mesh_14_skin(origin),"vertex %d has the skin of another",origin)
+        }
+        for was in seen {testing.expect(t,was,"a vertex of the grid is in no cluster of level 0")}
+        if !testing.expect(t,len(view.morphs)==1 && base.text_get(view.morphs[0].name[:])=="lift") {continue}
+        moved:[MESH_14_SIDE+1]bool
+        for delta in view.morph_deltas {
+            if int(delta.vertex)>=len(vertices) {continue}
+            origin:=mesh_14_vertex(vertices[delta.vertex].position)
+            if !testing.expectf(t,origin<=MESH_14_SIDE,"the target moves vertex %d, which it did not",origin) {break}
+            moved[origin]=true
+            testing.expect_value(t,asset.morph_decode(delta,view.morph_step).position,MESH_14_MOVED)
+        }
+        for was in moved {testing.expect(t,was,"a vertex the target moved stays")}
+    }
+}
+
+// Whatever a mesh of version 14 holds, the step gives an error or a file of the build, whose
+// reader takes it or refuses it.
+@(test)
+hostile_meshes_of_version_14_fail_or_upgrade_whole :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    c:=Context{types=&types}
+    check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
+        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        if error!=.None || !changed {return}
+        a:asset.Asset
+        if !testing.expectf(t,asset.asset_open(&a,out,context.temp_allocator)==.None,"%s at %d: what it wrote does not open",what,at) {return}
+        defer asset.asset_close(&a)
+        testing.expectf(t,asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.MESH_VERSION,"%s at %d: what it wrote is no file of the build",what,at)
+        // What a step did not look at is as hostile as it was: the build reads it or refuses it.
+        if view,read:=asset.mesh_view(&a,c.types);read==.None {asset.mesh_check_indices(view)}
+    }
+    for levels in ([2]bool{false,true}) {
+        old,_,made:=mesh_14_bytes(t,&types,levels);defer delete(old)
+        if !made {continue}
+        for length:=0;length<len(old);length+=7 {check(t,&c,old[:length],"truncated",length)}
+        hostile:=make([]u8,len(old));defer delete(hostile)
+        for round in 0..<1500 {
+            copy(hostile,old)
+            for _ in 0..<1+round%4 {hostile[rand.int_max(len(hostile))]=u8(rand.uint32())}
+            // Most of them hash as whole, so that the step reads what the bytes say.
+            if round%4!=0 {
+                if header,read:=asset.header_read(hostile);read==.None {
+                    header.content_hash=asset.blob_hash(hostile)
+                    mem.copy(raw_data(hostile),&header,size_of(header))
+                }
+            }
+            check(t,&c,hostile,"mutated",round)
+        }
     }
 }

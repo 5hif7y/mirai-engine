@@ -6,25 +6,11 @@ import "core:slice"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/geom"
-import mm "mirai:std/math"
 
-// Levels of detail of a mesh, made when it is imported and stored in its
-// asset: the renderer draws them as they are instead of deriving its own
-// every time the mesh is loaded.
-//
-// A static mesh has no levels of its own: its clusters are the DAG of level 0
+// What the import of a mesh gives its asset besides level 0. A mesh has no
+// levels of its own: its clusters are the DAG of level 0
 // (asset.mesh_build_dag), whose cut takes each part of it as fine as its
-// distance needs. A skinned one has whole levels. Such a level is level 0
-// simplified by edge collapse (geom.simplify) with its normals and uvs weighed
-// (LOD_WEIGHTS) and its border locked, so pieces that meet at their borders
-// keep meeting at every level. Where the seams of normals stop it short of
-// its target, it is simplified again crossing them (Permissive); the seams of
-// everything else (uvs, colors, materials, the sign of the tangent) keep
-// their outline. Where those seams still stop it above LOD_KEEP of the level
-// before (faceted pieces, a seam on every edge), it crosses them too, all but
-// the outlines between materials, and its error counts what the attributes
-// lose. Every vertex of a level is a vertex of level 0 as it was, except those
-// of islands.
+// distance needs, static or skinned.
 //
 // Aggregate detail (leaves, cards, clumps of grass) is pruned instead
 // (geom.islands_reduce). An island is a piece of a submesh that shares no
@@ -36,11 +22,7 @@ import mm "mirai:std/math"
 // radius, an octave each, so a few large ones (a liana, a panel) do not hold
 // back the leaves, in a fixed order spread over the submesh; the rest of the
 // submesh (a trunk, a body) is simplified as any other. In the DAG a group of
-// islands is reduced; of a skinned mesh, each level reduces all of them as far
-// as the error the rest already has allows, and more only when it would
-// otherwise keep over LOD_KEEP of the level before: the leaves of a tree whose
-// trunk simplifies with little error go when they are small, not with the
-// trunk.
+// islands is reduced.
 //
 // A card cut to the outline of its mask (cutout.odin) is one island whatever
 // its outline holds, and its outlines are its rungs: the one level 0 draws,
@@ -49,8 +31,6 @@ import mm "mirai:std/math"
 // their masks keep, so the crown of a tree stays as dense as it was at every
 // level.
 
-LOD_MAX :: 16            // levels, level 0 included
-
 // A range of the indices of a mesh with the triangles of one material slot.
 Submesh :: struct {
     first_index,index_count:u32,
@@ -58,135 +38,78 @@ Submesh :: struct {
     bounds_min,bounds_max:[3]f32,
 }
 
-// A level of Mesh_Levels: its indices, the vertices they name and its submeshes.
-Lod :: struct {
-    first_index,index_count:u32,
-    first_vertex,vertex_count:u32,
-    first_submesh,submesh_count:u32,
-    error:f32, // how far it is from level 0 as given, in the space of the mesh; of level 0, how far its outlines draw from what their masks keep
-}
-
-LOD_MIN_TRIANGLES :: 256 // a level with fewer triangles is the last
-LOD_SHARE :: 0.25        // of the triangles of a level, what the next one aims at
-LOD_KEEP :: 0.7          // a level that keeps more than this share of the one before is not stored
 ISLAND_MAX_TRIANGLES :: 64 // a small island has at most this many triangles
 ISLAND_MAX_SHARE :: 16     // and at most 1/16 of the triangles of its submesh
 ISLANDS_MIN :: 16          // small islands a submesh of islands has at least
 ISLAND_CLASSES :: 8        // octaves of radius the small islands of a submesh are split in; smaller ones join the last
 
-// A mesh as its asset stores it: level 0 followed by its simplified levels.
+// A mesh as its asset is built from: level 0 and what its DAG prunes.
 Mesh_Levels :: struct {
-    vertices: []asset.Vertex, // of a DAG, those of level 0 followed by those of the outlines of its islands
-    indices:  []u32,               // of vertices, those of a level naming its own
+    vertices: []asset.Vertex, // those of level 0 followed by those of the outlines of its islands
+    indices:  []u32,               // of level 0
     skin:     []asset.Skin_Vertex, // empty, or one per vertex
-    lods:     []Lod,
-    submeshes:[]Submesh,     // those of level 0 as given, then those of each level
     morphs:   []asset.Morph_Target,
-    morph_deltas:[]asset.Morph_Delta, // a vertex of a level moves with the vertex of level 0 it is
-    pruned:bool, // some submesh is of islands, which its levels prune
-    dag:bool,    // static: level 0 alone, whose clusters are its DAG
-    rest:[]u32,  // of a DAG, the triangles of level 0 it simplifies: all but those of islands
+    morph_deltas:[]asset.Morph_Delta,
+    pruned:bool, // some submesh is of islands, which its DAG prunes
+    rest:[]u32,  // the triangles of level 0 its DAG simplifies: all but those of islands; none, with no islands either: level 0 alone
     failed:bool, // there was not the memory for its islands: it is not to be built
-    islands:asset.Mesh_Islands, // of a DAG, those it prunes
+    islands:asset.Mesh_Islands, // those its DAG prunes
 }
 
 @(private="file")
 NONE :: max(u32)
 
-// Level 0 as given, followed by up to LOD_MAX-1 simplified levels for a
-// skinned mesh (a static one is a DAG instead, with its islands). Each aims
-// at LOD_SHARE of the triangles of the one before; the levels end with the
-// first that cannot remove a share of them, or once one has fewer than
-// LOD_MIN_TRIANGLES. Mesh_Lod.error is how far geom.simplify moved the surface
-// of level 0, in meters. With `simplify` false there is level 0 alone. indices
-// are valid for vertices, and submeshes are ranges of indices: what
-// asset.mesh_check asks. Everything returned is in `allocator`.
+// Level 0 as given and, with `simplify`, what its DAG is built from: the
+// triangles it simplifies and the islands it prunes, their outlines after
+// the vertices of level 0. indices are valid for vertices, and submeshes are
+// ranges of indices: what asset.mesh_check asks. Everything returned is in
+// `allocator`.
 mesh_levels :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex,submeshes:[]Submesh,simplify:=true,allocator:=context.allocator,morphs:[]asset.Morph_Target=nil,morph_deltas:[]asset.Morph_Delta=nil,outlines:=Mesh_Outlines{}) -> (levels:Mesh_Levels) {
     out_vertices:=make([dynamic]asset.Vertex,0,len(vertices),allocator)
     out_indices:=make([dynamic]u32,0,len(indices),allocator)
     out_skin:=make([dynamic]asset.Skin_Vertex,0,len(skin),allocator)
-    out_lods:=make([dynamic]Lod,0,LOD_MAX,allocator)
-    out_submeshes:=make([dynamic]Submesh,0,len(submeshes),allocator)
-    sources:=make([dynamic]u32,context.temp_allocator)
     append(&out_vertices,..vertices)
     append(&out_indices,..indices)
     append(&out_skin,..skin)
-    append(&out_submeshes,..submeshes)
-    append(&out_lods,Lod{index_count=u32(len(indices)),vertex_count=u32(len(vertices)),submesh_count=u32(len(submeshes))})
     outlines:=outlines
     if len(outlines.rungs)!=len(outlines.cards)*(OUTLINE_RUNGS-1) || len(skin)>0 && len(outlines.skin)!=len(outlines.vertices) || len(morphs)>0 && len(outlines.morphs)!=len(morphs) {outlines={}}
     if simplify && len(indices)>0 && len(vertices)<1<<24 {
-        levels_simplify(vertices,indices,skin,submeshes,outlines,&out_vertices,&out_indices,&out_skin,&out_lods,&out_submeshes,&sources if len(morphs)>0 else nil,&levels,allocator)
+        levels_dag(vertices,out_indices[:],skin,submeshes,outlines,&out_vertices,&out_skin,&levels,allocator)
+    } else {
+        outlines={}
     }
-    levels.vertices,levels.indices,levels.skin,levels.lods,levels.submeshes=out_vertices[:],out_indices[:],out_skin[:],out_lods[:],out_submeshes[:]
+    levels.vertices,levels.indices,levels.skin=out_vertices[:],out_indices[:],out_skin[:]
     if len(morphs)>0 {
         // The deltas of the outlines after those of level 0, as their vertices come after.
-        targets,deltas:=morphs,morph_deltas
-        if len(outlines.vertices)>0 {
-            no_targets:mem.Allocator_Error
-            targets,no_targets=make([]asset.Morph_Target,len(morphs),context.temp_allocator)
-            merged,no_merged:=make([dynamic]asset.Morph_Delta,0,len(morph_deltas)+len(outlines.morph_deltas),context.temp_allocator)
-            if no_targets!=nil || no_merged!=nil {levels.failed=true;return}
-            // Within its capacity.
-            for target,t in morphs {
-                targets[t]=target
-                targets[t].first=u32(len(merged))
-                append(&merged,..morph_deltas[target.first:][:target.count])
+        targets,no_targets:=make([]asset.Morph_Target,len(morphs),allocator)
+        merged,no_merged:=make([dynamic]asset.Morph_Delta,0,len(morph_deltas)+len(outlines.morph_deltas),allocator)
+        if no_targets!=nil || no_merged!=nil {levels.failed=true;return}
+        // Within its capacity.
+        for target,t in morphs {
+            targets[t]=target
+            targets[t].first=u32(len(merged))
+            append(&merged,..morph_deltas[target.first:][:target.count])
+            if len(outlines.vertices)>0 {
                 for delta in outlines.morph_deltas[outlines.morphs[t].first:][:outlines.morphs[t].count] {
                     moved:=delta
                     moved.vertex+=u32(len(vertices))
                     append(&merged,moved)
                 }
-                targets[t].count=u32(len(merged))-targets[t].first
             }
-            deltas=merged[:]
+            targets[t].count=u32(len(merged))-targets[t].first
         }
-        levels.morphs,levels.morph_deltas=levels_morphs(len(out_vertices)-len(sources),len(vertices)+len(outlines.vertices),targets,deltas,sources[:],allocator)
+        levels.morphs,levels.morph_deltas=targets,merged[:]
     }
     return
 }
 
 // The geometry of a mesh (asset.Mesh_Geometry) from its levels: the DAG of
-// level 0 and its islands for a static mesh, or the whole levels of a
-// skinned one, whose clusters share one sphere. flags: the streams it keeps.
-// False where the constructor fails.
+// level 0 and its islands, or level 0 alone where it was not to be
+// simplified. flags: the streams it keeps. False where the constructor fails.
 levels_geometry :: proc(levels:Mesh_Levels,flags:asset.Mesh_Flags,out:^asset.Mesh_Geometry,allocator:=context.allocator) -> bool {
     source:=asset.Mesh_Source{vertices=levels.vertices,skin=levels.skin,morphs=levels.morphs,morph_deltas=levels.morph_deltas,flags=flags}
-    if levels.dag {return asset.mesh_build_dag(source,levels.rest,out,allocator,levels.islands)}
-    given:=make([]asset.Level_Source,len(levels.lods) if len(levels.lods)>1 else 0,context.temp_allocator)
-    for &level,at in given {
-        lod:=levels.lods[at]
-        level={first_index=lod.first_index,index_count=lod.index_count,error=lod.error}
-    }
-    return asset.mesh_build(source,levels.indices,given,out,allocator)
-}
-
-// The targets with the deltas of the first `count` vertices as given (level
-// 0, and the outlines of a DAG), followed in each by those of the vertices of
-// the other levels, which take the deltas of the vertex of level 0 or of an
-// outline (of `every`) they are.
-@(private="file")
-levels_morphs :: proc(count,every:int,morphs:[]asset.Morph_Target,deltas:[]asset.Morph_Delta,sources:[]u32,allocator:=context.allocator) -> (targets:[]asset.Morph_Target,out:[]asset.Morph_Delta) {
-    targets=make([]asset.Morph_Target,len(morphs),allocator)
-    output:=make([dynamic]asset.Morph_Delta,0,len(deltas),allocator)
-    lookup:=make([]i32,every,context.temp_allocator)
-    for &index in lookup {index=-1}
-    for target,t in morphs {
-        given:=deltas[target.first:][:target.count]
-        for delta,i in given {lookup[delta.vertex]=i32(i)}
-        targets[t]=target;targets[t].first=u32(len(output))
-        for delta in given {if int(delta.vertex)<count {append(&output,delta)}}
-        for source,v in sources {
-            if at:=lookup[source];at>=0 {
-                delta:=given[at]
-                delta.vertex=u32(count+v)
-                append(&output,delta)
-            }
-        }
-        targets[t].count=u32(len(output))-targets[t].first
-        for delta in given {lookup[delta.vertex]=-1}
-    }
-    return targets,output[:]
+    if len(levels.rest)>0 || len(levels.islands.islands)>0 {return asset.mesh_build_dag(source,levels.rest,out,allocator,levels.islands)}
+    return asset.mesh_build(source,levels.indices,out,allocator)
 }
 
 // The small islands of the submeshes of islands (see ISLAND_MAX_TRIANGLES),
@@ -338,11 +261,10 @@ island_small :: #force_inline proc "contextless" (triangles,of:u32) -> bool {
 @(private="file")
 vec_length :: #force_inline proc "contextless" (a:geom.Vec3) -> f32 {return math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z)}
 
-// Prepares level 0 and its islands for a cluster DAG (both static and skinned
-// meshes share one unified cluster DAG path).
+// Level 0 and its islands as a cluster DAG takes them: the triangles it
+// simplifies, and the outlines of its cards after the vertices of level 0.
 @(private="file")
-levels_simplify :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex,submeshes:[]Submesh,outlines:Mesh_Outlines,out_vertices:^[dynamic]asset.Vertex,out_indices:^[dynamic]u32,out_skin:^[dynamic]asset.Skin_Vertex,out_lods:^[dynamic]Lod,out_submeshes:^[dynamic]Submesh,out_sources:^[dynamic]u32,levels:^Mesh_Levels,allocator:=context.allocator) {
-    _ = out_indices; _ = out_submeshes; _ = out_sources
+levels_dag :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex,submeshes:[]Submesh,outlines:Mesh_Outlines,out_vertices:^[dynamic]asset.Vertex,out_skin:^[dynamic]asset.Skin_Vertex,levels:^Mesh_Levels,allocator:=context.allocator) {
     temp:=context.temp_allocator
     positions,no_positions:=make([]geom.Vec3,len(vertices),temp)
     if no_positions!=nil {levels.failed=true;return}
@@ -360,13 +282,6 @@ levels_simplify :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_
         }
         rest=others[:]
     }
-    allowed:f32
-    for island in islands.islands {
-        allowed=max(allowed,islands.rungs[island.first_rung].error)
-    }
-    // Level 0 is as far from what the masks keep as its outlines draw.
-    out_lods[0].error=allowed
-    levels.dag=true
     levels.rest=rest
     levels.islands=islands
     if len(outlines.vertices)>0 {

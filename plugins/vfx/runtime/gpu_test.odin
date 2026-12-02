@@ -1440,8 +1440,9 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 		prev_skin[i] = mm.transform_matrix(prev_pose[i]) * inv_bind
 		curr_skin[i] = mm.transform_matrix(pose[i]) * inv_bind
 	}
+	// A pose made again keeps no motion until a frame has drawn it: the frames below draw it where
+	// it was, and the one read back where it is 0.25 s later.
 	testing.expect(t, erender.skin_update(f.app.renderer, posed, prev_skin[:], reset_motion = true))
-	testing.expect(t, erender.skin_update(f.app.renderer, posed, curr_skin[:], reset_motion = false))
 	probe_emitter :: proc(t: ^testing.T, f: ^Gpu_Fixture, id: u64, at: [3]f32) -> (desc: Emitter_Desc, ok: bool) {
 		desc = test_emitter(id, at)
 		desc.info.lifetime = {100, 100}
@@ -1462,9 +1463,8 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 		testing.expect(t, frame_emitters(f, &f.sync, {probe, unbound}, DT))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
-	// Keep the same bone_sources and fresh previous->current skin motion bound for the readback frame.
-	testing.expect(t, erender.skin_update(f.app.renderer, posed, prev_skin[:], reset_motion = true))
-	testing.expect(t, erender.skin_update(f.app.renderer, posed, curr_skin[:], reset_motion = false))
+	// Keep the same bone_sources bound for the readback frame, which moves the skin.
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, curr_skin[:]))
 	clear(&f.sync.resources);clear(&f.sync.bone_sources);f.sync.bones_used = 0
 	body := bones_resource_of_pose(&f.sync, f.app.renderer, rig, posed, mm.MAT4_IDENTITY, mm.MAT4_IDENTITY, binds[:])
 	probe.resources = test_resources(&f.sync, {}, body)

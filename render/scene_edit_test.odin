@@ -114,7 +114,7 @@ mesh_add_geometry_takes_the_levels_a_mesh_comes_with :: proc(t: ^testing.T) {
 	all := make([dynamic]u32, 0, len(indices) + 9, context.temp_allocator)
 	append(&all, ..indices[:])
 	append(&all, 0, 1, 2, 3, 4, 5, 0, 2, 1)
-	levels := [3]asset.Level_Source{{0, u32(len(indices)), 0}, {u32(len(indices)), 6, 0.25}, {u32(len(indices)) + 6, 3, 0.5}}
+	levels := [3]Test_Level{{0, u32(len(indices)), 0}, {u32(len(indices)), 6, 0.25}, {u32(len(indices)) + 6, 3, 0.5}}
 	handle, _, added := test_mesh_add(r, plain, all[:], levels[:])
 	if !testing.expect(t, added) {return}
 	record := r.scene.meshes[handle]

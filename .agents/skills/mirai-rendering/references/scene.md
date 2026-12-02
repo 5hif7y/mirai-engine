@@ -38,10 +38,11 @@
   per-frame index list (`mesh_draws.odin`, `Gpu_Mesh.draw_first`), growing to peak demand.
 - **Clusters, levels & foliage.** `.mesh` v6 ([format](../../mirai-assets/references/kinds.md)):
   <= 128 tris/slot on power-of-two grids; GPU reads via `geometry.slang` and `posed.slang`, CPU via
-  `cluster_vertex` and `mesh_level_decode`. Static DAGs and skinned levels share `cut.slang` /
-  `cluster_in_cut` against `lod_error_pixels`. `MESH_FLAG_ISLANDS` (`asset.Island_Vertex`,
-  `cluster_along`, `island_offset` in `geometry.slang`) morphs foliage pop-free; rays hit level 0
-  at rest; boxes hold grown islands.
+  `cluster_vertex` and `mesh_level_decode`. Static and skinned meshes share one DAG cut
+  (`cut.slang`, `cluster_in_cut` against `lod_error_pixels`); a pose locked to level 0
+  (`POSE_FLAG_LEVEL0`, what cloth asks for) draws that level alone. `MESH_FLAG_ISLANDS`
+  (`asset.Island_Vertex`, `cluster_along`, `island_offset` in `geometry.slang`) morphs foliage
+  pop-free; rays hit level 0 at rest; boxes hold grown islands.
 - **Detail camera, distant & raster lists.** `Frame_Desc.detail` (`Gpu_Frame.detail_eye`) overrides
   mesh, ray-cut and texture LOD while keeping view visibility. Distant meshes
   (`asset.mesh_build_far`, `host.assets_mesh_publish`, `Surface_Vertex`, `MESH_FLAG_SURFACE`) carry

@@ -108,7 +108,7 @@ skinned_mesh_composes_with_deform_on_one_pose_slot_in_same_frame :: proc(t:^test
 
     // Read back final posed vertices: each vertex should be lifted by skin (+2.0 Y)
     // AND displaced by wave (+amplitude * (sin(-1.5*pi) + 0.3*sin(-2.4*pi)) along Y)!
-    slot:=renderer.scene.poses[skin_pose-1]
+    slot:=renderer.scene.poses[base.handle_index(base.Handle(skin_pose))]
     actual:=make([]gpu.Gpu_Posed_Vertex,slot.vertices_posed,context.temp_allocator)
     if !testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,actual)) {return}
     // Rest cube vertices live in y in [-0.5, 0.5]. After skin (+2.0) -> [1.5, 2.5].

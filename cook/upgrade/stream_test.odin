@@ -95,6 +95,7 @@ Fixture :: struct {
     kind:asset.Fourcc,
     // The content hash of the file as the engine that wrote it writes it again with
     // Codecs.None (mirai asset repack at 715bc5618, the commit before STREAM_VERSION 1).
+    // 0: of a version of its kind the build does not write again.
     canonical:u64,
 }
 
@@ -102,29 +103,11 @@ Fixture :: struct {
 @(private="file")
 fixtures :: proc() -> []Fixture {
     @(static,rodata) table:=[?]Fixture{
-        {"mesh",#load("streams_0/mesh.bin"),asset.KIND_MESH,0x599949b52ef6a10f},
+        {"mesh",#load("streams_0/mesh.bin"),asset.KIND_MESH,0},
         {"fracture",#load("streams_0/fracture.bin"),KIND_FRACTURE,0x967ae262c5f5ec1c},
         {"scene",#load("streams_0/scene.bin"),asset.KIND_SCENE,0xcb58979dc6d698d9},
     }
     return table[:]
-}
-
-// The columns of the pages of a mesh held in file and of their blocks, which the file stores as they are.
-@(private="file")
-mesh_pages :: proc(t:^testing.T,file:[]u8) -> (pages:[]Page_14,blocks:[]u8,ok:bool) {
-    a:asset.Asset
-    if !testing.expect_value(t,asset.asset_open(&a,file,context.temp_allocator),asset.Error.None) {return}
-    defer asset.asset_close(&a)
-    stored :: proc(a:^asset.Asset,file:[]u8,name:string) -> []u8 {
-        table,found:=asset.asset_table(a,name)
-        if !found || len(table.columns)!=1 {return nil}
-        entry:=asset.blob_chunk(&a.blob,table.columns[0].chunk)
-        return file[entry.offset:][:entry.size] if entry.compression==.None else nil
-    }
-    rows:=stored(&a,file,"pages")
-    blocks=stored(&a,file,"page_data")
-    if !testing.expect(t,len(rows)>0 && len(rows)%size_of(Page_14)==0 && blocks!=nil,"the pages of the mesh are not stored as they are") {return}
-    return mem.slice_data_cast([]Page_14,rows),blocks,true
 }
 
 // The step of the streams leaves the version the build reads: raising
@@ -160,20 +143,11 @@ a_file_of_streams_of_version_0_holds_what_the_engine_that_wrote_it_read :: proc(
         _,again,again_error:=bytes(out,&c,alone[:])
         testing.expectf(t,!again && again_error==.None,"%s: a second pass wrote it",fixture.name)
 
-        canonical,canonical_error:=asset.document_written_as(out,.None);defer delete(canonical)
-        if !testing.expectf(t,canonical_error==.None,"%s: %v",fixture.name,canonical_error) {continue}
-        if fixture.kind==asset.KIND_MESH {
-            // That engine stored the block of a page as a stream of version 0 of the same bytes.
-            pages,blocks,read:=mesh_pages(t,canonical)
-            if !read {continue}
-            for page in pages {
-                if page.data_bytes>0 {
-                    testing.expect_value(t,blocks[page.data_offset],u8(asset.STREAM_VERSION))
-                    blocks[page.data_offset]=0
-                }
-            }
+        if fixture.canonical!=0 {
+            canonical,canonical_error:=asset.document_written_as(out,.None);defer delete(canonical)
+            if !testing.expectf(t,canonical_error==.None,"%s: %v",fixture.name,canonical_error) {continue}
+            testing.expectf(t,asset.blob_hash(canonical)==fixture.canonical,"%s: it holds something else than the engine that wrote it read",fixture.name)
         }
-        testing.expectf(t,asset.blob_hash(canonical)==fixture.canonical,"%s: it holds something else than the engine that wrote it read",fixture.name)
 
         // Through the steps of its kind it is a file of the version the build reads.
         whole,_,whole_error:=bytes(fixture.file,&c,steps());defer delete(whole)
@@ -248,8 +222,8 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     for line in ([?]string{
         "records: 1 written again with streams of version 1","texture: 1 written again with streams of version 1",
         "ui: 1 written again with streams of version 1","THNG: 1 written again with streams of version 1",
-        "mesh: 1 written again with streams of version 1","FRAC: 1 written again with streams of version 1",
-        fmt.tprintf("scene: 1 upgraded to version %d",asset.SCENE_VERSION),
+        "FRAC: 1 written again with streams of version 1",
+        fmt.tprintf("mesh: 1 upgraded to version %d",asset.MESH_VERSION),fmt.tprintf("scene: 1 upgraded to version %d",asset.SCENE_VERSION),
     }) {
         found:=false
         rest:=text
@@ -318,7 +292,9 @@ the_pages_of_a_mesh_of_streams_of_version_0_decode_to_the_same_bytes :: proc(t:^
     old:=file_0(t,current);defer delete(old)
 
     c:=Context{types=&types}
-    out,changed,error:=bytes(old,&c,nil);defer delete(out)
+    // Its streams alone: as a build that reads a mesh of version 14.
+    alone:=[1]Step{{asset.KIND_MESH,13,nil}}
+    out,changed,error:=bytes(old,&c,alone[:]);defer delete(out)
     if !testing.expect(t,changed && error==.None,fmt.tprintf("%v",error)) {return}
     read:asset.Document
     if !testing.expect_value(t,asset.document_read(&read,out),asset.Error.None) {return}

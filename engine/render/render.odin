@@ -602,10 +602,14 @@ posed_release_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fall
 
 // Acquires or attaches an external GPU deformer onto an entity's shared
 // Pose_Handle (composes cleanly after skinning if already skinned!).
-posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0,recompute_tangents:=false) -> (Pose_Handle,bool) {
+// level0_only: the deformer moves the vertices of level 0 alone (cloth, driven
+// by its topology), so the pose holds that level and its cut stays there for
+// as long as it lives.
+posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0,recompute_tangents:=false,level0_only:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
     if p!=nil {
         if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source {
+            if level0_only && !gpu.pose_level0_lock(renderer,held.pose) {return 0,false}
             if !gpu.pose_deform_attach(renderer,held.pose) {return 0,false}
             if recompute_tangents {gpu.pose_recompute_tangents_set(renderer,held.pose,true)}
             held.deform+=1
@@ -613,10 +617,12 @@ posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,so
             return held.pose,true
         }
     }
-    handle,ok:=gpu.deformable_create(renderer,source,first_level)
+    handle,ok:=gpu.deformable_create(renderer,source,first_level,level0_only)
     if !ok {return 0,false}
     if recompute_tangents {gpu.pose_recompute_tangents_set(renderer,handle,true)}
     if p!=nil {
+        // A pose it held of another mesh, or one that is gone, gives way to this one.
+        if held:=core.entity_map_get(&p.poses,e);held!=nil && held.pose!=0 && held.pose!=handle {gpu.pose_remove(renderer,held.pose)}
         if !posed_set(p,e,{pose=handle,source=source,deform=1}) {
             gpu.pose_remove(renderer,handle)
             return 0,false
@@ -648,7 +654,11 @@ posed_release_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fa
     held.deform-=1
     if held.deform>0 {return}
     if held.skin {
-        if renderer!=nil {gpu.pose_deform_detach(renderer,held.pose)}
+        if renderer!=nil {
+            // The normals and tangents a deformer asked for go with the last of them.
+            gpu.pose_recompute_tangents_set(renderer,held.pose,false)
+            gpu.pose_deform_detach(renderer,held.pose)
+        }
         append(&p.changed,e)
         return
     }
@@ -1215,6 +1225,27 @@ mesh_handle :: proc(a:^host.Assets,static:Mesh_Renderer) -> (handle:Mesh_Handle,
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return}
     return mesh.handle,true
+}
+
+// The bind of each joint of a mesh, the inverse of its inverse_bind, in
+// allocator. The palette of a skin (skin_bones_range) moves points of the
+// mesh at bind, since it is joint * inverse_bind: a point given in the space
+// of a bone goes through the bind of its joint first. A joint whose
+// inverse_bind has no inverse is bound at the identity. None for a mesh
+// without joints, one that is not there, or without memory.
+mesh_joint_binds :: proc(a:^host.Assets,mesh:base.Asset_Id,allocator:=context.allocator) -> []mm.Mat4 {
+    if a==nil || mesh=={} {return nil}
+    file:asset.Asset
+    if host.assets_file(a,mesh,asset.KIND_MESH,&file)!=.None {return nil}
+    defer asset.asset_close(&file)
+    view,failed:=asset.mesh_view(&file,&a.types)
+    if failed!=.None || len(view.joints)==0 {return nil}
+    binds,no_memory:=make([]mm.Mat4,len(view.joints),allocator)
+    if no_memory!=nil {return nil}
+    for joint,at in view.joints {
+        binds[at]=linalg.inverse(joint.inverse_bind) if abs(linalg.determinant(joint.inverse_bind))>=1e-12 else mm.MAT4_IDENTITY
+    }
+    return binds
 }
 
 // The instance of the mesh of an entity, with its values, visibility,

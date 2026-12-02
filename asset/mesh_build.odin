@@ -45,12 +45,6 @@ Cluster_Source :: struct {
     parent_error:f32,
 }
 
-// A level of a mesh given whole: a range of its indices, finest first.
-Level_Source :: struct {
-    first_index,index_count:u32,
-    error:f32, // bound of its error against level 0, in the space of the mesh
-}
-
 // What the simplifier weighs of the attributes of a vertex against its place,
 // which it scales to an extent of 1: the normal (x, y, z), then the uv.
 MESH_SIMPLIFY_WEIGHTS :: [5]f32{0.5,0.5,0.5,1,1}
@@ -117,41 +111,28 @@ dag_sources :: proc(dag:^geom.Cluster_Dag,clusters:^[dynamic]Cluster_Source,indi
     }}
 }
 
-// The geometry of a mesh of whole levels (geom.cluster_levels_build): level
-// 0 alone, or several (Levels: a skinned mesh)
-// whose clusters share the sphere of the mesh, so a view picks one of them.
-// Every triangle is of the slot its first vertex names. What it returns is in
-// allocator; false for indices outside the vertices or without memory.
-mesh_build :: proc(source:Mesh_Source,indices:[]u32,levels:[]Level_Source,out:^Mesh_Geometry,allocator:=context.allocator) -> bool {
-    whole:=[1]Level_Source{{index_count=u32(len(indices))}}
-    given:=levels if len(levels)>0 else whole[:]
-    if len(given)>MESH_MAX_LEVELS {return false}
-    for level in given {
-        if level.index_count==0 || level.index_count%3!=0 || u64(level.first_index)+u64(level.index_count)>u64(len(indices)) || !finite(level.error) || level.error<0 {return false}
-    }
+// The geometry of a mesh of level 0 alone (geom.cluster_level_build): its
+// triangles as given, in clusters nothing replaces. Every triangle is of the
+// slot its first vertex names. What it returns is in allocator; false for
+// indices outside the vertices or without memory.
+mesh_build :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,allocator:=context.allocator) -> bool {
+    if len(indices)==0 || len(indices)%3!=0 {return false}
     for index in indices {if int(index)>=len(source.vertices) {return false}}
     for v in source.vertices {if v.material>=MESH_MAX_SLOTS {return false}}
     if !vertices_finite(source) {return false}
     scratch:=context.temp_allocator
     ordered:=make([dynamic]u32,0,len(indices),scratch)
     ranges:=make([dynamic]geom.Cluster_Range,scratch)
-    cluster_levels:=make([]geom.Cluster_Level,len(given),scratch)
-    for level,at in given {
-        first:=u32(len(ranges))
-        slot_ranges(source.vertices,indices[level.first_index:][:level.index_count],&ordered,&ranges)
-        cluster_levels[at]={first,u32(len(ranges))-first,level.error}
-    }
+    slot_ranges(source.vertices,indices,&ordered,&ranges)
     positions:=make([]geom.Vec3,len(source.vertices),scratch)
     for v,at in source.vertices {positions[at]=v.position}
     dag:geom.Cluster_Dag
     defer geom.cluster_dag_destroy(&dag)
-    if geom.cluster_levels_build(&dag,positions,ordered[:],ranges[:],cluster_levels,scratch)!=.None {return false}
+    if geom.cluster_level_build(&dag,positions,ordered[:],ranges[:],scratch)!=.None {return false}
     clusters:=make([dynamic]Cluster_Source,scratch)
     cluster_indices:=make([dynamic]u32,scratch)
     dag_sources(&dag,&clusters,&cluster_indices)
-    flagged:=source
-    if len(given)>1 {flagged.flags+={.Levels}}
-    return mesh_encode(flagged,clusters[:],cluster_indices[:],out,allocator)
+    return mesh_encode(source,clusters[:],cluster_indices[:],out,allocator)
 }
 
 // The islands of a mesh its DAG prunes instead of simplifying
@@ -162,7 +143,7 @@ Mesh_Islands :: struct {
     indices:[]u32, // of the rungs, into Mesh_Source.vertices
 }
 
-// The geometry of a static mesh as a DAG of clusters (geom.cluster_dag_build):
+// The geometry of a mesh as a DAG of clusters (geom.cluster_dag_build):
 // level 0 in clusters, groups of them simplified with their borders locked
 // and split again, up to the roots, and the cuts its rays trace far away
 // (mesh_ray_errors). indices are the triangles simplified; those of islands
@@ -203,7 +184,6 @@ mesh_build_dag :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,alloc
     cluster_indices:=make([dynamic]u32,scratch)
     dag_sources(&dag,&clusters,&cluster_indices)
     flagged:=source
-    flagged.flags-={.Levels}
     if len(dag.made)>0 && !mesh_made_append(&flagged,dag.made[:]) {return false}
     whole:=len(islands.islands)>0
     if !mesh_encode(flagged,clusters[:],cluster_indices[:],out,allocator,whole) {return false}
@@ -389,7 +369,7 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
         uv1_reach=max(uv1_reach,abs(uv1_low.x),abs(uv1_low.y),abs(uv1_high.x),abs(uv1_high.y))
     }
     g:Mesh_Geometry
-    g.flags=source.flags&{.Has_Colors,.Has_Uv1,.Levels}
+    g.flags=source.flags&{.Has_Colors,.Has_Uv1}
     if len(source.surfaces)>0 {g.flags+={.Has_Colors,.Has_Surface}}
     if len(source.islands)>0 {g.flags+={.Has_Islands}}
     g.position_step,g.uv_step,g.uv1_step=grid_step(extent,reach),grid_step(uv_extent,uv_reach),grid_step(uv1_extent,uv1_reach)
@@ -487,7 +467,7 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
         g.bounds_min,g.bounds_max=linalg.min(g.bounds_min,low),linalg.max(g.bounds_max,high)
     }
     if !mesh_levels_count(&g,clusters,allocator) || !mesh_morphs_follow(&g,source,origins[:],allocator) {return false}
-    whole:=whole || len(source.skin)>0 || len(source.morphs)>0 || .Levels in g.flags
+    whole:=whole || len(source.skin)>0 || len(source.morphs)>0
     if !mesh_pages_assign(&g,clusters,whole,allocator) {return false}
     if mesh_closed(g) {g.flags+={.Closed}}
     out^=g
@@ -729,7 +709,7 @@ mesh_closed :: proc(g:Mesh_Geometry) -> bool {
 // The cuts of the DAG of a mesh rays trace far away: the first whose
 // triangles drop to a quarter of those of level 0, then to a sixteenth and a
 // sixty-fourth. A cut at an error takes the clusters whose error is within it
-// and whose parent's is not. None for whole levels or a small mesh.
+// and whose parent's is not. None for level 0 alone or a small mesh.
 //
 // The coarsest cut is of the root alone, which is always resident: a cut at
 // e takes c when c.error <= e < c.parent_error, so it takes no cluster out of
@@ -739,7 +719,7 @@ mesh_closed :: proc(g:Mesh_Geometry) -> bool {
 mesh_ray_errors :: proc(g:^Mesh_Geometry) {
     g.ray_errors={}
     made:=0
-    if .Levels not_in g.flags && len(g.levels)>=2 && g.levels[0].triangle_count>=4*CLUSTER_TRIANGLES {
+    if len(g.levels)>=2 && g.levels[0].triangle_count>=4*CLUSTER_TRIANGLES {
         whole:=f32(g.levels[0].triangle_count)
         share:=f32(0.25)
         for level in g.levels[1:] {

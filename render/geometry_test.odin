@@ -1,9 +1,11 @@
 package mirai_render
 
+import "core:math/linalg"
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:rhi"
+import "mirai:std/geom"
 import mm "mirai:std/math"
 
 // The geometry asset.mesh_build makes of vertices and indices, in whole
@@ -12,7 +14,7 @@ import mm "mirai:std/math"
 // (influences, the ranges of morph targets) in the order of the clusters
 // (test_by_cluster).
 @(private)
-test_geometry :: proc(vertices: []Mesh_Vertex, indices: []u32, levels: []asset.Level_Source = nil) -> (g: asset.Mesh_Geometry, origins, slot_words: []u32, ok: bool) {
+test_geometry :: proc(vertices: []Mesh_Vertex, indices: []u32, levels: []Test_Level = nil, dag := false) -> (g: asset.Mesh_Geometry, origins, slot_words: []u32, ok: bool) {
 	source := make([]asset.Vertex, len(vertices), context.temp_allocator)
 	slots := make([dynamic]u32, 0, asset.MESH_MAX_SLOTS, context.temp_allocator)
 	if !mesh_vertices_source(vertices, source, &slots) {return}
@@ -24,19 +26,65 @@ test_geometry :: proc(vertices: []Mesh_Vertex, indices: []u32, levels: []asset.L
 		if v.color != {1, 1, 1} {flags += {.Has_Colors}}
 		if v.uv1 != v.uv {flags += {.Has_Uv1}}
 	}
-	if !asset.mesh_build({vertices = source, skin = marks, flags = flags}, indices, levels, &g, context.temp_allocator) {return}
+	given := asset.Mesh_Source{vertices = source, skin = marks, flags = flags}
+	switch {
+	case len(levels) > 0:
+		// A DAG made by hand: a group a level, each the whole of what replaces the one before.
+		low, high := asset.mesh_bounds(source)
+		sphere := [4]f32{(low.x + high.x) * 0.5, (low.y + high.y) * 0.5, (low.z + high.z) * 0.5, linalg.length(high - low) * 0.5}
+		clusters := make([dynamic]asset.Cluster_Source, context.temp_allocator)
+		for level, at in levels {
+			of_level := asset.Cluster_Source {
+				slot = source[indices[level.first_index]].material,
+				level = u32(at), group = u32(at), generator = u32(at) - 1 if at > 0 else geom.NONE,
+				lod = sphere, error = level.error, parent = sphere,
+				parent_error = levels[at + 1].error if at + 1 < len(levels) else asset.CLUSTER_ROOT,
+			}
+			// As many clusters as its triangles and their vertices fill, in the order given.
+			held := make(map[u32]bool, context.temp_allocator)
+			cluster := of_level
+			cluster.first_index = level.first_index
+			for first := level.first_index; first < level.first_index + level.index_count; first += 3 {
+				fresh := 0
+				for index in indices[first:][:3] {fresh += 0 if held[index] else 1}
+				if cluster.index_count / 3 == asset.CLUSTER_TRIANGLES || len(held) + fresh > asset.CLUSTER_VERTICES {
+					append(&clusters, cluster)
+					clear(&held)
+					cluster = of_level
+					cluster.first_index = first
+				}
+				for index in indices[first:][:3] {held[index] = true}
+				cluster.index_count += 3
+			}
+			append(&clusters, cluster)
+		}
+		if !asset.mesh_encode(given, clusters[:], indices, &g, context.temp_allocator) {return}
+	case dag:
+		if !asset.mesh_build_dag(given, indices, &g, context.temp_allocator) {return}
+	case:
+		if !asset.mesh_build(given, indices, &g, context.temp_allocator) {return}
+	}
 	origins = make([]u32, len(g.skin), context.temp_allocator)
 	for mark, v in g.skin {origins[v] = u32(mark.joints[0]) | u32(mark.joints[1]) << 16}
 	g.skin = nil
 	return g, origins, slots[:], true
 }
 
-// Registers a mesh as mesh_add does, in whole levels when given, with what test_geometry gives.
+// A level of a mesh a test makes by hand: a range of its indices, of one slot, and its error
+// against level 0.
 @(private)
-test_mesh_add :: proc(r: ^Renderer, vertices: []Mesh_Vertex, indices: []u32, levels: []asset.Level_Source = nil) -> (handle: Mesh_Handle, origins: []u32, ok: bool) {
+Test_Level :: struct {
+	first_index, index_count: u32,
+	error:                    f32,
+}
+
+// Registers a mesh as mesh_add does, with the levels given or those of its DAG, with what
+// test_geometry gives.
+@(private)
+test_mesh_add :: proc(r: ^Renderer, vertices: []Mesh_Vertex, indices: []u32, levels: []Test_Level = nil, dag := false) -> (handle: Mesh_Handle, origins: []u32, ok: bool) {
 	slot_words: []u32
 	geometry: asset.Mesh_Geometry
-	geometry, origins, slot_words, ok = test_geometry(vertices, indices, levels)
+	geometry, origins, slot_words, ok = test_geometry(vertices, indices, levels, dag)
 	if !ok {return}
 	handle, ok = mesh_add_geometry(r, geometry, slot_words)
 	return
@@ -118,39 +166,6 @@ the_cut_takes_one_of_a_cluster_and_the_clusters_that_replace_it_at_any_distance 
 	}
 	// Without a threshold, level 0 alone.
 	testing.expect(t, cluster_in_cut(1, child_a, {0, 0, 1e6}, 0.1, footprint, 0) && !cluster_in_cut(1, root, {0, 0, 1e6}, 0.1, footprint, 0))
-}
-
-@(test)
-whole_levels_take_one_level_of_the_cut_at_any_distance :: proc(t: ^testing.T) {
-	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
-	indices := make([dynamic]u32, context.temp_allocator)
-	for cell in 0 ..< 600 {
-		x, z := f32(cell % 30), f32(cell / 30)
-		first := u32(len(vertices))
-		for corner in 0 ..< 4 {
-			dx, dz := f32(corner & 1), f32(corner >> 1)
-			append(&vertices, asset.Vertex{position = {x + dx, 0, z + dz}, normal = mm.normal_pack({0, 1, 0}), uv = {dx, dz}, color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1)})
-		}
-		append(&indices, first, first + 1, first + 2, first + 2, first + 1, first + 3)
-	}
-	coarse := make([dynamic]u32, context.temp_allocator)
-	for q := 0; q < len(indices) / 6; q += 2 {append(&coarse, ..indices[q * 6:][:6])}
-	all := make([dynamic]u32, context.temp_allocator)
-	append(&all, ..indices[:])
-	append(&all, ..coarse[:])
-	levels := [2]asset.Level_Source{{0, u32(len(indices)), 0}, {u32(len(indices)), u32(len(coarse)), 0.2}}
-	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices[:]}, all[:], levels[:], &g, context.temp_allocator)) {return}
-	for step in 0 ..< 200 {
-		eye := Vec3{15, 1, 10 + f32(step) * f32(step) * 0.1}
-		taken: [2]int
-		for c, at in g.clusters {
-			level := 0 if u32(at) < g.levels[1].first_cluster else 1
-			if cluster_in_cut(1, c, eye, 0.1, {0.0005, 0.001}, 1) {taken[level] += 1}
-		}
-		whole := [2]int{int(g.levels[0].cluster_count), int(g.levels[1].cluster_count)}
-		testing.expectf(t, taken == {whole[0], 0} || taken == {0, whole[1]}, "a whole level at %v: %v of %v", eye, taken, whole)
-	}
 }
 
 // Where the vertices a pose moves are now on the GPU, or where they were in the frame before.

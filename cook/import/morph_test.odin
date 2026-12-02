@@ -113,10 +113,10 @@ morph_levels_move_each_vertex_with_the_vertices_it_took_its_attributes_from :: p
     targets:=[1]asset.Morph_Target{{count=u32(len(deltas))}}
     asset.text_set(targets[0].name[:],"Inflate")
     levels:=mesh_levels(vertices,sphere.indices[:],skin,nil,allocator=context.temp_allocator,morphs=targets[:],morph_deltas=deltas)
-    if !testing.expect(t,levels.dag) {return}
+    if !testing.expect(t,len(levels.rest)>0) {return}
     geometry:asset.Mesh_Geometry
     testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator),"the deltas of every DAG level name their vertices")
-    testing.expect(t,.Levels not_in geometry.flags && len(geometry.levels)>1 && len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the DAG clusters")
+    testing.expect(t,len(geometry.levels)>1 && len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the DAG clusters")
     level:=geometry.levels[1]
     first_cluster:=geometry.clusters[level.first_cluster]
     moved:=0

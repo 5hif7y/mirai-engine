@@ -44,7 +44,6 @@ Mesh_Record :: struct {
 	slot_word, slot_count:           u32,
 	tested:                          u32, // the slots whose own rows rays ask, a bit each: the BLASes of its cuts hold their triangles apart (mesh_tested)
 	flags:                           u32, // MESH_FLAG_*
-	has_levels:                      bool, // whole-mesh LODs (.Levels in asset.Mesh_Flags), not a cluster DAG
 	pose_refs:                       u32,  // active Pose_Slots referencing this source mesh
 	retired:                         bool, // mesh_remove called while pose_refs > 0; freed when last Pose_Slot goes
 	position_step, uv_step, uv1_step, lod_reach: f32,
@@ -485,7 +484,7 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 		return 0, false
 	}
 
-	record := Mesh_Record{vertex_count = u32(len(g.vertices)), has_levels = .Levels in g.flags, position_step = g.position_step, uv_step = g.uv_step, uv1_step = g.uv1_step, bounds_min = g.bounds_min, bounds_max = g.bounds_max}
+	record := Mesh_Record{vertex_count = u32(len(g.vertices)), position_step = g.position_step, uv_step = g.uv_step, uv1_step = g.uv1_step, bounds_min = g.bounds_min, bounds_max = g.bounds_max}
 	record.flags = MESH_FLAG_CLOSED if .Closed in g.flags else 0
 	record.flags |= mesh_stream_flags(g.flags)
 	if streamed {
@@ -969,6 +968,6 @@ mesh_add :: proc(r: ^Renderer, vertices: []Mesh_Vertex, indices: []u32) -> (Mesh
 		if v.uv1 != v.uv {flags += {.Has_Uv1}}
 	}
 	g: asset.Mesh_Geometry
-	if !asset.mesh_build({vertices = source, flags = flags}, indices, nil, &g, context.temp_allocator) {return 0, false}
+	if !asset.mesh_build({vertices = source, flags = flags}, indices, &g, context.temp_allocator) {return 0, false}
 	return mesh_add_geometry(r, g, slot_words[:])
 }

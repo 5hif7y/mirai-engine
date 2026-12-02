@@ -2,7 +2,9 @@
 #include "common.slang"
 // Batched per-cluster posed AABB + normal cone computation: runs once after
 // skinning, external GPU deformers, and surface vertex hooks have written the
-// final posed vertex positions. One workgroup per posed cluster.
+// final posed vertex positions. One workgroup per posed cluster: every lane
+// takes its share of the vertices and the triangles, and what each found is
+// reduced through group memory.
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -25,6 +27,17 @@ struct Pose_Bounds_Job {
 #include "geometry.slang"
 
 groupshared float3 posed_positions[256];
+groupshared float3 lane_low[MIRAI_GROUP_X];
+groupshared float3 lane_high[MIRAI_GROUP_X];
+groupshared float3 lane_sum[MIRAI_GROUP_X];
+groupshared float lane_least[MIRAI_GROUP_X];
+
+// The unit normal of a triangle of the cluster; zero for one without area.
+float3 posed_face(Cluster_Block block, uint t) {
+    uint3 corners = block_triangle(block, t);
+    float3 face = cross(posed_positions[corners.y] - posed_positions[corners.x], posed_positions[corners.z] - posed_positions[corners.x]);
+    return dot(face, face) > 1e-40 ? normalize(face) : float3(0.0);
+}
 
 Pose_Bounds_Job pose_bounds_job(uint group_index) {
     uint low = 0u, high = params.count;
@@ -52,37 +65,49 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         return;
     }
     uint vcount = cluster_vertex_count(c);
-    for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
-        posed_positions[local] = posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane.x != 0u) return;
     float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
-    for (uint v = 0u; v < vcount; ++v) {
-        low = min(low, posed_positions[v]);
-        high = max(high, posed_positions[v]);
+    for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
+        float3 position = posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
+        posed_positions[local] = position;
+        low = min(low, position);
+        high = max(high, position);
     }
-    low -= job.reach;
-    high += job.reach;
+    lane_low[lane.x] = low;
+    lane_high[lane.x] = high;
+    GroupMemoryBarrierWithGroupSync();
     Cluster_Block block = cluster_block(mesh, c);
     uint tcount = cluster_triangle_count(c);
     float3 sum = float3(0.0);
-    for (uint t = 0u; t < tcount; ++t) {
-        uint3 corners = block_triangle(block, t);
-        float3 face = cross(posed_positions[corners.y] - posed_positions[corners.x], posed_positions[corners.z] - posed_positions[corners.x]);
-        if (dot(face, face) > 1e-40) sum += normalize(face);
+    for (uint t = lane.x; t < tcount; t += MIRAI_GROUP_X) sum += posed_face(block, t);
+    lane_sum[lane.x] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    // Every lane adds the same sums in the same order: all of them test against one axis.
+    float3 total = float3(0.0);
+    for (uint i = 0u; i < MIRAI_GROUP_X; ++i) total += lane_sum[i];
+    bool coned = job.reach == 0.0 && dot(total, total) > 1e-12;
+    int2 packed = int2(0, 0);
+    float least = 1.0;
+    if (coned) {
+        packed = int2(round(clamp(oct_encode(normalize(total)), -1.0, 1.0) * 127.0));
+        float3 stored = oct_decode(max(float2(packed) / 127.0, float2(-1.0)));
+        for (uint t = lane.x; t < tcount; t += MIRAI_GROUP_X) {
+            float3 face = posed_face(block, t);
+            if (dot(face, face) > 0.0) least = min(least, dot(stored, face));
+        }
     }
+    lane_least[lane.x] = least;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane.x != 0u) return;
+    for (uint i = 1u; i < MIRAI_GROUP_X; ++i) {
+        low = min(low, lane_low[i]);
+        high = max(high, lane_high[i]);
+        least = min(least, lane_least[i]);
+    }
+    low -= job.reach;
+    high += job.reach;
     uint flags = POSED_BOUNDS_BOX;
     uint packed_axis = 0u;
-    if (job.reach == 0.0 && dot(sum, sum) > 1e-12) {
-        int2 packed = int2(round(clamp(oct_encode(normalize(sum)), -1.0, 1.0) * 127.0));
-        float3 stored = oct_decode(max(float2(packed) / 127.0, float2(-1.0)));
-        float least = 1.0;
-        for (uint t = 0u; t < tcount; ++t) {
-            uint3 corners = block_triangle(block, t);
-            float3 face = cross(posed_positions[corners.y] - posed_positions[corners.x], posed_positions[corners.z] - posed_positions[corners.x]);
-            if (dot(face, face) > 1e-40) least = min(least, dot(stored, normalize(face)));
-        }
+    if (coned) {
         float cutoff = ceil(sqrt(max(1.0 - least * least, 0.0)) * 127.0);
         if (least > 0.0 && cutoff < 127.0) {
             flags |= POSED_BOUNDS_CONE | ((uint(int(cutoff)) & 255u) << 8u);

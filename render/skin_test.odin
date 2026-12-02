@@ -662,7 +662,7 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     if !skin_fixture(t,&f,false) {return}
     defer fixture_destroy(&f)
     r,device:=f.renderer,f.device
-    // Build a genuine multi-level cluster DAG mesh (not .Levels).
+    // A grid large enough for its DAG to have several levels.
     SIDE :: 33
     verts:=make([]asset.Vertex,SIDE*SIDE,context.temp_allocator)
     rest_skin:=make([]asset.Skin_Vertex,SIDE*SIDE,context.temp_allocator)
@@ -692,7 +692,7 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     if !testing.expect(t,added,r.error) {return}
     s:=&r.scene
     m:=s.meshes[source]
-    testing.expect(t,!m.has_levels && m.level_count>=2 && m.ray_count>=2,"source is a multi-level skinned cluster DAG with coarse ray cuts")
+    testing.expect(t,m.level_count>=2 && m.ray_count>=2,"source is a multi-level skinned cluster DAG with coarse ray cuts")
     mesh_count_before:=len(s.meshes)
     infs:=make([]Skin_Influence,m.vertex_count,context.temp_allocator)
     for &inf in infs {inf=test_two_joints(0.5)}
@@ -795,6 +795,28 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     // Skin ran first in poses_record, so pass_pose_dirty is true AND pass_deformable hands input == written!
     testing.expect(t,cc.saw_dirty && cc.input_equals_written && cc.saw_count==u32(len(rest)) && cc.ran==1,"external deformer sees skin dirty and chains in-place (input == written)")
+    // Bounds given again and again stay what they were: the reach is not taken of its own result.
+    testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2},0.5))
+    held:=pose_get(&r.scene,pose)
+    first_min,first_max:=held.bounds_min,held.bounds_max
+    for _ in 0..<10 {testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2},0.5))}
+    testing.expectf(t,held.bounds_min==first_min && held.bounds_max==first_max,"the bounds of a deformed skin drift: %v..%v, then %v..%v",first_min,first_max,held.bounds_min,held.bounds_max)
+    // A teleport poses it again from nothing: where it was before is where it is now, with what
+    // deforms it too, however far the palette went.
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    testing.expect(t,!held.fresh)
+    palette[0][0,3],palette[1][0,3]=40,40
+    testing.expect(t,skin_update(r,pose,palette[:],true) && held.fresh && held.dirty && !held.settle)
+    testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}) && !held.settle)
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    now,read_now:=test_posed(device,r,pose)
+    before,read_before:=test_posed(device,r,pose,true)
+    if testing.expect(t,read_now && read_before && len(now)==len(before)) {
+        for v,i in now {
+            if !testing.expectf(t,v.position==before[i].position && v.position.x>30,"vertex %d was at %v and is at %v after a teleport",i,before[i].position,v.position) {break}
+        }
+    }
     // Detach skin while keeping external deformer: now pass_deformable hands rest_word (input != written)!
     testing.expect(t,pose_skin_detach(r,pose))
     testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}))

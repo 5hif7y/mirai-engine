@@ -232,16 +232,15 @@ surface to mesh (`register.odin`). Rejects nodes with mesh + children or shared 
 
 ## Levels of detail
 
-`lods=Auto` builds a cluster DAG (`asset.mesh_build_dag`, `geom.cluster_dag_build`) for static
-meshes and discrete `Levels` (up to `LOD_MAX`, `geom.cluster_levels_build`) for skinned meshes
-(`lods=None` keeps level 0 only):
-- Each level targets `LOD_SHARE` triangles via `geom.simplify` (`LOD_WEIGHTS`, locked borders),
-  relaxing normal seams (`Permissive`), then non-material seams (`Error_Clamped`) if reduction
-  stalls past `LOD_KEEP`; stops past mesh radius error or below `LOD_MIN_TRIANGLES`.
+`lods=Auto` builds a cluster DAG (`asset.mesh_build_dag`, `geom.cluster_dag_build`) for every
+mesh, static or skinned: a mesh has no levels of its own, and the cut of its DAG takes each part
+as fine as its distance needs (`lods=None` keeps level 0 only, `geom.cluster_level_build`):
+- Skin and morph targets ride the vertices of the DAG, whose simplification keeps the borders
+  its groups share (`geom.simplify` with locked borders).
 - **Foliage pruning:** submeshes with >= `ISLANDS_MIN` small islands (<= `ISLAND_MAX_TRIANGLES`)
   bucket by radius octave and prune via `geom.islands_reduce` instead of quadric collapse.
-- `Mesh_Lod.error` stores max geometric/attribute/island error in object units for renderer
-  `lod_error_pixels` selection.
+- A cluster's `error` and `parent_error` hold the max geometric/attribute/island error in object
+  units, which the renderer's `lod_error_pixels` cuts by.
 
 ### Masked cards
 

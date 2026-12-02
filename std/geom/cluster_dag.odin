@@ -136,8 +136,8 @@ Dag_Builder :: struct {
     meshlets:[dynamic]Meshlet,
     meshlet_vertices:[dynamic]u32,
     meshlet_triangles:[dynamic]u8,
-    // The triangles of a cluster in the order of meshlet_optimize; whole levels keep the order
-    // they are given in, which decoding a level gives back.
+    // The triangles of a cluster in the order of meshlet_optimize; level 0 alone keeps the order
+    // it is given in, which decoding it gives back.
     reorder:bool,
 }
 
@@ -522,17 +522,11 @@ dag_empty :: proc(dag:^Cluster_Dag) {
     dag.groups,dag.levels=0,0
 }
 
-// A discrete level of a mesh: its submeshes are ranges[first_range:][:range_count].
-Cluster_Level :: struct {first_range,range_count:u32,error:f32}
-
-// Builds clusters of discrete levels (skinned meshes, foliage) in the
-// format of the DAG: level k is group k, and its clusters share the sphere
-// of the mesh (level 0) as own and parent sphere, with the error of level k
-// as own and that of level k+1 as parent (max(f32) for the last). Errors
-// below that of the level before are raised to it. Level 0 has its own error
-// 0 whatever it is given, so a view however near draws it. The cut of the DAG
-// then draws one whole level. An error leaves the DAG empty.
-cluster_levels_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,ranges:[]Cluster_Range,levels:[]Cluster_Level,allocator:=context.allocator) -> (result:Cluster_Error) #no_bounds_check {
+// Builds the clusters of level 0 alone in the format of the DAG: one group
+// whose clusters share the sphere of the mesh as own and parent sphere, with
+// no error of their own and nothing that replaces them (max(f32)), so every
+// view draws them. An error leaves the DAG empty.
+cluster_level_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,ranges:[]Cluster_Range,allocator:=context.allocator) -> (result:Cluster_Error) #no_bounds_check {
     cluster_dag_destroy(dag)
     dag.clusters=make([dynamic]Cluster,allocator)
     dag.vertices=make([dynamic]u32,allocator)
@@ -540,15 +534,11 @@ cluster_levels_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,ran
     dag.made=make([dynamic]Cluster_Made,allocator)
     defer if result!=.None {dag_empty(dag)}
     if failed:=source_valid({positions=positions,indices=indices,ranges=ranges});failed!=.None {return failed}
-    for level in levels {
-        if int(level.first_range)+int(level.range_count)>len(ranges) || !(level.error>=0) {return .Invalid_Mesh}
-    }
-    if len(levels)==0 {return .None}
+    if len(ranges)==0 {return .None}
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore=temp_is(allocator))
     scratch:=context.temp_allocator
-    // The sphere of level 0.
     points:=make([dynamic]Vec3,scratch)
-    for r in ranges[levels[0].first_range:][:levels[0].range_count] {
+    for r in ranges {
         for index in indices[r.first_index:][:r.index_count] {append(&points,positions[index])}
     }
     center,radius:=spheres_bound(points[:])
@@ -566,21 +556,13 @@ cluster_levels_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,ran
     cluster_indices:=make([dynamic]u32,scratch)
     work:runtime.Arena
     defer runtime.arena_destroy(&work)
-    error:f32
-    for level,k in levels {
-        error=max(error,level.error)
-        next:=max(f32)
-        if k+1<len(levels) {next=max(error,levels[k+1].error)}
-        own:=error if k>0 else 0
-        clear(&clusters);clear(&cluster_indices)
-        for r in ranges[level.first_range:][:level.range_count] {
-            // The scratch of a range goes with it (cluster_dag_build says why).
-            range_temp:=runtime.arena_temp_begin(&work)
-            defer runtime.arena_temp_end(range_temp)
-            context.temp_allocator=runtime.arena_allocator(&work)
-            if failed:=clusterize(&b,indices[r.first_index:][:r.index_count],r.submesh,{center,radius,own},NONE,&clusters,&cluster_indices);failed!=.None {return failed}
-        }
-        if _,written:=group_output(&b,clusters[:],cluster_indices[:],positions,{center,radius,next},k);!written {return .Out_Of_Memory}
+    for r in ranges {
+        // The scratch of a range goes with it (cluster_dag_build says why).
+        range_temp:=runtime.arena_temp_begin(&work)
+        defer runtime.arena_temp_end(range_temp)
+        context.temp_allocator=runtime.arena_allocator(&work)
+        if failed:=clusterize(&b,indices[r.first_index:][:r.index_count],r.submesh,{center,radius,0},NONE,&clusters,&cluster_indices);failed!=.None {return failed}
     }
+    if _,written:=group_output(&b,clusters[:],cluster_indices[:],positions,{center,radius,max(f32)},0);!written {return .Out_Of_Memory}
     return .None
 }

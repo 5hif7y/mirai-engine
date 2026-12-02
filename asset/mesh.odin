@@ -22,13 +22,11 @@ import "mirai:std/serial"
 //   morphs             Morph_Target, with morph_deltas as bulk (morph.odin)
 //   colliders          Collider, with collision_points and collision_indices as bulk
 //
-// The levels of a static mesh are a DAG: a cluster of a level is replaced by
+// The levels of a mesh are a DAG: a cluster of a level is replaced by
 // clusters of the next one wherever its error is small enough, and a view
 // draws the clusters whose own error is within its threshold and whose
-// parent's is not; its islands (foliage) are pruned group by group. The
-// levels of a skinned mesh are whole meshes (Levels) whose clusters share one
-// sphere, so the same test picks one of them. Every bulk column is LZ but page_data, whose
-// pages are coded and LZ one by one.
+// parent's is not; its islands (foliage) are pruned group by group. Every
+// bulk column is LZ but page_data, whose pages are coded and LZ one by one.
 //
 // A page holds whole groups of one level (the clusters that share a parent)
 // while its block fits in MESH_PAGE_WORDS; a group of a DAG never spans two.
@@ -38,8 +36,7 @@ import "mirai:std/serial"
 // holds its children. Pages [root_page, page count) are the root: whole
 // levels from the coarsest while they fit in MESH_ROOT_WORDS, and every
 // cluster nothing replaces, so the coarsest cut is always there. Skinned,
-// deformed (morphs), pruned (islands) and whole-level (Levels) meshes are
-// root whole.
+// deformed (morphs) and pruned (islands) meshes are root whole.
 //
 // Positions and texture coordinates are integers of grids of the whole mesh
 // (position_step, uv_step, uv1_step), stored in each cluster from its lowest
@@ -49,7 +46,7 @@ import "mirai:std/serial"
 // Skin vertices are immutable bind-space geometry. The palette transforms them
 // by inverse(mesh_node_world) * joint_world * inverse_bind.
 
-MESH_VERSION :: 14
+MESH_VERSION :: 15
 MESH_MAX_SLOTS :: 32
 MESH_MAX_LEVELS :: 32
 MESH_RAY_LEVELS :: 4 // the level 0 rays trace near, and up to three coarser cuts of the DAG for far away
@@ -82,7 +79,7 @@ Cluster :: struct {
     parent:[4]f32,      // the sphere of the clusters that replace it
     parent_error:f32 `mirai:"unit=m"`, // their error; CLUSTER_ROOT for none
     page:u32,           // the page that holds it
-    child_page:u32,     // the page of the group it was simplified from; MESH_PAGE_NONE at level 0 and on a mesh of Levels
+    child_page:u32,     // the page of the group it was simplified from; MESH_PAGE_NONE at level 0
 }
 #assert(size_of(Cluster)==96)
 
@@ -141,7 +138,6 @@ Mesh_Flag :: enum u8 {
     Skinned,
     Has_Colors, // some vertex color is not white
     Has_Uv1,    // uv1 is a set of its own, not a copy of uv
-    Levels,     // its levels are whole meshes, not a DAG
     Closed,     // level 0 is closed: it bounds a solid, which a ray of glass that enters it leaves
     Has_Surface, // a far mesh: with its colors, its vertices carry roughness, metallic and emission (Surface_Vertex)
     Has_Islands, // foliage pruned in its DAG: its vertices carry where their islands go as a group gives way to the next level (Island_Vertex)
@@ -722,7 +718,7 @@ mesh_check :: proc(view:Mesh_View) -> bool {
 pages_check :: proc(view:Mesh_View) -> bool {
     info:=view.info
     if len(view.pages)==0 || int(info.root_page)>=len(view.pages) {return false}
-    whole:=.Skinned in info.flags || .Levels in info.flags || len(view.morphs)>0
+    whole:=.Skinned in info.flags || len(view.morphs)>0
     if whole && info.root_page!=0 {return false}
     clusters,vertices,words:u64
     need:f32 // the greatest parent error out of the root
@@ -740,8 +736,8 @@ pages_check :: proc(view:Mesh_View) -> bool {
             if c.page!=u32(at) || c.vertex_first<page.first_vertex || u64(c.vertex_first)+u64(cluster_vertex_count(c))>vertices {return false}
             if c.triangle_first<page.first_triangle || u64(c.triangle_first)+u64(cluster_triangle_words(c))>words {return false}
             if c.child_page==MESH_PAGE_NONE {
-                if page.level>0 && .Levels not_in info.flags {return false}
-            } else if .Levels in info.flags || c.child_page>=u32(at) || view.pages[c.child_page].level+1!=page.level {return false}
+                if page.level>0 {return false}
+            } else if c.child_page>=u32(at) || view.pages[c.child_page].level+1!=page.level {return false}
             if u32(at)<info.root_page {
                 if c.parent_error==CLUSTER_ROOT {return false}
                 need=max(need,c.parent_error)

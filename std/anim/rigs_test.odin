@@ -88,6 +88,60 @@ spring_chains_replay_snapshots_preserve_lengths_and_reset_after_teleports :: pro
     testing.expect(t,ok && linalg.length(out[1]-collision[0].position)>=.1999)
 }
 
+// The chain-from-points solve as it recomposed the whole skeleton after every turn of a bone.
+@(private="file")
+chain_from_points_full_reference :: proc(skeleton:Skeleton,local,world:[]math.Transform,bones:[]i32,points:[]math.Vec3,weight:f32,root_transform:math.Transform) -> bool {
+    if !pose_world(skeleton.parents,local,world,root_transform) {return false}
+    end_rotation:=world[bones[len(bones)-1]].rotation
+    for bone,i in bones[:len(bones)-1] {
+        old_direction,old_ok:=anim_unit(world[bones[i+1]].position-world[bone].position)
+        new_direction,new_ok:=anim_unit(points[i+1]-points[i])
+        if !old_ok || !new_ok {return false}
+        parent:=skeleton.parents[bone]
+        parent_rotation:=world[parent].rotation if parent>=0 else root_transform.rotation
+        desired:=linalg.normalize0(conj(parent_rotation)*anim_between(old_direction,new_direction)*world[bone].rotation)
+        local[bone].rotation=math.quat_slerp(local[bone].rotation,desired,math.saturate(weight))
+        if !pose_world(skeleton.parents,local,world,root_transform) {return false}
+    }
+    end:=bones[len(bones)-1];parent:=skeleton.parents[end]
+    local[end].rotation=math.quat_slerp(local[end].rotation,linalg.normalize0(conj(world[parent].rotation if parent>=0 else root_transform.rotation)*end_rotation),math.saturate(weight))
+    return pose_world(skeleton.parents,local,world,root_transform)
+}
+
+@(test)
+chain_from_points_recomposes_only_the_chain_and_matches_full_recomposition :: proc(t:^testing.T) {
+    // Chain 2-4-6 under a spine, with a sibling branch (3) and bones hanging off the chain (5, 7).
+    parents:=[8]i32{-1,0,1,0,2,2,4,6};names:=[8]u64{1,2,3,4,5,6,7,8}
+    rest:=[8]math.Transform{
+        math.TRANSFORM_IDENTITY,{{0,1,0},math.quat_axis_angle({0,0,1},.2),{1,1,1}},{{0,1,0},1,{1,1,1}},{{1,0,0},1,{1,1,1}},
+        {{0,1,0},math.quat_axis_angle({1,0,0},.3),{1,1,1}},{{.5,0,0},1,{1,1,1}},{{0,1,0},1,{1,1,1}},{{0,.5,0},1,{1,1,1}},
+    }
+    skeleton:=Skeleton{parents[:],names[:],rest[:]}
+    root_transform:=math.Transform{{3,-1,2},math.quat_axis_angle({0,1,0},.7),{1,1,1}}
+    bones:=[3]i32{2,4,6}
+    cases:=[?]struct{points:[3]math.Vec3,weight:f32}{
+        {{{0,2,0},{1,2.5,0},{1.5,3.4,.2}},1},
+        {{{0,2,0},{.3,2.9,-.4},{-.2,3.6,.1}},.6},
+        {{{1,1,1},{1,1,2},{2,1,2}},.25},
+    }
+    for c in cases {
+        points:=c.points
+        for &point in points {point=math.transform_point(root_transform,point)}
+        local,expected_local:=rest,rest
+        world,expected_world:[8]math.Transform
+        before:[8]math.Transform;testing.expect(t,pose_world(parents[:],rest[:],before[:],root_transform))
+        testing.expect(t,chain_from_points_full_reference(skeleton,expected_local[:],expected_world[:],bones[:],points[:],c.weight,root_transform))
+        testing.expect(t,skeleton_chain_from_points(skeleton,local[:],world[:],bones[:],points[:],c.weight,root_transform))
+        testing.expect_value(t,local,expected_local)
+        testing.expect_value(t,world,expected_world)
+        for bone in ([?]int{0,1,3}) {testing.expect_value(t,world[bone],before[bone]);testing.expect_value(t,local[bone],rest[bone])}
+    }
+    // A bone off the chain with an invalid transform is still refused, as the full recomposition did.
+    local:=rest;world:[8]math.Transform;local[3].rotation={}
+    points:=[3]math.Vec3{{0,2,0},{1,2.5,0},{1.5,3.4,.2}}
+    testing.expect(t,!skeleton_chain_from_points(skeleton,local[:],world[:],bones[:],points[:],1,root_transform))
+}
+
 @(test)
 twist_distribution_preserves_source_and_distributes_cumulative_roll :: proc(t:^testing.T) {
     parents:=[4]i32{-1,0,1,0};names:=[4]u64{1,2,3,4}

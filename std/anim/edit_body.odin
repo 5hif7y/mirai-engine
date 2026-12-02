@@ -360,9 +360,9 @@ FACE_REST_TURN :: math.PI/4
 // pelvis (or the root of the rig) up to the root of the skeleton: joint is the highest that faces
 // elsewhere (FACE_REST_TURN) in some frame, -1 when none does, and carrier the one the body faces
 // with, the joint right over the pelvis when one above it turns. least: the radians carrier turns
-// from its rest in the frame it turns the least.
+// from its rest in the frame it turns the least, and heading that turn about up, signed.
 @(private)
-Body_Turn :: struct {joint,carrier:i32,least:f32}
+Body_Turn :: struct {joint,carrier:i32,least,heading:f32}
 
 // The turn about up of a bone from its rest, in the space of the clip.
 @(private)
@@ -397,7 +397,12 @@ body_turn :: proc "contextless" (rig:Body_Rig,world:[]math.Transform) -> (turn:B
     turn.carrier=chain[clamp(turned,0,1)]
     turn.least=math.PI
     for frame in 0..<count {
-        turn.least=min(turn.least,math.quat_angle(body_heading(world[frame*n+int(turn.carrier)],rest[turn.carrier],up),1))
+        heading:=body_heading(world[frame*n+int(turn.carrier)],rest[turn.carrier],up)
+        if angle:=math.quat_angle(heading,1);angle<turn.least || frame==0 {
+            turn.least=angle
+            if heading.w<0 {heading=-heading}
+            turn.heading=2*cmath.atan2(linalg.dot(math.Vec3{heading.x,heading.y,heading.z},up),heading.w)
+        }
     }
     return turn,{}
 }

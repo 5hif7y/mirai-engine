@@ -34,6 +34,10 @@ Action_Clock :: enum u8 {
     Own,   // its entity's own time (core.Own_Pace), as the rest of its animation: slowed with it
     World, // the time of the world: it plays at its speed while its entity is slowed or sped up, as a clip whose play rate makes up for the dilation
 }
+// What an action does where it would end (its exit, or the end of its last section): Once ends it,
+// Loop plays the span it is in again from its start (the clip from 0 without sections) and Hold
+// keeps its last pose. Looping and holding ones play until a stop or another action takes their slot.
+Action_Wrap :: enum u8 {Once,Loop,Hold}
 // What the root motion of an action does to the body of its entity. With physics, animation_physics
 // moves its Character by it on every tick the action plays, as a layered move of this mix.
 Action_Body_Move :: enum u8 {
@@ -83,6 +87,7 @@ Action_Definition :: struct {
     entry:Action_Entry `mirai:"optional"`,
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
+    wrap:Action_Wrap `mirai:"optional"`,
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
@@ -107,7 +112,7 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
         for previous in profile.layers[:i] {if previous.name==layer.name {return false}}
     }
     for &value,i in profile.actions {
-        if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
+        if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || value.wrap>max(Action_Wrap) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
         layer,found:=action_layer_find(profile,value.layer)
         if !found {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
@@ -753,7 +758,13 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             slot.elapsed+=step
             if slot.time<end || remaining<=0 && slot.time<end {break}
             next:=profile.sections[slot.section].next if slot.section>=0 else -1
-            if slot.cancel_pending || next<0 {
+            if !slot.cancel_pending && next<0 && definition.wrap!=.Once {
+                // It holds its last pose, or plays its span again, a span without length held.
+                next=slot.section
+                start:=f32(0)
+                if next>=0 {start,_,_=section_span(plan,content,handle,int(next))}
+                if definition.wrap==.Hold || start>=end {break}
+            } else if slot.cancel_pending || next<0 {
                 if !slot.cancel_pending && slot.next_clip!=0 && silent<0 {
                     selection:=Clip_Selection{clip=slot.next_clip,asset=source,
                         fade=definition.fade_out,weight=definition.weight}
@@ -769,7 +780,8 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                 break
             }
             action_windows(runtime,active,&slot,nil,0,slot.time,slot.time,playback,events,problems,leave=true)
-            next_start,_,_:=section_span(plan,content,handle,int(next))
+            next_start:=f32(0)
+            if next>=0 {next_start,_,_=section_span(plan,content,handle,int(next))}
             // The root motion before a jump is kept, and what follows counts from where it lands.
             if next_start!=slot.time {
                 slot.continuous=false
@@ -780,7 +792,8 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                 layer.from=next_start
             }
             slot.section=next;slot.time=next_start;current.time=slot.time;current.fresh=true;current.done=false
-            action_emit(runtime,active,&slot,.Section,slot.time,playback,events,problems);action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,events,problems,true)
+            if next>=0 {action_emit(runtime,active,&slot,.Section,slot.time,playback,events,problems)}
+            action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,events,problems,true)
             if remaining<=0 {break}
             if pass+1==ACTION_PASSES {
                 core.report(problems,state.entity,"animation.action_sections","action '%s' crossed %d sections in one tick and was stopped: its sections loop without length between them; give them length",base.text_get(definition.name[:]),ACTION_PASSES)

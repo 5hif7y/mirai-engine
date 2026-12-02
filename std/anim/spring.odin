@@ -92,15 +92,21 @@ skeleton_chain_from_points :: proc "contextless" (skeleton:Skeleton,local,world:
     for bone,i in bones {if bone<0 || int(bone)>=len(local) || i>0 && skeleton.parents[bone]!=bones[i-1] || !anim_vec3_valid(points[i]) {return false}}
     if !pose_world(skeleton.parents,local,world,root_transform) {return false}
     end_rotation:=world[bones[len(bones)-1]].rotation
+    // A turn moves only the chain below it: each step recomposes its bone from the parent, already
+    // current, and the next chain bone from it, and the whole pose is recomposed once at the end.
     for bone,i in bones[:len(bones)-1] {
-        old_direction,old_ok:=anim_unit(world[bones[i+1]].position-world[bone].position)
+        parent:=skeleton.parents[bone]
+        parent_world:=world[parent] if parent>=0 else root_transform
+        next:=bones[i+1]
+        world[bone]=math.transform_compose(parent_world,local[bone])
+        world[next]=math.transform_compose(world[bone],local[next])
+        old_direction,old_ok:=anim_unit(world[next].position-world[bone].position)
         new_direction,new_ok:=anim_unit(points[i+1]-points[i])
         if !old_ok || !new_ok {return false}
-        parent:=skeleton.parents[bone]
-        parent_rotation:=world[parent].rotation if parent>=0 else root_transform.rotation
-        desired:=linalg.normalize0(conj(parent_rotation)*anim_between(old_direction,new_direction)*world[bone].rotation)
+        desired:=linalg.normalize0(conj(parent_world.rotation)*anim_between(old_direction,new_direction)*world[bone].rotation)
         local[bone].rotation=math.quat_slerp(local[bone].rotation,desired,math.saturate(weight))
-        if !pose_world(skeleton.parents,local,world,root_transform) {return false}
+        world[bone]=math.transform_compose(parent_world,local[bone])
+        if !anim_transform_valid(world[bone]) {return false}
     }
     end:=bones[len(bones)-1];parent:=skeleton.parents[end]
     local[end].rotation=math.quat_slerp(local[end].rotation,linalg.normalize0(conj(world[parent].rotation if parent>=0 else root_transform.rotation)*end_rotation),math.saturate(weight))

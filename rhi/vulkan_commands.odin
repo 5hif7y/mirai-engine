@@ -686,13 +686,29 @@ vk_auto_transitions :: proc(c: ^Command_List) {
 			for w in written {if w.buffer != 0 && w.buffer == s.buffer {covered = true; break}}
 			if !covered {vk_barrier_buffer(c, s.buffer, .Shader_Read, {.Compute})}
 		case .Sampled_Texture:
-			covered := false
-			for w in written {if w.texture != 0 && w.texture == s.texture && (w.mip < 0 || w.mip == s.mip) {covered = true; break}}
-			if !covered {vk_barrier_texture(c, s.texture, .Shader_Read, s.mip, {.Compute})}
+			// A mip a slot writes keeps the state of that write even when it is in
+			// the mips read: marking it read now would take the write, which the
+			// dispatch has not made yet, for one made visible to the next reader.
+			t := pool_get(&d.textures, base.Handle(s.texture))
+			if t == nil {continue}
+			first, end := u32(max(s.mip, 0)), u32(s.mip + 1) if s.mip >= 0 else t.desc.mip_levels
+			for at := first; at < end; {
+				if vk_mip_written(written, s.texture, at) {at += 1; continue}
+				run := at + 1
+				for run < end && !vk_mip_written(written, s.texture, run) {run += 1}
+				vk_barrier_levels(c, t, .Shader_Read, at, run - at, {.Compute})
+				at = run
+			}
 		case .Accel:
 			if a := pool_get(&d.accels, base.Handle(s.accel)); a != nil {vk_barrier_buffer(c, a.buffer, .Accel_Read, {.Compute})}
 		}
 	}
+}
+
+@(private)
+vk_mip_written :: proc(written: []Vk_Slot_Write, texture: Texture, mip: u32) -> bool {
+	for w in written {if w.texture == texture && (w.mip < 0 || u32(w.mip) == mip) {return true}}
+	return false
 }
 
 @(private)

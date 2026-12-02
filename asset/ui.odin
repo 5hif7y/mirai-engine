@@ -31,7 +31,7 @@ import uf "mirai:std/ui_format"
 // that links both reads and writes the file: runtime.ui_tree_document and
 // runtime.ui_tree_view.
 
-UI_VERSION :: 12
+UI_VERSION :: 13
 
 UI_TABLE_NODES :: "nodes"
 UI_TABLE_STYLES :: "styles"
@@ -56,7 +56,12 @@ UI_TABLE_TEXT :: "text"
 // the layout of the file.
 @(private="file") Ui_String_Links :: struct {offset,length:u32}
 @(private="file") Ui_Layout_Links :: struct {tracks:u16}
-@(private="file") Ui_Node_Links :: struct {kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,name:[64]u8 `mirai:"text"`,text:Ui_String_Links,layout:Ui_Layout_Links,flags:u16}
+@(private="file") Ui_Node_Links :: struct {
+    kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
+    name:[64]u8 `mirai:"text"`,text:Ui_String_Links,layout:Ui_Layout_Links,flags:u16,
+    bind_text,bind_format,bind_value,bind_visible,bind_selected,bind_disabled:[128]u8 `mirai:"text"`,
+    bind_items,bind_key,bind_image,bind_tint,bind_variant:[128]u8 `mirai:"text"`,
+}
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
 @(private="file") Ui_Override_Links :: struct {instance:u32,node:[64]u8 `mirai:"text"`,fields:u32,values:Ui_Node_Links}
 @(private="file") Ui_Font_Links :: struct {font:u8}
@@ -183,6 +188,22 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
         depths[at]=depth
         name:=serial.text_field(source.name[:])
         if len(name)>=len(source.name) {return false}
+        if name!="" {
+            for &earlier in nodes[:at] {if serial.text_field(earlier.name[:])==name {return false}}
+        }
+        present:uf.Bindings
+        if source.bind_text[0]!=0     {present+={.Text}}
+        if source.bind_format[0]!=0   {present+={.Format}}
+        if source.bind_value[0]!=0    {present+={.Value}}
+        if source.bind_visible[0]!=0  {present+={.Visible}}
+        if source.bind_selected[0]!=0 {present+={.Selected}}
+        if source.bind_disabled[0]!=0 {present+={.Disabled}}
+        if source.bind_items[0]!=0    {present+={.Items}}
+        if source.bind_key[0]!=0      {present+={.Key}}
+        if source.bind_image[0]!=0    {present+={.Image}}
+        if source.bind_tint[0]!=0     {present+={.Tint}}
+        if source.bind_variant[0]!=0  {present+={.Variant}}
+        if problem,_:=uf.node_bindings_check(kind,present);problem!=.None {return false}
         if kind==.Component {
             // Its nodes, what overrides them and the Slot that takes what it holds are checked when the two load together.
             if source.component==0 || int(source.component)>len(components) || name=="" {return false}

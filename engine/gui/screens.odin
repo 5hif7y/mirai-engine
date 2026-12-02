@@ -614,8 +614,11 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     for event in events[:built.count] {
         append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
         if event.kind==.Changed {
-            instance.edited,instance.edited_at=true,gui.deliveries
-            ui.tree_commit_event(&instance.instance,event,&host_of)
+            if ui.tree_commit_event(&instance.instance,event,&host_of) {
+                instance.changed=true
+            } else {
+                instance.edited,instance.edited_at=true,gui.deliveries
+            }
         }
     }
     if entry.top && entry.back && !ctx.escape_used && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {

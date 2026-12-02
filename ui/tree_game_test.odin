@@ -923,3 +923,211 @@ a_style_gives_the_pointer_its_cursor_while_it_is_on_the_node :: proc(t:^testing.
     testing.expect(t,!tree_load(&tree,{styles=styles,nodes=nodes},{}),"a cursor past the last shape is refused")
     testing.expect(t,tree.nodes==nil)
 }
+
+@(test)
+visibility_selected_and_disabled_predicates_compare_values :: proc(t:^testing.T) {
+    Phase :: enum u8 {Lobby,Playing,Dead}
+    State :: struct {
+        phase:Phase,
+        lives:i32,
+        ratio:f32,
+        active:bool,
+        mood:[16]u8 `mirai:"text"`,
+    }
+    schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    type,ok:=serial.schema_add(&schema,State);testing.expect(t,ok)
+
+    Case :: struct {
+        name:string,
+        expr:string,
+        state:State,
+        want:bool,
+    }
+    mood_state :: proc(m:string) -> (s:State) {copy(s.mood[:],m);return}
+    cases:=[]Case{
+        {"enum == match","Test.phase == Playing",{phase=.Playing},true},
+        {"enum == miss","Test.phase == Playing",{phase=.Lobby},false},
+        {"enum != match","Test.phase != Dead",{phase=.Playing},true},
+        {"enum != miss","Test.phase != Dead",{phase=.Dead},false},
+        {"int == zero","Test.lives == 0",{lives=0},true},
+        {"int != zero","Test.lives != 0",{lives=3},true},
+        {"f32 == match","Test.ratio == 0.5",{ratio=0.5},true},
+        {"f32 == miss","Test.ratio == 0.5",{ratio=0.25},false},
+        {"bool == true","Test.active == true",{active=true},true},
+        {"bool != false","Test.active != false",{active=false},false},
+        {"text bare == match","Test.mood == angry",mood_state("angry"),true},
+        {"text quoted == match",`Test.mood == "angry"`,mood_state("angry"),true},
+        {"text quoted empty == match",`Test.mood == ""`,mood_state(""),true},
+        {"text quoted != miss",`Test.mood != "angry"`,mood_state("angry"),false},
+    }
+    for c in cases {
+        tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
+        style,_:=tree_style(&tree,{text={size=12,color=WHITE}})
+        root:=tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
+        tree_node(&tree,root,{kind=.Text,name="shown",style=style,text="Hi",bind_visible=c.expr,flags={.Collapsed}})
+        tree_node(&tree,root,{kind=.Button,name="btn",style=style,text="Go",bind_selected=c.expr,bind_disabled=c.expr,layout={width=fixed(60),height=fixed(20)}})
+        state:=c.state
+        host:Test_Host
+        inst:Tree_Instance
+        if !testing.expectf(t,tree_instance_init(&inst,&tree,test_host(&host,&schema,type,&state)),"%s: init failed",c.name) {continue}
+        defer tree_instance_destroy(&inst)
+        ctx:Context;testing.expect(t,test_context_init(&ctx,TEST_SMALL));defer context_destroy(&ctx)
+        Run :: struct {tree:^Widget_Tree,inst:^Tree_Instance,host:^Bind_Host}
+        run:=Run{&tree,&inst,&host.host}
+        build :: proc(ctx:^Context,user:rawptr) {
+            r:=(^Run)(user)
+            tree_values_refresh(r.inst,r.host,0)
+            tree_build(ctx,r.tree,r.inst,{})
+        }
+        input:=test_input()
+        test_frame(&ctx,&input,build,&run)
+        testing.expectf(t,(test_paint(&ctx,"Hi")!=nil)==c.want,"%s: visible got %v want %v",c.name,test_paint(&ctx,"Hi")!=nil,c.want)
+        btn_state,_:=tree_node_state(&tree,&inst,2)
+        testing.expectf(t,btn_state.disabled==c.want,"%s: disabled got %v want %v",c.name,btn_state.disabled,c.want)
+    }
+
+    // Invalid predicates are rejected at bind time.
+    for bad in ([]string{"Test.phase == Bogus","Test.lives == nope","Test.lives ==","== 1","Test.lives == 1 == 2","Test.mood",`Test.mood == "unclosed`}) {
+        tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
+        root:=tree_node(&tree,-1,{kind=.Box,name="root"})
+        tree_node(&tree,root,{kind=.Box,name="bad",bind_visible=bad})
+        state:State
+        host:Test_Host
+        inst:Tree_Instance
+        testing.expectf(t,!tree_instance_init(&inst,&tree,test_host(&host,&schema,type,&state)),"bad predicate %q should fail",bad)
+        tree_instance_destroy(&inst)
+    }
+}
+
+@(test)
+bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
+    Stats :: struct {
+        lives:i32,
+        score:i32,
+        ratio:f32,
+        secs:i32,
+    }
+    schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    type,ok:=serial.schema_add(&schema,Stats);testing.expect(t,ok)
+
+    tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
+    style,_:=tree_style(&tree,{text={size=12,color=WHITE}})
+    root:=tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
+    tree_node(&tree,root,{kind=.Text,name="multi",style=style,bind_format="{Test.lives:0}/{Test.score:#,##0}"})
+    tree_node(&tree,root,{kind=.Text,name="pct",style=style,bind_text="Test.ratio",bind_format="{:%0}"})
+    tree_node(&tree,root,{kind=.Text,name="pad",style=style,bind_text="Test.secs",bind_format="{:00}"})
+
+    state:=Stats{lives=3,score=12500,ratio=0.75,secs=7}
+    host:Test_Host
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,test_host(&host,&schema,type,&state))) {return}
+    defer tree_instance_destroy(&inst)
+    ctx:Context;testing.expect(t,test_context_init(&ctx,TEST_SMALL));defer context_destroy(&ctx)
+    Run :: struct {tree:^Widget_Tree,inst:^Tree_Instance,host:^Bind_Host}
+    run:=Run{&tree,&inst,&host.host}
+    build :: proc(ctx:^Context,user:rawptr) {
+        r:=(^Run)(user)
+        tree_values_refresh(r.inst,r.host,0)
+        tree_build(ctx,r.tree,r.inst,{})
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,build,&run)
+    testing.expect(t,test_paint(&ctx,"3/12,500")!=nil,"multi-field bind_format")
+    testing.expect(t,test_paint(&ctx,"75%")!=nil,"bind_text + bind_format percent")
+    testing.expect(t,test_paint(&ctx,"07")!=nil,"bind_text + bind_format zero pad")
+
+    // Updating source fields refreshes formatted text on the next frame.
+    state.lives=1;state.score=500;state.ratio=0.5;state.secs=42
+    test_frame(&ctx,&input,build,&run)
+    testing.expect(t,test_paint(&ctx,"1/500")!=nil,"refreshed multi-field bind_format")
+    testing.expect(t,test_paint(&ctx,"50%")!=nil,"refreshed percent")
+    testing.expect(t,test_paint(&ctx,"42")!=nil,"refreshed zero pad")
+
+    // Unknown path inside bind_format is rejected at bind time.
+    bad_tree:Widget_Tree;testing.expect(t,tree_init(&bad_tree));defer tree_destroy(&bad_tree)
+    broot:=tree_node(&bad_tree,-1,{kind=.Box,name="root"})
+    tree_node(&bad_tree,broot,{kind=.Text,name="bad",bind_format="{Test.nope:0}"})
+    bad_inst:Tree_Instance
+    testing.expect(t,!tree_instance_init(&bad_inst,&bad_tree,test_host(&host,&schema,type,&state)))
+    tree_instance_destroy(&bad_inst)
+}
+
+@(test)
+list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
+    Charge_State :: enum u8 {Empty,Ready}
+    Kit :: struct {
+        charges:[3]f32,
+        states:[3]Charge_State,
+        labels:[3][16]u8 `mirai:"text"`,
+        by_state:[Charge_State]f32,
+        dyn:[dynamic]f32,
+    }
+    schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    schema.unsized=true
+    type,ok:=serial.schema_add(&schema,Kit);testing.expect(t,ok)
+
+    tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
+    style,_:=tree_style(&tree,{text={size=12,color=WHITE},fill=WHITE})
+    root:=tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
+
+    l_charges:=tree_node(&tree,root,{kind=.List,name="charges",bind_items="Test.charges",layout={direction=.Row}})
+    tree_node(&tree,l_charges,{kind=.Progress,name="bar",style=style,bind_value=".",layout={width=fixed(20),height=fixed(8)}})
+
+    l_states:=tree_node(&tree,root,{kind=.List,name="states",bind_items="Test.states",layout={direction=.Row}})
+    tree_node(&tree,l_states,{kind=.Text,name="ready",style=style,text="RDY",bind_visible=". == Ready",flags={.Collapsed}})
+
+    l_labels:=tree_node(&tree,root,{kind=.List,name="labels",bind_items="Test.labels",layout={direction=.Row}})
+    tree_node(&tree,l_labels,{kind=.Text,name="lbl",style=style,bind_text="."})
+
+    l_enum:=tree_node(&tree,root,{kind=.List,name="by_state",bind_items="Test.by_state",layout={direction=.Row}})
+    tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,bind_text=".",bind_format="{:0}"})
+
+    l_dyn:=tree_node(&tree,root,{kind=.List,name="dyn",bind_items="Test.dyn",count=4,layout={direction=.Row}})
+    tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,bind_text=".",bind_format="D{:0}"})
+
+    kit:=Kit{
+        charges={0.25,0.5,1.0},
+        states={.Ready,.Empty,.Ready},
+        by_state={.Empty=10,.Ready=20},
+    }
+    copy(kit.labels[0][:],"Alpha");copy(kit.labels[1][:],"Beta");copy(kit.labels[2][:],"Gamma")
+    kit.dyn=make([dynamic]f32);defer delete(kit.dyn)
+    append(&kit.dyn,f32(7),f32(9))
+
+    host:Test_Host
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,test_host(&host,&schema,type,&kit))) {return}
+    defer tree_instance_destroy(&inst)
+    ctx:Context;testing.expect(t,test_context_init(&ctx,TEST_SMALL));defer context_destroy(&ctx)
+    Run :: struct {tree:^Widget_Tree,inst:^Tree_Instance,host:^Bind_Host}
+    run:=Run{&tree,&inst,&host.host}
+    build :: proc(ctx:^Context,user:rawptr) {
+        r:=(^Run)(user)
+        tree_values_refresh(r.inst,r.host,0)
+        tree_build(ctx,r.tree,r.inst,{})
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,build,&run)
+
+    // Fixed f32 array drives 3 Progress bars with their values.
+    bars:=0
+    for &p in ctx.paints[:ctx.paint_count] {if p.kind==.Progress {bars+=1}}
+    testing.expect_value(t,bars,3)
+
+    // Fixed enum array with `. == Ready` shows 2 of 3.
+    ready_count:=0
+    for &p in ctx.paints[:ctx.paint_count] {if p.text=="RDY" {ready_count+=1}}
+    testing.expect_value(t,ready_count,2)
+
+    // Fixed text array shows all 3 labels.
+    testing.expect(t,test_paint(&ctx,"Alpha")!=nil && test_paint(&ctx,"Beta")!=nil && test_paint(&ctx,"Gamma")!=nil)
+
+    // Enumerated array shows both entries.
+    testing.expect(t,test_paint(&ctx,"10")!=nil && test_paint(&ctx,"20")!=nil)
+
+    // Dynamic array shows only live 2 entries, then grows to 3 cleanly.
+    testing.expect(t,test_paint(&ctx,"D7")!=nil && test_paint(&ctx,"D9")!=nil && test_paint(&ctx,"D11")==nil)
+    append(&kit.dyn,f32(11))
+    test_frame(&ctx,&input,build,&run)
+    testing.expect(t,test_paint(&ctx,"D11")!=nil)
+}

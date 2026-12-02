@@ -39,6 +39,7 @@ Context :: struct {
 steps :: proc() -> []Step {
     @(static,rodata) table:=[?]Step{
         {asset.KIND_SCENE,5,scene_5},
+        {asset.KIND_UI,12,ui_12},
     }
     return table[:]
 }

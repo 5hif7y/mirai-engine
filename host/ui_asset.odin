@@ -15,6 +15,7 @@ import "mirai:ui"
 // widgets its components name, as ui.tree_link takes them.
 ui_tree_document :: proc(doc:^asset.Document,types:^asset.Types,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},allocator:=context.allocator) -> asset.Error {
     for component in data.components {if component.widget=={} {return .Invalid}}
+    if _,valid:=ui.tree_validate(data.nodes);!valid {return .Invalid}
     linked,linked_ok:=ui.tree_link(data,imports)
     if !linked_ok {return .Invalid}
     textures:=make([]u32,len(linked.images),context.temp_allocator)

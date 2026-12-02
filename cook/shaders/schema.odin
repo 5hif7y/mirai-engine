@@ -167,6 +167,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"TEXTURE_FEEDBACK_CODES",abi.TEXTURE_FEEDBACK_CODES)
     f(&b,"MATERIAL_ANISOTROPY",abi.MATERIAL_ANISOTROPY)
     u(&b,"MATERIAL_PROGRAM_CHANGING",abi.MATERIAL_PROGRAM_CHANGING)
+    u(&b,"MATERIAL_PROGRAM_GI",abi.MATERIAL_PROGRAM_GI)
     u(&b,"MATERIAL_DECAL_SHIFT",abi.MATERIAL_DECAL_SHIFT)
 
     i(&b,"NESTED_VIEW_CAPACITY",abi.NESTED_VIEW_CAPACITY)
@@ -334,6 +335,8 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"POINTS_HEADS_TO",abi.POINTS_HEADS_TO)
     u(&b,"POINTS_ARGS",abi.POINTS_ARGS)
     u(&b,"POINTS_HEAD_ARGS",abi.POINTS_HEAD_ARGS)
+    u(&b,"POINTS_ARGS_PREFIX",abi.POINTS_ARGS_PREFIX)
+    u(&b,"POINTS_ARGS_BINS",abi.POINTS_ARGS_BINS)
     u(&b,"POINTS_HEADER",abi.POINTS_HEADER)
     u(&b,"POINT_WORDS",abi.POINT_WORDS)
     u(&b,"RECORD_WORDS",abi.RECORD_WORDS)

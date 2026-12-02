@@ -545,6 +545,7 @@ bool light_stands_for_under(uint root, float3 low, float3 high, float extent) {
     return false;
 }
 
+#ifndef MIRAI_NO_INSTANCES
 // Whether a light stands for the emission of an instance: one of the lights
 // lies inside its bounds, which are not much larger than the sphere of that
 // light, as the globe of a lamp around the light that gives its light.
@@ -568,6 +569,7 @@ bool light_stands_for(uint instance) {
 bool hit_on_light(Surface s, uint instance) {
     return any(s.emission > float3(0.0)) && light_stands_for(instance);
 }
+#endif
 
 // A group stands for its lights alone while what it may err is small
 // against all the light the point gets: below LIGHTS_GROUPED of it, it

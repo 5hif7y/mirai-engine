@@ -29,7 +29,9 @@
 // around it by its shade.
 #define MATERIAL_RASTER
 #define MIRAI_NO_INSTANCES
+#define MIRAI_NO_SHADOW_RAYS
 #include "particle_fragment.slang"
+#include "lighting.slang"
 #include "media_grid.slang"
 
 struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; Media_Grid media; };
@@ -127,21 +129,33 @@ Stage_Output main(Particle_Varyings input) {
     bool relative = (flags & PARTICLE_FLAG_LIT) != 0u ? m.emission_mode == EMISSION_RELATIVE : (flags & PARTICLE_FLAG_RELATIVE) != 0u;
     float3 radiance = emission_render_units(emission * tint.rgb, relative);
     float3 around = input.light.rgb;
-    // Shaded where it is drawn: the sun by its normal and the layers of its
-    // material, as the scene shades it, and through it from behind. A
-    // stylized one takes the light around it by its shade, as a stylized
-    // surface does, whether the sun reaches it or not.
+    // Shaded where it is drawn: directional sun and local lights by the
+    // fragment normal and material layers, as the scene shades it, plus
+    // backlit diffuse transmission and ambient irradiance composed through
+    // the material's BRDF lobes.
     if ((flags & PARTICLE_FLAG_LIT) != 0u && particle_shaded(params.emitter)) {
         if (!program) layers = material_layers(m, sprite_context(input, uv, normal, scene));
-        Shading s = shading_surface(input.world, normal, eye, surface, metallic, roughness);
-        shading_layers(s, layers, metallic);
-        if ((layers.bits & MATERIAL_LAYER_STYLIZED) != 0u) around *= s.shade;
-        if (input.light.w > 0.0) {
-            radiance += sun_radiance(s, input.light.w);
-            if (shading_transmits(s)) radiance += sun_radiance(shading_back(s), input.light.w);
+        if ((layers.bits & MATERIAL_LAYER_UNLIT) == 0u) {
+            float3 f0 = program ? values.f0 : specular_f0(surface, metallic);
+            float f90 = program ? values.f90 : 1.0;
+            Shading s = shading_surface(input.world, normal, eye, surface, metallic, roughness, f0, f90);
+            shading_layers(s, layers, metallic);
+            if (input.light.w > 0.0) {
+                radiance += sun_radiance(s, input.light.w);
+                if (shading_transmits(s)) radiance += sun_radiance(shading_back(s), input.light.w);
+            }
+            radiance += local_lighting(s, 0.0) + shadowless_lighting(s, 0.0);
+            if (shading_transmits(s)) {
+                Shading back = shading_back(s);
+                radiance += local_lighting(back, 0.0) + shadowless_lighting(back, 0.0);
+            }
+            Indirect ambient = indirect_make(around, around, 1.0);
+            ambient.back_irradiance = around;
+            radiance += indirect_compose(s, ambient);
         }
+    } else {
+        radiance += surface * around;
     }
-    radiance += surface * around;
     radiance = finite_or_zero(radiance);
     float4 medium = media_over(media, params.media, input.world, media_from);
     radiance = radiance * medium.a + (additive ? float3(0.0) : medium.rgb);

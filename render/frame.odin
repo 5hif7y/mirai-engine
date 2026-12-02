@@ -345,10 +345,10 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 	}
 	rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, 0))
 	rhi.cmd_draw_indirect(cmd, s.program_draws, 0, 1, size_of(Gpu_Program_Draw))
-	if s.programmed_rows == 0 {return}
+	if s.active_opaque_count == 0 {return}
 	for program in renderer_programs(r) {
-		// A program only blended rows show has no pixel there.
-		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
+		// Only programs actually referenced by live opaque/masked instances or batches have pixels there.
+		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, program.id))
 		rhi.cmd_draw_indirect(cmd, s.program_draws, u64(program.id) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))
 	}

@@ -223,7 +223,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             && view_depth(v.position) < min(frame.camera_forward.w, 100.0);
         float radius = v.size * 0.5;
         float3 light = float3(0.0);
-        // One shaded where it is drawn takes the sun by its normal there: its light is the rest.
+        // One shaded where it is drawn takes directional sun and local lights
+        // per fragment by its normal (particle_sprite.frag): p.light keeps only
+        // the indirect irradiance around it.
         bool shaded = particle_shaded(slot);
         p.flags &= ~(1u << SUN_SHIFT);
         if (frame.sun_direction.w > 0.5) {
@@ -232,8 +234,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             if (shaded) p.flags |= reached ? 1u << SUN_SHIFT : 0u;
             else light += sun_light(v.position) * 0.8 * float(reached);
         }
-        Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
-        light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
+        if (!shaded) {
+            Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
+            light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
+        }
         light += indirect_irradiance(v.position, ambient_axis, ambient_axis, false);
         light = finite_or_zero(light);
         p.light = pack_rgbe(light);

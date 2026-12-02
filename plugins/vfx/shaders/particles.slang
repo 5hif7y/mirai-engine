@@ -723,15 +723,19 @@ float particle_puff(float2 tile, float seed) {
     return disc * disc * saturate(0.35 + n * 1.1);
 }
 
-// Whether the sun of a lit particle is shaded where it is drawn, by the normal
-// of each fragment (SUN_SHIFT), instead of at its centre as a puff with no
-// surface: a mesh, and a sprite whose material has a normal map, a Surface
-// program or diffuse transmission, which takes the sun from behind.
+// Whether a lit particle shades directional sun and local lights per fragment
+// by its surface normal (SUN_SHIFT, particle_sprite.frag) instead of at its
+// centre as an omnidirectional puff: meshes, ribbons, beams and horizontal
+// quads carry oriented geometry normals, and camera-facing sprites shade per
+// fragment when their material has a normal map, a Surface program, or any lit
+// material layer.
 bool particle_shaded(uint slot) {
-    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH) return true;
+    uint kind = particle_emitters[slot].kinds.y;
+    if (kind == PARTICLE_RENDER_MESH || kind == PARTICLE_RENDER_HORIZONTAL
+        || kind == PARTICLE_RENDER_RIBBON || kind == PARTICLE_RENDER_BEAM) return true;
     Material m = material_row(particle_emitters[slot].mesh.w);
     return material_has(m.textures[MATERIAL_MAP_NORMAL]) || m.program_id != 0u
-        || (material_layers_allowed(m.layers) & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
+        || (material_layers_allowed(m.layers) & ~MATERIAL_LAYER_UNLIT) != 0u;
 }
 
 // The tangent of what a particle draws along u of its texture, with in w the

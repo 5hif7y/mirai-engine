@@ -163,7 +163,7 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
     c:=import_cache(options)
-    key:=textures.cache_key_build(bytes,made,build)
+    key:=textures.cache_key_build(cooked.hash,made,build)
     if !options.rebuild {
         if built,cached:=textures.cache_read(c,key,&types,allocator);cached {cooked.built=built;return}
     }

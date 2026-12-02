@@ -273,6 +273,15 @@ Texture_Job :: struct {
     cooked:^Cooked_Texture,        // built ahead (model_cook); nil when not
 }
 
+// What a texture is built from and how: two images of an import with the same
+// content are one texture (parts_plan). Its bytes, the texels they are when
+// the format made them, what decodes them and the build options.
+@(private)
+texture_content :: proc(w:^Writer,job:Texture_Job) -> u64 {
+    key:=textures.cache_key_build(job.hash,job.made,texture_options(w,job))
+    return base.hash_combine(key,u64(uintptr(rawptr(job.make))))|1
+}
+
 @(private)
 texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
     return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
@@ -614,7 +623,7 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     }
     for job in jobs {
         path:=model.images[job.index].path
-        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else ""})
+        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else "",content=texture_content(w,job)})
     }
     plan.first_material=len(parts)
     for material,i in model.materials {append(&parts,Part{kind=asset.KIND_MATERIAL,name=material.name,index=w.options.material_index+i,extension=".mat"})}
@@ -639,12 +648,13 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     plan.kept_images=make([]bool,len(model.images),context.temp_allocator)
     plan.kept_meshes=make([]bool,len(model.meshes),context.temp_allocator)
     plan.settled=make([]bool,len(model.meshes),context.temp_allocator)
+    for job,i in jobs {plan.kept_images[job.index]=parts[i].given}
     if !w.options.rebuild {
         reuse_zone:=zone_begin(w.options,"import.reuse")
         defer base.profile_end(reuse_zone)
         for job,i in jobs {
             part:=parts[i]
-            plan.kept_images[job.index]=part.given || texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)
+            if !part.given {plan.kept_images[job.index]=texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)}
         }
         for &mesh,i in model.meshes {
             part:=parts[plan.first_mesh+i]
@@ -750,8 +760,10 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
     w.report.image_ids=image_ids
     for job,i in plan.jobs {
         part:=&parts[i]
-        if part.given || texture_written(w,job,plan.writes[i],part.output) {image_ids[job.index]=part.id}
+        // A given one is written by an image before it, of this model or of one taken before, if at all.
+        if !part.given && texture_written(w,job,plan.writes[i],part.output) {w.outputs[part.output].written=true}
         if w.error.code!=.None {return false}
+        if w.outputs[part.output].written {image_ids[job.index]=part.id}
     }
 
     w.report.material_ids=slice.clone(plan.material_ids,w.allocator)
@@ -762,8 +774,7 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         import_data:=import_info(source,material.name,i,model.source_size,model.source_hash,0,model.version)
         parameters:=material_given_parameters(&material,image_ids)
         material_zone:=zone_begin(w.options,"material.save")
-        if error:=asset.material_save(part.path,&w.types,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data});error!=.None {return save_failed(w,error,part.path)}
-        writer_put(w,part.output,part.path) or_return
+        writer_put_material(w,part.output,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data}) or_return
         record(w,part.output,material.name,fmt.tprintf("%s: %s",part.owner!={}?fmt.tprintf("part of %s",name):"of its own",plan.reasons[i]))
         base.profile_end(material_zone)
     }

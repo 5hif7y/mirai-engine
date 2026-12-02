@@ -443,3 +443,158 @@ jobs_and_ranges_record_a_zone_on_the_ring_of_their_worker_while_a_profile_is_set
     testing.expect_value(t,ranges,100)
     testing.expect_value(t,tally.sum,i64(250))
 }
+
+@(private="file")
+Held :: struct {
+    js:^Job_System,
+    lock:sync.Mutex,
+    gate:Counter, // what the first job waits for, holding lock
+    queued:i32,
+    first_worker:int,
+    waiting:i32,     // 1 while the first job waits, holding lock; 2 after
+    taken_again:i32, // the second job ran inside the wait of the first, on its thread
+}
+
+// Holds lock across a wait, as a reader that builds textures holding its library does.
+@(private="file")
+held_first :: proc(h:^Held,worker:int) {
+    for intrinsics.atomic_load(&h.queued)==0 {intrinsics.cpu_relax()}
+    sync.mutex_lock(&h.lock)
+    h.first_worker=worker
+    intrinsics.atomic_store(&h.waiting,1)
+    wait(h.js,worker,&h.gate)
+    intrinsics.atomic_store(&h.waiting,2)
+    sync.mutex_unlock(&h.lock)
+}
+
+// Takes lock, as the next read of the same library does: inside the wait of
+// held_first on its thread it would wait for itself.
+@(private="file")
+held_second :: proc(h:^Held,worker:int) {
+    if intrinsics.atomic_load(&h.waiting)==1 && worker==h.first_worker {
+        intrinsics.atomic_store(&h.taken_again,1)
+        return
+    }
+    sync.mutex_lock(&h.lock)
+    sync.mutex_unlock(&h.lock)
+}
+
+@(private="file")
+held_gate :: proc(h:^Held,worker:int) {}
+
+// Two jobs given to run that take the same lock never nest: the thread of the
+// first, waiting while it holds the lock, does not take the second, which
+// would wait for that lock forever on the same thread. In whatever order they
+// are queued and waited for, the job the first one waits for runs.
+@(test)
+a_wait_never_runs_another_job_given_to_run :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,120*time.Second)
+    Order :: enum {First,Second,Gate}
+    Case :: struct {queue,waits:[3]Order}
+    cases:=[]Case{
+        {{.First,.Second,.Gate},{.Gate,.First,.Second}},
+        {{.First,.Second,.Gate},{.First,.Gate,.Second}},
+        {{.First,.Gate,.Second},{.First,.Gate,.Second}},
+        {{.First,.Gate,.Second},{.Second,.First,.Gate}},
+    }
+    for threads in ([]int{1,2,TEST_THREADS}) {
+        js:Job_System
+        testing.expect(t,system_init(&js,{threads=threads}))
+        for c,at in cases {
+            for round in 0..<20 {
+                h:=Held{js=&js}
+                first,second:Counter
+                counters:=[Order]^Counter{.First=&first,.Second=&second,.Gate=&h.gate}
+                for order in c.queue {
+                    switch order {
+                    case .First:run(&js,OWNER,.Background,held_first,&h,&first)
+                    case .Second:run(&js,OWNER,.Background,held_second,&h,&second)
+                    case .Gate:run(&js,OWNER,.Background,held_gate,&h,&h.gate)
+                    }
+                }
+                intrinsics.atomic_store(&h.queued,1)
+                if round==0 {
+                    // The thread of the first job looks for work all along.
+                    start:=time.tick_now()
+                    for intrinsics.atomic_load(&h.waiting)==0 && time.tick_since(start)<10*time.Second {intrinsics.cpu_relax()}
+                    time.sleep(20*time.Millisecond)
+                }
+                for order in c.waits {wait(&js,OWNER,counters[order])}
+                testing.expectf(t,intrinsics.atomic_load(&h.taken_again)==0,"threads %d case %d round %d",threads,at,round)
+            }
+        }
+        system_destroy(&js)
+    }
+}
+
+@(private="file")
+Parents :: struct {
+    js:^Job_System,
+    order:int, // 0: waits for its children first to last; 1: last to first; 2: the middle one first
+    sum:i64,
+    inside:[TEST_THREADS+1]i32, // a parent runs on the worker
+    nested:i32,                 // a parent started inside another on its thread
+}
+
+@(private="file")
+Parent :: struct {
+    all:^Parents,
+    lock:sync.Mutex,
+    children:[8]Counter,
+    values:[64]i64,
+}
+
+@(private="file")
+parent_child :: proc(p:^Parent,worker:int) {intrinsics.atomic_add(&p.all.sum,1)}
+
+@(private="file")
+parent_range :: proc(p:^Parent,first,last:int,worker:int) {
+    for i in first..<last {p.values[i]=i64(i)}
+}
+
+// Holds its lock while it queues a background child per counter and waits
+// for them one by one, then over a parallel_for, as a model of an import does.
+@(private="file")
+parent_job :: proc(p:^Parent,worker:int) {
+    all:=p.all
+    if intrinsics.atomic_add(&all.inside[worker],1)>0 {intrinsics.atomic_add(&all.nested,1)}
+    sync.mutex_lock(&p.lock)
+    for &c in p.children {run(all.js,worker,.Background,parent_child,p,&c)}
+    n:=len(p.children)
+    for k in 0..<n {
+        i:=k
+        switch all.order {
+        case 1:i=n-1-k
+        case 2:i=(n/2+k)%n
+        }
+        wait(all.js,worker,&p.children[i])
+    }
+    parallel_for(all.js,worker,len(p.values),4,parent_range,p)
+    sync.mutex_unlock(&p.lock)
+    intrinsics.atomic_sub(&all.inside[worker],1)
+}
+
+// More background jobs than places, each holding a lock while it waits for
+// children of its own on separate counters in any order, and for a
+// parallel_for: all complete, and none starts inside another on its thread.
+@(test)
+background_jobs_that_wait_for_their_children_complete_with_every_place_taken :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,180*time.Second)
+    for threads in ([]int{1,2,TEST_THREADS}) {
+        js:Job_System
+        testing.expect(t,system_init(&js,{threads=threads}))
+        for order in 0..<3 {
+            for round in 0..<100 {
+                all:=Parents{js=&js,order=order}
+                parents:[4]Parent
+                counter:Counter
+                for &p in parents {p.all=&all;run(&js,OWNER,.Background,parent_job,&p,&counter)}
+                wait(&js,OWNER,&counter)
+                testing.expectf(t,all.sum==i64(len(parents)*8),"threads %d order %d round %d: %d",threads,order,round,all.sum)
+                testing.expectf(t,all.nested==0,"threads %d order %d round %d: %d nested",threads,order,round,all.nested)
+                for &p in parents {testing.expect_value(t,p.values[63],i64(63))}
+            }
+        }
+        system_destroy(&js)
+    }
+}

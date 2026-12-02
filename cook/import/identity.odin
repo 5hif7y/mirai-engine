@@ -29,6 +29,7 @@ Part :: struct {
     index:int,        // among those of its kind in the source
     extension:string,
     only:bool,        // the one of its kind of the import, named after it (the prefab and the clips of a model)
+    content:u64,      // of a texture, what it is built from and how (texture_content); 0: none
     origin:string,    // the file it is made from apart from the source (an image file, path_key); "": the source
     output:int,       // what the import lists for it (Writer.outputs)
     given:bool,       // an output this import gave before (Writer.given), written then
@@ -47,6 +48,8 @@ Output :: struct {
     name:string,
     index:int,
     id:base.Asset_Id,
+    content:u64,  // Part.content
+    written:bool, // a texture whose file this import wrote or kept (model_take)
 }
 
 // Starts the import of the source at path: the folder of its outputs
@@ -96,13 +99,15 @@ scratch_path :: proc(w:^Writer,id:base.Asset_Id,extension:string) -> string {
 // gives is listed in w.outputs. A part of the kind, name and origin of one of
 // the first w.given outputs, or of the kind, name and index of a later one,
 // is that one (given): an output is listed once however many times it is
-// asked for.
+// asked for. So is a texture of the content of one listed before, whatever
+// its name: the models of an import that share an image share its texture.
 @(private)
 parts_plan :: proc(w:^Writer,parts:[]Part) {
     each: for &p in parts {
         if !p.only {
             for output,at in w.outputs {
-                if output.kind!=p.kind || output.name!=p.name || at<w.given && w.origins[at]!=p.origin || at>=w.given && output.index!=p.index {continue}
+                same:=p.content!=0 && output.content==p.content && output.kind==p.kind
+                if !same && (output.kind!=p.kind || output.name!=p.name || at<w.given && w.origins[at]!=p.origin || at>=w.given && output.index!=p.index) {continue}
                 p.id,p.output,p.path,p.target,p.given=output.id,at,w.paths[at],w.targets[at],true
                 continue each
             }
@@ -111,7 +116,7 @@ parts_plan :: proc(w:^Writer,parts:[]Part) {
         p.target=part_target(w,&p)
         p.path=scratch_path(w,p.id,p.extension)
         p.output=len(w.outputs)
-        append(&w.outputs,Output{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id})
+        append(&w.outputs,Output{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id,content=p.content})
         append(&w.paths,strings.clone(p.path,w.keep))
         append(&w.targets,strings.clone(p.target,w.keep))
         append(&w.origins,strings.clone(p.origin,w.keep))
@@ -172,7 +177,7 @@ root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base
 writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
     o:=w.outputs[output]
     target:=w.targets[output]
-    if backup_error:=document_backup(&w.backups,target,move=!followed(o.kind));backup_error!=.None {return writer_fail(w,.Write,"%s could not be kept before writing over it: %v",target,backup_error)}
+    writer_backup(w,output) or_return
     if !followed(o.kind) {
         if os.rename(file,target)!=nil {
             data,read_error:=serial.file_read(file,context.temp_allocator)
@@ -186,6 +191,23 @@ writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
     if follow_error!=.None {return save_failed(w,follow_error,target)}
     if warning!="" {writer_warn(w,"%s",warning)}
     if o.kind==asset.KIND_SKELETON {append(&w.followed,Followed_Skeleton{o.id,baseline})}
+    return true
+}
+
+// writer_put of a material given as desc, followed onto its file without a file of its own first.
+@(private)
+writer_put_material :: proc(w:^Writer,output:int,desc:asset.Material_Desc) -> bool {
+    writer_backup(w,output) or_return
+    target:=w.targets[output]
+    if error:=material_follow_save(&w.types,desc,target,decided=w.report.settings.parts!=.Auto);error!=.None {return save_failed(w,error,target)}
+    return true
+}
+
+// Keeps what the file of output holds, to give it back if the import fails.
+@(private)
+writer_backup :: proc(w:^Writer,output:int) -> bool {
+    target:=w.targets[output]
+    if error:=document_backup(&w.backups,target,move=!followed(w.outputs[output].kind));error!=.None {return writer_fail(w,.Write,"%s could not be kept before writing over it: %v",target,error)}
     return true
 }
 

@@ -229,7 +229,8 @@ the assets.
   new one, two
   models with the same image get a texture each and neither touches the other, when a material is
   a part of a model, a source read again with the formats of the plugins),
-  `cook/import/outputs_test.odin` (the models of a whole source share their parts by name,
+  `cook/import/outputs_test.odin` (the models of a whole source share their parts by name, and
+  one texture of the same image whatever its name,
   importing again keeps ids and files, a document of a plugin's kind takes its extension, the
   programs go to the project's shaders), `cook/import/sources/settings_test.odin` (an asset
   records only the settings it is made from) and `cook/import/sources/write_test.odin`

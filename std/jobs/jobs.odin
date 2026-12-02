@@ -12,11 +12,14 @@ import "mirai:std/base"
 // queues or waits takes the index of the worker calling it: the owner passes
 // OWNER, a job passes the index it received. Any other thread must not call in.
 //
-// A job is of a Class. A thread that waits outside a background job runs only
-// frame jobs, so a long job never lands inside a frame, and background jobs
-// take all threads but one at once (at least one), so frames keep a helper.
-// With threads the owner runs a background job only while it waits for that
-// job's counter and the job is the last it queued.
+// A job is of a Class. Background jobs take all threads but one at once (at
+// least one), so frames keep a helper; a background job that waits gives its
+// place to an idle thread meanwhile. A wait runs frame jobs and the jobs of
+// the counter it waits for, never another: a lock held across a wait is never
+// taken again by an unrelated job nested in it on the same thread, and a long
+// job never lands inside a frame that does not wait for it. Only when every
+// thread of the system waits with nothing of that to run (stuck) does a wait
+// run the last job of its own queue, without which none would progress.
 //
 // Inside a job context.temp_allocator is Odin's temporary allocator of the
 // thread that runs it, so DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD scopes it there
@@ -81,7 +84,9 @@ Worker :: struct #align(CACHE_LINE) {
     system:^Job_System,
     index:int,
     thread:^thread.Thread,
-    background:bool, // inside a background job: a wait there runs background jobs too
+    background:bool, // inside a background job: parallel_for there queues background helpers
+    holds:bool,      // counts in background_running: runs a background job and does not wait
+    depth:int,       // jobs it runs nested; 0 outside any job
     temp_peak:int,
     random:u32,
     executed,stolen,queue_full,sleeps:u64,
@@ -98,8 +103,9 @@ Job_System :: struct {
     started:i32,  // threads with their temporary memory ready
     sleepers:i32, // threads blocked or about to block on wake_epoch
     waiters:i32,  // the ones among them that wait for a counter
-    background_running:i32, // threads that took a background job while idle, or are about to
-    background_places:i32,  // the most of them at once: all threads but one, at least one
+    background_running:i32, // threads that run a background job outside a wait, or are about to take one
+    background_places:i32,  // the most an idle thread fills: all threads but one, at least one
+    stuck:i32,              // threads of the system in a wait that found nothing it may run
     quit:bool,
     profile:^base.Profile, // optional: a zone per job and per range of parallel_for on the ring of the worker (ring = worker index); nil records nothing
 }
@@ -227,22 +233,38 @@ run_typed :: proc(js:^Job_System,worker:int,class:Class,procedure:proc(data:^$T,
 pending :: proc "contextless" (counter:^Counter) -> bool {return intrinsics.atomic_load(&counter.pending)>0}
 
 // Returns when every job of the counter has finished. Meanwhile the caller
-// runs queued frame jobs, its own first; background ones only inside a
-// background job, or the last one it queued when it is of this counter (a
-// thread that waits for its own job does not leave it queued behind others).
+// runs queued frame jobs, its own first, and the jobs of the counter at an end
+// of a queue (a thread that waits for its own job does not leave it queued
+// behind others). A background job that finds nothing gives its place to an
+// idle thread until it returns, and takes it back then even above the limit,
+// so a wait never waits for a place. While every thread of the system is
+// stuck, it runs the last job of its own queue; the owner outside any job does
+// so before anything else, so a frame resolves it.
 wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
     w:=&js.workers[worker]
     spins:=0
+    stuck,released:=false,false
     for intrinsics.atomic_load(&counter.pending)>0 {
-        if job,found:=work_find(js,w,counter);found {job_execute(js,w,job);spins=0;continue}
+        if job,found:=work_find(js,w,counter);found {
+            if stuck {stuck=false;stuck_leave(js,w)}
+            job_execute(js,w,job)
+            spins=0
+            continue
+        }
         assert(len(js.workers)>1,"jobs.wait: the counter has pending jobs that were never queued")
+        if !stuck {
+            stuck=true
+            if w.holds {w.holds=false;released=true;place_free(js,true)}
+            stuck_enter(js,w)
+            continue
+        }
         spins+=1
         if spins<=SPIN_LIMIT {intrinsics.cpu_relax();continue}
         if spins<=SPIN_LIMIT+YIELD_LIMIT {thread.yield();continue}
         epoch:=intrinsics.atomic_load(&js.wake_epoch)
         intrinsics.atomic_add(&js.sleepers,1)
         intrinsics.atomic_add(&js.waiters,1)
-        if intrinsics.atomic_load(&counter.pending)>0 && !work_available(js,w.background) {
+        if intrinsics.atomic_load(&counter.pending)>0 && !wait_work_available(js,w,counter) {
             stat_add(&w.sleeps)
             sync.futex_wait(&js.wake_epoch,u32(epoch))
         }
@@ -250,6 +272,35 @@ wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
         intrinsics.atomic_sub(&js.sleepers,1)
         spins=0
     }
+    if stuck {stuck_leave(js,w)}
+    if released {intrinsics.atomic_add(&js.background_running,1);w.holds=true}
+}
+
+// The thread of w found nothing it may run. The last thread of the system to
+// do so wakes the others: now each may run the last job of its own queue.
+@(private)
+stuck_enter :: proc(js:^Job_System,w:^Worker) {
+    if w.index==OWNER {return}
+    if intrinsics.atomic_add(&js.stuck,1)==i32(len(js.workers)-2) {wake(js,.Background,1)}
+}
+
+@(private)
+stuck_leave :: proc "contextless" (js:^Job_System,w:^Worker) {
+    if w.index!=OWNER {intrinsics.atomic_sub(&js.stuck,1)}
+}
+
+// Whether every thread of the system waits with nothing it may run.
+@(private)
+stalled :: #force_inline proc "contextless" (js:^Job_System) -> bool {
+    return intrinsics.atomic_load(&js.stuck)==i32(len(js.workers)-1)
+}
+
+// Gives back a background place. With others, wakes the sleepers when a
+// background job is queued: the thread that frees it does not take one now.
+@(private)
+place_free :: proc(js:^Job_System,others:bool) {
+    intrinsics.atomic_sub(&js.background_running,1)
+    if others && work_available(js,true) {wake(js,.Background,1)}
 }
 
 // Calls procedure over [0,count) split in ranges of grain elements: range k is
@@ -353,11 +404,20 @@ job_execute :: proc(js:^Job_System,w:^Worker,job:Job) {
     used:=arena.total_used
     outer:=w.background
     w.background=outer || job.class==.Background
+    // A background job holds a place unless it runs inside a wait of one that holds it.
+    took:=job.class==.Background && !w.holds
+    if took {
+        if !job.reserved {intrinsics.atomic_add(&js.background_running,1)}
+        w.holds=true
+    }
+    w.depth+=1
     zone:=base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Relaxed),w.index,"job")
     job.procedure(job.data,w.index)
     base.profile_end(zone)
+    w.depth-=1
+    // An idle thread that took it takes the next one itself.
+    if took {w.holds=false;place_free(js,!job.reserved)}
     w.background=outer
-    if job.reserved {intrinsics.atomic_sub(&js.background_running,1)}
     temp_note(w,arena,used)
     runtime.arena_temp_end(scope)
     stat_add(&w.executed)
@@ -386,9 +446,9 @@ wake :: proc(js:^Job_System,class:Class,count:int) {
 
 // A job w may take. An idle thread (awaited nil) takes a background job first
 // while it gets one of the background places, so frames that never stop do
-// not starve them; then frame jobs. A waiter takes background jobs only inside
-// a background job, when it is the only worker, or the last one it queued
-// when that one is of awaited.
+// not starve them; then frame jobs. A waiter takes frame jobs and background
+// ones of awaited at an end of a queue; while stalled, the last of its own
+// queue, first of all for the owner outside any job.
 @(private)
 work_find :: proc(js:^Job_System,w:^Worker,awaited:^Counter) -> (job:Job,ok:bool) {
     alone:=len(js.workers)==1
@@ -398,26 +458,47 @@ work_find :: proc(js:^Job_System,w:^Worker,awaited:^Counter) -> (job:Job,ok:bool
         }
         intrinsics.atomic_sub(&js.background_running,1)
     }
-    if job,ok=class_find(js,w,.Frame);ok {return}
-    if w.background || alone {return class_find(js,w,.Background)}
-    if awaited==nil {return}
-    if job,ok=own_pop(w,.Background);ok && job.counter!=awaited {
-        deque_push(&w.deques[.Background],job)
-        return {},false
+    if awaited!=nil && w.depth==0 && !alone && stalled(js) {
+        if job,ok=own_pop(w,.Background);ok {return}
     }
+    if job,ok=class_find(js,w,.Frame);ok {return}
+    if alone {return class_find(js,w,.Background)}
+    if awaited==nil {return}
+    if own_last(w,awaited) {
+        if job,ok=own_pop(w,.Background);ok {return}
+    }
+    if job,ok=deque_steal(&w.deques[.Background],awaited);ok {job.class=.Background;return}
+    if job,ok=steal(js,w,.Background,awaited);ok {return}
+    if stalled(js) {return own_pop(w,.Background)}
     return
+}
+
+// Whether the last job of the background queue of w is of awaited. Only the
+// thread of w writes its bottom and slots.
+@(private)
+own_last :: proc "contextless" (w:^Worker,awaited:^Counter) -> bool {
+    own:=&w.deques[.Background]
+    bottom:=intrinsics.atomic_load(&own.bottom)
+    if intrinsics.atomic_load(&own.top)>=bottom {return false}
+    #no_bounds_check return slot_load(&own.slots[(bottom-1)&own.mask]).counter==awaited
 }
 
 @(private)
 class_find :: proc(js:^Job_System,w:^Worker,class:Class) -> (job:Job,ok:bool) {
     if job,ok=own_pop(w,class);ok {return}
+    return steal(js,w,class)
+}
+
+// A job of class from the queue of another worker; with awaited, a job of that counter alone.
+@(private)
+steal :: proc(js:^Job_System,w:^Worker,class:Class,awaited:^Counter=nil) -> (job:Job,ok:bool) {
     others:=len(js.workers)-1
     if others==0 {return}
     w.random~=w.random<<13;w.random~=w.random>>17;w.random~=w.random<<5
     start:=int(w.random%u32(others))
     for i in 0..<others {
         victim:=(w.index+1+(start+i)%others)%len(js.workers)
-        if job,ok=deque_steal(&js.workers[victim].deques[class]);ok {job.class=class;stat_add(&w.stolen);return}
+        if job,ok=deque_steal(&js.workers[victim].deques[class],awaited);ok {job.class=class;stat_add(&w.stolen);return}
     }
     return
 }
@@ -435,6 +516,22 @@ work_available :: proc(js:^Job_System,background:bool) -> bool {
         for &d,class in w.deques {
             if (class==.Frame || background) && intrinsics.atomic_load(&d.top)<intrinsics.atomic_load(&d.bottom) {return true}
         }
+    }
+    return false
+}
+
+// Whether some job is queued that w, waiting for awaited, may take (work_find).
+@(private)
+wait_work_available :: proc(js:^Job_System,w:^Worker,awaited:^Counter) -> bool {
+    if work_available(js,false) || own_last(w,awaited) {return true}
+    own:=&w.deques[.Background]
+    if stalled(js) && intrinsics.atomic_load(&own.top)<intrinsics.atomic_load(&own.bottom) {return true}
+    for &v in js.workers {
+        d:=&v.deques[.Background]
+        top:=intrinsics.atomic_load(&d.top)
+        if top>=intrinsics.atomic_load(&d.bottom) {continue}
+        // A slot rewritten meanwhile is of a job taken already.
+        #no_bounds_check if slot_load(&d.slots[top&d.mask]).counter==awaited {return true}
     }
     return false
 }
@@ -492,13 +589,15 @@ deque_pop :: proc "contextless" (d:^Deque) -> (job:Job,ok:bool) {
 }
 
 // A slot read while its owner rewrites it is discarded: the owner only reuses
-// a slot after top moved past it, which makes the exchange fail.
+// a slot after top moved past it, which makes the exchange fail. With awaited,
+// a job of another counter is left in place.
 @(private)
-deque_steal :: proc "contextless" (d:^Deque) -> (job:Job,ok:bool) {
+deque_steal :: proc "contextless" (d:^Deque,awaited:^Counter=nil) -> (job:Job,ok:bool) {
     top:=intrinsics.atomic_load(&d.top)
     bottom:=intrinsics.atomic_load(&d.bottom)
     if top>=bottom {return}
     #no_bounds_check job=slot_load(&d.slots[top&d.mask])
+    if awaited!=nil && job.counter!=awaited {return {},false}
     _,ok=intrinsics.atomic_compare_exchange_strong(&d.top,top,top+1)
     return
 }

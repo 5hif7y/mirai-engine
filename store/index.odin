@@ -6,6 +6,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // What a Store value knows of its root: the newest index generation, mapped,
 // and for every pack it does not hold, the pack's chunks in one table and its
@@ -481,6 +482,8 @@ refresh_locked :: proc(s:^Store) -> Error {
             p.gone=false
         }
         state_rebuild_locked(s)
+        // What the generation no longer holds is found in the folder again.
+        state.packs_listed=0
     }
     packs_read_locked(s) or_return
     // A pack that is gone is closed, but a mapping lent to a caller.
@@ -492,12 +495,24 @@ refresh_locked :: proc(s:^Store) -> Error {
 }
 
 // Reads the packs folder: loads each pack not seen and the new commits of
-// those still being written by others.
+// those still being written by others. While the folder keeps the time it had
+// when it was listed, which was already PACKS_SETTLED old then, it holds the
+// same files: only the packs this value would read are looked at, not the
+// whole folder, which a machine's store fills with hundreds.
 @(private)
 packs_read_locked :: proc(s:^Store) -> Error {
     state:=s.state
     buffer:[PATH_BYTES]u8
-    entries:=io_list(s,join(&buffer,s.root,"packs") or_return) or_return
+    folder:=join(&buffer,s.root,"packs") or_return
+    // Before the folder is looked at: a file made after it changes its time unless in the same tick.
+    before:=time.now()._nsec
+    changed:=io_time(s,folder) or_return
+    if changed!=0 && changed==state.packs_listed {
+        if packs_stat_locked(s) or_return {return .None}
+        // A pack gone since: the folder changed after all, and is listed.
+        state.packs_listed=0
+    }
+    entries:=io_list(s,folder) or_return
     defer os.file_info_slice_delete(entries,s.state.allocator)
     listed:=make([]bool,len(state.packs)+len(entries),context.temp_allocator)
     defer delete(listed,context.temp_allocator)
@@ -506,21 +521,57 @@ packs_read_locked :: proc(s:^Store) -> Error {
         if !ok {continue}
         index:=pack_add_locked(s,id) or_return
         if index<len(listed) {listed[index]=true}
-        p:=&state.packs[index]
-        if p.indexed || p.own || p.damaged || p.gone || (p.sealed && p.view!=nil) {continue}
-        if !p.sealed && p.size>0 && e.size<=p.size {continue}
-        // A tail that is no whole commit, as a writer that ended leaves it, is
-        // read again only when its file changed: a commit always makes it longer.
-        seen:=[2]i64{e.size,e.modification_time._nsec}
-        if !p.sealed && p.size>0 && seen==p.seen {continue}
-        pack_load_locked(s,index) or_return
-        state.packs[index].seen=seen
+        if !pack_unread(&state.packs[index]) {continue}
+        pack_seen_locked(s,index,e.size,e.modification_time._nsec) or_return
     }
+    // A file made in the tick the folder had leaves its time as it was: trusted only once settled.
+    state.packs_listed=changed if before-changed>=i64(PACKS_SETTLED) else 0
     // A pack a sweep removed is no longer read, though this value may hold it mapped.
     w:=&state.writer
     for &p,i in state.packs {
         if i<len(listed) && !listed[i] && !p.indexed && !(w.open && i==w.pack) {p.gone=true}
     }
+    return .None
+}
+
+// How long the packs folder keeps its time before a listing of it is trusted
+// while it keeps it: longer than the tick of the time of any file system.
+@(private) PACKS_SETTLED :: 2*time.Second
+
+// Reads the packs this value would read from their files alone; false when
+// one is gone. A pack its commits name is added meanwhile (pack_add_locked).
+@(private)
+packs_stat_locked :: proc(s:^Store) -> (whole:bool,error:Error) {
+    state:=s.state
+    for i:=0;i<len(state.packs);i+=1 {
+        if !pack_unread(&state.packs[i]) {continue}
+        buffer:[PATH_BYTES]u8
+        info,missing:=os.stat(pack_file_path(s,&state.packs[i],&buffer) or_return,state.allocator)
+        if missing!=nil {return false,.None}
+        size,at:=info.size,info.modification_time._nsec
+        os.file_info_delete(info,state.allocator)
+        pack_seen_locked(s,i,size,at) or_return
+    }
+    return true,.None
+}
+
+// Whether a pack is one packs_read_locked reads when its file is seen.
+@(private)
+pack_unread :: proc(p:^Pack) -> bool {
+    return !(p.indexed || p.own || p.damaged || p.gone || (p.sealed && p.view!=nil))
+}
+
+// Loads a pack whose file has size and time, unless it holds nothing new.
+@(private)
+pack_seen_locked :: proc(s:^Store,index:int,size,changed:i64) -> Error {
+    p:=&s.state.packs[index]
+    if !p.sealed && p.size>0 && size<=p.size {return .None}
+    // A tail that is no whole commit, as a writer that ended leaves it, is
+    // read again only when its file changed: a commit always makes it longer.
+    seen:=[2]i64{size,changed}
+    if !p.sealed && p.size>0 && seen==p.seen {return .None}
+    pack_load_locked(s,index) or_return
+    s.state.packs[index].seen=seen
     return .None
 }
 

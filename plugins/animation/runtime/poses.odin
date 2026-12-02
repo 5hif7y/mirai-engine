@@ -20,6 +20,8 @@ Rig_Poses :: struct {
     rigs:[dynamic]Rig_Pose,      // by entity
     bones:[dynamic]mm.Transform, // of every rig, rig after rig
     sockets:[dynamic]mm.Transform,
+    draw_bones,draw_previous:[dynamic]mm.Transform, // scratch for presentation FK
+    draw_rigs:core.Entity_Map(bool), // rigs that must draw the same pose as their attachments
 }
 
 Rig_Pose :: struct {
@@ -35,8 +37,11 @@ Rig_Pose :: struct {
 
 rig_poses_free :: proc(poses:^Rig_Poses) {
     if poses==nil {return}
+    if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
     for &rig in poses.rigs {skeleton_topology_release(rig.topology)}
     delete(poses.rigs);delete(poses.bones);delete(poses.sockets)
+    delete(poses.draw_bones);delete(poses.draw_previous)
+    core.entity_map_destroy(&poses.draw_rigs)
     poses^={}
 }
 

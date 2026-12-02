@@ -30,7 +30,7 @@ animation_camera_bones :: proc(drivers:^core.Table(Camera_Bone_Driver,.Read),pos
             core.report(problems,e,"animation.camera_bone","this Camera_Bone_Driver names a bone its rig does not have below its root, or a weight out of 0 to 1; name a bone of the skeleton of the rig")
             continue
         }
-        moved:=mm.transform_compose(driver.offset,mm.transform_interpolate(mm.TRANSFORM_IDENTITY,delta,driver.weight))
+        moved:=camera_bone_transform(driver,delta)
         if current,exists:=core.get(transforms,e);exists && core.to_math(current)==moved {continue}
         output:=core.free(transforms,e)
         if output==nil {
@@ -48,13 +48,24 @@ camera_bone_delta :: proc(poses:core.Ref(Rig_Poses),rig:core.Entity,bone:Bone_Re
     pose:=&poses.rigs[rig_pose_find(poses.ptr,rig)]
     if pose.tick==0 || int(handle.index)>=int(pose.count) {return mm.TRANSFORM_IDENTITY,false}
     bones:=poses.bones[pose.first:][:pose.count]
-    topology:=pose.topology
-    now,now_ok:=mm.transform_relative(bones[handle.index],bones[0])
+    return camera_bone_delta_of(bones,int(handle.index),pose.topology)
+}
+
+@(private)
+camera_bone_delta_of :: proc(bones:[]mm.Transform,bone:int,topology:^Skeleton_Topology) -> (mm.Transform,bool) {
+    if bone<=0 || bone>=len(bones) {return mm.TRANSFORM_IDENTITY,false}
+    now,now_ok:=mm.transform_relative(bones[bone],bones[0])
     rest:=mm.TRANSFORM_IDENTITY
-    for index:=int(handle.index);index>0;index=int(topology.parents[index]) {
+    for index:=bone;index>0;index=int(topology.parents[index]) {
         if int(topology.parents[index])>=index {return mm.TRANSFORM_IDENTITY,false}
         rest=mm.transform_compose(topology.rest[index],rest)
     }
     delta,delta_ok:=mm.transform_relative(now,rest)
     return delta,now_ok && delta_ok
+}
+
+@(private)
+camera_bone_transform :: proc(driver:Camera_Bone_Driver,delta:mm.Transform) -> mm.Transform {
+    return mm.transform_compose(driver.offset,
+        mm.transform_interpolate(mm.TRANSFORM_IDENTITY,delta,driver.weight))
 }

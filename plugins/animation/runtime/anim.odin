@@ -320,6 +320,7 @@ Playback :: struct {
     previewed:bool,                // its last tick did not play: what it played was the editor's preview
     bones_peak:int,                // bindings of the largest state bound: the room of each scratch of work.jobs
     frame,binding_revision:u64,
+    restore:u64, // local to this copy; presentation caches cannot reuse tick stamps after a restore
     stats:Stats,
     work:Playback_Work,
     searches:[dynamic]Match_Searched, // by state: its last search of matching, for inspection only
@@ -1527,7 +1528,8 @@ playback_copy :: proc(dst,src:^Playback) -> bool {
     at:=len(dst.states)
     if resize(&dst.states,len(src.states))!=nil {return false}
     for &state in dst.states[at:] {state={}}
-    copied:=value_copy_except(dst,src,type_info_of(Playback),offset_of(Playback,states),offset_of(Playback,work),offset_of(Playback,searches))
+    copied:=value_copy_except(dst,src,type_info_of(Playback),offset_of(Playback,states),offset_of(Playback,work),offset_of(Playback,searches),offset_of(Playback,restore))
+    dst.restore+=1
     for &state,i in dst.states {copied=playing_copy(&state,&src.states[i]) && copied}
     clear(&dst.searches)
     return copied
@@ -1537,9 +1539,11 @@ playback_copy :: proc(dst,src:^Playback) -> bool {
 // them out in the Rig_Poses of its world.
 playback_swap :: proc(a,b:^Playback) {
     if a==b {return}
+    a_restore,b_restore:=a.restore,b.restore
     previous:=a^
     a^=b^
     b^=previous
+    a.restore,b.restore=a_restore+1,b_restore+1
     rig_poses_unpoint(a);rig_poses_unpoint(b)
 }
 
@@ -1842,6 +1846,7 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
     pose_write(playback,state,f.transforms,f.parents,f.places)
     if pose.posed {rig_sockets_place(f.poses,state)}
     if !state.pose_ready || !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}
+    if !state.pose_ready {copy(playing_pose(state,.Previous),playing_pose(state,.Local))}
     state.pose_ready=true
     state.skipped,state.waited=0,0
     pose.bound,pose.tick=state.bound,playback.frame

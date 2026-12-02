@@ -24,6 +24,7 @@ Skin_World :: struct {
     using world:Test_World,
     meshes:core.Table(erender.Mesh_Renderer),
     skins:core.Table(Pose_Source),
+    synced:core.Table(Synced_Rig),
     transforms:core.Table(core.Transform),
     parents:core.Table(core.Parent),
     worlds:core.Table(core.World_Transform),
@@ -123,7 +124,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
     }
     tick :: proc(app:^host.App,cache:^Skin_Runtime,state:^Skin_Instances,w:^Skin_World,problems:^core.Problems,posed:^erender.Posed_Meshes,time:core.Time={},frame:=core.FRAME_TIME_DEFAULT) {
         clear(&app.extras.instances)
-        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,time,frame,core.Ref(Playback){ptr=&w.playback},{},problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{},nil)
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,time,frame,core.Ref(Playback){ptr=&w.playback},{},problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{},nil,{}, {},nil,nil,nil,nil)
         skin_shown(app,posed,core.read(&w.meshes),core.read(&w.worlds),core.read(&w.offsets),core.read(&w.parents),frame)
     }
     tick(&app,&cache,&state,&w,&problems,&posed)
@@ -180,8 +181,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
     testing.expect_value(t,state.instances.values[0].palette[0],gpu.Mat4{})
     testing.expect(t,state.instances.values[1].palette[0]!=gpu.Mat4{})
     testing.expect_value(t,problems.count,0)
-    // Shown again in a tick whose pose changed, it is drawn with that pose even at alpha 0: the one
-    // before is of a tick it was w.hidden in, as the rest pose of a weapon whose action starts as it shows.
+    // A newly visible mesh still samples the same pose as its attachment and the other parts.
     core.add(&w.hidden,draws[0],{});test_world_settle(&w)
     tick(&app,&cache,&state,&w,&problems,&posed,{playing=true},{alpha=0.5})
     testing.expect(t,core.entity_map_get(&state.instances,draws[0])==nil)
@@ -196,7 +196,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
         result:[3]gpu.Gpu_Posed_Vertex
         testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(renderer.scene.poses[instance.pose_handle-1].posed_word)*4,result[:]))
-        for vertex,j in vertices {testing.expectf(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,2.5,0}))<1e-5,"alpha %v: %v",alpha,result[j].position)}
+        for vertex,j in vertices {testing.expectf(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,1.5+alpha,0}))<1e-5,"alpha %v: %v",alpha,result[j].position)}
     }
     testing.expect_value(t,problems.count,0)
     core.remove(&w.meshes,draws[0]);test_world_settle(&w)
@@ -230,10 +230,18 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
         base.text_set(node.name[:],name);base.text_set(node.path[:],bone_path);node.target=base.name_hash(bone_path)
     }
     joints:=[1]asset.Rig_Joint{{node=1,inverse_bind=1}}
+    joints[0].inverse_bind[3,0]=1e-7
+    joints[0].inverse_bind[3,3]=.99999994
     id:=base.Asset_Id{0x519,0x97}
     skeleton_id:=base.Asset_Id{0x51a,0x96}
     if !testing.expect_value(t,asset.skeleton_save(skeleton_path,&types,{id=skeleton_id,bones=nodes[:]}),asset.Error.None) {return}
-    if !testing.expect_value(t,rig_mesh_save(path,&types,{id=id,skeleton=skeleton_id,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return}
+    target:=asset.Morph_Target{count=1}
+    base.text_set(target.name[:],"Stretch")
+    desc:=asset.Mesh_Desc{id=id,skeleton=skeleton_id,joints=joints[:]}
+    source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},
+        morph_deltas={{vertex=0,position={0,.25,0}}}}
+    if !testing.expect(t,asset.mesh_build(source,{0,1,2},nil,&desc.geometry,context.temp_allocator)) ||
+        !testing.expect_value(t,asset.mesh_save(path,&types,desc),asset.Error.None) {return}
     device:=shared_device.take_or_skip(t,hardware_rt=false)
     if device==nil {return}
     renderer:=new(gpu.Renderer);defer free(renderer)
@@ -267,7 +275,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     if !testing.expect(t,pose!=nil && skeleton_bind(&w.playback,pose,definition,nil,&w.transforms)) {return}
     playing_pose(pose,.Local)[2].position={0.5,2,0}
     copy(playing_pose(pose,.Previous),playing_pose(pose,.Local));pose.pose_ready=true
-    animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,app.assets,app.renderer,&posed,&app.jobs,app.allocator,{},core.FRAME_TIME_DEFAULT,core.Ref(Playback){ptr=&w.playback},{},&problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&w.parts),{},{},nil)
+    animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,app.assets,app.renderer,&posed,&app.jobs,app.allocator,{},core.FRAME_TIME_DEFAULT,core.Ref(Playback){ptr=&w.playback},{},&problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&w.parts),{},{},nil,{}, {},nil,nil,nil,nil)
     skin_shown(&app,&posed,core.read(&w.meshes),core.read(&w.worlds),core.read(&w.offsets),core.read(&w.parents),core.FRAME_TIME_DEFAULT)
     testing.expect_value(t,problems.count,0)
     if !testing.expect_value(t,len(state.instances.values),1) {return}
@@ -285,6 +293,32 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(collapsed[j].position-[3]f32{0.5,2,0})<1e-5,"vertex %d collapsed into the bone: %v",j,collapsed[j].position)
     }
     testing.expect_value(t,slot.part_layers,u32(1<<15))
+    morphs:Morph_Playback;defer morph_playback_free(&morphs)
+    resize(&morphs.rows,int(core.entity_index(draw))+1)
+    morphs.rows[core.entity_index(draw)]=1
+    morphs.frame=1
+    append(&morphs.states,Morph_Playing{entity=draw,mesh=id,revision=cache.rigs[0].revision,changed=1})
+    append(&morphs.states[0].current,f32(.5))
+    append(&morphs.states[0].previous,f32(0))
+    part_joint:=renderer.scene.skin_joints.data[slot.part_joint_first].current
+    for weight in ([3]f32{.5,.5,.25}) {
+        if weight!=morphs.states[0].current[0] {
+            restored:Morph_Playback;defer morph_playback_free(&restored)
+            if !testing.expect(t,morph_playback_copy(&restored,&morphs)) {return}
+            restored.states[0].current[0]=weight
+            if !testing.expect(t,morph_playback_copy(&morphs,&restored)) {return}
+        }
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),
+            core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,
+            app.assets,app.renderer,&posed,&app.jobs,app.allocator,{},core.FRAME_TIME_DEFAULT,
+            core.ref(&w.playback),core.ref(&morphs),&problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,
+            core.read(&w.parts),{},{},nil,{},{},nil,nil,nil,nil)
+        live:=&renderer.scene.poses[instance.pose_handle-1]
+        testing.expect_value(t,live.part_layers,u32(1<<15))
+        testing.expect_value(t,renderer.scene.skin_joints.data[slot.part_joint_first].current,part_joint)
+        testing.expect_value(t,renderer.scene.morph_weights.data[slot.morph_weight_first].x,weight)
+        testing.expect_value(t,len(renderer.scene.skin_joints.dirty),0)
+    }
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
 
@@ -386,7 +420,7 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
             animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
             animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,{},nil)
             animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
-            animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,time,{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},&w.budget,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&w.parts),{},{ptr=view},nil)
+            animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,time,{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},&w.budget,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&w.parts),{},{ptr=view},nil,{}, {},nil,nil,nil,nil)
         }
     }
     play(w,&poses,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,3)
@@ -409,11 +443,10 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
 
-// Skinned parts following one root rig (including a chained follower rig such as a head with eyes)
-// share one budget entry using the rig's largest screen footprint, so tiny parts never lag behind
-// the body when the rig moves.
+// A synced rig poses its own skin while sharing the master's budget. Meshes of both rigs draw
+// together, even when the small parts alone would wait.
 @(test)
-multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
+synced_rig_skin_and_master_parts_share_one_budget_decision :: proc(t:^testing.T) {
     problems:core.Problems
     directory:=base.test_folder(t,"animation-skin-rig-budget")
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -456,7 +489,7 @@ multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
     core.add(&w.parents,head_rig,{entity=root})
     core.add(&w.parents,eyes,{entity=head_rig})
     core.add(&w.skins,body,{rig=root})
-    core.add(&w.skins,head_rig,{rig=root})
+    core.add(&w.synced,head_rig,{master=root,enabled=true})
     core.add(&w.skins,eyes,{rig=head_rig})
     core.add(&w.meshes,body,{mesh=body_id})
     core.add(&w.meshes,eyes,{mesh=eye_id})
@@ -470,9 +503,8 @@ multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
     root_pose:=state_get(&w.playback,root)
     head_pose:=state_get(&w.playback,head_rig)
     if !testing.expect(t,root_pose!=nil && head_pose!=nil && skeleton_bind(&w.playback,root_pose,definition,nil,&w.transforms) && skeleton_bind(&w.playback,head_pose,definition,nil,&w.transforms)) {return}
-    head_pose.leader=root
     for p in ([2]^Playing{root_pose,head_pose}) {
-        playing_pose(p,.Local)[2].position.y=0.5
+        playing_pose(p,.Local)[2].position.y=0.5 if p==root_pose else 1.5
         copy(playing_pose(p,.Previous),playing_pose(p,.Local))
         p.pose_ready=true
     }
@@ -486,12 +518,24 @@ multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
             playing_pose(p,.Local)[2].position.x=f32(tick)*0.1
             p.changed=w.playback.frame
         }
-        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,app.assets,app.renderer,&posed,&app.jobs,app.allocator,{tick=u64(tick),dt=1.0/60,playing=true},{dt=1.0/60,alpha=1},{ptr=&w.playback},{},&problems,{},&budget,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{ptr=&view},nil)
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,app.assets,app.renderer,&posed,&app.jobs,app.allocator,{tick=u64(tick),dt=1.0/60,playing=true},{dt=1.0/60,alpha=1},{ptr=&w.playback},{},&problems,{},&budget,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{ptr=&view},nil,{},{},core.read(&w.synced),nil,nil,nil)
         testing.expect_value(t,len(state.candidates),1)
         body_inst:=core.entity_map_get(&state.instances,body)
         eyes_inst:=core.entity_map_get(&state.instances,eyes)
         if !testing.expect(t,body_inst!=nil && eyes_inst!=nil) {return}
-        testing.expectf(t,body_inst.exact==eyes_inst.exact,"tick %d: body exact %d != eyes exact %d",tick,body_inst.exact,eyes_inst.exact)
+        testing.expect_value(t,body_inst.pose_version,eyes_inst.pose_version)
+        first,count,skinned:=erender.skin_bones_range(renderer,eyes_inst.pose_handle)
+        body_first,body_count,body_skinned:=erender.skin_bones_range(renderer,body_inst.pose_handle)
+        if !testing.expect(t,skinned && body_skinned && count==1 && body_count==1 && first!=body_first) {return}
+        testing.expect_value(t,renderer.scene.skin_joints.data[first].current[1].w,f32(1.5))
+        testing.expect_value(t,renderer.scene.skin_joints.data[body_first].current[1].w,f32(0.5))
+        clear(&renderer.scene.skin_joints.dirty)
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),
+            core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),&cache,&state,
+            app.assets,app.renderer,&posed,&app.jobs,app.allocator,{playing=true},
+            {alpha=1},{ptr=&w.playback},{},&problems,{},&budget,ANIMATION_BUDGET_CONFIG_DEFAULT,
+            {},{},{ptr=&view},nil,{},{},core.read(&w.synced),nil,nil,nil)
+        testing.expect(t,len(state.work)==0 && len(renderer.scene.skin_joints.dirty)==0)
     }
     testing.expect_value(t,budget.throttled,u64(0))
     testing.expect_value(t,problems.count,0)
@@ -555,16 +599,29 @@ a_still_skinned_rig_makes_no_palette_until_its_pose_or_its_place_moves :: proc(t
     frame:=u64(0)
     palettes :: proc(w:^Skin_World,cache:^Skin_Runtime,state:^Skin_Instances,app:^host.App,posed:^erender.Posed_Meshes,problems:^core.Problems,frame:^u64) -> int {
         frame^+=1
-        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,{tick=frame^,dt=1.0/60,playing=true},{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{},nil)
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,{tick=frame^,dt=1.0/60,playing=true},{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{},nil,{}, {},nil,nil,nil,nil)
         return len(state.work)
     }
-    Move :: enum {None,Place,Pose,Shown}
+    Move :: enum {None,Rigid,Place,Pose,Restore,Swap,Shown}
     for move in Move {
         for _ in 0..<2 {palettes(&w,&cache,&state,&app,&posed,&problems,&frame)}
         if !testing.expect(t,core.entity_map_get(&state.instances,body)!=nil && core.entity_map_get(&state.instances,body).copied,"the posed mesh is drawn") {return}
+        clear(&renderer.scene.skin_joints.dirty)
         testing.expectf(t,palettes(&w,&cache,&state,&app,&posed,&problems,&frame)==0,"before %v: a still rig makes no palette",move)
+        testing.expect_value(t,len(renderer.scene.skin_joints.dirty),0)
+        instance:=core.entity_map_get(&state.instances,body)
+        first,count,ok:=erender.skin_bones_range(renderer,instance.pose_handle)
+        if !testing.expect(t,ok && count==1) {return}
+        prior_y:=renderer.scene.skin_joints.data[first].current[1].w
         switch move {
         case .None:
+        case .Rigid:
+            for e in ([2]core.Entity{rig,body}) {
+                place:=core.edit(&w.worlds,e)
+                place.transform.position={16000,200,50}
+                place.transform.rotation=mm.quat_axis_angle({0,0,1},.4)
+                place.previous=place.transform
+            }
         case .Place:
             place:=core.edit(&w.worlds,body);place.transform.position.x+=1;place.previous=place.transform
         case .Pose:
@@ -572,6 +629,15 @@ a_still_skinned_rig_makes_no_palette_until_its_pose_or_its_place_moves :: proc(t
             copy(playing_pose(pose,.Previous),playing_pose(pose,.Local))
             playing_pose(pose,.Local)[2].position.y+=.25
             pose.changed=w.playback.frame
+        case .Restore,.Swap:
+            restored:Playback;defer playback_free(&restored)
+            if !testing.expect(t,playback_copy(&restored,&w.playback)) {return}
+            playing_pose(&restored.states[0],.Local)[2].position.y+=.25
+            // A corrected simulation can reach the same tick and pose stamp with different bones.
+            if move==.Restore {
+                if !testing.expect(t,playback_copy(&w.playback,&restored)) {return}
+            } else {playback_swap(&w.playback,&restored)}
+            pose=constraint_playing(core.ref(&w.playback),rig)
         case .Shown:
             core.add(&w.hidden,body,erender.Hidden{});test_world_settle(&w)
             testing.expect_value(t,palettes(&w,&cache,&state,&app,&posed,&problems,&frame),0)
@@ -581,6 +647,14 @@ a_still_skinned_rig_makes_no_palette_until_its_pose_or_its_place_moves :: proc(t
         test_world_settle(&w)
         made:=palettes(&w,&cache,&state,&app,&posed,&problems,&frame)
         testing.expectf(t,made==(0 if move==.None else 1),"%v: a palette in its frame, %d made",move,made)
+        testing.expect_value(t,len(renderer.scene.skin_joints.dirty)>0,move!=.None && move!=.Rigid)
+        if move==.Restore || move==.Swap {
+            joint:=renderer.scene.skin_joints.data[first]
+            testing.expect_value(t,joint.current,joint.previous)
+            testing.expect(t,abs(joint.current[1].w-prior_y-.25)<1e-6)
+            shown,_,_,valid:=animation_shown_pose(core.ref(&w.playback),core.ref(&state),core.read(&w.skins),body)
+            testing.expect(t,valid && len(shown)==pose.pose_count)
+        }
     }
     testing.expect_value(t,problems.count,0)
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))

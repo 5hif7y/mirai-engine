@@ -98,7 +98,8 @@ equal length, at least one bone, finite transforms and unit quaternions. No proc
   `skeleton_sample` writes a dense pose without searching by names.
 - `pose_world` composes the hierarchy with `math.transform_compose` and receives only what the
   composition needs: it validates sizes, earlier parents, root and TRS in the same pass.
-  `skeleton_world` also validates the definition. There is no mode without validations.
+  For a draw pose it interpolates the previous and current locals during that pass, and can take
+  the placement of bone 0 from the draw transform. `skeleton_world` also validates the definition.
 - `skeleton_palette` multiplies each global pose by its inverse bind; the space of the mesh instance
   belongs to the consumer. `skeleton_socket` composes an offset with a bone.
 - `pose_hierarchy_prepare` validates the topology and fills the child and sibling links; the

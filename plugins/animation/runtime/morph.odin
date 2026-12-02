@@ -82,12 +82,27 @@ Morph_Playing :: struct {
 // The curves of a rig that curve_rows were found among.
 Morph_Curves :: struct {asset:base.Asset_Id,generation:u32,count:int,found:bool}
 
-@(storage,free="morph_playback_free")
+@(storage,copy="morph_playback_copy",swap="morph_playback_swap",free="morph_playback_free")
 Morph_Playback :: struct {
     states:[dynamic]Morph_Playing,
     rows:[dynamic]i32, // 1 + the state of each entity index; 0: none
     inputs:[3]u64,     // what the states were found with
-    frame:u64,
+    frame,restore:u64,
+}
+
+morph_playback_copy :: proc(dst,src:^Morph_Playback) -> bool {
+    if dst==src {return true}
+    dst.restore+=1
+    return value_copy_except(dst,src,type_info_of(Morph_Playback),offset_of(Morph_Playback,restore))
+}
+
+morph_playback_swap :: proc(a,b:^Morph_Playback) {
+    if a==b {return}
+    a_restore,b_restore:=a.restore,b.restore
+    previous:=a^
+    a^=b^
+    b^=previous
+    a.restore,b.restore=a_restore+1,b_restore+1
 }
 
 // Reports why the morph weights of an entity are not all its own in this tick.

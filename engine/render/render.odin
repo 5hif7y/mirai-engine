@@ -460,6 +460,7 @@ SPOT_MAX :: 89*mm.RAD_PER_DEG
 // everything again, as changes of every row.
 @(storage,host,free="sync_free")
 Render_Sync :: struct {
+    draw_roots:[dynamic]core.Entity, // presentation placements used by the last sync
     world:core.World_Id, // the one the scene of the renderer holds
     drawn:core.Entity_Map(Drawn), // by entity whose mesh the renderer draws
     mesh_users:map[base.Asset_Id][dynamic]core.Entity, // the entities drawn with each mesh asset
@@ -694,6 +695,8 @@ View_Bodies :: struct {
 @(step="late",loops="game",stage="end")
 camera_view :: proc(
     cameras:^core.Table(Camera,.Read),exposures:^core.Table(Exposure,.Read),worlds:^core.Table(core.World_Transform,.Read),chosen:core.Ref(View_Camera),view:^core.View,app:^host.App,problems:^core.Problems,
+    parents:^core.Table(core.Parent,.Read),draws:core.Ref(Draw_Transforms),frame:core.Frame_Time,
+    locals:^core.Table(core.Transform,.Read),
 ) {
     // .ptr spelled out: a field reached through using in a ternary is loaded before its nil check (see ODIN_WORKAROUNDS).
     best:=chosen.ptr!=nil?chosen.ptr.entity:core.NONE
@@ -707,7 +710,7 @@ camera_view :: proc(
         core.report(problems,best,"render.camera_fov","Camera.fov is %v, outside 0 to %v radians (175°), and is drawn at 60°: give the vertical field of view in radians (degrees times pi/180), or 0 for 60°",c.fov,CAMERA_FOV_MAX)
     }
     posed:=chosen.ptr!=nil && best==chosen.entity && chosen.posed
-    view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut)
+    view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut,parents,draws,frame,locals)
     if chosen.ptr!=nil && best==chosen.entity {view.own,view.fade,view.focus=chosen.own,chosen.fade,chosen.focus}
 }
 
@@ -723,12 +726,12 @@ camera_pose :: proc "contextless" (c:Camera,world:mm.Transform) -> View_Pose {
 // The view through the camera e, of size pixels; the default view when e is
 // no placed camera. cut says that it jumped from the camera it had. With a
 // pose, the view is drawn from it with the exposure and clip plane of e.
-view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:^core.Table(Exposure,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,size:[2]f32,pose:^View_Pose=nil,cut:=false) {
+view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:^core.Table(Exposure,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,size:[2]f32,pose:^View_Pose=nil,cut:=false,parents:^core.Table(core.Parent,.Read)=nil,draws:core.Ref(Draw_Transforms)={},frame:=core.FRAME_TIME_DEFAULT,locals:^core.Table(core.Transform,.Read)=nil) {
     previous:=view.camera
     c,has_camera:=core.get(cameras,e)
     world,placed:=core.get(worlds,e)
     if has_camera && placed {
-        p:=pose!=nil?pose^:camera_pose(c,world.transform)
+        p:=pose!=nil?pose^:camera_pose(c,drawn_entity(world,frame,parents,worlds,e,draws,locals,live=true))
         view.camera=e
         view.position,view.rotation=p.position,p.rotation
         view.fov,view.near,view.far=p.fov,p.near,p.far
@@ -768,12 +771,12 @@ render_sync :: proc(
     suns:^core.Table(Sun,.Read),points:^core.Table(Point_Light,.Read),spots:^core.Table(Spot_Light,.Read),rects:^core.Table(Rect_Light,.Read),emissions:^core.Table(Light_Emission,.Read),skies:^core.Table(Sky,.Read),bounces:^core.Table(Bounce_Light,.Read),view_volumes:^core.Table(View_Volume,.Read),volumes:^core.Table(volume.Volume,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
     highlights:^core.Table(Highlight,.Read),outlines:^core.Table(Outline,.Read),outline_styles:core.Ref(Outline_Styles),
     offsets:^core.Table(Draw_Offset,.Read),layers:^core.Table(Layers,.Read),bodies:core.Ref(View_Bodies),preview:core.Ref(Environment_Preview),
-    locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),posed:^Posed_Meshes,problems:^core.Problems,viewmodels:^core.Table(Viewmodel,.Read),
+    locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),posed:^Posed_Meshes,problems:^core.Problems,viewmodels:^core.Table(Viewmodel,.Read),draws:core.Ref(Draw_Transforms),
 ) {
     a:=app.assets
     r:=app.renderer
     if a==nil || r==nil || app.ui_only {return}
-    t:=Sync_Tables{worlds,meshes,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels}
+    t:=Sync_Tables{worlds,meshes,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels,draws}
     if bodies.ptr!=nil {t.owned=bodies.bodies}
     releases,local_assets:=host.assets_structure_changes(a,sync.assets_structure)
     for change in releases {if change.id=={} {local_assets=false}}
@@ -919,7 +922,7 @@ render_sync :: proc(
         delete(sync.shown)
         sync.shown=nil
     }
-    instances_moved(sync,t,c.worlds,frame)
+    instances_moved(sync,t,c.worlds,frame,hierarchy)
     // The renderer leaves where it is what did not move, and as it is what has the same tint.
     if len(sync.moved)>0 {gpu.scene_move(r,sync.moved[:],sync.moved_transforms[:],sync.moved_anchors[:])}
     if len(sync.tinted)>0 {gpu.scene_tint(r,sync.tinted[:],sync.tinted_colors[:],sync.tinted_emissions[:],sync.tinted_values[:])}
@@ -1021,6 +1024,7 @@ Sync_Tables :: struct {
     posed:^Posed_Meshes,
     owned:[VIEW_SLOTS]core.Entity, // View_Bodies
     viewmodels:^core.Table(Viewmodel,.Read),
+    draws:core.Ref(Draw_Transforms),
 }
 
 // What each table was when the sync last looked, and what it changed since.
@@ -1209,7 +1213,7 @@ mesh_handle :: proc(a:^host.Assets,static:Mesh_Renderer) -> (handle:Mesh_Handle,
 @(private)
 instance_make :: proc(a:^host.Assets,t:Sync_Tables,e:core.Entity,static:Mesh_Renderer,world:core.World_Transform,frame:core.Frame_Time) -> (instance:gpu.Instance_Desc,derives,ok:bool) {
     values,live:=entity_values(t,e)
-    anchor,transform:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,e)
+    anchor,transform:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,e,t.draws)
     instance,ok=mesh_instance(a,static,transform,values,&live,entity_slots(t,e))
     instance.anchor=anchor
     if !ok {return}
@@ -1402,7 +1406,7 @@ drawn_transform :: proc(world:core.World_Transform,frame:core.Frame_Time) -> mm.
 
 @(private)
 offset_of_entity :: proc(offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity) -> (offset:Draw_Offset,pivot:[3]f32,ok:bool) {
-    if core.count(offsets)==0 {return}
+    if offsets==nil || core.count(offsets)==0 {return}
     at:=core.ancestor_with(parents,offsets,e)
     if at==core.NONE {return}
     found,_:=core.get(offsets,at)
@@ -1415,9 +1419,23 @@ offset_of_entity :: proc(offsets:^core.Table(Draw_Offset,$A),parents:^core.Table
 // carries composed from the camera instead (camera_carried): the transform
 // relative to anchor, the place of the world the renderer takes it from
 // (gpu.Instance_Desc.anchor).
-instance_place :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),e:core.Entity) -> (anchor:[3]f32,transform:mm.Mat4) {
-    if eye,carried,ok:=camera_carried(frame,offsets,parents,worlds,locals,cameras,e);ok {return eye,mm.transform_matrix(carried)}
-    return {},instance_matrix(world,frame,offsets,parents,worlds,e)
+instance_place :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> (anchor:[3]f32,transform:mm.Mat4) {
+    eye,shown:=mesh_draw_transform(world,frame,offsets,parents,worlds,locals,cameras,e,draws)
+    return eye,mm.transform_matrix(draw_offset_apply(shown,offsets,parents,worlds,e))
+}
+
+// The placement on which meshes and their deformations agree, before visual offsets.
+// Camera-carried meshes keep their transform relative to their anchor.
+mesh_draw_transform :: proc(
+    world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),
+    parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),
+    locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),
+    e:core.Entity,draws:core.Ref(Draw_Transforms),
+) -> (anchor:[3]f32,shown:mm.Transform) {
+    if eye,carried,ok:=camera_carried(frame,offsets,parents,worlds,locals,cameras,e,draws);ok {
+        return eye,carried
+    }
+    return {},drawn_entity(world,frame,parents,worlds,e,draws,locals)
 }
 
 // Entities between a camera and what it carries, at most.
@@ -1432,8 +1450,8 @@ CARRIED_DEPTH :: 16
 // camera it keeps the step of its own size. World_Transform, the physics and
 // what else reads them do not change. False for one no camera carries, one
 // with a Draw_Offset, or one without the transforms it would be chained from.
-camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),locals:^core.Table(core.Transform,$D),cameras:^core.Table(Camera,$E),e:core.Entity) -> (eye:[3]f32,carried:mm.Transform,ok:bool) {
-    if cameras==nil || locals==nil || core.count(cameras)==0 {return}
+camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),locals:^core.Table(core.Transform,$D),cameras:^core.Table(Camera,$E),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> (eye:[3]f32,carried:mm.Transform,ok:bool) {
+    if cameras==nil || locals==nil || parents==nil || core.count(cameras)==0 {return}
     chain:[CARRIED_DEPTH]core.Entity
     n:=0
     at:=e
@@ -1450,7 +1468,17 @@ camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A)
     if !placed {return}
     // view_of_camera renders from camera.transform (already interpolated by Camera_Follow in late);
     // calling drawn_transform here double-interpolated camera-carried viewmodels at >60 FPS.
-    shown:=camera.transform
+    shown:=drawn_entity(camera,frame,parents,worlds,at,draws,core.read(locals),live=true)
+    if draws.ptr!=nil && len(draws.roots.values)>0 {
+        for member in chain[:n] {
+            if core.entity_map_get(&draws.roots,member)==nil {continue}
+            world,found:=core.get(worlds,e)
+            if !found {return}
+            carried=drawn_entity(world,frame,parents,worlds,e,draws,core.read(locals),
+                origin=shown.position)
+            return shown.position,carried,true
+        }
+    }
     carried=shown
     carried.position={}
     for i:=n-1;i>=0;i-=1 {
@@ -1460,14 +1488,22 @@ camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A)
     return shown.position,carried,true
 }
 
-instance_matrix :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity) -> mm.Mat4 {
-    shown:=drawn_transform(world,frame)
+instance_matrix :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> mm.Mat4 {
+    return mm.transform_matrix(draw_offset_apply(drawn_entity(world,frame,parents,worlds,e,draws),
+        offsets,parents,worlds,e))
+}
+
+@(private)
+draw_offset_apply :: proc(shown:mm.Transform,offsets:^core.Table(Draw_Offset,$A),
+    parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,
+) -> mm.Transform {
+    shown:=shown
     if offset,pivot,ok:=offset_of_entity(offsets,parents,worlds,e);ok {
         rotation:=offset.rotation!=0?offset.rotation:1
         shown.position=pivot+offset.offset+mm.quat_rotate(rotation,shown.position-pivot)
         shown.rotation=rotation*shown.rotation
     }
-    return mm.transform_matrix(shown)
+    return shown
 }
 
 // Whether a mesh shows a material: in a slot, or as a layer of the material
@@ -1689,12 +1725,12 @@ batches_retain :: proc(a:^host.Assets,r:^gpu.Renderer) {
 // are, and those between two places, which move with the time of the frame:
 // gpu.scene_move leaves where it is what did not move.
 @(private)
-instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:core.Frame_Time) {
+instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:core.Frame_Time,hierarchy:core.Ref(core.Hierarchy)={}) {
     c:=c
     c.row=0
     clear(&sync.moved);clear(&sync.moved_transforms);clear(&sync.moved_anchors)
     place :: proc(sync:^Render_Sync,t:Sync_Tables,world:core.World_Transform,at:int,frame:core.Frame_Time) {
-        anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,sync.drawn.entities[at])
+        anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,sync.drawn.entities[at],t.draws)
         push(sync,&sync.moved,u32(at));push(sync,&sync.moved_transforms,m);push(sync,&sync.moved_anchors,anchor)
     }
     for row in core.each_changed(t.worlds,&c) {
@@ -1707,6 +1743,22 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
         if lerp && !drawn.lerp {push(sync,&sync.lerping,e)}
         drawn.lerp=lerp
         place(sync,t,world,at,frame)
+    }
+    first:=len(sync.under)
+    for e in sync.draw_roots {
+        if t.draws.ptr==nil || core.entity_map_get(&t.draws.roots,e)==nil {subtree_gather(sync,hierarchy,e)}
+    }
+    clear(&sync.draw_roots)
+    if t.draws.ptr!=nil {
+        for e in t.draws.roots.entities {
+            subtree_gather(sync,hierarchy,e)
+            push(sync,&sync.draw_roots,e)
+        }
+    }
+    for e in sync.under[first:] {
+        if at:=instance_of(sync,e);at>=0 {
+            if world,found:=core.get(t.worlds,e);found {place(sync,t,world,at,frame)}
+        }
     }
     #reverse for e,i in sync.lerping {
         at:=instance_of(sync,e)

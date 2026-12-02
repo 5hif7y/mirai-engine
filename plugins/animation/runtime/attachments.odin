@@ -10,6 +10,12 @@ import mm "mirai:std/math"
 // The longest a socket switch (attach) takes, seconds.
 ATTACH_BLEND_MAX :: 0.2
 
+Attachment_Sample :: struct {
+    offset:mm.Transform,
+    bone:i32,
+    valid:bool,
+}
+
 Attachment_Binding :: struct {
     entity:core.Entity,
     skeleton:base.Asset_Id,
@@ -27,6 +33,7 @@ Attachment_Binding :: struct {
     follow_index:int,            // follow_bone in the pose of the rig; -1: none
     follow:mm.Transform,         // where it holds through the span, in the axes of follow_bone
     following:bool,
+    draw_previous,draw_current:Attachment_Sample,
 }
 
 // A socket a game asked a Bone_Attachment to be at instead of its own (attach); serial grows with
@@ -178,6 +185,9 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
             // A switch starts where it was; bound again for another reason, it goes on.
             was:=rig.attachments[current]
             binding.placed,binding.placed_ok=was.placed,was.placed_ok
+            if binding.skeleton==was.skeleton && binding.revision==was.revision {
+                binding.draw_current=was.draw_current
+            }
             if binding.follow_span==was.follow_span && binding.follow_bone==was.follow_bone {
                 binding.follow,binding.following=was.follow,was.following
             }

@@ -231,11 +231,13 @@ that follow or hang from others) -> hit zones, cues, cinematics.
   from the tick it is added (a ragdoll adds it before `animation_sample`). `Animation_Events`
   filters markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
 - **Editor & GPU skinning:** `animation_evaluate` runs `anim`+`core` fixed steps (see
-  `pose_bake_test.odin`). `animation_skin` interpolates last two poses (no interpolation when newly
-  shown after `Hidden`), shares base mesh while `palette_at_bind` (allocates deformed copy + BLAS
-  only once posed or morphed; large uploads stream [over several frames][geom-frames]), applies
-  `Skin_Part` collapse and the `@field/Material_Live` values of the clips. GPU contract:
-  [GPU skinning](../../mirai-rendering/references/scene.md#gpu-skinning).
+  `pose_bake_test.odin`). `animation_skin` interpolates the last two finished poses, shares the base
+  mesh while `palette_at_bind` (allocates deformed copy + BLAS only once posed or morphed; large
+  uploads stream [over several frames][geom-frames]), applies `Skin_Part` collapse and the
+  `@field/Material_Live` values of the clips. GPU contract: [GPU
+  skinning](../../mirai-rendering/references/scene.md#gpu-skinning). Bone attachments and camera
+  drivers use the same interpolated pose in the frame. The first pose initializes both endpoints.
+  Their fixed-step transforms remain available to gameplay.
 
 ## Retarget
 

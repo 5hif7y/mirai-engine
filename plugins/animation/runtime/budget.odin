@@ -156,10 +156,12 @@ budget_inconsistent :: proc(problems:^core.Problems) {
 Pose_Palette_Work :: struct {
     parents:[]i32,
     previous,current:[]mm.Transform,
-    local,world:[]mm.Transform,
+    world:[]mm.Transform,
     joints:[]asset.Rig_Joint,
     palette:[]mm.Mat4,
-    basis:mm.Transform,
+    basis,anchor:mm.Transform,
+    part:i32,
+    collapsed:mm.Vec3,
     inverse:mm.Mat4,
     alpha:f32,
     bone_offset:u32, // 1: index 0 is the entity of the pose, at basis, its own place there unread
@@ -172,8 +174,8 @@ palette_workspace_free :: proc(workspace:^Palette_Workspace) {
     delete(workspace.ranges,workspace.allocator);delete(workspace.keys,workspace.allocator);delete(workspace.scratch,workspace.allocator);workspace^={}
 }
 palette_workspace_prepare :: proc(workspace:^Palette_Workspace,count:int,allocator:=context.allocator) -> bool {
-    if workspace==nil || count<0 || count>int(max(u32))/7 {return false}
-    count:=count*7
+    if workspace==nil || count<0 || count>int(max(u32))/6 {return false}
+    count:=count*6
     if len(workspace.ranges)>=count && len(workspace.keys)>=count && len(workspace.scratch)>=count {return true}
     ranges,e1:=make([]Palette_Range,count,allocator);keys,e2:=make([]base.Sort_Key64,count,allocator);scratch,e3:=make([]base.Sort_Key64,count,allocator)
     if e1!=nil || e2!=nil || e3!=nil {delete(ranges,allocator);delete(keys,allocator);delete(scratch,allocator);return false}
@@ -197,13 +199,13 @@ palette_work_validate :: proc(works:[]Pose_Palette_Work,workspace:^Palette_Works
     for &work in works {work.ok=false}
     if workspace==nil {return 0,false}
     previous_count:=workspace.checked_count;workspace.checked_count=-1
-    if len(works)>len(workspace.ranges)/7 || len(workspace.keys)<len(workspace.ranges) || len(workspace.scratch)<len(workspace.ranges) {return 0,false}
+    if len(works)>len(workspace.ranges)/6 || len(workspace.keys)<len(workspace.ranges) || len(workspace.scratch)<len(workspace.ranges) {return 0,false}
     count:=0;changed:=false
     for &work in works {
         if !work.enabled {continue}
-        if len(work.current)==0 || len(work.parents)!=len(work.current) || len(work.previous)!=len(work.current) || len(work.local)!=len(work.current) || len(work.world)!=len(work.current) || len(work.palette)!=len(work.joints) || !finite(work.alpha) || work.alpha<0 || work.alpha>1 {return 0,false}
+        if len(work.current)==0 || len(work.parents)!=len(work.current) || len(work.previous)!=len(work.current) || len(work.world)!=len(work.current) || len(work.palette)!=len(work.joints) || !finite(work.alpha) || work.alpha<0 || work.alpha>1 {return 0,false}
         for joint in work.joints {if u64(joint.node)+u64(work.bone_offset)>=u64(len(work.world)) {return 0,false}}
-        if !palette_range_add(workspace,&count,&changed,work.parents,false) || !palette_range_add(workspace,&count,&changed,work.previous,false) || !palette_range_add(workspace,&count,&changed,work.current,false) || !palette_range_add(workspace,&count,&changed,work.joints,false) || !palette_range_add(workspace,&count,&changed,work.local,true) || !palette_range_add(workspace,&count,&changed,work.world,true) || !palette_range_add(workspace,&count,&changed,work.palette,true) {return 0,false}
+        if !palette_range_add(workspace,&count,&changed,work.parents,false) || !palette_range_add(workspace,&count,&changed,work.previous,false) || !palette_range_add(workspace,&count,&changed,work.current,false) || !palette_range_add(workspace,&count,&changed,work.joints,false) || !palette_range_add(workspace,&count,&changed,work.world,true) || !palette_range_add(workspace,&count,&changed,work.palette,true) {return 0,false}
         active+=1
     }
     if active==0 {workspace.checked_count=previous_count;return 0,true}
@@ -224,15 +226,19 @@ palette_work_validate :: proc(works:[]Pose_Palette_Work,workspace:^Palette_Works
 @(private)
 palette_work_evaluate :: proc(work:^Pose_Palette_Work) {
     if !work.enabled {work.ok=true;return}
-    if work.alpha>=1 {copy(work.local,work.current)} else if work.alpha<=0 {copy(work.local,work.previous)} else {
-        for value,i in work.current {previous:=work.previous[i];work.local[i]=value if value==previous else mm.transform_interpolate(previous,value,work.alpha)}
-    }
-    if work.bone_offset>0 {work.local[0]=mm.TRANSFORM_IDENTITY}
-    if !lib.pose_world(work.parents,work.local,work.world,work.basis) {return}
+    if !lib.pose_world(work.parents,work.current,work.world,work.basis,
+        work.previous,work.alpha,work.bone_offset>0) {return}
     for joint,i in work.joints {
-        value:=work.inverse*mm.transform_matrix(work.world[u64(joint.node)+u64(work.bone_offset)])*joint.inverse_bind
+        value:=lib.skin_matrix(work.inverse*mm.transform_matrix(work.world[u64(joint.node)+u64(work.bone_offset)]),joint.inverse_bind)
         for row in 0..<4 {for column in 0..<4 {if !finite(value[row,column]) {return}}}
         work.palette[i]=value
+    }
+    if work.part>0 && int(work.part)<=len(work.world) {
+        p:=work.world[work.part-1].position
+        work.collapsed=(work.inverse*mm.Vec4{p.x,p.y,p.z,1}).xyz
+    }
+    if work.anchor.rotation!=0 && work.anchor!=mm.TRANSFORM_IDENTITY {
+        for &bone in work.world {bone=mm.transform_compose(work.anchor,bone)}
     }
     work.ok=true
 }

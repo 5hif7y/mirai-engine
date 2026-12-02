@@ -295,14 +295,14 @@ attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modif
                 if attachment.rest_blend>0 {attachment.from,attachment.from_world,attachment.blend,attachment.blended=attachment.placed,true,attachment.rest_blend,0}
             }
         }
-        transform:mm.Transform;ok:bool
+        sample:=Attachment_Sample{bone=i32(attachment.index),offset=attachment.offset}
         if attachment.following {
-            transform,ok=mm.transform_compose(world[attachment.follow_index],attachment.follow),true
-        } else {
-            offset:=attachment.offset
-            if attachment.index>=0 && attachment.index<len(world) {offset=attachment_offset(&attachment,world[attachment.index],dt)}
-            transform,ok=lib.skeleton_socket(world,attachment.index,offset)
+            sample.bone,sample.offset=i32(attachment.follow_index),attachment.follow
+        } else if attachment.index>=0 && attachment.index<len(world) {
+            sample.offset=attachment_offset(&attachment,world[attachment.index],dt)
         }
+        transform,ok:=lib.skeleton_socket(world,int(sample.bone),sample.offset)
+        attachment.draw_previous,attachment.draw_current=attachment.draw_current,{}
         if !ok {
             core.report(problems,entity,"animation.socket_bone","this Bone_Attachment names a bone that the skeleton of its rig does not have; name a bone or socket of that skeleton")
             continue
@@ -324,7 +324,12 @@ attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modif
             }
         }
         current,exists:=core.get(transforms,entity)
-        if exists && core.to_math(current)==transform {continue}
+        if exists && core.owner(transforms,entity)==0 {
+            sample.valid=true
+            attachment.draw_current=sample
+            if !attachment.draw_previous.valid {attachment.draw_previous=sample}
+            if core.to_math(current)==transform {continue}
+        }
         output:=core.free(transforms,entity)
         if output==nil {
             core.report(problems,entity,"animation.socket_owner","this Bone_Attachment cannot move its entity: it has no Transform, or another component owns it (a body of the physics, another animation); attach an entity that only the attachment moves")

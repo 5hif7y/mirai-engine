@@ -968,6 +968,10 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
     core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY)
     core.add(&w.meshes,rig,{mesh=mesh_id})
     core.add(&w.transforms,held,core.TRANSFORM_IDENTITY)
+    for e in ([2]core.Entity{rig,held}) {
+        core.add(&w.worlds,e,{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
+    }
+    draws:erender.Draw_Transforms;defer erender.draw_transforms_free(&draws)
     attachment:=BONE_ATTACHMENT_DEFAULT
     attachment.rig,attachment.blend=rig,.2
     base.text_set(attachment.socket[:],"belt")
@@ -987,7 +991,7 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
         {socket="belt",at=BELT,what="and it is there after its blend"},
     }
     span:=base.name_hash("LockScabbardOnHip")
-    for s in steps {
+    for s,i in steps {
         if config,_:=core.get(&w.attachments,held);base.text_get(config.socket[:])!=s.socket {
             base.text_set(core.edit(&w.attachments,held).socket[:],s.socket);rig_test_settle(&w)
         }
@@ -1006,6 +1010,16 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
         animation_finish(&w.playback,rig_test_inputs(&w,time))
         placed,_:=core.get(&w.transforms,held)
         testing.expectf(t,linalg.length(placed.position-s.at)<1e-4,"%s: at %v, not %v",s.what,placed.position,s.at)
+        from:=steps[max(i-1,0)].at
+        for alpha in ([3]f32{0,.5,1}) {
+            animation_draw_poses(&w.poses,core.ref(&w.playback),core.ref(&w.modifiers),
+                core.read(&w.drivers),core.read(&w.attachments),core.read(&w.transforms),
+                core.read(&w.parents),core.read(&w.worlds),&draws,{alpha=alpha},&w.problems,time,nil,nil)
+            shown:=core.entity_map_get(&draws.roots,held)
+            expected:=linalg.lerp(from,s.at,alpha)
+            testing.expectf(t,shown!=nil && linalg.length(shown.transform.position-expected)<1e-4,
+                "%s at alpha %v: expected %v",s.what,alpha,expected)
+        }
         testing.expectf(t,w.problems.count==0,"%s: %v",s.what,core.problems_list(&w.problems))
     }
 }

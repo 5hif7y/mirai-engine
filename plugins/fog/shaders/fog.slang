@@ -25,7 +25,7 @@ struct Fog_Params {
     float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none); w m of the patches of its second reading (0 none)
     float4 pattern_varied; // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
     float4 pattern_look;   // x strength; yzw none
-    float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w across its local texture
+    float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.

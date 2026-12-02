@@ -175,7 +175,7 @@ Medium :: struct {
 // every `side` metres. The sun crosses the still surface, bent by its index, and lights a point as the
 // texture says where it crossed, at the depth of the point.
 Sun_Pattern :: struct {
-    texture:render.Pass_Texture_Desc, // R16 floats in layers; no name: none
+    texture:render.Pass_Texture_Desc, // R16 floats in layers, square (as the world repeats it); no name: none
     depths:[SUN_PATTERN_LAYERS]f32,   // m under the surface of each layer, deeper each
     side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
     surface:f32, // y of the still surface in the world
@@ -190,6 +190,11 @@ Sun_Pattern :: struct {
 }
 
 SUN_PATTERN_LAYERS :: 5
+
+// Whether a medium's sun pattern can light it: a square texture of some layers over a repeat of the world.
+sun_pattern_usable :: proc "contextless" (p:Sun_Pattern) -> bool {
+    return p.texture.name!="" && p.texture.width>0 && p.texture.width==p.texture.height && p.side>0
+}
 
 // Of a sun pattern, what the light of the fog reads it by from the origin of the render (Gpu_Params).
 @(private)
@@ -212,7 +217,7 @@ pattern_params :: proc "contextless" (p:Sun_Pattern,origin,sun:[3]f32) -> (at,de
     // Tessendorf eq. 56-58), in metres of x and z for each metre under the surface.
     down:=linalg.refract(-sun,[3]f32{0,1,0},1/max(p.ior,1))
     rise:=max(-down.y,0.2)
-    crossing={-down.x/rise,-down.z/rise,texels,f32(p.local.width)}
+    crossing={-down.x/rise,-down.z/rise,texels,f32(max(p.local.layers,1))}
     return
 }
 
@@ -237,7 +242,7 @@ Gpu_Params :: struct {
     pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none), w m of the patches of its second reading (0 none)
     pattern_varied:[4]f32, // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
     pattern_look:[4]f32,   // x strength; yzw none
-    pattern_crossing:[4]f32, // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w across its local texture
+    pattern_crossing:[4]f32, // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
     outlines:volume.Gpu_Outlines, // of the volumes
 }
 #assert(size_of(Gpu_Params)==176+size_of(volume.Gpu_Outlines))
@@ -367,7 +372,9 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         shade={shade.r,shade.g,shade.b,top>1?surface:0},
         start={0,top>1?mm.fresnel_diffuse_transmittance(top):1,0,0},
     }
-    if !medium.dry && medium.pattern.texture.name!="" && medium.pattern.side>0 && state.pattern_volume<0 {
+    // A pattern repeats over a square of the world, read by texels of its width both ways: one that is not
+    // square has no place in it, and lights nothing.
+    if !medium.dry && sun_pattern_usable(medium.pattern) && state.pattern_volume<0 {
         state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
     }
     state.count+=1

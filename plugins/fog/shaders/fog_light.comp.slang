@@ -47,9 +47,10 @@
 // What scales it over a square of the world (fog.Sun_Pattern.local), one layer a depth as it.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2DArray<float> sun_local : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
-// A layer of what scales the pattern where the sun crossed, filtered by the sampler; 1 off its square.
+// A layer of what scales the pattern where the sun crossed, filtered by the sampler; 1 off its square, and for
+// a layer the local texture does not have (a plugin may give it fewer layers than the pattern).
 float fog_local_at(float2 crossed, uint layer) {
-    if (!(fog.pattern_local.z > 0.0)) return 1.0;
+    if (!(fog.pattern_local.z > 0.0) || layer >= uint(fog.pattern_crossing.w)) return 1.0;
     float2 at = (crossed - fog.pattern_local.xy) / fog.pattern_local.z;
     if (any(at < 0.0) || any(at > 1.0)) return 1.0;
     return sun_local.SampleLevel(linear_sampler, float3(at, float(layer)), 0.0);

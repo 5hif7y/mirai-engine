@@ -108,7 +108,9 @@ names the Surface program of a water without its own material (empty or unknown:
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
     at their depth (`fog.Sun_Pattern`, [T] §7.2.2; quality setting `shafts_unpatterned`: even
     shafts, about 0.5 ms of the fog's light spared), read as the floor reads it: at the strength
-    `Water.caustics`, twice in patches over the detail waves (`fog_pattern.slang`, shared).
+    `Water.caustics`, twice in patches over the detail waves (`fog_pattern.slang`, shared). A
+    pattern is square (`fog.sun_pattern_usable`; another lights nothing), and a layer its local
+    texture lacks scales nothing.
   - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed, none of a
     sun at or under the horizon. It lets in the hemispherical mean of 1 - R of the sky the probes
     give. The shafts take 1 - R through

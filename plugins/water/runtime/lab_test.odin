@@ -1,4 +1,4 @@
-package game
+package water
 
 import "core:testing"
 import phys "plugins:physics/runtime"

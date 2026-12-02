@@ -1,18 +1,26 @@
-package game
+package water
 
 import "mirai:core"
 import "mirai:engine/gui"
 import render "mirai:engine/render"
 import inp "mirai:engine/input"
 import phys "plugins:physics/runtime"
-import water "plugins:water/runtime"
 
-// The water lab of the raft scenes: L shows assets/raft_oceanography/water_lab.ui over the game, a screen on an entity
-// named WATER_LAB whose UI_Screen.entity is the sea. Its controls show the Fluid_Waves and Water of the sea
-// and the Water_Settings of the world, and change every method of the water to compare them while playing:
-// the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws past their data, the
-// ripples and their operator, the storm (the share of the wind's sea, choppiness), the light (each switch of Water_Settings,
-// the Atlas term) and the Fresnel of glass (Graphics_Settings). A control is named as the field it writes.
+// The oceanography lab: L shows plugins/water/water_lab.ui over the game, a screen on an entity named WATER_LAB
+// whose UI_Screen.entity is the sea it shows (the recipe Water lab is that entity). Its controls show the
+// Fluid_Waves and Water of the sea and the Water_Settings of the world, and change every method of the water to
+// compare them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws
+// past their data, the ripples and their operator, the storm (the share of the wind's sea, choppiness), the
+// light (each switch of Water_Settings, the Atlas term) and the Fresnel of glass (Graphics_Settings). A control
+// is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
+
+// What the lab is shown with.
+@(actions)
+Water_Lab_Action :: enum u8 {Toggle}
+
+water_lab_action_defaults :: proc "contextless" () -> [Water_Lab_Action]inp.Action_Bindings {
+    return {.Toggle=inp.action_default(.Button,inp.binding_key(.L))}
+}
 
 WATER_LAB :: "Water lab"
 WATER_LAB_ATLAS :: [4]f32{1,1,0.5,1} // k1 to k4 of the Atlas term, as the sample scene of its repository
@@ -29,14 +37,14 @@ Water_Lab_State :: struct {
 @(step="fixed",stage="react")
 water_lab :: proc(
     screens:^core.Table(gui.UI_Screen,.Read),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
-    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),settings:^water.Water_Settings,graphics:^render.Graphics_Settings,
-    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,
+    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(Water),settings:^Water_Settings,graphics:^render.Graphics_Settings,
+    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Water_Lab_Action),interface:^gui.Gui,state:^Water_Lab_State,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
     screen,found:=core.get(screens,lab)
     if !found {return}
     events:=ui_events
-    if inp.pressed(actions,.Water_Lab) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
+    if inp.pressed(actions,.Toggle) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
     if gui.back(events,lab) || gui.clicked(events,lab,"close",interface) {render.set_hidden(hidden,lab,true)}
 
     if sea:=core.edit(waves,screen.entity);sea!=nil {

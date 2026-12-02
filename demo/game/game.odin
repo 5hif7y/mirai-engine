@@ -130,7 +130,6 @@ Action :: enum u8 {
     Gallery_Previous,Gallery_Next,Gallery_Overview,Physics_Reset,
     Portal_Blue,Portal_Orange,Grab,Camera_Mode,Aim,
     Hud_Style,Interface_Menu,Inventory,Talk,
-    Water_Lab, // water_lab.odin
 }
 
 // Their bindings. The editor (Project Settings > Input), settings.set and the
@@ -160,7 +159,6 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
         .Interface_Menu=inp.action_default(.Button,key(.M),pad(.Dpad_Down)),
         .Inventory=inp.action_default(.Button,key(.I),pad(.Back)),
         .Talk=inp.action_default(.Button,key(.T),pad(.Right_Stick)),
-        .Water_Lab=inp.action_default(.Button,key(.L)),
     }
 }
 

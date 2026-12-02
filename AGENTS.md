@@ -20,11 +20,15 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   copyable data; no classes, inheritance, virtual objects or per-entity Update.
 - **Preallocated capacities.** Stable frames/ticks do not allocate. Loads, imports, cooking,
   snapshots and reloads may allocate.
-- **One implementation per algorithm.** No per-OS, API, runtime/editor or client/server copies.
+- **One implementation per algorithm.** No per-OS, API, runtime/editor or client/server copies
+  (distinct algorithms for one job, chosen by data, are not copies).
   `rhi` targets Metal/Vulkan; window/input/audio use SDL3; OS splits use build tags with identical
   signatures. One Slang source generates SPIR-V, MSL and bindings (never hand-edit).
 - **No legacy or backward compatibility.** Version formats/APIs and update all consumers in the same
-  task. Deleted items leave no alias, flag or fallback. Decide defaults on merit. Sole exception,
+  task. Deleted items leave no alias, flag or fallback. Decide defaults on merit. This governs what
+  is replaced, not choices: a setting between implementations that each win on something measured
+  (realism, cost, precision, memory, determinism) is a feature, documented with its numbers and
+  what each side buys; only a side that wins on nothing is deleted. Sole exception,
   asset formats: code, APIs and protocols still keep none, but a change of one (a kind's version,
   a serialized component's layout) ships its step vN->vN+1 in `cook/upgrade`, and opening a
   project runs the steps of its older assets in order (`.mesh` v11->v12->v13) and rewrites them

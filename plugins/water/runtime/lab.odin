@@ -10,7 +10,7 @@ import phys "plugins:physics/runtime"
 // whose UI_Screen.entity is the sea it shows (the recipe Water lab is that entity). Its controls show the
 // Fluid_Waves and Water of the sea and the Water_Settings of the world, and change every method of the water to
 // compare them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws
-// past their data, the ripples and their operator, the storm (the share of the wind's sea, choppiness), the
+// past their data, the storm (the share of the wind's sea, choppiness), the
 // light (each switch of Water_Settings, the Atlas term) and the Fresnel of glass (Graphics_Settings). A control
 // is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
 
@@ -63,9 +63,6 @@ water_lab :: proc(
         if v,ok:=gui.changed_value(events,lab,"depth");ok {sea.depth=f32(max(v,0))}
         if on,ok:=gui.changed(events,lab,"extrapolate",interface);ok {sea.extrapolate=on}
         if v,ok:=gui.changed_value(events,lab,"fetch");ok {sea.fetch=f32(max(v,1))}
-        // Ripples: cells of 0 none, from sim.RIPPLE_FINEST on a grid; by the exact operator or the appendix's kernel.
-        if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:min(f32(v),phys.RIPPLE_COARSEST)}
-        if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {
         if state.sea!=screen.entity {
@@ -80,7 +77,7 @@ water_lab :: proc(
         {"sun_flat_fresnel",&settings.sun_flat_fresnel},{"sun_unreflected",&settings.sun_unreflected},
         {"sky_unreflected",&settings.sky_unreflected},{"caustics_one_plane",&settings.caustics_one_plane},
         {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
-        {"light_unrippled",&settings.light_unrippled},{"detail_caustics",&settings.detail_caustics},
+        {"detail_caustics",&settings.detail_caustics},
         {"glass_fresnel_schlick",&graphics.glass_fresnel_schlick},{"glass_outside_fresnel_schlick",&graphics.glass_outside_fresnel_schlick},
     }
     for s in switches {

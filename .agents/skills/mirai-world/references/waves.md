@@ -3,7 +3,7 @@
 Every way the engine moves a water surface, what each computes, where it lives and how it stands
 against its source. **[T]** is Tessendorf, *Simulating Ocean Water*, SIGGRAPH 2004 course notes
 (Gerstner §4.1 eq. 26-30, dispersion §4.2 eq. 31-35, Phillips §4.3 eq. 39-42, FFT §4.4, choppy
-waves and the Jacobian §4.6 eq. 44-49, iWave §5 eq. 50, caustics §7.2.1). **[E]** is an engineering
+waves and the Jacobian §4.6 eq. 44-49, caustics §7.2.1). **[E]** is an engineering
 choice of the engine that no cited source makes. How the external methods compare (the video *I
 Tried Simulating The Entire Ocean* and its repository) is in
 [the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md#11-comparative-audit).
@@ -175,44 +175,6 @@ slope was not the gradient of the height, and the variance counted twice.)
 `Wave` (a sine plus a 0.3 harmonic along a direction), phase `offset + speed * seconds` in cycles.
 Decorative vertex motion of any mesh: no dispersion, no link to fluids.
 
-## Ripples of bodies (iWave)
-
-`Fluid_Waves.ripple_cell` > 0 (at least 0.05 m) on a plane or a box/outline (prism) turns on
-Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
-`plugins/physics/runtime/sim/fluid_ripples.odin`.
-
-- **The grid.** A grid of `RIPPLE_CELLS` (64) heights stays around `ripple_follow` (or around the
-  middle of the fluid). It is stepped with the world, with the damping `ripple_damping` (0.3 by
-  default, as in the paper's code), by `ripple_operator`:
-  - `Exact` (default): g sqrt(-laplacian) tanh(sqrt(-laplacian) D) by FFT on a grid twice as wide,
-    so every wave of the grid keeps the speed of eq. 31-32 (a test holds a quarter period within
-    3 %). D is the depth of a prism or of the spectrum of a plane.
-  - `Appendix`: the 13 x 13 kernel of the paper's code, which misses that speed for long waves (to
-    compare).
-- **Shores.** In a prism the grid is 0 past its loop (fractional over a cell), so waves reflect off
-  its shore. On a river (`Path`) it is 0 past its banks, and the current carries the heights of
-  both steps before each step (semi-Lagrangian); D is the river's depth at the grid's middle.
-- **What makes waves.** A body raises the water it displaces more than a step before over a ring
-  outside its waterline, and obstructs a disc of half its waterline.
-- **Pushed by a game.** `physics.push_ripples(requests, fluid_entity, place, radius, volume)`
-  raises (or sinks) a volume over a disc, still, so its waves spread from the next step: a drop, a
-  splash, a blast. A fluid without ripples, or a disc off the grid, reports a problem.
-- **Felt.** `fluid_spot` adds the ripple heights and slopes to the surface. A body feels the waves
-  of others at its sides, not its own, and a sleeping body wakes when the grid moves under it.
-- **Drawn**, at the time of the frame (between the last two steps). The water sheet adds the
-  heights and tilts its vertex normals (the Gerstner program takes those), the ocean program tilts
-  its normal per pixel, and the light under the water crosses them: their slope at the crossing
-  sets the Fresnel of the sun, and they focus it together with the waves of the caustic pattern.
-  The light lands as the sum of both slopes sends it; the pattern (blurred by the sun and the
-  finer waves) is scaled by that focus over the focus of its waves alone
-  (`Water_Settings.light_unrippled` to compare). The fog's shafts take the same focus from a
-  texture of 128^2 over the grid, one layer a caustic depth (`fog.Sun_Pattern.local`).
-- **State.** The grid is state of the world: snapshots copy it.
-- **Rivers.** A river's `Fluid_Waves` gives it only ripples (its other waves report
-  `physics.fluid_waves`). Its ribbon is made once, so the `Water_Surface` program tilts it per pixel
-  by them (`ripple_map`, `ripple_corner`: the textures `ripples_record` writes each frame); a
-  sheet's vertices take them instead.
-
 ## Demo
 
 - `demo/assets/raft_oceanography/raft_swell.scene` is the JONSWAP sea of the raft with a
@@ -221,8 +183,8 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
   `plugins/water/assets/water_lab.ui`, the recipe `water_lab`): in Play, L (`Water_Lab_Action`)
   shows a menu over the game, an entity `Water lab` whose `UI_Screen.entity` is the sea; one
   placed apart from any sea takes the first. It changes while playing the model, spectrum,
-  spreading, blend, swell, fetch, depth, `extrapolate`, wind, choppiness and the ripples (cell,
-  operator) of the sea, its Atlas term, each switch of `Water_Settings` and the two glass Fresnel
+  spreading, blend, swell, fetch, depth, `extrapolate`, wind and choppiness of the sea, its Atlas
+  term, each switch of `Water_Settings` and the two glass Fresnel
   switches of `Graphics_Settings`. A change of spectrum to or from Phillips sets the amplitude at
   its own scale (Phillips' default A, or 1). Its texts are the keys `water_lab.*` of
   `plugins/water/assets/water_lab.strings`, in English and Spanish. Its Atlas checkbox shows

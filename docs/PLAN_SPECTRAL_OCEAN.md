@@ -420,7 +420,6 @@ Findings:
 | §7.1 K, a < K < c (deep down) | K near the surface: c (1 - s (1 + g) / 2) / 0.8, over c in clear water |
 | §7.2.1 caustics, 1 / area | as written, on planes 1.5 to 24 m down, between them by log2 of the depth; the ocean's own cascade 2 |
 | §7.2.2 sunbeams modulated by the caustics | the shafts take the pattern where the sun crossed, at their depth (`fog.Sun_Pattern`) |
-| §5 iWave, 50-52, appendix §8 | a grid around a body on a plane or in a prism, of eq. 52 exactly by FFT (or the appendix's kernel), felt by the physics, drawn and crossed by the light under the water (`fluid_ripples.odin`) |
 | Video: SSS of Atlas, PBR specular, foam as a colour | the Atlas term, off by default (`Water.atlas`), over the volume scatter; GGX; white fuzz |
 
 - A first audit found `Water.shafts` read by nothing: the shafts scatter b = `scatter_color` x c,
@@ -434,7 +433,7 @@ Findings:
   to the paper's sines and tangents) for the faces of glass seen from inside (`render` setting
   `glass_fresnel_schlick` keeps Schlick from F0, to compare), the view from above (R of eq. 62 times
   the albedo of the split-sum lobe; only the table of the lobe is built with Schlick), and the sun
-  entering the water, `1 - R` at the normal where its way crosses the surface, ripples included
+  entering the water, `1 - R` at the normal where its way crosses the surface
   (`Water_Settings.sun_unreflected` lets it in whole). The audit of 30 Nov found that under a
   spectral ocean the crossing was not refined (the depth and normal were those straight over the
   point, as for a still plane): it now is, for every plane.
@@ -459,52 +458,13 @@ Findings:
   - The sun reaches the program through `Mirai_Surface_Context.sun_direction` and `sun_color`,
     unshadowed.
   - It counts twice the light the volume already scatters, so `Water.atlas` is 0 by default.
-- iWave: the appendix's normalized 13 x 13 kernel (G(0) = 1) and its damped step, with cells of
-  `ripple_cell` metres (the appendix is that with 1 m). Choices no source makes, each found by
-  measuring:
-  - The source is the water a body displaces more than a step before, raised over a ring 4 cells
-    wide outside its waterline, evenly over the cells of the ring in the grid (the grid gains just
-    the volume displaced, as with `fluid_ripple_push`). The waterline is that of a sphere of radius
-    `reach` with the same share of its volume under the surface (the depth f of a cap of share f^2
-    (3 - 2f)). The audit of 30 Nov found the share taken as the depth and the ring divided by its
-    analytic area: both fixed.
-    - Taking the vertical speed instead pumped the swell into the grid (1.5 m peaks).
-    - A ring under the hull fed the body back.
-  - The body obstructs a disc of half that radius. It feels the grid as drawn, so it does not ride
-    its own waves (without the obstruction the grid grew without bound), and it feels the waves of
-    others at its sides.
-  - A body asleep wakes where the grid moves under it.
-  - The grid is 0 past its edge and fades over its last 4 cells.
-- The kernel's limits, measured:
-  - Truncated at 6 cells, it sums to 2.15, not to the 0 of sqrt(-laplacian) of a constant.
-  - Taking that sum out of its middle made the step unstable, so it stays as the appendix has it.
-  - It follows eq. 31 only for waves a few cells long: a standing wave of 8 cells misses its
-    quarter period by more than 3 %.
-- `ripple_operator = Exact` (default) applies |k| tanh(|k| D) by FFT on a grid of 128 holding the
-  64 heights and zeros (a wave wraps into none of them): the same wave keeps eq. 31 within 3 %. With
-  it a one-cell drop stays mostly in place, as deep water keeps short waves slow; the appendix's
-  kernel sped them up. A drop a game pushes (`fluid_ripple_push`) is raised at two steps, so it
-  starts still; raised at one, it carried the speed of that step and grew 20 times.
-- Prisms take ripples too: the grid is 0 past the shore, fractional over a cell
-  (`the_ripples_of_a_pool_stay_inside_its_shore`). So do paths (rivers): 0 past the banks, the
-  heights of both steps carried by the current first (semi-Lagrangian), D the depth at the middle of
-  the grid; a drop drifts 2 m in 2 s at 1 m/s (`the_ripples_of_a_river_go_with_its_current`). No
-  source covers waves on a current: [T] §5 is of still water.
-- The ripples are drawn at the time of the frame, between the grid's last two steps.
-- On a JONSWAP sea of 12 m/s with four boxes, the RMS ripple is about 7 cm, with peaks of 0.4-0.6
-  m beside boxes the swell tosses.
 - The caustic planes are the mean of 1/area over a disc at their depth (`caustics_sharp` keeps a
   point sun), once it passes a texel: the sun's, and under a spectral ocean, in quadrature, twice
   the spread of the cascades finer than the pattern's, w (1 - 1/n) sqrt(S / 2) along each axis, w =
   d / |t_y| the length of the refracted way to the plane, with
   S their mean square slope (`Gpu_Body.waves[c].w`). A slope s turns the refracted light by (1 -
   1/n) s for small slopes; the finer slopes are taken as gaussian, as the field is ([T] §4.3).
-- Ripples and waves focus together: the light pass lands the light of a patch of half a ripple cell
-  by the sum of the pattern's slope and the ripples', and scales the pattern by that focus over the
-  focus of the waves alone. A first version multiplied the pattern by the ripples' own focus, exact
-  only when the scales are apart. The fog's shafts read the same focus over the grid
-  (`water_ripple_caustics.comp`, 128^2 x 5 depths, `fog.Sun_Pattern.local`).
-- **Seen from under the water**, the glass refracted the view out through ripples to screen pixels
+- **Seen from under the water**, the glass refracted the view out through the waves to screen pixels
   of what lies under the surface (the submerged sides of the raft and the boxes, with their
   caustics), a marbled patch under the hull. `scene_refracted` now takes a pixel only where its
   point could lie on the refracted ray: ahead of where the view leaves, and above it when it goes
@@ -514,34 +474,21 @@ Findings:
   100 km) with a distant swell of 10 m/s over 500 km crossing it at a quarter share; sigma goes
   from 0.60 to 0.85 m.
 - **Cost of the switches**, measured (dev build of the editor, `-o:minimal`; RX 580, 1440 x 900,
-  VSync off; 120 frames a run, two runs a switch in alternating order; physics in release, 240
-  steps of 16 boxes bobbing, `bench_ripples`):
+  VSync off; 120 frames a run, two runs a switch in alternating order):
 
   | What | Cost |
   | --- | --- |
-  | Ripples, `Exact` (FFT of 128^2) | 0.48 ms a step for the grid (0.55 ms the step, 0.07 without ripples) |
-  | Ripples, `Appendix` (13 x 13 kernel) | 0.66 ms a step for the grid (0.73 ms the step) |
-  | Ripples in the light under the water and the shafts (`light_unrippled` off) | 0.6 ms of `water light` (their focus by landing, and its texture for the fog) |
   | Finer waves on the caustic planes, ocean (`caustics_sharp` off) | 0.05 ms |
   | Shafts by the caustic pattern (`shafts_unpatterned` off) | 0.5 ms of `fog light` (3.2 against 2.65) |
   | Sun disc on the caustics, ocean | 0; a first version blurred from half a texel: 1.0 ms for one plane under a texel |
   | Sun disc on the caustics, detail waves (Gerstner, lakes) | 0.02 ms |
   | `sun_flat_fresnel`, `sky_unreflected`, `caustics_one_plane` | within the noise (0.05 ms) |
-
-  The exact operator is the cheaper and the one that keeps eq. 31: no tradeoff, so it is the
-  default; `Appendix` stays to compare with the paper.
 - Over a sea, `glass light` (the light of each pixel of the glass layer, render `glass_light.comp`)
   took 26 of 48 ms. Not the light of the back of the water, which it never has (no diffuse
   transmission), but the registers of the code for it: a back lit at run time alone changed
   nothing. The pass compiles without the back (constant `front`) while no glass in sight may
   transmit diffusely (`Translucent.transmits`, of the layers of its material and program): 11 ms,
   the frame 34 ms, the image the same (`mirai render check`: raft views -30 %, main_vitral -32 %).
-- The light under the water crosses the ripples: their slope at the crossing tilts the normal of
-  the sun's Fresnel, and they focus it: the area a patch of half a cell lands on with the slopes of
-  the waves alone over that with the waves and the ripples, by finite differences, capped at 6 (to
-  first order 1 / det(I - (1 - 1/n) w H)), times the pattern (`light_unrippled` to compare). A
-  capture shows their rings on the floor. The Gerstner program takes them by the sheet's vertex
-  normals; the shafts of the fog take their focus from `water_ripple_caustics.comp`.
 - The shafts take the sun down as the floor does: refracted by the still surface (Snell, [T]
   56-60), from that surface (`fog.Medium.surface`; the box of a plane keeps under the troughs, and
   went to its top, short by the reach of the waves), and each colour by its own c
@@ -558,11 +505,6 @@ Findings:
   not at every step of Newton (`Spectrum_Now`): 1.72 to 0.92 ms a query in release, 2.92 to 2.51
   in dev (`bench_spectra`), the same sum.
 - Gerstner's Newton keeps the iterate that misses least, on the CPU and on the GPU.
-- The ripples' slope where it tilts a normal (the ocean's program and the sun's Fresnel under the
-  water) is the derivative of the bilinear surface between the middles of the cells, cells off the
-  grid 0, as the physics feels it (they took differences over one or two cells, and dropped the tilt
-  on the outer half cell). Their focus keeps a difference over a cell: the derivative of a bilinear
-  surface is constant across a cell along its axis, so its landing would focus by cell edges alone.
 - The shafts scatter by the phase of the refracted sun (`media_sun` takes the way the light goes),
   and a medium with an index and no absorption still bends and reflects it. Their shadows stay
   those of the maps of the unbent sun.

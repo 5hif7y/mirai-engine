@@ -14,7 +14,6 @@ Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 | --- | --- |
 | [waves.md](waves.md) | Gerstner and Fourier surfaces, the height query, dispersion, the random field, choppy waves and the Jacobian, cascades, foam, spray and unseen slope |
 | [spectra.md](spectra.md) | Phillips, JONSWAP, Pierson-Moskowitz, TMA, Donelan, two seas, directional spreading and swell, and how a frequency spectrum becomes the modes of a grid |
-| [ripples.md](ripples.md) | iWave: waves made by floating bodies, felt by the physics and drawn |
 | [optics.md](optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics, sun shafts and the Atlas scatter term |
 
 ## Testbed

@@ -106,8 +106,6 @@ names the Surface program of a water without its own material (empty or unknown:
     spread the cascades finer than the pattern's give the light, d (1 - 1/n) sqrt(S / 2) with S
     their mean square slope. 13 taps once the disc passes a texel, under which the reading between
     texels already blurs as much (`caustics_sharp` to compare).
-  - **Ripples.** Where the sun crosses the ripples the bodies make, they tilt the normal of its
-    Fresnel and focus its light ([waves](waves.md#ripples-of-bodies-iwave); `light_unrippled`).
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
     at their depth (`fog.Sun_Pattern`, [T] §7.2.2; `shafts_unpatterned` to compare), read as the
     floor reads it: at the strength `Water.caustics`, twice in patches over the detail waves

@@ -2,6 +2,7 @@ package cloth
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:mem"
 import "core:path/filepath"
 import "core:testing"
 import "mirai:core"
@@ -37,7 +38,7 @@ Cloth_Test_World :: struct {
 }
 
 @(private = "file")
-build_cloth_sheet_mesh :: proc(a: ^host.Assets, cells: int, horizontal: bool) -> (id: base.Asset_Id, ok: bool) {
+build_cloth_sheet_mesh :: proc(a: ^host.Assets, cells: int, horizontal: bool, y_offset: f32 = 0) -> (id: base.Asset_Id, ok: bool) {
 	side := cells + 1
 	positions := make([][3]f32, side * side, context.temp_allocator)
 	normals := make([][3]f32, side * side, context.temp_allocator)
@@ -49,12 +50,12 @@ build_cloth_sheet_mesh :: proc(a: ^host.Assets, cells: int, horizontal: bool) ->
 			u := f32(c) / f32(cells)
 			v := f32(r) / f32(cells)
 			if horizontal {
-				// Horizontal flag in XZ plane at y = 1.0, pinned along x = -0.5.
-				positions[idx] = {u - 0.5, 1.0, v - 0.5}
+				// Horizontal flag in XZ plane at y = 1.0 + y_offset, pinned along x = -0.5.
+				positions[idx] = {u - 0.5, 1.0 + y_offset, v - 0.5}
 				normals[idx] = {0, 1, 0}
 			} else {
-				// Hanging curtain in XY plane at z = 0, pinned along top y = 1.0.
-				positions[idx] = {u - 0.5, 1.0 - v, 0}
+				// Hanging curtain in XY plane at z = 0, pinned along top y = 1.0 + y_offset.
+				positions[idx] = {u - 0.5, 1.0 + y_offset - v, 0}
 				normals[idx] = {0, 0, 1}
 			}
 			uvs[idx] = {u, v}
@@ -331,5 +332,150 @@ gpu_cloth_composes_with_skin_and_collides_with_bone_capsule :: proc(t: ^testing.
 	testing.expectf(t, max_pin_err < 1e-4, "pinned vertices must follow skinned Joint 0 (+0.3 X), err=%.6f", max_pin_err)
 	testing.expectf(t, max_pushed_z > 0.35, "bone-attached capsule must push cloth forward along +Z (max_z=%.4f)", max_pushed_z)
 	testing.expectf(t, min_cap_dist >= cap_r - 5e-3, "no free cloth particle penetrates bone capsule (min_dist=%.4f vs r=%.4f)", min_cap_dist, cap_r)
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// Proving test 3: a coarse proxy mesh draping under gravity smoothly deforms a
+// higher-resolution render mesh bound to it via GPU barycentric transfer (with
+// non-zero normal offset), valid recomputed normals/tangents, 0 steady-frame
+// heap allocations, clean missing-proxy diagnostics, and 0 validation errors.
+@(test)
+gpu_cloth_proxy_mesh_drapes_dense_render_mesh_and_recomputes_tangents :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root, _ := filepath.clean(ROOT, context.temp_allocator)
+	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/cloth", root))
+	if !testing.expect(t, problem == "", problem) {return}
+	device := shared_device.take_or_skip(t)
+	if device == nil {
+		gpu.shader_assets_destroy(&loaded)
+		return
+	}
+	renderer := new(gpu.Renderer); defer free(renderer)
+	settings := gpu.DEFAULT_SETTINGS
+	settings.taa, settings.gi_enabled = false, false
+	if !testing.expect(t, gpu.renderer_init(renderer, {device = device, width = 64, height = 48, settings = settings, shaders = &loaded}), renderer.error) {return}
+	defer gpu.renderer_destroy(renderer)
+
+	assets: host.Assets
+	folder := base.test_folder(t, "cloth-proxy-transfer")
+	if folder == "" || !testing.expect(t, host.assets_init(&assets, {root = folder, renderer = renderer})) {return}
+	defer host.assets_destroy(&assets)
+	app := host.App{allocator = context.allocator, renderer = renderer, assets = &assets, device = device}
+	gpu.scene_world(renderer, 1)
+
+	w: Cloth_Test_World
+	if !test_world_init(t, &w) {return}
+	defer test_world_destroy(&w)
+	state: Cloth_Gpu
+	poses: erender.Posed_Meshes
+	id := core.World_Id{index = 1}
+	defer erender.posed_free(&poses)
+	defer cloth_release(&state, renderer, &poses, id)
+
+	// Coarse 3x3 proxy sheet (16 particles) driving a dense 10x10 render mesh (121 vertices) shifted +0.02m along +Y.
+	proxy_id, proxy_ok := build_cloth_sheet_mesh(&assets, 3, true, 0.0)
+	dense_id, dense_ok := build_cloth_sheet_mesh(&assets, 10, true, 0.02)
+	if !testing.expect(t, proxy_ok && dense_ok) {return}
+
+	e := core.create(&w.entities)
+	core.add(&w.meshes, e, erender.Mesh_Renderer{mesh = dense_id, shadows = true})
+	core.add(&w.worlds, e, core.World_Transform{transform = mm.TRANSFORM_IDENTITY, previous = mm.TRANSFORM_IDENTITY})
+	cfg := CLOTH_DEFAULT
+	cfg.pin_axis = {-1, 0, 0}
+	cfg.pin_band = 0.05
+	cfg.proxy = proxy_id
+	core.add(&w.cloths, e, cfg)
+
+	// Second entity with an unresolvable proxy ID must report cloth.proxy cleanly without crashing.
+	bad_e := core.create(&w.entities)
+	core.add(&w.meshes, bad_e, erender.Mesh_Renderer{mesh = dense_id, shadows = true})
+	core.add(&w.worlds, bad_e, core.World_Transform{transform = mm.TRANSFORM_IDENTITY, previous = mm.TRANSFORM_IDENTITY})
+	bad_cfg := cfg
+	bad_cfg.proxy = base.Asset_Id{0xdeadbeef, 1}
+	core.add(&w.cloths, bad_e, bad_cfg)
+	test_world_settle(&w)
+
+	camera := gpu.Camera{position = {0, 2, 4}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
+	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
+	dense_entry := host.assets_mesh(&assets, dense_id)
+	source := dense_entry.handle
+
+	proxy_slot: ^Cloth_Instance
+	for step in 0 ..< 24 {
+		sim_time.seconds = f64(step) / 60.0
+		cloth_render(
+			&state, core.read(&w.cloths), core.read(&w.colliders), core.read(&w.meshes),
+			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+			core.read(&w.sections), core.read(&w.splines),
+			{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
+		)
+		if step == 0 {
+			for &s in state.slots {
+				if s.valid && s.entity == e {proxy_slot = &s; break}
+			}
+			if !testing.expectf(t, proxy_slot != nil && !proxy_slot.failed && proxy_slot.has_proxy && proxy_slot.pose != 0, "proxy slot invalid (problems=%d)", problems.count) {return}
+			testing.expect_value(t, len(proxy_slot.topology.particles), 16)
+			testing.expect_value(t, len(proxy_slot.proxy_binds), int(renderer.scene.meshes[source].vertex_count))
+			testing.expect(t, len(proxy_slot.proxy_binds) >= 121, "dense render mesh has at least 121 vertices")
+			testing.expect(t, erender.pose_recompute_tangents(renderer, proxy_slot.pose), "proxy cloth opts into GPU recompute tangents")
+			testing.expect(t, core.problem_find(problems, bad_e, "cloth.proxy") != nil, "missing proxy asset must report a cloth.proxy diagnostic")
+			testing.expect(t, gpu.scene_update(renderer, 0, {{object_id = u64(e), mesh = source, pose = proxy_slot.pose, transform = gpu.Mat4(1), tint = {1, 1, 1}}}, true), renderer.error)
+		}
+		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+	}
+
+	// Verify steady-frame zero heap allocations in cloth_render + cloth_record.
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	{
+		context.allocator = mem.tracking_allocator(&tracker)
+		for step in 24 ..< 28 {
+			sim_time.seconds = f64(step) / 60.0
+			cloth_render(
+				&state, core.read(&w.cloths), core.read(&w.colliders), core.read(&w.meshes),
+				core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+				core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+				core.read(&w.sections), core.read(&w.splines),
+				{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
+			)
+			if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+		}
+	}
+	testing.expect_value(t, tracker.total_allocation_count, 0)
+
+	rhi.device_wait_idle(device)
+	pose := proxy_slot.pose
+	slot := renderer.scene.poses[base.handle_index(base.Handle(pose))]
+	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
+
+	rest_pos := make([dynamic][3]f32, context.temp_allocator)
+	rest_idx := make([dynamic]u32, context.temp_allocator)
+	testing.expect(t, erender.pose_topology(renderer, pose, &rest_pos, nil, &rest_idx))
+
+	max_pin_err := f32(0)
+	max_drop_y := f32(0)
+	tilted_normals := 0
+	for v, i in actual {
+		rp := rest_pos[i]
+		if rp.x <= -0.49 {
+			// Pinned edge preserves rest position AND +0.02m normal offset cleanly.
+			max_pin_err = max(max_pin_err, linalg.length(v.position - rp))
+		} else if rp.x >= 0.49 {
+			max_drop_y = max(max_drop_y, rp.y - v.position.y)
+		}
+		n := mm.normal_unpack(v.normal)
+		tg, sg := mm.tangent_unpack(v.tangent)
+		testing.expect(t, abs(linalg.length(n) - 1.0) < 1e-2 && abs(linalg.length(tg) - 1.0) < 1e-2, "unit normal & tangent")
+		testing.expect(t, abs(linalg.dot(n, tg)) < 1e-2 && (sg == 1 || sg == -1), "orthonormal tangent frame")
+		if n.y < 0.95 {tilted_normals += 1}
+	}
+	testing.expectf(t, max_pin_err < 0.03, "pinned dense edge drifted %.6f m", max_pin_err)
+	testing.expectf(t, max_drop_y > 0.15, "dense render mesh should drape smoothly with coarse proxy (drop_y=%.4f m)", max_drop_y)
+	testing.expectf(t, tilted_normals > 0, "recomputed normals on dense mesh should reflect draped curvature (tilted=%d)", tilted_normals)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

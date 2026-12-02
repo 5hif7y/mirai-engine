@@ -597,6 +597,75 @@ cloth_slot_fail :: proc(state: ^Cloth_Gpu, slot: ^Cloth_Instance, e: core.Entity
 	}
 }
 
+// Allocates pool slices and commits a proxy-driven cloth slot (either explicit
+// `cfg.proxy` or an automatically extracted single-sheet thin-shell proxy).
+// Releases `topo`, `proxy_tris`, `proxy_binds`, and `pose` on pool exhaustion.
+@(private)
+cloth_slot_commit_proxy :: proc(
+	state: ^Cloth_Gpu,
+	app: ^host.App,
+	poses: ^erender.Posed_Meshes,
+	problems: ^core.Problems,
+	slot: ^Cloth_Instance,
+	e: core.Entity,
+	source: erender.Mesh_Handle,
+	mesh_asset: base.Asset_Id,
+	proxy_source: erender.Mesh_Handle,
+	pose: erender.Pose_Handle,
+	topo: ^Cloth_Topology,
+	proxy_tris: []Gpu_Cloth_Proxy_Tri,
+	proxy_binds: []Gpu_Cloth_Proxy_Bind,
+	rest_min, rest_max: [3]f32,
+	cfg: Cloth,
+	ov_ver: u32,
+) -> bool {
+	p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
+	c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
+	pt_first, pt_ok := cloth_pool_take(&state.proxy_tri_alloc, u32(len(proxy_tris)))
+	pb_first, pb_ok := cloth_pool_take(&state.proxy_bind_alloc, u32(len(proxy_binds)))
+	if !p_ok || !c_ok || !pt_ok || !pb_ok {
+		if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
+		if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
+		if pt_ok {cloth_pool_release(&state.proxy_tri_alloc, pt_first, u32(len(proxy_tris)))}
+		if pb_ok {cloth_pool_release(&state.proxy_bind_alloc, pb_first, u32(len(proxy_binds)))}
+		core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints, %d proxy triangles and %d vertices at most, and its %d, %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_PROXY_TRIS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(proxy_tris), len(proxy_binds))
+		delete(proxy_tris, state.allocator)
+		delete(proxy_binds, state.allocator)
+		cloth_topology_destroy(topo)
+		erender.posed_release_deform(poses, app.renderer, e, pose)
+		cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+		return false
+	}
+	slot^ = {
+		entity           = e,
+		source           = source,
+		proxy            = cfg.proxy,
+		proxy_source     = proxy_source,
+		has_proxy        = true,
+		pose             = pose,
+		topology         = topo^,
+		proxy_tris       = proxy_tris,
+		proxy_binds      = proxy_binds,
+		binds            = erender.mesh_joint_binds(app.assets, mesh_asset, state.allocator),
+		particle_first   = p_first,
+		constraint_first = c_first,
+		proxy_tri_first  = pt_first,
+		proxy_bind_first = pb_first,
+		rest_min         = rest_min,
+		rest_max         = rest_max,
+		weight_mode      = cfg.weight_mode,
+		pin_axis         = cfg.pin_axis,
+		pin_band         = cfg.pin_band,
+		max_distance     = cfg.max_distance,
+		tether_scale     = cfg.tether_scale,
+		weights_version  = ov_ver,
+		reset            = true,
+		uploaded         = false,
+		valid            = true,
+	}
+	return true
+}
+
 @(step = "render", loops = "game editor", before = "render_sync")
 cloth_render :: proc(
 	state: ^Cloth_Gpu,
@@ -760,49 +829,8 @@ cloth_render :: proc(
 						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
 						continue
 					}
-					p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
-					c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
-					pt_first, pt_ok := cloth_pool_take(&state.proxy_tri_alloc, u32(len(proxy_tris)))
-					pb_first, pb_ok := cloth_pool_take(&state.proxy_bind_alloc, u32(len(proxy_binds)))
-					if !p_ok || !c_ok || !pt_ok || !pb_ok {
-						if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
-						if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
-						if pt_ok {cloth_pool_release(&state.proxy_tri_alloc, pt_first, u32(len(proxy_tris)))}
-						if pb_ok {cloth_pool_release(&state.proxy_bind_alloc, pb_first, u32(len(proxy_binds)))}
-						core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints, %d proxy triangles and %d vertices at most, and its %d, %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_PROXY_TRIS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(proxy_tris), len(proxy_binds))
-						delete(proxy_tris, state.allocator)
-						delete(proxy_binds, state.allocator)
-						cloth_topology_destroy(&topo)
-						erender.posed_release_deform(poses, app.renderer, e, pose)
-						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+					if !cloth_slot_commit_proxy(state, app, poses, problems, slot, e, source, static.mesh, proxy_source, pose, &topo, proxy_tris, proxy_binds, rest_min, rest_max, cfg, ov_ver) {
 						continue
-					}
-					slot^ = {
-						entity           = e,
-						source           = source,
-						proxy            = cfg.proxy,
-						proxy_source     = proxy_source,
-						has_proxy        = true,
-						pose             = pose,
-						topology         = topo,
-						proxy_tris       = proxy_tris,
-						proxy_binds      = proxy_binds,
-						binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
-						particle_first   = p_first,
-						constraint_first = c_first,
-						proxy_tri_first  = pt_first,
-						proxy_bind_first = pb_first,
-						rest_min         = rest_min,
-						rest_max         = rest_max,
-						weight_mode      = cfg.weight_mode,
-						pin_axis         = cfg.pin_axis,
-						pin_band         = cfg.pin_band,
-						max_distance     = cfg.max_distance,
-						tether_scale     = cfg.tether_scale,
-						weights_version  = ov_ver,
-						reset            = true,
-						uploaded         = false,
-						valid            = true,
 					}
 				} else {
 					positions := make([dynamic][3]f32, context.temp_allocator)
@@ -821,46 +849,76 @@ cloth_render :: proc(
 							continue
 						}
 					}
-					topo, t_ok := cloth_build_topology(positions[:], indices[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
-					if !t_ok {
-						erender.posed_release_deform(poses, app.renderer, e, pose)
-						core.report(problems, e, "cloth.topology", "no cloth could be made of its mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(positions), len(indices) / 3)
-						cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
-						continue
+
+					// Automatically extract a single-sheet outer proxy for thin double-sided
+					// garments so inner linings ride rigidly behind the outer face with zero
+					// poke-through and ~50% fewer XPBD particles/constraints.
+					auto_proxied := false
+					if shell, is_thin := cloth_extract_thin_shell(positions[:], indices[:], allocator = context.temp_allocator); is_thin {
+						if shell_weights, sw_ok := cloth_map_thin_shell_weights(positions[:], indices[:], weights, shell, context.temp_allocator); sw_ok {
+							if topo, t_ok := cloth_build_topology(shell.positions, shell.indices, shell_weights, cfg.max_distance, cfg.tether_scale, state.allocator); t_ok {
+								outer_ref := make([]u32, len(topo.particles), context.temp_allocator)
+								for pt, pi in topo.particles {
+									outer_ref[pi] = shell.src_verts[transmute(u32)pt.prev_ref_vert.w]
+								}
+								if proxy_tris, proxy_binds, bind_ok := cloth_bind_proxy(topo.particles, topo.vertex_to_particle, shell.indices, positions[:], state.allocator); bind_ok {
+									for &pt, pi in topo.particles {
+										pt.prev_ref_vert.w = transmute(f32)outer_ref[pi]
+									}
+									if !cloth_slot_commit_proxy(state, app, poses, problems, slot, e, source, static.mesh, host.ASSETS_MESH_NONE, pose, &topo, proxy_tris, proxy_binds, rest_min, rest_max, cfg, ov_ver) {
+										continue
+									}
+									auto_proxied = true
+								} else {
+									cloth_topology_destroy(&topo)
+								}
+							}
+						}
 					}
-					p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
-					c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
-					v_first, v_ok := cloth_pool_take(&state.vertex_map_alloc, u32(len(topo.vertex_to_particle)))
-					if !p_ok || !c_ok || !v_ok {
-						if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
-						if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
-						if v_ok {cloth_pool_release(&state.vertex_map_alloc, v_first, u32(len(topo.vertex_to_particle)))}
-						core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints and %d vertices at most, and its %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(topo.vertex_to_particle))
-						cloth_topology_destroy(&topo)
-						erender.posed_release_deform(poses, app.renderer, e, pose)
-						cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
-						continue
-					}
-					slot^ = {
-						entity           = e,
-						source           = source,
-						pose             = pose,
-						topology         = topo,
-						binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
-						particle_first   = p_first,
-						constraint_first = c_first,
-						vertex_map_first = v_first,
-						rest_min         = rest_min,
-						rest_max         = rest_max,
-						weight_mode      = cfg.weight_mode,
-						pin_axis         = cfg.pin_axis,
-						pin_band         = cfg.pin_band,
-						max_distance     = cfg.max_distance,
-						tether_scale     = cfg.tether_scale,
-						weights_version  = ov_ver,
-						reset            = true,
-						uploaded         = false,
-						valid            = true,
+					if auto_proxied {
+						// Slot committed via automatic thin-shell proxy above.
+					} else {
+						topo, t_ok := cloth_build_topology(positions[:], indices[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
+						if !t_ok {
+							erender.posed_release_deform(poses, app.renderer, e, pose)
+							core.report(problems, e, "cloth.topology", "no cloth could be made of its mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(positions), len(indices) / 3)
+							cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
+							continue
+						}
+						p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
+						c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
+						v_first, v_ok := cloth_pool_take(&state.vertex_map_alloc, u32(len(topo.vertex_to_particle)))
+						if !p_ok || !c_ok || !v_ok {
+							if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
+							if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
+							if v_ok {cloth_pool_release(&state.vertex_map_alloc, v_first, u32(len(topo.vertex_to_particle)))}
+							core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints and %d vertices at most, and its %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(topo.vertex_to_particle))
+							cloth_topology_destroy(&topo)
+							erender.posed_release_deform(poses, app.renderer, e, pose)
+							cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
+							continue
+						}
+						slot^ = {
+							entity           = e,
+							source           = source,
+							pose             = pose,
+							topology         = topo,
+							binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
+							particle_first   = p_first,
+							constraint_first = c_first,
+							vertex_map_first = v_first,
+							rest_min         = rest_min,
+							rest_max         = rest_max,
+							weight_mode      = cfg.weight_mode,
+							pin_axis         = cfg.pin_axis,
+							pin_band         = cfg.pin_band,
+							max_distance     = cfg.max_distance,
+							tether_scale     = cfg.tether_scale,
+							weights_version  = ov_ver,
+							reset            = true,
+							uploaded         = false,
+							valid            = true,
+						}
 					}
 				}
 			}

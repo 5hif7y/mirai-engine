@@ -274,3 +274,281 @@ cloth_proxy_barycentric_binding_reconstructs_rest_and_deforms_smoothly :: proc(t
 	_, _, empty_ok := cloth_bind_proxy(nil, nil, nil, nil)
 	testing.expect(t, !empty_ok)
 }
+
+@(private = "file")
+make_closed_thin_slab :: proc(cells: int, half_thickness: f32) -> (positions: [dynamic][3]f32, indices: [dynamic]u32) {
+	side := cells + 1
+	// Outer sheet at z = +half_thickness (normal +Z)
+	for r in 0 ..< side {
+		for c in 0 ..< side {
+			x := f32(c) / f32(cells) - 0.5
+			y := 1.0 - f32(r) / f32(cells)
+			append(&positions, [3]f32{x, y, half_thickness})
+		}
+	}
+	// Inner sheet at z = -half_thickness (normal -Z)
+	inner_base := u32(side * side)
+	for r in 0 ..< side {
+		for c in 0 ..< side {
+			x := f32(c) / f32(cells) - 0.5
+			y := 1.0 - f32(r) / f32(cells)
+			append(&positions, [3]f32{x, y, -half_thickness})
+		}
+	}
+	for r in 0 ..< cells {
+		for c in 0 ..< cells {
+			a := u32(r * side + c)
+			// Outer (+Z normal): CCW in XY viewed from +Z
+			append(&indices, a, a + u32(side), a + 1, a + 1, a + u32(side), a + u32(side) + 1)
+			// Inner (-Z normal): opposite winding
+			b := inner_base + a
+			append(&indices, b, b + 1, b + u32(side), b + 1, b + u32(side) + 1, b + u32(side))
+		}
+	}
+	// Stitch all 4 borders around the slab perimeter.
+	stitch_quad :: proc(idx: ^[dynamic]u32, o0, o1, i0, i1: u32) {
+		append(idx, o0, o1, i0, o1, i1, i0)
+	}
+	for c in 0 ..< cells {
+		// Top border (r = 0, +Y normal)
+		o0 := u32(c)
+		o1 := u32(c + 1)
+		stitch_quad(&indices, o0, o1, inner_base + o0, inner_base + o1)
+		// Bottom border (r = cells, -Y normal)
+		bo0 := u32(cells * side + c)
+		bo1 := u32(cells * side + c + 1)
+		stitch_quad(&indices, bo1, bo0, inner_base + bo1, inner_base + bo0)
+	}
+	for r in 0 ..< cells {
+		// Left border (c = 0, -X normal)
+		o0 := u32(r * side)
+		o1 := u32((r + 1) * side)
+		stitch_quad(&indices, o1, o0, inner_base + o1, inner_base + o0)
+		// Right border (c = cells, +X normal)
+		ro0 := u32(r * side + cells)
+		ro1 := u32((r + 1) * side + cells)
+		stitch_quad(&indices, ro0, ro1, inner_base + ro0, inner_base + ro1)
+	}
+	return
+}
+
+@(private = "file")
+make_solid_box :: proc(size: f32) -> (positions: [dynamic][3]f32, indices: [dynamic]u32) {
+	h := size * 0.5
+	verts := [8][3]f32{
+		{-h, -h, -h}, {h, -h, -h}, {h, h, -h}, {-h, h, -h},
+		{-h, -h, h}, {h, -h, h}, {h, h, h}, {-h, h, h},
+	}
+	for v in verts {append(&positions, v)}
+	tris := [36]u32{
+		4, 5, 6, 4, 6, 7, // +Z
+		1, 0, 3, 1, 3, 2, // -Z
+		5, 1, 2, 5, 2, 6, // +X
+		0, 4, 7, 0, 7, 3, // -X
+		7, 6, 2, 7, 2, 3, // +Y
+		0, 1, 5, 0, 5, 4, // -Y
+	}
+	for idx in tris {append(&indices, idx)}
+	return
+}
+
+@(test)
+cloth_auto_thin_shell_extracts_outer_sheet_and_skips_single_sheets_and_solids :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. Closed double-sided thin cape slab (outer z = +0.002, inner z = -0.002, stitched borders).
+	cells :: 6
+	side :: cells + 1
+	slab_pos, slab_idx := make_closed_thin_slab(cells, 0.002)
+	defer delete(slab_pos); defer delete(slab_idx)
+
+	shell, ok := cloth_extract_thin_shell(slab_pos[:], slab_idx[:])
+	if !testing.expect(t, ok, "closed thin double-sided slab must activate thin-shell extraction") {return}
+	defer cloth_thin_shell_destroy(&shell)
+
+	// Strictly the outer sheet: cells*cells*2 triangles and (cells+1)^2 vertices, all at z = +0.002.
+	testing.expect_value(t, len(shell.indices) / 3, cells * cells * 2)
+	testing.expect_value(t, len(shell.positions), side * side)
+	for p in shell.positions {
+		testing.expectf(t, abs(p.z - 0.002) < 1e-5, "extracted outer vertex has z=%.5f, expected +0.002", p.z)
+	}
+
+	// Weights (Auto_Top) map cleanly onto the extracted outer sheet and preserve top pinned row.
+	full_weights, w_ok := cloth_compute_weights(slab_pos[:], nil, .Auto_Top, {0, 1, 0}, 0.05, context.temp_allocator)
+	if !testing.expect(t, w_ok) {return}
+	shell_weights, sw_ok := cloth_map_thin_shell_weights(slab_pos[:], slab_idx[:], full_weights, shell, context.temp_allocator)
+	if !testing.expect(t, sw_ok) {return}
+
+	topo, t_ok := cloth_build_topology(shell.positions, shell.indices, shell_weights, 0, 1.05)
+	if !testing.expect(t, t_ok) {return}
+	defer cloth_topology_destroy(&topo)
+
+	testing.expect_value(t, len(topo.particles), side * side)
+	testing.expect_value(t, topo.pinned_count, u32(side))
+	testing.expect_value(t, topo.free_count, u32(side * side - side))
+
+	tris, binds, b_ok := cloth_bind_proxy(topo.particles, topo.vertex_to_particle, shell.indices, slab_pos[:])
+	if !testing.expect(t, b_ok) {return}
+	defer delete(tris); defer delete(binds)
+
+	testing.expect_value(t, len(tris), cells * cells * 2)
+	testing.expect_value(t, len(binds), len(slab_pos))
+
+	// Outer vertices bind with normal_offset == 0; inner vertices bind with normal_offset ≈ -0.004.
+	for rp, vi in slab_pos {
+		b := binds[vi]
+		tri := tris[b.tri]
+		got := cloth_proxy_eval_point(
+			topo.particles[tri.p0].pos_inv_mass.xyz,
+			topo.particles[tri.p1].pos_inv_mass.xyz,
+			topo.particles[tri.p2].pos_inv_mass.xyz,
+			b,
+		)
+		testing.expectf(t, linalg.length(got - rp) < 1e-5, "render vert %d rest reconstruction error %.6f", vi, linalg.length(got - rp))
+		if rp.z > 0 {
+			testing.expectf(t, abs(b.normal_offset) < 1e-6, "outer vert %d expected normal_offset 0, got %.6f", vi, b.normal_offset)
+		} else {
+			testing.expectf(t, abs(b.normal_offset - (-0.004)) < 1e-5, "inner vert %d expected normal_offset -0.004, got %.6f", vi, b.normal_offset)
+		}
+	}
+
+	// 2. Curved double-sided cape (half-cylinder shell r_out=0.252, r_in=0.248) must pick convex outer sheet consistently.
+	curved_pos := make([dynamic][3]f32, context.temp_allocator)
+	curved_idx := make([dynamic]u32, context.temp_allocator)
+	for r in 0 ..< side {
+		for c in 0 ..< side {
+			ang := -1.2 + 2.4 * f32(c) / f32(cells)
+			y := 1.0 - f32(r) / f32(cells)
+			append(&curved_pos, [3]f32{0.252 * linalg.sin(ang), y, 0.252 * linalg.cos(ang)})
+		}
+	}
+	c_inner := u32(side * side)
+	for r in 0 ..< side {
+		for c in 0 ..< side {
+			ang := -1.2 + 2.4 * f32(c) / f32(cells)
+			y := 1.0 - f32(r) / f32(cells)
+			append(&curved_pos, [3]f32{0.248 * linalg.sin(ang), y, 0.248 * linalg.cos(ang)})
+		}
+	}
+	for r in 0 ..< cells {
+		for c in 0 ..< cells {
+			a := u32(r * side + c)
+			append(&curved_idx, a, a + u32(side), a + 1, a + 1, a + u32(side), a + u32(side) + 1)
+			b := c_inner + a
+			append(&curved_idx, b, b + 1, b + u32(side), b + 1, b + u32(side) + 1, b + u32(side))
+		}
+	}
+	curved_shell, curved_ok := cloth_extract_thin_shell(curved_pos[:], curved_idx[:])
+	if testing.expect(t, curved_ok, "curved double-sided cape must activate thin-shell extraction") {
+		defer cloth_thin_shell_destroy(&curved_shell)
+		testing.expect_value(t, len(curved_shell.indices) / 3, cells * cells * 2)
+		for p in curved_shell.positions {
+			rad := linalg.length([2]f32{p.x, p.z})
+			testing.expectf(t, abs(rad - 0.252) < 1e-4, "curved outer vertex radius %.5f != 0.252", rad)
+		}
+	}
+
+	// 3. Smoothly rounded/beveled hem closed thin shell (3-segment bevel around perimeter,
+	//    every dihedral <= 60 deg) must still split cleanly into outer vs inner without wrapping!
+	bevel_pos := make([dynamic][3]f32, context.temp_allocator)
+	bevel_idx := make([dynamic]u32, context.temp_allocator)
+	// Build a closed extruded thin sheet with a 3-step rounded semicircle along the left/right edges.
+	profile_n :: 16
+	rows :: 5
+	for r in 0 ..= rows {
+		y := 1.0 - f32(r) / f32(rows)
+		// Outer flat face: x from -0.4 to +0.4 at z = +0.003 (6 steps)
+		for k in 0 ..< 6 {
+			x := -0.4 + 0.8 * f32(k) / 5.0
+			append(&bevel_pos, [3]f32{x, y, 0.003})
+		}
+		// Right semicircular bevel (3 intermediate steps from +Z through +X to -Z)
+		append(&bevel_pos, [3]f32{0.402, y, 0.002})
+		append(&bevel_pos, [3]f32{0.403, y, 0.000})
+		append(&bevel_pos, [3]f32{0.402, y, -0.002})
+		// Inner flat face: x from +0.4 to -0.4 at z = -0.003 (6 steps)
+		for k in 0 ..< 6 {
+			x := 0.4 - 0.8 * f32(k) / 5.0
+			append(&bevel_pos, [3]f32{x, y, -0.003})
+		}
+		// Left semicircular bevel (1 mid-step at -X, wait: 3 steps for full symmetry!)
+		append(&bevel_pos, [3]f32{-0.402, y, -0.002})
+		append(&bevel_pos, [3]f32{-0.403, y, 0.000})
+		append(&bevel_pos, [3]f32{-0.402, y, 0.002})
+	}
+	ring :: 18
+	for r in 0 ..< rows {
+		for k in 0 ..< ring {
+			kn := (k + 1) % ring
+			a := u32(r * ring + k)
+			b := u32(r * ring + kn)
+			c := u32((r + 1) * ring + k)
+			d := u32((r + 1) * ring + kn)
+			append(&bevel_idx, a, c, b, b, c, d)
+		}
+	}
+	bevel_shell, bevel_ok := cloth_extract_thin_shell(bevel_pos[:], bevel_idx[:])
+	if testing.expect(t, bevel_ok, "smoothly beveled closed thin shell must activate thin-shell extraction") {
+		defer cloth_thin_shell_destroy(&bevel_shell)
+		// Should extract roughly half the triangles (~outer sheet, never wrapping onto inner flat z=-0.003).
+		testing.expect(t, len(bevel_shell.indices) / 3 < len(bevel_idx) / 3, "bevel shell must drop inner sheet")
+		for p in bevel_shell.positions {
+			if abs(p.x) < 0.39 {
+				testing.expectf(t, p.z > 0, "bevel shell wrapped onto inner flat face at %v", p)
+			}
+		}
+	}
+
+	// 4. Single-sided quad grid must NOT trigger auto thin-shell proxy.
+	single_pos, single_idx := make_grid_with_seam(4)
+	defer delete(single_pos); defer delete(single_idx)
+	_, single_ok := cloth_extract_thin_shell(single_pos[:], single_idx[:])
+	testing.expect(t, !single_ok, "single-sided sheet must not trigger thin-shell proxy")
+
+	// 4. Thick solid 3D boxes (both large 0.2m and tiny 0.02m cube) must NOT trigger auto thin-shell proxy.
+	for sz in ([2]f32{0.2, 0.02}) {
+		box_pos, box_idx := make_solid_box(sz)
+		defer delete(box_pos); defer delete(box_idx)
+		_, box_ok := cloth_extract_thin_shell(box_pos[:], box_idx[:])
+		testing.expectf(t, !box_ok, "solid box (size=%.3fm) must not trigger thin-shell proxy", sz)
+	}
+
+	// 6. Pin-connectivity preservation: if extracting a shell severs a small free ornament
+	//    from a pinned band it was connected to in the full mesh, cloth_map_thin_shell_weights
+	//    pins that severed island so it cannot fall freely under gravity.
+	pin_full_pos := [6][3]f32{
+		{0, 1, 0}, {1, 1, 0}, {0.5, 0.6, 0},
+		{0, 0.3, 0}, {1, 0.3, 0}, {0.5, 0.0, 0},
+	}
+	pin_full_idx := [9]u32{
+		0, 1, 2, // top pinned triangle
+		2, 3, 4, // bridge triangle (removed from shell)
+		3, 4, 5, // lower ornament triangle (kept in shell, now disconnected from top pin)
+	}
+	pin_full_w := [6]f32{0, 0, 1, 1, 1, 1}
+	severed_shell := Thin_Shell_Proxy{
+		positions = pin_full_pos[:],
+		indices   = []u32{0, 1, 2, 3, 4, 5},
+		src_verts = []u32{0, 1, 2, 3, 4, 5},
+	}
+	mapped_w, map_ok := cloth_map_thin_shell_weights(pin_full_pos[:], pin_full_idx[:], pin_full_w[:], severed_shell, context.temp_allocator)
+	if testing.expect(t, map_ok) {
+		testing.expect_value(t, mapped_w[0], f32(0))
+		testing.expect_value(t, mapped_w[1], f32(0))
+		testing.expect_value(t, mapped_w[2], f32(1)) // still connected to top pin -> stays free
+		testing.expect_value(t, mapped_w[3], f32(0)) // severed from top pin -> auto-pinned!
+		testing.expect_value(t, mapped_w[4], f32(0))
+		testing.expect_value(t, mapped_w[5], f32(0))
+	}
+
+	// 7. Degenerate / hostile inputs are cleanly rejected.
+	_, empty_thin := cloth_extract_thin_shell(nil, nil)
+	testing.expect(t, !empty_thin)
+	nan := transmute(f32)u32(0x7fc00000)
+	bad_pos := slab_pos[:]
+	saved := bad_pos[0]
+	bad_pos[0].x = nan
+	_, nan_ok := cloth_extract_thin_shell(bad_pos, slab_idx[:])
+	bad_pos[0] = saved
+	testing.expect(t, !nan_ok, "NaN positions must be rejected")
+}

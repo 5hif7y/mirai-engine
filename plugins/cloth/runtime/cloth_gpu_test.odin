@@ -479,3 +479,224 @@ gpu_cloth_proxy_mesh_drapes_dense_render_mesh_and_recomputes_tangents :: proc(t:
 	testing.expectf(t, tilted_normals > 0, "recomputed normals on dense mesh should reflect draped curvature (tilted=%d)", tilted_normals)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
+
+@(private = "file")
+build_closed_thin_slab_mesh :: proc(a: ^host.Assets, cells: int, half_thickness: f32) -> (id: base.Asset_Id, ok: bool) {
+	side := cells + 1
+	n_sheet := side * side
+	positions := make([][3]f32, n_sheet * 2, context.temp_allocator)
+	normals := make([][3]f32, n_sheet * 2, context.temp_allocator)
+	uvs := make([][2]f32, n_sheet * 2, context.temp_allocator)
+	for r in 0 ..< side {
+		for c in 0 ..< side {
+			idx := r * side + c
+			u := f32(c) / f32(cells)
+			v := f32(r) / f32(cells)
+			// Outer sheet at z = +half_thickness (+Z normal)
+			positions[idx] = {u - 0.5, 1.0 - v, half_thickness}
+			normals[idx] = {0, 0, 1}
+			uvs[idx] = {u, v}
+			// Inner lining at z = -half_thickness (-Z normal)
+			positions[n_sheet + idx] = {u - 0.5, 1.0 - v, -half_thickness}
+			normals[n_sheet + idx] = {0, 0, -1}
+			uvs[n_sheet + idx] = {u, v}
+		}
+	}
+	indices := make([dynamic]u32, 0, cells * cells * 12 + cells * 24, context.temp_allocator)
+	inner_base := u32(n_sheet)
+	for r in 0 ..< cells {
+		for c in 0 ..< cells {
+			i := u32(r * side + c)
+			append(&indices, i, i + u32(side), i + 1, i + 1, i + u32(side), i + u32(side) + 1)
+			b := inner_base + i
+			append(&indices, b, b + 1, b + u32(side), b + 1, b + u32(side) + 1, b + u32(side))
+		}
+	}
+	stitch := proc(idx: ^[dynamic]u32, o0, o1, i0, i1: u32) {
+		append(idx, o0, o1, i0, o1, i1, i0)
+	}
+	for c in 0 ..< cells {
+		o0, o1 := u32(c), u32(c + 1)
+		stitch(&indices, o0, o1, inner_base + o0, inner_base + o1)
+		bo0, bo1 := u32(cells * side + c), u32(cells * side + c + 1)
+		stitch(&indices, bo1, bo0, inner_base + bo1, inner_base + bo0)
+	}
+	for r in 0 ..< cells {
+		o0, o1 := u32(r * side), u32((r + 1) * side)
+		stitch(&indices, o1, o0, inner_base + o1, inner_base + o0)
+		ro0, ro1 := u32(r * side + cells), u32((r + 1) * side + cells)
+		stitch(&indices, ro0, ro1, inner_base + ro0, inner_base + ro1)
+	}
+	return host.assets_mesh_generate(a, geom.Mesh{
+		positions = positions,
+		normals   = normals,
+		uvs       = uvs,
+		indices   = indices[:],
+	}, options = {no_lods = true, label = "thin double-sided cloth slab"})
+}
+
+// Proving test 4: a closed double-sided thin cape slab with NO explicit Cloth.proxy
+// automatically extracts the outer single sheet (~50% fewer particles), drapes under
+// gravity + wind against a sphere collider, and preserves strictly positive signed
+// thickness on 100% of opposing outer/inner vertex pairs (zero poke-through!), with
+// 0 steady-frame heap allocations and 0 Vulkan validation errors.
+@(test)
+gpu_cloth_auto_thin_shell_prevents_inner_lining_poke_through :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root, _ := filepath.clean(ROOT, context.temp_allocator)
+	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/cloth", root))
+	if !testing.expect(t, problem == "", problem) {return}
+	device := shared_device.take_or_skip(t)
+	if device == nil {
+		gpu.shader_assets_destroy(&loaded)
+		return
+	}
+	renderer := new(gpu.Renderer); defer free(renderer)
+	settings := gpu.DEFAULT_SETTINGS
+	settings.taa, settings.gi_enabled = false, false
+	if !testing.expect(t, gpu.renderer_init(renderer, {device = device, width = 64, height = 48, settings = settings, shaders = &loaded}), renderer.error) {return}
+	defer gpu.renderer_destroy(renderer)
+
+	assets: host.Assets
+	folder := base.test_folder(t, "cloth-thin-shell")
+	if folder == "" || !testing.expect(t, host.assets_init(&assets, {root = folder, renderer = renderer})) {return}
+	defer host.assets_destroy(&assets)
+	app := host.App{allocator = context.allocator, renderer = renderer, assets = &assets, device = device}
+	gpu.scene_world(renderer, 1)
+
+	w: Cloth_Test_World
+	if !test_world_init(t, &w) {return}
+	defer test_world_destroy(&w)
+	state: Cloth_Gpu
+	poses: erender.Posed_Meshes
+	id := core.World_Id{index = 1}
+	defer erender.posed_free(&poses)
+	defer cloth_release(&state, renderer, &poses, id)
+
+	cells :: 6
+	side :: cells + 1
+	slab_id, slab_ok := build_closed_thin_slab_mesh(&assets, cells, 0.002)
+	if !testing.expect(t, slab_ok) {return}
+	e := core.create(&w.entities)
+	core.add(&w.meshes, e, erender.Mesh_Renderer{mesh = slab_id, shadows = true})
+	core.add(&w.worlds, e, core.World_Transform{transform = mm.TRANSFORM_IDENTITY, previous = mm.TRANSFORM_IDENTITY})
+	cfg := CLOTH_DEFAULT
+	cfg.pin_axis = {0, 1, 0}
+	cfg.pin_band = 0.05
+	cfg.wind_drag = 2.0
+	cfg.collision_margin = 0.01
+	// cfg.proxy is intentionally empty ({}) to exercise automatic thin-shell extraction!
+	core.add(&w.cloths, e, cfg)
+
+	// Sphere collider pressing from behind (-Z) into the hanging double-sided slab.
+	cols := Cloth_Colliders{count = 1}
+	cols.items[0] = Cloth_Collider{
+		point_a  = {0, 0.45, -0.05},
+		radius   = 0.22,
+		bone     = -1,
+		kind     = .Sphere,
+		friction = 0.1,
+	}
+	core.add(&w.colliders, e, cols)
+
+	// Wind blowing along +Z to billow the slab outward and over the sphere.
+	wind_e := core.create(&w.entities)
+	core.add(&w.worlds, wind_e, core.World_Transform{
+		transform = {rotation = mm.quat_axis_angle({0, 1, 0}, 3.14159265), scale = {1, 1, 1}},
+		previous  = mm.TRANSFORM_IDENTITY,
+	})
+	core.add(&w.winds, wind_e, volume.Wind{speed = 8.0, gusts = 0, zone = volume.ZONE_DEFAULT})
+	test_world_settle(&w)
+
+	camera := gpu.Camera{position = {0, 0.6, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
+	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
+	source := host.assets_mesh(&assets, slab_id).handle
+
+	for step in 0 ..< 24 {
+		sim_time.seconds = f64(step) / 60.0
+		cloth_render(
+			&state, core.read(&w.cloths), core.read(&w.colliders), core.read(&w.meshes),
+			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+			core.read(&w.sections), core.read(&w.splines),
+			{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
+		)
+		if step == 0 {
+			if !testing.expect(t, state.slots[0].valid && !state.slots[0].failed && state.slots[0].has_proxy && state.slots[0].pose != 0, "auto thin-shell proxy must activate") {return}
+			testing.expect_value(t, len(state.slots[0].topology.particles), side * side)
+			testing.expect(t, erender.pose_recompute_tangents(renderer, state.slots[0].pose))
+			testing.expect(t, gpu.scene_update(renderer, 0, {{object_id = u64(e), mesh = source, pose = state.slots[0].pose, transform = gpu.Mat4(1), tint = {1, 1, 1}}}, true), renderer.error)
+		}
+		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+	}
+
+	// Verify 0 steady-frame heap allocations on auto thin-shell proxy path.
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	{
+		context.allocator = mem.tracking_allocator(&tracker)
+		for step in 24 ..< 28 {
+			sim_time.seconds = f64(step) / 60.0
+			cloth_render(
+				&state, core.read(&w.cloths), core.read(&w.colliders), core.read(&w.meshes),
+				core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+				core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+				core.read(&w.sections), core.read(&w.splines),
+				{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
+			)
+			if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+		}
+	}
+	testing.expect_value(t, tracker.total_allocation_count, 0)
+
+	rhi.device_wait_idle(device)
+	testing.expect_value(t, problems.count, 0)
+
+	pose := state.slots[0].pose
+	slot := renderer.scene.poses[base.handle_index(base.Handle(pose))]
+	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
+
+	rest_pos := make([dynamic][3]f32, context.temp_allocator)
+	rest_idx := make([dynamic]u32, context.temp_allocator)
+	testing.expect(t, erender.pose_topology(renderer, pose, &rest_pos, nil, &rest_idx))
+
+	// Match every outer vertex (rest z > 0) with its opposing inner vertex (same rest x,y, z < 0).
+	XY_Key :: [2]i32
+	outer_at := make(map[XY_Key]int, side * side, context.temp_allocator)
+	inner_at := make(map[XY_Key]int, side * side, context.temp_allocator)
+	max_deflect_z := f32(0)
+	for rp, i in rest_pos {
+		key := XY_Key{i32(rp.x * 1e4 + (0.5 if rp.x >= 0 else -0.5)), i32(rp.y * 1e4 + (0.5 if rp.y >= 0 else -0.5))}
+		if rp.z > 0 {
+			outer_at[key] = i
+			max_deflect_z = max(max_deflect_z, actual[i].position.z - rp.z)
+		} else {
+			inner_at[key] = i
+		}
+	}
+
+	testing.expect_value(t, len(outer_at), side * side)
+	testing.expect_value(t, len(inner_at), side * side)
+	testing.expectf(t, max_deflect_z > 0.15, "slab should deflect outward over sphere & wind (max_z=%.4f m)", max_deflect_z)
+
+	checked_pairs := 0
+	min_signed_thickness := max(f32)
+	for key, oi in outer_at {
+		ii, has_in := inner_at[key]
+		if !testing.expect(t, has_in) {continue}
+		out_p := actual[oi].position
+		in_p := actual[ii].position
+		out_n := mm.normal_unpack(actual[oi].normal)
+		signed_t := linalg.dot(out_p - in_p, out_n)
+		min_signed_thickness = min(min_signed_thickness, signed_t)
+		testing.expectf(t, signed_t > 0, "pair %v poked through: signed thickness %.6f m", key, signed_t)
+		checked_pairs += 1
+	}
+	testing.expect_value(t, checked_pairs, side * side)
+	testing.expectf(t, min_signed_thickness > 0.001, "expected positive thickness >= 1mm everywhere, got %.6f m", min_signed_thickness)
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}

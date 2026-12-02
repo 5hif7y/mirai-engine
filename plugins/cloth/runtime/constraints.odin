@@ -693,6 +693,7 @@ cloth_bind_proxy :: proc(
 				u_out, v_out, h_out = u_p, v_p, h_plane
 			}
 		}
+		if abs(h_out) < 1e-7 {h_out = 0}
 		binds[vi] = Gpu_Cloth_Proxy_Bind{
 			tri           = best_tri,
 			bary_u        = u_out,
@@ -728,4 +729,624 @@ cloth_bind_proxy :: proc(
 	}
 
 	return tris, binds, true
+}
+
+THIN_SHELL_MAX_THICKNESS :: f32(0.025) // metres: max separation between opposing thin-shell sheets
+THIN_SHELL_OPPOSING_DOT :: f32(-0.5)   // opposing face normals must be > 120 deg apart
+THIN_SHELL_SAME_SHEET_DOT :: f32(0.25) // adjacent triangles on one sheet must be < ~75.5 deg apart
+THIN_SHELL_MIN_PAIRED_RATIO :: f32(0.45)
+THIN_SHELL_MAX_ASPECT :: f32(0.15)     // avg thickness must stay well below overall mesh extent
+
+Thin_Shell_Proxy :: struct {
+	allocator: mem.Allocator,
+	positions: [][3]f32,
+	indices:   []u32,
+	src_verts: []u32, // render-mesh vertex index for each compacted shell vertex
+}
+
+cloth_thin_shell_destroy :: proc(s: ^Thin_Shell_Proxy) {
+	if s == nil {return}
+	if s.allocator.procedure != nil {
+		delete(s.positions, s.allocator)
+		delete(s.indices, s.allocator)
+		delete(s.src_verts, s.allocator)
+	}
+	s^ = {}
+}
+
+// Detects whether a render mesh is a thin double-sided shell (e.g. a closed cape
+// or lined garment whose outer face and inner lining sit within `max_thickness`
+// with opposing normals). When detected, partitions paired triangles into smooth
+// connected patches, 2-colors opposing patches consistently per shell, picks the
+// exterior-facing outer sheet, and returns a compacted single-sheet sub-mesh so
+// XPBD simulates only the outer sheet while all render vertices ride via GPU
+// barycentric proxy transfer. Returns ok=false for single-sided sheets and thick
+// solid meshes.
+cloth_extract_thin_shell :: proc(
+	positions: [][3]f32,
+	indices: []u32,
+	max_thickness: f32 = THIN_SHELL_MAX_THICKNESS,
+	allocator := context.allocator,
+) -> (shell: Thin_Shell_Proxy, ok: bool) {
+	n_verts := len(positions)
+	if n_verts == 0 || len(indices) < 6 || len(indices) % 3 != 0 || !(max_thickness > 0 && max_thickness <= max(f32)) {
+		return {}, false
+	}
+
+	// 1. Weld coincident render vertices across cluster/UV seams so triangle adjacency
+	//    is manifold across cluster splits.
+	Pos_Key :: [3]i32
+	v2w := make([]u32, n_verts, context.temp_allocator)
+	pos_map := make(map[Pos_Key]u32, n_verts, context.temp_allocator)
+	w_pos := make([dynamic][3]f32, 0, n_verts, context.temp_allocator)
+	for p, vi in positions {
+		if !(abs(p.x) <= max(f32) && abs(p.y) <= max(f32) && abs(p.z) <= max(f32)) {
+			return {}, false
+		}
+		key := Pos_Key{
+			i32(math.round(p.x * 1e4)),
+			i32(math.round(p.y * 1e4)),
+			i32(math.round(p.z * 1e4)),
+		}
+		wi, exists := pos_map[key]
+		if !exists {
+			wi = u32(len(w_pos))
+			pos_map[key] = wi
+			append(&w_pos, p)
+		}
+		v2w[vi] = wi
+	}
+	n_welded := len(w_pos)
+	if n_welded < 4 {return {}, false}
+
+	// 2. Gather valid non-degenerate triangles with normals, centroids, areas, and bounds.
+	Shell_Tri :: struct {
+		orig:       [3]u32,
+		w:          [3]u32,
+		a, b, c:    [3]f32,
+		n:          [3]f32,
+		centroid:   [3]f32,
+		area:       f32,
+		bmin, bmax: [3]f32,
+	}
+	tris := make([dynamic]Shell_Tri, 0, len(indices) / 3, context.temp_allocator)
+	gmin := [3]f32{max(f32), max(f32), max(f32)}
+	gmax := [3]f32{-max(f32), -max(f32), -max(f32)}
+	total_area := f32(0)
+
+	for t := 0; t + 2 < len(indices); t += 3 {
+		i0, i1, i2 := indices[t], indices[t + 1], indices[t + 2]
+		if int(i0) >= n_verts || int(i1) >= n_verts || int(i2) >= n_verts {continue}
+		w0, w1, w2 := v2w[i0], v2w[i1], v2w[i2]
+		if w0 == w1 || w1 == w2 || w2 == w0 {continue}
+		a, b, c := w_pos[w0], w_pos[w1], w_pos[w2]
+		fn := linalg.cross(b - a, c - a)
+		fn2 := linalg.dot(fn, fn)
+		if !(fn2 > 1e-18 && fn2 <= max(f32)) {continue}
+		len_fn := math.sqrt(fn2)
+		area := 0.5 * len_fn
+		bmin := linalg.min(a, linalg.min(b, c))
+		bmax := linalg.max(a, linalg.max(b, c))
+		gmin = linalg.min(gmin, bmin)
+		gmax = linalg.max(gmax, bmax)
+		total_area += area
+		append(&tris, Shell_Tri{
+			orig     = {i0, i1, i2},
+			w        = {w0, w1, w2},
+			a        = a,
+			b        = b,
+			c        = c,
+			n        = fn / len_fn,
+			centroid = (a + b + c) * (1.0 / 3.0),
+			area     = area,
+			bmin     = bmin,
+			bmax     = bmax,
+		})
+	}
+	n_tris := len(tris)
+	if n_tris < 2 || !(total_area > 1e-8) {return {}, false}
+
+	// 3. Spatial grid over triangles to find back-to-back opposing pairs within max_thickness.
+	span := gmax - gmin
+	max_extent := max(span.x, max(span.y, span.z))
+	if !(max_extent > 1e-3) {return {}, false}
+
+	grid_nx := clamp(int(math.ceil(span.x / max_thickness)), 1, 24)
+	grid_ny := clamp(int(math.ceil(span.y / max_thickness)), 1, 24)
+	grid_nz := clamp(int(math.ceil(span.z / max_thickness)), 1, 24)
+	cell_size := [3]f32{
+		max(span.x / f32(grid_nx), max_thickness),
+		max(span.y / f32(grid_ny), max_thickness),
+		max(span.z / f32(grid_nz), max_thickness),
+	}
+	cell_head := make([]u32, grid_nx * grid_ny * grid_nz, context.temp_allocator)
+	for &h in cell_head {h = CLOTH_INVALID}
+	cell_tri := make([dynamic]u32, 0, n_tris * 2, context.temp_allocator)
+	cell_next := make([dynamic]u32, 0, n_tris * 2, context.temp_allocator)
+
+	for tr, ti in tris {
+		x0 := clamp(int(math.floor((tr.bmin.x - gmin.x) / cell_size.x)), 0, grid_nx - 1)
+		y0 := clamp(int(math.floor((tr.bmin.y - gmin.y) / cell_size.y)), 0, grid_ny - 1)
+		z0 := clamp(int(math.floor((tr.bmin.z - gmin.z) / cell_size.z)), 0, grid_nz - 1)
+		x1 := clamp(int(math.floor((tr.bmax.x - gmin.x) / cell_size.x)), 0, grid_nx - 1)
+		y1 := clamp(int(math.floor((tr.bmax.y - gmin.y) / cell_size.y)), 0, grid_ny - 1)
+		z1 := clamp(int(math.floor((tr.bmax.z - gmin.z) / cell_size.z)), 0, grid_nz - 1)
+		for z in z0 ..= z1 {
+			for y in y0 ..= y1 {
+				for x in x0 ..= x1 {
+					cidx := (z * grid_ny + y) * grid_nx + x
+					node := u32(len(cell_tri))
+					append(&cell_tri, u32(ti))
+					append(&cell_next, cell_head[cidx])
+					cell_head[cidx] = node
+				}
+			}
+		}
+	}
+
+	opp := make([]u32, n_tris, context.temp_allocator)
+	for &o in opp {o = CLOTH_INVALID}
+	stamp := make([]u32, n_tris, context.temp_allocator)
+	max_t2 := max_thickness * max_thickness
+	paired_count := 0
+	paired_area := f32(0)
+	weighted_thickness := f32(0)
+	paired_centroid_sum := [3]f32{}
+
+	for ta, ti in tris {
+		cur_stamp := u32(ti + 1)
+		best_opp := CLOTH_INVALID
+		best_d2 := max_t2 + 1e-12
+		x0 := clamp(int(math.floor((ta.centroid.x - max_thickness - gmin.x) / cell_size.x)), 0, grid_nx - 1)
+		y0 := clamp(int(math.floor((ta.centroid.y - max_thickness - gmin.y) / cell_size.y)), 0, grid_ny - 1)
+		z0 := clamp(int(math.floor((ta.centroid.z - max_thickness - gmin.z) / cell_size.z)), 0, grid_nz - 1)
+		x1 := clamp(int(math.floor((ta.centroid.x + max_thickness - gmin.x) / cell_size.x)), 0, grid_nx - 1)
+		y1 := clamp(int(math.floor((ta.centroid.y + max_thickness - gmin.y) / cell_size.y)), 0, grid_ny - 1)
+		z1 := clamp(int(math.floor((ta.centroid.z + max_thickness - gmin.z) / cell_size.z)), 0, grid_nz - 1)
+		for z in z0 ..= z1 {
+			for y in y0 ..= y1 {
+				for x in x0 ..= x1 {
+					cidx := (z * grid_ny + y) * grid_nx + x
+					for node := cell_head[cidx]; node != CLOTH_INVALID; node = cell_next[node] {
+						tj := cell_tri[node]
+						if int(tj) == ti || stamp[tj] == cur_stamp {continue}
+						stamp[tj] = cur_stamp
+						tb := tris[tj]
+						if linalg.dot(ta.n, tb.n) >= THIN_SHELL_OPPOSING_DOT {continue}
+						clamped := linalg.clamp(ta.centroid, tb.bmin, tb.bmax)
+						box_d := ta.centroid - clamped
+						if linalg.dot(box_d, box_d) > best_d2 {continue}
+						q, _, _ := closest_point_on_triangle(ta.centroid, tb.a, tb.b, tb.c)
+						delta := q - ta.centroid
+						d2 := linalg.dot(delta, delta)
+						if d2 > max_t2 || d2 >= best_d2 {continue}
+						// Require back-to-back orientation & projection overlap: q sits behind ta
+						// within 60 deg of -ta.n, and ta.centroid sits behind tb within 60 deg of -tb.n.
+						if d2 > 1e-8 {
+							dist := math.sqrt(d2)
+							if linalg.dot(delta, ta.n) > -0.5 * dist {continue}
+							if linalg.dot(delta, tb.n) < 0.5 * dist {continue}
+						}
+						best_d2 = d2
+						best_opp = tj
+					}
+				}
+			}
+		}
+		if best_opp != CLOTH_INVALID {
+			opp[ti] = best_opp
+			paired_count += 1
+			paired_area += ta.area
+			weighted_thickness += ta.area * math.sqrt(best_d2)
+			paired_centroid_sum += ta.centroid * ta.area
+		}
+	}
+
+	if paired_count < 2 || paired_area < total_area * THIN_SHELL_MIN_PAIRED_RATIO {
+		return {}, false
+	}
+	avg_thickness := weighted_thickness / paired_area
+	if avg_thickness > max_extent * THIN_SHELL_MAX_ASPECT {
+		return {}, false
+	}
+	mesh_centroid := paired_centroid_sum / paired_area
+
+	// 4. Build welded-edge adjacency across all valid triangles.
+	Edge_Key :: struct {a, b: u32}
+	edge_head := make(map[Edge_Key]u32, n_tris * 2, context.temp_allocator)
+	he_tri := make([]u32, n_tris * 3, context.temp_allocator)
+	he_next := make([]u32, n_tris * 3, context.temp_allocator)
+	for tr, ti in tris {
+		edges := [3][2]u32{{tr.w[0], tr.w[1]}, {tr.w[1], tr.w[2]}, {tr.w[2], tr.w[0]}}
+		for e, ei in edges {
+			k := Edge_Key{min(e[0], e[1]), max(e[0], e[1])}
+			he := u32(ti * 3 + ei)
+			prev, exists := edge_head[k]
+			he_tri[he] = u32(ti)
+			he_next[he] = prev if exists else CLOTH_INVALID
+			edge_head[k] = he
+		}
+	}
+
+	// 5. Partition paired triangles into consistent outer vs inner sheets via
+	//    two-source angle-cost Dijkstra wavefronts (starting simultaneously from
+	//    each largest unvisited paired triangle and its opposing partner). Expanding
+	//    by dihedral smoothness keeps both wavefronts on their own flat/smooth sheet
+	//    so they collide cleanly along smoothly beveled hems without ever wrapping
+	//    from outer onto inner; the hard opposing-conflict check forbids putting any
+	//    triangle and its opposing partner on the same side.
+	Tri_Side :: enum u8 {Unpaired, Outer, Inner}
+	tri_side := make([]Tri_Side, n_tris, context.temp_allocator)
+	tri_comp := make([]u32, n_tris, context.temp_allocator)
+	for &c in tri_comp {c = CLOTH_INVALID}
+	tri_bit := make([]u8, n_tris, context.temp_allocator)
+
+	// Sort paired triangle indices by descending area so seeds start in the smooth
+	// interior of each sheet rather than on narrow beveled hem slivers.
+	seed_order := make([dynamic]u32, 0, paired_count, context.temp_allocator)
+	for ti in 0 ..< n_tris {
+		if opp[ti] != CLOTH_INVALID {append(&seed_order, u32(ti))}
+	}
+	// Simple in-place heap/shell sort by descending triangle area (zero extra allocs).
+	for gap := len(seed_order) / 2; gap > 0; gap /= 2 {
+		for i := gap; i < len(seed_order); i += 1 {
+			tmp := seed_order[i]
+			tmp_a := tris[tmp].area
+			j := i
+			for j >= gap && tris[seed_order[j - gap]].area < tmp_a {
+				seed_order[j] = seed_order[j - gap]
+				j -= gap
+			}
+			seed_order[j] = tmp
+		}
+	}
+
+	Wave_Node :: struct {
+		tri:  u32,
+		side: u8,
+		cost: f32,
+	}
+	wave := make([dynamic]Wave_Node, 0, n_tris * 2, context.temp_allocator)
+	wave_push :: proc(h: ^[dynamic]Wave_Node, item: Wave_Node) {
+		append(h, item)
+		i := len(h) - 1
+		for i > 0 {
+			parent := (i - 1) / 2
+			if h[parent].cost <= h[i].cost {break}
+			h[parent], h[i] = h[i], h[parent]
+			i = parent
+		}
+	}
+	wave_pop :: proc(h: ^[dynamic]Wave_Node) -> Wave_Node {
+		top := h[0]
+		last := pop(h)
+		if len(h) > 0 {
+			h[0] = last
+			i := 0
+			for {
+				l, r := 2 * i + 1, 2 * i + 2
+				best := i
+				if l < len(h) && h[l].cost < h[best].cost {best = l}
+				if r < len(h) && h[r].cost < h[best].cost {best = r}
+				if best == i {break}
+				h[i], h[best] = h[best], h[i]
+				i = best
+			}
+		}
+		return top
+	}
+
+	comp_tris := make([dynamic]u32, 0, n_tris, context.temp_allocator)
+	comp_id := u32(0)
+
+	for seed in seed_order {
+		if tri_comp[seed] != CLOTH_INVALID {continue}
+		op_seed := opp[seed]
+		if op_seed == CLOTH_INVALID {continue}
+
+		// If our opposing partner already belongs to a finalized component, adopt its opposite side.
+		if tri_comp[op_seed] != CLOTH_INVALID {
+			if tri_side[op_seed] == .Outer {
+				tri_side[seed] = .Inner
+				tri_comp[seed] = tri_comp[op_seed]
+			} else if tri_side[op_seed] == .Inner {
+				tri_side[seed] = .Outer
+				tri_comp[seed] = tri_comp[op_seed]
+			}
+			continue
+		}
+
+		cid := comp_id
+		comp_id += 1
+		clear(&wave)
+		clear(&comp_tris)
+		wave_push(&wave, Wave_Node{tri = seed, side = 0, cost = 0})
+		wave_push(&wave, Wave_Node{tri = op_seed, side = 1, cost = 0})
+
+		for len(wave) > 0 {
+			cur := wave_pop(&wave)
+			ti := cur.tri
+			if tri_comp[ti] != CLOTH_INVALID {continue}
+			op := opp[ti]
+			if op != CLOTH_INVALID && tri_comp[op] == cid && tri_bit[op] == cur.side {continue}
+
+			tri_comp[ti] = cid
+			tri_bit[ti] = cur.side
+			append(&comp_tris, ti)
+
+			tr := tris[ti]
+			edges := [3][2]u32{{tr.w[0], tr.w[1]}, {tr.w[1], tr.w[2]}, {tr.w[2], tr.w[0]}}
+			for e in edges {
+				k := Edge_Key{min(e[0], e[1]), max(e[0], e[1])}
+				for he := edge_head[k]; he != CLOTH_INVALID; he = he_next[he] {
+					nb := he_tri[he]
+					if nb == ti || opp[nb] == CLOTH_INVALID || tri_comp[nb] != CLOTH_INVALID {continue}
+					if nb == op || ti == opp[nb] {continue}
+					d := linalg.dot(tr.n, tris[nb].n)
+					if d <= 0.1 {continue}
+					wave_push(&wave, Wave_Node{tri = nb, side = cur.side, cost = cur.cost + (1.0 - min(d, 1.0)) + 1e-4})
+				}
+			}
+			if op != CLOTH_INVALID && tri_comp[op] == CLOTH_INVALID {
+				wave_push(&wave, Wave_Node{tri = op, side = 1 - cur.side, cost = cur.cost + 1.0})
+			}
+		}
+
+		side_area: [2]f32
+		side_tris: [2]u32
+		side_outward: [2]f32
+		side_normal: [2][3]f32
+		comp_area := f32(0)
+		comp_c_sum := [3]f32{}
+		for ti in comp_tris {
+			tr := tris[ti]
+			s := int(tri_bit[ti])
+			side_area[s] += tr.area
+			side_tris[s] += 1
+			side_outward[s] += tr.area * linalg.dot(tr.centroid - mesh_centroid, tr.n)
+			side_normal[s] += tr.n * tr.area
+			comp_area += tr.area
+			comp_c_sum += tr.centroid * tr.area
+		}
+		if side_tris[0] == 0 || side_tris[1] == 0 {continue}
+
+		comp_centroid := comp_c_sum / max(comp_area, 1e-8)
+		side_local_outward: [2]f32
+		for ti in comp_tris {
+			tr := tris[ti]
+			s := int(tri_bit[ti])
+			side_local_outward[s] += tr.area * linalg.dot(tr.centroid - comp_centroid, tr.n)
+		}
+
+		outer_side := u8(0)
+		if abs(side_outward[0] - side_outward[1]) > comp_area * 1e-3 {
+			outer_side = 0 if side_outward[0] > side_outward[1] else 1
+		} else if abs(side_local_outward[0] - side_local_outward[1]) > comp_area * 1e-3 {
+			outer_side = 0 if side_local_outward[0] > side_local_outward[1] else 1
+		} else if abs(side_area[0] - side_area[1]) > comp_area * 1e-4 {
+			outer_side = 0 if side_area[0] > side_area[1] else 1
+		} else if side_tris[0] != side_tris[1] {
+			outer_side = 0 if side_tris[0] > side_tris[1] else 1
+		} else {
+			dn := side_normal[0] - side_normal[1]
+			if abs(dn.z) > 1e-4 {
+				outer_side = 0 if dn.z > 0 else 1
+			} else if abs(dn.y) > 1e-4 {
+				outer_side = 0 if dn.y > 0 else 1
+			} else {
+				outer_side = 0 if dn.x >= 0 else 1
+			}
+		}
+
+		for ti in comp_tris {
+			tri_side[ti] = .Outer if tri_bit[ti] == outer_side else .Inner
+		}
+	}
+
+	// 6. Verify both sides carry meaningful area and heal any isolated unpaired gaps
+	//    inside the outer sheet that never touch inner-only vertices.
+	used_outer := make([]bool, n_welded, context.temp_allocator)
+	used_inner := make([]bool, n_welded, context.temp_allocator)
+	outer_area := f32(0)
+	inner_area := f32(0)
+	queue := make([dynamic]u32, 0, n_tris, context.temp_allocator)
+
+	for tr, ti in tris {
+		switch tri_side[ti] {
+		case .Outer:
+			outer_area += tr.area
+			for w in tr.w {used_outer[w] = true}
+			append(&queue, u32(ti))
+		case .Inner:
+			inner_area += tr.area
+			for w in tr.w {used_inner[w] = true}
+		case .Unpaired:
+		}
+	}
+	if outer_area < total_area * 0.20 || inner_area < total_area * 0.20 {
+		return {}, false
+	}
+
+	for head := 0; head < len(queue); head += 1 {
+		cur := queue[head]
+		tr := tris[cur]
+		edges := [3][2]u32{{tr.w[0], tr.w[1]}, {tr.w[1], tr.w[2]}, {tr.w[2], tr.w[0]}}
+		for e in edges {
+			k := Edge_Key{min(e[0], e[1]), max(e[0], e[1])}
+			for he := edge_head[k]; he != CLOTH_INVALID; he = he_next[he] {
+				nb := he_tri[he]
+				if tri_side[nb] != .Unpaired {continue}
+				nt := tris[nb]
+				if linalg.dot(tr.n, nt.n) <= THIN_SHELL_SAME_SHEET_DOT {continue}
+				touches_inner_only := false
+				for w in nt.w {
+					if used_inner[w] && !used_outer[w] {touches_inner_only = true; break}
+				}
+				if touches_inner_only {continue}
+				tri_side[nb] = .Outer
+				for w in nt.w {used_outer[w] = true}
+				append(&queue, nb)
+			}
+		}
+	}
+
+	// 8. Compact the outer-sheet triangles into a standalone single-sheet sub-mesh.
+	orig_to_shell := make([]u32, n_verts, context.temp_allocator)
+	for &m in orig_to_shell {m = CLOTH_INVALID}
+	s_pos := make([dynamic][3]f32, 0, n_verts / 2, context.temp_allocator)
+	s_src := make([dynamic]u32, 0, n_verts / 2, context.temp_allocator)
+	s_idx := make([dynamic]u32, 0, len(queue) * 3, context.temp_allocator)
+
+	for tr, ti in tris {
+		if tri_side[ti] != .Outer {continue}
+		for v in tr.orig {
+			sv := orig_to_shell[v]
+			if sv == CLOTH_INVALID {
+				sv = u32(len(s_pos))
+				orig_to_shell[v] = sv
+				append(&s_pos, positions[v])
+				append(&s_src, v)
+			}
+			append(&s_idx, sv)
+		}
+	}
+	if len(s_pos) == 0 || len(s_idx) < 3 {return {}, false}
+
+	out_pos, pos_err := make([][3]f32, len(s_pos), allocator)
+	out_idx, idx_err := make([]u32, len(s_idx), allocator)
+	out_src, src_err := make([]u32, len(s_src), allocator)
+	if pos_err != nil || idx_err != nil || src_err != nil {
+		delete(out_pos, allocator)
+		delete(out_idx, allocator)
+		delete(out_src, allocator)
+		return {}, false
+	}
+	copy(out_pos, s_pos[:])
+	copy(out_idx, s_idx[:])
+	copy(out_src, s_src[:])
+	return Thin_Shell_Proxy{
+		allocator = allocator,
+		positions = out_pos,
+		indices   = out_idx,
+		src_verts = out_src,
+	}, true
+}
+
+// Maps full-mesh simulation weights onto an extracted thin-shell proxy while
+// preserving pin connectivity: any shell vertex that was reachable from a pinned
+// vertex in the original mesh but became disconnected from all pinned vertices
+// when inner/seam triangles were stripped (e.g. a small collar clasp or buckle)
+// is pinned so it rides rigidly with the animated pose instead of falling free.
+cloth_map_thin_shell_weights :: proc(
+	full_positions: [][3]f32,
+	full_indices: []u32,
+	full_weights: []f32,
+	shell: Thin_Shell_Proxy,
+	allocator := context.allocator,
+) -> (shell_weights: []f32, ok: bool) {
+	n_full := len(full_positions)
+	n_shell := len(shell.positions)
+	if n_full == 0 || n_shell == 0 || len(full_weights) != n_full || len(shell.src_verts) != n_shell {
+		return nil, false
+	}
+	err: mem.Allocator_Error
+	shell_weights, err = make([]f32, n_shell, allocator)
+	if err != nil {return nil, false}
+
+	any_full_pin := false
+	for w in full_weights {
+		if !(w > 0) {any_full_pin = true; break}
+	}
+	for src_v, k in shell.src_verts {
+		shell_weights[k] = full_weights[src_v] if int(src_v) < n_full else 0
+	}
+	if !any_full_pin {return shell_weights, true}
+
+	// Weld full-mesh positions once so pin reachability crosses cluster/UV seams.
+	Pos_Key :: [3]i32
+	v2w := make([]u32, n_full, context.temp_allocator)
+	pos_map := make(map[Pos_Key]u32, n_full, context.temp_allocator)
+	n_welded := u32(0)
+	for p, vi in full_positions {
+		key := Pos_Key{
+			i32(math.round(p.x * 1e4)),
+			i32(math.round(p.y * 1e4)),
+			i32(math.round(p.z * 1e4)),
+		}
+		wi, exists := pos_map[key]
+		if !exists {
+			wi = n_welded
+			n_welded += 1
+			pos_map[key] = wi
+		}
+		v2w[vi] = wi
+	}
+
+	bfs_reach :: proc(n_w: int, tri_w: []u32, seeds: []bool) -> []bool {
+		head := make([]u32, n_w, context.temp_allocator)
+		for &h in head {h = CLOTH_INVALID}
+		edge_to := make([dynamic]u32, 0, len(tri_w) * 2, context.temp_allocator)
+		edge_next := make([dynamic]u32, 0, len(tri_w) * 2, context.temp_allocator)
+		add_e :: proc(head: []u32, to, next: ^[dynamic]u32, u, v: u32) {
+			if u == v {return}
+			idx := u32(len(to))
+			append(to, v)
+			append(next, head[u])
+			head[u] = idx
+		}
+		for t := 0; t + 2 < len(tri_w); t += 3 {
+			a, b, c := tri_w[t], tri_w[t + 1], tri_w[t + 2]
+			add_e(head, &edge_to, &edge_next, a, b)
+			add_e(head, &edge_to, &edge_next, b, a)
+			add_e(head, &edge_to, &edge_next, b, c)
+			add_e(head, &edge_to, &edge_next, c, b)
+			add_e(head, &edge_to, &edge_next, c, a)
+			add_e(head, &edge_to, &edge_next, a, c)
+		}
+		vis := make([]bool, n_w, context.temp_allocator)
+		q := make([dynamic]u32, 0, n_w, context.temp_allocator)
+		for is_seed, wi in seeds {
+			if is_seed {vis[wi] = true; append(&q, u32(wi))}
+		}
+		for h := 0; h < len(q); h += 1 {
+			u := q[h]
+			for ei := head[u]; ei != CLOTH_INVALID; ei = edge_next[ei] {
+				nb := edge_to[ei]
+				if !vis[nb] {vis[nb] = true; append(&q, nb)}
+			}
+		}
+		return vis
+	}
+
+	full_pin := make([]bool, n_welded, context.temp_allocator)
+	for w, vi in full_weights {
+		if !(w > 0) {full_pin[v2w[vi]] = true}
+	}
+	full_tri_w := make([dynamic]u32, 0, len(full_indices), context.temp_allocator)
+	for t := 0; t + 2 < len(full_indices); t += 3 {
+		i0, i1, i2 := full_indices[t], full_indices[t + 1], full_indices[t + 2]
+		if int(i0) >= n_full || int(i1) >= n_full || int(i2) >= n_full {continue}
+		append(&full_tri_w, v2w[i0], v2w[i1], v2w[i2])
+	}
+	orig_tethered := bfs_reach(int(n_welded), full_tri_w[:], full_pin)
+
+	shell_pin := make([]bool, n_welded, context.temp_allocator)
+	for w, k in shell_weights {
+		if !(w > 0) {shell_pin[v2w[shell.src_verts[k]]] = true}
+	}
+	shell_tri_w := make([dynamic]u32, 0, len(shell.indices), context.temp_allocator)
+	for t := 0; t + 2 < len(shell.indices); t += 3 {
+		s0, s1, s2 := shell.indices[t], shell.indices[t + 1], shell.indices[t + 2]
+		if int(s0) >= n_shell || int(s1) >= n_shell || int(s2) >= n_shell {continue}
+		append(&shell_tri_w, v2w[shell.src_verts[s0]], v2w[shell.src_verts[s1]], v2w[shell.src_verts[s2]])
+	}
+	shell_tethered := bfs_reach(int(n_welded), shell_tri_w[:], shell_pin)
+
+	for &w, k in shell_weights {
+		wi := v2w[shell.src_verts[k]]
+		if w > 0 && orig_tethered[wi] && !shell_tethered[wi] {
+			w = 0
+		}
+	}
+	return shell_weights, true
 }

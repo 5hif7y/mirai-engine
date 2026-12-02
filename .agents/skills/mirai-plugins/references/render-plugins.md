@@ -80,9 +80,16 @@ past `teleport_distance` in a frame.
   `animation` dependency). Their points are in the space of their bone (`bone < 0`: of the
   entity); the plugin takes them through the bind of the joint (`erender.mesh_joint_binds`), and
   each substep meets them where the bone is at that share of the frame.
+- **Proxy and thin shells.** When `Cloth.proxy` is set, XPBD simulates that `.mesh` and transfers
+  deformed triangles onto the render mesh via `cloth_proxy_transfer.comp.slang`
+  (`cloth_bind_proxy`). When `Cloth.proxy` is empty, `cloth_extract_thin_shell` inspects level-0
+  topology for thin double-sided garments (back-to-back opposing sheets within 25 mm): if detected,
+  it extracts only the exterior outer sheet, maps weights with pin-connectivity preservation
+  (`cloth_map_thin_shell_weights`), and transfers all render vertices (outer, inner lining, and
+  border) via the same proxy transfer pass so inner linings never poke through.
 - **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
-  mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.pool`. Values
-  that are not numbers are taken as their defaults, never passed to the GPU.
+  mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.proxy`,
+  `cloth.pool`. Values that are not numbers are taken as their defaults, never passed to the GPU.
 
 ## Hair Strands
 

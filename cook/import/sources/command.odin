@@ -49,7 +49,7 @@ import "mirai:store"
 // Exit codes: 0 done, 1 failed, 2 misuse.
 
 @(private="file")
-IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
+IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
 
 // library reads the formats and the importers of whole sources the plugins of
 // a project add and the types of its game (in the import program of the
@@ -59,6 +59,7 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
     options:importer.Import_Options
     root:string   // of --project
     folder:Maybe(string) // of --folder
+    only:string
     profiled:bool
     store_root:string // of the store whose caches keep what imports build; "": that of the machine
     given:importer.Import_Settings
@@ -77,6 +78,20 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
             path:string
             path,ok=value(args,&at)
             folder=path
+        case "--only":
+            only,ok=value(args,&at)
+            if !ok || !only_valid(only) {
+                fmt.wprintln(errors,"mirai import: --only needs a relative path inside the source, with forward slashes and no . or .. components")
+                return 2
+            }
+        case "--scale":
+            argument,found:=value(args,&at)
+            scale,valid:=importer.scale_from_text(argument)
+            if !found || !valid {
+                fmt.wprintln(errors,"mirai import: --scale needs finite positive meters per source unit")
+                return 2
+            }
+            given.scale=scale
         case "--skeleton":
             text:string
             if text,ok=value(args,&at);ok {
@@ -213,7 +228,8 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
     // project, its plugins and its peers. One that fails is said and the
     // others go on.
     run:=Import_Run{
-        options=options,root=root,folder=folder,given=given,changed=changed,profiled=profiled,
+        options=options,root=root,folder=folder,only=only,given=given,changed=changed,
+        profiled=profiled,
         library=library,peers=peers,output=output,errors=errors,
     }
     defer import_project_end(&run)
@@ -239,6 +255,7 @@ Import_Run :: struct {
     options:importer.Import_Options,
     root:string,          // of --project; "": that of each file
     folder:Maybe(string), // of --folder
+    only:string,          // of --only
     given:importer.Import_Settings,
     changed:bit_set[Import_Change],
     profiled:bool,
@@ -284,8 +301,9 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
         if run.peers!=nil {run.shared,run.close=run.peers(options.store,root)}
     }
     kind:=source_kind(origin)
+    claimed:=false
     imports:^Library_Imports
-    if (kind==.None || kind==.Model) && run.library!=nil {
+    if (kind==.None || kind==.Model || run.only!="") && run.library!=nil {
         if !run.loaded {
             run.plugins=run.library(root,options.store,context.temp_allocator)
             run.loaded=true
@@ -296,7 +314,16 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
         }
         imports=&run.plugins
         kind=source_kind(origin,run.formats)
-        if _,claimed:=whole_find(run.plugins.wholes,origin);claimed {kind=.None}
+        _,claimed=whole_find(run.plugins.wholes,origin)
+        if claimed {kind=.None}
+    }
+    if run.only!="" && !claimed {
+        fmt.wprintfln(errors,"mirai import: %s: --only requires a source claimed by an import provider",file)
+        return 2
+    }
+    if given.scale!=nil && kind!=.Model && !claimed {
+        fmt.wprintfln(errors,"mirai import: %s: --scale requires a model or a source claimed by an import provider",file)
+        return 2
     }
     if changed&{.Image,.Alpha_Coverage}!={} && kind!=.Image {fmt.wprintfln(errors,"mirai import: %s: --srgb, --normal, --normal-green-down, --data and --alpha-coverage apply only to images",file);return 2}
     if changed&{.Lods,.Parts,.Front,.Rig,.Rig_Crotch,.Rig_Neck,.Skeleton}!={} && kind!=.Model {fmt.wprintfln(errors,"mirai import: %s: --lods, --parts, --front, --skeleton and the --rig options apply only to models",file);return 2}
@@ -315,6 +342,7 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
     if .Lods in changed {chosen.lods=given.lods}
     if .Parts in changed {chosen.parts=given.parts}
     if .Front in changed {chosen.front=given.front}
+    chosen.scale=given.scale
     if .Rig in changed {chosen.rig=given.rig}
     if .Rig_Crotch in changed {chosen.rig_crotch=given.rig_crotch}
     if .Rig_Neck in changed {chosen.rig_neck=given.rig_neck}
@@ -329,7 +357,7 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
     importer.progress_begin(&progress,errors,filepath.base(origin))
     options.progress=&progress
     if run.close!=nil {options.cache_source=run.shared}
-    report,error:=project_import(root,origin,run.folder,options,imports)
+    report,error:=project_import(root,origin,run.folder,options,imports,only=run.only)
     if error.code!=.None {
         fmt.wprintfln(errors,"mirai import: %s: %s",file,error.message)
         return 1

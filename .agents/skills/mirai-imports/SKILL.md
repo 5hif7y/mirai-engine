@@ -31,7 +31,7 @@ the assets.
   [texture cache](references/imports.md#texture-cache) and
   [mesh cache](references/imports.md#mesh-cache); mips, BC format, green of normal maps and
   heightmaps: [Textures](references/imports.md#textures-cooktextures).
-- Importing in parallel (`model_cook`, `Import_Options.worker`) and `mirai import --profile`:
+- Importing in parallel (`Import_Options.worker`) and `mirai import --profile`:
   [in parallel](references/imports.md#in-parallel).
 - A character or an animal without a rig (`rig=Humanoid`, `Fox`, `Spider`..., `cook/rig`):
   [template rigs](references/imports.md#template-rigs-cookrig); how an agent animates it:
@@ -88,9 +88,9 @@ the assets.
   says them and declares its `Source_Space`; the import bakes units, axes, mirroring and V origin
   into the geometry, transforms, bones, clips and maps. What is written is in meters and in the
   engine's axes, with no added nodes or negative scales.
-- **The file's unit and root scale are baked, never a scale of its own.** The declared unit is the
-  space's; the uniform scale of the file's root goes into the meshes one node alone draws, with no
-  option. Scales of nodes below the root, of shared meshes, skins and animated nodes stay, and only
+- **The source unit and root scale are baked.** `--scale` can set meters per source unit in place
+  of the declared unit. The uniform scale of the file's root goes into the meshes one node alone
+  draws. Scales of nodes below the root, of shared meshes, skins and animated nodes stay, and only
   a mesh still drawn at a change of units warns ([root scale](references/imports.md#root-scale)).
 - **Every model faces -Z, and the source is parsed once.** What faces elsewhere is turned in
   place after the read: from the `front` its settings state, or else, for a file that is a rig,

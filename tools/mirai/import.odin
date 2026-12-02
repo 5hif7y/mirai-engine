@@ -54,7 +54,8 @@ import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []s
             explicit=args[i+1]
             i+=1
         case "--store","--folder","--skeleton","--rdo-lambda","--alpha-coverage",
-             "--lods","--parts","--front","--rig","--rig-crotch","--rig-neck","--sound":
+             "--lods","--parts","--front","--scale","--only","--rig","--rig-crotch",
+             "--rig-neck","--sound":
             i+=1
         case:
             if positional(args[i]) {append(&files,args[i])}

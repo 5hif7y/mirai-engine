@@ -116,7 +116,7 @@ Writer :: struct {
     outputs:[dynamic]Output,     // what the import gives
     paths:[dynamic]string,       // the scratch file of each of outputs
     targets:[dynamic]string,     // the file of each of outputs in the folder of the outputs
-    followed:[dynamic]Followed_Skeleton, // the baselines of the skeletons written, which clips follow onto
+    followed:map[base.Asset_Id]string, // paths of the skeletons written, which clips follow onto
     scratch:string,              // the folder parts are written in before they move to their files
     version:u32,                 // import_version of what reads the source
     owner:base.Asset_Id,         // of the parts: the prefab of a model
@@ -197,14 +197,6 @@ writer_reuse :: proc(w:^Writer,types:^asset.Types,target:string,id:base.Asset_Id
     return error==.None && imported && header.id==id && header.kind==kind && header.kind_version==known.version && header.owner==owner && slice.contains(expected,recorded)
 }
 
-// Whether the file of a texture was built from the same image with the same
-// settings and encoders (Import_Info.settings_hash).
-@(private="file")
-texture_reuse :: proc(w:^Writer,types:^asset.Types,job:Texture_Job,target:string,id,owner:base.Asset_Id,source:string) -> bool {
-    info:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(texture_options(w,job)),job.version)
-    return writer_reuse(w,types,target,id,asset.KIND_TEXTURE,owner,info)
-}
-
 // The slots of a mesh as its file stores them, naming the materials by row; in
 // the temp allocator.
 @(private="file")
@@ -258,10 +250,9 @@ material_given_parameters :: proc(material:^Imported_Material,image_ids:[]base.A
 
 @(private)
 Texture_Job :: struct {
-    name:string,
+    name,input:string,
     bytes:[]u8,       // encoded, or the texels of an image the format made
     made:textures.Source,   // of those texels; width 0 for an encoded image
-    decoded:textures.Image, // the RGBA8 pixels of an encoded image, once a verdict read them (job_pixels)
     make:Image_Make,        // of an image only its format decodes
     size:u64,
     hash:u64,
@@ -271,7 +262,6 @@ Texture_Job :: struct {
     channels:textures.Channels,
     index:int,
     version:u32,
-    cooked:^Cooked_Texture,        // built ahead (model_cook); nil when not
 }
 
 @(private)
@@ -297,6 +287,7 @@ Texture_Write :: struct {
     width,height,mips:int,
     built:textures.Error,
     saved:asset.Error,
+    read:serial.File_Error,
 }
 
 // Builds a texture and writes it to path as write_texture does, or finds that
@@ -304,6 +295,16 @@ Texture_Write :: struct {
 // the textures of a model are written on the job system at once.
 @(private)
 texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,target,source:string,worker:jobs.Worker_Ref) -> (out:Texture_Write) {
+    scratch:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&scratch,block_size=64<<10,out_band_size=64<<10)
+    defer mem.dynamic_arena_destroy(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
+    job:=job
+    if job.input!="" {
+        job.bytes,out.read=read_whole(job.input)
+        if out.read!=.None {return}
+        job.size,job.hash=u64(len(job.bytes)),base.hash64(job.bytes)
+    }
     import_options:=w.options
     import_options.worker=worker
     types:asset.Types
@@ -311,7 +312,7 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
     defer asset.types_destroy(&types)
     options:=texture_options(w,job)
     info:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(options),job.version)
-    if texture_reuse(w,&types,job,target,id,owner,source) {
+    if writer_reuse(w,&types,target,id,asset.KIND_TEXTURE,owner,info) {
         file:asset.Asset
         if asset.asset_load(&file,target,context.temp_allocator)==.None {
             defer asset.asset_close(&file)
@@ -320,13 +321,9 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
             }
         }
     }
-    cooked:=job.cooked
-    own:Cooked_Texture
-    if cooked==nil || cooked.settings!=info.settings_hash || cooked.size!=job.size || cooked.hash!=job.hash {
-        texture_cook(job.bytes,job.made,job.decoded,options,import_options,&own,context.temp_allocator,job.make)
-        cooked=&own
-    }
-    defer if cooked==&own {cooked_texture_destroy(&own)}
+    cooked:Cooked_Texture
+    texture_cook(job.bytes,job.made,options,import_options,&cooked,context.allocator,job.make)
+    defer mem.dynamic_arena_destroy(&cooked.arena)
     out.built=cooked.error
     if cooked.error!=.None {return}
     built:=&cooked.built
@@ -344,6 +341,12 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
 @(private)
 texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) -> bool {
     switch {
+    case out.read==.Not_Found:
+        writer_warn(w,"image %s: the file %s does not exist",job.name,job.input)
+        return false
+    case out.read!=.None:
+        writer_warn(w,"image %s: the file %s could not be read: %v",job.name,job.input,out.read)
+        return false
     case out.built==.Too_Large:
         writer_warn(w,"image %s is not used: a side is above the %d texels a texture holds; scale it down in the source",job.name,asset.TEXTURE_MAX_SIZE)
         return false
@@ -372,8 +375,6 @@ textures_write :: proc(w:^Writer,texture_jobs:[]Texture_Job,parts:[]Part,source:
         for i in first..<last {
             part:=work.parts[i]
             if part.given {continue}
-            // What one texture takes is let go before the next on a worker.
-            runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
             work.out[i]=texture_write(work.w,work.items[i],part.id,part.owner,part.path,part.target,work.source,ref)
         }
     }
@@ -420,8 +421,9 @@ writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^
 // call wrote over and records nothing.
 import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
+    if error=model_basis_validate(model,caller);error.code!=.None {return}
     scratch:mem.Dynamic_Arena
-    mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
+    mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     report_init(&report,allocator)
@@ -429,7 +431,6 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
     w:Writer
     ok:=writer_init(&w,model.source,model.folder,options,&report,allocator)
     defer writer_close(&w)
-    defer model_cooked_destroy(model)
     if ok {
         ok=model_begin(&w,model) && write_model(&w,model) && writer_finish(&w)
     }
@@ -459,13 +460,16 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
 // written, for outputs_end.
 output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
+    if error=model_basis_validate(model,caller);error.code!=.None {return}
     w:=&o.w
     outputs_settle(o,true)
+    if o.failure.code!=.None {
+        return {},error_make(o.failure.code,"%s",o.failure.message,allocator=caller)
+    }
     scratch:mem.Dynamic_Arena
-    mem.dynamic_arena_init(&scratch,w.allocator,w.allocator,block_size=1<<20,out_band_size=1<<20)
+    mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
-    defer model_cooked_destroy(model)
     if !model_inputs(o,model) {
         error=writer_error(w,caller)
         w.error={}
@@ -476,6 +480,7 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     written:Import_Report
     report_init(&written,w.allocator)
     written.settings=o.report.settings
+    written.settings.scale=model.settings.scale
     w.report,w.whole,w.given=&written,true,len(w.outputs)
     // The source its assets name is that of o.
     m:=model^
@@ -527,6 +532,7 @@ output_merge :: proc(o:^Outputs,written:^Import_Report) {
 @(private="file")
 model_begin :: proc(w:^Writer,model:^Imported_Model) -> bool {
     w.report.settings=w.options.settings
+    w.report.settings.scale=model.settings.scale
     for warning in model.warnings {writer_warn(w,"%s",warning)}
     w.version=model.version
     for file in model.files {writer_input(w,file)}
@@ -548,7 +554,6 @@ Model_Write :: struct {
     parts:[]Part,
     first_material,first_skeleton,first_mesh,animation:int,
     reasons:[]string,             // by row of the materials
-    kept_images:[]bool,
     kept_meshes:[]bool,           // by row of the meshes: its file already is the mesh
     settled:[]bool,               // by row of the meshes: given by a model before, or kept
     material_ids,skeleton_ids:[]base.Asset_Id,
@@ -560,8 +565,8 @@ Model_Write :: struct {
 @(private)
 Mesh_Write :: struct {
     saved:asset.Error,
-    own:Cooked_Mesh, // built by model_build, not ahead
-    built:bool,      // own holds it
+    failure:Cook_Failure,
+    detail:string,
 }
 
 @(private="file")
@@ -575,13 +580,12 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
     return model_take(w,&plan)
 }
 
-// Gives each part of a model its asset (parts_plan), finds the files that
-// already are what it makes and builds its meshes ahead on a job system: on
-// the writer's thread, in the order of the models.
+// Plans asset ids, ownership and mesh reuse on the writer's thread.
 @(private)
 model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     source:=w.source
     chosen:=w.options.settings
+    chosen.scale=model.settings.scale
     name:=model.name if model.name!="" else filepath.stem(source)
     plan^={model=model,name=name,chosen=chosen}
 
@@ -597,20 +601,16 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
 
     jobs:=make([dynamic]Texture_Job,context.temp_allocator)
     for image,i in model.images {
-        job:=Texture_Job{name=image.name,srgb=image.srgb,normal_map=image.normal_map,green_down=image.green_down,keep_precision=image.keep_precision,alpha_cutoff=image.alpha_cutoff,alpha_fill=image.alpha_fill,channels=image.channels,index=i,version=model.version}
-        if image.path!="" {
-            data,read_error:=read_whole(image.path)
-            if read_error!=.None {
-                if read_error==.Not_Found {writer_warn(w,"image %s: the file %s does not exist",image.name,image.path)} else {writer_warn(w,"image %s: the file %s could not be read: %v",image.name,image.path,read_error)}
-                continue
-            }
-            job.bytes=data
-        } else {
+        job:=Texture_Job{name=image.name,input=image.path,srgb=image.srgb,normal_map=image.normal_map,green_down=image.green_down,keep_precision=image.keep_precision,alpha_cutoff=image.alpha_cutoff,alpha_fill=image.alpha_fill,channels=image.channels,index=i,version=model.version}
+        if image.path!="" && !os.is_file(image.path) {
+            writer_warn(w,"image %s: the file %s does not exist",image.name,image.path)
+            continue
+        }
+        if image.path=="" {
             job.bytes,job.make=image.data,image.make
             if image.made.width>0 {job.bytes,job.made=image.made.texels,image.made}
+            job.size,job.hash=u64(len(job.bytes)),base.hash64(job.bytes)
         }
-        job.size=u64(len(job.bytes))
-        job.hash=base.hash64(job.bytes)
         append(&jobs,job)
     }
     plan.jobs=jobs[:]
@@ -644,19 +644,12 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     plan.skeleton_ids=make([]base.Asset_Id,len(model.skeletons),context.temp_allocator)
     for &id,i in plan.skeleton_ids {id=parts[plan.first_skeleton+i].id}
 
-    // A file that already is what the import makes is kept, not built; the
-    // rest is built ahead on a job system. Without one the writer builds each
-    // when it gets to it, holding one at a time.
-    plan.kept_images=make([]bool,len(model.images),context.temp_allocator)
+    // A mesh that already is what the import makes is kept, not built.
     plan.kept_meshes=make([]bool,len(model.meshes),context.temp_allocator)
     plan.settled=make([]bool,len(model.meshes),context.temp_allocator)
     if !w.options.rebuild {
         reuse_zone:=zone_begin(w.options,"import.reuse")
         defer base.profile_end(reuse_zone)
-        for job,i in jobs {
-            part:=parts[i]
-            plan.kept_images[job.index]=part.given || texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)
-        }
         for &mesh,i in model.meshes {
             part:=parts[plan.first_mesh+i]
             if part.given {continue}
@@ -667,44 +660,32 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
         }
     }
     for &settled,i in plan.settled {settled=parts[plan.first_mesh+i].given || plan.kept_meshes[i]}
-    if w.options.worker.system!=nil {
-        images:=make([]bool,len(model.images),context.temp_allocator)
-        for &kept in images {kept=true}
-        model_cook(model,w.options,plan.settled,images)
-    }
     plan.writes=make([]Texture_Write,len(jobs),context.temp_allocator)
     plan.meshes=make([]Mesh_Write,len(model.meshes),context.temp_allocator)
-}
-
-// Whether the build of a planned model can wait for its take: none of its
-// meshes fails it (model_take), so the writer records the same as when
-// built at once.
-@(private)
-model_deferrable :: proc(plan:^Model_Write) -> bool {
-    model:=plan.model
-    for &mesh,i in model.meshes {
-        if plan.settled[i] {continue}
-        if !mesh_skeleton_valid(plan,i) || mesh.cooked==nil || mesh.cooked.failure!=.None {return false}
-    }
-    return true
 }
 
 // Builds the textures and the meshes of a planned model and writes them to
 // their scratch files, on worker, without changing w: a job while the writer
 // goes on.
-// holder: what holds the textures built (model_cook).
 @(private)
-model_build :: proc(w:^Writer,plan:^Model_Write,worker:jobs.Worker_Ref,holder:=mem.Allocator{}) {
-    model:=plan.model
+model_build :: proc(w:^Writer,plan:^Model_Write,worker:jobs.Worker_Ref) {
     options:=w.options
-    options.worker=worker
-    if worker.system!=nil {model_cook(model,options,plan.settled,plan.kept_images,holder)}
-    for &job in plan.jobs {job.cooked=model.images[job.index].cooked}
     textures_zone:=zone_begin(options,"texture.write")
     textures_write(w,plan.jobs,plan.parts[:len(plan.jobs)],w.source,plan.writes,worker)
     base.profile_end(textures_zone)
-    for settled,i in plan.settled {
-        if !settled {mesh_build(w,plan,i,worker)}
+    Work :: struct {writer:^Writer,plan:^Model_Write,worker:jobs.Worker_Ref}
+    work:=Work{w,plan,worker}
+    run :: proc(work:^Work,first,last,worker:int) {
+        ref:=jobs.worker_ref_at(work.worker,worker)
+        if ref.system!=nil {context.allocator=ref.system.allocator}
+        for i in first..<last {
+            if !work.plan.settled[i] {mesh_build(work.writer,work.plan,i,ref)}
+        }
+    }
+    if js:=worker.system;js!=nil {
+        jobs.parallel_for(js,worker.worker,len(plan.meshes),1,run,&work)
+    } else {
+        run(&work,0,len(plan.meshes),worker.worker)
     }
 }
 
@@ -721,16 +702,17 @@ mesh_build :: proc(w:^Writer,plan:^Model_Write,i:int,worker:jobs.Worker_Ref) {
     if !mesh_skeleton_valid(plan,i) {return}
     mesh:=&plan.model.meshes[i]
     out:=&plan.meshes[i]
+    scratch:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&scratch,block_size=64<<10,out_band_size=64<<10)
+    defer mem.dynamic_arena_destroy(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     options:=w.options
     options.worker=worker
-    cooked:=mesh.cooked
-    if cooked==nil || cooked.settings!=mesh_settings_hash(plan.chosen) {
-        mesh_cook(mesh,plan.chosen,options,&out.own,context.allocator)
-        out.built=true
-        cooked=&out.own
-    }
+    cooked:Cooked_Mesh
+    mesh_cook(mesh,plan.chosen,options,&cooked,context.allocator)
+    defer mem.dynamic_arena_destroy(&cooked.arena)
+    out.failure=cooked.failure
     if cooked.failure!=.None {return}
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     part:=plan.parts[plan.first_mesh+i]
     skeleton:base.Asset_Id
     if len(mesh.skin)>0 {skeleton=plan.skeleton_ids[mesh.skeleton]}
@@ -745,6 +727,11 @@ mesh_build :: proc(w:^Writer,plan:^Model_Write,i:int,worker:jobs.Worker_Ref) {
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     out.saved=asset.mesh_save(part.path,&types,desc)
+    if out.saved==.None {
+        detail:=mesh_detail(cooked.geometry.levels,collision.colliders,
+                            len(collision.points),len(collision.indices))
+        out.detail=strings.clone(detail,runtime.heap_allocator())
+    }
     asset.types_destroy(&types)
     base.profile_end(save_zone)
 }
@@ -804,7 +791,7 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         if plan.kept_meshes[i] {
             kept_zone:=zone_begin(w.options,"mesh.kept")
             file:asset.Asset
-            if asset.asset_load(&file,part.target,context.temp_allocator)==.None {
+            if asset.asset_load(&file,part.target)==.None {
                 view,view_error:=asset.mesh_view(&file,&w.types)
                 detail:=mesh_detail(view.levels,view.colliders,len(view.collision_points),len(view.collision_indices)) if view_error==.None else ""
                 asset.asset_close(&file)
@@ -819,16 +806,14 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
             mesh_build(w,plan,i,w.options.worker)
         }
         out:=&plan.meshes[i]
-        cooked:=&out.own if out.built else mesh.cooked
-        switch cooked.failure {
+        switch out.failure {
         case .None:
         case .Not_Finite:return writer_fail(w,.Malformed,"mesh %s has a vertex whose position or texture coordinate is not a number (NaN or infinite); fix it in the source",mesh.name)
         case .Clusters:return writer_fail(w,.Limit,"mesh %s could not be encoded in clusters: there was no memory left for it, or it is larger than a .mesh holds",mesh.name)
         }
         if out.saved!=.None {return writer_fail(w,.Write,"mesh %s could not be written to %s: %v",mesh.name,part.path,out.saved)}
         writer_put(w,part.output,part.path) or_return
-        collision:=cooked.collision
-        record(w,part.output,mesh.name,mesh_detail(cooked.geometry.levels,collision.colliders,len(collision.points),len(collision.indices)))
+        record(w,part.output,mesh.name,out.detail)
     }
     if len(model.animations)>0 && parts[plan.animation].given {w.report.animation_id=parts[plan.animation].id}
     if len(model.animations)>0 && !parts[plan.animation].given {
@@ -850,11 +835,12 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
     return true
 }
 
-// Lets go the meshes model_build built for a plan.
+// Releases the details kept by mesh_build until the writer records them.
 @(private)
 plan_meshes_destroy :: proc(plan:^Model_Write) {
     for &m in plan.meshes {
-        if m.built {cooked_mesh_destroy(&m.own);m.built=false}
+        delete(m.detail,runtime.heap_allocator())
+        m.detail=""
     }
 }
 
@@ -866,6 +852,10 @@ plan_meshes_destroy :: proc(plan:^Model_Write) {
 @(private="file")
 write_clips_onto :: proc(w:^Writer,model:^Imported_Model,source,name:string,skeleton:base.Asset_Id) -> bool {
     if len(model.animations)==0 {return writer_fail(w,.Malformed,"%s has no clips to put on the skeleton of Import_Settings.skeleton",source)}
+    target,found:=skeleton_bones(&w.types,skeleton,w.followed,w.registry)
+    if !found {
+        return writer_fail(w,.Not_Found,"destination skeleton %v could not be read: import the rig into the project before binding clips with --skeleton",skeleton)
+    }
     parts:=[1]Part{{kind=asset.KIND_ANIMATION,name=name,extension=".anim",only=!w.whole}}
     parts_plan(w,parts[:])
     part:=&parts[0]
@@ -885,6 +875,9 @@ write_clips_onto :: proc(w:^Writer,model:^Imported_Model,source,name:string,skel
         body:asset.Skeleton_Body
         body_parts:[len(anim.Body_Part)]asset.Skeleton_Body_Part
         bones:=model.skeletons[index].bones
+        if error:=clip_basis_validate(clip,bones,target);error.code!=.None {
+            return writer_fail(w,error.code,"%s",error.message)
+        }
         count,map_:=skeleton_body(nil,bones,&body,&body_parts)
         clip.root=clip_root(bones,skeleton_root_bone(bones,map_) if count>0 else -1,clip)
     }

@@ -1,6 +1,7 @@
 package importer
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -19,12 +20,6 @@ import "mirai:std/serial"
 // hand while its bone is still in its skeleton. Any document keeps the owner
 // its file has, so one taken out of its prefab stays out. Any other document,
 // and what of a skeleton or a clip is not kept, is written over.
-
-// The baseline of a skeleton the clips followed with it play on: the bytes of its file.
-Followed_Skeleton :: struct {
-    id:base.Asset_Id,
-    data:[]u8,
-}
 
 Document_Backups :: struct {
     entries:[dynamic]Document_Backup,
@@ -100,7 +95,7 @@ document_backups_finish :: proc(b:^Document_Backups,committed:bool) -> (path,bac
 // baseline wins over the one of the file (Import_Settings.parts decides it
 // again). The warning, in the temp allocator, says what of the file could not
 // be kept.
-document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,target:string,skeletons:[]Followed_Skeleton,registry:^asset.Registry,decided:=false) -> (warning:string,error:asset.Error) {
+document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,target:string,skeletons:map[base.Asset_Id]string,registry:^asset.Registry,decided:=false) -> (warning:string,error:asset.Error) {
     given:asset.Asset
     asset.asset_open(&given,baseline,context.temp_allocator) or_return
     defer asset.asset_close(&given)
@@ -148,6 +143,10 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
             for &clip in clips {
                 for &old in kept.clips {
                     if base.text_get(old.name[:])!=clip.name || !old.root.translation && !old.root.rotation {continue}
+                    scratch:mem.Dynamic_Arena
+                    mem.dynamic_arena_init(&scratch)
+                    defer mem.dynamic_arena_destroy(&scratch)
+                    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
                     bones,found:=skeleton_bones(types,clip.skeleton,skeletons,registry)
                     if !found || asset.skeleton_bone_index(bones,old.root.bone)>=0 {clip.root=old.root}
                     break
@@ -163,20 +162,20 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
     return "",.None
 }
 
-// The bones of the skeleton id: a baseline of skeletons, else the file
-// registry has. In the temp allocator.
-@(private="file")
-skeleton_bones :: proc(types:^asset.Types,id:base.Asset_Id,skeletons:[]Followed_Skeleton,registry:^asset.Registry) -> (bones:[]asset.Skeleton_Bone,found:bool) {
-    data:[]u8
-    for s in skeletons {
-        if s.id==id {data=s.data}
-    }
-    if data==nil && registry!=nil {
-        if file,known:=asset.registry_find(registry,id);known {data,_=asset.registry_read(registry,file.path,context.temp_allocator)}
-    }
-    if data==nil {return}
+// The bones of a skeleton written in this import or already in the registry.
+// In the temp allocator.
+@(private)
+skeleton_bones :: proc(types:^asset.Types,id:base.Asset_Id,skeletons:map[base.Asset_Id]string,registry:^asset.Registry) -> (bones:[]asset.Skeleton_Bone,found:bool) {
     a:asset.Asset
-    if asset.asset_open(&a,data,context.temp_allocator)!=.None {return}
+    if path:=skeletons[id];path!="" {
+        if asset.asset_load(&a,path,context.temp_allocator)!=.None {return}
+    } else {
+        if registry==nil {return}
+        file,known:=asset.registry_find(registry,id)
+        if !known {return}
+        data,error:=asset.registry_read(registry,file.path,context.temp_allocator)
+        if error!=.None || asset.asset_open(&a,data,context.temp_allocator)!=.None {return}
+    }
     view,error:=asset.skeleton_view(&a,types)
     if error!=.None {return}
     return view.bones,true

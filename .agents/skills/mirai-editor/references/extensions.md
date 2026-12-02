@@ -247,8 +247,8 @@ in `import_library` builds), reading sources in place without copying
   `prepare(library, root, info, allocator) -> Format.data`, `release`).
 - `editor.Import_Source_Provider{source}`: `Source_Importer` (`name`, `extensions`,
   `claims(path, head)` with `importer.SNIFF_BYTES` tried before formats, `prepare` -> `state`,
-  `run(state, source, options, allocator)` using `options.worker`, `release`). Supports gathering
-  sub-providers in `prepare` to delegate optional domains without importing them.
+  `run(state, source, only, options, allocator)` using `options.worker`, `release`). Supports
+  gathering sub-providers in `prepare` to delegate optional domains without importing them.
 
 ## A component with an inspector
 

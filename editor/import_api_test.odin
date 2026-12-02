@@ -122,9 +122,10 @@ asset_import_uses_the_whole_sources_documents_folder_and_reports_its_root_scene 
     defer import_test_close(l)
     Provider :: struct {provider:Import_Source_Provider}
     claims :: proc(path:string,head:[]u8) -> bool {return string(head)=="a cave map"}
-    run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (
+    run :: proc(state:rawptr,source,only:string,options:importer.Import_Options,allocator:mem.Allocator) -> (
         report:importer.Import_Report,error:importer.Error,
     ) {
+        if only!="" {return {},importer.error_make(.Unsupported,"the cave has no selectable entries")}
         outputs:importer.Outputs
         bytes,_:=os.read_entire_file(source,context.temp_allocator)
         error=importer.outputs_begin(&outputs,source,"Cave",u64(len(bytes)),base.hash64(bytes),

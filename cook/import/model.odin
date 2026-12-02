@@ -118,7 +118,6 @@ Imported_Image :: struct {
     alpha_fill:f32,      // above 0: the base color of outlines cut from a mask with this cutoff (cutout.odin)
     keep_precision:bool, // its source asks for the precision of its 16 bits or floats (tex.Build_Options)
     channels:tex.Channels, // what each channel of its texture is made of (a gloss map turned into roughness); the zero value keeps them
-    cooked:^Cooked_Texture, // built ahead by model_cook; nil when not
 }
 
 // The texels a format makes of the data of one of its images, in allocator;
@@ -159,7 +158,6 @@ Imported_Mesh :: struct {
     // The colliders the source gives, in the space of the mesh: its collision.
     collision:Mesh_Collision,
     outlines:Mesh_Outlines, // the coarser outlines of the cards cut from a mask
-    cooked:^Cooked_Mesh, // built ahead by model_cook; nil when not
 }
 
 Light_Kind :: enum u8 {Directional,Point,Spot,Rect}
@@ -206,6 +204,7 @@ Imported_Model :: struct {
     name:string,        // of its prefab and its animations (Reader.stem)
     folder:string,      // beside the source, where a first import puts its assets (Format.folder, else its stem)
     version:u32,        // import_version of that format: what its assets record
+    space:Source_Space, // canonical space of the geometry, skeletons and animation tracks
     meshes:[]Imported_Mesh,
     materials:[]Imported_Material,
     images:[]Imported_Image,
@@ -221,7 +220,6 @@ Imported_Model :: struct {
 }
 
 model_destroy :: proc(model:^Imported_Model) {
-    model_cooked_destroy(model)
     if model.arena!=nil {
         mem.dynamic_arena_destroy(model.arena)
         free(model.arena,model.allocator)

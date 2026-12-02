@@ -89,6 +89,25 @@ document_backups_finish :: proc(b:^Document_Backups,committed:bool) -> (path,bac
     return
 }
 
+// Writes the material the import gives as given to target, or follows the
+// material target holds (document_follow).
+@(private)
+material_follow_save :: proc(types:^asset.Types,given:asset.Material_Desc,target:string,decided:=false) -> asset.Error {
+    previous:asset.Asset
+    existed:=os.exists(target) && asset.asset_load(&previous,target,context.temp_allocator)==.None
+    defer if existed {asset.asset_close(&previous)}
+    desc:=given
+    if existed && !decided {desc.owner=previous.blob.header.owner}
+    if existed && previous.blob.header.id==given.id {
+        if kept,kept_error:=asset.material_view(&previous,types);kept_error==.None {
+            desc.info=asset.material_follow(types,kept,given.imported^ if given.imported!=nil else given.info)
+            desc.parameters=asset.material_parameters_follow(kept,given.imported_parameters,context.temp_allocator)
+            desc.overlays,desc.hidden=kept.overlays,kept.hidden
+        }
+    }
+    return asset.material_save(target,types,desc)
+}
+
 // Writes the document whose baseline is the file in baseline to target, or
 // follows the file target has. skeletons: the baselines the clips of an
 // animation may play on, else registry has them. decided: the owner of the
@@ -99,23 +118,17 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
     given:asset.Asset
     asset.asset_open(&given,baseline,context.temp_allocator) or_return
     defer asset.asset_close(&given)
+    if kind==asset.KIND_MATERIAL {
+        view:=asset.material_view(&given,types) or_return
+        desc:=asset.Material_Desc{id=given.blob.header.id,owner=given.blob.header.owner,info=view.info^,imported=view.imported,parameters=view.parameters,imported_parameters=view.imported_parameters,source=view.source}
+        return "",material_follow_save(types,desc,target,decided)
+    }
     previous:asset.Asset
     existed:=os.exists(target) && asset.asset_load(&previous,target,context.temp_allocator)==.None
     defer if existed {asset.asset_close(&previous)}
     owner:=previous.blob.header.owner if existed && !decided else given.blob.header.owner
     id:=given.blob.header.id
     switch kind {
-    case asset.KIND_MATERIAL:
-        view:=asset.material_view(&given,types) or_return
-        desc:=asset.Material_Desc{id=id,owner=owner,info=view.info^,imported=view.imported,parameters=view.parameters,imported_parameters=view.imported_parameters,source=view.source}
-        if existed && previous.blob.header.id==id {
-            if kept,kept_error:=asset.material_view(&previous,types);kept_error==.None {
-                desc.info=asset.material_follow(types,kept,view.imported^ if view.imported!=nil else view.info^)
-                desc.parameters=asset.material_parameters_follow(kept,view.imported_parameters,context.temp_allocator)
-                desc.overlays,desc.hidden=kept.overlays,kept.hidden
-            }
-        }
-        return "",asset.material_save(target,types,desc)
     case asset.KIND_SKELETON:
         view:=asset.skeleton_view(&given,types) or_return
         kept:^asset.Skeleton_View

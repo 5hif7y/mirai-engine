@@ -74,6 +74,14 @@ mesh_round_trips_its_clusters_compressed :: proc(t:^testing.T) {
     view,error:=mesh_view(&a,&types)
     testing.expect_value(t,error,Error.None)
     testing.expect(t,mesh_check_indices(view))
+    // The last corner of the last cluster past its vertices.
+    last:=view.clusters[len(view.clusters)-1]
+    corners:=mem.slice_to_bytes(view.triangles)
+    corner:=&corners[last.triangle_first*4+cluster_triangle_count(last)*3-1]
+    kept:=corner^
+    corner^=u8(cluster_vertex_count(last))
+    testing.expect(t,!mesh_check_indices(view),"a corner past the vertices of its cluster")
+    corner^=kept
     // A slot a cluster: the two slots share no vertex.
     testing.expect(t,view.info.cluster_count==2 && view.info.triangle_count==16 && view.info.vertex_count==32 && view.info.flags==Mesh_Flags{.Has_Uv1,.Skinned})
     testing.expect(t,len(view.levels)==1 && view.levels[0]==Mesh_Level{0,2,16,0,CLUSTER_ROOT})
@@ -524,6 +532,8 @@ material_problem_names_the_value_out_of_its_range :: proc(t:^testing.T) {
         {"roughness NaN",MATERIAL_DEFAULTS,"roughness is NaN; it takes 0 to 1"},
         {"ior below 1",MATERIAL_DEFAULTS,"ior is 0.5; it takes a number of 1 or more"},
         {"map scale infinite",MATERIAL_DEFAULTS,"maps.subsurface.scale.x is +Inf; it takes a finite number"},
+        {"map uv set 2",MATERIAL_DEFAULTS,"maps.normal.uv_set is 2; it takes 0 or 1"},
+        {"base color NaN",MATERIAL_DEFAULTS,"base_color.b is NaN; it takes a finite number"},
     }
     cases[0].info.subsurface.weight=nan
     cases[1].info.subsurface.radius=0.5
@@ -533,6 +543,8 @@ material_problem_names_the_value_out_of_its_range :: proc(t:^testing.T) {
     cases[5].info.roughness=nan
     cases[6].info.ior=0.5
     cases[7].info.maps.subsurface.scale.x=transmute(f32)u32(0x7f800000)
+    cases[8].info.maps.normal.uv_set=2
+    cases[9].info.base_color.b=nan
     for &c in cases {
         problem:=material_problem({info=&c.info})
         testing.expectf(t,strings.contains(problem,c.problem),"%s: %q",c.name,problem)

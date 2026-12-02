@@ -112,7 +112,6 @@ Writer :: struct {
     path:string,                 // the source
     origin:string,               // the source as an absolute path with forward slashes
     source:string,               // the source as imports name it (source_path)
-    from:[dynamic]string,        // the files the import read, absolute: what its caches are told (Import_Options.cache_from)
     outputs:[dynamic]Output,     // what the import gives
     paths:[dynamic]string,       // the scratch file of each of outputs
     targets:[dynamic]string,     // the file of each of outputs in the folder of the outputs
@@ -264,6 +263,16 @@ Texture_Job :: struct {
     version:u32,
 }
 
+// What a texture is built from and how: two images of an import with the same
+// content are one texture (parts_plan). Its bytes, the texels they are when
+// the format made them, what decodes them and the build options.
+@(private)
+texture_content :: proc(w:^Writer,job:Texture_Job) -> u64 {
+    hash:=base.hash64(transmute([]u8)path_key(job.input)) if job.input!="" else job.hash
+    key:=textures.cache_key_build(hash,job.made,texture_options(w,job))
+    return base.hash_combine(key,u64(uintptr(rawptr(job.make))))|1
+}
+
 @(private)
 texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
     return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
@@ -322,7 +331,7 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
         }
     }
     cooked:Cooked_Texture
-    texture_cook(job.bytes,job.made,options,import_options,&cooked,context.allocator,job.make)
+    texture_cook(job.bytes,job.hash,job.made,options,import_options,&cooked,context.allocator,job.make)
     defer mem.dynamic_arena_destroy(&cooked.arena)
     out.built=cooked.error
     if cooked.error!=.None {return}
@@ -506,16 +515,10 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     return report,{}
 }
 
-// The files a model was read from, as inputs of o, and its programs, written
-// with them; false when one could not be.
+// The programs of a model, written with o; false when one could not be.
 @(private)
 model_inputs :: proc(o:^Outputs,model:^Imported_Model) -> bool {
-    w:=&o.w
-    for file in model.files {writer_input(w,file)}
-    for image in model.images {
-        if image.path!="" {writer_input(w,image.path)}
-    }
-    for program in model.programs {writer_program(w,program) or_return}
+    for program in model.programs {writer_program(&o.w,program) or_return}
     return true
 }
 
@@ -527,18 +530,14 @@ output_merge :: proc(o:^Outputs,written:^Import_Report) {
     clear(&written.assets);clear(&written.warnings)
 }
 
-// What a model is written with: its settings, its warnings, and the files it
-// was read from; and its programs, written first. False when one could not be.
+// What a model is written with: its settings and its warnings; and its
+// programs, written first. False when one could not be.
 @(private="file")
 model_begin :: proc(w:^Writer,model:^Imported_Model) -> bool {
     w.report.settings=w.options.settings
     w.report.settings.scale=model.settings.scale
     for warning in model.warnings {writer_warn(w,"%s",warning)}
     w.version=model.version
-    for file in model.files {writer_input(w,file)}
-    for image in model.images {
-        if image.path!="" {writer_input(w,image.path)}
-    }
     for program in model.programs {writer_program(w,program) or_return}
     return true
 }
@@ -625,7 +624,7 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     }
     for job in jobs {
         path:=model.images[job.index].path
-        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else ""})
+        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else "",content=texture_content(w,job)})
     }
     plan.first_material=len(parts)
     for material,i in model.materials {append(&parts,Part{kind=asset.KIND_MATERIAL,name=material.name,index=w.options.material_index+i,extension=".mat"})}
@@ -748,8 +747,10 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
     w.report.image_ids=image_ids
     for job,i in plan.jobs {
         part:=&parts[i]
-        if part.given || texture_written(w,job,plan.writes[i],part.output) {image_ids[job.index]=part.id}
+        // A given one is written by an image before it, of this model or of one taken before, if at all.
+        if !part.given && texture_written(w,job,plan.writes[i],part.output) {w.outputs[part.output].written=true}
         if w.error.code!=.None {return false}
+        if w.outputs[part.output].written {image_ids[job.index]=part.id}
     }
 
     w.report.material_ids=slice.clone(plan.material_ids,w.allocator)
@@ -760,8 +761,7 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         import_data:=import_info(source,material.name,i,model.source_size,model.source_hash,0,model.version)
         parameters:=material_given_parameters(&material,image_ids)
         material_zone:=zone_begin(w.options,"material.save")
-        if error:=asset.material_save(part.path,&w.types,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data});error!=.None {return save_failed(w,error,part.path)}
-        writer_put(w,part.output,part.path) or_return
+        writer_put_material(w,part.output,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data}) or_return
         record(w,part.output,material.name,fmt.tprintf("%s: %s",part.owner!={}?fmt.tprintf("part of %s",name):"of its own",plan.reasons[i]))
         base.profile_end(material_zone)
     }

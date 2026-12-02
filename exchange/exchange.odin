@@ -17,7 +17,7 @@ import "mirai:store"
 // The owner adds CHANNEL_DESCS to every host, gives each
 // connection with peer_add, hands every Message command to receive and calls
 // update once per frame, before host_update. Every procedure takes the lock
-// of the Exchange, so fetch may wait on a job thread while the owner pumps.
+// of the Exchange.
 
 CHANNELS :: 2
 MAX_PEERS :: 64
@@ -25,17 +25,13 @@ ASK_ENTRIES :: 256        // chunks one ask names
 ASK_BYTES :: 16<<20       // chunk bytes one ask expects at most
 BATCHES :: 2              // asks in flight to a peer
 ROOT_BUDGET :: 96<<10     // descendant bytes asked with a root not here: a small object comes whole in one round trip
-NAMES_PER_REPLY :: 128
 
 @(private) LANE_CONTROL :: 0 // asks, reports, refs and their answers
 @(private) LANE_DATA :: 1    // chunks and the end of each ask
 @(private) CONTROL_BYTES :: 64<<10
 @(private) DATA_QUEUE_BYTES :: 4<<20
-@(private) NAMES_REPLY_BYTES :: 16<<10
 @(private) MIN_BATCH_BYTES :: 1<<20
-@(private) QUERY_CREDITS :: 32 // questions a peer keeps waiting: a ref costs one, a listing NAMES_CREDITS, so their answers fit in CONTROL_BYTES
-@(private) NAMES_CREDITS :: 10
-@(private) FETCH_WINDOW :: 256 // objects or refs a blocking form waits on at once
+@(private) QUERY_CREDITS :: 32 // questions a peer keeps waiting, whose answers fit in CONTROL_BYTES
 @(private) LACK_RETRY :: 2.0    // s a peer that lacked a chunk is not asked for it again
 @(private) STALL_SECONDS :: 5.0 // s a peer keeps what it was asked of a want without progress on it, before others are asked
 @(private) QUERY_SECONDS :: 5.0 // s a question waits for a peer's answer before that peer is taken to know nothing of it
@@ -54,13 +50,12 @@ NAMES_PER_REPLY :: 128
 @(private) WALK_SLOTS :: 4     // walks reading the store at once
 @(private) SEND_BYTES :: 1<<20      // answers of a peer read and not yet sent, in a ring
 @(private) CHECK_SLOTS :: 4    // reports of damage being checked at once
-@(private) HINT_ROOM :: 4<<10  // bytes of the control queue of a peer below which hints join it: they never take the room of asks and answers
 
 // A connected peer, as its owner gave it to peer_add: the host of this end,
 // the connection and the owner's tag.
 Peer_Id :: struct {host:^wire.Host,connection:wire.Connection,tag:u64}
 
-// Whether peer may read the refs of namespace and hears when they change. Runs
+// Whether peer may read the refs of namespace. Runs
 // under the lock of the Exchange, on the thread that calls into it.
 Expose :: #type proc(user:rawptr,peer:Peer_Id,namespace:string) -> bool
 
@@ -70,15 +65,6 @@ Expose :: #type proc(user:rawptr,peer:Peer_Id,namespace:string) -> bool
 // exchange runs, or guards it itself.
 Serve_Filter :: #type proc(user:rawptr,peer:Peer_Id,address:store.Hash) -> bool
 
-// A peer asked for the chunk at address, as an entry of an ask. Runs inside
-// receive, under the lock of the Exchange, so it does not call the exchange.
-Ask_Hint :: #type proc(user:rawptr,peer:Peer_Id,address:store.Hash)
-
-// A peer said its ref namespace and name now names address, {} once removed.
-// Runs inside receive, under the lock of the Exchange, so it does not call the
-// exchange; the strings live during the call.
-Ref_Hint :: #type proc(user:rawptr,peer:Peer_Id,namespace,name:string,address:store.Hash)
-
 Desc :: struct {
     store:^store.Store,
     channel:int, // index of the first of the CHANNELS channels in the channels of every host
@@ -87,12 +73,9 @@ Desc :: struct {
     queries:int, // ref questions at once, default 16
     needs:int,   // chunks known missing at once over every want, default 8192
     worker:jobs.Worker_Ref, // of the thread that pumps: reading, hashing, storing and committing run as its jobs; zero: on the pump
-    hints:int,   // ref changes being told to peers at once, default 64
     expose:Expose,      // nil exposes no namespace
     serve:Serve_Filter, // nil serves a restricted peer nothing
-    hint:Ref_Hint,      // nil ignores the ref changes peers tell
-    asked:Ask_Hint,     // nil: what peers ask is not told
-    user:rawptr,        // of expose, serve, hint and asked
+    user:rawptr,        // of expose and serve
     allocator:runtime.Allocator,
 }
 
@@ -102,8 +85,6 @@ Error :: enum u8 {
     Full,          // a capacity of the Desc is exhausted
     Missing,       // no connected peer has it
     Store,         // the store refused it: Progress.store_error
-    Closed,        // the exchange was destroyed while waiting
-    Cancelled,     // the caller's cancel flag was set while waiting (fetch_cancel)
     Out_Of_Memory, // only from init
 }
 
@@ -134,13 +115,9 @@ Query :: struct {index,generation:u32}
 
 Query_State :: enum u8 {Waiting,Found,Not_Found}
 
-Name :: struct {name:string,address:store.Hash}
-
 Query_Result :: struct {
     state:Query_State,
-    address:store.Hash, // of a ref
-    names:[]Name,       // of a namespace, sorted, valid until query_end
-    more:bool,          // the namespace has names after the last: ask again with it as after
+    address:store.Hash, // of the ref
 }
 
 @(private)
@@ -150,8 +127,6 @@ Walk_Frame :: struct {address:store.Hash,index:int}
 Want :: struct {
     address:store.Hash, // the root of its object
     used,wanted:bool,
-    measure:bool,    // only its root is asked, for its size: nothing under it is walked or asked
-    waiters:int,
     generation:u32,
     priority:int,
     order:u64,
@@ -163,7 +138,6 @@ Want :: struct {
     total,here:i64,
     wrong,lack:u64, // peers that lied about it, and that lack it
     lack_since:f64,
-    misses:u32,     // times it went Missing
     needs,free:int, // its needs, and those not asked of a peer
     first,last:i32, // its needs, in the order its walk found them
     stack:[WALK_DEPTH]Walk_Frame,
@@ -217,15 +191,6 @@ Serve_Kind :: enum u8 {Ask,Done}
 @(private)
 Serve :: struct {kind:Serve_Kind,address:store.Hash,budget:u32}
 
-// A ref change being told to the peers that may read its namespace.
-@(private)
-Hint_Slot :: struct {
-    pending:u64, // peers it is still to be sent to; free when none
-    namespace,name:[store.NAME_MAX]u8,
-    namespace_len,name_len:int,
-    address:store.Hash,
-}
-
 @(private)
 Peer :: struct {
     used,bad:bool,
@@ -276,27 +241,19 @@ Peer :: struct {
     refused:u64,
 }
 
-@(private)
-Query_Kind :: enum u8 {Ref,Names}
-
+// A question of the address a ref names.
 @(private)
 Query_Slot :: struct {
     used:bool,
     ended:bool, // its owner is done with it; it stays until every peer asked answers, which frees their credits
     generation:u32,
-    kind:Query_Kind,
     state:Query_State,
-    waiters:int,
-    namespace,name:[store.NAME_MAX]u8, // name: the name of a ref, or after of a listing
+    namespace,name:[store.NAME_MAX]u8,
     namespace_len,name_len:int,
     peer:int,
     asked,answered:u64,
     asked_at:f64, // when a peer was last asked it
     address:store.Hash,
-    more:bool,
-    names:[]Name,
-    name_count:int,
-    name_bytes:[]u8,
 }
 
 Exchange :: struct {
@@ -316,7 +273,6 @@ Exchange :: struct {
     rootless:int,     // wants whose root waits for room in the table of needs
     peers:[]Peer,
     queries:[]Query_Slot,
-    hints:[]Hint_Slot,
     want_slots:[]i32, // open addressing by address, -1 empty
     settling:int,
     commit_time:f64,
@@ -339,8 +295,6 @@ Exchange :: struct {
     found:[]Walk_Found, // what applying a walk adds, deduplicated
     now,rate_time:f64,
     dirty:bool,
-    closing:bool, // destroy is waiting for the waiters to leave
-    waiting:int,  // fetch calls waiting
 }
 
 CONTROL_CHANNEL_DESC :: wire.Channel_Desc{kind=.Reliable,queue_bytes=CONTROL_BYTES}
@@ -355,7 +309,6 @@ init :: proc(x:^Exchange,desc:Desc) -> Error {
     if d.peers<=0 {d.peers=8}
     if d.wants<=0 {d.wants=256}
     if d.queries<=0 {d.queries=16}
-    if d.hints<=0 {d.hints=64}
     if d.needs<=0 {d.needs=8192}
     if d.peers>MAX_PEERS || d.needs>1<<24 || d.wants>1<<24 {return .Invalid}
     failed:=false
@@ -377,7 +330,6 @@ init :: proc(x:^Exchange,desc:Desc) -> Error {
     make_into(x,&x.need_free,d.needs,&failed)
     make_into(x,&x.peers,d.peers,&failed)
     make_into(x,&x.queries,d.queries,&failed)
-    make_into(x,&x.hints,d.hints,&failed)
     make_into(x,&x.receives,RECEIVE_SLOTS,&failed)
     make_into(x,&x.receive_bytes,RECEIVE_BYTES,&failed)
     make_into(x,&x.walkers,RECEIVE_WALKERS,&failed)
@@ -413,10 +365,6 @@ init :: proc(x:^Exchange,desc:Desc) -> Error {
         make_into(x,&p.assembly[LANE_CONTROL],CONTROL_BYTES,&failed)
         make_into(x,&p.assembly[LANE_DATA],MSG_CHUNK_MAX,&failed)
     }
-    for &q in x.queries {
-        make_into(x,&q.names,NAMES_PER_REPLY,&failed)
-        make_into(x,&q.name_bytes,NAMES_PER_REPLY*store.NAME_MAX,&failed)
-    }
     if failed {destroy(x);return .Out_Of_Memory}
     return .None
 }
@@ -430,14 +378,10 @@ walker_make :: proc(x:^Exchange,k:^Walker,failed:^bool) {
     k.buffer,k.found=buffer,found
 }
 
-// Wakes every fetch with Closed, waits for the jobs it runs and frees once no
-// fetch waits; the owner stops calling the exchange first and calls this from
-// the thread that pumps.
+// Waits for the jobs it runs and frees; the owner stops calling the exchange
+// first and calls this from the thread that pumps.
 destroy :: proc(x:^Exchange) {
     sync.mutex_lock(&x.lock)
-    x.closing=true
-    sync.cond_broadcast(&x.changed)
-    for x.waiting>0 {sync.cond_wait(&x.changed,&x.lock)}
     for &p in x.peers {sync.atomic_store(&p.stop,true)}
     work_wait_all(x)
     sync.mutex_unlock(&x.lock)
@@ -447,13 +391,12 @@ destroy :: proc(x:^Exchange) {
         delete(p.node,x.allocator);delete(p.control,x.allocator)
         for a in p.assembly {delete(a,x.allocator)}
     }
-    for q in x.queries {delete(q.names,x.allocator);delete(q.name_bytes,x.allocator)}
     for k in x.walkers {delete(k.buffer,x.allocator);delete(k.found,x.allocator)}
     delete(x.walkers,x.allocator);delete(x.receive_bytes,x.allocator);delete(x.light_found,x.allocator)
     for k in x.walks {delete(k.walk.buffer,x.allocator);delete(k.walk.found,x.allocator)}
     delete(x.wants,x.allocator);delete(x.order,x.allocator);delete(x.want_slots,x.allocator);delete(x.attention,x.allocator);delete(x.peers,x.allocator)
     delete(x.needs,x.allocator);delete(x.need_slots,x.allocator);delete(x.need_free,x.allocator)
-    delete(x.queries,x.allocator);delete(x.hints,x.allocator);delete(x.receives,x.allocator);delete(x.walks,x.allocator)
+    delete(x.queries,x.allocator);delete(x.receives,x.allocator);delete(x.walks,x.allocator)
     delete(x.checks,x.allocator);delete(x.found,x.allocator);delete(x.commit.items,x.allocator)
     x^={}
 }
@@ -479,20 +422,6 @@ peer_add :: proc(x:^Exchange,h:^wire.Host,connection:wire.Connection,tag:=u64(0)
         return .None
     }
     return .Full
-}
-
-// Gives a peer another tag and restriction in place, as its owner learns who
-// it is: what it was asked and the answers on their way stay its own, so
-// nothing it sends later reads as unasked. Removing it and adding it again
-// would start the connection over in its middle.
-peer_set :: proc(x:^Exchange,h:^wire.Host,connection:wire.Connection,tag:u64,restricted:bool) -> Error {
-    sync.mutex_guard(&x.lock)
-    i:=peer_find(x,h,connection)
-    if i<0 {return .Invalid}
-    p:=&x.peers[i]
-    p.tag,p.restricted=tag,restricted
-    x.dirty,x.ask_due=true,true
-    return .None
 }
 
 // Stops exchanging with a connection: what it gave stays, what it was asked goes to others.
@@ -529,9 +458,6 @@ peer_reset :: proc(p:^Peer) {
 peer_drop :: proc(x:^Exchange,i:int) {
     p:=&x.peers[i]
     flights_release(x,i)
-    for &q in x.queries {
-        if q.used && q.kind==.Names && q.peer==i {q.peer=-1}
-    }
     clear_peer_bits(x,i)
     if sync.atomic_load(&p.serving) {
         // Its serve job still holds the slot: it frees once the job ends.
@@ -554,7 +480,6 @@ clear_peer_bits :: proc(x:^Exchange,i:int) {
     }
     for &n in x.needs {n.lack&=mask}
     for &q in x.queries {q.asked&=mask;q.answered&=mask}
-    for &h in x.hints {h.pending&=mask}
 }
 
 @(private)
@@ -620,7 +545,6 @@ update :: proc(x:^Exchange,now:f64) {
     rootless_ask(x)
     asking(x)
     settle(x)
-    hints_send(x)
     queries_send(x)
     rates(x)
     signal(x)
@@ -652,17 +576,8 @@ signal :: proc(x:^Exchange) {
 // its priority. A want stays until forget, also once complete.
 want :: proc(x:^Exchange,address:store.Hash,priority:=0) -> Error {
     sync.mutex_guard(&x.lock)
-    i,error:=want_add(x,address,priority,measure=false)
+    i,error:=want_add(x,address,priority)
     if error==.None {x.wants[i].wanted=true}
-    return error
-}
-
-// Asks only for the root of an object, without anything under it: progress
-// gives its total once the root is here. For the size of an object nobody
-// wants yet; forget it once known. A want of the whole object takes it over.
-measure :: proc(x:^Exchange,address:store.Hash) -> Error {
-    sync.mutex_guard(&x.lock)
-    _,error:=want_add(x,address,0,measure=true)
     return error
 }
 
@@ -670,7 +585,7 @@ forget :: proc(x:^Exchange,address:store.Hash) {
     sync.mutex_guard(&x.lock)
     if i:=want_find(x,address);i>=0 {
         x.wants[i].wanted=false
-        if x.wants[i].waiters==0 {want_release(x,i)}
+        want_release(x,i)
     }
 }
 
@@ -680,147 +595,6 @@ progress :: proc(x:^Exchange,address:store.Hash) -> (Progress,bool) {
     if i<0 {return {},false}
     w:=&x.wants[i]
     return {state=w.state,here=w.here,total=w.total,error=w.error,store_error=w.store_error},true
-}
-
-// Returns once the object is complete in the store, or once no
-// connected peer has it (Missing). For job threads: the owner keeps calling update meanwhile.
-// cancel: a flag fetch_cancel sets, which makes the blocking forms let go of
-// what they wait for and return Cancelled at once.
-fetch :: proc(x:^Exchange,address:store.Hash,priority:=0,cancel:^bool=nil) -> Error {
-    sync.mutex_guard(&x.lock)
-    address:=address
-    return fetch_set(x,{address},priority,cancel)
-}
-
-// Sets the flag cancel and wakes the blocking fetches waiting with it: they
-// return Cancelled, and what only they wanted is no longer asked.
-fetch_cancel :: proc(x:^Exchange,cancel:^bool) {
-    if cancel==nil {return}
-    sync.atomic_store(cancel,true)
-    sync.mutex_guard(&x.lock)
-    sync.cond_broadcast(&x.changed)
-}
-
-@(private)
-cancelled :: proc(cancel:^bool) -> bool {return cancel!=nil && sync.atomic_load(cancel)}
-
-// fetch of many objects: wants them together, so they arrive in few round
-// trips, and returns once all are complete, at the first that no connected
-// peer has (Missing) or at the first error.
-fetch_all :: proc(x:^Exchange,addresses:[]store.Hash,priority:=0,cancel:^bool=nil) -> Error {
-    sync.mutex_guard(&x.lock)
-    return fetch_set(x,addresses,priority,cancel)
-}
-
-// Returns the address peers name with namespace and name once what it names
-// is complete in the store, or Missing once no connected peer names it or has it.
-fetch_ref :: proc(x:^Exchange,namespace,name:string,priority:=0,cancel:^bool=nil) -> (store.Hash,Error) {
-    names:=[1]string{name}
-    addresses:[1]store.Hash
-    error:=fetch_refs(x,namespace,names[:],addresses[:],priority,cancel)
-    return addresses[0],error
-}
-
-// fetch_ref of many names, asked together: addresses (as long as names) gets
-// the address of each name peers name, {} for one none names, and what they
-// name is fetched as with fetch_all. Missing when a name or an object is missing.
-fetch_refs :: proc(x:^Exchange,namespace:string,names:[]string,addresses:[]store.Hash,priority:=0,cancel:^bool=nil) -> Error {
-    sync.mutex_guard(&x.lock)
-    if len(addresses)!=len(names) {return .Invalid}
-    slice.zero(addresses)
-    if x.closing {return .Closed}
-    Held :: struct {query,name:int}
-    held:[FETCH_WINDOW]Held
-    count,next:=0,0
-    result:Error
-    x.waiting+=1
-    for {
-        for next<len(names) && count<FETCH_WINDOW {
-            q,error:=query_add(x,.Ref,namespace,names[next],-1)
-            // No slot: one frees once a question asked before is answered or its peers leave.
-            if error==.Full {break}
-            if error!=.None {result=error;break}
-            x.queries[q.index].waiters+=1
-            held[count]={int(q.index),next}
-            count+=1
-            next+=1
-        }
-        for k:=0;k<count && result==.None; {
-            slot:=&x.queries[held[k].query]
-            if slot.state==.Waiting {k+=1;continue}
-            if slot.state==.Found {addresses[held[k].name]=slot.address} else {result=.Missing}
-            slot.waiters-=1
-            slot.ended=true
-            count-=1
-            held[k]=held[count]
-        }
-        if result==.None && cancelled(cancel) {result=.Cancelled}
-        if x.closing || result!=.None || count==0 && next==len(names) {break}
-        sync.cond_wait(&x.changed,&x.lock)
-    }
-    for h in held[:count] {
-        x.queries[h.query].waiters-=1
-        x.queries[h.query].ended=true
-    }
-    x.waiting-=1
-    if x.closing {
-        sync.cond_broadcast(&x.changed)
-        return .Closed
-    }
-    if result!=.None {return result}
-    return fetch_set(x,addresses,priority,cancel)
-}
-
-// Waits on a window of the addresses at once, wanting the next as each completes.
-@(private)
-fetch_set :: proc(x:^Exchange,addresses:[]store.Hash,priority:int,cancel:^bool) -> Error {
-    if x.closing {return .Closed}
-    Held :: struct {want:int,misses:u32}
-    held:[FETCH_WINDOW]Held
-    count,next:=0,0
-    result:Error
-    x.waiting+=1
-    for {
-        for next<len(addresses) && count<FETCH_WINDOW {
-            i,error:=want_add(x,addresses[next],priority)
-            if error==.Full && count>0 {break}
-            if error!=.None {result=error;break}
-            x.wants[i].waiters+=1
-            held[count]={i,x.wants[i].misses}
-            count+=1
-            next+=1
-        }
-        for k:=0;k<count && result==.None; {
-            w:=&x.wants[held[k].want]
-            switch {
-            case w.state==.Complete:
-                fetch_let_go(x,held[k].want)
-                count-=1
-                held[k]=held[count]
-                continue
-            case w.state==.Failed: result=w.error
-            case w.state==.Missing || w.misses!=held[k].misses: result=.Missing
-            }
-            k+=1
-        }
-        if result==.None && cancelled(cancel) {result=.Cancelled}
-        if x.closing || result!=.None || count==0 && next==len(addresses) {break}
-        sync.cond_wait(&x.changed,&x.lock)
-    }
-    for h in held[:count] {fetch_let_go(x,h.want)}
-    x.waiting-=1
-    if x.closing {
-        sync.cond_broadcast(&x.changed)
-        return .Closed
-    }
-    return result
-}
-
-@(private)
-fetch_let_go :: proc(x:^Exchange,i:int) {
-    w:=&x.wants[i]
-    w.waiters-=1
-    if !w.wanted && w.waiters==0 {want_release(x,i)}
 }
 
 // The addresses of every want, in progress or kept, into buffer (Desc.wants
@@ -842,27 +616,19 @@ ref_ask :: proc(x:^Exchange,namespace,name:string,h:^wire.Host=nil,connection:=w
     if h!=nil {
         if peer=peer_find(x,h,connection);peer<0 {return {},.Invalid}
     }
-    return query_add(x,.Ref,namespace,name,peer)
-}
-
-// Asks a peer for the names of a namespace after after, at most NAMES_PER_REPLY.
-names_ask :: proc(x:^Exchange,h:^wire.Host,connection:wire.Connection,namespace:string,after:="") -> (Query,Error) {
-    sync.mutex_guard(&x.lock)
-    i:=peer_find(x,h,connection)
-    if i<0 {return {},.Invalid}
-    return query_add(x,.Names,namespace,after,i)
+    return query_add(x,namespace,name,peer)
 }
 
 query_result :: proc(x:^Exchange,q:Query) -> (Query_Result,bool) {
     sync.mutex_guard(&x.lock)
     slot:=query_slot(x,q)
     if slot==nil {return {},false}
-    return {state=slot.state,address=slot.address,names=slot.names[:slot.name_count],more=slot.more},true
+    return {state=slot.state,address=slot.address},true
 }
 
 query_end :: proc(x:^Exchange,q:Query) {
     sync.mutex_guard(&x.lock)
-    if slot:=query_slot(x,q);slot!=nil && slot.waiters==0 {slot.ended=true}
+    if slot:=query_slot(x,q);slot!=nil {slot.ended=true}
 }
 
 @(private)
@@ -874,13 +640,12 @@ query_slot :: proc(x:^Exchange,q:Query) -> ^Query_Slot {
 }
 
 @(private)
-query_add :: proc(x:^Exchange,kind:Query_Kind,namespace,name:string,peer:int) -> (Query,Error) {
-    if !store.name_valid(namespace) || !(store.name_valid(name) || kind==.Names && name=="") {return {},.Invalid}
+query_add :: proc(x:^Exchange,namespace,name:string,peer:int) -> (Query,Error) {
+    if !store.name_valid(namespace) || !store.name_valid(name) {return {},.Invalid}
     for &slot,i in x.queries {
         if slot.used {continue}
         generation:=slot.generation+1
-        names,bytes:=slot.names,slot.name_bytes
-        slot={used=true,generation=generation,kind=kind,peer=peer,names=names,name_bytes=bytes}
+        slot={used=true,generation=generation,peer=peer}
         copy(slot.namespace[:],namespace)
         copy(slot.name[:],name)
         slot.namespace_len,slot.name_len=len(namespace),len(name)
@@ -904,16 +669,15 @@ queries_send :: proc(x:^Exchange) {
     for &q in x.queries {
         // A peer that does not answer in time knows nothing of it, and its credit comes back.
         if late:=q.asked&~q.answered&connected;q.used && late!=0 && x.now-q.asked_at>=QUERY_SECONDS {
-            cost:=q.kind==.Ref?1:NAMES_CREDITS
             for &p,i in x.peers {
-                if late&(u64(1)<<uint(i))!=0 {p.queries-=cost}
+                if late&(u64(1)<<uint(i))!=0 {p.queries-=1}
             }
             q.answered|=late
             x.dirty=true
         }
         if q.used && q.ended && q.asked&~q.answered&connected==0 {
             q.used=false
-            x.dirty=true // a fetch_refs may wait for the slot
+            x.dirty=true
         }
         if !q.used || q.ended || q.state!=.Waiting {continue}
         namespace,name:=string(q.namespace[:q.namespace_len]),string(q.name[:q.name_len])
@@ -921,72 +685,17 @@ queries_send :: proc(x:^Exchange) {
         if q.peer>=0 {targets=connected&(u64(1)<<uint(q.peer))}
         for &p,i in x.peers {
             bit:=u64(1)<<uint(i)
-            cost:=q.kind==.Ref?1:NAMES_CREDITS
-            if targets&bit==0 || q.asked&bit!=0 || p.queries+cost>QUERY_CREDITS {continue}
-            buffer:[MSG_NAMES_GET_MAX]u8
-            message:=encode_question(buffer[:],q.kind==.Ref?MSG_REF_GET:MSG_NAMES_GET,namespace,name)
+            if targets&bit==0 || q.asked&bit!=0 || p.queries+1>QUERY_CREDITS {continue}
+            buffer:[MSG_REF_GET_MAX]u8
+            message:=encode_question(buffer[:],MSG_REF_GET,namespace,name)
             if !control_append(&p,message) {continue}
             q.asked|=bit
             q.asked_at=x.now
-            p.queries+=cost
+            p.queries+=1
         }
         if targets&~q.answered==0 {
             q.state=.Not_Found
             x.dirty=true
-        }
-    }
-}
-
-// Tells the connected peers that may read namespace that its ref name now
-// names address, {} once removed, so they need not ask again. A change not yet
-// sent replaces the one before it of the same ref; Full while Desc.hints
-// changes wait to be sent.
-ref_changed :: proc(x:^Exchange,namespace,name:string,address:store.Hash) -> Error {
-    sync.mutex_guard(&x.lock)
-    if !store.name_valid(namespace) || !store.name_valid(name) {return .Invalid}
-    targets:u64
-    for &p,i in x.peers {
-        if p.used && !p.bad && !p.draining && exposed(x,i,namespace) {targets|=1<<uint(i)}
-    }
-    if targets==0 {return .None}
-    free:^Hint_Slot
-    for &h in x.hints {
-        if h.pending==0 {
-            if free==nil {free=&h}
-            continue
-        }
-        if string(h.namespace[:h.namespace_len])==namespace && string(h.name[:h.name_len])==name {
-            h.address=address
-            h.pending|=targets
-            return .None
-        }
-    }
-    if free==nil {return .Full}
-    free^={pending=targets,namespace_len=len(namespace),name_len=len(name),address=address}
-    copy(free.namespace[:],namespace)
-    copy(free.name[:],name)
-    return .None
-}
-
-@(private)
-hints_send :: proc(x:^Exchange) {
-    connected:u64
-    for &p,i in x.peers {
-        if p.used && !p.bad && !p.draining {connected|=1<<uint(i)}
-    }
-    for &h in x.hints {
-        h.pending&=connected
-        if h.pending==0 {continue}
-        buffer:[MSG_REF_CHANGED_MAX]u8
-        w:=Writer{data=buffer[:]}
-        write_u8(&w,MSG_REF_CHANGED)
-        write_name(&w,string(h.namespace[:h.namespace_len]))
-        write_name(&w,string(h.name[:h.name_len]))
-        write_bytes(&w,h.address[:])
-        for &p,i in x.peers {
-            bit:=u64(1)<<uint(i)
-            if h.pending&bit==0 || p.control_end-p.control_start+2+w.n>HINT_ROOM {continue}
-            if control_append(&p,buffer[:w.n]) {h.pending&=~bit}
         }
     }
 }

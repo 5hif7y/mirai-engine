@@ -14,7 +14,6 @@ import "mirai:store"
 @(private)
 Walk_Kind :: enum u8 {
     Change,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
-    Output,                      // a DDC_Output: the objects of one derived data result
     Org,Repo_Refs,DDC_Set,       // what the refs of an org, a repository and derived data name
 }
 
@@ -80,22 +79,18 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         for list in ([2][]Term{w.terms.adds[:],w.terms.removes[:]}) {
             for t in list {append(stack,Walk_Item{t.address,t.kind==.Folder?.Folder:.File})}
         }
-    case .Output:
-        objects,e:=ddc_output_get(s,item.address,context.temp_allocator)
-        if e!=.None {return}
-        for o in objects {append(stack,Walk_Item{o,.File})}
     case .Org:
-        o,e:=org_get(s,item.address,context.temp_allocator)
+        o,e:=org_get(s,item.address,false,context.temp_allocator)
         if e==.None && o.prev!={} {append(stack,Walk_Item{o.prev,.Org})}
     case .Repo_Refs:
-        r,e:=repo_refs_get(s,item.address,context.temp_allocator)
+        r,e:=repo_refs_get(s,item.address,false,context.temp_allocator)
         if e!=.None {return}
         for b in r.bookmarks {append(stack,Walk_Item{b.target,.Change})}
     case .DDC_Set:
         records:=make([dynamic][]u8,context.temp_allocator)
         if ddc_set_read(s,item.address,&records)!=.None {return}
         for bytes in records {
-            if d,de:=ddc_record_decode(bytes);de==.None {append(stack,Walk_Item{d.output_root,.Output})}
+            if d,de:=ddc_record_decode(bytes);de==.None {append(stack,Walk_Item{d.output,.File})}
         }
     case .File:
     }

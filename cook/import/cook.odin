@@ -138,20 +138,20 @@ mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Op
 
 // The caches of the store an import reads and fills.
 import_cache :: proc(options:Import_Options) -> cache.Cache {
-    return {store=options.store,source=options.cache_source,from=options.cache_from}
+    return {store=options.store,source=options.cache_source}
 }
 
 // Builds the levels of a texture, or reads them from the texture cache, into
 // the arena of cooked. bytes are the encoded image, the texels of made when
 // its width is not 0, or what make makes the texels of.
-texture_cook :: proc(bytes:[]u8,made:textures.Source,build:textures.Build_Options,options:Import_Options,cooked:^Cooked_Texture,parent:mem.Allocator,make:Image_Make=nil) {
+texture_cook :: proc(bytes:[]u8,hash:u64,made:textures.Source,build:textures.Build_Options,options:Import_Options,cooked:^Cooked_Texture,parent:mem.Allocator,make:Image_Make=nil) {
     mem.dynamic_arena_init(&cooked.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
     allocator:=mem.dynamic_arena_allocator(&cooked.arena)
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
     c:=import_cache(options)
-    key:=textures.cache_key_build(bytes,made,build)
+    key:=textures.cache_key_build(hash,made,build)
     if !options.rebuild {
         if built,cached:=textures.cache_read(c,key,&types,allocator);cached {cooked.built=built;return}
     }

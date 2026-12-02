@@ -142,20 +142,17 @@ the_models_of_an_import_share_their_parts_by_name :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(source,bytes)==nil)
     package_file:=fmt.tprintf("%s/props.pkg",assets)
     testing.expect(t,os.write_entire_file(package_file,"the props")==nil)
-    Pass :: struct {crate,barrel,report:Import_Report,textures,materials,meshes:int,wood,stone:string,from:[]string}
+    Pass :: struct {crate,barrel,report:Import_Report,textures,materials,meshes:int,wood,stone:string}
     pass :: proc(t:^testing.T,s:^store.Store,root,source,bytes,package_file:string) -> (p:Pass,ok:bool) {
         o:Outputs
         error:=outputs_begin(&o,source,"level",u64(len(bytes)),base.hash64(transmute([]u8)bytes),import_version(0),{store=s,root=root,documents=fmt.tprintf("%s/assets",root),textures=.Uncompressed},allocator=context.temp_allocator)
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-        output_input(&o,package_file)
-        output_input(&o,package_file)
         crate:=model_of("Crate","Meshes/SM_Crate","Textures/T_Wood","Materials/M_Wood")
         barrel:=model_of("Barrel","Meshes/SM_Barrel","Textures/T_Wood","Materials/M_Wood","../Materials/./M_Stone")
         p.crate,error=output_model(&o,&crate,context.temp_allocator)
         testing.expectf(t,error.code==.None,"%s",error.message)
         p.barrel,error=output_model(&o,&barrel,context.temp_allocator)
         testing.expectf(t,error.code==.None,"%s",error.message)
-        p.from=slice.clone(o.w.options.cache_from,context.temp_allocator)
         report,end_error:=outputs_end(&o,false,context.temp_allocator)
         testing.expectf(t,end_error.code==.None,"%s",end_error.message)
         for written in report.assets {
@@ -178,24 +175,23 @@ the_models_of_an_import_share_their_parts_by_name :: proc(t:^testing.T) {
     testing.expectf(t,first.textures==1 && first.materials==2 && first.meshes==2,"what is shared is written once: %v",first)
     testing.expectf(t,strings.has_suffix(first.wood,"/assets/level/Materials/M_Wood.mat"),"%s",first.wood)
     testing.expectf(t,strings.has_suffix(first.stone,"/assets/level/Materials/M_Stone.mat"),"%s goes nowhere else",first.stone)
-    testing.expectf(t,slice.equal(first.from,[]string{path_key(source),path_key(package_file)}),"the caches are told the source and its input once: %v",first.from)
 
     // Again: the same assets.
     again,again_ok:=pass(t,s,root,source,bytes,package_file)
     testing.expect(t,again_ok && again.crate.mesh_ids[0]==crate.mesh_ids[0] && again.barrel.material_ids[1]==barrel.material_ids[1] && again.crate.image_ids[0]==crate.image_ids[0],"each part keeps its asset")
 }
 
-// Image files of one name in other folders are other textures of an import
-// of several models, each listed by an index of its own; the same file asked
-// for again, by any path to it, is the texture given before. Imported again,
-// every texture keeps its asset.
+// Image files of one name in other folders, of other pixels, are other
+// textures of an import of several models, each listed by an index of its
+// own; the same file asked for again, by any path to it, is the texture given
+// before. Imported again, every texture keeps its asset.
 @(test)
 image_files_of_one_name_in_other_folders_are_other_textures :: proc(t:^testing.T) {
     root,assets,s:=test_assets(t,"outputs-same-name")
     if root=="" {return}
     pixels:=make([]u8,4*4*4,context.temp_allocator)
-    for &texel,at in pixels {texel=u8(at*7)}
-    for folder in ([]string{"fx_a","fx_b"}) {
+    for folder,k in ([]string{"fx_a","fx_b"}) {
+        for &texel,at in pixels {texel=u8(at*7+k)}
         os.make_directory_all(fmt.tprintf("%s/%s",assets,folder))
         testing.expect_value(t,cimage.image_write(fmt.tprintf("%s/%s/spark.png",assets,folder),{pixels=pixels,width=4,height=4}),cimage.Error.None)
     }
@@ -433,4 +429,138 @@ models_given_ahead_are_written_as_output_model_writes_them :: proc(t:^testing.T)
         a,b:=first.ids[at],again.ids[at]
         testing.expect(t,slice.equal(a.mesh_ids,b.mesh_ids) && slice.equal(a.material_ids,b.material_ids),"the ids of the parts of each model, at once")
     }
+}
+
+@(private="file")
+Shared_Pass :: struct {images,materials:[3]base.Asset_Id,textures,kept,builds:int}
+
+// Imports models whole as the outputs of source on js, with rebuild: what
+// their first materials name for base color, the textures written (and kept)
+// and those built (texture.build zones).
+@(private="file")
+shared_pass :: proc(t:^testing.T,s:^store.Store,root,source,bytes:string,js:^jobs.Job_System,models:[]Imported_Model,rebuild:=false) -> (p:Shared_Pass) {
+    profile:base.Profile
+    if !testing.expect(t,base.profile_init(&profile,{threads=jobs.worker_count(js),zones_per_thread=1<<14})) {return}
+    defer base.profile_destroy(&profile)
+    o:Outputs
+    options:=Import_Options{store=s,root=root,documents=fmt.tprintf("%s/assets",root),textures=.Uncompressed,rebuild=rebuild,worker={system=js,profile=&profile}}
+    error:=outputs_begin(&o,source,"level",u64(len(bytes)),base.hash64(transmute([]u8)bytes),import_version(0),options,allocator=context.temp_allocator)
+    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+    for &model,at in models {
+        model.nodes=nil
+        report,model_error:=output_model_ahead(&o,&model,context.temp_allocator)
+        testing.expectf(t,model_error.code==.None,"%s",model_error.message)
+        p.materials[at]=report.material_ids[0]
+    }
+    report,end_error:=outputs_end(&o,false,context.temp_allocator)
+    testing.expectf(t,end_error.code==.None,"%s",end_error.message)
+    types:asset.Types;asset.types_init(&types,context.temp_allocator)
+    for written in report.assets {
+        if written.kind==asset.KIND_TEXTURE {
+            p.textures+=1
+            p.kept+=int(written.kept)
+        }
+        if written.kind!=asset.KIND_MATERIAL {continue}
+        for id,at in p.materials {
+            if id!=written.id {continue}
+            file:asset.Asset
+            if !testing.expect_value(t,asset.asset_load(&file,written.path,context.temp_allocator),asset.Error.None) {continue}
+            view,view_error:=asset.material_view(&file,&types)
+            if testing.expect_value(t,view_error,asset.Error.None) {p.images[at]=material_map(view.info,.Base_Color).texture}
+            asset.asset_close(&file)
+        }
+    }
+    zones:=make([]base.Profile_Zone,1<<14,context.temp_allocator)
+    for thread in 0..<jobs.worker_count(js) {
+        count,_,_:=base.profile_read_since(&profile,thread,0,zones)
+        for zone in zones[:count] {p.builds+=int(zone.name=="texture.build")}
+    }
+    return
+}
+
+@(private="file")
+shared_models :: proc() -> []Imported_Model {
+    models:=make([]Imported_Model,3,context.temp_allocator)
+    models[0]=model_of("A","PkgA/SM_Wall","PkgA/T_Concrete_N","PkgA/M_Wall")
+    models[1]=model_of("B","PkgB/SM_Floor","PkgB/T_Concrete_N","PkgB/M_Floor")
+    models[2]=model_of("C","PkgC/SM_Mask","PkgC/T_Concrete_Linear","PkgC/M_Mask")
+    models[2].images[0].srgb=false
+    return models
+}
+
+// The models of an import that show the same image with the same settings
+// share one texture whatever they name it, as the packages of a level name
+// theirs after themselves: it is built and written once, under the name of
+// the first, and the materials of both name its asset. The same image built
+// otherwise (not sRGB) is another texture. Imported again, each keeps its id;
+// rebuilt, the shared one is built once again.
+@(test)
+models_that_show_the_same_image_share_one_texture_whatever_its_name :: proc(t:^testing.T) {
+    root,assets,s:=test_assets(t,"outputs-same-image")
+    if root=="" {return}
+    source:=fmt.tprintf("%s/level.map",assets)
+    bytes:="a level of packages that share an image"
+    testing.expect(t,os.write_entire_file(source,bytes)==nil)
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=3,allocator=context.allocator})) {return}
+    defer jobs.system_destroy(&js)
+    first:=shared_pass(t,s,root,source,bytes,&js,shared_models())
+    testing.expectf(t,first.images[0]!={} && first.images[0]==first.images[1],"the materials of both name one texture: %v",first.images)
+    testing.expectf(t,first.images[2]!={} && first.images[2]!=first.images[0],"built otherwise, it is another: %v",first.images)
+    testing.expect_value(t,first.textures,2)
+    testing.expect(t,os.exists(fmt.tprintf("%s/assets/level/PkgA/T_Concrete_N.tex",root)) && !os.exists(fmt.tprintf("%s/assets/level/PkgB/T_Concrete_N.tex",root)),"written once, under the name of the first")
+    again:=shared_pass(t,s,root,source,bytes,&js,shared_models())
+    testing.expect_value(t,again.images,first.images)
+    testing.expect_value(t,again.textures,2)
+    testing.expect_value(t,again.kept,2)
+    rebuilt:=shared_pass(t,s,root,source,bytes,&js,shared_models(),rebuild=true)
+    testing.expect_value(t,rebuilt.images,first.images)
+    testing.expect_value(t,rebuilt.textures,2)
+    testing.expect_value(t,rebuilt.builds,2)
+}
+
+// An image the first model that shows it cannot build is no texture of the
+// models after it that show it too: their materials name none.
+@(test)
+an_image_shared_by_models_that_does_not_build_is_named_by_none :: proc(t:^testing.T) {
+    root,assets,s:=test_assets(t,"outputs-same-image-fails")
+    if root=="" {return}
+    source:=fmt.tprintf("%s/level.map",assets)
+    bytes:="a level of packages that share a damaged image"
+    testing.expect(t,os.write_entire_file(source,bytes)==nil)
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=3,allocator=context.allocator})) {return}
+    defer jobs.system_destroy(&js)
+    models:=shared_models()
+    for &model in models {model.images[0].made.texels=model.images[0].made.texels[:5]}
+    pass:=shared_pass(t,s,root,source,bytes,&js,models)
+    testing.expect_value(t,pass.textures,0)
+    testing.expect_value(t,pass.images,[3]base.Asset_Id{})
+}
+
+// Two images of one model with the same content and settings are one texture,
+// which both materials name, written once.
+@(test)
+images_of_one_model_with_the_same_content_are_one_texture :: proc(t:^testing.T) {
+    root,assets,s:=test_assets(t,"outputs-same-rows")
+    if root=="" {return}
+    model:=model_source(t,assets,"crate",import_version(0))
+    model.nodes=nil
+    images:=make([]Imported_Image,2,context.temp_allocator)
+    images[0]=model.images[0]
+    images[1]=model.images[0]
+    images[1].name="T_Wood_Copy"
+    model.images=images
+    materials:=make([]Imported_Material,2,context.temp_allocator)
+    materials[0]=model.materials[0]
+    materials[1]=model.materials[0]
+    materials[1].name="M_Wood_Copy"
+    materials[1].images[.Base_Color]=1
+    model.materials=materials
+    report,error:=import_write(&model,{store=s,root=root,documents=assets,textures=.Uncompressed},context.temp_allocator)
+    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+    textures:=0
+    for w in report.assets {textures+=int(w.kind==asset.KIND_TEXTURE)}
+    testing.expect_value(t,textures,1)
+    testing.expect(t,report.image_ids[0]!={} && report.image_ids[1]==report.image_ids[0],"both rows name the one texture")
 }

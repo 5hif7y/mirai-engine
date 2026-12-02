@@ -5,7 +5,7 @@ description: Mirai machine-wide content-addressed store (the `store` package) - 
   batches, index generations, the root's lock between batches and the sweep that compacts packs,
   the scrub, leases, open pack files and the default root - and the `exchange` package that moves
   the chunks of objects and refs between peers over `net` (asks with a budget, wants as objects,
-  priorities, several sources, lying peers, blocking fetch). Use when storing or sharing heavy
+  priorities, several sources, lying peers, serve filters). Use when storing or sharing heavy
   content between projects or peers, building a derived data cache or version control on top of
   it, fetching an object from another machine, or diagnosing a corrupt, missing, slow or growing
   store.
@@ -28,7 +28,10 @@ the derived data cache that use it decide what a ref means and what is live.
 - Packs, frames, the writer, commit and seal, the root's lock a batch takes (`batch_enter`),
   scanning a pack: `store/pack.odin`.
 - What a `Store` value knows (generation, table of chunks, folded refs), its open pack files and
-  reading the root again: `store/index.odin`.
+  reading the root again: `store/index.odin`. A read again lists the packs folder only when its
+  time changed since a listing it had kept `PACKS_SETTLED` before looking at it (a pack made in
+  the same tick leaves it as it was); otherwise it looks only at the packs still being written by
+  others, and lists the folder when one is gone.
 - Putting and reading objects and chunks: `store/object.odin`; refs: `store/refs.odin`.
 - Frame encoding and scratch: `store/codec.odin`. The data codec is defined in
   [assets](../mirai-assets/references/formats.md#compression).

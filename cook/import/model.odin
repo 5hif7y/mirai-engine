@@ -58,9 +58,6 @@ Import_Options :: struct {
     // what they are built from (tex.cache_read, mesh_cook); nil: none.
     store:^mstore.Store,
     cache_source:cache.Source, // asked on a miss of those caches before building, and told what they keep
-    // What the import is made from, absolute: its source and the files it
-    // reads besides (writer_input), which the import sets; cache_source is told it.
-    cache_from:[]string,
     // The folder of the assets of a project the import writes its assets in
     // (identity.odin), and the prefab of a model.
     documents:string,

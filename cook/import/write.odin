@@ -273,6 +273,15 @@ Texture_Job :: struct {
     cooked:^Cooked_Texture,        // built ahead (model_cook); nil when not
 }
 
+// What a texture is built from and how: two images of an import with the same
+// content are one texture (parts_plan). Its bytes, the texels they are when
+// the format made them, what decodes them and the build options.
+@(private)
+texture_content :: proc(w:^Writer,job:Texture_Job) -> u64 {
+    key:=textures.cache_key_build(job.hash,job.made,texture_options(w,job))
+    return base.hash_combine(key,u64(uintptr(rawptr(job.make))))|1
+}
+
 @(private)
 texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
     return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
@@ -614,7 +623,7 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     }
     for job in jobs {
         path:=model.images[job.index].path
-        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else ""})
+        append(&parts,Part{kind=asset.KIND_TEXTURE,name=job.name,index=after+job.index,extension=".tex",origin=path_key(path) if path!="" else "",content=texture_content(w,job)})
     }
     plan.first_material=len(parts)
     for material,i in model.materials {append(&parts,Part{kind=asset.KIND_MATERIAL,name=material.name,index=w.options.material_index+i,extension=".mat"})}
@@ -750,7 +759,16 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
     w.report.image_ids=image_ids
     for job,i in plan.jobs {
         part:=&parts[i]
-        if part.given || texture_written(w,job,plan.writes[i],part.output) {image_ids[job.index]=part.id}
+        if part.given {
+            // Another image of this model with the same texture gives it, when it was written.
+            first:=-1
+            for other,k in parts[:i] {
+                if !other.given && other.output==part.output {first=k;break}
+            }
+            if first<0 || image_ids[plan.jobs[first].index]!={} {image_ids[job.index]=part.id}
+            continue
+        }
+        if texture_written(w,job,plan.writes[i],part.output) {image_ids[job.index]=part.id}
         if w.error.code!=.None {return false}
     }
 

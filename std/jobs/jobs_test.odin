@@ -443,3 +443,62 @@ jobs_and_ranges_record_a_zone_on_the_ring_of_their_worker_while_a_profile_is_set
     testing.expect_value(t,ranges,100)
     testing.expect_value(t,tally.sum,i64(250))
 }
+
+@(private="file")
+Held :: struct {
+    js:^Job_System,
+    lock:sync.Mutex,
+    gate:Counter, // what the first job waits for, holding lock
+    queued,waiting:i32,
+    taken_again:i32, // the second job found lock held by the wait it ran inside
+}
+
+// Holds lock across a wait, as a reader that builds textures holding its library does.
+@(private="file")
+held_first :: proc(h:^Held,worker:int) {
+    for intrinsics.atomic_load(&h.queued)==0 {intrinsics.cpu_relax()}
+    sync.mutex_lock(&h.lock)
+    intrinsics.atomic_store(&h.waiting,1)
+    wait(h.js,worker,&h.gate)
+    sync.mutex_unlock(&h.lock)
+}
+
+// Takes lock, as the next read of the same library does: inside the wait of
+// held_first on its thread it would wait for itself.
+@(private="file")
+held_second :: proc(h:^Held,worker:int) {
+    if !sync.mutex_try_lock(&h.lock) {
+        intrinsics.atomic_store(&h.taken_again,1)
+        return
+    }
+    sync.mutex_unlock(&h.lock)
+}
+
+@(private="file")
+held_gate :: proc(h:^Held,worker:int) {}
+
+// Two jobs given to run that take the same lock never nest: the thread of the
+// first, waiting while it holds the lock, does not take the second, which
+// would wait for that lock forever on the same thread.
+@(test)
+a_wait_never_runs_another_job_given_to_run :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,60*time.Second)
+    js:Job_System
+    testing.expect(t,system_init(&js,{threads=1}))
+    defer system_destroy(&js)
+    h:=Held{js=&js}
+    first,second:Counter
+    run(&js,OWNER,.Background,held_first,&h,&first)
+    run(&js,OWNER,.Background,held_second,&h,&second)
+    run(&js,OWNER,.Background,held_gate,&h,&h.gate)
+    intrinsics.atomic_store(&h.queued,1)
+    start:=time.tick_now()
+    for intrinsics.atomic_load(&h.waiting)==0 && time.tick_since(start)<10*time.Second {intrinsics.cpu_relax()}
+    testing.expect_value(t,intrinsics.atomic_load(&h.waiting),i32(1))
+    // The thread of the first job looks for work all along.
+    time.sleep(100*time.Millisecond)
+    wait(&js,OWNER,&h.gate)
+    wait(&js,OWNER,&first)
+    wait(&js,OWNER,&second)
+    testing.expect_value(t,intrinsics.atomic_load(&h.taken_again),i32(0))
+}

@@ -94,6 +94,7 @@ State :: struct {
     scrub_at:int,
     hooks:^Hooks,
     coders:[dynamic]^Coder,
+    packs_listed:i64, // the time of the packs folder when its listing can be trusted while it keeps it; 0: list it
 }
 
 // What a test counts and decides of a store's file operations.
@@ -367,6 +368,15 @@ io_remove :: proc(s:^Store,path:string) -> Error {
     if removed!=nil {return os_error(removed)}
     if h!=nil && h.limited {intrinsics.atomic_add(&h.space,size)}
     return .None
+}
+
+// The time a file or folder was last changed, in nanoseconds.
+@(private)
+io_time :: proc(s:^Store,path:string) -> (i64,Error) {
+    info,error:=os.stat(path,s.state.allocator)
+    if error!=nil {return 0,os_error(error)}
+    defer os.file_info_delete(info,s.state.allocator)
+    return info.modification_time._nsec,.None
 }
 
 @(private)

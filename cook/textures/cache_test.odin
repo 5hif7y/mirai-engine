@@ -21,12 +21,12 @@ built_textures_are_kept_by_image_and_settings_and_read_back_whole :: proc(t:^tes
     pixels:=make([]u8,16*16*4,context.temp_allocator)
     for &value,at in pixels {value=at%4==3?255:u8(at*7)}
     options:=Build_Options{srgb=true,encoding=.Uncompressed}
-    key:=cache_key_build(pixels,rgba8(pixels,16,16),options)
-    testing.expect(t,key!=cache_key_build(pixels,rgba8(pixels,16,16),{}),"other settings are another texture")
-    testing.expect(t,key!=cache_key_build(pixels,rgba8(pixels,8,32),options),"another size of the same bytes too")
+    key:=cache_key_build(base.hash64(pixels),rgba8(pixels,16,16),options)
+    testing.expect(t,key!=cache_key_build(base.hash64(pixels),rgba8(pixels,16,16),{}),"other settings are another texture")
+    testing.expect(t,key!=cache_key_build(base.hash64(pixels),rgba8(pixels,8,32),options),"another size of the same bytes too")
     other:=slice.clone(pixels,context.temp_allocator)
     other[5]+=1
-    testing.expect(t,key!=cache_key_build(other,rgba8(other,16,16),options),"and other bytes")
+    testing.expect(t,key!=cache_key_build(base.hash64(other),rgba8(other,16,16),options),"and other bytes")
     testing.expect(t,cache_key_blocks(1)!=cache_key_blocks(2))
 
     _,missing:=cache_read(c,key,&types,context.temp_allocator)

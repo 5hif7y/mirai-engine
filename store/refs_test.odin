@@ -1,8 +1,10 @@
 package store
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:std/base"
 
 @(test)
@@ -88,4 +90,46 @@ a_read_index_refreshes_once_for_many_package_lookups :: proc(t:^testing.T) {
     testing.expect_value(t,hooks.listings,listings)
     _,visible:=ref_get(&reader,"builds","new")
     testing.expect_value(t,visible,Error.None)
+}
+
+// A packs folder that kept its time since it was listed, settled then, is
+// not listed again: a reader still sees what another Store commits to the
+// pack it writes, and once that one makes a new pack, the folder changes and
+// is listed again.
+@(test)
+a_settled_packs_folder_is_not_listed_again_and_its_changes_are_seen :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-settled-packs");if folder=="" {return}
+    writer,opened:=test_store(t,folder);if !opened {return}
+    defer close(&writer)
+    text:=transmute([]u8)string("a record")
+    record,put_error:=test_put(&writer,text)
+    if !testing.expect_value(t,put_error,Error.None) {return}
+    testing.expect_value(t,ref_set(&writer,"builds","first",record),Error.None)
+    packs:=fmt.tprintf("%s/packs",folder)
+    settle :: proc(packs:string) {
+        past:=time.time_add(time.now(),-time.Minute)
+        os.change_times(packs,past,past)
+    }
+    settle(packs)
+    reader,ok:=test_store(t,folder);if !ok {return}
+    defer close(&reader)
+    hooks:Hooks
+    reader.state.hooks=&hooks
+    defer reader.state.hooks=nil
+    _,seen:=ref_get(&reader,"builds","first")
+    testing.expect_value(t,seen,Error.None)
+    listings:=hooks.listings
+    testing.expect_value(t,ref_set(&writer,"builds","second",record),Error.None)
+    _,grown:=ref_get(&reader,"builds","second")
+    testing.expect_value(t,grown,Error.None)
+    testing.expect_value(t,hooks.listings-listings,1) // the folder of the generations alone
+
+    // The writer's next pack is a new file of the folder.
+    close(&writer)
+    other,reopened:=test_store(t,folder);if !reopened {return}
+    defer close(&other)
+    testing.expect_value(t,ref_set(&other,"builds","third",record),Error.None)
+    _,made:=ref_get(&reader,"builds","third")
+    testing.expect_value(t,made,Error.None)
+    testing.expect_value(t,hooks.listings-listings,3) // and the packs folder, which changed
 }

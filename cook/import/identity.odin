@@ -29,6 +29,7 @@ Part :: struct {
     index:int,        // among those of its kind in the source
     extension:string,
     only:bool,        // the one of its kind of the import, named after it (the prefab and the clips of a model)
+    content:u64,      // of a texture, what it is built from and how (texture_content); 0: none
     origin:string,    // the file it is made from apart from the source (an image file, path_key); "": the source
     output:int,       // what the import lists for it (Writer.outputs)
     given:bool,       // an output this import gave before (Writer.given), written then
@@ -47,6 +48,7 @@ Output :: struct {
     name:string,
     index:int,
     id:base.Asset_Id,
+    content:u64, // Part.content
 }
 
 // Starts the import of the source at path: the folder of its outputs
@@ -96,13 +98,15 @@ scratch_path :: proc(w:^Writer,id:base.Asset_Id,extension:string) -> string {
 // gives is listed in w.outputs. A part of the kind, name and origin of one of
 // the first w.given outputs, or of the kind, name and index of a later one,
 // is that one (given): an output is listed once however many times it is
-// asked for.
+// asked for. So is a texture of the content of one listed before, whatever
+// its name: the models of an import that share an image share its texture.
 @(private)
 parts_plan :: proc(w:^Writer,parts:[]Part) {
     each: for &p in parts {
         if !p.only {
             for output,at in w.outputs {
-                if output.kind!=p.kind || output.name!=p.name || at<w.given && w.origins[at]!=p.origin || at>=w.given && output.index!=p.index {continue}
+                same:=p.content!=0 && output.content==p.content && output.kind==p.kind
+                if !same && (output.kind!=p.kind || output.name!=p.name || at<w.given && w.origins[at]!=p.origin || at>=w.given && output.index!=p.index) {continue}
                 p.id,p.output,p.path,p.target,p.given=output.id,at,w.paths[at],w.targets[at],true
                 continue each
             }
@@ -111,7 +115,7 @@ parts_plan :: proc(w:^Writer,parts:[]Part) {
         p.target=part_target(w,&p)
         p.path=scratch_path(w,p.id,p.extension)
         p.output=len(w.outputs)
-        append(&w.outputs,Output{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id})
+        append(&w.outputs,Output{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id,content=p.content})
         append(&w.paths,strings.clone(p.path,w.keep))
         append(&w.targets,strings.clone(p.target,w.keep))
         append(&w.origins,strings.clone(p.origin,w.keep))

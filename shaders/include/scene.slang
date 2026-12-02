@@ -1394,7 +1394,7 @@ float3 triangle_face(uint instance_index, uint primitive, out uint material) {
     Instance inst = scene_instance(instance_index);
     float3 a, b, c;
     uint word;
-    mesh_triangle_positions(meshes[instance_mesh(inst)], primitive, a, b, c, word);
+    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], primitive, a, b, c, word);
     material = material_of(inst, word);
     return transform_normal(inst.world_inv, cross(b - a, c - a));
 }

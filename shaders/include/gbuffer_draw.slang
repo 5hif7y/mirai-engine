@@ -23,8 +23,22 @@ Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight, b
     Gbuffer_Vertex output = (Gbuffer_Vertex)0;
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
-    Cluster c = mesh_cluster(mesh, vertex_id >> DRAW_VERTEX_BITS);
-    bool drawn = highlight ? cluster_finest_resident(mesh, c) : cluster_in_cut(view_detail(), inst, instance_scale(inst), mesh, c, frame.cut.x);
+    uint ordinal = vertex_id >> DRAW_VERTEX_BITS;
+    Cluster c = mesh_cluster(mesh, ordinal);
+    bool drawn;
+    if (highlight) {
+        drawn = cluster_finest_resident(mesh, c);
+        if (drawn && inst.pose_slot != INVALID) {
+            Pose_Slot p = pose_at(inst.pose_slot);
+            uint min_level = pose_first_level(p);
+            if (min_level > 0u) {
+                uint2 fl = mesh_level_clusters(mesh, min_level);
+                drawn = ordinal >= fl.x && (ordinal < fl.x + fl.y || (mesh.flags & MESH_FLAG_STREAMED) != 0u);
+            }
+        }
+    } else {
+        drawn = cluster_in_cut(view_detail(), inst, instance_scale(inst), mesh, ordinal, c, frame.cut.x);
+    }
     Material m = materials[material_of(inst, cluster_material(mesh, c))].shared;
     uint program = highlight && !material_blended(m) ? 0u : m.program_id;
     drawn = drawn && (draw.program == INVALID || program == draw.program) && (!blended || material_blended(m));

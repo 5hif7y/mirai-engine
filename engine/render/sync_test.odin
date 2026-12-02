@@ -230,12 +230,16 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
     frame :: proc(f:^Sync_Fixture,posed:^Posed_Meshes) -> int {return sync_frame(f,posed=posed)}
     frame(f,&posed)
     s:=&f.renderer.scene
-    cube,sphere:=host.assets_shape(&f.assets,.Cube).handle,host.assets_shape(&f.assets,.Sphere).handle
+    cube:=host.assets_shape(&f.assets,.Cube).handle
+    pose,made:=gpu.deformable_create(&f.renderer,cube)
+    testing.expect(t,made && pose!=0)
+    defer gpu.pose_remove(&f.renderer,pose)
     mesh_of :: proc(s:^gpu.Scene_State,at:int) -> gpu.Mesh_Handle {return gpu.Mesh_Handle(s.instances[at].meta.x&gpu.INSTANCE_MESH_MASK)}
-    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube)
-    testing.expect(t,posed_set(&posed,b,{mesh=sphere}))
+    pose_of :: proc(s:^gpu.Scene_State,at:int) -> u32 {return s.instances[at].pose_slot}
+    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)==gpu.GPU_NONE)
+    testing.expect(t,posed_set(&posed,b,{pose=pose,source=cube,deform=1}))
     testing.expect_value(t,frame(f,&posed),1)
-    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==sphere && len(s.instances)==2,"the pose is drawn as the instance of its entity")
+    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)!=gpu.GPU_NONE && len(s.instances)==2,"the pose attaches to the shared source mesh")
     // And where its entity is: with the offset of what it hangs from, as any mesh.
     root:=core.create(&f.world.entities)
     core.add(&f.world.worlds,root,core.World_Transform{transform={rotation=1,scale=1},previous={rotation=1,scale=1}})
@@ -244,15 +248,32 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
     test_world_settle(&f.world)
     core.hierarchy_settle(&f.world.hierarchy,&f.world.parents,&f.world.entities)
     frame(f,&posed)
-    testing.expect(t,mesh_of(s,1)==sphere && s.instances[1].world[1][3]==2 && s.instances[0].world[1][3]==0,"a posed mesh is drawn with the offset of what it hangs from")
-    // Given again as it is, nothing is made; one the renderer does not have shows the mesh of the entity.
-    testing.expect(t,posed_set(&posed,b,{mesh=sphere}) && len(posed.changed)==0)
-    testing.expect(t,posed_set(&posed,a,{mesh=gpu.Mesh_Handle(9999)}))
+    testing.expect(t,mesh_of(s,1)==cube && pose_of(s,1)!=gpu.GPU_NONE && s.instances[1].world[1][3]==2 && s.instances[0].world[1][3]==0,"a posed mesh is drawn with the offset of what it hangs from")
+    // Given again as it is, nothing is made; one the renderer does not have leaves the entity unposed.
+    testing.expect(t,posed_set(&posed,b,{pose=pose,source=cube,deform=1}) && len(posed.changed)==0)
+    testing.expect(t,posed_set(&posed,a,{pose=gpu.Pose_Handle(9999),source=cube,deform=1}))
     frame(f,&posed)
-    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==sphere)
+    testing.expect(t,mesh_of(s,0)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)!=gpu.GPU_NONE)
     posed_drop(&posed,b)
+    posed_drop(&posed,a)
     frame(f,&posed)
-    testing.expect_value(t,mesh_of(s,1),cube)
+    testing.expect(t,mesh_of(s,1)==cube && pose_of(s,1)==gpu.GPU_NONE)
+
+    // Composable Deform_Stack: skin + external deform share one Pose_Handle on the same entity.
+    vertex_count:=int(s.meshes[cube].vertex_count)
+    infs:=make([]gpu.Skin_Influence,vertex_count);defer delete(infs)
+    for &inf in infs {inf.joints[0]=0;inf.weights[0]=255}
+    shared_skin,skin_ok:=posed_acquire_skin(&posed,&f.renderer,b,cube,infs,1)
+    shared_deform,deform_ok:=posed_acquire_deform(&posed,&f.renderer,b,cube)
+    testing.expect(t,skin_ok && deform_ok && shared_skin!=0 && shared_skin==shared_deform,"skin and deform share one Pose_Handle")
+    frame(f,&posed)
+    testing.expect(t,pose_of(s,1)!=gpu.GPU_NONE)
+    posed_release_deform(&posed,&f.renderer,b,shared_deform)
+    testing.expect(t,posed_pose(&posed,b)==shared_skin && gpu.pose_valid(&f.renderer,shared_skin),"releasing deform keeps the shared skin pose alive")
+    posed_release_skin(&posed,&f.renderer,b,shared_skin)
+    testing.expect(t,posed_pose(&posed,b)==0 && !gpu.pose_valid(&f.renderer,shared_skin),"releasing the last writer removes the pose")
+    frame(f,&posed)
+    testing.expect_value(t,pose_of(s,1),gpu.GPU_NONE)
 
     hidden :: proc(s:^gpu.Scene_State,at:int) -> bool {return s.instances[at].meta.w&gpu.INSTANCE_FLAG_HIDDEN!=0}
     for pass in 0..<4 {

@@ -82,35 +82,47 @@ struct Cluster_Cut {
 // there; then it asks for that page. Every page a cluster of the pools names
 // as its parent's is there too (pages.odin), so the clusters drawn cover the
 // mesh once. A level-0 pose stays at level 0.
-Cluster_Cut cluster_cut(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, float threshold) {
+Cluster_Cut cluster_cut(Detail d, Instance inst, float scale, Mesh mesh, uint ordinal, Cluster c, float threshold) {
     Cluster_Cut cut;
     cut.request = false;
     cut.pixels = 0.0;
-    if ((mesh.flags & MESH_FLAG_LEVEL0) != 0u) {
-        cut.drawn = c.error == 0.0;
-        return cut;
+    uint min_level = 0u;
+    if (inst.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(inst.pose_slot);
+        if ((p.flags & POSE_FLAG_LEVEL0) != 0u) {
+            cut.drawn = c.error == 0.0;
+            return cut;
+        }
+        min_level = pose_first_level(p);
     }
-    cut.pixels = lod_pixels(d, transform_point(inst.world, c.lod.xyz), c.lod.w * scale, c.error * scale);
-    bool within = cut.pixels <= threshold;
+    bool at_floor = false;
+    if (min_level > 0u) {
+        uint2 fl = mesh_level_clusters(mesh, min_level);
+        if (ordinal < fl.x) { cut.drawn = false; return cut; }
+        at_floor = ordinal < fl.x + fl.y;
+    }
+    cut.pixels = at_floor ? 0.0 : lod_pixels(d, transform_point(inst.world, c.lod.xyz), c.lod.w * scale, c.error * scale);
+    bool within = at_floor || cut.pixels <= threshold;
     bool parent = lod_pixels(d, transform_point(inst.world, c.parent.xyz), c.parent.w * scale, c.parent_error * scale) <= threshold;
     if ((mesh.flags & MESH_FLAG_STREAMED) == 0u) {
         cut.drawn = within && !parent;
         return cut;
     }
-    bool children = c.child_page != INVALID && page_resident(mesh, c.child_page);
+    bool children = !at_floor && c.child_page != INVALID && page_resident(mesh, c.child_page);
     cut.drawn = !parent && (within || !children) && cluster_resident(mesh, c);
     cut.request = cut.drawn && !within && c.child_page != INVALID;
     return cut;
 }
-bool cluster_in_cut(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, float threshold) {
-    return cluster_cut(d, inst, scale, mesh, c, threshold).drawn;
+bool cluster_in_cut(Detail d, Instance inst, float scale, Mesh mesh, uint ordinal, Cluster c, float threshold) {
+    return cluster_cut(d, inst, scale, mesh, ordinal, c, threshold).drawn;
 }
 // How far a cut has gone from the error of a cluster it draws to that of its
 // parent, 0 to 1: at 1 the cut takes the parent, whose clusters the islands
 // of this one have grown and shrunk into (island_offset). 0 for a mesh
 // without islands and a pose that stays at level 0.
 float cluster_along(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, float threshold) {
-    if ((mesh.flags & MESH_FLAG_ISLANDS) == 0u || (mesh.flags & MESH_FLAG_LEVEL0) != 0u || c.parent_error >= FLT_MAX) return 0.0;
+    if ((mesh.flags & MESH_FLAG_ISLANDS) == 0u || c.parent_error >= FLT_MAX) return 0.0;
+    if (inst.pose_slot != INVALID && (pose_at(inst.pose_slot).flags & POSE_FLAG_LEVEL0) != 0u) return 0.0;
     float own = lod_pixels(d, transform_point(inst.world, c.lod.xyz), c.lod.w * scale, c.error * scale);
     float parent = lod_pixels(d, transform_point(inst.world, c.parent.xyz), c.parent.w * scale, c.parent_error * scale);
     return parent > own ? saturate((threshold - own) / (parent - own)) : 0.0;
@@ -125,16 +137,24 @@ float cluster_along(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, 
 // near side. Of a streamed mesh, up to its coarsest level: a coarser cluster
 // stands for children whose page is not in the pools.
 uint2 instance_levels(Detail d, Instance inst, Mesh mesh) {
-    if ((mesh.flags & MESH_FLAG_LEVEL0) != 0u) return uint2(0u, 0u);
+    uint min_level = 0u;
+    float reach = mesh.lod_reach;
+    if (inst.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(inst.pose_slot);
+        if ((p.flags & POSE_FLAG_LEVEL0) != 0u) return uint2(0u, 0u);
+        min_level = min(pose_first_level(p), max(mesh.level_count, 1u) - 1u);
+        reach = max(reach, p.lod_reach);
+    }
     float scale = instance_scale(inst);
     float2 span = detail_span(d, inst.bounds_min.xyz, inst.bounds_max.xyz);
     float threshold = frame.cut.x;
-    float least = threshold * detail_width(d, span.x - mesh.lod_reach * scale) / scale * 0.999;
-    float most = threshold * detail_width(d, span.y + mesh.lod_reach * scale) / scale * 1.001;
+    float least = threshold * detail_width(d, span.x - reach * scale) / scale * 0.999;
+    float most = threshold * detail_width(d, span.y + reach * scale) / scale * 1.001;
     uint first = mesh.level_count, last = 0u;
-    for (uint level = 0u; level < mesh.level_count; level++) {
+    for (uint level = min_level; level < mesh.level_count; level++) {
         float2 errors = mesh_level_errors(mesh, level);
-        if (errors.x <= most && errors.y > least) {
+        float own = level == min_level && min_level > 0u ? 0.0 : errors.x;
+        if (own <= most && errors.y > least) {
             first = min(first, level);
             last = level;
         }
@@ -143,7 +163,7 @@ uint2 instance_levels(Detail d, Instance inst, Mesh mesh) {
         last = mesh.level_count - 1u;
         first = min(first, last);
     }
-    if (first > last) return uint2(0u, 0u);
+    if (first > last) return uint2(min_level, min_level);
     return uint2(first, last);
 }
 

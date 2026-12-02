@@ -56,7 +56,7 @@ Displaced :: struct {
     control:base.Asset_Id, // the texture of its weights (Surface_Maps.control)
     size:[2]int,           // of that map
     rest:render.Mesh_Handle,
-    copy:render.Mesh_Handle,
+    copy:render.Pose_Handle,
     rest_min,rest_max:[3]f32,
     params:Gpu_Displace, // what its vertices were last written with
     made:u64,            // of the vertex buffer they were written in
@@ -115,14 +115,15 @@ terrain_displacement_free :: proc(d:^Terrain_Displacement) {
 // Its entity draws its own mesh again, and its meshes go.
 @(private)
 displaced_release :: proc(assets:^host.Assets,renderer:^render.Renderer,poses:^render.Posed_Meshes,entry:^Displaced) {
-    render.posed_drop(poses,entry.entity)
+    render.posed_release_deform(poses,renderer,entry.entity,entry.copy)
+    entry.copy=0
     displaced_unbuild(assets,renderer,entry)
     entry^={}
 }
 
 @(private)
 displaced_unbuild :: proc(assets:^host.Assets,renderer:^render.Renderer,entry:^Displaced) {
-    if entry.copy!=0 {render.mesh_remove(renderer,entry.copy)}
+    if entry.copy!=0 {render.pose_remove(renderer,entry.copy)}
     if entry.mesh!={} {host.assets_mesh_release(assets,entry.mesh)}
     if entry.control!={} {host.assets_texture_release(assets,entry.control)}
     entry.mesh,entry.control,entry.copy={},{},0
@@ -258,13 +259,12 @@ terrain_displace :: proc(
         }
         if item.copy==0 || item.rest!=rest.handle {
             if item.copy!=0 {
-                render.posed_drop(poses,e)
-                render.mesh_remove(renderer,item.copy)
+                render.posed_release_deform(poses,renderer,e,item.copy)
                 item.copy=0
             }
             low,high,known:=render.mesh_bounds(renderer,rest.handle)
             if !known {continue}
-            copy,created:=render.deformable_create(renderer,rest.handle)
+            copy,created:=render.posed_acquire_deform(poses,renderer,e,rest.handle)
             if !created {continue}
             item.params={}
             item.rest,item.copy,item.rest_min,item.rest_max,item.made=rest.handle,copy,low,high,0
@@ -282,7 +282,6 @@ terrain_displace :: proc(
                 d.job_count+=1
             }
         }
-        if !render.posed_set(poses,e,{mesh=item.copy}) {render.posed_drop(poses,e)}
     }
     if d.job_count>0 {render.frame_pass(renderer,.Geometry,terrain_displace_record,d)}
 }

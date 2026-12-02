@@ -1,0 +1,94 @@
+#include "native.slang"
+#include "common.slang"
+// Batched per-cluster posed AABB + normal cone computation: runs once after
+// skinning, external GPU deformers, and surface vertex hooks have written the
+// final posed vertex positions. One workgroup per posed cluster.
+#define MIRAI_GROUP_X 64
+#define MIRAI_GROUP_Y 1
+#define MIRAI_GROUP_Z 1
+struct Params_Block { uint count; uint total_groups; uint pad0; uint pad1; };
+struct Pose_Bounds_Job {
+    uint start_group;
+    uint cluster_first;
+    uint mesh;
+    uint posed_word;
+    uint first_vertex;
+    uint bounds_word;
+    float reach;
+    uint pad;
+};
+[[vk::binding(SLOT_PARAMS,0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b,SLOT_PARAMS),space0);
+[[vk::binding(SLOT_PASS0,0)]] StructuredBuffer<Pose_Bounds_Job> jobs : register(MIRAI_REGISTER(t,SLOT_PASS0),space0);
+[[vk::binding(SLOT_MESHES,0)]] StructuredBuffer<Mesh> meshes : register(MIRAI_REGISTER(t,SLOT_MESHES),space0);
+[[vk::binding(SLOT_VERTICES,0)]] RWStructuredBuffer<uint> vertex_words : register(MIRAI_REGISTER(u,SLOT_VERTICES),space0);
+[[vk::binding(SLOT_INDICES,0)]] StructuredBuffer<uint> indices : register(MIRAI_REGISTER(t,SLOT_INDICES),space0);
+#include "geometry.slang"
+
+groupshared float3 posed_positions[256];
+
+Pose_Bounds_Job pose_bounds_job(uint group_index) {
+    uint low = 0u, high = params.count;
+    while (high - low > 1u) {
+        uint middle = (low + high) / 2u;
+        if (jobs[middle].start_group <= group_index) low = middle;
+        else high = middle;
+    }
+    return jobs[low];
+}
+
+[shader("compute")]
+[numthreads(MIRAI_GROUP_X,MIRAI_GROUP_Y,MIRAI_GROUP_Z)]
+void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
+    uint group_index = group.y * SKIN_DISPATCH_X + group.x;
+    if (group_index >= params.total_groups) return;
+    Pose_Bounds_Job job = pose_bounds_job(group_index);
+    uint local_cluster = group_index - job.start_group;
+    uint ordinal = job.cluster_first + local_cluster;
+    Mesh mesh = meshes[job.mesh];
+    Cluster c = mesh_cluster(mesh, ordinal);
+    uint at = job.bounds_word + local_cluster * POSED_BOUNDS_WORDS;
+    if (!cluster_resident(mesh, c)) {
+        if (lane.x == 0u) vertex_words[at + 3u] = 0u;
+        return;
+    }
+    uint vcount = cluster_vertex_count(c);
+    for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
+        posed_positions[local] = posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane.x != 0u) return;
+    float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
+    for (uint v = 0u; v < vcount; ++v) {
+        low = min(low, posed_positions[v]);
+        high = max(high, posed_positions[v]);
+    }
+    low -= job.reach;
+    high += job.reach;
+    Cluster_Block block = cluster_block(mesh, c);
+    uint tcount = cluster_triangle_count(c);
+    float3 sum = float3(0.0);
+    for (uint t = 0u; t < tcount; ++t) {
+        uint3 corners = block_triangle(block, t);
+        float3 face = cross(posed_positions[corners.y] - posed_positions[corners.x], posed_positions[corners.z] - posed_positions[corners.x]);
+        if (dot(face, face) > 1e-40) sum += normalize(face);
+    }
+    uint flags = POSED_BOUNDS_BOX;
+    uint packed_axis = 0u;
+    if (job.reach == 0.0 && dot(sum, sum) > 1e-12) {
+        int2 packed = int2(round(clamp(oct_encode(normalize(sum)), -1.0, 1.0) * 127.0));
+        float3 stored = oct_decode(max(float2(packed) / 127.0, float2(-1.0)));
+        float least = 1.0;
+        for (uint t = 0u; t < tcount; ++t) {
+            uint3 corners = block_triangle(block, t);
+            float3 face = cross(posed_positions[corners.y] - posed_positions[corners.x], posed_positions[corners.z] - posed_positions[corners.x]);
+            if (dot(face, face) > 1e-40) least = min(least, dot(stored, normalize(face)));
+        }
+        float cutoff = ceil(sqrt(max(1.0 - least * least, 0.0)) * 127.0);
+        if (least > 0.0 && cutoff < 127.0) {
+            flags |= POSED_BOUNDS_CONE | ((uint(int(cutoff)) & 255u) << 8u);
+            packed_axis = (uint(packed.x) & 255u) | ((uint(packed.y) & 255u) << 8u);
+        }
+    }
+    vertex_words[at] = asuint(low.x); vertex_words[at + 1u] = asuint(low.y); vertex_words[at + 2u] = asuint(low.z); vertex_words[at + 3u] = flags;
+    vertex_words[at + 4u] = asuint(high.x); vertex_words[at + 5u] = asuint(high.y); vertex_words[at + 6u] = asuint(high.z); vertex_words[at + 7u] = packed_axis;
+}

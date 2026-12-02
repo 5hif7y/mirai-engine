@@ -137,10 +137,10 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
         sync.fields_dirty=false
         sync.fields_origin=pass.origin
     }
-    Surface_Params :: struct {mesh,first,count,pad:u32}
+    Surface_Params :: struct {mesh,first,count,pose_slot:u32}
     for &entry in s.entries {
         if entry.built {continue}
-        surface:=Surface_Params{u32(entry.mesh),entry.first+size_of(Gpu_Fields)/4,entry.count,0}
+        surface:=Surface_Params{u32(entry.mesh),entry.first+size_of(Gpu_Fields)/4,entry.count,entry.pose_slot}
         erender.pass_pipeline(pass,sync.pipelines.surface)
         erender.pass_params(pass,&surface,size_of(surface))
         erender.pass_dispatch(pass,1)

@@ -63,6 +63,7 @@ Resource_Kind :: enum u32 {None,Surface,Channel,Grid,Bones,Transform}
 Resource_Desc :: struct {
     kind:Resource_Kind,
     mesh:erender.Mesh_Handle,       // a surface: the mesh of the scene it is
+    pose_slot:u32,                  // a surface: its Gpu_Pose word in indices, or max(u32) for static
     triangles:u32,                  // and its triangles
     first,count:u32,                // a channel: its births among those of the frame; a grid: which of the world; bones: in Particle_Sync.bones
     transform,previous:mm.Mat4,     // where it is this frame, and the frame before
@@ -79,8 +80,9 @@ Resource_Need :: struct {
 Gpu_Resource :: struct {
     head:[4]u32, // kind; a surface: mesh, first triangle in the surfaces, triangles; a channel: 0, first birth, births; a grid: bytes to its row; bones: bytes to the first, 0, bones; transform: 0
     world,previous:[3][4]f32,
+    extra:[4]u32, // x: pose_slot word in indices (max(u32) = static)
 }
-#assert(size_of(Gpu_Resource)==112)
+#assert(size_of(Gpu_Resource)==128)
 
 // The resources an emitter reads in this frame: the surface of its shape and
 // those its program needs, from what the entity binds. A
@@ -177,10 +179,10 @@ entity_surface :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:
         }
         if i,found:=sync.surface_extras[u64(e)];found {
             extra:=&extras[i]
-            return surface_of(renderer,extra.mesh,extra.transform)
+            return surface_of(renderer,extra.mesh,extra.pose,extra.transform)
         }
         if at:=core.entity_map_index(&drawn.drawn,e);at>=0 {
-            if mesh,transform,held:=erender.instance_placed(renderer,at);held {return surface_of(renderer,mesh,transform)}
+            if mesh,transform,held:=erender.instance_placed(renderer,at);held {return surface_of(renderer,mesh,erender.instance_pose(renderer,at),transform)}
         }
     }
     shown,has_mesh:=core.get(meshes,e)
@@ -188,14 +190,14 @@ entity_surface :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:
     if !has_mesh || !placed {return}
     entry:=shown.mesh!={}?host.assets_mesh(assets,shown.mesh):host.assets_shape(assets,shown.shape)
     if entry==nil {return}
-    return surface_of(renderer,entry.handle,mm.transform_matrix(world.transform))
+    return surface_of(renderer,entry.handle,0,mm.transform_matrix(world.transform))
 }
 
 @(private)
-surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,transform:mm.Mat4) -> (result:Resource_Desc) {
+surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,pose:erender.Pose_Handle,transform:mm.Mat4) -> (result:Resource_Desc) {
     count,ok:=erender.mesh_primitive_count(renderer,mesh)
     if !ok || count==0 {return}
-    return {kind=.Surface,mesh=mesh,triangles=count,transform=transform}
+    return {kind=.Surface,mesh=mesh,pose_slot=erender.pose_header_word(renderer,pose),triangles=count,transform=transform}
 }
 
 // The areas of the surfaces of a world, in a buffer of the renderer: each
@@ -209,6 +211,7 @@ Surfaces :: struct {
 
 Surface_Entry :: struct {
     mesh:erender.Mesh_Handle,
+    pose_slot:u32,
     first,count:u32,
     built:bool,
     frame:u64,        // the last frame of the pool that read it
@@ -226,9 +229,9 @@ surfaces_free :: proc(s:^Surfaces) {
 // buffer has no more room, the surfaces read in the last frames go first,
 // in a buffer large enough for them: all of them are made again.
 @(private)
-surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,count:u32,frame:u64) -> (first:u32,ok:bool) {
+surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,pose_slot,count:u32,frame:u64) -> (first:u32,ok:bool) {
     for &entry in s.entries {
-        if entry.mesh==mesh && entry.count==count {
+        if entry.mesh==mesh && entry.pose_slot==pose_slot && entry.count==count {
             entry.frame=frame
             return entry.first,true
         }
@@ -239,7 +242,7 @@ surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,count:u32,frame:u64) 
         s.used=0
         for entry in s.entries {
             if entry.frame+2<frame {continue}
-            s.entries[kept]={mesh=entry.mesh,first=s.used,count=entry.count,frame=entry.frame}
+            s.entries[kept]={mesh=entry.mesh,pose_slot=entry.pose_slot,first=s.used,count=entry.count,frame=entry.frame}
             s.used+=entry.count
             kept+=1
         }
@@ -252,7 +255,7 @@ surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,count:u32,frame:u64) 
         }
         for &entry in s.entries {entry.built=false}
     }
-    if _,error:=append(&s.entries,Surface_Entry{mesh=mesh,first=s.used,count=count,frame=frame});error!=nil {return 0,false}
+    if _,error:=append(&s.entries,Surface_Entry{mesh=mesh,pose_slot=pose_slot,first=s.used,count=count,frame=frame});error!=nil {return 0,false}
     first=s.used
     s.used+=count
     return first,true

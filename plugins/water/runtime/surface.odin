@@ -100,7 +100,8 @@ Gpu_Sheet :: struct {
 @(private)
 Sheet :: struct {
     entity:core.Entity,
-    source,mesh:render.Mesh_Handle, // the grid, and the copy of it the stage writes
+    source:render.Mesh_Handle,
+    pose:render.Pose_Handle, // live Pose_Slot sharing source's topology/DAG
     middle:[3]f32,  // of the grid in the world, on the still surface, when it was last written
     eye:[2]f32,
     body:int,       // of the plane among the bodies of the frame
@@ -179,13 +180,13 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     if at<0 {return}
     sheet:=&state.sheets[at]
     if sheet.valid && (sheet.entity!=e || sheet.source!=instance.mesh) {
-        render.mesh_remove(renderer,sheet.mesh)
+        render.pose_remove(renderer,sheet.pose)
         sheet^={}
     }
     if !sheet.valid {
-        mesh,created:=render.deformable_create(renderer,instance.mesh)
+        pose,created:=render.deformable_create(renderer,instance.mesh)
         if !created {return}
-        sheet^={entity=e,source=instance.mesh,mesh=mesh,valid=true}
+        sheet^={entity=e,source=instance.mesh,pose=pose,valid=true}
     }
     sheet.seen,sheet.write=state.frame,false
     made:=render.vertices_made(renderer)
@@ -207,13 +208,13 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
             bounds_max.xz=linalg.min(bounds_max.xz,high-middle.xz)
             if !(bounds_min.x<=bounds_max.x && bounds_min.z<=bounds_max.z) {return}
         } else {sheet.loop_count=0}
-        if !render.deformable_update(renderer,sheet.mesh,bounds_min,bounds_max) {return}
+        if !render.deformable_update(renderer,sheet.pose,bounds_min,bounds_max) {return}
         sheet.key,sheet.made,sheet.middle,sheet.body,sheet.write=key,made,middle,body,true
         sheet.eye={view.position.x-middle.x,view.position.z-middle.z}
     }
     // Drawn as last written, which is where the grid is.
     if sheet.middle!=middle {return}
-    instance.mesh=sheet.mesh
+    instance.pose=sheet.pose
     drawn=true
 }
 
@@ -224,7 +225,7 @@ sheets_release :: proc(state:^Water_Gpu,renderer:^render.Renderer) {
     for &sheet in state.sheets {
         if !sheet.valid {continue}
         if sheet.seen!=state.frame {
-            render.mesh_remove(renderer,sheet.mesh)
+            render.pose_remove(renderer,sheet.pose)
             sheet={}
             continue
         }
@@ -240,7 +241,7 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,state.sheet_pipeline)
     for &sheet in state.sheets {
         if !sheet.valid || !sheet.write || sheet.body>=state.count {continue}
-        written,rest,count,_,known:=render.pass_deformable(pass,sheet.mesh)
+        written,rest,count,_,known:=render.pass_deformable(pass,sheet.pose)
         if !known {continue}
         relative:=bodies_relative(state,sheet.middle)
         bodies:[CAPACITY]Gpu_Body

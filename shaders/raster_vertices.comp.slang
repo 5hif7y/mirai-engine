@@ -189,7 +189,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // The maps draw both faces of every triangle.
     bool two_sided = true;
     Gbuffer_Cluster k = (Gbuffer_Cluster)0;
-    k.posed = rest ? INVALID : mesh.posed_word;
+    k.posed = INVALID;
+    k.first_vertex = 0u;
+    if (!rest && inst.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(inst.pose_slot);
+        k.posed = p.posed_word;
+        k.first_vertex = p.first_vertex;
+    }
     k.along = entry.along;
 #ifdef MIRAI_HOOK_VERTEX
     k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);

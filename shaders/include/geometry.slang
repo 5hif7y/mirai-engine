@@ -160,17 +160,50 @@ uint3 block_triangle(Cluster_Block b, uint t) {
 uint cluster_corner(Mesh mesh, Cluster c, uint corner) { return block_corner(cluster_block(mesh, c), corner); }
 uint3 cluster_triangle(Mesh mesh, Cluster c, uint t) { return block_triangle(cluster_block(mesh, c), t); }
 
+// A live pose of a mesh (render.Gpu_Pose), stored in the index pool at Instance.pose_slot.
+struct Pose_Slot {
+    uint posed_word;
+    uint previous_word;
+    uint part_word;
+    uint part_layers;
+    uint bounds_word;
+    uint vertices_posed;
+    uint first_vertex;
+    uint first_cluster;
+    uint flags;
+    float lod_reach;
+    uint bvh_root;
+    uint triangle_offset;
+};
+Pose_Slot pose_at(uint slot) {
+    Pose_Slot p;
+    p.posed_word = indices[slot];
+    p.previous_word = indices[slot + 1u];
+    p.part_word = indices[slot + 2u];
+    p.part_layers = indices[slot + 3u];
+    p.bounds_word = indices[slot + 4u];
+    p.vertices_posed = indices[slot + 5u];
+    p.first_vertex = indices[slot + 6u];
+    p.first_cluster = indices[slot + 7u];
+    p.flags = indices[slot + 8u];
+    p.lod_reach = asfloat(indices[slot + 9u]);
+    p.bvh_root = indices[slot + 10u];
+    p.triangle_offset = indices[slot + 11u];
+    return p;
+}
+uint pose_first_level(Pose_Slot p) { return p.flags >> POSE_LEVEL_SHIFT; }
+
 // The box and the cone of the normals of cluster k of a pose as posed now;
 // false where the pose has none for it.
 struct Posed_Bounds { float3 low; float3 high; bool cone; float3 axis; float cutoff; };
-bool posed_bounds(Mesh mesh, uint k, out Posed_Bounds b) {
+bool posed_bounds(Pose_Slot pose, uint k, out Posed_Bounds b) {
     b.low = float3(0.0);
     b.high = float3(0.0);
     b.cone = false;
     b.axis = float3(0.0, 0.0, 1.0);
     b.cutoff = 1.0;
-    if (mesh.bounds_word == INVALID) return false;
-    uint at = mesh.bounds_word + k * POSED_BOUNDS_WORDS;
+    if (pose.bounds_word == INVALID || k < pose.first_cluster) return false;
+    uint at = pose.bounds_word + (k - pose.first_cluster) * POSED_BOUNDS_WORDS;
     uint flags = vertex_words[at + 3u];
     if ((flags & POSED_BOUNDS_BOX) == 0u) return false;
     b.low = asfloat(uint3(vertex_words[at], vertex_words[at + 1u], vertex_words[at + 2u]));
@@ -254,13 +287,13 @@ float2 block_uv_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint set) 
 
 // The tangent of a vertex of a cluster (Mesh_Point.tangent), alone: what a
 // stage that needs it only for some materials reads where it does.
-float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word) {
-    if (posed_word != INVALID) return unpack_tangent(posed_load(posed_word, c.vertex_first + local).tangent);
+float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
+    if (posed_word != INVALID) return unpack_tangent(posed_load(posed_word, c.vertex_first + local - first_vertex).tangent);
     uint at = b.vertices + local * VERTEX_WORDS;
     return unpack_tangent_angle(vertex_words[at + 3u], vertex_words[at + 2u] >> 16u);
 }
-// A vertex of a cluster: posed at posed_word, or at rest with INVALID.
-Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word) {
+// A vertex of a cluster: posed at posed_word (relative to first_vertex), or at rest with INVALID.
+Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
     uint at = b.vertices + local * VERTEX_WORDS;
     uint xy = vertex_words[at], zu = vertex_words[at + 1u], vt = vertex_words[at + 2u], packed = vertex_words[at + 3u];
     Mesh_Point p;
@@ -277,28 +310,25 @@ Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uin
         p.surface = uint2(vertex_words[at_surface] | MESH_SURFACE_SET, vertex_words[at_surface + 1u]);
     }
     if (posed_word != INVALID) {
-        Posed_Vertex posed = posed_load(posed_word, c.vertex_first + local);
+        Posed_Vertex posed = posed_load(posed_word, c.vertex_first + local - first_vertex);
         p.position = posed.position;
         p.normal = unpack_normal(posed.normal);
     } else {
         p.position = float3(c.position + int3(int(xy & 0xffffu), int(xy >> 16u), int(zu & 0xffffu))) * mesh.position_step;
         p.normal = unpack_normal(packed);
     }
-    p.tangent = block_tangent_at(mesh, c, b, local, posed_word);
+    p.tangent = block_tangent_at(mesh, c, b, local, posed_word, first_vertex);
     return p;
 }
-Mesh_Point cluster_point_at(Mesh mesh, Cluster c, uint local, uint posed_word) { return block_point_at(mesh, c, cluster_block(mesh, c), local, posed_word); }
-// Where a vertex of a cluster is now.
-Mesh_Point cluster_point(Mesh mesh, Cluster c, uint local) { return cluster_point_at(mesh, c, local, mesh.posed_word); }
-float3 cluster_position(Mesh mesh, Cluster c, uint local) {
-    return mesh.posed_word != INVALID ? posed_position(mesh.posed_word, c.vertex_first + local) : cluster_rest_position(mesh, c, local);
-}
+Mesh_Point cluster_point_at(Mesh mesh, Cluster c, uint local, uint posed_word, uint first_vertex = 0u) { return block_point_at(mesh, c, cluster_block(mesh, c), local, posed_word, first_vertex); }
+// A vertex of a cluster at rest.
+Mesh_Point cluster_point(Mesh mesh, Cluster c, uint local) { return cluster_point_at(mesh, c, local, INVALID, 0u); }
 // Where it was in the frame before: a mesh that is not posed does not move.
-float3 cluster_position_previous(Mesh mesh, Cluster c, uint local, uint previous_word) {
-    return previous_word != INVALID ? posed_position(previous_word, c.vertex_first + local) : cluster_rest_position(mesh, c, local);
+float3 cluster_position_previous(Mesh mesh, Cluster c, uint local, uint previous_word, uint first_vertex = 0u) {
+    return previous_word != INVALID ? posed_position(previous_word, c.vertex_first + local - first_vertex) : cluster_rest_position(mesh, c, local);
 }
-float3 block_position_previous(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint previous_word) {
-    return previous_word != INVALID ? posed_position(previous_word, c.vertex_first + local) : block_rest_position(mesh, c, b, local);
+float3 block_position_previous(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint previous_word, uint first_vertex = 0u) {
+    return previous_word != INVALID ? posed_position(previous_word, c.vertex_first + local - first_vertex) : block_rest_position(mesh, c, b, local);
 }
 
 // The cluster of a mesh and the triangle of it a primitive a ray met names.
@@ -315,32 +345,50 @@ struct Mesh_Triangle {
 };
 Mesh_Triangle mesh_triangle(Instance inst, Mesh mesh, uint primitive) {
     Cluster c = mesh_cluster(mesh, primitive_cluster(primitive));
-    uint3 corners = cluster_triangle(mesh, c, primitive_triangle(primitive));
+    Cluster_Block block = cluster_block(mesh, c);
+    uint3 corners = block_triangle(block, primitive_triangle(primitive));
+    uint posed_word = INVALID;
+    uint first_vertex = 0u;
+    if (inst.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(inst.pose_slot);
+        posed_word = p.posed_word;
+        first_vertex = p.first_vertex;
+    }
     Mesh_Triangle t;
-    t.a = cluster_point(mesh, c, corners.x);
-    t.b = cluster_point(mesh, c, corners.y);
-    t.c = cluster_point(mesh, c, corners.z);
+    t.a = block_point_at(mesh, c, block, corners.x, posed_word, first_vertex);
+    t.b = block_point_at(mesh, c, block, corners.y, posed_word, first_vertex);
+    t.c = block_point_at(mesh, c, block, corners.z, posed_word, first_vertex);
     t.a.color = instance_vertex_color(inst, c.vertex_first + corners.x, t.a.color);
     t.b.color = instance_vertex_color(inst, c.vertex_first + corners.y, t.b.color);
     t.c.color = instance_vertex_color(inst, c.vertex_first + corners.z, t.c.color);
     t.material = cluster_material(mesh, c);
     return t;
 }
-// Its corners alone, and the material word.
-void mesh_triangle_positions(Mesh mesh, uint primitive, out float3 a, out float3 b, out float3 d, out uint material) {
+// Its corners alone, and the material word, at pose_slot (INVALID: at rest).
+void mesh_triangle_positions_posed(Mesh mesh, uint pose_slot, uint primitive, out float3 a, out float3 b, out float3 d, out uint material) {
     Cluster c = mesh_cluster(mesh, primitive_cluster(primitive));
     Cluster_Block block = cluster_block(mesh, c);
     uint3 corners = block_triangle(block, primitive_triangle(primitive));
-    if (mesh.posed_word != INVALID) {
-        a = posed_position(mesh.posed_word, c.vertex_first + corners.x);
-        b = posed_position(mesh.posed_word, c.vertex_first + corners.y);
-        d = posed_position(mesh.posed_word, c.vertex_first + corners.z);
+    uint posed_word = INVALID;
+    uint first_vertex = 0u;
+    if (pose_slot != INVALID) {
+        Pose_Slot p = pose_at(pose_slot);
+        posed_word = p.posed_word;
+        first_vertex = p.first_vertex;
+    }
+    if (posed_word != INVALID) {
+        a = posed_position(posed_word, c.vertex_first + corners.x - first_vertex);
+        b = posed_position(posed_word, c.vertex_first + corners.y - first_vertex);
+        d = posed_position(posed_word, c.vertex_first + corners.z - first_vertex);
     } else {
         a = block_rest_position(mesh, c, block, corners.x);
         b = block_rest_position(mesh, c, block, corners.y);
         d = block_rest_position(mesh, c, block, corners.z);
     }
     material = cluster_material(mesh, c);
+}
+void mesh_triangle_positions(Instance inst, Mesh mesh, uint primitive, out float3 a, out float3 b, out float3 d, out uint material) {
+    mesh_triangle_positions_posed(mesh, inst.pose_slot, primitive, a, b, d, material);
 }
 // The material word of the triangle a primitive names, without its corners.
 uint mesh_primitive_material(Mesh mesh, uint primitive) {

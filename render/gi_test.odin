@@ -322,7 +322,7 @@ gi_sphere :: proc(r: ^Renderer) -> (Mesh_Handle, bool) {
 @(private = "file")
 BODY_WAIST :: f32(0.9)
 @(private = "file")
-gi_body :: proc(r: ^Renderer) -> (Mesh_Handle, bool) {
+gi_body :: proc(r: ^Renderer) -> (Mesh_Handle, Pose_Handle, bool) {
 	ROWS :: 12
 	HEIGHT :: f32(1.75)
 	vertices := make([dynamic]Mesh_Vertex, context.temp_allocator)
@@ -362,8 +362,9 @@ gi_body :: proc(r: ^Renderer) -> (Mesh_Handle, bool) {
 		if top == 1 {append(&indices, base, base + 2, base + 1, base, base + 3, base + 2)} else {append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)}
 	}
 	source, origins, added := test_mesh_add(r, vertices[:], indices[:])
-	if !added {return 0, false}
-	return skin_create(r, source, test_by_cluster(origins, influences[:]), 2)
+	if !added {return 0, 0, false}
+	pose, ok := skin_create(r, source, test_by_cluster(origins, influences[:]), 2)
+	return source, pose, ok
 }
 
 // The upper half of the figure leaned forward by `angle` radians about its waist.
@@ -497,7 +498,8 @@ gi_timed :: proc(f: ^Gi_Fixture, c: Gi_Case) -> Gi_Case {
 Gi_Fixture :: struct {
 	device:      ^rhi.Device,
 	r:           ^Renderer, // on the heap: a Renderer is too big for the stack
-	cube, sphere, body: Mesh_Handle,
+	cube, sphere, body_mesh: Mesh_Handle,
+	body:        Pose_Handle,
 	// What the case sets at its start, and what the renderer has now.
 	base:        [dynamic]Instance_Desc,
 	base_lights: [dynamic]Light_Desc,
@@ -570,7 +572,7 @@ gi_fixture_init :: proc(t: ^testing.T, f: ^Gi_Fixture, width, height: u32, valid
 	ok1, ok2, ok3: bool
 	f.cube, ok1 = gi_cube(f.r)
 	f.sphere, ok2 = gi_sphere(f.r)
-	f.body, ok3 = gi_body(f.r)
+	f.body_mesh, f.body, ok3 = gi_body(f.r)
 	return testing.expect(t, ok1 && ok2 && ok3, f.r.error)
 }
 
@@ -583,8 +585,8 @@ gi_fixture_destroy :: proc(f: ^Gi_Fixture) {
 }
 
 @(private = "file")
-gi_add :: proc(f: ^Gi_Fixture, mesh: Mesh_Handle, transform: Mat4, tint: Vec3, emission := Vec3{}) -> u32 {
-	append(&f.base, Instance_Desc{object_id = u64(len(f.base) + 1), mesh = mesh, transform = transform, tint = tint, emission = emission})
+gi_add :: proc(f: ^Gi_Fixture, mesh: Mesh_Handle, transform: Mat4, tint: Vec3, emission := Vec3{}, pose: Pose_Handle = 0) -> u32 {
+	append(&f.base, Instance_Desc{object_id = u64(len(f.base) + 1), mesh = mesh, pose = pose, transform = transform, tint = tint, emission = emission})
 	return u32(len(f.base) - 1)
 }
 
@@ -673,7 +675,7 @@ gi_setup :: proc(f: ^Gi_Fixture, kind: Gi_Kind) {
 	case .Character:
 		// A figure with a skin walks 5 m across a room lit from its ceiling,
 		// through the probes of the volume.
-		gi_add(f, f.body, linalg.matrix4_translate(Vec3{-2.5, 0, 0}), {0.2, 0.3, 0.75})
+		gi_add(f, f.body_mesh, linalg.matrix4_translate(Vec3{-2.5, 0, 0}), {0.2, 0.3, 0.75}, pose = f.body)
 		gi_room(f, {-3, 0, -3}, {3, 3, 3}, {{0.5, 0.45, 0.4}, white, white, white, {0.7, 0.6, 0.45}, white})
 		gi_block(f, {1.5, 0, -2.9}, {2.9, 0.9, -2.2}, {0.6, 0.6, 0.6})
 		append(&f.base_lights, Light_Desc{position = {0, 2.98, 0}, color = {1, 0.95, 0.9}, intensity = 11170, range = 12, direction = {0, -1, 0}, axis = {1, 0, 0}, size = {1.5, 1.5}, indirect = 1, scattering = 1})

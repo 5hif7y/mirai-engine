@@ -155,10 +155,11 @@ whole_levels_take_one_level_of_the_cut_at_any_distance :: proc(t: ^testing.T) {
 
 // Where the vertices a pose moves are now on the GPU, or where they were in the frame before.
 @(private)
-test_posed :: proc(device: ^rhi.Device, r: ^Renderer, handle: Mesh_Handle, previous := false) -> (posed: []Gpu_Posed_Vertex, ok: bool) {
-	m := r.scene.meshes[handle]
-	posed = make([]Gpu_Posed_Vertex, m.vertices_posed, context.temp_allocator)
-	word := m.previous_word if previous else m.posed_word
+test_posed :: proc(device: ^rhi.Device, r: ^Renderer, handle: Pose_Handle, previous := false) -> (posed: []Gpu_Posed_Vertex, ok: bool) {
+	p := pose_get(&r.scene, handle)
+	if p == nil {return}
+	posed = make([]Gpu_Posed_Vertex, p.vertices_posed, context.temp_allocator)
+	word := p.previous_word if previous else p.posed_word
 	return posed, rhi.buffer_read_slice(device, r.scene.vertex_buffer, u64(word) * 4, posed)
 }
 

@@ -84,6 +84,26 @@ ray_cuts_update :: proc(r: ^Renderer, eye: Vec3) {
 		if int(mesh) >= len(s.meshes) || inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {continue}
 		m := &s.meshes[mesh]
 		if m.ray_count <= 1 && inst.meta.x >> INSTANCE_RAY_SHIFT & 3 == 0 {continue}
+		// Posed instances manage their own coarse ray-LOD cut per Pose_Slot.
+		if index < len(s.instance_pose) && s.instance_pose[index] != 0 {
+			p := pose_get(s, s.instance_pose[index])
+			if p == nil {continue}
+			if !p.ray_cut_pinned && p.flags & POSE_FLAG_LEVEL0 == 0 && m.ray_count > 1 {
+				low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
+				distance := linalg.length(eye - linalg.clamp(eye, low, high))
+				c0 := Vec3{inst.world[0].x, inst.world[1].x, inst.world[2].x}
+				c1 := Vec3{inst.world[0].y, inst.world[1].y, inst.world[2].y}
+				c2 := Vec3{inst.world[0].z, inst.world[1].z, inst.world[2].z}
+				scale := max(linalg.length(c0), linalg.length(c1), linalg.length(c2))
+				min_cut := pose_ray_cut_default(s, m^, p.first_cluster, false)
+				want := max(p.ray_cut, min_cut)
+				for want + 1 < m.ray_count && pose_ray_cut_valid(s, m^, p.first_cluster, want + 1) && distance >= ray_cut_distance(r.settings, m.rays[want + 1].error * scale) * RAY_CUT_HYSTERESIS {want += 1}
+				for want > min_cut && distance < ray_cut_distance(r.settings, m.rays[want].error * scale) {want -= 1}
+				if want != p.ray_cut {pose_ray_cut_set(r, s.instance_pose[index], want, false)}
+			}
+			m.rays[p.ray_cut].wanted, m.rays[p.ray_cut].traced = stamp, stamp
+			continue
+		}
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		distance := linalg.length(eye - linalg.clamp(eye, low, high))
 		c0 := Vec3{inst.world[0].x, inst.world[1].x, inst.world[2].x}

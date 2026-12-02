@@ -1,36 +1,22 @@
 package mirai_render
 
-import "mirai:render/abi"
 import "mirai:rhi"
 import "mirai:std/base"
 
 // Surface programs that move vertices (`//! vertex`, Program_Vertex). An
-// instance whose materials have one shows a pose of its own of its mesh
-// (Skin_State.displaced): a copy of level 0 with current and previous
-// vertices, which the stage of each of those programs writes from the rest of
-// its clusters (surface_vertices__<program>.comp) before the Geometry stage of
-// a frame in which what it reads changed: the transform of the instance, the
-// rows of its materials (their parameters), the values the instance gives
-// over them and, of a program whose function vertex reads it, the time. The
-// previous vertices are those the frame before showed. Raster, shadows, rays (the pose's tree and BLAS, refit
-// like a skin's), culling (its box grows by the reach of the programs) and
-// motion vectors read that geometry; no pass moves vertices of its own. A
-// skinned instance is moved in place after its skin, the current and the
-// previous vertices at their own time and transform. A deformable an extension
-// writes, and the instances of batches, are drawn as they are. Until the
-// pipeline of a program is made, its vertices stay where they were.
+// unposed instance whose materials have one acquires a displaced Pose_Slot
+// (Pose_Slot.displaced_owned). A posed instance (skinned and/or externally
+// deformed) runs the vertex hook in place AFTER skin.comp and AFTER .Geometry
+// external deformers, before the single pose_bounds.comp + ray refit!
 
 @(private)
 Instance_Vertex :: struct {
 	moves, timed: bool,
-	reach:           f32, // the largest of its programs, in the space of the mesh
-	inputs:          u64, // what its vertices are moved from
+	reach:        f32, // the largest of its programs, in the space of the mesh
+	inputs:       u64, // what its vertices are moved from
 }
 
-// What the programs of the materials of an instance of mesh do to its
-// vertices. material: the row in place of the slots' (GPU_NONE: theirs);
-// palette: the rows of its slots (instance_slots); values: what the instance
-// alone shows (Gpu_Instance.material_values), for what it gives over its rows.
+// What the programs of the materials of an instance of mesh do to its vertices.
 @(private)
 instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, palette: []u32, values: u32 = 0) -> (v: Instance_Vertex) {
 	s := &r.scene
@@ -40,14 +26,14 @@ instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, palette:
 	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
 		row := instance_row(packed, material, palette)
 		if int(row) >= len(s.materials) || s.materials[row].program_id == 0 {continue}
-		values := &s.materials[row]
-		program := program_of_id(r, values.program_id)
+		mat := &s.materials[row]
+		program := program_of_id(r, mat.program_id)
 		if program == nil || program.domain != .Surface || !program.vertex.declared {continue}
 		v.moves = true
 		v.timed ||= .Time in program.vertex.reads
 		reach := program.vertex.reach
 		if offset := program.vertex.reach_offset; offset >= 0 {
-			words := transmute([PROGRAM_PARAMETER_BYTES / 4]u32)values.custom_params
+			words := transmute([PROGRAM_PARAMETER_BYTES / 4]u32)mat.custom_params
 			reach = transmute(f32)words[offset / 4]
 			if shown := instance_row_words(s, given, row); shown != nil {reach = transmute(f32)shown[PARAMETERS_AT + int(offset / 4)]}
 			if !(reach >= 0) || reach > 1e30 {reach = 0}
@@ -59,68 +45,53 @@ instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, palette:
 	return
 }
 
-// Whether a mesh is the pose of an instance whose programs move its vertices.
+// Whether a Pose_Handle is owned by displace.odin for an unposed instance.
 @(private)
-mesh_displaced :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
-	return int(mesh) < len(s.meshes) && s.meshes[mesh].skin != nil && s.meshes[mesh].skin.displaced
+pose_displaced :: proc "contextless" (s: ^Scene_State, handle: Pose_Handle) -> bool {
+	p := pose_get(s, handle)
+	return p != nil && p.displaced_owned
 }
 
-// The mesh an instance shows: its pose when its programs move its vertices
-// and it has one of that mesh. One it lacks, or has and no longer needs,
-// waits for displaced_reconcile.
+// The pose an instance shows: its explicit Pose_Handle if given, or its
+// displaced Pose_Handle when its programs move vertices and it already has one.
 @(private)
-displaced_mesh :: proc(r: ^Renderer, desc: Instance_Desc) -> Mesh_Handle {
+displaced_pose :: proc(r: ^Renderer, desc: Instance_Desc) -> Pose_Handle {
 	s := &r.scene
+	if desc.pose != 0 {return desc.pose}
 	source := s.meshes[desc.mesh]
-	// A pose is moved in place, after its skin, or shown as its extension writes it.
-	if source.skin != nil {return desc.mesh}
 	material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
 	slots := desc.slot_materials
 	for &row in slots {if row > u32(len(s.materials)) {row = 0}}
 	wants := instance_vertex(r, source, material, slots[:]).moves
 	pose, has := s.displaced[Instance_Key{desc.object_id, desc.copy_owner, desc.copy_variant}]
-	if has && wants && mesh_displaced(s, u32(pose)) && s.meshes[pose].skin.source == desc.mesh {return pose}
+	if has && wants && pose_displaced(s, pose) && pose_get(s, pose).source == desc.mesh {return pose}
 	if has || wants {s.displaced_stale = true}
-	return desc.mesh
+	return 0
 }
 
-// A pose of source for an instance whose programs move its vertices; false
-// while the geometry of source still goes to the GPU.
+// Creates a displaced-owned Pose_Slot for an unposed instance whose programs move vertices.
 @(private)
-displaced_create :: proc(r: ^Renderer, source: Mesh_Handle) -> (Mesh_Handle, bool) {
+displaced_create :: proc(r: ^Renderer, source: Mesh_Handle) -> (Pose_Handle, bool) {
 	s := &r.scene
 	if int(source) >= len(s.meshes) || mesh_pending(s, u32(source)) {return 0, false}
-	mesh_filled(s, u32(source))
-	original := s.meshes[source]
-	if original.skin != nil || original.vertex_count == 0 {return 0, false}
-	skin, error := new(Skin_State, r.allocator)
-	if error != nil {return 0, false}
-	skin.allocator, skin.displaced, skin.fresh, skin.source = r.allocator, true, true, source
-	skin.binding, error = new(Skin_Binding, r.allocator)
-	if error != nil {free(skin, r.allocator); return 0, false}
-	skin.binding.allocator, skin.binding.references = r.allocator, 1
-	posed, _ := level0_vertices(s, original)
-	// Current, then previous.
-	handle, ok := pose_store(r, original, posed, 2, skin)
-	if !ok {skin_free(r, skin); return 0, false}
+	handle, ok := pose_slot_alloc(r, source, 0, false, false, r.scene.meshes[source].has_levels)
+	if !ok {return 0, false}
+	p := pose_get(s, handle)
+	p.displaced_owned = true
 	return handle, true
 }
 
-// An instance shows another mesh, its pose or its source, with its box.
+// Attaches or detaches a displaced Pose_Handle on instance index.
 @(private = "file")
-displaced_swap :: proc(r: ^Renderer, index: u32, mesh: Mesh_Handle) {
+displaced_swap :: proc(r: ^Renderer, index: u32, pose: Pose_Handle) {
 	s := &r.scene
 	inst := &s.instances[index]
-	old := inst.meta.x & INSTANCE_MESH_MASK
-	before, after := s.instance_prev[index], s.instance_next[index]
-	if before >= 0 {s.instance_next[before] = after} else if s.meshes[old].first_instance == i32(index) {s.meshes[old].first_instance = after}
-	if after >= 0 {s.instance_prev[after] = before}
-	m := &s.meshes[mesh]
-	head := m.first_instance
-	s.instance_next[index], s.instance_prev[index] = head, -1
-	if head >= 0 {s.instance_prev[head] = i32(index)}
-	m.first_instance = i32(index)
-	inst.meta.x = u32(mesh) | u32(ray_cut_always(m^)) << INSTANCE_RAY_SHIFT | inst.meta.x & (INSTANCE_UNSHADOWED | INSTANCE_VIEWMODEL | INSTANCE_FLAG_GLASS)
+	mesh := inst.meta.x & INSTANCE_MESH_MASK
+	pose_link_instance(s, index, pose)
+	p := pose_get(s, pose)
+	inst.pose_slot = p.header_word if p != nil else GPU_NONE
+	cut := p.ray_cut if p != nil else u32(ray_cut_always(s.meshes[mesh]))
+	inst.meta.x = mesh | cut << INSTANCE_RAY_SHIFT | inst.meta.x & (INSTANCE_UNSHADOWED | INSTANCE_VIEWMODEL | INSTANCE_FLAG_GLASS)
 	s.ray_cuts_stale = true
 	if !pose_instance_box(s, index) {
 		instance_touch(s, index)
@@ -128,8 +99,8 @@ displaced_swap :: proc(r: ^Renderer, index: u32, mesh: Mesh_Handle) {
 	s.tlas_moved, s.tlas_dirty, s.bounds_stale = true, true, true
 }
 
-// Gives each instance whose programs move its vertices a pose, takes it from
-// those that no longer need one, and lets go of the poses no instance shows.
+// Gives each unposed instance whose programs move its vertices a displaced Pose_Slot,
+// detaches it from those that no longer need one, and frees unused displaced poses.
 @(private)
 displaced_reconcile :: proc(r: ^Renderer) {
 	s := &r.scene
@@ -139,30 +110,27 @@ displaced_reconcile :: proc(r: ^Renderer) {
 		inst := s.instances[i]
 		mesh := inst.meta.x & INSTANCE_MESH_MASK
 		if int(mesh) >= len(s.meshes) {continue}
-		m := s.meshes[mesh]
-		if m.skin != nil && !m.skin.displaced {continue}
-		has := m.skin != nil
-		source := m.skin.source if has else Mesh_Handle(mesh)
-		wants := instance_vertex(r, m, inst.meta.y, instance_slots(s, inst.material_values)).moves
+		cur_pose := s.instance_pose[i] if i < len(s.instance_pose) else 0
+		if cur_pose != 0 && !pose_displaced(s, cur_pose) {continue}
+		has := cur_pose != 0
+		source := Mesh_Handle(mesh)
+		wants := instance_vertex(r, s.meshes[mesh], inst.meta.y, instance_slots(s, inst.material_values)).moves
 		if has == wants {continue}
 		if has {
-			if int(source) < len(s.meshes) && s.meshes[source].vertex_count > 0 && s.meshes[source].skin == nil {
-				displaced_swap(r, u32(i), source)
-				swapped = true
-			}
+			displaced_swap(r, u32(i), 0)
+			swapped = true
 			continue
 		}
 		key := s.instance_keys[i]
 		pose, found := s.displaced[key]
-		if found && !(mesh_displaced(s, u32(pose)) && s.meshes[pose].skin.source == source && s.meshes[pose].first_instance < 0) {
-			if mesh_displaced(s, u32(pose)) && s.meshes[pose].first_instance < 0 {mesh_release(r, pose)}
+		if found && !(pose_displaced(s, pose) && pose_get(s, pose).source == source && pose_get(s, pose).first_instance < 0) {
+			if pose_displaced(s, pose) && pose_get(s, pose).first_instance < 0 {pose_remove(r, pose)}
 			delete_key(&s.displaced, key)
 			found = false
 		}
 		if !found {
 			made, ok := displaced_create(r, source)
 			if !ok {
-				// It takes its pose once its mesh is there (mesh_shown).
 				s.displaced_stale ||= mesh_pending(s, u32(source))
 				continue
 			}
@@ -174,73 +142,83 @@ displaced_reconcile :: proc(r: ^Renderer) {
 	}
 	gone := make([dynamic]Instance_Key, context.temp_allocator)
 	for key, pose in s.displaced {
-		if !mesh_displaced(s, u32(pose)) || s.meshes[pose].first_instance < 0 {append(&gone, key)}
+		p := pose_get(s, pose)
+		if p == nil || !p.displaced_owned || p.first_instance < 0 {append(&gone, key)}
 	}
 	for key in gone {
-		if pose := s.displaced[key]; mesh_displaced(s, u32(pose)) {mesh_release(r, pose)}
+		if pose := s.displaced[key]; pose_displaced(s, pose) {pose_remove(r, pose)}
 		delete_key(&s.displaced, key)
 	}
 	if swapped {instances_moved(s)}
 }
 
-// Before the boxes of the poses: the instances that take or leave a pose,
-// and the poses whose vertices the frame moves again because what their
-// programs read changed. Their reach grows the boxes of their instances.
+// Before the boxes of the poses: reconciles displaced poses and detects input
+// changes on both displaced-owned poses and skinned/external poses with //! vertex.
 @(private)
 displaced_prepare :: proc(r: ^Renderer) {
 	s := &r.scene
 	if s.displaced_stale {displaced_reconcile(r)}
-	for handle in s.skinned {
-		m := &s.meshes[handle]
-		skin := m.skin
-		if skin == nil || skin.external || !skin.displaced && len(skin.joints) == 0 {continue}
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || int(p.source) >= len(s.meshes) {continue}
 		v: Instance_Vertex
-		if index := m.first_instance; index >= 0 {
+		if index := p.first_instance; index >= 0 {
 			inst := &s.instances[index]
-			v = instance_vertex(r, m^, inst.meta.y, instance_slots(s, inst.material_values), inst.material_values)
+			v = instance_vertex(r, s.meshes[p.source], inst.meta.y, instance_slots(s, inst.material_values), inst.material_values)
 			for row in inst.world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
 			for row in inst.prev_world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
 			if v.timed {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
 		}
-		// A skin that starts or stops being moved is posed again.
-		if !skin.displaced && v.moves != skin.moves {skin.moves = v.moves; skin.dirty, skin.retrace = true, true}
-		// The skin grows the boxes of its clusters by it.
-		if v.reach != skin.reach {skin.reach = v.reach; skin.bounds_dirty = true; skin.dirty ||= !skin.displaced}
-		if !v.moves || v.inputs == skin.inputs {continue}
-		skin.inputs = v.inputs
-		skin.dirty = true
+		if !p.displaced_owned && v.moves != p.moves {
+			p.moves = v.moves
+			p.dirty, p.retrace = true, true
+		}
+		if v.reach != p.reach {
+			p.reach = v.reach
+			p.bounds_dirty = true
+			p.dirty ||= !p.displaced_owned
+		}
+		if !v.moves || v.inputs == p.inputs {continue}
+		p.inputs = v.inputs
+		p.dirty = true
+		p.settle = !p.fresh
+		p.retrace = true
 	}
 }
 
 // surface_vertices.comp
 @(private = "file")
 Displace_Params :: struct {
-	mesh, clusters, instance, program: u32,
+	mesh, clusters, instance, program:          u32,
 	input, output, input_before, output_before: u32,
-	before:                            u32, // 0 none, 1 the same at output_before, 2 input_before at the frame before
-	time, previous_time:               f32,
-	pad:                               u32,
-	origin:                            [4]i32,
+	before:                                     u32, // 0 none, 1 copy output->output_before, 2 transform input_before->output_before
+	time, previous_time:                        f32,
+	first_cluster:                              u32,
+	origin:                                     [4]i32,
+	first_vertex, pad0, pad1, pad2:             u32,
 }
 
-// After the tables of the frame are uploaded: the programs move the vertices
-// of the displaced poses that changed, and those of the skins that moved
-// that the skin just posed. A program without its pipeline leaves them for
-// another frame.
+// Runs AFTER skin.comp and AFTER stage_run(.Geometry) external deformers, and
+// right BEFORE poses_refit (pose_bounds.comp + ray refit).
 @(private)
 displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	s := &r.scene
 	begun := false
-	for handle in s.skinned {
-		mesh := s.meshes[handle]
-		skin := mesh.skin
-		if skin == nil || skin.external || mesh.first_instance < 0 || mesh_pending(s, u32(handle)) {continue}
-		if skin.displaced {if !skin.dirty {continue}} else if !skin.moves || !(skin.dirty || skin.settle) {continue}
-		index := u32(mesh.first_instance)
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || p.first_instance < 0 || mesh_pending(s, u32(p.source)) {continue}
+		if p.displaced_owned {
+			if !p.dirty {continue}
+		} else if !p.moves || !(p.dirty || p.settle) {
+			continue
+		}
+		// On pure settle for a posed mesh with preserved previous, skip re-running vertex hook.
+		if !p.dirty && (p.has_external || p.moves) && !p.fresh {continue}
+		mesh := s.meshes[p.source]
+		index := u32(p.first_instance)
 		palette := instance_slots(s, s.instances[index].material_values)
 		material := s.instances[index].meta.y
 		written := true
-		// The programs of its materials that move vertices, in order of id, each once.
 		last := u32(0)
 		for {
 			next := max(u32)
@@ -260,13 +238,23 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 				begun = true
 				rhi.cmd_timestamp(cmd, "surface vertices")
 			}
-			params := Displace_Params {
-				mesh = u32(handle), clusters = posed_clusters(s, mesh), instance = index, program = next,
-				input = GPU_NONE, output = mesh.posed_word, input_before = GPU_NONE, output_before = mesh.previous_word,
+			has_input := p.has_skin || p.has_external
+			params := Displace_Params{
+				mesh = u32(p.source),
+				clusters = p.cluster_count,
+				instance = index,
+				program = next,
+				input = p.posed_word if has_input else GPU_NONE,
+				output = p.posed_word,
+				input_before = GPU_NONE,
+				output_before = p.previous_word,
+				before = 1 if p.fresh else 0,
+				time = r.time,
+				previous_time = r.previous_time,
+				first_cluster = p.first_cluster,
 				origin = origin_cells(r.origin),
+				first_vertex = p.first_vertex,
 			}
-			if !skin.displaced {params.input, params.input_before, params.before = mesh.posed_word, mesh.previous_word, 2} else if skin.fresh {params.before = 1}
-			params.time, params.previous_time = r.time, r.previous_time
 			rhi.cmd_bind_pipeline(cmd, pipeline)
 			rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, s.instance_buffer)
 			rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
@@ -277,19 +265,25 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 			set_params(cmd, &params)
 			rhi.cmd_dispatch(cmd, params.clusters, 1)
 		}
-		// What was not written is written when its pipeline is there.
-		if written {skin.fresh = false} else {skin.inputs = 0}
+		if written {
+			p.displaced_pending = false
+		} else {
+			p.displaced_pending = true
+			p.inputs = 0
+		}
+	}
+	if begun {
+		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
 	}
 	return true
 }
 
-// The programs of the shaders changed: every instance looks again at whether
-// they move its vertices, and those they move are moved again.
+// The programs of the shaders changed: re-check all instances and dirty displaced poses.
 @(private)
 displaced_programs_changed :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.displaced_stale = true
-	for handle in s.skinned {
-		if skin := s.meshes[handle].skin; skin != nil && (skin.displaced || skin.moves) {skin.inputs = 0}
+	for handle in s.pose_active {
+		if p := pose_get(s, handle); p != nil && (p.displaced_owned || p.moves) {p.inputs = 0}
 	}
 }

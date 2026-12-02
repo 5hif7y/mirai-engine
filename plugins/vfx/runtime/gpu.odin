@@ -804,12 +804,14 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
             if count>0 {g.frame.x=u32(len(pool.frame_bytes))}
             g.flipbook.z=u32(count)
             for &resource in resources[:count] {
-                row:=Gpu_Resource{world=rows_of(resource.transform,origin),previous=rows_of(resource.previous,origin)}
+                row:=Gpu_Resource{world=rows_of(resource.transform,origin),previous=rows_of(resource.previous,origin),extra={max(u32),0,0,0}}
                 switch resource.kind {
                 case .None:
                 case .Surface:
-                    if first,placed:=surface_place(&sync.surfaces,resource.mesh,resource.triangles,pool.frame);placed {
+                    pose_slot:=resource.pose_slot
+                    if first,placed:=surface_place(&sync.surfaces,resource.mesh,pose_slot,resource.triangles,pool.frame);placed {
                         row.head={u32(Resource_Kind.Surface),u32(resource.mesh),first+size_of(Gpu_Fields)/4,resource.triangles}
+                        row.extra[0]=pose_slot
                     }
                 case .Channel: row.head={u32(Resource_Kind.Channel),0,resource.first,resource.count}
                 case .Grid:

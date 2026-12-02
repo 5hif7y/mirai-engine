@@ -654,9 +654,12 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         geometry:=Pass{r=r,cmd=cmd,slot=slot}
         stage_run(&geometry,.Geometry)
         base.profile_end(zone)
+        zone=render_zone_begin(r,"programs")
+        recorded_ok=displaced_record(r,cmd)
+        base.profile_end(zone)
         zone=render_zone_begin(r,"ray structures")
         eyes:[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Vec3
-        recorded_ok=deformables_record(r,cmd,frame_eyes(frame,&eyes))
+        recorded_ok=recorded_ok && deformables_record(r,cmd,frame_eyes(frame,&eyes))
         base.profile_end(zone)
     }
     // The views drawn into a texture come first: those of the window may show

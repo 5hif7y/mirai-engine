@@ -10,18 +10,18 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint mesh; uint first; uint count; uint pad; };
+struct Params_Block { uint mesh; uint first; uint count; uint pose_slot; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<float> surfaces : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 
 groupshared float runs[MIRAI_GROUP_X];
 
-float triangle_area(Mesh m, uint primitive) {
+float triangle_area(Mesh m, uint pose_slot, uint primitive) {
     Cluster cluster = mesh_cluster(m, primitive_cluster(primitive));
     if (primitive_triangle(primitive) >= cluster_triangle_count(cluster) || !cluster_resident(m, cluster)) return 0.0;
     float3 a, b, c;
     uint material;
-    mesh_triangle_positions(m, primitive, a, b, c, material);
+    mesh_triangle_positions_posed(m, pose_slot, primitive, a, b, c, material);
     return 0.5 * length(cross(b - a, c - a));
 }
 
@@ -34,7 +34,7 @@ void main(uint3 local : SV_GroupThreadID) {
     uint start = min(local.x * per, count), end = min(start + per, count);
     float sum = 0.0;
     for (uint t = start; t < end; t++) {
-        sum += triangle_area(m, t);
+        sum += triangle_area(m, params.pose_slot, t);
         surfaces[params.first + t] = sum;
     }
     runs[local.x] = sum;

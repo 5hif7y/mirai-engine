@@ -938,7 +938,7 @@ the_slots_of_an_instance_are_a_range_of_the_pool_and_none_without_overrides :: p
     scene_init(r)
     defer scene_destroy(r)
     // What every instance costs the instance table, whatever it shows.
-    #assert(size_of(Gpu_Instance)==208)
+    #assert(size_of(Gpu_Instance)==224)
     // A triangle a slot, every slot with row 1.
     SLOTS :: 12
     vertices:[SLOTS*3]Mesh_Vertex

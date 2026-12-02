@@ -62,10 +62,14 @@ renderer_instance_inspect :: proc(r: ^Renderer, instance: int) -> (found: Instan
 	if int(found.mesh) < len(s.meshes) {
 		m := &s.meshes[found.mesh]
 		found.levels = int(m.level_count)
-		if skin := m.skin; skin != nil && !skin.displaced {
+	}
+	if instance < len(s.instance_pose) && s.instance_pose[instance] != 0 {
+		if pose := pose_get(s, s.instance_pose[instance]); pose != nil && !pose.displaced_owned {
 			found.skinned = true
-			rest := rows_3x4(Mat4(1))
-			for joint in skin.joints {if joint.current != rest {found.posed = true; break}}
+			if pose.has_skin {
+				rest := rows_3x4(Mat4(1))
+				for joint in s.skin_joints.data[pose.joint_first:][:pose.joint_count] {if joint.current != rest {found.posed = true; break}}
+			}
 		}
 	}
 	bits := r.probe.found[0]

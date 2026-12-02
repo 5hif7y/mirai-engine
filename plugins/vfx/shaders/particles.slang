@@ -155,7 +155,7 @@ struct Particle_Event {
 // The resources of an emitter in particle_frame: the surface of its shape,
 // then those of its program, in the order it declares them.
 #define PARTICLE_RESOURCES 17u
-#define PARTICLE_RESOURCE_BYTES 112u
+#define PARTICLE_RESOURCE_BYTES 128u
 #define PARTICLE_RESOURCE_NONE 0u
 #define PARTICLE_RESOURCE_SURFACE 1u
 #define PARTICLE_RESOURCE_CHANNEL 2u
@@ -210,6 +210,7 @@ struct Particle_Resource {
     uint count;           // a surface: its triangles by primitive (geometry.slang), CLUSTER_TRIANGLES a cluster of level 0, of no area past those of the cluster; a channel: its births; bones: how many
     float4 world[3];      // where it is this frame
     float4 previous[3];   // and the frame before
+    uint pose_slot;       // a surface: word of its Gpu_Pose in indices; INVALID: static
 };
 
 float4 particle_frame_row(uint at) { return asfloat(particle_frame.Load4(at)); }
@@ -394,6 +395,7 @@ Particle_Stage particle_stage_of(uint slot, uint k) {
 // The row-th resource of an emitter; kind NONE when it has none.
 Particle_Resource particle_resource(uint slot, uint row) {
     Particle_Resource r = (Particle_Resource)0;
+    r.pose_slot = INVALID;
     uint frame_at = particle_emitters[slot].frame.x;
     if (frame_at == INVALID || row >= particle_emitters[slot].flipbook.z) return r;
     uint at = frame_at + row * PARTICLE_RESOURCE_BYTES;
@@ -403,6 +405,7 @@ Particle_Resource particle_resource(uint slot, uint row) {
         r.world[i] = particle_frame_row(at + 16u + i * 16u);
         r.previous[i] = particle_frame_row(at + 64u + i * 16u);
     }
+    r.pose_slot = particle_frame.Load(at + 112u);
     return r;
 }
 // The grid of a resource of an emitter; false without one.

@@ -360,29 +360,22 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
             ranges[i].count=1
         }
     }
+    mesh_count_before:=len(r.scene.meshes)
     pose,made:=render.skin_create(r,handle,influences,2,{ranges=ranges,deltas=deltas[:],count=1,step=0.001})
     if !testing.expect(t,made,r.error) {return}
-    testing.expect(t,render.mesh_uploading(r,pose),"more than a frame uploads goes over frames")
-    // As engine/render shows a copy that replaces the mesh of an entity: that mesh hidden, the copy outlined.
-    entity:=[2]render.Instance_Desc{{object_id=1,mesh=handle,transform=1,hidden=true},{object_id=1,copy_owner=1,mesh=pose,transform=1,highlight=1}}
+    testing.expect_value(t,len(r.scene.meshes),mesh_count_before)
+    entity:=[1]render.Instance_Desc{{object_id=1,mesh=handle,pose=pose,transform=1,highlight=1}}
     render.scene_set_environment(r,{},{})
     render.scene_update(r,0,entity[:],true)
-    copied :: proc(r:^render.Renderer) -> bool {return r.scene.instances[1].meta.w&render.INSTANCE_FLAG_HIDDEN==0}
     lifted:=mm.Mat4(1)
     lifted[1,3]=0.5
     testing.expect(t,render.skin_update(r,pose,{1,lifted},false,{0.5}))
-    for frames=0;frames<128 && render.mesh_uploading(r,pose);frames+=1 {
-        testing.expect(t,!copied(r) && !render.highlight_drawn(r.scene.instances[1].meta.w) && r.scene.hw_instances[1].mask_flags==0,"its copy is not drawn, outlined or met by rays before all of it went")
-        testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-        if frames>=rhi.MAX_FRAMES_IN_FLIGHT {testing.expect_value(t,r.stats.visible_instances,u32(0))}
-    }
-    testing.expectf(t,frames>rhi.MAX_FRAMES_IN_FLIGHT && !render.mesh_uploading(r,pose),"over frames, and it went (%d frames)",frames)
     testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-    testing.expect(t,copied(r) && render.highlight_drawn(r.scene.instances[1].meta.w),"its copy is drawn once it went, outlined")
+    testing.expect(t,r.scene.instances[0].meta.w&render.INSTANCE_FLAG_HIDDEN==0 && render.highlight_drawn(r.scene.instances[0].meta.w),"the posed instance draws over its shared source mesh, outlined")
     settle(t,r,camera)
     testing.expect(t,r.stats.visible_instances>0,"and the frame shows it")
-    posed:=r.scene.meshes[pose]
-    testing.expect(t,pools_hold(device,r,posed,posed.posed_word-posed.vertex_word),"the GPU holds the blocks of the copy, before what skinning writes")
+    testing.expect(t,pools_hold(device,r,r.scene.meshes[handle],r.scene.meshes[handle].vertex_span),"the GPU holds the shared source mesh")
+    testing.expect(t,render.pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
 

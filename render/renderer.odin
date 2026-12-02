@@ -336,7 +336,7 @@ Pipeline_Id :: enum {
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
-	Skin, Skin_Triangles, Skin_Refit,
+	Skin, Pose_Bounds, Skin_Triangles, Skin_Refit,
 	Nested_Prime, Nested_Reflectance, // of the nested views of a view
 	Debug_Views,
 	History_Scale,
@@ -1077,6 +1077,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp, constants = {TRANSLUCENT_DRAWS_COMP_CELLS})
 	compute(list, r, .Points, .Points_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
+	compute(list, r, .Pose_Bounds, .Pose_Bounds_Comp)
 	// Only rays traced by software run them: they walk or refit the software BVH.
 	compute(list, r, .Skin_Triangles, .Skin_Triangles_Comp, .Software)
 	compute(list, r, .Skin_Refit, .Skin_Refit_Comp, .Software)
@@ -1774,7 +1775,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 		r.features_ready, r.features_tried = {}, {}
 		// The poses refit only the structures the rays use: those of the others are as old as the switch.
 		// The tables of the batches list the instances of a native TLAS only while rays are traced by hardware.
-		for handle in r.scene.skinned {if skin := r.scene.meshes[handle].skin; skin != nil {skin.dirty, skin.retrace = true, true}}
+		for handle in r.scene.pose_active {if p := pose_get(&r.scene, handle); p != nil {p.dirty, p.retrace = true, true}}
 		r.scene.batch.built = false
 		r.scene.tlas_off, r.scene.tlas_stale = r.hardware_rt, true
 		r.scene.instances_dirty = true
@@ -1788,6 +1789,14 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 				if m.rays[0].bvh_node_count == 0 && m.vertex_count > 0 && !mesh_rays_complete(r, u32(index)) {
 					set_error(r, "the software BVH of mesh %d", index)
 					return false
+				}
+			}
+			for handle in r.scene.pose_active {
+				if p := pose_get(&r.scene, handle); p != nil && p.bvh_node_count == 0 {
+					if !pose_sw_bvh_init(r, p) {
+						set_error(r, "the software BVH of pose %d", handle)
+						return false
+					}
 				}
 			}
 			batches_trees_build(r)

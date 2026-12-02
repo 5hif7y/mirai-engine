@@ -384,7 +384,7 @@ depth_probe_hides :: proc(result:^Depth_Probe_Result,point:Vec3,share,metres:f32
 // for a miss, a mesh that is not there, a pose with more than
 // MESH_RAY_TRIANGLES triangles, or a mesh with as many and no tree. A pose
 // an extension deforms is met at rest.
-mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Vec3,limit:f32=max(f32)) -> (distance:f32,uv:Vec2,normal:Vec3,ok:bool) {
+mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Vec3,limit:f32=max(f32),pose:Pose_Handle=0) -> (distance:f32,uv:Vec2,normal:Vec3,ok:bool) {
     s:=&r.scene
     if int(mesh)>=len(s.meshes) {return}
     m:=&s.meshes[mesh]
@@ -399,7 +399,8 @@ mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Ve
     primitive:=-1
     distance=limit
     ray:=m.rays[0]
-    skin:=m.skin if m.skin!=nil && !m.skin.external && m.skin.binding!=nil else nil
+    slot:=pose_get(s,pose)
+    skin:=slot if slot!=nil && slot.has_skin && slot.binding!=nil else nil
     tree:=mesh_ray_tree(r,mesh)
     switch {
     case skin==nil && ray.bvh_node_count>0:
@@ -420,7 +421,7 @@ mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Ve
                 a,b,d:=cluster_triangle_positions(g,c,t)
                 if skin!=nil {
                     corners:=asset.cluster_triangle(g.triangles,c,t)
-                    a,b,d=posed_position(skin,a,first+u32(corners[0])),posed_position(skin,b,first+u32(corners[1])),posed_position(skin,d,first+u32(corners[2]))
+                    a,b,d=posed_position(s,skin,a,first+u32(corners[0])),posed_position(s,skin,b,first+u32(corners[1])),posed_position(s,skin,d,first+u32(corners[2]))
                 }
                 if hit,_,crossed:=mm.ray_triangle({from,along},{a,b,d});crossed && hit>0 && hit<distance {distance,primitive=hit,int(u32(ordinal)<<PRIMITIVE_TRIANGLE_BITS|t)}
             }
@@ -435,7 +436,7 @@ mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Ve
     a,b,d:=va.position,vb.position,vc.position
     if skin!=nil {
         first:=p.clusters[u32(primitive)>>PRIMITIVE_TRIANGLE_BITS].vertex_first
-        a,b,d=posed_position(skin,a,first+u32(corners[0])),posed_position(skin,b,first+u32(corners[1])),posed_position(skin,d,first+u32(corners[2]))
+        a,b,d=posed_position(s,skin,a,first+u32(corners[0])),posed_position(s,skin,b,first+u32(corners[1])),posed_position(s,skin,d,first+u32(corners[2]))
     }
     _,weights,_:=mm.ray_triangle({from,along},{a,b,d})
     local:=linalg.cross(b-a,d-a)
@@ -448,21 +449,24 @@ mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Ve
 // morph targets add at their weights, taken by its joints, as skin.comp does.
 // vertex: of those of the mesh.
 @(private)
-posed_position :: proc(skin:^Skin_State,rest:Vec3,vertex:u32) -> Vec3 {
-    b:=skin.binding
+posed_position :: proc(s:^Scene_State,pose:^Pose_Slot,rest:Vec3,vertex:u32) -> Vec3 {
+    b:=pose.binding
     position:=rest
-    if b.morph.count>0 && int(vertex)<len(b.morph.ranges) {
-        span:=b.morph.ranges[vertex]
-        for delta in b.morph.deltas[span.first:][:span.count] {
-            if int(delta.target)<len(skin.morph_weights) {position+=asset.morph_position(delta.position,b.morph.step)*skin.morph_weights[delta.target].x}
+    if b.morph_count>0 && vertex<b.morph_range_count {
+        span:=s.morph_ranges.data[b.morph_range_first+vertex]
+        deltas:=s.morph_deltas.data[b.morph_delta_first+span.first:][:span.count]
+        mw:=s.morph_weights.data[pose.morph_weight_first:][:pose.morph_weight_count]
+        for delta in deltas {
+            if int(delta.target)<len(mw) {position+=asset.morph_position(delta.position,b.morph_step)*mw[delta.target].x}
         }
     }
-    if int(vertex)>=len(b.influences) {return position}
-    influence:=b.influences[vertex]
+    if vertex>=b.influence_count {return position}
+    influence:=s.skin_influences.data[b.influence_first+vertex]
+    joints:=s.skin_joints.data[pose.joint_first:][:pose.joint_count]
     rows:[3]Vec4
     for weight,i in influence.weights {
-        if weight==0 || int(influence.joints[i])>=len(skin.joints) {continue}
-        joint:=&skin.joints[influence.joints[i]].current
+        if weight==0 || int(influence.joints[i])>=len(joints) {continue}
+        joint:=&joints[influence.joints[i]].current
         w:=f32(weight)/255
         rows[0]+=joint[0]*w;rows[1]+=joint[1]*w;rows[2]+=joint[2]*w
     }
@@ -498,7 +502,7 @@ mesh_ray_prepare :: proc(r:^Renderer,mesh:Mesh_Handle) -> bool {
     if int(mesh)>=len(s.meshes) {return false}
     m:=&s.meshes[mesh]
     if m.vertex_count==0 {return false}
-    if m.skin!=nil || m.rays[0].bvh_node_count>0 || mesh_ray_tree(r,mesh)!=nil {return true}
+    if m.rays[0].bvh_node_count>0 || mesh_ray_tree(r,mesh)!=nil {return true}
     trees:=&r.ui_offscreen.trees
     free:^Mesh_Ray_Tree
     for &tree in trees {

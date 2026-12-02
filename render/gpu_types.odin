@@ -156,6 +156,8 @@ Gpu_Instance :: struct {
 	material_values: u32, // 1 + the word of the index pool where what it alone shows starts (instance_own_give): its tint, its emission, the rows of its slots and what it gives over the rows of its materials; 0: its mesh as it is, untinted
 	colors:     u32,    // its own color of each vertex of its mesh in the vertex pool, by index in the mesh (scene_set_instance_colors)
 	color_count: u32,   // the vertices of its mesh; 0: the colors of the mesh
+	pose_slot:  u32,    // word offset in the index pool of Gpu_Pose; GPU_NONE for static/unposed
+	pad0, pad1, pad2: u32,
 }
 #assert(size_of(Gpu_Instance) % 16 == 0)
 GPU_NONE :: max(u32)
@@ -246,28 +248,43 @@ Gpu_Mesh :: struct {
 	page_count:      u32,
 	vertex_count:    u32,
 	slot_word:       u32, // the material word of each of its slots in the index pool: row, and source slot << 24
-	posed_word:      u32, // where it is posed, POSED_WORDS a vertex in the vertex pool; GPU_NONE: as its clusters
-	previous_word:   u32, // where it was posed in the frame before
-	part_word:       u32, // posed with its part collapsed, then where that was; GPU_NONE: none
-	part_layers:     u32, // of its part: a view that does not draw them draws those vertices
 	flags:           u32, // MESH_FLAG_*
 	slab_axes:       u32, // see mesh_slab_axes
 	position_step:   f32, // of the grids of its clusters (asset.Mesh_Info)
 	uv_step:         f32,
 	uv1_step:        f32,
 	lod_reach:       f32, // how far a sphere of its levels reaches past its box, in its space
-	bounds_word:     u32, // of a pose: the box and the cone of the normals of each cluster it poses, POSED_BOUNDS_WORDS each in the vertex pool, as the skin writes them; GPU_NONE: none
-	pad0:            u32,
+	pad0, pad1:      u32,
 	bounds_min:      Vec4,
 	bounds_max:      Vec4,
 	rays:            [asset.MESH_RAY_LEVELS]Gpu_Mesh_Ray,
 	draw_first:      u32, // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws.odin); GPU_NONE: not there
-	pad1, pad2, pad3: u32,
+	pad2, pad3, pad4: u32,
 }
+#assert(size_of(Gpu_Mesh) % 16 == 0)
+
+// A pose slot header stored in the index pool (Gpu_Instance.pose_slot, POSE_WORDS u32 words).
+Gpu_Pose :: struct {
+	posed_word:      u32, // where current posed vertices start in the vertex pool; GPU_NONE: none
+	previous_word:   u32, // where previous-frame posed vertices start
+	part_word:       u32, // posed with its part collapsed, then where that was; GPU_NONE: none
+	part_layers:     u32, // of its part: a view that does not draw them draws those vertices
+	bounds_word:     u32, // per-cluster posed AABB + normal cone (POSED_BOUNDS_WORDS each); GPU_NONE: none
+	vertices_posed:  u32, // vertices in each posed stream
+	first_vertex:    u32, // first vertex index in source_mesh covered by this pose
+	first_cluster:   u32, // first cluster ordinal in source_mesh covered by this pose
+	flags:           u32, // POSE_FLAG_* and finest level in bits 8-15 (POSE_LEVEL_SHIFT)
+	lod_reach:       f32, // widened LOD reach in mesh space
+	bvh_root:        u32, // software BVH root node in blas_nodes; GPU_NONE: none
+	triangle_offset: u32, // software BVH first triangle in blas_triangles
+}
+#assert(size_of(Gpu_Pose) == abi.POSE_WORDS * size_of(u32))
+POSE_WORDS       :: abi.POSE_WORDS
+POSE_FLAG_LEVEL0 :: abi.POSE_FLAG_LEVEL0
+POSE_LEVEL_SHIFT :: abi.POSE_LEVEL_SHIFT
+SKIN_DISPATCH_X  :: abi.SKIN_DISPATCH_X
 // Level 0 is closed: a cluster of it seen from behind the cone of its normals is hidden.
 MESH_FLAG_CLOSED :: abi.MESH_FLAG_CLOSED
-// Only level 0 is posed: the cut stays there.
-MESH_FLAG_LEVEL0 :: abi.MESH_FLAG_LEVEL0
 // The streams of the blocks of its pages past the vertices: the surface of a
 // far mesh (asset.Surface_Vertex, two words a vertex), uv1 and colors (rgba8),
 // a word a vertex; without uv1 a vertex has its uv, without colors white.

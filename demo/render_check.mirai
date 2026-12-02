@@ -137,6 +137,20 @@
       "play": [{"step": {"for": 120}}],
       "position": [-10.5, 3.5, 14],
       "target": [-16, -0.5, 8]
+    },
+    {
+      "name": "raft_swell",
+      "scene": "raft_oceanography/raft_swell.scene",
+      "play": [{"step": {"for": 120}}],
+      "position": [9, 5, 14],
+      "target": [0, 0, 0]
+    },
+    {
+      "name": "raft_storm",
+      "scene": "raft_oceanography/raft_storm_study.scene",
+      "play": [{"step": {"for": 120}}],
+      "position": [9, 5, 14],
+      "target": [0, 0, 0]
     }
   ]
 }

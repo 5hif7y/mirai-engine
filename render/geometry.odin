@@ -55,6 +55,10 @@ Mesh_Record :: struct {
 	ray_count:                       u32,
 	first_instance:                  i32,
 	skin_binding:                    ^Skin_Binding,
+	tangent_weld_first:              u32,
+	tangent_weld_count:              u32,
+	tangent_normal_count:            u32,
+	tangent_tangent_count:           u32,
 	stream:                          ^Mesh_Stream, // of a mesh whose pages out of the root come and go (pages.odin)
 	whole:                           u64, // the frame + 1 an extension last drew all of its level 0 (frame_mesh_whole); 0: none
 	draw_first:                      u32,  // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws_plan), CLUSTER_DRAW_VERTICES each

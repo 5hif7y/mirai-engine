@@ -495,6 +495,22 @@ pose_deform_detach :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
     return renderer!=nil && gpu.pose_deform_detach(renderer,pose)
 }
 
+pose_recompute_tangents_set :: proc(renderer:^Renderer,pose:Pose_Handle,enabled:bool) -> bool {
+    return renderer!=nil && gpu.pose_recompute_tangents_set(renderer,pose,enabled)
+}
+
+pose_recompute_tangents :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_recompute_tangents(renderer,pose)
+}
+
+pose_topology :: proc(renderer:^Renderer,pose:Pose_Handle,positions:^[dynamic][3]f32,colors:^[dynamic]u32,indices:^[dynamic]u32) -> bool {
+    return renderer!=nil && gpu.pose_topology(renderer,pose,positions,colors,indices)
+}
+
+mesh_level0_primitives :: proc(renderer:^Renderer,mesh:Mesh_Handle,positions:^[dynamic][3]f32,normals:^[dynamic][3]f32,indices:^[dynamic]u32,primitives:^[dynamic]u32) -> bool {
+    return renderer!=nil && gpu.mesh_level0_primitives(renderer,mesh,positions,normals,indices,primitives)
+}
+
 // Persistent GPU bone transform buffer range for a skinned Pose_Slot (Skin_Joint
 // elements: current+previous 3x4 rows). VFX and extensions can read directly
 // from skin_bones_buffer / pass_skin_bones_bind without depending on animation.

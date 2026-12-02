@@ -336,7 +336,7 @@ Pipeline_Id :: enum {
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
-	Skin, Pose_Bounds, Skin_Triangles, Skin_Refit,
+	Skin, Pose_Bounds, Pose_Tangents_Accum, Pose_Tangents_Resolve, Skin_Triangles, Skin_Refit,
 	Nested_Prime, Nested_Reflectance, // of the nested views of a view
 	Debug_Views,
 	History_Scale,
@@ -1078,6 +1078,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Points, .Points_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
 	compute(list, r, .Pose_Bounds, .Pose_Bounds_Comp)
+	compute(list, r, .Pose_Tangents_Accum, .Pose_Tangents_Accum_Comp)
+	compute(list, r, .Pose_Tangents_Resolve, .Pose_Tangents_Resolve_Comp)
 	// Only rays traced by software run them: they walk or refit the software BVH.
 	compute(list, r, .Skin_Triangles, .Skin_Triangles_Comp, .Software)
 	compute(list, r, .Skin_Refit, .Skin_Refit_Comp, .Software)

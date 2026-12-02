@@ -378,6 +378,8 @@ Scene_State :: struct {
 	morph_ranges:         Skin_Pool(Morph_Range),
 	morph_deltas:         Skin_Pool(Morph_Delta),
 	morph_weights:        Skin_Pool(Vec2),
+	tangent_welds:        Skin_Pool([2]u32),
+	tangent_accum:        rhi.Buffer,
 	blas_nodes:           [dynamic]Gpu_Bvh_Node,
 	blas_triangles:       [dynamic]Gpu_Bvh_Triangle,
 	free_meshes:          [dynamic]u32,
@@ -580,6 +582,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	skin_pool_init(&s.morph_ranges, a)
 	skin_pool_init(&s.morph_deltas, a)
 	skin_pool_init(&s.morph_weights, a)
+	skin_pool_init(&s.tangent_welds, a)
 	s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
@@ -1257,6 +1260,7 @@ meshes_clear :: proc(r: ^Renderer) {
 	skin_pool_clear(&s.morph_ranges)
 	skin_pool_clear(&s.morph_deltas)
 	skin_pool_clear(&s.morph_weights)
+	skin_pool_clear(&s.tangent_welds)
 	for &m in s.meshes {
 		skin_binding_release(r, m.skin_binding)
 		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
@@ -1542,7 +1546,8 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	   !geometry_copies_add(r,&copies,s.blas_triangle_buffer,s.blas_triangles[:held[.Triangle]],s.pool_dirty[.Triangle][:]) ||
 	   !skin_pool_copies_add(r,&copies,&s.skin_influences,"skin influences") ||
 	   !skin_pool_copies_add(r,&copies,&s.morph_ranges,"morph ranges") ||
-	   !skin_pool_copies_add(r,&copies,&s.morph_deltas,"morph deltas") {return false}
+	   !skin_pool_copies_add(r,&copies,&s.morph_deltas,"morph deltas") ||
+	   !skin_pool_copies_add(r,&copies,&s.tangent_welds,"tangent welds") {return false}
 	queued:=s.uploads.entries
 	if geometry_uploads_left(s) {
 		budget:=geometry_upload_budget(s) if cmd!=nil else max(u64)
@@ -3208,6 +3213,8 @@ scene_destroy :: proc(r: ^Renderer) {
 	skin_pool_destroy(d, &s.morph_ranges)
 	skin_pool_destroy(d, &s.morph_deltas)
 	skin_pool_destroy(d, &s.morph_weights)
+	skin_pool_destroy(d, &s.tangent_welds)
+	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
 	pages_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}

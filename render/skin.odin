@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "mirai:asset"
@@ -204,6 +205,22 @@ Pose_Bounds_Job :: struct {
 }
 #assert(size_of(Pose_Bounds_Job) == 32)
 
+@(private) Pose_Tangent_Params :: struct {count, total_groups, pad0, pad1: u32}
+#assert(size_of(Pose_Tangent_Params) == 16)
+
+@(private)
+Pose_Tangent_Job :: struct {
+	start_group:        u32,
+	cluster_first:      u32,
+	mesh:               u32,
+	posed_word:         u32,
+	first_vertex:       u32,
+	weld_base:          u32,
+	normal_accum_base:  u32,
+	tangent_accum_base: u32,
+}
+#assert(size_of(Pose_Tangent_Job) == 32)
+
 @(private) Skin_Job_Params :: struct {first, count, total, pad: u32}
 @(private) Skin_Job :: struct {x, y, z, start: u32}
 @(private) Skin_Level :: struct {first, count: u32}
@@ -266,6 +283,7 @@ Pose_Slot :: struct {
 	// Composable deformers & surface vertex hooks
 	has_external:       bool,
 	external_written:   bool,
+	recompute_tangents: bool,
 	displaced_owned:    bool,
 	displaced_pending:  bool,
 	moves:              bool,
@@ -328,6 +346,157 @@ pose_header_word :: proc(r: ^Renderer, handle: Pose_Handle) -> u32 {
 	if r == nil {return GPU_NONE}
 	p := pose_get(&r.scene, handle)
 	return p.header_word if p != nil else GPU_NONE
+}
+
+pose_recompute_tangents :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	p := pose_get(&r.scene, handle)
+	return p != nil && p.recompute_tangents
+}
+
+// Lazily computes per-vertex (normal_weld, tangent_weld) indices for a source
+// mesh so GPU recompute tangents welds cluster seams seamlessly while keeping
+// hard edges crisp and UV seams distinct per LOD level.
+@(private)
+mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
+	s := &r.scene
+	if int(source) >= len(s.meshes) {return false}
+	m := &s.meshes[source]
+	if m.vertex_count == 0 || m.retired {return false}
+	if m.tangent_weld_count == m.vertex_count {return true}
+	mesh_filled(s, u32(source))
+	pm := record_pooled(s, m^)
+	Normal_Key :: struct {level: u32, pos: [3]i32, normal: u32}
+	Tangent_Key :: struct {level: u32, pos: [3]i32, normal: u32, uv: [2]i32}
+	nmap := make(map[Normal_Key]u32, int(m.vertex_count), context.temp_allocator)
+	tmap := make(map[Tangent_Key]u32, int(m.vertex_count), context.temp_allocator)
+	welds, w_err := make([][2]u32, int(m.vertex_count), context.temp_allocator)
+	if w_err != nil {return false}
+	n_next, t_next: u32
+	for level in u32(0) ..< max(m.level_count, 1) {
+		first_c, count_c := record_level(s, m^, level)
+		for ordinal in first_c ..< first_c + count_c {
+			g, c, resident := pooled_cluster(pm, ordinal)
+			if !resident {continue}
+			whole := pm.clusters[ordinal]
+			for local in 0 ..< asset.cluster_vertex_count(c) {
+				v_idx := whole.vertex_first + local
+				if v_idx >= m.vertex_count {continue}
+				v := asset.cluster_vertex(g, c, local)
+				qpos := [3]i32{i32(math.round(v.position.x * 1e4)), i32(math.round(v.position.y * 1e4)), i32(math.round(v.position.z * 1e4))}
+				quv := [2]i32{i32(math.round(v.uv.x * 1e4)), i32(math.round(v.uv.y * 1e4))}
+				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
+				ni, n_found := nmap[nk]
+				if !n_found {ni = n_next; n_next += 1; nmap[nk] = ni}
+				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv}
+				ti, t_found := tmap[tk]
+				if !t_found {ti = t_next; t_next += 1; tmap[tk] = ti}
+				welds[v_idx] = {ni, ti}
+			}
+		}
+	}
+	first, ok := skin_pool_alloc(&s.tangent_welds, m.vertex_count)
+	if !ok {return false}
+	copy(s.tangent_welds.data[first:][:m.vertex_count], welds)
+	skin_pool_mark(&s.tangent_welds, first, m.vertex_count)
+	m.tangent_weld_first = first
+	m.tangent_weld_count = m.vertex_count
+	m.tangent_normal_count = max(n_next, 1)
+	m.tangent_tangent_count = max(t_next, 1)
+	s.geometry_dirty = true
+	return true
+}
+
+// Opts a Pose_Slot into batched GPU normal + MikkTSpace tangent recomputation
+// after skinning and external Deform_Stack passes, before pose_bounds & ray refit.
+pose_recompute_tangents_set :: proc(r: ^Renderer, handle: Pose_Handle, enabled: bool) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil {return false}
+	if enabled {
+		if !mesh_tangent_welds_ensure(r, p.source) {return false}
+	}
+	if p.recompute_tangents != enabled {
+		p.recompute_tangents = enabled
+		if enabled {p.dirty = true}
+	}
+	return true
+}
+
+// Extracts rest positions and vertex colors in exact Pose_Slot vertex order
+// [0 ..< vertices_posed), plus triangle indices of the pose's base LOD level.
+pose_topology :: proc(r: ^Renderer, handle: Pose_Handle, positions: ^[dynamic]Vec3, colors: ^[dynamic]u32, indices: ^[dynamic]u32) -> bool {
+	if r == nil || positions == nil || indices == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || int(p.source) >= len(s.meshes) {return false}
+	m := s.meshes[p.source]
+	if m.vertex_count == 0 {return false}
+	mesh_filled(s, u32(p.source))
+	pm := record_pooled(s, m)
+	n := int(p.vertices_posed)
+	if resize(positions, n) != nil {return false}
+	if colors != nil {
+		if resize(colors, n) != nil {return false}
+		for &c in colors^ {c = 0xffffffff}
+	}
+	clear(indices)
+	first_c, base_count := record_level(s, m, p.first_level)
+	base_end := first_c + base_count
+	for ordinal in p.first_cluster ..< p.first_cluster + p.cluster_count {
+		g, c, resident := pooled_cluster(pm, ordinal)
+		if !resident {continue}
+		whole := pm.clusters[ordinal]
+		base_v := whole.vertex_first - p.first_vertex
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			idx := int(base_v + local)
+			if idx >= n {continue}
+			v := asset.cluster_vertex(g, c, local)
+			positions[idx] = v.position
+			if colors != nil {colors[idx] = v.color}
+		}
+		if ordinal >= first_c && ordinal < base_end {
+			for t in 0 ..< asset.cluster_triangle_count(c) {
+				corners := asset.cluster_triangle(g.triangles, c, t)
+				append(indices, base_v + corners[0], base_v + corners[1], base_v + corners[2])
+			}
+		}
+	}
+	return true
+}
+
+// Extracts level-0 positions, unpacked normals, triangle indices, and per-triangle
+// packed primitive IDs ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri) for
+// GPU barycentric triangle binding via mesh_triangle_positions_posed.
+mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, normals: ^[dynamic]Vec3, indices: ^[dynamic]u32, primitives: ^[dynamic]u32) -> bool {
+	if r == nil || positions == nil || indices == nil || primitives == nil {return false}
+	s := &r.scene
+	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
+	mesh_filled(s, u32(handle))
+	m := s.meshes[handle]
+	pm := record_pooled(s, m)
+	_, level0 := record_level(s, m, 0)
+	clear(positions)
+	if normals != nil {clear(normals)}
+	clear(indices)
+	clear(primitives)
+	for ordinal in u32(0) ..< level0 {
+		g, c, resident := pooled_cluster(pm, ordinal)
+		if !resident {continue}
+		first := u32(len(positions))
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			v := asset.cluster_vertex(g, c, local)
+			append(positions, v.position)
+			if normals != nil {append(normals, mm.normal_unpack(v.normal))}
+		}
+		for t in 0 ..< asset.cluster_triangle_count(c) {
+			corners := asset.cluster_triangle(g.triangles, c, t)
+			append(indices, first + corners[0], first + corners[1], first + corners[2])
+			append(primitives, (ordinal << PRIMITIVE_TRIANGLE_BITS) | t)
+		}
+	}
+	return true
 }
 
 // Clean read handle to the persistent GPU bone transform buffer for VFX and
@@ -1566,12 +1735,87 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 	return ray_cut_distance(r.settings, moved * scale) > distance
 }
 
+// Batched GPU normal & UV-derived tangent recomputation for poses that opted in
+// via pose_recompute_tangents_set. Runs after skinning, external Deform_Stack
+// passes, and //! vertex hooks, and before pose_bounds.comp & ray refit.
+@(private)
+poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+	s := &r.scene
+	jobs := make([dynamic]Pose_Tangent_Job, context.temp_allocator)
+	total_groups: u32
+	total_accum_words: u32
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.recompute_tangents || mesh_pending(s, u32(p.source)) {continue}
+		if !(p.dirty || p.retrace || p.external_written) || p.cluster_count == 0 {continue}
+		if !mesh_tangent_welds_ensure(r, p.source) {continue}
+		m := s.meshes[p.source]
+		n_base := total_accum_words
+		t_base := n_base + m.tangent_normal_count * 4
+		total_accum_words = t_base + m.tangent_tangent_count * 4
+		append(&jobs, Pose_Tangent_Job{
+			start_group = total_groups,
+			cluster_first = p.first_cluster,
+			mesh = u32(p.source),
+			posed_word = p.posed_word,
+			first_vertex = p.first_vertex,
+			weld_base = m.tangent_weld_first,
+			normal_accum_base = n_base,
+			tangent_accum_base = t_base,
+		})
+		total_groups += p.cluster_count
+	}
+	if len(jobs) == 0 {return true}
+	if !skin_pool_upload(r, cmd, &s.tangent_welds, "tangent welds") {return false}
+	accum_bytes := u64(max(total_accum_words, 1)) * 4
+	ok, _ := ensure_buffer(r, &s.tangent_accum, accum_bytes, {.Storage}, "pose tangent accum")
+	if !ok {
+		set_error(r, "pose tangent accum: %s", rhi.device_error(r.device))
+		return false
+	}
+	job_mem := rhi.frame_alloc(r.device, u64(len(jobs)) * size_of(Pose_Tangent_Job), 16)
+	if job_mem.ptr == nil {return false}
+	mem.copy(job_mem.ptr, raw_data(jobs), len(jobs) * size_of(Pose_Tangent_Job))
+
+	rhi.cmd_timestamp(cmd, "pose tangents")
+	rhi.cmd_fill_buffer(cmd, s.tangent_accum, 0, accum_bytes, 0)
+	rhi.cmd_barrier_buffer(cmd, s.tangent_accum, .Transfer_Write)
+
+	params := Pose_Tangent_Params{count = u32(len(jobs)), total_groups = total_groups}
+	dx := min(total_groups, SKIN_DISPATCH_X)
+	dy := (total_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
+
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Tangents_Accum])
+	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.tangent_welds.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.tangent_accum)
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+	set_params(cmd, &params)
+	rhi.cmd_dispatch(cmd, dx, dy)
+	rhi.cmd_barrier_buffer(cmd, s.tangent_accum, .Shader_Write)
+
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Tangents_Resolve])
+	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.tangent_welds.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.tangent_accum)
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+	set_params(cmd, &params)
+	rhi.cmd_dispatch(cmd, dx, dy)
+	rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
+	return true
+}
+
 // After skinning, external GPU deformers, and //! vertex surface hooks have all
-// written final posed vertices: computes exact per-cluster bounds/cones in one
-// batched dispatch, refits SW BVH or HW BLAS on each pose's coarse ray cut, and
-// settles pose motion state.
+// written final posed vertices: recomputes normals & tangents where requested,
+// computes exact per-cluster bounds/cones in one batched dispatch, refits SW
+// BVH or HW BLAS on each pose's coarse ray cut, and settles pose motion state.
 @(private)
 poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool {
+	if !poses_recompute_tangents(r, cmd) {return false}
 	s := &r.scene
 	fresh_copied := false
 	bounds_jobs := make([dynamic]Pose_Bounds_Job, context.temp_allocator)

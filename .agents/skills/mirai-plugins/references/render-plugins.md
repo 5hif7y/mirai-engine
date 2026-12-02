@@ -1,6 +1,6 @@
 # Render plugins
 
-Seven engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
+Nine engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
 importing `render` or `rhi`. They own no GPU resources: each frame requests stage pipelines,
 per-view `pass_texture`s, and uploads frame data built in world space and shifted to `Pass.origin`
 per pass. Shared shader includes live in `engine/render/shaders` (e.g. `nested_face.slang` +
@@ -11,6 +11,8 @@ gizmos, and `portals` adds the `nested` inspection mode.
 | --- | --- | --- |
 | `decals` | `Decal` | `Surface` stage |
 | `deform` | `Deform` | Deformable meshes + `Geometry` stage |
+| `cloth` | `Cloth`, `Cloth_Colliders` | `Deform_Stack` (`posed_acquire_deform`), `recompute_tangents`, `pass_skin_bones_bind`, `Geometry` stage |
+| `hair_strands` | `Hair_Strands`, `Hair_Colliders` | Barycentric `Pose_Slot` scalp reads, posed ribbon `Pose_Slot` + `Geometry` stage |
 | `monitors` | `Screen` | [Texture views][vtex] |
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray/light/probe hooks |
 | `fog` | `Fog_Volume`, `Fog_Settings` | `Lit` stage, 3D view history textures, traced shadows |
@@ -58,6 +60,29 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
     return p + (r / len) * (shape.amplitude * wave * held);
 }
 ```
+
+## Cloth
+
+`Cloth` simulates any static or skinned mesh as composable GPU XPBD cloth via
+`erender.posed_acquire_deform(..., recompute_tangents = true)` (`Deform_Stack`). Cluster and UV
+seams weld into unique physical particles on CPU (`constraints.odin`), with per-vertex pin/free
+weights (`Auto_Top`, `Vertex_Color_R`, `Vertex_Color_A`, or `cloth_weights_set`), graph-colored
+stretch and cross-edge bending batches, multi-source geodesic tether anchors, max-distance
+backstops, `volume.Wind`/`volume.Gravity`, `core.World_Queries` fluid drag/buoyancy, world-motion
+inertia, and teleport snap reset. Optional `Cloth_Colliders` attach spheres/capsules directly to
+skinned joints on GPU via `erender.skin_bones_range` + `erender.pass_skin_bones_bind` (zero
+`animation` dependency).
+
+## Hair Strands
+
+`Hair_Strands` anchors procedural or authored guide strands (`hair_strands_set_guides`)
+barycentrically to level-0 scalp triangles (`(primitive, bary_u, bary_v, normal_offset)` plus local
+TBN rest offsets). In `.Geometry`, `hair_sim.comp` reads live deformed scalp triangles directly from
+the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-resident XPBD substeps
+(root lock, rest-shape restoration, 2-hop bend, stretch, gravity, wind, and `Hair_Colliders` via
+`pass_skin_bones_bind`), and `hair_ribbon.comp` writes posed 3D ribbon strips into a `Pose_Slot`
+submitted through `erender.instance_add` so hair shares deferred visibility, shadows, GI,
+reflections, and ray tracing natively.
 
 ## Monitors
 

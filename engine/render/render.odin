@@ -602,11 +602,12 @@ posed_release_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fall
 
 // Acquires or attaches an external GPU deformer onto an entity's shared
 // Pose_Handle (composes cleanly after skinning if already skinned!).
-posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0) -> (Pose_Handle,bool) {
+posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0,recompute_tangents:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
     if p!=nil {
         if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source {
             if !gpu.pose_deform_attach(renderer,held.pose) {return 0,false}
+            if recompute_tangents {gpu.pose_recompute_tangents_set(renderer,held.pose,true)}
             held.deform+=1
             append(&p.changed,e)
             return held.pose,true
@@ -614,6 +615,7 @@ posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,so
     }
     handle,ok:=gpu.deformable_create(renderer,source,first_level)
     if !ok {return 0,false}
+    if recompute_tangents {gpu.pose_recompute_tangents_set(renderer,handle,true)}
     if p!=nil {
         if !posed_set(p,e,{pose=handle,source=source,deform=1}) {
             gpu.pose_remove(renderer,handle)
@@ -621,6 +623,14 @@ posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,so
         }
     }
     return handle,true
+}
+
+// Opts an entity's active Pose_Handle in or out of batched GPU tangent recomputation.
+posed_set_recompute_tangents :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,enabled:bool) -> bool {
+    if p==nil || renderer==nil {return false}
+    held:=core.entity_map_get(&p.poses,e)
+    if held==nil || held.pose==0 {return false}
+    return gpu.pose_recompute_tangents_set(renderer,held.pose,enabled)
 }
 
 // Releases one external GPU deformer from an entity's Pose_Handle; keeps the

@@ -247,6 +247,13 @@ if render.mesh_upload_room(r) {
   once and stop. `mesh_remove` frees it. Previews: `skin_preview_*`
   ([previews](../../mirai-plugins/references/previews.md));
   [deformables](views.md#deformable-meshes) share the refit.
+- **Recompute tangents (`recompute_tangents`).** Opt in per `Pose_Slot` via
+  `pose_recompute_tangents_set` (or `erender.posed_set_recompute_tangents` /
+  `posed_acquire_deform(..., recompute_tangents = true)`). Runs a batched two-pass compute dispatch
+  (`pose_tangents_accum.comp` + `pose_tangents_resolve.comp`, fixed-point 32-bit integer atomics
+  shared across Vulkan and Metal) after skinning, `.Geometry` deformers, and `//! vertex` hooks and
+  before `pose_bounds.comp` / ray refit. Welds smooth cluster seams per LOD level while preserving
+  hard edges and UV seams.
 
 ```odin
 skin, ok := render.skin_create(r, base_mesh, influences[:], u32(len(palette)))

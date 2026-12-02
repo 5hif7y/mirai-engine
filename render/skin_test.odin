@@ -805,3 +805,136 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     testing.expect(t,pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
+
+// GPU recompute tangents: non-uniformly deformed multi-cluster grid produces
+// angle-weighted normals and orthonormal UV-derived tangents matching geometric
+// ground truth, welded seamlessly across cluster boundaries, with 0 SyncVal errors.
+@(test)
+gpu_pose_recompute_tangents_matches_deformed_geometry :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    f:Fixture
+    if !skin_fixture(t,&f,false,mem.tracking_allocator(&tracker)) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    // 20x20 grid spans multiple clusters so cross-cluster seam welding is exercised.
+    CELLS :: 20
+    SIDE :: CELLS+1
+    vertices:=make([]Mesh_Vertex,SIDE*SIDE,context.temp_allocator)
+    given:=make([]Skin_Influence,SIDE*SIDE,context.temp_allocator)
+    indices:=make([]u32,CELLS*CELLS*6,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            vertices[idx]={
+                position={(u-0.5)*2,0,(v-0.5)*2},
+                normal={0,1,0},
+                tangent={1,0,0,1},
+                uv={u,v},
+                color={1,1,1},
+            }
+            given[idx]=test_two_joints(u)
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            quad:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            copy(indices[(z*CELLS+x)*6:][:6],quad[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    m:=r.scene.meshes[source]
+    testing.expectf(t,m.cluster_count>1,"expected multi-cluster grid, got %d clusters",m.cluster_count)
+    influences:=test_by_cluster(origins,given)
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true),"enable recompute_tangents") {return}
+    testing.expect(t,pose_recompute_tangents(r,pose))
+    // Non-uniform bend + twist + anisotropic stretch so LBS normals diverge strongly from geometric normals.
+    palette:=[2]Mat4{
+        Mat4(1),
+        mm.transform_matrix({position={0.2,1.2,0.1},rotation=mm.quat_axis_angle({1,0,0},0.55),scale={1.4,0.6,0.8}}),
+    }
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    // Compute CPU ground-truth angle-weighted normals & UV tangents from the deformed positions.
+    // Accumulate per original logical vertex (origins[v]) so cross-cluster vertices weld cleanly.
+    acc_n:=make([]Vec3,len(vertices),context.temp_allocator)
+    acc_t:=make([]Vec3,len(vertices),context.temp_allocator)
+    acc_s:=make([]f32,len(vertices),context.temp_allocator)
+    orig_pos:=make([]Vec3,len(vertices),context.temp_allocator)
+    for v,i in actual {orig_pos[origins[i]]=v.position}
+    corner_angle :: proc(a,b:Vec3) -> f32 {
+        la,lb:=linalg.dot(a,a),linalg.dot(b,b)
+        if la<=1e-24 || lb<=1e-24 {return 0}
+        return math.acos(clamp(linalg.dot(a,b)/math.sqrt(la*lb),-1,1))
+    }
+    for k:=0;k<len(indices);k+=3 {
+        i0,i1,i2:=indices[k],indices[k+1],indices[k+2]
+        p0,p1,p2:=orig_pos[i0],orig_pos[i1],orig_pos[i2]
+        e1,e2:=p1-p0,p2-p0
+        fn:=linalg.cross(e1,e2)
+        if linalg.dot(fn,fn)<=1e-24 {continue}
+        face_n:=linalg.normalize(fn)
+        angles:=[3]f32{corner_angle(p1-p0,p2-p0),corner_angle(p2-p1,p0-p1),corner_angle(p0-p2,p1-p2)}
+        duv1,duv2:=vertices[i1].uv-vertices[i0].uv,vertices[i2].uv-vertices[i0].uv
+        det:=duv1.x*duv2.y-duv1.y*duv2.x
+        tri_t:=linalg.normalize((e1*duv2.y-e2*duv1.y)/det)
+        tri_b:=(e2*duv1.x-e1*duv2.x)/det
+        tri_s:=f32(-1) if linalg.dot(linalg.cross(face_n,tri_t),tri_b)<0 else f32(1)
+        corners:=[3]u32{i0,i1,i2}
+        for c,j in corners {
+            acc_n[c]+=face_n*angles[j]
+            acc_t[c]+=tri_t*angles[j]
+            acc_s[c]+=tri_s*angles[j]
+        }
+    }
+    worst_n_dot,worst_t_dot,worst_ortho:=f32(1),f32(1),f32(0)
+    for v,i in actual {
+        o:=origins[i]
+        ref_n:=linalg.normalize(acc_n[o])
+        ref_t:=linalg.normalize(acc_t[o]-ref_n*linalg.dot(ref_n,acc_t[o]))
+        ref_s:=f32(-1) if acc_s[o]<0 else f32(1)
+        gn:=mm.normal_unpack(v.normal)
+        gt,gs:=mm.tangent_unpack(v.tangent)
+        worst_n_dot=min(worst_n_dot,linalg.dot(gn,ref_n))
+        worst_t_dot=min(worst_t_dot,linalg.dot(gt,ref_t))
+        worst_ortho=max(worst_ortho,abs(linalg.dot(gn,gt)))
+        testing.expectf(t,gs==ref_s,"vertex %d tangent sign %f != %f",i,gs,ref_s)
+    }
+    testing.expectf(t,worst_n_dot>0.9995,"recomputed normals match deformed geometry (worst dot %.6f)",worst_n_dot)
+    testing.expectf(t,worst_t_dot>0.999,"recomputed tangents match deformed UV frame (worst dot %.6f)",worst_t_dot)
+    testing.expectf(t,worst_ortho<1e-3,"recomputed tangent orthogonal to normal (worst |dot| %.6f)",worst_ortho)
+
+    // Warm up both in-flight frame slots, then verify steady frames allocate 0 heap bytes & 0 GPU buffers.
+    for _ in 0..<2 {
+        palette[1][1,3]+=0.01
+        testing.expect(t,skin_update(r,pose,palette[:]))
+        testing.expect(t,fixture_frame(&f,{camera=camera}),r.error)
+    }
+    before_stats:=rhi.device_stats(device)
+    allocs_before:=tracker.total_allocation_count
+    {
+        context.allocator=mem.tracking_allocator(&tracker)
+        for _ in 0..<4 {
+            palette[1][1,3]+=0.05
+            testing.expect(t,skin_update(r,pose,palette[:]))
+            testing.expect(t,fixture_frame(&f,{camera=camera}),r.error)
+        }
+    }
+    testing.expect_value(t,tracker.total_allocation_count,allocs_before)
+    after_stats:=rhi.device_stats(device)
+    testing.expect_value(t,after_stats.buffers,before_stats.buffers)
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}

@@ -165,6 +165,7 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	geometry_released(s, freed)
 	geometry_uploads_cancel(s, i64(handle))
 	skin_binding_release(r, removed.skin_binding)
+	if removed.tangent_weld_count > 0 {skin_pool_free(&s.tangent_welds, removed.tangent_weld_first, removed.tangent_weld_count)}
 	if removed.stream != nil {mesh_stream_remove(r, u32(handle), removed.stream)}
 	pool_release(&s.vertices, &s.pool_free[.Vertex], removed.vertex_word, removed.vertex_span)
 	pool_release(&s.indices, &s.pool_free[.Index], removed.index_word, removed.index_span)

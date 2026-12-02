@@ -40,7 +40,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [scene](references/scene.md#meshes-and-textures-one-at-a-time); geometry that uploads over several
   frames (`mesh_add_over_frames`, `mesh_uploading`) →
   [several frames](references/scene.md#geometry-over-several-frames)
-- GPU skinning → [skinning](references/scene.md#gpu-skinning)
+- GPU skinning & recompute tangents (`recompute_tangents`) →
+  [skinning](references/scene.md#gpu-skinning)
 - `Frame_Desc`, split screen, output and capture → [views](references/views.md#frame-and-views)
 - Cameras, layers, texture and nested views → [views](references/views.md#cameras-and-layers)
 - The weapon of a first-person view (`Viewmodel`, `INSTANCE_VIEWMODEL`, `viewmodels_place`,

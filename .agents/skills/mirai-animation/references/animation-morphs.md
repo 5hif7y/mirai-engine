@@ -40,9 +40,11 @@ same with the weights of its mesh and its animation.
 ## Runtime
 
 - `animation_morph` (fixed, after `animation_advance`) stores in `Morph_Playback` the weights of
-  this tick and of the previous one. It looks for meshes with targets only when meshes,
-  `Morph_Weights`, animations, hierarchy, `Pose_Source`, `Animation_Target` or assets change; it
-  rebinds an entity when its row, its mesh or the path of its curves changes.
+  this tick and of the previous one. It looks for meshes with targets only when meshes or assets
+  change; it rebinds an entity when its row, its mesh or the path of its curves changes.
+- An entity whose rig plays no curve and whose weights did not move holds them without composing
+  again until it rebinds or a curve plays; `Morph_Playing.changed` is the tick its weights last
+  moved, and `animation_skin` writes the weights of a mesh only while they move.
 - A stable tick does not allocate; binding reserves before changing anything, so without memory the
   previous weights remain.
 - `animation_morph_state` gives the weights of the tick, the mesh, the entity that animates them and

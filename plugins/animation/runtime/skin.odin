@@ -46,6 +46,7 @@ Skin_Instance :: struct {
     local,world:[]mm.Transform,
     palette:[]mm.Mat4,
     morph_weights:[]f32,       // those the renderer has
+    morph_exact:u64,           // 1: the weights of the mesh; Morph_Playing.changed+2 of those it shows exactly; 0: none
     seen:u64,
     exact:u64,                 // Playing.changed+1 of the pose the palette was made of, without interpolation; 0: none
     drawn,basis:mm.Transform,  // of the mesh and of the parent of the rig when it was made
@@ -211,6 +212,27 @@ budget_policy_merge :: proc "contextless" (a,b:Animation_Budget) -> Animation_Bu
     period:=b.period if a.period==0 else (a.period if b.period==0 else min(a.period,b.period))
     sig:=b.significance if !finite(b.significance) else (a.significance if !finite(a.significance) else max(a.significance,b.significance))
     return {period=period,significance=sig}
+}
+
+// Gives an instance the weights of the tick the frame shows, alpha of the way from those of the tick
+// before: those of the mesh until its targets are composed. Weights that did not move in the last
+// tick are its own at any alpha, so once shown they stay untouched until a tick moves them. True
+// when they changed.
+@(private)
+skin_morph_weights :: proc(instance:^Skin_Instance,rig:^Skin_Rig,morphs:^Morph_Playback,entity:core.Entity,alpha:f32) -> (morphed:bool) {
+    if len(instance.morph_weights)!=len(rig.morphs) {return}
+    playing:=morph_playing(morphs,entity)
+    composed:=playing!=nil && playing.mesh==rig.id && playing.revision==rig.revision && len(playing.current)==len(rig.morphs) && len(playing.previous)==len(rig.morphs)
+    key:=playing.changed+2 if composed else 1
+    still:=!composed || playing.changed!=morphs.frame
+    if still && instance.morph_exact==key {return}
+    for &target,t in rig.morphs {
+        value:=mm.lerp(playing.previous[t],playing.current[t],1 if still else alpha) if composed else target.weight
+        morphed ||= value!=instance.morph_weights[t]
+        instance.morph_weights[t]=value
+    }
+    instance.morph_exact=key if still || alpha>=1 else 0
+    return
 }
 
 // The rig of a mesh, read again when its file changes; max(u32) without
@@ -389,17 +411,8 @@ animation_skin :: proc(
             instance.pose=owner;instance.bound=pose.bound;instance.reset=true
         }
         if len(instance.local)!=bones {skin_instance_free(renderer,instance);continue}
-        // The weights of the tick the frame shows; those of the mesh until its targets are composed.
         morphed:=rigid && instance.reset
-        if len(rig.morphs)>0 {
-            playing:=morph_playing(morphs.ptr,entity)
-            composed:=playing!=nil && playing.mesh==rig.id && playing.revision==rig.revision && len(playing.current)==len(rig.morphs) && len(playing.previous)==len(rig.morphs)
-            for &target,t in rig.morphs {
-                value:=mm.lerp(playing.previous[t],playing.current[t],1 if fresh else alpha) if composed else target.weight
-                morphed ||= value!=instance.morph_weights[t]
-                instance.morph_weights[t]=value
-            }
-        }
+        if len(rig.morphs)>0 {morphed=skin_morph_weights(instance,rig,morphs.ptr,entity,1 if fresh else alpha) || morphed}
         work_index:=-1
         if !rigid {
             rig_root:=skin_budget_root(playback,owner)

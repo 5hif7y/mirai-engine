@@ -1,6 +1,7 @@
 package anim
 
 import "core:mem"
+import "core:slice"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
@@ -66,6 +67,8 @@ Morph_Playing :: struct {
     named,named_stamp:u64, // base.name_hash of Morph_Weights.path, and the stamp of the row it was hashed from plus 1
     by_name:bool,  // without a path: each target takes the curve of its name
     seen:u64,
+    changed:u64,   // Morph_Playback.frame of the last tick it was bound in or its weights moved
+    settled:bool,  // composed without curves to read and unmoved: it holds until it binds again
     error:Morph_Error,
     unknown:u16,   // entries of Morph_Weights that name no target
     curves:[2]Morph_Curves, // of its source and of the rig that one follows, when curve_rows were found
@@ -83,7 +86,7 @@ Morph_Curves :: struct {asset:base.Asset_Id,generation:u32,count:int,found:bool}
 Morph_Playback :: struct {
     states:[dynamic]Morph_Playing,
     rows:[dynamic]i32, // 1 + the state of each entity index; 0: none
-    inputs:[9]u64,     // what the states were found with
+    inputs:[3]u64,     // what the states were found with
     frame:u64,
 }
 
@@ -241,7 +244,7 @@ animation_morph :: proc(
     context.allocator=app.allocator
     cache.allocator=app.allocator
     state.frame+=1
-    inputs:=[9]u64{core.layout(meshes),core.version(meshes),core.layout(configs),core.layout(animations),core.version(parents),core.layout(sources),core.version(sources),core.layout(targets),assets_stamp(app.assets)}
+    inputs:=[3]u64{core.layout(meshes),core.version(meshes),assets_stamp(app.assets)}
     if state.inputs!=inputs {
         found:=true
         for row in 0..<core.count(meshes) {
@@ -281,19 +284,28 @@ animation_morph :: proc(
         if playing.named_stamp!=stamp+1 {playing.named,playing.named_stamp=base.name_hash(base.text_get(config.path[:])),stamp+1}
         path:=playing.named
         if path==base.HASH_SEED {if target,has:=core.get(targets,playing.entity);has {path=animation_target_hash(target)}}
-        if playing.stamp!=stamp || playing.mesh!=rig.id || playing.revision!=rig.revision || playing.path!=path {
-            if !morph_bind(&playing,rig,config,path,stamp) {playing.stamp=0;morph_problem(problems,playing.entity,playing.error,playing.unknown);continue}
+        bound:=playing.stamp!=stamp || playing.mesh!=rig.id || playing.revision!=rig.revision || playing.path!=path
+        if bound {
+            if !morph_bind(&playing,rig,config,path,stamp) {playing.stamp=0;playing.settled=false;morph_problem(problems,playing.entity,playing.error,playing.unknown);continue}
             if playing.error!=.None {morph_problem(problems,playing.entity,playing.error,playing.unknown)}
         }
         playing.source=morph_source(playing.entity,config,animations,sources,parents,playback)
-        copy(playing.previous[:],playing.current[:])
         own:=constraint_playing(playback,playing.source)
         leader:=rig_leader(playback,own)
         source:=own
         if source!=nil && (source.seen!=playback.frame || !source.curves_ready) {source=nil}
+        // Without curves to read, the weights are those of the mesh and of Morph_Weights alone, which
+        // only a new binding changes.
+        curves:=source!=nil && len(source.curves)>0 || leader!=nil && len(leader.curves)>0
+        if playing.settled && !bound && !curves {continue}
+        copy(playing.previous[:],playing.current[:])
         content:=animation_playing_content(libraries,app,source) if source!=nil && playing.by_name else nil
         followed:=animation_playing_content(libraries,app,leader) if leader!=nil && playing.by_name else nil
-        if !morph_compose(&playing,rig,config,source,content,leader,followed) {playing.error=.Invalid_Value;morph_problem(problems,playing.entity,.Invalid_Value,0)}
+        composed:=morph_compose(&playing,rig,config,source,content,leader,followed)
+        if !composed {playing.error=.Invalid_Value;morph_problem(problems,playing.entity,.Invalid_Value,0)}
+        moved:=bound || !slice.equal(playing.current[:],playing.previous[:])
+        if moved {playing.changed=state.frame}
+        playing.settled=composed && !moved && !curves
         if !time.playing {copy(playing.previous[:],playing.current[:])}
     }
 }

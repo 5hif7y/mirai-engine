@@ -495,3 +495,91 @@ multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
     testing.expect_value(t,problems.count,0)
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
+
+// A skinned rig that holds its pose and its place makes no palette in the frames after the one
+// that showed it, and one in the frame its pose or its place moves, or it is shown again.
+@(test)
+a_still_skinned_rig_makes_no_palette_until_its_pose_or_its_place_moves :: proc(t:^testing.T) {
+    problems:core.Problems
+    directory:=base.test_folder(t,"animation-skin-still")
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    bones:=[2]asset.Skeleton_Bone{{parent=-1,rotation=1,scale={1,1,1}},{parent=0,translation={0,1,0},rotation=1,scale={1,1,1}}}
+    for &bone,i in bones {
+        name:="root" if i==0 else "head"
+        path:="root" if i==0 else "root/head"
+        base.text_set(bone.name[:],name);base.text_set(bone.path[:],path);bone.target=base.name_hash(path)
+    }
+    skeleton,mesh:=base.Asset_Id{0x5d1,1},base.Asset_Id{0x5d1,2}
+    vertices:=[3]asset.Vertex{{position={-1,0,0},normal=mm.normal_pack({0,0,1}),color=0xffffffff},{position={1,0,0},normal=mm.normal_pack({0,0,1}),color=0xffffffff},{position={0,2,0},normal=mm.normal_pack({0,0,1}),color=0xffffffff}}
+    influences:[3]asset.Skin_Vertex
+    for &influence in influences {influence.weights[0]=255}
+    joints:=[1]asset.Rig_Joint{{node=1,inverse_bind=1}}
+    if !testing.expect_value(t,asset.skeleton_save(fmt.tprintf("%s/rig.skeleton",directory),&types,{id=skeleton,bones=bones[:]}),asset.Error.None) ||
+       !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,{id=mesh,skeleton=skeleton,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return}
+    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    if device==nil {return}
+    renderer:=new(gpu.Renderer);defer free(renderer)
+    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
+    if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=96,height=64,settings=settings}),renderer.error) {return}
+    defer gpu.renderer_destroy(renderer)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=directory,renderer=renderer})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{allocator=context.allocator,renderer=renderer,assets=&assets}
+    defer host.extras_free(&app.extras)
+    cache:Skin_Runtime;defer skin_runtime_free(&cache)
+    state:Skin_Instances;defer skin_instances_free(&state)
+    posed:erender.Posed_Meshes;defer core.value_free(&posed,type_info_of(erender.Posed_Meshes))
+    skeleton_assets:Skeleton_Assets;defer skeleton_assets_free(&skeleton_assets)
+    w:Skin_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    rig,body:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.parents,body,{entity=rig})
+    core.add(&w.skins,body,{rig=rig})
+    core.add(&w.meshes,body,{mesh=mesh})
+    for e in ([2]core.Entity{rig,body}) {
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+        core.add(&w.worlds,e,{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
+    }
+    test_world_settle(&w)
+    definition:=skeleton_content(&skeleton_assets,app.assets,app.allocator,skeleton)
+    if !testing.expect(t,definition!=nil) {return}
+    pose:=state_get(&w.playback,rig)
+    if !testing.expect(t,pose!=nil && skeleton_bind(&w.playback,pose,definition,nil,&w.transforms)) {return}
+    playing_pose(pose,.Local)[2].position.y=.5
+    copy(playing_pose(pose,.Previous),playing_pose(pose,.Local))
+    pose.pose_ready=true
+    frame:=u64(0)
+    palettes :: proc(w:^Skin_World,cache:^Skin_Runtime,state:^Skin_Instances,app:^host.App,posed:^erender.Posed_Meshes,problems:^core.Problems,frame:^u64) -> int {
+        frame^+=1
+        animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,{tick=frame^,dt=1.0/60,playing=true},{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},nil,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},{},nil)
+        return len(state.work)
+    }
+    Move :: enum {None,Place,Pose,Shown}
+    for move in Move {
+        for _ in 0..<2 {palettes(&w,&cache,&state,&app,&posed,&problems,&frame)}
+        if !testing.expect(t,core.entity_map_get(&state.instances,body)!=nil && core.entity_map_get(&state.instances,body).copied,"the posed mesh is drawn") {return}
+        testing.expectf(t,palettes(&w,&cache,&state,&app,&posed,&problems,&frame)==0,"before %v: a still rig makes no palette",move)
+        switch move {
+        case .None:
+        case .Place:
+            place:=core.edit(&w.worlds,body);place.transform.position.x+=1;place.previous=place.transform
+        case .Pose:
+            w.playback.frame+=1
+            copy(playing_pose(pose,.Previous),playing_pose(pose,.Local))
+            playing_pose(pose,.Local)[2].position.y+=.25
+            pose.changed=w.playback.frame
+        case .Shown:
+            core.add(&w.hidden,body,erender.Hidden{});test_world_settle(&w)
+            testing.expect_value(t,palettes(&w,&cache,&state,&app,&posed,&problems,&frame),0)
+            testing.expect(t,core.entity_map_get(&state.instances,body)==nil,"hidden, it lets its instance go")
+            core.remove(&w.hidden,body)
+        }
+        test_world_settle(&w)
+        made:=palettes(&w,&cache,&state,&app,&posed,&problems,&frame)
+        testing.expectf(t,made==(0 if move==.None else 1),"%v: a palette in its frame, %d made",move,made)
+    }
+    testing.expect_value(t,problems.count,0)
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}

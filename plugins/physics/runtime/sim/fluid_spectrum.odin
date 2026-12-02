@@ -95,9 +95,6 @@ Fluid_Spectrum :: struct {
     spread_blend:f32, // 0 to 1, of JONSWAP and TMA: the share of the spreading that is Cos2, the rest of
                       // `spreading` (Horvath 2015 eq. 40)
     distant:Distant_Sea, // of JONSWAP and TMA: a second sea of another wind, as the repository of the video adds
-    extrapolate:b32, // the laws of the sea of the wind go past the data they were fitted to (to compare): [H]'s
-                     // fetch past the sea fully developed (spectrum_developed), and mu of Hasselmann et al. 1980
-                     // under U = c_m, which its fit holds to
     sigma:f32,      // m: the standard deviation of the height over all the modes of the GPU (spectrum_measure);
                      // the world measures it (fluid_put): what a description gives is not read
     spread:f32,      // m: sigma at A = 1, of which sigma is sqrt(A) times; measured with it
@@ -169,7 +166,7 @@ spectrum_valid :: proc "contextless" (s:Fluid_Spectrum) -> bool {
                 return 0.00274*cmath.pow(driven,-3.3)*speed*speed*speed*speed/(g*g)
             }
             x:=g*f64(fetch)/(speed*speed)
-            if !s.extrapolate {x=min(x,spectrum_developed())}
+            x=min(x,spectrum_developed())
             return 1.6e-7*x*speed*speed*speed*speed/(g*g)
         }
         loud:=4*energy(s,s.wind,s.fetch)
@@ -323,8 +320,7 @@ spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,waves,peak,speed,
         // Hasselmann et al. 1980 eq. 4.6-4.7: 6.97 (f / f_m)^4.06 up to 1.05 f_m, past it 9.77 (f / f_m)^mu,
         // mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p. Fitted for U >= c_m: under it, mu of U = c_m.
         if ratio<=1.05 {shape.power=6.97*cmath.pow(ratio,4.06)} else {
-            driven:=speed*peak/f64(SPECTRUM_GRAVITY)
-            if !s.extrapolate {driven=max(driven,1)}
+            driven:=max(speed*peak/f64(SPECTRUM_GRAVITY),1)
             shape.power=9.77*cmath.pow(ratio,-2.33-1.45*(driven-1.17))
         }
         shape.power+=extra
@@ -409,7 +405,7 @@ spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wi
         e=alpha*g*g*cmath.pow(omega,-4)/peak*cmath.exp(-cmath.pow(peak/omega,4))*cmath.pow(gamma,shape)
     } else {
         fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
-        if !s.extrapolate {fetch=min(fetch,spectrum_developed())}
+        fetch=min(fetch,spectrum_developed())
         alpha:=0.076*cmath.pow(fetch,-0.22)               // [H] 2.4.4
         peak=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33)  // [H] 2.4.3, of f~ = f U / g
         if s.kind==.TMA_1987 && s.depth>0 {
@@ -441,10 +437,9 @@ spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wi
 }
 
 // U / c_p of a sea of Donelan et al. 1985 of a wind of `speed` m/s over `fetch` m: 11.6 x~^-0.23 (eq. 5.5), held to
-// 0.83 to 5, the range of their fits (5.2-5.4), unless the spectrum extrapolates. 0.83 is their sea fully developed.
+// 0.83 to 5, the range of their fits (5.2-5.4). 0.83 is their sea fully developed.
 spectrum_donelan_driven :: proc "contextless" (s:^Fluid_Spectrum,speed,fetch:f64) -> f64 {
-    driven:=11.6*cmath.pow(f64(SPECTRUM_GRAVITY)*fetch/(speed*speed),-0.23)
-    return s.extrapolate?driven:clamp(driven,0.83,5)
+    return clamp(11.6*cmath.pow(f64(SPECTRUM_GRAVITY)*fetch/(speed*speed),-0.23),0.83,5)
 }
 
 // x~ = g F / U^2 of [H] where the peak of its fetch law ([H] 2.4.3) comes to that of the sea fully developed of

@@ -71,9 +71,8 @@ $$
 
 which is about 190 km at 10 m/s.
 
-- **Clamp.** The code uses $\tilde x\leftarrow\min(\tilde x,\tilde x_{dev})$.
-- **Switch.** `Fluid_Waves.extrapolate` (false) carries the laws past their data, for
-  comparison.
+- **Clamp.** The code uses $\tilde x\leftarrow\min(\tilde x,\tilde x_{dev})$: the laws are fits,
+  and are not carried past their data.
 
 ## Pierson-Moskowitz
 
@@ -148,7 +147,7 @@ $$
 \sigma = 0.08\,\big[1+4u^{-3}\big]\ \text{(5.4)} .
 $$
 
-- **Range.** $u$ is kept in $[0.83, 5]$, the range of their fits, unless `extrapolate` is set.
+- **Range.** $u$ is kept in $[0.83, 5]$, the range of their fits.
   0.83 is their fully developed sea, at $\tilde x\approx9.6\times10^4$.
 - **Tail.** The tail is $\omega^{-4}$, not $\omega^{-5}$.
 - **Test.** The modes keep the $m_0$ of (5.1) within 5 %.
@@ -195,7 +194,7 @@ Q(s) = \frac{2^{2s-1}\Gamma(s+1)^2}{\pi\,\Gamma(2s+1)} =
 $$
 
 **`Hasselmann`.** $c_m = g/\omega_p$, and the fit holds for $U\ge c_m$. Below it, $U/c_m = 1$ is
-used, unless `extrapolate` is set.
+used.
 
 **`Donelan_Banner`.**
 

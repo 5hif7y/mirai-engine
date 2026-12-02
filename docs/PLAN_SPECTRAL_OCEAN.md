@@ -119,8 +119,8 @@ Donelan et al. 1985; [Ba] Banner 1990.
   Its peak, (4 beta / 5)^(1/4) g / U_19.5 = 0.855 g / U_10, is that of [H] 2.4.3 at x~ = 1.88e4
   (`spectrum_developed`): about 190 km at 10 m/s. A longer fetch raises the sea of that one.
   [H80]'s mu is fitted for U >= c_m (x~ <= 1.2e4): under it, the mu of U = c_m.
-  `Fluid_Waves.extrapolate` takes both laws on past their data, to compare
-  (`a_sea_of_the_wind_holds_to_the_fetches_of_its_data`). At x~ = 1.88e4 [H]'s alpha is 0.0087,
+  Both laws hold to their data (`a_sea_of_the_wind_holds_to_the_fetches_of_its_data`); the switch
+  that carried them past it went with the review of #136. At x~ = 1.88e4 [H]'s alpha is 0.0087,
   not Pierson-Moskowitz's 0.0081: the laws are fits, and meet only in the peak.
 - **Pierson-Moskowitz** ([Ho] 18, [H] 2.4.2): E(w) = alpha g^2 w^-5 exp(-beta (w_0 / w)^4),
   alpha = 8.1e-3, beta = 0.74, w_0 = g / U_19.5, U_19.5 = 1.026 U_10 ([Ho] after Ochi 1998); no

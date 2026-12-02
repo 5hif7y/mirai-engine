@@ -606,9 +606,8 @@ a_tma_of_1987_takes_alpha_of_the_peak_in_the_depth :: proc(t:^testing.T) {
 }
 
 // [H]'s laws hold to the fetches of its data: past x~ = 1.9e4 its peak would fall under that of the sea fully
-// developed (Pierson-Moskowitz, (4 beta / 5)^(1/4) g / U_19.5), so a longer fetch raises the sea of that one;
-// `extrapolate` takes it on (to compare). And Hasselmann et al. 1980's mu, fitted for U >= c_m, is that of U = c_m
-// under it.
+// developed (Pierson-Moskowitz, (4 beta / 5)^(1/4) g / U_19.5), so a longer fetch raises the sea of that one.
+// And Hasselmann et al. 1980's mu, fitted for U >= c_m, is that of U = c_m under it.
 @(test)
 a_sea_of_the_wind_holds_to_the_fetches_of_its_data :: proc(t:^testing.T) {
     g:=f64(SPECTRUM_GRAVITY)
@@ -616,21 +615,17 @@ a_sea_of_the_wind_holds_to_the_fetches_of_its_data :: proc(t:^testing.T) {
     testing.expectf(t,abs(developed-1.878e4)<20,"the fetch of the sea fully developed: %v",developed)
     peak:=2*cmath.PI*3.5*cmath.pow(developed,-0.33)
     testing.expectf(t,abs(peak-cmath.pow(0.8*0.74,0.25)/1.026)<1e-9,"there [H]'s peak is that of Pierson-Moskowitz: %v",peak)
-    held,far,past:=wind_sea(.JONSWAP,.Cos2),wind_sea(.JONSWAP,.Cos2),wind_sea(.JONSWAP,.Cos2)
+    held,far:=wind_sea(.JONSWAP,.Cos2),wind_sea(.JONSWAP,.Cos2)
     held.fetch=f32(developed*15*15/g)
-    far.fetch,past.fetch=1e7,1e7
-    past.extrapolate=true
+    far.fetch=1e7
     for mode in ([?][2]f32{{0.01,0},{0.03,0},{0.1,0}}) {
-        a,b,c:=spectrum_power(&held,0,mode),spectrum_power(&far,0,mode),spectrum_power(&past,0,mode)
+        a,b:=spectrum_power(&held,0,mode),spectrum_power(&far,0,mode)
         testing.expectf(t,abs(b/a-1)<1e-4,"at %v a fetch of 10^4 km holds %v, the sea fully developed %v",mode,b,a)
-        testing.expectf(t,abs(c/a-1)>0.1,"at %v extrapolated it holds %v",mode,c)
     }
     s:=wind_sea(.JONSWAP,.Hasselmann)
     slow:=g/15*0.8 // U / c_m = 0.8
     at_one:=spectrum_spreading(&s,0,2,4,g/15,15,0)
     testing.expectf(t,abs(spectrum_spreading(&s,0,2,4,slow,15,0)/at_one-1)<1e-12,"Hasselmann under U = c_m takes mu of U = c_m")
-    s.extrapolate=true
-    testing.expectf(t,abs(spectrum_spreading(&s,0,2,4,slow,15,0)/at_one-1)>1e-3,"extrapolated it does not")
 }
 
 // The sea of Pierson-Moskowitz (Horvath 2015 eq. 18) holds m0 = alpha g^2 / (4 beta w_0^4) within 5 %, whatever
@@ -745,8 +740,7 @@ a_donelan_sea_holds_the_variance_of_its_paper :: proc(t:^testing.T) {
     far:=wind_sea(.Donelan,.Cos2)
     far.wind,far.fetch={10,0},1e7
     testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1e7)-0.83)<1e-12,"held fully developed")
-    far.extrapolate=true
-    testing.expect(t,spectrum_donelan_driven(&far,10,1e7)<0.83,"extrapolated past it")
+    testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1)-5)<1e-12,"and to the young sea of its data")
 }
 
 // The rings of a spectrum (Spectrum_Ring) give every mode its own numbers give it, for every sea of the wind

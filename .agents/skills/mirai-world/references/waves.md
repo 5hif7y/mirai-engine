@@ -140,8 +140,8 @@ places, `p` = 2, `l` = 0.02 m):
   `Power`, `Flat`; `spread_blend` mixes `Cos2` into it and `swell` elongates the long waves (Horvath
   2015). `TMA` is the same sea in water of `depth` (Bouws et al. 1985); `TMA_1987` takes its alpha
   of the peak in that depth (Bouws et al. 1987). A fetch past the fully developed sea (about 190 km
-  at 10 m/s) raises that one, as Hasselmann et al. 1973 found no data past it; `extrapolate` takes
-  the laws on (to compare). `Pierson_Moskowitz` is the fully developed sea itself, of no fetch.
+  at 10 m/s) raises that one, as Hasselmann et al. 1973 found no data past it: the laws stay
+  within their data. `Pierson_Moskowitz` is the fully developed sea itself, of no fetch.
   `Donelan` is the w^-4 sea of Donelan et al. 1985, whose alpha, gamma and sigma follow U / c_p of
   the fetch.
 - **A swell from far away: `distant_share` > 0.** A second JONSWAP sea of its own wind
@@ -183,10 +183,9 @@ Decorative vertex motion of any mesh: no dispersion, no link to fluids.
   `plugins/water/assets/water_lab.ui`, the recipe `water_lab`): in Play, L (`Water_Lab_Action`)
   shows a menu over the game, an entity `Water lab` whose `UI_Screen.entity` is the sea; one
   placed apart from any sea takes the first. It changes while playing the model, spectrum,
-  spreading, blend, swell, fetch, depth, `extrapolate`, wind and choppiness of the sea, its Atlas
-  term, each switch of `Water_Settings` and the two glass Fresnel
-  switches of `Graphics_Settings`. A change of spectrum to or from Phillips sets the amplitude at
-  its own scale (Phillips' default A, or 1). Its texts are the keys `water_lab.*` of
+  spreading, blend, swell, fetch, depth, wind and choppiness of the sea, its Atlas term and each
+  quality setting of `Water_Settings`. A change of spectrum to or from Phillips sets the amplitude
+  at its own scale (Phillips' default A, or 1). Its texts are the keys `water_lab.*` of
   `plugins/water/assets/water_lab.strings`, in English and Spanish. Its Atlas checkbox shows
   `Water_Lab_State.atlas`; turning it on gives the scene's own strengths, or the repository's
   sample where the scene has none.

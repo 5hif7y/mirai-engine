@@ -9,9 +9,9 @@ import phys "plugins:physics/runtime"
 // The oceanography lab: L shows plugins/water/water_lab.ui over the game, a screen on an entity named WATER_LAB
 // whose UI_Screen.entity is the sea it shows (the recipe Water lab is that entity). Its controls show the
 // Fluid_Waves and Water of the sea and the Water_Settings of the world, and change every method of the water to
-// compare them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws
-// past their data, the storm (the share of the wind's sea, choppiness), the
-// light (each switch of Water_Settings, the Atlas term). A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
+// compare them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the storm
+// (the share of the wind's sea, choppiness), the light (each quality setting of Water_Settings, the Atlas term).
+// A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
 
 // What the lab is shown with.
 @(actions)
@@ -60,7 +60,6 @@ water_lab :: proc(
         if v,ok:=gui.changed_value(events,lab,"choppiness");ok {sea.choppiness=f32(clamp(v,-4,4))}
         if v,ok:=gui.changed_value(events,lab,"wind");ok {sea.wind=f32(clamp(v,0,2))}
         if v,ok:=gui.changed_value(events,lab,"depth");ok {sea.depth=f32(max(v,0))}
-        if on,ok:=gui.changed(events,lab,"extrapolate",interface);ok {sea.extrapolate=on}
         if v,ok:=gui.changed_value(events,lab,"fetch");ok {sea.fetch=f32(max(v,1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {

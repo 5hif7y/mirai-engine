@@ -106,7 +106,6 @@ Fluid_Waves :: struct {
     repeat:f32 `mirai:"min=1,unit=s"`,  // T of eq. 34: the sea repeats after it
     choppiness:f32 `mirai:"min=-4,max=4"`, // lambda of eq. 44: how far the water moves sideways, sharpening the crests; past folding (Jacobian under 0) the crests break. Under 0: the sign of eq. 44 as printed, which sharpens the troughs (to compare)
     fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973), held to the sea fully developed; amplitude 1 is the sea it raises
-    extrapolate:bool,                            // JONSWAP and TMA: the laws of the sea go past the data they were fitted to, the fetch past the sea fully developed (to compare)
     peak_enhancement:f32 `mirai:"min=1,max=10"`, // gamma of JONSWAP: 3.3 its mean
     spreading:Wave_Spreading,                    // JONSWAP and TMA: how the waves spread about the wind
     swell:f32 `mirai:"min=0,max=1"`,             // Horvath 2015: the long waves elongate, as a swell from far away
@@ -141,8 +140,7 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
         s:=&out.spectrum
         s^={kind=waves.spectrum,wind=wind,amplitude=max(waves.amplitude,0)*max(waves.wind,0),align=max(waves.align,0),cutoff=max(waves.cutoff,0),
             depth=max(waves.depth,0),tension=max(waves.tension,0),repeat=max(waves.repeat,1),choppiness=waves.choppiness,seed=waves.seed,
-            fetch=waves.fetch,peak_enhancement=waves.peak_enhancement,spreading=waves.spreading,swell=waves.swell,spread_blend=waves.spread_blend,
-            extrapolate=b32(waves.extrapolate)}
+            fetch=waves.fetch,peak_enhancement=waves.peak_enhancement,spreading=waves.spreading,swell=waves.swell,spread_blend=waves.spread_blend}
         if waves.distant_share>0 {
             angle:=yaw+waves.distant_yaw
             speed:=max(waves.distant_speed,0)

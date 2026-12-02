@@ -223,9 +223,8 @@ import_prompts :: proc(path:string,options:Import_Options={},allocator:=context.
     defer writer_close(&w)
     if ok {
         for file in files {writer_input(&w,file)}
-        name:string
-        ok,name=prompts_write(&w,path,bytes,entries,of_entry,images[:],places,pages)
-        ok=ok && writer_finish(&w,name,"prompts")
+        ok,_=prompts_write(&w,path,bytes,entries,of_entry,images[:],places,pages)
+        ok=ok && writer_finish(&w)
     }
     if ok && skipped>0 {append(&report.warnings,fmt.aprintf("%d images of %s say no input by their names and were left out; Project Settings > UI gives any input an image of its own",skipped,path,allocator=allocator))}
     if !ok {
@@ -271,7 +270,7 @@ prompts_write :: proc(w:^Writer,path:string,bytes:[]u8,entries:[]Prompts_Entry,o
     }
     parts_plan(w,parts)
     for &part,page in parts {
-        if !write_texture(w,jobs[page],part.id,w.owner,source,part.output) {
+        if !write_texture(w,jobs[page],part.output,w.owner,source) {
             if w.error.code==.None {writer_fail(w,.Write,"the atlas %s of %s could not be built",part.name,path)}
             return false,name
         }

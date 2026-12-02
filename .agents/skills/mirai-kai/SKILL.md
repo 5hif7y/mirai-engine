@@ -195,7 +195,7 @@ read a server's repositories, from a browser.
   `a_pull_over_loopback_runs_at_tcp_speed`
   (prints seconds and MB/s; `KAI_BENCH_MB` sets the megabytes, 16 by default) in `kai`;
   `a_project_publishes_to_main_and_a_paired_machine_pulls_it` (a commit seen and taken with main
-  unmoved) and `a_publish_shares_the_builds_of_the_pinned_packages` (a publish returns once the
+  unmoved) and `a_publish_and_the_derived_data_reach_the_node` (a publish returns once the
   node holds main whole, and with the node stopped fails and leaves main),
   `a_publish_that_would_drop_main_is_refused` and `a_project_in_no_org_says_how_to_link_it` in
   `cook/kai`;

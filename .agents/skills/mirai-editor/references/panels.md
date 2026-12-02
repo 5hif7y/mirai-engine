@@ -135,7 +135,7 @@ emitter section:
 `editor/projects.odin`. Machine recent list (`projects.mirai` / `project.Recent_Projects`). Dialog
 in open project; full window in `--launcher` (`mirai edit` without project, unless "Open last
 project"), whose renderer draws UI alone (`App_Desc.render_ui_only`) with no scene opened and whose
-project shaders `mirai edit` does not generate. Opening builds editor lib, packages and shaders on a
+project shaders `mirai edit` does not generate. Opening builds editor lib and shaders on a
 background thread (cancellable) and hands off (`--from-launcher` returns to launcher if shader
 compile is cancelled). New project copies a template (`build.project_create`) and writes/installs
 chosen engine, catalog or git plugins. Rows show manifest `thumbnail`, captured scene preview, or
@@ -157,8 +157,8 @@ initial (`--headless` skips recent list).
   unused assets** and **Show parts of imports**; Alt+click walks dependency graph (`Content.trail`).
 - **File ops:** **Create** (`asset_create.odin`, `asset.create`: folders/scenes direct to disk;
   others undo steps; opens document if supported). **Delete** (`asset_delete.odin`, `asset.delete`:
-  confirm modal -> `platform.trash`, no undo; package root unpins package; rejects open scenes and
-  engine/plugin assets). **Rename/Move/Duplicate/Copy/Cut/Paste** (`asset_move.odin`, `asset.move`:
+  confirm modal -> `platform.trash`, no undo; rejects open scenes and engine/plugin assets).
+  **Rename/Move/Duplicate/Copy/Cut/Paste** (`asset_move.odin`, `asset.move`:
   immediate, no undo; preserves ids, moves owned parts, updates undo paths and `start_scene`;
   duplicates get fresh ids and strip import ownership).
 - **Cards & gestures:** thumbnails with type color bar (`asset_color`), expandable `.anim` clips,
@@ -211,23 +211,18 @@ Animation/sound documents: [previews](../../mirai-plugins/references/previews.md
 
 ## Import
 
-`import_file` (`sources.project_ingest`, Edit only) ingests files/folders into the machine store
-(`--store` or `store.default_root`) and pins packages in `packages.mirai` without copying sources.
-Runs on a background thread (`import_poll` applies results; blocks other asset writes with
-`import_busy`). Detects type by content (`sources.source_kind`, including plugin formats/whole
-sources); infers image usage (`sources.image_use`, overridable via `asset.import {image}`).
+`import_file` (`sources.project_import`, Edit only) imports files/folders from anywhere on disk
+into the current folder of the project's assets as native files, without copying sources
+([into a project](../../mirai-imports/references/imports.md#into-a-project)). Runs on a background
+thread (`import_poll` applies results; blocks other asset writes with `import_busy`). Detects type
+by content (`sources.source_kind`, including plugin formats/whole sources); infers image usage
+(`sources.image_use`, overridable via `asset.import {image}`).
 
-- Reimport keeps ids/settings and reuses texture/mesh caches; modified project documents prompt
-  (`Modal.Import_Changes`) or fail in API unless `discard_changes:true`. New Surface programs
-  auto-publish (`programs_publish_request`).
-- **Parts & packages:** import parts carry `owner` (`asset.detach` clears with undo). Package
-  members cannot be moved/renamed/deleted individually; act on the package root (moving updates
-  `packages.mirai`, deleting unpins and trashes project documents/in-project source; store blobs
-  remain).
-- **Libraries (`content_library.odin`, `library.odin`):** This machine + collab peers appear as
-  virtual roots (`packages.list`/`add`, `LIBRARY_MOUNT` for local thumbnails, `collab_thumbs_update`
-  fetches peer thumbnails without fetching packages). `+` or drag pins folders, packages or assets
-  with dependencies into the current folder.
+- Reimport writes over the files it wrote, keeping ids and what was changed in its documents, and
+  reuses texture/mesh caches. New Surface programs in `shaders/` auto-publish
+  (`programs_publish_request`).
+- **Parts:** import parts carry `owner` (`asset.detach` clears with undo) and move with their
+  owner.
 
 ## Graphics
 

@@ -103,7 +103,7 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 - **Publish** (`cook/kai` `publish`; `mirai kai publish`, `kai.publish`, Publish to main and the
   Launcher's Publish) runs `publish_prepare` (commits the working change when it changed a file or
   has a description, or takes its parent when there is nothing to close; refuses a change in
-  conflict; shares the builds its packages pin) and `publish_move`, which moves the bookmark
+  conflict) and `publish_move`, which moves the bookmark
   through the agent (`vcs.agent_publish`, `kai/publish.odin`). In an org with nodes it signs the
   next `Repo_Refs` without moving the ref here, tells every node and waits until each tells the
   record back, which a node does only once all it names is here (`peer_refs_whole`): only then

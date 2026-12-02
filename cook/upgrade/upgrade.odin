@@ -8,7 +8,6 @@ import "mirai:asset"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
 // The files of a project written by an engine before this one, brought to
 // the versions this build reads.
@@ -139,24 +138,15 @@ fourcc_name :: proc(kind:asset.Fourcc) -> string {
     return strings.clone(strings.trim_right(string((cast(^[4]u8)&text)[:]),"\x00 "),context.temp_allocator)
 }
 
-// The list of the packages of a root, whose imports wrote documents among its files.
-Pins :: struct {
-    list:^asset.Packages,
-    changed:bool, // a pin follows a file the upgrade wrote: the list is to be saved
-}
-
 // Brings the files of a scanned registry to the versions the build reads,
 // each written whole over itself, and the registry up to date with them.
-// What packages list is left to its import, which makes it again, and what
-// is held in memory to whoever holds it. pins: the lists of the roots of the
-// registry; a document an import wrote and nobody changed since stays so,
-// its pin now what the upgrade wrote, and its import writes over it again.
-registry :: proc(r:^asset.Registry,table:[]Step,pins:[]Pins=nil,allocator:=context.allocator) -> (report:Report) {
+// What is held in memory is left to whoever holds it.
+registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator) -> (report:Report) {
     report.upgraded,report.failures=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator)
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
     for &found in r.files {
-        if found.state!=.Asset || found.listed {continue}
+        if found.state!=.Asset {continue}
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
         _,last,known:=versions(table,found.kind)
         if !known || found.kind_version==last {
@@ -174,23 +164,12 @@ registry :: proc(r:^asset.Registry,table:[]Step,pins:[]Pins=nil,allocator:=conte
     written:=make([dynamic]string,context.temp_allocator)
     for found in stale {
         full:=asset.registry_file_path(r,found.path,context.temp_allocator)
-        pin:^u64
-        list:^Pins
-        for &candidate in pins {
-            for &entry in candidate.list.packages {
-                for &document in entry.written {
-                    if document.id==found.id {pin,list=&document.hash,&candidate}
-                }
-            }
-        }
-        was:=pin!=nil?pin^:0
-        kind,version,changed,error:=file(full,&c,table,pin)
+        kind,version,changed,error:=file(full,&c,table)
         if error!=.None {
             append(&report.failures,failure_text(full,&types,error,allocator))
             continue
         }
         if !changed {continue}
-        if pin!=nil && pin^!=was {list.changed=true}
         append(&written,found.path)
         counted:=false
         for &u in report.upgraded {
@@ -206,65 +185,35 @@ registry :: proc(r:^asset.Registry,table:[]Step,pins:[]Pins=nil,allocator:=conte
 
 // What opening a project does before anything reads its assets: its files,
 // those of its plugins and the recipes of both, brought to the versions the
-// build reads. The meshes its packages list are read from the store at
-// store_root ("": the machine's). Said on stderr: what was upgraded, and each
-// file that was not as an error. False when some file was not.
-project_open :: proc(p:^project.Project,store_root:string) -> bool {
+// build reads. Said on stderr: what was upgraded, and each file that was not
+// as an error. False when some file was not.
+project_open :: proc(p:^project.Project) -> bool {
     own:=project.folder_path(p.root,.Assets,context.temp_allocator)
     if !os.is_dir(own) {return true}
     r:asset.Registry
-    packages,_:=asset.root_packages(p.root,store_root,context.temp_allocator)
-    asset.registry_init(&r,own,listed=packages.listed)
+    asset.registry_init(&r,own)
     defer asset.registry_destroy(&r)
-    roots:=make([dynamic]string,context.temp_allocator)
-    append(&roots,p.root)
     for folder in project.asset_folders(p,context.temp_allocator) {
-        if folder.prefix=="" {continue}
-        listed,_:=asset.root_packages(folder.root,store_root,context.temp_allocator)
-        asset.registry_mount(&r,folder.path,folder.prefix,listed.listed)
-        append(&roots,folder.root)
-    }
-    // The documents the imports of each root wrote, by the list that pins them.
-    lists:=make([]asset.Packages,len(roots),context.temp_allocator)
-    pins:=make([dynamic]Pins,context.temp_allocator)
-    pinned:=make([dynamic]string,context.temp_allocator)
-    for root,i in roots {
-        found:bool
-        if lists[i],found,_=asset.packages_load(root,context.temp_allocator);found {
-            append(&pins,Pins{list=&lists[i]})
-            append(&pinned,root)
-        }
+        if folder.prefix!="" {asset.registry_mount(&r,folder.path,folder.prefix)}
     }
     for folder,i in project.recipe_folders(p,context.temp_allocator) {
         if os.is_dir(folder) {asset.registry_mount(&r,folder,fmt.tprintf(".recipes/%d",i))}
     }
-    objects,no_store:=store.open(store_root!=""?store_root:store.default_root(context.temp_allocator))
-    if no_store==.None {r.store=&objects}
-    defer if no_store==.None {store.close(&objects)}
     if error:=asset.registry_scan(&r);error!=.None {
         fmt.eprintfln("mirai: the assets of %s could not be read to upgrade them: %s",p.root,asset.error_text(error))
         return false
     }
-    report:=registry(&r,steps(),pins[:])
+    report:=registry(&r,steps())
     defer report_destroy(&report)
     if text:=report_text(&report,context.temp_allocator);text!="" {fmt.eprintfln("mirai: %s: %s",p.root,text)}
     for failure in report.failures {fmt.eprintfln("mirai: error: %s",failure)}
-    saved:=true
-    for &pin,i in pins {
-        if pin.changed && asset.packages_save(pinned[i],pin.list)!=.None {
-            fmt.eprintfln("mirai: error: the list of packages of %s could not be written: its imports take the documents upgraded for changed",pinned[i])
-            saved=false
-        }
-    }
-    return len(report.failures)==0 && saved
+    return len(report.failures)==0
 }
 
 // Upgrades the file at path in place: a temporary beside it, renamed over it.
 // changed false: it was what the build reads already. version: what the steps
 // of its kind left it at; 0 when none ran.
-// pin: what its import recorded of it as it last wrote it
-// (asset.Package_Written), which follows a file that still held that.
-file :: proc(path:string,c:^Context,table:[]Step,pin:^u64=nil) -> (kind:asset.Fourcc,version:u16,changed:bool,error:asset.Error) {
+file :: proc(path:string,c:^Context,table:[]Step) -> (kind:asset.Fourcc,version:u16,changed:bool,error:asset.Error) {
     data:=asset.asset_file_read(path) or_return
     defer mem.free_bytes(data)
     header:=asset.header_read(data) or_return
@@ -273,9 +222,7 @@ file :: proc(path:string,c:^Context,table:[]Step,pin:^u64=nil) -> (kind:asset.Fo
     out,changed=bytes(data,c,table) or_return
     defer mem.free_bytes(out)
     if !changed {return}
-    as_written:=pin!=nil && pin^!=0 && written_hash(data)==pin^
     if serial.file_write_atomic(path,out)!=.None {return kind,0,false,.IO}
-    if as_written {pin^=asset.written_hash(out)}
     if _,last,_:=versions(table,kind);header.kind_version!=last {version=last}
     return
 }
@@ -295,7 +242,7 @@ failure_text :: proc(path:string,types:^asset.Types,error:asset.Error,allocator:
 }
 
 // How many slots a mesh of the project has; unknown for one that is no
-// asset of it, that is not built or that does not read.
+// asset of it or that does not read.
 @(private)
 mesh_slots :: proc(c:^Context,mesh:base.Asset_Id) -> (count:int,known:bool) {
     if c.registry==nil {return}
@@ -304,15 +251,7 @@ mesh_slots :: proc(c:^Context,mesh:base.Asset_Id) -> (count:int,known:bool) {
     found:=c.registry.files[at]
     if found.kind!=asset.KIND_MESH {return}
     a:asset.Asset
-    data:[]u8
-    defer mem.free_bytes(data)
-    if full:=asset.registry_file_path(c.registry,found.path,context.temp_allocator);full!="" {
-        if asset.asset_load_front(&a,full)!=.None {return}
-    } else {
-        error:asset.Error
-        if data,error=asset.registry_read(c.registry,found.path);error!=.None {return}
-        if asset.asset_open(&a,data)!=.None {return}
-    }
+    if asset.asset_load_front(&a,asset.registry_file_path(c.registry,found.path,context.temp_allocator))!=.None {return}
     defer asset.asset_close(&a)
     if slots,has:=asset.asset_table(&a,"slots");has {count=slots.rows}
     c.slots[mesh]=count

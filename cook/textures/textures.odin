@@ -204,13 +204,6 @@ Encoding :: enum u8 {
     Uncompressed, // RGBA8, RGBA16 or RGBA16F, by what the source holds
 }
 
-// How hard the blocks of a texture are encoded. A texture of Fast blocks
-// carries asset.Texture_Flag.Fast, and a cook encodes it again as Final.
-Encode_Speed :: enum u8 {
-    Final, // rate-distortion optimization with the lambda of the options: what a game ships
-    Fast,  // without RDO and at the encoder's low effort: what the editor imports in its session
-}
-
 // Where a channel of a built texture comes from: the same channel of the
 // image, another of its channels, or a constant.
 Channel :: enum u8 {Same,R,G,B,A,Zero,One}
@@ -239,13 +232,12 @@ Build_Options :: struct {
     keep_precision:bool, // a source of 16 bits or floats is stored uncompressed whatever the encoding: heights, displacement, data floats
     encoding:Encoding,
     rdo_lambda:int,      // of blocks, up to RDO_LAMBDA_MAX: how much error the rate-distortion optimization trades for blocks that compress smaller. 0: RDO_LAMBDA_DEFAULT; below 0: none, the least error
-    speed:Encode_Speed,
     channels:Channels,   // what each channel is made of, before anything else; the zero value keeps them
 }
 
 // The lambda of the RDO of options, 0 for none.
 rdo_lambda :: proc "contextless" (options:Build_Options) -> int {
-    if options.rdo_lambda<0 || options.speed==.Fast {return 0}
+    if options.rdo_lambda<0 {return 0}
     return options.rdo_lambda if options.rdo_lambda>0 else RDO_LAMBDA_DEFAULT
 }
 
@@ -271,21 +263,19 @@ built_desc :: proc(built:^Built,id:base.Asset_Id,source:^asset.Import_Info) -> a
         flags=built.flags,alpha_coverage=built.alpha_coverage,mips=built.mips,source=source}
 }
 
-// The settings hash an import records. Fast has a different hash from Final.
+// The settings hash an import records.
 settings_hash :: proc(options:Build_Options) -> u64 {
     kind:=u64(options.srgb)|u64(options.normal_map)<<1|u64(options.encoding)<<2|u64(options.green_down)<<4|u64(options.keep_precision)<<5|u64(options.vectors)<<6|u64(BUILD_VERSION)<<8
     hash:=base.hash_combine(kind,u64(transmute(u32)options.alpha_coverage))
     if options.alpha_fill>0 {hash=base.hash_combine(hash,u64(transmute(u32)options.alpha_fill)|1<<32)}
-    final:=options
-    final.speed=.Final
-    hash=base.hash_combine(hash,u64(rdo_lambda(final)))
+    hash=base.hash_combine(hash,u64(rdo_lambda(options)))
     if options.encoding==.Blocks {hash=base.hash_combine(hash,base.name_hash("gpu-bcn"))}
     if options.channels!={} {
         c:=options.channels
         packed:=u64(c.from[0])|u64(c.from[1])<<8|u64(c.from[2])<<16|u64(c.from[3])<<24|u64(transmute(u8)c.invert)<<32|u64(c.decode_srgb)<<40
         hash=base.hash_combine(hash,packed)
     }
-    return base.hash_combine(hash,0x66617374) if options.speed==.Fast else hash
+    return hash
 }
 
 // The format a texture is stored in, by what it is used for and what its
@@ -326,7 +316,7 @@ build :: proc(
     worker:=jobs.Worker_Ref{},gpu:^Gpu_Context=nil,
 ) -> (built:Built,error:Error) {
     layers:=max(source.layers,1)
-    if source.width<=0 || source.height<=0 || source.layers<0 || source.format>max(Source_Format) || !(options.alpha_coverage>=0 && options.alpha_coverage<=1) || !(options.alpha_fill>=0 && options.alpha_fill<=1) || options.rdo_lambda>RDO_LAMBDA_MAX || options.speed>max(Encode_Speed) {return {},.Invalid}
+    if source.width<=0 || source.height<=0 || source.layers<0 || source.format>max(Source_Format) || !(options.alpha_coverage>=0 && options.alpha_coverage<=1) || !(options.alpha_fill>=0 && options.alpha_fill<=1) || options.rdo_lambda>RDO_LAMBDA_MAX {return {},.Invalid}
     flags:=asset.Texture_Flags{}
     if source.cube {flags+={.Cube}}
     if !asset.texture_layers_valid(layers,source.width,source.height,flags) || len(source.texels)<source_bytes(source) {return {},.Invalid}
@@ -436,9 +426,6 @@ build :: proc(
     if options.srgb {built.flags+={.Srgb}}
     if options.normal_map {built.flags+={.Normal_Map}}
     if options.vectors {built.flags+={.Vectors}}
-    #partial switch built.format {
-    case .BC1,.BC5,.BC6H,.BC7: if options.speed==.Fast {built.flags+={.Fast}}
-    }
     return built,.None
 }
 

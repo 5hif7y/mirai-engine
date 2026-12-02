@@ -27,9 +27,6 @@ instances, registry).
   [registry](references/formats.md#registry) and [text](references/formats.md#text).
 - Changing what a kind stores, or a component's layout past what field names follow, and the
   files an older engine wrote: [upgrades](references/formats.md#upgrades).
-- The records of imports in the machine store (package and build manifests, `packages.mirai`
-  and the manifest files a root carries), their refs and `packages_resolve`:
-  [packages](references/formats.md#packages).
 - MDC2, profiles, streams and decoders:
   [compression](references/formats.md#compression).
 - Streams, schemas, migration, paths, text: [serial](references/serial.md#stdserial).
@@ -121,8 +118,7 @@ instances, registry).
   `asset pack`, a content tool) writes it with `WORKING_CODECS` (MDC2) and `Profile.Fast`, which
   every `Types` starts with (`types_init`): the same content is the same bytes, whoever wrote it
   last, and no column is stored larger than raw. Only a cook writes with its project's
-  `build.compression` and profile; an import's pin hashes the canonical form, so a file written
-  again with other compression counts as unchanged.
+  `build.compression` and profile.
 - **A stream says what decodes it**: a read needs no profile.
 - **Decoders are preallocated.** A `Stream_Decoder` holds the scratch allocated once by whoever
   reads. A decode never allocates or reads or writes outside its buffers.
@@ -139,12 +135,9 @@ instances, registry).
 - **The header says Scene or Prefab.** One `.scene` extension and kind; `Header_Flag.Prefab` is
   what whoever made the file chose, never guessed from its roots, and a prefab has exactly one root
   ([prefab](references/scenes.md#prefab)).
-- **A package asset is an object of the store read by parts**, never a file opened by path: what
-  a load needs reads only its chunks, a part not here is `Not_Here` to its caller, and encoding
-  the same input twice gives the same object ([store](references/formats.md#container)).
-- **A project pins the manifest of each package it uses, never a build**, and carries the text
-  of each manifest it pins; builds are found by key through refs, and resolving a list never
-  removes nor rebuilds ([packages](references/formats.md#packages)).
+- **An asset kept in the store is an object read by parts**, never a whole file: what a load
+  needs reads only its chunks, a part not here is `Not_Here` to its caller, and encoding the same
+  input twice gives the same object ([store](references/formats.md#container)).
 - **A guest mount never takes an id the registry has**: what the program shipped wins over what a
   player adds ([guest mounts](references/formats.md#registry)).
 
@@ -172,10 +165,6 @@ instances, registry).
     `a_scene_saved_with_another_layout_of_a_component_loads_it_by_field_names` of `engine/scene`;
   - the document of a scene or a `.ui` from a file outside the assets (what `dump` shows):
     `the_commands_read_write_and_check_the_document_of_an_asset` of `cook/author`;
-  - records of packages: `package_records_read_back_what_they_write`,
-    `packages_resolve_lists_the_objects_of_what_a_project_uses`,
-    `package_records_refuse_hostile_text` and `a_root_carries_the_manifests_it_pins` of
-    `asset/packages_test.odin`;
   - registry: `asset/registry_test.odin` and, in the editor, `editor/content_test.odin`;
   - assets of the store: `every_kind_loads_equal_from_a_file_and_from_the_store`,
     `the_small_levels_of_a_texture_load_before_the_large_ones_arrive`,

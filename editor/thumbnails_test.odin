@@ -195,19 +195,9 @@ a_preview_the_atlas_cannot_hold_leaves_its_cell_empty :: proc(t:^testing.T) {
     free_all(context.temp_allocator)
 }
 
-// The key of the preview of an asset of a package: its object and those of its
-// build, its size and the programs; nothing of the asset's bytes.
+// The name of a stored preview: its key in hexadecimal digits.
 @(test)
-the_key_of_a_package_thumbnail_is_its_objects :: proc(t:^testing.T) {
-    object:=store.address_of_bytes(transmute([]u8)string("mesh"))
-    other:=store.address_of_bytes(transmute([]u8)string("material"))
-    objects:=[]store.Hash{object,other}
-    key:=thumbnail_package_key(.Small,PROGRAMS,object,objects)
-    testing.expect(t,key!=0 && key==thumbnail_package_key(.Small,PROGRAMS,object,objects),"any machine with the build computes it")
-    testing.expect(t,key!=thumbnail_package_key(.Large,PROGRAMS,object,objects))
-    testing.expect(t,key!=thumbnail_package_key(.Small,PROGRAMS+1,object,objects))
-    testing.expect(t,key!=thumbnail_package_key(.Small,PROGRAMS,other,objects))
-    testing.expect(t,key!=thumbnail_package_key(.Small,PROGRAMS,object,objects[:1]))
+the_name_of_a_stored_thumbnail_is_its_key :: proc(t:^testing.T) {
     buffer:[16]u8
     testing.expect_value(t,thumbnail_name(0x1a2b,&buffer),"0000000000001a2b")
 }
@@ -245,6 +235,14 @@ a_texture_preview_is_made_once_from_its_small_levels_and_then_read :: proc(t:^te
             testing.expect(t,p.drawn==s.frame+1 && quad.kind!=.Solid,"made from the texture the first time")
         } else {
             testing.expect(t,p.drawn!=s.frame+1 && p.loads==1 && quad.kind!=.Solid,"read from the store the second")
+            // What loads meanwhile, every frame while a scene arrives, does not look for it again.
+            checked:u64
+            for cell in p.cells {if cell.key!=0 {checked=cell.checked}}
+            assets.revision+=1
+            s.frame+=1
+            again:=preview_texture(&s,texture,THUMBNAIL_SIZE)
+            for cell in p.cells {if cell.key!=0 {testing.expect_value(t,cell.checked,checked)}}
+            testing.expect(t,again.kind!=.Solid)
         }
         st=s.store
     }

@@ -11,7 +11,7 @@ import "mirai:store"
 // another machine that shares the store's objects with this one. A result is
 // the file of an asset, kept as an object (asset.object_put), whose id is its
 // key and the version of what built it; the ref (cache-<name>,
-// <key>-<version>) names it (asset.cache_namespace, ref_name), so a builder that gives
+// <key>-<version>) names it (folder_namespace, ref_name), so a builder that gives
 // other bytes misses every earlier result. A ref whose object is not here
 // whole or does not read is a miss. The store owns space and checks its
 // chunks (its scrub): the cache removes nothing.
@@ -169,13 +169,23 @@ chain_source :: proc(c:^Chain) -> Source {
 
 @(private)
 REF_BYTES :: 33 // <key>-<version>, each 16 hex digits
+NAMESPACE_PREFIX :: "cache-" // and the name of a folder of the cache
+
+// The namespace of the refs of the folder name, in buffer; "" for a name that
+// does not fit.
+folder_namespace :: proc(name:string,buffer:^[store.NAME_MAX]u8) -> string {
+    if len(NAMESPACE_PREFIX)+len(name)>store.NAME_MAX {return ""}
+    n:=copy(buffer[:],NAMESPACE_PREFIX)
+    n+=copy(buffer[n:],name)
+    return string(buffer[:n])
+}
 
 // The namespace and the name of the ref of key built by version; not ok
 // without a store or for a name the store refuses.
 @(private)
 names :: proc(c:Cache,name:string,key,version:u64,namespace_buffer:^[store.NAME_MAX]u8,ref_buffer:^[REF_BYTES]u8) -> (namespace,ref:string,ok:bool) {
     if c.store==nil || name=="" {return}
-    namespace=asset.cache_namespace(name,namespace_buffer)
+    namespace=folder_namespace(name,namespace_buffer)
     if !store.name_valid(namespace) {return}
     return namespace,ref_name(key,version,ref_buffer),true
 }
@@ -216,10 +226,8 @@ load_here :: proc(s:^store.Store,namespace,ref:string,key,version:u64,file:^asse
     return false
 }
 
-// A source that copies from the store at from, a second root of objects and
-// refs: the object of the ref and, for a build (asset.REF_IMPORTS,
-// asset.REF_IMPORTS_FAST or asset.REF_BUILDS), every object it lists. What a peer gives, and what an installed engine gives from
-// the store of the builds of its plugins.
+// A source that copies the object of the ref from the store at from, a second
+// root of objects and refs: what a peer gives.
 store_source :: proc(from:^store.Store) -> Source {
     fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]Fetch_Status) {
         from:=(^store.Store)(user)
@@ -234,14 +242,6 @@ store_source :: proc(from:^store.Store) -> Source {
     copy_ref :: proc(from,into:^store.Store,namespace,name:string,scratch:[]u8) -> bool {
         object,error:=store.ref_get(from,namespace,name)
         if error!=.None || object_copy(from,into,object,scratch)!=.None {return false}
-        if namespace==asset.REF_IMPORTS || namespace==asset.REF_IMPORTS_FAST || namespace==asset.REF_BUILDS {
-            b,build_error:=asset.build_get(from,object,context.temp_allocator)
-            if build_error!=.None {return false}
-            objects:=asset.Build_Objects{build=&b,with_thumbnails=true}
-            for address in asset.build_object_next(&objects) {
-                if object_copy(from,into,address,scratch)!=.None {return false}
-            }
-        }
         return store.ref_set(into,namespace,name,object)==.None
     }
     return {fetch=fetch,user=from}

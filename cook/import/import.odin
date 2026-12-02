@@ -18,12 +18,7 @@ import "mirai:std/base"
 // elsewhere is turned once read (model_front).
 import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allocator:=context.allocator) -> (model:Imported_Model,error:Error) {
     caller:=context.temp_allocator
-    settings,stored:=options.settings,false
-    if !options.ignore_stored {
-        kept,found,settings_error:=settings_load(options,path)
-        if settings_error.code!=.None {return {},settings_error}
-        if found {settings,stored=kept,true}
-    }
+    settings:=options.settings
     arena:=new(mem.Dynamic_Arena,allocator)
     mem.dynamic_arena_init(arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     scratch:mem.Dynamic_Arena
@@ -57,7 +52,7 @@ import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allo
         return {},error_make(r.code if r.code!=.None else .Malformed,"%s",r.message,allocator=caller)
     }
     model.arena=arena
-    model.settings,model.stored=settings,stored
+    model.settings=settings
     model.allocator=allocator
     if settings.rig!=.Source {
         zone(options,"import.rig")

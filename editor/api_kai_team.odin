@@ -82,7 +82,6 @@ Api_Kai_Published :: struct {
     bookmark:string,
     stage:string `mirai:"label=done (main moved for the org), or waiting while it uploads to the org's server, which moves main once the server holds it whole; kai.peers says how it went"`,
     secrets:[]string `mirai:"label=Files named like secrets that a public repository now shows: remove them and publish again"`,
-    missing_builds:int `mirai:"optional,label=Pinned packages with no whole build in this store to share in the org's derived data: the machines that pull build them"`,
 }
 Api_Kai_Clone_Params :: struct {
     org:string `mirai:"optional,label=The org, by its name or a prefix of its id"`,
@@ -467,7 +466,7 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
         return
     }
     changed:=make([dynamic]string,context.temp_allocator)
-    revision,ddc,e:=ka.publish_prepare(&st.project,t,bookmark,strings.trim_space(p.description),&changed,&s.kai.team.agent)
+    revision,e:=ka.publish_prepare(&st.project,t,bookmark,strings.trim_space(p.description),&changed,&s.kai.team.agent)
     kai_wrote(s,changed[:])
     if e!=.None {
         kai_team_wrote(s)
@@ -487,8 +486,6 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
         return
     }
     r.stage=done?"done":"waiting"
-    r.missing_builds=ddc.missing
-    if missing:=ka.ddc_missing_text(ddc);missing!="" {notify(s,fmt.tprintf("Kai: %s",missing))}
     if o,_,oe:=vcs.team_org(t,l.org);oe==.None {
         if i:=vcs.org_repo(&o,l.repo);i>=0 && o.repos[i].public {
             secrets:=ka.secret_paths(&st.project,revision)

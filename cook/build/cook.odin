@@ -33,13 +33,9 @@ import "mirai:store"
 // game names by their paths (Asset_Ref), and what cook.mirai names: the other
 // assets only code refers to, by a path it makes. From them, everything an
 // asset depends on, and so on. The rest stays behind and is listed in the
-// report. The assets of the project and of each plugin are their files and
-// the outputs of the packages each root pins, listed from the store of the
-// build (asset.root_packages_in), which its refresh brought up to date:
-// a package not listed whole fails the cook by its name. Release requires Final
-// textures and dev also accepts Fast. What a package was imported from, inside a root, is a
-// source and stays behind. A texture that stores RGBA8 is written in the
-// blocks of its use, unless only interfaces show it, and the blocks are kept
+// report. The assets of the project and of each plugin are their files. A
+// texture that stores RGBA8 is written in the blocks of its use, unless only
+// interfaces show it, and the blocks are kept
 // in the texture cache for the next cook; a scene or prefab with a stale prefab
 // instance is written with its instances brought up to date, so a shipped
 // game loads them as they are; every other file is copied byte for byte.
@@ -65,16 +61,15 @@ Cook_Desc :: struct {
     output:string,   // the assets folder of the shipped game: it ends up holding what was cooked and nothing else
     manifest:string, // the cook.mirai of the project. "", or a file that does not exist: the scenes are the only roots
     code_roots:[]string, // the paths of assets the code of the game names (Asset_Ref.shipped), from the assets folder: roots
-    plugins:[]project.Asset_Folder, // the assets of active plugins: every file but the sources of its packages a root, cooked under its prefix
-    store:^store.Store,   // that lists the packages of the roots and whose texture cache keeps compressed textures by content (textures.cache_read); nil: none, for roots without packages
+    plugins:[]project.Asset_Folder, // the assets of active plugins: every file a root, cooked under its prefix
+    store:^store.Store,   // whose texture cache keeps compressed textures by content (textures.cache_read); nil: none
     cache_source:cache.Source, // asked on a miss of that cache before compressing
     collision_cache:string, // folder of the convex pieces of meshes kept by content (asset.mesh_collision_pieces); "": none
     codecs:asset.Codecs, // what the project ships with (build.compression)
-    root:string,          // of the project, where its packages.mirai is. "": a project without packages
     gpu:^textures.Gpu_Context,
     worker:jobs.Worker_Ref, // where the files are cooked, in parallel on its system. No system: a system of the cook, a thread per core
     server:bool, // for a dedicated server: what is only shown or heard (asset.Kind_Info.presentation) stays behind, and is not missing
-    quick:bool,  // dev: accepts Fast textures and uses Balanced compression
+    quick:bool,  // dev: Balanced compression
     far:bool,    // the far meshes of the scenes sections reference: the game streams sections (plugin streaming)
     keys:string, // the file where the cook keeps what each file it wrote was made of: a later cook writes again only what changed. "": every file
     allocator:runtime.Allocator, // of the report. Unset: context.allocator
@@ -93,8 +88,6 @@ Cook_Error :: enum u8 {
     Write_Failed,     // detail: the file
     Verify_Failed,    // detail: the file that does not read back as what was written
     Resolve_Failed,   // detail: the scene or prefab whose prefab instances could not be brought up to date
-    Source_Failed,    // detail: the texture that is still Fast and the package it is of, which a refresh that requires Final brings
-    Package_Missing,  // detail: one line per package the store does not list whole, with how to fix it
     Duplicate_Id,     // detail: the two files with one id and how to tell them apart
 }
 
@@ -199,57 +192,6 @@ manifest_read :: proc(path:string,allocator:runtime.Allocator) -> (manifest:Cook
     return
 }
 
-// A package a root pins, with its outputs as the registry lists them.
-@(private="file")
-Cook_Package :: struct {
-    name:string,
-    source:string,   // absolute, when it is inside the root: what it was imported from
-    folder:bool,     // the source is a folder
-    inputs:[]string, // absolute, with the source: the other files the import read
-    listed:[]asset.Package_Listed,
-}
-
-// The outputs of the packages root pins, from the store of the cook, with
-// each package added to packages; a package not listed whole adds a line to
-// missing. In the temp allocator.
-@(private="file")
-cook_listed :: proc(desc:Cook_Desc,root:string,packages:^[dynamic]Cook_Package,missing:^[dynamic]string) -> []asset.Package_Listed {
-    if root=="" {return nil}
-    if desc.store==nil {
-        if list,found,_:=asset.packages_load(root,context.temp_allocator);found && len(list.packages)>0 {
-            append(missing,fmt.tprintf("the packages of %s are listed from a store, and the cook has none",root))
-        }
-        return nil
-    }
-    resolved,error:=asset.root_packages_in(desc.store,root,context.temp_allocator)
-    if error!=.None {
-        append(missing,fmt.tprintf("the packages of %s could not be listed (%v)",root,error))
-        return nil
-    }
-    append(missing,..resolved.problems)
-    for &found in resolved.packages {
-        entry:=Cook_Package{name=found.name,folder=found.origin.folder}
-        if found.origin.path!="" && !filepath.is_abs(found.origin.path) && !strings.has_prefix(found.origin.path,"/") {
-            entry.source=fmt.tprintf("%s/%s",root,found.origin.path)
-            beside:=entry.source if found.origin.folder else entry.source[:strings.last_index_byte(entry.source,'/')]
-            inputs:=make([]string,len(found.inputs),context.temp_allocator)
-            for input,at in found.inputs {inputs[at]=fmt.tprintf("%s/%s",beside,input)}
-            entry.inputs=inputs
-        }
-        first:=-1
-        count:=0
-        for &l,at in resolved.listed {
-            if l.package_id!=found.id {continue}
-            if first<0 {first=at}
-            count+=1
-        }
-        // packages_resolve lists the outputs of each package together.
-        if first>=0 {entry.listed=resolved.listed[first:first+count]}
-        append(packages,entry)
-    }
-    return resolved.listed
-}
-
 @(private="file")
 cook_fail :: proc(report:^Cook_Report,error:Cook_Error,detail:string,allocator:runtime.Allocator) {
     report.error,report.detail=error,strings.clone(detail,allocator)
@@ -273,41 +215,11 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     if problem!="" {cook_fail(&report,.Manifest_Invalid,problem,allocator);return}
 
     registry:asset.Registry
-    packages:=make([dynamic]Cook_Package,temp)
-    missing_packages:=make([dynamic]string,temp)
-    asset.registry_init(&registry,desc.assets,"",temp,cook_listed(desc,desc.root,&packages,&missing_packages))
-    for folder in desc.plugins {asset.registry_mount(&registry,folder.path,folder.prefix,cook_listed(desc,folder.root,&packages,&missing_packages))}
-    registry.store=desc.store
+    asset.registry_init(&registry,desc.assets,"",temp)
+    for folder in desc.plugins {asset.registry_mount(&registry,folder.path,folder.prefix)}
     defer asset.registry_destroy(&registry)
-    if len(missing_packages)>0 {cook_fail(&report,.Package_Missing,strings.join(missing_packages[:],"\n",temp),allocator);return}
     if asset.registry_scan(&registry)!=.None {cook_fail(&report,.Assets_Missing,desc.assets,allocator);return}
     files:=registry.files[:]
-    // What a package was imported from, inside a root, is not for the game.
-    source:=make([]bool,len(files),temp)
-    owners:=make(map[base.Asset_Id]string,temp)
-    made_from:=make(map[base.Asset_Id][]string,temp)
-    for &found in packages {
-        made:[]string
-        if found.source!="" {
-            made=make([]string,len(found.inputs)+1,temp)
-            made[0]=found.source
-            copy(made[1:],found.inputs)
-        }
-        for &l in found.listed {owners[l.id],made_from[l.id]=found.name,made}
-        if found.source=="" {continue}
-        path:=asset.registry_relative(&registry,found.source) or_continue
-        for input in found.inputs {
-            if read,inside:=asset.registry_relative(&registry,input);inside {
-                if at,listed:=registry.by_path[read];listed {source[at]=true}
-            }
-        }
-        if !found.folder {
-            if at,listed:=registry.by_path[path];listed {source[at]=true}
-            continue
-        }
-        under:=strings.concatenate({path,"/"},temp)
-        for file,at in files {source[at]||=strings.has_prefix(file.path,under)}
-    }
     // Which of two files with one id is the asset depends on the machine: the cook takes neither.
     if len(registry.duplicates)>0 {
         twins:=registry.duplicates[0]
@@ -331,9 +243,9 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     }
     for file,at in files {
         if file.state==.Asset && (file.kind==asset.KIND_SCENE || file.kind==asset.KIND_RECORDS || file.kind==asset.KIND_STRINGS) {root_add(reached,&pending,&report,u32(at))}
-        // What a plugin brings is for its code, which no scene names; its sources stay behind.
+        // What a plugin brings is for its code, which no scene names.
         for folder in desc.plugins {
-            if !source[at] && strings.has_prefix(file.path,folder.prefix) && len(file.path)>len(folder.prefix) && file.path[len(folder.prefix)]=='/' {root_add(reached,&pending,&report,u32(at))}
+            if strings.has_prefix(file.path,folder.prefix) && len(file.path)>len(folder.prefix) && file.path[len(folder.prefix)]=='/' {root_add(reached,&pending,&report,u32(at))}
         }
     }
     for root in manifest.roots {
@@ -408,7 +320,7 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     }
     defer if on.system==&own {jobs.system_destroy(&own)}
     work:=Cook_Work{
-        desc=desc,registry=&registry,files=files,owners=owners,made_from=made_from,textures=manifest.textures,drawn=drawn,shown=shown,pieces=pieces_wanted(&registry,reached,left,temp),
+        desc=desc,registry=&registry,files=files,textures=manifest.textures,drawn=drawn,shown=shown,pieces=pieces_wanted(&registry,reached,left,temp),
         on=on,allocator=on.system.allocator,first_error=len(files),
         results=make([]Cook_Result,len(files),temp),
         types=make([]asset.Types,jobs.worker_count(on.system),temp),
@@ -420,19 +332,18 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     asset.resolver_init(&work.resolver,&work.resolver_types,asset.registry_prefab_files(&work.prefabs),work.allocator)
     work.cached.allocator=work.allocator
     order:=make([dynamic]Cook_Order,temp)
-    probed:=make([dynamic]u32,temp)
+    texture_files:=make([dynamic]u32,temp)
     for file,at in files {
         if !reached[at] || left[at] {continue}
         append(&order,Cook_Order{file.size,u32(at)})
-        if file.state==.Asset && file.kind==asset.KIND_TEXTURE {append(&probed,u32(at))}
+        if file.state==.Asset && file.kind==asset.KIND_TEXTURE {append(&texture_files,u32(at))}
     }
     // The largest first, so that no worker starts a long file when the others are done.
     slice.sort_by(order[:],proc(a,b:Cook_Order) -> bool {return a.bytes>b.bytes || a.bytes==b.bytes && a.at<b.at})
-    work.order,work.probed=order[:],probed[:]
+    work.order,work.texture_files=order[:],texture_files[:]
     keys_reuse(&work)
     textures_lookup(&work)
 
-    if !desc.quick {jobs.parallel_for(on.system,on.worker,len(work.probed),1,texture_probe,&work)}
     jobs.parallel_for(on.system,on.worker,len(work.order),1,files_cook,&work)
 
     // The report is the one of a cook on one thread: the first file that failed, by path, and the rest by path.
@@ -498,15 +409,13 @@ Cook_Work :: struct {
     gpu:textures.Gpu_Context,
     registry:^asset.Registry,
     files:[]asset.Registry_File,
-    owners:map[base.Asset_Id]string, // the name of the package each listed output is of
-    made_from:map[base.Asset_Id][]string, // the source and inputs of the package each listed output is of, absolute
     textures:Cook_Textures,
     drawn,shown:[]bool,
     pieces:[]bool, // a mesh written with the convex pieces a moving body collides as
     on:jobs.Worker_Ref,
     allocator:runtime.Allocator, // of the job system: every worker can call it
     order:[]Cook_Order,    // the files to write
-    probed:[]u32,          // the textures among them, by path
+    texture_files:[]u32,   // the textures among them, by path
     results:[]Cook_Result, // by file
     types:[]asset.Types,   // of each worker, made when it first needs them
     first_error:int,       // the first file, by path, that failed; len(files): none
@@ -529,7 +438,6 @@ Cook_Result :: struct {
     key:u64,         // of what the file is made of (cook_key)
     error:Cook_Error,
     detail:string,   // in the allocator of the work
-    problem:string,  // of a texture: why it cannot be shipped; in the allocator of the work
 }
 
 @(private="file")
@@ -542,10 +450,7 @@ work_destroy :: proc(work:^Cook_Work) {
     asset.registry_prefabs_destroy(&work.prefabs)
     asset.types_destroy(&work.resolver_types)
     delete(work.cached)
-    for result in work.results {
-        delete(result.detail,work.allocator)
-        delete(result.problem,work.allocator)
-    }
+    for result in work.results {delete(result.detail,work.allocator)}
 }
 
 @(private="file")
@@ -561,30 +466,6 @@ work_types :: proc(work:^Cook_Work,worker:int) -> ^asset.Types {
         types.codecs=work.desc.codecs
     }
     return types
-}
-
-// The refresh before a release cook requires Final textures.
-@(private="file")
-texture_probe :: proc(work:^Cook_Work,first,last:int,worker:int) {
-    context.allocator=work.allocator
-    types:=work_types(work,worker)
-    for at in work.probed[first:last] {
-        result:=&work.results[at]
-        if result.entry.reused {continue}
-        file:asset.Asset
-        if cook_open(work,work.files[at].path,&file)!=.None {
-            result.problem=work_text(work,"it cannot be read")
-            continue
-        }
-        defer asset.asset_close(&file)
-        view,error:=asset.texture_view(&file,types)
-        if error!=.None || .Fast not_in view.info.flags {continue}
-        if name,listed:=work.owners[work.files[at].id];listed {
-            result.problem=work_text(work,"the package %s has only a build with Fast textures here: run `mirai build game --release` with its source, or fetch a Final build from a peer",name)
-        } else {
-            result.problem=work_text(work,"it was written Fast, and a game ships Final: write it again Final")
-        }
-    }
 }
 
 @(private="file")
@@ -620,9 +501,6 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     }
     entry.source_bytes=file.size
     if file.state==.Asset {entry.id,entry.kind=file.id,file.kind}
-    if file.state==.Asset && file.kind==asset.KIND_TEXTURE {
-        if problem:=work.results[at].problem;problem!="" {return .Source_Failed,work_text(work,"%s: %s",file.path,problem)}
-    }
     // A texture only interfaces show stays as it is: they draw it texel for texel.
     if file.state==.Asset && file.kind==asset.KIND_TEXTURE && work.textures==.Blocks && (work.drawn[at] || !work.shown[at]) {
         compressed,problem:=texture_cook(work,source,target,types,jobs.worker_ref_at(work.on,worker))
@@ -638,17 +516,8 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     laid:=!entry.compressed && file.state==.Asset && file.kind==asset.KIND_TEXTURE
     if laid && !texture_lay(work,source,target,types) {return .Write_Failed,work_text(work,"%s",file.path)}
     if !entry.compressed && !laid {
-        // A listed output of a package is its object of the store, in the container format.
-        data:[]u8
-        if object,listed:=asset.registry_listed_object(work.registry,file.path);listed {
-            read_error:asset.Error
-            data,read_error=asset.object_file(work.registry.store,object,context.temp_allocator)
-            if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
-        } else {
-            read_error:serial.File_Error
-            data,read_error=serial.file_read(asset.registry_file_path(work.registry,file.path,context.temp_allocator),context.temp_allocator)
-            if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
-        }
+        data,read_error:=serial.file_read(asset.registry_file_path(work.registry,file.path,context.temp_allocator),context.temp_allocator)
+        if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
         if file.state==.Asset && (file.kind==asset.KIND_SCENE) {
             sync.mutex_lock(&work.resolve)
             resolved,resolve_ok:=scene_cook(&work.resolver,&work.resolver_types,data)
@@ -681,14 +550,9 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     return .None,""
 }
 
-// Opens the asset at path of the registry of the cook, in the temp allocator: a listed output of
-// a package from its object of the store, any other from its file.
+// Opens the asset at path of the registry of the cook, in the temp allocator.
 @(private="file")
 cook_open :: proc(work:^Cook_Work,path:string,file:^asset.Asset) -> asset.Error {
-    if object,listed:=asset.registry_listed_object(work.registry,path);listed {
-        if work.registry.store==nil {return .Not_Found}
-        return asset.asset_open_object(file,work.registry.store,object,context.temp_allocator)
-    }
     return asset.asset_load(file,asset.registry_file_path(work.registry,path,context.temp_allocator),context.temp_allocator)
 }
 
@@ -699,7 +563,7 @@ textures_lookup :: proc(work:^Cook_Work) {
     if work.desc.store==nil || work.textures!=.Blocks {return}
     keys:=make([dynamic]u64,context.temp_allocator)
     rdo:=work.desc.codecs!=.None
-    for at in work.probed {
+    for at in work.texture_files {
         if work.results[at].entry.reused || !(work.drawn[at] || !work.shown[at]) {continue}
         append(&keys,textures.cache_key_blocks(work.files[at].content_hash,rdo))
     }
@@ -877,13 +741,9 @@ texture_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types,wor
     if view.info.format!=.RGBA8 {return false,""}
     // The pass looked up the cache for every texture at once (textures_lookup): no texture asks the
     // source, which is told what is kept, made from the file of the texture.
-    from,listed:=work.made_from[file.blob.header.id]
-    if !listed {
-        disk:=new([1]string,context.temp_allocator)
-        disk[0]=asset.registry_file_path(work.registry,source,context.temp_allocator)
-        from=disk[:]
-    }
-    kept:=cache.Cache{store=work.desc.store,source={kept=work.desc.cache_source.kept,user=work.desc.cache_source.user},from=from}
+    from:=new([1]string,context.temp_allocator)
+    from[0]=asset.registry_file_path(work.registry,source,context.temp_allocator)
+    kept:=cache.Cache{store=work.desc.store,source={kept=work.desc.cache_source.kept,user=work.desc.cache_source.user},from=from[:]}
     // Blocks that nothing compresses keep the least error.
     rdo:=work.desc.codecs!=.None
     key:=textures.cache_key_blocks(file.blob.header.content_hash,rdo)

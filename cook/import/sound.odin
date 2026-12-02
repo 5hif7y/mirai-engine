@@ -52,18 +52,11 @@ sound_build :: proc(bytes:[]u8,coding:=Sound_Coding.Smallest,allocator:=context.
     return desc,.None
 }
 
-// Imports a sound file as <name>.sound, coded as options.sound says unless
-// the settings its package keeps say otherwise. The sound is the root of the
-// import: importing the file again gives the asset its package lists
-// (identity.odin).
+// Imports a sound file as <name>.sound, coded as options.sound says. The
+// sound is the root of the import: importing the file again writes over the
+// file it wrote (identity.odin).
 import_sound :: proc(path:string,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
-    options:=options
-    if !options.ignore_stored {
-        stored,found,settings_error:=settings_load(options,path)
-        if settings_error.code!=.None {return {},settings_error}
-        if found {options.settings=stored}
-    }
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
@@ -101,7 +94,7 @@ import_sound :: proc(path:string,options:Import_Options={},allocator:=context.al
             ok=save_failed(&w,save_error,target)
         } else if ok=writer_put(&w,output,target);ok {
             record(&w,output,name)
-            ok=writer_finish(&w,name,"sound")
+            ok=writer_finish(&w)
         }
     }
     if !ok {

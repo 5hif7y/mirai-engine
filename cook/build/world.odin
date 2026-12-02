@@ -299,7 +299,7 @@ Generated :: struct {
     game_world,editor_world,shipped_world,editor_main,game_main:string,
     errors:[]string,
     machine_settings:[]string, // the names of the @(storage,setting="machine"): the sections the file of the engine gives a shipped game
-    asset_refs:[]Asset_Ref,    // the paths of assets the code of the project writes, which a build checks once its packages are refreshed (asset_refs_check)
+    asset_refs:[]Asset_Ref,    // the paths of assets the code of the project writes, which a build checks (asset_refs_check)
 }
 
 // A string literal of the code of the project that ends in the extension of
@@ -3916,20 +3916,15 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
 
 // Of the paths of assets the code writes, those that name no asset of the
 // folders (project.asset_folders: the project's first, then those of its
-// plugins, each with the outputs of the packages its root pins in the store at
-// store_root, "": the machine's), each said where it is written, with the path
+// plugins), each said where it is written, with the path
 // of the asset of that name when there is one. A project without an assets
 // folder names none. In allocator.
-asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,store_root:string,allocator:=context.allocator) -> []string {
+asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocator:=context.allocator) -> []string {
     if len(refs)==0 || len(folders)==0 || folders[0].prefix!="" {return nil}
     registry:asset.Registry
-    packages,_:=asset.root_packages(folders[0].root,store_root,context.temp_allocator)
-    asset.registry_init(&registry,folders[0].path,"",context.temp_allocator,packages.listed)
+    asset.registry_init(&registry,folders[0].path,"",context.temp_allocator)
     defer asset.registry_destroy(&registry)
-    for folder in folders[1:] {
-        plugin,_:=asset.root_packages(folder.root,store_root,context.temp_allocator)
-        asset.registry_mount(&registry,folder.path,folder.prefix,plugin.listed)
-    }
+    for folder in folders[1:] {asset.registry_mount(&registry,folder.path,folder.prefix)}
     if asset.registry_scan(&registry)!=.None {return nil}
     errors:=make([dynamic]string,allocator)
     for ref in refs {
@@ -3948,7 +3943,7 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,store_r
 // asset_refs_check of every path of an asset the code of the project writes,
 // reading its packages alone: what a build that finds its library current
 // still checks. In allocator.
-asset_paths_check :: proc(p:^project.Project,store_root:="",allocator:=context.allocator,parsed:^Parsed=nil) -> []string {
+asset_paths_check :: proc(p:^project.Project,allocator:=context.allocator,parsed:^Parsed=nil) -> []string {
     context.allocator=context.temp_allocator
     g:Generator
     g.parsed=parsed
@@ -3956,7 +3951,7 @@ asset_paths_check :: proc(p:^project.Project,store_root:="",allocator:=context.a
     for pkg in g.packages {
         if strings.has_prefix(pkg.path,"project:") {package_sources(&g,pkg,false)}
     }
-    return asset_refs_check(project.asset_folders(p),asset_refs_collect(&g,p),store_root,allocator)
+    return asset_refs_check(project.asset_folders(p),asset_refs_collect(&g,p),allocator)
 }
 
 // The fields a literal of a struct whose fields are order names: those it

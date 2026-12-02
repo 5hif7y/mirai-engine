@@ -244,7 +244,7 @@ in `import_library` builds), reading sources in place without copying
 [content browser](panels.md#content-browser)). Unclaimed unknown files return an error.
 
 - `editor.Import_Format_Provider{format}`: adds `importer.Format` (`Format.folder`, optional
-  `prepare(library, root, info, allocator) -> Format.data`, `release`). Uses `asset.root_packages`.
+  `prepare(library, root, info, allocator) -> Format.data`, `release`).
 - `editor.Import_Source_Provider{source}`: `Source_Importer` (`name`, `extensions`,
   `claims(path, head)` with `importer.SNIFF_BYTES` tried before formats, `prepare` -> `state`,
   `run(state, source, options, allocator)` using `options.worker`, `release`). Supports gathering

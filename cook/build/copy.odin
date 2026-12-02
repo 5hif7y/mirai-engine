@@ -59,7 +59,7 @@ build_state_rebase :: proc(source,copy:string) -> bool {
     return true
 }
 
-// What of a project's generated folder a build, a refresh of its assets and
+// What of a project's generated folder a build and
 // its shaders make again: the folders cache_clean removes, beside the
 // libraries of every target but the game. Its Kai workspace (kai), its locks
 // and what an editor keeps for a person (chats, thumbnails, the session) are

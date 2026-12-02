@@ -6,10 +6,10 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P] [--store folder]"
-TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv> [--project P] [--store folder]"
-SCENE_USAGE :: "scene read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P] [--store folder]"
-RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...] [--project P] [--store folder]"
+UI_USAGE :: "ui read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
+TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv> [--project P]"
+SCENE_USAGE :: "scene read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
+RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...] [--project P]"
 
 // mirai ui, mirai scene, mirai texts and mirai records: the documents of the
 // interfaces and the scenes of a project, the texts of its .strings and its
@@ -32,11 +32,10 @@ cmd_texts :: proc(root:string,args:[]string) -> int {return author_run(root,"tex
 cmd_records :: proc(root:string,args:[]string) -> int {return author_run(root,"records",RECORDS_USAGE,args)}
 
 // What the author program takes besides the arguments of the command: the
-// project, the engine it belongs to and the store of its packages ("": the machine's).
-author_command :: proc(program,root,owner,store_root,kind:string,rest:[]string) -> [dynamic]string {
+// project and the engine it belongs to.
+author_command :: proc(program,root,owner,kind:string,rest:[]string) -> [dynamic]string {
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,program,"--project",owner,"--engine",root)
-    if store_root!="" {append(&command,"--store",store_root)}
     append(&command,kind)
     append(&command,..rest)
     return command
@@ -84,8 +83,6 @@ author_engine :: proc(root,kind:string,mode:Build_Mode) -> int {
 @(private="file")
 author_run :: proc(root,kind,usage:string,args:[]string) -> int {
     mode,without_mode:=build_mode_take(args)
-    store_root,stored:=store_root_take(&without_mode,kind)
-    if !stored {return 2}
     folder,rest,named:=author_project_take(without_mode)
     if !named || len(rest)==0 {
         fmt.eprintfln("Usage: mirai %s",usage)
@@ -114,6 +111,6 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         }
     }
     here,_:=os.get_working_directory(context.temp_allocator)
-    command:=author_command(build.engine_paths(root,mode,context.temp_allocator).author_program,root,owner,store_root,kind,rest)
+    command:=author_command(build.engine_paths(root,mode,context.temp_allocator).author_program,root,owner,kind,rest)
     return run(here,command[:])
 }

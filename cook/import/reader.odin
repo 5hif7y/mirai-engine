@@ -34,7 +34,7 @@ Reader :: struct {
     skeletons:[dynamic]Imported_Skeleton,
     animations:[dynamic]asset.Animation_Clip_Desc,
     warnings:[dynamic]string,
-    programs:[dynamic]string, // the Surface programs it wrote to the shaders of the project, their files
+    programs:[dynamic]string, // the programs it generates, each a Slang text that names itself (writer_program), which the import writes to the shaders of the project
     files:[dynamic]string,    // the files a format read besides the source: a change of one imports the source again
     colliders:[dynamic]Source_Collider, // what the format read of the collision the source authors (colliders_resolve)
     degenerate:int,       // faces without area the reader skipped

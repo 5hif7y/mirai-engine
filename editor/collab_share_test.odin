@@ -206,8 +206,9 @@ share_wav :: proc(samples:int) -> []u8 {
     return file
 }
 
-// The host's project: files of its own and a package whose source then leaves
-// the machine, so a guest gets its build from the host alone; and a crate in its scene.
+// The host's project: files of its own and a sound imported from a source
+// that then leaves the machine, so a guest gets it from the host alone; and a
+// crate in its scene.
 @(private="file")
 share_host_project :: proc(t:^testing.T,n:^Share_Net) -> (crate:base.Entity_Id,ok:bool) {
     root:=n.host.root
@@ -216,11 +217,8 @@ share_host_project :: proc(t:^testing.T,n:^Share_Net) -> (crate:base.Entity_Id,o
     share_file(root,"assets/notes.txt","host 1\n")
     source_folder:=base.test_folder(t,"collab-share-sources")
     _=os.write_entire_file(fmt.tprintf("%s/beep.wav",source_folder),share_wav(4800))
-    options:=sources.Library_Options{store=&n.host.s.store,root=root}
-    report,error:=sources.ingest(fmt.tprintf("%s/beep.wav",source_folder),options,allocator=context.temp_allocator)
+    _,error:=sources.project_import(root,fmt.tprintf("%s/beep.wav",source_folder),"sounds",{store=&n.host.s.store},allocator=context.temp_allocator)
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    added:=sources.project_add(root,report.manifest,"assets/sounds",nil,options,context.temp_allocator)
-    if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
     testing.expect(t,os.remove(fmt.tprintf("%s/beep.wav",source_folder))==nil)
     s:=&n.host.s
     w:=edited_world(s)
@@ -240,9 +238,9 @@ share_net_init :: proc(t:^testing.T,n:^Share_Net,host,guest:^Share_End,name:stri
 }
 
 // A guest with an empty folder enters the session with the host's files, its
-// packages listed and built from the host's store, and then its scene.
+// imported assets among them, and then its scene.
 @(test)
-a_guest_with_an_empty_folder_joins_with_the_hosts_files_and_packages_then_its_scene :: proc(t:^testing.T) {
+a_guest_with_an_empty_folder_joins_with_the_hosts_files_then_its_scene :: proc(t:^testing.T) {
     n:=new(Share_Net);defer free(n)
     host,guest:=new(Share_End),new(Share_End)
     defer {free(host);free(guest)}
@@ -254,17 +252,10 @@ a_guest_with_an_empty_folder_joins_with_the_hosts_files_and_packages_then_its_sc
 
     testing.expect_value(t,share_text(guest.root,"assets/notes.txt"),"host 1\n")
     testing.expect_value(t,share_text(guest.root,"game/game.odin"),"package game\n")
-    testing.expect_value(t,share_text(guest.root,asset.PACKAGES_FILE),share_text(host.root,asset.PACKAGES_FILE))
+    sound:=share_text(host.root,"assets/sounds/beep.sound")
+    testing.expect(t,sound!="(none)" && share_text(guest.root,"assets/sounds/beep.sound")==sound,"the imported sound arrives as a file")
     st:=collab_state(&guest.s)
-    testing.expectf(t,len(st.join.report.kept)==0 && len(st.join.report.failed)==0 && len(st.join.report.packages.missing)==0,"%v",st.join.report)
-    testing.expect_value(t,st.join.report.packages.fetched,1)
-    listed,listed_error:=asset.root_packages(guest.root,guest.store_root,context.temp_allocator)
-    testing.expect_value(t,listed_error,asset.Error.None)
-    testing.expectf(t,len(listed.problems)==0 && len(listed.listed)>0,"%v",listed)
-    for l in listed.listed {
-        a:asset.Asset
-        if testing.expectf(t,asset.asset_open_object(&a,&guest.s.store,l.object,context.temp_allocator)==.None,"%s is built on the guest",l.path) {asset.asset_close(&a)}
-    }
+    testing.expectf(t,len(st.join.report.kept)==0 && len(st.join.report.failed)==0,"%v",st.join.report)
     testing.expect(t,api_entity(edited_world(&guest.s),crate)!=core.NONE,"the guest has the host's scene")
     state:=share.join_progress_read(&st.join.progress)
     testing.expect_value(t,state.phase,share.Join_Phase.Done)
@@ -354,7 +345,7 @@ the_command_joins_an_editors_project_without_entering_its_scene :: proc(t:^testi
     defer share_cli_destroy(n)
     if !testing.expect_value(t,wire.host_connect(&cli.host,wire.address_memory(0)),.None) {return}
 
-    Run :: struct {desc:share.Join_Desc,done:bool,fetched:int,error:[512]u8}
+    Run :: struct {desc:share.Join_Desc,done:bool,error:[512]u8}
     digits:[64]u8
     run:=Run{desc={node=&cli.node,offer=share.offer_name(key.secret,&digits),folder=guest.root}}
     th:=thread.create_and_start_with_poly_data(&run,proc(r:^Run) {
@@ -362,8 +353,7 @@ the_command_joins_an_editors_project_without_entering_its_scene :: proc(t:^testi
         arena:mem.Dynamic_Arena
         mem.dynamic_arena_init(&arena,context.allocator,context.allocator)
         defer mem.dynamic_arena_destroy(&arena)
-        report,problem:=share.join(r.desc,mem.dynamic_arena_allocator(&arena))
-        r.fetched=report.packages.fetched
+        _,problem:=share.join(r.desc,mem.dynamic_arena_allocator(&arena))
         base.text_set(r.error[:],problem)
         sync.atomic_store(&r.done,true)
     })
@@ -377,7 +367,6 @@ the_command_joins_an_editors_project_without_entering_its_scene :: proc(t:^testi
     thread.join(th)
     thread.destroy(th)
     testing.expect_value(t,base.text_get(run.error[:]),"")
-    testing.expect_value(t,run.fetched,1)
     testing.expect_value(t,share_text(guest.root,"assets/notes.txt"),"host 1\n")
     peer:=&st.peers[1]
     collab_receive(&host.s,st,1,[]u8{u8(Collab_Message.Ready)},n.now)
@@ -430,7 +419,7 @@ an_editor_refuses_a_files_only_invitation_before_writing :: proc(t:^testing.T) {
     st:=collab_state(&guest.s)
     testing.expect(t,strings.contains(st.reason,"Use mirai join"),st.reason)
     testing.expect(t,!os.exists(fmt.tprintf("%s/project.mirai",guest.root)))
-    testing.expect(t,!os.exists(fmt.tprintf("%s/%s",guest.root,asset.PACKAGES_FILE)))
+    testing.expect(t,!os.exists(fmt.tprintf("%s/assets/notes.txt",guest.root)))
 }
 
 // A file the guest changed and the host changed too stays the guest's, and

@@ -7,23 +7,17 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import "core:thread"
 import "mirai:asset"
-import "mirai:cook/import/sources"
-import "mirai:cook/cache"
 import kai_assets "mirai:cook/kai"
-import "mirai:cook/textures"
 import "mirai:exchange"
 import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
-import "mirai:std/jobs"
 import "mirai:store"
 import wire "mirai:net"
 
-// A join: the snapshot a host offers, its files written into a folder, and
-// the packages of the project refreshed with the peers as the source of the
-// library. The tree is fetched a depth at a time, with the base put in the
+// A join: the snapshot a host offers and its files written into a folder.
+// The tree is fetched a depth at a time, with the base put in the
 // store first, so only the folders that changed are asked. The files that
 // must be written are fetched small first, many at once, the project's
 // manifest and start scene before the rest; each is written chunk by chunk
@@ -49,9 +43,6 @@ Join_Desc :: struct {
     own_offer:string,  // the name this node offers it under to others; "": none
     folder:string,     // where the project goes; "": a new folder by its name under parent
     parent:string,     // "": the current folder
-    library:sources.Library, // asked once the files are written, for the importers of the folder's plugins (editor.import_library_built)
-    worker:jobs.Worker_Ref,
-    gpu:^textures.Gpu_Context,
     output:io.Writer,  // progress and what was kept; nil: nowhere
     pace:f64,          // seconds between two progress lines, default 1
     connect_seconds:f64, // waiting for the host, default 15
@@ -59,7 +50,7 @@ Join_Desc :: struct {
     require_live:bool, // the editor joins a live session
 }
 
-Join_Phase :: enum u8 {Connecting,Snapshot,Files,Packages,Done}
+Join_Phase :: enum u8 {Connecting,Snapshot,Files,Done}
 
 // What a join is doing while it runs. files and bytes: those it fetches;
 // rate: chunk bytes received per second lately; left: seconds the files
@@ -110,7 +101,6 @@ Join_Report :: struct {
     kept:[dynamic]string,   // files left as they are on purpose, each with why
     failed:[dynamic]string, // files not written or removed, each with why and how to fix it: the join is incomplete
     fetched:i64,    // bytes of files received now
-    packages:sources.Library_Report,
 }
 
 // What the files of the snapshot need here.
@@ -222,19 +212,6 @@ join :: proc(d:Join_Desc,allocator:=context.allocator) -> (report:Join_Report,er
     if error=="" {join_remove(&last,&plan,&index,folder,&report)}
     base_save(folder,&snap,&last,&plan)
     index_save(folder,&index)
-    if error!="" {return}
-
-    // The packages, their builds from the peers, once every file is here: a
-    // source some of whose files did not arrive would import other assets.
-    if len(report.failed)>0 {
-        say(&d,"the packages are refreshed once every file is written")
-        return
-    }
-    if os.exists(project.path(folder,asset.PACKAGES_FILE,allocator=context.temp_allocator)) {
-        say(&d,"refreshing the packages of the project")
-        progress_phase(&d,.Packages,&report)
-        report.packages=join_packages(&d,folder,allocator)
-    }
     return
 }
 
@@ -1023,59 +1000,6 @@ folders_prune :: proc(root,path:string) {
         listed,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
         if error!=nil || len(listed)>0 || os.remove(folder)!=nil {return}
     }
-}
-
-// The project's packages refreshed with the peers as the source, on a thread
-// of its own, while this one says how far it is: as an editor refreshes them,
-// a Final or a Fast build taken from the store and then from the peers, and a
-// source imported only when none gives one, in the quality an editor imports.
-@(private)
-join_packages :: proc(d:^Join_Desc,folder:string,allocator:runtime.Allocator) -> sources.Library_Report {
-    n:=d.node
-    Work :: struct {
-        options:sources.Library_Options,
-        folder:string,
-        report:sources.Library_Report,
-        allocator:runtime.Allocator,
-        done:bool,
-    }
-    work:=Work{folder=folder,allocator=allocator}
-    // The session's peers first: they hold what this session offers and answer at once, while the
-    // mesh of the project's org waits for its peers on a miss.
-    shared,close:=kai_assets.peers_open(n.s,folder)
-    defer if close!=nil {close(shared)}
-    chain:=cache.Chain{first=node_source(n),second=shared}
-    work.options={store=n.s,source=cache.chain_source(&chain),fast_textures=true,root=folder,plugins=d.library,worker=d.worker,gpu=d.gpu,progress=d.output}
-    t:=thread.create_and_start_with_data(&work,proc(data:rawptr) {
-        w:=(^Work)(data)
-        w.report=sources.project_refresh(w.folder,w.options,w.allocator)
-        free_all(context.temp_allocator)
-        sync.atomic_store(&w.done,true)
-    })
-    if t==nil {
-        work.report=sources.project_refresh(folder,work.options,allocator)
-        return work.report
-    }
-    started:=node_now(n)
-    from:=node_totals(n).received
-    printed:=started
-    last:=from
-    for !sync.atomic_load(&work.done) {
-        if !node_wait(n,0.05) {break}
-        now:=node_now(n)
-        if now-printed<d.pace {continue}
-        t:=node_totals(n)
-        rate:=f64(t.received-last)/(now-printed)
-        if t.received!=last {say(d,"builds: %s received, %s/s",base.bytes_text(i64(t.received-from)),base.bytes_text(i64(rate)))}
-        last,printed=t.received,now
-        if d.progress!=nil {
-            sync.mutex_guard(&d.progress.lock)
-            d.progress.state.received,d.progress.state.rate=t.received-from,rate
-        }
-    }
-    thread.join(t)
-    thread.destroy(t)
-    return work.report
 }
 
 Offer_Kind :: enum u8 {Project,Live}

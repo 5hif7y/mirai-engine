@@ -43,7 +43,6 @@ Texture_Flag :: enum u8 {
     Srgb,       // color: stored as sRGB in RGBA8, BC1 and BC7, linear in the others; filtered as light
     Normal_Map, // levels are averaged as vectors and renormalized
     Cube,       // its layers are the faces +X, -X, +Y, -Y, +Z and -Z of cubes, sampled with a direction of the world
-    Fast,       // blocks of the fast encode the editor imports with; a cook encodes them again from the source
     Fields,     // each level stores the fields of its blocks as planes, which compress smaller: the writer chooses it
     Vectors,    // a linear vector in red and green per texel (flipbook motion), in BC5: levels are averaged as they are
 }
@@ -157,7 +156,7 @@ texture_tables :: proc(doc:^Document,types:^Types,info:^Texture_Info,mips:[]Text
     byte,_:=document_type(doc,types,u8)
     split:[]u8
     defer delete(split,doc.allocator)
-    if texture_fields_format(desc.format) && .Fast not_in desc.flags {
+    if texture_fields_format(desc.format) {
         candidate:[TEXTURE_MAX_MIPS]Texture_Mip
         size:=0
         #reverse for level,i in desc.mips {

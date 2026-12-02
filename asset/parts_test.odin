@@ -275,23 +275,23 @@ texture_promotions_read_without_the_resident_mip_leaves :: proc(t:^testing.T) {
     partial,partial_ok:=parts_store(t,"asset-mip-range-partial");if !partial_ok {return}
     defer store.close(&partial)
     SIDE :: 1024
-    levels:=[2][]u8{}
-    for &level,i in levels {
-        side:=SIDE>>uint(i)
-        level=make([]u8,texture_level_size(.BC5,side,side),context.temp_allocator)
-        for &value,k in level {value=u8((k%251+i*7)%256)}
-    }
-    for fast in ([2]bool{false,true}) {
+    // Blocks are stored as planes of fields; RGBA8 as it is, read in place.
+    for raw in ([2]bool{false,true}) {
+        format:=Texture_Format.RGBA8 if raw else .BC5
+        levels:=[2][]u8{}
+        for &level,i in levels {
+            side:=SIDE>>uint(i)
+            level=make([]u8,texture_level_size(format,side,side),context.temp_allocator)
+            for &value,k in level {value=u8((k%251+i*7)%256)}
+        }
         doc:Document
-        flags:=Texture_Flags{.Fast} if fast else {}
         if !testing.expect_value(t,texture_document(&doc,&types,
-            {id={4,u64(int(fast)+1)},width=SIDE,height=SIDE,format=.BC5,mips=levels[:],
-                flags=flags}),
+            {id={4,u64(int(raw)+1)},width=SIDE,height=SIDE,format=format,mips=levels[:]}),
             Error.None) {return}
         defer document_destroy(&doc)
         bytes,write_error:=document_bytes(&doc,context.temp_allocator)
         if !testing.expect_value(t,write_error,Error.None) {return}
-        if fast {
+        if raw {
             buffer,allocation:=mem.alloc_bytes_non_zeroed(len(bytes)+1,
                 TEXTURE_BULK_ALIGNMENT,context.temp_allocator)
             if !testing.expect(t,allocation==nil) {return}
@@ -329,7 +329,7 @@ texture_promotions_read_without_the_resident_mip_leaves :: proc(t:^testing.T) {
         defer asset_close(&a)
         view,open_error=texture_open(&a,&types)
         if !testing.expect_value(t,open_error,Error.None) {return}
-        testing.expect_value(t,.Fields in view.info.flags,!fast)
+        testing.expect_value(t,.Fields in view.info.flags,!raw)
         testing.expect_value(t,texture_decode(&a,&types,&view,0),Error.Not_Here)
         if !testing.expect_value(t,texture_decode(&a,&types,&view,0,1),Error.None) {return}
         testing.expect(t,texture_check(view) && mem.compare(texture_mip(view,0),levels[0])==0)

@@ -10,16 +10,16 @@ import "mirai:cook/textures"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
-// Which asset each part of a source is and where it is written. The manifest
-// of the package the source was ingested as (package_previous) says the
-// asset: the one of its kind and name (of its kind for the root of the
-// import), else a new one. Every part is written to a file of the scratch
-// folder of the import and put in the store as an object of its build; a
-// document is also written, or followed, in the folder of the documents
-// (Import_Options.documents): where the registry of the root has its id, else
-// a new file there.
+// Which asset each part of a source is and where it is written. Every part is
+// a file of the folder of the outputs (Import_Options.documents and the folder
+// of the import under it), named after what the source calls it. The file an
+// import of the same source wrote there before for a part of that kind and
+// name (its Import_Info) is that part: importing the source again writes over
+// it and keeps its id and whether it is a part of the prefab; a part without
+// one gets a new file and a random id. Each part is written to the scratch
+// folder of the import first and moved over its file once whole; a failure
+// gives back every file it wrote over and removes those it made.
 
 // What an import writes, before its file and id are known.
 @(private)
@@ -28,93 +28,88 @@ Part :: struct {
     name:string,      // in the source: the mesh, the material, the image
     index:int,        // among those of its kind in the source
     extension:string,
-    only:bool,        // the one of its kind, whatever its name, as the root (the clips of a model, named after it)
+    only:bool,        // the one of its kind of the import, named after it (the prefab and the clips of a model)
     origin:string,    // the file it is made from apart from the source (an image file, path_key); "": the source
-    output:int,       // what the manifest the import writes lists for it (Writer.outputs)
+    output:int,       // what the import lists for it (Writer.outputs)
     given:bool,       // an output this import gave before (Writer.given), written then
-    decided:bool,     // whether it is a part of the root was decided by an import before: part says it
+    decided:bool,     // an import of the source wrote it before: part says whether it is a part of the root
     part:bool,
     id:base.Asset_Id,
     owner:base.Asset_Id,
     path:string,      // where it is written, in the scratch folder of the import
-    target:string,    // of a document: its file in the folder of the documents; "": none
+    target:string,    // its file in the folder of the outputs
 }
 
-// Starts the import of the source at path: the manifest it was ingested as,
-// the scratch folder its parts are written in and, with
-// options.documents, the folder of the documents (folder under it: where
-// those of a first import go, "" in it) and the assets of the root they are
-// found among.
+// What the import gives: an asset of the source.
+@(private)
+Output :: struct {
+    kind:asset.Fourcc,
+    name:string,
+    index:int,
+    id:base.Asset_Id,
+}
+
+// Starts the import of the source at path: the folder of its outputs
+// (options.documents, and folder under it: where the outputs of the import
+// go, "" in it), the scratch folder its parts are written in and the assets
+// of the root the clips it writes find their skeletons among.
 @(private)
 writer_source :: proc(w:^Writer,path,folder:string) -> bool {
     w.path=path
     w.keep=context.temp_allocator
-    w.documents=strings.clone(folder,w.keep)
     w.origin=path_key(path)
     w.source=filepath.base(w.origin)
-    w.inputs.allocator=context.temp_allocator
     w.outputs.allocator=context.temp_allocator
     w.targets.allocator=context.temp_allocator
     w.paths.allocator=context.temp_allocator
     w.origins.allocator=context.temp_allocator
-    w.objects.allocator=context.temp_allocator
-    w.fixed=false
-    s:=w.options.store
-    if s==nil {return writer_fail(w,.Write,"%s: an import puts what it builds in a store: give it one (Import_Options.store)",path)}
-    previous,manifest,found,error:=package_previous(s,w.options.manifest,w.origin,context.temp_allocator)
-    if error.code!=.None {return writer_fail(w,error.code,"%s",error.message)}
-    w.previous=previous
-    w.previous_manifest=manifest
-    w.stored=found
-    w.package_id=previous.id if found else writer_id(w)
-    // The library folder is part of the manifest and, as the ids, decided at the first ingest:
-    // derived again, it would follow the name of whichever project imports the package.
-    if found {w.catalog_path=previous.catalog_path}
-    w.taken=make([]bool,len(previous.assets),context.temp_allocator)
-    if documents:=w.options.documents;documents!="" {
-        w.folder=documents if folder=="" else fmt.tprintf("%s/%s",documents,folder)
-        w.registry=w.options.registry
-        if w.registry==nil && w.options.root!="" {
-            w.registry=new(asset.Registry,context.temp_allocator)
-            asset.registry_init(w.registry,project.folder_path(w.options.root,.Assets,context.temp_allocator),"",context.temp_allocator)
-            asset.registry_scan(w.registry)
-        }
+    w.from.allocator=context.temp_allocator
+    append(&w.from,w.origin)
+    w.options.cache_from=w.from[:]
+    w.backups=document_backups_begin()
+    documents:=w.options.documents
+    if documents=="" {return writer_fail(w,.Write,"%s: an import writes its assets in a folder of the assets of a project: give it one (Import_Options.documents)",path)}
+    w.folder=documents if folder=="" else fmt.tprintf("%s/%s",documents,folder)
+    w.registry=w.options.registry
+    if w.registry==nil && w.options.root!="" {
+        w.registry=new(asset.Registry,context.temp_allocator)
+        asset.registry_init(w.registry,project.folder_path(w.options.root,.Assets,context.temp_allocator),"",context.temp_allocator)
+        asset.registry_scan(w.registry)
     }
-    scratch,scratch_error:=os.make_directory_temp("","mirai-import-*",w.keep)
-    if scratch_error!=nil {return writer_fail(w,.Write,"%s: the folder its parts are written in before the store takes them could not be made: %v",path,scratch_error)}
+    // Beside the outputs, on their volume: a part moves over its file without being copied.
+    under:=""
+    if w.options.root!="" {
+        under=project.path(w.options.root,".mirai/tmp",allocator=context.temp_allocator)
+        if os.make_directory_all(under)!=nil {under=""}
+    }
+    scratch,scratch_error:=os.make_directory_temp(under,"import-*",w.keep)
+    if scratch_error!=nil {return writer_fail(w,.Write,"%s: the folder its parts are written in before they move to the assets could not be made: %v",path,scratch_error)}
     w.scratch=scratch
     return true
 }
 
-// The file a part is written to before the store takes it.
+// The file a part is written to before it moves to its file.
 @(private)
 scratch_path :: proc(w:^Writer,id:base.Asset_Id,extension:string) -> string {
     text:[base.ASSET_ID_TEXT]u8
     return fmt.tprintf("%s/%s%s",w.scratch,base.asset_id_format(id,text[:]),extension)
 }
 
-// Notes a file the import reads besides its source, as the manifest lists it.
-// False for a new one once what the import is made from is fixed
-// (writer_identity).
+// Notes a file the import reads besides its source: what the caches it fills
+// are told they were made from (Import_Options.cache_from).
 @(private)
-writer_input :: proc(w:^Writer,file:string) -> bool {
-    relative,error:=filepath.rel(filepath.dir(w.origin),path_key(file),context.temp_allocator)
-    if error!=.None {return true}
-    slashed,_:=strings.replace_all(relative,"\\","/",context.temp_allocator)
-    if slice.contains(w.inputs[:],slashed) {return true}
-    if w.fixed {return false}
-    append(&w.inputs,strings.clone(slashed,w.keep))
-    return true
+writer_input :: proc(w:^Writer,file:string) {
+    key:=path_key(file)
+    if slice.contains(w.from[:],key) {return}
+    append(&w.from,strings.clone(key,w.keep))
+    w.options.cache_from=w.from[:]
 }
 
-// Gives each part its asset and its files: the asset of the previous manifest
-// of its kind and name (the one of its index first), or of its kind for the
-// only one of its kind, else a new id. What the import gives is listed in
-// w.outputs, the assets of the manifest it writes. A part of the kind, name
-// and origin of one of the first w.given outputs, or of the kind, name and
-// index of a later one, is that one (given): an output is listed once however
-// many times it is asked for. Planning a part of the cache fixes what the import is made
-// from.
+// Gives each part its asset and its files (part_target). What the import
+// gives is listed in w.outputs. A part of the kind, name and origin of one of
+// the first w.given outputs, or of the kind, name and index of a later one,
+// is that one (given): an output is listed once however many times it is
+// asked for.
 @(private)
 parts_plan :: proc(w:^Writer,parts:[]Part) {
     each: for &p in parts {
@@ -125,47 +120,56 @@ parts_plan :: proc(w:^Writer,parts:[]Part) {
                 continue each
             }
         }
-        entry:=-1
-        for a,at in w.previous.assets {
-            if w.taken[at] || a.kind!=p.kind || !p.only && a.name!=p.name {continue}
-            entry=at
-            if p.only || a.index==p.index {break}
-        }
         p.id=writer_id(w)
-        written:u64
-        if entry>=0 {
-            w.taken[entry]=true
-            a:=w.previous.assets[entry]
-            p.id,p.decided=a.id,true
-            p.part=a.part if asset.import_cached(p.kind) else a.owner!={}
-        }
+        p.target=part_target(w,&p)
         p.path=scratch_path(w,p.id,p.extension)
-        p.target=""
-        if asset.import_cached(p.kind) {
-            writer_identity(w)
-        } else if w.folder!="" {
-            if w.registry!=nil {
-                if file,found:=asset.registry_find(w.registry,p.id);found && file.kind==p.kind {p.target=asset.registry_file_path(w.registry,file.path,context.temp_allocator)}
-            }
-            if _,keeping:=w.keeping[p.id];keeping {
-                // A document the import keeps as it is: its object alone is written.
-                p.target=""
-            } else {
-                if p.target=="" {p.target=fresh_path(w,fmt.tprintf("%s%s",asset.safe_path(p.name),p.extension))}
-                if folder:=filepath.dir(p.target);!os.is_dir(folder) {_=os.make_directory_all(folder)}
-            }
-        }
         p.output=len(w.outputs)
-        append(&w.outputs,asset.Package_Asset{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id})
+        append(&w.outputs,Output{kind=p.kind,name=strings.clone(p.name,w.keep),index=p.index,id=p.id})
         append(&w.paths,strings.clone(p.path,w.keep))
         append(&w.targets,strings.clone(p.target,w.keep))
         append(&w.origins,strings.clone(p.origin,w.keep))
-        append(&w.objects,store.Hash{})
     }
 }
 
-// The id, the file and the output of the root of an import: the asset of
-// kind the previous manifest lists, else a new one named name.
+// The file of a part in the folder of the outputs: its name there, then its
+// name with " (2)" and on before the extension, the first that no part of
+// this import took and that no other file holds. A file there that an import
+// of this source wrote for a part of this kind and name is the part, and
+// gives it its id and whether it is a part of the root.
+@(private)
+part_target :: proc(w:^Writer,p:^Part) -> string {
+    file:=fmt.tprintf("%s%s",asset.safe_path(p.name),p.extension)
+    slash:=strings.last_index_byte(file,'/')
+    under,last:=file[:slash+1],file[slash+1:]
+    stem,extension:=filepath.stem(last),filepath.ext(last)
+    for at:=1;;at+=1 {
+        name:=fmt.tprintf("%s%s%s",under,stem,extension) if at==1 else fmt.tprintf("%s%s (%d)%s",under,stem,at,extension)
+        key:=strings.to_lower(name,context.temp_allocator)
+        if w.names[key] {continue}
+        joined,_:=filepath.join({w.folder,name},context.temp_allocator)
+        candidate,_:=strings.replace_all(joined,"\\","/",context.temp_allocator)
+        if os.exists(candidate) {
+            header,info,imported,error:=asset.import_peek(candidate,&w.types)
+            if error!=.None || !imported || header.kind!=p.kind || !text_is(info.source[:],w.source) || !text_is(info.name[:],p.name) {continue}
+            p.id,p.decided,p.part=header.id,true,header.owner!={}
+        }
+        if w.names==nil {w.names=make(map[string]bool,w.keep)}
+        w.names[strings.clone(key,w.keep)]=true
+        if folder:=filepath.dir(candidate);!os.is_dir(folder) {_=os.make_directory_all(folder)}
+        return candidate
+    }
+}
+
+// Whether a text field holds text, as text_set would write it there.
+@(private)
+text_is :: proc(field:[]u8,text:string) -> bool {
+    written:[260]u8
+    asset.text_set(written[:len(field)],text)
+    return slice.equal(field,written[:len(field)])
+}
+
+// The id, the scratch file and the output of the root of an import: the
+// asset of kind an import of the source wrote before as name, else a new one.
 @(private)
 root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base.Asset_Id,path:string,output:int) {
     parts:=[1]Part{{kind=kind,name=name,extension=extension,only=true}}
@@ -173,191 +177,70 @@ root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base
     return parts[0].id,parts[0].path,parts[0].output
 }
 
-// Takes the file of an output written at file as an object of the build, with the
-// owner and the dependencies its header gives, and its document written or
-// followed at its target (document_follow). False, with the writer failed,
-// when the store does not take it or the target cannot be written.
+// Moves the output written at file to its file: a document (a material, a
+// skeleton, clips, a prefab) follows the file it replaces (document_follow),
+// keeping what was changed in it after the last import; any other asset
+// takes its place. False, with the writer failed, when it cannot be written.
 @(private)
 writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
-    s:=w.options.store
-    object,error:=asset.object_put_file(s,file)
-    if error!=.None {return writer_fail(w,.Write,"%s could not be put in the store at %s: %v",file,s.root,error)}
-    return writer_take(w,output,object)
-}
-
-// What the project's pin records its file of the document id held when the
-// import or the refresh last wrote it (asset.Package_Written); 0: nothing.
-written_of :: proc(written:[]asset.Package_Written,id:base.Asset_Id) -> u64 {
-    for entry in written {
-        if entry.id==id {return entry.hash}
-    }
-    return 0
-}
-
-// The documents of the package p that the import or the refresh writes over
-// and that changed since it last wrote them: the file of each in registry
-// (the assets of the project) holds other content than written records. A
-// change of owner alone (asset.detach) is no change. Their ids, in allocator.
-documents_changed :: proc(p:^asset.Package,written:[]asset.Package_Written,registry:^asset.Registry,allocator:=context.allocator) -> []base.Asset_Id {
-    changed:=make([dynamic]base.Asset_Id,allocator)
-    if registry==nil {return changed[:]}
-    for &a in p.assets {
-        recorded:=written_of(written,a.id)
-        if recorded==0 || asset.import_cached(a.kind) {continue}
-        if file,found:=asset.registry_find(registry,a.id);found && file.kind==a.kind && written_hash(asset.registry_file_path(registry,file.path,context.temp_allocator))!=recorded {append(&changed,a.id)}
-    }
-    return changed[:]
-}
-
-// Applies Import_Options.changed to the documents of the import that changed
-// since it last wrote them: Refuse fails naming them, Keep leaves each as it
-// is (Writer.keeping), writing its object alone, and warns of it.
-@(private)
-writer_changed :: proc(w:^Writer) -> bool {
-    if w.folder=="" || w.options.changed==.Discard {return true}
-    changed:=documents_changed(&w.previous,w.options.written,w.registry,context.temp_allocator)
-    if len(changed)==0 {return true}
-    names:=project.FOLDER_NAMES
-    paths:=make([]string,len(changed),context.temp_allocator)
-    for id,at in changed {
-        file,_:=asset.registry_find(w.registry,id)
-        paths[at]=fmt.tprintf("%s/%s",names[.Assets],file.path)
-    }
-    switch w.options.changed {
-    case .Refuse:
-        one:=len(changed)==1
-        return writer_fail(w,.Changed,"%s changed since %s was last imported, and importing it again writes over %s: import with discard_changes to write over %s, or leave it as it is to keep %s",
-            strings.join(paths,", ",context.temp_allocator),w.source,one?"it":"them",one?"that change":"those changes",one?"it":"them")
-    case .Keep:
-        w.keeping=make(map[base.Asset_Id]u64,context.temp_allocator)
-        for id,at in changed {
-            w.keeping[id]=written_of(w.options.written,id)
-            append(&w.report.documents.changed,strings.clone(paths[at],w.allocator))
-            writer_warn(w,"%s changed since its import last wrote it and was left as it is: import %s with discard_changes to write over it",paths[at],w.source)
+    o:=w.outputs[output]
+    target:=w.targets[output]
+    if backup_error:=document_backup(&w.backups,target,move=!followed(o.kind));backup_error!=.None {return writer_fail(w,.Write,"%s could not be kept before writing over it: %v",target,backup_error)}
+    if !followed(o.kind) {
+        if os.rename(file,target)!=nil {
+            data,read_error:=serial.file_read(file,context.temp_allocator)
+            if read_error!=.None || serial.file_write_atomic(target,data)!=.None {return writer_fail(w,.Write,"%s could not be written",target)}
         }
-    case .Discard:
+        return true
     }
-    return true
-}
-
-// What the file of a document holds: the content_hash of its canonical form
-// (asset.document_written_as with Codecs.None), so a file written again with
-// other compression holds the same; 0 when it is not an asset.
-written_hash :: proc(file:string) -> u64 {
-    data,read_error:=serial.file_read(file,context.temp_allocator)
-    if read_error!=.None {return 0}
-    return asset.written_hash(data)
-}
-
-// Records in the report what the project's file of the document id holds as
-// the import leaves it (Import_Report.written): hash, else, for one it keeps
-// as it is, what the pin recorded. A material records nothing: it is followed
-// field by field.
-@(private)
-writer_written :: proc(w:^Writer,id:base.Asset_Id,kind:asset.Fourcc,hash:u64) {
-    if kind==asset.KIND_MATERIAL || asset.import_cached(kind) {return}
-    hash:=hash
-    if recorded,keeping:=w.keeping[id];keeping {hash=recorded}
-    if hash!=0 {append(&w.report.written,asset.Package_Written{id,hash})}
-}
-
-// Takes the object hash as the output of the build, from the store: its owner and
-// dependencies, and its document at its target.
-@(private)
-writer_take :: proc(w:^Writer,output:int,hash:store.Hash) -> bool {
-    s:=w.options.store
-    dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    header,peek_error:=asset.object_header(s,hash,&dependencies)
-    digits:[64]u8
-    if peek_error!=.None {return writer_fail(w,.Write,"the object %s of the store at %s, taken for %s, does not read: %v",store.hex(hash,&digits),s.root,w.outputs[output].name,peek_error)}
-    o:=&w.outputs[output]
-    w.objects[output]=hash
-    baseline:[]u8
-    if w.targets[output]!="" || o.kind==asset.KIND_SKELETON {
-        read_error:asset.Error
-        baseline,read_error=asset.object_file(s,hash,w.keep)
-        if read_error!=.None {return writer_fail(w,.Write,"the object %s of the store at %s, taken for %s, does not read: %v",store.hex(hash,&digits),s.root,o.name,read_error)}
-    }
-    o.owner=header.owner
-    o.part=asset.import_cached(o.kind) && header.owner!={}
-    o.dependencies=make([dynamic]base.Asset_Id,w.keep)
-    for d in dependencies {
-        if d!={} && d!=o.id && !slice.contains(o.dependencies[:],d) {append(&o.dependencies,d)}
-    }
-    if target:=w.targets[output];target!="" {
-        existed:=os.exists(target)
-        warning,follow_error:=document_follow(&w.types,o.kind,baseline,target,w.followed[:],w.registry,decided=w.report.settings.parts!=.Auto)
-        if follow_error!=.None {return save_failed(w,follow_error,target)}
-        if warning!="" {writer_warn(w,"%s",warning)}
-        if !existed {append(&w.created,strings.clone(target,w.keep))}
-        w.report.documents.written+=1
-        writer_written(w,o.id,o.kind,written_hash(target))
-    } else if _,keeping:=w.keeping[o.id];keeping {
-        writer_written(w,o.id,o.kind,0)
-    }
+    baseline,read_error:=serial.file_read(file,w.keep)
+    if read_error!=.None {return writer_fail(w,.Write,"%s could not be read: %v",file,read_error)}
+    warning,follow_error:=document_follow(&w.types,o.kind,baseline,target,w.followed[:],w.registry,decided=w.report.settings.parts!=.Auto)
+    if follow_error!=.None {return save_failed(w,follow_error,target)}
+    if warning!="" {writer_warn(w,"%s",warning)}
     if o.kind==asset.KIND_SKELETON {append(&w.followed,Followed_Skeleton{o.id,baseline})}
     return true
 }
 
-// Ends the outputs of an import that wrote its assets: what the previous
-// manifest listed and the source no longer gives leaves the package (a
-// document stays, a plain asset from then on), and the manifest and the build
-// are put in the store and named (writer_publish).
-@(private)
-writer_finish :: proc(w:^Writer,name,importer:string) -> bool {
-    for a,at in w.previous.assets {
-        if w.taken[at] {continue}
-        if asset.import_cached(a.kind) {
-            writer_warn(w,"%s %s is no longer in the source: its asset is gone, and what named it names nothing",kind_name(a.kind),a.name)
-        } else if w.registry!=nil {
-            if file,found:=asset.registry_find(w.registry,a.id);found {
-                w.report.documents.gone+=1
-                writer_warn(w,"%s is no longer in the source: it was left as it is",file.path)
-            }
-        }
-    }
-    return writer_publish(w,name,importer)
+// Whether a kind is a document the import follows (document_follow): what
+// people and agents edit after it (materials, skeletons, clips, prefabs,
+// texts, prompts). Meshes, textures, sounds and fonts are made again whole.
+followed :: proc "contextless" (kind:asset.Fourcc) -> bool {
+    return kind!=asset.KIND_MESH && kind!=asset.KIND_TEXTURE && kind!=asset.KIND_SOUND && kind!=asset.KIND_FONT
 }
 
-// Removes the documents the import created and the scratch folder; the objects it
-// put stay, named by nothing.
+// Keeps what the import wrote: the files it wrote over are let go.
+@(private)
+writer_finish :: proc(w:^Writer) -> bool {
+    path,backup:=document_backups_finish(&w.backups,true)
+    if path!="" {return writer_fail(w,.Write,"%s was written, and what it held before is still at %s",path,backup)}
+    return true
+}
+
+// Gives back every file the import wrote over and removes those it made.
 @(private)
 writer_rollback :: proc(w:^Writer) {
-    for path in w.created {os.remove(path)}
+    if path,backup:=document_backups_finish(&w.backups,false);path!="" {
+        writer_warn(w,"%s could not be given back what it held before the import: it is at %s",path,backup)
+    }
 }
 
 // Lets the writer go: its types and its scratch folder.
 @(private)
 writer_close :: proc(w:^Writer) {
+    for name in w.programs {delete(name,w.allocator)}
+    for name,path in w.helpers {delete(name,w.allocator);delete(path,w.allocator)}
+    delete(w.programs)
+    delete(w.helpers)
     textures.gpu_context_destroy(&w.gpu)
     if w.scratch!="" {_=os.remove_all(w.scratch)}
     asset.types_destroy(&w.types)
 }
 
-// The first of file (a path under the folder of the documents) there, then
-// file with " (2)" and on before its extension, that no part of this write
-// took and no file has.
-@(private)
-fresh_path :: proc(w:^Writer,file:string) -> string {
-    slash:=strings.last_index_byte(file,'/')
-    under,last:=file[:slash+1],file[slash+1:]
-    stem,extension:=filepath.stem(last),filepath.ext(last)
-    for at:=1;;at+=1 {
-        name:=fmt.tprintf("%s%s%s",under,stem,extension) if at==1 else fmt.tprintf("%s%s (%d)%s",under,stem,at,extension)
-        key:=strings.to_lower(name,context.temp_allocator)
-        joined,_:=filepath.join({w.folder,name},context.temp_allocator)
-        candidate,_:=strings.replace_all(joined,"\\","/",context.temp_allocator)
-        if w.names[key] || os.exists(candidate) {continue}
-        w.names[strings.clone(key,w.keep)]=true
-        return candidate
-    }
-}
-
 @(private)
 writer_id :: proc(w:^Writer) -> base.Asset_Id {return base.asset_id_random(&w.rng)}
 
-// An absolute path with forward slashes: how files are compared, and the
-// origin of a package (asset.Package_Origin.path).
+// An absolute path with forward slashes: how files are compared.
 path_key :: proc(path:string) -> string {
     absolute,error:=filepath.abs(path,context.temp_allocator)
     if error!=nil {absolute=path}
@@ -378,26 +261,6 @@ source_root :: proc(path:string,allocator:=context.allocator) -> (root:string,ok
         if filepath.base(parent)==names[.Assets] {return strings.clone(filepath.dir(parent),allocator),true}
         folder=parent
     }
-}
-
-// Where a manifest says its source is (asset.Package_Origin.path), for the
-// source at origin (path_key): relative to the root whose assets hold it
-// (source_root), so every copy of that root names it alike; else origin. In
-// the temp allocator.
-origin_of :: proc(origin:string) -> string {
-    root,inside:=source_root(origin,context.temp_allocator)
-    under:=fmt.tprintf("%s/",path_key(root))
-    if !inside || !strings.has_prefix(origin,under) {return origin}
-    return origin[len(under):]
-}
-
-// The source the origin of a manifest names, as path_key gives it: a relative
-// one under root, the project or plugin that pins its package. "" for a
-// relative one without a root. In the temp allocator.
-origin_path :: proc(origin,root:string) -> string {
-    if origin=="" || filepath.is_abs(origin) || strings.has_prefix(origin,"/") {return origin}
-    if root=="" {return ""}
-    return path_key(fmt.tprintf("%s/%s",root,origin))
 }
 
 @(private)

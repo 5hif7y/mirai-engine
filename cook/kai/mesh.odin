@@ -10,15 +10,14 @@ import "mirai:store"
 import vcs "mirai:kai"
 
 // What a project's imports and cooks share with its org's machines. A miss of
-// cook/cache or of the library asks the connected members of the project's
-// org, through an agent of this process, for a signed DDC_Record a writer
-// published (ddc_accept keeps only writers' records), and takes its output
-// whole; what an import or a cook keeps is published as this device's record,
-// listing the object of the ref and, for a build, every object the build
-// lists, and told to the org's nodes, which keep it. The key of a result is
-// the hash of its cache ref. A build found here that the org has no record of
-// (kept before the project was the org's) is published the same way, so the
-// builds a project came with reach the machines that pull it.
+// cook/cache asks the connected members of the project's org, through an
+// agent of this process, for a signed DDC_Record a writer published
+// (ddc_accept keeps only writers' records), and takes its output whole; what
+// an import or a cook keeps is published as this device's record, listing the
+// object of the ref, and told to the org's nodes, which keep it. The key of a
+// result is the hash of its cache ref. A result found here that the org has
+// no record of (kept before the project was the org's) is published the same
+// way.
 
 LABEL_DDC_CACHE :: "kai-1/ddc-cache"
 PEERS_WAIT :: 5*time.Second // at most, a cook waits this long for the org's nodes to connect (vcs.agent_org_wait)
@@ -106,7 +105,7 @@ peers_close :: proc(source:cache.Source) -> (taken,published:int) {
 // Gives each ref of names from a record of the org, taking its output whole.
 // A record whose output into holds whole under the ref already is passed
 // over: the caller asks for what it lacks, so that result is not one it
-// takes (a build another ingest made under the same key). With no record
+// takes. With no record
 // here that gives it, the connected machines are asked once: Failed when
 // they could not answer (vcs.Ddc_Answer), Missing when none has it.
 @(private)
@@ -187,21 +186,12 @@ mesh_share :: proc(user:rawptr,namespace,name:string,object:store.Hash,here:bool
     sync.mutex_unlock(&c.lock)
 }
 
-// Publishes the result of the cache ref (namespace, name) as this device's
-// record in org's derived data: object and, for a build (asset.REF_IMPORTS,
-// asset.REF_IMPORTS_FAST or asset.REF_BUILDS), every object the build lists,
-// which must come with it. Nothing when a record of the key names that same
-// output, or with here, any output this store holds whole. published: the
-// key and the address of its set then.
+// Publishes the result of the cache ref (namespace, name), object, as this
+// device's record in org's derived data. Nothing when a record of the key
+// names that same output, or with here, any output this store holds whole.
+// published: the key and the address of its set then.
 ddc_share :: proc(t:^vcs.Team,org:vcs.Org_Id,s:^store.Store,namespace,name:string,object:store.Hash,here:bool) -> (key,address:store.Hash,published:bool) {
-    objects:=make([dynamic]store.Hash,context.temp_allocator)
-    append(&objects,object)
-    if namespace==asset.REF_IMPORTS || namespace==asset.REF_IMPORTS_FAST || namespace==asset.REF_BUILDS {
-        b,e:=asset.build_get(s,object,context.temp_allocator)
-        if e!=.None {return}
-        listed:=asset.Build_Objects{build=&b,with_thumbnails=true}
-        for address in asset.build_object_next(&listed) {append(&objects,address)}
-    }
+    objects:=[1]store.Hash{object}
     key=ddc_key(namespace,name)
     records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
     vcs.ddc_lookup(s,org,key,&records)

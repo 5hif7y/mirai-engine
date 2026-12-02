@@ -40,23 +40,13 @@ write_model :: proc(t:^testing.T,model:^importer.Imported_Model,name:string) -> 
 }
 
 // Writes model again as the import of the project at root, into the store of
-// that project, with the documents beside its source; each output of the cache
-// gets the file of its object as its path.
+// that project, with its files beside its source.
 write_again :: proc(t:^testing.T,model:^importer.Imported_Model,root:string) -> (report:importer.Import_Report,error:importer.Error) {
     opened,store_error:=store.open(fmt.tprintf("%s/store",root),context.temp_allocator)
     if !testing.expect_value(t,store_error,store.Error.None) {return {},{code=.Write}}
     s:=new(store.Store,context.temp_allocator)
     s^=opened
-    report,error=importer.import_write(model,{root=root,store=s,documents=filepath.dir(importer.path_key(model.source))})
-    for &written in report.assets {
-        if written.path!="" || written.object=={} {continue}
-        digits:[64]u8
-        path:=fmt.tprintf("%s-objects/%s",s.root,store.hex(written.object,&digits))
-        os.make_directory_all(filepath.dir(path))
-        if !os.exists(path) {asset.object_file_write(s,written.object,path)}
-        written.path=strings.clone(path)
-    }
-    return
+    return importer.import_write(model,{root=root,store=s,documents=filepath.dir(importer.path_key(model.source))})
 }
 
 import_ok :: proc(t:^testing.T,path:string,options:importer.Import_Options={}) -> (model:importer.Imported_Model,ok:bool) {

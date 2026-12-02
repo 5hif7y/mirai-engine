@@ -444,30 +444,9 @@ layout_write :: proc(path,layout_fingerprint:string,layout:Layout) {
 }
 
 @(private)
-Program_Content :: struct {
-    path,text:string,
-    includes:[]string, // of inline text, in the same order as its draw stage
-}
-
-@(private)
-program_content_write :: proc(b:^strings.Builder,content:Program_Content) {
-    if content.text=="" {
-        fmt.sbprintf(b,"#include \"%s\"\n",content.path)
-    } else {
-        strings.write_string(b,content.text)
-        strings.write_byte(b,'\n')
-    }
-}
-
-@(private)
 reflection_include_dirs :: proc(
     command:^[dynamic]string,root,copied,source_folder:string,plugins:[]string,
-    content:Program_Content,
 ) {
-    if content.includes!=nil {
-        for folder in content.includes {append(command,"-I",folder)}
-        return
-    }
     for folder in ENGINE_INCLUDES {
         append(command,"-I",path_join(root,folder,allocator=context.temp_allocator))
     }
@@ -489,7 +468,7 @@ reflection_include_dirs :: proc(
 // folder that holds the constants they share with the CPU.
 @(private)
 layout_reflect :: proc(
-    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,content:Program_Content,
+    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     allocator:=context.allocator,attributes:=false,vfx:=false,prelude:="",said:^[]Diagnostic=nil,
     plugins:[]string=nil,memory:=Memory{},
 ) -> (layouts:[2]Layout,error:string,compile_error:bool) {
@@ -501,14 +480,14 @@ layout_reflect :: proc(
     text:=strings.builder_make(context.temp_allocator)
     strings.write_string(&text,"#define MIRAI_VFX_REFLECTION 1\n#include \"mirai_vfx.slang\"\n" if vfx else "#define MIRAI_MATERIAL_REFLECTION 1\n#include \"mirai_material.slang\"\n")
     strings.write_string(&text,prelude)
-    program_content_write(&text,content)
+    fmt.sbprintf(&text,"#include \"%s\"\n",included)
     for i in 0..<count {fmt.sbprintf(&text,"[[vk::binding(%d,0)]] ConstantBuffer<%s::%s> mirai_reflect_%d;\n",i,name,types[i],i)}
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<uint> mirai_result;\n",count)
     strings.write_string(&text,"[shader(\"compute\")][numthreads(1,1,1)] void reflect_main(uint3 id:SV_DispatchThreadID) {mirai_result[id.x]=id.x;}\n")
     if !write_file(wrapper,text.buf[:]) {return {},strings.clone("could not write the reflection program",allocator),false}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
-    reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
+    reflection_include_dirs(&command,root,copied,source_folder,plugins)
     append(&command,
         "-entry","reflect_main","-target","spirv","-profile","spirv_1_5",
         "-reflection-json",reflected,"-o",path_join(temporary,fmt.tprintf("%s.spv",name),allocator=context.temp_allocator),SLANG_DIAGNOSTICS_FLAG,
@@ -715,13 +694,13 @@ vfx_prelude :: proc(name:string,resources:[]abi.Program_Resource) -> string {
 // program source is inline or an include. A message for Attributes a particle does not hold.
 @(private)
 vfx_program_include :: proc(
-    name,prelude:string,content:Program_Content,parameters,attributes:Layout,
+    name,prelude:string,included:string,parameters,attributes:Layout,
     stages:[]abi.Program_Stage,said:Program_Directives,
 ) -> (text,problem:string) {
     own:=strings.builder_make(context.temp_allocator)
     strings.write_string(&own,VFX_HEADER)
     strings.write_string(&own,prelude)
-    program_content_write(&own,content)
+    fmt.sbprintf(&own,"#include \"%s\"\n",included)
     program_loader(&own,name,parameters)
     if failure:=vfx_attributes(&own,name,attributes);failure!="" {return "",failure}
     fmt.sbprintf(&own,"#ifdef PARTICLES_WRITABLE\nbool mirai_vfx_initialize(uint id,float4 packed[16],uint attributes,Mirai_Vfx_Context ctx,inout Mirai_Vfx_Particle value) {{%s::Attributes a=(%s::Attributes)0;%s::initialize(ctx,mirai_load_%s(packed),value,a);mirai_attributes_store_%s(attributes,a);return true;}}\n",name,name,name,name,name)
@@ -759,10 +738,10 @@ vfx_program_include :: proc(
 // The source and the loader of a Surface program.
 @(private)
 surface_program_source :: proc(
-    b:^strings.Builder,name,namespace:string,content:Program_Content,parameters:Layout,
+    b:^strings.Builder,name,namespace:string,included:string,parameters:Layout,
 ) {
     fmt.sbprintf(b,"#ifndef MIRAI_PROGRAM_%s\n#define MIRAI_PROGRAM_%s\n",name,name)
-    program_content_write(b,content)
+    fmt.sbprintf(b,"#include \"%s\"\n",included)
     program_loader(b,namespace,parameters)
     strings.write_string(b,"#endif\n")
 }
@@ -775,13 +754,13 @@ surface_program_source :: proc(
 // derivatives across the pixels of a quad (surface_probe).
 @(private)
 surface_program_include :: proc(
-    name,namespace:string,content:Program_Content,parameters:Layout,vertex:=false,derivatives:=true,
+    name,namespace:string,included:string,parameters:Layout,vertex:=false,derivatives:=true,
 ) -> string {
     own:=strings.builder_make(context.temp_allocator)
     strings.write_string(&own,"// Generated by mirai shaders. DO NOT EDIT. The stages a source marks `//! per surface program`\n// are compiled once for each Surface program, with the include of that program alone.\n")
     strings.write_string(&own,"#ifndef MIRAI_SURFACE_PROGRAMS\n#define MIRAI_SURFACE_PROGRAMS\n#include \"mirai_material.slang\"\n")
     fmt.sbprintf(&own,"static const bool mirai_program_derivatives = %v;\n",derivatives)
-    surface_program_source(&own,name,namespace,content,parameters)
+    surface_program_source(&own,name,namespace,included,parameters)
     fmt.sbprintf(&own,"bool mirai_evaluate_program(uint id,float4 packed[16],"+
         "Mirai_Surface_Context ctx,inout Mirai_Surface value) "+
         "{{value=%s::evaluate(ctx,mirai_load_%s(packed));return true;}}\n",namespace,namespace)
@@ -800,11 +779,11 @@ surface_program_include :: proc(
 // which the stages marked `//! per sky program` are compiled for it: they
 // draw the image of the sky it gives (render/sky_program.odin).
 @(private)
-sky_program_include :: proc(name,namespace:string,content:Program_Content,parameters:Layout) -> string {
+sky_program_include :: proc(name,namespace:string,included:string,parameters:Layout) -> string {
     own:=strings.builder_make(context.temp_allocator)
     strings.write_string(&own,"// Generated by mirai shaders. DO NOT EDIT. The stages a source marks `//! per sky program`\n// are compiled once for each Sky program, with the include of that program alone.\n")
     strings.write_string(&own,"#ifndef MIRAI_SKY_PROGRAMS\n#define MIRAI_SKY_PROGRAMS\n#include \"mirai_material.slang\"\n")
-    surface_program_source(&own,name,namespace,content,parameters)
+    surface_program_source(&own,name,namespace,included,parameters)
     fmt.sbprintf(&own,"float3 mirai_sky_program(float4 packed[16],Mirai_Sky_Context ctx) {{return %s::evaluate(ctx,mirai_load_%s(packed));}}\n#endif\n",namespace,namespace)
     return strings.to_string(own)
 }
@@ -828,7 +807,7 @@ PROBE_BINDING :: 100 // past those of what a program includes
 // shows it. ok: the compiler ran; the reflection says why when it did not.
 @(private)
 alpha_probe :: proc(
-    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,content:Program_Content,
+    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     plugins:[]string=nil,memory:=Memory{},
 ) -> (coverage:bool,ok:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.alpha.slang",name),allocator=context.temp_allocator)
@@ -856,14 +835,14 @@ alpha_probe :: proc(
     strings.write_string(&text,"float mirai_scene_depth(Mirai_PostProcess_Context ctx,float2 uv) {return mirai_probe_value(7u,2u,uv).x;}\n")
     strings.write_string(&text,"float3 mirai_scene_normal(Mirai_PostProcess_Context ctx,float2 uv) {return mirai_probe_value(7u,3u,uv).xyz;}\n")
     strings.write_string(&text,"Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx,float2 uv) {return (Mirai_Outline)0;}\n")
-    program_content_write(&text,content)
+    fmt.sbprintf(&text,"#include \"%s\"\n",included)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] ConstantBuffer<%s::Parameters> mirai_probe_parameters;\n",PROBE_BINDING+3,name)
     // A fragment stage, where a program may take derivatives of its own.
     fmt.sbprintf(&text,"[shader(\"fragment\")] float4 probe_main() : SV_Target {{mirai_probe_alpha[0]=%s::evaluate(mirai_probe_contexts[0],mirai_probe_parameters).alpha;return float4(0.0);}}\n",name)
     if !write_file(wrapper,text.buf[:]) {return}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
-    reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
+    reflection_include_dirs(&command,root,copied,source_folder,plugins)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
@@ -896,7 +875,7 @@ PROBE_READ_NAMES :: [abi.Program_Read]string{.Time="time",.View="view",.Place="p
 // program does. ok: the compiler ran.
 @(private)
 surface_probe :: proc(
-    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,content:Program_Content,
+    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     vertex:bool,plugins:[]string=nil,memory:=Memory{},
 ) -> (derivatives:bool,reads,vertex_reads:abi.Program_Reads,ok:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.probe.slang",name),allocator=context.temp_allocator)
@@ -943,7 +922,7 @@ surface_probe :: proc(
     strings.write_string(&text,"float mirai_scene_depth(Mirai_PostProcess_Context ctx,float2 uv) {return ctx.depth;}\n")
     strings.write_string(&text,"float3 mirai_scene_normal(Mirai_PostProcess_Context ctx,float2 uv) {return ctx.normal;}\n")
     strings.write_string(&text,"Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx,float2 uv) {return (Mirai_Outline)0;}\n")
-    program_content_write(&text,content)
+    fmt.sbprintf(&text,"#include \"%s\"\n",included)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] ConstantBuffer<%s::Parameters> mirai_probe_parameters;\n",PROBE_BINDING+4,name)
     fmt.sbprintf(&text,"[shader(\"fragment\")] float4 probe_main() : SV_Target {{mirai_probe_surfaces[0]=%s::evaluate(mirai_probe_surface_context(),mirai_probe_parameters);",name)
     if vertex {fmt.sbprintf(&text,"mirai_probe_vertices[0]=%s::vertex(mirai_probe_vertex_context(),mirai_probe_parameters);",name)}
@@ -951,7 +930,7 @@ surface_probe :: proc(
     if !write_file(wrapper,text.buf[:]) {return}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
-    reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
+    reflection_include_dirs(&command,root,copied,source_folder,plugins)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
@@ -968,7 +947,7 @@ surface_probe :: proc(
 // ok: the compiler ran.
 @(private)
 sky_probe :: proc(
-    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,content:Program_Content,
+    runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     plugins:[]string=nil,memory:=Memory{},
 ) -> (sun,ok:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.sky.slang",name),allocator=context.temp_allocator)
@@ -978,14 +957,14 @@ sky_probe :: proc(
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<float4> mirai_probe_colors;\n",PROBE_BINDING)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] StructuredBuffer<float4> mirai_probe_inputs;\n",PROBE_BINDING+1)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] StructuredBuffer<float4> mirai_probe_sun;\n",PROBE_READS)
-    program_content_write(&text,content)
+    fmt.sbprintf(&text,"#include \"%s\"\n",included)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] ConstantBuffer<%s::Parameters> mirai_probe_parameters;\n",PROBE_BINDING+2,name)
     strings.write_string(&text,"[shader(\"fragment\")] float4 probe_main() : SV_Target {Mirai_Sky_Context c;c.direction=mirai_probe_inputs[0].xyz;c.texel=mirai_probe_inputs[0].w;c.sun_direction=mirai_probe_sun[0].xyz;c.sun=mirai_probe_sun[0].w;\n")
     fmt.sbprintf(&text,"mirai_probe_colors[0]=float4(%s::evaluate(c,mirai_probe_parameters),0.0);return float4(0.0);}}\n",name)
     if !write_file(wrapper,text.buf[:]) {return}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
-    reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
+    reflection_include_dirs(&command,root,copied,source_folder,plugins)
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
@@ -1153,7 +1132,6 @@ dispatchers_write :: proc(d:^Dispatchers,include:string) -> (failed:string) {
 @(private)
 Program_Entry :: struct {
     path,text,domain,name:string,
-    generated:       bool,
     vfx:             bool,
     said:            Program_Directives,
     metadata:        map[string]json.Object,
@@ -1182,7 +1160,7 @@ Program_Reflection :: struct {
     entries:[]Program_Entry,
     runner:^Runner,
     slangc,root,copied,temporary:string,
-    plugins,active:[]string,
+    plugins:[]string,
     memory:Memory, // of each of its compilations
 }
 
@@ -1204,12 +1182,10 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
             temporary:=path_join(r.temporary,fmt.tprintf("%d",at),allocator=context.temp_allocator)
             os.make_directory_all(temporary)
             copied_source:=path_join(r.copied,e.relative,allocator=context.temp_allocator)
-            content:=Program_Content{path=copied_source}
-            if e.generated {content={text=e.text,includes=r.active}}
             if !e.probed && e.error=="" && e.domain=="sky" {
                 // Without its probe a Sky program counts as reading the sun.
                 sun,ran:=sky_probe(r.runner,r.slangc,r.root,r.copied,e.folder,e.said.name,temporary,
-                    content,r.plugins,r.memory)
+                    copied_source,r.plugins,r.memory)
                 e.sun=!ran || sun
                 if ran {
                     e.probed=true
@@ -1217,9 +1193,9 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
                 }
             } else if !e.probed && e.error=="" {
                 coverage,ran:=alpha_probe(r.runner,r.slangc,r.root,r.copied,e.folder,
-                    e.said.name,temporary,content,r.plugins,r.memory)
+                    e.said.name,temporary,copied_source,r.plugins,r.memory)
                 derivatives,reads,vertex_reads,derived:=surface_probe(r.runner,r.slangc,r.root,
-                    r.copied,e.folder,e.said.name,temporary,content,e.said.vertex!=nil,
+                    r.copied,e.folder,e.said.name,temporary,copied_source,e.said.vertex!=nil,
                     r.plugins,r.memory)
                 if ran {e.coverage=coverage}
                 // Without its probe a program counts as taking derivatives and reading everything.
@@ -1233,7 +1209,7 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
             }
             if e.cached {continue}
             layouts,problem,compile_error:=layout_reflect(r.runner,r.slangc,r.root,r.copied,
-                e.folder,e.said.name,temporary,content,allocator,attributes=e.vfx,vfx=e.vfx,
+                e.folder,e.said.name,temporary,copied_source,allocator,attributes=e.vfx,vfx=e.vfx,
                 prelude=e.prelude,plugins=r.plugins,memory=r.memory)
             if problem!="" {
                 e.error=problem
@@ -1284,7 +1260,7 @@ active_include_dirs :: proc(
 programs_generate :: proc(
     runner:^Runner,root,project,output,slangc,version,cache:string,sources:[]Source={},
     allocator:=context.allocator,files:^Sources=nil,workers:=1,memory:=Memory{},
-    uses:[]Program_Uses_Of=nil,every:=abi.Program_Uses{},generated:[]Generated_Program=nil,
+    uses:[]Program_Uses_Of=nil,every:=abi.Program_Uses{},
 ) -> (catalog:Catalog,error:string) {
     local:Sources
     files:=files
@@ -1316,11 +1292,8 @@ programs_generate :: proc(
     if owned_problem!="" {return {},owned_problem}
     if os.exists(copied) {os.remove_all(copied)}
     if failed:=copy_sources(files,materials,path_join(copied,"builtin",allocator=context.temp_allocator));failed!="" {return {},fmt.aprintf("could not copy the programs of the engine: %s",failed,allocator=allocator)}
-    Input :: struct {path:string,generated:Generated_Program}
-    inputs:=make([dynamic]Input,context.temp_allocator)
-    for path in sources_in(files,materials,".slang",context.temp_allocator) {
-        append(&inputs,Input{path=path})
-    }
+    inputs:=make([dynamic]string,context.temp_allocator)
+    append(&inputs,..sources_in(files,materials,".slang",context.temp_allocator))
     hash:Sha256
     sha_begin(&hash)
     sha_text(&hash,version)
@@ -1329,27 +1302,12 @@ programs_generate :: proc(
     for entry in folders {
         if failed:=copy_sources(files,entry.folder,path_join(copied,entry.label,allocator=context.temp_allocator));failed!="" {return {},fmt.aprintf("could not copy the programs of %s: %s",entry.folder,failed,allocator=allocator)}
         for path in sources_below(files,entry.folder) {
-            if strings.has_suffix(path,".slang") {append(&inputs,Input{path=path})}
+            if strings.has_suffix(path,".slang") {append(&inputs,path)}
             relative,_:=path_relative(path,entry.folder)
             sha_text(&hash,entry.label)
             sha_text(&hash,relative)
             sha_bytes(&hash,sources_file(files,path).data)
         }
-    }
-    generated_ids:=make(map[string]bool,context.temp_allocator)
-    for source in generated {
-        if !identifier_valid(source.id) || source.text=="" {
-            return {},fmt.aprintf("%s: generated program requires an identifier and text",
-                source.id,allocator=allocator)
-        }
-        key:=strings.to_lower(source.id,context.temp_allocator)
-        if key=="pbr" || generated_ids[key] {
-            return {},fmt.aprintf("duplicate or reserved generated program identifier %s",
-                source.id,allocator=allocator)
-        }
-        generated_ids[key]=true
-        name:=fmt.tprintf("generated_%s.slang",source.id)
-        append(&inputs,Input{path_join(include,name,allocator=context.temp_allocator),source})
     }
     temporary,temporary_error:=os.make_directory_temp("","mirai-material-reflection-*",context.temp_allocator)
     if temporary_error!=nil {return {},strings.clone("could not create the temporary reflection folder",allocator)}
@@ -1375,38 +1333,16 @@ programs_generate :: proc(
     // What each program declares, then the layouts the cache lacks, reflected at once, then the
     // catalog in the order of the sources.
     entries:=make([dynamic]Program_Entry,context.temp_allocator)
-    active:=active_include_dirs(files,root,project,include,sources,context.temp_allocator)
-    generated_bases:=make([dynamic]Base,context.temp_allocator)
-    append(&generated_bases,Base{"generated/include",include})
-    append(&generated_bases,..bases[:])
-    for input in inputs {
-        path,text:=input.path,input.generated.text
-        is_generated:=input.generated.id!=""
-        if !is_generated {
-            source:=sources_file(files,path)
-            if !source.found {return {},fmt.aprintf("could not read %s",path,allocator=allocator)}
-            text=string(source.data)
-        }
+    for path in inputs {
+        source:=sources_file(files,path)
+        if !source.found {return {},fmt.aprintf("could not read %s",path,allocator=allocator)}
+        text:=string(source.data)
         said:=program_directives(text)
         name:=said.name
-        if is_generated {
-            name=input.generated.id
-            if said.domain!="surface" && said.domain!="vfx" {
-                return {},fmt.aprintf("%s: generated source must declare a Surface or Vfx program",
-                    name,allocator=allocator)
-            }
-        } else {
-            // Shared modules and includes have no entry contract of their own.
-            if name=="" {continue}
-            authored_key:=""
-            if len(generated_ids)>0 {authored_key=strings.to_lower(name,context.temp_allocator)}
-            if generated_ids[authored_key] {
-                return {},fmt.aprintf("generated program identifier %s conflicts with %s",
-                    name,path,allocator=allocator)
-            }
-        }
+        // Shared modules and includes have no entry contract of their own.
+        if name=="" {continue}
         e:=Program_Entry{path=path,text=text,domain=said.domain,name=name,
-            generated=is_generated,vfx=said.domain=="vfx",said=said}
+            vfx=said.domain=="vfx",said=said}
         e.metadata=make(map[string]json.Object,context.temp_allocator)
         for each in said.metadata {
             field,value:=each[0],each[1]
@@ -1424,35 +1360,31 @@ programs_generate :: proc(
             if entry.stages,entry.problem=program_stages(name,said.stages[:],entry.resources,allocator);entry.problem!="" {continue}
             entry.prelude=vfx_prelude(said.name,entry.resources)
         }
-        roots,labels,inline_text:=active,generated_bases[:],text
-        if !is_generated {
-            // Authored sources are compiled from the staged copy.
-            if inside,is_builtin:=path_relative(path,materials);is_builtin {
-                entry.relative=strings.concatenate({"builtin/",inside},allocator)
-            } else {
-                for folder in folders {
-                    if !path_inside(path,folder.folder) {continue}
-                    inside,_=path_relative(path,folder.folder)
-                    entry.relative=strings.concatenate({folder.label,"/",inside},allocator)
-                    break
-                }
+        // Authored sources are compiled from the staged copy.
+        if inside,is_builtin:=path_relative(path,materials);is_builtin {
+            entry.relative=strings.concatenate({"builtin/",inside},allocator)
+        } else {
+            for folder in folders {
+                if !path_inside(path,folder.folder) {continue}
+                inside,_=path_relative(path,folder.folder)
+                entry.relative=strings.concatenate({folder.label,"/",inside},allocator)
+                break
             }
-            entry.folder=path_parent(path)
-            include_dirs:=make([dynamic]string,context.temp_allocator)
-            for folder in ENGINE_INCLUDES {
-                append(&include_dirs,path_join(root,folder,allocator=context.temp_allocator))
-            }
-            append(&include_dirs,materials)
-            for folder in folders {append(&include_dirs,folder.folder)}
-            append(&include_dirs,entry.folder)
-            roots,labels,inline_text=include_dirs[:],bases[:],""
         }
-        dependency:=fingerprint(path,roots,labels,configuration,context.temp_allocator,files,
-            inline_text=inline_text)
+        entry.folder=path_parent(path)
+        include_dirs:=make([dynamic]string,context.temp_allocator)
+        for folder in ENGINE_INCLUDES {
+            append(&include_dirs,path_join(root,folder,allocator=context.temp_allocator))
+        }
+        append(&include_dirs,materials)
+        for folder in folders {append(&include_dirs,folder.folder)}
+        append(&include_dirs,entry.folder)
+        dependency:=fingerprint(path,include_dirs[:],bases[:],configuration,context.temp_allocator,
+            files)
         library:=path_join(shared,"mirai_vfx.slang" if entry.vfx else "mirai_material.slang",
             allocator=context.temp_allocator)
-        contract:=fingerprint(library,roots,labels,configuration,context.temp_allocator,files,
-            whole=is_generated)
+        contract:=fingerprint(library,include_dirs[:],bases[:],configuration,context.temp_allocator,
+            files)
         entry.fingerprint=sha_of(transmute([]u8)strings.concatenate({dependency,contract},context.temp_allocator),context.temp_allocator)
         entry.caches[0]=path_join(cache,strings.concatenate({entry.fingerprint,".json"},context.temp_allocator),allocator=context.temp_allocator)
         entry.caches[1]=path_join(cache,strings.concatenate({entry.fingerprint,".attributes.json"},context.temp_allocator),allocator=context.temp_allocator)
@@ -1498,7 +1430,7 @@ programs_generate :: proc(
         }
     }
     reflection:=Program_Reflection{entries=entries[:],runner=runner,slangc=slangc,root=root,
-        copied=copied,temporary=temporary,plugins=plugin_folders[:],active=active,memory=memory}
+        copied=copied,temporary=temporary,plugins=plugin_folders[:],memory=memory}
     programs_reflect(&reflection,workers)
     defer for &e in entries {virtual.arena_destroy(&e.arena)}
     broken:=make([dynamic]string,context.temp_allocator)
@@ -1512,7 +1444,6 @@ programs_generate :: proc(
         if taken {append(&refused,fmt.aprintf("duplicate/reserved program name %s",name,allocator=allocator));continue}
         if e.metadata_problem!="" {append(&refused,e.metadata_problem);continue}
         metadata:=e.metadata
-        if e.generated {sha_text(&hash,name);sha_text(&hash,"\n")}
         sha_bytes(&hash,text_bytes)
         if e.problem!="" {append(&refused,e.problem);continue}
         resources,stages,prelude,relative:=e.resources,e.stages,e.prelude,e.relative
@@ -1570,8 +1501,6 @@ programs_generate :: proc(
             continue
         }
         authored_path:=strings.concatenate({"programs/",relative},context.temp_allocator)
-        content:=Program_Content{path=authored_path}
-        if e.generated {content={text=e.text}}
         if of==.Vfx {
             attributes=e.layouts[1].size
             attribute_fields=make([]abi.Program_Attribute,len(e.layouts[1].fields),allocator)
@@ -1585,7 +1514,7 @@ programs_generate :: proc(
                 attribute_fields[i]={strings.clone(field.name,allocator),kind,u8(clamp(field.count,1,4)),u16(field.offset)}
             }
             // The include of the program alone: the stages of each program are compiled with it.
-            own,failure:=vfx_program_include(e.said.name,prelude,content,layout,e.layouts[1],
+            own,failure:=vfx_program_include(e.said.name,prelude,authored_path,layout,e.layouts[1],
                 stages,e.said)
             if failure!="" {append(&refused,strings.clone(failure,allocator));continue}
             folder:=path_join(include,VFX_FOLDER,name,allocator=context.temp_allocator)
@@ -1612,7 +1541,7 @@ programs_generate :: proc(
             if of==.Surface {
                 folder:=path_join(include,SURFACE_FOLDER,name,allocator=context.temp_allocator)
                 os.make_directory_all(folder)
-                wrapper:=surface_program_include(name,e.said.name,content,layout,
+                wrapper:=surface_program_include(name,e.said.name,authored_path,layout,
                     vertex.declared,e.derivatives)
                 filename:=path_join(folder,SURFACE_INCLUDE,allocator=context.temp_allocator)
                 if !write_file(filename,transmute([]u8)wrapper) {
@@ -1627,7 +1556,7 @@ programs_generate :: proc(
             if of==.Sky {
                 folder:=path_join(include,SKY_FOLDER,name,allocator=context.temp_allocator)
                 os.make_directory_all(folder)
-                if !write_file(path_join(folder,SKY_INCLUDE,allocator=context.temp_allocator),transmute([]u8)sky_program_include(name,e.said.name,content,layout)) {
+                if !write_file(path_join(folder,SKY_INCLUDE,allocator=context.temp_allocator),transmute([]u8)sky_program_include(name,e.said.name,authored_path,layout)) {
                     append(&refused,fmt.aprintf("%s: could not write its %s",name,SKY_INCLUDE,allocator=allocator))
                     continue
                 }

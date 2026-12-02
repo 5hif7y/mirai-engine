@@ -644,7 +644,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
         problem:string
         layouts:[2]Layout
         layouts,problem,_=layout_reflect(&runner,slangc,options.root,copied,folder,name,temporary,
-            Program_Content{path=copy_path},context.temp_allocator,attributes=with_attributes,
+            copy_path,context.temp_allocator,attributes=with_attributes,
             vfx=c.domain==.Vfx,prelude=prelude,said=&said,plugins=plugins[:])
         layout,attributes=layouts[0],layouts[1]
         reflected=problem==""
@@ -666,10 +666,10 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
         path:=strings.concatenate({"programs/",program_include},context.temp_allocator)
         #partial switch c.domain {
         case .Vfx:
-            own,failure=vfx_program_include(name,prelude,Program_Content{path=path},
+            own,failure=vfx_program_include(name,prelude,path,
                 layout,attributes,stages_declared,directives)
         case .Sky:
-            own=sky_program_include(name,name,Program_Content{path=path},layout)
+            own=sky_program_include(name,name,path,layout)
         case:
             dispatchers_add(&dispatchers,c.domain,1,name,program_include,layout)
         }

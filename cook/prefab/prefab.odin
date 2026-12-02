@@ -365,7 +365,6 @@ model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.
         importer.report_destroy(&report)
         return {},importer.error_make(.Write,"the prefab %s could not be written: %v",target,prefab_error)
     }
-    append(&report.written,asset.Package_Written{id,importer.written_hash(target)})
     size:int
     if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {size=int(info.size)}
     append(&report.assets,importer.Written{

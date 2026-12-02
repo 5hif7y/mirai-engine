@@ -11,7 +11,6 @@ import "core:thread"
 import "mirai:asset"
 import img "mirai:cook/image"
 import importer "mirai:cook/import"
-import "mirai:cook/import/sources"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:host"
@@ -67,7 +66,7 @@ asset_import_reads_a_relative_source_from_the_project :: proc(t:^testing.T) {
 
 // A project of the editor over a store of its own, as a session has them.
 @(private)
-Library_Test :: struct {
+Import_Test :: struct {
     using files:Files_Test,
     assets:host.Assets,
     app:host.App,
@@ -75,7 +74,7 @@ Library_Test :: struct {
 }
 
 @(private)
-library_test_open :: proc(t:^testing.T,l:^Library_Test,name,store_folder:string) -> bool {
+import_test_open :: proc(t:^testing.T,l:^Import_Test,name,store_folder:string) -> bool {
     files_test_open(t,&l.files,name) or_return
     if !testing.expect(t,host.assets_init(&l.assets,{root=project.path(l.root,"assets",allocator=context.temp_allocator),capacity=16})) {return false}
     l.app=host.App{assets=&l.assets}
@@ -86,7 +85,7 @@ library_test_open :: proc(t:^testing.T,l:^Library_Test,name,store_folder:string)
 }
 
 @(private)
-library_test_close :: proc(l:^Library_Test) {
+import_test_close :: proc(l:^Import_Test) {
     import_end(&l.s)
     store.close(&l.s.store)
     host.assets_destroy(&l.assets)
@@ -95,7 +94,7 @@ library_test_close :: proc(l:^Library_Test) {
 
 // Waits for the import that runs and takes what it wrote, as the frames do.
 @(private)
-library_test_end :: proc(t:^testing.T,l:^Library_Test,loc:=#caller_location) -> bool {
+import_test_end :: proc(t:^testing.T,l:^Import_Test,loc:=#caller_location) -> bool {
     job:=l.s.importer.running
     if !testing.expect(t,job!=nil,"an import runs",loc=loc) {return false}
     for !intrinsics.atomic_load(&job.done) {thread.yield()}
@@ -104,31 +103,9 @@ library_test_end :: proc(t:^testing.T,l:^Library_Test,loc:=#caller_location) -> 
     return testing.expectf(t,status.ok,"%s",base.text_get(status.message[:]),loc=loc)
 }
 
-// The files under folder, by path.
-@(private)
-library_test_files :: proc(folder:string) -> []string {
-    out:=make([dynamic]string,context.temp_allocator)
-    todo:=make([dynamic]string,context.temp_allocator)
-    append(&todo,folder)
-    for next:=0;next<len(todo);next+=1 {
-        entries,_:=os.read_all_directory_by_path(todo[next],context.temp_allocator)
-        for entry in entries {
-            path:=fmt.tprintf("%s/%s",todo[next],entry.name)
-            if entry.type==.Directory {append(&todo,path)} else {append(&out,path)}
-        }
-    }
-    return out[:]
-}
-
-@(private)
-library_test_pins :: proc(root:string) -> []asset.Project_Package {
-    list,_,_:=asset.packages_load(root,context.temp_allocator)
-    return list.packages[:]
-}
-
 // A PNG outside the project, as a download is.
 @(private)
-library_test_source :: proc(t:^testing.T,folder:string) -> string {
+import_test_source :: proc(t:^testing.T,folder:string) -> string {
     pixels:=make([]u8,8*8*4,context.temp_allocator)
     for &p,at in pixels {p=u8(at*7)}
     path:=fmt.tprintf("%s/downloads/sign.png",folder)
@@ -140,20 +117,20 @@ library_test_source :: proc(t:^testing.T,folder:string) -> string {
 @(test)
 asset_import_uses_the_whole_sources_documents_folder_and_reports_its_root_scene :: proc(t:^testing.T) {
     top:=base.test_folder(t,"editor-map")
-    l:=new(Library_Test,context.temp_allocator)
-    if top=="" || !library_test_open(t,l,"editor-map-game",fmt.tprintf("%s/store",top)) {return}
-    defer library_test_close(l)
+    l:=new(Import_Test,context.temp_allocator)
+    if top=="" || !import_test_open(t,l,"editor-map-game",fmt.tprintf("%s/store",top)) {return}
+    defer import_test_close(l)
     Provider :: struct {provider:Import_Source_Provider}
     claims :: proc(path:string,head:[]u8) -> bool {return string(head)=="a cave map"}
     run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (
-        report:importer.Import_Report,scene:string,error:importer.Error,
+        report:importer.Import_Report,error:importer.Error,
     ) {
         outputs:importer.Outputs
         bytes,_:=os.read_entire_file(source,context.temp_allocator)
         error=importer.outputs_begin(&outputs,source,"Cave",u64(len(bytes)),base.hash64(bytes),
-            importer.import_version(1),options,"Test map",allocator)
+            importer.import_version(1),options,allocator)
         if error.code!=.None {return}
-        cave,cave_path,_:=importer.output_root(&outputs,asset.KIND_SCENE,"Cave",".scene")
+        cave,cave_path:=importer.output_root(&outputs,asset.KIND_SCENE,"Cave",".scene")
         lamp,lamp_path:=importer.output_part(&outputs,asset.KIND_SCENE,"Lamp",0,".scene")
         defer if error.code!=.None && outputs.source!="" {importer.outputs_end(&outputs,true)}
         types:asset.Types
@@ -164,7 +141,7 @@ asset_import_uses_the_whole_sources_documents_folder_and_reports_its_root_scene 
             doc:asset.Scene
             if asset.scene_init(&doc,&types,item.id,context.temp_allocator)!=.None ||
                asset.scene_save(&doc,item.path)!=.None {
-                return {}, "", importer.error_make(.Write,"could not write %s",item.name)
+                return {},importer.error_make(.Write,"could not write %s",item.name)
             }
             if error=importer.output_written(&outputs,item.id,item.name);error.code!=.None {return}
         }
@@ -192,65 +169,9 @@ asset_import_uses_the_whole_sources_documents_folder_and_reports_its_root_scene 
         result:Import_Status_Result
         call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
         api_asset_import(&l.s,&call)
-        if !testing.expectf(t,!call.failed,"%s",call.error.message) || !library_test_end(t,l) {return}
+        if !testing.expectf(t,!call.failed,"%s",call.error.message) || !import_test_end(t,l) {return}
         api_asset_import_status(&l.s,&call)
         testing.expect_value(t,result.scene,c.scene)
         testing.expect(t,os.is_file(project.path(l.root,"assets",c.scene,allocator=context.temp_allocator)))
     }
-}
-
-// A source whose import wrote a document of the project that changed since is
-// not imported again without a word: asset.import fails naming it and how to
-// go on, and the import of the content browser asks, with the documents that
-// changed.
-@(test)
-importing_over_a_changed_document_asks_first :: proc(t:^testing.T) {
-    root:=base.test_folder(t,"import-changed")
-    if root=="" {return}
-    folder:=fmt.tprintf("%s/assets",root)
-    os.make_directory_all(folder)
-    assets:host.Assets
-    asset.types_init(&assets.types);defer asset.types_destroy(&assets.types)
-    asset.registry_init(&assets.registry,folder);defer asset.registry_destroy(&assets.registry)
-    hall:=base.Asset_Id{7,9}
-    scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_init(&scene,&assets.types,hall,context.temp_allocator),asset.Error.None) {return}
-    _,_=asset.scene_entity_add(&scene,asset.scene_new_id(&scene),{},"Added")
-    testing.expect_value(t,asset.scene_save(&scene,fmt.tprintf("%s/hall.scene",folder)),asset.Error.None)
-    asset.scene_destroy(&scene)
-    source:=fmt.tprintf("%s/hall.gltf",folder)
-    _=os.write_entire_file(source,"{}")
-    testing.expect_value(t,asset.registry_scan(&assets.registry),asset.Error.None)
-    // The package the source was ingested as, whose scene the pin says was written as something else.
-    kept,opened:=store.open(fmt.tprintf("%s/store",root))
-    if !testing.expect_value(t,opened,store.Error.None) {return}
-    defer store.close(&kept)
-    p:=asset.Package{id={5,5},name="hall",origin={path="assets/hall.gltf",importer="gltf"}}
-    p.assets=make([dynamic]asset.Package_Asset,context.temp_allocator)
-    append(&p.assets,asset.Package_Asset{kind=asset.KIND_SCENE,name="hall",id=hall})
-    manifest,put_error:=asset.package_put(&kept,&p)
-    if !testing.expect_value(t,put_error,asset.Error.None) {return}
-    name:[64]u8
-    testing.expect_value(t,store.ref_set(&kept,asset.REF_ORIGINS,asset.origin_name(importer.path_key(source),&name),manifest),store.Error.None)
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    entry:=asset.Project_Package{id=p.id,manifest=manifest}
-    entry.written=make([dynamic]asset.Package_Written,context.temp_allocator)
-    append(&entry.written,asset.Package_Written{hall,1})
-    append(&list.packages,entry)
-    testing.expect_value(t,asset.packages_save(root,&list),asset.Error.None)
-
-    imports:Importer
-    gui:Editor_Ui
-    defer delete(gui.import_changed)
-    s:=Session{app=&host.App{assets=&assets},importer=&imports,gui=&gui,project_root=root,store=kept}
-    params:Import_Params
-    base.text_set(params.path[:],source)
-    method:=api.Method{params_id=Import_Params}
-    call:=api.Call{method=&method,params=&params,allocator=context.temp_allocator}
-    api_asset_import(&s,&call)
-    testing.expectf(t,call.failed && strings.contains(call.error.message,"hall.scene") && strings.contains(call.error.message,"discard_changes"),"%s",call.error.message)
-    testing.expect(t,gui.modal==.None,"a call asks nobody")
-    testing.expect(t,!import_file(&s,source,ask=true) && imports.running==nil,"nothing is imported")
-    testing.expect(t,gui.modal==.Import_Changes && len(gui.import_changed)==1 && gui.import_changed[0]==hall && base.text_get(gui.import_source[:])==importer.path_key(source),"the user is asked, with what changed")
 }

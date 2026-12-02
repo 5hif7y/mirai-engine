@@ -32,7 +32,7 @@ a_new_project_gets_what_the_templates_share :: proc(t:^testing.T) {
     testing.expect(t,base.text_get(m.build.compression[:])=="none","a new project uses the compression of its template")
 }
 
-// Cleaning the build cache of a project removes what its builds, the refresh of its assets and
+// Cleaning the build cache of a project removes what its builds and
 // its shaders make again, and leaves its Kai workspace, its files and what an editor keeps for a
 // person.
 @(test)
@@ -46,7 +46,7 @@ cleaning_the_build_cache_keeps_the_kai_workspace_and_the_project :: proc(t:^test
         testing.expect(t,os.write_entire_file(file,"x")==nil,loc=loc)
     }
     gone:=[]string{".mirai/build/editor.stamp",".mirai/shaders/a.metallib",".mirai/gen/world.odin",".mirai/cache/registry",".mirai/plugins/lib/a.dylib",".mirai/shader-cache/generation.json",join(".mirai",project.library_file("editor",context.temp_allocator))}
-    kept:=[]string{project.PROJECT_FILE,"assets/level.scene","packages.mirai",".mirai/kai/workspace",".mirai/ai/chat.json",".mirai/thumbs/a.png",".mirai/session.json",join(".mirai",project.library_file("game",context.temp_allocator))}
+    kept:=[]string{project.PROJECT_FILE,"assets/level.scene",".mirai/kai/workspace",".mirai/ai/chat.json",".mirai/thumbs/a.png",".mirai/session.json",join(".mirai",project.library_file("game",context.temp_allocator))}
     for path in gone {write(t,join(folder,path))}
     for path in kept {write(t,join(folder,path))}
     removed,e:=cache_clean(folder)

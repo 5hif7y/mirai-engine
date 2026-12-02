@@ -167,7 +167,7 @@ void render(
 
 - Engine generation builds `shaders/cook` into `shaders/build/cook` (shipped in installed engine
   for cooker). BC6H/BC7 share tables with asset decoders.
-- `cook/textures.Gpu_Context` encodes all mips/layers in one immediate transaction. Final cook
+- `cook/textures.Gpu_Context` encodes all mips/layers in one immediate transaction. An encode
   with positive lambda runs a second threadgroup pass searching causal neighbors to price
   endpoint and selector reuse against decoded error; BC7 preserves exact alpha extrema and
   cutoff side.

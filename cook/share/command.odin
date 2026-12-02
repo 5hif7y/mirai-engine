@@ -4,14 +4,11 @@ import "base:runtime"
 import "core:fmt"
 import "core:io"
 import "core:os"
-import "core:path/slashpath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:asset"
-import "mirai:cook/import/sources"
 import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
@@ -22,9 +19,8 @@ import wire "mirai:net"
 // The commands mirai share and mirai join, which the import program of the
 // engine runs. share takes a snapshot of a project, opens a host with its port
 // mapped by the router, prints one invitation and serves until it is stopped:
-// the snapshot, its files and the library of the machine store, to whoever
-// holds the invitation. join connects with an invitation, writes the project
-// into a folder and refreshes its packages from the peers; while it runs it
+// the snapshot and its files, to whoever holds the invitation. join connects
+// with an invitation and writes the project into a folder; while it runs it
 // serves what it has to others, with an invitation of its own. --address
 // joins the host at that address, with the key of the invitation, in place
 // of the addresses it carries (the same machine at 127.0.0.1, or an address
@@ -38,12 +34,10 @@ PORT :: 7950 // a share's, unless --port; taken, the system gives another
 @(private) STATUS_SECONDS :: 10.0
 @(private) MAPPING_SECONDS :: 15.0 // the most an invitation waits for the router
 
-// share or join, by the first argument. library reads the formats and the
-// importers the plugins of the joined project add, building its editor first
-// (editor.import_library_built in the import program).
-command :: proc(args:[]string,output,errors:io.Writer,library:sources.Library=nil) -> int {
+// share or join, by the first argument.
+command :: proc(args:[]string,output,errors:io.Writer) -> int {
     if len(args)>0 && args[0]=="share" {return share_command(args[1:],output,errors)}
-    if len(args)>0 && args[0]=="join" {return join_command(args[1:],output,errors,library)}
+    if len(args)>0 && args[0]=="join" {return join_command(args[1:],output,errors)}
     fmt.wprintfln(errors,"%s\n%s",SHARE_USAGE,JOIN_USAGE)
     return 2
 }
@@ -195,8 +189,6 @@ share_command :: proc(args:[]string,output,errors:io.Writer) -> int {
         return 1
     }
     fmt.wprintfln(output,"snapshot of %s: %d files, %s (%d read into the store at %s, %s)",root,o.taken.files,base.bytes_text(o.taken.bytes),o.taken.put,s.root,seconds_text(time.duration_seconds(time.tick_since(started))))
-    if o.taken.sources>0 {fmt.wprintfln(output,"%d sources of built packages left out: joiners take the builds",o.taken.sources)}
-    for problem in o.problems {fmt.wprintfln(errors,"warning: a joiner will not get it: %s",problem)}
     h:=new(Udp_Host,context.temp_allocator)
     if !host_open(h,.Server,port>=0?port:PORT,key) {
         fmt.wprintfln(errors,"mirai share: no UDP port could be opened%s: give another with --port",port>0?fmt.tprintf(" at %d",port):"")
@@ -230,19 +222,17 @@ share_command :: proc(args:[]string,output,errors:io.Writer) -> int {
 }
 
 // What a host offers: the snapshot of its project, its address and name,
-// what taking it read, and the packages a joiner will not get, each why.
+// and what taking it read.
 Offer :: struct {
     snapshot:Snapshot,
     address:store.Hash,
     name:string,
     taken:Take_Report,
-    problems:[]string,
 }
 
 // Offers the project at root to whoever holds the invitation of secret: its
 // snapshot put in s, at the same root as the node, under offer_name of the secret, with
-// its folders, files and what the packages it pins need held by the lease of
-// the node. Taking it again after a change offers the new snapshot, and a
+// its folders and files held by the lease of the node. Taking it again after a change offers the new snapshot, and a
 // joined peer that joins again gets only what differs. Jobs of
 // worker, when given, read the files. In allocator. No concurrent offer of n.
 // Keep s open through node_destroy.
@@ -263,12 +253,8 @@ offer :: proc(
     if !name_valid(o.name) {o.name="project"}
     o.name=strings.clone(o.name,allocator)
     served:=make([dynamic]store.Hash,context.temp_allocator)
-    built:=library_served(s,root,&served,cancel)
-    if offer_cancelled(cancel) {return {},OFFER_CANCELLED}
-    o.snapshot,o.address,o.taken,error=snapshot_take(s,root,o.name,&served,worker,allocator,cancel,&built)
+    o.snapshot,o.address,o.taken,error=snapshot_take(s,root,o.name,&served,worker,allocator,cancel)
     if error!="" {return}
-    packages,_:=asset.root_packages_in(s,root,allocator)
-    o.problems=packages.problems
     for e in o.snapshot.entries {append(&served,e.address)}
     lease,lease_error:=store.lease_open(s,served[:])
     if lease_error!=.None {
@@ -285,51 +271,6 @@ offer :: proc(
     n.offer_lease=lease
     lease={}
     return
-}
-
-// What the packages the project at root pins need: their manifests and the
-// builds this machine chose for them, with every blob they list. Gives the
-// sources of those whose build is here whole, which a joiner does not need.
-@(private)
-library_served :: proc(s:^store.Store,root:string,served:^[dynamic]store.Hash,cancel:^bool) -> (built:Built_Sources) {
-    built=make(Built_Sources,context.temp_allocator)
-    list,_,error:=asset.packages_load(root,context.temp_allocator)
-    if error!=.None {return}
-    index:=store.read_index(s)
-    digits:[64]u8
-    for &entry in list.packages {
-        if offer_cancelled(cancel) {return}
-        append(served,entry.manifest)
-        p,package_error:=asset.package_load(&index,root,&entry,context.temp_allocator)
-        if package_error!=.None {continue}
-        hash,ref_error:=store.ref_get(&index,asset.REF_BUILDS,
-            store.hex(asset.build_select(entry.manifest,&p),&digits))
-        if ref_error!=.None {continue}
-        append(served,hash)
-        b,build_error:=asset.build_get(&index,hash,context.temp_allocator)
-        if build_error!=.None {continue}
-        objects:=asset.Build_Objects{build=&b,with_thumbnails=true}
-        for address in asset.build_object_next(&objects) {append(served,address)}
-        if !asset.build_whole(&index,&b) {continue}
-        origin:=source_relative(p.origin.path)
-        if origin=="" {continue}
-        built[origin]=true
-        folder:=slashpath.dir(p.origin.path,context.temp_allocator)
-        for input in p.inputs {
-            if path:=source_relative(fmt.tprintf("%s/%s",folder,input));path!="" {built[path]=true}
-        }
-    }
-    return
-}
-
-// The path of a source a manifest names, relative to the project, in lower
-// case; "" for one outside the project.
-@(private)
-source_relative :: proc(path:string) -> string {
-    if path=="" || strings.has_prefix(path,"/") || strings.index_byte(path,':')>=0 {return ""}
-    cleaned:=slashpath.clean(path,context.temp_allocator)
-    if cleaned=="." || cleaned==".." || strings.has_prefix(cleaned,"../") {return ""}
-    return strings.to_lower(cleaned,context.temp_allocator)
 }
 
 @(private)
@@ -350,7 +291,7 @@ Pump :: struct {
 }
 
 @(private)
-join_command :: proc(args:[]string,output,errors:io.Writer,library:sources.Library) -> int {
+join_command :: proc(args:[]string,output,errors:io.Writer) -> int {
     positional:=make([dynamic]string,context.temp_allocator)
     at:wire.Address
     port,store_root,ok:=options_parse(args,errors,JOIN_USAGE,"join",&positional,&at)
@@ -367,14 +308,7 @@ join_command :: proc(args:[]string,output,errors:io.Writer,library:sources.Libra
     s,opened:=store_open(store_root,errors,"join")
     if !opened {return 1}
     defer store.close(&s)
-    js:jobs.Job_System
-    if !jobs.system_init(&js,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
-        fmt.wprintln(errors,"mirai join: the threads to import on could not be started")
-        return 1
-    }
-    defer jobs.system_destroy(&js)
-
-    // The exchange's jobs, owned by the thread that pumps; the join's own are for its imports.
+    // The exchange's jobs, owned by the thread that pumps.
     exchange_jobs:jobs.Job_System
     if !jobs.system_init(&exchange_jobs,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
         fmt.wprintln(errors,"mirai join: the threads of the exchange could not be started")
@@ -421,7 +355,7 @@ join_command :: proc(args:[]string,output,errors:io.Writer,library:sources.Libra
     digits,own_digits:[64]u8
     desc:=Join_Desc{
         node=n,offer=offer_name(invitation.key.secret,&digits),own_offer=server.open?offer_name(own.secret,&own_digits):"",
-        folder=folder,library=library,worker={system=&js,worker=jobs.OWNER},output=output,
+        folder=folder,output=output,
     }
     report,error:=join(desc,context.temp_allocator)
     t_received:=node_totals(n).received
@@ -439,12 +373,8 @@ join_command :: proc(args:[]string,output,errors:io.Writer,library:sources.Libra
         fmt.wprintfln(errors,"mirai join: %s",error)
         return 1
     }
-    code:=0
-    for warning in report.packages.warnings {fmt.wprintfln(output,"warning: %s",warning)}
-    for failure in report.packages.failures {fmt.wprintfln(errors,"mirai join: %s",failure);code=1}
-    for missing in report.packages.missing {fmt.wprintfln(errors,"mirai join: %s",missing);code=1}
-    fmt.wprintfln(output,"Joined into %s: %d files, %d written, %d removed, %d kept as you left them; %d packages, %d builds fetched; %s received.",
-        report.folder,report.files,report.written,report.removed,len(report.kept),report.packages.packages,report.packages.fetched,base.bytes_text(i64(t_received)))
+    fmt.wprintfln(output,"Joined into %s: %d files, %d written, %d removed, %d kept as you left them; %s received.",
+        report.folder,report.files,report.written,report.removed,len(report.kept),base.bytes_text(i64(t_received)))
     if len(report.failed)>0 {
         fmt.wprintfln(errors,"mirai join: incomplete, %d files were not written or removed; fix what each says and run the same join again, which does only those",len(report.failed))
         return 3
@@ -452,5 +382,5 @@ join_command :: proc(args:[]string,output,errors:io.Writer,library:sources.Libra
     open:=fmt.tprintf("mirai edit %s",report.folder)
     if store_root!="" {open=fmt.tprintf("%s --store %s",open,store_root)}
     fmt.wprintfln(output,"Open it with: %s",open)
-    return code
+    return 0
 }

@@ -120,12 +120,6 @@ Source :: struct {
     folder:string,
 }
 
-// Immutable Surface or Vfx text with a catalog identifier independent of its Slang namespace.
-// Include paths resolve in the active shader folders. The catalog has no editable source path.
-Generated_Program :: struct {
-    id,text:string,
-}
-
 // Where the generation of a project is published unless Options.output says otherwise.
 PROJECT_OUTPUT :: ".mirai/shaders"
 
@@ -133,7 +127,6 @@ Options :: struct {
     root:    string, // the engine: shaders/, render/, rhi/ and the tools under .deps/
     project: string, // its shaders/ programs join the catalog; "" generates for the engine alone
     sources: []Source, // more folders of programs, after those of the project
-    generated:[]Generated_Program, // input text, whose includes use the active shader folders
     output:  string, // "": <project>/.mirai/shaders, or <root>/shaders/build without a project
     cache:   string, // the stamp of the last generation into output; "": .mirai/shader-cache of the project, or of the engine without one
     odin:    bool,   // also compile the shaders of the RHI tests and write the Odin tables of render and rhi; never for a project
@@ -217,7 +210,6 @@ Generation :: struct {
     version:      string, // of Slang
     metal_tools:  string, // of SPIRV-Cross
     configuration:[]u8,
-    generated:    map[string]bool,
     includes:     []string,
     bases:        []Base,
     features:     Extension_Features, // what the extensions.slang of the generation defines
@@ -258,7 +250,6 @@ Job :: struct {
     active:   bool, // a stage of the engine or of an extension that is not idle: Options.active_output waits for it
     defines:  []string, // of its variant, then each of its constants as the constant of native.slang it reads
     constants:[]string, // the names of its constants, by id
-    generated: bool, // fingerprint the complete sources of an inline program stage
     includes: []string, // those of the generation, or before them a folder with the extensions.slang of the stage
     bases:    []Base,
     out,staging:string,
@@ -563,8 +554,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     configuration:=make([dynamic]u8,context.temp_allocator)
     append(&configuration,..g.configuration)
     append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
-    digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources,
-        whole=job.generated)
+    digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources)
     backends:=job.backends
     vulkan,metal:=.Vulkan in backends,.Metal in backends
     spv_name:=strings.concatenate({name,".spv"},allocator) if vulkan else ""
@@ -818,7 +808,6 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             append(&defines,..variant.defines)
             append(&defines,..constant_defines)
             job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
-            job.generated=g.generated[program.name]
             if rays {job.backends-={.Metal}}
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
@@ -1173,11 +1162,6 @@ generation_setup :: proc(g:^Generation,options:Options,scratch:runtime.Allocator
     }
     if engine_build:=path_join(g.root,"shaders/build",allocator=scratch);g.output!=engine_build {g.engine_build=engine_build}
     odin=options.odin && g.project=="" && len(options.sources)==0
-    if len(options.generated)>0 {
-        if g.project=="" {return odin,"","generated programs require a project"}
-        g.generated=make(map[string]bool,scratch)
-        for source in options.generated {g.generated[source.id]=true}
-    }
     g.backends=options.backends if options.backends!={} else Backends{HOST_BACKEND}
     switch {
     case options.cache!="": g.cache=path_clean(options.cache,scratch)
@@ -1195,8 +1179,7 @@ generation_setup :: proc(g:^Generation,options:Options,scratch:runtime.Allocator
             return odin,"",fmt.aprintf("%s not found: %s",names[tool],hint,allocator=scratch)
         }
     }
-    request=request_digest(g,options.sources,odin,options.uses,options.every,scratch,
-        options.generated)
+    request=request_digest(g,options.sources,odin,options.uses,options.every,scratch)
     return odin,request,""
 }
 
@@ -1279,7 +1262,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     reflection_cache:=path_join(g.shared,CACHE_REFLECTION,allocator=scratch)
     catalog,catalog_error:=programs_generate(g.runner,g.root,g.project,staging,g.tools[.Slangc],
         g.version,reflection_cache,options.sources,scratch,&g.sources,workers,
-        compilation_memory(g,PROGRAMS_KEY),options.uses,options.every,options.generated)
+        compilation_memory(g,PROGRAMS_KEY),options.uses,options.every)
     if catalog_error!="" {
         diagnostics_place(result.diagnostics,g.copies,{g.project,g.root},scratch)
         fail(&result,allocator,"%s",len(result.diagnostics)>0?diagnostics_text(result.diagnostics,scratch):catalog_error)

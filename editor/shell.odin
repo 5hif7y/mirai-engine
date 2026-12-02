@@ -57,7 +57,7 @@ DOCUMENT_LIBRARY_TABS :: [Document_Type]Library_Tabs{
     .Asset={.Content,.Ai,.Kai},
 }
 Bottom_Tab :: enum u8 {Console,Build}
-Modal :: enum u8 {None,Confirm,Shortcuts,Settings,Delete_Asset,Import_Changes}
+Modal :: enum u8 {None,Confirm,Shortcuts,Settings,Delete_Asset}
 
 Splitter :: enum u8 {None,Bottom,Right}
 
@@ -93,8 +93,7 @@ RUN_COMMANDS := [Run_Kind]string{.Play="play",.Simulate="simulate",.Play_From_Ca
 // Rectangles of the last frame, in window points; no size: not shown.
 Shell_Rects :: struct {bar,left,right,bottom:ui.Rect}
 
-// Package: a package of a library of the content browser (content_library.odin).
-Drag_Kind :: enum u8 {None,Preset,Asset,Entity,Package}
+Drag_Kind :: enum u8 {None,Preset,Asset,Entity}
 
 // Something carried from a panel: to the scene, to a row of the outliner, to a field.
 Drag :: struct {
@@ -105,7 +104,6 @@ Drag :: struct {
     asset_id:base.Asset_Id,
     asset_kind:asset.Fourcc,
     part:[64]u8,       // Asset: the clip of a library it carries; empty: the whole asset
-    library:i32,       // Package: the peer of its library +1; 0: this machine's
     entity:core.Entity,
     press:[2]f32,
     moved:bool,    // it travelled: a drag, not a click
@@ -137,8 +135,6 @@ Editor_Ui :: struct {
     bar_height:f32,     // of the theme, before bars_snap puts its bottom on a whole pixel
     pending:Pending,
     delete_asset:base.Asset_Id,     // what Modal.Delete_Asset asks about
-    import_source:[API_PATH_BYTES]u8,   // what Modal.Import_Changes asks about: a source to import again
-    import_changed:[dynamic]base.Asset_Id, // its documents that changed since its import wrote them
     drag:Drag,
     placement:Placement,
     preview:Placement_Preview,
@@ -624,7 +620,7 @@ drag_icon :: proc(s:^Session,d:^Drag) -> (ui.Icon,ui.Color) {
     case .None:   return .None,{}
     case .Preset: return d.icon,d.color
     case .Entity: return .Group,GROUP_COLOR
-    case .Asset,.Package: return asset_icon(s,d.asset_kind)
+    case .Asset:  return asset_icon(s,d.asset_kind)
     }
     return .None,{}
 }
@@ -1595,7 +1591,6 @@ modal_build :: proc(s:^Session) {
         }
     case .Settings: settings_modal(s)
     case .Delete_Asset: asset_delete_modal(s)
-    case .Import_Changes: import_changes_modal(s)
     }
 }
 

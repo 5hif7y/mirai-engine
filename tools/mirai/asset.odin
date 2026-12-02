@@ -30,8 +30,8 @@ Asset_Command :: struct {name,usage,summary:string,run:proc(root:string,args:[]s
 
 ASSET_COMMANDS :: [?]Asset_Command{
     {"info","info <file>","Header, chunks and tables",asset_info},
-    {"ls","ls <folder> [--cache <file>] [--store <folder>]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
-    {"deps","deps <file> [--root <folder>] [--store <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},
+    {"ls","ls <folder> [--cache <file>]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
+    {"deps","deps <file> [--root <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},
     {"verify","verify <file>...","Checks the container, hash, tables and the rules of the kind; of a scene, what mirai scene check says",asset_verify},
     {"dump","dump <file> [--schema]","The whole asset as JSON, a scene or a .ui as its document",asset_dump},
     {"get","get <file> <path>","A table, a row or a value as JSON",asset_get},
@@ -220,11 +220,10 @@ asset_info :: proc(_:string,args:[]string) -> int {
 }
 
 asset_ls :: proc(_:string,args:[]string) -> int {
-    folder,cache,store_root:="","",""
+    folder,cache:="",""
     for i:=0;i<len(args);i+=1 {
         switch {
         case args[i]=="--cache" && i+1<len(args): i+=1;cache=args[i]
-        case args[i]=="--store" && i+1<len(args): i+=1;store_root=args[i]
         case !positional(args[i]): return unknown("ls",args[i])
         case folder=="": folder=args[i]
         case: return misuse("ls")
@@ -234,13 +233,11 @@ asset_ls :: proc(_:string,args:[]string) -> int {
     // A folder inside the assets of a project lists its files against all of them: a
     // dependency elsewhere in the project is there.
     root,under:=assets_root_of(folder)
-    packages:=packages_beside(root,store_root)
     r:asset.Registry
-    asset.registry_init(&r,root,cache,listed=packages.listed)
+    asset.registry_init(&r,root,cache)
     if error:=asset.registry_scan(&r);error!=.None {return failed("ls",folder,asset.error_text(error))}
     w:serial.Writer;serial.writer_init(&w)
-    problems:=len(packages.problems)
-    for problem in packages.problems {serial.text_write_raw(&w,fmt.tprintf("! package %s\n",problem))}
+    problems:=0
     for &file in r.files {
         if file.state!=.Asset || !path_under(file.path,under) {continue}
         write_id(&w,file.id);serial.write_u8(&w,' ');write_kind(&w,file.kind)
@@ -271,12 +268,11 @@ asset_ls :: proc(_:string,args:[]string) -> int {
 }
 
 asset_deps :: proc(_:string,args:[]string) -> int {
-    file,folder,store_root:="","",""
+    file,folder:="",""
     all,users:=false,false
     for i:=0;i<len(args);i+=1 {
         switch {
         case args[i]=="--root" && i+1<len(args): i+=1;folder=args[i]
-        case args[i]=="--store" && i+1<len(args): i+=1;store_root=args[i]
         case args[i]=="--all": all=true
         case args[i]=="--users": users=true
         case !positional(args[i]): return unknown("deps",args[i])
@@ -293,10 +289,8 @@ asset_deps :: proc(_:string,args:[]string) -> int {
         print(&w)
         return 0
     }
-    packages:=packages_beside(folder,store_root)
-    for problem in packages.problems {fmt.eprintfln("mirai asset deps: %s",problem)}
     r:asset.Registry
-    asset.registry_init(&r,folder,listed=packages.listed)
+    asset.registry_init(&r,folder)
     if error:=asset.registry_scan(&r);error!=.None {return failed("deps",folder,asset.error_text(error))}
     id:=a.blob.header.id
     missing:=0
@@ -604,9 +598,6 @@ asset_pack :: proc(_:string,args:[]string) -> int {
     return 0
 }
 
-// What the packages of the project or the plugin whose assets folder is folder
-// list, from the store at store_root ("": the machine's); nothing for any other
-// folder. In the temp allocator.
 @(private="file")
 // The assets folder of a project that folder is in, or folder itself outside one, and the
 // path of folder under it with '/' ("" for the whole root).
@@ -625,14 +616,6 @@ assets_root_of :: proc(folder:string) -> (root,under:string) {
 // Whether a path of a registry is under the folder under ("" is the whole root).
 path_under :: proc(path,under:string) -> bool {
     return under=="" || path==under || strings.has_prefix(path,under) && len(path)>len(under) && path[len(under)]=='/'
-}
-
-packages_beside :: proc(folder,store_root:string) -> asset.Root_Packages {
-    absolute:=project.path_absolute(folder,context.temp_allocator)
-    names:=project.FOLDER_NAMES
-    if os.base(absolute)!=names[.Assets] {return {}}
-    packages,_:=asset.root_packages(os.dir(absolute),store_root,context.temp_allocator)
-    return packages
 }
 
 // Brings the files of a folder to the versions the build reads (cook/upgrade):

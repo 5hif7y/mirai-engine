@@ -2,9 +2,9 @@
 #include "halves.slang"
 
 struct Params {
-    uint width, height, source_format, fast;
+    uint width, height, source_format;
     float cutoff, lambda;
-    uint srgb, pad;
+    uint srgb;
 };
 
 struct Fit {

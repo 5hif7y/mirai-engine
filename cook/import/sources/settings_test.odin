@@ -8,8 +8,6 @@ import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/geom"
 import importer "mirai:cook/import"
-import "mirai:cook/prefab"
-import "mirai:store"
 
 // An OBJ of a sphere, smooth, with texture coordinates.
 @(private="file")
@@ -37,7 +35,7 @@ a_source_without_colliders_gives_a_mesh_of_levels_without_any :: proc(t:^testing
     model,ok:=import_ok(t,source,{front=.X})
     if !ok {return}
     defer importer.model_destroy(&model)
-    testing.expect(t,model.settings.front==.X && !model.stored)
+    testing.expect(t,model.settings.front==.X)
     report,error:=write_into(t,&model,fmt.tprintf("%s/out",folder),{front=.X})
     defer importer.report_destroy(&report)
     testing.expect_value(t,error.code,importer.Error_Code.None)
@@ -60,61 +58,6 @@ a_source_without_colliders_gives_a_mesh_of_levels_without_any :: proc(t:^testing
     testing.expect(t,int(view.info.vertex_count)==len(view.vertices) && view.levels[0].triangle_count<view.info.triangle_count)
 }
 
-// The settings a source is ingested with are kept in its package: importing
-// it again uses them, whatever the options say, unless they are set now; a
-// package whose settings this build does not read is refused, never the
-// defaults.
-@(test)
-the_package_of_a_source_keeps_its_settings_and_importing_again_uses_them :: proc(t:^testing.T) {
-    root,folder:=test_project(t,"settings")
-    if folder=="" {return}
-    source:=sphere_obj(folder)
-    options:=test_options(t,source,{root=root,world=prefab.import_world(t)})
-    stored,found,load_error:=importer.settings_load(options,source)
-    testing.expect(t,!found && load_error.code==.None && stored=={},"a source never ingested has the defaults")
-    wanted:=importer.Import_Settings{textures=.Uncompressed,rdo_lambda=-1,lods=.None,front=.X}
-    chosen:=options
-    chosen.settings=wanted
-    first,error:=import_source(source,chosen)
-    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    defer importer.report_destroy(&first)
-    p,read_error:=asset.package_get(options.store,first.manifest,context.temp_allocator)
-    testing.expect_value(t,read_error,asset.Error.None)
-    testing.expect(t,strings.contains(p.settings,"\"lods\": \"None\"") && strings.contains(p.settings,"\"textures\": \"Uncompressed\"") && strings.contains(p.settings,"\"rdo_lambda\": -1") && !strings.contains(p.settings,"rig"),p.settings)
-    stored,found,load_error=importer.settings_load(options,source)
-    testing.expect(t,found && load_error.code==.None && stored==wanted)
-
-    // The stored settings are the ones of the import, whatever the options say.
-    told:=options
-    told.front=.Z
-    model,ok:=import_ok(t,source,told)
-    if !ok {return}
-    testing.expect_value(t,model.settings,wanted)
-    importer.model_destroy(&model)
-    // Unless whoever imports sets them now.
-    told.ignore_stored=true
-    model,ok=import_ok(t,source,told)
-    if !ok {return}
-    testing.expect_value(t,model.settings,importer.Import_Settings{front=.Z})
-    importer.model_destroy(&model)
-
-    // Settings nobody wrote are refused, not the defaults: a value an import does not know,
-    // out of its range, a field it does not have, heights without the rig they go with.
-    for broken in ([]string{"{\"lods\": \"Sometimes\"}","{\"scale\": 2}","{","{\"rdo_lambda\": 1000}","{\"alpha_coverage\": 1.5}","{\"alpha_coverage\": \"nan\"}","{\"rig\": \"Fox\", \"rig_crotch\": 0.9}"}) {
-        _,valid:=importer.settings_parse(broken)
-        testing.expectf(t,!valid,"%s is refused",broken)
-    }
-    // A package that keeps them refuses its import.
-    kept:=p
-    kept.settings="{\"lods\": \"Sometimes\"}"
-    manifest,put_error:=asset.package_put(options.store,&kept)
-    testing.expect_value(t,put_error,asset.Error.None)
-    pinned:=options
-    pinned.manifest=manifest
-    _,import_error:=importer.import_model(source,FORMATS[:],pinned)
-    testing.expect_value(t,import_error.code,importer.Error_Code.Malformed)
-}
-
 @(test)
 a_mesh_records_only_the_settings_it_is_built_from :: proc(t:^testing.T) {
     hash:=importer.mesh_settings_hash
@@ -125,6 +68,8 @@ a_mesh_records_only_the_settings_it_is_built_from :: proc(t:^testing.T) {
     testing.expect(t,hash({rig=.Source,rig_crotch=0.9})==hash({}),"which means nothing to the rig of the source")
 }
 
+// An image imported again with another use is another texture of the same
+// asset, made with the settings of that import.
 @(test)
 a_standalone_image_takes_its_use_from_its_settings :: proc(t:^testing.T) {
     root,folder:=test_project(t,"image-settings")
@@ -133,21 +78,19 @@ a_standalone_image_takes_its_use_from_its_settings :: proc(t:^testing.T) {
     _=os.write_entire_file(path,png_bytes(8,8,{128,128,255}))
     first,first_error:=importer.import_texture(path,test_options(t,path,{root=root,image=.Normal,textures=.Uncompressed}))
     if !testing.expectf(t,first_error.code==.None,"%s",first_error.message) {return}
-    importer.report_destroy(&first)
-    options:=test_options(t,path,{root=root,image=.Color})
-    report,error:=importer.import_texture(path,options)
+    defer importer.report_destroy(&first)
+    report,error:=importer.import_texture(path,test_options(t,path,{root=root,image=.Color,textures=.Uncompressed}))
     defer importer.report_destroy(&report)
-    testing.expect_value(t,error.code,importer.Error_Code.None)
-    if error.code!=.None {return}
-    testing.expect(t,report.assets[0].id!={})
+    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+    testing.expect(t,report.assets[0].id==first.assets[0].id && !report.assets[0].kept,"the same asset, made again")
     testing.expect(t,strings.contains(report.assets[0].detail,"8x8"),report.assets[0].detail)
-    testing.expect_value(t,report.settings,importer.Import_Settings{image=.Normal,textures=.Uncompressed})
-    p,_:=asset.package_get(options.store,report.manifest,context.temp_allocator)
-    testing.expect(t,strings.contains(p.settings,`"image": "Normal"`) && strings.contains(p.settings,`"textures": "Uncompressed"`) && !strings.contains(p.settings,"lods"),p.settings)
+    testing.expect_value(t,report.settings,importer.Import_Settings{image=.Color,textures=.Uncompressed})
 }
 
+// The coverage of a standalone image is a setting of its import: the same
+// settings keep the texture, others make it again with the same id.
 @(test)
-the_coverage_of_a_standalone_image_is_a_setting_its_package_keeps :: proc(t:^testing.T) {
+the_coverage_of_a_standalone_image_is_a_setting_of_its_import :: proc(t:^testing.T) {
     _,folder:=test_project(t,"image-coverage")
     if folder=="" {return}
     path:=fmt.tprintf("%s/leaves.png",folder)
@@ -168,11 +111,10 @@ the_coverage_of_a_standalone_image_is_a_setting_its_package_keeps :: proc(t:^tes
     first,coverage,ok:=import_image(t,path,{image=.Color,alpha_coverage=0.5})
     if !ok {return}
     testing.expect_value(t,coverage,f32(0.5))
-    stored,found,_:=importer.settings_load(test_options(t,path),path)
-    testing.expect(t,found && stored==importer.Import_Settings{image=.Color,alpha_coverage=0.5},"the coverage is saved with the use of the image")
-    // Whoever imports it again, without knowing the material that shows it, gets the same texture.
-    again,kept_coverage,kept_ok:=import_image(t,path,{})
-    testing.expect(t,kept_ok && again.kept && again.id==first.id && kept_coverage==0.5,"importing again with the stored settings keeps the texture")
+    again,kept_coverage,kept_ok:=import_image(t,path,{image=.Color,alpha_coverage=0.5})
+    testing.expect(t,kept_ok && again.kept && again.id==first.id && kept_coverage==0.5,"the same settings keep the texture")
+    other,other_coverage,other_ok:=import_image(t,path,{image=.Color})
+    testing.expect(t,other_ok && !other.kept && other.id==first.id && other_coverage==0,"other settings make it again")
 }
 
 @(test)
@@ -188,7 +130,5 @@ a_vertex_that_is_not_a_number_fails_its_model_with_a_message :: proc(t:^testing.
     defer importer.report_destroy(&report)
     testing.expect_value(t,error.code,importer.Error_Code.Malformed)
     testing.expectf(t,strings.contains(error.message,"not a number") && strings.contains(error.message,model.meshes[0].name),"%q",error.message)
-    s:=test_store(t,fmt.tprintf("%s/store",out))
-    refs,_:=store.ref_list(s,asset.REF_PACKAGES,context.temp_allocator)
-    testing.expect(t,len(refs)==0,"a failed import names no package")
+    for file in files_of(fmt.tprintf("%s/assets",out)) {testing.expectf(t,strings.has_suffix(file,".obj"),"a failed import leaves no file: %s",file)}
 }

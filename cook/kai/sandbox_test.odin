@@ -156,7 +156,7 @@ a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
     }
     for c in cases {
         if c.setup!=nil {c.setup(t,&team,id)}
-        _,_,_,e:=publish(&p,&team,BOOKMARK_DEFAULT,"",nil)
+        _,_,e:=publish(&p,&team,BOOKMARK_DEFAULT,"",nil)
         testing.expect_value(t,e,vcs.Error.Missing)
         for text in c.says {testing.expectf(t,strings.contains(team.why,text),"%q says %q",team.why,text)}
     }
@@ -183,23 +183,23 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     org,_:=vcs.team_org_create(&team,"studio")
     link,je:=project_join(&a,&team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    if _,_,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"first",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
+    if _,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"first",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
     if !testing.expectf(t,project_clone(&b,&team,b_root,&s,org,link.repo)==.None,"clone: %s",team.why) {return}
     defer project_close(&b)
     _,ce:=clone_checkout(&b,&team)
     testing.expect_value(t,ce,vcs.Error.None)
     put(t,a_root,"assets/a.txt","two, from a\n")
-    if _,_,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"second",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
+    if _,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"second",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
 
     put(t,b_root,"assets/b.txt","b's own\n")
-    _,_,_,pe:=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
+    _,_,pe:=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
     testing.expectf(t,strings.contains(team.why,"mirai kai update"),"the refusal says how to fix it: %s",team.why)
     c,_:=vcs.change_get(&s,vcs.repo_working(&b.workspace.repo),context.temp_allocator)
     testing.expect_value(t,c.description,"")
     _,ue:=update_from_main(&b,&team,nil)
     testing.expectf(t,ue==.None,"update: %s",team.why)
-    _,_,_,pe=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
+    _,_,pe=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
     testing.expectf(t,pe==.None,"once main is taken, the publish goes: %s",team.why)
     testing.expect_value(t,get(b_root,"assets/a.txt"),"two, from a\n")
 }

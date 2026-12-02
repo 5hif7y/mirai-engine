@@ -13,8 +13,6 @@ import "core:testing"
 import "core:time"
 import stbi "vendor:stb/image"
 import "mirai:asset"
-import "mirai:core"
-import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/prefab"
 import "mirai:cook/import/gltf"
@@ -65,12 +63,12 @@ slot_materials :: proc(t:^testing.T,report:^importer.Import_Report,types:^asset.
     return {view.slots[0].material,view.slots[1].material}
 }
 
-// What an import builds that nobody edits is an object of the store; what the
-// editor edits is also a file of the project, in the folder of the import,
-// found by its id wherever it was moved; the package lists them all.
+// Every asset of an import is a file of the project in the folder of the
+// model; its parts name its prefab, and importing it again writes the same
+// files with the same ids.
 @(test)
-the_parts_of_an_import_name_its_prefab_and_keep_their_ids_where_they_were_moved :: proc(t:^testing.T) {
-    root,assets:=test_project(t,"reimport-moved")
+the_parts_of_an_import_name_its_prefab_and_keep_their_ids :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"reimport-parts-ids")
     if root=="" {return}
     os.make_directory_all(fmt.tprintf("%s/models",assets))
     source:=box_source(fmt.tprintf("%s/models",assets),"box.gltf","Wood","Paint")
@@ -84,19 +82,9 @@ the_parts_of_an_import_name_its_prefab_and_keep_their_ids_where_they_were_moved 
         header:=header_of(written.path)
         testing.expect_value(t,header.id,written.id)
         testing.expectf(t,header.owner==(written.kind==asset.KIND_MESH?prefab.id:base.Asset_Id{}),"%s: owner %v",written.path,header.owner)
+        testing.expectf(t,strings.contains(written.path,"/assets/models/box"),"%s: in the folder of the model",written.path)
     }
     testing.expect(t,strings.has_prefix(wood.detail,"of its own: an island"),wood.detail)
-    for written in first.assets {
-        cached:=asset.import_cached(written.kind)
-        testing.expectf(t,strings.contains(written.path,cached?"/store-objects/":"/assets/models/box/"),"%s: of the %s",written.path,cached?"store":"assets")
-    }
-    s:=test_store(t,fmt.tprintf("%s/store",root))
-    p,read_error:=asset.package_get(s,first.manifest,context.temp_allocator)
-    testing.expect(t,read_error==.None && len(p.assets)==len(first.assets),"the package lists what the source gives")
-    for a in p.assets {
-        written,listed:=written_of(&first,a.kind,a.kind==asset.KIND_SCENE?"box":a.name)
-        testing.expectf(t,listed && written.id==a.id && a.part==(a.kind==asset.KIND_MESH),"%s is listed with its id: %v",a.name,a)
-    }
     a,loaded:=read_asset(t,prefab,&types)
     if loaded {
         info,error:=asset.import_info(&a,&types)
@@ -104,152 +92,50 @@ the_parts_of_an_import_name_its_prefab_and_keep_their_ids_where_they_were_moved 
         asset.asset_close(&a)
     }
 
-    // The material moved to another folder is written there with its id.
-    os.make_directory_all(fmt.tprintf("%s/materials",assets))
-    moved:=fmt.tprintf("%s/materials/Wood.mat",assets)
-    testing.expect(t,os.rename(wood.path,moved)==nil)
+    // Again: the same files with the same ids.
     again,again_ok:=box_import(t,source,root);if !again_ok {return};defer importer.report_destroy(&again)
     testing.expect_value(t,len(again.assets),len(first.assets))
     for written in first.assets {
         same,found:=written_of(&again,written.kind,written.name)
-        testing.expectf(t,found && same.id==written.id,"%s keeps its id",written.name)
+        testing.expectf(t,found && same.id==written.id && same.path==written.path,"%s keeps its id and its file",written.name)
     }
-    wood_again,_:=written_of(&again,asset.KIND_MATERIAL,"Wood")
-    testing.expect(t,strings.has_suffix(wood_again.path,"assets/materials/Wood.mat") && header_of(moved).id==wood.id)
-    testing.expect(t,!os.exists(wood.path),"no second file with the id of the material")
+    testing.expect_value(t,again.prefab,first.prefab)
     testing.expect_value(t,slot_materials(t,&again,&types)[0],wood.id)
     testing.expect_value(t,len(again.warnings),0)
 }
 
-// The ids of an import are those of its package: a source moved, renamed or
-// changed keeps them with the manifest its project pins, and a copy of the
-// source is another package.
+// A source changed in place keeps the ids of the files it wrote, and a copy
+// of the source is another import with ids of its own.
 @(test)
-a_source_keeps_the_ids_of_its_package_and_a_copy_is_another_package :: proc(t:^testing.T) {
-    root,assets:=test_project(t,"reimport-renamed")
+a_changed_source_keeps_its_ids_and_a_copy_is_another_import :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"reimport-changed-source")
     if root=="" {return}
-    os.make_directory_all(fmt.tprintf("%s/props",assets))
     source:=box_source(assets,"box.gltf","Wood","Paint")
     first,ok:=box_import(t,source,root);if !ok {return};defer importer.report_destroy(&first)
 
-    // Moved, renamed and changed, imported with the manifest the project pins.
-    crate:=box_source(fmt.tprintf("%s/props",assets),"crate.gltf","Wood","Paint","0.8")
-    testing.expect(t,os.remove(source)==nil)
-    moved,moved_error:=import_test(t,crate,{world=prefab.import_world(t),root=root,textures=.Uncompressed,manifest=first.manifest})
-    if !testing.expectf(t,moved_error.code==.None,"%s",moved_error.message) {return};defer importer.report_destroy(&moved)
-    testing.expect(t,moved.prefab==first.prefab && moved.package_id==first.package_id)
+    box_source(assets,"box.gltf","Wood","Paint","0.8")
+    changed,changed_ok:=box_import(t,source,root);if !changed_ok {return};defer importer.report_destroy(&changed)
+    testing.expect_value(t,changed.prefab,first.prefab)
     for written in first.assets {
-        same,found:=written_of(&moved,written.kind,written.kind==asset.KIND_SCENE?"crate":written.name)
-        // A document is followed in its file; a blob is another one, made from what changed.
-        testing.expectf(t,found && same.id==written.id && (same.path==written.path || asset.import_cached(written.kind)),"%s keeps its id and its file",written.name)
+        same,found:=written_of(&changed,written.kind,written.name)
+        testing.expectf(t,found && same.id==written.id && same.path==written.path,"%s keeps its id and its file",written.name)
     }
-    testing.expect_value(t,len(moved.warnings),0)
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    scene,_:=written_of(&moved,asset.KIND_SCENE,"crate")
-    if a,loaded:=read_asset(t,scene,&types);loaded {
-        info,_:=asset.import_info(&a,&types)
-        testing.expect(t,info!=nil && string_of(info.source[:])=="crate.gltf","the import names the source by its name in its package")
-        asset.asset_close(&a)
-    }
+    testing.expect_value(t,len(changed.warnings),0)
 
-    // The same bytes elsewhere: a package of its own, which takes nothing of the other.
+    // The same bytes under another name: files and ids of its own, which take nothing of the other.
     copy:=box_source(assets,"copy.gltf","Wood","Paint","0.8")
     second,second_error:=import_test(t,copy,{world=prefab.import_world(t),root=root,textures=.Uncompressed})
     if !testing.expectf(t,second_error.code==.None,"%s",second_error.message) {return};defer importer.report_destroy(&second)
-    testing.expect(t,second.prefab!={} && second.prefab!=first.prefab && second.package_id!=first.package_id,"the copy writes a prefab of its own")
+    testing.expect(t,second.prefab!={} && second.prefab!=first.prefab,"the copy writes a prefab of its own")
     for written in second.assets {
+        testing.expectf(t,strings.contains(written.path,"/assets/copy/"),"%s: in the folder of the copy",written.path)
         for other in first.assets {testing.expectf(t,other.id!=written.id,"%s has an id of its own",written.path)}
     }
 }
 
-// A document an import writes over in a project that changed since it wrote
-// it (the prefab of a model with an entity added) stops an import into the
-// project that was not told what to do with it, which names it and writes
-// nothing; a refresh leaves it as it is, builds the rest and warns;
-// discard_changes writes over it. The pin records what each such file held
-// as written; a change of its owner alone is none, and a material, which
-// follows its source, records nothing.
-@(test)
-an_import_does_not_write_over_a_document_changed_since_it_wrote_it :: proc(t:^testing.T) {
-    root,assets:=test_project(t,"reimport-changed")
-    if root=="" {return}
-    source:=box_source(assets,"box.gltf","Wood","Paint")
-    s:=test_store(t,fmt.tprintf("%s/store",root))
-    if s==nil {return}
-    context.user_ptr=prefab.import_world(t)
-    options:=Library_Options{store=s,root=root,plugins=test_library,fast_textures=true}
-    settings:=importer.Import_Settings{textures=.Uncompressed}
-    into :: proc(t:^testing.T,root,source:string,options:Library_Options,settings:^importer.Import_Settings) -> (report:importer.Import_Report,error:importer.Error) {
-        added:Library_Report
-        report,added,error=project_ingest(root,source,"",options,settings,context.temp_allocator)
-        testing.expectf(t,len(added.failures)==0,"%v",added.failures)
-        return
-    }
-    first,first_error:=into(t,root,source,options,&settings)
-    if !testing.expectf(t,first_error.code==.None,"%s",first_error.message) {return}
-    scene,_:=written_of(&first,asset.KIND_SCENE,"box")
-    wood,_:=written_of(&first,asset.KIND_MATERIAL,"Wood")
-    list,_,_:=asset.packages_load(root,context.temp_allocator)
-    if !testing.expect_value(t,len(list.packages),1) {return}
-    recorded:=list.packages[0].written[:]
-    testing.expectf(t,importer.written_of(recorded,scene.id)==importer.written_hash(scene.path) && importer.written_of(recorded,wood.id)==0,"the pin records what the prefab holds, and nothing of a material: %v",recorded)
-    data,_:=os.read_entire_file(scene.path,context.temp_allocator)
-    testing.expect_value(t,asset.header_owner_set(data,wood.id),asset.Error.None)
-    _=os.write_entire_file(scene.path,data)
-    _,again_error:=into(t,root,source,options,nil)
-    if !testing.expectf(t,again_error.code==.None,"a change of owner alone is none: %s",again_error.message) {return}
-
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    edited:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&edited,&types,scene.path,context.temp_allocator),asset.Error.None) {return}
-    _,_=asset.scene_entity_add(&edited,asset.scene_new_id(&edited),{},"Added")
-    testing.expect_value(t,asset.scene_save(&edited,scene.path),asset.Error.None)
-    asset.scene_destroy(&edited)
-    changed,_:=os.read_entire_file(scene.path,context.temp_allocator)
-    pins,_:=os.read_entire_file(fmt.tprintf("%s/%s",root,asset.PACKAGES_FILE),context.temp_allocator)
-    held :: proc(t:^testing.T,path:string,bytes:[]u8,why:string) {
-        now,_:=os.read_entire_file(path,context.temp_allocator)
-        testing.expectf(t,string(now)==string(bytes),"%s: %s",path,why)
-    }
-
-    _,error:=into(t,root,source,options,&settings)
-    testing.expectf(t,error.code==.Changed && contains(error.message,"assets/box/box.scene") && contains(error.message,"discard_changes"),"the import names what changed and how to go on: %v %s",error.code,error.message)
-    held(t,scene.path,changed,"the import wrote nothing")
-    held(t,fmt.tprintf("%s/%s",root,asset.PACKAGES_FILE),pins,"nor its pin")
-
-    // The source changes: the refresh ingests it again and leaves the prefab.
-    box_source(assets,"box.gltf","Wood","Paint","0.8")
-    refreshed:=project_refresh(root,options,context.temp_allocator)
-    testing.expectf(t,refreshed.ingested==1 && len(refreshed.failures)==0 && len(refreshed.warnings)==1 && contains(refreshed.warnings[0],"assets/box/box.scene"),"the refresh builds the rest and says what it left: %v",refreshed)
-    held(t,scene.path,changed,"the refresh leaves it as it is")
-    summary:=importer.documents_tally_line(refreshed.documents)
-    testing.expectf(t,refreshed.documents.written>0 && len(refreshed.documents.changed)==1 && contains(summary,"1 left as it is because it changed") && contains(summary,"assets/box/box.scene") && contains(summary,"discard_changes"),"one line closes the refresh: %s",summary)
-    _,still:=into(t,root,source,options,nil)
-    testing.expectf(t,still.code==.Changed,"what the pin records is still what was written: %v",still.code)
-
-    options.changed=.Discard
-    _,discard_error:=into(t,root,source,options,nil)
-    if !testing.expectf(t,discard_error.code==.None,"%s",discard_error.message) {return}
-    testing.expect(t,!scene_named(t,&types,scene.path,"Added"),"discard_changes writes over it")
-    options.changed=.Refuse
-    _,last_error:=into(t,root,source,options,nil)
-    testing.expectf(t,last_error.code==.None,"then importing again asks nothing: %s",last_error.message)
-}
-
-// Whether the scene at path has an entity named name.
-@(private="file")
-scene_named :: proc(t:^testing.T,types:^asset.Types,path,name:string) -> bool {
-    loaded:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&loaded,types,path,context.temp_allocator),asset.Error.None) {return false}
-    defer asset.scene_destroy(&loaded)
-    for &held in asset.scene_names(&loaded) {
-        if base.text_get(held[:])==name {return true}
-    }
-    return false
-}
-
 // A part is found by its kind and name alone: one renamed in the source is
-// a new asset, and the one that left stays as it is, with a warning.
+// a new asset, and the file of the one that left stays as it is. A mesh
+// taken out of the prefab in its file stays out.
 @(test)
 a_material_renamed_in_the_source_is_a_new_one_and_a_part_taken_out_is_left_alone :: proc(t:^testing.T) {
     root,assets:=test_project(t,"reimport-parts")
@@ -266,30 +152,21 @@ a_material_renamed_in_the_source_is_a_new_one_and_a_part_taken_out_is_left_alone
     oak,has_oak:=written_of(&renamed,asset.KIND_MATERIAL,"Oak")
     testing.expect(t,has_oak && oak.id!=wood.id && oak.path!=wood.path && header_of(wood.path).id==wood.id)
     testing.expect_value(t,slot_materials(t,&renamed,&types),[2]base.Asset_Id{oak.id,paint.id})
-    left:=false
-    for warning in renamed.warnings {left||=strings.contains(warning,"Wood.mat is no longer in the source")}
-    testing.expectf(t,left,"the import says Wood left: %v",renamed.warnings)
 
-    // Whether a mesh is a part is decided once and kept in the package: taken out there, it stays out.
+    // Whether a mesh is a part is decided once and kept in its file: taken out there, it stays out.
     mesh,_:=written_of(&renamed,asset.KIND_MESH,"Box")
     testing.expect(t,header_of(mesh.path).owner==first.prefab)
-    s:=test_store(t,fmt.tprintf("%s/store",root))
-    p,_:=asset.package_get(s,renamed.manifest,context.temp_allocator)
-    taken_out:=false
-    for &a in p.assets {
-        if a.kind==asset.KIND_MESH && a.part {a.part,taken_out=false,true}
-    }
-    manifest,put_error:=asset.package_put(s,&p)
-    testing.expect(t,taken_out && put_error==.None)
-    after,after_error:=import_test(t,source,{world=prefab.import_world(t),root=root,textures=.Uncompressed,manifest=manifest})
-    if !testing.expectf(t,after_error.code==.None,"%s",after_error.message) {return};defer importer.report_destroy(&after)
+    data,_:=os.read_entire_file(mesh.path,context.temp_allocator)
+    testing.expect_value(t,asset.header_owner_set(data,{}),asset.Error.None)
+    testing.expect(t,os.write_entire_file(mesh.path,data)==nil)
+    after,after_ok:=box_import(t,source,root);if !after_ok {return};defer importer.report_destroy(&after)
     box,has_box:=written_of(&after,asset.KIND_MESH,"Box")
     testing.expect(t,has_box && box.id==mesh.id)
     header:=header_of(box.path)
     testing.expect(t,header.owner=={} && .Cooked in header.flags,"the part taken out keeps its id and its import, and stays out of its owner")
 
     // Forced, every material and texture is a part.
-    forced,forced_ok:=import_test(t,source,{world=prefab.import_world(t),root=root,textures=.Uncompressed,parts=.All,ignore_stored=true})
+    forced,forced_ok:=import_test(t,source,{world=prefab.import_world(t),root=root,textures=.Uncompressed,parts=.All})
     if !testing.expectf(t,forced_ok.code==.None,"%s",forced_ok.message) {return};defer importer.report_destroy(&forced)
     for written in forced.assets {
         if written.kind==asset.KIND_MATERIAL || written.kind==asset.KIND_TEXTURE {testing.expectf(t,header_of(written.path).owner==first.prefab,"%s is forced into the prefab",written.name)}
@@ -387,7 +264,7 @@ a_material_is_a_part_only_when_its_texture_is_an_atlas_of_one_model :: proc(t:^t
 
 // Two models that embed the same image each get a texture and a material of
 // their own, encoded once in the content cache: neither import changes a
-// file or the package of the other, and each keeps its atlas as a part.
+// file of the other, and each keeps its atlas as a part.
 @(test)
 two_models_with_the_same_image_get_a_texture_each_and_neither_touches_the_other :: proc(t:^testing.T) {
     root,assets:=test_project(t,"parts-two-models")
@@ -398,7 +275,6 @@ two_models_with_the_same_image_get_a_texture_each_and_neither_touches_the_other 
     if cache==nil {return}
     first_source:=atlas_source(fmt.tprintf("%s/first",assets),"crate.gltf",{"atlas","waves","across","shared"})
     first,error:=import_test(t,first_source,{world=prefab.import_world(t),root=root,store=cache})
-    first_package,_:=asset.package_get(cache,first.manifest,context.temp_allocator)
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return};defer importer.report_destroy(&first)
     atlas,_:=written_of(&first,asset.KIND_MATERIAL,"Atlas")
     texture,_:=written_of(&first,asset.KIND_TEXTURE,"atlas")
@@ -422,8 +298,6 @@ two_models_with_the_same_image_get_a_texture_each_and_neither_touches_the_other 
         bytes,_:=os.read_entire_file(file.path,context.temp_allocator)
         testing.expectf(t,slice.equal(bytes,file.bytes),"%s is as the first import left it",file.path)
     }
-    again_package,_:=asset.package_get(cache,first.manifest,context.temp_allocator)
-    testing.expect(t,len(again_package.assets)==len(first_package.assets),"the package of the first is as it was")
     again:=cached_refs(cache,textures.CACHE)
     testing.expectf(t,len(again)==len(cached),"the images are encoded once: %d entries of the cache, then %d",len(cached),len(again))
 }
@@ -441,70 +315,46 @@ probe_format :: proc() -> importer.Format {
     return probe
 }
 
-// A format a plugin adds reads a source as the formats of the engine do: a
-// refresh that must ingest it again reads it with the plugins of the project,
-// and says so without them.
+// A format a plugin adds reads a source as the formats of the engine do,
+// with the plugins of the project, and none reads it without them.
 @(test)
-a_refresh_reads_a_source_again_with_the_formats_of_the_plugins :: proc(t:^testing.T) {
-    root:=base.test_folder(t,"refresh-plugin")
+a_format_of_a_plugin_imports_with_the_plugins_of_the_project :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"plugin-format")
     if root=="" {return}
-    game:=fmt.tprintf("%s/game",root)
-    os.make_directory_all(fmt.tprintf("%s/assets",game))
-    crate:=box_source(fmt.tprintf("%s/assets",game),"crate.probe","Wood","Paint")
+    crate:=box_source(assets,"crate.probe","Wood","Paint")
     text,_:=os.read_entire_file(crate,context.temp_allocator)
     _=os.write_entire_file(crate,transmute([]u8)strings.concatenate({PROBE_MAGIC,string(text)},context.temp_allocator))
     s:=test_store(t,fmt.tprintf("%s/store",root))
     if s==nil {return}
-    context.user_ptr=prefab.import_world(t)
-    probing :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {
-        listed:=make([]importer.Format,1,allocator)
-        listed[0]=probe_format()
-        return {formats=listed,world=(^core.World_Info)(context.user_ptr)}
-    }
-    options:=Library_Options{store=s,root=game,plugins=probing}
-    first,error:=ingest(crate,options,allocator=context.temp_allocator)
+    _,without:=project_import(root,crate,nil,{store=s},allocator=context.temp_allocator)
+    testing.expectf(t,without.code==.Unsupported && strings.contains(without.message,"Mirai imports"),"%v %s",without.code,without.message)
+    formats:=[1]importer.Format{probe_format()}
+    imports:=Library_Imports{formats=formats[:],world=prefab.import_world(t)}
+    report,error:=project_import(root,crate,nil,{store=s},&imports,context.temp_allocator)
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    added:=project_add(game,first.manifest,"",nil,options,context.temp_allocator)
-    testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added)
-    mesh,has_mesh:=written_of(&first,asset.KIND_MESH,"Box")
-    testing.expect(t,has_mesh && mesh.path=="" && asset.object_whole(s,mesh.object),"what a plugin format gives that nobody edits is an object of the store")
-
-    // An engine of other versions: without the plugins nothing reads it, with them it is ingested again.
-    forget :: proc(s:^store.Store) {
-        for namespace in ([2]string{asset.REF_IMPORTS,asset.REF_BUILDS}) {
-            refs,_:=store.ref_list(s,namespace,context.temp_allocator)
-            for ref in refs {store.ref_remove(s,namespace,ref.name)}
-        }
-    }
-    forget(s)
-    lacking:=options
-    lacking.plugins=nil
-    without:=project_refresh(game,lacking,context.temp_allocator)
-    testing.expectf(t,len(without.failures)==1 && strings.contains(without.failures[0],"not a source Mirai imports"),"%v",without)
-    with:=project_refresh(game,options,context.temp_allocator)
-    testing.expectf(t,with.ingested==1 && len(with.failures)==0 && len(with.missing)==0,"%v",with)
-    testing.expect(t,asset.object_whole(s,mesh.object),"the mesh is the object it was")
+    mesh,has_mesh:=written_of(&report,asset.KIND_MESH,"Box")
+    testing.expect(t,has_mesh && strings.has_suffix(mesh.path,"/assets/crate/Box.mesh"),"a plugin format writes the files of the project")
 }
 
 // A source a plugin imports whole: "LEVEL <file>", a level of the glTF at
 // that file beside it, which it reads and writes as a model of its import,
-// and with kit a document of the kind KIT of that version. code: the
-// identity of the code of its plugin; version: that of its format.
-@(private) Level_Importer :: struct {runs:int,code:u64,kit:u16,version:u16,given:mem.Allocator}
-@(private) LEVEL_IMPORTER :: "Levels"
+// and with kit a document of the kind KIT of that version; version: that of
+// its format.
+@(private) Level_Importer :: struct {runs:int,kit:u16,version:u16,given:mem.Allocator}
 @(private="file") KIT :: asset.Fourcc(u32('K')|u32('I')<<8|u32('T')<<16|u32('S')<<24)
 @(private)
 level_claims :: proc(path:string,head:[]u8) -> bool {return strings.has_prefix(string(head),"LEVEL ")}
 @(private)
-level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error) {
+level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error) {
     (^Level_Importer)(state).runs+=1
     (^Level_Importer)(state).given=allocator
     bytes,_:=os.read_entire_file(source,context.temp_allocator)
     model_path:=fmt.tprintf("%s/%s",filepath.dir(source),string(bytes[len("LEVEL "):]))
     o:importer.Outputs
-    if error=importer.outputs_begin(&o,source,filepath.stem(source),u64(len(bytes)),base.hash64(bytes),importer.import_version((^Level_Importer)(state).version),options,LEVEL_IMPORTER,allocator);error.code!=.None {return}
+    if error=importer.outputs_begin(&o,source,filepath.stem(source),u64(len(bytes)),base.hash64(bytes),importer.import_version((^Level_Importer)(state).version),options,allocator);error.code!=.None {return}
+    importer.output_input(&o,model_path)
     model:importer.Imported_Model
-    if error=importer.output_input(&o,model_path);error.code==.None {model,error=importer.import_model(model_path,FORMATS[:],options)}
+    model,error=importer.import_model(model_path,FORMATS[:],options)
     defer importer.model_destroy(&model)
     if error.code==.None {_,error=importer.output_model(&o,&model,context.temp_allocator)}
     if version:=(^Level_Importer)(state).kit;version!=0 && error.code==.None {
@@ -512,26 +362,27 @@ level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,all
         kit:asset.Document
         asset.document_init(&kit,KIT,id,context.temp_allocator)
         kit.kind_version=version
-        if asset.document_save(&kit,path)!=.None {error=importer.error_make(.Write,"%s could not be written",path)}
+        types:asset.Types
+        asset.types_init(&types,context.temp_allocator)
+        info:=importer.output_info(&o,"hall",0)
+        if asset.import_put(&kit,&types,&info)!=.None || asset.document_save(&kit,path)!=.None {error=importer.error_make(.Write,"%s could not be written",path)}
         if error.code==.None {error=importer.output_written(&o,id,"hall")}
     }
     if error.code!=.None {
         _,_=importer.outputs_end(&o,true)
-        return {},"",error
+        return {},error
     }
     report,error=importer.outputs_end(&o,false,allocator)
-    return report,"",error
+    return report,error
 }
 
-// A refresh ingests again a whole source a plugin claims when what it is
-// built from changes: its bytes or those of a file it reads, or the code of
-// the plugin; it leaves a current one alone, the ids stay, and a document it
-// wrote into the project that was changed since stays as it is. The import
-// runs in the memory of the caller of the refresh, which takes back all it
-// gave: what a whole source lets go while it imports goes back then.
+// A source a plugin claims is imported whole by it into the files of the
+// project, the model it reads among them; imported again, after a file it
+// reads changed, every file keeps its id. The import runs in the memory of
+// its caller, which takes back all it gave with the report.
 @(test)
-a_refresh_ingests_again_a_whole_source_when_what_it_is_built_from_changes :: proc(t:^testing.T) {
-    root,assets:=test_project(t,"refresh-whole")
+a_whole_source_imports_into_the_files_of_the_project_and_keeps_their_ids :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"whole-again")
     if root=="" {return}
     props:=fmt.tprintf("%s/props",assets)
     os.make_directory_all(props)
@@ -540,73 +391,37 @@ a_refresh_ingests_again_a_whole_source_when_what_it_is_built_from_changes :: pro
     state:=Level_Importer{kit=2}
     s:=test_store(t,fmt.tprintf("%s/store",root))
     if s==nil {return}
-    context.user_ptr=&state
-    leveling :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {
-        wholes:=make([]Whole_Source,1,allocator)
-        level:=(^Level_Importer)(context.user_ptr)
-        wholes[0]={name=LEVEL_IMPORTER,version=level.version,claims=level_claims,run=level_run,state=level,code=level.code}
-        return {wholes=wholes}
-    }
-    options:=Library_Options{store=s,root=root,plugins=leveling,fast_textures=true}
-    first,error:=ingest(level,options,allocator=context.temp_allocator)
-    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    mesh,has_mesh:=written_of(&first,asset.KIND_MESH,"Box")
-    testing.expect(t,has_mesh && mesh.path=="" && asset.object_whole(s,mesh.object),"the mesh of the level is an object of the store")
-    p,_:=asset.package_get(s,first.manifest,context.temp_allocator)
-    testing.expectf(t,slice.contains(p.inputs[:],"props/crate.gltf") && slice.contains(p.inputs[:],"props/wood.png"),"the files it reads are its inputs: %v",p.inputs)
-    added:=project_add(root,first.manifest,"",nil,options,context.temp_allocator)
-    testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added)
-    _,has_kit:=written_of(&first,KIT,"hall")
-    testing.expect(t,has_kit,"the level wrote a document")
-
-    runs:=state.runs
-    current:=project_refresh(root,options,context.temp_allocator)
-    testing.expectf(t,current.ingested==0 && len(current.failures)==0 && len(current.missing)==0 && state.runs==runs,"a current source is left alone: %v",current)
-    Change :: enum {Input,Code,Edited}
-    kit_id,_:=written_of(&first,KIT,"hall")
-    r:asset.Registry
-    asset.registry_init(&r,assets,"",context.temp_allocator)
-    testing.expect_value(t,asset.registry_scan(&r),asset.Error.None)
-    kit_file,kit_found:=asset.registry_find(&r,kit_id.id)
-    if !testing.expect(t,kit_found,"the project has its file of the document") {return}
-    kit:=asset.registry_file_path(&r,kit_file.path,context.temp_allocator)
-    for change in Change {
-        switch change {
-        case .Input: _=os.write_entire_file(fmt.tprintf("%s/wood.png",props),png_bytes(4,4,{20,90,200}))
-        case .Code: state.code=7
-        case .Edited:
-            doc:asset.Document
-            testing.expect_value(t,asset.document_load(&doc,kit,context.temp_allocator),asset.Error.None)
-            _,_=asset.document_table_add(&doc,"notes")
-            testing.expect_value(t,asset.document_save(&doc,kit),asset.Error.None)
-            state.code=9
-        }
-        edited,_:=os.read_entire_file(kit,context.temp_allocator)
-        runs=state.runs
+    wholes:=[1]Whole_Source{{claims=level_claims,run=level_run,state=&state}}
+    imports:=Library_Imports{wholes=wholes[:]}
+    Ids :: struct {mesh,kit:base.Asset_Id,mesh_path:string}
+    imported :: proc(t:^testing.T,root,level:string,s:^store.Store,imports:^Library_Imports,state:^Level_Importer) -> (ids:Ids,ok:bool) {
         track:mem.Tracking_Allocator
         mem.tracking_allocator_init(&track,context.allocator)
         defer mem.tracking_allocator_destroy(&track)
-        changed:Library_Report
         {
             context.allocator=mem.tracking_allocator(&track)
-            changed=project_refresh(root,options,context.temp_allocator)
+            report,error:=project_import(root,level,nil,{store=s},imports)
+            defer importer.report_destroy(&report)
+            if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+            mesh,has_mesh:=written_of(&report,asset.KIND_MESH,"Box")
+            kit,has_kit:=written_of(&report,KIT,"hall")
+            if !testing.expect(t,has_mesh && has_kit,"the level wrote the mesh of its model and a document") {return}
+            ids={mesh.id,kit.id,strings.clone(mesh.path,context.temp_allocator)}
         }
-        testing.expectf(t,changed.ingested==1 && len(changed.failures)==0 && state.runs==runs+1,"%v: %v",change,changed)
-        testing.expectf(t,state.given.data==&track && len(track.allocation_map)==0,"%v: the import runs in the memory of the caller and gives it all back (%d allocations held)",change,len(track.allocation_map))
-        if change==.Edited {
-            now,_:=os.read_entire_file(kit,context.temp_allocator)
-            testing.expectf(t,string(now)==string(edited) && len(changed.warnings)==1 && contains(changed.warnings[0],"assets/hall"),"what was changed of it stays, and the refresh says so: %v",changed.warnings)
-        }
-        testing.expectf(t,project_refresh(root,options,context.temp_allocator).ingested==0,"%v: then nothing",change)
+        testing.expectf(t,state.given.data==&track && len(track.allocation_map)==0,"the import runs in the memory of the caller and gives it all back (%d allocations held)",len(track.allocation_map))
+        return ids,true
     }
-    list,_,_:=asset.packages_load(root,context.temp_allocator)
-    again,_:=asset.package_get(s,list.packages[0].manifest,context.temp_allocator)
-    testing.expect(t,list.packages[0].manifest!=first.manifest && len(again.assets)==len(p.assets) && again.assets[0].id==p.assets[0].id,"the level keeps its assets, pinned anew")
+    first,ok:=imported(t,root,level,s,&imports,&state)
+    if !ok {return}
+    testing.expectf(t,strings.has_suffix(first.mesh_path,"/assets/hall/Box.mesh"),"%s",first.mesh_path)
+    _=os.write_entire_file(fmt.tprintf("%s/wood.png",props),png_bytes(4,4,{20,90,200}))
+    again,again_ok:=imported(t,root,level,s,&imports,&state)
+    testing.expect(t,again_ok && again==first && state.runs==2,"imported again, every file keeps its id")
 }
 
-// Each of two sources a plugin imports whole from one folder, from outside the
-// project or from its assets, writes its documents in the folder of its own
-// name under the one it is added to.
+// A source a plugin imports whole, from outside the project or from its
+// assets, writes its files in the folder of its own name under the one it is
+// imported into (--folder, else the folder of the source under the assets).
 @(test)
 the_documents_of_a_whole_source_go_to_its_own_folder :: proc(t:^testing.T) {
     root,assets:=test_project(t,"whole-documents")
@@ -619,7 +434,7 @@ the_documents_of_a_whole_source_go_to_its_own_folder :: proc(t:^testing.T) {
         fixture.loads+=1
         wholes:=make([]Whole_Source,1,allocator)
         level:=&fixture.level
-        wholes[0]={name=LEVEL_IMPORTER,version=level.version,claims=level_claims,run=level_run,state=level,code=level.code}
+        wholes[0]={claims=level_claims,run=level_run,state=level}
         return {wholes=wholes,state=fixture,release=proc(raw:rawptr) {(^Fixture)(raw).releases+=1}}
     }
     kept:=fmt.tprintf("%s/store",root)
@@ -649,139 +464,35 @@ the_documents_of_a_whole_source_go_to_its_own_folder :: proc(t:^testing.T) {
         for &file in r.files {documents+=int(strings.has_prefix(file.path,prefix))}
         testing.expectf(t,documents>=2,"%s wrote its kit and materials under %s",source,prefix)
     }
-    state.loads,state.releases=0,0
-    args:=[]string{"--store",kept,"--refresh",root,"--refresh",fmt.tprintf("%s/.",root)}
-    code:=command(args,{},strings.to_writer(&errors),leveling)
-    testing.expectf(t,code==0,"%s",strings.to_string(errors))
-    testing.expect_value(t,state.loads,1)
-    testing.expect_value(t,state.releases,1)
 }
 
-// A store with no build of a source a plugin imports whole takes it by key
-// from another store, lists and loads it, and imports nothing. Another version
-// or code of the importer, also with the unchanged source here, or no importer
-// at all, takes the build the other store chose for the manifest, keeps it as
-// that choice and not under its own key, and finds it here on the next refresh
-// without asking. With no store to ask it says why the importer was not read.
+// An image with no use given holds what its name says, from mirai import as
+// from the editor: a packed mask is linear data, a photo a color. A use given
+// decides over the name.
 @(test)
-a_whole_source_build_is_found_by_key_without_its_source :: proc(t:^testing.T) {
-    root,assets:=test_project(t,"whole-by-key")
-    if root=="" {return}
-    props:=fmt.tprintf("%s/props",assets)
-    os.make_directory_all(props)
-    box_source(props,"crate.gltf","Wood","Paint")
-    level:=write_text(assets,"hall.level","LEVEL props/crate.gltf")
-    state:=Level_Importer{version=1}
-    context.user_ptr=&state
-    leveling :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {
-        wholes:=make([]Whole_Source,1,allocator)
-        level:=(^Level_Importer)(context.user_ptr)
-        wholes[0]={name=LEVEL_IMPORTER,version=level.version,claims=level_claims,run=level_run,state=level,code=level.code}
-        return {wholes=wholes}
-    }
-    s:=test_store(t,fmt.tprintf("%s-host",root))
-    if s==nil {return}
-    first,error:=ingest(level,{store=s,root=root,plugins=leveling},allocator=context.temp_allocator)
-    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    added:=project_add(root,first.manifest,"",nil,{store=s,root=root,plugins=leveling},context.temp_allocator)
-    if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
-    peer,sourced:=fmt.tprintf("%s-peer",root),fmt.tprintf("%s-sourced",root)
-    folder_copy(root,peer)
-    folder_copy(root,sourced)
-    testing.expect(t,os.remove(fmt.tprintf("%s/assets/hall.level",peer))==nil)
-    runs:=state.runs
-    UNBUILT :: "the editor could not be built"
-    unbuilt :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {return {problem=UNBUILT}}
-    Case :: struct {version:u16,code:u64,importer,source,asked,found:bool}
-    for c,k in ([]Case{
-        {1,0,true,false,true,true},
-        {2,0,true,false,true,true},
-        {1,5,true,false,true,true},
-        {2,0,true,true,true,true},
-        {1,0,false,false,true,true},
-        {1,0,false,false,false,false},
-    }) {
-        state.version,state.code=c.version,c.code
-        here:=test_store(t,fmt.tprintf("%s-store-%d",root,k))
-        if here==nil {return}
-        project:=sourced if c.source else peer
-        options:=Library_Options{store=here,root=project,plugins=leveling if c.importer else unbuilt}
-        if c.asked {options.source=cache.store_source(s)}
-        refreshed:=project_refresh(project,options,context.temp_allocator)
-        testing.expectf(t,state.runs==runs && refreshed.ingested==0,"%v: nothing is imported",c)
-        if !c.found {
-            testing.expectf(t,refreshed.fetched==0 && len(refreshed.missing)==1,"%v: no build is found: %v",c,refreshed)
-            if !c.importer && len(refreshed.missing)==1 {testing.expectf(t,strings.contains(refreshed.missing[0],UNBUILT),"it says why: %s",refreshed.missing[0])}
-            continue
-        }
-        testing.expectf(t,refreshed.fetched==1 && len(refreshed.missing)==0 && len(refreshed.failures)==0,"%v: %v",c,refreshed)
-        imports,_:=store.ref_list(here,asset.REF_IMPORTS,context.temp_allocator)
-        fast,_:=store.ref_list(here,asset.REF_IMPORTS_FAST,context.temp_allocator)
-        by_key:=c.importer && c.version==1 && c.code==0
-        testing.expectf(t,len(imports)+len(fast)==(1 if by_key else 0),"%v: a build of another key is kept only as the choice: %v %v",c,imports,fast)
-        options.source={}
-        again:=project_refresh(project,options,context.temp_allocator)
-        testing.expectf(t,state.runs==runs && again.ingested==0 && again.fetched==0 && len(again.missing)==0 && len(again.failures)==0,"%v: found here without asking: %v",c,again)
-        listed,list_error:=asset.root_packages_in(here,project,context.temp_allocator)
-        testing.expectf(t,list_error==.None && len(listed.problems)==0 && len(listed.listed)>0,"%v",listed)
-        for l in listed.listed {
-            a:asset.Asset
-            if testing.expectf(t,asset.asset_open_object(&a,here,l.object,context.temp_allocator)==.None,"%s loads",l.path) {asset.asset_close(&a)}
-        }
-    }
-}
-
-// The code of a plugin is its Odin sources and those of the plugins it holds,
-// not its tests nor what git keeps.
-@(test)
-the_code_of_a_plugin_changes_with_its_sources_alone :: proc(t:^testing.T) {
-    plugin:=base.test_folder(t,"plugin-code")
-    if plugin=="" {return}
-    for folder in ([?]string{"editor","plugins/bridge/editor",".git"}) {os.make_directory_all(fmt.tprintf("%s/%s",plugin,folder))}
-    write_text(plugin,"editor/level.odin","package level")
-    write_text(plugin,"plugins/bridge/editor/bridge.odin","package bridge")
-    Edit :: struct {file:string,changes:bool}
-    for edit in ([?]Edit{{"editor/level.odin",true},{"plugins/bridge/editor/bridge.odin",true},{"editor/level_test.odin",false},{".git/HEAD",false},{"editor/notes.md",false}}) {
-        before:=code_identity(plugin)
-        write_text(plugin,edit.file,fmt.tprintf("// %s",edit.file))
-        testing.expectf(t,(code_identity(plugin)!=before)==edit.changes,"%s",edit.file)
-    }
-}
-
-// An image with no settings holds what its name says, from mirai import as
-// from the editor: a packed mask is linear data, a photo a color. A use
-// given once stays in its settings.
-@(test)
-an_image_on_its_own_holds_what_its_name_says_until_its_settings_say_otherwise :: proc(t:^testing.T) {
+an_image_on_its_own_holds_what_its_name_says_unless_a_use_is_given :: proc(t:^testing.T) {
     root,assets:=test_project(t,"image-use")
     if assets=="" {return}
     kept:=fmt.tprintf("%s/store",root)
-    run :: proc(args:..string) -> (code:int,err:string) {
+    srgb :: proc(t:^testing.T,source:string,args:..string) -> bool {
         output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
-        code=command(args,strings.to_writer(&output),strings.to_writer(&errors))
-        return code,strings.to_string(errors)
-    }
-    stored :: proc(t:^testing.T,kept,source:string) -> importer.Image_Use {
-        settings,_,_:=importer.settings_load({store=test_store(t,kept)},source)
-        return settings.image
+        all:=make([dynamic]string,context.temp_allocator)
+        append(&all,source,"--uncompressed")
+        append(&all,..args)
+        code:=command(all[:],strings.to_writer(&output),strings.to_writer(&errors))
+        if !testing.expectf(t,code==0,"%s",strings.to_string(errors)) {return false}
+        types:asset.Types;asset.types_init(&types,context.temp_allocator)
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_load(&a,fmt.tprintf("%s/%s.tex",filepath.dir(source),filepath.stem(source)),context.temp_allocator),asset.Error.None) {return false}
+        view,error:=asset.texture_view(&a,&types)
+        return error==.None && .Srgb in view.info.flags
     }
     masks:=fmt.tprintf("%s/T_Katana_SpecularMasks.png",assets)
     diffuse:=fmt.tprintf("%s/T_Katana_Diffuse.png",assets)
     for path in ([?]string{masks,diffuse}) {_=os.write_entire_file(path,png_bytes(4,4,{10,200,30}))}
-
-    code,err:=run(masks,"--uncompressed","--store",kept)
-    testing.expectf(t,code==0,"%s",err)
-    testing.expect_value(t,stored(t,kept,masks),importer.Image_Use.Data)
-    code,err=run(diffuse,"--uncompressed","--store",kept)
-    testing.expectf(t,code==0,"%s",err)
-    testing.expect_value(t,stored(t,kept,diffuse),importer.Image_Use.Color)
-
-    // Given once, the use stays: the name no longer decides.
-    code,err=run(masks,"--uncompressed","--srgb","--store",kept)
-    testing.expectf(t,code==0,"%s",err)
-    code,err=run(masks,"--uncompressed","--store",kept)
-    testing.expectf(t,code==0,"%s",err)
-    testing.expect_value(t,stored(t,kept,masks),importer.Image_Use.Color)
+    testing.expect(t,!srgb(t,masks,"--store",kept),"a mask is linear data")
+    testing.expect(t,srgb(t,diffuse,"--store",kept),"a photo is a color")
+    testing.expect(t,srgb(t,masks,"--srgb","--store",kept),"a use given decides")
 
     Named :: struct {name:string,use:importer.Image_Use}
     for named in ([?]Named{{"data",.Data},{"Color",.Color},{"normal",.Normal},{"NORMAL_GREEN_DOWN",.Normal_Green_Down},{"vectors",.Vectors}}) {

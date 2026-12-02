@@ -9,6 +9,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "mirai:asset"
+import "mirai:cook/cache"
 import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
@@ -33,14 +34,10 @@ import stbi "vendor:stb/image"
 //
 // The preview of an asset is derived data of the machine's store: an object
 // under THUMBNAIL_NAMESPACE named by a key of what it is drawn from, so it is
-// drawn once per machine and a peer of a session gives it to another
-// (content_library.odin). The key of an asset of a package is that of its
-// object and of every object of the build it is in (thumbnail_package_key),
-// which any machine that has the manifest and the build computes without the
-// asset's bytes; that of an asset of the project's own files is the content of
-// the asset and of everything it needs, as the registry has it
-// (thumbnail_store_key). Both take the shaders the renderer runs and
-// THUMBNAIL_RENDERER: a change of either is a preview to draw again. Up to
+// drawn once per machine. The key is the content of the asset and of
+// everything it needs, as the registry has it (thumbnail_store_key), with the
+// shaders the renderer runs and THUMBNAIL_RENDERER: a change of either is a
+// preview to draw again. Up to
 // THUMBNAIL_LOADS are read per frame, besides the one drawn. The view of a
 // scene the editor took is no derived data: it stays in the thumbs folder of
 // the project (thumbnail_subjects.odin).
@@ -67,7 +64,7 @@ THUMBNAIL_LOADS :: 8
 THUMBNAIL_FILE_MAGIC :: u32('M')|u32('T')<<8|u32('H')<<16|u32('B')<<24
 THUMBNAIL_FILE_VERSION :: 3
 THUMBNAIL_FILE_HEADER :: 24 // magic, version, key, side and the bytes of the stream of the image after it
-THUMBNAIL_NAMESPACE :: asset.REF_CACHE_PREFIX+"thumbnails" // <key as 16 hexadecimal digits>: the preview, as its file holds it
+THUMBNAIL_NAMESPACE :: cache.NAMESPACE_PREFIX+"thumbnails" // <key as 16 hexadecimal digits>: the preview, as its file holds it
 
 // A stored preview as its file holds it, and the coders of its image.
 Thumbnail_File :: struct {
@@ -128,8 +125,8 @@ Thumbnail_Cell :: struct {
     seen:u64,      // the last frame it was asked for
     ready:bool,    // false: its subject had nothing to draw
     stored:u64,    // the key in the store of the image it holds; 0: none
-    wanted:u64,    // the key there of the subject whose signature is checked
-    checked:u64,
+    wanted:u64,    // the key there of the subject whose stored signature is checked
+    checked:u64,   // the signature of the subject without what is loaded
     absent:u64,    // a key the store did not have
 }
 
@@ -235,6 +232,10 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     if level==.Large {key=thumbnail_key(mem.ptr_to_bytes(&key))}
     frame:=s.frame
     if p.loaded!=frame {p.loaded,p.loads=frame,0}
+    // The stored preview is found by the files and the programs alone: what
+    // loads meanwhile, every frame while a scene arrives, does not look again.
+    subject.revision=base.hash_combine(a.registry.revision,thumbnail_programs(s))
+    stored_signature:=thumbnail_key(mem.ptr_to_bytes(subject))
     subject.revision=base.hash_combine(a.revision,a.registry.revision)
     signature:=thumbnail_key(mem.ptr_to_bytes(subject))
     slot,free,oldest:=-1,-1,-1
@@ -262,8 +263,8 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     cell.seen=frame
     if cell.signature==signature || s.edits.open {return thumbnail_quad(cell,slot)}
     kept:=stored!={} && s.store.root!=""
-    if kept && cell.checked!=signature {
-        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),signature
+    if kept && cell.checked!=stored_signature {
+        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),stored_signature
     }
     wanted:=cell.wanted if kept else 0
     sides:=THUMBNAIL_SIDES
@@ -560,41 +561,16 @@ thumbnail_store_save :: proc(s:^store.Store,side:int,key:u64,image:[]u8,file:^Th
     return store.ref_set(s,THUMBNAIL_NAMESPACE,thumbnail_name(key,&buffer),address)==.None
 }
 
-// The key of the preview of an asset of a package at level: its object and
-// every object of the build it is in (objects), with the shaders and the
-// renderer. Any machine with the manifest and the build has them, not the asset.
-thumbnail_package_key :: proc(level:Thumbnail_Level,programs:u64,object:store.Hash,objects:[]store.Hash) -> u64 {
-    object:=object
-    key:=base.hash_combine(base.hash_combine(base.hash_combine(THUMBNAIL_RENDERER,u64(level)),programs),0x706b67)
-    key=base.hash_combine(key,base.hash64(object[:]))
-    for &o in objects {key=base.hash_combine(key,base.hash64(o[:]))}
-    return key|1
-}
-
 // The programs previews are drawn with, as their keys take them.
 @(private)
 thumbnail_programs :: proc(s:^Session) -> u64 {
     return base.hash_combine(base.hash64(transmute([]u8)string(gpu.SHADERS_INTERFACE)),s.app.shaders.identity)
 }
 
-// The key of the stored preview of an asset: of a package, by its objects;
-// of the project's own files, by what the registry has of it.
+// The key of the stored preview of an asset, by what the registry has of it.
 @(private)
 thumbnail_key_of :: proc(s:^Session,id:base.Asset_Id,subject:Thumbnail_Subject,level:Thumbnail_Level) -> u64 {
-    r:=&s.app.assets.registry
-    programs:=thumbnail_programs(s)
-    if file,found:=asset.registry_find(r,id);found && file.listed && !subject.captured {
-        if pin,pinned:=library_pin_of(s,r,file);pinned {
-            object,objects,_,built:=library_build_objects(s,pin.entry.manifest,&pin.p,id)
-            if built {return thumbnail_package_key(level,programs,object,objects)}
-        }
-        // An output of this machine's library that no root pins (content_library.odin mounts them).
-        if manifest,p,known:=library_package_of_output(s,r,id);known {
-            object,objects,_,built:=library_build_objects(s,manifest,&p,id)
-            if built {return thumbnail_package_key(level,programs,object,objects)}
-        }
-    }
-    return thumbnail_store_key(r,id,subject,level,programs)
+    return thumbnail_store_key(&s.app.assets.registry,id,subject,level,thumbnail_programs(s))
 }
 
 // The image of a cell in the atlas, which goes to the renderer with the next

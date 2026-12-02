@@ -106,10 +106,10 @@ a_transform_is_written_as_the_keys_of_its_entity :: proc(t:^testing.T) {
 }
 
 // Images of one name in two folders, imported by a tool in one run: each is
-// pinned in packages.mirai under its folder, as mirai import pins it, and the
-// registry of the tool lists both built textures.
+// written as a texture of its own beside its source, and the registry of the
+// tool lists both.
 @(test)
-a_tool_imports_images_of_one_name_in_two_folders_as_two_pins :: proc(t:^testing.T) {
+a_tool_imports_images_of_one_name_in_two_folders_as_two_textures :: proc(t:^testing.T) {
     root:=base.test_folder(t,"content-import")
     if root=="" {return}
     w:Writer
@@ -119,10 +119,6 @@ a_tool_imports_images_of_one_name_in_two_folders_as_two_pins :: proc(t:^testing.
     os.make_directory_all(w.assets_root)
     asset.registry_init(&w.registry,w.assets_root)
     defer asset.registry_destroy(&w.registry)
-    opened,store_error:=store.open(fmt.tprintf("%s/store",root))
-    if !testing.expect_value(t,store_error,store.Error.None) {return}
-    w.store,w.stored=opened,true
-    defer store.close(&w.store)
     data,_:=os.read_entire_file(#directory+"/../../demo/assets/surfaces/bricks/bricks_color.png",context.temp_allocator)
     if !testing.expect(t,len(data)>0) {return}
     for folder in ([]string{"fx_a","fx_b"}) {
@@ -133,23 +129,11 @@ a_tool_imports_images_of_one_name_in_two_folders_as_two_pins :: proc(t:^testing.
         importer.report_destroy(&report)
     }
     testing.expect(t,!w.failed)
-    list,_,list_error:=asset.packages_load(root,context.temp_allocator)
-    if !testing.expectf(t,list_error==.None && len(list.packages)==2,"two pins: %v %v",list_error,list.packages) {return}
-    testing.expect(t,list.packages[0].id!=list.packages[1].id && list.packages[0].folder=="fx_a" && list.packages[1].folder=="fx_b")
-    for p in list.packages {
-        text:[base.ASSET_ID_TEXT]u8
-        manifest:=fmt.tprintf("%s/packages/%s.mirai",root,base.asset_id_format(p.id,text[:]))
-        testing.expectf(t,os.exists(manifest),"%s is written",manifest)
+    ids:[2]base.Asset_Id
+    for path,i in ([]string{"fx_a/spark.tex","fx_b/spark.tex"}) {
+        found,listed:=asset.registry_find_path(&w.registry,path)
+        testing.expectf(t,listed && found.state==.Asset,"the registry of the tool lists %s",path)
+        ids[i]=found.id
     }
-    resolved,resolve_error:=asset.packages_resolve(&w.store,root,&list,context.temp_allocator)
-    if !testing.expect_value(t,resolve_error,asset.Error.None) {return}
-    built:=0
-    for listed in resolved.listed {
-        if (listed.path=="fx_a/spark.tex" || listed.path=="fx_b/spark.tex") && listed.state==.Built {built+=1}
-    }
-    testing.expectf(t,built==2,"both are built: %v",resolved.listed)
-    for path in ([]string{"fx_a/spark.tex","fx_b/spark.tex"}) {
-        _,listed:=asset.registry_find_path(&w.registry,path)
-        testing.expectf(t,listed,"the registry of the tool lists %s",path)
-    }
+    testing.expect(t,ids[0]!={} && ids[0]!=ids[1],"each is an asset of its own")
 }

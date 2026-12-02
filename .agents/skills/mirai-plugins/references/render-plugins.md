@@ -65,31 +65,55 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
 
 `Cloth` simulates any static or skinned mesh as composable GPU XPBD cloth via
 `erender.posed_acquire_deform(..., recompute_tangents = true, level0_only = true)`
-(`Deform_Stack`): the cloth is the topology of level 0 of its mesh, so its pose stays there (a
-deformer that does not ask for `level0_only` keeps every level of the DAG). Cluster and UV
-seams weld into unique physical particles on CPU (`constraints.odin`), with per-vertex pin/free
-weights (`Auto_Top`, `Vertex_Color_R`, `Vertex_Color_A`, or `cloth_weights_set`), graph-colored
-stretch and cross-edge bending batches, multi-source geodesic tether anchors, max-distance
-backstops, `volume.Wind`/`volume.Gravity` with drag and lift (`wind_lift`), `core.World_Queries`
-fluid drag/buoyancy, world-motion inertia, the drive toward the animated pose (`anim_drive`) with
-its backstop sphere (`backstop_radius`, `backstop_distance`), and a reset when the entity moves
-past `teleport_distance` in a frame.
+(`Deform_Stack`): the entity draws level 0 at any distance, since the error its coarser levels
+were cut with knows nothing of folds. One path simulates the mesh of the entity or, with
+`Cloth.proxy`, an explicit coarser `.mesh`; the runtime derives no geometry of its own.
+`constraints.odin` welds cluster and UV seams into particles on the CPU and gives them physical
+units, so a sheet hangs the same in 200 vertices as in 2,000:
 
-- **Colliders.** `Cloth_Colliders` attach spheres/capsules to the joints of the entity's mesh,
-  read on the GPU from `erender.skin_bones_range` + `erender.pass_skin_bones_bind` (zero
-  `animation` dependency). Their points are in the space of their bone (`bone < 0`: of the
-  entity); the plugin takes them through the bind of the joint (`erender.mesh_joint_binds`), and
-  each substep meets them where the bone is at that share of the frame.
-- **Proxy and thin shells.** When `Cloth.proxy` is set, XPBD simulates that `.mesh` and transfers
-  deformed triangles onto the render mesh via `cloth_proxy_transfer.comp.slang`
-  (`cloth_bind_proxy`). When `Cloth.proxy` is empty, `cloth_extract_thin_shell` inspects level-0
-  topology for thin double-sided garments (back-to-back opposing sheets within 25 mm): if detected,
-  it extracts only the exterior outer sheet, maps weights with pin-connectivity preservation
-  (`cloth_map_thin_shell_weights`), and transfers all render vertices (outer, inner lining, and
-  border) via the same proxy transfer pass so inner linings never poke through.
+- **Mass and compliance.** A particle weighs `density` (kg/m^2) times a third of the area of its
+  triangles. `stretch_compliance` (m/N) and `bend_compliance` (1/(N m)) are those of the fabric:
+  an edge and a hinge scale them by their share of the surface, and the solver uses
+  `alpha = compliance * scale / sub_dt^2`. One pass per substep stretches fine triangles, so the
+  geodesic tethers (`tether_scale`, 1 by default) are what holds the length of the cloth.
+- **Bending.** Each hinge keeps the signed dihedral angle it was made with (`cloth_dihedral`,
+  `atan2`), so a shape made curved comes back from inside out and a flat one resists from the
+  first.
+- **Air.** `cloth_aero.comp.slang` runs before each predict: every live triangle takes
+  `0.5 * rho * area * ((drag - lift) * |V.n| * V + lift * |V| * (V.n) * n)` of the air relative
+  to its own velocity in the world, gathered per particle over its incident triangles (no
+  atomics). It also writes the live normal of each particle.
+- **Motion of the entity.** The simulation is in the space of the entity. Each substep carries
+  the particles through the share of the move of the entity it holds (`inertia_scale`), from the
+  world transforms of this frame and the one before; a move past `teleport_distance` resets.
+- **Animated pose.** Particles are posed on the GPU with the influences of their own mesh and
+  `skin_joints` (`erender.skin_bones_range`, `pass_skin_bones_bind`): the cloth reads no vertex
+  of the pose it writes. The influences of a proxy name the joints of the mesh by their bone
+  (`Rig_Joint.node`). Morph targets do not move this reference.
+- **Maps.** `Vertex_Colors` reads four per vertex, each a share of its scalar: red
+  `max_distance` (0 pins), green `backstop_distance`, blue `backstop_radius`, alpha `anim_drive`.
+  A mesh nobody painted, and `Auto_Top`, pin the band at the top of `pin_axis`;
+  `cloth_weights_set` overrides the first map from code.
+- **Colliders.** `Cloth_Colliders` attach spheres and capsules to the joints of the entity's
+  mesh (`bone < 0`: to the entity), given in the space of the bone and taken through its bind
+  (`erender.mesh_joint_binds`). `radius_b` tapers a capsule (0: uniform). Each substep meets
+  them where the bone is then, with Coulomb `friction` against the motion of the collider.
+- **Transfer.** `cloth_transfer.comp.slang` puts each bound vertex at its point of a triangle of
+  the cloth plus its rest offset in the frame the interpolated particle normals give
+  (`bind.odin`), so the mesh at rest is unchanged. A vertex is left to its skin when its
+  particle is pinned, when the proxy triangle nearest it has no free particle, or when it is
+  farther from the proxy than `bind_distance` (0: all follow): a body under a skirt stays as it
+  is.
+- **Proxy.** `cloth.proxy.generate` (editor part, `plugins/cloth/editor`) takes the `.mesh` an
+  entity draws and `edge_length`, and writes a new `.mesh` beside it for `Cloth.proxy`: the
+  outer sheet alone of a thin shell with two sides (back to back within 25 mm), simplified with
+  `geom.simplify` to triangles of that edge, each vertex keeping the colors and the skin of the
+  mesh.
 - **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
   mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.proxy`,
   `cloth.pool`. Values that are not numbers are taken as their defaults, never passed to the GPU.
+- **Verification.** `mirai test plugins/cloth/runtime` (GPU, `MIRAI_VALIDATION=1`) and
+  `mirai test plugins/cloth/editor --no-gpu`.
 
 ## Hair Strands
 

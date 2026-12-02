@@ -1763,11 +1763,42 @@ animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
         return false
     }
     if !rig_poses_layout(f.poses,playback) {memory_problem(f.inputs.problems,core.NONE,"the world poses of the rigs, so none is posed in this tick");return false}
+    if f.poses.restore!=playback.restore {
+        rig_poses_derive(playback,f)
+        f.poses.restore=playback.restore
+    }
     for &state in playback.states {
         if state.seen!=playback.frame || !finishes_first(playback,&state) {continue}
         finish_constrain(&state,playback,f)
     }
     return true
+}
+
+// The world pose and the sockets of every rig from the Local pose its state holds: what its last
+// tick finished, with its entity where it is now. After a copy, a swap or a rollback, playback
+// simulates other states than those the Rig_Poses of its world were finished from (restore), and
+// a rig its level of detail leaves out of the ticks that follow is finished by none of them.
+@(private)
+rig_poses_derive :: proc(playback:^Playback,f:Finish_Inputs) {
+    for &state in playback.states {
+        at:=rig_pose_find(f.poses,state.entity)
+        if at<0 || len(state.world)!=state.pose_count {continue}
+        pose:=&f.poses.rigs[at]
+        pose.tick=0
+        if !state.pose_ready {continue}
+        local:=playing_pose(&state,.Local)
+        if state.skeleton!={} {if root,ok:=core.get(f.transforms,state.entity);ok {local[0]=core.to_math(root)}}
+        parent_world:=mm.TRANSFORM_IDENTITY
+        if f.parents!=nil {
+            if parent,ok:=core.get(f.parents,state.entity);ok && parent.entity!=core.NONE {
+                parent_world,ok=constraint_world(f.transforms,f.parents,f.inputs.worlds,parent.entity)
+                if !ok {continue}
+            }
+        }
+        if !lib.pose_world(playing_skeleton(&state).parents,local,state.world,parent_world) {continue}
+        pose.parent,pose.bound,pose.tick=parent_world,state.bound,state.finished
+        rig_sockets_place(f.poses,&state)
+    }
 }
 
 // The poses of the tick taken where they go, in the order rigs hang from each other: the

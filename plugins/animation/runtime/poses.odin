@@ -22,6 +22,7 @@ Rig_Poses :: struct {
     sockets:[dynamic]mm.Transform,
     draw_bones,draw_previous:[dynamic]mm.Transform, // scratch for presentation FK
     draw_rigs:core.Entity_Map(bool), // rigs that must draw the same pose as their attachments
+    restore:u64, // Playback.restore of the states its poses were finished from
 }
 
 Rig_Pose :: struct {

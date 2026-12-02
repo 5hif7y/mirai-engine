@@ -16,6 +16,9 @@ import mm "mirai:std/math"
 
 @(private="file")
 LOD_DT :: f32(1.0/60)
+// Where the socket of the foot of the rigs is from it.
+@(private="file")
+LOD_SOLE :: mm.Transform{{0,-0.25,0.5},1,{1,1,1}}
 
 // A Rig_World stepped through the fixed steps of the animation, with the simulation sources it is
 // posed by and the assets the application holds for it.
@@ -62,8 +65,10 @@ lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
     tracks:=[2]asset.Animation_Track_Desc{{target="upper",property=.Rotation,keys=turn[:]},{target="upper",property=.Position,keys=ahead[:]}}
     clip:=asset.Animation_Clip_Desc{name="walk",tracks=tracks[:],markers=markers[:]}
     base.text_set(clip.root.bone[:],"upper");clip.root.translation=true
+    sole:=asset.Skeleton_Socket{offset=LOD_SOLE}
+    base.text_set(sole.name[:],"sole");base.text_set(sole.bone[:],"upper/lower/foot")
     for skeleton,i in skeletons {
-        if !testing.expect_value(t,asset.skeleton_save(fmt.tprintf("%s/rig%d.skeleton",directory,i),&types,{id=skeleton,bones=bones[:]}),asset.Error.None) {return false}
+        if !testing.expect_value(t,asset.skeleton_save(fmt.tprintf("%s/rig%d.skeleton",directory,i),&types,{id=skeleton,bones=bones[:],sockets={sole}}),asset.Error.None) {return false}
         mesh:=a.mesh if i==0 else a.other_mesh
         if !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/rig%d.mesh",directory,i),&types,{id=mesh,skeleton=skeleton,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return false}
     }
@@ -293,6 +298,57 @@ a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^test
         copy(held[:],playing_pose(state,.Local))
     }
     testing.expect(t,skipped>0)
+}
+
+// Rig_Poses is finished from what Playback simulates, and a rollback does not carry it. After one,
+// the world pose and the sockets of a rig are those of the Local pose it went back to, from the
+// tick that follows: also of a rig its level of detail leaves out of that tick, which nothing
+// else poses again.
+@(test)
+a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^testing.T) {
+    a:Lod_Assets;if !lod_assets(t,&a,"lod-rollback") {return};defer lod_assets_destroy(&a)
+    f:Lod_Test
+    if !lod_init(t,&f) {return}
+    defer lod_destroy(&f)
+    rig:=lod_rig(&f,&a,100)
+    lod_source(&f,{})
+    // A snapshot before a tick the rig, posed before, is left out of.
+    snapshot:Playback;defer playback_free(&snapshot)
+    place:core.Transform
+    at,found:=u64(0),false
+    for tick in 0..<u64(40) {
+        if !testing.expect(t,playback_copy(&snapshot,&f.playback)) {return}
+        place,_=core.get(&f.transforms,rig)
+        lod_step(&f,&a.app,tick)
+        state:=constraint_playing(core.ref(&f.playback),rig)
+        if state!=nil && state.lod.skip && state.pose_ready {at,found=tick,true;break}
+    }
+    if !testing.expect(t,found,"no tick leaves the rig out") {return}
+    // It goes on, elsewhere and through ticks that pose it.
+    posed:=0
+    for tick in at+1..<at+13 {
+        core.edit(&f.transforms,rig).position.x+=0.25
+        lod_step(&f,&a.app,tick)
+        if !constraint_playing(core.ref(&f.playback),rig).lod.skip {posed+=1}
+    }
+    later,_,_,was:=world_slice(core.ref(&f.poses),rig)
+    if !testing.expectf(t,was && posed>0 && later[0].position.x>place.position.x+1,"posed in %d ticks, at %v from %v",posed,later[0].position,place.position) {return}
+    // Back to the snapshot, and its tick again.
+    if !testing.expect(t,playback_copy(&f.playback,&snapshot)) {return}
+    core.edit(&f.transforms,rig)^=place
+    lod_step(&f,&a.app,at,resimulating=true)
+    state:=constraint_playing(core.ref(&f.playback),rig)
+    if !testing.expect(t,state!=nil && state.lod.skip && state.finished!=f.playback.frame,"the tick it went back to poses the rig") {return}
+    bones,_,tick,ok:=world_slice(core.ref(&f.poses),rig)
+    expected:[4]mm.Transform
+    if !testing.expect(t,ok && len(bones)==4 && lib.pose_world(playing_topology(state).parents[:],playing_pose(state,.Local),expected[:])) {return}
+    testing.expect_value(t,tick,state.finished)
+    for bone,i in bones {
+        testing.expectf(t,linalg.length(bone.position-expected[i].position)<1e-5 && abs(linalg.dot(bone.rotation,expected[i].rotation))>1-1e-5,"bone %d is at %v, and the pose it went back to has it at %v",i,bone.position,expected[i].position)
+    }
+    sole,socketed:=socket_world(core.ref(&f.poses),rig,"sole")
+    testing.expect(t,socketed && linalg.length(sole.position-mm.transform_compose(expected[3],LOD_SOLE).position)<1e-5,"the socket of its foot stays where the ticks it took back left it")
+    lod_problems(t,&f)
 }
 
 // A rig whose bone dynamics swung near the sources, then went off far from them or were left for

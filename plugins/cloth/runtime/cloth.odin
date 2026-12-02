@@ -8,6 +8,7 @@ import erender "mirai:engine/render"
 import escene "mirai:engine/scene"
 import volume "mirai:engine/volume"
 import "mirai:host"
+import "mirai:std/base"
 import mm "mirai:std/math"
 
 // Composable GPU XPBD cloth plugin: attaches onto any static or skinned mesh's
@@ -24,6 +25,7 @@ CLOTH_FLUID_MAX :: 8
 CLOTH_MAX_PARTICLES :: 32768
 CLOTH_MAX_CONSTRAINTS :: 131072
 CLOTH_MAX_VERTICES :: 65536
+CLOTH_MAX_PROXY_TRIS :: 65536
 
 Cloth_Weight_Mode :: enum u8 {
 	Auto_Top,       // pins top band along pin_axis; remaining vertices simulate freely
@@ -80,6 +82,7 @@ Cloth :: struct {
 	anim_drive:         f32 `mirai:"min=0"`,        // 1/s: how fast its free vertices are drawn to the animated pose; 0: not at all
 	backstop_radius:    f32 `mirai:"min=0,unit=m"`, // sphere behind the animated surface the cloth stays out of; 0: none
 	backstop_distance:  f32 `mirai:"min=0,unit=m"`, // from the animated surface to that sphere, along its normal inward
+	proxy:              base.Asset_Id,              // optional low-resolution simulation proxy .mesh; zero simulates the entity's own mesh
 }
 
 CLOTH_DEFAULT :: Cloth{
@@ -194,6 +197,17 @@ Gpu_Writeback_Params :: struct {
 #assert(size_of(Gpu_Writeback_Params) == 16)
 
 @(private)
+Gpu_Proxy_Transfer_Params :: struct {
+	particle_base: u32,
+	tri_base:      u32,
+	bind_base:     u32,
+	written_word:  u32,
+	vertex_count:  u32,
+	pad0, pad1, pad2: u32,
+}
+#assert(size_of(Gpu_Proxy_Transfer_Params) == 32)
+
+@(private)
 Cloth_Range :: struct {
 	first, count: u32,
 }
@@ -263,12 +277,19 @@ cloth_pool_release :: proc(p: ^Cloth_Pool_Alloc, first, count: u32) {
 Cloth_Instance :: struct {
 	entity:             core.Entity,
 	source:             erender.Mesh_Handle,
+	proxy:              base.Asset_Id,
+	proxy_source:       erender.Mesh_Handle,
+	has_proxy:          bool,
 	pose:               erender.Pose_Handle,
 	topology:           Cloth_Topology,
+	proxy_tris:         []Gpu_Cloth_Proxy_Tri,
+	proxy_binds:        []Gpu_Cloth_Proxy_Bind,
 	binds:              []mm.Mat4, // erender.mesh_joint_binds of its mesh, in the allocator of the state
 	particle_first:     u32,
 	constraint_first:   u32,
 	vertex_map_first:   u32,
+	proxy_tri_first:    u32,
+	proxy_bind_first:   u32,
 	rest_min, rest_max: [3]f32,
 	prev_world:         matrix[4, 4]f32,
 	has_prev_world:     bool,
@@ -311,21 +332,24 @@ Weight_Override :: struct {
 
 @(storage, host, by_world, shared)
 Cloth_Gpu :: struct {
-	world:             u64,
-	slots:             [CLOTH_CAPACITY]Cloth_Instance,
-	overrides:         [CLOTH_CAPACITY]Weight_Override,
-	particle_alloc:    Cloth_Pool_Alloc,
-	constraint_alloc:  Cloth_Pool_Alloc,
-	vertex_map_alloc:  Cloth_Pool_Alloc,
-	fluid_env:         Gpu_Fluid_Env,
-	pipe_predict:      erender.Pipeline,
-	pipe_solve:        erender.Pipeline,
-	pipe_collide:      erender.Pipeline,
-	pipe_writeback:    erender.Pipeline,
-	allocator:         mem.Allocator,
-	active_count:      int,
-	frame:             u64,
-	released:          u32, // cloths that gave their room in the pools back
+	world:               u64,
+	slots:               [CLOTH_CAPACITY]Cloth_Instance,
+	overrides:           [CLOTH_CAPACITY]Weight_Override,
+	particle_alloc:      Cloth_Pool_Alloc,
+	constraint_alloc:    Cloth_Pool_Alloc,
+	vertex_map_alloc:    Cloth_Pool_Alloc,
+	proxy_tri_alloc:     Cloth_Pool_Alloc,
+	proxy_bind_alloc:    Cloth_Pool_Alloc,
+	fluid_env:           Gpu_Fluid_Env,
+	pipe_predict:        erender.Pipeline,
+	pipe_solve:          erender.Pipeline,
+	pipe_collide:        erender.Pipeline,
+	pipe_writeback:      erender.Pipeline,
+	pipe_proxy_transfer: erender.Pipeline,
+	allocator:           mem.Allocator,
+	active_count:        int,
+	frame:               u64,
+	released:            u32, // cloths that gave their room in the pools back
 }
 
 @(private)
@@ -342,6 +366,16 @@ CLOTH_CONSTRAINTS_BUF :: erender.Buffer_Desc{
 CLOTH_VERTEX_MAP_BUF :: erender.Buffer_Desc{
 	name = "cloth_vertex_map",
 	size = u64(CLOTH_MAX_VERTICES) * size_of(u32),
+}
+@(private)
+CLOTH_PROXY_TRIS_BUF :: erender.Buffer_Desc{
+	name = "cloth_proxy_tris",
+	size = u64(CLOTH_MAX_PROXY_TRIS) * size_of(Gpu_Cloth_Proxy_Tri),
+}
+@(private)
+CLOTH_PROXY_BINDS_BUF :: erender.Buffer_Desc{
+	name = "cloth_proxy_binds",
+	size = u64(CLOTH_MAX_VERTICES) * size_of(Gpu_Cloth_Proxy_Bind),
 }
 
 // Optional per-vertex simulation weight override (0 = pinned, >0 = free/max_distance scale).
@@ -525,7 +559,14 @@ cloth_slot_drop :: proc(state: ^Cloth_Gpu, renderer: ^erender.Renderer, poses: ^
 	if !slot.failed {
 		cloth_pool_release(&state.particle_alloc, slot.particle_first, u32(len(slot.topology.particles)))
 		cloth_pool_release(&state.constraint_alloc, slot.constraint_first, u32(len(slot.topology.constraints)))
-		cloth_pool_release(&state.vertex_map_alloc, slot.vertex_map_first, u32(len(slot.topology.vertex_to_particle)))
+		if slot.has_proxy {
+			cloth_pool_release(&state.proxy_tri_alloc, slot.proxy_tri_first, u32(len(slot.proxy_tris)))
+			cloth_pool_release(&state.proxy_bind_alloc, slot.proxy_bind_first, u32(len(slot.proxy_binds)))
+			delete(slot.proxy_tris, state.allocator)
+			delete(slot.proxy_binds, state.allocator)
+		} else {
+			cloth_pool_release(&state.vertex_map_alloc, slot.vertex_map_first, u32(len(slot.topology.vertex_to_particle)))
+		}
 		cloth_topology_destroy(&slot.topology)
 		erender.posed_release_deform(poses, renderer, slot.entity, slot.pose)
 		if slot.binds != nil {delete(slot.binds, state.allocator)}
@@ -537,10 +578,12 @@ cloth_slot_drop :: proc(state: ^Cloth_Gpu, renderer: ^erender.Renderer, poses: ^
 // Keeps the slot of a cloth that could not be made with what it was to be made of, so its topology
 // is not built again every frame.
 @(private)
-cloth_slot_fail :: proc(state: ^Cloth_Gpu, slot: ^Cloth_Instance, e: core.Entity, source: erender.Mesh_Handle, cfg: Cloth, weights_version: u32) {
+cloth_slot_fail :: proc(state: ^Cloth_Gpu, slot: ^Cloth_Instance, e: core.Entity, source: erender.Mesh_Handle, proxy_source: erender.Mesh_Handle, cfg: Cloth, weights_version: u32) {
 	slot^ = {
 		entity          = e,
 		source          = source,
+		proxy           = cfg.proxy,
+		proxy_source    = proxy_source,
 		weight_mode     = cfg.weight_mode,
 		pin_axis        = cfg.pin_axis,
 		pin_band        = cfg.pin_band,
@@ -582,6 +625,8 @@ cloth_render :: proc(
 	cloth_pool_init(&state.particle_alloc, CLOTH_MAX_PARTICLES)
 	cloth_pool_init(&state.constraint_alloc, CLOTH_MAX_CONSTRAINTS)
 	cloth_pool_init(&state.vertex_map_alloc, CLOTH_MAX_VERTICES)
+	cloth_pool_init(&state.proxy_tri_alloc, CLOTH_MAX_PROXY_TRIS)
+	cloth_pool_init(&state.proxy_bind_alloc, CLOTH_MAX_VERTICES)
 
 	state.world = erender.world_key(id)
 	state.frame += 1
@@ -592,7 +637,8 @@ cloth_render :: proc(
 		state.pipe_solve = erender.stage_pipeline(app.renderer, {stage = .Geometry, shader = "cloth_solve", name = "cloth solve"})
 		state.pipe_collide = erender.stage_pipeline(app.renderer, {stage = .Geometry, shader = "cloth_collide", name = "cloth collide"})
 		state.pipe_writeback = erender.stage_pipeline(app.renderer, {stage = .Geometry, shader = "cloth_writeback", name = "cloth writeback"})
-		if state.pipe_predict == 0 || state.pipe_solve == 0 || state.pipe_collide == 0 || state.pipe_writeback == 0 {return}
+		state.pipe_proxy_transfer = erender.stage_pipeline(app.renderer, {stage = .Geometry, shader = "cloth_proxy_transfer", name = "cloth proxy transfer"})
+		if state.pipe_predict == 0 || state.pipe_solve == 0 || state.pipe_collide == 0 || state.pipe_writeback == 0 || state.pipe_proxy_transfer == 0 {return}
 
 		zones := volume.Where{volumes = volumes, worlds = worlds, parents = parents, sections = sections, splines = splines}
 		state.fluid_env = fluid_env_build(world_read, queries)
@@ -619,10 +665,22 @@ cloth_render :: proc(
 			}
 			slot := &state.slots[at]
 
+			use_proxy := cfg.proxy != {}
+			proxy_source := host.ASSETS_MESH_NONE
+			proxy_known := false
+			if use_proxy {
+				if proxy_entry := host.assets_mesh(app.assets, cfg.proxy); proxy_entry != nil && !proxy_entry.failed && proxy_entry.handle != host.ASSETS_MESH_NONE {
+					proxy_source = proxy_entry.handle
+					proxy_known = true
+				}
+			}
+
 			ov_weights, ov_ver := weight_override_find(state, e)
 			current_pose := erender.posed_pose(poses, e)
 			topo_changed := slot.valid && (
 				slot.source != source ||
+				slot.proxy != cfg.proxy ||
+				(use_proxy && slot.proxy_source != proxy_source) ||
 				(!slot.failed && current_pose != 0 && current_pose != slot.pose) ||
 				(slot.failed && slot.released != state.released) ||
 				slot.weight_mode != cfg.weight_mode ||
@@ -651,67 +709,159 @@ cloth_render :: proc(
 			}
 
 			if !slot.valid {
-				rest_min, rest_max, bounded := erender.mesh_bounds(app.renderer, source)
-				if !bounded {continue}
-				pose, acquired := erender.posed_acquire_deform(poses, app.renderer, e, source, recompute_tangents = true, level0_only = true)
-				if !acquired {continue}
-
-				positions := make([dynamic][3]f32, context.temp_allocator)
-				colors := make([dynamic]u32, context.temp_allocator)
-				indices := make([dynamic]u32, context.temp_allocator)
-				if !erender.pose_topology(app.renderer, pose, &positions, &colors, &indices) {
-					erender.posed_release_deform(poses, app.renderer, e, pose)
+				if use_proxy && !proxy_known {
+					core.report(problems, e, "cloth.proxy", "its proxy mesh could not be loaded, so this cloth stays as its mesh: give it a valid .mesh asset or clear proxy")
+					cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
 					continue
 				}
-				weights := ov_weights
-				if len(weights) != len(positions) {
-					w_ok: bool
-					weights, w_ok = cloth_compute_weights(positions[:], colors[:], cfg.weight_mode, cfg.pin_axis, cfg.pin_band, context.temp_allocator)
-					if !w_ok {
+				rest_min, rest_max, bounded := erender.mesh_bounds(app.renderer, source)
+				if !bounded {continue}
+				pose, acquired := erender.posed_acquire_deform(poses, app.renderer, e, source, recompute_tangents = true, level0_only = !use_proxy)
+				if !acquired {continue}
+
+				if use_proxy {
+					proxy_pos := make([dynamic][3]f32, context.temp_allocator)
+					proxy_colors := make([dynamic]u32, context.temp_allocator)
+					proxy_idx := make([dynamic]u32, context.temp_allocator)
+					proxy_prims := make([dynamic]u32, context.temp_allocator)
+					if !erender.mesh_level0_primitives(app.renderer, proxy_source, &proxy_pos, nil, &proxy_idx, &proxy_prims, &proxy_colors) || len(proxy_pos) == 0 || len(proxy_idx) < 3 {
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						core.report(problems, e, "cloth.proxy", "its proxy mesh has no triangles (%d vertices, %d triangles), so this cloth stays as its mesh", len(proxy_pos), len(proxy_idx) / 3)
+						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+						continue
+					}
+					render_pos := make([dynamic][3]f32, context.temp_allocator)
+					render_idx := make([dynamic]u32, context.temp_allocator)
+					if !erender.pose_topology(app.renderer, pose, &render_pos, nil, &render_idx) || len(render_pos) == 0 {
 						erender.posed_release_deform(poses, app.renderer, e, pose)
 						continue
 					}
-				}
-				topo, t_ok := cloth_build_topology(positions[:], indices[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
-				if !t_ok {
-					erender.posed_release_deform(poses, app.renderer, e, pose)
-					core.report(problems, e, "cloth.topology", "no cloth could be made of its mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(positions), len(indices) / 3)
-					cloth_slot_fail(state, slot, e, source, cfg, ov_ver)
-					continue
-				}
-				p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
-				c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
-				v_first, v_ok := cloth_pool_take(&state.vertex_map_alloc, u32(len(topo.vertex_to_particle)))
-				if !p_ok || !c_ok || !v_ok {
-					if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
-					if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
-					if v_ok {cloth_pool_release(&state.vertex_map_alloc, v_first, u32(len(topo.vertex_to_particle)))}
-					core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints and %d vertices at most, and its %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(topo.vertex_to_particle))
-					cloth_topology_destroy(&topo)
-					erender.posed_release_deform(poses, app.renderer, e, pose)
-					cloth_slot_fail(state, slot, e, source, cfg, ov_ver)
-					continue
-				}
-				slot^ = {
-					entity           = e,
-					source           = source,
-					pose             = pose,
-					topology         = topo,
-					binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
-					particle_first   = p_first,
-					constraint_first = c_first,
-					vertex_map_first = v_first,
-					rest_min         = rest_min,
-					rest_max         = rest_max,
-					weight_mode      = cfg.weight_mode,
-					pin_axis         = cfg.pin_axis,
-					pin_band         = cfg.pin_band,
-					max_distance     = cfg.max_distance,
-					tether_scale     = cfg.tether_scale,
-					weights_version  = ov_ver,
-					reset            = true,
-					uploaded         = false,
-					valid            = true,
+					weights := ov_weights
+					if len(weights) != len(proxy_pos) {
+						w_ok: bool
+						weights, w_ok = cloth_compute_weights(proxy_pos[:], proxy_colors[:], cfg.weight_mode, cfg.pin_axis, cfg.pin_band, context.temp_allocator)
+						if !w_ok {
+							erender.posed_release_deform(poses, app.renderer, e, pose)
+							continue
+						}
+					}
+					topo, t_ok := cloth_build_topology(proxy_pos[:], proxy_idx[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
+					if !t_ok {
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						core.report(problems, e, "cloth.proxy", "no cloth could be made of its proxy mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(proxy_pos), len(proxy_idx) / 3)
+						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+						continue
+					}
+					proxy_tris, proxy_binds, bind_ok := cloth_bind_proxy(topo.particles, topo.vertex_to_particle, proxy_idx[:], render_pos[:], state.allocator)
+					if !bind_ok {
+						cloth_topology_destroy(&topo)
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						core.report(problems, e, "cloth.proxy", "its proxy mesh has no non-degenerate triangles to bind %d render vertices, so this cloth stays as its mesh", len(render_pos))
+						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+						continue
+					}
+					p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
+					c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
+					pt_first, pt_ok := cloth_pool_take(&state.proxy_tri_alloc, u32(len(proxy_tris)))
+					pb_first, pb_ok := cloth_pool_take(&state.proxy_bind_alloc, u32(len(proxy_binds)))
+					if !p_ok || !c_ok || !pt_ok || !pb_ok {
+						if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
+						if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
+						if pt_ok {cloth_pool_release(&state.proxy_tri_alloc, pt_first, u32(len(proxy_tris)))}
+						if pb_ok {cloth_pool_release(&state.proxy_bind_alloc, pb_first, u32(len(proxy_binds)))}
+						core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints, %d proxy triangles and %d vertices at most, and its %d, %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_PROXY_TRIS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(proxy_tris), len(proxy_binds))
+						delete(proxy_tris, state.allocator)
+						delete(proxy_binds, state.allocator)
+						cloth_topology_destroy(&topo)
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
+						continue
+					}
+					slot^ = {
+						entity           = e,
+						source           = source,
+						proxy            = cfg.proxy,
+						proxy_source     = proxy_source,
+						has_proxy        = true,
+						pose             = pose,
+						topology         = topo,
+						proxy_tris       = proxy_tris,
+						proxy_binds      = proxy_binds,
+						binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
+						particle_first   = p_first,
+						constraint_first = c_first,
+						proxy_tri_first  = pt_first,
+						proxy_bind_first = pb_first,
+						rest_min         = rest_min,
+						rest_max         = rest_max,
+						weight_mode      = cfg.weight_mode,
+						pin_axis         = cfg.pin_axis,
+						pin_band         = cfg.pin_band,
+						max_distance     = cfg.max_distance,
+						tether_scale     = cfg.tether_scale,
+						weights_version  = ov_ver,
+						reset            = true,
+						uploaded         = false,
+						valid            = true,
+					}
+				} else {
+					positions := make([dynamic][3]f32, context.temp_allocator)
+					colors := make([dynamic]u32, context.temp_allocator)
+					indices := make([dynamic]u32, context.temp_allocator)
+					if !erender.pose_topology(app.renderer, pose, &positions, &colors, &indices) {
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						continue
+					}
+					weights := ov_weights
+					if len(weights) != len(positions) {
+						w_ok: bool
+						weights, w_ok = cloth_compute_weights(positions[:], colors[:], cfg.weight_mode, cfg.pin_axis, cfg.pin_band, context.temp_allocator)
+						if !w_ok {
+							erender.posed_release_deform(poses, app.renderer, e, pose)
+							continue
+						}
+					}
+					topo, t_ok := cloth_build_topology(positions[:], indices[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
+					if !t_ok {
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						core.report(problems, e, "cloth.topology", "no cloth could be made of its mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(positions), len(indices) / 3)
+						cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
+						continue
+					}
+					p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
+					c_first, c_ok := cloth_pool_take(&state.constraint_alloc, u32(len(topo.constraints)))
+					v_first, v_ok := cloth_pool_take(&state.vertex_map_alloc, u32(len(topo.vertex_to_particle)))
+					if !p_ok || !c_ok || !v_ok {
+						if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
+						if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
+						if v_ok {cloth_pool_release(&state.vertex_map_alloc, v_first, u32(len(topo.vertex_to_particle)))}
+						core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints and %d vertices at most, and its %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(topo.vertex_to_particle))
+						cloth_topology_destroy(&topo)
+						erender.posed_release_deform(poses, app.renderer, e, pose)
+						cloth_slot_fail(state, slot, e, source, host.ASSETS_MESH_NONE, cfg, ov_ver)
+						continue
+					}
+					slot^ = {
+						entity           = e,
+						source           = source,
+						pose             = pose,
+						topology         = topo,
+						binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
+						particle_first   = p_first,
+						constraint_first = c_first,
+						vertex_map_first = v_first,
+						rest_min         = rest_min,
+						rest_max         = rest_max,
+						weight_mode      = cfg.weight_mode,
+						pin_axis         = cfg.pin_axis,
+						pin_band         = cfg.pin_band,
+						max_distance     = cfg.max_distance,
+						tether_scale     = cfg.tether_scale,
+						weights_version  = ov_ver,
+						reset            = true,
+						uploaded         = false,
+						valid            = true,
+					}
 				}
 			}
 
@@ -793,7 +943,18 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 	c_ok, c_made := erender.pass_buffer(pass, 1, CLOTH_CONSTRAINTS_BUF)
 	v_ok, v_made := erender.pass_buffer(pass, 2, CLOTH_VERTEX_MAP_BUF)
 	if !p_ok || !c_ok || !v_ok {return}
-	reupload_all := p_made || c_made || v_made
+	any_proxy := false
+	for &slot in state.slots {
+		if slot.valid && !slot.failed && slot.has_proxy {any_proxy = true; break}
+	}
+	pt_made, pb_made: bool
+	if any_proxy {
+		pt_ok, pb_ok: bool
+		pt_ok, pt_made = erender.pass_buffer(pass, 1, CLOTH_PROXY_TRIS_BUF)
+		pb_ok, pb_made = erender.pass_buffer(pass, 2, CLOTH_PROXY_BINDS_BUF)
+		if !pt_ok || !pb_ok {return}
+	}
+	reupload_all := p_made || c_made || v_made || pt_made || pb_made
 
 	// Upload newly created cloth topologies into persistent world GPU buffers.
 	for &slot in state.slots {
@@ -805,7 +966,14 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 			if len(slot.topology.constraints) > 0 {
 				erender.pass_buffer_write(pass, CLOTH_CONSTRAINTS_BUF, u64(slot.constraint_first) * size_of(Gpu_Cloth_Constraint), raw_data(slot.topology.constraints), len(slot.topology.constraints) * size_of(Gpu_Cloth_Constraint))
 			}
-			if len(slot.topology.vertex_to_particle) > 0 {
+			if slot.has_proxy {
+				if len(slot.proxy_tris) > 0 {
+					erender.pass_buffer_write(pass, CLOTH_PROXY_TRIS_BUF, u64(slot.proxy_tri_first) * size_of(Gpu_Cloth_Proxy_Tri), raw_data(slot.proxy_tris), len(slot.proxy_tris) * size_of(Gpu_Cloth_Proxy_Tri))
+				}
+				if len(slot.proxy_binds) > 0 {
+					erender.pass_buffer_write(pass, CLOTH_PROXY_BINDS_BUF, u64(slot.proxy_bind_first) * size_of(Gpu_Cloth_Proxy_Bind), raw_data(slot.proxy_binds), len(slot.proxy_binds) * size_of(Gpu_Cloth_Proxy_Bind))
+				}
+			} else if len(slot.topology.vertex_to_particle) > 0 {
 				erender.pass_buffer_write(pass, CLOTH_VERTEX_MAP_BUF, u64(slot.vertex_map_first) * size_of(u32), raw_data(slot.topology.vertex_to_particle), len(slot.topology.vertex_to_particle) * size_of(u32))
 			}
 			slot.uploaded = true
@@ -839,11 +1007,13 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 		// Run substeps (if reset, substep 0 initializes particles to live reference pose).
 		step_count := u32(1) if slot.reset else substeps
+		static_proxy_ref := slot.has_proxy && input != written
 		for s in u32(0) ..< step_count {
 			frac := f32(s + 1) / f32(step_count)
 			flags := u32(0)
 			if slot.reset {flags |= 1}
 			if s == 0 {flags |= 2}
+			if static_proxy_ref {flags |= 4}
 
 			// 1. Predict pass
 			erender.pass_pipeline(pass, state.pipe_predict)
@@ -936,18 +1106,35 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 		}
 		slot.reset = false
 
-		// 4. Write welded particle positions back to Pose_Slot (recompute_tangents updates N/T next).
-		erender.pass_pipeline(pass, state.pipe_writeback)
-		erender.pass_buffer(pass, 0, CLOTH_PARTICLES_BUF)
-		erender.pass_buffer(pass, 1, CLOTH_VERTEX_MAP_BUF)
-		wb := Gpu_Writeback_Params{
-			particle_base   = slot.particle_first,
-			vertex_map_base = slot.vertex_map_first,
-			written_word    = written,
-			vertex_count    = min(count, u32(len(slot.topology.vertex_to_particle))),
-		}
-		if erender.pass_params(pass, &wb, size_of(Gpu_Writeback_Params)) {
-			erender.pass_dispatch(pass, (wb.vertex_count + 63) / 64)
+		// 4. Write deformed positions back to Pose_Slot (recompute_tangents updates N/T next).
+		if slot.has_proxy {
+			erender.pass_pipeline(pass, state.pipe_proxy_transfer)
+			erender.pass_buffer(pass, 0, CLOTH_PARTICLES_BUF)
+			erender.pass_buffer(pass, 1, CLOTH_PROXY_TRIS_BUF)
+			erender.pass_buffer(pass, 2, CLOTH_PROXY_BINDS_BUF)
+			pt := Gpu_Proxy_Transfer_Params{
+				particle_base = slot.particle_first,
+				tri_base      = slot.proxy_tri_first,
+				bind_base     = slot.proxy_bind_first,
+				written_word  = written,
+				vertex_count  = min(count, u32(len(slot.proxy_binds))),
+			}
+			if erender.pass_params(pass, &pt, size_of(Gpu_Proxy_Transfer_Params)) {
+				erender.pass_dispatch(pass, (pt.vertex_count + 63) / 64)
+			}
+		} else {
+			erender.pass_pipeline(pass, state.pipe_writeback)
+			erender.pass_buffer(pass, 0, CLOTH_PARTICLES_BUF)
+			erender.pass_buffer(pass, 1, CLOTH_VERTEX_MAP_BUF)
+			wb := Gpu_Writeback_Params{
+				particle_base   = slot.particle_first,
+				vertex_map_base = slot.vertex_map_first,
+				written_word    = written,
+				vertex_count    = min(count, u32(len(slot.topology.vertex_to_particle))),
+			}
+			if erender.pass_params(pass, &wb, size_of(Gpu_Writeback_Params)) {
+				erender.pass_dispatch(pass, (wb.vertex_count + 63) / 64)
+			}
 		}
 	}
 }
@@ -967,5 +1154,7 @@ cloth_release :: proc(state: ^Cloth_Gpu, renderer: ^erender.Renderer, poses: ^er
 	erender.buffer_release(renderer, id, CLOTH_PARTICLES_BUF.name)
 	erender.buffer_release(renderer, id, CLOTH_CONSTRAINTS_BUF.name)
 	erender.buffer_release(renderer, id, CLOTH_VERTEX_MAP_BUF.name)
+	erender.buffer_release(renderer, id, CLOTH_PROXY_TRIS_BUF.name)
+	erender.buffer_release(renderer, id, CLOTH_PROXY_BINDS_BUF.name)
 	state.active_count = 0
 }

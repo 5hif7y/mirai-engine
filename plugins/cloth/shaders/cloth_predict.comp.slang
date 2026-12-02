@@ -83,9 +83,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float inv_mass = pt.pos_inv_mass.w;
     bool is_reset = (params.flags & 1u) != 0u;
     bool is_first = (params.flags & 2u) != 0u;
+    bool static_ref = (params.flags & 4u) != 0u;
 
     if (is_first) {
-        float3 live_ref = posed_position(params.input_word, ref_vert);
+        float3 live_ref = static_ref ? pt.prev_ref_vert.xyz : posed_position(params.input_word, ref_vert);
         if (is_reset) {
             pt.pos_inv_mass.xyz = live_ref;
             pt.prev_pos_max_dist.xyz = live_ref;

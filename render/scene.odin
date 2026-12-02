@@ -3103,13 +3103,13 @@ touched_settle :: proc(s: ^Scene_State) {
 
 // Records uploads of dirty scene data and the hardware TLAS build.
 @(private)
-upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
 	zone := render_zone_begin(r, "instance tree")
 	tlas_settle(s)
 	base.profile_end(zone)
 	zone = render_zone_begin(r, "poses")
-	posed := poses_record(r,cmd)
+	posed := poses_record(r, cmd, frame)
 	base.profile_end(zone)
 	if !posed {return false}
 	// What the frame's transient memory has no room for stays dirty and goes

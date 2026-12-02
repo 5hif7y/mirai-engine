@@ -31,6 +31,21 @@ Gpu_Cloth_Constraint :: struct {
 }
 #assert(size_of(Gpu_Cloth_Constraint) == 16)
 
+// 16 bytes matching cloth_common.slang Cloth_Proxy_Tri.
+Gpu_Cloth_Proxy_Tri :: struct {
+	p0, p1, p2, pad: u32,
+}
+#assert(size_of(Gpu_Cloth_Proxy_Tri) == 16)
+
+// 16 bytes matching cloth_common.slang Cloth_Proxy_Bind.
+Gpu_Cloth_Proxy_Bind :: struct {
+	tri:           u32,
+	bary_u:        f32,
+	bary_v:        f32,
+	normal_offset: f32,
+}
+#assert(size_of(Gpu_Cloth_Proxy_Bind) == 16)
+
 Constraint_Batch :: struct {
 	first: u32,
 	count: u32,
@@ -422,4 +437,295 @@ color_constraints :: proc(
 		}
 	}
 	return ordered, batches[:write_b], true
+}
+
+// Closest point on triangle (a, b, c) to p, returning (point, bary_u, bary_v)
+// where point = a * (1 - u - v) + b * u + c * v.
+@(private)
+closest_point_on_triangle :: proc "contextless" (p, a, b, c: [3]f32) -> (q: [3]f32, u, v: f32) {
+	ab := b - a
+	ac := c - a
+	ap := p - a
+	d1 := linalg.dot(ab, ap)
+	d2 := linalg.dot(ac, ap)
+	if d1 <= 0 && d2 <= 0 {return a, 0, 0}
+
+	bp := p - b
+	d3 := linalg.dot(ab, bp)
+	d4 := linalg.dot(ac, bp)
+	if d3 >= 0 && d4 <= d3 {return b, 1, 0}
+
+	vc := d1 * d4 - d3 * d2
+	if vc <= 0 && d1 >= 0 && d3 <= 0 {
+		s := d1 / (d1 - d3)
+		return a + ab * s, s, 0
+	}
+
+	cp := p - c
+	d5 := linalg.dot(ab, cp)
+	d6 := linalg.dot(ac, cp)
+	if d6 >= 0 && d5 <= d6 {return c, 0, 1}
+
+	vb := d5 * d2 - d1 * d6
+	if vb <= 0 && d2 >= 0 && d6 <= 0 {
+		t := d2 / (d2 - d6)
+		return a + ac * t, 0, t
+	}
+
+	va := d3 * d6 - d5 * d4
+	if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 {
+		t := (d4 - d3) / ((d4 - d3) + (d5 - d6))
+		return b + (c - b) * t, 1 - t, t
+	}
+
+	denom := 1.0 / (va + vb + vc)
+	u = vb * denom
+	v = vc * denom
+	return a + ab * u + ac * v, u, v
+}
+
+// Evaluates a proxy barycentric binding on triangle (p0, p1, p2) identically to
+// cloth_proxy_transfer.comp.slang.
+cloth_proxy_eval_point :: proc "contextless" (p0, p1, p2: [3]f32, b: Gpu_Cloth_Proxy_Bind) -> [3]f32 {
+	w0 := 1 - b.bary_u - b.bary_v
+	pos := p0 * w0 + p1 * b.bary_u + p2 * b.bary_v
+	if b.normal_offset != 0 {
+		fn := linalg.cross(p1 - p0, p2 - p0)
+		fn2 := linalg.dot(fn, fn)
+		if fn2 > 1e-20 {
+			pos += (fn / math.sqrt(fn2)) * b.normal_offset
+		}
+	}
+	return pos
+}
+
+// Binds every vertex of a dense render mesh to its nearest non-degenerate
+// triangle of a coarse proxy simulation mesh (tri, bary_u, bary_v, normal_offset),
+// and rebinds each proxy particle's reference vertex index to its nearest render
+// mesh vertex so wind lift, backstop, and skinned anim_drive read valid Pose_Slot
+// entries.
+cloth_bind_proxy :: proc(
+	particles: []Gpu_Cloth_Particle,
+	proxy_v2p: []u32,
+	proxy_indices: []u32,
+	render_positions: [][3]f32,
+	allocator := context.allocator,
+) -> (tris: []Gpu_Cloth_Proxy_Tri, binds: []Gpu_Cloth_Proxy_Bind, ok: bool) {
+	n_particles := len(particles)
+	n_render := len(render_positions)
+	if n_particles == 0 || n_render == 0 || len(proxy_indices) < 3 || len(proxy_indices) % 3 != 0 {
+		return nil, nil, false
+	}
+
+	Tri_Pre :: struct {
+		p0, p1, p2: u32,
+		a, b, c:    [3]f32,
+		ab, ac:     [3]f32,
+		n:          [3]f32,
+		d00, d01, d11, det: f32,
+		bmin, bmax: [3]f32,
+	}
+
+	pre := make([dynamic]Tri_Pre, 0, len(proxy_indices) / 3, context.temp_allocator)
+	gmin := [3]f32{max(f32), max(f32), max(f32)}
+	gmax := [3]f32{-max(f32), -max(f32), -max(f32)}
+	for t := 0; t + 2 < len(proxy_indices); t += 3 {
+		i0, i1, i2 := proxy_indices[t], proxy_indices[t + 1], proxy_indices[t + 2]
+		if int(i0) >= len(proxy_v2p) || int(i1) >= len(proxy_v2p) || int(i2) >= len(proxy_v2p) {continue}
+		p0, p1, p2 := proxy_v2p[i0], proxy_v2p[i1], proxy_v2p[i2]
+		if p0 == p1 || p1 == p2 || p2 == p0 {continue}
+		a := particles[p0].pos_inv_mass.xyz
+		b := particles[p1].pos_inv_mass.xyz
+		c := particles[p2].pos_inv_mass.xyz
+		ab := b - a
+		ac := c - a
+		fn := linalg.cross(ab, ac)
+		fn2 := linalg.dot(fn, fn)
+		if !(fn2 > 1e-18) {continue}
+		n := fn / math.sqrt(fn2)
+		d00 := linalg.dot(ab, ab)
+		d01 := linalg.dot(ab, ac)
+		d11 := linalg.dot(ac, ac)
+		det := d00 * d11 - d01 * d01
+		bmin := linalg.min(a, linalg.min(b, c))
+		bmax := linalg.max(a, linalg.max(b, c))
+		gmin = linalg.min(gmin, bmin)
+		gmax = linalg.max(gmax, bmax)
+		append(&pre, Tri_Pre{
+			p0 = p0, p1 = p1, p2 = p2,
+			a = a, b = b, c = c,
+			ab = ab, ac = ac, n = n,
+			d00 = d00, d01 = d01, d11 = d11, det = det,
+			bmin = bmin, bmax = bmax,
+		})
+	}
+	n_tris := len(pre)
+	if n_tris == 0 {return nil, nil, false}
+
+	t_err, b_err: mem.Allocator_Error
+	tris, t_err = make([]Gpu_Cloth_Proxy_Tri, n_tris, allocator)
+	binds, b_err = make([]Gpu_Cloth_Proxy_Bind, n_render, allocator)
+	if t_err != nil || b_err != nil {
+		delete(tris, allocator)
+		delete(binds, allocator)
+		return nil, nil, false
+	}
+	for tp, i in pre {
+		tris[i] = {p0 = tp.p0, p1 = tp.p1, p2 = tp.p2}
+	}
+
+	// Uniform spatial grid over proxy triangles for sub-millisecond exact nearest-triangle queries.
+	use_grid := n_tris > 64
+	grid_n := clamp(int(math.cbrt(f64(n_tris))), 2, 16) if use_grid else 1
+	cell_size := [3]f32{
+		max((gmax.x - gmin.x) / f32(grid_n), 1e-4),
+		max((gmax.y - gmin.y) / f32(grid_n), 1e-4),
+		max((gmax.z - gmin.z) / f32(grid_n), 1e-4),
+	}
+	cells: [][dynamic]u32
+	stamp: []u32
+	if use_grid {
+		cells = make([][dynamic]u32, grid_n * grid_n * grid_n, context.temp_allocator)
+		stamp = make([]u32, n_tris, context.temp_allocator)
+		for tp, ti in pre {
+			x0 := clamp(int(math.floor((tp.bmin.x - gmin.x) / cell_size.x)), 0, grid_n - 1)
+			y0 := clamp(int(math.floor((tp.bmin.y - gmin.y) / cell_size.y)), 0, grid_n - 1)
+			z0 := clamp(int(math.floor((tp.bmin.z - gmin.z) / cell_size.z)), 0, grid_n - 1)
+			x1 := clamp(int(math.floor((tp.bmax.x - gmin.x) / cell_size.x)), 0, grid_n - 1)
+			y1 := clamp(int(math.floor((tp.bmax.y - gmin.y) / cell_size.y)), 0, grid_n - 1)
+			z1 := clamp(int(math.floor((tp.bmax.z - gmin.z) / cell_size.z)), 0, grid_n - 1)
+			for z in z0 ..= z1 {
+				for y in y0 ..= y1 {
+					for x in x0 ..= x1 {
+						cidx := (z * grid_n + y) * grid_n + x
+						if len(cells[cidx]) == 0 {cells[cidx] = make([dynamic]u32, 0, 4, context.temp_allocator)}
+						append(&cells[cidx], u32(ti))
+					}
+				}
+			}
+		}
+	}
+
+	// Track nearest render vertex per proxy particle while scanning render vertices.
+	p_best_d2 := make([]f32, n_particles, context.temp_allocator)
+	p_best_rv := make([]u32, n_particles, context.temp_allocator)
+	for i in 0 ..< n_particles {p_best_d2[i] = max(f32)}
+
+	eval_tri :: proc(p: [3]f32, tp: Tri_Pre, ti: u32, best_d2: ^f32, best_tri: ^u32, best_q: ^[3]f32, best_u, best_v: ^f32) {
+		clamped := linalg.clamp(p, tp.bmin, tp.bmax)
+		box_d := p - clamped
+		if linalg.dot(box_d, box_d) > best_d2^ {return}
+		q, u, v := closest_point_on_triangle(p, tp.a, tp.b, tp.c)
+		d := p - q
+		d2 := linalg.dot(d, d)
+		if d2 < best_d2^ {
+			best_d2^ = d2
+			best_tri^ = ti
+			best_q^ = q
+			best_u^ = u
+			best_v^ = v
+		}
+	}
+
+	for p, vi in render_positions {
+		best_d2 := max(f32)
+		best_tri := u32(0)
+		best_q := [3]f32{}
+		best_u, best_v: f32
+
+		if !use_grid {
+			for tp, ti in pre {
+				eval_tri(p, tp, u32(ti), &best_d2, &best_tri, &best_q, &best_u, &best_v)
+			}
+		} else {
+			cur_stamp := u32(vi + 1)
+			cx := clamp(int(math.floor((p.x - gmin.x) / cell_size.x)), 0, grid_n - 1)
+			cy := clamp(int(math.floor((p.y - gmin.y) / cell_size.y)), 0, grid_n - 1)
+			cz := clamp(int(math.floor((p.z - gmin.z) / cell_size.z)), 0, grid_n - 1)
+			for r in 0 ..< grid_n {
+				if r > 0 {
+					shell_d := max(f32)
+					cc := [3]int{cx, cy, cz}
+					for a in 0 ..< 3 {
+						if cc[a] - r >= 0 {
+							d_lo := max(p[a] - (gmin[a] + f32(cc[a] - r + 1) * cell_size[a]), 0)
+							shell_d = min(shell_d, d_lo)
+						}
+						if cc[a] + r < grid_n {
+							d_hi := max((gmin[a] + f32(cc[a] + r) * cell_size[a]) - p[a], 0)
+							shell_d = min(shell_d, d_hi)
+						}
+					}
+					if shell_d == max(f32) || best_d2 <= shell_d * shell_d {break}
+				}
+				x0, x1 := max(cx - r, 0), min(cx + r, grid_n - 1)
+				y0, y1 := max(cy - r, 0), min(cy + r, grid_n - 1)
+				z0, z1 := max(cz - r, 0), min(cz + r, grid_n - 1)
+				for z in z0 ..= z1 {
+					for y in y0 ..= y1 {
+						for x in x0 ..= x1 {
+							if r > 0 && abs(x - cx) < r && abs(y - cy) < r && abs(z - cz) < r {continue}
+							cidx := (z * grid_n + y) * grid_n + x
+							for ti in cells[cidx] {
+								if stamp[ti] == cur_stamp {continue}
+								stamp[ti] = cur_stamp
+								eval_tri(p, pre[ti], ti, &best_d2, &best_tri, &best_q, &best_u, &best_v)
+							}
+						}
+					}
+				}
+			}
+		}
+
+		tp := pre[best_tri]
+		// Prefer plane-projected barycentrics when within 0.5 triangle width of the edge so
+		// small curved overhangs reproduce exact rest positions; fall back to clamped closest point.
+		u_out, v_out := best_u, best_v
+		h_out := linalg.dot(p - best_q, tp.n)
+		if tp.det > 1e-18 {
+			h_plane := linalg.dot(p - tp.a, tp.n)
+			ap_plane := (p - tp.a) - tp.n * h_plane
+			d20 := linalg.dot(ap_plane, tp.ab)
+			d21 := linalg.dot(ap_plane, tp.ac)
+			u_p := (tp.d11 * d20 - tp.d01 * d21) / tp.det
+			v_p := (tp.d00 * d21 - tp.d01 * d20) / tp.det
+			if u_p >= -0.5 && v_p >= -0.5 && u_p + v_p <= 1.5 {
+				u_out, v_out, h_out = u_p, v_p, h_plane
+			}
+		}
+		binds[vi] = Gpu_Cloth_Proxy_Bind{
+			tri           = best_tri,
+			bary_u        = u_out,
+			bary_v        = v_out,
+			normal_offset = h_out,
+		}
+
+		// Seed nearest render vertex for the 3 particles of the winning triangle.
+		for pi in ([3]u32{tp.p0, tp.p1, tp.p2}) {
+			dp := p - particles[pi].pos_inv_mass.xyz
+			d2 := linalg.dot(dp, dp)
+			if d2 < p_best_d2[pi] {
+				p_best_d2[pi] = d2
+				p_best_rv[pi] = u32(vi)
+			}
+		}
+	}
+
+	// Ensure every proxy particle has a valid nearest render vertex even if a proxy triangle was unused.
+	for i in 0 ..< n_particles {
+		if p_best_d2[i] == max(f32) {
+			pp := particles[i].pos_inv_mass.xyz
+			best := max(f32)
+			best_rv := u32(0)
+			for rp, vi in render_positions {
+				dp := rp - pp
+				d2 := linalg.dot(dp, dp)
+				if d2 < best {best = d2; best_rv = u32(vi)}
+			}
+			p_best_rv[i] = best_rv
+		}
+		particles[i].prev_ref_vert.w = transmute(f32)p_best_rv[i]
+	}
+
+	return tris, binds, true
 }

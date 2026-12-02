@@ -777,10 +777,12 @@ pass_deformable :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> (written, input,
 	return
 }
 
-// Whether a Pose_Slot is dirty this frame (e.g. skinning updated its posed
-// vertices so post-skin external deformers must re-apply cleanly).
+// Whether a Pose_Slot is active and dirty this frame (e.g. skinning updated its
+// posed vertices so post-skin external deformers must re-apply cleanly).
 pass_pose_dirty :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
-	return pose_dirty(s.pass.r, handle)
+	if s == nil || s.pass == nil || s.pass.r == nil {return false}
+	p := pose_get(&s.pass.r.scene, handle)
+	return p != nil && p.dirty && p.active_frame
 }
 
 // Binds the scene's persistent GPU bone transform buffer (Skin_Joint array) at

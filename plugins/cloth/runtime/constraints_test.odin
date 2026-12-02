@@ -188,3 +188,89 @@ cloth_bone_colliders_follow_a_bone_whose_bind_is_not_the_identity :: proc(t: ^te
 	row, ok = cloth_collider_row(bad, binds[:])
 	testing.expect(t, ok && row.friction == 0)
 }
+
+@(test)
+cloth_proxy_barycentric_binding_reconstructs_rest_and_deforms_smoothly :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	make_sheet :: proc(cells: int, y_offset: f32) -> (pos: [dynamic][3]f32, idx: [dynamic]u32) {
+		side := cells + 1
+		for r in 0 ..< side {
+			for c in 0 ..< side {
+				u := f32(c) / f32(cells)
+				v := f32(r) / f32(cells)
+				append(&pos, [3]f32{u - 0.5, 1.0 + y_offset, v - 0.5})
+			}
+		}
+		for r in 0 ..< cells {
+			for c in 0 ..< cells {
+				a := u32(r * side + c)
+				append(&idx, a, a + u32(side), a + 1, a + 1, a + u32(side), a + u32(side) + 1)
+			}
+		}
+		return
+	}
+
+	// Test both direct path (2x2 = 8 tris <= 64) and uniform spatial grid path (7x7 = 98 tris > 64).
+	for proxy_cells in ([2]int{2, 7}) {
+		proxy_pos, proxy_idx := make_sheet(proxy_cells, 0)
+		defer delete(proxy_pos); defer delete(proxy_idx)
+		render_pos, render_idx := make_sheet(10, 0.03)
+		defer delete(render_pos); defer delete(render_idx)
+		// Add a slight overhang vertex + negative-side vertex to exercise plane projection & signed normal offset.
+		append(&render_pos, [3]f32{0.52, 1.03, 0.0}, [3]f32{0.0, 0.98, 0.0})
+
+		weights, w_ok := cloth_compute_weights(proxy_pos[:], nil, .Auto_Top, {-1, 0, 0}, 0.05, context.temp_allocator)
+		if !testing.expect(t, w_ok) {return}
+		topo, t_ok := cloth_build_topology(proxy_pos[:], proxy_idx[:], weights, 0, 1.05)
+		if !testing.expect(t, t_ok) {return}
+		defer cloth_topology_destroy(&topo)
+
+		tris, binds, b_ok := cloth_bind_proxy(topo.particles, topo.vertex_to_particle, proxy_idx[:], render_pos[:])
+		if !testing.expect(t, b_ok) {return}
+		defer delete(tris); defer delete(binds)
+
+		testing.expect_value(t, len(tris), proxy_cells * proxy_cells * 2)
+		testing.expect_value(t, len(binds), len(render_pos))
+
+		// Verify exact rest-pose reconstruction and signed normal offset for every render vertex.
+		for rp, vi in render_pos {
+			b := binds[vi]
+			testing.expect(t, int(b.tri) < len(tris))
+			tri := tris[b.tri]
+			reconstructed := cloth_proxy_eval_point(
+				topo.particles[tri.p0].pos_inv_mass.xyz,
+				topo.particles[tri.p1].pos_inv_mass.xyz,
+				topo.particles[tri.p2].pos_inv_mass.xyz,
+				b,
+			)
+			testing.expectf(t, linalg.length(reconstructed - rp) < 1e-5, "proxy_cells=%d render vert %d rest err %.6f", proxy_cells, vi, linalg.length(reconstructed - rp))
+		}
+		// Last vertex was at y = 0.98 (-0.02 below proxy plane y = 1.0).
+		testing.expectf(t, abs(binds[len(binds) - 1].normal_offset - (-0.02)) < 1e-5, "negative normal_offset mismatch: %.6f", binds[len(binds) - 1].normal_offset)
+
+		// Verify every proxy particle's reference vertex index points into render_pos.
+		for pt, pi in topo.particles {
+			rv := transmute(u32)pt.prev_ref_vert.w
+			testing.expectf(t, int(rv) < len(render_pos), "particle %d invalid ref_vert %d", pi, rv)
+		}
+
+		// Bend/rotate proxy particles rigidly around X = -0.5 by 45 deg downward and confirm render vertices follow cleanly.
+		rot := mm.quat_axis_angle({0, 0, 1}, -0.78539816)
+		pivot := [3]f32{-0.5, 1.0, 0.0}
+		deformed_p := make([][3]f32, len(topo.particles), context.temp_allocator)
+		for pt, pi in topo.particles {
+			deformed_p[pi] = pivot + mm.quat_rotate(rot, pt.pos_inv_mass.xyz - pivot)
+		}
+		for rp, vi in render_pos {
+			b := binds[vi]
+			tri := tris[b.tri]
+			got := cloth_proxy_eval_point(deformed_p[tri.p0], deformed_p[tri.p1], deformed_p[tri.p2], b)
+			want := pivot + mm.quat_rotate(rot, rp - pivot)
+			testing.expectf(t, linalg.length(got - want) < 1e-4, "proxy_cells=%d deformed vert %d mismatch: got %v want %v", proxy_cells, vi, got, want)
+		}
+	}
+
+	// Degenerate / empty inputs are cleanly rejected.
+	_, _, empty_ok := cloth_bind_proxy(nil, nil, nil, nil)
+	testing.expect(t, !empty_ok)
+}

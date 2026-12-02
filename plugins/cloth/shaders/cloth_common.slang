@@ -20,6 +20,22 @@ struct Cloth_Constraint {
     uint pad;
 };
 
+// 16 bytes per proxy simulation triangle (welded particle indices).
+struct Cloth_Proxy_Tri {
+    uint p0;
+    uint p1;
+    uint p2;
+    uint pad;
+};
+
+// 16 bytes per render vertex bound barycentrically to a proxy triangle.
+struct Cloth_Proxy_Bind {
+    uint tri;
+    float bary_u;
+    float bary_v;
+    float normal_offset;
+};
+
 // 48 bytes per sphere or capsule collider (optional GPU bone attachment).
 struct Cloth_Collider {
     float3 point_a; // in object space; of a bone, where the mesh has it at bind: what its Skin_Joint moves

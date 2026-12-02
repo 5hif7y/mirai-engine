@@ -960,3 +960,231 @@ gpu_pose_recompute_tangents_matches_deformed_geometry :: proc(t:^testing.T) {
     testing.expect(t,pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
+
+// Relative Rodrigues recompute tangents: preserves authored custom/tilted
+// normals across both closed-fan interior vertices and open-fan cluster seams
+// under rigid/uniformly scaled rotation (rather than clobbering with raw
+// face-average normals).
+@(test)
+gpu_pose_recompute_tangents_preserves_authored_normals_and_closed_fans :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    // 20x20 grid produces multiple clusters with both closed-fan interiors and open-fan boundaries.
+    CELLS :: 20
+    SIDE :: CELLS+1
+    authored_n:=linalg.normalize(Vec3{0.5,0.8660254,0.0}) // tilted 30 deg from geometric +Y
+    vertices:=make([]Mesh_Vertex,SIDE*SIDE,context.temp_allocator)
+    given:=make([]Skin_Influence,SIDE*SIDE,context.temp_allocator)
+    indices:=make([]u32,CELLS*CELLS*6,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            vertices[idx]={
+                position={(u-0.5)*2,0,(v-0.5)*2},
+                normal=authored_n,
+                tangent={1,0,0,1},
+                uv={u,v},
+                color={1,1,1},
+            }
+            given[idx]={joints={0,0,0,0,0,0,0,0},weights={255,0,0,0,0,0,0,0}}
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            quad:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            copy(indices[(z*CELLS+x)*6:][:6],quad[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    testing.expect(t,r.scene.meshes[source].cluster_count>1,"expected multiple clusters for interior + seam coverage")
+    pose,created:=skin_create(r,source,test_by_cluster(origins,given),1)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true)) {return}
+
+    // Rotate 50 deg around X (orthogonal to rest face normal +Y) + uniform scale + translation.
+    rot:=mm.quat_axis_angle({1,0,0},0.8726646)
+    palette:=[1]Mat4{mm.transform_matrix({position={0.3,0.4,-0.2},rotation=rot,scale={1.3,1.3,1.3}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    expected_n:=linalg.normalize(mm.quat_rotate(rot,authored_n))
+    raw_face_n:=linalg.normalize(mm.quat_rotate(rot,Vec3{0,1,0}))
+    worst_dot,worst_ortho:=f32(1),f32(0)
+    for v in actual {
+        gn:=mm.normal_unpack(v.normal)
+        gt,gs:=mm.tangent_unpack(v.tangent)
+        worst_dot=min(worst_dot,linalg.dot(gn,expected_n))
+        worst_ortho=max(worst_ortho,abs(linalg.dot(gn,gt)))
+        testing.expect(t,abs(linalg.length(gn)-1)<1e-2 && abs(linalg.length(gt)-1)<1e-2 && (gs==1 || gs==-1))
+    }
+    testing.expectf(t,worst_dot>0.999,"authored tilted normal should be preserved across closed fans and seams (worst dot %.6f, raw face dot %.4f)",worst_dot,linalg.dot(expected_n,raw_face_n))
+    testing.expectf(t,worst_ortho<1e-3,"recomputed tangent orthogonal to authored normal (worst |dot| %.6f)",worst_ortho)
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Thin double-sided shell: coincident front (+Y) and back (-Y) triangles at
+// identical positions split cleanly during weld resolution so opposing faces
+// never cancel each other to zero, even when sharing identical authored normals.
+@(test)
+gpu_pose_recompute_tangents_splits_thin_double_sided_shell :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    CELLS :: 12
+    SIDE :: CELLS+1
+    half_verts:=SIDE*SIDE
+    half_idx:=CELLS*CELLS*6
+    vertices:=make([]Mesh_Vertex,half_verts*2,context.temp_allocator)
+    given:=make([]Skin_Influence,half_verts*2,context.temp_allocator)
+    indices:=make([]u32,half_idx*2,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            pos:=Vec3{(u-0.5)*2,0,(v-0.5)*2}
+            // Front shell: +Y winding & +Y authored normal.
+            vertices[idx]={position=pos,normal={0,1,0},tangent={1,0,0,1},uv={u,v},color={1,1,1}}
+            // Back shell: coincident position, -Y winding; first half uses -Y authored normal,
+            // second half deliberately shares +Y authored normal to test weld-side splitting.
+            back_n:=Vec3{0,-1,0} if x<SIDE/2 else Vec3{0,1,0}
+            vertices[half_verts+idx]={position=pos,normal=back_n,tangent={1,0,0,1},uv={u,v},color={1,1,1}}
+            inf:=test_two_joints(u)
+            given[idx]=inf
+            given[half_verts+idx]=inf
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            front:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            b:=u32(half_verts)+a
+            back:=[6]u32{b,b+1,b+SIDE,b+1,b+SIDE+1,b+SIDE}
+            copy(indices[(z*CELLS+x)*6:][:6],front[:])
+            copy(indices[half_idx+(z*CELLS+x)*6:][:6],back[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    pose,created:=skin_create(r,source,test_by_cluster(origins,given),2)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true)) {return}
+
+    rot:=mm.quat_axis_angle({1,0,0},0.6)
+    palette:=[2]Mat4{Mat4(1),mm.transform_matrix({position={0,0.8,0},rotation=rot,scale={1,1,1}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    front_n:=make([]Vec3,half_verts,context.temp_allocator)
+    back_n:=make([]Vec3,half_verts,context.temp_allocator)
+    for v,i in actual {
+        gn:=mm.normal_unpack(v.normal)
+        gt,_:=mm.tangent_unpack(v.tangent)
+        testing.expectf(t,abs(linalg.length(gn)-1)<1e-2 && abs(linalg.dot(gn,gt))<1e-2,"vertex %d invalid normal/tangent on thin shell",i)
+        o:=int(origins[i])
+        if o<half_verts {front_n[o]=gn} else {back_n[o-half_verts]=gn}
+    }
+    // Opposing authored halves must keep opposing bent normals (not cancelled); shared-normal halves
+    // must also stay unit-length and bent (dot with deformed front normal > 0.99, never stale rest +Y).
+    bent_shared_count:=0
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            if x<SIDE/2 {
+                testing.expectf(t,linalg.dot(front_n[idx],back_n[idx])<-0.98,"thin shell front/back normals at (%d,%d) should oppose (dot=%.4f)",x,z,linalg.dot(front_n[idx],back_n[idx]))
+            } else {
+                testing.expectf(t,linalg.dot(front_n[idx],back_n[idx])>0.98,"shared-authored back shell should follow bent surface without cancellation (dot=%.4f)",linalg.dot(front_n[idx],back_n[idx]))
+                if back_n[idx].y<0.95 {bent_shared_count+=1}
+            }
+        }
+    }
+    testing.expect(t,bent_shared_count>0,"shared-authored thin shell half must rotate with deformed geometry instead of cancelling to rest")
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Skinned DAG visibility and distance gating: hidden, unreferenced, or far
+// sub-threshold poses skip GPU skinning/tangent/bounds dispatches while staying
+// dirty, then skin immediately on the exact frame they become visible with
+// clean zero-streak previous positions and 0 validation errors.
+@(test)
+gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    vertices,indices,given:=skin_test_geometry()
+    source,origins,added:=test_mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added,r.error) {return}
+    rest:=test_rest(r,source)
+    influences:=test_by_cluster(origins,given[:])
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+    testing.expect(t,pose_recompute_tangents_set(r,pose,true))
+
+    near_cam:=Camera{position={0,3,5},forward={0,-2,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    // Place camera far past the mesh's screen-size threshold and far clip plane.
+    far_cam:=Camera{position={0,3,5000},forward={0,0,-1},up={0,1,0},fov_y=50,near=0.1,far=500,exposure=UNIT_EXPOSURE}
+
+    // 1. Hidden instance: skin_update marks pose dirty, frame skips GPU skinning, pose stays dirty and at rest.
+    desc:=Instance_Desc{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1},hidden=true}
+    scene_given(r,{desc},nil,{},{})
+    palette:=[2]Mat4{Mat4(1),Mat4(1)}
+    palette[1][1,3]=2.5
+    testing.expect(t,skin_update(r,pose,palette[:]))
+    testing.expect(t,pose_dirty(r,pose))
+    if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,pose_dirty(r,pose),"hidden pose must stay dirty after gated frame")
+    skipped_verts,read_skip:=test_posed(device,r,pose)
+    if !testing.expect(t,read_skip) {return}
+    for v,i in skipped_verts {
+        testing.expectf(t,linalg.length(v.position-rest[i].position)<1e-5,"hidden pose must not dispatch skinning (v%d moved from %v to %v)",i,rest[i].position,v.position)
+    }
+
+    // 2. Visible but far beyond minimum screen size & far clip: still gated and stays dirty.
+    desc.hidden=false
+    testing.expect(t,scene_update(r,0,{desc}))
+    palette[1][1,3]=3.0
+    testing.expect(t,skin_update(r,pose,palette[:]))
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,pose_dirty(r,pose),"far sub-threshold pose must stay dirty after gated frame")
+    far_verts,read_far:=test_posed(device,r,pose)
+    if !testing.expect(t,read_far) {return}
+    for v,i in far_verts {
+        testing.expectf(t,linalg.length(v.position-rest[i].position)<1e-5,"far gated pose must not dispatch skinning (v%d moved)",i)
+    }
+
+    // 3. Exact frame the camera moves near: wakes up immediately, skins latest palette, clears dirty, snaps previous == current.
+    if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,!pose_dirty(r,pose),"awakened pose must settle dirty on its first visible frame")
+    woke_now,read_now:=test_posed(device,r,pose)
+    woke_prev,read_prev:=test_posed(device,r,pose,true)
+    if !testing.expect(t,read_now && read_prev) {return}
+    for v,i in woke_now {
+        expected:=skin_test_sample(rest[i],influences[i],palette[:])
+        testing.expectf(t,linalg.length(v.position-expected.position)<1e-4,"awakened vertex %d mismatch: got %v want %v",i,v.position,expected.position)
+        testing.expectf(t,linalg.length(woke_prev[i].position-v.position)<1e-5,"awakened vertex %d should snap previous == current to avoid stale motion streak",i)
+    }
+
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}

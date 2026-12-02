@@ -206,7 +206,7 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	begun := false
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || p.first_instance < 0 || mesh_pending(s, u32(p.source)) {continue}
+		if p == nil || !p.active_frame || p.first_instance < 0 || mesh_pending(s, u32(p.source)) {continue}
 		if p.displaced_owned {
 			if !p.dirty {continue}
 		} else if !p.moves || !(p.dirty || p.settle) {

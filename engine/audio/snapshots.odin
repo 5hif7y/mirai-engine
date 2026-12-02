@@ -12,8 +12,9 @@ import "mirai:std/base"
 // name them and their weights add up, as rooms do for the reverb: the game, in
 // Audio_Mix, the one it wants whole, which audio_buses blends to over
 // blend_seconds (an empty name goes back to the settings); and the medium of
-// the listeners (Medium.snapshot: the water's "underwater"), by its weight and
-// the share of the listeners under it, blended over REVERB_FADE. Code never
+// the listeners (Medium.snapshot: the water's "underwater"), by its weight,
+// which its writer fades, and the share of the listeners under it; there it
+// replaces the lowpass and reverb of the medium (medium_own). Code never
 // names a snapshot for what the engine knows of where the listeners are.
 
 AUDIO_SNAPSHOT_CAPACITY :: 4
@@ -128,6 +129,21 @@ medium_snapshots :: proc(settings:^Audio_Settings,medium:^Audio_Medium,count:int
     return
 }
 
+// The lowpass and reverb a medium gives of its own, the cutoff by its weight
+// by octaves: none (zero) when the settings have its snapshot, which replaces
+// them, so the water does not filter and ring twice.
+medium_own :: proc(settings:^Audio_Settings,medium:Medium) -> Medium {
+    medium:=medium
+    if name:=base.text_get(medium.snapshot[:]);name!="" {
+        if index,found:=snapshot_index(settings,name);found && index>=0 {return {}}
+    }
+    own:=medium
+    weight:=clamp(medium.weight,0,1)
+    if !(weight>0) {return {}}
+    if own.lowpass>0 {own.lowpass=cutoff_blend(0,own.lowpass,weight)}
+    return own
+}
+
 // A cutoff t of the way from x to y by octaves, 0 being none (SOUND_LOWPASS_MAX).
 @(private)
 cutoff_blend :: proc "contextless" (x,y,t:f32) -> f32 {
@@ -157,8 +173,9 @@ mix_levels_blend :: proc "contextless" (from,to:Mix_Levels,t:f32) -> (levels:Mix
 
 // Goes on blending toward the snapshot of the game (-1: none) and those of
 // the medium (mix_levels), after dt more seconds; another snapshot of the
-// game starts from where the buses are over seconds, other weights of the
-// medium over REVERB_FADE. True when the levels changed.
+// game starts from where the buses are over seconds, while other weights of
+// the medium count at once (its writer fades them). True when the levels
+// changed.
 mix_blend_step :: proc(b:^Mix_Blend,settings:^Audio_Settings,snapshot:int,seconds,dt:f32,medium:Mix_Weights={}) -> bool {
     to:=mix_levels(settings,snapshot,medium)
     if !b.set {
@@ -169,9 +186,6 @@ mix_blend_step :: proc(b:^Mix_Blend,settings:^Audio_Settings,snapshot:int,second
         b.from=b.now
         b.t=0
         b.seconds=seconds if seconds>=0 && seconds<=max(f32) else 0
-    } else if medium!=b.medium {
-        b.from=b.now
-        b.t,b.seconds=0,REVERB_FADE
     }
     b.snapshot,b.medium=snapshot,medium
     if b.t<1 {b.t=min(b.t+max(dt,0)/b.seconds,1) if b.seconds>0 else 1}

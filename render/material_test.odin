@@ -819,10 +819,10 @@ material_program_shows_in_what_the_probes_find :: proc(t: ^testing.T) {
 		materials_set(r, {floor_mat, wall, other if binned else DEFAULT_MATERIAL})
 		scene_given(r, instances, nil, sun, {})
 		testing.expect_value(t, r.scene.programs_used, u32(2 if binned else 1))
-		// The resolve of the visibility target draws the opaque program alone: the other one is blended.
-		testing.expect_value(t, r.scene.program_opaque_rows[grid.id], 1)
-		testing.expect_value(t, r.scene.program_opaque_rows[pieces.id], 0)
 		frames(t, &f, camera, 16)
+		// The points run the opaque program alone: the other one is blended, and in a row no instance takes.
+		testing.expect(t, program_bit_has(&r.scene.active_opaque_programs, grid.id) && !program_bit_has(&r.scene.active_opaque_programs, pieces.id))
+		testing.expect_value(t, r.scene.active_opaque_count, u32(1))
 		bounced := screen_color(t, &f, camera, {0, 0, -0.5})
 		testing.expectf(t, bounced.r > bounced.b + 20, "binned %v: the probes gather the wall as its program paints it: %v", binned, bounced)
 	}

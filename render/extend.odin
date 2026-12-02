@@ -784,13 +784,13 @@ pass_pose_dirty :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
 }
 
 // Binds the scene's persistent GPU bone transform buffer (Skin_Joint array) at
-// SLOT_PASS0 + slot for VFX or extension compute shaders.
+// SLOT_PASS0 + slot for VFX or extension compute shaders. False for a scene without one yet:
+// the slot holds a buffer of nothing then, for a shader that reads no bone to run with.
 pass_skin_bones_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
 	if slot > SLOT_PASS9 - SLOT_PASS0 {return false}
 	buf := skin_bones_buffer(s.pass.r)
-	if buf == 0 {return false}
-	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, buf)
-	return true
+	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, or_dummy(s.pass.r, buf))
+	return buf != 0
 }
 
 // Binds a pipeline of stage_pipeline for what the pass draws or dispatches next.

@@ -70,7 +70,7 @@ Bone_Source :: struct {
 
 @(private)
 rig_metas_clear :: proc(metas:^map[base.Asset_Id]Rig_Meta) {
-    for _,meta in metas^ {delete(meta.binds)}
+    for _,meta in metas^ {delete(meta.binds,metas.allocator)}
     clear(metas)
 }
 
@@ -85,12 +85,14 @@ rig_metas_free :: proc(metas:^map[base.Asset_Id]Rig_Meta) {
 rig_meta_get :: proc(sync:^Particle_Sync,assets:^host.Assets,mesh_id:base.Asset_Id) -> []Gpu_Bone_Bind {
     if assets==nil || mesh_id=={} {return nil}
     if meta,found:=sync.rig_metas[mesh_id];found {return meta.binds}
+    // Its place in the map first: its binds live where the map does, whoever asks for them.
+    if _,err:=map_insert(&sync.rig_metas,mesh_id,Rig_Meta{});err!=nil {return nil}
     meta:Rig_Meta
     file:asset.Asset
     if host.assets_file(assets,mesh_id,asset.KIND_MESH,&file)==.None {
         defer asset.asset_close(&file)
         if view,err:=asset.mesh_view(&file,&assets.types);err==.None && len(view.joints)>0 {
-            binds,alloc_err:=make([]Gpu_Bone_Bind,len(view.joints))
+            binds,alloc_err:=make([]Gpu_Bone_Bind,len(view.joints),sync.rig_metas.allocator)
             if alloc_err==nil {
                 // Map skeleton node index -> joint index so each joint gets its parent joint.
                 node_to_joint:map[u32]u32
@@ -125,14 +127,11 @@ rig_meta_get :: proc(sync:^Particle_Sync,assets:^host.Assets,mesh_id:base.Asset_
                     binds[ji]={bind=bind_rows,parent=parent}
                     if parent!=max(u32) || bind_rows!=identity {non_trivial=true}
                 }
-                if non_trivial {meta.binds=binds} else {delete(binds)}
+                if non_trivial {meta.binds=binds} else {delete(binds,sync.rig_metas.allocator)}
             }
         }
     }
-    if _,err:=map_insert(&sync.rig_metas,mesh_id,meta);err!=nil {
-        delete(meta.binds)
-        return nil
-    }
+    if meta.binds!=nil {sync.rig_metas[mesh_id]=meta}
     return meta.binds
 }
 

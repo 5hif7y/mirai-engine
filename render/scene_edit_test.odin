@@ -498,6 +498,61 @@ how_wet_an_instance_is_stays_with_its_identity_and_changes_no_light :: proc(t:^t
     testing.expect_value(t,s.instances[0].wet,f32(0))
 }
 
+// The programs the points run are found again when an instance shows other rows, values or mesh,
+// or is hidden or shown: one that moves, is tinted or gets wet leaves them as they were.
+@(test)
+a_move_alone_leaves_the_programs_the_points_run :: proc(t:^testing.T) {
+    r:=new(Renderer);defer free(r)
+    r.allocator=context.allocator
+    scene_init(r)
+    defer scene_destroy(r)
+    vertices,indices:=edit_grid(4,2)
+    defer delete(vertices);defer delete(indices)
+    handle,_:=edit_add(r,vertices[:],indices[:],{0,1})
+    spare,_:=edit_add(r,vertices[:],indices[:],{0,1})
+    materials_set(r,{DEFAULT_MATERIAL,DEFAULT_MATERIAL})
+    a:=Instance_Desc{object_id=1,mesh=handle,transform=Mat4(1),tint={1,1,1}}
+    b:=Instance_Desc{object_id=2,mesh=handle,transform=Mat4(1),tint={1,1,1}}
+    scene_given(r,{a,b},nil,{},{})
+    s:=&r.scene
+    testing.expect(t,s.active_programs_dirty,"a scene given whole finds them")
+    // Whether what was done asks for them again; they are as found either way after.
+    asked :: proc(s:^Scene_State) -> bool {
+        defer s.active_programs_dirty=false
+        return s.active_programs_dirty
+    }
+    asked(s)
+    moved:=Mat4(1);moved[0,3]=2
+    scene_move(r,{1},{moved})
+    testing.expect(t,!asked(s),"a move")
+    b.transform=moved;b.transform[1,3]=1
+    testing.expect(t,scene_update(r,1,{b}) && !asked(s),"given again elsewhere")
+    testing.expect(t,scene_tint(r,{1},{{0.5,0.5,0.5}},{{1,0,0}}) && !asked(s),"a tint and an emission")
+    b.tint,b.emission={0.5,0.5,0.5},{1,0,0}
+    testing.expect(t,scene_set_instance_wet(r,1,0.5) && !asked(s),"how wet it is")
+    testing.expect(t,scene_update(r,1,{b}) && !asked(s),"given again as it is")
+
+    b.hidden=true
+    testing.expect(t,scene_update(r,1,{b}) && asked(s),"hidden")
+    b.hidden=false
+    testing.expect(t,scene_update(r,1,{b}) && asked(s),"shown")
+    b.material=2
+    testing.expect(t,scene_update(r,1,{b}) && asked(s),"another material")
+    b.slot_materials[0]=2
+    testing.expect(t,scene_update(r,1,{b}) && asked(s),"another row in a slot")
+    b.mesh=spare
+    testing.expect(t,scene_update(r,1,{b}) && asked(s),"another mesh")
+    faded:=[1]Instance_Material_Values{{fade=0.5}}
+    testing.expect(t,scene_tint(r,{1},{b.tint},{b.emission},faded[:]) && asked(s),"other values")
+    scene_move(r,{1},{Mat4{}})
+    testing.expect(t,asked(s),"a transform without an inverse hides it")
+    scene_move(r,{1},{moved})
+    testing.expect(t,asked(s),"and one with it shows it")
+    testing.expect(t,scene_update(r,2,{a}) && asked(s),"one more")
+    testing.expect(t,scene_update(r,2,nil,true) && asked(s),"one less")
+    testing.expect(t,mesh_remove(r,spare) && asked(s),"a mesh that goes hides its instances")
+}
+
 // The colors an instance shows over its mesh stay with its identity while
 // its mesh has as many vertices, and leave every instance with the colors;
 // none, colors of another number of vertices and handles the renderer does

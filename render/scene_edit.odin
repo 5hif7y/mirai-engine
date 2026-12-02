@@ -141,6 +141,7 @@ mesh_release :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 			s.hw_instances[index].mask_flags = 0
 			s.overlays[index] = {}
 			instance_touch(s, u32(index))
+			s.active_programs_dirty = true
 		}
 		batches_mesh_removed(s, handle)
 		s.decals_stale = true
@@ -196,6 +197,7 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 		s.hw_instances[index].mask_flags = 0
 		s.overlays[index] = {}
 		instance_touch(s, u32(index))
+		s.active_programs_dirty = true
 		index = next
 	}
 	for i := len(s.translucent) - 1; i >= 0; i -= 1 {if s.instances[s.translucent[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.translucent, i)}}

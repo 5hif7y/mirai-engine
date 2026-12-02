@@ -428,13 +428,11 @@ Scene_State :: struct {
 	reflective:           [dynamic]Reflective_Instance,
 	materials:            [dynamic]Gpu_Material_Row, // the material table; row 0 is the default
 	program_rows:         [POINTS_PROGRAM_CAPACITY]u32, // rows of the table of each Surface program, by id
-	program_opaque_rows:  [POINTS_PROGRAM_CAPACITY]u32, // of them, those not blended: the visibility target may hold the program
-	program_shown_opaque: [POINTS_PROGRAM_CAPACITY]bool, // programs of blended rows an instance shows otherwise by its values
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
 	active_gi_programs:     [POINTS_PROGRAM_WORDS]u64, // subset of active_opaque_programs that override diffuse/emissive GI output
 	active_opaque_count:    u32,
 	active_gi_count:        u32,
-	active_programs_dirty:  bool,
+	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
 	programmed_rows:      u32, // rows with a Surface program
@@ -829,9 +827,6 @@ program_rows_count :: proc(s: ^Scene_State, row: Gpu_Material_Row, added: bool) 
 	if added {s.programmed_rows += 1} else {s.programmed_rows -= 1}
 	if program >= POINTS_PROGRAM_CAPACITY {return}
 	if added {s.program_rows[program] += 1} else {s.program_rows[program] -= 1}
-	if !alpha_apart(row.alpha_mode) {
-		if added {s.program_opaque_rows[program] += 1} else {s.program_opaque_rows[program] -= 1}
-	}
 	if s.program_rows[program] == (1 if added else 0) {
 		if added {s.programs_used += 1} else {s.programs_used -= 1}
 		s.programs_arrived ||= added
@@ -984,20 +979,11 @@ instances_classify :: proc(s: ^Scene_State) {
 	s.active_programs_dirty = true
 	clear(&s.translucent)
 	clear(&s.reflective)
-	s.program_shown_opaque = {}
 	for &inst, i in s.instances {
 		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
 		a.translucent.instance = u32(i)
-		if a.shown_opaque != 0 {
-			palette := instance_slots(s, inst.material_values)
-			for packed, k in s.indices[mesh.slot_word:][:mesh.slot_count] {
-				row := instance_row(packed, inst.meta.y, palette)
-				if a.shown_opaque & (1 << u32(k)) == 0 || int(row) >= len(s.materials) {continue}
-				if program := s.materials[row].program_id; program < POINTS_PROGRAM_CAPACITY {s.program_shown_opaque[program] = true}
-			}
-		}
 		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
 		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
 		if a.reflectance && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.reflective, Reflective_Instance{u32(i), a.layered, a.subsurface})}
@@ -1116,11 +1102,10 @@ tlas_refs_classify :: proc(s: ^Scene_State) {
 // decals: a bit for each slot that is a decal (decals.odin); reflectance: one of its opaque materials
 // reflects other than the default dielectric, which the albedo and metallic
 // of the G-buffer give by themselves; layered: one of its opaque materials
-// has layers; subsurface: one of them a subsurface. shown_opaque: a bit for each slot
-// whose row is a blended one with a program that its values show otherwise.
+// has layers; subsurface: one of them a subsurface.
 @(private)
 Instance_Alpha :: struct {
-	tested, shown_opaque, decals: u32,
+	tested, decals: u32,
 	blended, glass, reflectance, layered, subsurface: bool,
 	translucent: Translucent,
 }
@@ -1145,7 +1130,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             values:=instance_material(s,given,row)
             m=asset.Alpha_Mode(values.alpha_mode)
             decal:=m==.Decal
-            if given!=0 && !asset.alpha_blended(m) && !decal && values.program_id!=0 && alpha_apart(s.materials[row].alpha_mode) {a.shown_opaque|=1<<u32(k)}
             // A program departs where its source may give a reflectance of its own (abi.Program.reflectance).
             held:=&s.materials[row]
             programmed:=values.program_id!=0 && (values.program_id!=held.program_id || held.volume.flags&abi.MATERIAL_PROGRAM_REFLECTANCE!=0)
@@ -1920,6 +1904,7 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 			if fade != instance_values_fade(s, inst.material_values) {occluder_moved(s, u32(index), inst^, inst^)}
 		}
 		if changes == {} {continue}
+		s.active_programs_dirty ||= changes & {.Slots, .Values} != {}
 		instance_changed_near(s, inst, glowed || instance_material_values_glow(s, inst.material_values))
 		instance_touch(s, u32(index))
 	}
@@ -2437,6 +2422,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         if !instance_shades_same(before,s.instances[index]) || .Slots in changes {occluder_moved(s,index,before,s.instances[index])}
         changed:=flags~s.instances[index].meta.w
         classification||=changed&(INSTANCE_FLAG_BLENDED|INSTANCE_FLAG_HIDDEN)!=0
+        s.active_programs_dirty||=changed&(INSTANCE_FLAG_BLENDED|INSTANCE_FLAG_HIDDEN)!=0 || changes&{.Slots,.Values}!={} || (before.meta.x~s.instances[index].meta.x)&INSTANCE_MESH_MASK!=0 || before.meta.y!=s.instances[index].meta.y
         ray_properties||=classification || changed&INSTANCE_FLAG_ALPHA_TESTED!=0 || before.tested!=s.instances[index].tested || (before.meta.x~s.instances[index].meta.x)&(INSTANCE_UNSHADOWED|INSTANCE_VIEWMODEL)!=0 || before.pose_slot!=s.instances[index].pose_slot
         instance_touch(s, index)
     }
@@ -2458,7 +2444,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     }
     if identities || len(s.instances)!=old {s.instance_revision+=1}
     if len(s.instances)!=old {
-        s.tlas_stale,s.instances_dirty,s.bounds_stale=true,true,true
+        s.tlas_stale,s.instances_dirty,s.bounds_stale,s.active_programs_dirty=true,true,true,true
     } else {
         s.tlas_classify||=classification
         s.tlas_moved||=spatial
@@ -3127,7 +3113,7 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	if !posed {return false}
 	// What the frame's transient memory has no room for stays dirty and goes
 	// with the next frame: the GPU never falls behind the scene unnoticed.
-	if s.active_programs_dirty || s.materials_dirty || len(s.material_ranges) > 0 || s.instances_dirty || s.touched_count > 0 || s.batch.changed {
+	if s.active_programs_dirty || s.materials_dirty || len(s.material_ranges) > 0 || s.instances_dirty || s.batch.changed {
 		scene_active_programs_update(s)
 	}
 	ok := true

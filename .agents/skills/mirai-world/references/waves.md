@@ -190,8 +190,8 @@ Decorative vertex motion of any mesh: no dispersion, no link to fluids.
   of `demo/assets/texts.strings`, in English and Spanish. Its Atlas checkbox shows
   `Water_Lab_State.atlas`; turning it on gives the scene's own strengths, or the repository's sample
   where the scene has none.
-- The recipes `ocean`, `swell`, `storm` and `shallow_sea` (Create > Water) are seas of the model
-  Fourier; they rise under the scene's Wind (Create > Wind):
+- The recipes `water_ocean`, `water_swell`, `water_storm` and `water_shallow_sea` (Create >
+  Water) are seas of the model Fourier; they rise under the scene's Wind (Create > Wind):
   [testbed](../../../../docs/oceanography/README.md#testbed).
 
 ## Not implemented

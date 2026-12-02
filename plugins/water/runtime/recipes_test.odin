@@ -19,7 +19,7 @@ the_seas_of_the_recipes_rise_as_their_papers_say :: proc(t:^testing.T) {
     asset.types_init(&types,context.temp_allocator)
     heights:map[string]f32
     defer delete(heights)
-    for name in ([?]string{"ocean","swell","storm","shallow_sea"}) {
+    for name in ([?]string{"water_ocean","water_swell","water_storm","water_shallow_sea"}) {
         scene:asset.Scene
         path:=fmt_path(root,name)
         if !testing.expectf(t,asset.scene_load(&scene,&types,path,context.temp_allocator)==.None && asset.scene_entity_count(&scene)==1,"%s loads, one entity",path) {continue}
@@ -42,10 +42,10 @@ the_seas_of_the_recipes_rise_as_their_papers_say :: proc(t:^testing.T) {
         m0+=alpha*g*g*math.pow(omega,-5)*math.exp(-1.25*math.pow(peak/omega,4))*math.pow(3.3,r)*0.0005
     }
     law:=f32(4*math.sqrt(m0))
-    testing.expectf(t,abs(heights["ocean"]/law-1)<0.05,"the ocean: Hs %v m, JONSWAP %v m",heights["ocean"],law)
-    testing.expectf(t,abs(heights["storm"]/heights["ocean"]-1)<0.05,"the storm %v m and the ocean %v m",heights["storm"],heights["ocean"])
-    testing.expectf(t,heights["swell"]>heights["ocean"],"the swell %v m over the ocean %v m",heights["swell"],heights["ocean"])
-    testing.expectf(t,heights["shallow_sea"]<heights["ocean"],"the shallow sea %v m under the ocean %v m",heights["shallow_sea"],heights["ocean"])
+    testing.expectf(t,abs(heights["water_ocean"]/law-1)<0.05,"the ocean: Hs %v m, JONSWAP %v m",heights["water_ocean"],law)
+    testing.expectf(t,abs(heights["water_storm"]/heights["water_ocean"]-1)<0.05,"the storm %v m and the ocean %v m",heights["water_storm"],heights["water_ocean"])
+    testing.expectf(t,heights["water_swell"]>heights["water_ocean"],"the swell %v m over the ocean %v m",heights["water_swell"],heights["water_ocean"])
+    testing.expectf(t,heights["water_shallow_sea"]<heights["water_ocean"],"the shallow sea %v m under the ocean %v m",heights["water_shallow_sea"],heights["water_ocean"])
 }
 
 @(private="file")

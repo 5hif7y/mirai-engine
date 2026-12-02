@@ -809,7 +809,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
                 switch resource.kind {
                 case .None:
                 case .Surface:
-                    pose_slot:=resource.pose_slot
+                    pose_slot:=resource.pose_slot if resource.posed else max(u32)
                     if first,placed:=surface_place(&sync.surfaces,resource.mesh,pose_slot,resource.triangles,pool.frame);placed {
                         row.head={u32(Resource_Kind.Surface),u32(resource.mesh),first+size_of(Gpu_Fields)/4,resource.triangles}
                         row.extra[0]=pose_slot

@@ -93,7 +93,8 @@ Resource_Kind :: enum u32 {None,Surface,Channel,Grid,Bones,Transform}
 Resource_Desc :: struct {
     kind:Resource_Kind,
     mesh:erender.Mesh_Handle,       // a surface: the mesh of the scene it is
-    pose_slot:u32,                  // a surface: its Gpu_Pose word in indices, or max(u32) for static
+    pose_slot:u32,                  // a surface: its Gpu_Pose word in indices when posed is true
+    posed:bool,                     // false: static mesh (max(u32) on GPU); zero-init safe
     triangles:u32,                  // and its triangles
     first,count:u32,                // a channel: its births among those of the frame; a grid: which of the world; bones: in Particle_Sync.bones
     transform,previous:mm.Mat4,     // where it is this frame, and the frame before
@@ -237,7 +238,8 @@ entity_surface :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:
 surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,pose:erender.Pose_Handle,transform:mm.Mat4) -> (result:Resource_Desc) {
     count,ok:=erender.mesh_primitive_count(renderer,mesh)
     if !ok || count==0 {return}
-    return {kind=.Surface,mesh=mesh,pose_slot=erender.pose_header_word(renderer,pose),triangles=count,transform=transform}
+    word:=erender.pose_header_word(renderer,pose)
+    return {kind=.Surface,mesh=mesh,pose_slot=word,posed=word!=max(u32),triangles=count,transform=transform}
 }
 
 // The areas of the surfaces of a world, in a buffer of the renderer: each

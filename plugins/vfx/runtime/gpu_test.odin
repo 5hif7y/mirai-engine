@@ -1369,7 +1369,7 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 	onto := test_emitter(2, {2.5, 2, 0})
 	onto.capacity, onto.info.lifetime, onto.info.size = 512, {5, 5}, {0.12, 0.12}
 	onto.info.shape = .Surface
-	onto.resources = test_resources(&f.sync, {kind = .Surface, mesh = f.cube, pose_slot = erender.pose_header_word(f.app.renderer, posed), triangles = f.cube_primitives, transform = identity, previous = identity})
+	onto.resources = test_resources(&f.sync, {kind = .Surface, mesh = f.cube, pose_slot = erender.pose_header_word(f.app.renderer, posed), posed = true, triangles = f.cube_primitives, transform = identity, previous = identity})
 	DT :: f32(1.0 / 60)
 	for i in 0 ..< 8 {
 		onto.spawns = test_burst(400) if i == 0 else {}

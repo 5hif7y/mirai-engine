@@ -48,7 +48,8 @@ Output :: struct {
     name:string,
     index:int,
     id:base.Asset_Id,
-    content:u64, // Part.content
+    content:u64,  // Part.content
+    written:bool, // a texture whose file this import wrote or kept (model_take)
 }
 
 // Starts the import of the source at path: the folder of its outputs
@@ -176,7 +177,7 @@ root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base
 writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
     o:=w.outputs[output]
     target:=w.targets[output]
-    if backup_error:=document_backup(&w.backups,target,move=!followed(o.kind));backup_error!=.None {return writer_fail(w,.Write,"%s could not be kept before writing over it: %v",target,backup_error)}
+    writer_backup(w,output) or_return
     if !followed(o.kind) {
         if os.rename(file,target)!=nil {
             data,read_error:=serial.file_read(file,context.temp_allocator)
@@ -190,6 +191,23 @@ writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
     if follow_error!=.None {return save_failed(w,follow_error,target)}
     if warning!="" {writer_warn(w,"%s",warning)}
     if o.kind==asset.KIND_SKELETON {append(&w.followed,Followed_Skeleton{o.id,baseline})}
+    return true
+}
+
+// writer_put of a material given as desc, followed onto its file without a file of its own first.
+@(private)
+writer_put_material :: proc(w:^Writer,output:int,desc:asset.Material_Desc) -> bool {
+    writer_backup(w,output) or_return
+    target:=w.targets[output]
+    if error:=material_follow_save(&w.types,desc,target,decided=w.report.settings.parts!=.Auto);error!=.None {return save_failed(w,error,target)}
+    return true
+}
+
+// Keeps what the file of output holds, to give it back if the import fails.
+@(private)
+writer_backup :: proc(w:^Writer,output:int) -> bool {
+    target:=w.targets[output]
+    if error:=document_backup(&w.backups,target,move=!followed(w.outputs[output].kind));error!=.None {return writer_fail(w,.Write,"%s could not be kept before writing over it: %v",target,error)}
     return true
 }
 

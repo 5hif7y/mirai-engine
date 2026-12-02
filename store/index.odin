@@ -504,22 +504,13 @@ packs_read_locked :: proc(s:^Store) -> Error {
     state:=s.state
     buffer:[PATH_BYTES]u8
     folder:=join(&buffer,s.root,"packs") or_return
+    // Before the folder is looked at: a file made after it changes its time unless in the same tick.
+    before:=time.now()._nsec
     changed:=io_time(s,folder) or_return
     if changed!=0 && changed==state.packs_listed {
-        for &p,i in state.packs {
-            if !pack_unread(&p) {continue}
-            path_buffer:[PATH_BYTES]u8
-            info,error:=os.stat(pack_file_path(s,&p,&path_buffer) or_return,s.state.allocator)
-            if error!=nil {
-                // Gone since: the folder changed after all, and is listed.
-                state.packs_listed=0
-                return packs_read_locked(s)
-            }
-            size,at:=info.size,info.modification_time._nsec
-            os.file_info_delete(info,s.state.allocator)
-            pack_seen_locked(s,i,size,at) or_return
-        }
-        return .None
+        if packs_stat_locked(s) or_return {return .None}
+        // A pack gone since: the folder changed after all, and is listed.
+        state.packs_listed=0
     }
     entries:=io_list(s,folder) or_return
     defer os.file_info_slice_delete(entries,s.state.allocator)
@@ -533,8 +524,8 @@ packs_read_locked :: proc(s:^Store) -> Error {
         if !pack_unread(&state.packs[index]) {continue}
         pack_seen_locked(s,index,e.size,e.modification_time._nsec) or_return
     }
-    // A file made in the tick the folder was read in leaves its time as it was: trusted only once settled.
-    state.packs_listed=changed if time.now()._nsec-changed>=i64(PACKS_SETTLED) else 0
+    // A file made in the tick the folder had leaves its time as it was: trusted only once settled.
+    state.packs_listed=changed if before-changed>=i64(PACKS_SETTLED) else 0
     // A pack a sweep removed is no longer read, though this value may hold it mapped.
     w:=&state.writer
     for &p,i in state.packs {
@@ -546,6 +537,23 @@ packs_read_locked :: proc(s:^Store) -> Error {
 // How long the packs folder keeps its time before a listing of it is trusted
 // while it keeps it: longer than the tick of the time of any file system.
 @(private) PACKS_SETTLED :: 2*time.Second
+
+// Reads the packs this value would read from their files alone; false when
+// one is gone. A pack its commits name is added meanwhile (pack_add_locked).
+@(private)
+packs_stat_locked :: proc(s:^Store) -> (whole:bool,error:Error) {
+    state:=s.state
+    for i:=0;i<len(state.packs);i+=1 {
+        if !pack_unread(&state.packs[i]) {continue}
+        buffer:[PATH_BYTES]u8
+        info,missing:=os.stat(pack_file_path(s,&state.packs[i],&buffer) or_return,state.allocator)
+        if missing!=nil {return false,.None}
+        size,at:=info.size,info.modification_time._nsec
+        os.file_info_delete(info,state.allocator)
+        pack_seen_locked(s,i,size,at) or_return
+    }
+    return true,.None
+}
 
 // Whether a pack is one packs_read_locked reads when its file is seen.
 @(private)

@@ -648,12 +648,13 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     plan.kept_images=make([]bool,len(model.images),context.temp_allocator)
     plan.kept_meshes=make([]bool,len(model.meshes),context.temp_allocator)
     plan.settled=make([]bool,len(model.meshes),context.temp_allocator)
+    for job,i in jobs {plan.kept_images[job.index]=parts[i].given}
     if !w.options.rebuild {
         reuse_zone:=zone_begin(w.options,"import.reuse")
         defer base.profile_end(reuse_zone)
         for job,i in jobs {
             part:=parts[i]
-            plan.kept_images[job.index]=part.given || texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)
+            if !part.given {plan.kept_images[job.index]=texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)}
         }
         for &mesh,i in model.meshes {
             part:=parts[plan.first_mesh+i]
@@ -759,17 +760,10 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
     w.report.image_ids=image_ids
     for job,i in plan.jobs {
         part:=&parts[i]
-        if part.given {
-            // Another image of this model with the same texture gives it, when it was written.
-            first:=-1
-            for other,k in parts[:i] {
-                if !other.given && other.output==part.output {first=k;break}
-            }
-            if first<0 || image_ids[plan.jobs[first].index]!={} {image_ids[job.index]=part.id}
-            continue
-        }
-        if texture_written(w,job,plan.writes[i],part.output) {image_ids[job.index]=part.id}
+        // A given one is written by an image before it, of this model or of one taken before, if at all.
+        if !part.given && texture_written(w,job,plan.writes[i],part.output) {w.outputs[part.output].written=true}
         if w.error.code!=.None {return false}
+        if w.outputs[part.output].written {image_ids[job.index]=part.id}
     }
 
     w.report.material_ids=slice.clone(plan.material_ids,w.allocator)
@@ -780,8 +774,7 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         import_data:=import_info(source,material.name,i,model.source_size,model.source_hash,0,model.version)
         parameters:=material_given_parameters(&material,image_ids)
         material_zone:=zone_begin(w.options,"material.save")
-        if error:=asset.material_save(part.path,&w.types,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data});error!=.None {return save_failed(w,error,part.path)}
-        writer_put(w,part.output,part.path) or_return
+        writer_put_material(w,part.output,{id=part.id,owner=part.owner,info=info,imported=&info,parameters=parameters,imported_parameters=parameters,source=&import_data}) or_return
         record(w,part.output,material.name,fmt.tprintf("%s: %s",part.owner!={}?fmt.tprintf("part of %s",name):"of its own",plan.reasons[i]))
         base.profile_end(material_zone)
     }

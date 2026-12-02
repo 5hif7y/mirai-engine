@@ -103,13 +103,15 @@ made (`writer_rollback`).
 - **Documents** (`followed`): materials, prefabs, skeletons, clips, texts, prompts. The import
   writes the document as the source gives it and follows it onto the file there
   (`document_follow`, `cook/import/documents.odin`): what was changed in it since the last import
-  stays ([what is written](#what-is-written)).
+  stays ([what is written](#what-is-written)). A material of a model is followed from what the
+  import gives (`material_follow_save`), encoded once, with no file in the scratch folder.
 - **Shared textures:** a texture part whose content (`texture_content`: the image's hash and
   texels, its decoder and `settings_hash`) is that of an output the import gave before is that
   output, whatever its name: the models of one `Outputs` (each package of a level, named after
   itself) and the rows of one model share one `.tex`, built and written once under the first
-  name; re-importing keeps its id. A copy written by an import before this lookup is a part the
-  source no longer has (below): delete it.
+  name; re-importing keeps its id. A model after the first names it only when the first wrote
+  it (`Output.written`), and none builds it again, `--rebuild` included. A copy written by an
+  import before this lookup is a part the source no longer has (below): delete it.
 - **Root & parts:** root is prefab/texture/sound without `owner`. Renamed source parts become new
   assets; a part the source no longer has leaves its file as it is. Imports never write another
   source's files.

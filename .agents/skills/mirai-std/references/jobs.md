@@ -14,8 +14,8 @@ request and return, so it must admit simultaneous calls.
 - Every procedure that enqueues or waits receives the index of the worker that calls it: the owner
   passes `OWNER` and a task, the index it received. No other thread may call the system.
 - Two threads never execute at the same time with the same index, so it works to index buffers per
-  worker. A task that waits may execute another, nested, with its same index: a frame task, a
-  range of a `parallel_for` or the last task it queued, never another task given to `run`.
+  worker. A task that waits may execute another, nested, with its same index: a frame task or a
+  task of the counter it waits for, never another task given to `run` (but [stuck](#classes)).
 - The `Job_System` does not move after being initialized. `system_destroy` executes what remains
   enqueued, stops the threads and releases the memory.
 - The threads inherit the `context` of whoever called `system_init` (logger, `context.allocator`).
@@ -47,20 +47,26 @@ run): what a frame waits for and what outlives frames never share a waiter.
 - `.Frame` is work a frame waits for, now or at its next call: loop functions, `parallel_for`,
   render. `.Background` outlives frames: loads, bakes, navmesh builds, disk writes. A caller that
   never waits for a task in the frame that queued it uses `.Background`.
-- A thread that waits outside a background task runs only frame tasks, so a long task never lands
-  inside a frame. With threads, the owner runs a background task only while it waits for that
-  task's counter and it is the last one it queued (Unreal's retraction): it waits for it anyway.
-- Inside a background task a wait runs frame tasks, the background ranges of any `parallel_for`
-  and the last task it queued when that one is of its counter, so a task that waits for tasks of
-  its own class completes even when no other thread may take them; a `parallel_for` there queues
-  background helpers. It never runs another task given to `run` (another model of an import, a
-  read of a plugin): a lock held across a wait is never taken again on the same thread by an
-  unrelated task, which would wait for itself while every other thread waits for it
-  (`a_wait_never_runs_another_job_given_to_run`). A task given to `run` starts on an idle thread
-  or on the one that waits for it.
+- A wait runs frame tasks and the background tasks of the counter it waits for that are at an end
+  of a queue (its own last or first, another's first): Unreal's retraction, it waits for them
+  anyway. So a long task never lands inside a frame that does not wait for it, and a task that
+  waits for its own tasks, in any order, completes even when no other thread may take them; a
+  `parallel_for` inside a background task queues background helpers, of the counter it waits for.
+- A wait never runs another task given to `run` (another model of an import, a read of a plugin):
+  a lock held across a wait is never taken again on the same thread by an unrelated task, which
+  would wait for itself while every other thread waits for it
+  (`a_wait_never_runs_another_job_given_to_run`).
 - Background tasks run on all threads but one at once (at least one): frames keep the owner and a
   helper. An idle thread takes a background task first while there is a place, so frames that
-  follow each other without a gap do not starve it.
+  follow each other without a gap do not starve it. A background task whose wait finds nothing it
+  may run gives its place to an idle thread and wakes the sleepers; it takes it back when the wait
+  returns, even above the limit (idle threads then start none until one frees), so a wait never
+  waits for a place.
+- **Stuck:** when every thread of the system waits with nothing it may run, the job it waits for
+  is in the middle of a queue no idle thread drains. Each waiter then runs the last task of its
+  own queue (the owner first of all in a wait outside any task, so a frame resolves it), the one
+  way left to progress
+  (`background_jobs_that_wait_for_their_children_complete_with_every_place_taken`).
 - A frame task does not wait for background work: with one thread nobody else could run it.
 
 ## `parallel_for`

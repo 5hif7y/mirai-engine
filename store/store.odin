@@ -106,6 +106,7 @@ Hooks :: struct {
     undeletable:bool, // removing a file fails, as one mapped by a process on Windows
     space:i64, // bytes the volume still takes while limited
     flushing:proc(data:rawptr), // before each flush
+    listed:proc(data:rawptr,path:string), // after each folder listing
     data:rawptr,
 }
 
@@ -384,6 +385,7 @@ io_list :: proc(s:^Store,path:string) -> ([]os.File_Info,Error) {
     if h:=hooks_of(s);h!=nil {intrinsics.atomic_add(&h.listings,1)}
     entries,error:=os.read_all_directory_by_path(path,s.state.allocator)
     if error!=nil {return nil,os_error(error)}
+    if h:=hooks_of(s);h!=nil && h.listed!=nil {h.listed(h.data,path)}
     return entries,.None
 }
 

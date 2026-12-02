@@ -1,6 +1,7 @@
 package store
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -132,4 +133,83 @@ a_settled_packs_folder_is_not_listed_again_and_its_changes_are_seen :: proc(t:^t
     _,made:=ref_get(&reader,"builds","third")
     testing.expect_value(t,made,Error.None)
     testing.expect_value(t,hooks.listings-listings,3) // and the packs folder, which changed
+}
+
+// A pack another Store makes right after the packs folder is listed, in the
+// tick of the time the folder had, is seen by the next read: the listing is
+// trusted only when the folder was settled before it was looked at, however
+// long the packs it lists take to read.
+@(test)
+a_pack_made_while_the_packs_folder_is_read_is_seen_by_the_next_read :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-listed-packs");if folder=="" {return}
+    writer,opened:=test_store(t,folder);if !opened {return}
+    defer close(&writer)
+    record,put_error:=test_put(&writer,transmute([]u8)string("a record"))
+    if !testing.expect_value(t,put_error,Error.None) {return}
+    testing.expect_value(t,ref_set(&writer,"builds","first",record),Error.None)
+    close(&writer)
+    Late :: struct {t:^testing.T,folder,packs:string,record:Hash,tick:time.Time,done:bool}
+    late:=Late{t=t,folder=folder,packs=fmt.tprintf("%s/packs",folder),record=record}
+    // Not settled yet when the folder is looked at.
+    late.tick=time.time_add(time.now(),-time.Second)
+    os.change_times(late.packs,late.tick,late.tick)
+    reader,ok:=test_store(t,folder);if !ok {return}
+    defer close(&reader)
+    hooks:=Hooks{data=&late,listed=proc(data:rawptr,path:string) {
+        late:=(^Late)(data)
+        if late.done || path!=late.packs {return}
+        late.done=true
+        other,opened:=test_store(late.t,late.folder);if !opened {return}
+        testing.expect_value(late.t,ref_set(&other,"builds","late",late.record),Error.None)
+        close(&other)
+        // In the same tick of the folder's time, and read for longer than it takes to settle.
+        os.change_times(late.packs,late.tick,late.tick)
+        time.sleep(PACKS_SETTLED+100*time.Millisecond)
+    }}
+    reader.state.hooks=&hooks
+    defer reader.state.hooks=nil
+    _,seen:=ref_get(&reader,"builds","first")
+    testing.expect_value(t,seen,Error.None)
+    testing.expect(t,late.done,"the packs folder was listed")
+    _,made:=ref_get(&reader,"builds","late")
+    testing.expect_value(t,made,Error.None)
+}
+
+// A pack whose new commits name a pack this value never saw grows the packs
+// it knows while their files are read without listing the folder; the read
+// goes on over the grown packs, then lists the folder for the one it lacks.
+@(test)
+a_commit_that_names_an_unseen_pack_is_read_without_listing_the_folder :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-unseen-pack");if folder=="" {return}
+    writer,opened:=test_store(t,folder);if !opened {return}
+    defer close(&writer)
+    record,put_error:=test_put(&writer,transmute([]u8)string("a record"))
+    if !testing.expect_value(t,put_error,Error.None) {return}
+    testing.expect_value(t,ref_set(&writer,"builds","first",record),Error.None)
+    packs:=fmt.tprintf("%s/packs",folder)
+    past:=time.time_add(time.now(),-time.Minute)
+    os.change_times(packs,past,past)
+    reader,ok:=test_store(t,folder);if !ok {return}
+    defer close(&reader)
+    _,seen:=ref_get(&reader,"builds","first")
+    testing.expect_value(t,seen,Error.None)
+    known:=len(reader.state.packs)
+    // Exactly full: the pack the tombstone names moves the packs elsewhere.
+    shrink(&reader.state.packs)
+    testing.expect_value(t,cap(reader.state.packs),known)
+
+    st,taken:=stage_take(&writer)
+    if !testing.expect_value(t,taken,Error.None) {return}
+    payload:=Tomb_Payload{writer={1=0xee},seq=7}
+    testing.expect_value(t,stage_frame(st,.Tombstone,record,mem.ptr_to_bytes(&payload)),Error.None)
+    testing.expect_value(t,stage_write(&writer,st,time.now()._nsec),Error.None)
+    stage_give(&writer,st)
+    testing.expect_value(t,commit(&writer),Error.None)
+    testing.expect_value(t,ref_set(&writer,"builds","second",record),Error.None)
+    os.change_times(packs,past,past)
+
+    _,grown:=ref_get(&reader,"builds","second")
+    testing.expect_value(t,grown,Error.None)
+    testing.expect_value(t,len(reader.state.packs),known+1)
+    testing.expect(t,reader.state.packs[known].gone,"the pack it names is not in the folder")
 }

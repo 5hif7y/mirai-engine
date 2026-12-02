@@ -270,7 +270,7 @@ gallery_ik_target :: proc(state:core.Ref(Animation_Gallery)) -> mm.Vec3 {
 }
 
 @(step="fixed",stage="react")
-gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.Table(core.Transform),characters:^core.Table(phys.Character_State,.Read),moving:^core.Table(core.Motion,.Read),events:core.Ref(anim.Animation_Events),playback:core.Ref(anim.Playback),modifiers:core.Ref(anim.Modifier_Runtime),time:core.Time,panel:^Gallery_UI,sets:core.Ref(anim.Character_Assets)) {
+gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.Table(core.Transform),characters:^core.Table(phys.Character_State,.Read),moving:^core.Table(core.Motion,.Read),events:core.Ref(anim.Animation_Events),playback:core.Ref(anim.Playback),poses:core.Ref(anim.Rig_Poses),modifiers:core.Ref(anim.Modifier_Runtime),time:core.Time,panel:^Gallery_UI,sets:core.Ref(anim.Character_Assets)) {
     if !time.playing {return}
     commands:=panel.commands[:panel.count]
     for row in 0..<core.count(gallery) {
@@ -333,31 +333,30 @@ gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.
         if rig!=nil && len(rig.grounding)>0 {
             record:=&rig.grounding[0].record
             if record.count<=0 {continue}
+            world,_,_,posed:=anim.world_slice(poses,entity)
+            if !posed {continue}
             for target,i in record.targets[:record.count] {
-                for &pose in playback.states {
-                    if pose.entity!=entity || !pose.pose_ready {continue}
-                    bone:=record.bones[i][2]
-                    if bone<0 || bone>=len(anim.playing_pose(&pose,.World)) {continue}
-                    if record.mode==.Animated && !record.placements[i].anchor.active {
-                        if i<len(feet.legs) {
-                            leg:=feet.legs[i]
-                            offset:=leg.contact_offset if leg.contact_bone!={} else leg.sole_height
-                            clearance:=linalg.dot(record.previous[i].position-anim.playing_pose(&pose,.World)[0].position,linalg.normalize0(feet.up))-offset
-                            if feet.global_contact>=.8 && leg.contact>=.8 && clearance>.06 {state.diagnostics.swing_samples+=1;state.diagnostics.leg_swing_samples[i]+=1}
-                        }
+                bone:=record.bones[i][2]
+                if bone<0 || bone>=len(world) {continue}
+                if record.mode==.Animated && !record.placements[i].anchor.active {
+                    if i<len(feet.legs) {
+                        leg:=feet.legs[i]
+                        offset:=leg.contact_offset if leg.contact_bone!={} else leg.sole_height
+                        clearance:=linalg.dot(record.previous[i].position-world[0].position,linalg.normalize0(feet.up))-offset
+                        if feet.global_contact>=.8 && leg.contact>=.8 && clearance>.06 {state.diagnostics.swing_samples+=1;state.diagnostics.leg_swing_samples[i]+=1}
                     }
-                    if target.weight<.8 {continue}
-                    state.diagnostics.foot_samples+=1
-                    state.diagnostics.foot_error_max=max(state.diagnostics.foot_error_max,linalg.length(anim.playing_pose(&pose,.World)[bone].position-target.position))
-                    locked:=!record.legs[i].swinging && record.legs[i].anchor.active && record.legs[i].weight>=.99 if record.mode==.Procedural else record.placements[i].anchor.active && record.placements[i].weight>=.99
-                    if locked && target.weight>=.99 {
-                        error:=linalg.length(anim.playing_pose(&pose,.World)[bone].position-target.position)
-                        state.diagnostics.stable_foot_samples+=1;state.diagnostics.stable_foot_error_max=max(state.diagnostics.stable_foot_error_max,error)
-                        state.diagnostics.leg_stable_samples[i]+=1;state.diagnostics.leg_stable_error_max[i]=max(state.diagnostics.leg_stable_error_max[i],error)
-                        rotation_error:=mm.quat_angle(anim.playing_pose(&pose,.World)[bone].rotation,record.rotations[i])
-                        state.diagnostics.stable_foot_rotation_error_max=max(state.diagnostics.stable_foot_rotation_error_max,rotation_error)
-                        state.diagnostics.leg_stable_rotation_error_max[i]=max(state.diagnostics.leg_stable_rotation_error_max[i],rotation_error)
-                    }
+                }
+                if target.weight<.8 {continue}
+                state.diagnostics.foot_samples+=1
+                state.diagnostics.foot_error_max=max(state.diagnostics.foot_error_max,linalg.length(world[bone].position-target.position))
+                locked:=!record.legs[i].swinging && record.legs[i].anchor.active && record.legs[i].weight>=.99 if record.mode==.Procedural else record.placements[i].anchor.active && record.placements[i].weight>=.99
+                if locked && target.weight>=.99 {
+                    error:=linalg.length(world[bone].position-target.position)
+                    state.diagnostics.stable_foot_samples+=1;state.diagnostics.stable_foot_error_max=max(state.diagnostics.stable_foot_error_max,error)
+                    state.diagnostics.leg_stable_samples[i]+=1;state.diagnostics.leg_stable_error_max[i]=max(state.diagnostics.leg_stable_error_max[i],error)
+                    rotation_error:=mm.quat_angle(world[bone].rotation,record.rotations[i])
+                    state.diagnostics.stable_foot_rotation_error_max=max(state.diagnostics.stable_foot_rotation_error_max,rotation_error)
+                    state.diagnostics.leg_stable_rotation_error_max[i]=max(state.diagnostics.leg_stable_rotation_error_max[i],rotation_error)
                 }
             }
         }

@@ -75,14 +75,17 @@ is detected in memory for the call and the `.skeleton` does not change.
 
 ## Order and memory
 
-- `ragdoll_prepare` (`simulate` stage, after `animation_sample` and before `physics_prepare`) is
-  the sole writer of the auxiliary rows: it creates them, takes the animated sample and queues
-  movements or drives. It asks `animation_read` for each rig that is not `Disabled`, so the
-  animation poses it in full from the next tick at any distance ([level of
+- `ragdoll_prepare` (`simulate` stage, before `physics_prepare` and `animation_sample`) is the
+  sole writer of the auxiliary rows: it creates them, takes the sample of the last tick and queues
+  movements or drives. It keeps `anim.Pose_Read` on each rig that is not `Disabled` (and takes it
+  from the rigs it gave it), so the animation poses it in full from that same tick at any
+  distance ([level of
   detail](../../mirai-animation/references/animation-budget.md#level-of-detail-by-distance)).
-- After physics, `ragdoll_pose` (`react` stage, before `animation_advance`) queues the world
-  physical poses, which `animation_advance` applies before sockets and skinning in the same tick.
-  The plugin never writes the `animation` buffers or the body transforms.
+- After physics, `ragdoll_pose` (`react` stage, `after="animation_constraints"
+  before="animation_place"`) sets the bones of `Simulated` and `Driven` bodies in the finished
+  pose of each rig with one `anim.rig_world_set` per rig (scratch `Ragdoll_Runtime.targets`), so
+  attachments, sockets and skinning take them in the same tick. It never writes the body
+  transforms.
 - It resolves paths only when the binding changes. `Ragdoll_Runtime.pose` is reused between rigs
   up to `Ragdoll_Settings.max_bones`; the initial reservations are transactions and stable steps do
   not allocate.

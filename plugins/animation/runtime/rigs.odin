@@ -211,7 +211,7 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
         if !enabled || weight<=0 {continue}
         targets_valid:=true
         for &effector,i in config.effectors {
-            target,ok:=spatial_target_sample(modifier_target(rig,.Multi_IK,slot,&effector.target,i),&binding.targets[i],playback,inputs.skeletons,transforms,parents,inputs.worlds);targets_valid &&=ok
+            target,ok:=spatial_target_sample(modifier_target(rig,.Multi_IK,slot,&effector.target,i),&binding.targets[i],playback,transforms,parents,inputs.worlds);targets_valid &&=ok
             bone:=binding.effectors[i].bone
             binding.effectors[i]={bone=bone,position=target.position,rotation=target.rotation,position_weight=effector.position_weight,rotation_weight=effector.rotation_weight,pole=effector.pole,use_pole=effector.use_pole,reach=effector.reach}
         }

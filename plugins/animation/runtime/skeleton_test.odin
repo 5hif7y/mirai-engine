@@ -17,7 +17,7 @@ import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
 
-// What animation_advance reads and writes of the World, with the tables a test fills.
+// What animation_constraints and animation_place read and write of the World, with the tables a test fills.
 // The rows of the constraints go where the World holds them, in its Modifier_Runtime.
 @(private)
 @(test_world)
@@ -45,6 +45,8 @@ Rig_World :: struct {
     remotes:core.Table(core.Remote),
     zone_sets:core.Table(Hit_Zone_Set),
     zone_poses:core.Table(Hit_Zone_Pose),
+    reads:core.Table(Pose_Read),
+    drivers:core.Table(Camera_Bone_Driver),
 }
 
 // A Rig_World with what the application holds for it. The World goes first:
@@ -56,6 +58,7 @@ Rig_Test :: struct {
     characters:Character_Assets,
     sources:Source_Assets,
     problems:core.Problems,
+    poses:Rig_Poses, // the World poses of its rigs, which the application keeps by world
 }
 
 @(private="file")
@@ -65,6 +68,7 @@ rig_test_init :: proc(t:^testing.T,f:^Rig_Test) -> bool {return test_world_init(
 rig_test_destroy :: proc(f:^Rig_Test) {
     test_world_destroy(&f.w)
     skeleton_assets_free(&f.cache);character_assets_free(&f.characters);source_assets_free(&f.sources)
+    rig_poses_free(&f.poses)
 }
 
 @(private="file")
@@ -72,16 +76,37 @@ rig_test_settle :: proc(f:^Rig_Test) {
     test_world_settle(&f.w)
 }
 
+// Samples the clips of a tick, with nothing finished yet: a test edits the local poses here.
 @(private="file")
-rig_test_advance :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Frame_Time={}) {
+rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Frame_Time={}) {
     if app.assets!=nil {rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))}
     animation_tick(core.read(&f.animations),&f.transforms,core.read(&f.parents),{},core.read(&f.labels),&f.requests,&f.events,core.read(&f.targets),&f.playback,app,time,frame,&f.cache,&f.problems,&f.characters,&f.actions,&f.motion,&f.sources,core.read(&f.remotes),&f.played,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT)
     if core.count(&f.attachments)>0 {
         modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,app.assets,
             app.allocator,&f.problems,core.read(&f.meshes))
     }
-    inputs:=Constraint_Inputs{worlds=core.read(&f.worlds),skeletons=&f.cache,problems=&f.problems}
-    animation_finish(&f.playback,inputs,&f.modifiers,&f.transforms,&f.parents,time.dt,characters=&f.characters,final_poses=core.take(&f.requests.final_poses))
+}
+
+@(private="file")
+rig_test_inputs :: proc(f:^Rig_Test,time:core.Time) -> Finish_Inputs {
+    return {inputs={worlds=core.read(&f.worlds),problems=&f.problems},runtime=&f.modifiers,transforms=&f.transforms,parents=core.read(&f.parents),dt=time.dt,characters=&f.characters,poses=&f.poses,actions=&f.actions}
+}
+
+// A tick whose step between the modifiers and the places sets world bones of rig.
+@(private="file")
+rig_test_world_set :: proc(f:^Rig_Test,app:^host.App,time:core.Time,rig:core.Entity,revision:u64,targets:[]Bone_World_Target) -> (set:bool) {
+    rig_test_sample(f,app,time)
+    inputs:=rig_test_inputs(f,time)
+    if !animation_constrain(&f.playback,inputs) {return false}
+    set=rig_world_set(&f.playback,&f.poses,rig,revision,targets,&f.problems)
+    animation_place_poses(&f.playback,inputs)
+    return
+}
+
+@(private="file")
+rig_test_advance :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Frame_Time={}) {
+    rig_test_sample(f,app,time,frame)
+    animation_finish(&f.playback,rig_test_inputs(f,time))
 }
 
 // A skeleton of three bones in a column, a mesh bound to it and a clip that turns the upper bone a quarter.
@@ -135,7 +160,9 @@ skeleton_content_follows_a_skeleton_held_in_the_memory_of_the_registry :: proc(t
     if !testing.expect(t,playback_copy(&clone,&w.playback)) {return}
     copied:=constraint_playing(core.ref(&clone),one)
     testing.expect(t,playing_topology(copied)==playing_topology(first))
+    testing.expect(t,len(playing_pose(copied,.World))==0,"a copy of the world has no World pose until it ticks")
     for slot in Pose_Buffer {
+        if slot==.World {continue}
         testing.expect(t,raw_data(playing_pose(first,slot))!=raw_data(playing_pose(second,slot)) &&
             raw_data(playing_pose(first,slot))!=raw_data(playing_pose(copied,slot)))
     }
@@ -238,7 +265,7 @@ skeleton_without_clips_evaluates_named_ik_and_pose_requests_without_bone_entitie
         rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
         context=previous_context;app.allocator=previous_allocator;w.cache.allocator=previous_allocator
         if iteration>0 {testing.expect_value(t,failure.calls,0)}
-        pose,found:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("foot"))
+        pose,found:=bone_world(core.ref(&w.poses),rig,bone_ref("foot"))
         testing.expect(t,found && linalg.length(pose.position-leg.target.position)<0.001)
     }
     testing.expect_value(t,len(w.playback.rigs),1)
@@ -253,9 +280,13 @@ skeleton_without_clips_evaluates_named_ik_and_pose_requests_without_bone_entitie
     testing.expect_value(t,bone_resolve(state,bone_ref("missing")),-1)
     modifier_states(prepared,.IK)[0].base_enabled=false
     authored:=mm.Transform{position={0,2,0},rotation=mm.quat_axis_angle({0,1,0},0.4),scale={1,1,1}}
-    animation_pose(&w.requests,rig,bone_ref("upper"),authored)
-    rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
+    // A step between the sample and the modifiers sets a bone of the local pose.
+    rig_test_sample(&w,&app,{dt=1.0/60,playing=true})
+    upper:=rig_bone_index(core.ref(&w.playback),rig,bone_ref("upper"))
+    if local:=rig_local_pose(&w.playback,rig);testing.expect(t,upper==1 && len(local)==4) {local[upper]=authored}
+    animation_finish(&w.playback,rig_test_inputs(&w,{dt=1.0/60,playing=true}))
     testing.expect_value(t,playing_pose(state,.Local)[1],authored)
+    testing.expect_value(t,len(rig_local_pose(&w.playback,rig)),0)
     testing.expect_value(t,w.problems.count,0)
     bound:=state.bound
     modifier_states(prepared,.IK)[0].base_enabled=true
@@ -279,7 +310,7 @@ skeleton_without_clips_evaluates_named_ik_and_pose_requests_without_bone_entitie
         }
         rig_test_settle(&w)
         rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-        pose,found:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("foot"))
+        pose,found:=bone_world(core.ref(&w.poses),rig,bone_ref("foot"))
         if stage==3 || stage==5 {
             testing.expect(t,!found && len(w.playback.states)==0)
         } else {
@@ -412,8 +443,9 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     cache:=&w.characters
     step :: proc(w:^Rig_Test,app:^host.App,cache:^Character_Assets) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,cache,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
-        animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,{},{},{dt=1.0/60,playing=true},{},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({}),weight=1,enabled=true,goal=true},"foot")
     modifier(&w.requests,{rig=rig,kind=.IK,target=spatial_point({.75,.2,0}),weight=1,enabled=true,goal=true},"reach")
@@ -477,15 +509,15 @@ final_world_poses_update_skin_and_sockets_in_the_same_tick_without_stable_alloca
     for iteration in 0..<4 {
         a:=mm.Transform{{2+f32(iteration),3,0},mm.quat_axis_angle({0,0,1},.5),{1,1,1}}
         b:=mm.Transform{{4+f32(iteration),1,0},mm.quat_axis_angle({0,1,0},.25),{1,1,1}}
-        animation_pose_final(&w.requests,foot,b)
-        animation_pose_final(&w.requests,upper,a)
+        targets:=[]Bone_World_Target{{foot.index,b,1},{upper.index,a,1}}
         failure:=Runtime_Allocation_Failure{owner=context.allocator,remaining=0};previous_context:=context;previous_allocator:=app.allocator
         if iteration>0 {context.allocator={runtime_failure_allocator,&failure};context.temp_allocator=context.allocator;app.allocator=context.allocator}
-        rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
+        set:=rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,upper.revision,targets)
         context=previous_context;app.allocator=previous_allocator;w.cache.allocator=previous_allocator
         if iteration>0 {testing.expect_value(t,failure.calls,0)}
-        actual_a,ok_a:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("upper"))
-        actual_b,ok_b:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("foot"))
+        testing.expect(t,set)
+        actual_a,ok_a:=bone_world(core.ref(&w.poses),rig,bone_ref("upper"))
+        actual_b,ok_b:=bone_world(core.ref(&w.poses),rig,bone_ref("foot"))
         testing.expect(t,ok_a && ok_b && linalg.length(actual_a.position-a.position)<.001 && linalg.length(actual_b.position-b.position)<.001)
         placed,_:=core.get(&w.transforms,socket)
         expected:=mm.transform_compose(b,binding.offset)
@@ -494,13 +526,15 @@ final_world_poses_update_skin_and_sockets_in_the_same_tick_without_stable_alloca
         count,revision,ok:=animation_sample_pose(core.ref(&w.playback),rig,sampled[:])
         testing.expect(t,ok && count==4 && revision==upper.revision && linalg.length(sampled[foot.index].position-b.position)>1)
     }
-    stale:=upper;stale.revision+=1
-    animation_pose_final(&w.requests,stale,mm.TRANSFORM_IDENTITY)
+    testing.expect(t,!rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,upper.revision+1,{{upper.index,mm.TRANSFORM_IDENTITY,1}}))
+    stale_problem:=core.problem_find(&w.problems,rig,"animation.world_pose_binding")
+    testing.expect(t,stale_problem!=nil && strings.contains(core.problem_text(stale_problem),"bind the bone again"),"a world pose through a stale handle is reported on its rig with the fix")
+    testing.expect(t,!rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,upper.revision,{{upper.index,mm.Transform{},1}}))
+    testing.expect(t,core.problem_find(&w.problems,rig,"animation.world_pose_target")!=nil,"a world pose that is not finite or not of unit rotation is refused")
+    // Outside the window between the modifiers and the places a rig takes no world pose.
     rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-    stale_problem:=core.problem_find(&w.problems,rig,"animation.final_pose_binding")
-    testing.expect(t,stale_problem!=nil && strings.contains(core.problem_text(stale_problem),"bind the bone again"),"a final pose through a stale handle is reported on its rig with the fix")
-    animation_pose_final(&w.requests,rig,bone_ref("upper"),mm.Transform{})
-    testing.expect_value(t,w.requests.final_poses.refused,1)
+    testing.expect(t,!rig_world_set(&w.playback,&w.poses,rig,upper.revision,{{upper.index,mm.TRANSFORM_IDENTITY,1}},&w.problems))
+    testing.expect(t,core.problem_find(&w.problems,rig,"animation.world_pose")!=nil)
 }
 
 @(test)
@@ -520,40 +554,31 @@ partial_final_world_poses_blend_once_and_do_not_stretch_a_translated_chain :: pr
     parent,parent_ok:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("upper"))
     child,child_ok:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("lower"))
     if !testing.expect(t,parent_ok && child_ok) {return}
-    original_parent,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("upper"))
-    original_child,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("lower"))
+    original_parent,_:=bone_world(core.ref(&w.poses),rig,bone_ref("upper"))
+    original_child,_:=bone_world(core.ref(&w.poses),rig,bone_ref("lower"))
     target_parent,target_child:=original_parent,original_child
     target_parent.position+={10,0,0};target_child.position+={10,0,0}
     for reversed in ([2]bool{false,true}) {
-        if reversed {
-            animation_pose_final(&w.requests,child,target_child,.5)
-            animation_pose_final(&w.requests,parent,target_parent,.5)
-        } else {
-            animation_pose_final(&w.requests,parent,target_parent,.5)
-            animation_pose_final(&w.requests,child,target_child,.5)
-        }
-        rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-        a,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("upper"))
-        b,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("lower"))
+        targets:=[2]Bone_World_Target{{parent.index,target_parent,.5},{child.index,target_child,.5}}
+        if reversed {targets[0],targets[1]=targets[1],targets[0]}
+        rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,parent.revision,targets[:])
+        a,_:=bone_world(core.ref(&w.poses),rig,bone_ref("upper"))
+        b,_:=bone_world(core.ref(&w.poses),rig,bone_ref("lower"))
         testing.expect(t,linalg.length(a.position-original_parent.position-{5,0,0})<.001)
         testing.expect(t,linalg.length(b.position-original_child.position-{5,0,0})<.001)
         testing.expect(t,abs(linalg.length(b.position-a.position)-linalg.length(original_child.position-original_parent.position))<.001)
     }
     target_child.position={999,999,999}
-    animation_pose_final(&w.requests,parent,target_parent)
-    animation_pose_final(&w.requests,child,target_child,0)
-    rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-    zero,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("lower"))
+    rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,parent.revision,{{parent.index,target_parent,1},{child.index,target_child,0}})
+    zero,_:=bone_world(core.ref(&w.poses),rig,bone_ref("lower"))
     testing.expect(t,linalg.length(zero.position-original_child.position-{10,0,0})<.001)
     target_parent=original_parent;target_child=original_child
     turn:=mm.quat_axis_angle({0,0,1},.8)
     target_parent.rotation=turn*original_parent.rotation
     target_child.rotation=turn*original_child.rotation
     target_child.position=original_parent.position+mm.quat_rotate(turn,original_child.position-original_parent.position)
-    animation_pose_final(&w.requests,child,target_child,.5)
-    animation_pose_final(&w.requests,parent,target_parent,.5)
-    rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-    rotated,_:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("lower"))
+    rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,parent.revision,{{child.index,target_child,.5},{parent.index,target_parent,.5}})
+    rotated,_:=bone_world(core.ref(&w.poses),rig,bone_ref("lower"))
     expected:=mm.transform_interpolate(original_child,target_child,.5)
     testing.expect(t,linalg.length(rotated.position-expected.position)<.001 && mm.quat_angle(rotated.rotation,expected.rotation)<.001)
 }
@@ -655,10 +680,10 @@ body_labels_name_the_parts_and_regions_the_skeleton_keeps :: proc(t:^testing.T) 
         }
     }
     testing.expect(t,!layer_mask(state,{0={base.name_hash("@tail"),0}},weights) && weights[hand]==0,"a branch the rig does not have moves nothing")
-    // A final pose asked for a part moves its bone.
-    animation_pose_final(&w.requests,rig,bone_ref("@hand_l"),{position={2,3,4},rotation=1,scale={1,1,1}})
-    rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-    moved,posed:=animation_bone_transform(core.ref(&w.playback),rig,bone_ref("@hand_l"))
+    // A world pose set on a part moves its bone.
+    hand_bone,hand_bound:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("@hand_l"))
+    testing.expect(t,hand_bound && rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,hand_bone.revision,{{hand_bone.index,{position={2,3,4},rotation=1,scale={1,1,1}},1}}))
+    moved,posed:=bone_world(core.ref(&w.poses),rig,bone_ref("@hand_l"))
     testing.expect(t,posed && linalg.length(moved.position-mm.Vec3{2,3,4})<0.001)
     testing.expect_value(t,w.problems.count,0)
 }
@@ -727,12 +752,9 @@ body_labels_of_a_skeleton_without_body_say_how_to_give_it_one :: proc(t:^testing
     testing.expect_value(t,bone_resolve(state,bone_ref("@hand_l")),-1)
     testing.expect_value(t,bone_resolve(state,bone_ref("hand_l")),figure_bone(bones,"hand_l"))
     testing.expect(t,len(playing_topology(state).regions)==0 && state.body=={})
-    animation_pose(&w.requests,rig,bone_ref("@hand_l"),core.to_math(core.TRANSFORM_IDENTITY))
-    rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-    problems:=core.problems_list(&w.problems)
-    if !testing.expect_value(t,len(problems),1) {return}
-    text:=base.text_get(problems[0].text[:])
-    testing.expectf(t,base.text_get(problems[0].code[:])=="animation.pose_bone" && strings.contains(text,"'@hand_l'") && strings.contains(text,"skeleton.body.detect"),"%s",text)
+    testing.expect_value(t,rig_bone_index(core.ref(&w.playback),rig,bone_ref("@hand_l")),-1)
+    _,found:=rig_bone(core.ref(&w.poses),rig,bone_ref("@hand_l"))
+    testing.expect(t,!found,"a part of a body the skeleton does not detect names no bone of its world pose")
 }
 
 // Rigs under cross-fades and layers, posed on the owner thread and in jobs of one rig and of five:
@@ -789,8 +811,9 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
     }
     step :: proc(w:^Rig_Test,app:^host.App,budget:Animation_Budget_Config) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,budget,{},{},nil)
-        animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,{},{},{dt=1.0/60,playing=true},{},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,budget,{},{},nil,nil,nil)
+        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     same,moved:=true,false
     for tick in 0..<10 {
@@ -858,8 +881,9 @@ attached_rigs_finish_after_their_host_even_when_sampled_first :: proc(t:^testing
         prepare(&w,&app)
         pose:=mm.TRANSFORM_IDENTITY
         pose.position={2,4,8} if socket else {1,3,5}
-        animation_pose_final(&w.requests,host_rig,bone_ref("foot"),pose)
         rig_test_advance(&w,&app,{dt=.1,playing=true})
+        foot,_:=animation_bone_bind(core.ref(&w.playback),host_rig,bone_ref("foot"))
+        rig_test_world_set(&w,&app,{dt=.1,playing=true},host_rig,foot.revision,{{foot.index,pose,1}})
         if !testing.expect(t,len(w.playback.states)==2 &&
             w.playback.states[0].entity==child) {return}
         attached:=&w.playback.states[0]
@@ -923,6 +947,66 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
         w.problems={}
     }
     testing.expect(t,len(attach_asked_all(&w.modifiers))==1,"what was asked of an entity without a Bone_Attachment is let go")
+}
+
+// A change of the socket of a Bone_Attachment blends over its blend from where it was. Through a
+// span of an action of its rig named follow_span it holds on follow_bone where it was when the span
+// began, whatever its socket says, and at the end of the span blends to its socket.
+@(test)
+bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: proc(t:^testing.T) {
+    directory:=base.test_folder(t,"attach-follow")
+    _,mesh_id,_,saved:=rig_assets(t,directory)
+    if !saved {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Rig_Test
+    if !rig_test_init(t,&w) {return}
+    defer rig_test_destroy(&w)
+    rig,held:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY)
+    core.add(&w.meshes,rig,{mesh=mesh_id})
+    core.add(&w.transforms,held,core.TRANSFORM_IDENTITY)
+    attachment:=BONE_ATTACHMENT_DEFAULT
+    attachment.rig,attachment.blend=rig,.2
+    base.text_set(attachment.socket[:],"belt")
+    base.text_set(attachment.follow_span[:],"LockScabbardOnHip")
+    attachment.follow_bone=bone_ref("upper")
+    core.add(&w.attachments,held,attachment)
+    rig_test_settle(&w)
+    BELT,SOLE,HALF :: [3]f32{0.5,2,0},[3]f32{0,0,0},[3]f32{0.25,1,0}
+    Step :: struct {socket:string,span:bool,at:[3]f32,what:string}
+    steps:=[]Step{
+        {socket="belt",at=BELT,what="it rests at its socket"},
+        {socket="sole",at=HALF,what="a change of its socket is halfway after 0.1 s of its 0.2 s blend"},
+        {socket="sole",at=SOLE,what="and there after 0.2 s"},
+        {socket="sole",span=true,at=SOLE,what="the span begins where it is"},
+        {socket="belt",span=true,at=SOLE,what="through the span it holds on the bone, whatever its socket"},
+        {socket="belt",at=HALF,what="the end of the span blends it to its socket"},
+        {socket="belt",at=BELT,what="and it is there after its blend"},
+    }
+    span:=base.name_hash("LockScabbardOnHip")
+    for s in steps {
+        if config,_:=core.get(&w.attachments,held);base.text_get(config.socket[:])!=s.socket {
+            base.text_set(core.edit(&w.attachments,held).socket[:],s.socket);rig_test_settle(&w)
+        }
+        time:=core.Time{dt=.1,playing=true}
+        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),
+            core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,&app,&w.problems)
+        rig_test_sample(&w,&app,time)
+        if s.span {
+            if len(w.actions.rows)<=int(core.entity_index(rig)) {resize(&w.actions.rows,int(core.entity_index(rig))+1)}
+            if len(w.actions.states)==0 {append(&w.actions.states,Action_State{entity=rig,plan=-1})}
+            w.actions.rows[core.entity_index(rig)]=1
+            w.actions.states[0].slots[0].windows[0]=span
+        } else if len(w.actions.states)>0 {w.actions.states[0].slots[0].windows[0]=0}
+        testing.expect_value(t,in_span(core.ref(&w.actions),rig,"LockScabbardOnHip"),s.span)
+        animation_finish(&w.playback,rig_test_inputs(&w,time))
+        placed,_:=core.get(&w.transforms,held)
+        testing.expectf(t,linalg.length(placed.position-s.at)<1e-4,"%s: at %v, not %v",s.what,placed.position,s.at)
+        testing.expectf(t,w.problems.count==0,"%s: %v",s.what,core.problems_list(&w.problems))
+    }
 }
 
 @(private="file")

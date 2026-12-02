@@ -1,4 +1,24 @@
 package anim
 
 import "mirai:core"
+import mm "mirai:std/math"
 import erender "mirai:engine/render"
+
+// Gives a state built by hand outside a Playback a World pose of its own, in the temp allocator, as
+// rig_poses_layout gives one in Rig_Poses: at first its Local pose.
+@(private)
+test_state_world :: proc(state:^Playing) {
+    state.world=make([]mm.Transform,state.pose_count,context.temp_allocator)
+    copy(state.world,playing_pose(state,.Local))
+}
+
+// Moves the topology a state built by hand owns into a shared one with these sockets, as
+// skeleton_bind gives a rig of a skeleton asset.
+@(private)
+test_state_sockets :: proc(state:^Playing,sockets:..Topology_Socket) {
+    topology:=new(Skeleton_Topology)
+    topology.allocator,topology.refs,topology.data=context.allocator,1,state.owned_topology
+    state.owned_topology={}
+    append(&topology.sockets,..sockets)
+    state.shared_topology=topology
+}

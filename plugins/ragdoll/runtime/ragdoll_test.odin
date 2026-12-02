@@ -7,6 +7,7 @@ import "core:testing"
 import "mirai:core"
 import phys "plugins:physics/runtime"
 import mm "mirai:std/math"
+import lib "mirai:std/anim"
 import "mirai:std/base"
 import anim "plugins:animation/runtime"
 
@@ -43,8 +44,8 @@ Ragdoll_World :: struct {
     configs:core.Table(Ragdoll),
     bones:core.Table(Ragdoll_Bone),
     states:core.Table(Ragdoll_State),
+    reads:core.Table(anim.Pose_Read),
     playback:anim.Playback,
-    poses:anim.Animation_Requests,
     ragdoll:Ragdoll_Runtime,
 }
 
@@ -53,6 +54,7 @@ Ragdoll_World :: struct {
 Ragdoll_Fixture :: struct {
     using w:Ragdoll_World,
     using host:phys.Test_Physics_Host,
+    poses:anim.Rig_Poses,
     rig,upper,lower,joint:core.Entity,
 }
 
@@ -92,6 +94,7 @@ ragdoll_fixture_init :: proc(t:^testing.T,f:^Ragdoll_Fixture) -> bool {
     if !anim.playing_pose_resize(&state,len(state.rest)) {anim.playing_free(&state);return false}
     copy(anim.playing_pose(&state,.Local),state.rest[:])
     copy(anim.playing_pose(&state,.Sampled),state.rest[:])
+    state.finished=f.playback.frame
     append(&f.playback.states,state)
     resize(&f.playback.rows,core.entity_index(f.rig)+1);f.playback.rows[core.entity_index(f.rig)]=1
     ragdoll_fixture_settle(f)
@@ -101,18 +104,26 @@ ragdoll_fixture_init :: proc(t:^testing.T,f:^Ragdoll_Fixture) -> bool {
 @(private)
 ragdoll_fixture_free :: proc(f:^Ragdoll_Fixture) {
     phys.test_host_destroy(&f.host)
+    anim.rig_poses_free(&f.poses)
     test_world_destroy(&f.w)
 }
 
+// A tick of a rig whose animation runs as animation_constraints leaves it: its bodies take the
+// pose it sampled, then set their bones in the pose it finished.
 @(private)
 ragdoll_fixture_step :: proc(f:^Ragdoll_Fixture) {
     settings:=RAGDOLL_SETTINGS_DEFAULT
     time:=core.Time{dt=1.0/60,playing=true}
-    ragdoll_prepare(core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),&f.ragdoll,core.ref(&settings),&f.requests,&f.joint_requests,time,&f.poses,&f.problems)
+    ragdoll_prepare(core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),&f.ragdoll,core.ref(&settings),&f.requests,&f.joint_requests,time,&f.reads,&f.problems)
     ragdoll_fixture_settle(f)
     phys.test_step(&f.physics,&f.host,time.dt)
     ragdoll_fixture_settle(f)
-    ragdoll_pose(core.read(&f.configs),core.read(&f.bones),core.read(&f.states),core.read(&f.transforms),core.read(&f.parents),&f.poses,time,&f.problems)
+    if anim.rig_poses_layout(&f.poses,&f.playback) && len(f.poses.rigs)==1 {
+        state:=&f.playback.states[0]
+        f.poses.rigs[0].parent,f.poses.rigs[0].posed,f.poses.rigs[0].tick=mm.TRANSFORM_IDENTITY,true,f.playback.frame
+        lib.pose_world(state.parents[:],anim.playing_pose(state,.Local),anim.playing_pose(state,.World))
+    }
+    ragdoll_pose(core.read(&f.configs),core.read(&f.bones),core.read(&f.states),core.read(&f.transforms),core.read(&f.parents),&f.playback,&f.poses,&f.ragdoll,time,&f.problems)
 }
 
 @(test)
@@ -121,9 +132,7 @@ ragdolls_follow_current_animation_preserve_handoff_velocity_and_drive_real_joint
     if !ragdoll_fixture_init(t,&f) {return}
     defer ragdoll_fixture_free(&f)
     ragdoll_fixture_step(&f)
-    // The animation is told its pose is read, so a far rig is posed in full.
-    testing.expect(t,len(f.poses.reads.items)==1 && f.poses.reads.items[0]==f.rig)
-    clear(&f.poses.reads.items)
+    testing.expect(t,core.has(&f.reads,f.rig),"its rig is posed in full in every tick, at any distance, from the tick it is a ragdoll")
     anim.playing_pose(&f.playback.states[0],.Sampled)[1].position.x=.1
     ragdoll_fixture_step(&f)
     upper,_:=core.get(&f.transforms,f.upper)
@@ -134,12 +143,14 @@ ragdolls_follow_current_animation_preserve_handoff_velocity_and_drive_real_joint
     ragdoll_fixture_step(&f)
     upper,_=core.get(&f.transforms,f.upper)
     testing.expect(t,upper.position.x>.15)
-    testing.expect_value(t,len(f.poses.final_poses.items),2)
-    for pose in f.poses.final_poses.items {testing.expect(t,pose.binding.revision==1 && pose.binding.index>=1)}
-    clear(&f.poses.final_poses.items)
+    world,_,_,posed:=anim.world_slice(core.ref(&f.poses),f.rig)
+    for body,i in ([2]core.Entity{f.upper,f.lower}) {
+        at,_:=core.world_of(&f.transforms,core.read(&f.parents),body)
+        testing.expectf(t,posed && linalg.length(world[1+i].position-at.position)<1e-4,"bone %d is where its simulated body is",1+i)
+    }
     core.edit(&f.configs,f.rig).mode=.Driven
     anim.playing_pose(&f.playback.states[0],.Sampled)[2].rotation=mm.quat_axis_angle({0,0,1},.4)
-    for tick in 0..<120 {clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)}
+    for tick in 0..<120 {ragdoll_fixture_step(&f)}
     child,_:=core.get(&f.transforms,f.lower)
     upper,_=core.get(&f.transforms,f.upper)
     relative:=mm.quat_inverse(upper.rotation)*child.rotation
@@ -147,15 +158,15 @@ ragdolls_follow_current_animation_preserve_handoff_velocity_and_drive_real_joint
     driven,_:=core.get(&f.joints,f.joint)
     testing.expect(t,.Position in driven.angular[2].drive && driven.angular[2].motion==.Limited)
     core.edit(&f.configs,f.rig).hertz=0
-    clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)
+    ragdoll_fixture_step(&f)
     driven,_=core.get(&f.joints,f.joint)
     testing.expect(t,.Disabled in driven.angular[2].drive)
     core.edit(&f.configs,f.rig).hertz=5
-    clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)
+    ragdoll_fixture_step(&f)
     driven,_=core.get(&f.joints,f.joint)
     testing.expect(t,.Disabled not_in driven.angular[2].drive)
     core.edit(&f.configs,f.rig).mode=.Simulated
-    clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)
+    ragdoll_fixture_step(&f)
     driven,_=core.get(&f.joints,f.joint)
     testing.expect(t,.Disabled in driven.angular[2].drive)
     testing.expect_value(t,f.problems.count,0)
@@ -197,9 +208,12 @@ invalid_bindings_and_removed_configuration_release_kinematic_bodies :: proc(t:^t
     testing.expect(t,state.error==.Missing_Bone && !state.active)
     missing:=core.problem_find(&f.problems,f.lower,"ragdoll.bone")
     testing.expect(t,missing!=nil && strings.contains(core.problem_text(missing),"bone 'missing' of this Ragdoll_Bone"),"the body names the bone it could not find")
+    testing.expect(t,core.has(&f.reads,f.rig))
     core.remove(&f.configs,f.rig);ragdoll_fixture_settle(&f)
     ragdoll_fixture_step(&f)
+    ragdoll_fixture_settle(&f)
     testing.expect_value(t,core.count(&f.states),0)
+    testing.expect(t,!core.has(&f.reads,f.rig),"a rig that is no ragdoll any more is posed as its distance asks again")
     testing.expect(t,!ragdoll_valid(Ragdoll{weight=2}))
     bone:=RAGDOLL_BONE_DEFAULT;bone.rig=f.rig;bone.bone=anim.bone_ref("upper");bone.offset.rotation=0
     testing.expect(t,!ragdoll_bone_valid(bone))
@@ -224,11 +238,11 @@ physical_animation_uses_current_auto_frames_and_reuses_world_buffers :: proc(t:^
     ragdoll_fixture_step(&f)
     joint,_:=core.get(&f.joints,f.joint)
     testing.expect(t,.Position in joint.angular[0].drive && abs(joint.angular[1].position)<.001)
-    for tick in 0..<10 {clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)}
+    for tick in 0..<10 {ragdoll_fixture_step(&f)}
     joint,_=core.get(&f.joints,f.joint)
     testing.expect(t,abs(joint.angular[0].position)<.001 && abs(joint.angular[1].position)<.001 && abs(joint.angular[2].position)<.001)
     allocations:=track.total_allocation_count
-    for tick in 0..<60 {clear(&f.poses.final_poses.items);ragdoll_fixture_step(&f)}
+    for tick in 0..<60 {ragdoll_fixture_step(&f)}
     testing.expect_value(t,track.total_allocation_count,allocations)
     testing.expect_value(t,f.problems.count,0)
 }

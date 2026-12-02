@@ -36,14 +36,18 @@ the_bones_of_a_bound_rig_are_its_pose_in_the_world_with_their_velocity :: proc(t
     append(&state.parents,-1,0,1,2)
     for name in names {append(&state.targets,base.name_hash(name));append(&state.aliases,base.name_hash(name))}
     if !testing.expect(t,anim.playing_pose_resize(&state,len(names))) {anim.playing_free(&state);return}
-    pose:=anim.playing_pose(&state,.World)
+    append(&w.playback.states,state)
+    resize(&w.playback.rows,core.entity_index(rig)+1)
+    w.playback.rows[core.entity_index(rig)]=1
+    poses:anim.Rig_Poses
+    defer anim.rig_poses_free(&poses)
+    if !testing.expect(t,anim.rig_poses_layout(&poses,&w.playback)) {return}
+    poses.rigs[0].tick=1
+    pose:=anim.playing_pose(&w.playback.states[0],.World)
     pose[0]={{5,0,0},1,{1,1,1}}
     pose[1]={{5,1,0},1,{1,1,1}}
     pose[2]={{5,2,0},mm.quat_axis_angle({0,0,1},0.5),{1,1,1}}
     pose[3]={{6,3,0},1,{2,2,2}}
-    append(&w.playback.states,state)
-    resize(&w.playback.rows,core.entity_index(rig)+1)
-    w.playback.rows[core.entity_index(rig)]=1
     test_world_settle(w)
 
     tracker:mem.Tracking_Allocator
@@ -66,9 +70,10 @@ the_bones_of_a_bound_rig_are_its_pose_in_the_world_with_their_velocity :: proc(t
         testing.expect_value(t,tracker.total_allocation_count,allocations)
         given:=vfx.bones_given(&bones,rig)
         if !testing.expect(t,given!=nil && len(given.world)==3) {return}
+        world,_,_,found:=anim.world_slice(core.ref(&poses),rig)
+        if !testing.expect(t,found && len(world)==len(names)) {return}
         for name,i in names[1:] {
-            expected,found:=anim.animation_bone_transform(core.ref(&w.playback),rig,anim.bone_ref(name))
-            testing.expectf(t,found && given.world[i]==expected,"%s: %v, not %v",name,given.world[i],expected)
+            testing.expectf(t,given.world[i]==world[1+i],"%s: %v, not %v",name,given.world[i],world[1+i])
         }
         testing.expect_value(t,[3]u32{given.parents[0],given.parents[1],given.parents[2]},[3]u32{max(u32),0,1})
         testing.expect_value(t,given.velocity[0],[3]f32{})
@@ -101,18 +106,20 @@ tick_pose_velocity_is_smooth_across_sub_tick_render_frames :: proc(t:^testing.T)
     append(&state.parents,-1,0,1,2)
     for name in names {append(&state.targets,base.name_hash(name));append(&state.aliases,base.name_hash(name))}
     if !testing.expect(t,anim.playing_pose_resize(&state,len(names))) {anim.playing_free(&state);return}
-    pose:=anim.playing_pose(&state,.World)
-    pose[0]={{0,0,0},1,{1,1,1}}
-    pose[1]={{0,1,0},1,{1,1,1}}
-    pose[2]={{0,2,0},1,{1,1,1}}
-    pose[3]={{0,3,0},1,{1,1,1}}
     append(&w.playback.states,state)
     resize(&w.playback.rows,core.entity_index(rig)+1)
     w.playback.rows[core.entity_index(rig)]=1
     test_world_settle(w)
+    poses:anim.Rig_Poses
+    defer anim.rig_poses_free(&poses)
+    if !testing.expect(t,anim.rig_poses_layout(&poses,&w.playback)) {return}
 
     state_ptr:=&w.playback.states[0]
-    pose=anim.playing_pose(state_ptr,.World)
+    pose:=anim.playing_pose(state_ptr,.World)
+    pose[0]={{0,0,0},1,{1,1,1}}
+    pose[1]={{0,1,0},1,{1,1,1}}
+    pose[2]={{0,2,0},1,{1,1,1}}
+    pose[3]={{0,3,0},1,{1,1,1}}
     TICK :: core.Time{playing=true,dt=1.0/60}
     SUB :: core.Frame_Time{dt=1.0/240,alpha=0.25}
 

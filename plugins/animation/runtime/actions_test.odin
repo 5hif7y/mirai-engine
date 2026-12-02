@@ -726,6 +726,7 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     defer host.assets_destroy(&assets)
     app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     w:Played_World;problems:core.Problems
+    poses:Rig_Poses;defer rig_poses_free(&poses)
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     characters:Character_Assets;skeletons:Skeleton_Assets;sources:Source_Assets
@@ -737,24 +738,25 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     test_world_settle(&w)
     DT :: f32(1.0/60)
     // The turn of the body in the tick, in radians per second.
-    tick :: proc(w:^Played_World,problems:^core.Problems,app:^host.App,characters:^Character_Assets,skeletons:^Skeleton_Assets,sources:^Source_Assets,body:core.Entity) -> f32 {
+    tick :: proc(w:^Played_World,poses:^Rig_Poses,problems:^core.Problems,app:^host.App,characters:^Character_Assets,skeletons:^Skeleton_Assets,sources:^Source_Assets,body:core.Entity) -> f32 {
         before,_:=core.get(core.read(&w.transforms),body)
         time:=core.Time{dt=DT,playing=true}
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifiers,&w.playback,characters,skeletons,app,problems)
-        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
+        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
         test_world_settle(w)
-        animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,{},{},time,core.ref(skeletons),problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
         test_world_settle(w)
         after,_:=core.get(core.read(&w.transforms),body)
         return mm.quat_angle(before.rotation,after.rotation)/DT
     }
-    for _ in 0..<4 {tick(&w,&problems,&app,&characters,&skeletons,&sources,body)}
+    for _ in 0..<4 {tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body)}
     if host.content_animation_pending(&app,library) {host.content_animation_wait(&app,library)}
-    for _ in 0..<4 {tick(&w,&problems,&app,&characters,&skeletons,&sources,body)}
+    for _ in 0..<4 {tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body)}
     // The action alone: its own turn, its fades included.
     play(&w.requests,rig,"Lean")
     alone:f32
-    for _ in 0..<60 {alone=max(alone,tick(&w,&problems,&app,&characters,&skeletons,&sources,body))}
+    for _ in 0..<60 {alone=max(alone,tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body))}
     rested,_:=core.get(core.read(&w.transforms),body)
     // With a look, which turns to another target while it plays and lets go after the action ends.
     look(&w.requests,rig,spatial_point({.6,-.2,-1}),name="Body")
@@ -763,7 +765,7 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     for i in 0..<110 {
         if i==20 {look(&w.requests,rig,spatial_point({-.6,-.2,-1}),name="Body")}
         if i==70 {look(&w.requests,rig,spatial_point({}),0,"Body")}
-        both=max(both,tick(&w,&problems,&app,&characters,&skeletons,&sources,body))
+        both=max(both,tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body))
     }
     last,_:=core.get(core.read(&w.transforms),body)
     testing.expectf(t,alone>1,"the action turns the body (%.2f rad/s)",alone)

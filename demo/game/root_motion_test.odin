@@ -43,14 +43,14 @@ Animation_Input_Fixture :: struct {
     physics:phys.Physics_State,settings:phys.Physics_Settings,body_requests:phys.Body_Requests,body_events:phys.Physics_Events,collider_meshes:phys.Collider_Meshes,problems:core.Problems,
     animations:core.Table(anim.Animation),targets:core.Table(anim.Animation_Target),played:core.Table(anim.Animation_Played),requests:anim.Animation_Requests,events:anim.Animation_Events,playback:anim.Playback,skeletons:anim.Skeleton_Assets,
     attachments:core.Table(anim.Bone_Attachment),sources:core.Table(anim.Pose_Source),modifiers:anim.Modifier_Runtime,
-    actions:anim.Action_Runtime,motion:anim.Motion_Runtime,content_sources:anim.Source_Assets,
+    actions:anim.Action_Runtime,motion:anim.Motion_Runtime,content_sources:anim.Source_Assets,poses:anim.Rig_Poses,
 }
 
 @(private)
 animation_input_fixture_destroy :: proc(f:^Animation_Input_Fixture) {
     host.app_content_destroy(&f.app);phys.state_destroy(&f.physics);phys.collider_meshes_destroy(&f.collider_meshes);host.assets_destroy(&f.assets)
     anim.playback_free(&f.playback);anim.skeleton_assets_free(&f.skeletons)
-    anim.actions_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources)
+    anim.actions_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
     core.value_free(f,type_info_of(Animation_Input_Fixture))
 }
 
@@ -102,7 +102,7 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     progress:core.Table(anim.Animation_Progress);defer core.table_destroy(&progress)
     characters:anim.Character_Assets;defer anim.character_assets_free(&characters)
     anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,&f.app,nil)
-    anim.animation_sample(core.read(&f.animations),core.read(&progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,&f.app,time,{},nil,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
+    anim.animation_sample(core.read(&f.animations),core.read(&progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,&f.app,time,{},nil,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
     delta,present:=anim.animation_root_delta(core.ref(&f.playback),driven)
     testing.expect(t,present && abs(delta.translation.x-time.dt)<1e-5)
     before_control,_:=core.get(&f.transforms,controlled);before_driven,_:=core.get(&f.transforms,driven)

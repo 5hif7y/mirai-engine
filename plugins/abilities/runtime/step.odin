@@ -41,8 +41,7 @@ Ability_World :: struct {
     verticals:^core.Table(core.Vertical,.Read), // the frame the view of a seat is in, for its aim
     attachments:^core.Table(anim.Bone_Attachment,.Read), // the rig a user hangs from, for a cue at a socket
     clips:^core.Table(anim.Animation,.Read), // a user that animates itself (a weapon's clip) plays its actions; else its wielder
-    playback:core.Ref(anim.Playback),
-    skeletons:core.Ref(anim.Skeleton_Assets),
+    poses:core.Ref(anim.Rig_Poses), // the finished poses of rigs, for a hitbox at a socket
     kicks:^inp.Look_Kicks,
     shots:^Ability_Shots,
 }

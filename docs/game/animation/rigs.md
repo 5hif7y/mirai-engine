@@ -81,8 +81,9 @@ anim.play_clip(requests,e,"stride",.2,loop=false)
   ([assets](../assets.md)).
 - A hand or foot on a contact is an IK row with a spatial target; feet on the ground are
   grounding.
-- `animation_bone_transform(playback.ptr,rig,anim.bone_ref("head"))` reads a bone in the world;
-  `animation_pose(requests,rig,anim.bone_ref("tail"),local)` overrides one bone's local pose.
+- `anim.bone_world`/`anim.socket_world` read `Rig_Poses` in the world; a step before
+  `animation_constraints` edits `anim.rig_local_pose`, one before `animation_place` sets bones
+  with `anim.rig_world_set` (give that rig `Pose_Read`).
 - A bone name is a path, a unique short name, or `@hand_l`-style body part that works across
   skeletons with a saved body (`skeleton.body.detect`, `skeleton.body.set`).
 
@@ -104,10 +105,9 @@ and each `Streaming_Source`), and past twice `cadence_near` (20 m) pose it and s
 once every `distance / cadence_near` ticks, at most every `cadence_slowest` (0.25 s). Its clock,
 markers, events and root motion run in every tick, and between two poses it holds the last one. A
 rig that follows another (`Pose_Source`, an attached rig) is posed on the ticks of that one.
-Gameplay that reads a pose gets it in full at any distance: a rig with a `Bone_Attachment`, a bone
-pose asked of it, a field its curves write, or a rig a library reads with `animation_read` in each
-tick (a `Ragdoll` does). A dedicated server poses only those. `cadence_near` and `cosmetic_distance`
-at 0 pose every rig in full.
+Gameplay that reads a pose gets it in full at any distance: a rig with a `Bone_Attachment`, a
+field its curves write, or a rig with `Pose_Read` (a `Ragdoll` adds it). A dedicated server poses
+only those. `cadence_near` and `cosmetic_distance` at 0 pose every rig in full.
 
 `Animation_Budget` (`period`, `significance`) on a rig presents its palette at most every
 `period` frames. Use a larger period for distant or minor characters.

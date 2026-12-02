@@ -29,6 +29,7 @@ Lod_Test :: struct {
     fields:Field_Playback,
     problems:core.Problems,
     config:Animation_Budget_Config,
+    poses:Rig_Poses,
 }
 
 @(private="file")
@@ -86,6 +87,7 @@ lod_destroy :: proc(f:^Lod_Test) {
     test_world_destroy(&f.w)
     skeleton_assets_free(&f.cache);character_assets_free(&f.characters);source_assets_free(&f.sources)
     field_playback_free(&f.fields)
+    rig_poses_free(&f.poses)
 }
 
 // A rig that walks at x on the ground, showing mesh; with optional bone dynamics down its column.
@@ -122,8 +124,9 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     }
     f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets))
-    animation_advance(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,{},{},time,{},&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+    animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
+    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
+    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
 }
 
 // Fails the test with each problem the world reported.
@@ -201,12 +204,12 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
     lod_problems(t,&lodded)
 }
 
-// A far rig that gameplay reads (animation_read, a Bone_Attachment, a pose asked of a bone, hit
-// zones) is posed with all its modifiers in every tick.
+// A far rig that gameplay reads (Pose_Read, a Bone_Attachment, hit zones, a Camera_Bone_Driver) is posed with all its
+// modifiers in every tick, from the tick the component is on: none waits for a tick.
 @(test)
 a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-read") {return};defer lod_assets_destroy(&a)
-    Read :: enum {Request,Attachment,Pose,Zones}
+    Read :: enum {Pose_Read,Attachment,Zones,Camera}
     for read in Read {
         f:Lod_Test
         if !lod_init(t,&f) {return}
@@ -220,13 +223,14 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
             core.add(&f.attachments,hitbox,attachment)
         }
         if read==.Zones {core.add(&f.zone_sets,rig,Hit_Zone_Set{})}
+        if read==.Pose_Read {core.add(&f.reads,rig,Pose_Read{})}
+        if read==.Camera {
+            camera:=core.create(&f.entities)
+            core.add(&f.transforms,camera,core.TRANSFORM_IDENTITY)
+            driver:=CAMERA_BONE_DRIVER_DEFAULT;driver.rig,driver.bone=rig,bone_ref("foot")
+            core.add(&f.drivers,camera,driver)
+        }
         for tick in 0..<u64(20) {
-            switch read {
-            case .Request: animation_read(&f.requests,rig)
-            case .Attachment:
-            case .Pose: animation_pose(&f.requests,rig,bone_ref("lower"),mm.TRANSFORM_IDENTITY,0)
-            case .Zones:
-            }
             lod_step(&f,&a.app,tick)
             state:=constraint_playing(core.ref(&f.playback),rig)
             if !testing.expect(t,state!=nil) {return}
@@ -377,9 +381,9 @@ a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
     defer {lod_destroy(&f);lod_destroy(&drawn)}
     shown,read:=lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,5,dynamics=true)
     lod_rig(&drawn,&a,5,dynamics=true);lod_rig(&drawn,&a,5,dynamics=true)
+    core.add(&f.reads,read,Pose_Read{});core.add(&drawn.reads,read,Pose_Read{})
     markers:=0
     for tick in 0..<u64(30) {
-        animation_read(&f.requests,read);animation_read(&drawn.requests,read)
         a.app.played_count=1;lod_step(&f,&a.app,tick)
         a.app.played_count=0;lod_step(&drawn,&a.app,tick)
         for rig in ([2]core.Entity{shown,read}) {
@@ -417,7 +421,7 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     set:=core.Record_Set{size=size_of(Hit_Zones),rows=rows[:],index=index[:],values=slice.to_bytes(zones[:])}
     records:=core.Records(Hit_Zones){&set}
     // No zones: the step leaves its table alone.
-    animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.playback),&f.problems)
+    animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.poses),&f.problems)
     testing.expect_value(t,f.zone_poses.version,0)
     rig:=lod_rig(&f,&a,0)
     core.add(&f.zone_sets,rig,Hit_Zone_Set{zones={TABLE,1}})
@@ -425,12 +429,12 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     for tick in 0..<u64(12) {
         lod_step(&f,&a.app,tick)
         test_world_settle(&f.w)
-        animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.playback),&f.problems)
+        animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.poses),&f.problems)
         test_world_settle(&f.w)
         pose,posed:=core.get(&f.zone_poses,rig)
         if !testing.expectf(t,posed && pose.placed_bits==0b11,"tick %d: %v",tick,pose.placed_bits) {return}
-        foot,_:=animation_bone_transform(core.ref(&f.playback),rig,bone_ref("foot"))
-        upper,_:=animation_bone_transform(core.ref(&f.playback),rig,bone_ref("upper"))
+        foot,_:=bone_world(core.ref(&f.poses),rig,bone_ref("foot"))
+        upper,_:=bone_world(core.ref(&f.poses),rig,bone_ref("upper"))
         testing.expectf(t,linalg.length(pose.placed[0].position-foot.position)<1e-5,"tick %d: the foot zone is on the foot",tick)
         testing.expectf(t,linalg.length(pose.placed[1].position-(upper.position+mm.quat_rotate(upper.rotation,[3]f32{0,-0.5,0})))<1e-5,"tick %d: the upper zone is below the upper bone",tick)
         // From 5 m in front of the foot toward it: the foot zone, 0.3 m short of its center.

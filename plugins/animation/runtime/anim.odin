@@ -105,15 +105,12 @@ Animation_Progress :: struct {
 @(storage,queue)
 Animation_Requests :: struct {
     timeline:core.Queue(Animation_Command), // timeline.odin
-    poses:core.Queue(Pose_Request),
-    final_poses:core.Queue(Pose_Request),
     match_goals:core.Queue(Match_Goal),
     plays:core.Queue(Play_Request),
     values:core.Queue(Value_Request),
     modifiers:core.Queue(Modifier_Request),
     warps:core.Queue(Motion_Target_Request),
     locomotion:core.Queue(Motion_Locomotion),
-    reads:core.Queue(core.Entity), // animation_read: the rigs gameplay reads the pose of in this tick
     attaches:core.Queue(Attach_Request), // attach: the sockets Bone_Attachments are asked to be at
 }
 
@@ -260,8 +257,9 @@ Playing :: struct {
     seen:u64,
     using owned_topology:Pose_Topology,
     shared_topology:^Skeleton_Topology,
-    pose_slab:[dynamic]mm.Transform,
+    pose_slab:[dynamic]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
     pose_count:int,
+    world:[]mm.Transform,      // its bones in Rig_Poses (rig_poses_layout); a copy of the World has none until its next tick
     mirror_plane:lib.Mirror_Plane,
     body:[lib.Body_Part]i32,               // by part of the body of the skeleton: its bone; 0 when the body has none
     skeleton:base.Asset_Id,
@@ -276,6 +274,7 @@ Playing :: struct {
     leader:core.Entity,        // the rig whose finished pose it takes (Pose_Source); NONE: none
     follow:[dynamic]lib.Follow_Bone,       // by bone: the bone of the leader it takes
     world_final:u64,                       // Playback.frame whose finished pose world holds, in the world, for its followers
+    placed:u64,                            // Playback.frame of the last tick animation_place took it
     follow_bound:[2]u64,                   // the bound of the leader and its own the follow was paired for
 }
 
@@ -292,10 +291,13 @@ Stats :: struct {
     skipped:u64, // writes left out because another component owns the transform
 }
 
-// Playback belongs to the simulated world, including its cross-fades and rest pose. A copy of
-// the world (Play, a rollback snapshot) copies its states and leaves work and searches to each
-// copy (playback_copy).
-@(storage,copy="playback_copy",free="playback_free",save_prepare="playback_save_prepare")
+// Playback belongs to the simulated world, including its cross-fades, its local poses and rest
+// pose. A copy of the world (Play, a rollback snapshot) copies its states and leaves work and
+// searches to each copy (playback_copy), and the World poses to the Rig_Poses of each world. It is
+// shared: the steps between animation_sample and animation_constraints edit the local poses of
+// its rigs (rig_local_pose), and those between animation_constraints and animation_place their
+// world poses (rig_world_set).
+@(storage,shared,copy="playback_copy",swap="playback_swap",free="playback_free",save_prepare="playback_save_prepare")
 Playback :: struct {
     states:[dynamic]Playing,
     events_from:int, // the events the log held when the tick began: the room of a tick is past them
@@ -331,7 +333,7 @@ Playback_Work :: struct {
 
 @(private)
 request_entity :: proc "contextless" (request:^$T) -> core.Entity {
-    when T==Pose_Request || T==Match_Goal {return request.rig}
+    when T==Match_Goal {return request.rig}
     else {return request.entity}
 }
 
@@ -402,14 +404,12 @@ animation_tick :: proc(
         }
     }
     if !motion_prepare(motion,requests,animations,playback,characters,app.assets,app.allocator,problems) {return}
-    motion_resolve_targets(motion,playback,skeleton_assets,core.read(transforms),parents,nil)
+    motion_resolve_targets(motion,playback,core.read(transforms),parents,nil)
     commands:=requests.timeline.items[:]
     requests.timeline.refused+=len(requests.timeline.waiting)
     clear(&requests.timeline.waiting)
-    pose_requests:=core.take(&requests.poses)
     match_goals:=core.take(&requests.match_goals)
-    if !request_sort(playback,commands) ||
-        !request_sort(playback,pose_requests) || !request_sort(playback,match_goals) {
+    if !request_sort(playback,commands) || !request_sort(playback,match_goals) {
         memory_problem(problems,core.NONE,"the ordering of its animation requests")
         return
     }
@@ -592,15 +592,6 @@ animation_tick :: proc(
         programmed,dt,sought:=row.programmed,row.dt,row.sought
         if row.faults.program {program_problem(problems,e,app.assets,animation^,state.program.error);continue}
         pose_faults_report(problems,e,row.faults,actions)
-        for request in entity_requests(pose_requests,e) {
-            bone:=bone_find(state,request.bone)
-            if bone<0 {
-                request:=request
-                pose_bone_problem(problems,e,"animation.pose_bone","pose",request.bone)
-                continue
-            }
-            playing_pose(state,.Local)[bone]=mm.transform_interpolate(playing_pose(state,.Local)[bone],request.transform,request.weight)
-        }
 
         based:=state.root
         if !programmed && (based.translation || based.rotation) {
@@ -1436,14 +1427,14 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
     state.owned_topology=next.owned_topology;next.owned_topology={}
     state.bindings,next.bindings=next.bindings,nil
     state.pose_slab,next.pose_slab=next.pose_slab,nil
-    state.pose_count=next.pose_count
+    state.pose_count=next.pose_count;state.world=nil
     playback.binding_revision+=1;state.bound=playback.binding_revision;state.pose_ready=false
     return true
 }
 
 @(storage,setting)
 Animation_Settings :: struct {
-    requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, poses, plays, parameters, goals and targets; past it they are dropped and reported
+    requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, plays, parameters, goals and targets; past it they are dropped and reported
     match_goals:u32 `mirai:"advanced"`, // rigs whose motion matching a tick is told of; as many
 }
 ANIMATION_SETTINGS_DEFAULT :: Animation_Settings{requests=256,match_goals=4096}
@@ -1471,15 +1462,12 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
         memory_problem(problems,core.NONE,"the ordering of animation requests")
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
-    core.queue_serve(&requests.poses,capacity,problems,code,"bone poses",setting,"it names a rig and a bone, with a finite pose, a unit rotation and a weight from 0 to 1")
-    core.queue_serve(&requests.final_poses,capacity,problems,code,"final bone poses",setting,"it names a rig and a bone, with a finite pose, a unit rotation and a weight from 0 to 1")
     core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
     core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")
     core.queue_serve(&requests.warps,capacity,problems,code,"motion warp targets",setting,"it names a rig, a target of under 32 bytes and a valid spatial target")
     core.queue_serve(&requests.locomotion,capacity,problems,code,"motion locomotion inputs",setting,"it names a rig, with finite velocities and a weight from 0 to 1")
-    core.queue_serve(&requests.reads,capacity,problems,code,"pose reads",setting,"it names a rig")
 }
 
 playback_free :: proc(playback:^Playback) {
@@ -1510,13 +1498,24 @@ playback_copy :: proc(dst,src:^Playback) -> bool {
     return copied
 }
 
+// Swaps two Playbacks, as a World swap does: neither keeps a World pose until its next tick lays
+// them out in the Rig_Poses of its world.
+playback_swap :: proc(a,b:^Playback) {
+    if a==b {return}
+    previous:=a^
+    a^=b^
+    b^=previous
+    rig_poses_unpoint(a);rig_poses_unpoint(b)
+}
+
 // Copies src into dst as core.value_copy does, but for its stack, which it copies into the one dst
-// had.
+// had, and its World pose, which dst has none of until rig_poses_layout gives it its own.
 playing_copy :: proc(dst,src:^Playing) -> bool {
     if dst==src {return true}
     stack:=dst.stack;dst.stack=nil
     skeleton_topology_release(dst.shared_topology);dst.shared_topology=nil
-    copied:=value_copy_except(dst,src,type_info_of(Playing),offset_of(Playing,stack))
+    copied:=value_copy_except(dst,src,type_info_of(Playing),offset_of(Playing,stack),offset_of(Playing,world))
+    dst.world=nil
     if copied {skeleton_topology_retain(dst.shared_topology)} else {dst.shared_topology=nil}
     if src.stack==nil {
         if stack!=nil {stack_free(stack)}
@@ -1601,24 +1600,34 @@ match_searched :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (searc
     return playback.searches[row],playback.searches[row].search!=0
 }
 
-// Previous: the Local pose the tick before left, which the frames until the next tick draw from.
+// The poses of a state: Local, Sampled and Previous are its local poses, which Playback keeps and a
+// rollback restores; World is its finished pose in the world, which Rig_Poses keeps. Previous: the
+// Local pose the tick before left, which the frames until the next tick draw from.
 Pose_Buffer :: enum {Local,World,Sampled,Previous}
+@(private)
+POSE_LOCALS :: 3
 
 playing_pose :: #force_inline proc "contextless" (state:^Playing,buffer:Pose_Buffer) -> []mm.Transform {
-    first:=int(buffer)*state.pose_count
+    if buffer==.World {return state.world}
+    first:=(int(buffer)-1 if buffer>.World else 0)*state.pose_count
     return state.pose_slab[first:][:state.pose_count]
 }
 
+// Sizes the local poses of state for count bones, keeping what they held; its World pose is laid
+// out again by rig_poses_layout.
 playing_pose_resize :: proc(state:^Playing,count:int) -> bool {
     if count==state.pose_count {return true}
-    if count<0 || count>max(int)/(4*size_of(mm.Transform)) {return false}
-    slab,error:=make([dynamic]mm.Transform,4*count)
+    if count<0 || count>max(int)/(POSE_LOCALS*size_of(mm.Transform)) {return false}
+    slab,error:=make([dynamic]mm.Transform,POSE_LOCALS*count)
     if error!=nil {return false}
     for buffer in Pose_Buffer {
-        copy(slab[int(buffer)*count:][:count],playing_pose(state,buffer))
+        if buffer==.World {continue}
+        first:=(int(buffer)-1 if buffer>.World else 0)*count
+        copy(slab[first:][:count],playing_pose(state,buffer))
     }
     delete(state.pose_slab)
     state.pose_slab,state.pose_count=slab,count
+    state.world=nil
     return true
 }
 
@@ -1663,44 +1672,73 @@ pose_space :: proc(playback:core.Ref(Playback),entity:core.Entity,allocator:=con
     return pose,true
 }
 
-animation_finish :: proc(playback:^Playback,inputs:Constraint_Inputs,runtime:^Modifier_Runtime,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),dt:f32,ground_inputs:Grounding_Inputs={},motion:^Motion_Runtime=nil,characters:^Character_Assets=nil,final_poses:[]Pose_Request=nil,paces:^core.Table(core.Own_Pace,.Read)=nil,clock:=core.CLOCK_DEFAULT,places:^core.Places=nil) {
-    final_poses:=final_poses
-    if !request_sort(playback,final_poses) {
-        memory_problem(ground_inputs.problems,core.NONE,"the ordering of the final pose requests")
-        final_poses=nil
+// What finishing the poses of a tick reads and writes: the inputs of the modifiers, the tables the
+// poses move and the Rig_Poses they are kept in.
+Finish_Inputs :: struct {
+    inputs:Constraint_Inputs,
+    runtime:^Modifier_Runtime,
+    transforms:^core.Table(core.Transform),
+    parents:^core.Table(core.Parent,.Read),
+    dt:f32,
+    ground:Grounding_Inputs,
+    motion:^Motion_Runtime,
+    characters:^Character_Assets,
+    paces:^core.Table(core.Own_Pace,.Read),
+    clock:core.Clock,
+    places:^core.Places,
+    poses:^Rig_Poses,
+    actions:^Action_Runtime, // the spans the attachments of a rig follow
+}
+
+// Whether a state finishes in animation_constraints: one that follows no other rig and is attached
+// to none. The others finish in animation_place, after the rigs they hang from.
+@(private)
+finishes_first :: proc "contextless" (playback:^Playback,state:^Playing) -> bool {
+    if state.leader!=core.NONE {return false}
+    rig:=rig_find(playback,state.entity)
+    return rig<0 || playback.rigs[rig].attachment==core.NONE
+}
+
+// The modifiers of the rigs posed in this tick that follow no other and are attached to none, and
+// their World poses in Rig_Poses: what the steps between animation_constraints and animation_place
+// read and edit. False when there are no Rig_Poses to keep them in, or no memory for them.
+animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
+    if f.poses==nil {
+        core.report(f.inputs.problems,core.NONE,"animation.rig_poses","the rigs of this world are not posed: it is not a world of the application, which keeps their Rig_Poses; animate a world the host made (host.app_world_create)")
+        return false
     }
-    finish :: proc(state:^Playing,playback:^Playback,inputs:Constraint_Inputs,runtime:^Modifier_Runtime,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),dt:f32,ground_inputs:Grounding_Inputs,motion:^Motion_Runtime,characters:^Character_Assets,final_poses:[]Pose_Request,paces:^core.Table(core.Own_Pace,$B),clock:core.Clock,places:^core.Places) {
-        if state.skeleton!={} {if root,ok:=core.get(transforms,state.entity);ok {playing_pose(state,.Local)[0]=core.to_math(root)}}
-        // A rig not posed in this tick keeps its last pose, moved only with its entity.
-        if state.lod.skip {
-            if state.pose_ready && !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}
-            return
-        }
-        constraints_apply(state,playback,inputs,runtime,transforms,core.read(parents),dt*core.pace_of(clock,paces,state.entity),ground_inputs,motion,characters,entity_requests(final_poses,state.entity))
-        pose_write(playback,state,transforms,core.read(parents),places)
-        if !state.pose_ready || !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}
-        state.pose_ready=true
-        state.finished=playback.frame
-        state.skipped,state.waited=0,0
-    }
+    if !rig_poses_layout(f.poses,playback) {memory_problem(f.inputs.problems,core.NONE,"the world poses of the rigs, so none is posed in this tick");return false}
     for &state in playback.states {
-        if state.seen!=playback.frame || state.leader!=core.NONE {continue}
-        if rig:=rig_find(playback,state.entity);rig>=0 && playback.rigs[rig].attachment!=core.NONE {continue}
-        finish(&state,playback,inputs,runtime,transforms,parents,dt,ground_inputs,motion,characters,final_poses,paces,clock,places)
+        if state.seen!=playback.frame || !finishes_first(playback,&state) {continue}
+        finish_constrain(&state,playback,f)
+    }
+    return true
+}
+
+// The poses of the tick taken where they go, in the order rigs hang from each other: the
+// attachments of each rig, its entities and sockets, then the rigs that follow another or are
+// attached to one, each after the rig it hangs from, with their modifiers. Last, the states of the
+// entities that no longer animate are let go.
+animation_place_poses :: proc(playback:^Playback,f:Finish_Inputs) {
+    for &state in playback.states {
+        if state.seen!=playback.frame || !finishes_first(playback,&state) {continue}
+        finish_place(&state,playback,f)
     }
     // Each follower after the rig it follows, in the order rigs_update found;
     // then those it does not list (a leader set by hand), and those of a loop.
     for follow in playback.follow_order {
         state:=constraint_playing(core.ref(playback),follow.entity)
-        if state==nil || state.seen!=playback.frame || state.finished==playback.frame {continue}
-        finish(state,playback,inputs,runtime,transforms,parents,dt,ground_inputs,motion,characters,final_poses,paces,clock,places)
+        if state==nil || state.seen!=playback.frame || state.placed==playback.frame {continue}
+        finish_constrain(state,playback,f);finish_place(state,playback,f)
     }
     for &state in playback.states {
-        if state.seen!=playback.frame || state.leader==core.NONE || state.finished==playback.frame {continue}
-        finish(&state,playback,inputs,runtime,transforms,parents,dt,ground_inputs,motion,characters,final_poses,paces,clock,places)
+        if state.seen!=playback.frame || state.placed==playback.frame {continue}
+        finish_constrain(&state,playback,f);finish_place(&state,playback,f)
     }
+    removed:=false
     #reverse for &state,i in playback.states {
         if state.seen==playback.frame {continue}
+        removed=true
         index:=core.entity_index(state.entity)
         if playback.rows[index]==i32(i+1) {playback.rows[index]=0}
         tracks_release(playback,&state)
@@ -1714,6 +1752,48 @@ animation_finish :: proc(playback:^Playback,inputs:Constraint_Inputs,runtime:^Mo
         pop(&playback.states)
         base.truncate(&playback.searches,min(len(playback.searches),len(playback.states)))
     }
+    // What no longer animates leaves Rig_Poses with its state.
+    if removed && !rig_poses_layout(f.poses,playback) {memory_problem(f.inputs.problems,core.NONE,"the world poses of the rigs")}
+}
+
+// Both phases at once, with nothing between them: what a tool or a test that runs no step of its own
+// over the poses calls.
+animation_finish :: proc(playback:^Playback,f:Finish_Inputs) {
+    if animation_constrain(playback,f) {animation_place_poses(playback,f)}
+}
+
+// The modifiers of a rig and its World pose. A rig not posed in this tick keeps its last pose,
+// moved only with its entity.
+@(private)
+finish_constrain :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
+    if state.skeleton!={} {if root,ok:=core.get(f.transforms,state.entity);ok {playing_pose(state,.Local)[0]=core.to_math(root)}}
+    if state.lod.skip {return}
+    at:=rig_pose_find(f.poses,state.entity)
+    if at<0 {return}
+    parent_world,placed:=constraints_apply(state,playback,f.inputs,f.runtime,f.transforms,f.parents,f.dt*core.pace_of(f.clock,f.paces,state.entity),f.ground,f.motion,f.characters)
+    pose:=&f.poses.rigs[at]
+    pose.posed=placed
+    if placed {pose.parent=parent_world}
+    state.finished=playback.frame
+}
+
+// The attachments, entities and sockets of a rig whose pose this tick finished.
+@(private)
+finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
+    state.placed=playback.frame
+    at:=rig_pose_find(f.poses,state.entity)
+    if state.finished!=playback.frame || at<0 {
+        if state.pose_ready && !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}
+        return
+    }
+    pose:=&f.poses.rigs[at]
+    if pose.posed {attachments_place(state,f.inputs,f.runtime,f.transforms,f.parents,pose.parent,f.dt*core.pace_of(f.clock,f.paces,state.entity),f.actions)}
+    pose_write(playback,state,f.transforms,f.parents,f.places)
+    if pose.posed {rig_sockets_place(f.poses,state)}
+    if !state.pose_ready || !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}
+    state.pose_ready=true
+    state.skipped,state.waited=0,0
+    pose.bound,pose.tick=state.bound,playback.frame
 }
 
 @(private)

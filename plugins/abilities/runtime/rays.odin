@@ -240,7 +240,7 @@ socket_pose :: proc(t:^Tick,e:core.Entity,u:^Actor,name:string) -> (mm.Transform
     }
     for rig in rigs {
         if rig==core.NONE {continue}
-        if pose,placed:=anim.animation_socket_world(t.w.playback,t.w.skeletons,rig,name);placed {return pose,true}
+        if pose,placed:=anim.socket_world(t.w.poses,rig,name);placed {return pose,true}
     }
     core.report(t.w.problems,e,"abilities.socket","a hitbox of %s names the socket '%s', which neither its skeleton, the rig it hangs from nor its wielder's has posed; name a socket of one of them (skeleton.socket.set), or clear socket",core.record_name(t.abilities,u.state.ability),name)
     return {},false

@@ -16,9 +16,10 @@ PROXY_EDGE_MAX :: f32(10)             // metres
 PROXY_WELD :: f32(5e-5)               // metres: vertices closer than this are one
 SHEET_MAX_THICKNESS :: f32(0.025)     // metres between the two sides of a thin shell
 SHEET_OPPOSING_DOT :: f32(-0.5)       // the normals of two sides are more than 120 degrees apart
-SHEET_SMOOTH_DOT :: f32(0.25)         // triangles of one side fold by less than about 75 degrees
+SHEET_SMOOTH_DOT :: f32(0.7)          // triangles of one side fold by less than about 45 degrees (stops at beveled rims)
 SHEET_MIN_PAIRED :: f32(0.45)         // share of the area of the mesh that has another side
 SHEET_MAX_ASPECT :: f32(0.15)         // thickness over the extent of the mesh
+SHEET_MAX_CONFLICT :: f32(0.15)       // opposite-pair conflict share above which the mesh is a tube/solid, not two sheets
 
 Proxy_Source :: struct {
 	vertices: []asset.Vertex,      // of the finest level of the mesh
@@ -199,22 +200,33 @@ outer_sheet :: proc(positions: [][3]f32, tris: []Sheet_Tri, keep: []bool) -> boo
 		}
 	}
 
-	// A triangle is on the side of the neighbours it goes on from, and on the other from the one
-	// behind it. A shell gives every triangle one side.
+	// Pass 1: join smoothly connected paired triangles on the same sheet first (strict angle
+	// stops before rounded/beveled rims wrap onto the opposite side).
 	sides := Sides{make([]u32, count, context.temp_allocator), make([]bool, count, context.temp_allocator)}
 	for &p, i in sides.parent {p = u32(i)}
 	for t, ti in tris {
 		if behind[ti] == max(u32) {continue}
-		if !sides_join(&sides, u32(ti), behind[ti], true) {return false}
 		for k in 0 ..< 3 {
 			a, b := t.corners[k], t.corners[(k + 1) % 3]
 			for at := edge_head[Edge{min(a, b), max(a, b)}]; at != max(u32); at = edge_next[at] {
 				other := at / 3
 				if int(other) <= ti || behind[other] == max(u32) || linalg.dot(t.normal, tris[other].normal) <= SHEET_SMOOTH_DOT {continue}
-				if !sides_join(&sides, u32(ti), other, false) {return false}
+				sides_join(&sides, u32(ti), other, false)
 			}
 		}
 	}
+	// Pass 2: join opposing faces across the shell thickness. A thin tube or solid wraps one
+	// smooth component all the way around, so almost every opposite join conflicts; a real thin
+	// shell with minor pinched seams has almost zero conflicts.
+	opp_total, opp_conflicts: f32
+	for t, ti in tris {
+		if behind[ti] == max(u32) {continue}
+		opp_total += t.area
+		if !sides_join(&sides, u32(ti), behind[ti], true) {
+			opp_conflicts += t.area
+		}
+	}
+	if opp_total <= 0 || opp_conflicts > opp_total * SHEET_MAX_CONFLICT {return false}
 
 	// Of the two sides of each set, the outer one.
 	Side :: struct {area, outward: f32, normal: [3]f32}

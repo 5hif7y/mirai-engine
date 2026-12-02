@@ -142,6 +142,58 @@ proxy_of_a_closed_double_sided_slab_is_its_outer_sheet_at_the_edge_length_asked 
 	}
 }
 
+// A thin shell whose front and back sheets meet through a beveled rim (two 60-degree steps)
+// still splits cleanly into its single outer sheet rather than wrapping around the rim.
+@(test)
+proxy_of_a_beveled_thin_shell_still_extracts_its_outer_sheet :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	N :: 12
+	HALF_T :: f32(0.003) // 6 mm thick slab
+	BEVEL :: f32(0.004)  // mid-rim pushed slightly past the edge so each step turns ~60 deg
+	verts := make([dynamic]asset.Vertex, context.temp_allocator)
+	idx := make([dynamic]u32, context.temp_allocator)
+	add_v :: proc(vs: ^[dynamic]asset.Vertex, p: [3]f32) -> u32 {
+		id := u32(len(vs))
+		append(vs, asset.Vertex{position = p, color = 0xffffffff})
+		return id
+	}
+	// Front (z = +HALF_T) and back (z = -HALF_T) grids
+	front := make([]u32, (N + 1) * (N + 1), context.temp_allocator)
+	back := make([]u32, (N + 1) * (N + 1), context.temp_allocator)
+	for r in 0 ..= N {
+		for c in 0 ..= N {
+			x := -0.5 + f32(c) / f32(N)
+			y := -0.5 + f32(r) / f32(N)
+			front[r * (N + 1) + c] = add_v(&verts, {x, y, HALF_T})
+			back[r * (N + 1) + c] = add_v(&verts, {x, y, -HALF_T})
+		}
+	}
+	for r in 0 ..< N {
+		for c in 0 ..< N {
+			a, b, d, e := front[r * (N + 1) + c], front[r * (N + 1) + c + 1], front[(r + 1) * (N + 1) + c], front[(r + 1) * (N + 1) + c + 1]
+			append(&idx, a, b, e, a, e, d)
+			ba, bb, bd, be := back[r * (N + 1) + c], back[r * (N + 1) + c + 1], back[(r + 1) * (N + 1) + c], back[(r + 1) * (N + 1) + c + 1]
+			append(&idx, ba, be, bb, ba, bd, be)
+		}
+	}
+	// Two-step beveled rim along the bottom edge (y = -0.5 -> -0.5 - BEVEL -> -0.5)
+	mid := make([]u32, N + 1, context.temp_allocator)
+	for c in 0 ..= N {
+		x := -0.5 + f32(c) / f32(N)
+		mid[c] = add_v(&verts, {x, -0.5 - BEVEL, 0})
+	}
+	for c in 0 ..< N {
+		// Front (+Z) -> mid (turns ~53 deg) -> back (-Z) (turns ~53 deg)
+		append(&idx, front[c], mid[c], mid[c + 1], front[c], mid[c + 1], front[c + 1])
+		append(&idx, mid[c], back[c], back[c + 1], mid[c], back[c + 1], mid[c + 1])
+	}
+	mesh, error := proxy_build({vertices = verts[:], indices = idx[:]}, 0.1)
+	if !testing.expect_value(t, error, Proxy_Error.None) {return}
+	testing.expect(t, mesh.sheet, "beveled thin shell must still extract its outer sheet")
+	s := surface(mesh)
+	testing.expectf(t, abs(s.area - 1) < 0.05 && s.facing.z > 0.99, "area=%.3f facing=%v", s.area, s.facing)
+}
+
 // What is no thin shell keeps every side it has: a sheet with one side, two sheets too far
 // apart, a box, and a tube thinner than the shell would be, whose sides have no outer one.
 @(test)

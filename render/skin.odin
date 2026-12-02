@@ -298,6 +298,7 @@ Pose_Slot :: struct {
 	fresh:              bool,
 	active_frame:       bool, // passed visibility/distance gating for the current frame
 	gated:              bool, // skipped at least one dirty/settle frame while hidden or out of reach
+	external_read:      bool, // queried by a non-instance GPU consumer (VFX surface/bones, cloth, hair) this frame
 	bounds_dirty:       bool,
 	bounds_min:         Vec3,
 	bounds_max:         Vec3,
@@ -354,7 +355,9 @@ pose_source :: proc(r: ^Renderer, handle: Pose_Handle) -> Mesh_Handle {
 pose_header_word :: proc(r: ^Renderer, handle: Pose_Handle) -> u32 {
 	if r == nil {return GPU_NONE}
 	p := pose_get(&r.scene, handle)
-	return p.header_word if p != nil else GPU_NONE
+	if p == nil {return GPU_NONE}
+	p.external_read = true
+	return p.header_word
 }
 
 pose_recompute_tangents :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
@@ -561,6 +564,7 @@ skin_bones_range :: proc(r: ^Renderer, handle: Pose_Handle) -> (first, count: u3
 	if r == nil {return 0, 0, false}
 	p := pose_get(&r.scene, handle)
 	if p == nil || !p.has_skin || p.joint_count == 0 {return 0, 0, false}
+	p.external_read = true
 	return p.joint_first, p.joint_count, true
 }
 
@@ -1699,7 +1703,9 @@ frame_cameras :: proc(frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CA
 // bounce contributors remain up to date.
 @(private)
 pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera) -> bool {
-	if frame.ui_only || p.first_instance < 0 {return false}
+	if frame.ui_only {return false}
+	if p.external_read {return true}
+	if p.first_instance < 0 {return false}
 	s := &r.scene
 	has_ddgi := r.settings.gi_enabled && r.ddgi.valid && r.ddgi.cascades > 0
 	ddgi_min, ddgi_max: Vec3
@@ -1760,6 +1766,7 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 		if p == nil || mesh_pending(s, u32(p.source)) {continue}
 		p.external_written = false
 		p.active_frame = pose_active_in_frame(r, p, frame, cams)
+		p.external_read = false
 		if !p.active_frame {
 			if p.dirty || p.settle {
 				p.gated = true

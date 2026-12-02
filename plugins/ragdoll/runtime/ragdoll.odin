@@ -21,7 +21,7 @@ Ragdoll :: struct {
 }
 RAGDOLL_DEFAULT :: Ragdoll{mode=.Simulated,weight=1,hertz=5,damping_ratio=1,max_torque=100}
 
-@(component,description="Binds a rigid body to a skeleton bone. The body offset is expressed in the bone frame; colliders use the normal physics components, and the Joint to the body of its parent bone is on a child of the body.")
+@(component,description="Binds a rigid body to a skeleton bone. The body offset is expressed in the bone frame; colliders use the normal physics components, and the Joint to the body of its parent bone is on the body.")
 Ragdoll_Bone :: struct {
     rig:core.Entity,
     bone:anim.Bone_Ref,
@@ -87,18 +87,11 @@ ragdoll_bind :: proc(world:core.World_Ref,rig:core.Entity,bodies:[]core.Entity,b
     return .None
 }
 
-// The anatomical Joint of a body of a ragdoll: the first child of it with one (skipping all-free collision
-// filter joints), joined to the body of its parent bone.
+// The anatomical Joint of a body of a ragdoll: on the body, joined to the body of its parent bone.
 @(private)
-bone_joint :: proc(joint_rows:^core.Table(phys.Joint,$A),hierarchy:core.Ref(core.Hierarchy),body:core.Entity) -> (e:core.Entity,joint:phys.Joint,found:bool) {
-    for child:=core.first_child(hierarchy,body);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
-        if j,ok:=core.get(joint_rows,child);ok {
-            if j.linear[0].motion==.Free && j.linear[1].motion==.Free && j.linear[2].motion==.Free &&
-               j.angular[0].motion==.Free && j.angular[1].motion==.Free && j.angular[2].motion==.Free {continue}
-            return child,j,true
-        }
-    }
-    return
+bone_joint :: proc(joint_rows:^core.Table(phys.Joint,$A),body:core.Entity) -> (e:core.Entity,joint:phys.Joint,found:bool) {
+    joint,found=core.get(joint_rows,body)
+    return body,joint,found
 }
 
 // World angular velocity (rad/s) taking prev to curr over dt, capped to guard against animation cuts.
@@ -117,22 +110,22 @@ bone_angular_velocity :: proc "contextless" (prev,curr:mm.Quat,dt:f32) -> [3]f32
 }
 
 @(private)
-ragdoll_release :: proc(state:^Ragdoll_State,entity:core.Entity,bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,joint_rows:^core.Table(phys.Joint,.Read),hierarchy:core.Ref(core.Hierarchy)) {
+ragdoll_release :: proc(state:^Ragdoll_State,entity:core.Entity,bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,joint_rows:^core.Table(phys.Joint,.Read)) {
     if state.active && state.mode==.Animated {phys.manipulation_end(bodies,entity)}
     if state.active && (state.mode==.Driven || state.mode==.Simulated) {
-        if joint,_,found:=bone_joint(joint_rows,hierarchy,entity);found {phys.set_joint_drive_enabled(joints,joint,false)}
+        if joint,_,found:=bone_joint(joint_rows,entity);found {phys.set_joint_drive_enabled(joints,joint,false)}
     }
     state.active=false
     state.has_prev=false
 }
 
 @(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
-ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),states:^core.Table(Ragdoll_State),rigids:^core.Table(phys.Rigid_Body,.Read),joint_rows:^core.Table(phys.Joint,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),playback:core.Ref(anim.Playback),runtime:^Ragdoll_Runtime,settings:core.Ref(Ragdoll_Settings),bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,time:core.Time,poses:^anim.Animation_Requests,problems:^core.Problems) {
+ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),states:^core.Table(Ragdoll_State),rigids:^core.Table(phys.Rigid_Body,.Read),joint_rows:^core.Table(phys.Joint,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),playback:core.Ref(anim.Playback),runtime:^Ragdoll_Runtime,settings:core.Ref(Ragdoll_Settings),bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,time:core.Time,poses:^anim.Animation_Requests,problems:^core.Problems) {
     for row in 0..<core.count(states) {
         entity:=core.entity_at(states,row)
         state:=core.edit_at(states,row)
         bone,exists:=core.get(bones,entity)
-        if !exists || !core.has(configs,bone.rig) {ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);core.remove(states,entity)}
+        if !exists || !core.has(configs,bone.rig) {ragdoll_release(state,entity,bodies,joints,joint_rows);core.remove(states,entity)}
     }
     if time.dt<=0 || !time.playing || core.count(configs)==0 {return}
     if !anim.animation_requests_reserve(poses,core.count(bones)) {
@@ -148,7 +141,7 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
         }
         for row in 0..<core.count(states) {
             entity:=core.entity_at(states,row);state:=core.edit_at(states,row)
-            ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);state.error=.Pose_Capacity
+            ragdoll_release(state,entity,bodies,joints,joint_rows);state.error=.Pose_Capacity
         }
         return
     }
@@ -184,15 +177,15 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
             }
             if state.error==.None && (state.binding.index<0 || int(state.binding.index)>=count) {state.error=.Missing_Bone}
             if state.error!=.None {bone_problem(problems,entity,bone,state.error,capacity)}
-            if state.error!=.None || config.mode==.Disabled {ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);continue}
-            if state.active && state.mode!=config.mode {ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy)}
+            if state.error!=.None || config.mode==.Disabled {ragdoll_release(state,entity,bodies,joints,joint_rows);continue}
+            if state.active && state.mode!=config.mode {ragdoll_release(state,entity,bodies,joints,joint_rows)}
             target:=mm.transform_compose(runtime.pose[state.binding.index],bone.offset)
             if config.mode==.Animated {
                 phys.manipulation_target(bodies,entity,target.position,target.rotation,follow=true)
                 state.has_prev=false
             }
             if config.mode==.Simulated {
-                if joint_entity,_,exists:=bone_joint(joint_rows,hierarchy,entity);exists {
+                if joint_entity,_,exists:=bone_joint(joint_rows,entity);exists {
                     if bone.friction_torque>0 {
                         phys.set_joint_angular_friction(joints,joint_entity,bone.friction_torque)
                     } else if state.active && state.mode==.Simulated {
@@ -202,7 +195,7 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                 state.has_prev=false
             }
             if config.mode==.Driven {
-                if joint_entity,joint,exists:=bone_joint(joint_rows,hierarchy,entity);exists {
+                if joint_entity,joint,exists:=bone_joint(joint_rows,entity);exists {
                     effective_torque:=config.max_torque*bone.torque_scale
                     if config.hertz==0 || effective_torque==0 {
                         phys.set_joint_drive_enabled(joints,joint_entity,false)
@@ -215,12 +208,12 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                         if !bound || parent_bone.rig!=rig {
                             state.error=.Missing_Bone
                             core.report(problems,entity,"ragdoll.joint_target","Joint.b 0x%016x of the joint of this Driven ragdoll body is not a Ragdoll_Bone of the same rig, so it is not driven; join it to the body of its parent bone",u64(joint.b))
-                            ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);continue
+                            ragdoll_release(state,entity,bodies,joints,joint_rows);continue
                         }
                         if !ragdoll_bone_valid(parent_bone) {
                             state.error=.Invalid_Settings
                             bone_problem(problems,joint.b,parent_bone,.Invalid_Settings,capacity)
-                            ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);continue
+                            ragdoll_release(state,entity,bodies,joints,joint_rows);continue
                         }
                         parent_state,present_parent:=core.get(states,joint.b)
                         parent_binding:=parent_state.binding
@@ -232,7 +225,7 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                         if !resolved || parent_binding.index<0 || int(parent_binding.index)>=count {
                             state.error=.Missing_Bone
                             bone_problem(problems,joint.b,parent_bone,.Missing_Bone,capacity)
-                            ragdoll_release(state,entity,bodies,joints,joint_rows,hierarchy);continue
+                            ragdoll_release(state,entity,bodies,joints,joint_rows);continue
                         }
                         frame_b=mm.transform_compose(runtime.pose[parent_binding.index],parent_bone.offset)
                     }

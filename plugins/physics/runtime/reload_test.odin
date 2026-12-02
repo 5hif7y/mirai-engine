@@ -26,14 +26,10 @@ reloading_a_scene_recreates_body_velocity_and_automatic_joint_frames :: proc(t:^
     collider:=collider_box({.2,.2,.2})
     // Its joint to the world drives it there: frame b, where the body starts, ends at -(.5,.2,0) in the frame of the body.
     joint:=joint_fixed(core.NONE);joint_drive_pose(&joint,{-.5,-.2,0},1,4,1,500,500)
-    at:=core.TRANSFORM_IDENTITY
-    _,joined:=asset.scene_entity_add(&authored,2,1,"Joint")
-    testing.expect_value(t,joined,asset.Error.None)
     testing.expect_value(t,asset.scene_set(&authored,1,"Transform",&pose),asset.Error.None)
     testing.expect_value(t,asset.scene_set(&authored,1,"Rigid_Body",&rigid),asset.Error.None)
     testing.expect_value(t,asset.scene_set(&authored,1,"Collider",&collider),asset.Error.None)
-    testing.expect_value(t,asset.scene_set(&authored,2,"Transform",&at),asset.Error.None)
-    testing.expect_value(t,asset.scene_set(&authored,2,"Joint",&joint),asset.Error.None)
+    testing.expect_value(t,asset.scene_set(&authored,1,"Joint",&joint),asset.Error.None)
     testing.expect_value(t,asset.scene_save(&authored,file),asset.Error.None)
     source:asset.Asset
     if !testing.expect_value(t,asset.asset_load(&source,file),asset.Error.None) {return}

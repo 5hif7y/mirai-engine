@@ -235,8 +235,12 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
 - **Requests (`Save_Requests` -> `Save_Results`, bad -> `save.request`):** `request_save`,
   `request_checkpoint`/`load_checkpoint`, `request_autosave`, `request_load`, `request_delete`,
   `request_new_game`, `request_end_game`, `request_label` (`Invalid_Slot`/`Invalid_Label`).
+  Each takes `tag:u64` (default 0) that its `Result.tag` echoes, also on a refusal (`Busy`,
+  invalid, `Unavailable`): async saves and checkpoints correlate by tag; autosaves carry 0.
 - **Format & thumbnails:** header + PNG thumbnail + `scene.capture` (IDed entities, non-transient
-  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. Hooks run
+  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. An entity
+  with `core.Transient` (on or off) is left out with its subtree and lent no id; fields naming it
+  save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run
   on a partial snapshot copying only entities and their own library's tables (hooks may only write
   components of their own library; unsettled worlds still copy whole). Captures immediately; waits
   up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in

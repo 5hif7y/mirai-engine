@@ -61,12 +61,12 @@ physics_test_box :: proc(f:^Physics_Test,position,half:[3]f32,rigid:Maybe(Rigid_
     return e
 }
 
-// A Joint on an entity of its own under a, at a place relative to it.
+// A Joint of a on an entity of its own, its frame at a place relative to a.
 @(private)
 physics_test_joint :: proc(f:^Physics_Test,a:core.Entity,at:[3]f32,joint:Joint,rotation:=mm.Quat(1)) -> core.Entity {
     e:=core.create(&f.entities)
-    core.add(&f.transforms,e,core.Transform{at,rotation,{1,1,1}})
-    core.add(&f.parents,e,core.Parent{entity=a})
+    joint:=joint
+    joint.a,joint.a_anchor,joint.a_rotation=a,at,rotation
     core.add(&f.joints,e,joint)
     return e
 }

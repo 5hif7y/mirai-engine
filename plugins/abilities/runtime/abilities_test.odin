@@ -193,7 +193,7 @@ fixture_destroy :: proc(f:^Fixture) {
 // Touches what has a World_Transform inside the hitbox: a box in the axes of the user, or a
 // sphere or capsule by its radius.
 @(private="file")
-test_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,results:[]core.Entity) -> int {
+test_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,_:^core.Table(Ability_User),results:[]core.Entity) -> int {
     center,_:=hitbox_world(hitbox,pose)
     count:=0
     for row in 0..<core.count(w.worlds) {

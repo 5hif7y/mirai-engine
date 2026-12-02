@@ -156,7 +156,7 @@ Joint_Link :: struct {
     a,b:sim.Body_Handle,
     applied:Joint,
     frames:Joint_Frames,
-    local:core.Transform, // of the entity of the joint, when it was made
+    resting:bool, // both bodies are static: no joint is made
     refused:bool,
 }
 
@@ -553,34 +553,42 @@ closest_point :: proc(physics:core.Ref(Physics_State),point:[3]f32,max_distance:
 }
 
 // Entities whose shapes touch the volume, each once. complete is false when more distinct entities touch it than the result buffer or OVERLAP_CAPACITY can hold.
-overlap_sphere :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius:f32,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE) -> (count:int,complete:bool) {
-    return overlap(physics,sim.Sphere{radius},{center,1},results,filter,ignore)
+overlap_sphere :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius:f32,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE,keep:=Overlap_Keep{}) -> (count:int,complete:bool) {
+    return overlap(physics,sim.Sphere{radius},{center,1},results,filter,ignore,keep)
 }
-overlap_box :: proc(physics:core.Ref(Physics_State),center,half_extents:[3]f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE) -> (count:int,complete:bool) {
-    return overlap(physics,sim.Box{half_extents},{center,rotation},results,filter,ignore)
+overlap_box :: proc(physics:core.Ref(Physics_State),center,half_extents:[3]f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE,keep:=Overlap_Keep{}) -> (count:int,complete:bool) {
+    return overlap(physics,sim.Box{half_extents},{center,rotation},results,filter,ignore,keep)
 }
-overlap_capsule :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius,half_height:f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE) -> (count:int,complete:bool) {
-    return overlap(physics,sim.Capsule{radius,half_height},{center,rotation},results,filter,ignore)
+overlap_capsule :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius,half_height:f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE,keep:=Overlap_Keep{}) -> (count:int,complete:bool) {
+    return overlap(physics,sim.Capsule{radius,half_height},{center,rotation},results,filter,ignore,keep)
 }
-overlap_cylinder :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius,half_height:f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE) -> (count:int,complete:bool) {
-    return overlap(physics,sim.Cylinder{radius,half_height},{center,rotation},results,filter,ignore)
+overlap_cylinder :: proc(physics:core.Ref(Physics_State),center:[3]f32,radius,half_height:f32,rotation:mm.Quat,results:[]core.Entity,filter:=QUERY_FILTER_DEFAULT,ignore:=core.NONE,keep:=Overlap_Keep{}) -> (count:int,complete:bool) {
+    return overlap(physics,sim.Cylinder{radius,half_height},{center,rotation},results,filter,ignore,keep)
+}
+
+// Which entities an overlap keeps beyond its filter, asked of each before it takes a place of the
+// results: moving is false for those of static bodies. Without keep it keeps all.
+Overlap_Keep :: struct {
+    keep:proc(data:rawptr,e:core.Entity,moving:bool) -> bool,
+    data:rawptr,
 }
 
 @(private)
 Overlap_Results :: struct {
     world:^sim.World,
     entities:[]core.Entity,
+    keep:Overlap_Keep,
     seen:base.Hash_Map(bool),
 }
 
 @(private)
-overlap :: proc(physics:core.Ref(Physics_State),geometry:sim.Geometry,transform:sim.Transform,results:[]core.Entity,filter:Query_Filter,ignore:core.Entity) -> (count:int,complete:bool) {
+overlap :: proc(physics:core.Ref(Physics_State),geometry:sim.Geometry,transform:sim.Transform,results:[]core.Entity,filter:Query_Filter,ignore:core.Entity,keep:Overlap_Keep) -> (count:int,complete:bool) {
     if physics.ptr==nil || !physics.ready {return}
     prepared:=filter
     if ignore!=core.NONE {prepared.ignore_body,prepared.ignore_user_data=body_of(physics,ignore),u64(ignore)}
     keys:[2*OVERLAP_CAPACITY+1]u64
     entries:[len(keys)]bool=---
-    found:=Overlap_Results{world=&physics.world,entities=results}
+    found:=Overlap_Results{world=&physics.world,entities=results,keep=keep}
     found.seen.keys,found.seen.values=keys[:],entries[:]
     found.seen.shift=64
     for slots:=len(keys)-1;slots>1;slots>>=1 {found.seen.shift-=1}
@@ -589,6 +597,7 @@ overlap :: proc(physics:core.Ref(Physics_State),geometry:sim.Geometry,transform:
         r:=cast(^Overlap_Results)user
         e:=shape_entity(r.world,body,shape)
         if e==core.NONE {return true}
+        if r.keep.keep!=nil && !r.keep.keep(r.keep.data,e,sim.body_type(r.world,body)!=.Static) {return true}
         slot,added:=base.hash_map_insert(&r.seen,u64(e))
         if added {r.entities[r.seen.count-1]=e}
         return slot!=nil

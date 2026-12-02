@@ -201,7 +201,9 @@ api_save_ask :: proc(s:^Session,call:^api.Call,r:^Run,op:save.Op,slot:string,kin
         api_save_fail(call,slot,error)
         return
     }
-    save.request(core.world_storage_of(run_ref(s,r),save.Save_Requests),op,slot,kind,label)
+    s.save_asks+=1
+    tag:=s.save_asks
+    save.request(core.world_storage_of(run_ref(s,r),save.Save_Requests),op,slot,kind,label,tag)
     run:=r
     goes_on:=run_goes_on(s,run)
     for _ in 0..<(goes_on?API_SAVE_FRAMES:1) {
@@ -211,11 +213,11 @@ api_save_ask :: proc(s:^Session,call:^api.Call,r:^Run,op:save.Op,slot:string,kin
             api.call_fail(call,api.SERVER_ERROR,"The game stopped before it answered")
             return
         }
-        if result,ok=api_save_answer(s,run,op,slot,kind);ok {break}
+        if result,ok=api_save_answer(s,run,op,tag);ok {break}
     }
     if !ok {
         save.writes_flush(host.app_world_storage(s.app,run.world,save.Save_Work),&s.app.jobs,core.world_storage_of(run_ref(s,run),save.Save_Results))
-        if result,ok=api_save_answer(s,run,op,slot,kind);!ok {
+        if result,ok=api_save_answer(s,run,op,tag);!ok {
             api.call_fail(call,api.SERVER_ERROR,"The game did not serve the request: its loop has no saves_serve; generate the project again")
             return
         }
@@ -227,15 +229,13 @@ api_save_ask :: proc(s:^Session,call:^api.Call,r:^Run,op:save.Op,slot:string,kin
     return result,true
 }
 
-// The Result of the game for a request, among those of the last frame.
+// The Result of the game for the request asked with tag, among those of the last frame.
 @(private)
-api_save_answer :: proc(s:^Session,r:^Run,op:save.Op,slot:string,kind:save.Slot_Kind) -> (result:save.Result,found:bool) {
+api_save_answer :: proc(s:^Session,r:^Run,op:save.Op,tag:u64) -> (result:save.Result,found:bool) {
     results:=core.world_storage_of(run_ref(s,r),save.Save_Results)
     if results==nil {return}
     for &answer in results.queue.items {
-        if answer.op!=op {continue}
-        if slot!="" && base.text_get(answer.slot[:])==slot {return answer,true}
-        if slot=="" && answer.kind==kind {return answer,true}
+        if answer.op==op && answer.tag==tag {return answer,true}
     }
     return
 }

@@ -162,6 +162,7 @@ Session :: struct {
     edit_world:rawptr,   // the World being edited
     runs:[EDITOR_RUNS]Run,
     run_serial:u64,      // the id of the newest run
+    save_asks:u64,       // the tag of the last save request the API asked a game (api_save_ask)
     replay:Run,          // the last Play of the user after it stopped, with its history (play_review)
     paused_view:core.View, // what the camera of the game saw at the tick a Play the user paused is at (view_write)
     watch:Watch,
@@ -597,12 +598,7 @@ advance :: proc(s:^Session) -> bool {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
-    // The Tab of the game does not move the focus of the editor's panels.
-    if s.mode==.Play {
-        app.ui_input.keys_down-={.Tab}
-        app.ui_input.keys_pressed-={.Tab}
-        app.ui_input.keys_repeated-={.Tab}
-    }
+    play_tab_take(s)
     if simulating(s) {
         platform.window_set_relative_mouse(app.platform,false)
         app.extras.layer_count=0

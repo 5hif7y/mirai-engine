@@ -89,11 +89,75 @@ view_exposure :: proc(p: ^Pass) -> f32 {
 	scale := p.r.scene.light_scale if p.r.scene.light_scale > 0 else 1
 	ev100 := e.ev100
 	if e.mode == .Auto {ev100 = view.ev100 if view.ev100_known else exposure_first(scale, e.range if e.range != {} else AUTO_EXPOSURE_RANGE)}
-	if view == &p.r.main || (p.r.view_count > 0 && view == &p.r.views[0]) {
+	if view == &p.r.main {
 		p.r.stats.ev100 = ev100
+		p.r.stats.view_ev100[0] = ev100
+		p.r.stats.view_ev100_count = max(p.r.stats.view_ev100_count, 1)
 		p.r.stats.exposure_settling = e.mode == .Auto && view.exposure_settling
+	} else if !p.texture && p.r.view_count > 0 && p.index >= 0 && p.index < p.r.view_count && view == &p.r.views[p.index] {
+		p.r.stats.view_ev100[p.index] = ev100
+		p.r.stats.view_ev100_count = max(p.r.stats.view_ev100_count, p.index + 1)
+		if p.index == 0 {
+			p.r.stats.ev100 = ev100
+			p.r.stats.exposure_settling = e.mode == .Auto && view.exposure_settling
+		} else {
+			p.r.stats.exposure_settling ||= e.mode == .Auto && view.exposure_settling
+		}
 	}
 	return exposure_of_ev100(ev100 - e.compensation) / scale
+}
+
+// Per-view EV100 before compensation for window view `index`, or false when out of range.
+renderer_view_ev100 :: proc "contextless" (r: ^Renderer, index := 0) -> (ev100: f32, ok: bool) {
+	if r == nil || index < 0 || index >= r.stats.view_ev100_count {return 0, false}
+	return r.stats.view_ev100[index], true
+}
+
+// Refreshes per-view exposure stats from readback slot once the GPU is idle.
+@(private)
+read_exposure_stats :: proc(r: ^Renderer, slot: int) {
+	read_view :: proc(r: ^Renderer, view: ^View_State, slot: int) -> (ev100: f32, settling: bool, ok: bool) {
+		b := view.exposure_readback[slot]
+		if b == 0 {return}
+		mapped := rhi.buffer_mapped(r.device, b)
+		if mapped == nil {return}
+		state := (cast(^Gpu_Exposure)mapped)^
+		if state.source == 0 || state.generation != view.exposure_generation {return}
+		view.ev100, view.ev100_known = state.ev100, true
+		view.exposure_settling = abs(state.target - state.ev100) > EXPOSURE_SETTLED
+		return state.ev100, view.exposure_settling, true
+	}
+	if r.view_count > 0 {
+		settling := false
+		for i in 0 ..< r.view_count {
+			if ev100, s, ok := read_view(r, &r.views[i], slot); ok {
+				r.stats.view_ev100[i] = ev100
+				r.stats.view_ev100_count = max(r.stats.view_ev100_count, i + 1)
+				if i == 0 {r.stats.ev100 = ev100}
+				settling ||= s
+			}
+		}
+		if r.stats.view_ev100_count > 0 {r.stats.exposure_settling = settling}
+	} else if ev100, s, ok := read_view(r, &r.main, slot); ok {
+		r.stats.ev100 = ev100
+		r.stats.view_ev100[0] = ev100
+		r.stats.view_ev100_count = max(r.stats.view_ev100_count, 1)
+		r.stats.exposure_settling = s
+	}
+}
+
+// Whether auto exposure snaps instantaneously to the metered target in this pass:
+// on frame 0 of a view, on the first pass of a new exposure_generation (camera cut
+// or world switch), or while GI probes are still warming up from cold start.
+@(private)
+exposure_should_snap :: proc "contextless" (r: ^Renderer, view: ^View_State) -> bool {
+	if view.turn == 0 || !view.exposure_adapted.recorded || view.exposure_adapted.generation != view.exposure_generation {
+		return true
+	}
+	if r.settings.gi_enabled && (!r.ddgi.valid || r.ddgi.needs_clear || r.gi_warm || r.gi_warm_spread > 0) {
+		return true
+	}
+	return false
 }
 
 // Whether the auto exposure of the main view is still coming to what it
@@ -148,7 +212,8 @@ pass_exposure :: proc(p: ^Pass) -> bool {
 		rhi.cmd_dispatch(cmd, groups(meter.grid.x, 16), groups(meter.grid.y, 16))
 	}
 	Adapt :: struct {manual: u32, ev100, compensation, adaptation: f32, range: [2]f32, dt, light_scale: f32, generation, speed: u32, pad: [2]u32, sky_through: [4]f32}
-	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = max(e.adaptation, 0), range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation, speed = 1 if e.adaptation_mode == .Speed else 0, sky_through = 1}
+	adaptation := f32(0) if exposure_should_snap(r, view) else max(e.adaptation, 0)
+	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = adaptation, range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation, speed = 1 if e.adaptation_mode == .Speed else 0, sky_through = 1}
 	// A view drawn from the eye of the frame in a medium (frame_eye_medium): what of the sky reaches it.
 	if p.camera.position == r.frame_eye {for c, i in r.eye_taken {adapt.sky_through[i] = math.exp(-c)}}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Exposure_Adapt])

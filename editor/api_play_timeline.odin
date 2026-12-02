@@ -468,7 +468,7 @@ api_trace_take :: proc(s:^Session,trace:^Api_Trace,w:core.World_Ref,ran:int) -> 
         if trace.view {
             targets:[API_TRACE_ENTITIES]Play_View_Target
             for e,i in trace.entities[:trace.count] {targets[i]={entity=e,named=true}}
-            text,problem:=play_view_json(w,targets[:trace.count])
+            text,problem:=play_view_json(w,targets[:trace.count],renderer=s.app.renderer if s!=nil else nil)
             if problem!="" {return problem}
             serial.text_write_raw(&doc,text)
         } else if trace.storage>=0 {

@@ -284,6 +284,8 @@ Stats :: struct {
 	rays_per_frame:    u64,
 	gpu_ms:            f32, // of the last frame the GPU finished
 	ev100:             f32, // the main view is exposed at, before its compensation: what its meter took, as read back, or what its camera gives
+	view_ev100:        [VIEW_CAPACITY]f32, // per-view EV100 before compensation for each active window view
+	view_ev100_count:  int, // number of active window views recorded in view_ev100
 	exposure_settling: bool, // its auto exposure: nothing of its generation read back yet, or still coming to what it meters
 	timings:           []rhi.Gpu_Timing,
 	// Time of the calling thread in the parts of the last frame, in ms.
@@ -613,6 +615,7 @@ view_camera_cut :: proc(v:^View_State) {
     v.has_previous=false
     v.turn=0
     v.exposure_generation+=1
+    v.ev100_known=false
     v.exposure_settling=true
     v.prev_jitter={}
     t:=&v.targets

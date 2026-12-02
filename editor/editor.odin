@@ -176,6 +176,7 @@ Session :: struct {
     edit_relative_mouse:bool,
     play_input_released,play_capture_click:bool,
     play_stepped:bool, // paused by play.step or play.record: the viewport keeps the view of the game
+    play_camera_held:bool, // camera.set while the game is viewed: the camera of the editor shows the game until Play stops or camera.set gives the view back (game)
     camera_run:Camera_Preview_Run,
     edit_layout:Layout,
     edit_chat_open,play_chat_open,play_chat_input_released:bool,
@@ -966,7 +967,7 @@ play_view_enter :: proc(s:^Session,simulate:bool) {
     s.edit_orbit=s.viewport.orbit
     history.selection_set(&s.edit_selection,s.selection.entities[:])
     s.edit_relative_mouse=platform.window_relative_mouse(s.app.platform)
-    s.play_input_released,s.play_capture_click,s.play_stepped=false,false,false
+    s.play_input_released,s.play_capture_click,s.play_stepped,s.play_camera_held=false,false,false,false
     if !simulate {
         s.edit_layout=s.gui.layout
         s.edit_chat_open=ai_chat_open(s.ai)
@@ -1117,7 +1118,7 @@ play_view_restore :: proc(s:^Session) {
     s.app.game_input_excluded={}
     s.app.has_script_input,s.app.script_input,s.app.script_frame_input=false,{},{}
     s.app.player_tile_count=0
-    s.play_input_released,s.play_capture_click,s.play_stepped=false,false,false
+    s.play_input_released,s.play_capture_click,s.play_stepped,s.play_camera_held=false,false,false,false
     s.mode=.Edit
     s.view_cut=true
     history.selection_prune(s.selection,edited_world(s))

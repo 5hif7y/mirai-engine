@@ -194,3 +194,49 @@ a_paused_play_draws_the_detail_its_camera_saw_while_the_editor_looks_elsewhere :
         if c.mode==.Paused {testing.expect(t,world.view.camera==core.NONE && world.view.position!=game,"The editor looks from its own camera")}
     }
 }
+
+// While Play is viewed, the game's camera shows it, unless camera.set held the editor's: then the view is the
+// editor's until camera.set gives it back (game) or Play stops.
+@(test)
+a_camera_set_while_playing_holds_the_view_until_given_back :: proc(t:^testing.T) {
+    world:Detail_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    ref:=test_world_ref(&world)
+    app:host.App
+    v:Viewport;defer viewport_free(&v)
+    v.orbit=ORBIT_DEFAULT
+    s:=Session{app=&app,viewport=&v,mode=.Play}
+    game:=[3]f32{4,2,9}
+    cases:=[?]struct{held,editor:bool}{{false,false},{true,true},{false,false}}
+    for c,i in cases {
+        world.view={camera=core.Entity(7),position=game,rotation=1,fov=1,near=0.1}
+        s.play_camera_held=c.held
+        view_write(&s,ref)
+        testing.expectf(t,(world.view.camera==core.NONE)==c.editor,"case %d: the editor's camera %v",i,c.editor)
+        testing.expectf(t,(world.view.position==orbit_position(v.orbit))==c.editor,"case %d: seen from the editor's camera %v",i,c.editor)
+    }
+}
+
+// Paused by play.step, the game ticks no camera until the next step: given back, the view is the one its
+// camera saw at the pause, not the editor's.
+@(test)
+a_camera_given_back_while_stepped_shows_what_the_game_saw :: proc(t:^testing.T) {
+    world:Detail_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    ref:=test_world_ref(&world)
+    app:host.App
+    v:Viewport;defer viewport_free(&v)
+    v.orbit=ORBIT_DEFAULT
+    s:=Session{app=&app,viewport=&v,mode=.Paused,play_stepped=true,play_camera_held=true}
+    game:=[3]f32{4,2,9}
+    world.view={camera=core.Entity(7),position=game,rotation=1,fov=1,near=0.1}
+    view_write(&s,ref)
+    testing.expect(t,world.view.camera==core.NONE && world.view.position==orbit_position(v.orbit),"held, the editor's camera shows the game")
+    s.play_camera_held=false
+    for _ in 0..<2 {
+        view_write(&s,ref)
+        testing.expect(t,world.view.camera==core.Entity(7) && world.view.position==game,"given back, the game's camera shows it")
+    }
+}

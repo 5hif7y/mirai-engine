@@ -151,4 +151,21 @@ camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_i
     testing.expect_value(t,world.transforms.version,transforms)
     testing.expect_value(t,world.cameras.version,cameras)
     testing.expect_value(t,len(edits.steps),0)
+    // While the game is viewed, a camera set holds the view over the game's camera until game gives it back;
+    // editing, it holds nothing.
+    testing.expect(t,!session.play_camera_held)
+    session.mode=.Play
+    error,_=execute(state,&out,`{"position":[1,2,3],"target":[0,0,0]}`)
+    testing.expect(t,error.code==0 && session.play_camera_held,"a camera set while playing holds the view")
+    error,_=execute(state,&out,`{"game":true,"position":[1,2,3],"target":[0,0,0]}`)
+    testing.expect(t,error.code!=0 && session.play_camera_held,"game places no camera")
+    error,_=execute(state,&out,`{"game":true}`)
+    testing.expect(t,error.code==0 && !session.play_camera_held,"game gives the view back")
+    error,_=execute(state,&out,`{}`)
+    testing.expect(t,error.code==0 && !session.play_camera_held,"a camera set that places nothing holds nothing")
+    // Paused by the user, the editor's camera shows the scene already: a camera set holds nothing past a resume.
+    session.mode,session.play_stepped=.Paused,false
+    error,_=execute(state,&out,`{"position":[1,2,3],"target":[0,0,0]}`)
+    testing.expect(t,error.code==0 && !session.play_camera_held,"paused by the user, a camera set holds nothing")
+    session.mode=.Edit
 }

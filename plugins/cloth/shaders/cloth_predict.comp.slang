@@ -1,10 +1,12 @@
 #include "native.slang"
 #include "common.slang"
 #include "cloth_common.slang"
-// XPBD cloth predict pass: initializes/resets particles, applies world-motion
-// inertia on substep 0, interpolates pinned reference targets from the live
-// Pose_Slot vertex buffer, and integrates gravity, the air on each face
-// (drag and lift), fluid drag and the drive toward the animated pose.
+// XPBD cloth predict pass. On the first substep of a frame it poses each particle of the cloth
+// with its own influences and the joints of the skin, for where the animated pose has it and the
+// normal there, and a reset starts the particle from that. Every substep it carries the particle
+// through the share of the motion of the entity that substep holds, moves a pinned one to its
+// animated pose, and integrates gravity, the air (cloth_aero), fluid drag and the drive toward
+// the animated pose on a free one.
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -12,43 +14,34 @@
 struct Cloth_Predict_Params {
     uint particle_base;
     uint particle_count;
-    uint input_word;
-    uint flags;          // bit 0 = reset to reference pose, bit 1 = substep 0
+    uint joint_first;
+    uint joint_count;     // 0: the mesh has no skin now, and the cloth stays at bind
+    uint flags;           // bit 0 = reset to the animated pose, bit 1 = first substep of the frame
     float sub_dt;
-    float substep_frac;  // (substep + 1) / substeps
-    float damping;
-    float wind_drag;
-    float fluid_drag;
+    float substep_frac;   // (substep + 1) / substeps
+    float damping;        // 1/s, of the velocity the cloth has over that of its entity
+    float fluid_drag;     // 1/s, of its velocity in a fluid
     float fluid_buoyancy;
-    float inertia_scale;
-    float time;
-    uint normal_word;     // the posed vertices of the cloth as the frame before left them: their normals face the air
-    float wind_lift;      // 1/s: how much of the air that slides along a face turns it across
+    float inertia_scale;  // the share of the motion of the entity the cloth is left behind by
     float anim_drive;     // 1/s: how fast a free particle is drawn to the animated pose; 0: not at all
-    uint pad0;
+    float inv_density;    // m^2/kg
+    float pad0;
+    float pad1;
+    float pad2;
     float4 gravity_local; // xyz object-space gravity (m/s^2)
-    float4 wind_local;    // xyz object-space wind (m/s), w gust Hz
     float4 world_row0;    // object-to-world 3x4 (for fluid containment test)
     float4 world_row1;
     float4 world_row2;
-    float4 prev_to_curr0; // inv(world_curr) * world_prev 3x4
-    float4 prev_to_curr1;
-    float4 prev_to_curr2;
+    float4 frame_row0;    // from where a point of the world was in the space of the entity a substep ago to where it is now
+    float4 frame_row1;
+    float4 frame_row2;
 };
 
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Cloth_Predict_Params> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<Cloth_Particle> particles : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
-[[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Cloth_Fluid_Env> fluid_env : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-[[vk::binding(SLOT_VERTICES, 0)]] StructuredBuffer<uint> vertex_words : register(MIRAI_REGISTER(t, SLOT_VERTICES), space0);
-#include "posed.slang"
-
-float3 xform_point(float4 r0, float4 r1, float4 r2, float3 p) {
-    return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
-}
-
-float3 xform_vec(float4 r0, float4 r1, float4 r2, float3 v) {
-    return float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
-}
+[[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Cloth_Rest> rest : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+[[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<Cloth_Fluid_Env> fluid_env : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<Skin_Joint> skin_joints : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 
 bool point_in_fluid(float3 world_p) {
     Cloth_Fluid_Env env = fluid_env[0];
@@ -72,98 +65,107 @@ bool point_in_fluid(float3 world_p) {
     return wet;
 }
 
+// Where the skin has a particle and its normal, as skin.comp.slang poses a vertex: the weighted
+// rows of its joints, and their cofactors for the normal.
+void animated(Cloth_Rest r, out float3 position, out float3 normal) {
+    position = r.pos_inv_area.xyz;
+    normal = r.normal_tether.xyz;
+    if (params.joint_count == 0u) return;
+    uint words[6] = {r.joints0, r.joints1, r.joints2, r.joints3, r.weights0, r.weights1};
+    float4 rows[3] = {float4(0.0), float4(0.0), float4(0.0)};
+    float total = 0.0;
+    for (uint i = 0u; i < 8u; ++i) {
+        float weight = float((words[4u + (i >> 2u)] >> ((i & 3u) * 8u)) & 255u) / 255.0;
+        if (weight == 0.0) continue;
+        uint joint = (words[i >> 1u] >> ((i & 1u) * 16u)) & 65535u;
+        if (joint >= params.joint_count) continue;
+        Skin_Joint j = skin_joints[params.joint_first + joint];
+        for (uint row = 0u; row < 3u; ++row) rows[row] += j.current[row] * weight;
+        total += weight;
+    }
+    if (!(total > 0.0)) return;
+    float3 posed = xform_point(rows[0], rows[1], rows[2], position);
+    float3 cof0 = cross(rows[1].xyz, rows[2].xyz);
+    float3 cof1 = cross(rows[2].xyz, rows[0].xyz);
+    float3 cof2 = cross(rows[0].xyz, rows[1].xyz);
+    float3 turned = float3(dot(cof0, normal), dot(cof1, normal), dot(cof2, normal));
+    if (finite3(posed)) position = posed;
+    if (dot(turned, turned) > 1e-20 && finite3(turned)) normal = normalize(turned) * (dot(rows[0].xyz, cof0) < 0.0 ? -1.0 : 1.0);
+}
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= params.particle_count) return;
     uint idx = params.particle_base + id.x;
+    Cloth_Rest r = rest[idx];
     Cloth_Particle pt = particles[idx];
+    float inv_mass = r.pos_inv_area.w * params.inv_density;
+    pt.pos_inv_mass.w = inv_mass;
 
-    uint ref_vert = asuint(pt.prev_ref_vert.w);
-    float inv_mass = pt.pos_inv_mass.w;
-    bool is_reset = (params.flags & 1u) != 0u;
-    bool is_first = (params.flags & 2u) != 0u;
-    bool static_ref = (params.flags & 4u) != 0u;
-
-    if (is_first) {
-        float3 live_ref = static_ref ? pt.prev_ref_vert.xyz : posed_position(params.input_word, ref_vert);
-        if (is_reset) {
-            pt.pos_inv_mass.xyz = live_ref;
-            pt.prev_pos_max_dist.xyz = live_ref;
-            pt.vel_tether_len.xyz = float3(0.0);
-            pt.prev_ref_vert.xyz = live_ref;
-            pt.curr_ref_anchor.xyz = live_ref;
+    if ((params.flags & 2u) != 0u) {
+        float3 ref;
+        float3 ref_normal;
+        animated(r, ref, ref_normal);
+        pt.curr_ref.xyz = ref;
+        pt.ref_normal.xyz = ref_normal;
+        if ((params.flags & 1u) != 0u) {
+            pt.pos_inv_mass.xyz = ref;
+            pt.prev_pos = float4(ref, 0.0);
+            pt.vel = float4(0.0);
+            pt.prev_ref = float4(ref, 0.0);
+            pt.curr_ref = float4(ref, 0.0);
+            pt.ref_normal = float4(ref_normal, 0.0);
+            pt.normal = float4(ref_normal, 0.0);
+            pt.aero = float4(0.0);
             particles[idx] = pt;
             return;
         }
-        pt.curr_ref_anchor.xyz = live_ref;
-        // Carry free particle state into the entity's new object frame for world inertia.
-        if (inv_mass > 0.0) {
-            float3 moved_p = xform_point(params.prev_to_curr0, params.prev_to_curr1, params.prev_to_curr2, pt.pos_inv_mass.xyz);
-            float3 moved_v = xform_vec(params.prev_to_curr0, params.prev_to_curr1, params.prev_to_curr2, pt.vel_tether_len.xyz);
-            pt.pos_inv_mass.xyz = lerp(pt.pos_inv_mass.xyz, moved_p, params.inertia_scale);
-            pt.vel_tether_len.xyz = lerp(pt.vel_tether_len.xyz, moved_v, params.inertia_scale);
-        }
     }
 
-    float3 sub_ref = lerp(pt.prev_ref_vert.xyz, pt.curr_ref_anchor.xyz, params.substep_frac);
-    if (inv_mass <= 0.0) {
-        pt.prev_pos_max_dist.xyz = pt.pos_inv_mass.xyz;
-        pt.pos_inv_mass.xyz = sub_ref;
-        pt.vel_tether_len.xyz = float3(0.0);
-        particles[idx] = pt;
-        return;
-    }
-
+    float dt = params.sub_dt;
+    float3 sub_ref = lerp(pt.prev_ref.xyz, pt.curr_ref.xyz, params.substep_frac);
     float3 pos = pt.pos_inv_mass.xyz;
-    float3 vel = pt.vel_tether_len.xyz;
+    float3 vel = pt.vel.xyz;
     // A particle that is not a number starts again from its reference, at rest.
     if (!finite3(pos) || !finite3(vel)) {
         pos = sub_ref;
         vel = float3(0.0);
     }
-    float3 world_p = xform_point(params.world_row0, params.world_row1, params.world_row2, pos);
-    bool submerged = point_in_fluid(world_p);
+    // A point at rest in the world goes where the motion of the entity leaves it in its space:
+    // the cloth keeps its place and its velocity in the world while its entity moves under it,
+    // every substep by the share of the frame it holds.
+    float3 moved = xform_point(params.frame_row0, params.frame_row1, params.frame_row2, pos);
+    float3 start = lerp(pos, moved, params.inertia_scale);
+    vel = lerp(vel, xform_vec(params.frame_row0, params.frame_row1, params.frame_row2, vel), params.inertia_scale);
+    pt.prev_pos.xyz = start;
 
-    float drag = params.damping + (submerged ? params.fluid_drag : 0.0);
-    float3 grav = params.gravity_local.xyz * (submerged ? (1.0 - params.fluid_buoyancy) : 1.0);
-
-    float3 wind_v = params.wind_local.xyz;
-    float gust_hz = params.wind_local.w;
-    if (gust_hz > 0.0 && dot(wind_v, wind_v) > 1e-8) {
-        float phase = 6.2831853 * (params.time * gust_hz + dot(world_p, float3(0.37, 0.23, 0.41)));
-        wind_v *= (0.85 + 0.3 * sin(phase));
-    }
-    // The air against a face: what meets it pushes it whole, what slides along it a quarter as much
-    // (drag), and part of what slides turns it across the flow, toward the side it meets (lift).
-    const float SLIDE_DRAG = 0.25;
-    float dt = params.sub_dt;
-    // No more of the air than the particle can take the speed of within the step.
-    float grip = 1.0 / max(dt, 1e-6);
-    float medium = submerged ? 0.1 : 1.0;
-    float3 air = wind_v - vel;
-    float speed2 = dot(air, air);
-    float3 wind_accel = float3(0.0);
-    if (speed2 > 1e-12) {
-        float3 normal = unpack_normal(posed_load(params.normal_word, ref_vert).normal);
-        float3 flow = air * rsqrt(speed2);
-        float facing = dot(flow, normal);
-        if (facing < 0.0) {
-            normal = -normal;
-            facing = -facing;
-        }
-        float3 across = normal * dot(air, normal);
-        wind_accel = (across + (air - across) * SLIDE_DRAG) * min(params.wind_drag * medium, grip);
-        wind_accel += (normal - flow * facing) * (facing * sqrt(speed2) * min(params.wind_lift * medium, grip));
+    if (!(inv_mass > 0.0)) {
+        pt.pos_inv_mass.xyz = sub_ref;
+        pt.vel.xyz = (sub_ref - start) / dt;
+        particles[idx] = pt;
+        return;
     }
 
-    float damp = exp(-max(drag, 0.0) * dt);
-    vel = vel * damp + (grav + wind_accel) * dt;
-    pt.prev_pos_max_dist.xyz = pos;
-    pos += vel * dt;
+    // The velocity of a point that stays where it is on the entity: damping draws the cloth to
+    // it, not to rest in the world, so it does not hold a moving entity back as air does.
+    float3 held = (pos - start) / dt;
+    vel = held + (vel - held) * exp(-max(params.damping, 0.0) * dt);
+
+    float3 accel = params.gravity_local.xyz;
+    if (point_in_fluid(xform_point(params.world_row0, params.world_row1, params.world_row2, pos))) {
+        // A fluid at rest in the world slows it and bears part of its weight; the wind is not in it.
+        float3 still = (moved - pos) * ((1.0 - params.inertia_scale) / dt);
+        vel = still + (vel - still) * exp(-max(params.fluid_drag, 0.0) * dt);
+        accel *= 1.0 - params.fluid_buoyancy;
+    } else {
+        accel += pt.aero.xyz;
+    }
+    vel += accel * dt;
+    pos = start + vel * dt;
     // The drive closes a share of the way to the animated pose: an approach no stiffness overshoots.
-    pos = lerp(pos, sub_ref, 1.0 - exp(-max(params.anim_drive, 0.0) * dt));
+    pos = lerp(pos, sub_ref, 1.0 - exp(-max(params.anim_drive * r.maps.w, 0.0) * dt));
     pt.pos_inv_mass.xyz = pos;
-    pt.vel_tether_len.xyz = vel;
+    pt.vel.xyz = vel;
     particles[idx] = pt;
 }

@@ -133,7 +133,7 @@ asset_file_read :: proc(path:string,allocator:=context.allocator,limit:=u64(DEFA
     if open_error!=.None {return nil,open_error==.Not_Found?.Not_Found:.IO}
     defer serial.file_close(file)
     size,sized:=serial.file_size(file)
-    if !sized {return nil,.IO}
+    if !sized || size<0 {return nil,.IO}
     head:[HEADER_SIZE]u8
     bytes:=head[:min(i64(HEADER_SIZE),size)]
     if !serial.file_read_at(file,0,bytes) {return nil,.IO}

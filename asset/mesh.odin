@@ -766,7 +766,7 @@ mesh_check_indices :: proc(view:Mesh_View) -> bool {
     for c in view.clusters {
         vertices:=cluster_vertex_count(c)
         if !range_inside(c.triangle_first,cluster_triangle_words(c),len(view.triangles)) {return false}
-        for corner in bytes[c.triangle_first*4:][:cluster_triangle_count(c)*3] {
+        for corner in bytes[int(c.triangle_first)*4:][:cluster_triangle_count(c)*3] {
             if u32(corner)>=vertices {return false}
         }
     }

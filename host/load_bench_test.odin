@@ -3,6 +3,7 @@ package host
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -35,7 +36,7 @@ bench_copy :: proc(t:^testing.T,from,to:string) -> (files:int) {
             moved.id[1]~=u64(copy+1)*0x9e3779b97f4a7c15
             (^asset.Header)(raw_data(data))^=moved
             path:=fmt.tprintf("%s/%d/%s",to,copy,relative)
-            os.make_directory_all(path[:strings.last_index_byte(path,'/')])
+            os.make_directory_all(filepath.dir(path))
             testing.expect(t,os.write_entire_file(path,data)==nil)
             files+=1
         }

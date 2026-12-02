@@ -112,7 +112,6 @@ Writer :: struct {
     path:string,                 // the source
     origin:string,               // the source as an absolute path with forward slashes
     source:string,               // the source as imports name it (source_path)
-    from:[dynamic]string,        // the files the import read, absolute: what its caches are told (Import_Options.cache_from)
     outputs:[dynamic]Output,     // what the import gives
     paths:[dynamic]string,       // the scratch file of each of outputs
     targets:[dynamic]string,     // the file of each of outputs in the folder of the outputs
@@ -501,16 +500,10 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     return report,{}
 }
 
-// The files a model was read from, as inputs of o, and its programs, written
-// with them; false when one could not be.
+// The programs of a model, written with o; false when one could not be.
 @(private)
 model_inputs :: proc(o:^Outputs,model:^Imported_Model) -> bool {
-    w:=&o.w
-    for file in model.files {writer_input(w,file)}
-    for image in model.images {
-        if image.path!="" {writer_input(w,image.path)}
-    }
-    for program in model.programs {writer_program(w,program) or_return}
+    for program in model.programs {writer_program(&o.w,program) or_return}
     return true
 }
 
@@ -522,17 +515,13 @@ output_merge :: proc(o:^Outputs,written:^Import_Report) {
     clear(&written.assets);clear(&written.warnings)
 }
 
-// What a model is written with: its settings, its warnings, and the files it
-// was read from; and its programs, written first. False when one could not be.
+// What a model is written with: its settings and its warnings; and its
+// programs, written first. False when one could not be.
 @(private="file")
 model_begin :: proc(w:^Writer,model:^Imported_Model) -> bool {
     w.report.settings=w.options.settings
     for warning in model.warnings {writer_warn(w,"%s",warning)}
     w.version=model.version
-    for file in model.files {writer_input(w,file)}
-    for image in model.images {
-        if image.path!="" {writer_input(w,image.path)}
-    }
     for program in model.programs {writer_program(w,program) or_return}
     return true
 }

@@ -222,7 +222,6 @@ import_prompts :: proc(path:string,options:Import_Options={},allocator:=context.
     w.options.textures=.Uncompressed
     defer writer_close(&w)
     if ok {
-        for file in files {writer_input(&w,file)}
         ok,_=prompts_write(&w,path,bytes,entries,of_entry,images[:],places,pages)
         ok=ok && writer_finish(&w)
     }

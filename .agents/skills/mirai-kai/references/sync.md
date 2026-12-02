@@ -194,9 +194,9 @@ a sync; `mirai:net` gives only the
 ## Derived data
 
 - A writer publishes what an import or a cook built as a signed `DDC_Record` under
-  `kai-ddc-<org hex>/<key hex>`: the key is the hash of the cache ref, and the record names a
-  `DDC_Output` that lists every object the result consists of, the cache ref's first. Kai moves,
-  keeps and serves a result whole without reading what it is. Two records of one key with
+  `kai-ddc-<org hex>/<key hex>`: the key is the hash of the cache ref, and the record names the
+  one object the cache ref names. Kai moves, keeps and serves it whole without reading what it
+  is. Two records of one key with
   different outputs are both kept: the build is not deterministic.
 - `ddc_accept` keeps only records signed by a writer of the org now. A node keeps every set a
   writer tells it (`agent_ddc_published`) and drops the oldest past `--ddc-quota`
@@ -214,7 +214,8 @@ a sync; `mirai:net` gives only the
   that result did not serve it), and with none left the connected machines are asked. Before it
   stops, an agent that published waits until its
   peers ask it nothing for `DRAIN_IDLE` (at most `DRAIN_MAX`, `agent_drain`), so a node takes
-  what it was told.
+  what it was told. The editor's imports and builds take `agent_source` instead, over the agent
+  it already runs (`Kai_Team.agent`), so they dial no peers of their own.
 - A running agent tells its nodes of new sets within `LOOK_SECONDS`. What a project imported is
   files of its tree, which a pull brings like any other: a machine that pulls it opens it with
   no source and no importer.

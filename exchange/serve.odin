@@ -20,7 +20,6 @@ on_ask :: proc(x:^Exchange,i:int,data:[]u8) {
         address:=read_hash(&r)
         budget:=read_u32(&r)
         p.serve[(tail+k)%len(p.serve)]={kind=.Ask,address=address,budget=budget}
-        if x.desc.asked!=nil {x.desc.asked(x.desc.user,peer_id(p),address)}
     }
     p.serve[(tail+count)%len(p.serve)]={kind=.Done}
     sync.atomic_store(&p.serve_tail,tail+count+1)
@@ -77,46 +76,6 @@ on_ref_get :: proc(x:^Exchange,i:int,data:[]u8) {
     write_name(&w,name)
     write_u8(&w,found?1:0)
     write_bytes(&w,address[:])
-    if !control_append(&x.peers[i],buffer[:w.n]) {x.peers[i].refused+=1}
-}
-
-// The names after after, sorted. Reading a namespace is the one answer the
-// store allocates for.
-@(private)
-on_names_get :: proc(x:^Exchange,i:int,data:[]u8) {
-    r:=Reader{data=data[1:],ok=true}
-    namespace:=read_name(&r)
-    after:=read_name(&r,empty=true)
-    if !read_end(&r) {peer_bad(x,i);return}
-    refs:[]store.Ref
-    if exposed(x,i,namespace) {
-        listed,error:=store.ref_list(x.desc.store,namespace,x.allocator)
-        if error==.None {refs=listed}
-    }
-    defer store.ref_list_delete(refs,x.allocator)
-    slice.sort_by(refs,proc(a,b:store.Ref) -> bool {return a.name<b.name})
-    buffer:[MSG_NAMES_MAX]u8
-    w:=Writer{data=buffer[:]}
-    write_u8(&w,MSG_NAMES)
-    write_name(&w,namespace)
-    write_name(&w,after)
-    more_at:=w.n
-    write_u8(&w,0)
-    count_at:=w.n
-    write_u16(&w,0)
-    count:=0
-    body:=w.n
-    for &ref in refs {
-        if ref.name<=after {continue}
-        if count==NAMES_PER_REPLY || w.n-body+1+len(ref.name)+32>NAMES_REPLY_BYTES {
-            buffer[more_at]=1
-            break
-        }
-        write_name(&w,ref.name)
-        write_bytes(&w,ref.hash[:])
-        count+=1
-    }
-    put_u16(buffer[count_at:],u16(count))
     if !control_append(&x.peers[i],buffer[:w.n]) {x.peers[i].refused+=1}
 }
 

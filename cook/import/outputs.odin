@@ -64,13 +64,6 @@ output_root :: proc(o:^Outputs,kind:asset.Fourcc,name,extension:string) -> (id:b
     return parts[0].id,strings.clone(parts[0].path,caller)
 }
 
-// A file the import reads besides its source: what the caches it fills are
-// told it is made from.
-output_input :: proc(o:^Outputs,file:string) {
-    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
-    writer_input(&o.w,file)
-}
-
 // The scratch file to write and the id of another output of kind: the asset
 // an import of the source wrote with that name before, else a new one, a file
 // of folder ("": that of the import) in the folder of the outputs. Asked for

@@ -108,6 +108,19 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     known.whole[known.asked[0].target]={}
     testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
     testing.expect(t,v.repos[0].main_state==.Here && len(known.asked)==1,"nothing more is asked")
+    // One a walk found lacking is not asked again until the agent's generation moves on.
+    lacked:=known.asked[0]
+    delete_key(&known.whole,lacked.target)
+    closures_walked(&known,lacked,false,known.generation)
+    for _ in 0..<3 {
+        testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
+        testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==0,"a main found lacking is not walked again")
+    }
+    known.generation+=1
+    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
+    testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==1,"a new generation walks it again")
+    closures_walked(&known,lacked,true,known.generation)
+    testing.expect(t,len(known.asked)==0 && lacked.target not_in known.lacking,"a whole walk forgets it lacked")
     secrets:=secret_paths(&p,published)
     testing.expect(t,len(secrets)==1 && secrets[0]==".env","a file named like a secret is told before a public publish")
 
@@ -232,8 +245,8 @@ a_publish_and_the_derived_data_reach_the_node :: proc(t:^testing.T) {
     vcs.closure_walk(&server.s,{first},nil,&missing)
     testing.expectf(t,he==.None && len(held.bookmarks)==1 && held.bookmarks[0].target==first && len(missing)==0,"the node holds main whole when the publish returns: %v %d missing",he,len(missing))
     c:=Mesh_Cache{team=&mac.team,agent=&mac.agent,org=org}
-    mesh_kept(&c,NAMESPACE,NAME,blob,nil)
-    mesh_here(&c,NAMESPACE,NAME,blob,nil)
+    mesh_kept(&c,NAMESPACE,NAME,blob)
+    mesh_kept(&c,NAMESPACE,NAME,blob)
     testing.expect_value(t,c.published,1)
     key:=ddc_key(NAMESPACE,NAME)
     records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
@@ -244,10 +257,8 @@ a_publish_and_the_derived_data_reach_the_node :: proc(t:^testing.T) {
     whole:=until(20,&kept,proc(data:rawptr) -> bool {
         x:=(^Kept)(data)
         records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
-        lacking:=make([dynamic]store.Hash,context.temp_allocator)
         if vcs.ddc_lookup(x.s,x.org,x.key,&records)!=.None || len(records)==0 {return false}
-        _,e:=vcs.ddc_output_lacking(x.s,records[0].output_root,&lacking)
-        return e==.None && len(lacking)==0
+        return vcs.object_whole(x.s,records[0].output,vcs.scratch_make())
     })
     if !testing.expect(t,whole,"the node holds the result whole") {return}
     counted :: proc(a:^vcs.Agent,direction:vcs.Transfer_Direction,peer:string) -> (bytes:i64) {

@@ -1052,11 +1052,8 @@ peer_read_run :: proc(p:^Peer) {
             if !peer_chunks(p,&r,raw) {return}
         case .Lack:
             count:=int(read_value(&r,u16le))
-            for _ in 0..<count {
-                address:=read_value(&r,store.Hash)
-                if r.short {return}
-                peer_arrived(p,address,true,0)
-            }
+            if r.short || len(r.data)-r.at!=count*size_of(store.Hash) {return}
+            for _ in 0..<count {peer_arrived(p,read_value(&r,store.Hash),true,0)}
         case .Join:
             org:=read_value(&r,Org_Id)
             name:=tail_string(&r)
@@ -1232,7 +1229,7 @@ peer_chunks :: proc(p:^Peer,r:^Reader,raw:[]u8) -> bool {
         if e==.Corrupt || e==.Invalid_Argument {return false}
         peer_arrived(p,address,e!=.None,size)
     }
-    return true
+    return !r.short && r.at==len(r.data)
 }
 
 @(private)
@@ -1263,6 +1260,8 @@ peer_arrived :: proc(p:^Peer,address:store.Hash,lacked:bool,bytes:int) {
 @(private)
 peer_serve_run :: proc(p:^Peer) {
     defer thread_end()
+    // Whatever ends serving (a request that does not parse, a send that fails) ends the peer.
+    defer peer_end(p)
     a:=p.agent
     buffer,be:=make([]u8,FRAME_MAX)
     if be!=nil {return}
@@ -1293,12 +1292,11 @@ peer_serve_run :: proc(p:^Peer) {
         s,se:=team_store(&a.team,org)
         if se!=.None || !member && agent_knows(a,p.conn.peer) {
             conn_send(p.conn,.Bye,transmute([]u8)string("this device is no member of that org here"))
-            peer_end(p)
             return
         }
         if Msg(request[0])==.Ddc_Ask {
             key:=read_value(&r,store.Hash)
-            if r.short {return}
+            if r.short || r.at!=len(r.data) {return}
             entry:=Tell_Entry{kind=.Ddc,org=org,id=key}
             ns:[len(DDC_PREFIX)+32]u8
             name:[64]u8
@@ -1310,10 +1308,7 @@ peer_serve_run :: proc(p:^Peer) {
         kind:=read_value(&r,u8)
         root:=Transfer_Root{kind=Transfer_Kind(kind),org=org,repo=read_value(&r,Repo_Id)}
         count:=int(read_value(&r,u16le))
-        if r.short || kind>u8(max(Transfer_Kind)) || (root.kind==.Project)!=(root.repo!={}) || count>WANT_MAX || !count_fits(&r,u64(count),size_of(store.Hash)) {
-            peer_end(p)
-            return
-        }
+        if r.short || kind>u8(max(Transfer_Kind)) || (root.kind==.Project)!=(root.repo!={}) || count>WANT_MAX || len(r.data)-r.at!=count*size_of(store.Hash) {return}
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
         at,n:=2,0
         served,served_bytes:=0,i64(0)
@@ -1502,7 +1497,7 @@ peer_pull :: proc(p:^Peer,told:[]Tell_Entry) -> (changed:bool) {
 // org signed takes nothing.
 @(private)
 peer_refs_whole :: proc(p:^Peer,o:^Org,s:^store.Store,e:Tell_Entry) -> bool {
-    r,re:=repo_refs_get(s,e.address,context.temp_allocator)
+    r,re:=repo_refs_get(s,e.address,true,context.temp_allocator)
     if re!=.None {return false}
     if role,ok:=org_role(o,r.signer);!ok || role<.Writer || org_repo(o,r.repo)<0 {return false}
     held:store.Hash
@@ -1523,7 +1518,7 @@ peer_ddc_take :: proc(p:^Peer,org:^Org,s:^store.Store,key,address:store.Hash) ->
     if ddc_set_read(s,address,&records)!=.None {return}
     roots:=make([dynamic]Walk_Item,context.temp_allocator)
     for record in records {
-        if d,ok:=ddc_record_allowed(org,key,record);ok {append(&roots,Walk_Item{d.output_root,.Output})}
+        if d,ok:=ddc_record_allowed(org,key,record);ok {append(&roots,Walk_Item{d.output,.File})}
     }
     if len(roots)==0 || !peer_whole(p,org.id,s,roots[:],kind=.Ddc) {return}
     moved,_,e:=ddc_accept(s,org,key,address) // its ref_set commits
@@ -1916,7 +1911,7 @@ agent_admit :: proc(a:^Agent,p:^Peer,org:Org_Id,name,device,public:string,claim_
         member:=Member{key=p.conn.peer,role=role,name=invited!=""?invited:name,device=device,address=address}
         e=team_member_set(&t,org,member)
     } else if a.options.node && len(claim_bytes)>0 {
-        claim,ce:=invite_claim_decode(claim_bytes)
+        claim,ce:=invite_claim_decode(claim_bytes,true)
         if ce==.None && claim.org==org && claim.key==p.conn.peer && claim.name==name && claim.device==device && claim.public==public && handshake_invited(p.conn.proof,p.conn.proved,claim.secret) {
             if s,se:=team_store(&a.team,org);se==.None {
                 if raw_org,_,oe:=org_head(s,org,context.temp_allocator);oe==.None {
@@ -2010,7 +2005,7 @@ agent_server_attach :: proc(a:^Agent,org:Org_Id,address:string,why:^string=nil) 
         for x:=held_addr;x!={}; {
             b,ge:=object_get(s,x,.Org,context.temp_allocator)
             if ge!=.None {return ge}
-            rec,de:=org_decode(b,context.temp_allocator)
+            rec,de:=org_decode(b,false,context.temp_allocator)
             if de!=.None {return de}
             append(&rev,b)
             x=rec.prev
@@ -2154,8 +2149,11 @@ agent_handle_org_register :: proc(a:^Agent,c:^Conn,body:[]u8) {
         conn_send(c,.Bye,transmute([]u8)string("invalid org registration"))
         return
     }
+    // The whole chain holds in memory, each record naming the one before and signed by who may,
+    // before any store is opened or made for it: a stranger's chain never makes a tenant.
     raws:=make([dynamic][]u8,0,count,context.temp_allocator)
     recs:=make([dynamic]Org,0,count,context.temp_allocator)
+    prev:store.Hash
     for k in 0..<count {
         n:=int(read_value(&r,u32le))
         rec_bytes:=read_bytes(&r,n)
@@ -2163,13 +2161,17 @@ agent_handle_org_register :: proc(a:^Agent,c:^Conn,body:[]u8) {
             conn_send(c,.Bye,transmute([]u8)string("invalid org record chain"))
             return
         }
-        rec,de:=org_decode(rec_bytes,context.temp_allocator)
+        rec,de:=org_decode(rec_bytes,true,context.temp_allocator)
         if de!=.None || rec.id!=org {
             conn_send(c,.Bye,transmute([]u8)string("corrupt org record in chain"))
             return
         }
-        if !org_signs(k==0?nil:&recs[k-1],&rec) {
+        if rec.prev!=prev || !org_signs(k==0?nil:&recs[k-1],&rec) {
             conn_send(c,.Bye,transmute([]u8)string("org record signatures do not hold"))
+            return
+        }
+        if prev,de=object_address(.Org,rec_bytes);de!=.None {
+            conn_send(c,.Bye,transmute([]u8)string("the server could not read the org record chain"))
             return
         }
         append(&raws,rec_bytes)
@@ -2188,10 +2190,8 @@ agent_handle_org_register :: proc(a:^Agent,c:^Conn,body:[]u8) {
     }
     head_addr:store.Hash
     sync.mutex_lock(&a.lock)
-    s0,existing_err:=team_store(&a.team,org,false)
-    created_store:=existing_err!=.None
     existing:=false
-    if !created_store {
+    if s0,se0:=team_store(&a.team,org);se0==.None {
         _,_,he0:=org_head(s0,org,context.temp_allocator)
         existing=he0==.None
     }
@@ -2213,7 +2213,6 @@ agent_handle_org_register :: proc(a:^Agent,c:^Conn,body:[]u8) {
     }
     if accept_err==.None {_,_,accept_err=org_accept(s,org,head_addr)}
     if accept_err!=.None {
-        if created_store {tenants_remove(a.team.tenants,org)}
         sync.mutex_unlock(&a.lock)
         conn_send(c,.Bye,transmute([]u8)string("the org record chain does not hold"))
         return
@@ -2237,7 +2236,7 @@ agent_handle_invite_grant :: proc(a:^Agent,c:^Conn,body:[]u8) {
         conn_send(c,.Bye,transmute([]u8)string("this agent does not hold offline invites"))
         return
     }
-    grant,ge:=invite_grant_decode(body)
+    grant,ge:=invite_grant_decode(body,false) // grant_put checks its signature
     if ge!=.None || grant.signer!=c.peer {
         conn_send(c,.Bye,transmute([]u8)string("invalid invite grant"))
         return

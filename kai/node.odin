@@ -27,7 +27,7 @@ ddc_quota :: proc(s:^store.Store,org:Org_Id,quota:i64) -> (dropped:int,error:Err
             d,de:=ddc_record_decode(bytes)
             if de!=.None {continue}
             item.time=max(item.time,d.time)
-            item.bytes+=ddc_output_bytes(s,d.output_root)
+            item.bytes+=object_bytes(s,d.output)
         }
         total+=item.bytes
         append(&held,item)
@@ -41,15 +41,6 @@ ddc_quota :: proc(s:^store.Store,org:Org_Id,quota:i64) -> (dropped:int,error:Err
         dropped+=1
     }
     return dropped,store_error(store.commit(s))
-}
-
-// The bytes of the objects of the output at output_root that are here.
-@(private)
-ddc_output_bytes :: proc(s:^store.Store,output_root:store.Hash) -> (bytes:i64) {
-    bytes=object_bytes(s,output_root)
-    objects,_:=ddc_output_get(s,output_root,context.temp_allocator)
-    for o in objects {bytes+=object_bytes(s,o)}
-    return
 }
 
 @(private)

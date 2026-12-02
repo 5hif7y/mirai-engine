@@ -148,9 +148,10 @@ org_encode :: proc(o:^Org,identity:^Identity,allocator:=context.allocator) -> (b
     return w.data[:],.None
 }
 
-// The record of bytes, checked for its form and its signature (not for its
-// signer's right: org_signs); its names point into bytes.
-org_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (o:Org,error:Error) {
+// The record of bytes, checked for its form, and for its signature when it
+// comes from a peer (not for its signer's right: org_signs); its names point
+// into bytes. What the store holds was checked when it came.
+org_decode :: proc(bytes:[]u8,from_peer:bool,allocator:=context.allocator) -> (o:Org,error:Error) {
     r:=Reader{data=bytes}
     head:=read_value(&r,Org_Head)
     if r.short || head.magic!=KAI_MAGIC || head.version==0 || head.members>MEMBERS_MAX || head.repos>ORG_REPOS_MAX {return {},.Corrupt}
@@ -182,7 +183,7 @@ org_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (o:Org,error:Erro
         ok&&=public<=1 && x.id!={} && repo_name_valid(x.name) && (i==0 || repo_less(o.repos[i-1].id,x.id))
     }
     o.signature=read_value(&r,Signature)
-    if !ok || r.short || r.at!=len(bytes) || !signature_valid(o.signer,bytes[:len(bytes)-size_of(Signature)],o.signature) {
+    if !ok || r.short || r.at!=len(bytes) || from_peer && !signature_valid(o.signer,bytes[:len(bytes)-size_of(Signature)],o.signature) {
         org_destroy(&o,allocator)
         return {},.Corrupt
     }
@@ -196,9 +197,9 @@ org_destroy :: proc(o:^Org,allocator:=context.allocator) {
 }
 
 // The org record at address, its names in the store's bytes of allocator.
-org_get :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator) -> (o:Org,error:Error) {
+org_get :: proc(s:^store.Store,address:store.Hash,from_peer:bool,allocator:=context.allocator) -> (o:Org,error:Error) {
     bytes:=object_get(s,address,.Org,allocator) or_return
-    o,error=org_decode(bytes,allocator)
+    o,error=org_decode(bytes,from_peer,allocator)
     if error!=.None {delete(bytes,allocator)}
     return
 }
@@ -269,7 +270,7 @@ org_head :: proc(s:^store.Store,id:Org_Id,allocator:=context.allocator) -> (o:Or
     name:[32]u8
     a,e:=store.ref_get(s,ORG_NAMESPACE,org_ref_name(id,&name))
     if e!=.None {return {},{},store_error(e)}
-    o,error=org_get(s,a,allocator)
+    o,error=org_get(s,a,false,allocator)
     return o,a,error
 }
 
@@ -303,7 +304,7 @@ org_write :: proc(s:^store.Store,o:^Org,identity:^Identity,time:i64) -> (address
     slice.sort_by(o.members,proc(a,b:Member) -> bool {return key_less(a.key,b.key)})
     slice.sort_by(o.repos,proc(a,b:Org_Repo) -> bool {return repo_less(a.id,b.id)})
     bytes:=org_encode(o,identity,context.temp_allocator) or_return
-    next:=org_decode(bytes,context.temp_allocator) or_return
+    next:=org_decode(bytes,false,context.temp_allocator) or_return
     held,held_address,he:=org_head(s,o.id,context.temp_allocator)
     switch {
     case he==.Missing:
@@ -335,7 +336,7 @@ org_accept :: proc(s:^store.Store,id:Org_Id,address:store.Hash) -> (changed:bool
     // The versions held, back to the first.
     ours:=make(map[store.Hash]u64,context.temp_allocator)
     for x:=held_address;he==.None && x!={}; {
-        o,e:=org_get(s,x,context.temp_allocator)
+        o,e:=org_get(s,x,false,context.temp_allocator)
         if e!=.None {break}
         ours[x]=o.version
         x=o.prev
@@ -347,12 +348,12 @@ org_accept :: proc(s:^store.Store,id:Org_Id,address:store.Hash) -> (changed:bool
     a:=address
     for {
         if _,known:=ours[a];known {
-            o,_:=org_get(s,a,context.temp_allocator)
+            o,_:=org_get(s,a,false,context.temp_allocator)
             base,base_address=o,a
             break
         }
         if !object_whole(s,a,scratch) {return false,a,.Missing}
-        o:=org_get(s,a,context.temp_allocator) or_return
+        o:=org_get(s,a,true,context.temp_allocator) or_return
         if o.id!=id || len(chain)>=ORG_CHAIN_MAX {return false,{},.Corrupt}
         append(&chain,o)
         if o.prev=={} {break}
@@ -443,7 +444,8 @@ repo_refs_encode :: proc(r:^Repo_Refs,identity:^Identity,allocator:=context.allo
 
 // The record of bytes, checked for its form and signature; its names point
 // into bytes.
-repo_refs_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (r:Repo_Refs,error:Error) {
+// Checks the signature only of what comes from a peer, as org_decode.
+repo_refs_decode :: proc(bytes:[]u8,from_peer:bool,allocator:=context.allocator) -> (r:Repo_Refs,error:Error) {
     reader:=Reader{data=bytes}
     head:=read_value(&reader,Repo_Refs_Head)
     if reader.short || head.magic!=KAI_MAGIC || head.count>REPO_BOOKMARKS_MAX || head.org=={} || head.repo=={} || head.seq==0 {return {},.Corrupt}
@@ -458,16 +460,16 @@ repo_refs_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (r:Repo_Ref
         ok&&=b.target!={} && bookmark_name_valid(b.name) && (i==0 || r.bookmarks[i-1].name<b.name)
     }
     r.signature=read_value(&reader,Signature)
-    if !ok || reader.short || reader.at!=len(bytes) || !signature_valid(r.signer,bytes[:len(bytes)-size_of(Signature)],r.signature) {
+    if !ok || reader.short || reader.at!=len(bytes) || from_peer && !signature_valid(r.signer,bytes[:len(bytes)-size_of(Signature)],r.signature) {
         delete(bookmarks,allocator)
         return {},.Corrupt
     }
     return r,.None
 }
 
-repo_refs_get :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator) -> (r:Repo_Refs,error:Error) {
+repo_refs_get :: proc(s:^store.Store,address:store.Hash,from_peer:bool,allocator:=context.allocator) -> (r:Repo_Refs,error:Error) {
     bytes:=object_get(s,address,.Repo_Refs,allocator) or_return
-    r,error=repo_refs_decode(bytes,allocator)
+    r,error=repo_refs_decode(bytes,from_peer,allocator)
     if error!=.None {delete(bytes,allocator)}
     return
 }
@@ -490,7 +492,7 @@ repo_refs_head :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,allocator:=context
     name:[32]u8
     a,e:=store.ref_get(s,repo_namespace(org,&ns),repo_ref_name(repo,&name))
     if e!=.None {return {},{},store_error(e)}
-    r,error=repo_refs_get(s,a,allocator)
+    r,error=repo_refs_get(s,a,false,allocator)
     return r,a,error
 }
 
@@ -528,7 +530,7 @@ refs_sign :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,bookma
 // Takes the record a peer named at address, already in the store: signed by
 // a writer of org now, of a repository of org, and newer than the one held.
 repo_refs_accept :: proc(s:^store.Store,org:^Org,address:store.Hash) -> (changed:bool,error:Error) {
-    r:=repo_refs_get(s,address,context.temp_allocator) or_return
+    r:=repo_refs_get(s,address,true,context.temp_allocator) or_return
     if r.org!=org.id || org_repo(org,r.repo)<0 {return false,.Invalid_Argument}
     if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return false,.Unauthorized}
     held,held_address,e:=repo_refs_head(s,org.id,r.repo,context.temp_allocator)
@@ -578,7 +580,7 @@ commit_head :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,key:Key,allocator:=co
     name:[96]u8
     a,e:=store.ref_get(s,commit_namespace(org,&ns),commit_ref_name(repo,key,&name))
     if e!=.None {return {},{},store_error(e)}
-    r,error=repo_refs_get(s,a,allocator)
+    r,error=repo_refs_get(s,a,false,allocator)
     return r,a,error
 }
 
@@ -600,7 +602,7 @@ commit_share :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,tar
 // store: one bookmark, of a repository of org, signed by a writer of org now
 // whose key id names, and newer than the one held of that device.
 commit_accept :: proc(s:^store.Store,org:^Org,id,address:store.Hash) -> (changed:bool,error:Error) {
-    r:=repo_refs_get(s,address,context.temp_allocator) or_return
+    r:=repo_refs_get(s,address,true,context.temp_allocator) or_return
     if r.org!=org.id || org_repo(org,r.repo)<0 || len(r.bookmarks)!=1 || r.bookmarks[0].name!=COMMIT_BOOKMARK || commit_tell_id(r.repo,r.signer)!=id {return false,.Invalid_Argument}
     if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return false,.Unauthorized}
     held,held_address,e:=commit_head(s,org.id,r.repo,r.signer,context.temp_allocator)
@@ -630,7 +632,7 @@ commits_list :: proc(s:^store.Store,org:Org_Id,repo:Repo_Id,out:^[dynamic]Commit
     hex_text(id[:],prefix[:])
     for ref in refs {
         if len(ref.name)!=96 || ref.name[:32]!=string(prefix[:]) {continue}
-        r,re:=repo_refs_get(s,ref.hash,context.temp_allocator)
+        r,re:=repo_refs_get(s,ref.hash,false,context.temp_allocator)
         if re!=.None || len(r.bookmarks)!=1 {continue}
         if _,ae:=append(out,Commit_Head{r.signer,r.bookmarks[0].target,r.time,ref.hash});ae!=nil {return .Out_Of_Memory}
     }
@@ -744,7 +746,8 @@ invite_grant_encode :: proc(g:^Invite_Grant,identity:^Identity,allocator:=contex
     return w.data[:],.None
 }
 
-invite_grant_decode :: proc(bytes:[]u8) -> (g:Invite_Grant,error:Error) {
+// Checks the signature only of what comes from a peer, as org_decode.
+invite_grant_decode :: proc(bytes:[]u8,from_peer:bool) -> (g:Invite_Grant,error:Error) {
     r:=Reader{data=bytes}
     head:=read_value(&r,Invite_Grant_Head)
     if r.short || head.magic!=KAI_MAGIC || head.org=={} || head.secret_hash=={} || head.role>max(Role) || !zero(head.reserved[:]) {return {},.Corrupt}
@@ -752,7 +755,7 @@ invite_grant_decode :: proc(bytes:[]u8) -> (g:Invite_Grant,error:Error) {
     g.name=tail_string(&r)
     g.signature=read_value(&r,Signature)
     if r.short || r.at!=len(bytes) || (g.name!="" && !name_valid(g.name)) {return {},.Corrupt}
-    if !signature_valid(g.signer,bytes[:len(bytes)-size_of(Signature)],g.signature) {return {},.Corrupt}
+    if from_peer && !signature_valid(g.signer,bytes[:len(bytes)-size_of(Signature)],g.signature) {return {},.Corrupt}
     return g,.None
 }
 
@@ -770,7 +773,8 @@ invite_claim_encode :: proc(c:^Invite_Claim,identity:^Identity,allocator:=contex
     return w.data[:],.None
 }
 
-invite_claim_decode :: proc(bytes:[]u8) -> (c:Invite_Claim,error:Error) {
+// Checks the signature only of what comes from a peer, as org_decode.
+invite_claim_decode :: proc(bytes:[]u8,from_peer:bool) -> (c:Invite_Claim,error:Error) {
     r:=Reader{data=bytes}
     head:=read_value(&r,Invite_Claim_Head)
     if r.short || head.magic!=KAI_MAGIC || head.org=={} || head.secret=={} {return {},.Corrupt}
@@ -780,14 +784,14 @@ invite_claim_decode :: proc(bytes:[]u8) -> (c:Invite_Claim,error:Error) {
     c.public=tail_string(&r)
     c.signature=read_value(&r,Signature)
     if r.short || r.at!=len(bytes) || !name_valid(c.name) || !name_valid(c.device) {return {},.Corrupt}
-    if !signature_valid(c.key,bytes[:len(bytes)-size_of(Signature)],c.signature) {return {},.Corrupt}
+    if from_peer && !signature_valid(c.key,bytes[:len(bytes)-size_of(Signature)],c.signature) {return {},.Corrupt}
     return c,.None
 }
 
 admission_encode :: proc(grant_bytes,claim_bytes:[]u8,allocator:=context.allocator) -> (bytes:[]u8,error:Error) {
     if len(grant_bytes)>int(max(u16)) || len(claim_bytes)>int(max(u16)) {return nil,.Too_Large}
-    g:=invite_grant_decode(grant_bytes) or_return
-    c:=invite_claim_decode(claim_bytes) or_return
+    g:=invite_grant_decode(grant_bytes,true) or_return
+    c:=invite_claim_decode(claim_bytes,true) or_return
     if g.org!=c.org || secret_digest(c.secret)!=g.secret_hash {return nil,.Unauthorized}
     w:=writer_make(allocator)
     write_value(&w,Admission_Head{magic=KAI_MAGIC,grant_len=u16(len(grant_bytes)),claim_len=u16(len(claim_bytes))})
@@ -797,22 +801,23 @@ admission_encode :: proc(grant_bytes,claim_bytes:[]u8,allocator:=context.allocat
     return w.data[:],.None
 }
 
-admission_decode :: proc(bytes:[]u8) -> (ad:Admission,error:Error) {
+// Checks the signatures only of what comes from a peer, as org_decode.
+admission_decode :: proc(bytes:[]u8,from_peer:bool) -> (ad:Admission,error:Error) {
     r:=Reader{data=bytes}
     head:=read_value(&r,Admission_Head)
     if r.short || head.magic!=KAI_MAGIC {return {},.Corrupt}
     gb:=read_bytes(&r,int(head.grant_len))
     cb:=read_bytes(&r,int(head.claim_len))
     if r.short || r.at!=len(bytes) {return {},.Corrupt}
-    ad.grant=invite_grant_decode(gb) or_return
-    ad.claim=invite_claim_decode(cb) or_return
+    ad.grant=invite_grant_decode(gb,from_peer) or_return
+    ad.claim=invite_claim_decode(cb,from_peer) or_return
     if ad.grant.org!=ad.claim.org || secret_digest(ad.claim.secret)!=ad.grant.secret_hash {return {},.Corrupt}
     return ad,.None
 }
 
-admission_get :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator) -> (ad:Admission,error:Error) {
+admission_get :: proc(s:^store.Store,address:store.Hash,from_peer:bool,allocator:=context.allocator) -> (ad:Admission,error:Error) {
     bytes:=object_get(s,address,.Admission,allocator) or_return
-    ad,error=admission_decode(bytes)
+    ad,error=admission_decode(bytes,from_peer)
     if error!=.None {delete(bytes,allocator)}
     return
 }
@@ -829,7 +834,7 @@ admission_valid :: proc(o:^Org,ad:^Admission) -> bool {
 // Accepts a verified Admission object at address for org under ADMIT_PREFIX.
 // Refuses a second distinct claim for an already-accepted 1-use grant.
 admission_accept :: proc(s:^store.Store,o:^Org,address:store.Hash) -> (changed:bool,error:Error) {
-    ad:=admission_get(s,address,context.temp_allocator) or_return
+    ad:=admission_get(s,address,true,context.temp_allocator) or_return
     if !admission_valid(o,&ad) {return false,.Unauthorized}
     if org_member(o,ad.claim.key)>=0 {return false,.None}
     ns:[len(ADMIT_PREFIX)+32]u8
@@ -838,7 +843,7 @@ admission_accept :: proc(s:^store.Store,o:^Org,address:store.Hash) -> (changed:b
     ref_name:=admit_ref_name(ad.grant.secret_hash,&name)
     if held,he:=store.ref_get(s,namespace,ref_name);he==.None {
         if held==address {return false,.None}
-        if prev,pe:=admission_get(s,held,context.temp_allocator);pe==.None && admission_valid(o,&prev) {return false,.Unauthorized}
+        if prev,pe:=admission_get(s,held,false,context.temp_allocator);pe==.None && admission_valid(o,&prev) {return false,.Unauthorized}
     } else if he!=.Missing {
         return false,store_error(he)
     }
@@ -857,7 +862,7 @@ org_effective :: proc(s:^store.Store,o:^Org,allocator:=context.allocator) -> (ef
     if re!=.None || len(refs)==0 {return eff,.None}
     extra:=make([dynamic]Member,context.temp_allocator)
     for ref in refs {
-        ad,ae:=admission_get(s,ref.hash,allocator)
+        ad,ae:=admission_get(s,ref.hash,false,allocator)
         if ae!=.None || !admission_valid(o,&ad) {continue}
         if org_member(o,ad.claim.key)>=0 {continue}
         dup:=false
@@ -883,7 +888,7 @@ org_effective :: proc(s:^store.Store,o:^Org,allocator:=context.allocator) -> (ef
 
 // Stores a pending admin-signed 1-use grant on a server, bounded by GRANTS_MAX.
 grant_put :: proc(s:^store.Store,o:^Org,grant_bytes:[]u8,now:i64) -> Error {
-    g:=invite_grant_decode(grant_bytes) or_return
+    g:=invite_grant_decode(grant_bytes,true) or_return
     if g.org!=o.id {return .Invalid_Argument}
     if role,ok:=org_role(o,g.signer);!ok || role!=.Admin {return .Unauthorized}
     if g.expires<=now {return .Expired}
@@ -898,7 +903,7 @@ grant_put :: proc(s:^store.Store,o:^Org,grant_bytes:[]u8,now:i64) -> Error {
                 store.ref_remove(s,namespace,ref.name)
                 continue
             }
-            old,de:=invite_grant_decode(b)
+            old,de:=invite_grant_decode(b,false)
             if de!=.None || old.expires<=now {
                 store.ref_remove(s,namespace,ref.name)
                 continue
@@ -925,7 +930,7 @@ grant_take :: proc(s:^store.Store,o:^Org,secret:[32]u8,now:i64,allocator:=contex
     if ge!=.None {return nil,.Expired}
     bytes,oe:=object_get(s,addr,.Invite_Grant,allocator)
     if oe!=.None {return nil,.Expired}
-    g,de:=invite_grant_decode(bytes)
+    g,de:=invite_grant_decode(bytes,false)
     valid:=de==.None && g.org==o.id && g.secret_hash==sh && g.expires>=now
     if valid {
         role,ok:=org_role(o,g.signer)
@@ -944,7 +949,7 @@ admissions_prune :: proc(s:^store.Store,o:^Org) {
     refs,e:=store.ref_list(s,namespace,context.temp_allocator)
     if e!=.None {return}
     for ref in refs {
-        ad,ae:=admission_get(s,ref.hash,context.temp_allocator)
+        ad,ae:=admission_get(s,ref.hash,false,context.temp_allocator)
         if ae!=.None || !admission_valid(o,&ad) || org_member(o,ad.claim.key)>=0 {
             store.ref_remove(s,namespace,ref.name)
         }

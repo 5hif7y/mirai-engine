@@ -7,10 +7,10 @@ import "core:time"
 // What moves between this machine and its peers, as the agent sees it: each
 // transfer is one direction, one peer and one thing (a repository, derived
 // data or the org's records), kept in a fixed table of the agent, so counting
-// allocates nothing. What a peer asks this end names no repository: the
-// heads it was told (Transfer_Root) say what a want is for when it names one
-// of them, and the peer's later wants follow it until it goes quiet. A
-// transfer nothing moved in for TRANSFER_KEEP leaves the table.
+// allocates nothing. Each want a peer sends says what its chunks are for (its
+// Transfer_Kind, and the repository of a Project one), so this end counts its
+// upload in the root the asker counts its download in. A transfer nothing
+// moved in for TRANSFER_KEEP leaves the table.
 
 TRANSFERS_MAX :: 32
 TRANSFER_BUCKETS :: 8                    // the window the speed is measured over...

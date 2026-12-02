@@ -53,8 +53,8 @@ until :: proc(seconds:f64,data:rawptr,done:proc(data:rawptr) -> bool) -> bool {
 // A cook takes what a writer of its org built: Alice's cache keeps a texture
 // and publishes it, Bob's miss asks the connected machines and takes it
 // whole, and a server of the org keeps it, also what Alice built before the
-// server joined, so Bob takes the next one from it while Alice is off. What Alice kept before she shared is published once
-// when her cook finds it; what nobody built is a miss.
+// server joined, so Bob takes the next one from it while Alice is off; what
+// nobody built is a miss.
 @(test)
 a_cook_takes_derived_data_a_peer_built :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-peers-ddc")
@@ -100,15 +100,6 @@ a_cook_takes_derived_data_a_peer_built :: proc(t:^testing.T) {
     asset.asset_close(&file)
     testing.expect(t,!cache.has(taken,"textures",KEY+1,VERSION),"what nobody built is a miss")
 
-    // What Alice kept before she shared is published when her cook finds it, once.
-    early,_:=store.put(&alice.s,transmute([]u8)string("kept before the org"))
-    store.ref_set(&alice.s,"textures-early","one",early)
-    source:=ka.mesh_source(&alice.mesh)
-    before:=alice.mesh.published
-    source.here(source.user,"textures-early","one",early,nil)
-    source.here(source.user,"textures-early","one",early,nil)
-    testing.expect_value(t,alice.mesh.published,before+1)
-
     // A second result reaches the server, which keeps it; Alice goes, and Bob takes it from the server.
     testing.expect(t,cache.put(built,"textures",KEY+2,VERSION,texture(t,&types,KEY+2)),"alice publishes another")
     Kept :: struct {team:^vcs.Team,org:vcs.Org_Id}
@@ -118,13 +109,11 @@ a_cook_takes_derived_data_a_peer_built :: proc(t:^testing.T) {
         s,_:=vcs.team_store(x.team,x.org)
         ns:[len(vcs.DDC_PREFIX)+32]u8
         refs,e:=store.ref_list(s,vcs.ddc_namespace(x.org,&ns),context.temp_allocator)
-        if e!=.None || len(refs)<4 {return false}
+        if e!=.None || len(refs)<3 {return false}
         records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
-        lacking:=make([dynamic]store.Hash,context.temp_allocator)
         for ref in refs {
             key,_:=store.parse_hex(ref.name)
-            if vcs.ddc_lookup(s,x.org,key,&records)!=.None || len(records)==0 {return false}
-            if _,le:=vcs.ddc_output_lacking(s,records[0].output_root,&lacking);le!=.None || len(lacking)>0 {return false}
+            if vcs.ddc_lookup(s,x.org,key,&records)!=.None || len(records)==0 || !asset.object_whole(s,records[0].output) {return false}
         }
         return true
     })

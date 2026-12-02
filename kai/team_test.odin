@@ -240,7 +240,13 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
     o:=Org{id=random_id(Org_Id),version=1,name="studio",members=members}
     first,we:=org_write(&s,&o,&ana,1)
     testing.expect_value(t,we,Error.None)
-    expect_refused(t,object_get(&s,first,.Org,context.temp_allocator) or_else nil,proc(b:[]u8) -> Error {_,e:=org_decode(b,context.temp_allocator);return e},"an org record")
+    expect_refused(t,object_get(&s,first,.Org,context.temp_allocator) or_else nil,proc(b:[]u8) -> Error {_,e:=org_decode(b,true,context.temp_allocator);return e},"an org record")
+    // A signature is checked when a record comes from a peer, never on a local read.
+    tampered:=slice.clone(object_get(&s,first,.Org,context.temp_allocator) or_else nil,context.temp_allocator)
+    tampered[len(tampered)-1]~=1
+    _,from_peer:=org_decode(tampered,true,context.temp_allocator)
+    _,local:=org_decode(tampered,false,context.temp_allocator)
+    testing.expect(t,from_peer==.Corrupt && local==.None,"a tampered signature is refused from a peer and not checked again here")
     held,_,_:=org_head(&s,o.id,context.temp_allocator)
     Case :: struct {name:string,by:^Identity,members:[]Member,repos:[]Org_Repo,ok:bool}
     repos:=[]Org_Repo{{id={0=1},name="game"}}
@@ -271,7 +277,7 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
         next.version,next.prev,next.signer,next.name,next.repos=with_repo.version+1,first,cal.key,c.org_name,c.repos
         bytes,ee:=org_encode(&next,&cal,context.temp_allocator)
         testing.expect_value(t,ee,Error.None)
-        decoded,_:=org_decode(bytes,context.temp_allocator)
+        decoded,_:=org_decode(bytes,true,context.temp_allocator)
         testing.expectf(t,org_signs(&with_repo,&decoded)==c.ok,"%s: %v",c.name,!c.ok)
     }
     for c in cases {
@@ -279,7 +285,7 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
         next.version,next.prev,next.signer,next.members,next.repos=held.version+1,first,c.by.key,c.members,c.repos
         bytes,ee:=org_encode(&next,c.by,context.temp_allocator)
         testing.expect_value(t,ee,Error.None)
-        decoded,de:=org_decode(bytes,context.temp_allocator)
+        decoded,de:=org_decode(bytes,true,context.temp_allocator)
         testing.expect_value(t,de,Error.None)
         testing.expectf(t,org_signs(&held,&decoded)==c.ok,"%s: %v",c.name,!c.ok)
     }
@@ -331,7 +337,7 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
     testing.expect(t,still==lower,"the head held stays")
     // An admin removed in a version cannot branch from before it and win by versions.
     _,removed_head,_:=org_head(&s,o.id,context.temp_allocator)
-    current,_:=org_get(&s,removed_head,context.temp_allocator)
+    current,_:=org_get(&s,removed_head,false,context.temp_allocator)
     without_ben:=current
     kept:=make([dynamic]Member,context.temp_allocator)
     for m in current.members {if m.key!=ben.key {append(&kept,m)}}
@@ -352,7 +358,7 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
 
     // Shared bookmarks: a writer's next seq is taken, a reader's or an older one is not.
     _,head_now,_:=org_head(&s,o.id,context.temp_allocator)
-    now,_:=org_get(&s,head_now,context.temp_allocator)
+    now,_:=org_get(&s,head_now,false,context.temp_allocator)
     if org_repo(&now,{0=1})<0 {
         next:=now
         next.version,next.prev,next.repos=now.version+1,head_now,repos
@@ -369,7 +375,7 @@ org_records_hold_only_when_signed_by_who_may :: proc(t:^testing.T) {
     refs,refs_address,_:=repo_refs_head(&s,now.id,{0=1},context.temp_allocator)
     testing.expect(t,refs_address==two && refs.bookmarks[0].target==Revision{0=7},"the newest record holds")
     rb,_:=object_get(&s,two,.Repo_Refs,context.temp_allocator)
-    expect_refused(t,rb,proc(b:[]u8) -> Error {_,e:=repo_refs_decode(b,context.temp_allocator);return e},"shared bookmarks")
+    expect_refused(t,rb,proc(b:[]u8) -> Error {_,e:=repo_refs_decode(b,true,context.temp_allocator);return e},"shared bookmarks")
 
     // Commits: each writer's own record, taken only as told by that device and
     // never moving the shared bookmarks.
@@ -913,6 +919,17 @@ each_want_counts_in_what_it_says_it_is_for :: proc(t:^testing.T) {
         }
         testing.expectf(t,answered,"want %d is answered",k)
     }
+    // The agent counts a want after its chunks go: one it lacks, answered only once the last
+    // is counted, orders the read below after it.
+    lacked:=false
+    if want_send(c,org,u8(Transfer_Kind.Sync),{},random_id(store.Hash)) {
+        for !lacked {
+            kind,_,ok:=conn_receive(c,buffer)
+            if !ok {break}
+            lacked=kind==.Lack
+        }
+    }
+    testing.expect(t,lacked,"a want of what the agent lacks is answered")
     conn_free(c)
     list:=make([dynamic]Transfer,context.temp_allocator)
     agent_transfers(&mac.agent,&list,context.temp_allocator)
@@ -954,14 +971,91 @@ each_want_counts_in_what_it_says_it_is_for :: proc(t:^testing.T) {
         testing.expectf(t,ends_unanswered(c,buffer),"%s ends the connection unanswered",bad.why)
         conn_free(c)
     }
-    // A want cut short after its kind ends it too.
-    c,ce=conn_dial(address,pc.team.identity,mac.team.identity.key)
-    if !testing.expect_value(t,ce,Error.None) {return}
-    defer conn_free(c)
-    hello_send(c,"Ben")
-    o:=org
-    conn_send(c,.Want,o[:],{u8(Transfer_Kind.Ddc)},{0,0,0})
-    testing.expect(t,ends_unanswered(c,buffer),"a short want ends the connection")
+    // A want cut short, before or after its kind, or with bytes past its addresses ends it too.
+    o,none:=org,Repo_Id{}
+    kind,one:=[1]u8{u8(Transfer_Kind.Ddc)},[2]u8{1,0}
+    past:[size_of(store.Hash)+1]u8
+    copy(past[:],addresses[0][:])
+    Raw :: struct {parts:[][]u8,why:string}
+    for raw in ([]Raw{
+        {[][]u8{o[:8]},"a want shorter than its org"},
+        {[][]u8{o[:],kind[:],none[:3]},"a want cut after its kind"},
+        {[][]u8{o[:],kind[:],none[:],one[:]},"a want cut before its address"},
+        {[][]u8{o[:],kind[:],none[:],one[:],past[:]},"a want with a byte past its address"},
+    }) {
+        c,ce:=conn_dial(address,pc.team.identity,mac.team.identity.key)
+        if !testing.expect_value(t,ce,Error.None) {return}
+        hello_send(c,"Ben")
+        conn_send(c,.Want,..raw.parts)
+        testing.expectf(t,ends_unanswered(c,buffer),"%s ends the connection",raw.why)
+        conn_free(c)
+    }
+}
+
+// A server takes an org's registration only once its whole chain holds in memory, each record
+// naming the one before: a chain signed right but linked wrong leaves no tenant, opened or on
+// disk, and the same chain linked right registers.
+@(test)
+a_broken_org_chain_makes_no_tenant :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-org-register")
+    if folder=="" {return}
+    tn:Tenants
+    if !testing.expect_value(t,tenants_init(&tn,strings.concatenate({folder,"/tenants"},context.temp_allocator)),Error.None) {return}
+    defer tenants_destroy(&tn)
+    mac,srv:Machine
+    if !machine_open(t,&mac,folder,"Ana") || !machine_open(t,&srv,folder,"cloud") {return}
+    defer machine_close(&mac)
+    defer machine_close(&srv)
+    srv.team.tenants=&tn
+    srv.running=testing.expect_value(t,agent_start(&srv.agent,&srv.team,{port=0,host="127.0.0.1",node=true,max_orgs=2}),Error.None)
+    if !srv.running {return}
+    org,_:=vcs_org(t,&mac)
+    first,first_address,he:=org_head(&mac.s,org,context.temp_allocator)
+    if !testing.expect_value(t,he,Error.None) {return}
+    first_bytes,ge:=object_get(&mac.s,first_address,.Org,context.temp_allocator)
+    if !testing.expect_value(t,ge,Error.None) {return}
+    address:=fmt.tprintf("127.0.0.1:%d",agent_port(&srv.agent))
+    register :: proc(t:^testing.T,address:string,mac,srv:^Machine,org:Org_Id,first:Org,first_bytes:[]u8,prev:store.Hash) -> (Msg,string) {
+        next:=first
+        members:=make([dynamic]Member,context.temp_allocator)
+        append(&members,..first.members)
+        append(&members,Member{key=srv.team.identity.key,role=.Node,name="cloud",device="cloud-laptop",address="127.0.0.1:1"})
+        slice.sort_by(members[:],proc(a,b:Member) -> bool {return key_less(a.key,b.key)})
+        next.version,next.prev,next.members,next.time=2,prev,members[:],first.time+1
+        bytes,e:=org_encode(&next,&mac.team.identity,context.temp_allocator)
+        if !testing.expect_value(t,e,Error.None) {return .None,""}
+        body:=make([dynamic]u8,context.temp_allocator)
+        o:=org
+        append(&body,..o[:])
+        append(&body,2,0)
+        for b in ([][]u8{first_bytes,bytes}) {
+            n:=transmute([4]u8)u32le(len(b))
+            append(&body,..n[:])
+            append(&body,..b)
+        }
+        c,ce:=conn_dial(address,mac.team.identity,srv.team.identity.key)
+        if !testing.expect_value(t,ce,Error.None) {return .None,""}
+        defer conn_free(c)
+        if !conn_send(c,.Org_Register,body[:]) {return .None,""}
+        buffer:=make([]u8,FRAME_MAX+NOISE_TAG,context.temp_allocator)
+        kind,reply,_:=conn_receive(c,buffer)
+        return kind,strings.clone(string(reply),context.temp_allocator)
+    }
+    name:[32]u8
+    tenant:=fmt.tprintf("%s/tenants/orgs/%s",folder,org_ref_name(org,&name))
+    // Refused as it reads, before a store: not once a store took the chain.
+    kind,why:=register(t,address,&mac,&srv,org,first,first_bytes,random_id(store.Hash))
+    testing.expect_value(t,kind,Msg.Bye)
+    testing.expect_value(t,why,"org record signatures do not hold")
+    sync.mutex_lock(&tn.lock)
+    opened:=len(tn.stores)
+    sync.mutex_unlock(&tn.lock)
+    testing.expect_value(t,opened,0)
+    testing.expect(t,!os.exists(tenant),"a broken chain leaves no tenant folder")
+    kind,why=register(t,address,&mac,&srv,org,first,first_bytes,first_address)
+    testing.expectf(t,kind==.Welcome,"the chain linked right registers: %v %s",kind,why)
+    held,_,oe:=team_org(&srv.team,org)
+    testing.expect(t,oe==.None && held.version==2,"the chain linked right registers")
 }
 
 // What a joining machine names itself is checked before the invite is spent:
@@ -1048,9 +1142,9 @@ what_a_server_takes_is_whole_and_committed :: proc(t:^testing.T) {
     missing:store.Hash
     crypto.rand_bytes(missing[:])
     present,_:=store.put(&mac.s,transmute([]u8)string("a derived result"))
-    _,de:=ddc_publish(&mac.s,org,&mac.team.identity,lacking,{missing},1)
+    _,de:=ddc_publish(&mac.s,org,&mac.team.identity,lacking,missing,1)
     testing.expect_value(t,de,Error.None)
-    _,we:=ddc_publish(&mac.s,org,&mac.team.identity,whole,{present},1)
+    _,we:=ddc_publish(&mac.s,org,&mac.team.identity,whole,present,1)
     testing.expect_value(t,we,Error.None)
     store.commit(&mac.s)
     // A repository the server is told of and does not keep whole.
@@ -1287,9 +1381,9 @@ offline_invite_records_enforce_signatures :: proc(t:^testing.T) {
     ab,ae:=admission_encode(gb,cb,context.temp_allocator)
     testing.expect_value(t,ae,Error.None)
 
-    expect_refused(t,gb,proc(b:[]u8) -> Error {_,e:=invite_grant_decode(b);return e},"invite grant")
-    expect_refused(t,cb,proc(b:[]u8) -> Error {_,e:=invite_claim_decode(b);return e},"invite claim")
-    expect_refused(t,ab,proc(b:[]u8) -> Error {_,e:=admission_decode(b);return e},"offline admission")
+    expect_refused(t,gb,proc(b:[]u8) -> Error {_,e:=invite_grant_decode(b,true);return e},"invite grant")
+    expect_refused(t,cb,proc(b:[]u8) -> Error {_,e:=invite_claim_decode(b,true);return e},"invite claim")
+    expect_refused(t,ab,proc(b:[]u8) -> Error {_,e:=admission_decode(b,true);return e},"offline admission")
 }
 
 // The chunks of the object at address in s: its root and, when it is a node,

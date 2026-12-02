@@ -40,16 +40,17 @@ Identity :: struct {
     seed:[32]u8,
 }
 
+// 8 named a kind no longer made: never given again, so no object of it reads as another.
 Object_Kind :: enum u8 {
-    None,Folder,Conflict,Change,View,Operation,Stat_Index,DDC_Set,DDC_Output,Org,Repo_Refs,Note,Invite,
+    None,Folder,Conflict,Change,View,Operation,Stat_Index,DDC_Set,Org=9,Repo_Refs,Note,Invite,
     Invite_Grant,Admission,
 }
 
 // The format of each kind of object, which the meta of its root carries:
 // meta_check refuses any other, so changing a kind's format is one line here.
-VERSIONS :: [Object_Kind]u16{
+VERSIONS :: #sparse[Object_Kind]u16{
     .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
-    .DDC_Set=3,.DDC_Output=3,.Org=2,.Repo_Refs=1,.Note=1,.Invite=1,
+    .DDC_Set=4,.Org=2,.Repo_Refs=1,.Note=1,.Invite=1,
     .Invite_Grant=1,.Admission=1,
 }
 
@@ -160,6 +161,19 @@ object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> 
     return a,store_error(e)
 }
 
+// The address object_put gives bytes of kind, without storing them.
+object_address :: proc(kind:Object_Kind,bytes:[]u8) -> (address:store.Hash,error:Error) {
+    if len(bytes)>RECORD_MAX {return {},.Too_Large}
+    w:store.Object_Writer
+    discard :: proc(data:rawptr,kind:store.Chunk_Kind,address:store.Hash,bytes:[]u8) -> store.Error {return .None}
+    if e:=store.object_writer_init(&w,{procedure=discard},context.temp_allocator);e!=.None {return {},store_error(e)}
+    defer store.object_writer_destroy(&w)
+    if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
+    meta:=object_meta(kind)
+    a,_,e:=store.object_finish(&w,meta[:])
+    return a,store_error(e)
+}
+
 // The meta of the root of an object of kind.
 object_meta :: proc "contextless" (kind:Object_Kind) -> [size_of(Meta)]u8 {
     versions:=VERSIONS
@@ -204,7 +218,7 @@ object_kind :: proc(s:^store.Store,address:store.Hash) -> Object_Kind {
     if len(meta)<size_of(Meta) {return .None}
     head:=(^Meta)(raw_data(meta))^
     versions:=VERSIONS
-    if head.magic!=KAI_MAGIC || head.kind>max(Object_Kind) || head.version!=versions[head.kind] {return .None}
+    if head.magic!=KAI_MAGIC || head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None}
     return head.kind
 }
 

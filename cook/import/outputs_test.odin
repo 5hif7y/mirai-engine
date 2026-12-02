@@ -142,20 +142,17 @@ the_models_of_an_import_share_their_parts_by_name :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(source,bytes)==nil)
     package_file:=fmt.tprintf("%s/props.pkg",assets)
     testing.expect(t,os.write_entire_file(package_file,"the props")==nil)
-    Pass :: struct {crate,barrel,report:Import_Report,textures,materials,meshes:int,wood,stone:string,from:[]string}
+    Pass :: struct {crate,barrel,report:Import_Report,textures,materials,meshes:int,wood,stone:string}
     pass :: proc(t:^testing.T,s:^store.Store,root,source,bytes,package_file:string) -> (p:Pass,ok:bool) {
         o:Outputs
         error:=outputs_begin(&o,source,"level",u64(len(bytes)),base.hash64(transmute([]u8)bytes),import_version(0),{store=s,root=root,documents=fmt.tprintf("%s/assets",root),textures=.Uncompressed},allocator=context.temp_allocator)
         if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-        output_input(&o,package_file)
-        output_input(&o,package_file)
         crate:=model_of("Crate","Meshes/SM_Crate","Textures/T_Wood","Materials/M_Wood")
         barrel:=model_of("Barrel","Meshes/SM_Barrel","Textures/T_Wood","Materials/M_Wood","../Materials/./M_Stone")
         p.crate,error=output_model(&o,&crate,context.temp_allocator)
         testing.expectf(t,error.code==.None,"%s",error.message)
         p.barrel,error=output_model(&o,&barrel,context.temp_allocator)
         testing.expectf(t,error.code==.None,"%s",error.message)
-        p.from=slice.clone(o.w.options.cache_from,context.temp_allocator)
         report,end_error:=outputs_end(&o,false,context.temp_allocator)
         testing.expectf(t,end_error.code==.None,"%s",end_error.message)
         for written in report.assets {
@@ -178,7 +175,6 @@ the_models_of_an_import_share_their_parts_by_name :: proc(t:^testing.T) {
     testing.expectf(t,first.textures==1 && first.materials==2 && first.meshes==2,"what is shared is written once: %v",first)
     testing.expectf(t,strings.has_suffix(first.wood,"/assets/level/Materials/M_Wood.mat"),"%s",first.wood)
     testing.expectf(t,strings.has_suffix(first.stone,"/assets/level/Materials/M_Stone.mat"),"%s goes nowhere else",first.stone)
-    testing.expectf(t,slice.equal(first.from,[]string{path_key(source),path_key(package_file)}),"the caches are told the source and its input once: %v",first.from)
 
     // Again: the same assets.
     again,again_ok:=pass(t,s,root,source,bytes,package_file)

@@ -463,16 +463,11 @@ receive_apply :: proc(x:^Exchange,r:^Receive_Slot) -> bool {
     switch r.result {
     case .Checked,.Stored:
     case .Mismatch:
+        // A peer that left gave back what it was asked (peer_drop): the need is another's now.
         if same_peer {
             buffer:[MSG_ADDRESS_BYTES]u8
             if !control_append(p,buffer[:encode_address(buffer[:],MSG_BAD,r.address)]) {p.refused+=1}
             lie(x,wi,r.peer)
-        } else {
-            n:=&x.needs[k]
-            if n.peer>=0 {
-                n.peer=-1
-                w.free+=1
-            }
         }
         return false
     case .Corrupt:
@@ -490,7 +485,7 @@ receive_apply :: proc(x:^Exchange,r:^Receive_Slot) -> bool {
     case .Data: w.here+=i64(size)
     case .Root:
         w.total=i64(r.parsed_total)
-        if !w.walk_job && !w.measure {
+        if !w.walk_job {
             if r.walk!=nil {
                 w.walking,w.walked,w.blocked,w.depth=true,false,false,0
                 walk_graft(x,wi,r.walk)

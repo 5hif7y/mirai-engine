@@ -603,7 +603,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     _,pe:=repo_refs_publish(&f.s,&org,{0=8},&identity,{{"main",published}},3)
     testing.expect_value(t,pe,Error.None)
     built:=sealed(t,&f.s,"a cook's output")
-    _,e:=ddc_publish(&f.s,org.id,&identity,{0=9},{built},1)
+    _,e:=ddc_publish(&f.s,org.id,&identity,{0=9},built,1)
     testing.expect_value(t,e,Error.None)
     loose:=sealed(t,&f.s,"what nothing names")
     before:=r.op
@@ -629,7 +629,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     testing.expect(t,!object_present(&f.s,loose),"an object nothing reaches is reclaimed")
     records:=make([dynamic]DDC_Record,context.temp_allocator)
     testing.expect_value(t,ddc_lookup(&f.s,org.id,{0=9},&records),Error.None)
-    testing.expect(t,len(records)==1 && object_present(&f.s,records[0].output_root) && object_present(&f.s,built),"derived data kept stays whole")
+    testing.expect(t,len(records)==1 && records[0].output==built && object_present(&f.s,built),"derived data kept stays whole")
     testing.expect(t,object_present(&f.s,first_org),"every version of an org stays: a peer walks them back")
     testing.expect(t,object_present(&f.s,attached) && object_present(&f.s,attached_kept),"what a kept change attaches survives the sweep")
     for revision in ([]Revision{kept,published,repo_working(&r)}) {

@@ -352,7 +352,6 @@ level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,all
     model_path:=fmt.tprintf("%s/%s",filepath.dir(source),string(bytes[len("LEVEL "):]))
     o:importer.Outputs
     if error=importer.outputs_begin(&o,source,filepath.stem(source),u64(len(bytes)),base.hash64(bytes),importer.import_version((^Level_Importer)(state).version),options,allocator);error.code!=.None {return}
-    importer.output_input(&o,model_path)
     model:importer.Imported_Model
     model,error=importer.import_model(model_path,FORMATS[:],options)
     defer importer.model_destroy(&model)

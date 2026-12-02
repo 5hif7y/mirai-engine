@@ -5,7 +5,7 @@ description: Mirai machine-wide content-addressed store (the `store` package) - 
   batches, index generations, the root's lock between batches and the sweep that compacts packs,
   the scrub, leases, open pack files and the default root - and the `exchange` package that moves
   the chunks of objects and refs between peers over `net` (asks with a budget, wants as objects,
-  priorities, several sources, lying peers, blocking fetch). Use when storing or sharing heavy
+  priorities, several sources, lying peers, serve filters). Use when storing or sharing heavy
   content between projects or peers, building a derived data cache or version control on top of
   it, fetching an object from another machine, or diagnosing a corrupt, missing, slow or growing
   store.

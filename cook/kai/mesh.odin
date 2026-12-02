@@ -13,11 +13,9 @@ import vcs "mirai:kai"
 // cook/cache asks the connected members of the project's org, through an
 // agent of this process, for a signed DDC_Record a writer published
 // (ddc_accept keeps only writers' records), and takes its output whole; what
-// an import or a cook keeps is published as this device's record, listing the
+// an import or a cook keeps is published as this device's record, naming the
 // object of the ref, and told to the org's nodes, which keep it. The key of a
-// result is the hash of its cache ref. A result found here that the org has
-// no record of (kept before the project was the org's) is published the same
-// way.
+// result is the hash of its cache ref.
 
 LABEL_DDC_CACHE :: "kai-1/ddc-cache"
 PEERS_WAIT :: 5*time.Second // at most, a cook waits this long for the org's nodes to connect (vcs.agent_org_wait)
@@ -48,7 +46,7 @@ ddc_key :: proc(namespace,name:string) -> store.Hash {
 
 // The source a cache.Cache of the org's store takes.
 mesh_source :: proc(c:^Mesh_Cache) -> cache.Source {
-    return {fetch=mesh_fetch,kept=mesh_kept,here=mesh_here,user=c}
+    return {fetch=mesh_fetch,kept=mesh_kept,user=c}
 }
 
 // What the imports and cooks of the project at root take from and give to
@@ -81,6 +79,18 @@ peers_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cac
     // A machine whose running agent reaches none of the org has nothing to wait for.
     if machines,running:=vcs.agent_local_org_peers(s.root,l.org);!running || machines>0 {vcs.agent_org_wait(&p.agent,l.org,PEERS_WAIT)}
     return mesh_source(&p.cache),peers_close
+}
+
+// The source of the imports and cooks of the project at root through agent,
+// which already runs (the editor's) and outlives what they ask, kept in c:
+// none when root is no workspace of an org of team.
+agent_source :: proc(c:^Mesh_Cache,team:^vcs.Team,agent:^vcs.Agent,root:string) -> cache.Source {
+    repo,workspace:=vcs.workspace_repo_of(root)
+    if !workspace {return {}}
+    l,linked:=vcs.team_link_of(team,repo)
+    if !linked {return {}}
+    c^={team=team,agent=agent,org=l.org}
+    return mesh_source(c)
 }
 
 @(private="file")
@@ -123,17 +133,13 @@ mesh_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string
         held,_:=store.ref_get(into,namespace,name)
         for asked:=false;;asked=true {
             if vcs.ddc_lookup(s,c.org,key,&records)!=.None {clear(&records)}
-            for &record in records {
-                objects,e:=vcs.ddc_output_get(s,record.output_root,context.temp_allocator)
-                if e!=.None || len(objects)==0 {continue}
-                if held==objects[0] && objects_whole(into,objects) {continue}
+            for record in records {
+                if held==record.output && asset.object_whole(into,record.output) {continue}
                 if into.root!=s.root {
-                    whole:=true
                     if scratch==nil {scratch=make([]u8,cache.COPY_SCRATCH,context.temp_allocator)}
-                    for o in objects {whole&&=cache.object_copy(s,into,o,scratch)==.None}
-                    if !whole {continue}
+                    if cache.object_copy(s,into,record.output,scratch)!=.None {continue}
                 }
-                if store.ref_set(into,namespace,name,objects[0])==.None {
+                if store.ref_set(into,namespace,name,record.output)==.None {
                     status[k]=.Taken
                     break
                 }
@@ -152,33 +158,13 @@ mesh_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string
     }
 }
 
-@(private="file")
-objects_whole :: proc(s:^store.Store,objects:[]store.Hash) -> bool {
-    for o in objects {
-        if !asset.object_whole(s,o) {return false}
-    }
-    return true
-}
-
 // Publishes what the cache kept and tells the org's connected nodes.
 @(private)
-mesh_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash,from:[]string) {
-    mesh_share(user,namespace,name,object,false)
-}
-
-// Publishes a result found here unless a record of its key names an output
-// this store holds whole, which it then serves.
-@(private)
-mesh_here :: proc(user:rawptr,namespace,name:string,object:store.Hash,from:[]string) {
-    mesh_share(user,namespace,name,object,true)
-}
-
-@(private="file")
-mesh_share :: proc(user:rawptr,namespace,name:string,object:store.Hash,here:bool) {
+mesh_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
     c:=(^Mesh_Cache)(user)
     s,se:=vcs.team_store(c.team,c.org)
     if se!=.None {return}
-    key,address,published:=ddc_share(c.team,c.org,s,namespace,name,object,here)
+    key,address,published:=ddc_share(c.team,c.org,s,namespace,name,object)
     if !published {return}
     vcs.agent_ddc_published(c.agent,c.org,key,address)
     sync.mutex_lock(&c.lock)
@@ -188,28 +174,15 @@ mesh_share :: proc(user:rawptr,namespace,name:string,object:store.Hash,here:bool
 
 // Publishes the result of the cache ref (namespace, name), object, as this
 // device's record in org's derived data. Nothing when a record of the key
-// names that same output, or with here, any output this store holds whole.
-// published: the key and the address of its set then.
-ddc_share :: proc(t:^vcs.Team,org:vcs.Org_Id,s:^store.Store,namespace,name:string,object:store.Hash,here:bool) -> (key,address:store.Hash,published:bool) {
-    objects:=[1]store.Hash{object}
+// names that same output. published: the key and the address of its set then.
+ddc_share :: proc(t:^vcs.Team,org:vcs.Org_Id,s:^store.Store,namespace,name:string,object:store.Hash) -> (key,address:store.Hash,published:bool) {
     key=ddc_key(namespace,name)
     records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
     vcs.ddc_lookup(s,org,key,&records)
-    if len(records)>0 {
-        output,oe:=vcs.ddc_output_put(s,objects[:])
-        if oe!=.None {return}
-        for d in records {
-            if d.output_root==output {return}
-        }
-        if here {
-            lacking:=make([dynamic]store.Hash,context.temp_allocator)
-            for d in records {
-                clear(&lacking)
-                if _,e:=vcs.ddc_output_lacking(s,d.output_root,&lacking);e==.None && len(lacking)==0 {return}
-            }
-        }
+    for d in records {
+        if d.output==object {return}
     }
-    if _,e:=vcs.ddc_publish(s,org,&t.identity,key,objects[:],time.now()._nsec);e!=.None {return}
+    if _,e:=vcs.ddc_publish(s,org,&t.identity,key,object,time.now()._nsec);e!=.None {return}
     if store.commit(s)!=.None {return}
     ns:[len(vcs.DDC_PREFIX)+32]u8
     hex:[64]u8

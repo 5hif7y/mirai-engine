@@ -83,6 +83,7 @@ Desc :: struct {
     store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
     peers:cache.Peers_Open,      // Game: what gives its cook what the peers of the project's org built and takes what it builds (cook/kai.peers_open); nil: none
+    cache_source:cache.Source,   // Game: the same through an agent its caller runs (cook/kai.agent_source), which outlives the job; peers is then not opened
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
 }
 
@@ -120,6 +121,7 @@ Job :: struct {
     compiled_status:Status,     // Built once the target compiled, also when the job fails after
     store_root:string,          // Desc.store_root, or the machine's
     peers:cache.Peers_Open,     // Desc.peers
+    cache_source:cache.Source,  // Desc.cache_source
     compiler:string,
     flags:[]string,             // what identifies the build besides its sources
     staged:string,              // what the compiler writes
@@ -231,7 +233,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     }
     job.engine=desc.engine
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
-    job.peers=desc.peers
+    job.peers,job.cache_source=desc.peers,desc.cache_source
     // The packages the generator reads, the plugin libraries hash and declare them again.
     parsed:=parsed_make(context.temp_allocator)
     generated,written:=generated_write(p,desc.target,&parsed)

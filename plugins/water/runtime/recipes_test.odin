@@ -5,13 +5,12 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
-import "mirai:engine/gui"
 import phys "plugins:physics/runtime"
 
 // The seas of the Create menu (recipes/) rise under a wind of 10 m/s as their papers say: each is a sea of
 // the model Fourier; the ocean holds Hs = 4 sqrt(m0) of the JONSWAP form with the fetch laws of Hasselmann et
 // al. 1973 (alpha, the peak, gamma 3.3) within 5 %, the shallow sea less (TMA), the swell more (the distant sea
-// adds its energy), the storm as much (it spreads otherwise and is choppier). The lab's recipe shows the lab.
+// adds its energy), the storm as much (it spreads otherwise and is choppier).
 @(test)
 the_seas_of_the_recipes_rise_as_their_papers_say :: proc(t:^testing.T) {
     root,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
@@ -47,18 +46,9 @@ the_seas_of_the_recipes_rise_as_their_papers_say :: proc(t:^testing.T) {
     testing.expectf(t,abs(heights["storm"]/heights["ocean"]-1)<0.05,"the storm %v m and the ocean %v m",heights["storm"],heights["ocean"])
     testing.expectf(t,heights["swell"]>heights["ocean"],"the swell %v m over the ocean %v m",heights["swell"],heights["ocean"])
     testing.expectf(t,heights["shallow_sea"]<heights["ocean"],"the shallow sea %v m under the ocean %v m",heights["shallow_sea"],heights["ocean"])
-
-    scene:asset.Scene
-    if !testing.expect(t,asset.scene_load(&scene,&types,fmt_path(root,"water_lab"),context.temp_allocator)==.None) {return}
-    record:=asset.scene_entity(&scene,0)
-    screen,shows:=asset.scene_get(&scene,record.id,"UI_Screen",gui.UI_Screen)
-    lab:asset.Asset
-    testing.expect(t,asset.asset_load(&lab,fmt_path(root,"water_lab.ui",true),context.temp_allocator)==.None,"the lab's interface loads")
-    testing.expectf(t,shows && record.name==WATER_LAB && screen.asset==lab.blob.header.id,"the lab's recipe is %q and shows its interface",WATER_LAB)
 }
 
 @(private="file")
-fmt_path :: proc(root,name:string,in_assets:=false) -> string {
-    if in_assets {return strings.concatenate({root,"/plugins/water/assets/",name},context.temp_allocator)}
+fmt_path :: proc(root,name:string) -> string {
     return strings.concatenate({root,"/plugins/water/recipes/",name,".scene"},context.temp_allocator)
 }

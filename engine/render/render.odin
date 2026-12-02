@@ -63,7 +63,7 @@ slot_material :: proc "contextless" (static:Mesh_Renderer,slots:Material_Slots,m
 }
 
 // Not drawn, nor what hangs from it.
-@(component,shared,description="Hides this entity and its descendants from rendering.")
+@(component,description="Hides this entity and its descendants from rendering.")
 Hidden :: struct {}
 
 // Hides the entity and what hangs from it, or shows them again, at the end of

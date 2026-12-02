@@ -56,6 +56,7 @@ only on change (`Player_Hud`, `Portal_Hud`, `Raft_Hud`, `Dig_Hud`, `Vfx_Gallery_
 | `game.odin` | `@(actions) Action`, `game_doors`/`game_swatches` (their `Interactable` used by the player's `Interactor`, `Interaction_Events`), `game_throw`, `game_projectiles` (`react`, `destruct.damage`), `game_glow` |
 | `control.odin` | `Follow`, `game_dogs` (`server`), `game_seats`, `game_follow` (`input.move_set`), `game_barker` (`bark` / `intro.bark`) |
 | `raft.odin` | `Diver` oxygen over `head_depth`, `raft_breath` respawn on `Raft_Game`, `raft_hud` |
+| `water_lab.odin` | the oceanography lab (L, `Action.Water_Lab`): `water_lab` writes the lab's `UI_Screen`/`Hidden`, the sea's `Fluid_Waves`/`Water` and `Water_Settings` ([waves](../../mirai-world/references/waves.md#demo)) |
 | `portal_game.odin` | `Portal_Gun`/`Portal_Mouth`/`Portal_Surface`/`Portal_Cube`/`Grill`/`Floor_Button`/`Grill_Passes`; `portal_links` sole writer of `Portal` and `Hidden` |
 | `dig_site.odin` | `Dig_Site`, `dig_site` (`react`, server-only: `terrain.dig`, `Dig_Inventory` from `Terrain_Digs`, `Dig_Pickup`), `dig_hud` |
 | `horror.odin` | `Light_Switch` (an `Interactable`), `House_Lamp`, `Flashlight`, `horror_switches`, `horror_lights` (`react`, lights and globes) |

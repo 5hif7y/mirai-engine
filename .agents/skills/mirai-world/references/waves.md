@@ -179,16 +179,17 @@ Decorative vertex motion of any mesh: no dispersion, no link to fluids.
 
 - `demo/assets/raft_oceanography/raft_swell.scene` is the JONSWAP sea of the raft with a
   distant swell of 10 m/s over 500 km at a quarter share, crossing it.
-- The water lab is the water plugin's (`plugins/water/runtime/lab.odin`,
-  `plugins/water/assets/water_lab.ui`, the recipe `water_lab`): in Play, L (`Water_Lab_Action`)
-  shows a menu over the game, an entity `Water lab` whose `UI_Screen.entity` is the sea; one
-  placed apart from any sea takes the first. It changes while playing the model, spectrum,
-  spreading, blend, swell, fetch, depth, wind and choppiness of the sea, its Atlas term and each
-  quality setting of `Water_Settings`. A change of spectrum to or from Phillips sets the amplitude
-  at its own scale (Phillips' default A, or 1). Its texts are the keys `water_lab.*` of
-  `plugins/water/assets/water_lab.strings`, in English and Spanish. Its Atlas checkbox shows
-  `Water_Lab_State.atlas`; turning it on gives the scene's own strengths, or the repository's
-  sample where the scene has none.
+- The water lab is the demo's (`demo/game/water_lab.odin`,
+  `demo/assets/raft_oceanography/water_lab.ui`; each `raft_oceanography` scene has one): in Play, L
+  (the demo's `Action.Water_Lab`) shows a menu over the game, an entity `Water lab` whose
+  `UI_Screen.entity` is the sea; one placed apart from any sea takes the first. The game writes its
+  `UI_Screen` and `Hidden`, as it writes those of its other screens. It changes while playing the
+  model, spectrum, spreading, blend, swell, fetch, depth, wind and choppiness of the sea, its Atlas
+  term and each quality setting of `Water_Settings`. A change of spectrum to or from Phillips sets
+  the amplitude at its own scale (Phillips' default A, or 1). Its texts are the keys `water_lab.*`
+  of `demo/assets/texts.strings`, in English and Spanish. Its Atlas checkbox shows
+  `Water_Lab_State.atlas`; turning it on gives the scene's own strengths, or the repository's sample
+  where the scene has none.
 - The recipes `ocean`, `swell`, `storm` and `shallow_sea` (Create > Water) are seas of the model
   Fourier; they rise under the scene's Wind (Create > Wind):
   [testbed](../../../../docs/oceanography/README.md#testbed).

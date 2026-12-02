@@ -540,7 +540,7 @@ water_render :: proc(
     // crests its box reaches to.
     if eye_in && eye.normal.y>0 {
         for info in kept[:state.count] {
-            if info.entity==eye_entity && info.desc.shape==.Plane && info.desc.density>0 {render.frame_solid_top(app.renderer,u64(eye_entity),base.name_hash("water"),eye.height)}
+            if info.entity==eye_entity && info.desc.shape==.Plane && info.desc.density>0 {render.frame_solid_top(app.renderer,u64(eye_entity),base.name_hash("water"),view.position,eye.height)}
         }
     }
     if state.count==0 {return}

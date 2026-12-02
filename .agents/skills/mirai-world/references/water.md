@@ -121,8 +121,8 @@ names the Surface program of a water without its own material (empty or unknown:
   over the lens where the near plane crosses it, over the waves. It only runs if the view's near
   plane can cross a surface.
 - **Eye and glass.** Each frame `water_render` gives the renderer the surface over the eye of a
-  plane (`render.frame_solid_top`, from `phys.fluid_at`): the glass holds the eye while under it,
-  not under the crests its sheet's box reaches to.
+  plane (`render.frame_solid_top`, from `phys.fluid_at`, in the world): the glass holds that eye
+  while under it, not under the crests its sheet's box reaches to; other views keep the box.
 - The surface's IOR is that of its material (without `material`, the water's): the sunlight under
   the water and the caustics follow it, and they take that of the first fluid with caustics.
 - The frame's bodies (`Gpu_Body`) are built in the world and each pass uploads them relative to

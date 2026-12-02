@@ -175,11 +175,12 @@ frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
     if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
 }
 
-// The height of the surface of a solid of glass over the eye of the next frame, as the plugin that shapes it
-// knows it (water on its waves): the glass takes the eye to be in it while under that height, not under the
-// top of its box. object and owner: of its instance (Instance_Desc.object_id, copy_owner). Ask in each frame.
-frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,top:f32) {
-    if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,top)}
+// The height of the surface of a solid of glass over an eye of the next frame, as the plugin that shapes it
+// knows it (water on its waves): a pass whose camera is at that eye takes it to be in it while under that
+// height, not under the top of its box; passes of other cameras keep the box. eye and top: in the world.
+// object and owner: of its instance (Instance_Desc.object_id, copy_owner). Ask in each frame, for each eye.
+frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,eye:[3]f32,top:f32) {
+    if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,eye,top)}
 }
 
 // Tells the next frame that its Decal stage draws decals that emit: every

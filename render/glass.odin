@@ -75,7 +75,7 @@ GLASS_MEDIUM_NEAR :: f32(0.25)
 
 // The solid blended instance under whose top the camera is, within the sides of its box, plus one: the
 // smallest of them, the one further in, by its box down to the camera when the camera is below it. Its top is
-// that of its box, or the surface over the camera frame_solid_top gave for it. Under, not only inside: under a
+// that of its box, or the surface frame_solid_top gave for an eye at the camera. Under, not only inside: under a
 // sheet open below, as the surface of water, is inside it. The glass passes find whether the camera is in its
 // solid; 0 when it is under none. row: that of the material of its medium.
 @(private)
@@ -88,7 +88,11 @@ glass_medium :: proc(r: ^Renderer, camera: Vec3) -> (medium, row: u32, top: f32)
 		surface := hi.y
 		key := r.scene.instance_keys[entry.instance]
 		for given in r.solid_tops[:r.solid_top_count] {
-			if given.object == key.object && given.owner == key.owner {surface = min(given.top, hi.y)}
+			if given.object != key.object || given.owner != key.owner {continue}
+			// In the world: relative to the origin of this frame, as the camera and the box are.
+			eye := origin_point(given.eye, r.origin)
+			if abs(eye.x - camera.x) > SOLID_TOP_EYE || abs(eye.y - camera.y) > SOLID_TOP_EYE || abs(eye.z - camera.z) > SOLID_TOP_EYE {continue}
+			surface = min(origin_point({given.eye.x, given.top, given.eye.z}, r.origin).y, hi.y)
 		}
 		if camera.x < lo.x || camera.z < lo.z || camera.x > hi.x || camera.y > surface + GLASS_MEDIUM_NEAR || camera.z > hi.z {continue}
 		size := hi - lo

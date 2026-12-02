@@ -67,7 +67,8 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
    [plugins](../mirai-plugins/SKILL.md).
 3. `mirai generate` to diagnose attributes; `mirai edit` or `mirai play` to build and run.
 4. To ship, `mirai build game --release` and review the cooking report, above all the assets only
-   a path the code makes at run time reaches (`cook.mirai`); path literals are roots already.
+   a path the code makes at run time reaches (`cook.mirai`); path and `base.Asset_Id{a,b}`
+   literals are roots already.
 
 ### Measure
 

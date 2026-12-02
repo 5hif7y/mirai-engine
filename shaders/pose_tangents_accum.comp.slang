@@ -3,9 +3,10 @@
 #include "pose_tangents.slang"
 // Batched GPU recompute tangents pass 1: accumulates angle-weighted rest and
 // deformed face normals plus UV-derived tangents per cluster in groupshared
-// memory. Closed-fan interior vertices (group_fan_key == 0) resolve immediately
-// via relative Rodrigues rotation with zero global atomics; only open-fan
-// boundary/seam vertices flush their sums to the global weld accumulator.
+// memory. Unshared interior/closed-fan vertices (wd.x == INVALID, classified
+// once on CPU in mesh_tangent_welds_ensure) resolve immediately via relative
+// Rodrigues rotation with zero global atomics; only shared seam/boundary
+// vertices flush their sums to their compact global weld accumulator slots.
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -23,7 +24,6 @@
 groupshared float3 posed_positions[256];
 groupshared float2 vertex_uvs[256];
 groupshared int group_accum[256 * TANGENT_LDS_STRIDE]; // [0..2] rest_n, [3..5] posed_n, [6..8] tangent, [9] sign
-groupshared uint group_fan_key[256];
 
 Pose_Tangent_Job pose_tangent_job(uint group_index) {
     uint low = 0u, high = params.count;
@@ -33,22 +33,6 @@ Pose_Tangent_Job pose_tangent_job(uint group_index) {
         else high = middle;
     }
     return jobs[low];
-}
-
-uint tangent_hash(uint x) {
-    x ^= x >> 16u;
-    x *= 0x7feb352du;
-    x ^= x >> 15u;
-    x *= 0x846ca68bu;
-    x ^= x >> 16u;
-    return x;
-}
-
-// A vertex fan is closed when the multiset of out-edge neighbors equals the
-// multiset of in-edge neighbors: sum(hash(to+1)) - sum(hash(from+1)) == 0.
-void add_directed_edge(uint from_v, uint to_v) {
-    InterlockedAdd(group_fan_key[from_v], tangent_hash(to_v + 1u));
-    InterlockedAdd(group_fan_key[to_v], 0u - tangent_hash(from_v + 1u));
 }
 
 float corner_angle(float3 a, float3 b) {
@@ -78,7 +62,6 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         for (uint k = 0u; k < TANGENT_LDS_STRIDE; ++k) {
             group_accum[base + k] = 0;
         }
-        group_fan_key[local] = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -88,10 +71,6 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
     for (uint t = lane.x; t < tcount; t += MIRAI_GROUP_X) {
         uint3 corners = block_triangle(block, t);
         if (corners.x == corners.y || corners.y == corners.z || corners.z == corners.x) continue;
-
-        add_directed_edge(corners.x, corners.y);
-        add_directed_edge(corners.y, corners.z);
-        add_directed_edge(corners.z, corners.x);
 
         uint cv[3] = { corners.x, corners.y, corners.z };
 
@@ -177,7 +156,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // Finalize closed-fan interior vertices locally; flush only open-fan vertices to global accum.
+    // Finalize local-only vertices in LDS; flush only shared seam/boundary vertices to global accum.
     for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
         uint lbase = local * TANGENT_LDS_STRIDE;
         int3 rest_n = int3(group_accum[lbase + 0u], group_accum[lbase + 1u], group_accum[lbase + 2u]);
@@ -185,8 +164,9 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         int3 acc_t = int3(group_accum[lbase + 6u], group_accum[lbase + 7u], group_accum[lbase + 8u]);
         int acc_s = group_accum[lbase + 9u];
         uint v_global = c.vertex_first + local;
+        uint2 wd = welds[job.weld_base + v_global];
 
-        if (group_fan_key[local] == 0u) {
+        if (wd.x == INVALID) {
             if (posed_n.x == 0 && posed_n.y == 0 && posed_n.z == 0 && acc_t.x == 0 && acc_t.y == 0 && acc_t.z == 0) continue;
             uint at = job.posed_word + (v_global - job.first_vertex) * POSED_WORDS;
             float3 imported_n = unpack_normal(vertex_words[block.vertices + local * VERTEX_WORDS + 3u]);
@@ -208,15 +188,13 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
             continue;
         }
 
-        uint2 wd = welds[job.weld_base + v_global];
-        uint nslot = job.normal_accum_base + wd.x * 8u;
-        InterlockedOr(accum[nslot + 3u], 1u);
+        uint nslot = job.normal_accum_base + wd.x * 6u;
         if (rest_n.x != 0) InterlockedAdd(accum[nslot + 0u], asuint(rest_n.x));
         if (rest_n.y != 0) InterlockedAdd(accum[nslot + 1u], asuint(rest_n.y));
         if (rest_n.z != 0) InterlockedAdd(accum[nslot + 2u], asuint(rest_n.z));
-        if (posed_n.x != 0) InterlockedAdd(accum[nslot + 4u], asuint(posed_n.x));
-        if (posed_n.y != 0) InterlockedAdd(accum[nslot + 5u], asuint(posed_n.y));
-        if (posed_n.z != 0) InterlockedAdd(accum[nslot + 6u], asuint(posed_n.z));
+        if (posed_n.x != 0) InterlockedAdd(accum[nslot + 3u], asuint(posed_n.x));
+        if (posed_n.y != 0) InterlockedAdd(accum[nslot + 4u], asuint(posed_n.y));
+        if (posed_n.z != 0) InterlockedAdd(accum[nslot + 5u], asuint(posed_n.z));
 
         uint tslot = job.tangent_accum_base + wd.y * 4u;
         if (acc_t.x != 0) InterlockedAdd(accum[tslot + 0u], asuint(acc_t.x));

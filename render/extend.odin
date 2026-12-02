@@ -785,6 +785,12 @@ pass_pose_dirty :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
 	return p != nil && p.dirty && p.active_frame
 }
 
+// Whether a Pose_Slot passed visibility/distance gating for the current frame.
+pass_pose_active :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
+	if s == nil || s.pass == nil || s.pass.r == nil {return false}
+	return pose_active_frame(s.pass.r, handle)
+}
+
 // Binds the scene's persistent GPU bone transform buffer (Skin_Joint array) at
 // SLOT_PASS0 + slot for VFX or extension compute shaders. False for a scene without one yet:
 // the slot holds a buffer of nothing then, for a shader that reads no bone to run with.

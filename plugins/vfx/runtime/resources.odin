@@ -237,6 +237,7 @@ surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,pose:eren
     count,ok:=erender.mesh_primitive_count(renderer,mesh)
     if !ok || count==0 {return}
     word:=erender.pose_header_word(renderer,pose)
+    if pose!=0 && word!=max(u32) {erender.pose_mark_external_read(renderer,pose)}
     return {kind=.Surface,mesh=mesh,pose_slot=word,posed=word!=max(u32),triangles=count,transform=transform}
 }
 

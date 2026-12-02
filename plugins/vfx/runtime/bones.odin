@@ -141,11 +141,13 @@ bones_resource_of_pose :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,e:
     if pose==0 {return}
     for known in sync.bone_sources {
         if known.pose==pose && known.entity==e {
+            erender.pose_mark_external_read(renderer,pose)
             return {kind=.Bones,first=known.out_first,count=known.joint_count,transform=known.transform,previous=known.previous}
         }
     }
     joint_first,joint_count,ok:=erender.skin_bones_range(renderer,pose)
     if !ok || joint_count==0 {return}
+    erender.pose_mark_external_read(renderer,pose)
     out_first:=sync.bones_used
     valid_binds:=binds if len(binds)==int(joint_count) else nil
     if _,err:=append(&sync.bone_sources,Bone_Source{

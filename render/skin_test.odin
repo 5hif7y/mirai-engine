@@ -876,6 +876,15 @@ gpu_pose_recompute_tangents_matches_deformed_geometry :: proc(t:^testing.T) {
     if !testing.expect(t,created,r.error) {return}
     if !testing.expect(t,pose_recompute_tangents_set(r,pose,true),"enable recompute_tangents") {return}
     testing.expect(t,pose_recompute_tangents(r,pose))
+    m_after:=r.scene.meshes[source]
+    testing.expectf(t,m_after.tangent_normal_count>0 && m_after.tangent_normal_count<u32(len(vertices))/2,
+        "only shared cluster-seam vertices should get global normal accum slots (%d vs %d logical verts)",
+        m_after.tangent_normal_count,len(vertices))
+    local_only_count:=0
+    for w in r.scene.tangent_welds.data[m_after.tangent_weld_first:][:m_after.tangent_weld_count] {
+        if w.x==GPU_NONE {local_only_count+=1}
+    }
+    testing.expectf(t,local_only_count>len(vertices)/2,"expected majority of grid vertices to resolve locally in LDS (got %d/%d)",local_only_count,m_after.tangent_weld_count)
     // Non-uniform bend + twist + anisotropic stretch so LBS normals diverge strongly from geometric normals.
     palette:=[2]Mat4{
         Mat4(1),
@@ -1142,15 +1151,20 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
     // Place camera far past the mesh's screen-size threshold and far clip plane.
     far_cam:=Camera{position={0,3,5000},forward={0,0,-1},up={0,1,0},fov_y=50,near=0.1,far=500,exposure=UNIT_EXPOSURE}
 
-    // 1. Hidden instance: skin_update marks pose dirty, frame skips GPU skinning, pose stays dirty and at rest.
+    // 1. Hidden instance: non-mutating skin_bones_range / pose_header_word must NOT defeat gating;
+    // skin_update marks pose dirty, frame skips GPU skinning, pose stays dirty and at rest.
     desc:=Instance_Desc{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1},hidden=true}
     scene_given(r,{desc},nil,{},{})
     palette:=[2]Mat4{Mat4(1),Mat4(1)}
     palette[1][1,3]=2.5
     testing.expect(t,skin_update(r,pose,palette[:]))
+    _,bone_count,has_bones:=skin_bones_range(r,pose)
+    testing.expect(t,has_bones && bone_count==2)
+    testing.expect(t,pose_header_word(r,pose)!=GPU_NONE)
     testing.expect(t,pose_dirty(r,pose))
     if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
     rhi.device_wait_idle(device)
+    testing.expect(t,!pose_active_frame(r,pose),"hidden pose must report pose_active_frame=false even after skin_bones_range/pose_header_word")
     testing.expect(t,pose_dirty(r,pose),"hidden pose must stay dirty after gated frame")
     skipped_verts,read_skip:=test_posed(device,r,pose)
     if !testing.expect(t,read_skip) {return}
@@ -1165,6 +1179,7 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
     testing.expect(t,skin_update(r,pose,palette[:]))
     if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
     rhi.device_wait_idle(device)
+    testing.expect(t,!pose_active_frame(r,pose),"far pose must report pose_active_frame=false")
     testing.expect(t,pose_dirty(r,pose),"far sub-threshold pose must stay dirty after gated frame")
     far_verts,read_far:=test_posed(device,r,pose)
     if !testing.expect(t,read_far) {return}
@@ -1175,6 +1190,7 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
     // 3. Exact frame the camera moves near: wakes up immediately, skins latest palette, clears dirty, snaps previous == current.
     if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
     rhi.device_wait_idle(device)
+    testing.expect(t,pose_active_frame(r,pose),"visible near pose must report pose_active_frame=true")
     testing.expect(t,!pose_dirty(r,pose),"awakened pose must settle dirty on its first visible frame")
     woke_now,read_now:=test_posed(device,r,pose)
     woke_prev,read_prev:=test_posed(device,r,pose,true)
@@ -1185,6 +1201,56 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(woke_prev[i].position-v.position)<1e-5,"awakened vertex %d should snap previous == current to avoid stale motion streak",i)
     }
 
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Non-resident clusters: pose_recompute_tangents_set keeps the opt-in armed and
+// retries once clusters become resident, and pose_topology returns false until
+// every required cluster is resident. Also exercises explicit pose_mark_external_read.
+@(test)
+gpu_pose_residency_defers_tangent_welds_and_topology :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    vertices,indices,given:=skin_test_geometry()
+    source,origins,added:=test_mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added,r.error) {return}
+    influences:=test_by_cluster(origins,given[:])
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+
+    // Temporarily mark cluster 0's page non-resident to simulate streaming arrival.
+    m:=&r.scene.meshes[source]
+    pm:=record_pooled(&r.scene,m^)
+    c0_page:=pm.clusters[0].page
+    saved_base:=pm.pages[c0_page].base
+    pm.pages[c0_page].base=GPU_NONE
+
+    pos:=make([dynamic]Vec3,context.temp_allocator)
+    idx:=make([dynamic]u32,context.temp_allocator)
+    testing.expect(t,!pose_topology(r,pose,&pos,nil,&idx),"pose_topology must return false when a cluster is non-resident")
+    testing.expect_value(t,len(pos),0)
+    testing.expect_value(t,len(idx),0)
+    testing.expect(t,pose_recompute_tangents_set(r,pose,true),"opt-in must succeed and stay armed while non-resident")
+    testing.expect(t,pose_recompute_tangents(r,pose),"recompute_tangents opt-in must not be silently dropped")
+    testing.expect_value(t,m.tangent_weld_count,u32(0))
+
+    // Restore residency: pose_topology succeeds and the next frame builds welds & recomputes tangents automatically.
+    pm.pages[c0_page].base=saved_base
+    testing.expect(t,pose_topology(r,pose,&pos,nil,&idx),"pose_topology must succeed once all clusters are resident")
+    testing.expect(t,len(pos)>0 && len(idx)>0)
+
+    palette:=[2]Mat4{Mat4(1),mm.transform_matrix({position={0,0.4,0},rotation=mm.quat_axis_angle({1,0,0},0.4),scale={1,1,1}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    // Exercise explicit pose_mark_external_read with no scene instance attached.
+    pose_mark_external_read(r,pose)
+    camera:=Camera{position={0,3,5},forward={0,-2,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,pose_active_frame(r,pose),"pose_mark_external_read keeps unreferenced pose active for the frame")
+    testing.expect_value(t,m.tangent_weld_count,m.vertex_count)
     testing.expect(t,pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

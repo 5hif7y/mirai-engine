@@ -250,11 +250,16 @@ if render.mesh_upload_room(r) {
   [deformables](views.md#deformable-meshes) share the refit.
 - **Recompute tangents (`recompute_tangents`).** Opt in per `Pose_Slot` via
   `pose_recompute_tangents_set` (or `erender.posed_set_recompute_tangents` /
-  `posed_acquire_deform(..., recompute_tangents = true)`). Runs a batched two-pass compute dispatch
-  (`pose_tangents_accum.comp` + `pose_tangents_resolve.comp`, fixed-point 32-bit integer atomics
-  shared across Vulkan and Metal) after skinning, `.Geometry` deformers, and `//! vertex` hooks and
-  before `pose_bounds.comp` / ray refit. Welds smooth cluster seams per LOD level while preserving
-  hard edges and UV seams.
+  `posed_acquire_deform(..., recompute_tangents = true)`). `mesh_tangent_welds_ensure` classifies
+  vertices once on CPU per LOD level: unshared interior/closed-fan vertices get `GPU_NONE`
+  (`INVALID`) and resolve directly in LDS in pass 1 (`pose_tangents_accum.comp`), while only
+  shared seam/boundary weld groups receive compact global accumulator slots resolved in pass 2
+  (`pose_tangents_resolve.comp`, fixed-point 32-bit integer atomics shared across Vulkan and
+  Metal). Runs after skinning, `.Geometry` deformers, and `//! vertex` hooks and before
+  `pose_bounds.comp` / ray refit. If a mesh has non-resident clusters when enabled, the opt-in
+  stays armed and builds welds automatically once pages arrive. `pose_active_frame` /
+  `pass_pose_active` report visibility gating without mutating it; `pose_mark_external_read`
+  explicitly keeps non-instance GPU consumers (VFX surface/bone emitters) active.
 
 ```odin
 skin, ok := render.skin_create(r, base_mesh, influences[:], u32(len(palette)))

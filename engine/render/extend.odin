@@ -202,6 +202,7 @@ pass_texture_sample :: gpu.pass_texture_sample
 pass_vertices_begin :: gpu.pass_vertices_begin
 pass_deformable :: gpu.pass_deformable
 pass_pose_dirty :: gpu.pass_pose_dirty
+pass_pose_active :: gpu.pass_pose_active
 pass_skin_bones_bind :: gpu.pass_skin_bones_bind
 pass_end :: gpu.pass_end
 pass_pipeline :: gpu.pass_pipeline
@@ -467,6 +468,14 @@ pose_valid :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
 
 pose_dirty :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
     return renderer!=nil && gpu.pose_dirty(renderer,pose)
+}
+
+pose_active_frame :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_active_frame(renderer,pose)
+}
+
+pose_mark_external_read :: proc(renderer:^Renderer,pose:Pose_Handle) {
+    if renderer!=nil {gpu.pose_mark_external_read(renderer,pose)}
 }
 
 pose_source :: proc(renderer:^Renderer,pose:Pose_Handle) -> Mesh_Handle {

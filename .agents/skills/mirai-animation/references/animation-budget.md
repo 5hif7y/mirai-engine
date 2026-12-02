@@ -21,10 +21,9 @@ copies, a server and its clients decide alike.
 - After skipped ticks the stack inertia goes on from the pose shown last, over the seconds since
   (`Playing.skipped`, `waited`); bone dynamics and grounding start over from the pose after skipped
   ticks or when they come back on (`lod_restart`).
-- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment`, a pose or a
-  final pose asked of them, a field their curves write (`Field_Playback`), a `Hit_Zone_Set` or
-  `animation_read`
-  (`Animation_Requests.reads`, which `ragdoll` sends for each of its rigs).
+- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment`, a field their
+  curves write (`Field_Playback`), a `Hit_Zone_Set` or `Pose_Read` (a derived component that
+  `ragdoll` keeps on each of its rigs, from before `animation_sample`: no tick of delay).
 - Where the game runs neither the phase Ui nor Render (`host.App.played`, a dedicated server),
   only those are posed; out of Play, without sources or with both distances 0, every rig runs
   in full.
@@ -85,7 +84,7 @@ names or reference pose) and calls `pose_palette_batch`.
 
 `animation_sample` blends the poses of the tick the same way, between two passes of the owner
 thread: the first advances the clocks, events, actions and layers of each entity in order and the
-last takes pose requests, root motion and warping.
+last takes root motion and warping.
 
 - A pose job blends the clips, layers and program of its entities and samples their curves: it
   writes only the state of each entity and the scratch of its job (`Pose_Scratch`, sized when

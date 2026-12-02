@@ -25,10 +25,6 @@ bone_references_reject_overflow_embedded_zero_and_unterminated_storage_without_t
     root,root_ok:=bone_ref("")
     testing.expect(t,root_ok && bone_resolve(&state,root)==0)
     testing.expect_value(t,bone_resolve(&state,bone_ref("foot")),1)
-    requests:Animation_Requests;defer delete(requests.poses.items)
-    animation_pose(&requests,core.entity_make(1,1),invalid,mm.TRANSFORM_IDENTITY)
-    testing.expect_value(t,len(requests.poses.items),0)
-    testing.expect_value(t,requests.poses.refused,1)
     library:lib.Library
     testing.expect_value(t,root_motion_sample(&library,{},Root_Motion{translation=true},1),ROOT_DELTA_DEFAULT)
 }
@@ -49,6 +45,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     rig:=core.create(&w.entities)
     core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY);test_world_settle(&w)
     playback:Playback;defer playback_free(&playback)
+    poses:Rig_Poses;defer rig_poses_free(&poses)
     bones:=[3]asset.Skeleton_Bone{
         {parent=-1,translation={0,1,0},rotation=1,scale={1,1,1}},
         {parent=0,translation={0,-0.5,0},rotation=1,scale={1,1,1}},
@@ -72,6 +69,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     leg:=IK_CONSTRAINT_DEFAULT;leg.root=bone_ref("hip");leg.joint=bone_ref("knee");leg.end=bone_ref("foot")
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{ik={leg}})
+    testing.expect(t,rig_poses_layout(&poses,&playback))
     constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{1,2,3})
     playing_free(state)
@@ -85,6 +83,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     testing.expect(t,state.bound>first)
     testing.expect(t,grounding_bind(&grounding,state,config,nil))
     testing.expect_value(t,grounding.record.bones[0],[3]int{2,3,4})
+    testing.expect(t,rig_poses_layout(&poses,&playback))
     constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{2,3,4})
     testing.expect_value(t,len(playing_pose(state,.Previous)),len(playing_pose(state,.Local)))

@@ -41,7 +41,7 @@ when #config(MIRAI_AVATAR_TEST,false) {
         anim.playing_free(&f.state);f.state.entity=f.rig
         playback:anim.Playback;defer anim.playback_free(&playback)
         definition:=anim.Skeleton_Content{id=skeleton_file.blob.header.id,revision=1,bones=skeleton_view.bones}
-        if !testing.expect(t,anim.skeleton_bind(&playback,&f.state,&definition,nil,&f.transforms)) {return}
+        if !testing.expect(t,anim.skeleton_bind(&playback,&f.state,&definition,nil,&f.transforms) && grounding_state_resize(f,f.state.pose_count)) {return}
         skeleton:=anim.playing_skeleton(&f.state)
         tracks:=make([]lib.Bone_Tracks,len(anim.playing_pose(&f.state,.Local)));defer delete(tracks)
         if !testing.expect(t,lib.skeleton_bind(&library,clip,skeleton,tracks)) {return}
@@ -133,6 +133,7 @@ Grounding_Fixture :: struct {
     configs:core.Table(anim.Foot_Grounding),
     legs:[2]anim.Grounded_Leg,
     state:anim.Playing,
+    world:[dynamic]mm.Transform, // the World pose of state, which a Playback would keep in Rig_Poses
     physics:phys.Physics_State,
     cache:anim.Grounding_Binding,
     platform:phys.Body_Handle,
@@ -154,7 +155,7 @@ grounding_fixture_init :: proc(f:^Grounding_Fixture,t:^testing.T,angle:f32=0.2) 
         append(&f.state.parents,parent)
         append(&f.state.targets,base.name_hash(names[i]) if i>0 else u64(0))
         append(&f.state.rest,reference)
-        anim.playing_pose_resize(&f.state,len(f.state.rest))
+        grounding_state_resize(f,len(f.state.rest))
         anim.playing_pose(&f.state,.Local)[i]=reference
         anim.playing_pose(&f.state,.World)[i]=reference
     }
@@ -175,6 +176,14 @@ grounding_fixture_init :: proc(f:^Grounding_Fixture,t:^testing.T,angle:f32=0.2) 
 }
 
 // A box of the ground: a body the fixture owns, which a test may move.
+// Resizes the poses of the rig of the fixture, with its World pose in the fixture.
+@(private)
+grounding_state_resize :: proc(f:^Grounding_Fixture,count:int) -> bool {
+    if !anim.playing_pose_resize(&f.state,count) || resize(&f.world,count)!=nil {return false}
+    f.state.world=f.world[:]
+    return true
+}
+
 @(private)
 grounding_box :: proc(physics:^phys.Physics_State,t:^testing.T,position,half:[3]f32,rotation:mm.Quat=1) -> phys.Body_Handle {
     collision:=phys.COLLISION_SETTINGS_DEFAULT
@@ -192,7 +201,7 @@ grounding_pose :: proc(physics:^phys.Physics_State,body:phys.Body_Handle) -> mm.
 
 @(private)
 grounding_fixture_free :: proc(f:^Grounding_Fixture) {
-    delete(f.cache.links);anim.playing_free(&f.state)
+    delete(f.cache.links);anim.playing_free(&f.state);delete(f.world)
     phys.state_destroy(&f.physics)
     core.table_destroy(&f.transforms);core.table_destroy(&f.parents);core.table_destroy(&f.configs)
     core.entities_destroy(&f.entities)
@@ -228,7 +237,7 @@ grounding_keeps_procedural_swing_and_animated_heels_above_raised_geometry :: pro
         if mode==.Animated {
             pose:=mm.Transform{{-.4,0,0},1,{1,1,1}}
             append(&f.state.parents,i32(4));append(&f.state.targets,base.name_hash("ball.l"))
-            append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+            append(&f.state.rest,pose);grounding_state_resize(&f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
             config.legs[0].contact_bone=anim.bone_ref("ball.l");config.legs[0].contact_offset=.1
             anim.playing_pose(&f.state,.Local)[0].position.x=.3
             testing.expect(t,lib.skeleton_world(anim.playing_skeleton(&f.state),anim.playing_pose(&f.state,.Local)[:],anim.playing_pose(&f.state,.World)[:]))
@@ -270,7 +279,7 @@ grounding_checks_the_planted_ball_target_when_new_geometry_covers_its_support ::
     config:=core.edit(&f.configs,f.rig);config.legs=config.legs[:1];config.adjust_body=false
     pose:=mm.Transform{{.4,0,0},1,{1,1,1}}
     append(&f.state.parents,i32(4));append(&f.state.targets,base.name_hash("ball.l"))
-    append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+    append(&f.state.rest,pose);grounding_state_resize(&f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
     config.legs[0].contact_bone=anim.bone_ref("ball.l");config.legs[0].contact_offset=.1
     testing.expect(t,lib.skeleton_world(anim.playing_skeleton(&f.state),anim.playing_pose(&f.state,.Local)[:],anim.playing_pose(&f.state,.World)[:]))
     testing.expect(t,grounding_fixture_apply(&f.state,&f.cache,&f,.1))
@@ -557,7 +566,7 @@ grounding_spider_step_fixture :: proc(f:^Grounding_Fixture,t:^testing.T) -> phys
     for i in 0..<2 {
         pose:=mm.TRANSFORM_IDENTITY;if i==1 {pose.position.y=.6}
         append(&f.state.parents,i32(i)-1);append(&f.state.targets,base.name_hash("body") if i==1 else u64(0))
-        append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+        append(&f.state.rest,pose);grounding_state_resize(f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
     }
     config:=anim.FOOT_GROUNDING_DEFAULT;config.legs=make([]anim.Grounded_Leg,8,context.temp_allocator);config.mode=.Procedural;config.body=anim.bone_ref("body")
     config.cycle_duration=.6;config.prediction=.12;config.body_height=.57;config.trace_above=.6;config.trace_below=1.2
@@ -571,7 +580,7 @@ grounding_spider_step_fixture :: proc(f:^Grounding_Fixture,t:^testing.T) -> phys
         for point,j in points {
             pose:=mm.Transform{point,1,{1,1,1}}
             append(&f.state.parents,i32(1) if j==0 else i32(first+j-1));append(&f.state.targets,base.name_hash(names[j]))
-            append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+            append(&f.state.rest,pose);grounding_state_resize(f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
         }
         leg:=anim.GROUNDED_LEG_DEFAULT;leg.hip=anim.bone_ref(names[0]);leg.knee=anim.bone_ref(names[1]);leg.foot=anim.bone_ref(names[2])
         leg.phase=f32((i+i/4)%2)*.5;leg.step_distance=.3;leg.step_height=.15;leg.sole_height=.03;leg.pole_offset={side,.2,0}
@@ -743,7 +752,7 @@ grounding_clears_the_resolved_heel_and_ball_when_an_unreachable_anchor_clamps_in
         if ball {
             bone:=mm.Transform{{-.2,0,0},1,{1,1,1}}
             append(&f.state.parents,i32(4));append(&f.state.targets,base.name_hash("ball.l"))
-            append(&f.state.rest,bone);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=bone;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=bone
+            append(&f.state.rest,bone);grounding_state_resize(&f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=bone;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=bone
             config.legs[0].contact_bone=anim.bone_ref("ball.l");config.legs[0].contact_offset=.1
         }
         obstacle:=grounding_box(&f.physics,t,{-.4,.2,0},{.6,.5,1})
@@ -783,7 +792,7 @@ grounding_animated_clears_the_reference_heel_when_its_ball_ray_only_sees_a_dista
         config.legs[0].contact_bone=anim.bone_ref("ball.l");config.legs[0].contact_offset=.1
         bone:=mm.Transform{{.6,0,0},1,{1,1,1}}
         append(&f.state.parents,i32(4));append(&f.state.targets,base.name_hash("ball.l"))
-        append(&f.state.rest,bone);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=bone;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=bone
+        append(&f.state.rest,bone);grounding_state_resize(&f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=bone;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=bone
         phys.owned_body_place(&f.physics,f.platform,{0,-1.4,0},1)
         obstacle:=grounding_box(&f.physics,t,{-.3,-.21,0},{.3,.25,1})
         testing.expect(t,lib.skeleton_world(anim.playing_skeleton(&f.state),anim.playing_pose(&f.state,.Local)[:],anim.playing_pose(&f.state,.World)[:]))
@@ -1012,7 +1021,8 @@ grounding_rebinds_its_hierarchy_without_touching_another_rig_and_replays_copied_
     f:Grounding_Fixture;grounding_fixture_init(&f,t,0);defer grounding_fixture_free(&f)
     if !testing.expect(t,grounding_fixture_apply(&f.state,&f.cache,&f,.1)) {return}
     other:anim.Playing;defer anim.playing_free(&other)
-    core.value_copy(&other,&f.state,type_info_of(anim.Playing))
+    other_world:=make([]mm.Transform,len(f.state.world));defer delete(other_world)
+    testing.expect(t,anim.playing_copy(&other,&f.state));copy(other_world,f.state.world);other.world=other_world
     other.entity=core.create(&f.entities);other.bound+=1
     core.add(&f.transforms,other.entity,core.TRANSFORM_IDENTITY)
     core.table_settle(&f.transforms,&f.entities)
@@ -1027,7 +1037,7 @@ grounding_rebinds_its_hierarchy_without_touching_another_rig_and_replays_copied_
         append(&f.state.parents,i32(4));append(&f.state.targets,base.hash_mix(base.name_hash("socket"),u64(i)))
         append(&f.state.rest,mm.TRANSFORM_IDENTITY)
     }
-    anim.playing_pose_resize(&f.state,len(f.state.rest))
+    grounding_state_resize(&f,len(f.state.rest))
     copy(anim.playing_pose(&f.state,.Local),f.state.rest[:])
     f.state.bound+=1
     previous:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
@@ -1079,7 +1089,7 @@ eight_legged_grounding_walks_without_animation_clips_or_per_leg_entities :: proc
     for i in 0..<2 {
         pose:=mm.TRANSFORM_IDENTITY;if i==1 {pose.position.y=0.75}
         append(&f.state.parents,i32(i)-1);append(&f.state.targets,base.name_hash("body") if i==1 else u64(0))
-        append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+        append(&f.state.rest,pose);grounding_state_resize(f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
     }
     config:=anim.FOOT_GROUNDING_DEFAULT
     config.mode=.Procedural;config.legs=make([]anim.Grounded_Leg,8,context.temp_allocator);config.body=anim.bone_ref("body");config.body_height=0.7
@@ -1093,7 +1103,7 @@ eight_legged_grounding_walks_without_animation_clips_or_per_leg_entities :: proc
             pose:=mm.Transform{point,1,{1,1,1}}
             append(&f.state.parents,i32(1) if j==0 else i32(first+j-1))
             append(&f.state.targets,base.name_hash(names[j]))
-            append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+            append(&f.state.rest,pose);grounding_state_resize(f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
         }
         leg:=anim.GROUNDED_LEG_DEFAULT
         leg.hip=anim.bone_ref(names[0]);leg.knee=anim.bone_ref(names[1]);leg.foot=anim.bone_ref(names[2])

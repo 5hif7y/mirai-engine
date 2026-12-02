@@ -89,7 +89,7 @@ rig_operations_preserve_named_operations_generations_and_copied_per_rig_state ::
     testing.expect_value(t,modifier_override(prepared,.Multi_IK,1).target.position,mm.Vec3{.4,1,0})
     testing.expect(t,test_rigs_apply(&states[1],&modifiers,&characters,{problems=&problems},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
-    copied_state:Playing;core.value_copy(&copied_state,&states[1],type_info_of(Playing));defer playing_free(&copied_state)
+    copied_state:Playing;playing_copy(&copied_state,&states[1]);test_state_world(&copied_state);defer playing_free(&copied_state)
     testing.expect(t,raw_data(modifier_rig(core.ref(&copied),rig).multi_states)!=raw_data(prepared.multi_states))
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true
@@ -122,7 +122,7 @@ multi_ik_full_and_partial_weights_preserve_solver_pose_and_diagnostics :: proc(t
         rig:=core.entity_make(1,1);state:=rig_test_state(rig,63,.25);defer playing_free(&state)
         playing_pose(&state,.Local)[6].rotation=mm.quat_axis_angle({1,0,0},.1)
         copy(playing_pose(&state,.Sampled),playing_pose(&state,.Local))
-        reference:Playing;core.value_copy(&reference,&state,type_info_of(Playing));defer playing_free(&reference)
+        reference:Playing;playing_copy(&reference,&state);test_state_world(&reference);defer playing_free(&reference)
         modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
     characters:Character_Assets;defer character_assets_free(&characters)
         multi:=MULTI_IK_CONSTRAINT_DEFAULT;multi.root,multi.weight=bone_ref("joint1"),weight
@@ -212,9 +212,10 @@ rig_test_state :: proc(entity:core.Entity,count:int,step:f32) -> Playing {
         append(&state.parents,parent);append(&state.targets,target);append(&state.aliases,target)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        append(&state.rest,rest);playing_pose(&state,.Local)[index]=rest;playing_pose(&state,.Sampled)[index]=rest;playing_pose(&state,.Previous)[index]=rest;playing_pose(&state,.World)[index]=rest;
+        append(&state.rest,rest);playing_pose(&state,.Local)[index]=rest;playing_pose(&state,.Sampled)[index]=rest;playing_pose(&state,.Previous)[index]=rest;
         append(&state.bindings,Binding{target=target,parent=parent})
     }
+    test_state_world(&state)
     return state
 }
 
@@ -296,7 +297,7 @@ multi_ik_and_dynamics_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_con
     prepared=test_modifier_profile(&modifiers,&characters,rig,{multi_ik={chain},dynamics={dynamics_config}})
     copy(playing_pose(&state,.Local),state.rest[:]);testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
-    copied_state:Playing;core.value_copy(&copied_state,&state,type_info_of(Playing));defer playing_free(&copied_state)
+    copied_state:Playing;playing_copy(&copied_state,&state);test_state_world(&copied_state);defer playing_free(&copied_state)
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Multi_IK,weight=.2,enabled=true},"arm")
     modifier_take(&modifiers,&characters,&requests,&problems,0)
@@ -371,7 +372,7 @@ multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solve
     testing.expect_value(t,modifier_override(modifier_rig(core.ref(&modifiers),rig),.Multi_IK,0).target.position,mm.Vec3{.5,1.8,0})
     copy(playing_pose(&state,.Local),state.rest[:]);testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
-    copied_state:Playing;core.value_copy(&copied_state,&state,type_info_of(Playing));defer playing_free(&copied_state)
+    copied_state:Playing;playing_copy(&copied_state,&state);test_state_world(&copied_state);defer playing_free(&copied_state)
     testing.expect(t,raw_data(modifier_rig(core.ref(&copied),rig).multi_states[0].backup)!=raw_data(modifier_rig(core.ref(&modifiers),rig).multi_states[0].backup))
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true

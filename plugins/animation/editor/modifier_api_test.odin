@@ -23,8 +23,10 @@ grounding_inspection_derives_final_pose_errors_and_reports_blocked_legs_without_
     entity:=core.Entity(1)
     state:=anim.Playing{entity=entity,pose_ready=true}
     if !testing.expect(t,anim.playing_pose_resize(&state,3)) {return}
-    for &value in anim.playing_pose(&state,.World) {value=mm.TRANSFORM_IDENTITY}
     append(&world.playback.states,state)
+    poses:anim.Rig_Poses;defer anim.rig_poses_free(&poses)
+    if !testing.expect(t,anim.rig_poses_layout(&poses,&world.playback)) {return}
+    for &value in anim.playing_pose(&world.playback.states[0],.World) {value=mm.TRANSFORM_IDENTITY}
     record:=anim.Grounding_Record{count=1,mode=.Procedural,initialized=true}
     record.bones[0]={0,1,2};record.targets[0]={position={0,0,0},weight=1};record.rotations[0]=mm.QUAT_IDENTITY
     append(&world.modifiers.rows,i32(0),i32(1))

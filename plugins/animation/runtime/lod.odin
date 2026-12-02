@@ -26,13 +26,12 @@ Lod_Rig :: struct {
     forced:bool, // a member of its chain changes what it plays, or has no pose yet: it is posed
 }
 
-// What gameplay that reads the pose of a rig asks in each tick it reads it (a ragdoll, a hitbox
-// placed by a bone): that rig is posed with all its modifiers in that tick, at any distance.
-animation_read :: proc(requests:^Animation_Requests,rig:core.Entity) {
-    if requests==nil {return}
-    if rig==core.NONE {core.refuse(&requests.reads);return}
-    core.offer(&requests.reads,rig)
-}
+// A rig whose pose gameplay reads in every tick it is on: it is posed with all its modifiers in
+// every tick, at any distance, as are those with Bone_Attachments, Hit_Zone_Sets or a
+// Camera_Bone_Driver. The libraries that read a pose add it to their rig while they do (the
+// ragdoll, before the tick samples); a game adds it to a rig whose bones it reads or edits.
+@(component,shared,derived,description="Poses this rig with all its modifiers in every tick, at any distance: gameplay reads its pose (a ragdoll, a step that reads or edits its bones).")
+Pose_Read :: struct {}
 
 // Whether someone watches what the world poses: a dedicated server runs its game without the
 // phases Ui and Render (the editor draws the game it plays in its own loop, but runs its Ui).
@@ -45,16 +44,15 @@ lod_presented :: proc "contextless" (app:^host.App) -> bool {
 }
 
 // Decides, before the clocks of the tick, how much of each rig runs: Playback.work.lods by rig.
-// A rig gameplay reads (animation_read, a Bone_Attachment, a pose asked of it, a field its curves
+// A rig gameplay reads (Pose_Read, a Bone_Attachment, a Camera_Bone_Driver, a field its curves
 // write, its hit zones) runs everything, and so does the chain it is in; without sources, out of Play or with
 // cadence_near and cosmetic_distance 0, everything runs where it is drawn. Where nothing is drawn,
 // only what gameplay reads is posed.
 @(private)
-lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,requests:^Animation_Requests,
-    fields:^Field_Playback,zone_sets:^core.Table(Hit_Zone_Set,.Read),sources:^scene.Simulation_Sources,transforms:^core.Table(core.Transform),
+lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,
+    fields:^Field_Playback,zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),sources:^scene.Simulation_Sources,transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),config:Animation_Budget_Config,time:core.Time,
     presented:bool,problems:^core.Problems) {
-    reads:=core.take(&requests.reads)
     lods:=&playback.work.lods
     clear(lods)
     playback.work.presented=presented
@@ -74,9 +72,7 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,requests:^Animat
         lod={root=i32(i)}
         if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig!=nil && len(rig.attachments)>0 {lod.read=true}
     }
-    for rig in reads {mark(playback,rig)}
-    for request in requests.poses.items {mark(playback,request.rig)}
-    for request in requests.final_poses.items {mark(playback,request.rig)}
+    if reads!=nil {for row in 0..<core.count(reads) {mark(playback,core.entity_at(reads,row))}}
     if fields!=nil {for bound in fields.fields {mark(playback,bound.player)}}
     if zone_sets!=nil {for row in 0..<core.count(zone_sets) {mark(playback,core.entity_at(zone_sets,row))}}
     // The first rig of each chain: what a rig follows (Pose_Source), else what it is attached to.

@@ -117,30 +117,29 @@ spatial_bone_and_socket_targets_read_the_sampled_pose_and_keep_their_binding :: 
     state:=&playback.states[0];state.seen=3;state.skeleton={4,5};playing_pose(state,.Sampled)[0].position={1000,0,0};playing_pose(state,.World)[3].position={999,999,999}
     worlds:core.Table(core.World_Transform);defer core.table_destroy(&worlds)
     testing.expect(t,core.table_append(&worlds,source,core.World_Transform{transform={{20,0,0},1,{1,1,1}}}))
-    sockets:=make([]asset.Skeleton_Socket,1)
-    base.text_set(sockets[0].name[:],"grip");base.text_set(sockets[0].bone[:],"joint3");sockets[0].offset=mm.TRANSFORM_IDENTITY;sockets[0].offset.position={0,.2,0}
-    skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
-    append(&skeletons.contents,Skeleton_Content{id=state.skeleton,sockets=sockets})
+    test_state_sockets(state,{base.name_hash("grip"),3,{{0,.2,0},1,{1,1,1}}})
     target:=spatial_bone(source,"joint3")
     binding:Spatial_Target_Binding;defer delete(binding.path)
-    result,ok:=spatial_target_sample(target,&binding,&playback,&skeletons,(^core.Table(core.Transform))(nil),nil,core.read(&worlds))
+    result,ok:=spatial_target_sample(target,&binding,&playback,(^core.Table(core.Transform))(nil),nil,core.read(&worlds))
     testing.expect(t,ok && linalg.length(result.position-mm.Vec3{20,1,0})<1e-5,"the root of a skeleton is its entity, the others its sampled pose")
     target=spatial_socket(source,"grip",{{0,0,.5},1,{1,1,1}})
-    result,ok=spatial_target_sample(target,&binding,&playback,&skeletons,(^core.Table(core.Transform))(nil),nil,core.read(&worlds))
+    result,ok=spatial_target_sample(target,&binding,&playback,(^core.Table(core.Transform))(nil),nil,core.read(&worlds))
     testing.expect(t,ok && linalg.length(result.position-mm.Vec3{20,1.2,.5})<1e-5)
-    state.pose_ready=true
+    poses:Rig_Poses;defer rig_poses_free(&poses)
+    testing.expect(t,rig_poses_layout(&poses,&playback))
     playing_pose(state,.World)[3]=mm.Transform{{6,7,8},mm.quat_axis_angle({0,0,1},mm.PI/2),{1,1,1}}
-    at,found:=cue_pose(.Bone,base.name_hash("joint3"),source,core.ref(&playback),core.ref(&skeletons),nil,nil,core.read(&worlds))
+    poses.rigs[0].tick=3;rig_sockets_place(&poses,state)
+    at,found:=cue_pose(.Bone,base.name_hash("joint3"),source,core.ref(&poses),nil,nil,core.read(&worlds))
     testing.expect(t,found && at.position=={6,7,8})
-    at,found=cue_pose(.Socket,base.name_hash("grip"),source,core.ref(&playback),core.ref(&skeletons),nil,nil,core.read(&worlds))
+    at,found=cue_pose(.Socket,base.name_hash("grip"),source,core.ref(&poses),nil,nil,core.read(&worlds))
     testing.expect(t,found && linalg.length(at.position-mm.Vec3{5.8,7,8})<1e-5)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true
-    for _ in 0..<32 {value,valid:=spatial_target_sample(target,&binding,&playback,&skeletons,(^core.Table(core.Transform))(nil),nil,&worlds);stable &&=valid && value==result}
+    for _ in 0..<32 {value,valid:=spatial_target_sample(target,&binding,&playback,(^core.Table(core.Transform))(nil),nil,&worlds);stable &&=valid && value==result}
     context=saved
     testing.expect(t,stable)
-    state.bound+=1;state.targets[3]=base.name_hash("missing");state.aliases[3]=state.targets[3]
-    _,ok=spatial_target_sample(target,&binding,&playback,&skeletons,(^core.Table(core.Transform))(nil),nil,&worlds)
+    state.bound+=1;state.shared_topology.sockets[0].bone=-1
+    _,ok=spatial_target_sample(target,&binding,&playback,(^core.Table(core.Transform))(nil),nil,&worlds)
     testing.expect(t,!ok,"a rebound rig without the bone of the socket")
     testing.expect(t,!spatial_target_valid(spatial_entity(core.NONE)) && spatial_target_valid(spatial_entity(core.NONE),false),"a profile names the kind; the goal, the entity")
 }

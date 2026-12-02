@@ -306,11 +306,11 @@ animation_sample :: proc(animations:^core.Table(Animation,.Read),progress:^core.
     problems:^core.Problems,actions:^Action_Runtime,motion:^Motion_Runtime,
     content_sources:^Source_Assets,paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,
     budget:Animation_Budget_Config,sources:core.Ref(scene.Simulation_Sources),fields:core.Ref(Field_Playback),
-    zone_sets:^core.Table(Hit_Zone_Set,.Read)) {
-    if !playback.prepared {playback.frame+=1;core.take(&requests.reads);return}
+    zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read)) {
+    if !playback.prepared {playback.frame+=1;return}
     modifier_take(runtime,characters,requests,problems,0)
     attaches_take(runtime,requests,problems)
-    lod_decide(playback,runtime,requests,fields.ptr,zone_sets,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
+    lod_decide(playback,runtime,fields.ptr,zone_sets,reads,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
     animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress)
 }
 
@@ -342,13 +342,33 @@ progress_write :: proc(progress:^core.Table(Animation_Progress),animations:^core
     return true
 }
 
+// The modifiers of the rigs the tick posed (IK, look, grounding, dynamics), and their World poses
+// in Rig_Poses. Between animation_sample and this step, ordered steps edit the local poses the
+// clips gave (rig_local_pose); between this step and animation_place, the world poses the
+// modifiers finished (rig_world_set): a ragdoll, a procedural reaction.
 @(step="fixed",loops="game editor",stage="react",after="animation_sample animation_fields")
-animation_advance :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,skeletons:core.Ref(Skeleton_Assets),problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
+animation_constraints :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
     if !playback.prepared {return}
     modifier_take(runtime,characters,requests,problems,time.dt)
+    animation_constrain(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,nil,zones,winds))
+}
+
+// Takes the finished poses where they go: the entities of Bone_Attachments to their bones, the
+// bound entities to their transforms and the sockets to Rig_Poses; then finishes the rigs that
+// follow another or are attached to one, after it.
+@(step="fixed",loops="game editor",stage="react",after="animation_constraints")
+animation_place :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
+    if !playback.prepared || poses==nil {return}
+    animation_place_poses(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,places,zones,winds))
+}
+
+@(private)
+finish_inputs :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) -> Finish_Inputs {
     query:=core.world_query_read(world,queries)
-    inputs:=Constraint_Inputs{worlds=worlds,skeletons=skeletons.ptr,problems=problems,
-        dynamics={winds,zones,query,time.seconds}}
-    ground_inputs:=Grounding_Inputs{query,core.read(transforms),parents,problems,verticals}
-    animation_finish(playback,inputs,runtime,transforms,parents,time.dt,ground_inputs,motion,characters,core.take(&requests.final_poses),paces,clock,places)
+    return {
+        inputs={worlds=worlds,problems=problems,dynamics={winds,zones,query,time.seconds}},
+        runtime=runtime,transforms=transforms,parents=parents,dt=time.dt,
+        ground={query,core.read(transforms),parents,problems,verticals},
+        motion=motion,characters=characters,paces=paces,clock=clock,places=places,poses=poses,
+    }
 }

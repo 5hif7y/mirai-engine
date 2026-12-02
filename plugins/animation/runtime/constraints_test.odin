@@ -93,9 +93,10 @@ constraint_fixture_state :: proc(entity:core.Entity,locals:[]mm.Transform) -> Pl
         append(&state.parents,i32(i)-1);append(&state.targets,target);append(&state.aliases,target);append(&state.rest,value)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        playing_pose(&state,.Local)[index]=value;playing_pose(&state,.Sampled)[index]=value;playing_pose(&state,.World)[index]=mm.TRANSFORM_IDENTITY;
+        playing_pose(&state,.Local)[index]=value;playing_pose(&state,.Sampled)[index]=value;
         append(&state.bindings,Binding{target=target,entity=entity,parent=i32(i)-1})
     }
+    test_state_world(&state)
     return state
 }
 
@@ -124,7 +125,8 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     playback:Playback;defer playback_free(&playback)
     problems:core.Problems
     inputs:=Constraint_Inputs{problems=&problems}
-    constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_:=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     testing.expect_value(t,problems.count,0)
     testing.expect(t,linalg.length(playing_pose(&state,.World)[2].position-target)<0.001)
     attached,_:=core.get(&w.transforms,socket)
@@ -132,14 +134,16 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     testing.expect(t,linalg.length(attached.position-expected.position)<0.001)
     testing.expect(t,core.owner_set(&w.transforms,socket,1))
     values[0].target.position+=mm.Vec3{0.2,0,0}
-    constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     locked,_:=core.get(&w.transforms,socket)
     testing.expect_value(t,locked,attached)
     testing.expect(t,problems.count==1 && core.problem_find(&problems,socket,"animation.socket_owner")!=nil)
     testing.expect(t,core.owner_set(&w.transforms,socket,0))
     stable_context:=context
     context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     context=stable_context
     testing.expect_value(t,problems.count,1)
 }

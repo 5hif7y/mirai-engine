@@ -9,7 +9,7 @@ import vfx "plugins:vfx/runtime"
 // stop from named animation spans (Animation_Events .Span_Begin/.Span_End) or
 // paired point markers (start marker in span, stop marker in end_marker).
 //
-// Runs in fixed/react right after animation_advance and before particles_tick
+// Runs in fixed/react right after animation_place and before particles_tick
 // (fixed/end), so emitters start and stop on the same tick their span fires,
 // beginning a fresh ribbon segment on each swing. Interruptions, clip/action
 // ends and source destruction automatically stop any emitter this bridge turned
@@ -72,8 +72,8 @@ Particle_Span_State :: struct {
 }
 
 // Applies animation span and paired marker events to Particle_Requests in the
-// same fixed tick that animation_advance emitted them.
-@(step="fixed",loops="game",stage="react",after="animation_advance")
+// same fixed tick that animation_sample emitted them.
+@(step="fixed",loops="game",stage="react",after="animation_place")
 vfx_animation_spans :: proc(
     spans:^core.Table(Particle_Animation_Span,.Read),
     emitters:^core.Table(vfx.Particle_Emitter,.Read),

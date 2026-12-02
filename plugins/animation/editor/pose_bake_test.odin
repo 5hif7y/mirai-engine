@@ -28,7 +28,7 @@ Pose_Bake_Test_World :: struct {
     hierarchy:core.Hierarchy,propagation:core.Propagation,jumps:core.Jumps,
     progress:core.Table(anim.Animation_Progress),time:core.Time,frame:core.Frame_Time,world_id:core.World_Id,
 }
-Pose_Bake_Test_Shared :: struct {skeletons:anim.Skeleton_Assets,characters:anim.Character_Assets,sources:anim.Source_Assets,skin:anim.Skin_Runtime,problems:core.By_World(core.Problems)}
+Pose_Bake_Test_Shared :: struct {skeletons:anim.Skeleton_Assets,characters:anim.Character_Assets,sources:anim.Source_Assets,skin:anim.Skin_Runtime,problems:core.By_World(core.Problems),poses:core.By_World(anim.Rig_Poses)}
 Pose_Bake_Test :: struct {authoring:Authoring_Test,world:Pose_Bake_Test_World,shared:Pose_Bake_Test_Shared,info:core.World_Info,rig:core.Entity}
 @(private)
 Pose_Bake_Failing_Copy :: struct {owner:runtime.Allocator,attempts,fail_at:int}
@@ -44,13 +44,14 @@ pose_bake_failing_copy_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode
 pose_bake_test_sample :: proc(data,shared,editor,app_data:rawptr) {
     w,s,app:=(^Pose_Bake_Test_World)(data),(^Pose_Bake_Test_Shared)(shared),(^host.App)(app_data)
     anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,host.app_world_storage(app,data,core.Problems))
-    anim.animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,w.time,w.frame,host.app_world_storage(app,data,core.Problems),&w.actions,&w.motion,&s.sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
+    anim.animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,w.time,w.frame,host.app_world_storage(app,data,core.Problems),&w.actions,&w.motion,&s.sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil)
     core.settle(app.info,data,editor)
 }
 @(private)
 pose_bake_test_advance :: proc(data,shared,editor,app_data:rawptr) {
     w,s,app:=(^Pose_Bake_Test_World)(data),(^Pose_Bake_Test_Shared)(shared),(^host.App)(app_data)
-    anim.animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,{},{},w.time,core.ref(&s.skeletons),host.app_world_storage(app,data,core.Problems),&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+    anim.animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,host.app_world_storage(app,data,core.Problems),&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,{},nil)
+    anim.animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,host.app_world_storage(app,data,core.Problems),&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
     core.settle(app.info,data,editor)
 }
 @(private)
@@ -76,7 +77,7 @@ pose_bake_test_init :: proc(f:^Pose_Bake_Test,t:^testing.T,name:string) -> bool 
     }
     steps:=make([]core.Step_Info,4,context.temp_allocator)
     steps[0]={name="animation_sample",library="anim",call=pose_bake_test_sample}
-    steps[1]={name="animation_advance",library="anim",call=pose_bake_test_advance}
+    steps[1]={name="animation_place",library="anim",call=pose_bake_test_advance}
     steps[2]={name="animation_morph",library="anim",call=pose_bake_test_morph}
     steps[3]={name="transforms_propagate",library="core",call=pose_bake_test_propagate}
     order:=make([]i32,4,context.temp_allocator)

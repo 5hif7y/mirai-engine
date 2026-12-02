@@ -73,20 +73,6 @@ body_label :: proc "contextless" (hash:u64) -> (part:lib.Body_Part,regions:lib.B
     return
 }
 
-@(private)
-pose_bone_problem :: proc(problems:^core.Problems,entity:core.Entity,code,operation:string,hash:u64) {
-    if part,_,found,_:=body_label(hash);found {
-        names:=lib.BODY_PART_NAMES
-        core.report(problems,entity,code,
-            "a %s was asked for '@%s', which this rig does not have; skeleton.body.detect finds its parts and skeleton.body.set fixes them",
-            operation,names[part])
-    } else {
-        core.report(problems,entity,code,
-            "a %s was asked for bone 0x%016x, which this rig does not have; name one of its bones (animation.asset.inspect lists them)",
-            operation,hash)
-    }
-}
-
 // How to fix a reference a rig could not resolve.
 bone_fix :: proc(reference:Bone_Ref) -> string {
     reference:=reference
@@ -236,7 +222,11 @@ Skeleton_Topology :: struct {
     using data:Pose_Topology,
     plane:lib.Mirror_Plane,
     body:[lib.Body_Part]i32,
+    sockets:[dynamic]Topology_Socket,
 }
+// A socket of a skeleton: base.name_hash of its name, the bone it is on (-1: none of the skeleton)
+// and its offset in the axes of that bone.
+Topology_Socket :: struct {name:u64,bone:i32,offset:mm.Transform}
 
 playing_topology :: #force_inline proc "contextless" (state:^Playing) -> ^Pose_Topology {
     return &state.shared_topology.data if state.shared_topology!=nil else &state.owned_topology
@@ -258,6 +248,7 @@ skeleton_topology_retain :: proc(topology:^Skeleton_Topology) {
 skeleton_topology_release :: proc(topology:^Skeleton_Topology) {
     if topology==nil || sync.atomic_sub(&topology.refs,1)!=1 {return}
     pose_topology_free(&topology.data)
+    delete(topology.sockets)
     free(topology,topology.allocator)
 }
 
@@ -297,6 +288,11 @@ skeleton_topology_make :: proc(content:^Skeleton_Content) -> (topology:^Skeleton
         next.plane,mirrored=lib.mirror_prepare(next.parents[:],next.mirror_pairs[:],next.rest[:],next.mirror_corrections[:],scratch)
         if !mirrored {clear(&next.mirror_pairs);clear(&next.mirror_corrections)}
     }
+    if reserve(&next.sockets,len(content.sockets))!=nil {return}
+    for &socket in content.sockets {
+        bone:=skeleton_bone_find(content.bones,content.body,{socket.bone})
+        append(&next.sockets,Topology_Socket{base.name_hash(base.text_get(socket.name[:])),i32(bone+1) if bone>=0 else -1,socket.offset})
+    }
     body:=content.body
     for &bone,part in body.bones {if bone>=0 {bone+=1;next.body[part]=bone}}
     if next.body!={} {
@@ -334,7 +330,7 @@ skeleton_bind :: proc(playback:^Playback,state:^Playing,content:^Skeleton_Conten
     state.shared_topology,next.shared_topology=next.shared_topology,nil
     state.bindings,next.bindings=next.bindings,nil
     state.pose_slab,next.pose_slab=next.pose_slab,nil
-    state.pose_count=next.pose_count
+    state.pose_count=next.pose_count;state.world=nil
     state.mirror_plane=topology.plane
     state.body=topology.body
     state.skeleton=content.id;state.skeleton_revision=content.revision
@@ -353,16 +349,22 @@ bone_resolve :: proc(state:^Playing,reference:Bone_Ref) -> int {
 // The bone with this hash of its path, of its name when no other bone has it,
 // or of the label of a part of the body of the rig.
 bone_find :: proc(state:^Playing,hash:u64) -> int {
-    if bone:=bone_named(state,hash);bone>=0 || state.body=={} {return bone}
+    return topology_bone_find(playing_topology(state),state.body,hash)
+}
+
+// bone_find over a topology and the body of its skeleton.
+@(private)
+topology_bone_find :: proc(topology:^Pose_Topology,body:[lib.Body_Part]i32,hash:u64) -> int {
+    if bone:=topology_bone_named(topology,hash);bone>=0 || body=={} {return bone}
     part,_,is_part,_:=body_label(hash)
-    return int(state.body[part]) if is_part && state.body[part]>0 else -1
+    return int(body[part]) if is_part && body[part]>0 else -1
 }
 
 @(private)
-bone_named :: proc(state:^Playing,hash:u64) -> int {
-    for target,i in playing_topology(state).targets {if target==hash {return i}}
+topology_bone_named :: proc(topology:^Pose_Topology,hash:u64) -> int {
+    for target,i in topology.targets {if target==hash {return i}}
     found:=-1
-    for alias,i in playing_topology(state).aliases {
+    for alias,i in topology.aliases {
         if hash==0 || alias!=hash {continue}
         if found>=0 {return -1}
         found=i
@@ -385,7 +387,7 @@ layer_mask :: proc(state:^Playing,over:Layer_Over,weights:[]f32) -> bool {
     slice.zero(weights)
     for branch in over {
         if branch.bone==0 {continue}
-        root:=bone_named(state,branch.bone)
+        root:=topology_bone_named(playing_topology(state),branch.bone)
         regions:lib.Body_Regions
         if root<0 {
             if state.body=={} {return false}
@@ -432,32 +434,9 @@ root_motion_to_rig :: proc "contextless" (state:^Playing,root:u64,moved:mm.Vec3,
     return mm.transform_vector(above,moved),linalg.normalize(above.rotation*turned*conj(above.rotation))
 }
 
-animation_bone_transform :: proc(playback:core.Ref(Playback),rig:core.Entity,bone:Bone_Ref) -> (mm.Transform,bool) {
-    state:=constraint_playing(playback,rig)
-    index:=bone_resolve(state,bone)
-    if state==nil || !state.pose_ready || index<0 || index>=len(playing_pose(state,.World)) {return mm.TRANSFORM_IDENTITY,false}
-    return playing_pose(state,.World)[index],true
-}
-
+// A bone of the skeleton of a rig, resolved once (animation_bone_bind, rig_bone): its index in the
+// poses of the rig and the bound of its bindings, which a change of its skeleton moves.
 Bone_Handle :: struct {rig:core.Entity,index:i32,revision:u64}
-Pose_Request :: struct {rig:core.Entity,bone:u64,transform:mm.Transform,weight:f32,binding:Bone_Handle}
-
-animation_pose :: proc(requests:^Animation_Requests,rig:core.Entity,bone:Bone_Ref,transform:mm.Transform,weight:f32=1) {
-    if requests==nil {return}
-    hash,valid:=bone_ref_hash(bone)
-    if rig==core.NONE || !valid {core.refuse(&requests.poses);return}
-    pose_request_offer(&requests.poses,{rig=rig,bone=hash,transform=transform,weight=weight})
-}
-
-@(private)
-pose_request_offer :: proc(queue:^core.Queue(Pose_Request),request:Pose_Request) {
-    transform,weight:=request.transform,request.weight
-    valid:=finite(weight) && weight>=0 && weight<=1 && abs(linalg.dot(transform.rotation,transform.rotation)-1)<0.002
-    for value in transform.position {valid&&=finite(value)}
-    for value in transform.scale {valid&&=finite(value)}
-    if !valid {core.refuse(queue);return}
-    core.offer(queue,request)
-}
 
 animation_bone_bind :: proc(playback:core.Ref(Playback),rig:core.Entity,bone:Bone_Ref) -> (Bone_Handle,bool) {
     state:=constraint_playing(playback,rig)
@@ -482,62 +461,4 @@ animation_rig_waits :: proc(playback:core.Ref(Playback),rig:core.Entity) -> bool
     if playback.ptr==nil || rig_find(playback.ptr,rig)<0 {return false}
     state:=constraint_playing(playback,rig)
     return state==nil || !state.pose_ready
-}
-
-// Room for final_poses in a tick, past the room of Animation_Settings: what a library that sends one per bone keeps.
-animation_requests_reserve :: proc(requests:^Animation_Requests,final_poses:int) -> bool {
-    if requests==nil || final_poses<0 || final_poses>65536 {return false}
-    return final_poses<=cap(requests.final_poses.items) || reserve(&requests.final_poses.items,final_poses)==nil
-}
-
-animation_pose_final :: proc{animation_pose_final_ref,animation_pose_final_binding}
-
-animation_pose_final_ref :: proc(requests:^Animation_Requests,rig:core.Entity,bone:Bone_Ref,world:mm.Transform,weight:f32=1) {
-    if requests==nil {return}
-    hash,valid:=bone_ref_hash(bone)
-    if rig==core.NONE || !valid {core.refuse(&requests.final_poses);return}
-    pose_request_offer(&requests.final_poses,{rig=rig,bone=hash,transform=world,weight=weight})
-}
-
-animation_pose_final_binding :: proc(requests:^Animation_Requests,binding:Bone_Handle,world:mm.Transform,weight:f32=1) {
-    if requests==nil {return}
-    if binding.rig==core.NONE || binding.index<0 || binding.revision==0 {core.refuse(&requests.final_poses);return}
-    pose_request_offer(&requests.final_poses,{rig=binding.rig,transform=world,weight=weight,binding=binding})
-}
-
-@(private)
-final_pose_apply :: proc(state:^Playing,playback:^Playback,parent_world:mm.Transform,requests:[]Pose_Request,problems:^core.Problems) {
-    if len(requests)==0 {return}
-    count:=len(playing_pose(state,.Local))
-    if len(playback.work.final_rows)<count && resize(&playback.work.final_rows,count)!=nil {memory_problem(problems,state.entity,"the final poses asked for this rig");return}
-    for &row in playback.work.final_rows[:count] {row=-1}
-    for request,i in requests {
-        if request.rig!=state.entity {continue}
-        bone:=int(request.binding.index)
-        if request.binding.revision==0 {bone=bone_find(state,request.bone)}
-        else if request.binding.revision!=state.bound {bone=-1}
-        if bone<0 || bone>=count {
-            request:=request
-            if request.binding.revision==0 {
-                pose_bone_problem(problems,state.entity,"animation.final_pose_bone","final pose",request.bone)
-            } else {
-                core.report(problems,state.entity,"animation.final_pose_binding","a final pose was asked through a bone handle bound before the skeleton of this rig changed; bind the bone again with animation_bone_bind")
-            }
-            continue
-        }
-        playback.work.final_rows[bone]=i32(i)
-    }
-    for &local,bone in playing_pose(state,.Local) {
-        parent:=playing_topology(state).parents[bone]
-        world_parent:=playing_pose(state,.World)[parent] if parent>=0 else parent_world
-        if row:=playback.work.final_rows[bone];row>=0 {
-            request:=requests[row]
-            if request.weight>0 {
-                world:=mm.transform_interpolate(playing_pose(state,.World)[bone],request.transform,request.weight)
-                target,ok:=mm.transform_relative(world,world_parent)
-                if ok {local=target} else {core.report(problems,state.entity,"animation.final_pose_parent","a final pose of bone %d could not be applied: the rig or a bone above it has a scale of zero; give them a scale",bone)}
-            }
-        }
-        playing_pose(state,.World)[bone]=mm.transform_compose(world_parent,local)
-    }
 }

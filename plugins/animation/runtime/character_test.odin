@@ -182,9 +182,8 @@ character_content_keeps_the_previous_version_when_memory_runs_out :: proc(t:^tes
 
 @(test)
 unused_grounding_and_multi_ik_have_empty_child_tables :: proc(t:^testing.T) {
-    testing.expectf(t,size_of(Foot_Grounding)<1024 && size_of(Multi_IK_Constraint)<1024 &&
-        size_of(Pose_Request)<=96,"grounding %d, multi IK %d, pose request %d bytes",
-        size_of(Foot_Grounding),size_of(Multi_IK_Constraint),size_of(Pose_Request))
+    testing.expectf(t,size_of(Foot_Grounding)<1024 && size_of(Multi_IK_Constraint)<1024,"grounding %d, multi IK %d bytes",
+        size_of(Foot_Grounding),size_of(Multi_IK_Constraint))
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     doc:asset.Document
     if !testing.expect_value(t,character_document(&doc,&types,{1,2},character_set_make({})),asset.Error.None) {return}
@@ -199,7 +198,7 @@ unused_grounding_and_multi_ik_have_empty_child_tables :: proc(t:^testing.T) {
         table,found:=asset.asset_table(&file,name)
         testing.expect(t,found && table.rows==0)
     }
-    log.infof("grounding %d, multi IK %d, pose request %d, goal %d, empty character %d bytes",
-        size_of(Foot_Grounding),size_of(Multi_IK_Constraint),size_of(Pose_Request),
+    log.infof("grounding %d, multi IK %d, goal %d, empty character %d bytes",
+        size_of(Foot_Grounding),size_of(Multi_IK_Constraint),
         size_of(Modifier_Request),len(bytes))
 }

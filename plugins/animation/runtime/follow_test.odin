@@ -27,7 +27,7 @@ follow_rig :: proc(playback:^Playback,entity:core.Entity,skeleton:u64,names:[]st
         append(&state.parents,parents[i]);append(&state.targets,target);append(&state.aliases,base.name_hash(name) if i>0 else 0)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        append(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];playing_pose(&state,.Sampled)[index]=rest[i];playing_pose(&state,.World)[index]=rest[i];playing_pose(&state,.Previous)[index]=rest[i];
+        append(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];playing_pose(&state,.Sampled)[index]=rest[i];playing_pose(&state,.Previous)[index]=rest[i];
         append(&state.bindings,Binding{target=target,entity=entity if i==0 else core.NONE,parent=parents[i]})
     }
     index:=int(core.entity_index(entity))
@@ -87,11 +87,12 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
     profile:=Pose_Profile{curve_poses=poses[:]}
     test_modifier_profile(&modifiers,&characters,head,profile)
     problems:core.Problems
-    tick :: proc(playback:^Playback,characters:^Character_Assets,modifiers:^Modifier_Runtime,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent),problems:^core.Problems,sampled:[]mm.Transform,head:core.Entity) {
+    rig_poses:Rig_Poses;defer rig_poses_free(&rig_poses)
+    tick :: proc(playback:^Playback,poses:^Rig_Poses,characters:^Character_Assets,modifiers:^Modifier_Runtime,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent),problems:^core.Problems,sampled:[]mm.Transform,head:core.Entity) {
         playback.frame+=1
         for &state in playback.states {state.seen=playback.frame}
         copy(playing_pose(constraint_playing(core.ref(playback),head),.Local),sampled)
-        animation_finish(playback,{problems=problems},modifiers,transforms,parents,1.0/60,characters=characters)
+        animation_finish(playback,{inputs={problems=problems},runtime=modifiers,transforms=transforms,parents=core.read(parents),dt=1.0/60,characters=characters,poses=poses})
     }
     check :: proc(t:^testing.T,playback:^Playback,body,head:core.Entity,body_place,holder_place:mm.Transform,jaw:mm.Quat) -> bool {
         leader,follower:=constraint_playing(core.ref(playback),body),constraint_playing(core.ref(playback),head)
@@ -105,7 +106,7 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
         same &&=animation_curve(core.ref(playback),head,"jawOpen")==1 && animation_curve(core.ref(playback),head,"blink")==1
         return same
     }
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,check(t,&playback,body,head,body_place,holder_place,open*jaw_own),"the shared bones lie on the body's, the jaw keeps its own turn and opens by the curve of its pose")
     testing.expect_value(t,problems.count,0)
 
@@ -113,7 +114,7 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true
     for _ in 0..<8 {
-        tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+        tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
         stable &&=check(t,&playback,body,head,body_place,holder_place,open*jaw_own)
     }
     context=saved
@@ -122,14 +123,14 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
     // A quarter of the curve of the body opens a quarter of the jaw; while the body does not
     // animate it, the head reads its own; a disabled pose leaves the jaw its own turn.
     leader.curves[0].value.x=.25
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,abs(mm.quat_angle(playing_pose(follower,.Local)[4].rotation,jaw_own)-.15)<1e-3)
     leader.curves[0].weight=0
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,abs(mm.quat_angle(playing_pose(follower,.Local)[4].rotation,jaw_own)-.06)<1e-3)
     leader.curves[0].value.x,leader.curves[0].weight=1,1
     poses[0].enabled=false
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,mm.quat_angle(playing_pose(follower,.Local)[4].rotation,jaw_own)<1e-5)
     poses[0].enabled=true
 
@@ -137,22 +138,22 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
     // itself through the body and skeletons without a name in common are problems.
     // A new profile is a new geometry of the modifiers, as modifier_prepare publishes it.
     poses[0].bone=bone_ref("tail");test_modifier_profile(&modifiers,&characters,head,profile)
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,follow_problem(&problems,head,"animation.curve_pose_bone"))
     poses[0].bone=bone_ref("jaw");test_modifier_profile(&modifiers,&characters,head,profile)
     nan:=f32(0);nan/=nan
     held:=playing_pose(leader,.Local)[5];playing_pose(leader,.Local)[5].position.x=nan
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,follow_problem(&problems,head,"animation.follow_pose") && lib.pose_world(follower.parents[:],playing_pose(follower,.Local),playing_pose(follower,.World)[:]))
     playing_pose(leader,.Local)[5]=held
     leader.leader=head
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,follow_problem(&problems,head,"animation.follow_rig") || follow_problem(&problems,body,"animation.follow_rig"),"a loop of rigs that follow each other")
     leader.leader=core.NONE
     for &alias in follower.aliases {alias=alias~1}
     for &target in follower.targets {target=target~1 if target!=0 else 0}
     follower.bound+=10
-    tick(&playback,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
+    tick(&playback,&rig_poses,&characters,&modifiers,&w.transforms,&w.parents,&problems,head_sampled[:],head)
     testing.expect(t,follow_problem(&problems,head,"animation.follow_bones"))
 }
 

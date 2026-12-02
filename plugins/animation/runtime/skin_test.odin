@@ -366,6 +366,7 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
     characters:Character_Assets;defer character_assets_free(&characters)
     sources:Source_Assets;defer source_assets_free(&sources)
+    poses:Rig_Poses;defer rig_poses_free(&poses)
     w,kept,near:=new(Skin_Loop_World),new(Skin_Loop_World),new(Skin_Loop_World)
     defer {free(w);free(kept);free(near)}
     if !test_world_init(t,w) || !test_world_init(t,kept) || !test_world_init(t,near) {return}
@@ -378,23 +379,24 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
     core.add(&w.animations,rig,animation)
     test_world_settle(w)
     view:=core.VIEW_DEFAULT;view.size={1920,1080}
-    play :: proc(w:^Skin_Loop_World,app:^host.App,cache:^Skin_Runtime,state:^Skin_Instances,posed:^erender.Posed_Meshes,skeletons:^Skeleton_Assets,characters:^Character_Assets,sources:^Source_Assets,view:^core.View,problems:^core.Problems,ticks:int) {
+    play :: proc(w:^Skin_Loop_World,poses:^Rig_Poses,app:^host.App,cache:^Skin_Runtime,state:^Skin_Instances,posed:^erender.Posed_Meshes,skeletons:^Skeleton_Assets,characters:^Character_Assets,sources:^Source_Assets,view:^core.View,problems:^core.Problems,ticks:int) {
         for _ in 0..<ticks {
             time:=core.Time{tick=w.playback.frame,dt=1.0/60,playing=true}
             animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,characters,skeletons,app,problems)
-            animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
-            animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,{},{},time,{ptr=skeletons},problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+            animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil)
+            animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,{},nil)
+            animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
             animation_skin(core.read(&w.meshes),core.read(&w.skins),core.read(&w.parents),core.read(&w.worlds),&w.lives,core.read(&w.hidden),core.read(&w.elsewhere),cache,state,app.assets,app.renderer,posed,&app.jobs,app.allocator,time,{dt=1.0/60,alpha=1},{ptr=&w.playback},{},problems,{},&w.budget,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&w.parts),{},{ptr=view},nil)
         }
     }
-    play(w,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,3)
+    play(w,&poses,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,3)
     if !testing.expect(t,test_world_copy(kept,w)) {return}
     view.position={0,1,4}
-    play(w,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,TICKS)
+    play(w,&poses,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,TICKS)
     near_throttled:=w.budget.throttled-kept.budget.throttled
     if !testing.expect(t,test_world_copy(near,w) && test_world_copy(w,kept)) {return}
     view.position={0,1,600}
-    play(w,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,TICKS)
+    play(w,&poses,&app,&cache,&state,&posed,&skeletons,&characters,&sources,&view,&problems,TICKS)
     far_throttled:=w.budget.throttled-kept.budget.throttled
     testing.expectf(t,near_throttled==0 && far_throttled>TICKS/2,"palettes left for later: %d near, %d far, of %d ticks",near_throttled,far_throttled,TICKS)
     testing.expect_value(t,problems.count,0)

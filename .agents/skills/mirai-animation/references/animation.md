@@ -195,17 +195,28 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
   deformed meshes live in `Skin_Instances` (`animation_skin_release` on world free).
 
 **Fixed-step order:** `animation_prepare` (`apply`) -> physics `simulate` -> `animation_sample` +
-`animation_fields` (`simulate`) -> `animation_advance` (`react`: root removal, warping,
-grounding, IK/Look, rigs, limits, final poses, attachments).
+`animation_fields` (`simulate`) -> [window: steps `after="animation_sample"
+before="animation_constraints"` edit local poses with `rig_local_pose`] -> `animation_constraints`
+(`react`: root removal, warping, grounding, IK/Look, rigs, limits of root rigs) -> [window: steps
+`after="animation_constraints" before="animation_place"` set world bones with `rig_world_set`, as
+[Ragdoll][ragdoll] does] -> `animation_place` (attachments, `Rig_Poses`, sockets, then the rigs
+that follow or hang from others) -> hit zones, cues, cinematics.
+
+- **Pose lifetime:** `Playback` keeps only what rollback needs (`Local`, `Sampled`, `Previous`).
+  The world pose of every rig and its sockets live in the by_world storage `Rig_Poses`
+  (`poses.odin`), derived each tick and never copied, saved or rolled back; `Playing.world` is a
+  view into it that `rig_poses_layout` points (nil in a copy until the next tick). Gameplay reads it
+  with `world_slice`, `bone_world` (`rig_bone` handle), `socket_world` (socket, else bone of that
+  name). Parents, rest and body stay in the shared `Skeleton_Topology` with its `sockets`.
 
 - **Root motion:** `None`, `Extract`, or `In_Place` (`Pose_Lock` per fading clip). Blended clips
   must match root bone/channels (`Incompatible_Root`). Seeks emit zero delta; inertialization
   corrects root delta. Target windows/warping: [motion](animation-motion.md).
 - **Queries & events:** `animation_curve`, `animation_vector`, `animation_progress`,
-  `animation_command`, `animation_pose`, `animation_bone_transform`, `animation_sample_pose`,
-  `animation_pose_final` (`animation.final_pose_binding` / `animation.final_pose_bone`; reserve
-  extra room with `animation_requests_reserve` for [Ragdoll][ragdoll]). `Animation_Events` filters
-  markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
+  `animation_command`, `animation_sample_pose`, `rig_local_pose`, `rig_world_set`
+  (`animation.world_pose*` problems), `Rig_Poses` reads. `Pose_Read` on a rig poses it in full
+  from the tick it is added (a ragdoll adds it before `animation_sample`). `Animation_Events`
+  filters markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
 - **Editor & GPU skinning:** `animation_evaluate` runs `anim`+`core` fixed steps (see
   `pose_bake_test.odin`). `animation_skin` interpolates last two poses (no interpolation when newly
   shown after `Hidden`), shares base mesh while `palette_at_bind` (allocates deformed copy + BLAS

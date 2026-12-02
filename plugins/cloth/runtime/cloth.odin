@@ -1016,6 +1016,10 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 	for &slot in state.slots {
 		if !slot.valid || slot.failed || slot.idle {continue}
+		if !erender.pass_pose_active(pass, slot.pose) {
+			slot.reset = true
+			continue
+		}
 		written, input, count, _, known := erender.pass_deformable(pass, slot.pose)
 		if !known || count == 0 {continue}
 		n_particles := u32(len(slot.topology.rest))

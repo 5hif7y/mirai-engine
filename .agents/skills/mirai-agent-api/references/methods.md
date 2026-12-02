@@ -144,6 +144,12 @@ runtime command ([cinematics](../../mirai-gameplay/references/cinematics.md#edit
 body detection in one undo step, replacing any existing ragdoll
 ([ragdoll](../../mirai-plugins/references/ragdoll.md#setup-by-api)).
 
+## Cloth
+
+`cloth.proxy.generate` (`cloth` plugin) writes a single-sheet simulation `.mesh` beside a source
+mesh for `Cloth.proxy`, keeping vertex colors and skinning at the requested `edge_length`
+([cloth](../../mirai-plugins/references/render-plugins.md#cloth)).
+
 ## Interfaces
 
 `ui.*` (`ui_inspector` plugin) edits `.ui` files as undo steps, rejecting trees that fail to load.

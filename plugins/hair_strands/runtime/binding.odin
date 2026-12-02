@@ -33,7 +33,7 @@ Gpu_Hair_Point :: struct {
 	pos_seg_len:   [4]f32, // xyz = position (object space), w = rest segment length from k-1
 	vel_bend_len:  [4]f32, // xyz = velocity (object space), w = rest 2-hop bend length from k-2
 	rest_local:    [4]f32, // xyz = rest offset in scalp triangle TBN frame, w = stiffness weight [0..1]
-	prev_root_dir: [4]f32, // k==0: previous frame root pos; k>0: live scalp normal for ribbon width
+	prev_root_dir: [4]f32, // k==0: previous frame root pos; k>0: live scalp tangent the ribbon lies across
 }
 #assert(size_of(Gpu_Hair_Point) == 64)
 
@@ -42,6 +42,18 @@ Hair_Groom_Data :: struct {
 	roots:             []Gpu_Hair_Root,
 	points:            []Gpu_Hair_Point,
 	points_per_strand: u32,
+}
+
+// The longest strand of a groom at rest, root to tip, in metres: no point of one gets farther
+// from its root. Before the points of its roots are offset into a pool.
+hair_groom_reach :: proc(g: Hair_Groom_Data) -> (reach: f32) {
+	for root in g.roots {
+		if u64(root.point_first) + u64(root.point_count) > u64(len(g.points)) {continue}
+		length := abs(root.normal_offset)
+		for point in g.points[root.point_first:][:root.point_count] {length += point.pos_seg_len.w}
+		reach = max(reach, length)
+	}
+	return
 }
 
 hair_groom_destroy :: proc(g: ^Hair_Groom_Data) {
@@ -213,7 +225,7 @@ hair_bind_guides :: proc(
 				pos_seg_len   = {pk.x, pk.y, pk.z, seg_l},
 				vel_bend_len  = {0, 0, 0, bend_l},
 				rest_local    = {local_off.x, local_off.y, local_off.z, stiff},
-				prev_root_dir = {anchor.x, anchor.y, anchor.z, 0} if k == 0 else {N.x, N.y, N.z, 0},
+				prev_root_dir = {anchor.x, anchor.y, anchor.z, 0} if k == 0 else {T.x, T.y, T.z, 0},
 			}
 		}
 	}
@@ -321,7 +333,7 @@ hair_generate_procedural :: proc(
 		a := scalp_positions[scalp_indices[t * 3 + 0]]
 		b := scalp_positions[scalp_indices[t * 3 + 1]]
 		c := scalp_positions[scalp_indices[t * 3 + 2]]
-		_, _, N := hair_triangle_frame(a, b, c)
+		T, _, N := hair_triangle_frame(a, b, c)
 		root_p := a * w + b * u + c * v
 
 		base_idx := s * int(pps)
@@ -345,7 +357,7 @@ hair_generate_procedural :: proc(
 				pos_seg_len   = {pk.x, pk.y, pk.z, seg_len if k >= 1 else 0},
 				vel_bend_len  = {0, 0, 0, seg_len * 2 if k >= 2 else 0},
 				rest_local    = {0, 0, dist_n, stiff},
-				prev_root_dir = {root_p.x, root_p.y, root_p.z, 0} if k == 0 else {N.x, N.y, N.z, 0},
+				prev_root_dir = {root_p.x, root_p.y, root_p.z, 0} if k == 0 else {T.x, T.y, T.z, 0},
 			}
 		}
 	}

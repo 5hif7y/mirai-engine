@@ -46,9 +46,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float t2 = dot(tang, tang);
     float3 T = t2 > 1e-16 ? tang * rsqrt(t2) : float3(0.0, -1.0, 0.0);
 
-    // Derive a stable 3D ribbon width axis from the live scalp normal stored on point 1.
-    float3 ref_n = points[root.point_first + 1u].prev_root_dir.xyz;
-    float3 width_axis = cross(T, ref_n);
+    // The ribbon lies across the live scalp tangent stored on point 1. Across its normal, a strand
+    // that leaves the scalp straight out, as most do, would have no width axis at its root.
+    float3 ref_t = points[root.point_first + 1u].prev_root_dir.xyz;
+    float3 width_axis = cross(T, ref_t);
     float w2 = dot(width_axis, width_axis);
     float3 W;
     float3 N_base;

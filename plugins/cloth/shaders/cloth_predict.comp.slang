@@ -3,7 +3,8 @@
 #include "cloth_common.slang"
 // XPBD cloth predict pass: initializes/resets particles, applies world-motion
 // inertia on substep 0, interpolates pinned reference targets from the live
-// Pose_Slot vertex buffer, and integrates gravity, wind, and fluid drag.
+// Pose_Slot vertex buffer, and integrates gravity, the air on each face
+// (drag and lift), fluid drag and the drive toward the animated pose.
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -21,6 +22,10 @@ struct Cloth_Predict_Params {
     float fluid_buoyancy;
     float inertia_scale;
     float time;
+    uint normal_word;     // the posed vertices of the cloth as the frame before left them: their normals face the air
+    float wind_lift;      // 1/s: how much of the air that slides along a face turns it across
+    float anim_drive;     // 1/s: how fast a free particle is drawn to the animated pose; 0: not at all
+    uint pad0;
     float4 gravity_local; // xyz object-space gravity (m/s^2)
     float4 wind_local;    // xyz object-space wind (m/s), w gust Hz
     float4 world_row0;    // object-to-world 3x4 (for fluid containment test)
@@ -111,6 +116,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     float3 pos = pt.pos_inv_mass.xyz;
     float3 vel = pt.vel_tether_len.xyz;
+    // A particle that is not a number starts again from its reference, at rest.
+    if (!finite3(pos) || !finite3(vel)) {
+        pos = sub_ref;
+        vel = float3(0.0);
+    }
     float3 world_p = xform_point(params.world_row0, params.world_row1, params.world_row2, pos);
     bool submerged = point_in_fluid(world_p);
 
@@ -123,14 +133,36 @@ void main(uint3 id : SV_DispatchThreadID) {
         float phase = 6.2831853 * (params.time * gust_hz + dot(world_p, float3(0.37, 0.23, 0.41)));
         wind_v *= (0.85 + 0.3 * sin(phase));
     }
-    float w_drag = params.wind_drag * (submerged ? 0.1 : 1.0);
-    float3 wind_accel = (wind_v - vel) * w_drag;
-
+    // The air against a face: what meets it pushes it whole, what slides along it a quarter as much
+    // (drag), and part of what slides turns it across the flow, toward the side it meets (lift).
+    const float SLIDE_DRAG = 0.25;
     float dt = params.sub_dt;
+    // No more of the air than the particle can take the speed of within the step.
+    float grip = 1.0 / max(dt, 1e-6);
+    float medium = submerged ? 0.1 : 1.0;
+    float3 air = wind_v - vel;
+    float speed2 = dot(air, air);
+    float3 wind_accel = float3(0.0);
+    if (speed2 > 1e-12) {
+        float3 normal = unpack_normal(posed_load(params.normal_word, ref_vert).normal);
+        float3 flow = air * rsqrt(speed2);
+        float facing = dot(flow, normal);
+        if (facing < 0.0) {
+            normal = -normal;
+            facing = -facing;
+        }
+        float3 across = normal * dot(air, normal);
+        wind_accel = (across + (air - across) * SLIDE_DRAG) * min(params.wind_drag * medium, grip);
+        wind_accel += (normal - flow * facing) * (facing * sqrt(speed2) * min(params.wind_lift * medium, grip));
+    }
+
     float damp = exp(-max(drag, 0.0) * dt);
     vel = vel * damp + (grav + wind_accel) * dt;
     pt.prev_pos_max_dist.xyz = pos;
-    pt.pos_inv_mass.xyz = pos + vel * dt;
+    pos += vel * dt;
+    // The drive closes a share of the way to the animated pose: an approach no stiffness overshoots.
+    pos = lerp(pos, sub_ref, 1.0 - exp(-max(params.anim_drive, 0.0) * dt));
+    pt.pos_inv_mass.xyz = pos;
     pt.vel_tether_len.xyz = vel;
     particles[idx] = pt;
 }

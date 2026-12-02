@@ -64,14 +64,25 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
 ## Cloth
 
 `Cloth` simulates any static or skinned mesh as composable GPU XPBD cloth via
-`erender.posed_acquire_deform(..., recompute_tangents = true)` (`Deform_Stack`). Cluster and UV
+`erender.posed_acquire_deform(..., recompute_tangents = true, level0_only = true)`
+(`Deform_Stack`): the cloth is the topology of level 0 of its mesh, so its pose stays there (a
+deformer that does not ask for `level0_only` keeps every level of the DAG). Cluster and UV
 seams weld into unique physical particles on CPU (`constraints.odin`), with per-vertex pin/free
 weights (`Auto_Top`, `Vertex_Color_R`, `Vertex_Color_A`, or `cloth_weights_set`), graph-colored
 stretch and cross-edge bending batches, multi-source geodesic tether anchors, max-distance
-backstops, `volume.Wind`/`volume.Gravity`, `core.World_Queries` fluid drag/buoyancy, world-motion
-inertia, and teleport snap reset. Optional `Cloth_Colliders` attach spheres/capsules directly to
-skinned joints on GPU via `erender.skin_bones_range` + `erender.pass_skin_bones_bind` (zero
-`animation` dependency).
+backstops, `volume.Wind`/`volume.Gravity` with drag and lift (`wind_lift`), `core.World_Queries`
+fluid drag/buoyancy, world-motion inertia, the drive toward the animated pose (`anim_drive`) with
+its backstop sphere (`backstop_radius`, `backstop_distance`), and a reset when the entity moves
+past `teleport_distance` in a frame.
+
+- **Colliders.** `Cloth_Colliders` attach spheres/capsules to the joints of the entity's mesh,
+  read on the GPU from `erender.skin_bones_range` + `erender.pass_skin_bones_bind` (zero
+  `animation` dependency). Their points are in the space of their bone (`bone < 0`: of the
+  entity); the plugin takes them through the bind of the joint (`erender.mesh_joint_binds`), and
+  each substep meets them where the bone is at that share of the frame.
+- **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
+  mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.pool`. Values
+  that are not numbers are taken as their defaults, never passed to the GPU.
 
 ## Hair Strands
 
@@ -79,10 +90,16 @@ skinned joints on GPU via `erender.skin_bones_range` + `erender.pass_skin_bones_
 barycentrically to level-0 scalp triangles (`(primitive, bary_u, bary_v, normal_offset)` plus local
 TBN rest offsets). In `.Geometry`, `hair_sim.comp` reads live deformed scalp triangles directly from
 the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-resident XPBD substeps
-(root lock, rest-shape restoration, 2-hop bend, stretch, gravity, wind, and `Hair_Colliders` via
-`pass_skin_bones_bind`), and `hair_ribbon.comp` writes posed 3D ribbon strips into a `Pose_Slot`
-submitted through `erender.instance_add` so hair shares deferred visibility, shadows, GI,
-reflections, and ray tracing natively.
+(root lock, rest-shape restoration that pulls the same whatever the substeps, 2-hop bend, stretch,
+gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`), and `hair_ribbon.comp` writes
+posed 3D ribbon strips into a `Pose_Slot` submitted through `erender.instance_add` (its own
+`copy_owner`, so the ribbon and the scalp are two instances of one entity) so hair shares deferred
+visibility, shadows, GI, reflections, and ray tracing natively.
+
+`Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
+of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
+What cannot be simulated is reported (`hair_strands.slots`, `.transform`, `.groom`, `.ribbon`,
+`.pool`) and the entity grows no strands.
 
 ## Monitors
 

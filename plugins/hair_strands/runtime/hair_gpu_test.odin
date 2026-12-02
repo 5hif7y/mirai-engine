@@ -142,6 +142,7 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 	camera := gpu.Camera{position = {0, 2, 4}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
 
 	// Move Joint 0 smoothly to (+0.75 X, +0.40 Y, -0.25 Z) across 24 frames!
 	final_shift := [3]f32{0.75, 0.40, -0.25}
@@ -160,7 +161,7 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses,
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			rpose := hair_strands_ribbon_pose(&state, e)
@@ -174,9 +175,10 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	}
 	rhi.device_wait_idle(device)
+	testing.expect_value(t, problems.count, 0)
 
 	rpose := hair_strands_ribbon_pose(&state, e)
-	slot := renderer.scene.poses[rpose - 1]
+	slot := renderer.scene.poses[base.handle_index(base.Handle(rpose))]
 	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
 
@@ -278,7 +280,7 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 		point_b = {0.3, 0.55, 0},
 		radius  = 0.20,
 		bone    = 1,
-		kind    = u32(Hair_Collider_Kind.Capsule),
+		kind    = .Capsule,
 	}
 	core.add(&w.colliders, e, cols)
 	test_world_settle(&w)
@@ -292,6 +294,7 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 	camera := gpu.Camera{position = {0, 1, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
 
 	for step in 0 ..< 16 {
 		sim_time.seconds = f64(step) / 60.0
@@ -309,7 +312,7 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses,
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			testing.expect(t, gpu.scene_update(renderer, 0, {
@@ -320,9 +323,10 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	}
 	rhi.device_wait_idle(device)
+	testing.expect_value(t, problems.count, 0)
 
 	rpose := hair_strands_ribbon_pose(&state, e)
-	slot := renderer.scene.poses[rpose - 1]
+	slot := renderer.scene.poses[base.handle_index(base.Handle(rpose))]
 	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
 

@@ -5,7 +5,9 @@
 // Each thread reads its root's live deformed scalp triangle directly from
 // the scalp mesh's Pose_Slot (or static mesh), reconstructs the live TBN frame,
 // and runs all XPBD substeps (predict, rest-shape restoration, bend, stretch,
-// bone-attached GPU capsule collisions) in registers in one dispatch.
+// bone-attached GPU capsule collisions) in registers in one dispatch. A
+// substep is one pass of the constraints: XPBD that keeps no multiplier
+// between passes takes its compliances right only so.
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -48,8 +50,10 @@ struct Hair_Sim_Params {
 [[vk::binding(SLOT_INDICES, 0)]] StructuredBuffer<uint> indices : register(MIRAI_REGISTER(t, SLOT_INDICES), space0);
 #include "geometry.slang"
 
-groupshared float4 gs_col_a[HAIR_COLLIDERS_MAX]; // xyz = posed point_a, w = radius + margin
-groupshared float4 gs_col_b[HAIR_COLLIDERS_MAX]; // xyz = posed point_b, w = kind (0 sphere, 1 capsule)
+groupshared float4 gs_col_a0[HAIR_COLLIDERS_MAX]; // xyz = point_a where the frame before had it, w = radius + margin
+groupshared float4 gs_col_b0[HAIR_COLLIDERS_MAX]; // xyz = point_b where the frame before had it, w = kind (0 sphere, 1 capsule)
+groupshared float4 gs_col_a1[HAIR_COLLIDERS_MAX]; // xyz = point_a now, w = friction
+groupshared float4 gs_col_b1[HAIR_COLLIDERS_MAX]; // xyz = point_b now
 
 float3 xform_point(float4 r0, float4 r1, float4 r2, float3 p) {
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
@@ -59,12 +63,32 @@ float3 xform_vec(float4 r0, float4 r1, float4 r2, float3 v) {
     return float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
 }
 
-float3 skin_xform(Skin_Joint j, float3 p) {
-    return float3(
-        dot(j.current[0].xyz, p) + j.current[0].w,
-        dot(j.current[1].xyz, p) + j.current[1].w,
-        dot(j.current[2].xyz, p) + j.current[2].w
-    );
+// Takes a point out of the colliders, where their bones have them `frac` of the way through the
+// frame. `start` is where the velocity of the substep is taken from: it leaves a collider with
+// the point, so being pushed out gives no speed away from it, and follows the share of the slide
+// along it that its friction says.
+void collide(uint col_count, float frac, inout float3 p, inout float3 start) {
+    for (uint ci = 0u; ci < col_count; ++ci) {
+        float3 ca = lerp(gs_col_a0[ci].xyz, gs_col_a1[ci].xyz, frac);
+        float r = gs_col_a0[ci].w;
+        float3 closest = ca;
+        if (gs_col_b0[ci].w > 0.5) {
+            float3 ab = lerp(gs_col_b0[ci].xyz, gs_col_b1[ci].xyz, frac) - ca;
+            float ab2 = dot(ab, ab);
+            float t = ab2 > 1e-8 ? saturate(dot(p - ca, ab) / ab2) : 0.0;
+            closest = ca + ab * t;
+        }
+        float3 diff = p - closest;
+        float dist = length(diff);
+        if (dist < r) {
+            float3 n = dist > 1e-6 ? diff / dist : float3(0.0, 1.0, 0.0);
+            p = closest + n * r;
+            float behind = dot(start - p, n);
+            if (behind < 0.0) start -= n * behind;
+            float3 slide = p - start;
+            start += (slide - n * dot(slide, n)) * saturate(gs_col_a1[ci].w);
+        }
+    }
 }
 
 void triangle_frame(float3 a, float3 b, float3 c, out float3 T, out float3 B, out float3 N) {
@@ -92,15 +116,19 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
     uint col_count = min(params.collider_count, HAIR_COLLIDERS_MAX);
     if (lane.x < col_count) {
         Hair_Collider col = colliders[lane.x];
-        float3 a = col.point_a;
-        float3 b = col.point_b;
+        float3 a0 = col.point_a, b0 = col.point_b;
+        float3 a1 = a0, b1 = b0;
         if (col.bone >= 0 && uint(col.bone) < params.joint_count) {
             Skin_Joint j = skin_joints[params.joint_first + uint(col.bone)];
-            a = skin_xform(j, a);
-            if (col.kind != 0u) b = skin_xform(j, b);
+            a0 = joint_point(j, col.point_a, 0.0);
+            a1 = joint_point(j, col.point_a, 1.0);
+            b0 = joint_point(j, col.point_b, 0.0);
+            b1 = joint_point(j, col.point_b, 1.0);
         }
-        gs_col_a[lane.x] = float4(a, col.radius + params.collision_margin);
-        gs_col_b[lane.x] = float4(b, float(col.kind));
+        gs_col_a0[lane.x] = float4(a0, col.radius + params.collision_margin);
+        gs_col_b0[lane.x] = float4(b0, float(col.kind));
+        gs_col_a1[lane.x] = float4(a1, col.friction);
+        gs_col_b1[lane.x] = float4(b1, 0.0);
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -147,6 +175,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
         } else {
             float3 p_cur = hp.pos_seg_len.xyz;
             float3 v_cur = hp.vel_bend_len.xyz;
+            // A point that is not a number starts again from its rest shape, at rest.
+            if (!finite3(p_cur) || !finite3(v_cur)) {
+                p_cur = target[k];
+                v_cur = float3(0.0);
+            }
             float3 p_moved = xform_point(params.prev_to_curr0, params.prev_to_curr1, params.prev_to_curr2, p_cur);
             float3 v_moved = xform_vec(params.prev_to_curr0, params.prev_to_curr1, params.prev_to_curr2, v_cur);
             pos[k] = lerp(p_cur, p_moved, params.inertia_scale);
@@ -162,6 +195,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
         float stretch_alpha = max(params.stretch_compliance, 0.0) * inv_dt2;
         float bend_alpha = max(params.bend_compliance, 0.0) * inv_dt2;
         float damp = exp(-max(params.damping, 0.0) * sub_dt);
+        // No more of the wind than a point can take the speed of within the substep.
+        float wind_grip = min(max(params.wind_drag, 0.0), 1.0 / sub_dt);
 
         for (uint s = 0u; s < steps; ++s) {
             float frac = float(s + 1u) / float(steps);
@@ -178,90 +213,57 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
                     float phase = 6.2831853 * (params.time * gust_hz + dot(pos[k], float3(0.7, 0.5, 0.9)) + float(id.x) * 0.13);
                     wind_v *= (0.85 + 0.3 * sin(phase));
                 }
-                float3 wind_accel = (wind_v - vel[k]) * params.wind_drag;
+                float3 wind_accel = (wind_v - vel[k]) * wind_grip;
                 vel[k] = vel[k] * damp + (params.gravity_local.xyz + wind_accel) * sub_dt;
                 prev[k] = pos[k];
                 pos[k] = pos[k] + vel[k] * sub_dt;
             }
 
             // 2. XPBD strand constraints (rest-shape restoration, 2-hop bend, 1-hop stretch).
-            for (uint iter = 0u; iter < 2u; ++iter) {
-                // Rest-shape restoration toward live scalp-frame rest curve.
-                if (params.rest_stiffness > 0.0) {
-                    for (uint k = 1u; k < count; ++k) {
-                        float w_restore = saturate(params.rest_stiffness * stiff_w[k] * sub_dt * 10.0);
-                        pos[k] = lerp(pos[k], target[k] + root_delta, w_restore);
-                    }
-                }
-                // 2-hop bending distance constraints.
-                for (uint k = 2u; k < count; ++k) {
-                    float rlen = bend_len[k];
-                    if (rlen <= 1e-6) continue;
-                    float wa = (k == 2u) ? 0.0 : 1.0;
-                    float wb = 1.0;
-                    float3 d = pos[k] - pos[k - 2u];
-                    float dist = length(d);
-                    if (dist > 1e-6) {
-                        float corr = (dist - rlen) / (wa + wb + bend_alpha);
-                        float3 dir = d / dist;
-                        if (wa > 0.0) pos[k - 2u] += dir * (corr * wa);
-                        pos[k] -= dir * (corr * wb);
-                    }
-                }
-                // 1-hop stretch distance constraints (root-to-tip).
+            // Rest-shape restoration toward live scalp-frame rest curve.
+            if (params.rest_stiffness > 0.0) {
                 for (uint k = 1u; k < count; ++k) {
-                    float rlen = seg_len[k];
-                    if (rlen <= 1e-6) continue;
-                    float wa = (k == 1u) ? 0.0 : 1.0;
-                    float wb = 1.0;
-                    float3 d = pos[k] - pos[k - 1u];
-                    float dist = length(d);
-                    if (dist > 1e-6) {
-                        float corr = (dist - rlen) / (wa + wb + stretch_alpha);
-                        float3 dir = d / dist;
-                        if (wa > 0.0) pos[k - 1u] += dir * (corr * wa);
-                        pos[k] -= dir * (corr * wb);
-                    }
+                    // A spring of that stiffness taken implicitly: the same pull however many substeps.
+                    float k_dt2 = params.rest_stiffness * stiff_w[k] * 120.0 * sub_dt * sub_dt;
+                    pos[k] = lerp(pos[k], target[k] + root_delta, k_dt2 / (1.0 + k_dt2));
                 }
             }
-
-            // 3. Bone-attached sphere/capsule collisions.
-            for (uint k = 1u; k < count; ++k) {
-                float3 p = pos[k];
-                for (uint ci = 0u; ci < col_count; ++ci) {
-                    float3 ca = gs_col_a[ci].xyz;
-                    float r = gs_col_a[ci].w;
-                    float3 cb = gs_col_b[ci].xyz;
-                    bool is_capsule = gs_col_b[ci].w > 0.5;
-                    float3 closest = ca;
-                    if (is_capsule) {
-                        float3 ab = cb - ca;
-                        float ab2 = dot(ab, ab);
-                        float t = ab2 > 1e-8 ? saturate(dot(p - ca, ab) / ab2) : 0.0;
-                        closest = ca + ab * t;
-                    }
-                    float3 diff = p - closest;
-                    float dist = length(diff);
-                    if (dist < r) {
-                        float3 n = dist > 1e-6 ? diff / dist : float3(0.0, 1.0, 0.0);
-                        p = closest + n * r;
-                    }
+            // 2-hop bending distance constraints.
+            for (uint k = 2u; k < count; ++k) {
+                float rlen = bend_len[k];
+                if (rlen <= 1e-6) continue;
+                float wa = (k == 2u) ? 0.0 : 1.0;
+                float wb = 1.0;
+                float3 d = pos[k] - pos[k - 2u];
+                float dist = length(d);
+                if (dist > 1e-6) {
+                    float corr = (dist - rlen) / (wa + wb + bend_alpha);
+                    float3 dir = d / dist;
+                    if (wa > 0.0) pos[k - 2u] += dir * (corr * wa);
+                    pos[k] -= dir * (corr * wb);
                 }
-                pos[k] = p;
             }
-
-            // Final stretch projection after collision so strands stay inextensible.
+            // 1-hop stretch distance constraints (root-to-tip).
             for (uint k = 1u; k < count; ++k) {
                 float rlen = seg_len[k];
                 if (rlen <= 1e-6) continue;
+                float wa = (k == 1u) ? 0.0 : 1.0;
+                float wb = 1.0;
                 float3 d = pos[k] - pos[k - 1u];
                 float dist = length(d);
                 if (dist > 1e-6) {
-                    pos[k] = pos[k - 1u] + d * (rlen / dist);
+                    float corr = (dist - rlen) / (wa + wb + stretch_alpha);
+                    float3 dir = d / dist;
+                    if (wa > 0.0) pos[k - 1u] += dir * (corr * wa);
+                    pos[k] -= dir * (corr * wb);
                 }
             }
 
-            // 4. Derive substep velocities with stability cap.
+            // 3. Bone-attached sphere/capsule collisions, where the bones are at this substep.
+            for (uint k = 1u; k < count; ++k) collide(col_count, frac, pos[k], prev[k]);
+
+            // 4. Derive substep velocities with stability cap, before the clamp below: what it
+            // moves is not momentum, and taken as speed it whips the strand.
             const float MAX_SPEED = 30.0;
             for (uint k = 1u; k < count; ++k) {
                 float3 v = (pos[k] - prev[k]) / sub_dt;
@@ -269,14 +271,27 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
                 if (s2 > MAX_SPEED * MAX_SPEED) v *= MAX_SPEED * rsqrt(s2);
                 vel[k] = v;
             }
+
+            // 5. Each segment back to its length, root to tip, so strands stay inextensible, and out
+            // of the colliders again: a strand a little long over one reads better than one inside it.
+            for (uint k = 1u; k < count; ++k) {
+                float rlen = seg_len[k];
+                if (rlen > 1e-6) {
+                    float3 d = pos[k] - pos[k - 1u];
+                    float dist = length(d);
+                    if (dist > 1e-6) pos[k] = pos[k - 1u] + d * (rlen / dist);
+                }
+                float3 unused = pos[k];
+                collide(col_count, frac, pos[k], unused);
+            }
         }
     }
 
-    // Store final simulated points and live scalp normal for ribbon orientation.
+    // Store final simulated points and the live scalp tangent the ribbon lies across.
     for (uint k = 0u; k < count; ++k) {
         uint pi = root.point_first + k;
         points[pi].pos_seg_len.xyz = pos[k];
         points[pi].vel_bend_len.xyz = vel[k];
-        points[pi].prev_root_dir.xyz = (k == 0u) ? live_root : tri_n;
+        points[pi].prev_root_dir.xyz = (k == 0u) ? live_root : tri_t;
     }
 }

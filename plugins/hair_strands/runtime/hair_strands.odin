@@ -32,17 +32,27 @@ Hair_Collider_Kind :: enum u32 {
 	Capsule = 1,
 }
 
-// 48 bytes matching hair_common.slang Hair_Collider.
 Hair_Collider :: struct {
-	point_a:    [3]f32, // bone-local (or object-local when bone < 0) sphere center or capsule start
-	radius:     f32,    // metres
-	point_b:    [3]f32, // capsule end (unused for sphere)
-	bone:       i32,    // joint index in scalp's skinned Pose_Slot; < 0 for object-space static collider
-	kind:       u32,    // 0 = sphere, 1 = capsule
+	point_a:  [3]f32, // sphere center or capsule start, in the space of its bone (of the scalp when bone < 0)
+	radius:   f32,    // metres
+	point_b:  [3]f32, // capsule end (unused for sphere)
+	bone:     i32,    // joint of the mesh of the scalp that carries it; < 0: none
+	kind:     Hair_Collider_Kind,
+	friction: f32,    // [0..1] tangential velocity damping on contact
+}
+
+// 48 bytes matching hair_common.slang Hair_Collider.
+@(private)
+Gpu_Hair_Collider :: struct {
+	point_a:    [3]f32, // in the space of the scalp; of a bone, where its mesh has it at bind
+	radius:     f32,
+	point_b:    [3]f32,
+	bone:       i32,
+	kind:       u32,
 	friction:   f32,
 	pad0, pad1: u32,
 }
-#assert(size_of(Hair_Collider) == 48)
+#assert(size_of(Gpu_Hair_Collider) == 48)
 
 @(component, description = "Real-time GPU hair or fur strands anchored barycentrically to a static or skinned scalp mesh.")
 Hair_Strands :: struct {
@@ -65,7 +75,7 @@ Hair_Strands :: struct {
 	wind_drag:          f32 `mirai:"min=0"`,                // aerodynamic wind coupling (default 2.0)
 	gravity_scale:      f32,                                // multiplier on world gravity (default 1.0)
 	inertia_scale:      f32 `mirai:"min=0,max=1"`,          // world-motion inertia (default 0.85)
-	teleport_distance:  f32 `mirai:"min=0,unit=m"`,         // snap reset threshold (default 2.0m)
+	teleport_distance:  f32 `mirai:"min=0,unit=m"`,         // a move of the scalp past it in one frame starts the strands again (default 2.0m); 0: none does
 	collision_margin:   f32 `mirai:"min=0,unit=m"`,         // collider offset margin (default 0.005m)
 	seed:               u32,                                // deterministic procedural seed
 }
@@ -220,6 +230,8 @@ Hair_Instance :: struct {
 	ribbon_pose:          erender.Pose_Handle,
 	groom:                Hair_Groom_Data,
 	ribbon_vmap:          []u32,
+	binds:                []mm.Mat4, // erender.mesh_joint_binds of the mesh of the scalp, in the allocator of the state
+	reach:                f32,       // hair_groom_reach of its groom
 	root_first:           u32,
 	point_first:          u32,
 	vmap_first:           u32,
@@ -244,17 +256,22 @@ Hair_Instance :: struct {
 	prev_to_curr:         matrix[4, 4]f32,
 	gravity_local:        [3]f32,
 	wind_local:           [4]f32,
-	colliders:            [HAIR_COLLIDERS_MAX]Hair_Collider,
+	colliders:            [HAIR_COLLIDERS_MAX]Gpu_Hair_Collider,
 	collider_count:       u32,
 	dt:                   f32,
 	time:                 f32,
 	reset:                bool,
 	uploaded:             bool,
+	idle:                 bool, // not simulated this frame: its scalp has no object space
 	seen:                 u64,
 	valid:                bool,
+	// It could not be made of what its cached build keys say: nothing of it is held, and it is tried
+	// again when they change or other strands give room back (released).
+	failed:               bool,
+	released:             u32,
 }
 
-@(storage, host, by_world)
+@(storage, host, by_world, shared)
 Hair_Strands_Gpu :: struct {
 	world:        u64,
 	slots:        [HAIR_CAPACITY]Hair_Instance,
@@ -267,6 +284,7 @@ Hair_Strands_Gpu :: struct {
 	allocator:    mem.Allocator,
 	active_count: int,
 	frame:        u64,
+	released:     u32, // strands that gave their room in the pools back
 }
 
 @(private)
@@ -366,6 +384,79 @@ xform_vec_inv :: proc "contextless" (inv: matrix[4, 4]f32, v: [3]f32) -> [3]f32 
 	}
 }
 
+// A float of a component as the solver takes it: within its range, or `fallback` where it is not
+// a number.
+@(private)
+sane :: proc "contextless" (v, low, high, fallback: f32) -> f32 {
+	return clamp(v, low, high) if abs(v) <= max(f32) else fallback
+}
+
+// A Hair_Strands as the solver takes it: every value within the range its field declares.
+@(private)
+hair_sane :: proc "contextless" (c: Hair_Strands) -> Hair_Strands {
+	d := HAIR_STRANDS_DEFAULT
+	s := c
+	for a in 0 ..< 3 {
+		s.tint[a] = sane(c.tint[a], 0, 1e3, d.tint[a])
+		s.growth_axis[a] = sane(c.growth_axis[a], -1, 1, d.growth_axis[a])
+	}
+	s.strand_count = clamp(c.strand_count, 1, 4096)
+	s.points_per_strand = clamp(c.points_per_strand, 2, HAIR_MAX_POINTS_PER_STRAND)
+	s.substeps = clamp(c.substeps, 1, 16)
+	s.strand_length = sane(c.strand_length, 0.01, 1e3, d.strand_length)
+	s.root_width = sane(c.root_width, 0.0005, 1e3, d.root_width)
+	s.tip_width = sane(c.tip_width, 0.0002, 1e3, d.tip_width)
+	s.growth_min_dot = sane(c.growth_min_dot, -1, 1, d.growth_min_dot)
+	s.stretch_compliance = sane(c.stretch_compliance, 0, 1e6, d.stretch_compliance)
+	s.bend_compliance = sane(c.bend_compliance, 0, 1e6, d.bend_compliance)
+	s.rest_stiffness = sane(c.rest_stiffness, 0, 1, d.rest_stiffness)
+	s.damping = sane(c.damping, 0, 1e3, d.damping)
+	s.wind_drag = sane(c.wind_drag, 0, 1e3, d.wind_drag)
+	s.gravity_scale = sane(c.gravity_scale, -1e3, 1e3, d.gravity_scale)
+	s.inertia_scale = sane(c.inertia_scale, 0, 1, d.inertia_scale)
+	s.teleport_distance = sane(c.teleport_distance, 0, max(f32), d.teleport_distance)
+	s.collision_margin = sane(c.collision_margin, 0, 1e3, d.collision_margin)
+	return s
+}
+
+// The inverse of the world matrix of a scalp; false for one that has none (a scale of zero) or is
+// not numbers: there is no object space to simulate in.
+@(private)
+world_inverse :: proc "contextless" (world: mm.Mat4) -> (inverse: mm.Mat4, ok: bool) {
+	if !(abs(linalg.determinant(world)) > 1e-12) {return}
+	inverse = linalg.inverse(world)
+	for v in linalg.matrix_flatten(inverse) {
+		if !(abs(v) <= max(f32)) {return {}, false}
+	}
+	return inverse, true
+}
+
+// A collider as the solver takes it; false for one that is not numbers. The palette of a skin
+// moves points of the mesh at bind (it is joint * inverse_bind), so the points given in the space
+// of a bone go there first, through the bind of its joint: binds, of erender.mesh_joint_binds. A
+// joint past them is bound at the identity.
+@(private)
+hair_collider_row :: proc "contextless" (c: Hair_Collider, binds: []mm.Mat4) -> (row: Gpu_Hair_Collider, ok: bool) {
+	for a in 0 ..< 3 {
+		if !(abs(c.point_a[a]) <= max(f32)) || !(abs(c.point_b[a]) <= max(f32)) {return}
+	}
+	if !(c.radius >= 0 && c.radius <= max(f32)) {return}
+	row = {
+		point_a  = c.point_a,
+		radius   = c.radius,
+		point_b  = c.point_b,
+		bone     = max(c.bone, -1),
+		kind     = 1 if c.kind == .Capsule else 0,
+		friction = sane(c.friction, 0, 1, 0),
+	}
+	if c.bone >= 0 && int(c.bone) < len(binds) {
+		bind := binds[c.bone]
+		row.point_a = (bind * [4]f32{c.point_a.x, c.point_a.y, c.point_a.z, 1}).xyz
+		row.point_b = (bind * [4]f32{c.point_b.x, c.point_b.y, c.point_b.z, 1}).xyz
+	}
+	return row, true
+}
+
 @(private)
 gravity_at_point :: proc(gravities: ^core.Table(volume.Gravity, .Read), zones: volume.Where, point: [3]f32) -> [3]f32 {
 	if gravities == nil || core.count(gravities) == 0 {return volume.GRAVITY_WORLD}
@@ -385,14 +476,42 @@ gravity_at_point :: proc(gravities: ^core.Table(volume.Gravity, .Read), zones: v
 @(private)
 hair_slot_drop :: proc(state: ^Hair_Strands_Gpu, renderer: ^erender.Renderer, assets: ^host.Assets, slot: ^Hair_Instance) {
 	if !slot.valid {return}
-	hair_pool_release(&state.root_alloc, slot.root_first, u32(len(slot.groom.roots)))
-	hair_pool_release(&state.point_alloc, slot.point_first, u32(len(slot.groom.points)))
-	hair_pool_release(&state.vmap_alloc, slot.vmap_first, u32(len(slot.ribbon_vmap)))
-	if slot.ribbon_pose != 0 {erender.pose_remove(renderer, slot.ribbon_pose)}
-	if assets != nil && slot.ribbon_asset != {} {host.assets_mesh_release(assets, slot.ribbon_asset)}
-	if slot.ribbon_vmap != nil && state.allocator.procedure != nil {delete(slot.ribbon_vmap, state.allocator)}
-	hair_groom_destroy(&slot.groom)
+	if !slot.failed {
+		hair_pool_release(&state.root_alloc, slot.root_first, u32(len(slot.groom.roots)))
+		hair_pool_release(&state.point_alloc, slot.point_first, u32(len(slot.groom.points)))
+		hair_pool_release(&state.vmap_alloc, slot.vmap_first, u32(len(slot.ribbon_vmap)))
+		if slot.ribbon_pose != 0 {erender.pose_remove(renderer, slot.ribbon_pose)}
+		if assets != nil && slot.ribbon_asset != {} {host.assets_mesh_release(assets, slot.ribbon_asset)}
+		if slot.ribbon_vmap != nil && state.allocator.procedure != nil {delete(slot.ribbon_vmap, state.allocator)}
+		if slot.binds != nil && state.allocator.procedure != nil {delete(slot.binds, state.allocator)}
+		hair_groom_destroy(&slot.groom)
+		state.released += 1
+	}
 	slot^ = {}
+}
+
+// Keeps the slot of strands that could not be made with what they were to be made of, so their
+// groom and ribbon are not built again every frame.
+@(private)
+hair_slot_fail :: proc(state: ^Hair_Strands_Gpu, slot: ^Hair_Instance, e, scalp: core.Entity, scalp_mesh: erender.Mesh_Handle, cfg: Hair_Strands, guide_version: u32) {
+	slot^ = {
+		entity            = e,
+		scalp_entity      = scalp,
+		scalp_mesh        = scalp_mesh,
+		strand_count      = cfg.strand_count,
+		points_per_strand = cfg.points_per_strand,
+		strand_length     = cfg.strand_length,
+		root_width        = cfg.root_width,
+		tip_width         = cfg.tip_width,
+		growth_axis       = cfg.growth_axis,
+		growth_min_dot    = cfg.growth_min_dot,
+		seed              = cfg.seed,
+		guide_version     = guide_version,
+		seen              = state.frame,
+		valid             = true,
+		failed            = true,
+		released          = state.released,
+	}
 }
 
 @(step = "render", loops = "game editor", before = "render_sync")
@@ -415,6 +534,7 @@ hair_strands_render :: proc(
 	frame: core.Frame_Time,
 	id: core.World_Id,
 	poses: ^erender.Posed_Meshes,
+	problems: ^core.Problems,
 ) {
 	if state == nil || app == nil || app.renderer == nil || app.assets == nil {return}
 	if state.allocator.procedure == nil {state.allocator = app.allocator if app.allocator.procedure != nil else context.allocator}
@@ -437,7 +557,7 @@ hair_strands_render :: proc(
 
 		for row in 0 ..< core.count(strands_tbl) {
 			e := core.entity_at(strands_tbl, row)
-			cfg := core.at(strands_tbl, row)
+			cfg := hair_sane(core.at(strands_tbl, row))
 			if erender.is_hidden(hidden, parents, e) {continue}
 			scalp_e := cfg.scalp if cfg.scalp != core.NONE else e
 			scalp_static, has_scalp_mesh := core.get(meshes, scalp_e)
@@ -451,11 +571,15 @@ hair_strands_render :: proc(
 				if s.valid && s.entity == e {at = i; break}
 				if !s.valid && at < 0 {at = i}
 			}
-			if at < 0 {continue}
+			if at < 0 {
+				core.report(problems, e, "hair_strands.slots", "a world simulates the strands of %d entities at most, so this one grows none: remove the Hair_Strands of another entity", HAIR_CAPACITY)
+				continue
+			}
 			slot := &state.slots[at]
 
 			guide_pts, guide_pps, guide_ver := guide_override_find(state, e)
 			rebuild := slot.valid && (
+				(slot.failed && slot.released != state.released) ||
 				slot.scalp_entity != scalp_e ||
 				slot.scalp_mesh != scalp_mesh ||
 				slot.strand_count != cfg.strand_count ||
@@ -469,6 +593,21 @@ hair_strands_render :: proc(
 				slot.guide_version != guide_ver)
 			if rebuild {
 				hair_slot_drop(state, app.renderer, app.assets, slot)
+			}
+			if slot.valid && slot.failed {
+				slot.seen = state.frame
+				continue
+			}
+
+			world_mat := mm.transform_matrix(scalp_wt.transform)
+			world_inv, placed := world_inverse(world_mat)
+			if !placed {
+				core.report(problems, e, "hair_strands.transform", "the world transform of its scalp has no inverse (a scale of zero, or a value that is not a number), so its strands are not simulated: give it a scale other than zero")
+				if slot.valid {
+					slot.seen = state.frame
+					slot.idle = true
+				}
+				continue
 			}
 
 			if !slot.valid {
@@ -484,50 +623,42 @@ hair_strands_render :: proc(
 				if len(guide_pts) > 0 {
 					groom, g_ok = hair_bind_guides(s_pos[:], s_idx[:], s_prim[:], guide_pts, guide_pps, cfg.root_width, cfg.tip_width, state.allocator)
 				} else {
-					sc := max(u32(cfg.strand_count), u32(1))
-					pps := u32(cfg.points_per_strand) if cfg.points_per_strand >= 2 else u32(8)
-					g_len := cfg.strand_length if cfg.strand_length > 0 else f32(0.35)
-					groom, g_ok = hair_generate_procedural(s_pos[:], s_idx[:], s_prim[:], sc, pps, g_len, cfg.root_width, cfg.tip_width, cfg.growth_axis, cfg.growth_min_dot, cfg.seed, state.allocator)
+					groom, g_ok = hair_generate_procedural(s_pos[:], s_idx[:], s_prim[:], u32(cfg.strand_count), u32(cfg.points_per_strand), cfg.strand_length, cfg.root_width, cfg.tip_width, cfg.growth_axis, cfg.growth_min_dot, cfg.seed, state.allocator)
 				}
-				if !g_ok {continue}
+				if !g_ok {
+					core.report(problems, e, "hair_strands.groom", "no strand could be bound to its scalp (%d triangles): its growth_axis and growth_min_dot must leave triangles with area to grow from", len(s_idx) / 3)
+					hair_slot_fail(state, slot, e, scalp_e, scalp_mesh, cfg, guide_ver)
+					continue
+				}
+				reach := hair_groom_reach(groom)
 
-				ribbon_geom, rg_ok := hair_build_ribbon_geometry(u32(len(groom.roots)), groom.points_per_strand, context.temp_allocator)
-				if !rg_ok {
-					hair_groom_destroy(&groom)
-					continue
+				// The ribbon the strands draw as: its mesh, the pose they write, and which strand and
+				// point each of its vertices is.
+				ribbon_asset: base.Asset_Id
+				ribbon_mesh: erender.Mesh_Handle
+				ribbon_pose: erender.Pose_Handle
+				vmap: []u32
+				drawn := false
+				if ribbon_geom, rg_ok := hair_build_ribbon_geometry(u32(len(groom.roots)), groom.points_per_strand, context.temp_allocator); rg_ok {
+					ribbon_asset, _ = host.assets_mesh_generate(app.assets, ribbon_geom, options = {no_lods = true, label = "hair strands ribbon"})
 				}
-				ribbon_asset, ra_ok := host.assets_mesh_generate(app.assets, ribbon_geom, options = {no_lods = true, label = "hair strands ribbon"})
-				if !ra_ok {
-					hair_groom_destroy(&groom)
-					continue
+				if ribbon_entry := host.assets_mesh(app.assets, ribbon_asset); ribbon_asset != {} && ribbon_entry != nil && ribbon_entry.handle != host.ASSETS_MESH_NONE {
+					ribbon_mesh = ribbon_entry.handle
+					ribbon_pose, _ = erender.deformable_create(app.renderer, ribbon_mesh)
 				}
-				ribbon_entry := host.assets_mesh(app.assets, ribbon_asset)
-				if ribbon_entry == nil || ribbon_entry.handle == host.ASSETS_MESH_NONE {
-					host.assets_mesh_release(app.assets, ribbon_asset)
-					hair_groom_destroy(&groom)
-					continue
+				if ribbon_pose != 0 {
+					r_pos := make([dynamic][3]f32, context.temp_allocator)
+					r_idx := make([dynamic]u32, context.temp_allocator)
+					if erender.pose_topology(app.renderer, ribbon_pose, &r_pos, nil, &r_idx) {
+						vmap, drawn = hair_decode_ribbon_vertex_map(r_pos[:], u32(len(groom.roots)), groom.points_per_strand, state.allocator)
+					}
 				}
-				ribbon_mesh := ribbon_entry.handle
-				ribbon_pose, rp_ok := erender.deformable_create(app.renderer, ribbon_mesh)
-				if !rp_ok {
-					host.assets_mesh_release(app.assets, ribbon_asset)
+				if !drawn {
+					core.report(problems, e, "hair_strands.ribbon", "the ribbon of its %d strands of %d points could not be made: the renderer has no room for its mesh or its pose", len(groom.roots), groom.points_per_strand)
+					if ribbon_pose != 0 {erender.pose_remove(app.renderer, ribbon_pose)}
+					if ribbon_asset != {} {host.assets_mesh_release(app.assets, ribbon_asset)}
 					hair_groom_destroy(&groom)
-					continue
-				}
-
-				r_pos := make([dynamic][3]f32, context.temp_allocator)
-				r_idx := make([dynamic]u32, context.temp_allocator)
-				if !erender.pose_topology(app.renderer, ribbon_pose, &r_pos, nil, &r_idx) {
-					erender.pose_remove(app.renderer, ribbon_pose)
-					host.assets_mesh_release(app.assets, ribbon_asset)
-					hair_groom_destroy(&groom)
-					continue
-				}
-				vmap, vm_ok := hair_decode_ribbon_vertex_map(r_pos[:], u32(len(groom.roots)), groom.points_per_strand, state.allocator)
-				if !vm_ok {
-					erender.pose_remove(app.renderer, ribbon_pose)
-					host.assets_mesh_release(app.assets, ribbon_asset)
-					hair_groom_destroy(&groom)
+					hair_slot_fail(state, slot, e, scalp_e, scalp_mesh, cfg, guide_ver)
 					continue
 				}
 
@@ -538,10 +669,12 @@ hair_strands_render :: proc(
 					if r_ok {hair_pool_release(&state.root_alloc, r_first, u32(len(groom.roots)))}
 					if p_ok {hair_pool_release(&state.point_alloc, p_first, u32(len(groom.points)))}
 					if v_ok {hair_pool_release(&state.vmap_alloc, v_first, u32(len(vmap)))}
+					core.report(problems, e, "hair_strands.pool", "the strands of a world hold %d roots, %d points and %d ribbon vertices at most, and its %d, %d and %d do not fit: grow fewer or shorter strands, or remove the Hair_Strands of another entity", HAIR_MAX_ROOTS, HAIR_MAX_POINTS, HAIR_MAX_RIBBON_VERTS, len(groom.roots), len(groom.points), len(vmap))
 					delete(vmap, state.allocator)
 					erender.pose_remove(app.renderer, ribbon_pose)
 					host.assets_mesh_release(app.assets, ribbon_asset)
 					hair_groom_destroy(&groom)
+					hair_slot_fail(state, slot, e, scalp_e, scalp_mesh, cfg, guide_ver)
 					continue
 				}
 
@@ -557,6 +690,8 @@ hair_strands_render :: proc(
 					ribbon_pose       = ribbon_pose,
 					groom             = groom,
 					ribbon_vmap       = vmap,
+					binds             = erender.mesh_joint_binds(app.assets, scalp_static.mesh, state.allocator),
+					reach             = reach,
 					root_first        = r_first,
 					point_first       = p_first,
 					vmap_first        = v_first,
@@ -578,6 +713,7 @@ hair_strands_render :: proc(
 			}
 
 			slot.seen = state.frame
+			slot.idle = false
 			slot.cfg = cfg
 			slot.dt = dt
 			slot.time = seconds
@@ -589,8 +725,6 @@ hair_strands_render :: proc(
 			slot.joint_first = j_first if has_bones else 0
 			slot.joint_count = j_count if has_bones else 0
 
-			world_mat := mm.transform_matrix(scalp_wt.transform)
-			world_inv := linalg.inverse(world_mat)
 			if !slot.has_prev_world {
 				slot.prev_world = world_mat
 				slot.has_prev_world = true
@@ -600,8 +734,7 @@ hair_strands_render :: proc(
 				prev_pos := [3]f32{slot.prev_world[0, 3], slot.prev_world[1, 3], slot.prev_world[2, 3]}
 				curr_pos := [3]f32{world_mat[0, 3], world_mat[1, 3], world_mat[2, 3]}
 				jump := linalg.length(curr_pos - prev_pos)
-				tp := cfg.teleport_distance if cfg.teleport_distance > 0 else f32(2.0)
-				if jump > tp {
+				if cfg.teleport_distance > 0 && jump > cfg.teleport_distance {
 					slot.reset = true
 					slot.prev_to_curr = mm.Mat4(1)
 				} else {
@@ -621,13 +754,17 @@ hair_strands_render :: proc(
 			slot.collider_count = 0
 			if colliders_tbl != nil {
 				if cols, has_cols := core.get(colliders_tbl, e); has_cols {
-					n_cols := min(cols.count, HAIR_COLLIDERS_MAX)
-					for ci in 0 ..< n_cols {slot.colliders[ci] = cols.items[ci]}
-					slot.collider_count = n_cols
+					for c in cols.items[:min(cols.count, HAIR_COLLIDERS_MAX)] {
+						row, sound := hair_collider_row(c, slot.binds)
+						if !sound {continue}
+						slot.colliders[slot.collider_count] = row
+						slot.collider_count += 1
+					}
 				}
 			}
 
-			pad := max(cfg.strand_length, f32(0.35)) + 0.25
+			// No point of a strand gets farther from the scalp than its strand is long.
+			pad := slot.reach + cfg.root_width + cfg.collision_margin
 			erender.deformable_update(app.renderer, slot.ribbon_pose, slot.scalp_min - pad, slot.scalp_max + pad, pad)
 
 			// Submit the posed ribbon mesh into Mirai's unified scene pipeline via Frame_Extras.
@@ -638,8 +775,11 @@ hair_strands_render :: proc(
 						mat_handle = erender.Material_Handle(mat.row)
 					}
 				}
+				// A copy of its own: an entity that grows strands on its own mesh draws both.
 				erender.instance_add(extras, erender.Instance_Desc{
-					object_id  = u64(e),
+					object_id    = u64(e),
+					copy_owner   = base.name_hash("hair_strands"),
+					copy_variant = 1,
 					mesh       = slot.ribbon_mesh,
 					pose       = slot.ribbon_pose,
 					transform  = world_mat,
@@ -675,7 +815,7 @@ hair_strands_record :: proc(pass: ^erender.Pass, user: rawptr) {
 	reupload_all := r_made || p_made || v_made
 
 	for &slot in state.slots {
-		if !slot.valid {continue}
+		if !slot.valid || slot.failed {continue}
 		if !slot.uploaded || reupload_all {
 			if len(slot.groom.roots) > 0 {
 				erender.pass_buffer_write(pass, HAIR_ROOTS_BUF, u64(slot.root_first) * size_of(Gpu_Hair_Root), raw_data(slot.groom.roots), len(slot.groom.roots) * size_of(Gpu_Hair_Root))
@@ -691,22 +831,21 @@ hair_strands_record :: proc(pass: ^erender.Pass, user: rawptr) {
 		}
 	}
 
-	dummy_collider := Hair_Collider{bone = -1}
+	dummy_collider := Gpu_Hair_Collider{bone = -1}
 
 	for &slot in state.slots {
-		if !slot.valid {continue}
+		if !slot.valid || slot.failed || slot.idle {continue}
 		written, _, count, _, known := erender.pass_deformable(pass, slot.ribbon_pose)
 		if !known || count == 0 {continue}
 		strand_count := u32(len(slot.groom.roots))
 		if strand_count == 0 {continue}
 
 		col_ptr := rawptr(&slot.colliders[0]) if slot.collider_count > 0 else rawptr(&dummy_collider)
-		col_bytes := int(max(slot.collider_count, 1)) * size_of(Hair_Collider)
+		col_bytes := int(max(slot.collider_count, 1)) * size_of(Gpu_Hair_Collider)
 		col_rows, col_ok := erender.pass_rows_upload(pass, col_ptr, col_bytes)
 		if !col_ok {continue}
 
-		substeps := u32(clamp(int(slot.cfg.substeps), 1, 16))
-		if slot.cfg.substeps == 0 {substeps = 4}
+		substeps := u32(slot.cfg.substeps)
 		p0, p1, p2 := rows_3x4(slot.prev_to_curr)
 
 		// 1. Register-resident GPU XPBD hair simulation pass (reads live scalp Pose_Slot + skin_joints).

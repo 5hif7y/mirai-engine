@@ -134,6 +134,7 @@ gpu_cloth_drapes_under_gravity_responds_to_wind_and_recomputes_tangents :: proc(
 	camera := gpu.Camera{position = {0, 2, 4}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
 	source := host.assets_mesh(&assets, sheet_id).handle
 
 	for step in 0 ..< 24 {
@@ -143,7 +144,7 @@ gpu_cloth_drapes_under_gravity_responds_to_wind_and_recomputes_tangents :: proc(
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			{}, {}, &app, sim_time, sim_frame, id, &poses,
+			{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			if !testing.expect(t, state.slots[0].valid && state.slots[0].pose != 0) {return}
@@ -153,9 +154,10 @@ gpu_cloth_drapes_under_gravity_responds_to_wind_and_recomputes_tangents :: proc(
 		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	}
 	rhi.device_wait_idle(device)
+	testing.expect_value(t, problems.count, 0)
 
 	pose := state.slots[0].pose
-	slot := renderer.scene.poses[pose - 1]
+	slot := renderer.scene.poses[base.handle_index(base.Handle(pose))]
 	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
 
@@ -249,7 +251,7 @@ gpu_cloth_composes_with_skin_and_collides_with_bone_capsule :: proc(t: ^testing.
 		point_b  = {0.4, 0.45, 0},
 		radius   = 0.25,
 		bone     = 1,
-		kind     = u32(Cloth_Collider_Kind.Capsule),
+		kind     = .Capsule,
 		friction = 0.1,
 	}
 	core.add(&w.colliders, e, cols)
@@ -265,6 +267,7 @@ gpu_cloth_composes_with_skin_and_collides_with_bone_capsule :: proc(t: ^testing.
 	camera := gpu.Camera{position = {0, 0.5, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
 	mesh_count_before := len(renderer.scene.meshes)
 
 	for step in 0 ..< 16 {
@@ -284,7 +287,7 @@ gpu_cloth_composes_with_skin_and_collides_with_bone_capsule :: proc(t: ^testing.
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			{}, {}, &app, sim_time, sim_frame, id, &poses,
+			{}, {}, &app, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			if !testing.expect(t, state.slots[0].valid && state.slots[0].pose == skin_pose, "cloth and skin share ONE Pose_Handle") {return}
@@ -294,8 +297,9 @@ gpu_cloth_composes_with_skin_and_collides_with_bone_capsule :: proc(t: ^testing.
 		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	}
 	rhi.device_wait_idle(device)
+	testing.expect_value(t, problems.count, 0)
 
-	slot := renderer.scene.poses[skin_pose - 1]
+	slot := renderer.scene.poses[base.handle_index(base.Handle(skin_pose))]
 	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
 

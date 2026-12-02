@@ -13,8 +13,10 @@ import mm "mirai:std/math"
 // Composable GPU XPBD cloth plugin: attaches onto any static or skinned mesh's
 // Pose_Slot via erender.posed_acquire_deform (Deform_Stack) with GPU recompute
 // tangents enabled. Simulates stretch, cross-edge bending, geodesic tethers,
-// wind, gravity, fluid drag/buoyancy, world inertia, teleport reset, and
-// GPU bone-attached sphere/capsule colliders read directly from skin_joints.
+// wind drag and lift, gravity, fluid drag/buoyancy, world inertia, teleport
+// reset, the drive toward the animated pose, its backstop, and GPU
+// bone-attached sphere/capsule colliders read directly from skin_joints.
+// The cloth is the topology of level 0 of its mesh: its pose stays there.
 
 CLOTH_CAPACITY :: 32
 CLOTH_COLLIDERS_MAX :: 16
@@ -34,17 +36,27 @@ Cloth_Collider_Kind :: enum u32 {
 	Capsule = 1,
 }
 
-// 48 bytes matching cloth_common.slang Cloth_Collider.
 Cloth_Collider :: struct {
-	point_a:    [3]f32, // bone-local (or object-local when bone < 0) sphere center or capsule start
-	radius:     f32,    // metres
-	point_b:    [3]f32, // capsule end (unused for sphere)
-	bone:       i32,    // joint index in entity's skinned Pose_Slot; < 0 for object-space static collider
-	kind:       u32,    // 0 = sphere, 1 = capsule
-	friction:   f32,    // [0..1] tangential velocity damping on contact
+	point_a:  [3]f32, // sphere center or capsule start, in the space of its bone (of the entity when bone < 0)
+	radius:   f32,    // metres
+	point_b:  [3]f32, // capsule end (unused for sphere)
+	bone:     i32,    // joint of the mesh of the entity that carries it; < 0: none
+	kind:     Cloth_Collider_Kind,
+	friction: f32,    // [0..1] tangential velocity damping on contact
+}
+
+// 48 bytes matching cloth_common.slang Cloth_Collider.
+@(private)
+Gpu_Cloth_Collider :: struct {
+	point_a:    [3]f32, // in the space of the entity; of a bone, where the mesh has it at bind
+	radius:     f32,
+	point_b:    [3]f32,
+	bone:       i32,
+	kind:       u32,
+	friction:   f32,
 	pad0, pad1: u32,
 }
-#assert(size_of(Cloth_Collider) == 48)
+#assert(size_of(Gpu_Cloth_Collider) == 48)
 
 @(component, description = "Simulates this entity's mesh as GPU XPBD cloth on top of its static or skinned pose.")
 Cloth :: struct {
@@ -62,8 +74,12 @@ Cloth :: struct {
 	fluid_buoyancy:     f32 `mirai:"min=0,max=2"`,
 	gravity_scale:      f32,
 	inertia_scale:      f32 `mirai:"min=0,max=1"`,
-	teleport_distance:  f32 `mirai:"min=0,unit=m"`,
+	teleport_distance:  f32 `mirai:"min=0,unit=m"`, // a move of the entity past it in one frame starts the cloth again; 0: none does
 	collision_margin:   f32 `mirai:"min=0,unit=m"`,
+	wind_lift:          f32 `mirai:"min=0"`,        // 1/s: how much of the air that slides along the cloth turns it across the flow
+	anim_drive:         f32 `mirai:"min=0"`,        // 1/s: how fast its free vertices are drawn to the animated pose; 0: not at all
+	backstop_radius:    f32 `mirai:"min=0,unit=m"`, // sphere behind the animated surface the cloth stays out of; 0: none
+	backstop_distance:  f32 `mirai:"min=0,unit=m"`, // from the animated surface to that sphere, along its normal inward
 }
 
 CLOTH_DEFAULT :: Cloth{
@@ -83,6 +99,7 @@ CLOTH_DEFAULT :: Cloth{
 	inertia_scale      = 0.85,
 	teleport_distance  = 2.0,
 	collision_margin   = 0.01,
+	wind_lift          = 0.5,
 }
 
 @(component, description = "Sphere and capsule colliders (static or bone-attached on GPU) for a Cloth entity.")
@@ -126,6 +143,10 @@ Gpu_Predict_Params :: struct {
 	fluid_buoyancy: f32,
 	inertia_scale:  f32,
 	time:           f32,
+	normal_word:    u32,
+	wind_lift:      f32,
+	anim_drive:     f32,
+	pad0:           u32,
 	gravity_local:  [4]f32,
 	wind_local:     [4]f32,
 	world_row0:     [4]f32,
@@ -135,7 +156,7 @@ Gpu_Predict_Params :: struct {
 	prev_to_curr1:  [4]f32,
 	prev_to_curr2:  [4]f32,
 }
-#assert(size_of(Gpu_Predict_Params) == 176)
+#assert(size_of(Gpu_Predict_Params) == 192)
 
 @(private)
 Gpu_Solve_Params :: struct {
@@ -148,16 +169,18 @@ Gpu_Solve_Params :: struct {
 
 @(private)
 Gpu_Collide_Params :: struct {
-	particle_base:    u32,
-	particle_count:   u32,
-	collider_count:   u32,
-	joint_first:      u32,
-	joint_count:      u32,
-	flags:            u32,
-	sub_dt:           f32,
-	substep_frac:     f32,
-	collision_margin: f32,
-	pad0, pad1, pad2: u32,
+	particle_base:     u32,
+	particle_count:    u32,
+	collider_count:    u32,
+	joint_first:       u32,
+	joint_count:       u32,
+	flags:             u32,
+	sub_dt:            f32,
+	substep_frac:      f32,
+	collision_margin:  f32,
+	reference_word:    u32,
+	backstop_radius:   f32,
+	backstop_distance: f32,
 }
 #assert(size_of(Gpu_Collide_Params) == 48)
 
@@ -242,6 +265,7 @@ Cloth_Instance :: struct {
 	source:             erender.Mesh_Handle,
 	pose:               erender.Pose_Handle,
 	topology:           Cloth_Topology,
+	binds:              []mm.Mat4, // erender.mesh_joint_binds of its mesh, in the allocator of the state
 	particle_first:     u32,
 	constraint_first:   u32,
 	vertex_map_first:   u32,
@@ -263,14 +287,19 @@ Cloth_Instance :: struct {
 	wind_local:         [4]f32,
 	joint_first:        u32,
 	joint_count:        u32,
-	colliders:          [CLOTH_COLLIDERS_MAX]Cloth_Collider,
+	colliders:          [CLOTH_COLLIDERS_MAX]Gpu_Cloth_Collider,
 	collider_count:     u32,
 	dt:                 f32,
 	time:               f32,
 	reset:              bool,
 	uploaded:           bool,
+	idle:               bool, // not simulated this frame: its entity has no object space
 	seen:               u64,
 	valid:              bool,
+	// It could not be made of what its cached config says: nothing of it is held, and it is tried
+	// again when that changes or another cloth gives room back (released).
+	failed:             bool,
+	released:           u32,
 }
 
 @(private)
@@ -280,7 +309,7 @@ Weight_Override :: struct {
 	version: u32,
 }
 
-@(storage, host, by_world)
+@(storage, host, by_world, shared)
 Cloth_Gpu :: struct {
 	world:             u64,
 	slots:             [CLOTH_CAPACITY]Cloth_Instance,
@@ -296,6 +325,7 @@ Cloth_Gpu :: struct {
 	allocator:         mem.Allocator,
 	active_count:      int,
 	frame:             u64,
+	released:          u32, // cloths that gave their room in the pools back
 }
 
 @(private)
@@ -366,6 +396,78 @@ xform_vec_inv :: proc "contextless" (inv: matrix[4, 4]f32, v: [3]f32) -> [3]f32 
 	}
 }
 
+// A float of a component as the solver takes it: within its range, or `fallback` where it is not
+// a number.
+@(private)
+sane :: proc "contextless" (v, low, high, fallback: f32) -> f32 {
+	return clamp(v, low, high) if abs(v) <= max(f32) else fallback
+}
+
+// A Cloth as the solver takes it: every value within the range its field declares.
+@(private)
+cloth_sane :: proc "contextless" (c: Cloth) -> Cloth {
+	d := CLOTH_DEFAULT
+	s := c
+	s.substeps = clamp(c.substeps, 1, 16)
+	for a in 0 ..< 3 {s.pin_axis[a] = sane(c.pin_axis[a], -1, 1, d.pin_axis[a])}
+	s.pin_band = sane(c.pin_band, 0, 1, d.pin_band)
+	s.max_distance = sane(c.max_distance, 0, 1e6, d.max_distance)
+	s.stretch_compliance = sane(c.stretch_compliance, 0, 1e6, d.stretch_compliance)
+	s.bend_compliance = sane(c.bend_compliance, 0, 1e6, d.bend_compliance)
+	s.tether_scale = sane(c.tether_scale, 0, 1e3, d.tether_scale)
+	s.damping = sane(c.damping, 0, 1e3, d.damping)
+	s.wind_drag = sane(c.wind_drag, 0, 1e3, d.wind_drag)
+	s.fluid_drag = sane(c.fluid_drag, 0, 1e3, d.fluid_drag)
+	s.fluid_buoyancy = sane(c.fluid_buoyancy, 0, 2, d.fluid_buoyancy)
+	s.gravity_scale = sane(c.gravity_scale, -1e3, 1e3, d.gravity_scale)
+	s.inertia_scale = sane(c.inertia_scale, 0, 1, d.inertia_scale)
+	s.teleport_distance = sane(c.teleport_distance, 0, max(f32), d.teleport_distance)
+	s.collision_margin = sane(c.collision_margin, 0, 1e3, d.collision_margin)
+	s.wind_lift = sane(c.wind_lift, 0, 1e3, d.wind_lift)
+	s.anim_drive = sane(c.anim_drive, 0, 1e6, d.anim_drive)
+	s.backstop_radius = sane(c.backstop_radius, 0, 1e6, d.backstop_radius)
+	s.backstop_distance = sane(c.backstop_distance, 0, 1e6, d.backstop_distance)
+	return s
+}
+
+// The inverse of the world matrix of a cloth; false for one that has none (a scale of zero) or is
+// not numbers: there is no object space to simulate in.
+@(private)
+world_inverse :: proc "contextless" (world: mm.Mat4) -> (inverse: mm.Mat4, ok: bool) {
+	if !(abs(linalg.determinant(world)) > 1e-12) {return}
+	inverse = linalg.inverse(world)
+	for v in linalg.matrix_flatten(inverse) {
+		if !(abs(v) <= max(f32)) {return {}, false}
+	}
+	return inverse, true
+}
+
+// A collider as the solver takes it; false for one that is not numbers. The palette of a skin
+// moves points of the mesh at bind (it is joint * inverse_bind), so the points given in the space
+// of a bone go there first, through the bind of its joint: binds, of erender.mesh_joint_binds. A
+// joint past them is bound at the identity.
+@(private)
+cloth_collider_row :: proc "contextless" (c: Cloth_Collider, binds: []mm.Mat4) -> (row: Gpu_Cloth_Collider, ok: bool) {
+	for a in 0 ..< 3 {
+		if !(abs(c.point_a[a]) <= max(f32)) || !(abs(c.point_b[a]) <= max(f32)) {return}
+	}
+	if !(c.radius >= 0 && c.radius <= max(f32)) {return}
+	row = {
+		point_a  = c.point_a,
+		radius   = c.radius,
+		point_b  = c.point_b,
+		bone     = max(c.bone, -1),
+		kind     = 1 if c.kind == .Capsule else 0,
+		friction = sane(c.friction, 0, 1, 0),
+	}
+	if c.bone >= 0 && int(c.bone) < len(binds) {
+		bind := binds[c.bone]
+		row.point_a = (bind * [4]f32{c.point_a.x, c.point_a.y, c.point_a.z, 1}).xyz
+		row.point_b = (bind * [4]f32{c.point_b.x, c.point_b.y, c.point_b.z, 1}).xyz
+	}
+	return row, true
+}
+
 @(private)
 gravity_at_point :: proc(gravities: ^core.Table(volume.Gravity, .Read), zones: volume.Where, point: [3]f32) -> [3]f32 {
 	if gravities == nil || core.count(gravities) == 0 {return volume.GRAVITY_WORLD}
@@ -420,12 +522,36 @@ fluid_env_build :: proc(world: core.World_Read, queries: core.Ref(core.World_Que
 @(private)
 cloth_slot_drop :: proc(state: ^Cloth_Gpu, renderer: ^erender.Renderer, poses: ^erender.Posed_Meshes, slot: ^Cloth_Instance) {
 	if !slot.valid {return}
-	cloth_pool_release(&state.particle_alloc, slot.particle_first, u32(len(slot.topology.particles)))
-	cloth_pool_release(&state.constraint_alloc, slot.constraint_first, u32(len(slot.topology.constraints)))
-	cloth_pool_release(&state.vertex_map_alloc, slot.vertex_map_first, u32(len(slot.topology.vertex_to_particle)))
-	cloth_topology_destroy(&slot.topology)
-	erender.posed_release_deform(poses, renderer, slot.entity, slot.pose)
+	if !slot.failed {
+		cloth_pool_release(&state.particle_alloc, slot.particle_first, u32(len(slot.topology.particles)))
+		cloth_pool_release(&state.constraint_alloc, slot.constraint_first, u32(len(slot.topology.constraints)))
+		cloth_pool_release(&state.vertex_map_alloc, slot.vertex_map_first, u32(len(slot.topology.vertex_to_particle)))
+		cloth_topology_destroy(&slot.topology)
+		erender.posed_release_deform(poses, renderer, slot.entity, slot.pose)
+		if slot.binds != nil {delete(slot.binds, state.allocator)}
+		state.released += 1
+	}
 	slot^ = {}
+}
+
+// Keeps the slot of a cloth that could not be made with what it was to be made of, so its topology
+// is not built again every frame.
+@(private)
+cloth_slot_fail :: proc(state: ^Cloth_Gpu, slot: ^Cloth_Instance, e: core.Entity, source: erender.Mesh_Handle, cfg: Cloth, weights_version: u32) {
+	slot^ = {
+		entity          = e,
+		source          = source,
+		weight_mode     = cfg.weight_mode,
+		pin_axis        = cfg.pin_axis,
+		pin_band        = cfg.pin_band,
+		max_distance    = cfg.max_distance,
+		tether_scale    = cfg.tether_scale,
+		weights_version = weights_version,
+		seen            = state.frame,
+		valid           = true,
+		failed          = true,
+		released        = state.released,
+	}
 }
 
 @(step = "render", loops = "game editor", before = "render_sync")
@@ -449,6 +575,7 @@ cloth_render :: proc(
 	frame: core.Frame_Time,
 	id: core.World_Id,
 	poses: ^erender.Posed_Meshes,
+	problems: ^core.Problems,
 ) {
 	if state == nil || app == nil || app.renderer == nil || app.assets == nil {return}
 	if state.allocator.procedure == nil {state.allocator = app.allocator if app.allocator.procedure != nil else context.allocator}
@@ -474,7 +601,7 @@ cloth_render :: proc(
 
 		for row in 0 ..< core.count(cloths) {
 			e := core.entity_at(cloths, row)
-			cfg := core.at(cloths, row)
+			cfg := cloth_sane(core.at(cloths, row))
 			static, has_mesh := core.get(meshes, e)
 			wt, has_world := core.get(worlds, e)
 			if !has_mesh || !has_world || erender.is_hidden(hidden, parents, e) {continue}
@@ -486,14 +613,18 @@ cloth_render :: proc(
 				if s.valid && s.entity == e {at = i; break}
 				if !s.valid && at < 0 {at = i}
 			}
-			if at < 0 {continue}
+			if at < 0 {
+				core.report(problems, e, "cloth.slots", "a world simulates %d cloths at most, so this one stays as its mesh: remove the Cloth of another entity", CLOTH_CAPACITY)
+				continue
+			}
 			slot := &state.slots[at]
 
 			ov_weights, ov_ver := weight_override_find(state, e)
 			current_pose := erender.posed_pose(poses, e)
 			topo_changed := slot.valid && (
 				slot.source != source ||
-				(current_pose != 0 && current_pose != slot.pose) ||
+				(!slot.failed && current_pose != 0 && current_pose != slot.pose) ||
+				(slot.failed && slot.released != state.released) ||
 				slot.weight_mode != cfg.weight_mode ||
 				slot.pin_axis != cfg.pin_axis ||
 				slot.pin_band != cfg.pin_band ||
@@ -503,11 +634,26 @@ cloth_render :: proc(
 			if topo_changed {
 				cloth_slot_drop(state, app.renderer, poses, slot)
 			}
+			if slot.valid && slot.failed {
+				slot.seen = state.frame
+				continue
+			}
+
+			world_mat := mm.transform_matrix(wt.transform)
+			world_inv, placed := world_inverse(world_mat)
+			if !placed {
+				core.report(problems, e, "cloth.transform", "its world transform has no inverse (a scale of zero, or a value that is not a number), so its cloth is not simulated: give it a scale other than zero")
+				if slot.valid {
+					slot.seen = state.frame
+					slot.idle = true
+				}
+				continue
+			}
 
 			if !slot.valid {
 				rest_min, rest_max, bounded := erender.mesh_bounds(app.renderer, source)
 				if !bounded {continue}
-				pose, acquired := erender.posed_acquire_deform(poses, app.renderer, e, source, recompute_tangents = true)
+				pose, acquired := erender.posed_acquire_deform(poses, app.renderer, e, source, recompute_tangents = true, level0_only = true)
 				if !acquired {continue}
 
 				positions := make([dynamic][3]f32, context.temp_allocator)
@@ -529,6 +675,8 @@ cloth_render :: proc(
 				topo, t_ok := cloth_build_topology(positions[:], indices[:], weights, cfg.max_distance, cfg.tether_scale, state.allocator)
 				if !t_ok {
 					erender.posed_release_deform(poses, app.renderer, e, pose)
+					core.report(problems, e, "cloth.topology", "no cloth could be made of its mesh (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", len(positions), len(indices) / 3)
+					cloth_slot_fail(state, slot, e, source, cfg, ov_ver)
 					continue
 				}
 				p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.particles)))
@@ -538,8 +686,10 @@ cloth_render :: proc(
 					if p_ok {cloth_pool_release(&state.particle_alloc, p_first, u32(len(topo.particles)))}
 					if c_ok {cloth_pool_release(&state.constraint_alloc, c_first, u32(len(topo.constraints)))}
 					if v_ok {cloth_pool_release(&state.vertex_map_alloc, v_first, u32(len(topo.vertex_to_particle)))}
+					core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints and %d vertices at most, and its %d, %d and %d do not fit: simplify its mesh or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_VERTICES, len(topo.particles), len(topo.constraints), len(topo.vertex_to_particle))
 					cloth_topology_destroy(&topo)
 					erender.posed_release_deform(poses, app.renderer, e, pose)
+					cloth_slot_fail(state, slot, e, source, cfg, ov_ver)
 					continue
 				}
 				slot^ = {
@@ -547,6 +697,7 @@ cloth_render :: proc(
 					source           = source,
 					pose             = pose,
 					topology         = topo,
+					binds            = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
 					particle_first   = p_first,
 					constraint_first = c_first,
 					vertex_map_first = v_first,
@@ -565,12 +716,10 @@ cloth_render :: proc(
 			}
 
 			slot.seen = state.frame
+			slot.idle = false
 			slot.cfg = cfg
 			slot.dt = dt
 			slot.time = seconds
-
-			world_mat := mm.transform_matrix(wt.transform)
-			world_inv := linalg.inverse(world_mat)
 			slot.world_mat = world_mat
 			if !slot.has_prev_world {
 				slot.prev_world = world_mat
@@ -581,8 +730,7 @@ cloth_render :: proc(
 				prev_pos := [3]f32{slot.prev_world[0, 3], slot.prev_world[1, 3], slot.prev_world[2, 3]}
 				curr_pos := [3]f32{world_mat[0, 3], world_mat[1, 3], world_mat[2, 3]}
 				jump := linalg.length(curr_pos - prev_pos)
-				tp := cfg.teleport_distance if cfg.teleport_distance > 0 else f32(2.0)
-				if jump > tp {
+				if cfg.teleport_distance > 0 && jump > cfg.teleport_distance {
 					slot.reset = true
 					slot.prev_to_curr = mm.Mat4(1)
 				} else {
@@ -608,9 +756,12 @@ cloth_render :: proc(
 			slot.collider_count = 0
 			if colliders_tbl != nil {
 				if cols, has_cols := core.get(colliders_tbl, e); has_cols {
-					n_cols := min(cols.count, CLOTH_COLLIDERS_MAX)
-					for ci in 0 ..< n_cols {slot.colliders[ci] = cols.items[ci]}
-					slot.collider_count = n_cols
+					for c in cols.items[:min(cols.count, CLOTH_COLLIDERS_MAX)] {
+						row, sound := cloth_collider_row(c, slot.binds)
+						if !sound {continue}
+						slot.colliders[slot.collider_count] = row
+						slot.collider_count += 1
+					}
 				}
 			}
 
@@ -646,7 +797,7 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 	// Upload newly created cloth topologies into persistent world GPU buffers.
 	for &slot in state.slots {
-		if !slot.valid {continue}
+		if !slot.valid || slot.failed {continue}
 		if !slot.uploaded || reupload_all {
 			if len(slot.topology.particles) > 0 {
 				erender.pass_buffer_write(pass, CLOTH_PARTICLES_BUF, u64(slot.particle_first) * size_of(Gpu_Cloth_Particle), raw_data(slot.topology.particles), len(slot.topology.particles) * size_of(Gpu_Cloth_Particle))
@@ -664,24 +815,23 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 	fluid_rows, fluid_ok := erender.pass_rows_upload(pass, &state.fluid_env, size_of(Gpu_Fluid_Env))
 	if !fluid_ok {return}
-	dummy_collider := Cloth_Collider{bone = -1}
+	dummy_collider := Gpu_Cloth_Collider{bone = -1}
 
 	for &slot in state.slots {
-		if !slot.valid {continue}
+		if !slot.valid || slot.failed || slot.idle {continue}
 		written, input, count, _, known := erender.pass_deformable(pass, slot.pose)
 		if !known || count == 0 {continue}
 		n_particles := u32(len(slot.topology.particles))
 		if n_particles == 0 {continue}
 
-		substeps := u32(clamp(int(slot.cfg.substeps), 1, 16))
-		if slot.cfg.substeps == 0 {substeps = 4}
+		substeps := u32(slot.cfg.substeps)
 		sub_dt := slot.dt / f32(substeps)
 		inv_dt2 := 1.0 / max(sub_dt * sub_dt, f32(1e-8))
 		w0, w1, w2 := rows_3x4(slot.world_mat)
 		p0, p1, p2 := rows_3x4(slot.prev_to_curr)
 
 		col_ptr := rawptr(&slot.colliders[0]) if slot.collider_count > 0 else rawptr(&dummy_collider)
-		col_bytes := int(max(slot.collider_count, 1)) * size_of(Cloth_Collider)
+		col_bytes := int(max(slot.collider_count, 1)) * size_of(Gpu_Cloth_Collider)
 		col_rows, col_ok := erender.pass_rows_upload(pass, col_ptr, col_bytes)
 		if !col_ok {continue}
 
@@ -712,6 +862,9 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 				fluid_buoyancy = slot.cfg.fluid_buoyancy,
 				inertia_scale  = slot.cfg.inertia_scale,
 				time           = slot.time,
+				normal_word    = written,
+				wind_lift      = slot.cfg.wind_lift,
+				anim_drive     = slot.cfg.anim_drive,
 				gravity_local  = {slot.gravity_local.x, slot.gravity_local.y, slot.gravity_local.z, 0},
 				wind_local     = slot.wind_local,
 				world_row0     = w0,
@@ -763,15 +916,18 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 				erender.pass_rows(pass, 1, col_rows)
 				bones_bound := erender.pass_skin_bones_bind(pass, 2)
 				cp := Gpu_Collide_Params{
-					particle_base    = slot.particle_first,
-					particle_count   = n_particles,
-					collider_count   = slot.collider_count,
-					joint_first      = slot.joint_first,
-					joint_count      = slot.joint_count if bones_bound else 0,
-					flags            = 1 if s + 1 == step_count else 0,
-					sub_dt           = sub_dt,
-					substep_frac     = frac,
-					collision_margin = slot.cfg.collision_margin,
+					particle_base     = slot.particle_first,
+					particle_count    = n_particles,
+					collider_count    = slot.collider_count,
+					joint_first       = slot.joint_first,
+					joint_count       = slot.joint_count if bones_bound else 0,
+					flags             = 1 if s + 1 == step_count else 0,
+					sub_dt            = sub_dt,
+					substep_frac      = frac,
+					collision_margin  = slot.cfg.collision_margin,
+					reference_word    = input,
+					backstop_radius   = slot.cfg.backstop_radius,
+					backstop_distance = slot.cfg.backstop_distance,
 				}
 				if erender.pass_params(pass, &cp, size_of(Gpu_Collide_Params)) {
 					erender.pass_dispatch(pass, p_groups)

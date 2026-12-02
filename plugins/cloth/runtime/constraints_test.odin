@@ -2,6 +2,7 @@ package cloth
 
 import "core:math/linalg"
 import "core:testing"
+import mm "mirai:std/math"
 
 @(private = "file")
 make_grid_with_seam :: proc(cells: int) -> (positions: [dynamic][3]f32, indices: [dynamic]u32) {
@@ -147,4 +148,43 @@ cloth_pool_allocator_coalesces_freed_ranges :: proc(t: ^testing.T) {
 	// Check helper vector math sanity too.
 	all, ok_all := cloth_pool_take(&p, 100)
 	testing.expect(t, ok_all && all == 0 && linalg.length([3]f32{3, 4, 0}) == 5)
+}
+
+// A collider given in the space of a bone lands where the bone is, whatever the bind of its
+// joint: the row the solver takes went through that bind, and the palette of the skin, which is
+// joint * inverse_bind, takes it from there. One of no bone stays where it was given, one that
+// is not numbers is refused, and its friction is within what the solver takes.
+@(test)
+cloth_bone_colliders_follow_a_bone_whose_bind_is_not_the_identity :: proc(t: ^testing.T) {
+	bind := linalg.matrix4_translate_f32({0.4, 1.3, -0.2}) * linalg.matrix4_rotate_f32(0.9, linalg.normalize([3]f32{1, 2, -1})) * linalg.matrix4_scale_f32({1.25, 1.25, 1.25})
+	binds := [2]mm.Mat4{mm.MAT4_IDENTITY, bind}
+	// The bone this frame, in the space of the mesh, and the row of the palette of its joint.
+	joint := linalg.matrix4_translate_f32({-2, 0.5, 3}) * linalg.matrix4_rotate_f32(-1.7, linalg.normalize([3]f32{0.3, 1, 0.2}))
+	palette := joint * linalg.inverse(bind)
+	given := Cloth_Collider{point_a = {0.1, 0.2, -0.3}, point_b = {-0.4, 0.5, 0.6}, radius = 0.25, bone = 1, kind = .Capsule, friction = 7}
+	row, ok := cloth_collider_row(given, binds[:])
+	if !testing.expect(t, ok) {return}
+	at :: proc(m: mm.Mat4, p: [3]f32) -> [3]f32 {return (m * [4]f32{p.x, p.y, p.z, 1}).xyz}
+	testing.expect(t, linalg.length(at(palette, row.point_a) - at(joint, given.point_a)) < 1e-5, "the start of the capsule is not where its bone has it")
+	testing.expect(t, linalg.length(at(palette, row.point_b) - at(joint, given.point_b)) < 1e-5, "the end of the capsule is not where its bone has it")
+	testing.expect(t, row.bone == 1 && row.kind == 1 && row.radius == 0.25 && row.friction == 1)
+
+	free := given
+	free.bone = -7
+	row, ok = cloth_collider_row(free, binds[:])
+	testing.expect(t, ok && row.bone == -1 && row.point_a == given.point_a && row.point_b == given.point_b, "a collider of no bone moved")
+	// A joint the mesh has no bind of is bound at the identity.
+	past := given
+	past.bone = 2
+	row, ok = cloth_collider_row(past, binds[:])
+	testing.expect(t, ok && row.bone == 2 && row.point_a == given.point_a)
+	nan := transmute(f32)u32(0x7fc00000)
+	for hostile in ([3]Cloth_Collider{{point_a = {nan, 0, 0}}, {point_b = {0, max(f32) * 2, 0}}, {radius = -1}}) {
+		_, taken := cloth_collider_row(hostile, binds[:])
+		testing.expect(t, !taken, "a collider that is not numbers was taken")
+	}
+	bad := given
+	bad.friction = nan
+	row, ok = cloth_collider_row(bad, binds[:])
+	testing.expect(t, ok && row.friction == 0)
 }

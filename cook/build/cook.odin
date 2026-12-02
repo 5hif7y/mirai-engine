@@ -30,7 +30,7 @@ import "mirai:store"
 // one only by instantiating it), every table of game data (.records, which
 // the code reads by the type of its rows) and every .strings (whose keys
 // interfaces, rows and code show) of the project, the assets the code of the
-// game names by their paths (Asset_Ref), and what cook.mirai names: the other
+// game names by their paths or ids (Asset_Ref), and what cook.mirai names: the other
 // assets only code refers to, by a path it makes. From them, everything an
 // asset depends on, and so on. The rest stays behind and is listed in the
 // report. The assets of the project and of each plugin are their files. A
@@ -61,6 +61,7 @@ Cook_Desc :: struct {
     output:string,   // the assets folder of the shipped game: it ends up holding what was cooked and nothing else
     manifest:string, // the cook.mirai of the project. "", or a file that does not exist: the scenes are the only roots
     code_roots:[]string, // the paths of assets the code of the game names (Asset_Ref.shipped), from the assets folder: roots
+    code_ids:[]base.Asset_Id, // the ids of assets the code of the game writes: roots; one that names no asset is none
     plugins:[]project.Asset_Folder, // the assets of active plugins: every file a root, cooked under its prefix
     store:^store.Store,   // whose texture cache keeps compressed textures by content (textures.cache_read); nil: none
     cache_source:cache.Source, // asked on a miss of that cache before compressing
@@ -272,6 +273,9 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
         at,found:=registry.by_path[path]
         if !found {cook_fail(&report,.Root_Missing,path,allocator);return}
         root_add(reached,&pending,&report,at)
+    }
+    for id in desc.code_ids {
+        if at,found:=registry.by_id[id];found {root_add(reached,&pending,&report,at)}
     }
     // A declared retarget ships its animation and skeleton, as roots.
     declared:=make([][2]base.Asset_Id,len(manifest.retargets),temp)

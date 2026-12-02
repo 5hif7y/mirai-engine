@@ -93,6 +93,9 @@ A game is a struct in memory and a list of functions that transform it
 5. A table that is not `@(component,shared)` and a storage have a single library that writes them,
    its functions in the order of the loop; the others send a request through a `@(storage,queue)`
    storage with `core.Queue(T)` and read what it reports in the `core.Events(T)` of its storages.
+   Ownership is per library, not per function: several `@(step)` functions of the owner may write
+   the same table in the order `after`/`before` give, so split a large step and group what they
+   share in a `@(params)` instead of one step with dozens of parameters.
 6. Create entities with components of another library: `core.Commands`
    ([commands](references/core.md#creating-with-components-of-other-libraries)), or the service of
    that library (`scene.spawn`, `spawn.spawn`). What the function created is finished in it with

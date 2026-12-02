@@ -207,9 +207,10 @@ textures.
 }
 ```
 
-- **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal of
-  shipped code (`Asset_Ref.shipped`: not `editor/` or a `development` plugin;
-  `Cook_Desc.code_roots`), `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
+- **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal and
+  `base.Asset_Id{a,b}` literal of shipped code (`Asset_Ref.shipped`: not `editor/` or a
+  `development` plugin; `Cook_Desc.code_roots`, `code_ids`; an id naming no asset is skipped),
+  `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
   IDs), and all plugin `assets/` files mounted at `plugins/<name>`.
   Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.
 - **Scope & transforms:** Transitive dependencies (`dropped` / `missing` reported); parallel worker

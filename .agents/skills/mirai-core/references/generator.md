@@ -182,8 +182,9 @@ Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `s
 
 ### What a parameter declares
 
-- `^Table(C)` -> single writer (unless `shared`), `CHECK_WRITES`, settled after step
-  (`Disabled`/`Parent` -> full settle). `^Table(C,.Read)` / `Ref(S)` / `S` -> read-only, no
+- `^Table(C)` -> single writing library (unless `shared`): any of its steps, ordered by
+  `after`/`before`; a shared `@(params)` keeps each signature short. `CHECK_WRITES`, settled after
+  step (`Disabled`/`Parent` -> full settle). `^Table(C,.Read)` / `Ref(S)` / `S` -> read-only, no
   settle/revision.
 - `^S` -> owner/queue/shared write, bumps revision. `Events` read -> per-step cursor view
   (copied with `World` for `fixed`, frame-local otherwise).

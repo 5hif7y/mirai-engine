@@ -23,7 +23,9 @@ import "mirai:std/serial"
 // the preferences of whoever uses the engine or plays there; the project may
 // set any. Each file holds only the fields that differ from what the layers
 // under it leave, so a change of the engine reaches every project that does
-// not set that field. A shipped game has no engine: it carries both files
+// not set that field; a field the file of the project sets stays while its
+// value is kept, since other machines read it over their own engine layer.
+// A shipped game has no engine: it carries both files
 // merged (settings_merge).
 //
 // Only a program a person drives writes the files of the machine (the engine
@@ -323,14 +325,39 @@ settings_text_of :: proc(settings:[]Setting,layer:Settings_Layer,root,engine_roo
     return settings_text(held,below,{},allocator,layer==.Project?0:SETTINGS_VERSION),{},layer
 }
 
-// What the file of a layer holds and the values the layers under it give.
+// What the file of a layer holds and the values the layers under it give. The
+// file of the project is shared: a field it sets, which the value still has,
+// stays under the code alone, so a machine whose engine layer holds the same
+// value does not take it out of the file the others read.
 @(private="file")
 settings_layer_values :: proc(settings:[]Setting,layer:Settings_Layer,root,engine_root,player:string) -> (held,below:[]Setting,error:Error,failed:Settings_Layer) {
     held=settings_held(settings,layer)
     below=settings_clone(held,context.temp_allocator)
     if len(below)!=len(held) {return nil,nil,{code=.Write_Failed},layer}
-    error,failed=settings_load(below,root,engine_root,settings_under(layer),player)
+    if error,failed=settings_load(below,root,engine_root,settings_under(layer),player);error.code!=.None || layer!=.Project {return}
+    code,file:=settings_clone(held,context.temp_allocator),settings_clone(held,context.temp_allocator)
+    if len(code)!=len(held) || len(file)!=len(held) {return nil,nil,{code=.Write_Failed},layer}
+    // The values of the code are those of every machine: no base.
+    for i in 0..<len(held) {code[i].base,file[i].base=nil,nil}
+    settings_default(code)
+    if error,failed=settings_load(file,root,engine_root,{.Project});error.code!=.None {return}
+    for setting,i in held {project_fields_keep(setting.info,setting.value,below[i].value,code[i].value,file[i].value)}
     return
+}
+
+// Puts under the code, in below, each field that file sets (it differs from
+// code) and value still has. A struct goes field by field; any other value is
+// one field.
+@(private="file")
+project_fields_keep :: proc(info:^runtime.Type_Info,value,below,code,file:rawptr) {
+    if s,is_struct:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Struct);is_struct && .raw_union not_in s.flags {
+        for i in 0..<int(s.field_count) {
+            at:=s.offsets[i]
+            project_fields_keep(s.types[i],rawptr(uintptr(value)+at),rawptr(uintptr(below)+at),rawptr(uintptr(code)+at),rawptr(uintptr(file)+at))
+        }
+        return
+    }
+    if mem.compare_ptrs(file,code,info.size)!=0 && mem.compare_ptrs(value,file,info.size)==0 {mem.copy(below,code,info.size)}
 }
 
 // The files of the project and of the engine as one, for a game that ships

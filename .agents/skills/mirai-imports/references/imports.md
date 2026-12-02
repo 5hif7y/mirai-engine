@@ -49,6 +49,9 @@ determinant = mirror; `ENGINE_SPACE` is meters, `{X,Y,Z}`, V from top; `GLTF_SPA
 - **Space bake (`space_bake`):** conjugates node/bone TRS (`C T C⁻¹`), inverse binds, clip keys,
   light sizes/frames (lights shine `-Z`), and material UV transforms (`Bottom`). Identity space is
   a no-op.
+- **Ingest:** `basis_validate` requires `ENGINE_SPACE` on `Imported_Model.space`. A provider
+  building a model directly declares that space after baking its data. Models, skeletons and clips
+  are written through `output_model` / `output_model_ahead`.
 
 ### Front
 
@@ -76,6 +79,10 @@ Plugin editor packages provide
 - `Import_Source_Provider{source}`: claims files via `claims(path, head)` before formats and emits
   whole scenes/assets via `Outputs`. Example: external `unreal` catalog plugin, which a project
   needs only while importing ([into a project](#into-a-project)).
+  Its `run` receives `only`, an optional case-sensitive source-relative path with forward slashes.
+  Use `sources.only_matches` before opening an entry's payload. An exact match selects one entry
+  and a directory prefix followed by a slash selects its subtree. Return `.Not_Found` if no entry
+  matches. Use a separate lifetime for each model read or hand ownership to `output_model_ahead`.
   Providers can read meshes with `keep_oversized_material_meshes` and partition their slots with
   `mesh_material_part` before writing. Each cooked mesh holds up to 32 slots.
 
@@ -135,8 +142,8 @@ written in, come from `Library_Imports` (`editor.import_library` in the import p
   part that reads sources, or one that depends on such a plugin (such as `unreal` and
   its bridges). The project needs it only while importing.
 - **CLI:** `mirai import <file>... [settings] [--project P] [--folder F] [--rebuild] [--store S]
-  [--profile]` needs a project: `--project`, else the one whose assets hold the file. It prints
-  one asset per line (id, kind, bytes, path) with what it holds indented, then the warnings;
+  [--only <path>] [--profile]` needs a project: `--project`, else the one that holds the file.
+  It prints one asset per line (id, kind, bytes, path) with what it holds indented, then warnings;
   progress and failures (`mirai import: <file>: <reason>`) go to stderr. Exit 0 done, 1 failed,
   2 misuse. Several files of one command share its options and its process (the import program,
   the editor library and the peers of the project start once), each with its report; one that
@@ -151,12 +158,11 @@ mirai import C:/art/walk.glb --project demo --skeleton <skeleton_id>
 
 ## In parallel
 
-`model_cook` runs `mesh_cook` and `texture_cook` in parallel via `Import_Options.worker`
-(`jobs.Worker_Ref`), while ids, files and parts run deterministically on one thread. Meshes and
-textures are written to their scratch files on the jobs that build them. `output_model_ahead`
-plans a model's ids at once and builds its meshes and textures in a job while the caller goes
-on; `outputs_settle` (called by `output_model`, `output_written` and `outputs_end`) takes them in
-call order, so files, documents and report match `output_model`.
+Workers build and write one mesh or texture at a time into a scratch file, then release its
+buffers. The writer places the files and follows documents in order, holding only transaction
+metadata across models. `output_model_ahead` plans a model's ids at once and builds it in a job
+while the caller reads the next model. One model can be pending. `outputs_settle` writes it and
+releases it before another model is queued.
 `--profile` / `asset.import {profile:true}` reports per-zone timings (`importer.profile_totals`).
 
 ### Texture cache
@@ -180,9 +186,11 @@ simplification and DAG construction on cache hit; `--rebuild` bypasses reads.
 - `image` (`Normal_Green_Down` flips green); `alpha_coverage` preserves mip alpha coverage.
 - `rdo_lambda` (0 = default, negative via `--rdo-lambda 0` = lowest error).
 - `front` (`auto|negative_z|z|x|negative_x`); affects mesh hash.
+- `scale` (`--scale <meters-per-unit>`): replaces the file's unit before baking, including for
+  geometry, bone translations, inverse binds and translation keys. Use `0.01` for centimeters.
 - `rig` (`Humanoid` or Mesh2Motion animal; `rig_crotch`/`rig_neck` override humanoid fit).
 - `skeleton` (`--skeleton <id>`): imports `.anim` only, bound to an existing skeleton (no meshes/
-  materials/prefab).
+  materials/prefab). The tracked bones and their ancestors must match the destination rest frames.
 - `sound` (`--sound smallest|lossless|file`): `Smallest` (default) keeps a short Ogg's file where
   smaller than its samples coded, `File` every file as it is ([sounds](#sounds)).
 

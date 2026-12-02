@@ -10,12 +10,12 @@ import "mirai:std/jobs"
 // and put by a job, taken by outputs_settle in the order of the models.
 @(private)
 Model_Ahead :: struct {
-    o:^Outputs,
+    source:string,
     model:Imported_Model,
     plan:Model_Write,
     written:Import_Report,   // what its plan and its take record, until they go to the report of o
     arena:mem.Dynamic_Arena, // the memory of the plan
-    held:mem.Dynamic_Arena,  // what holds the textures its job builds, from the job system: the model's may not be called from it
+    options:Import_Options,
     worker:jobs.Worker_Ref,  // of the thread of the writer
     done:jobs.Counter,
     after:[dynamic]string,   // the warnings given after it (output_warn), in the allocator of the report of o
@@ -29,7 +29,7 @@ Model_Ahead :: struct {
 // report as output_model. The model is the Outputs' from the call on, which
 // destroys it. The report gives the ids of its meshes, materials, skeletons,
 // clips and prefab, not those of its images. Without a job system, for the
-// clips of Import_Settings.skeleton or with a mesh that fails, it is
+// clips of Import_Settings.skeleton, it is
 // output_model. A take that fails after the call is the error of
 // outputs_end.
 output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocator) -> (report:Import_Report,error:Error) {
@@ -42,31 +42,36 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
     }
     owned:=model^
     model^={}
-    // What the jobs hold is let go as soon as it can be, in the order it was given.
-    outputs_settle(o,false)
-    for len(o.ahead)>=jobs.worker_count(js) {ahead_settle(o,pop_front(&o.ahead))}
-    if !model_inputs(o,&owned) {
-        model_destroy(&owned)
-        error:=writer_error(w,caller)
-        w.error={}
-        return {},error
+    defer model_destroy(&owned)
+    if error=model_basis_validate(&owned,caller);error.code!=.None {return}
+    // Overlap decoding the next model with one pending write.
+    outputs_settle(o,true)
+    if o.failure.code!=.None {
+        return {},error_make(o.failure.code,"%s",o.failure.message,allocator=caller)
     }
     a,no_room:=new(Model_Ahead,w.allocator)
     if no_room!=nil {
-        model_destroy(&owned)
         return {},error_make(.Write,"%s: no memory for a model of the import",o.source,allocator=caller)
     }
-    a.o=o
+    a.source=w.source
     a.model=owned
+    owned={}
     a.worker=w.options.worker
     a.after.allocator=w.allocator
     // The source its assets name is that of o.
     a.model.source_size,a.model.source_hash,a.model.version=o.size,o.hash,o.version
-    mem.dynamic_arena_init(&a.arena,w.allocator,w.allocator,block_size=1<<20,out_band_size=1<<20)
-    mem.dynamic_arena_init(&a.held,js.allocator,js.allocator,block_size=1<<12,out_band_size=1<<12)
+    mem.dynamic_arena_init(&a.arena,block_size=1<<20,out_band_size=1<<20)
     context.temp_allocator=mem.dynamic_arena_allocator(&a.arena)
     report_init(&a.written,w.allocator)
+    if !model_inputs(o,&a.model) {
+        error:=writer_error(w,caller)
+        w.error={}
+        ahead_free(o,a)
+        return {},error
+    }
+    a.options=w.options
     a.written.settings=o.report.settings
+    a.written.settings.scale=a.model.settings.scale
     w.report,w.whole,w.given=&a.written,true,len(w.outputs)
     model_plan(w,&a.model,&a.plan)
     w.report,w.whole,w.given=&o.report,false,0
@@ -81,42 +86,24 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
     if len(a.model.animations)>0 {report.animation_id=plan.parts[plan.animation].id}
     report.prefab,report.prefab_info=a.written.prefab,a.written.prefab_info
     report.prefab_path=strings.clone(a.written.prefab_path,allocator)
-    if !model_deferrable(plan) {
-        // It fails where output_model fails: taken now, after those before it.
-        outputs_settle(o,true)
-        model_build(w,plan,a.worker)
-        if failed:=ahead_take(o,a);failed.code!=.None {
-            report_destroy(&report)
-            error={failed.code,strings.clone(failed.message,caller)}
-            delete(failed.message,w.allocator)
-            return {},error
-        }
-        return report,{}
-    }
     run :: proc(a:^Model_Ahead,worker:int) {
         ref:=jobs.worker_ref_at(a.worker,worker)
         context.allocator=ref.system.allocator
         zone:=jobs.worker_zone_begin(ref,"import.ahead")
         defer base.profile_end(zone)
-        model_build(&a.o.w,&a.plan,ref,mem.dynamic_arena_allocator(&a.held))
+        build:=Writer{source=a.source,options=a.options}
+        model_build(&build,&a.plan,ref)
     }
     jobs.run(js,a.worker.worker,.Background,run,a,&a.done)
-    append(&o.ahead,a)
+    o.ahead=a
     return report,{}
 }
 
-// Takes the models output_model_ahead gave, in their order: all, waiting for
-// their jobs, or else those whose job ended, up to the first that runs.
+// Takes the pending model when it is ready. all waits for its job.
 outputs_settle :: proc(o:^Outputs,all:bool) {
-    for len(o.ahead)>0 {
-        if !all && jobs.pending(&o.ahead[0].done) {return}
-        ahead_settle(o,pop_front(&o.ahead))
-    }
-}
-
-// ahead_take of a model given before: its failure is that of the outputs.
-@(private="file")
-ahead_settle :: proc(o:^Outputs,a:^Model_Ahead) {
+    a:=o.ahead
+    if a==nil || !all && jobs.pending(&a.done) {return}
+    o.ahead=nil
     failed:=ahead_take(o,a)
     if failed.code==.None {return}
     if o.failure.code==.None {o.failure=failed} else {delete(failed.message,o.w.allocator)}
@@ -154,17 +141,16 @@ ahead_free :: proc(o:^Outputs,a:^Model_Ahead) {
     delete(a.after)
     report_destroy(&a.written)
     model_destroy(&a.model)
-    mem.dynamic_arena_destroy(&a.held)
     mem.dynamic_arena_destroy(&a.arena)
     free(a,o.w.allocator)
 }
 
-// Lets go the models output_model_ahead gave without taking them, once their jobs end.
+// Releases the pending model once its job ends, without taking its outputs.
 @(private)
 ahead_drop :: proc(o:^Outputs) {
-    for a in o.ahead {
-        jobs.wait(a.worker.system,a.worker.worker,&a.done)
-        ahead_free(o,a)
-    }
-    clear(&o.ahead)
+    a:=o.ahead
+    if a==nil {return}
+    jobs.wait(a.worker.system,a.worker.worker,&a.done)
+    ahead_free(o,a)
+    o.ahead=nil
 }

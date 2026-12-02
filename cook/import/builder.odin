@@ -72,6 +72,7 @@ Morph_Shape :: struct {
 
 builder_init :: proc(b:^Mesh_Builder,r:^Reader,skinned:=false) {
     b^={r=r,skinned=skinned}
+    r.space_locked=true
     b.vertices.allocator=context.temp_allocator
     b.skin.allocator=context.temp_allocator
     b.sources.allocator=context.temp_allocator

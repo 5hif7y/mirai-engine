@@ -5,6 +5,9 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/import/fbx"
+import "mirai:cook/import/gltf"
+import "mirai:cook/import/usd"
 import "mirai:std/base"
 import "mirai:std/geom"
 import importer "mirai:cook/import"
@@ -56,6 +59,34 @@ a_source_without_colliders_gives_a_mesh_of_levels_without_any :: proc(t:^testing
     testing.expect(t,len(view.colliders)==0 && len(view.collision_points)==0,"the import makes no collider the source does not give")
     testing.expect(t,view.source!=nil && view.source.settings_hash==importer.mesh_build_hash(model.settings) && view.source.settings_hash!=importer.mesh_build_hash({}),"the asset names the settings it was made with")
     testing.expect(t,int(view.info.vertex_count)==len(view.vertices) && view.levels[0].triangle_count<view.info.triangle_count)
+}
+
+@(test)
+glb_fbx_and_usd_share_the_scale_override :: proc(t:^testing.T) {
+    Case :: struct {file:string,format:importer.Format,units:f32}
+    for c in ([]Case{
+        {"hierarchy.glb",gltf.FORMAT,1},
+        {"hierarchy.fbx",fbx.FORMAT,.01},
+        {"hierarchy.usda",usd.format(&USD_TEXT),1},
+    }) {
+        formats:=[1]importer.Format{c.format}
+        path:=fmt.tprintf("%s%s",FIXTURES,c.file)
+        original,ok:=import_ok(t,path,formats=formats[:])
+        defer importer.model_destroy(&original)
+        if !ok {continue}
+        scaled,scaled_ok:=import_ok(t,path,{scale=.02},formats[:])
+        defer importer.model_destroy(&scaled)
+        if !scaled_ok {continue}
+        testing.expect_value(t,scaled.space,importer.ENGINE_SPACE)
+        testing.expect_value(t,len(scaled.meshes),len(original.meshes))
+        for mesh,i in scaled.meshes {
+            factor:=f32(.02)/c.units
+            testing.expectf(t,close_to(mesh.bounds_min,original.meshes[i].bounds_min*factor) &&
+                close_to(mesh.bounds_max,original.meshes[i].bounds_max*factor),
+                "%s: scaled %v..%v, original %v..%v",c.file,mesh.bounds_min,mesh.bounds_max,
+                original.meshes[i].bounds_min,original.meshes[i].bounds_max)
+        }
+    }
 }
 
 @(test)

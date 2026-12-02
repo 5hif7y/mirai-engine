@@ -55,7 +55,7 @@ Basis :: struct {
 // The basis of a space; false for axes that repeat or units that are not a positive number.
 space_basis :: proc "contextless" (space:Source_Space) -> (b:Basis,ok:bool) {
     units:=space.meters_per_unit
-    if !(units>0) || units-units!=0 {return {},false}
+    if !valid_units(units) || space.v_origin>max(V_Origin) {return {},false}
     used:[3]bool
     for axis,i in space.axes {
         if axis>max(Axis) {return {},false}
@@ -73,6 +73,9 @@ space_basis :: proc "contextless" (space:Source_Space) -> (b:Basis,ok:bool) {
     b.identity=units==1 && b.source=={0,1,2} && b.sign=={1,1,1}
     return b,true
 }
+
+@(private)
+valid_units :: proc "contextless" (units:f32) -> bool {return units>0 && units-units==0}
 
 // The turn about +Y, as a change of basis within the engine's space, that
 // brings what stands facing front to -Z.
@@ -97,8 +100,23 @@ front_of :: proc "contextless" (facing:[3]f32) -> (front:Front,ok:bool) {
 // The space a file states of itself, for a format whose files each say theirs
 // (USD): it replaces Format.space. Before the first builder_triangle.
 source_space :: proc(r:^Reader,space:Source_Space) -> bool {
+    space:=space
+    if scale,overridden:=r.options.settings.scale.?;overridden {
+        if !valid_units(scale) {
+            return fail(r,.Malformed,"%s: --scale must be finite and greater than zero",
+                        r.file_name)
+        }
+        space.meters_per_unit=scale
+    }
     basis,ok:=space_basis(space)
-    if !ok {return fail(r,.Malformed,"%s: the space of the source needs positive units and three distinct axes",r.file_name)}
+    if !ok {
+        return fail(r,.Malformed,
+                    "%s: source space needs finite positive units, three distinct axes and a valid V origin",
+                    r.file_name)
+    }
+    if r.space_locked && space!=r.space {
+        return fail(r,.Malformed,"%s: declare source space before building meshes so geometry, skeletons and clips share a basis",r.file_name)
+    }
     r.space,r.basis=space,basis
     return true
 }

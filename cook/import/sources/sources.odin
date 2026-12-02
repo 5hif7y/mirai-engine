@@ -111,8 +111,33 @@ source_kind :: proc(path:string,formats:[]importer.Format=nil) -> Source_Kind {
 // with the state its plugin prepared.
 Whole_Source :: struct {
     claims:proc(path:string,head:[]u8) -> bool,
-    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error),
+    run:Whole_Run,
     state:rawptr,
+}
+
+// only is a validated source-relative path or empty for the entire source.
+// Match entries before reading their payload. Report .Not_Found for an empty selection.
+Whole_Run :: proc(state:rawptr,source,only:string,options:importer.Import_Options,
+                  allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error)
+
+only_valid :: proc(path:string) -> bool {
+    for byte in transmute([]u8)path {
+        if byte<32 || byte=='\\' || byte==':' {return false}
+    }
+    rest:=path
+    for {
+        slash:=strings.index_byte(rest,'/')
+        segment:=rest[:slash] if slash>=0 else rest
+        if segment=="" || segment=="." || segment==".." {return false}
+        if slash<0 {return true}
+        rest=rest[slash+1:]
+    }
+}
+
+// A selector matches an entry exactly or at a slash boundary, case-sensitively.
+only_matches :: proc(only,path:string) -> bool {
+    return only=="" || path==only ||
+        len(path)>len(only) && path[len(only)]=='/' && strings.has_prefix(path,only)
 }
 
 // What the plugins of the project at root give its imports: the formats of
@@ -137,7 +162,7 @@ Library_Imports :: struct {
 // alone). options give the settings and the caches; root, documents and
 // world are set here. Importing the source again writes over the files it
 // wrote, with their ids (identity.odin). In allocator.
-project_import :: proc(root,path:string,folder:Maybe(string),options:importer.Import_Options,imports:^Library_Imports=nil,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
+project_import :: proc(root,path:string,folder:Maybe(string),options:importer.Import_Options,imports:^Library_Imports=nil,allocator:=context.allocator,only:="") -> (report:importer.Import_Report,error:importer.Error) {
     caller:=context.temp_allocator
     top:=project.path_absolute(root,caller)
     assets:=project.folder_path(top,.Assets,caller)
@@ -172,7 +197,7 @@ project_import :: proc(root,path:string,folder:Maybe(string),options:importer.Im
             return {},importer.error_make(.Unsupported,"%s is not a source Mirai imports: a model (%s), an image, a sound (WAV, Ogg Vorbis), a font (TrueType, OpenType) or a manifest of prompts (%s); a format a plugin adds imports with the plugin in the project (%s)",origin,importer.format_names(formats),importer.PROMPTS_MANIFEST,problem,allocator=caller)
         }
     }
-    return import_source(origin,o,formats,wholes,allocator)
+    return import_source(origin,o,formats,wholes,allocator,only)
 }
 
 // The first of wholes that claims the file at path.
@@ -192,12 +217,25 @@ whole_find :: proc(wholes:[]Whole_Source,path:string) -> (whole:Whole_Source,cla
 // wholes claims is imported whole by it, before the formats; a model writes
 // its assets and, when it has nodes, the prefab of its hierarchy, which the
 // report lists last; an image or a sound writes one asset.
-import_source :: proc(path:string,options:importer.Import_Options={},formats:[]importer.Format=nil,wholes:[]Whole_Source=nil,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
+import_source :: proc(path:string,options:importer.Import_Options={},formats:[]importer.Format=nil,wholes:[]Whole_Source=nil,allocator:=context.allocator,only:="") -> (report:importer.Import_Report,error:importer.Error) {
     formats:=formats if formats!=nil else FORMATS[:]
     options:=options
+    if only!="" && !only_valid(only) {
+        return {},importer.error_make(.Malformed,"--only needs a relative path inside the source, with forward slashes and no . or .. components")
+    }
     if options.root=="" {options.root,_=importer.source_root(path,context.temp_allocator)}
     if whole,claimed:=whole_find(wholes,path);claimed {
-        return whole.run(whole.state,path,options,allocator)
+        caller:=context.temp_allocator
+        scratch:mem.Dynamic_Arena
+        mem.dynamic_arena_init(&scratch)
+        defer mem.dynamic_arena_destroy(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
+        report,error=whole.run(whole.state,path,only,options,allocator)
+        if error.code!=.None {error.message=strings.clone(error.message,caller)}
+        return
+    }
+    if only!="" {
+        return {},importer.error_make(.Unsupported,"%s: --only requires a source claimed by an import provider",path)
     }
     kind:=source_kind(path,formats)
     switch kind {

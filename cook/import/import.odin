@@ -19,16 +19,16 @@ import "mirai:std/base"
 import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allocator:=context.allocator) -> (model:Imported_Model,error:Error) {
     caller:=context.temp_allocator
     settings:=options.settings
-    arena:=new(mem.Dynamic_Arena,allocator)
+    arena,no_room:=new(mem.Dynamic_Arena,allocator)
+    if no_room!=nil {return {},error_make(.Limit,"%s: no memory for the imported model",path)}
     mem.dynamic_arena_init(arena,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     scratch:mem.Dynamic_Arena
-    mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
+    mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
 
     r:=Reader{out=mem.dynamic_arena_allocator(arena),options=options}
-    r.options.settings=settings
-    mem.dynamic_arena_init(&r.polygon_arena,allocator,allocator,block_size=64<<10,out_band_size=64<<10)
+    mem.dynamic_arena_init(&r.polygon_arena,block_size=64<<10,out_band_size=64<<10)
     defer mem.dynamic_arena_destroy(&r.polygon_arena)
     r.meshes.allocator=context.temp_allocator;r.materials.allocator=context.temp_allocator;r.images.allocator=context.temp_allocator
     r.nodes.allocator=context.temp_allocator;r.warnings.allocator=context.temp_allocator;r.image_rows.allocator=context.temp_allocator
@@ -47,9 +47,10 @@ import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allo
     if ok {model_scales(&r)}
     if ok {ok=model_finish(&r,&model)}
     if !ok {
+        error=error_make(r.code if r.code!=.None else .Malformed,"%s",r.message,allocator=caller)
         mem.dynamic_arena_destroy(arena)
         free(arena,allocator)
-        return {},error_make(r.code if r.code!=.None else .Malformed,"%s",r.message,allocator=caller)
+        return {},error
     }
     model.arena=arena
     model.settings=settings
@@ -60,6 +61,10 @@ import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allo
             model_destroy(&model)
             return {},rig_error
         }
+    }
+    if error=model_basis_validate(&model,caller);error.code!=.None {
+        model_destroy(&model)
+        return {},error
     }
     return model,{}
 }
@@ -133,13 +138,10 @@ read_model :: proc(r:^Reader,formats:[]Format,model:^Imported_Model) -> bool {
     model.folder=own(r,format.folder(r.path) if format.folder!=nil else r.stem)
     model.version=import_version(format.version)
     r.data=format.data
-    space:=format.space
-    basis,valid:=space_basis(space)
-    if !valid {return fail(r,.Malformed,"the format %s declares a space without positive units and three distinct axes",format.name)}
-    r.space,r.basis=space,basis
+    source_space(r,format.space) or_return
     {
         zone(r.options,"import.format")
-        if !format.read(r,bytes) {return false}
+        if !format.read(r,bytes) || failed(r) {return false}
     }
     {
         zone(r.options,"import.colliders")
@@ -147,6 +149,7 @@ read_model :: proc(r:^Reader,formats:[]Format,model:^Imported_Model) -> bool {
     }
     zone(r.options,"import.space")
     space_bake(r,r.basis)
+    model.space=ENGINE_SPACE
     return true
 }
 

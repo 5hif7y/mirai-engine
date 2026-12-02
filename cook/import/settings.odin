@@ -6,11 +6,7 @@ import "core:strings"
 import "mirai:cook/textures"
 import "mirai:std/base"
 
-// How a source becomes assets. The settings of a source are kept in the
-// manifest of its package (package.odin), so importing it again gives the same
-// assets whoever does it: an import of a package ingested before uses them
-// instead of those of its options. The zero value is the default of every
-// setting.
+// How a source becomes assets. Unset fields use the defaults for the import.
 
 Lods :: enum u8 {
     Auto, // simplified levels are stored after level 0 (mesh_levels)
@@ -85,6 +81,7 @@ Import_Settings :: struct {
     lods:Lods,
     parts:Parts,                // of a model: which of its materials and textures are parts of its prefab (parts.odin)
     front:Front,
+    scale:Maybe(f32),           // meters per source unit, replacing the format or file's unit
     rig:Rig,
     rig_crotch,rig_neck:f32,    // of a Humanoid rig, above 0: the heights in meters in the model of the crotch and the neck, in place of where the fit finds them
     skeleton:base.Asset_Id,     // of a model, not zero: its clips play on this skeleton the project has (with the same bones), and the import writes only its .anim, bound to it: no textures, materials, skeletons, meshes or prefab
@@ -93,12 +90,17 @@ Import_Settings :: struct {
 
 // What an asset records in Import_Info.settings_hash is the identity of the
 // settings it is built from, and nothing else: a change of the others keeps
-// it. A mesh is built from its levels, turned from the front the settings
-// state (mesh_settings_hash); a texture from its build options
+// it. A mesh is built with its levels, front and unit override
+// (mesh_settings_hash); a texture with its build options
 // (textures.settings_hash); materials, skeletons and clips from none of them,
 // and record 0. A rig other than the source's changes the skin of a mesh, so
 // it is part of the mesh's.
 mesh_settings_hash :: proc(settings:Import_Settings) -> u64 {
-    built:=[5]u64{u64(settings.lods),u64(settings.front),u64(settings.rig),u64(transmute(u32)settings.rig_crotch),u64(transmute(u32)settings.rig_neck)}
-    return base.hash64(mem.slice_to_bytes(built[:2] if settings.rig==.Source else built[:]))
+    built:=[6]u64{u64(settings.lods),u64(settings.front),u64(settings.rig),u64(transmute(u32)settings.rig_crotch),u64(transmute(u32)settings.rig_neck),0}
+    end:=2 if settings.rig==.Source else 5
+    if scale,overridden:=settings.scale.?;overridden {
+        built[end]=u64(transmute(u32)scale)
+        end+=1
+    }
+    return base.hash64(mem.slice_to_bytes(built[:end]))
 }

@@ -2,6 +2,7 @@ package anim
 
 import "core:mem"
 import "mirai:core"
+import "mirai:engine/volume"
 import erender "mirai:engine/render"
 import scene "mirai:engine/scene"
 import "mirai:host"
@@ -29,7 +30,8 @@ Pose_Profile :: struct {
     limits:[]Rotation_Constraint,
     grounding:Foot_Grounding,
     twist:[]Twist_Constraint,
-    springs:[]Spring_Constraint,
+    dynamics:[]Bone_Dynamics,
+    dynamics_colliders:[]Bone_Dynamics_Collider,
     multi_ik:[]Multi_IK_Constraint,
     spline_ik:[]Spline_IK_Constraint,
     correctives:[]Pose_Corrective,
@@ -62,7 +64,7 @@ pose_profile_check :: proc(profile:Pose_Profile) -> bool {
 @(private) profile_vector :: proc "contextless" (value:mm.Vec3) -> bool {for number in value {if !finite(number) {return false}};return true}
 @(private) profile_rotation :: proc "contextless" (value:mm.Quat) -> bool {return abs(value.x*value.x+value.y*value.y+value.z*value.z+value.w*value.w-1)<1e-3}
 
-Modifier_Kind :: enum u8 {IK,Look,Grounding,Limit,Twist,Spring,Multi_IK,Spline_IK,Corrective,Follow}
+Modifier_Kind :: enum u8 {IK,Look,Grounding,Limit,Twist,Bone_Dynamics,Multi_IK,Spline_IK,Corrective,Follow}
 MODIFIER_TARGETED :: bit_set[Modifier_Kind]{.IK,.Look,.Multi_IK,.Spline_IK,.Follow}
 
 @(storage,free="modifier_runtime_free")
@@ -92,7 +94,8 @@ Modifier_Rig :: struct {
     attachments:[dynamic]Attachment_Binding,
     grounding:[dynamic]Grounding_Binding,
     twist_states:[dynamic]Twist_Binding,
-    spring_states:[dynamic]Spring_Binding,
+    dynamics_states:[dynamic]Dynamics_Binding,
+    dynamics_colliders:Dynamics_Colliders,
     multi_states:[dynamic]Multi_IK_Binding,
     spline_states:[dynamic]Spline_IK_Binding,
     corrective_states:[dynamic]Corrective_Binding,
@@ -118,7 +121,7 @@ modifier_rig_free :: proc(rig:^Modifier_Rig) {
     free_states(rig.ik_states);free_states(rig.look_states);delete(rig.limit_states)
     for &record in rig.grounding {delete(record.links)}
     delete(rig.grounding)
-    free_states(rig.twist_states);free_states(rig.spring_states)
+    free_states(rig.twist_states);free_states(rig.dynamics_states);delete(rig.dynamics_colliders.bones)
     free_states(rig.multi_states)
     free_states(rig.spline_states);delete(rig.corrective_states);delete(rig.corrective_order);free_states(rig.follow_states)
     delete(rig.curve_pose_states)
@@ -174,7 +177,8 @@ modifier_rig_prepare :: proc(rig:^Modifier_Rig,pose:Pose_Profile,id:base.Asset_I
     if resize(&next.ik_states,len(pose.ik))!=nil || resize(&next.look_states,len(pose.look))!=nil ||
         resize(&next.limit_states,len(pose.limits))!=nil || resize(&next.grounding,ground)!=nil ||
         resize(&next.twist_states,len(pose.twist))!=nil ||
-        resize(&next.spring_states,len(pose.springs))!=nil ||
+        resize(&next.dynamics_states,len(pose.dynamics))!=nil ||
+        resize(&next.dynamics_colliders.bones,len(pose.dynamics_colliders))!=nil ||
         resize(&next.multi_states,len(pose.multi_ik))!=nil ||
         resize(&next.spline_states,len(pose.spline_ik))!=nil ||
         resize(&next.corrective_states,len(pose.correctives))!=nil ||
@@ -272,7 +276,7 @@ modifier_profile :: proc(runtime:core.Ref(Modifier_Runtime),characters:core.Ref(
 @(private)
 has_modifiers :: proc(pose:Pose_Profile) -> bool {
     return len(pose.ik)+len(pose.look)+len(pose.limits)+len(pose.grounding.legs)+
-        len(pose.twist)+len(pose.springs)+len(pose.multi_ik)+
+        len(pose.twist)+len(pose.dynamics)+len(pose.multi_ik)+
         len(pose.spline_ik)+len(pose.correctives)+len(pose.follow)+len(pose.curve_poses)>0
 }
 
@@ -339,10 +343,12 @@ progress_write :: proc(progress:^core.Table(Animation_Progress),animations:^core
 }
 
 @(step="fixed",loops="game editor",stage="react",after="animation_sample animation_fields")
-animation_advance :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,skeletons:core.Ref(Skeleton_Assets),problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places) {
+animation_advance :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,skeletons:core.Ref(Skeleton_Assets),problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
     if !playback.prepared {return}
     modifier_take(runtime,characters,requests,problems,time.dt)
-    inputs:=Constraint_Inputs{worlds,skeletons.ptr,problems}
-    ground_inputs:=Grounding_Inputs{core.world_query_read(world,queries),core.read(transforms),parents,problems,verticals}
+    query:=core.world_query_read(world,queries)
+    inputs:=Constraint_Inputs{worlds=worlds,skeletons=skeletons.ptr,problems=problems,
+        dynamics={winds,zones,query,time.seconds}}
+    ground_inputs:=Grounding_Inputs{query,core.read(transforms),parents,problems,verticals}
     animation_finish(playback,inputs,runtime,transforms,parents,time.dt,ground_inputs,motion,characters,core.take(&requests.final_poses),paces,clock,places)
 }

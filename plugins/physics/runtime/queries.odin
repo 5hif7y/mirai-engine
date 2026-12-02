@@ -9,7 +9,7 @@ import mm "mirai:std/math"
 // feet of a rig) casts against the shapes of its simulation; none until it is ready.
 query_of :: proc(state:^Physics_State) -> (core.World_Query,bool) {
     if state==nil || !state.ready {return {},false}
-    return {user=state,probe=query_probe,support=query_support,solid=query_solid},true
+    return {user=state,probe=query_probe,support=query_support,solid=query_solid,fluid=query_fluid},true
 }
 
 @(private)
@@ -38,6 +38,13 @@ query_support :: proc(user:rawptr,id:u64) -> (mm.Transform,bool) {
     if !sim.body_valid(&state.world,body) {return {},false}
     transform:=sim.body_transform(&state.world,body)
     return {transform.p,transform.q,{1,1,1}},true
+}
+
+@(private)
+query_fluid :: proc(user:rawptr,point:mm.Vec3) -> (core.World_Fluid,bool) {
+    state:=cast(^Physics_State)user
+    sample,ok:=sim.fluid_sample(&state.world,point)
+    return {sample.current,sample.density},ok
 }
 
 // A Collider on the static body of the world is solid too: a query that ignores it skips its shapes.

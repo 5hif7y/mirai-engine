@@ -50,7 +50,7 @@ pose_bake_test_sample :: proc(data,shared,editor,app_data:rawptr) {
 @(private)
 pose_bake_test_advance :: proc(data,shared,editor,app_data:rawptr) {
     w,s,app:=(^Pose_Bake_Test_World)(data),(^Pose_Bake_Test_Shared)(shared),(^host.App)(app_data)
-    anim.animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,{},{},w.time,core.ref(&s.skeletons),host.app_world_storage(app,data,core.Problems),&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,nil)
+    anim.animation_advance(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,{},{},w.time,core.ref(&s.skeletons),host.app_world_storage(app,data,core.Problems),&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
     core.settle(app.info,data,editor)
 }
 @(private)

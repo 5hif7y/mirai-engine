@@ -199,3 +199,10 @@ anim_between :: proc "contextless" (from,to:math.Vec3) -> math.Quat {
     v:=linalg.cross(from,to)
     return linalg.normalize0(quaternion(w=1+dot,x=v.x,y=v.y,z=v.z))
 }
+
+@(private)
+chain_direction :: proc "contextless" (value,fallback:math.Vec3) -> math.Vec3 {
+    result,ok:=anim_unit(value)
+    if !ok {result,ok=anim_unit(fallback)}
+    return result if ok else math.Vec3{1,0,0}
+}

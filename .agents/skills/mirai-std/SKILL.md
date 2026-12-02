@@ -53,11 +53,12 @@ description: Mirai standard library for games, with the packages `std/base`, `st
     [matching](references/anim-motion.md#motion-matching-matchingodin),
     [inertialization](references/anim-motion.md#inertialization) and
     [warping](references/anim-motion.md#orientation-and-stride-warping).
-  - Chains, Multi IK with poles, springs, twist, reach with stretch, spline and aiming with an up
-    axis: [chains](references/anim-rigs.md#chains),
-    [IK](references/anim-rigs.md#ik-with-several-targets),
-    [springs](references/anim-rigs.md#springs), [twist](references/anim-rigs.md#twist-distribution)
-    and [reach](references/anim-rigs.md#reach-spline-and-aiming-rig_shapesodin).
+  - Chains, Multi IK with poles, bone dynamics, twist, reach with stretch, spline and aiming with an
+    up axis: [chains](references/anim-rigs.md#chains),
+    [IK](references/anim-rigs.md#ik-with-several-targets), [bone
+    dynamics](references/anim-rigs.md#bone-dynamics),
+    [twist](references/anim-rigs.md#twist-distribution) and
+    [reach](references/anim-rigs.md#reach-spline-and-aiming-rig_shapesodin).
   - Body map, clip metrics and editing verbs:
     [body](references/anim-body.md#body-map-bodyodin),
     [metrics](references/anim-body.md#metrics-metricsodin) and

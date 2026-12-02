@@ -78,9 +78,11 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   non-entry clips that travel (above `MATCH_STILL`) with the body turned away from `-Z` in every
   frame (`body_turn`, so pivots stay quiet) report `animation.match_forward` once per build
   (`animation.asset.inspect` lists them as `turned`): turn them with the `Face_Rest` verb of
-  `animation.clip.edit`. 8 lanes a row, 12 with extras. Linear SIMD below `MATCH_LINEAR_ROWS`,
-  bounded runs above. A database of an
-  older library generation or skeleton revision is released when its successor builds.
+  `animation.clip.edit`. A set whose loops turn the body to either side as it goes (a 2.5D body:
+  a walk to each side, or a side walk turned below the root and its mirror) faces where it goes
+  on purpose and reports none of those; a mirror keeps the turn of a root bone. 8 lanes a row, 12
+  with extras. Linear SIMD below `MATCH_LINEAR_ROWS`, bounded runs above. A database of an older
+  library generation or skeleton revision is released when its successor builds.
 - **Per tick.** `match_goal` feeds mode, velocity, desired velocity, accel/braking, facing, wall
   normal, and `time_to_land`. An animated entity with `core.Motion` and no `Character` or
   `Rigid_Body` walks by its Motion (`motion_goal`). With physics, `animation_physics` feeds it

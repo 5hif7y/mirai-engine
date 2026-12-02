@@ -847,9 +847,9 @@ a_peer_that_asks_and_never_reads_is_cut_off :: proc(t:^testing.T) {
     head:=transmute([2]u8)u16le(WANT_MAX)
     wants:=make([]store.Hash,WANT_MAX,context.temp_allocator)
     for &w in wants {crypto.rand_bytes(w[:])}
-    o:=org
+    o,repo:=org,Repo_Id{}
     sent:=0
-    for sent<400 && conn_send(c,.Want,o[:],head[:],slice.to_bytes(wants)) {sent+=1}
+    for sent<400 && conn_send(c,.Want,o[:],{u8(Transfer_Kind.Sync)},repo[:],head[:],slice.to_bytes(wants)) {sent+=1}
     // What it was sent, then the end: never an answer to each want.
     buffer:=make([]u8,FRAME_MAX+NOISE_TAG,context.temp_allocator)
     net.set_option(c.socket,.Receive_Timeout,10*time.Second)
@@ -860,6 +860,108 @@ a_peer_that_asks_and_never_reads_is_cut_off :: proc(t:^testing.T) {
         if kind==.Lack {lacks+=1}
     }
     testing.expectf(t,lacks<sent,"the agent cut the connection: %d wants, %d answered",sent,lacks)
+}
+
+// What a peer's wants are for is what each says: a want of one repository's files between wants
+// of derived data counts only itself as the repository's, and a want whose kind or repository does
+// not parse ends the connection before anything is served.
+@(test)
+each_want_counts_in_what_it_says_it_is_for :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-want-root")
+    if folder=="" {return}
+    mac,pc:Machine
+    if !machine_open(t,&mac,folder,"Ana") || !machine_open(t,&pc,folder,"Ben") {return}
+    defer machine_close(&mac)
+    defer machine_close(&pc)
+    org,_:=vcs_org(t,&mac)
+    if !machine_start(t,&mac,0) || !machine_start(t,&pc,-1) {return}
+    address:=fmt.tprintf("127.0.0.1:%d",agent_port(&mac.agent))
+    invite,_:=team_invite(&mac.team,org,.Reader,"",{address},context.temp_allocator)
+    if _,e:=agent_join(&pc.agent,invite);!testing.expect_value(t,e,Error.None) {return}
+    agent_stop(&pc.agent)
+    pc.running=false
+    s,se:=team_store(&mac.team,org)
+    if !testing.expect_value(t,se,Error.None) {return}
+    Want :: struct {kind:u8,repo:Repo_Id,size:int}
+    repo:=random_id(Repo_Id)
+    wants:=[]Want{{u8(Transfer_Kind.Ddc),{},3000},{u8(Transfer_Kind.Project),repo,1000},{u8(Transfer_Kind.Ddc),{},5000},{u8(Transfer_Kind.Ddc),{},7000}}
+    addresses:=make([]store.Hash,len(wants),context.temp_allocator)
+    for w,k in wants {
+        bytes:=make([]u8,w.size,context.temp_allocator)
+        for &b,i in bytes {b=u8(k*31+i)}
+        addresses[k]=store.address_of_bytes(bytes)
+        testing.expect_value(t,store.chunk_put(s,addresses[k],bytes),store.Error.None)
+    }
+    store.commit(s)
+    buffer:=make([]u8,FRAME_MAX+NOISE_TAG,context.temp_allocator)
+    want_send :: proc(c:^Conn,org:Org_Id,kind:u8,repo:Repo_Id,address:store.Hash) -> bool {
+        o,r,a:=org,repo,address
+        return conn_send(c,.Want,o[:],{kind},r[:],{1,0},a[:])
+    }
+    c,ce:=conn_dial(address,pc.team.identity,mac.team.identity.key)
+    if !testing.expect_value(t,ce,Error.None) {return}
+    hello_send(c,"Ben")
+    net.set_option(c.socket,.Receive_Timeout,10*time.Second)
+    // Each want is answered before the next goes, so the agent serves them in this order.
+    for w,k in wants {
+        if !testing.expect(t,want_send(c,org,w.kind,w.repo,addresses[k]),"the want goes") {break}
+        answered:=false
+        for !answered {
+            kind,_,ok:=conn_receive(c,buffer)
+            if !ok {break}
+            answered=kind==.Chunks
+        }
+        testing.expectf(t,answered,"want %d is answered",k)
+    }
+    conn_free(c)
+    list:=make([dynamic]Transfer,context.temp_allocator)
+    agent_transfers(&mac.agent,&list,context.temp_allocator)
+    ddc,project:i64
+    for x in list {
+        if x.direction!=.Upload {continue}
+        #partial switch x.kind {
+        case .Ddc: ddc+=x.bytes
+        case .Project:
+            testing.expect(t,x.repo==repo,"the repository the want named")
+            project+=x.bytes
+        }
+    }
+    testing.expect_value(t,ddc,i64(3000+5000+7000))
+    testing.expect_value(t,project,i64(1000))
+
+    // Hostile wants: each ends its connection unanswered, well before the read gives up.
+    ends_unanswered :: proc(c:^Conn,buffer:[]u8) -> bool {
+        net.set_option(c.socket,.Receive_Timeout,10*time.Second)
+        started:=time.tick_now()
+        for {
+            kind,_,ok:=conn_receive(c,buffer)
+            if !ok {return time.tick_since(started)<5*time.Second}
+            if kind==.Chunks {return false}
+        }
+    }
+    Bad :: struct {kind:u8,repo:Repo_Id,why:string}
+    for bad in ([]Bad{
+        {u8(max(Transfer_Kind))+1,{},"an unknown kind"},
+        {255,{},"an unknown kind"},
+        {u8(Transfer_Kind.Project),{},"a project want without its repository"},
+        {u8(Transfer_Kind.Ddc),repo,"a derived data want with a repository"},
+        {u8(Transfer_Kind.Sync),repo,"a sync want with a repository"},
+    }) {
+        c,ce:=conn_dial(address,pc.team.identity,mac.team.identity.key)
+        if !testing.expect_value(t,ce,Error.None) {return}
+        hello_send(c,"Ben")
+        want_send(c,org,bad.kind,bad.repo,addresses[0])
+        testing.expectf(t,ends_unanswered(c,buffer),"%s ends the connection unanswered",bad.why)
+        conn_free(c)
+    }
+    // A want cut short after its kind ends it too.
+    c,ce=conn_dial(address,pc.team.identity,mac.team.identity.key)
+    if !testing.expect_value(t,ce,Error.None) {return}
+    defer conn_free(c)
+    hello_send(c,"Ben")
+    o:=org
+    conn_send(c,.Want,o[:],{u8(Transfer_Kind.Ddc)},{0,0,0})
+    testing.expect(t,ends_unanswered(c,buffer),"a short want ends the connection")
 }
 
 // What a joining machine names itself is checked before the invite is spent:

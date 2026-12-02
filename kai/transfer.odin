@@ -3,7 +3,6 @@ package kai
 import "core:fmt"
 import "core:sync"
 import "core:time"
-import "mirai:store"
 
 // What moves between this machine and its peers, as the agent sees it: each
 // transfer is one direction, one peer and one thing (a repository, derived
@@ -197,75 +196,6 @@ transfer_label :: proc(a:^Agent,root:Transfer_Root,out:[]u8) -> int {
         }
     }
     return copy(out,o.name)
-}
-
-// What the wants of p for org, at addresses, are for: the first head among
-// them a pull starts from, else what its wants of org were for while it kept
-// asking, else the org's one repository, else the org's records.
-@(private)
-agent_serving :: proc(a:^Agent,p:^Peer,org:Org_Id,addresses:[]store.Hash) -> Transfer_Root {
-    now:=transfer_now()
-    found:Transfer_Root
-    matched:=false
-    sync.mutex_lock(&a.lock)
-    for address in addresses {
-        if r,ok:=a.roots[address];ok && r.org==org {
-            found,matched=r,true
-            break
-        }
-    }
-    sync.mutex_unlock(&a.lock)
-    sync.mutex_lock(&p.lock)
-    if serving,ok:=p.serving.?;!matched && ok && serving.root.org==org && now-serving.at<i64(TRANSFER_KEEP) {
-        found,matched=serving.root,true
-    }
-    sync.mutex_unlock(&p.lock)
-    if !matched {
-        found={kind=.Sync,org=org}
-        if s,e:=team_store(&a.team,org);e==.None {
-            if o,_,he:=org_effective_head(s,org,context.temp_allocator);he==.None && len(o.repos)==1 {
-                found={kind=.Project,org=org,repo=o.repos[0].id}
-            }
-        }
-    }
-    sync.mutex_lock(&p.lock)
-    p.serving=Peer_Serving{found,now}
-    sync.mutex_unlock(&p.lock)
-    return found
-}
-
-// The heads a pull starts from, and what each is for (agent_serving): the
-// org's records, each repository's shared bookmarks, the change each names
-// and its tree, and each derived data set. Made again when a head moves.
-@(private)
-agent_roots :: proc(a:^Agent,heads:[]Tell_Entry) {
-    roots:=make([dynamic]struct{address:store.Hash,root:Transfer_Root},context.temp_allocator)
-    for h in heads {
-        switch h.kind {
-        case .Org,.Admit: append(&roots,struct{address:store.Hash,root:Transfer_Root}{h.address,{kind=.Sync,org=h.org}})
-        case .Ddc: append(&roots,struct{address:store.Hash,root:Transfer_Root}{h.address,{kind=.Ddc,org=h.org}})
-        case .Repo,.Commit:
-            repo:Repo_Id
-            id:=h.id
-            copy(repo[:],id[:16])
-            root:=Transfer_Root{kind=.Project,org=h.org,repo=repo}
-            append(&roots,struct{address:store.Hash,root:Transfer_Root}{h.address,root})
-            s,e:=team_store(&a.team,h.org)
-            if e!=.None {continue}
-            refs,re:=repo_refs_get(s,h.address,context.temp_allocator)
-            if re!=.None {continue}
-            for b in refs.bookmarks {
-                append(&roots,struct{address:store.Hash,root:Transfer_Root}{b.target,root})
-                if c,ce:=change_get(s,b.target,context.temp_allocator);ce==.None && c.tree!={} {
-                    append(&roots,struct{address:store.Hash,root:Transfer_Root}{c.tree,root})
-                }
-            }
-        }
-    }
-    sync.mutex_lock(&a.lock)
-    defer sync.mutex_unlock(&a.lock)
-    clear(&a.roots)
-    for r in roots {a.roots[r.address]=r.root}
 }
 
 // Waits until no peer asked this machine for anything for idle, at most

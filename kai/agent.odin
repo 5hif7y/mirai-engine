@@ -103,7 +103,6 @@ Agent :: struct {
     loopback:bool,            // listens and dials on loopback alone (tests): other addresses peers tell are ignored
     served:int,               // chunks sent to peers, atomic
     transfers:[TRANSFERS_MAX]Transfer_Slot, // what moves with each peer (transfer.odin)
-    roots:map[store.Hash]Transfer_Root,     // the heads a pull starts from, and what each is for (agent_roots)
     asked:i64,                // atomic, tick ns: when a peer last asked or was answered, or a node was told of derived data (agent_drain)
     wakes:bit_set[Agent_Wake], // what the look thread does at its next turn
     generation:u64, // one more each time what agent_peers, agent_pulls, agent_events or the heads give changes
@@ -173,10 +172,6 @@ Peer_Origin :: union #no_nil {Peer_Accepted,Peer_Dialed}
 @(private)
 Welcome :: struct {record,admission:store.Hash}
 
-// What a peer's wants were last for, and when (agent_serving).
-@(private)
-Peer_Serving :: struct {root:Transfer_Root,at:i64} // tick ns
-
 @(private)
 Peer :: struct {
     agent:^Agent,
@@ -199,7 +194,6 @@ Peer :: struct {
     gossiped:bool,          // a Peers message came from it
     reader,server,puller:^thread.Thread,
     refs:int,               // under the agent's lock: callers holding it, which the reaper waits for
-    serving:Maybe(Peer_Serving),
     sent:i64,               // atomic: bytes of the chunks served to it (agent_publish)
 }
 
@@ -257,7 +251,6 @@ agent_start :: proc(a:^Agent,team:^Team,options:Agent_Options,allocator:=context
     a.fetches=make([dynamic]^Fetch,allocator)
     a.claims=make(map[Claim]^Fetch,allocator)
     a.heard=make(map[Key]Heard,allocator)
-    a.roots=make(map[store.Hash]Transfer_Root,allocator)
     for a.instance==0 {crypto.rand_bytes(slice.bytes_from_ptr(&a.instance,size_of(a.instance)))}
     if address,ok:=net.parse_ip4_address(options.host);ok {a.loopback=address[0]==127}
     if options.port>=0 {
@@ -392,7 +385,6 @@ agent_free :: proc(a:^Agent) {
     delete(a.fetches)
     delete(a.claims)
     delete(a.heard)
-    delete(a.roots)
     delete(a.team.name,a.allocator)
     delete(a.team.device,a.allocator)
     a.team={}
@@ -1314,8 +1306,14 @@ peer_serve_run :: proc(p:^Peer) {
             if !peer_tell(p,{entry}) {return}
             continue
         }
+        // What the asker counts the chunks in: Project with its repository, else none.
+        kind:=read_value(&r,u8)
+        root:=Transfer_Root{kind=Transfer_Kind(kind),org=org,repo=read_value(&r,Repo_Id)}
         count:=int(read_value(&r,u16le))
-        if count>WANT_MAX || !count_fits(&r,u64(count),size_of(store.Hash)) {return}
+        if r.short || kind>u8(max(Transfer_Kind)) || (root.kind==.Project)!=(root.repo!={}) || count>WANT_MAX || !count_fits(&r,u64(count),size_of(store.Hash)) {
+            peer_end(p)
+            return
+        }
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
         at,n:=2,0
         served,served_bytes:=0,i64(0)
@@ -1347,10 +1345,7 @@ peer_serve_run :: proc(p:^Peer) {
             sync.atomic_add(&p.sent,i64(size))
         }
         if n>0 && !serve_flush(p,buffer,at,n) {return}
-        if served>0 {
-            asked:=slice.reinterpret([]store.Hash,request[1+size_of(Org_Id)+2:][:count*size_of(store.Hash)])
-            agent_transfer(a,p,.Upload,agent_serving(a,p,org,asked),served,served_bytes,0)
-        }
+        if served>0 {agent_transfer(a,p,.Upload,root,served,served_bytes,0)}
         sync.atomic_store(&a.asked,transfer_now())
         for k:=0;k<len(lacking);k+=1000 {
             part:=lacking[k:min(len(lacking),k+1000)]
@@ -1735,8 +1730,8 @@ peer_fetch :: proc(p:^Peer,org:Org_Id,s:^store.Store,roots:[]store.Hash,repo:Rep
             for address in batch {f.pending[address]={}}
             sync.mutex_unlock(&p.lock)
             head:=[2]u8{u8(len(batch)),u8(len(batch)>>8)}
-            o:=org
-            if !conn_send(p.conn,.Want,o[:],head[:],slice.to_bytes(batch[:])) {return false}
+            o,kind,repo:=org,[1]u8{u8(f.kind)},f.repo
+            if !conn_send(p.conn,.Want,o[:],kind[:],repo[:],head[:],slice.to_bytes(batch[:])) {return false}
             inflight+=len(batch)
             budget-=len(batch)
         }
@@ -2485,7 +2480,6 @@ agent_tell_changes :: proc(a:^Agent) -> (members:bool) {
     }
     sync.mutex_unlock(&a.lock)
     if len(moved)==0 {return}
-    agent_roots(a,heads[:])
     agent_moved(a)
     peers:=peers_live(a)
     defer peers_unpin(a,peers)

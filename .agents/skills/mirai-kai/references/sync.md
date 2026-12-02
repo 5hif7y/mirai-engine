@@ -9,7 +9,7 @@ a sync; `mirai:net` gives only the
 ## The handshake
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/5` (raised with each change of the
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/6` (raised with each change of the
   messages, so machines of two versions refuse each other at the handshake):
   `-> e, e1`; `<- e, ee, ekem1` with the responder's key and its signature of the handshake hash;
   `->` the initiator's key, its signature and an invite proof (zero when it joins by none).
@@ -42,15 +42,17 @@ a sync; `mirai:net` gives only the
   each end's first, the dialing end's sent before it reads the other's), `Tell` (heads that
   moved: an org record, a verified offline admission, a repository's `Repo_Refs`, a writer's
   newest commit of a repository, told by `commit_tell_id`, or a derived data set), `Want` (up to
-  `WANT_MAX` chunk addresses of an org), `Chunks` (the chunks asked, in order, as the store keeps
-  them, up to `FRAME_FILL`), `Lack`, `Ddc_Ask`, `Join` (with optional signed `Invite_Claim`) and
-  `Welcome` (org head and optional `Admission` address, [invites](org.md#invites)), first-message
-  control RPCs (`Web_Login`, `Server_Info`, `Org_Register`, `Invite_Grant`), `Peers` (up to
-  `GOSSIP_MAX` fixed `Gossip_Entry`s: a member's key, IPv4 address and port;
-  [gossip](#how-machines-reach-each-other)), `Share` ([session invitations](#session-invitations))
-  and `Bye` with why. A `Peers` whose length is not exactly its count's, past `GOSSIP_MAX` or naming
-  port zero ends the connection (`gossip_parse`). A peer that keeps more than `REQUESTS_BYTES_MAX`
-  of wants and asks waiting, or tells of more than `TOLD_MAX` heads, ends its connection.
+  `WANT_MAX` chunk addresses of an org, with the `Transfer_Kind` the asker counts them in and
+  the repository of a `Project` one; any other kind or repository ends the connection), `Chunks`
+  (the chunks asked, in order, as the store keeps them, up to `FRAME_FILL`), `Lack`, `Ddc_Ask`,
+  `Join` (with optional signed `Invite_Claim`) and `Welcome` (org head and optional `Admission`
+  address, [invites](org.md#invites)), first-message control RPCs (`Web_Login`, `Server_Info`,
+  `Org_Register`, `Invite_Grant`), `Peers` (up to `GOSSIP_MAX` fixed `Gossip_Entry`s: a member's
+  key, IPv4 address and port; [gossip](#how-machines-reach-each-other)), `Share` ([session
+  invitations](#session-invitations)) and `Bye` with why. A `Peers` whose length is not exactly its
+  count's, past `GOSSIP_MAX` or naming port zero ends the connection (`gossip_parse`). A peer that
+  keeps more than `REQUESTS_BYTES_MAX` of wants and asks waiting, or tells of more than `TOLD_MAX`
+  heads, ends its connection.
 - A connection is kept per agent, its key and the random `instance` of its `Hello`: two agents
   of one device key (the Launcher's and the one `peers_open` starts in `mirai-import`) keep one
   connection each to a server, and neither ends the other's. Of two connections between the
@@ -116,7 +118,7 @@ a sync; `mirai:net` gives only the
   as it stops (`kai/control.odin`). The machine's other processes send it one line on that port,
   the token first: `ping`, `peers` (`agent_local_peers`: each live or dialed member with its
   name, address, who dialed and its orgs), `org <org hex>` and `changed <org hex>` (how many
-  machines of the org it reaches, `agent_changed` first). Nothing of the wire changes (`kai/5`); a
+  machines of the org it reaches, `agent_changed` first). Nothing of the wire changes (`kai/6`); a
   file whose agent ended (a crash) answers nothing, so it is stale and ignored. `mirai kai peers`
   shows the running agent's peers, else what an agent of its own reaches within `PEERS_WAIT`;
   `peers_open` does not wait when the running agent reaches none of the org.
@@ -222,7 +224,6 @@ a sync; `mirai:net` gives only the
 - `agent_transfers` lists what moves with each peer (download or upload; project, DDC or the
   org's records), with bytes, chunks, what a download has left and the speed over the last two
   seconds, from a fixed table of the agent (`kai/transfer.odin`); one quiet for `TRANSFER_KEEP`
-  leaves it. A want names no repository: the heads a pull starts from (`agent_roots`) say what
-  an upload is for, a peer's later wants follow it until it goes quiet, else the org's one
-  repository, else its records. `kai.peers` gives them, and the Team views and the Kai tab
+  leaves it. Each want says what it is for, so an upload counts in what the asker's download
+  counts in. `kai.peers` gives them, and the Team views and the Kai tab
   show them.

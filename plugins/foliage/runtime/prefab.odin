@@ -4,6 +4,7 @@ import "core:math/linalg"
 import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
+import scene "mirai:engine/scene"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
@@ -139,6 +140,30 @@ prefab_sway :: proc(file:^asset.Asset,types:^asset.Types) -> (sway:Foliage_Sway,
         if component.name!="Foliage_Sway" {continue}
         rows:=asset.asset_rows(file,types,component.name,asset.COLUMN_ENTITY,u32) or_else nil
         values:=asset.asset_rows(file,types,component.name,asset.COLUMN_VALUE,Foliage_Sway) or_else nil
+        for value,k in values[:min(len(values),len(rows))] {
+            if int(rows[k])==root {return value,true}
+        }
+    }
+    return
+}
+
+// The scene.Interactable of the root of an open prefab: how instances of a
+// layer placing this prefab participate in scene.interaction_step. False when
+// its root has none or it is turned off in the prefab.
+prefab_interactable :: proc(file:^asset.Asset,types:^asset.Types) -> (item:scene.Interactable,ok:bool) {
+    view,error:=asset.scene_view(file,types)
+    if error!=.None || !asset.asset_prefab(file) {return}
+    root:=-1
+    for parent,row in view.parents {if parent==0 {root=row}}
+    if root<0 {return}
+    hash:=base.name_hash("Interactable")
+    for record in view.off {
+        if record.entity==view.ids[root] && record.component==hash {return}
+    }
+    for &component in view.components {
+        if component.name!="Interactable" {continue}
+        rows:=asset.asset_rows(file,types,component.name,asset.COLUMN_ENTITY,u32) or_else nil
+        values:=asset.asset_rows(file,types,component.name,asset.COLUMN_VALUE,scene.Interactable) or_else nil
         for value,k in values[:min(len(values),len(rows))] {
             if int(rows[k])==root {return value,true}
         }

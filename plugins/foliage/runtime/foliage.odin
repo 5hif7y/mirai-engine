@@ -99,7 +99,7 @@ looks_make :: proc(out:^[dynamic]Look,s:^pcg.Pcg_Source,f:Foliage,assets:^host.A
                 look.span=f32(unit(s,parent)*area*f64(share))*pcg.CASCADE_CHILDREN_MAX
                 look.expected=f32(f64(parent.density)*area*f64(share)*f64(l.density))
             }
-        case .Grammar:
+        case .Grammar, .Authored:
         }
         if assets!=nil && l.asset!={} {
             if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_SCENE {

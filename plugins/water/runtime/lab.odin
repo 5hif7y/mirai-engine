@@ -16,10 +16,10 @@ import phys "plugins:physics/runtime"
 
 // What the lab is shown with.
 @(actions)
-Water_Lab_Action :: enum u8 {Toggle}
+Water_Lab_Action :: enum u8 {Water_Lab}
 
 water_lab_action_defaults :: proc "contextless" () -> [Water_Lab_Action]inp.Action_Bindings {
-    return {.Toggle=inp.action_default(.Button,inp.binding_key(.L))}
+    return {.Water_Lab=inp.action_default(.Button,inp.binding_key(.L))}
 }
 
 WATER_LAB :: "Water lab"
@@ -36,15 +36,20 @@ Water_Lab_State :: struct {
 
 @(step="fixed",stage="react")
 water_lab :: proc(
-    screens:^core.Table(gui.UI_Screen,.Read),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
+    screens:^core.Table(gui.UI_Screen),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
     waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(Water),settings:^Water_Settings,graphics:^render.Graphics_Settings,
     ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Water_Lab_Action),interface:^gui.Gui,state:^Water_Lab_State,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
     screen,found:=core.get(screens,lab)
     if !found {return}
+    // A lab placed apart from any sea (its recipe) shows the first one.
+    if !core.has(waves,screen.entity) && core.count(waves)>0 {
+        screen.entity=core.entity_at(waves,0)
+        core.edit(screens,lab).entity=screen.entity
+    }
     events:=ui_events
-    if inp.pressed(actions,.Toggle) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
+    if inp.pressed(actions,.Water_Lab) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
     if gui.back(events,lab) || gui.clicked(events,lab,"close",interface) {render.set_hidden(hidden,lab,true)}
 
     if sea:=core.edit(waves,screen.entity);sea!=nil {

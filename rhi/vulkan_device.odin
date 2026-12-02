@@ -245,7 +245,7 @@ Device :: struct {
 	buffers:           Pool(Vk_Buffer),
 	textures:          Pool(Vk_Texture),
 	samplers:          Pool(vk.Sampler),
-	pipelines:         Pool(Vk_Pipeline),
+	pipelines:         Grow_Pool(Vk_Pipeline),
 	accels:            Pool(Vk_Accel),
 	heaps:             Pool(Vk_Heap),
 	immediate_pool:    vk.CommandPool,
@@ -432,7 +432,7 @@ vk_create_pools :: proc(d: ^Device) -> bool {
 	ok := pool_init(&d.buffers, c.buffers, d.allocator)
 	ok &&= pool_init(&d.textures, c.textures, d.allocator)
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
-	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
+	ok &&= grow_pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
 	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
@@ -1016,7 +1016,11 @@ device_destroy :: proc(d: ^Device) {
 		table_changes_destroy(&d.table_changes)
 		if d.table_layout != 0 {d.dvk.DestroyDescriptorSetLayout(d.handle, d.table_layout, nil)}
 		for &a, i in d.accels.items {if d.accels.alive[i] && a.handle != 0 {d.dvk.DestroyAccelerationStructureKHR(d.handle, a.handle, nil)}}
-		for &p, i in d.pipelines.items {if d.pipelines.alive[i] {vk_release_pipeline(d, &p)}}
+		for c in 0 ..< d.pipelines.chunk_count {
+			chunk := d.pipelines.chunks[c]
+			if chunk == nil {continue}
+			for &p, i in chunk.items {if chunk.alive[i] {vk_release_pipeline(d, &p)}}
+		}
 		modules := base.hash_map_iterator(&d.modules)
 		for _, m in base.hash_map_iterate(&modules) {d.dvk.DestroyShaderModule(d.handle, m.handle, nil)}
 		for &t, i in d.textures.items {if d.textures.alive[i] && !t.swapchain {vk_release_texture(d, &t)}}
@@ -1063,7 +1067,7 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.buffers, d.allocator)
 	pool_destroy(&d.textures, d.allocator)
 	pool_destroy(&d.samplers, d.allocator)
-	pool_destroy(&d.pipelines, d.allocator)
+	grow_pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
 	pool_destroy(&d.heaps, d.allocator)
 	watchdog_stop(d)

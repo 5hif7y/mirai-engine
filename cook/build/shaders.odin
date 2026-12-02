@@ -257,11 +257,27 @@ shaders_destroy :: proc(job:^Shaders_Job) {
     free(job,job.allocator)
 }
 
+// Whether a shader stage is editor/debug-only and stripped from shipped games:
+// abi.TOOL_STAGES, any *_cost / cost_* stage, any thumbnail* stage other than
+// runtime impostor capture (thumbnail.vert and *_impostor), and per-program
+// preview UI stages (ui__<program>).
+@(private)
+shipped_stage_excluded :: proc(name:string,tools:map[string]bool,program_stage:bool) -> bool {
+    if tools[name] {return true}
+    dot:=strings.last_index_byte(name,'.')
+    stem:=name[:dot] if dot>0 else name
+    if strings.has_suffix(stem,"_cost") || strings.has_prefix(stem,"cost_") {return true}
+    if strings.contains(stem,"thumbnail") && name!="thumbnail.vert" && !strings.has_suffix(stem,"_impostor") {return true}
+    if program_stage && strings.has_prefix(stem,"ui__") {return true}
+    return false
+}
+
 // What a shipped game carries of the generation of the project: its catalog,
 // the code of this system and its manifest, which it returns to write beside
 // them. Neither the code of the stages only the tools of an editor run
-// (abi.TOOL_STAGES), whose entries the manifest keeps without it, nor what
-// they were compiled for each Surface program as, which it leaves out.
+// (abi.TOOL_STAGES, _cost and thumbnail stages), whose entries the manifest
+// keeps without it, nor what they were compiled for each Surface program or
+// extension as, which it leaves out.
 // Nothing without a generation, or with one whose manifest does not read.
 @(private)
 shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator) -> (manifest:[]u8) {
@@ -292,16 +308,22 @@ shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Alloca
         append(copies,Copy{from=project.path(built,file,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,file,allocator=a)})
     }
     for &entry in m.shaders {
-        if tools[entry.name] {entry.spv,entry.msl,entry.entry="","",""} else {ship(copies,built,folder,entry,a)}
+        if shipped_stage_excluded(entry.name,tools,false) {entry.spv,entry.msl,entry.entry="","",""} else {ship(copies,built,folder,entry,a)}
     }
     kept:=make([dynamic]abi.Shader_Entry,0,len(m.program_stages),context.temp_allocator)
     for entry in m.program_stages {
-        if tools[entry.name] {continue}
+        if shipped_stage_excluded(entry.name,tools,true) {continue}
         append(&kept,entry)
         ship(copies,built,folder,entry,a)
     }
     m.program_stages=kept[:]
-    for entry in m.extensions {ship(copies,built,folder,entry,a)}
+    kept_ext:=make([dynamic]abi.Shader_Entry,0,len(m.extensions),context.temp_allocator)
+    for entry in m.extensions {
+        if shipped_stage_excluded(entry.name,tools,false) {continue}
+        append(&kept_ext,entry)
+        ship(copies,built,folder,entry,a)
+    }
+    m.extensions=kept_ext[:]
     m.tests=nil
     append(copies,Copy{from=project.path(built,abi.SHADER_CATALOG,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_CATALOG,allocator=a)})
     manifest,_=serial.text_encode(m,.Pretty,a)

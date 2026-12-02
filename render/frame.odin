@@ -685,6 +685,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         compose_views(r,cmd,{ui=frame.ui},slot,&ui_written)
         base.profile_end(zone)
     } else if recorded_ok && !alone && r.view_count==0 {
+        r.stats.view_ev100_count=0
         single:=Frame_View{camera=frame.camera,camera_cut=frame.camera_cut,carried=frame.carried,inspection=frame.inspection}
         for view in frame.views {
             if view.texture==0 {single.camera,single.camera_cut,single.carried,single.pipeline,single.inspection=view.camera,view.camera_cut,view.carried,view.pipeline,view.inspection;break}
@@ -692,6 +693,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         recorded_ok=record_view(r,cmd,&r.main,single,frame,slot,&ui_written,first)
         generated=recorded_ok && r.main.generated
     } else if recorded_ok && !alone {
+        r.stats.view_ev100_count=0
         index:=0
         for view in frame.views {
             if view.texture!=0 {continue}
@@ -2174,7 +2176,11 @@ gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 // a later frame needs its slot: for whoever has just read an image of that
 // frame (renderer_capture, view_texture_capture), so the GPU is idle.
 renderer_stats_of_last_frame :: proc(r: ^Renderer) -> ^Stats {
-	if r.frame > 0 {read_stats(r, int((rhi.frame_number(r.device) + rhi.MAX_FRAMES_IN_FLIGHT - 1) % rhi.MAX_FRAMES_IN_FLIGHT))}
+	if r.frame > 0 {
+		last := int((rhi.frame_number(r.device) + rhi.MAX_FRAMES_IN_FLIGHT - 1) % rhi.MAX_FRAMES_IN_FLIGHT)
+		read_stats(r, last)
+		read_exposure_stats(r, last)
+	}
 	return &r.stats
 }
 

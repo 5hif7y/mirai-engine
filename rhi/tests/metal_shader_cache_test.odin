@@ -21,12 +21,12 @@ rhi_metal_shader_functions_share_ownership_and_release_after_failed_pipeline :: 
     second:=rhi.pipeline_create_graphics(device,desc)
     testing.expect(t,second!=0,rhi.device_error(device));if second==0 {return}
     testing.expect_value(t,device.shaders.count,2)
-    for shader,i in device.shaders.items {if device.shaders.alive[i] {testing.expect_value(t,shader.users,u32(2))}}
+    for c in 0..<device.shaders.chunk_count {chunk:=device.shaders.chunks[c]; for shader,i in chunk.items {if chunk.alive[i] {testing.expect_value(t,shader.users,u32(2))}}}
     bad:=rhi.test_shader("triangle.frag")^;bad.msl_entry="missing_entry"
     desc.fragment=&bad
     testing.expect_value(t,rhi.pipeline_create_graphics(device,desc),rhi.Pipeline(0))
     testing.expect_value(t,device.shaders.count,2)
-    for shader,i in device.shaders.items {if device.shaders.alive[i] {testing.expect_value(t,shader.users,u32(2))}}
+    for c in 0..<device.shaders.chunk_count {chunk:=device.shaders.chunks[c]; for shader,i in chunk.items {if chunk.alive[i] {testing.expect_value(t,shader.users,u32(2))}}}
     // Identical source in another generation shares both functions. The cache
     // owns its identity: caller buffers can change and be freed immediately.
     vertex,fragment:=rhi.test_shader("triangle.vert")^,rhi.test_shader("triangle.frag")^
@@ -82,7 +82,7 @@ rhi_metal_shader_compiles_once_for_pipelines_made_at_the_same_time :: proc(t:^te
     for worker in threads {thread.join(worker);thread.destroy(worker)}
     for maker in makers {testing.expect(t,maker.pipeline!=0,rhi.device_error(device))}
     testing.expect_value(t,device.shaders.count,2)
-    for shader,i in device.shaders.items {if device.shaders.alive[i] {testing.expect_value(t,shader.users,u32(THREADS))}}
+    for c in 0..<device.shaders.chunk_count {chunk:=device.shaders.chunks[c]; for shader,i in chunk.items {if chunk.alive[i] {testing.expect_value(t,shader.users,u32(THREADS))}}}
     for maker in makers {if maker.pipeline!=0 {rhi.pipeline_destroy(device,maker.pipeline)}}
     testing.expect_value(t,device.shaders.count,0)
     testing.expect_value(t,rhi.device_validation_errors(device),0)

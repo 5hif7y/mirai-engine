@@ -429,6 +429,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 			if variant == "_hw" && !hardware {continue}
 			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
 				free.pipeline = rhi.pipeline_create_compute(r.device, {shader = code, name = desc.name})
+				if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
 				break
 			}
 		}
@@ -457,6 +458,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 		}
 		if program == 0 {
 			free.pipeline = rhi.pipeline_create_graphics(r.device, made)
+			if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
 			break
 		}
 		free.program, free.code = program, program_stage(r, fragment, program)

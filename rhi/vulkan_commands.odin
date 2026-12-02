@@ -425,7 +425,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		switch command.kind {
 		case .Pipeline:
 			c.pipeline = command.pipeline
-			if p := pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
+			if p := grow_pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
 				vk_count(c, .Pipeline_Bind)
 				vk_pipeline_bind(c, p)
 				vk_mark(c, .Pipeline, vk_pipeline_name(p))
@@ -515,7 +515,7 @@ vk_pass_use :: proc(c: ^Command_List, texture: Texture, buffer: Buffer, access: 
 vk_pass_draw :: proc(c: ^Command_List) -> bool {
 	if c.pass_failed {return false}
 	d := c.device
-	p := pool_get(&d.pipelines, base.Handle(c.pipeline))
+	p := grow_pool_get(&d.pipelines, base.Handle(c.pipeline))
 	if p == nil {set_error(d, "draw without a pipeline in render pass %s", c.pass.name); return false}
 	if p.bind_point != .GRAPHICS {set_error(d, "pipeline %s cannot be used inside a render pass", vk_pipeline_name(p)); return false}
 	if !c.dirty {return true}
@@ -561,7 +561,7 @@ vk_scissor :: proc(c: ^Command_List, x, y: i32, width, height: u32) {
 // ---------------------------------------------------------------- bindings
 
 cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
-	p := pool_get(&c.device.pipelines, base.Handle(pipeline))
+	p := grow_pool_get(&c.device.pipelines, base.Handle(pipeline))
 	if p == nil {set_error(c.device, "bind of an invalid pipeline")}
 	bound := pipeline if p != nil else 0
 	if c.pipeline == bound {return}
@@ -657,7 +657,7 @@ Vk_Slot_Write :: struct {
 // so a resource bound to both slots stays dirty for later readers.
 @(private)
 vk_auto_transitions :: proc(c: ^Command_List) {
-	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
+	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
 	d := c.device
 	used := p.used_slots[:p.used_count]
 	writes: [MAX_BINDING_SLOTS]Vk_Slot_Write = ---
@@ -697,7 +697,7 @@ vk_auto_transitions :: proc(c: ^Command_List) {
 
 @(private)
 vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) -> bool {
-	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
+	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
 	d := c.device
 	if p == nil {set_error(d, "draw or dispatch without a pipeline"); return false}
 	if p.bind_point != bind_point {

@@ -7,6 +7,7 @@ import "core:mem/virtual"
 import "core:strings"
 import "mirai:core"
 import "mirai:editor/api"
+import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -25,6 +26,7 @@ API_TRACE_ROWS :: 256
 API_PRESS_HELD :: 2 // ticks a press holds its button
 
 Api_Play_Segment :: struct {
+    draw:bool `mirai:"optional,label=Draw a GPU frame after each tick without reading pixels; at the top level applies to every segment"`,
     duration:[api.DURATION_TEXT]u8 `mirai:"optional,text,name=for,label=How long it runs with this input: a number is ticks and a text ending in s is seconds as 120 or 1.5s; 1 tick when a step gives none"`,
     keys:core.Keys `mirai:"optional,label=Keys held in every tick; they go to the local seat with the focus; a key named by consecutive calls or segments stays held with no release between them and one left out is released"`,
     mouse_buttons:core.Mouse_Buttons `mirai:"optional,label=Buttons held in every tick; held across calls and segments as keys are"`,
@@ -75,6 +77,7 @@ Api_Play_Trace_Row :: struct {
 
 // One segment of input of a step, checked.
 Api_Step_Input :: struct {
+    draw:bool,
     ticks:int,
     keys:core.Keys,
     buttons:core.Mouse_Buttons,
@@ -96,7 +99,7 @@ Api_Step_Input :: struct {
 api_segment_read :: proc(call:^api.Call,segment:^Api_Play_Segment,raw:string,at:string,tick_dt:f32,fallback:=0) -> (step:Api_Step_Input,ok:bool) {
     values:[3]string
     api.object_values(call.allocator,raw,{"mouse_position","gamepads","for"},values[:])
-    step={ticks=fallback,keys=segment.keys,buttons=segment.mouse_buttons,tap_keys=segment.tap_keys,tap_buttons=segment.tap_buttons,mouse_position=segment.mouse_position,placed=values[0]!="",mouse_delta=segment.mouse_delta,wheel=segment.wheel}
+    step={draw=segment.draw,ticks=fallback,keys=segment.keys,buttons=segment.mouse_buttons,tap_keys=segment.tap_keys,tap_buttons=segment.tap_buttons,mouse_position=segment.mouse_position,placed=values[0]!="",mouse_delta=segment.mouse_delta,wheel=segment.wheel}
     step.press=base.text_get(segment.press[:])
     if values[2]!="" {
         step.ticks=api_call_duration(call,segment.duration[:],fmt.tprintf("%sfor",at),tick_dt,step.press!=""?0:1,API_STEP_LIMIT) or_return
@@ -205,7 +208,9 @@ api_step_timeline :: proc(call:^api.Call,params:^Api_Play_Step_Params,tick_dt:f3
         for value,i in values[1:] {
             if value!="" {api.call_failf(call,api.INVALID_PARAMS,"%s goes inside each of segments, which carry their own ticks and input: move it there or leave segments out",keys[i+1]);return}
         }
-        return api_segments_read(call,params.segments[:],values[0],tick_dt)
+        timeline=api_segments_read(call,params.segments[:],values[0],tick_dt) or_return
+        if params.draw {for &step in timeline {step.draw=true}}
+        return timeline,true
     }
     timeline=make([]Api_Step_Input,1,call.allocator)
     timeline[0]=api_segment_read(call,&params.input,call.raw,"",tick_dt,1) or_return
@@ -232,6 +237,7 @@ api_timeline_presses :: proc(timeline:[]Api_Step_Input,allocator:=context.alloca
             at+=1
             continue
         }
+        for i in 0..<3 {expanded[at+i].draw=step.draw}
         expanded[at].ticks=1
         expanded[at].press=step.press
         expanded[at+1].ticks=API_PRESS_HELD
@@ -319,6 +325,16 @@ Api_Step_Run :: struct {
     look:^Api_Look,             // nil: none; it turns the view before each tick
 }
 
+// Whether the step requests GPU work, including when it targets a hidden run.
+@(private)
+api_step_draws :: proc(call:^api.Call) -> bool {
+    if call.method.name!="play.step" {return false}
+    params:=api.call_params(call,Api_Play_Step_Params)
+    if params.draw {return true}
+    for &segment in params.segments {if segment.draw {return true}}
+    return false
+}
+
 // Runs the ticks of a timeline, its segments one after the other, until its
 // conditions hold, sampling every some ticks and after the last one. The
 // user's Play pauses first. problem: why it stopped failing.
@@ -328,6 +344,11 @@ api_step_run :: proc(s:^Session,run:^Api_Step_Run,frame:Api_Step_Frame) -> (ran:
     if target==nil {return 0,false,"That player has no run: play.start with online opens them"}
     if len(run.until)>0 {
         if met,problem=api_conditions_read(s,run_ref(s,target),run.until,nil,"until");problem!="" {return}
+    }
+    if s.app.renderer==nil {
+        for step in run.timeline {
+            if step.draw {return 0,false,"draw requires a GPU; start the editor without --no-gpu"}
+        }
     }
     if run.owner==0 && !play_paused(s) {play_pause(s,true,stepped=true)}
     every:=max(run.every,1)
@@ -346,13 +367,25 @@ api_step_run :: proc(s:^Session,run:^Api_Step_Run,frame:Api_Step_Frame) -> (ran:
         if at==0 && run.timeline[segment].press!="" {
             if problem=api_press_aim(s,target,&run.timeline[segment]);problem!="" {return}
         }
-        api_step_tick(s,run.owner,run.player,&run.timeline[segment],at)
+        step:=&run.timeline[segment]
+        api_step_tick(s,run.owner,run.player,step,at)
+        drawn:=s.app.stats.frames_drawn
         if !frame(s) {return}
         ran+=1;at+=1
         // The run ends with its turn or with the document.
         if run_find(s,run.owner)==nil {return}
         if target=run_player(s,run.owner,run.player);target==nil {return}
         run_tell_ticked(s,target)
+        if step.draw {
+            shown:=s.app.stats.frames_drawn!=drawn && !s.app.ui_only && shown_world(s).data==target.world
+            if !shown {
+                s.view_cut=true
+                if !host.app_draw_world(s.app,target.world) {
+                    return ran,false,fmt.tprintf("The game could not be drawn after %d ticks: %s",
+                        ran,host.app_draw_problem(s.app))
+                }
+            }
+        }
         if len(run.until)>0 {
             if met,problem=api_conditions_read(s,run_ref(s,target),run.until,nil,"until");problem!="" {
                 problem=fmt.tprintf("%s, after %d ticks",problem,ran)

@@ -212,6 +212,34 @@ document_rows_remove :: proc(doc:^Document,table:int,at:int,count:int) -> Error 
     return .None
 }
 
+// Removes one row and updates row indices. A row still referenced by another cannot be removed.
+document_row_remove :: proc(doc:^Document,table,row:int) -> Error {
+    document_check(doc) or_return
+    if table<0 || table>=len(doc.tables) {return .Invalid}
+    target:=&doc.tables[table]
+    if row<0 || row>=target.rows || .Single in target.flags {return .Invalid}
+    for &source,i in doc.tables {
+        for &column in source.columns {
+            if column.ref!=table {continue}
+            for at in 0..<source.rows {
+                if i==table && at==row {continue}
+                if index_load(column.data,at,column.size)==u64(row) {return .Invalid}
+            }
+        }
+    }
+    document_rows_remove(doc,table,row,1) or_return
+    for &source in doc.tables {
+        for &column in source.columns {
+            if column.ref!=table {continue}
+            for at in 0..<source.rows {
+                index:=index_load(column.data,at,column.size)
+                if index>u64(row) {index_store(column.data,at,column.size,index-1)}
+            }
+        }
+    }
+    return .None
+}
+
 // The bytes of one row of a column.
 document_cell :: #force_inline proc(doc:^Document,table,column,row:int) -> []u8 {
     target:=&doc.tables[table].columns[column]

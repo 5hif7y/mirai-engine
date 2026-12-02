@@ -3,7 +3,9 @@ package store
 import "base:intrinsics"
 import "base:runtime"
 import "core:crypto"
+import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:sync"
 import "core:time"
 
@@ -116,16 +118,11 @@ open :: proc(root:string,allocator:=context.allocator) -> (s:Store,error:Error) 
     for c in transmute([]u8)trimmed {
         if c==0 {return {},.Invalid_Argument}
     }
-    folder_make(trimmed) or_return
-    fresh:=layout_check(trimmed) or_return
-    buffer:[PATH_BYTES]u8
-    for folder in ([?]string{"packs","index","leases","tmp"}) {
-        folder_make(join(&buffer,trimmed,folder) or_return) or_return
-    }
-    if fresh {
-        layout_buffer:[PATH_BYTES]u8
-        file_write(nil,trimmed,join(&layout_buffer,trimmed,"LAYOUT") or_return,{transmute([]u8)string(LAYOUT)}) or_return
-    }
+    clean,no_path:=filepath.clean(trimmed,context.temp_allocator)
+    if no_path!=nil {return {},.Out_Of_Memory}
+    local:=os.base(clean)=="store" && os.base(os.dir(clean))==".mirai"
+    if local {trimmed=clean}
+    layout_open(trimmed,local) or_return
     cloned,clone_error:=make([]u8,len(trimmed),allocator)
     if clone_error!=nil {return {},.Out_Of_Memory}
     copy(cloned,trimmed)
@@ -188,6 +185,58 @@ default_root :: proc(allocator:=context.allocator) -> string {
     return string(joined)
 }
 
+// Project-local caches can be rebuilt. Keep the old tree beside the new cache under
+// a unique name, and hold an initialization lock outside the tree while it moves.
+@(private)
+layout_open :: proc(root:string,local:bool) -> Error {
+    buffer:[PATH_BYTES]u8
+    guard:^os.File
+    defer if guard!=nil {os.close(guard)}
+    if local {
+        parent:=os.dir(root)
+        folder_make(parent) or_return
+        path:=join(&buffer,parent,"store.open.lock") or_return
+        file,err:=file_open(path,{.Read,.Write,.Create})
+        if err!=nil {return os_error(err)}
+        guard=file
+        locked:=file_lock(guard,.Exclusive,true) or_return
+        if !locked {return .Io}
+    }
+    folder_make(root) or_return
+    fresh,error:=layout_check(root)
+    if error==.Unsupported_Layout && local {
+        archived:string
+        archived=layout_archive(root) or_return
+        fmt.eprintfln("mirai: resetting incompatible local store %s (previous store at %s)",root,archived)
+        folder_make(root) or_return
+        fresh,error=true,.None
+    }
+    if error!=.None {return error}
+    for folder in ([?]string{"packs","index","leases","tmp"}) {
+        folder_make(join(&buffer,root,folder) or_return) or_return
+    }
+    if fresh {
+        path:=join(&buffer,root,"LAYOUT") or_return
+        file_write(nil,root,path,{transmute([]u8)string(LAYOUT)}) or_return
+    }
+    return .None
+}
+
+@(private)
+layout_archive :: proc(root:string) -> (path:string,error:Error) {
+    info,stat:=os.lstat(root,context.temp_allocator)
+    if stat!=nil {return "",os_error(stat)}
+    if info.type!=.Directory {return "",.Unsupported_Layout}
+    folder,created:=os.make_directory_temp(os.dir(root),"store.incompatible-*",context.temp_allocator)
+    if created!=nil {return "",os_error(created)}
+    path=fmt.tprintf("%s/store",folder)
+    if moved:=os.rename(root,path);moved!=nil {
+        _=os.remove(folder)
+        return "",os_error(moved)
+    }
+    return path,.None
+}
+
 // A root holds LAYOUT; one that holds the lowercase layout file of the store
 // before packs, or a LAYOUT of another line, is refused. fresh: the root has
 // neither, and gets LAYOUT once its folders are made.
@@ -199,7 +248,8 @@ layout_check :: proc(root:string) -> (fresh:bool,error:Error) {
     if open_error==nil {
         defer os.close(file)
         read:[len(LAYOUT)+1]u8
-        n,_:=os.read_at(file,read[:],0)
+        n,err:=os.read_at(file,read[:],0)
+        if err!=nil && err!=.EOF {return false,os_error(err)}
         if n!=len(LAYOUT) || string(read[:n])!=LAYOUT {return false,.Unsupported_Layout}
         return false,.None
     }

@@ -83,9 +83,13 @@ no closer (`describe play.step` gives the defaults):
 ## Run
 
 ```bash
-mirai play test . shell            # one scenario by name; no name: all of tests/scenarios
-mirai play audit . --ticks 60      # headless Play + play.audit gate (+ --explore, --copy)
+mirai play test . shell --timeout 60  # one scenario by name; no name: all of tests/scenarios
+mirai play audit . --ticks 60 --timeout 60  # headless Play + play.audit gate (+ --explore, --copy)
 ```
+
+Both commands accept `--timeout S` in seconds for opening the session and for each RPC.
+A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
+without reading back pixels. Set it on the step to draw all segments or on individual segments.
 
 One line per file, `PASS` or `FAIL` with the step and what its method answered; the exit code is 0
 only when all passed. `play.scenario.run` (`path`: a file or a folder) answers every step with its

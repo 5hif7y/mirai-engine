@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math/rand"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
@@ -290,4 +291,39 @@ hostile_scenes_fail_or_upgrade_whole :: proc(t:^testing.T) {
     both,_:=asset.scene_bytes(&s);defer delete(both)
     _,_,error:=bytes(both,&c,steps())
     testing.expect_value(t,error,asset.Error.Invalid)
+}
+
+@(test)
+unreadable_and_corrupt_assets_are_reported_beside_source_files :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"upgrade-broken")
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    scene:=scene_5_bytes(t,&types,{0x5ce,1})
+    defer delete(scene)
+    for entry in ([]struct {name:string,data:[]u8}{
+        {"corrupt.scene",scene[:4]},
+        {"unreadable.mesh",{}},
+        {"source.png",{1,2,3}},
+        {"unreadable.particle",{}},
+        {"valid.scene",scene},
+    }) {
+        path:=fmt.tprintf("%s/%s",folder,entry.name)
+        if !testing.expect_value(t,os.write_entire_file(path,entry.data),nil) {return}
+    }
+    r:asset.Registry
+    asset.registry_init(&r,folder)
+    defer asset.registry_destroy(&r)
+    if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
+    extensions:=make(map[string]bool,context.temp_allocator)
+    extensions[".particle"]=true
+    report:=registry(&r,steps(),plugin_extensions=extensions)
+    defer report_destroy(&report)
+    if !testing.expect_value(t,len(report.failures),3) {return}
+    for name,i in ([3]string{"corrupt.scene","unreadable.mesh","unreadable.particle"}) {
+        testing.expect(t,strings.contains(report.failures[i],name),report.failures[i])
+    }
+    if testing.expect_value(t,len(report.upgraded),1) {
+        testing.expect_value(t,report.upgraded[0].count,1)
+    }
 }

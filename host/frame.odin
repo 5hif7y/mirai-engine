@@ -893,6 +893,17 @@ app_pending :: proc(app:^App) -> (pending:App_Pending) {
 // them to settle. debug: lines of the caller drawn over every frame, with a
 // size too. False: app_draw_problem says why. Between frames.
 app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
+    return app_offscreen_world(app,world,frames,size,editor,allocator,wait,debug,true)
+}
+
+// Draws one offscreen game frame without reading pixels or waiting for pipelines.
+app_draw_world :: proc(app:^App,world:rawptr) -> bool {
+    _,_,_,ok:=app_offscreen_world(app,world,1,{},nil,context.temp_allocator,0,nil,false)
+    return ok
+}
+
+@(private)
+app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:rawptr,allocator:runtime.Allocator,wait:time.Duration,debug:[]render.Debug_Lines,readback:bool) -> (pixels:[]u8,width,height:int,ok:bool) {
     r:=app.renderer
     if r==nil || world==nil || app.drawable.x<=0 || app.drawable.y<=0 || size.x<0 || size.y<0 {return}
     ui_only:=app.ui_only
@@ -906,7 +917,7 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
     if alone {texture=render.view_texture_add(r,u32(size.x),u32(size.y),"capture") or_return}
     defer if texture!=0 {render.view_texture_remove(r,texture)}
     ref:=app_world_ref(app,world)
-    if !alone {
+    if readback && !alone {
         if input:=core.world_storage_of(ref,core.Input);input!=nil {input_settle(input)}
         if input:=core.world_storage_of(ref,core.Frame_Input);input!=nil {input_settle(&input.input)}
     }
@@ -923,7 +934,7 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
             app.stats.frames+=1
             app_textures_stream(app)
         }
-        if !alone {run_phase(app,loop,.Ui,{.Ui},world,editor)}
+        if readback && !alone {run_phase(app,loop,.Ui,{.Ui},world,editor)}
         offscreen_origin(app,ref)
         run_phase(app,loop,.Render,{.Render},world,editor)
         if !alone {for lines in debug {extras_debug_lines_add(extras,lines)}}
@@ -949,12 +960,13 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
             count=capture_frames_settle(count,frame,settle,pending,render.renderer_gi_settling(r) || render.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
         }
         // The last frame drew a program as its rows while its pipelines were made: one more with them.
-        if frame==count-1 && render.renderer_pipelines_pending(r)>0 {
+        if readback && frame==count-1 && render.renderer_pipelines_pending(r)>0 {
             render.renderer_pipelines_wait(r)
             count+=1
         }
     }
     render.renderer_camera_cut(r)
+    if !readback {return nil,0,0,drawn}
     if !drawn {return}
     if alone {return render.view_texture_capture(r,texture,allocator)}
     return render.renderer_capture(r,allocator)

@@ -5,10 +5,11 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:testing"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_TEST_USAGE :: "play test [project] [scenario...] [--release] [--store folder]"
+PLAY_TEST_USAGE :: "play test [project] [scenario...] [--timeout S] [--release] [--store folder]"
 
 // The folder and extension of the scenarios of a project, as the editor reads
 // them (editor/api_play_scenario.odin).
@@ -25,9 +26,11 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     mode,rest:=build_mode_take(args)
     store_root,taken:=store_root_take(&rest,"play test")
     if !taken {return 2}
+    remaining,timeout,timeout_problem:=play_timeout_take(rest)
+    if timeout_problem!="" {fmt.eprintfln("mirai play test: %s",timeout_problem);return 2}
     folder:="."
     names:=make([dynamic]string,context.temp_allocator)
-    for arg,i in rest {
+    for arg,i in remaining {
         if !positional(arg) {return argument_unknown("play test",arg)}
         if i==0 && os.is_file(project.path(arg,project.PROJECT_FILE,allocator=context.temp_allocator)) {folder=arg;continue}
         append(&names,arg)
@@ -40,7 +43,7 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     files,problem:=play_scenario_files(folder,names[:])
     if problem!="" {fmt.eprintfln("mirai play test: %s",problem);return 2}
 
-    file,reused,code:=session_borrow(root,folder,mode,"play test",store_root)
+    file,reused,code:=session_borrow(root,folder,mode,"play test",store_root,timeout.startup)
     if code!=0 {return code}
     defer if !reused {session_close(folder,file,true)}
 
@@ -50,7 +53,7 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     failed:=0
     for path in files {
         params,_:=json.marshal(struct{path:string}{path},allocator=context.temp_allocator)
-        response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,3600000,context.allocator)
+        response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,timeout.rpc_ms,context.allocator)
         if !called {
             fmt.eprintfln("mirai play test: %s: %s",path,api.error_text(err,context.temp_allocator))
             return 2
@@ -106,4 +109,22 @@ play_scenario_files :: proc(folder:string,names:[]string) -> (files:[]string,pro
         append(&list,path)
     }
     return list[:],""
+}
+
+@(test)
+play_commands_share_timeout_parsing :: proc(t:^testing.T) {
+    remaining,timeout,problem:=play_timeout_take({"demo","--timeout","42","scenario"})
+    testing.expect_value(t,problem,"")
+    testing.expect(t,slice.equal(remaining,[]string{"demo","scenario"}))
+    testing.expect_value(t,timeout,Play_Timeout{42,42000})
+    remaining,timeout,problem=play_timeout_take({"--timeout=42","demo","--explore"})
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,timeout,Play_Timeout{42,42000})
+    audit,audit_problem:=play_audit_options(remaining)
+    testing.expect_value(t,audit_problem,"")
+    testing.expect(t,audit.explore && audit.folder=="demo")
+    for args in ([][]string{{"--timeout"},{"--timeout","0"},{"--timeout=-1"},{"--timeout=9999999999"},{"--timeout=2","--timeout=3"}}) {
+        _,_,problem=play_timeout_take(args)
+        testing.expect(t,problem!="")
+    }
 }

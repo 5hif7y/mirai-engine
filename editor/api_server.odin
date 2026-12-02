@@ -465,7 +465,7 @@ api_disk_sync :: proc(s:^Session,call:^api.Call) -> bool {
     if sources==s.build.shader_sources {return true}
     s.build.shader_sources=sources
     programs_publish_request(s)
-    if .Draws not_in call.method.flags {return true}
+    if .Draws not_in call.method.flags && !api_step_draws(call) {return true}
     if ok,message:=programs_wait(s,API_SHADERS_SECONDS,true);!ok {
         api.call_fail(call,api.SERVER_ERROR,message)
         return false
@@ -573,7 +573,7 @@ api_trampoline :: proc(call:^api.Call) {
 @(private)
 api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
     // A call a frame of another one runs is drawn in that one's turn.
-    if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} {return true}
+    if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} && !api_step_draws(call) {return true}
     ok,holder:=gpu_work_begin(s,call.measure,0)
     if !ok {api.call_failf(call,api.CANCELLED,"The call waited for a measurement to finish (%s) and was cancelled first: it draws, and frames drawn now would be timed with it. mirai locks says who measures; call it again when it ends",holder)}
     return ok

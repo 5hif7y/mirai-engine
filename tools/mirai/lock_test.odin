@@ -19,7 +19,7 @@ lock_helper_holds_the_build_of_a_project :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     folder,asked:=os.lookup_env(LOCK_TEST_HELPER,context.temp_allocator)
     if !asked {return}
-    lock:=project_lock(join(folder,"engine"),"test helper",join(folder,"a"),.Editor)
+    lock:=project_lock(join(folder,"engine"),"test helper",join(folder,"a"))
     defer workspace.lock_release(&lock)
     _=os.write_entire_file(join(folder,"held"),[]u8{})
     for _ in 0..<3000 {
@@ -58,14 +58,13 @@ two_projects_build_side_by_side :: proc(t:^testing.T) {
     }
     if !testing.expect(t,os.is_file(join(folder,"held")),"the other process took no turn") {return}
     held :: proc(folder:string) -> bool {
-        taken,_,_:=workspace.lock_holder(join(folder,".mirai","build-turn.lock"),context.temp_allocator)
+        taken,_,_:=workspace.lock_holder(join(folder,workspace.BUILD_FOLDER_LOCK),context.temp_allocator)
         return taken
     }
     testing.expect(t,held(a),"the other process holds its project")
     testing.expect(t,!held(engine),"the other process holds the folder of the engine")
-    if workspace.build_turns_now()<2 {return}
     asked:=time.tick_now()
-    lock:=project_lock(engine,"test",b,.Editor)
+    lock:=project_lock(engine,"test",b)
     waited:=time.tick_since(asked)
     workspace.lock_release(&lock)
     testing.expectf(t,waited<5*time.Second,"the build of another project waited %v",waited)

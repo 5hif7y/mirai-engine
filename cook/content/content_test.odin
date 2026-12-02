@@ -137,3 +137,57 @@ a_tool_imports_images_of_one_name_in_two_folders_as_two_textures :: proc(t:^test
     }
     testing.expect(t,ids[0]!={} && ids[0]!=ids[1],"each is an asset of its own")
 }
+
+@(test)
+typed_patches_preserve_other_rows_and_discard_failed_edits :: proc(t:^testing.T) {
+    Patch_Value :: struct {weight:i32}
+    root:=base.test_folder(t,"content-patch")
+    if root=="" {return}
+    w:Writer
+    writer_test(&w,"content_test")
+    defer asset.types_destroy(&w.types)
+    asset.registry_init(&w.registry,root)
+    defer asset.registry_destroy(&w.registry)
+    tables:=[1]core.Table_Info{{name="Patch_Value",type=Patch_Value}}
+    w.world.tables=tables[:]
+    path:=fmt.tprintf("%s/room.scene",root)
+    scene:asset.Scene
+    id:=base.Asset_Id{3,1}
+    if !testing.expect_value(t,asset.scene_init(&scene,&w.types,id),asset.Error.None) {return}
+    defer asset.scene_destroy(&scene)
+    for entity in ([2]base.Entity_Id{1,2}) {
+        asset.scene_entity_add(&scene,entity,0,"Prop")
+        if !testing.expect_value(t,scene_patch_set(&w,&scene,entity,Patch_Value{3}),asset.Error.None) {return}
+    }
+    if !testing.expect_value(t,asset.scene_save(&scene,path),asset.Error.None) {return}
+    if !testing.expect_value(t,asset.registry_scan(&w.registry),asset.Error.None) {return}
+
+    patch :: proc(w:^Writer,s:^asset.Scene,_:rawptr) -> asset.Error {
+        value,found:=scene_patch_get(w,s,1,Patch_Value)
+        if !found {return .Not_Found}
+        value.weight=11
+        asset.scene_entity_rename(s,1,"Heavy Prop") or_return
+        return scene_patch_set(w,s,1,value)
+    }
+    testing.expect(t,scene_patch(&w,"assets/room.scene",patch))
+    testing.expect(t,scene_patch(&w,"room.scene",patch))
+    testing.expect_value(t,w.written,1)
+    testing.expect_value(t,w.unchanged,1)
+    before,_:=os.read_entire_file(path,context.temp_allocator)
+    testing.expect(t,!scene_patch(&w,"room.scene",proc(w:^Writer,s:^asset.Scene,_:rawptr) -> asset.Error {
+        scene_patch_set(w,s,1,Patch_Value{50}) or_return
+        return .Invalid
+    }))
+    after,_:=os.read_entire_file(path,context.temp_allocator)
+    testing.expect(t,string(before)==string(after))
+    loaded:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&loaded,&w.types,path),asset.Error.None) {return}
+    defer asset.scene_destroy(&loaded)
+    testing.expect_value(t,loaded.doc.id,id)
+    testing.expect_value(t,asset.scene_entity(&loaded,0).name,"Heavy Prop")
+    for entity in ([2]base.Entity_Id{1,2}) {
+        value,found:=scene_patch_get(&w,&loaded,entity,Patch_Value)
+        testing.expect(t,found)
+        testing.expect_value(t,value.weight,i32(11 if entity==1 else 3))
+    }
+}

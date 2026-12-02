@@ -761,10 +761,13 @@ pages_check :: proc(view:Mesh_View) -> bool {
 // joint with weights that add up to 255, and every collision index a point
 // of its collider. Linear in the size of the mesh.
 mesh_check_indices :: proc(view:Mesh_View) -> bool {
+    // The corners of a cluster are its bytes of triangles, one after another.
+    bytes:=mem.slice_to_bytes(view.triangles)
     for c in view.clusters {
         vertices:=cluster_vertex_count(c)
-        for t in 0..<cluster_triangle_count(c) {
-            for corner in cluster_triangle(view.triangles,c,t) {if corner>=vertices {return false}}
+        if !range_inside(c.triangle_first,cluster_triangle_words(c),len(view.triangles)) {return false}
+        for corner in bytes[int(c.triangle_first)*4:][:cluster_triangle_count(c)*3] {
+            if u32(corner)>=vertices {return false}
         }
     }
     for influence in view.skin {

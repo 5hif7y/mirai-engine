@@ -126,21 +126,27 @@ asset_take :: proc(a:^Asset,data:[]u8,allocator:=context.allocator,limit:=u64(DE
     return .None
 }
 
-// The bytes of the file of an asset, aligned for its chunks.
+// The bytes of the file of an asset, aligned for its chunks: the alignment
+// its header says, read with the rest in one open.
 asset_file_read :: proc(path:string,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (data:[]u8,error:Error) {
+    file,open_error:=serial.file_open_read(path)
+    if open_error!=.None {return nil,open_error==.Not_Found?.Not_Found:.IO}
+    defer serial.file_close(file)
+    size,sized:=serial.file_size(file)
+    if !sized || size<0 {return nil,.IO}
     head:[HEADER_SIZE]u8
-    bytes,_,head_error:=serial.file_read_head(path,head[:])
-    if head_error!=.None {return nil,head_error==.Not_Found?.Not_Found:.IO}
+    bytes:=head[:min(i64(HEADER_SIZE),size)]
+    if !serial.file_read_at(file,0,bytes) {return nil,.IO}
     header:=header_read(bytes) or_return
-    file,file_error:=serial.file_read(path,allocator,asset_alignment(header),i64(min(limit,u64(max(i64)))))
-    #partial switch file_error {
-    case .None:
-    case .Too_Large: return nil,.Too_Large
-    case .Out_Of_Memory: return nil,.Out_Of_Memory
-    case .Not_Found: return nil,.Not_Found
-    case: return nil,.IO
+    if u64(size)>limit {return nil,.Too_Large}
+    allocation:runtime.Allocator_Error
+    if data,allocation=mem.alloc_bytes_non_zeroed(int(size),asset_alignment(header),allocator);allocation!=nil {return nil,.Out_Of_Memory}
+    copy(data,bytes)
+    if !serial.file_read_at(file,HEADER_SIZE,data[HEADER_SIZE:]) {
+        mem.free_bytes(data,allocator)
+        return nil,.IO
     }
-    return file,.None
+    return data,.None
 }
 
 // A copy of the bytes of a file, aligned for the chunks of the asset they are.

@@ -7,11 +7,9 @@ import win32 "core:sys/windows"
 import "core:time"
 import "mirai:std/base"
 
-@(private)
 Read_File :: win32.HANDLE
 
 // Readers share delete, so a save renames over a file another reader holds.
-@(private)
 file_open_read :: proc(path:string) -> (Read_File,File_Error) {
     wide:=file_wide(path)
     if wide==nil {return nil,.Open}
@@ -21,17 +19,14 @@ file_open_read :: proc(path:string) -> (Read_File,File_Error) {
     return nil,error==win32.ERROR_FILE_NOT_FOUND || error==win32.ERROR_PATH_NOT_FOUND?.Not_Found:.Open
 }
 
-@(private)
 file_close :: proc(file:Read_File) {win32.CloseHandle(file)}
 
-@(private)
 file_size :: proc(file:Read_File) -> (i64,bool) {
     size:win32.LARGE_INTEGER
     sized:=win32.GetFileSizeEx(file,&size)
     return i64(size),bool(sized)
 }
 
-@(private)
 file_read_at :: proc(file:Read_File,offset:i64,out:[]u8) -> bool {
     for total:=0;total<len(out); {
         at:win32.OVERLAPPED

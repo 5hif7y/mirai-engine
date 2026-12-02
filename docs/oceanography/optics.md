@@ -1,7 +1,7 @@
 # Optics: light at and under the surface
 
 Sources: [T] §6–7. Conventions: [README.md](README.md). The switches of this page are fields of
-`Water_Settings` unless they say otherwise. The demo's Oceanography Laboratory shows each one.
+`Water_Settings` unless they say otherwise. The Oceanography Laboratory shows each one.
 
 ## Exact Fresnel ([T] 61–62)
 

@@ -4,8 +4,7 @@ The mathematics behind Mirai's water, **as the code evaluates it**. Each formula
 that implements it and the source it comes from. Where the code departs from its source, the
 text says so. Where no source gives a formula, it is marked **[E]** (an engineering decision)
 with the reason. Every method that can be swapped for another names its switch and default, so
-that the methods can be compared in benchmarks and in the demo's Oceanography Laboratory
-(key **L** in the `raft` scene).
+that the methods can be compared in benchmarks and in the Oceanography Laboratory (below).
 
 Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 
@@ -17,6 +16,32 @@ Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 | [spectra.md](spectra.md) | Phillips, JONSWAP, Pierson-Moskowitz, TMA, Donelan, two seas, directional spreading and swell, and how a frequency spectrum becomes the modes of a grid |
 | [ripples.md](ripples.md) | iWave: waves made by floating bodies, felt by the physics and drawn |
 | [optics.md](optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics, sun shafts and the Atlas scatter term |
+
+## Testbed
+
+The water plugin brings a sea to any project from **Create > Water**, a recipe each
+(`plugins/water/recipes/`):
+
+| Recipe | Sea |
+| --- | --- |
+| Ocean | JONSWAP of the wind over 100 km, spread as [H80] |
+| Swell | Ocean, plus a distant sea of 10 m/s over 500 km crossing it at a quarter share |
+| Storm | Ocean spread as [D] and [Ba], choppier ($\lambda = 1.6$) |
+| Shallow sea | TMA over 8 m ([B]) |
+| Water lab | the Oceanography Laboratory |
+
+- **Wind.** A sea rises under the wind of its scene: place one from **Create > Wind** and set its
+  speed, which is $U$ of the spectra. Without a wind the sea is still. A storm is the Storm sea
+  under a strong wind (20 m/s and more).
+- **Laboratory.** **L** shows it in Play: every wave method and light switch of the water, to
+  compare them while playing, in English and Spanish (`plugins/water/assets/`). It shows the sea
+  its screen names, or, placed apart from any, the first sea of the scene. A scene without it
+  pays nothing.
+- **Demo.** `demo/assets/raft_oceanography/` holds the raft scenes the render check measures: the
+  raft on a Gerstner sea, the JONSWAP sea, the spectral sea, the swell and the storm study, each
+  with its lab.
+- **Test.** `the_seas_of_the_recipes_rise_as_their_papers_say` holds each recipe to its papers
+  under a wind of 10 m/s.
 
 ## Sources
 

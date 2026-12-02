@@ -510,9 +510,9 @@ Findings:
   point could lie on the refracted ray: ahead of where the view leaves, and above it when it goes
   up, below when it goes down. What remains there is the caustic light on those submerged sides,
   seen directly.
-- `demo/assets/raft_oceanography/raft_swell.scene`: the JONSWAP sea of the raft (12 m/s over 100 km) with a
-  distant swell of 10 m/s over 500 km crossing it at a quarter share; sigma goes from 0.60 to 0.85
-  m.
+- `demo/assets/raft_oceanography/raft_swell.scene`: the JONSWAP sea of the raft (12 m/s over
+  100 km) with a distant swell of 10 m/s over 500 km crossing it at a quarter share; sigma goes
+  from 0.60 to 0.85 m.
 - **Cost of the switches**, measured (dev build of the editor, `-o:minimal`; RX 580, 1440 x 900,
   VSync off; 120 frames a run, two runs a switch in alternating order; physics in release, 240
   steps of 16 boxes bobbing, `bench_ripples`):

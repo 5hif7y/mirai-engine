@@ -335,8 +335,11 @@ file_write :: proc(w:^Writer,path,file:string,bytes:[]u8,loc:runtime.Source_Code
         w.unchanged+=1
         return true
     }
-    _=asset.registry_refresh(&w.registry,{path})
     note(w,path)
+    if refresh:=asset.registry_refresh(&w.registry,{path});refresh!=.None {
+        return fail(w,loc,fmt.tprintf("%s was written, and the registry could not be refreshed: %s",
+            path,asset.error_text(refresh)))
+    }
     return true
 }
 

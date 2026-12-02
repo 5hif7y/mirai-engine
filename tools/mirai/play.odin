@@ -8,8 +8,27 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--explore] [--release] [--store folder]"
+PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--explore] [--timeout S] [--release] [--store folder]"
 PLAY_AUDIT_TICKS :: 300 // the most play.audit runs before its checks
+
+Play_Timeout :: struct {startup,rpc_ms:int}
+
+// The startup wait and each RPC take the supplied timeout in seconds.
+play_timeout_take :: proc(args:[]string) -> (rest:[]string,timeout:Play_Timeout,problem:string) {
+    remaining:=make([dynamic]string,context.temp_allocator)
+    timeout={startup=180,rpc_ms=3600000}
+    given:=false
+    for i:=0;i<len(args);i+=1 {
+        value,matched,ok:=option_value(args,&i,"--timeout")
+        if !matched {append(&remaining,args[i]);continue}
+        seconds,number:=strconv.parse_int(value,10)
+        if !ok || !number || seconds<=0 || seconds>int(max(i32))/1000 || given {
+            return nil,{},"give --timeout once as a positive number of seconds"
+        }
+        timeout,given={startup=seconds,rpc_ms=seconds*1000},true
+    }
+    return remaining[:],timeout,""
+}
 
 Play_Audit_Options :: struct {
     folder:string,
@@ -52,7 +71,9 @@ cmd_play_audit :: proc(root:string,args:[]string) -> int {
     mode,rest:=build_mode_take(args)
     store_root,taken:=store_root_take(&rest,"play audit")
     if !taken {return 2}
-    options,problem:=play_audit_options(rest)
+    remaining,timeout,timeout_problem:=play_timeout_take(rest)
+    if timeout_problem!="" {fmt.eprintfln("mirai play audit: %s",timeout_problem);return 2}
+    options,problem:=play_audit_options(remaining)
     if problem!="" {fmt.eprintfln("mirai play audit: %s. Usage: mirai %s",problem,PLAY_AUDIT_USAGE);return 2}
     if !os.is_file(project.path(options.folder,project.PROJECT_FILE,allocator=context.temp_allocator)) {
         fmt.eprintfln("mirai play audit: %s is not a project (%s is missing); give the project first",options.folder,project.PROJECT_FILE)
@@ -77,7 +98,7 @@ cmd_play_audit :: proc(root:string,args:[]string) -> int {
         opened,copy_lock=copy,lock
         given:=[2]string{"--store",store_root}
         code:int
-        if file,code=session_open(root,opened,mode,false,180,given[:] if store_root!="" else nil);code!=0 {
+        if file,code=session_open(root,opened,mode,false,timeout.startup,given[:] if store_root!="" else nil);code!=0 {
             workspace.lock_release(&copy_lock)
             session_copy_remove(opened,"play audit")
             return 2
@@ -86,29 +107,29 @@ cmd_play_audit :: proc(root:string,args:[]string) -> int {
     } else {
         reused:bool
         code:int
-        if file,reused,code=session_borrow(root,folder,mode,"play audit",store_root);code!=0 {return 2}
+        if file,reused,code=session_borrow(root,folder,mode,"play audit",store_root,timeout.startup);code!=0 {return 2}
         owned=!reused
     }
-    return play_audit_run(file.port,options,folder)
+    return play_audit_run(file.port,options,folder,timeout.rpc_ms)
 }
 
 // The audit of the game in the editor at port: Play is started and stopped
 // again when the editor was in Edit.
-play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string) -> int {
+play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout_ms:int) -> int {
     Empty :: struct {}
-    status_text,known:=session_call("play audit",port,"engine.status",Empty{})
+    status_text,known:=session_call("play audit",port,"engine.status",Empty{},timeout_ms)
     if !known {return 2}
     status:struct {mode:string}
     _=json.unmarshal_string(status_text,&status,allocator=context.temp_allocator)
     started:=false
-    defer if started {session_call("play audit",port,"play.stop",Empty{})}
+    defer if started {session_call("play audit",port,"play.stop",Empty{},timeout_ms)}
     if status.mode=="Edit" {
-        if _,ok:=session_call("play audit",port,"play.start",Empty{},3600000);!ok {return 2}
+        if _,ok:=session_call("play audit",port,"play.start",Empty{},timeout_ms);!ok {return 2}
         started=true
     }
     errors,warnings:=0,0
     if options.explore {
-        text,ok:=session_call("play audit",port,"play.explore",Empty{},3600000)
+        text,ok:=session_call("play audit",port,"play.explore",Empty{},timeout_ms)
         if !ok {return 2}
         Violation :: struct {kind,severity,code,text:string,tick:u64}
         explored:struct {ran:int,stopped:string,violations:[]Violation,repros:[]string}
@@ -120,7 +141,7 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string) -> int
         }
         for repro in explored.repros {fmt.printfln("  repro: %s",repro)}
     }
-    text,ok:=session_call("play audit",port,"play.audit",struct {ticks:int}{options.ticks},600000)
+    text,ok:=session_call("play audit",port,"play.audit",struct {ticks:int}{options.ticks},timeout_ms)
     if !ok {return 2}
     Flag :: struct {severity,area,code,entity,message,fix:string}
     Summary :: struct {entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs:int,mouse_captured,keyboard_consumed:bool,frame_luma:f32}
@@ -132,7 +153,7 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string) -> int
         if f.fix!="" {fmt.printfln("  fix: %s",f.fix)}
     }
     if audit.flags_more>0 {fmt.printfln("... %d flags more",audit.flags_more)}
-    if diagnosed,read:=session_call("play audit",port,"engine.diagnostics",struct {limit:int}{1});read {
+    if diagnosed,read:=session_call("play audit",port,"engine.diagnostics",struct {limit:int}{1},timeout_ms);read {
         diagnostics:struct {validation:struct {errors:int,messages:[]string}}
         if json.unmarshal_string(diagnosed,&diagnostics,allocator=context.temp_allocator)==nil && diagnostics.validation.errors>0 {
             errors+=1

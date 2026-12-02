@@ -20,7 +20,7 @@ a_compilation_counts_from_when_it_takes_its_turn :: proc(t:^testing.T) {
     testing.expect(t,!builds_since(root,before))
     // File times can lag the precise clock by a tick of the system.
     time.sleep(50*time.Millisecond)
-    lock,ok:=build_acquire(root,fmt.tprintf("pid %d, mirai test",os.get_pid()),{root})
+    lock,ok:=build_acquire(root,"mirai test",{root})
     testing.expect(t,ok)
     testing.expect(t,builds_since(root,before))
     lock_release(&lock)
@@ -29,35 +29,51 @@ a_compilation_counts_from_when_it_takes_its_turn :: proc(t:^testing.T) {
     testing.expect(t,!builds_since(root,time.now()))
 }
 
-// A compilation takes a turn after the first only with the memory of another
-// one free, a generation of shaders waits for none of them, and a measurement
-// waits for all of them.
 @(test)
-the_turns_of_the_compilations_follow_the_memory_and_a_measurement_waits_for_them :: proc(t:^testing.T) {
+independent_project_builds_are_visible_to_measurements :: proc(t:^testing.T) {
     if measuring() {return}
     root:=base.test_folder(t,"workspace")
     if root=="" {return}
-    first,first_taken,_,_:=build_turn_try(root,"first",2,BUILD_TURN_MEMORY)
-    testing.expect(t,first_taken)
-    _,refused,holder,_:=build_turn_try(root,"short of memory",2,BUILD_TURN_MEMORY-1)
-    testing.expect(t,!refused)
-    testing.expect_value(t,holder,"first")
-    second,second_taken,_,_:=build_turn_try(root,"second",2,BUILD_TURN_MEMORY)
-    testing.expect(t,second_taken)
-    _,third_taken,_,_:=build_turn_try(root,"third",2,BUILD_TURN_MEMORY)
-    testing.expect(t,!third_taken,"there are no more turns than the machine has")
-    shaders,shaders_ok:=shaders_acquire(root,"shaders")
-    testing.expect(t,shaders_ok,"a generation of shaders waits for no compilation")
-    lock_release(&first)
-    _,_,_,why:=measure_try(root,"measure")
-    testing.expect_value(t,why,Measure_Wait.Build)
-    lock_release(&second)
-    _,_,_,why=measure_try(root,"measure")
-    testing.expect_value(t,why,Measure_Wait.Build)
-    lock_release(&shaders)
+    first,first_taken:=build_acquire(root,"project A",{join(root,"a")})
+    defer lock_release(&first)
+    if !testing.expect(t,first_taken) {return}
+    second,second_taken:=build_acquire(root,"project B",{join(root,"b")})
+    defer lock_release(&second)
+    if !testing.expect(t,second_taken) {return}
+    for held in ([]^Lock{&first,&second}) {
+        _,_,_,why:=measure_try(root,"measure")
+        testing.expect_value(t,why,Measure_Wait.Build)
+        lock_release(held)
+    }
     measure,started,_,_:=measure_try(root,"measure")
     testing.expect(t,started)
     lock_release(&measure)
+}
+
+@(test)
+a_project_replaces_an_abandoned_owner_and_refuses_a_stale_live_owner :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"workspace-stale")
+    if root=="" {return}
+    path:=join(root,BUILD_FOLDER_LOCK)
+    owner:=fmt.tprintf("%s.owner",path)
+    if !testing.expect_value(t,os.make_directory_all(os.dir(path)),nil) {return}
+    if !testing.expect_value(t,os.write_entire_file(owner,"pid 1, abandoned"),nil) {return}
+    lock,ok:=build_acquire(root,"current",{root})
+    defer lock_release(&lock)
+    if !testing.expect(t,ok) {return}
+    held,holder,_:=lock_holder(path,context.temp_allocator)
+    testing.expect(t,held)
+    testing.expect_value(t,holder,fmt.tprintf("pid %d, current",os.get_pid()))
+    now:=time.now()
+    testing.expect(t,!build_owner_stalled(owner,holder,now))
+    old:=time.time_add(now,-BUILD_HEARTBEAT_LIMIT-time.Second)
+    if !testing.expect_value(t,os.change_times(owner,old,old),nil) {return}
+    testing.expect(t,build_owner_stalled(owner,holder,now))
+    _,taken:=build_acquire(root,"same project",{root})
+    testing.expect(t,!taken)
+    other,independent:=build_acquire(root,"other project",{join(root,"other")})
+    testing.expect(t,independent)
+    lock_release(&other)
 }
 
 // What runs for the measurement that holds the turn does not wait for it
@@ -93,7 +109,7 @@ a_compilation_holds_its_checkout_and_the_project_it_builds :: proc(t:^testing.T)
     game:=join(root,"game")
     lock,ok:=build_acquire(root,"build",{root,game,root})
     testing.expect(t,ok)
-    paths:=[2]string{join(root,".mirai","build-turn.lock"),join(game,".mirai","build-turn.lock")}
+    paths:=[2]string{join(root,BUILD_FOLDER_LOCK),join(game,BUILD_FOLDER_LOCK)}
     for path in paths {
         held,_,_:=lock_holder(path,context.temp_allocator)
         testing.expect(t,held,path)

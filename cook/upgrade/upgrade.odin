@@ -3,6 +3,7 @@ package upgrade
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "mirai:asset"
 import "mirai:project"
@@ -141,12 +142,19 @@ fourcc_name :: proc(kind:asset.Fourcc) -> string {
 // Brings the files of a scanned registry to the versions the build reads,
 // each written whole over itself, and the registry up to date with them.
 // What is held in memory is left to whoever holds it.
-registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator) -> (report:Report) {
+registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plugin_extensions:map[string]bool=nil) -> (report:Report) {
     report.upgraded,report.failures=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator)
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
     for &found in r.files {
-        if found.state!=.Asset {continue}
+        if found.state!=.Asset {
+            _,native:=asset.kind_of_extension(found.path)
+            if found.state==.Broken || native || filepath.ext(found.path) in plugin_extensions {
+                path:=asset.registry_file_path(r,found.path,context.temp_allocator)
+                append(&report.failures,fmt.aprintf("%s could not be upgraded: unreadable or corrupt asset",path,allocator=allocator))
+            }
+            continue
+        }
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
         _,last,known:=versions(table,found.kind)
         if !known || found.kind_version==last {
@@ -203,7 +211,13 @@ project_open :: proc(p:^project.Project) -> bool {
         fmt.eprintfln("mirai: the assets of %s could not be read to upgrade them: %s",p.root,asset.error_text(error))
         return false
     }
-    report:=registry(&r,steps())
+    extensions:=make(map[string]bool,context.temp_allocator)
+    for &plugin in p.plugins {
+        for &kind in plugin.manifest.asset_kinds {
+            if extension:=base.text_get(kind.extension[:]);extension!="" {extensions[extension]=true}
+        }
+    }
+    report:=registry(&r,steps(),plugin_extensions=extensions)
     defer report_destroy(&report)
     if text:=report_text(&report,context.temp_allocator);text!="" {fmt.eprintfln("mirai: %s: %s",p.root,text)}
     for failure in report.failures {fmt.eprintfln("mirai: error: %s",failure)}

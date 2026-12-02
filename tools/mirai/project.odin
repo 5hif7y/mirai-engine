@@ -429,9 +429,12 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if !(engine_current && c_libraries_current(root)) && !project_engine_ready(root,p,engine.mode,fmt.tprintf("build %v %s",target,p.root)) {return 1,"",false}
         if engine_current {_=engine_report({status=.Up_To_Date,mode=engine.mode,folder=engine.folder},root,log)}
     }
-    lock:=project_lock(root,fmt.tprintf("build %v %s",target,p.root),p.root,target)
+    lock:=project_lock(root,fmt.tprintf("build %v %s",target,p.root),p.root)
     defer workspace.lock_release(&lock)
+    engine_writes:workspace.Lock
+    defer workspace.lock_release(&engine_writes)
     if target==.Game {
+        if !project.path_same(root,p.root) {engine_writes=build_lock(root,"prepare game build")}
         // ui and audio link FreeType and stb_vorbis, the importer ufbx.
         if !ensure_runtime_dependencies(root) {return 1,"",false}
         if !engine_current {
@@ -453,6 +456,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     {
         job:=build.job_start({project=p,target=target,output=out,server=server,dev=mode==.Dev,
             engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open})
+        workspace.lock_release(&engine_writes)
         defer build.job_destroy(job)
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p)}
         build.job_wait(job)

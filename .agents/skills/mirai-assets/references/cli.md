@@ -13,8 +13,9 @@ subcommands with their usage.
 ## Subcommands
 
 - `info` says whether the hash matches (`ok` or `MISMATCH`); `ls` reads only headers and appends
-  the problems at the end (`! broken`, `! duplicate`, `! missing`); `dump` does not show the data of
-  `Bulk` tables ([JSON shape](formats.md#text)).
+  the problems at the end (`! broken`, `! duplicate`, `! missing`). With `--json` it returns
+  the `assets`, `broken`, `duplicates` and `missing` arrays and still exits 1 for problems.
+  `dump` omits the data of `Bulk` tables ([JSON shape](formats.md#text)).
 - **A scene and a `.ui` have one text: their document**, the one `mirai scene read` and
   `mirai ui read` give and `scene.write`/`ui.write` take. `dump` of one prints
   that document, read by the author program of the engine against the project the file is of: the
@@ -42,6 +43,10 @@ subcommands with their usage.
   runs it only when a scene, a recipe or a library changed; it changes no scene.
 - **`upgrade <folder>`** writes the files of a folder an older engine wrote as this build reads
   them ([upgrades](formats.md#upgrades)); a project needs none: opening it does.
+- **`rm <file>`** removes a native asset after checking for dependents in its assets folder.
+  **`rm <file> <table>[row]`** removes one row by index or `[@key]` and updates later row
+  indices. A row referenced by another row is refused. Removing a scene entity also removes
+  its descendants and component rows. The resulting asset is verified before replacing the file.
 - **`set`** rewrites the file atomically, with the dependencies recomputed; if an assignment fails
   nothing is written. The value is JSON of the field's type; from a shell, texts, enum members and
   ids need no quotes, and in a struct the unnamed fields are kept. A number must fit exactly in its

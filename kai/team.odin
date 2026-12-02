@@ -103,22 +103,6 @@ team_store :: proc(t:^Team,org:Org_Id,create:=false) -> (s:^store.Store,error:Er
     return made,.None
 }
 
-// Closes and removes a newly created tenant store when org registration fails.
-@(private)
-tenants_remove :: proc(tn:^Tenants,org:Org_Id) {
-    if tn==nil {return}
-    sync.mutex_lock(&tn.lock)
-    if held,ok:=tn.stores[org];ok {
-        store.close(held)
-        free(held,tn.allocator)
-        delete_key(&tn.stores,org)
-    }
-    sync.mutex_unlock(&tn.lock)
-    name:[32]u8
-    root:=strings.concatenate({tn.root,"/orgs/",org_ref_name(org,&name)},context.temp_allocator)
-    os.remove_all(root)
-}
-
 // The orgs this machine holds a record of, sorted, in the temp allocator.
 team_org_ids :: proc(t:^Team) -> []Org_Id {
     if t.tenants==nil {
@@ -201,13 +185,14 @@ team_org_create :: proc(t:^Team,name:string) -> (id:Org_Id,error:Error) {
 }
 
 // The newest record of org this machine holds (including verified offline
-// admissions), in the temp allocator.
+// admissions), in the temp allocator. It only reads: the agent's threads call it at once.
 team_org :: proc(t:^Team,id:Org_Id) -> (o:Org,address:store.Hash,error:Error) {
     s:=team_store(t,id) or_return
-    o,address,error=org_effective_head(s,id,context.temp_allocator)
-    if error!=.None {t.why="this machine is no member of that org: join it with an invite from one of its admins"}
-    return
+    return org_effective_head(s,id,context.temp_allocator)
 }
+
+@(private)
+NOT_A_MEMBER :: "this machine is no member of that org: join it with an invite from one of its admins"
 
 // The org's attached central server (.Node with an address), if any.
 team_org_server :: proc(t:^Team,id:Org_Id) -> (key:Key,address:string,ok:bool) {
@@ -310,7 +295,8 @@ team_repo_set :: proc(t:^Team,org:Org_Id,repo:Org_Repo) -> Error {
 
 // Publishes the shared bookmarks of a repository of org.
 team_publish :: proc(t:^Team,org:Org_Id,repo:Repo_Id,bookmarks:[]Bookmark_Ref) -> Error {
-    o,_:=team_org(t,org) or_return
+    o,_,oe:=team_org(t,org)
+    if oe!=.None {return team_fail(t,oe,NOT_A_MEMBER)}
     s:=team_store(t,org) or_return
     if _,e:=repo_refs_publish(s,&o,repo,&t.identity,bookmarks,time.now()._nsec);e!=.None {
         if e==.Unauthorized {return team_fail(t,e,"only a writer of the org publishes: ask an admin for the role")}
@@ -436,7 +422,8 @@ Invite_Head :: struct #packed {
 // Opens an invite to org for a device with role: of the person name, or of
 // whoever joins when name is "". addresses are where this machine listens.
 team_invite :: proc(t:^Team,org:Org_Id,role:Role,name:string,addresses:[]string,allocator:=context.allocator) -> (text:string,error:Error) {
-    o,_:=team_org(t,org) or_return
+    o,_,oe:=team_org(t,org)
+    if oe!=.None {return "",team_fail(t,oe,NOT_A_MEMBER)}
     if r,ok:=org_role(&o,t.identity.key);!ok || r!=.Admin {return "",team_fail(t,.Unauthorized,"only an admin of the org invites: ask one")}
     if name!="" && !name_valid(name) {return "",team_fail(t,.Invalid_Argument,"a name has 1 to 64 bytes of UTF-8 without control characters")}
     if len(addresses)==0 {return "",team_fail(t,.Invalid_Argument,"the invite needs an address this machine listens at: start its Kai agent (the editor, or mirai kai agent)")}

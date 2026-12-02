@@ -371,7 +371,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
             if se!=.None {continue}
             if dropped,_:=kai.ddc_quota(s,id,quota);dropped>0 {
                 live:=make([dynamic]store.Hash,context.temp_allocator)
-                if kai.store_live(s,&live)==.None {store.sweep(s,live[:])}
+                if kai.store_live(s,&live)==.None {store.sweep(s,live[:],reclaim=true)}
             }
         }
     }

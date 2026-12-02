@@ -226,6 +226,7 @@ Kai_Team :: struct {
 Kai_Walk :: struct {
     ask:ka.Closure_Ask,
     store:^store.Store,
+    generation:u64, // the agent's when it was asked
     whole:bool,
     done:bool, // written by the job
     busy:bool,
@@ -487,20 +488,17 @@ kai_walk_poll :: proc(s:^Session) {
     if w.busy {
         if !sync.atomic_load(&w.done) {return}
         w.busy=false
-        if w.whole {t.closures.whole[w.ask.target]={}}
-        for a,i in t.closures.asked {
-            if a==w.ask {ordered_remove(&t.closures.asked,i);break}
-        }
+        ka.closures_walked(&t.closures,w.ask,w.whole,w.generation)
         kai_team_read(s)
     }
     if len(t.closures.asked)==0 || s.app==nil {return}
     ask:=t.closures.asked[0]
     org_store,e:=vcs.team_store(&t.team,ask.org)
     if e!=.None {
-        ordered_remove(&t.closures.asked,0)
+        ka.closures_walked(&t.closures,ask,false,t.closures.generation)
         return
     }
-    w^={ask=ask,store=org_store,busy=true}
+    w^={ask=ask,store=org_store,busy=true,generation=t.closures.generation}
     if jobs.worker_count(&s.app.jobs)>1 {jobs.run(&s.app.jobs,jobs.OWNER,.Background,kai_walk_run,w,&w.counter)} else {kai_walk_run(w,jobs.OWNER)}
 }
 
@@ -524,6 +522,7 @@ kai_team_read :: proc(s:^Session) {
     if t.status==.Closed || vmem.arena_init_growing(&t.arena)!=nil {return}
     a:=vmem.arena_allocator(&t.arena)
     v:=&t.view
+    t.closures.generation=t.generation
     ids:=vcs.team_org_ids(&t.team)
     orgs:=make([dynamic]ka.Org_View,0,len(ids),a)
     repositories:=make([dynamic]Kai_Repository,a)
@@ -608,7 +607,7 @@ kai_team_read :: proc(s:^Session) {
         }
     }
     shared:=make([dynamic]ka.Shared_Bookmark,a)
-    ka.bookmarks_shared(&st.project,&t.team,&shared,a)
+    ka.bookmarks_shared(&st.project,&t.team,&shared,a,&t.closures)
     v.shared=shared[:]
 }
 

@@ -14,7 +14,6 @@ import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:cook/build"
-import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/import/sources"
 import ka "mirai:cook/kai"
@@ -76,6 +75,7 @@ Import_Job :: struct {
     plugin_formats:[]Import_Format_Provider, // with the format.data their prepare gave
     wholes:[]Source_Importer,                // with the state their prepare gave, in imports.wholes
     store:store.Store,    // the session's, whose caches the import uses
+    mesh:ka.Mesh_Cache,   // what the peers of the project's org give, through the editor's agent
     options:importer.Import_Options,
     allocator:mem.Allocator,
     started:time.Tick,
@@ -245,6 +245,11 @@ import_plugins_prepare :: proc(s:^Session,job:^Import_Job,models:bool,whole:Sour
 @(private)
 import_job_start :: proc(s:^Session,job:^Import_Job,format:string,args:..any) -> bool {
     if job.options.gpu==nil {job.options.gpu=&s.import_gpu}
+    // What the peers of the project's org built is taken, and what the import builds is published,
+    // through the editor's agent, which session_destroy stops only after import_end.
+    if t:=s.kai!=nil?s.kai.team:nil;t!=nil && t.status==.Running && job.options.store!=nil {
+        job.options.cache_source=ka.agent_source(&job.mesh,&t.team,&t.agent,job.root)
+    }
     job.thread=thread.create_and_start_with_poly_data(job,import_run)
     if job.thread==nil {
         import_say(s,"%s: no thread could be started to import it",filepath.base(job.source))
@@ -270,15 +275,6 @@ import_run :: proc(job:^Import_Job) {
     defer if threaded {jobs.system_destroy(&js)}
     if threaded {job.options.worker={system=&js,worker=jobs.OWNER}}
     defer job.options.worker={}
-    // What the peers of the project's org built is taken, and what the import builds is published.
-    shared:cache.Source
-    close:cache.Peers_Close
-    if job.options.store!=nil {shared,close=ka.peers_open(job.options.store,job.root)}
-    if close!=nil {job.options.cache_source=shared}
-    defer if close!=nil {
-        close(shared)
-        job.options.cache_source={}
-    }
     if job.profiled && !importer.profile_begin(&job.profile,&job.options,job.allocator) {job.profiled=false}
     report,error:=sources.project_import(job.root,job.source,job.folder,job.options,&job.imports,job.allocator)
     job.report=report

@@ -30,21 +30,18 @@ Fetch_Status :: enum u8 {
 Fetch :: #type proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]Fetch_Status)
 
 // Told after a result was kept under the ref (namespace, name): a source that
-// shares results publishes it. from: the files it was made from, absolute,
-// which decide who may read it; none known: empty.
-Kept :: #type proc(user:rawptr,namespace,name:string,object:store.Hash,from:[]string)
+// shares results publishes it.
+Kept :: #type proc(user:rawptr,namespace,name:string,object:store.Hash)
 
 Source :: struct {
     fetch:Fetch, // nil: none
     kept:Kept,   // nil: none
-    here:Kept,   // nil: none. Told of a result found here that no source was told it kept (made before the project shared, or with none): one that shares publishes it when its peers have none
     user:rawptr,
 }
 
 Cache :: struct {
     store:^store.Store, // nil: nothing is kept
     source:Source,
-    from:[]string, // the files what put keeps is made from, absolute, told to the source's kept
 }
 
 // The layout of what a result is: raised when results are kept otherwise, so a
@@ -116,7 +113,7 @@ put :: proc(c:Cache,name:string,key,version:u64,bytes:[]u8) -> bool {
     if !ok {return false}
     object,error:=asset.object_put(c.store,bytes)
     if error!=.None || store.ref_set(c.store,namespace,ref,object)!=.None {return false}
-    if c.source.kept!=nil {c.source.kept(c.source.user,namespace,ref,object,c.from)}
+    if c.source.kept!=nil {c.source.kept(c.source.user,namespace,ref,object)}
     return true
 }
 
@@ -127,45 +124,6 @@ put :: proc(c:Cache,name:string,key,version:u64,bytes:[]u8) -> bool {
 // results went each way; nil when the project shares with no peers.
 Peers_Open :: #type proc(s:^store.Store,root:string) -> (source:Source,close:Peers_Close)
 Peers_Close :: #type proc(source:Source) -> (taken,published:int)
-
-// Two sources as one: a miss asks first, then second for what first did not
-// give; what is kept is told to both. A ref either could not answer for and
-// neither gave stays Failed. Lives while it is asked.
-Chain :: struct {first,second:Source}
-
-chain_source :: proc(c:^Chain) -> Source {
-    if c.first.fetch==nil && c.first.kept==nil {return c.second}
-    if c.second.fetch==nil && c.second.kept==nil {return c.first}
-    fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]Fetch_Status) {
-        c:=(^Chain)(user)
-        if c.first.fetch!=nil {c.first.fetch(c.first.user,into,namespace,names,status)}
-        if c.second.fetch==nil {return}
-        lacking:=make([dynamic]string,context.temp_allocator)
-        at:=make([dynamic]int,context.temp_allocator)
-        for name,k in names {
-            if status[k]==.Taken {continue}
-            append(&lacking,name)
-            append(&at,k)
-        }
-        if len(lacking)==0 {return}
-        second:=make([]Fetch_Status,len(lacking),context.temp_allocator)
-        c.second.fetch(c.second.user,into,namespace,lacking[:],second)
-        for k,i in at {
-            if second[i]!=.Missing {status[k]=second[i]}
-        }
-    }
-    kept :: proc(user:rawptr,namespace,name:string,object:store.Hash,from:[]string) {
-        c:=(^Chain)(user)
-        if c.first.kept!=nil {c.first.kept(c.first.user,namespace,name,object,from)}
-        if c.second.kept!=nil {c.second.kept(c.second.user,namespace,name,object,from)}
-    }
-    here :: proc(user:rawptr,namespace,name:string,object:store.Hash,from:[]string) {
-        c:=(^Chain)(user)
-        if c.first.here!=nil {c.first.here(c.first.user,namespace,name,object,from)}
-        if c.second.here!=nil {c.second.here(c.second.user,namespace,name,object,from)}
-    }
-    return {fetch=fetch,kept=kept,here=here,user=c}
-}
 
 @(private)
 REF_BYTES :: 33 // <key>-<version>, each 16 hex digits

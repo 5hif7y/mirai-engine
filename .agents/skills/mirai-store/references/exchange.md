@@ -2,7 +2,7 @@
 
 `exchange` (layer 3) moves the chunks of a `store`'s objects and its refs between peers over the
 connections of `net` hosts its owner already runs. It imports `store` and `net` and nothing
-engine-time, so a headless peer and the editor link the same code. Its messages (protocol 7) are
+engine-time, so a headless peer and the editor link the same code. Its messages (protocol 8) are
 in `exchange/wire.odin`.
 
 ## What the owner calls
@@ -17,23 +17,14 @@ in `exchange/wire.odin`.
   `Message` (it says whether the message was its own). Then `update(now)` before `host_update`.
 - `peer_add` takes the owner's tag of the peer, given back in the `Peer_Id` every callback of the
   `Desc` receives, and whether the peer is restricted (an anonymous reader).
-- `ref_changed` tells the peers that may read a namespace that one of its refs moved; a peer hears
-  it through `Desc.hint` inside `receive`, and acts after `receive` returns.
 - A connection is given from its start: a message that began before `peer_add` is not read from
   its middle, so a restarted exchange takes new connections.
 - `want` takes an object's root; asking again raises the priority. `forget`, `progress`,
-  `peer_progress`; `ref_ask`, `names_ask`, `query_result`, `query_end`.
+  `peer_progress`; `ref_ask`, `query_result`, `query_end`. The owner pumps and polls: no call
+  blocks on a peer.
 - `want_addresses` gives the root of every want, in progress or kept: the owner puts
   them in its store lease so a sweep keeps them and everything already received under them; the
   exchange holds no lease.
-- `fetch` and `fetch_ref` block a job thread until what they name is complete in the store, or
-  return `Missing` once no connected peer has it; the owner keeps pumping meanwhile, since every
-  procedure takes the exchange's lock. `fetch_all` and `fetch_refs` do the same for a set, asked
-  together: a caller that needs many objects or refs waits on the set, since each blocking call
-  costs at least a round trip. Success is what the store says now: a kept want whose object was
-  swept is asked again. `destroy` wakes every waiter with `Closed` and frees once none is left.
-  A blocking call given a `cancel` flag returns `Cancelled` as soon as `fetch_cancel` sets it,
-  letting go of what only it wanted.
 
 ## Invariants
 
@@ -83,15 +74,9 @@ in `exchange/wire.odin`.
 - A want names an object by its root, which is always a node: a root that hashes right but is no
   node fails the want, since every peer would send the same.
 - What a peer may read is the owner's `Desc.expose`, asked per peer; without one no namespace is
-  read. Names come
-  sorted, a page at a time after the last one seen. A ref is asked of every connected peer, or of
+  read. A ref is asked of every connected peer, or of
   one when only that peer may say it (the snapshot of an invitation, from the host it names):
   refs name content, and only content is verified by address.
-- Ref changes are pushed, never polled: a peer asks for refs and names once on connect and then
-  follows the hints. A hint goes only to the peers whose `expose` allows its namespace when it is
-  told; one not yet sent is replaced by a later change of the same ref, and hints join a peer's
-  control queue only while it is short, so they never take the room of asks and answers. A hint
-  is a claim of the peer, verified like any ref by the content its address names.
 - Hostile input: a malformed message, an ask beyond the limits, descendants past a budget or an
   answer nobody could have asked for in that form marks the peer bad, and it is neither asked nor
   served again; a well formed message about something not asked for is ignored. An ask that does
@@ -109,8 +94,8 @@ in `exchange/wire.odin`.
   is taken; a descendant that came first is hashed and waits for its parent. A received node is
   walked by its own job, as far as it names chunks, and the walk goes on with the store's nodes
   in a walk job.
-- Serving and receiving do not allocate in the exchange after `init`, except listing a namespace,
-  for which the store reads its root. Answers to ref and name questions are read on the pump.
+- Serving and receiving do not allocate in the exchange after `init`. Answers to ref questions are
+  read on the pump.
 
 ## Verification
 
@@ -129,9 +114,7 @@ in `exchange/wire.odin`.
   `a_liar_is_marked_and_the_object_still_arrives`,
   `a_receivers_bad_makes_the_server_repair_or_lack`,
   `a_peer_still_receiving_an_object_serves_its_chunks_to_a_third`,
-  `refs_are_asked_and_listed_and_a_namespace_not_exposed_gives_nothing`,
-  `the_blocking_form_returns_for_a_hit_a_miss_and_a_disconnect`,
-  `the_batch_blocking_forms_return_for_a_hit_a_partial_miss_and_a_disconnect`,
+  `refs_are_asked_and_a_namespace_not_exposed_gives_nothing`,
   `many_small_objects_wanted_together_take_round_trips_that_do_not_grow_with_their_count`,
   `a_one_byte_insert_sends_only_the_new_chunks`,
   `a_ten_gigabyte_object_moves_within_bounded_memory`,
@@ -142,6 +125,7 @@ in `exchange/wire.odin`.
   `a_peer_in_a_freed_slot_is_not_blamed_for_its_predecessor`,
   `late_ref_answers_return_their_credits`,
   `a_late_done_does_not_release_what_another_peer_was_asked`,
+  `a_late_mismatch_of_a_peer_gone_keeps_who_was_asked_since`,
   `peers_exchange_compressed_objects_both_ways`,
-  `anonymous_peer_cannot_fetch_unexposed_chunks`, `peer_aware_expose_gates_namespaces_by_peer`,
-  `ref_changed_hint_wakes_peer` and `destroy_wakes_a_waiting_fetch`.
+  `anonymous_peer_cannot_fetch_unexposed_chunks` and
+  `peer_aware_expose_gates_namespaces_by_peer`.

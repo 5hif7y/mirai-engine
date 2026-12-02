@@ -276,7 +276,7 @@ a_peer_still_receiving_an_object_serves_its_chunks_to_a_third :: proc(t:^testing
 test_expose_lib :: proc(user:rawptr,peer:Peer_Id,namespace:string) -> bool {return namespace=="lib"}
 
 @(test)
-refs_are_asked_and_listed_and_a_namespace_not_exposed_gives_nothing :: proc(t:^testing.T) {
+refs_are_asked_and_a_namespace_not_exposed_gives_nothing :: proc(t:^testing.T) {
     w:Test_World
     defer test_world_destroy(&w)
     if !test_world(t,&w,"exchange-refs",2,desc={expose=test_expose_lib}) {return}
@@ -285,141 +285,21 @@ refs_are_asked_and_listed_and_a_namespace_not_exposed_gives_nothing :: proc(t:^t
     if !testing.expect(t,test_connect(&w,client,w.nodes[0].endpoints[0])) {return}
     s:=&w.nodes[0].s
     blob:=test_put(t,s,1000,1)
-    names:=make([]string,NAMES_PER_REPLY+5,context.temp_allocator)
-    for &name,k in names {
-        buffer:=make([]u8,4,context.temp_allocator)
-        buffer[0],buffer[1],buffer[2],buffer[3]='p',u8('a'+k/26/26%26),u8('a'+k/26%26),u8('a'+k%26)
-        name=string(buffer)
-        store.ref_set(s,"lib",name,blob)
-    }
+    store.ref_set(s,"lib","pabc",blob)
     store.ref_set(s,"secret","key",blob)
     x:=&w.nodes[1].x
-    ask :: proc(w:^Test_World,x:^Exchange,q:Query) -> Query_Result {
-        for _ in 0..<2000 {
-            test_step(w)
-            if r,_:=query_result(x,q);r.state!=.Waiting {return r}
-        }
-        return {}
-    }
     q,_:=ref_ask(x,"lib","pabc")
-    r:=ask(&w,x,q)
+    r:=test_query(&w,x,q)
     testing.expect(t,r.state==.Found && r.address==blob,"an exposed ref gives its address")
     query_end(x,q)
     q,_=ref_ask(x,"secret","key")
-    r=ask(&w,x,q)
-    testing.expect_value(t,r.state,Query_State.Not_Found)
+    testing.expect_value(t,test_query(&w,x,q).state,Query_State.Not_Found)
     query_end(x,q)
     q,_=ref_ask(x,"lib","nothing")
-    testing.expect_value(t,ask(&w,x,q).state,Query_State.Not_Found)
-    query_end(x,q)
-    q,_=names_ask(x,client,client.connection_handles[0],"lib")
-    r=ask(&w,x,q)
-    testing.expect(t,r.state==.Found && len(r.names)==NAMES_PER_REPLY && r.more,"the first page of names")
-    last:=""
-    for n,k in r.names {
-        testing.expect(t,n.name==names[k] && n.address==blob,"names come sorted with their addresses")
-        last=n.name
-    }
-    after:=make([]u8,len(last),context.temp_allocator)
-    copy(after,last)
-    query_end(x,q)
-    q,_=names_ask(x,client,client.connection_handles[0],"lib",string(after))
-    r=ask(&w,x,q)
-    testing.expect(t,r.state==.Found && len(r.names)==5 && !r.more && r.names[0].name==names[NAMES_PER_REPLY],"the page after the last name")
-    query_end(x,q)
-    q,_=names_ask(x,client,client.connection_handles[0],"secret")
-    r=ask(&w,x,q)
-    testing.expect(t,r.state==.Found && len(r.names)==0,"a namespace not exposed lists nothing")
+    testing.expect_value(t,test_query(&w,x,q).state,Query_State.Not_Found)
     query_end(x,q)
 }
 
-@(private)
-Test_Job :: struct {
-    x:^Exchange,
-    address:store.Hash,
-    namespace,name:string,
-    addresses:[]store.Hash, // fetch_all, or what fetch_refs found for names
-    names:[]string,
-    error:Error,
-    found:store.Hash,
-    cancel:bool,
-    done:bool,
-}
-
-@(private)
-test_job :: proc(j:^Test_Job) {
-    if j.names!=nil {
-        j.error=fetch_refs(j.x,j.namespace,j.names,j.addresses,cancel=&j.cancel)
-    } else if j.addresses!=nil {
-        j.error=fetch_all(j.x,j.addresses,cancel=&j.cancel)
-    } else if j.namespace!="" {
-        j.found,j.error=fetch_ref(j.x,j.namespace,j.name,cancel=&j.cancel)
-    } else {
-        j.error=fetch(j.x,j.address,cancel=&j.cancel)
-    }
-    sync.atomic_store(&j.done,true)
-}
-
-// Runs a fetch on a thread while the owner pumps; false if it does not return within seconds.
-@(private)
-test_fetch :: proc(w:^Test_World,j:^Test_Job,seconds:f64,during:proc(w:^Test_World)=nil) -> bool {
-    th:=thread.create_and_start_with_poly_data(j,test_job)
-    defer {thread.join(th);thread.destroy(th)}
-    end:=w.now+seconds
-    for w.now<end {
-        test_step(w)
-        if during!=nil {during(w)}
-        if sync.atomic_load(&j.done) {return true}
-    }
-    // Let the job return: no peer has it once the connections close.
-    for &n in w.nodes[:w.count] {
-        for h in n.hosts[:n.host_count] {wire.host_disconnect(h)}
-    }
-    for !sync.atomic_load(&j.done) {test_step(w)}
-    return false
-}
-
-@(test)
-the_blocking_form_returns_for_a_hit_a_miss_and_a_disconnect :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_world(t,&w,"exchange-fetch",2,desc={expose=test_expose_lib}) {return}
-    test_host(&w,0,.Server)
-    client:=test_host(&w,1,.Client)
-    if !testing.expect(t,test_connect(&w,client,w.nodes[0].endpoints[0])) {return}
-    x:=&w.nodes[1].x
-    hit:=test_put(t,&w.nodes[0].s,200<<10,1)
-    j:=Test_Job{x=x,address=hit}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.None && test_whole(&w.nodes[1].s,hit),"a hit returns once the object is here")
-    _,still:=progress(x,hit)
-    testing.expect(t,!still,"a fetch leaves no want behind")
-    // A want kept complete whose object a sweep removed is fetched again: success is what the store says.
-    want(x,hit)
-    _,swept:=store.sweep(&w.nodes[1].s,nil,time.time_add(time.now(),2*store.GRACE))
-    testing.expect(t,swept==.None && !store.chunk_has(&w.nodes[1].s,hit),"a sweep removes the object")
-    j={x=x,address=hit}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.None && test_whole(&w.nodes[1].s,hit),"a swept object is fetched again")
-    forget(x,hit)
-    keyed:=test_put(t,&w.nodes[0].s,3000,2)
-    store.ref_set(&w.nodes[0].s,"lib","derived",keyed)
-    j={x=x,namespace="lib",name="derived"}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.None && j.found==keyed && test_whole(&w.nodes[1].s,keyed),"a ref hit returns its object")
-    j={x=x,address=store.address_of_bytes(test_bytes(10,99))}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.Missing,"a miss returns Missing")
-    j={x=x,namespace="lib",name="absent"}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.Missing,"a ref miss returns Missing")
-    wire.sim_endpoint_conditions(&w.sim,w.nodes[0].endpoints[0],{latency=0.01,bandwidth=2e6})
-    big:=test_put(t,&w.nodes[0].s,8<<20,3)
-    j={x=x,address=big}
-    testing.expect(t,test_fetch(&w,&j,20,proc(w:^Test_World) {
-        client:=w.nodes[1].hosts[0]
-        if client.connection_handles[0]==0 {return}
-        if p,ok:=peer_progress(&w.nodes[1].x,client,client.connection_handles[0]);ok && p.received>1<<20 {wire.host_disconnect(w.nodes[0].hosts[0])}
-    }) && j.error==.Missing,"a disconnect returns Missing")
-    testing.expect(t,!test_whole(&w.nodes[1].s,big),"the disconnect came before the object")
-}
-
-// A 60 Hz unreliable message from the source keeps its delay small while objects stream.
 @(test)
 a_game_channel_keeps_its_delay_small_during_a_transfer :: proc(t:^testing.T) {
     w:Test_World
@@ -606,69 +486,6 @@ a_question_a_silent_peer_never_answers_ends :: proc(t:^testing.T) {
     }
 }
 
-// Destroying the exchange wakes a fetch waiting on a job with Closed, and
-// frees only once it left.
-@(test)
-destroy_wakes_a_waiting_fetch :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_world(t,&w,"exchange-destroy",2) {return}
-    test_host(&w,0,.Server)
-    silent:=test_scripted(t,&w,1,.Hold)
-    if !testing.expect(t,test_connect(&w,silent,w.nodes[0].endpoints[0])) {return}
-    n:=&w.nodes[0]
-    j:=Test_Job{x=&n.x,address=store.address_of_bytes(test_bytes(10,5))}
-    th:=thread.create_and_start_with_poly_data(&j,test_job)
-    test_step(&w,200)
-    // The thread may start late on a loaded machine: destroy comes once it waits.
-    for _ in 0..<10000 {
-        sync.mutex_lock(&n.x.lock)
-        waiting:=n.x.waiting
-        sync.mutex_unlock(&n.x.lock)
-        if waiting>0 {break}
-        time.sleep(time.Millisecond)
-    }
-    testing.expect(t,!sync.atomic_load(&j.done),"the fetch waits on the silent peer")
-    destroy(&n.x)
-    n.open=false
-    thread.join(th)
-    thread.destroy(th)
-    testing.expect_value(t,j.error,Error.Closed)
-}
-
-// A cancel wakes a fetch that waits on a peer that never answers, of an
-// object or of a ref: it returns Cancelled and leaves no want or question.
-@(test)
-a_cancel_wakes_a_waiting_fetch :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_world(t,&w,"exchange-cancel",2) {return}
-    test_host(&w,0,.Server)
-    silent:=test_scripted(t,&w,1,.Hold)
-    if !testing.expect(t,test_connect(&w,silent,w.nodes[0].endpoints[0])) {return}
-    n:=&w.nodes[0]
-    for by_ref in ([2]bool{false,true}) {
-        j:=Test_Job{x=&n.x,address=store.address_of_bytes(test_bytes(10,5))}
-        if by_ref {j.namespace,j.name="lib","held"}
-        th:=thread.create_and_start_with_poly_data(&j,test_job)
-        for _ in 0..<10000 {
-            test_step(&w)
-            sync.mutex_lock(&n.x.lock)
-            waiting:=n.x.waiting
-            sync.mutex_unlock(&n.x.lock)
-            if waiting>0 {break}
-        }
-        test_step(&w,200)
-        testing.expect(t,!sync.atomic_load(&j.done),"the fetch waits on the silent peer")
-        fetch_cancel(&n.x,&j.cancel)
-        thread.join(th)
-        thread.destroy(th)
-        testing.expect_value(t,j.error,Error.Cancelled)
-        _,still:=progress(&n.x,j.address)
-        testing.expect(t,!still,"no want is left behind")
-    }
-}
-
 // A connection that carried a transfer, past the start of its congestion
 // window, at a round trip of rtt.
 @(private)
@@ -720,84 +537,6 @@ a_one_byte_insert_sends_only_the_new_chunks :: proc(t:^testing.T) {
     testing.expectf(t,got.received<=512<<10,"%d bytes received",got.received)
     back,_:=test_read(&w.nodes[1].s,after)
     testing.expect(t,string(back)==string(data),"it reads back its bytes")
-}
-
-// fetch_all and fetch_refs return once all is here, at a miss among hits, and
-// at a disconnect.
-@(test)
-the_batch_blocking_forms_return_for_a_hit_a_partial_miss_and_a_disconnect :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_world(t,&w,"exchange-fetch-all",2,desc={expose=test_expose_lib}) {return}
-    test_host(&w,0,.Server)
-    client:=test_host(&w,1,.Client)
-    if !testing.expect(t,test_connect(&w,client,w.nodes[0].endpoints[0])) {return}
-    x,here:=&w.nodes[1].x,&w.nodes[1].s
-    objects:=make([]store.Hash,40,context.temp_allocator)
-    for &o,k in objects {o=test_put(t,&w.nodes[0].s,(k%7)*30000+1,u64(k)+1)}
-    j:=Test_Job{x=x,addresses=objects}
-    testing.expectf(t,test_fetch(&w,&j,10) && j.error==.None,"a set of hits returns: %v",j.error)
-    for b in objects {
-        testing.expect(t,test_whole(here,b),"every object is here")
-        _,still:=progress(x,b)
-        testing.expect(t,!still,"a fetch_all leaves no want behind")
-    }
-    // More names than query slots, so the form waits for slots to free.
-    names:=[]string{"a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t"}
-    for name,k in names {store.ref_set(&w.nodes[0].s,"lib",name,test_put(t,&w.nodes[0].s,5000*(k+1),u64(100+k)))}
-    j={x=x,namespace="lib",names=names,addresses=make([]store.Hash,len(names),context.temp_allocator)}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.None,"a set of ref hits returns")
-    for a in j.addresses {testing.expect(t,a!={} && test_whole(here,a),"each ref's object is here")}
-    absent:=store.address_of_bytes(test_bytes(10,99))
-    fresh:=[]store.Hash{test_put(t,&w.nodes[0].s,3000,200),absent,test_put(t,&w.nodes[0].s,4000,201)}
-    j={x=x,addresses=fresh}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.Missing,"a miss among hits returns Missing")
-    j={x=x,namespace="lib",names={"a","absent"},addresses=make([]store.Hash,2,context.temp_allocator)}
-    testing.expect(t,test_fetch(&w,&j,10) && j.error==.Missing && j.addresses[1]=={},"a ref miss returns Missing")
-    wire.sim_endpoint_conditions(&w.sim,w.nodes[0].endpoints[0],{latency=0.01,bandwidth=2e6})
-    big:=[]store.Hash{test_put(t,&w.nodes[0].s,4<<20,300),test_put(t,&w.nodes[0].s,4<<20,301)}
-    j={x=x,addresses=big}
-    testing.expect(t,test_fetch(&w,&j,20,proc(w:^Test_World) {
-        client:=w.nodes[1].hosts[0]
-        if client.connection_handles[0]==0 {return}
-        if p,ok:=peer_progress(&w.nodes[1].x,client,client.connection_handles[0]);ok && p.received>1<<20 {wire.host_disconnect(w.nodes[0].hosts[0])}
-    }) && j.error==.Missing,"a disconnect returns Missing")
-    testing.expect(t,!test_whole(here,big[0]) || !test_whole(here,big[1]),"the disconnect came before the objects")
-}
-
-// A batch of refs that came back missing leaves its query slots to free as
-// their answers arrive: the next batch, asked at once, waits for them and
-// finds what it names instead of failing as full.
-@(test)
-a_batch_of_refs_waits_for_the_slots_of_the_last :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_world(t,&w,"exchange-refs-full",2,desc={expose=test_expose_lib}) {return}
-    test_host(&w,0,.Server)
-    client:=test_host(&w,1,.Client)
-    if !testing.expect(t,test_connect(&w,client,w.nodes[0].endpoints[0])) {return}
-    present:=test_put(t,&w.nodes[0].s,3000,7)
-    store.ref_set(&w.nodes[0].s,"lib","present",present)
-    x:=&w.nodes[1].x
-    // Every slot holds a question asked and ended whose answer is on its way.
-    wire.sim_endpoint_conditions(&w.sim,w.nodes[0].endpoints[0],{latency=0.1})
-    asked:=make([]Query,len(x.queries),context.temp_allocator)
-    for &q,k in asked {q,_=ref_ask(x,"lib",fmt.tprintf("absent-%d",k))}
-    test_step(&w,2)
-    for q in asked {query_end(x,q)}
-    j:=Test_Job{x=x,namespace="lib",names={"present"},addresses=make([]store.Hash,1,context.temp_allocator)}
-    th:=thread.create_and_start_with_poly_data(&j,test_job)
-    defer {thread.join(th);thread.destroy(th)}
-    // Nothing steps until the job returned or waits: no slot frees before it asks.
-    for !sync.atomic_load(&j.done) {
-        sync.mutex_lock(&x.lock)
-        waiting:=x.waiting>0
-        sync.mutex_unlock(&x.lock)
-        if waiting {break}
-        thread.yield()
-    }
-    for step:=0;!sync.atomic_load(&j.done) && step<10_000;step+=1 {test_step(&w)}
-    testing.expectf(t,sync.atomic_load(&j.done) && j.error==.None && j.addresses[0]==present,"the batch finds its ref: %v",j.error)
 }
 
 // An object of ten gigabytes moves with the memory of each side bounded by
@@ -961,19 +700,6 @@ test_expose_by_tag :: proc(user:rawptr,peer:Peer_Id,namespace:string) -> bool {
     return namespace=="lib" || namespace=="team" && peer.tag==1
 }
 
-// Keeps what a peer told in the node whose host heard it; user is the Test_World.
-@(private)
-test_hint :: proc(user:rawptr,peer:Peer_Id,namespace,name:string,address:store.Hash) {
-    w:=(^Test_World)(user)
-    for &n in w.nodes[:w.count] {
-        for h in n.hosts[:n.host_count] {
-            if h!=peer.host || n.heard_count==len(n.heard) {continue}
-            n.heard[n.heard_count]={peer.tag,strings.clone(namespace,context.temp_allocator),strings.clone(name,context.temp_allocator),address}
-            n.heard_count+=1
-        }
-    }
-}
-
 @(test)
 peer_aware_expose_gates_namespaces_by_peer :: proc(t:^testing.T) {
     w:Test_World
@@ -985,14 +711,9 @@ peer_aware_expose_gates_namespaces_by_peer :: proc(t:^testing.T) {
     store.ref_set(s,"team","a",blob)
     for k in 1..=2 {
         x:=&w.nodes[k].x
-        h:=w.nodes[k].hosts[0]
         q,_:=ref_ask(x,"team","a")
         r:=test_query(&w,x,q)
         testing.expectf(t,(r.state==.Found)==(k==1),"client %d reads team: %v",k,r.state)
-        query_end(x,q)
-        q,_=names_ask(x,h,h.connection_handles[0],"team")
-        r=test_query(&w,x,q)
-        testing.expectf(t,r.state==.Found && len(r.names)==(k==1?1:0),"client %d lists %d names of team",k,len(r.names))
         query_end(x,q)
         q,_=ref_ask(x,"lib","a")
         testing.expectf(t,test_query(&w,x,q).state==.Found,"client %d reads lib",k)
@@ -1000,43 +721,9 @@ peer_aware_expose_gates_namespaces_by_peer :: proc(t:^testing.T) {
     }
 }
 
-// A change reaches the peers that may read its namespace, and no other, as
-// soon as it is told; changes of one ref not yet sent go as the last. The
-// peer fetches what the hint names without asking for the ref.
-@(test)
-ref_changed_hint_wakes_peer :: proc(t:^testing.T) {
-    w:Test_World
-    defer test_world_destroy(&w)
-    if !test_star(t,&w,"exchange-hint",{expose=test_expose_by_tag,hint=test_hint,user=&w}) {return}
-    x:=&w.nodes[0].x
-    s:=&w.nodes[0].s
-    old:=test_put(t,s,1000,1)
-    blob:=test_put(t,s,3*store.CHUNK_MAX+5,2)
-    testing.expect_value(t,ref_changed(x,"lib","a",old),Error.None)
-    testing.expect_value(t,ref_changed(x,"lib","a",blob),Error.None)
-    testing.expect_value(t,ref_changed(x,"team","b",blob),Error.None)
-    testing.expect_value(t,ref_changed(x,"Team","b",blob),Error.Invalid)
-    testing.expect_value(t,ref_changed(x,"lib","",blob),Error.Invalid)
-    a,b:=&w.nodes[1],&w.nodes[2]
-    steps:=0
-    for ;steps<1000 && (a.heard_count<2 || b.heard_count<1);steps+=1 {test_step(&w)}
-    testing.expectf(t,steps<200,"the hints arrive in %d ms",steps)
-    test_step(&w,200)
-    testing.expect(t,a.heard_count==2 && a.heard[0]==Test_Heard{1,"lib","a",blob} && a.heard[1]==Test_Heard{1,"team","b",blob},"a peer that may read both namespaces hears the last change of each")
-    testing.expect(t,b.heard_count==1 && b.heard[0]==Test_Heard{1,"lib","a",blob},"a peer that may not read a namespace hears nothing of it")
-    testing.expect_value(t,w.nodes[0].heard_count,0)
-    want(&a.x,a.heard[0].address)
-    testing.expect(t,test_until_complete(&w,1,{blob},5),"the peer fetches what the hint names")
-}
-
 // Allowed addresses of test_serve, fixed while the exchange runs.
 @(private)
-Test_Allowed :: struct {addresses,asked:[dynamic]store.Hash}
-
-@(private)
-test_asked :: proc(user:rawptr,peer:Peer_Id,address:store.Hash) {
-    append(&(^Test_Allowed)(user).asked,address)
-}
+Test_Allowed :: struct {addresses:[dynamic]store.Hash}
 
 @(private)
 test_serve :: proc(user:rawptr,peer:Peer_Id,address:store.Hash) -> bool {
@@ -1068,8 +755,7 @@ anonymous_peer_cannot_fetch_unexposed_chunks :: proc(t:^testing.T) {
     defer test_world_destroy(&w)
     allowed:Test_Allowed
     allowed.addresses=make([dynamic]store.Hash,context.temp_allocator)
-    allowed.asked=make([dynamic]store.Hash,context.temp_allocator)
-    if !test_star(t,&w,"exchange-serve",{serve=test_serve,asked=test_asked,user=&allowed},restricted=1<<1) {return}
+    if !test_star(t,&w,"exchange-serve",{serve=test_serve,user=&allowed},restricted=1<<1) {return}
     s:=&w.nodes[0].s
     public:=test_put(t,s,200<<10,1)
     private:=test_put(t,s,200<<10,2)
@@ -1099,7 +785,36 @@ anonymous_peer_cannot_fetch_unexposed_chunks :: proc(t:^testing.T) {
     want(&w.nodes[2].x,private)
     want(&w.nodes[2].x,half)
     testing.expect(t,test_until_complete(&w,2,{private,half},5),"a peer that is not restricted gets every chunk")
-    told:=false
-    for a in allowed.asked {told||=a==private}
-    testing.expect(t,told,"the end that serves is told what its peers ask")
+}
+
+// A chunk that failed its address, from a peer that left since, changes nothing of its need: the
+// peer gave back what it was asked when it left, and whoever was asked the need since keeps it.
+@(test)
+a_late_mismatch_of_a_peer_gone_keeps_who_was_asked_since :: proc(t:^testing.T) {
+    w:Test_World
+    defer test_world_destroy(&w)
+    if !test_pair(t,&w,"exchange-late-mismatch") {return}
+    root:=test_put(t,&w.nodes[0].s,3*store.CHUNK_MAX,1)
+    wire.sim_endpoint_conditions(&w.sim,w.nodes[0].endpoints[0],{latency=0.5})
+    x:=&w.nodes[1].x
+    testing.expect_value(t,want(x,root),Error.None)
+    k:=-1
+    for _ in 0..<200 {
+        test_step(&w)
+        for n,i in x.needs {
+            if n.used && n.peer>=0 {k=i}
+        }
+        if k>=0 {break}
+    }
+    if !testing.expect(t,k>=0,"a need is asked of the peer") {return}
+    n:=&x.needs[k]
+    asked:=n.peer
+    free,want_free:=x.free,x.wants[n.want].free
+    // As the slot's peer before its epoch moved on: it left, and the slot is another's.
+    r:=Receive_Slot{want=n.want,generation=x.wants[n.want].generation,peer=int(asked),epoch=x.peers[asked].epoch-1,need=i32(k),serial=n.serial,result=.Mismatch,address=n.address}
+    testing.expect(t,!receive_apply(x,&r),"the slot is done")
+    testing.expect_value(t,n.peer,asked)
+    testing.expect_value(t,x.free,free)
+    testing.expect_value(t,x.wants[n.want].free,want_free)
+    testing.expect(t,test_until_complete(&w,1,{root},20),"the want completes")
 }

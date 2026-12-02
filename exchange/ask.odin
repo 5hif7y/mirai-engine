@@ -20,15 +20,9 @@ want_find :: proc(x:^Exchange,address:store.Hash) -> int {
 }
 
 @(private)
-want_add :: proc(x:^Exchange,address:store.Hash,priority:int,measure:=false) -> (int,Error) {
+want_add :: proc(x:^Exchange,address:store.Hash,priority:int) -> (int,Error) {
     if i:=want_find(x,address);i>=0 {
         w:=&x.wants[i]
-        // A want of the whole object takes over one that only measured it.
-        if w.measure && !measure {
-            w.measure=false
-            want_begin(x,i)
-            x.dirty=true
-        }
         if priority>w.priority {
             w.priority=priority
             order_place(x,i)
@@ -43,7 +37,7 @@ want_add :: proc(x:^Exchange,address:store.Hash,priority:int,measure:=false) -> 
     for &w,i in x.wants {
         if w.used {continue}
         generation:=w.generation+1
-        w={used=true,measure=measure,generation=generation,address=address,priority=priority,order=x.sequence,first=-1,last=-1,total=-1}
+        w={used=true,generation=generation,address=address,priority=priority,order=x.sequence,first=-1,last=-1,total=-1}
         x.sequence+=1
         x.want_slots[want_slot(x,address)]=i32(i)
         x.order[x.want_count]=i
@@ -81,8 +75,7 @@ want_begin :: proc(x:^Exchange,i:int) {
     }
     order_place(x,i)
     if store.chunk_here(x.desc.store,w.address) {
-        // Its owner reads the size of a root here from the store.
-        if !w.measure {want_walk_root(x,i)}
+        want_walk_root(x,i)
         return
     }
     if !need_add(x,i,.Root,w.address,0,0) {
@@ -411,7 +404,6 @@ asking :: proc(x:^Exchange) {
             if open==0 {
                 if w.state==.Asking {
                     w.state=.Missing
-                    w.misses+=1
                     x.dirty=true
                 }
             } else if w.state==.Missing {
@@ -482,7 +474,7 @@ batch_send :: proc(x:^Exchange,i:int) {
             if need.peer>=0 || need.arriving || need.lack&bit!=0 {continue}
             cost,left:=0,0
             switch need.kind {
-            case .Root: left=0 if w.measure else ROOT_BUDGET
+            case .Root: left=ROOT_BUDGET
             case .Node: cost=NODE_ESTIMATE
             case .Data: cost=int(need.size)
             }
@@ -646,7 +638,7 @@ on_ref :: proc(x:^Exchange,i:int,data:[]u8) {
     if !read_end(&r) || found>1 {peer_bad(x,i);return}
     bit:=u64(1)<<uint(i)
     for &q in x.queries {
-        if !q.used || q.kind!=.Ref || q.asked&bit==0 || q.answered&bit!=0 {continue}
+        if !q.used || q.asked&bit==0 || q.answered&bit!=0 {continue}
         if string(q.namespace[:q.namespace_len])!=namespace || string(q.name[:q.name_len])!=name {continue}
         q.answered|=bit
         x.peers[i].queries-=1
@@ -654,49 +646,4 @@ on_ref :: proc(x:^Exchange,i:int,data:[]u8) {
         x.dirty=true
         return
     }
-}
-
-@(private)
-on_names :: proc(x:^Exchange,i:int,data:[]u8) {
-    r:=Reader{data=data[1:],ok=true}
-    namespace:=read_name(&r)
-    after:=read_name(&r,empty=true)
-    more:=read_u8(&r)
-    count:=int(read_u16(&r))
-    start:=r.at
-    for _ in 0..<count {
-        read_name(&r)
-        read_hash(&r)
-    }
-    if !read_end(&r) || more>1 || count>NAMES_PER_REPLY {peer_bad(x,i);return}
-    bit:=u64(1)<<uint(i)
-    for &q in x.queries {
-        if !q.used || q.kind!=.Names || q.peer!=i || q.asked&bit==0 || q.answered&bit!=0 {continue}
-        if string(q.namespace[:q.namespace_len])!=namespace || string(q.name[:q.name_len])!=after {continue}
-        q.answered|=bit
-        x.peers[i].queries-=NAMES_CREDITS
-        entries:=Reader{data=data[1:],at=start,ok=true}
-        used:=0
-        for k in 0..<count {
-            name:=read_name(&entries)
-            copy(q.name_bytes[used:],name)
-            q.names[k]={name=string(q.name_bytes[used:][:len(name)]),address=read_hash(&entries)}
-            used+=len(name)
-        }
-        q.name_count,q.more,q.state=count,more==1,.Found
-        x.dirty=true
-        return
-    }
-}
-
-
-// A peer told of a change of one of its refs: the owner hears it at once.
-@(private)
-on_ref_changed :: proc(x:^Exchange,i:int,data:[]u8) {
-    r:=Reader{data=data[1:],ok=true}
-    namespace:=read_name(&r)
-    name:=read_name(&r)
-    address:=read_hash(&r)
-    if !read_end(&r) {peer_bad(x,i);return}
-    if x.desc.hint!=nil {x.desc.hint(x.desc.user,peer_id(&x.peers[i]),namespace,name,address)}
 }

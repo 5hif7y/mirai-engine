@@ -30,7 +30,7 @@ Msg :: enum u8 {
     None,
     Hello,         // name, device, port u16, agent instance u64, then a Tell's body: who this end is and what it holds; each end's first
     Tell,          // count u16 × Tell_Entry: heads this end holds now
-    Want,          // org, count u16 × address: send these chunks
+    Want,          // org, kind u8, repo, count u16 × address: send these chunks, counted in the asker's Transfer_Kind (repo zero unless Project)
     Chunks,        // count u16 × (address, codec u8, raw u32, stored u32, bytes): the chunks asked, in order
     Lack,          // count u16 × address: chunks asked that this end does not have
     Ddc_Ask,       // org, key: the derived data set of key, answered by a Tell

@@ -67,15 +67,15 @@ job_ship :: proc(job:^Job) -> Failure {
     if os.write_entire_file(project.path(folder,project.SETTINGS_FILE,allocator=context.temp_allocator),job.settings)!=nil {return .Copy_Failed}
     if !job.server && os.write_entire_file(project.path(folder,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),features)!=nil {return .Copy_Failed}
     if job.cook.assets=="" {return .None}
-    shared:cache.Source
+    shared:=job.cache_source
     close:cache.Peers_Close
-    if job.peers!=nil && job.cook.store!=nil {shared,close=job.peers(job.cook.store,job.root)}
-    if close!=nil {job.cook.cache_source=shared}
+    if shared.fetch==nil && job.peers!=nil && job.cook.store!=nil {shared,close=job.peers(job.cook.store,job.root)}
+    job.cook.cache_source=shared
     job.result.cook=cook_assets(job.cook)
+    job.cook.cache_source={}
     if close!=nil {
         job.result.cook.peers=true
         job.result.cook.peers_taken,job.result.cook.peers_published=close(shared)
-        job.cook.cache_source={}
     }
     return job.result.cook.error==.None?.None:.Cook_Failed
 }

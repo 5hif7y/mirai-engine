@@ -63,9 +63,6 @@ writer_source :: proc(w:^Writer,path,folder:string) -> bool {
     w.targets.allocator=context.temp_allocator
     w.paths.allocator=context.temp_allocator
     w.origins.allocator=context.temp_allocator
-    w.from.allocator=context.temp_allocator
-    append(&w.from,w.origin)
-    w.options.cache_from=w.from[:]
     w.backups=document_backups_begin()
     documents:=w.options.documents
     if documents=="" {return writer_fail(w,.Write,"%s: an import writes its assets in a folder of the assets of a project: give it one (Import_Options.documents)",path)}
@@ -93,16 +90,6 @@ writer_source :: proc(w:^Writer,path,folder:string) -> bool {
 scratch_path :: proc(w:^Writer,id:base.Asset_Id,extension:string) -> string {
     text:[base.ASSET_ID_TEXT]u8
     return fmt.tprintf("%s/%s%s",w.scratch,base.asset_id_format(id,text[:]),extension)
-}
-
-// Notes a file the import reads besides its source: what the caches it fills
-// are told they were made from (Import_Options.cache_from).
-@(private)
-writer_input :: proc(w:^Writer,file:string) {
-    key:=path_key(file)
-    if slice.contains(w.from[:],key) {return}
-    append(&w.from,strings.clone(key,w.keep))
-    w.options.cache_from=w.from[:]
 }
 
 // Gives each part its asset and its files (part_target). What the import

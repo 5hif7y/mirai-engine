@@ -740,10 +740,8 @@ texture_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types,wor
     if error!=.None {return false,fmt.tprintf("open texture: %v",error)}
     if view.info.format!=.RGBA8 {return false,""}
     // The pass looked up the cache for every texture at once (textures_lookup): no texture asks the
-    // source, which is told what is kept, made from the file of the texture.
-    from:=new([1]string,context.temp_allocator)
-    from[0]=asset.registry_file_path(work.registry,source,context.temp_allocator)
-    kept:=cache.Cache{store=work.desc.store,source={kept=work.desc.cache_source.kept,user=work.desc.cache_source.user},from=from[:]}
+    // source, which is told what is kept.
+    kept:=cache.Cache{store=work.desc.store,source={kept=work.desc.cache_source.kept,user=work.desc.cache_source.user}}
     // Blocks that nothing compresses keep the least error.
     rdo:=work.desc.codecs!=.None
     key:=textures.cache_key_blocks(file.blob.header.content_hash,rdo)

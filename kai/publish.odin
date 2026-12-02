@@ -84,7 +84,7 @@ agent_publish_wait :: proc(a:^Agent,s:^store.Store,org:Org_Id,repo:Repo_Id,addre
     for p in held {
         if p==nil {return 0,agent_fail(why,.Unreachable,fmt.tprintf("%s is not reachable, so main did not move: check that mirai kai serve runs there and that this machine reaches it, then publish again",at))}
     }
-    mine:=repo_refs_get(s,address,context.temp_allocator) or_return
+    mine:=repo_refs_get(s,address,false,context.temp_allocator) or_return
     k:=Tell_Key{kind=.Repo,org=org}
     id:=repo
     copy(k.id[:16],id[:])

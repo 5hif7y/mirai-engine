@@ -15,7 +15,7 @@ import "core:time"
 // an agent started with Agent_Options.control writes AGENT_FILE in the root of
 // its store, naming its process, its TCP port and a port on loopback where it
 // answers one line of text, and removes the file as it stops. The line is the
-// file's token, a verb and its argument; nothing of the wire (kai/5) changes,
+// file's token, a verb and its argument; nothing of the wire (kai/6) changes,
 // and a process that cannot read the store cannot name the token. A file whose
 // agent ended (a crash) is stale: its port refuses or answers no token, and
 // agent_local says so.

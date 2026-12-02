@@ -113,18 +113,17 @@ Shared_Bookmark :: struct {
 
 // The shared bookmarks of a repository of org, then the newest commit each
 // other machine of the org shared of it, in allocator.
-repo_bookmarks :: proc(t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator) -> vcs.Error {
+// With known, a target is here as closure_here has it.
+repo_bookmarks :: proc(t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
     s:=vcs.team_store(t,org) or_return
-    add :: proc(s:^store.Store,out:^[dynamic]Shared_Bookmark,name:string,target:vcs.Revision,by:vcs.Key,allocator:runtime.Allocator) -> vcs.Error {
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        vcs.closure_walk(s,{target},nil,&missing)
+    add :: proc(s:^store.Store,org:vcs.Org_Id,out:^[dynamic]Shared_Bookmark,name:string,target:vcs.Revision,by:vcs.Key,allocator:runtime.Allocator,known:^Closures) -> vcs.Error {
         text:=clone(name,allocator) or_return
-        if _,ae:=append(out,Shared_Bookmark{text,target,len(missing)==0,by});ae!=nil {return .Out_Of_Memory}
+        if _,ae:=append(out,Shared_Bookmark{text,target,closure_here(s,org,target,known),by});ae!=nil {return .Out_Of_Memory}
         return .None
     }
     refs,_,e:=vcs.repo_refs_head(s,org,repo,context.temp_allocator)
     if e!=.None && e!=.Missing {return e}
-    for b in refs.bookmarks {add(s,out,b.name,b.target,{},allocator) or_return}
+    for b in refs.bookmarks {add(s,org,out,b.name,b.target,{},allocator,known) or_return}
     commits:=make([dynamic]vcs.Commit_Head,context.temp_allocator)
     vcs.commits_list(s,org,repo,&commits) or_return
     o,_,oe:=vcs.org_effective_head(s,org,context.temp_allocator)
@@ -136,15 +135,15 @@ repo_bookmarks :: proc(t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic
         if oe==.None {
             if i:=vcs.org_member(&o,c.key);i>=0 {name=fmt.tprintf("%s@%s",o.members[i].name,o.members[i].device)}
         }
-        add(s,out,name,c.target,c.key,allocator) or_return
+        add(s,org,out,name,c.target,c.key,allocator,known) or_return
     }
     return .None
 }
 
 // The shared bookmarks of the workspace's repository.
-bookmarks_shared :: proc(p:^Project,t:^vcs.Team,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator) -> vcs.Error {
+bookmarks_shared :: proc(p:^Project,t:^vcs.Team,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
     l:=project_of(p,t) or_return
-    return repo_bookmarks(t,l.org,l.repo,out,allocator)
+    return repo_bookmarks(t,l.org,l.repo,out,allocator,known)
 }
 
 // The bookmark a repository is pulled from: main, else the first shared one;
@@ -509,10 +508,13 @@ Org_View :: struct {
 }
 
 // What a view knows of the closures of mains: one a walk found whole stays so
-// (a sweep keeps what a bookmark reaches). A main it does not know is Coming
-// in the view and asked, for a walk off the thread that shows it (whole_walk).
+// (a sweep keeps what a bookmark reaches), and one it found lacking stays so
+// until the agent's generation moves on. A main it does not know is Coming in
+// the view and asked, for a walk off the thread that shows it (whole_walk).
 Closures :: struct {
     whole:map[vcs.Revision]struct{},
+    lacking:map[vcs.Revision]u64, // the generation a walk found each lacking at
+    generation:u64,               // the agent's, as the view reads it
     asked:[dynamic]Closure_Ask,
 }
 
@@ -520,8 +522,39 @@ Closure_Ask :: struct {org:vcs.Org_Id,target:vcs.Revision}
 
 closures_destroy :: proc(c:^Closures) {
     delete(c.whole)
+    delete(c.lacking)
     delete(c.asked)
     c^={}
+}
+
+// Takes what a walk of ask, asked at generation, found.
+closures_walked :: proc(c:^Closures,ask:Closure_Ask,whole:bool,generation:u64) {
+    if whole {
+        c.whole[ask.target]={}
+        delete_key(&c.lacking,ask.target)
+    } else {
+        c.lacking[ask.target]=generation
+    }
+    for a,i in c.asked {
+        if a==ask {
+            ordered_remove(&c.asked,i)
+            break
+        }
+    }
+}
+
+// Whether every object target reaches is in s, as known has it: a main it
+// does not know, or found lacking at an older generation, is asked for a walk
+// and not here until then. Without known, the walk is here.
+closure_here :: proc(s:^store.Store,org:vcs.Org_Id,target:vcs.Revision,known:^Closures) -> bool {
+    if known==nil {return whole_walk(s,target)}
+    if target in known.whole {return true}
+    if at,lacked:=known.lacking[target];lacked && at==known.generation {return false}
+    for a in known.asked {
+        if a=={org,target} {return false}
+    }
+    append(&known.asked,Closure_Ask{org,target})
+    return false
 }
 
 // Whether every object target reaches is in the store s: a walk of them all.
@@ -563,16 +596,7 @@ org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_a
                 if ce!=.None {continue}
                 x.main=change_text(c.id,allocator)
                 if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
-                switch {
-                case known==nil:
-                    if whole_walk(s,b.target) {x.main_state=.Here}
-                case b.target in known.whole:
-                    x.main_state=.Here
-                case:
-                    asked:=false
-                    for a in known.asked {asked||=a=={id,b.target}}
-                    if !asked {append(&known.asked,Closure_Ask{id,b.target})}
-                }
+                if closure_here(s,id,b.target,known) {x.main_state=.Here}
             }
         }
         for l in links {x.linked||=l.org==id && l.repo==r.id}

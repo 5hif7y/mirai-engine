@@ -17,8 +17,7 @@ conversions, writer, settings, images/sounds/fonts/strings/prompts), format pack
   writes assets (`Import_Report`); `prefab.model_import` adds `cook/prefab.model_prefab`.
 - `Outputs` (`outputs_begin`, `output_root`/`part`/`parts`/`model`/`input`/`info`/`written`/
   `warn`/`program`, `outputs_end`) handles multi-asset whole-source imports, deduplicating shared
-  parts by `(kind, name)` and noting each `output_input` file the caches are told the outputs
-  are made from.
+  parts by `(kind, name)`.
 - `Error` is `{code, message}` (`temp_allocator`). `Import_Options` carries settings, `store`
   (its caches; nil: none), `cache_source`, `documents`, `root`, `registry`, `world`, `rebuild`,
   `worker`, `gpu` and `progress`. `Import_Report` lists each `Written` asset (`id`, `kind`,

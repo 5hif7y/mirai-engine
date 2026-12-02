@@ -3,6 +3,8 @@ package hair_strands
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
+import "mirai:asset"
 import "core:path/filepath"
 import "core:testing"
 import "mirai:core"
@@ -67,7 +69,7 @@ is_finite_vec3 :: proc(v: [3]f32) -> bool {
 // strands drape under gravity and sway under wind, and produce valid finite ribbon
 // vertices with 0 validation errors or leaks.
 @(test)
-gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
+gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	root, _ := filepath.clean(ROOT, context.temp_allocator)
 	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/hair_strands", root))
@@ -109,19 +111,26 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 	core.add(&w.meshes, e, erender.Mesh_Renderer{mesh = scalp_id, shadows = true})
 	core.add(&w.worlds, e, core.World_Transform{transform = mm.TRANSFORM_IDENTITY, previous = mm.TRANSFORM_IDENTITY})
 	cfg := HAIR_STRANDS_DEFAULT
-	cfg.strand_count = 4
+	cfg.render_per_guide = 8
 	cfg.points_per_strand = 6
 	cfg.strand_length = 0.50
 	cfg.root_width = 0.008
 	cfg.tip_width = 0.002
+	cfg.min_pixel_width = 0.75
 	cfg.rest_stiffness = 0.05 // supple so gravity + wind clearly drape/sway tips
 	cfg.wind_drag = 3.0
 	core.add(&w.strands, e, cfg)
 
-	// Explicit guide strand anchored right at the scalp center (0, 1.0, 0), initially sticking straight up +Y.
-	guides: [6][3]f32
-	for k in 0 ..< 6 {guides[k] = {0, 1.0 + f32(k) * 0.10, 0}}
-	testing.expect(t, hair_strands_set_guides(&state, e, guides[:], 6))
+	GUIDES :: 2
+	POINTS :: 6
+	STRANDS :: GUIDES * 8
+	base_root := [3]f32{-0.12, 1.0, -0.10}
+	guides: [GUIDES][POINTS][3]f32
+	for k in 0 ..< POINTS {
+		guides[0][k] = base_root + {0, f32(k) * 0.10, 0}
+		guides[1][k] = base_root + {0.38, f32(k) * 0.13, f32(k) * -0.035}
+	}
+	testing.expect(t, hair_strands_set_guides(&state, e, mem.slice_data_cast([][3]f32, guides[:]), POINTS))
 
 	// Wind blowing along +X (rotate entity forward -Z by -90 deg around Y -> +X).
 	wind_e := core.create(&w.entities)
@@ -140,6 +149,10 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 	defer erender.posed_release_skin(&poses, renderer, e, scalp_pose)
 
 	camera := gpu.Camera{position = {0, 2, 4}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	view := core.View{
+		position = camera.position, rotation = mm.quat_look(camera.forward, camera.up),
+		fov = math.PI / 3, size = {64, 48},
+	}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
 	problems := new(core.Problems, context.temp_allocator)
@@ -161,9 +174,10 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems, view,
 		)
 		if step == 0 {
+			host.assets_commit(&assets)
 			rpose := hair_strands_ribbon_pose(&state, e)
 			rmesh := hair_strands_ribbon_mesh(&state, e)
 			if !testing.expect(t, rpose != 0 && rmesh != 0 && len(app.extras.instances) == 1) {return}
@@ -182,39 +196,87 @@ gpu_hair_roots_track_skinned_scalp_and_drape_with_wind :: proc(t: ^testing.T) {
 	actual := make([]gpu.Gpu_Posed_Vertex, slot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(slot.posed_word) * 4, actual)) {return}
 
-	vmap := state.slots[0].ribbon_vmap
-	expected_root := [3]f32{0, 1.0, 0} + final_shift
-	root_center := [3]f32{}
-	root_hits := 0
-	tip_center := [3]f32{}
-	tip_hits := 0
-
+	s := &state.slots[0]
+	if !testing.expect(t, len(s.groom.roots) == GUIDES && len(s.render_strands) == STRANDS) {return}
+	vertices: [STRANDS][POINTS][2]gpu.Gpu_Posed_Vertex
+	seen: [STRANDS][POINTS][2]bool
 	for v, i in actual {
 		testing.expect(t, is_finite_vec3(v.position), "ribbon vertex position is finite")
 		n := mm.normal_unpack(v.normal)
-		tg, sg := mm.tangent_unpack(v.tangent)
-		testing.expect(t, is_finite_vec3(n) && abs(linalg.length(n) - 1.0) < 1e-2, "valid unit normal")
-		testing.expect(t, is_finite_vec3(tg) && abs(linalg.length(tg) - 1.0) < 1e-2 && (sg == 1 || sg == -1), "valid unit tangent")
-
-		pt_idx := (vmap[i] >> 1) & 0x7FFF
-		if pt_idx == 0 {
-			root_center += v.position
-			root_hits += 1
-		} else if pt_idx == 5 {
-			tip_center += v.position
-			tip_hits += 1
+		tg, _ := mm.tangent_unpack(v.tangent)
+		testing.expect(t, is_finite_vec3(n) && abs(linalg.length(n) - 1.0) < 1e-2)
+		testing.expect(t, is_finite_vec3(tg) && abs(linalg.length(tg) - 1.0) < 1e-2)
+		code := s.ribbon_vmap[i]
+		strand, k, side := code >> 16, (code >> 1) & 0x7FFF, code & 1
+		vertices[strand][k][side] = v
+		seen[strand][k][side] = true
+	}
+	centers: [STRANDS][POINTS][3]f32
+	for ribbon, strand in vertices {
+		for pair, k in ribbon {
+			testing.expect(t, seen[strand][k][0] && seen[strand][k][1])
+			p := (pair[0].position + pair[1].position) * 0.5
+			centers[strand][k] = p
+			width := pair[1].position - pair[0].position
+			to_eye := camera.position - p
+			depth := -linalg.dot(to_eye, camera.forward)
+			pixel_scale := 2 * math.tan(view.fov / 2) / view.size.y
+			expected := 2 * cfg.min_pixel_width * depth * pixel_scale
+			testing.expectf(t, abs(linalg.length(width) - expected) < 1e-4,
+				"ribbon width %f, expected %f", linalg.length(width), expected)
+			testing.expect(t, abs(linalg.dot(to_eye, width)) < 1e-4)
 		}
 	}
-	testing.expect(t, root_hits == 2 && tip_hits == 2)
-	root_center /= f32(root_hits)
-	tip_center /= f32(tip_hits)
 
-	// Root center must track the live skinned scalp center (0, 1.0, 0) + final_shift accurately!
-	root_err := linalg.length(root_center - expected_root)
-	testing.expectf(t, root_err < 1e-3, "hair root failed to track skinned scalp: got %v expected %v (err=%.5f)", root_center, expected_root, root_err)
-	// Tip must sway positively along +X (wind) and drop below its upright +0.50m height (gravity)!
-	testing.expectf(t, tip_center.x > root_center.x + 0.15, "hair tip should blow along +X wind: tip=%v root=%v", tip_center, root_center)
-	testing.expectf(t, tip_center.y < root_center.y + 0.45, "hair tip should drape under gravity: tip=%v root=%v", tip_center, root_center)
+	root_center, tip_center := centers[0][0], centers[0][POINTS - 1]
+	testing.expect(t, linalg.length(root_center - base_root - final_shift) < 1e-3)
+	testing.expectf(t, tip_center.x > root_center.x + 0.15, "wind drape: %v", tip_center - root_center)
+	testing.expectf(t, tip_center.y < root_center.y + 0.45, "gravity drape: %v", tip_center - root_center)
+
+	positions := make([dynamic][3]f32, context.temp_allocator)
+	indices := make([dynamic]u32, context.temp_allocator)
+	primitives := make([dynamic]u32, context.temp_allocator)
+	if !testing.expect(t, erender.mesh_level0_primitives(renderer, scalp_mesh, &positions, nil, &indices, &primitives)) {return}
+	triangles: [GUIDES][3][3]f32
+	for guide, strand in s.groom.roots {
+		for primitive, t_idx in primitives {
+			if primitive == guide.primitive {
+				for j in 0 ..< 3 {triangles[strand][j] = positions[indices[t_idx * 3 + j]]}
+				break
+			}
+		}
+	}
+	testing.expect(t, s.groom.roots[0].primitive != s.groom.roots[1].primitive)
+	for binding, strand in s.render_strands {
+		if binding.weight0 == 1 {continue}
+		primary, secondary := triangles[binding.guide0], triangles[binding.guide1]
+		a, b, c := primary[0], primary[1], primary[2]
+		anchor := a + (b-a) * binding.bary_u + (c-a) * binding.bary_v + final_shift
+		testing.expect(t, linalg.length(centers[strand][0] - anchor) < 1e-3)
+		k := POINTS - 1
+		d0 := centers[binding.guide0 * 8][k] - guides[binding.guide0][k] - final_shift
+		d1 := centers[binding.guide1 * 8][k] - guides[binding.guide1][k] - final_shift
+		t0, b0, n0 := hair_triangle_frame(a, b, c)
+		t1, b1, n1 := hair_triangle_frame(secondary[0], secondary[1], secondary[2])
+		d1_in_primary := t0 * linalg.dot(d1, t1) + b0 * linalg.dot(d1, b1) + n0 * linalg.dot(d1, n1)
+		rest := anchor + guides[binding.guide0][k] - guides[binding.guide0][0]
+		expected := rest + linalg.lerp(d1_in_primary, d0, binding.weight0) + n0 * binding.rest_local_offset.z
+		testing.expectf(t, linalg.length(centers[strand][k] - expected) < 1e-3,
+			"strand %d tip: %v, expected %v", strand, centers[strand][k], expected)
+	}
+
+	program := erender.program_find(&assets, HAIR_SURFACE_PROGRAM, .Surface)
+	material := host.assets_material_values(&assets, u32(app.extras.instances[0].material))
+	if !testing.expect(t, program != nil && material.program_id == program.id && material.two_sided) {return}
+	texels := make([][4]f16, renderer.targets.width * renderer.targets.height, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(device, renderer.targets.normal, mem.slice_data_cast([]u8, texels))) {return}
+	layers := transmute(u32)(asset.Material_Layers{.Coat, .Anisotropy, .Diffuse_Transmission})
+	shaded := 0
+	for texel in texels {
+		_, _, present := gpu.gbuffer_normal_decode([4]f32{f32(texel.x), f32(texel.y), f32(texel.z), f32(texel.w)})
+		if present & layers == layers {shaded += 1}
+	}
+	testing.expectf(t, shaded > 0, "Hair Fiber must write pixels with both lobes and transmission")
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
@@ -312,9 +374,10 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems, {},
 		)
 		if step == 0 {
+			host.assets_commit(&assets)
 			testing.expect(t, gpu.scene_update(renderer, 0, {
 				{object_id = u64(e), mesh = scalp_mesh, pose = scalp_pose, transform = gpu.Mat4(1), tint = {1, 1, 1}},
 				app.extras.instances[0],

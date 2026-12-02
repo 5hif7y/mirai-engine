@@ -59,10 +59,6 @@ float3 xform_point(float4 r0, float4 r1, float4 r2, float3 p) {
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
 }
 
-float3 xform_vec(float4 r0, float4 r1, float4 r2, float3 v) {
-    return float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
-}
-
 // Takes a point out of the colliders, where their bones have them `frac` of the way through the
 // frame. `start` is where the velocity of the substep is taken from: it leaves a collider with
 // the point, so being pushed out gives no speed away from it, and follows the share of the slide
@@ -89,25 +85,6 @@ void collide(uint col_count, float frac, inout float3 p, inout float3 start) {
             start += (slide - n * dot(slide, n)) * saturate(gs_col_a1[ci].w);
         }
     }
-}
-
-void triangle_frame(float3 a, float3 b, float3 c, out float3 T, out float3 B, out float3 N) {
-    float3 ab = b - a;
-    float3 ac = c - a;
-    float3 fn = cross(ab, ac);
-    float fn2 = dot(fn, fn);
-    N = fn2 > 1e-20 ? fn * rsqrt(fn2) : float3(0.0, 1.0, 0.0);
-    float ab2 = dot(ab, ab);
-    if (ab2 > 1e-20) {
-        T = ab * rsqrt(ab2);
-        T = T - N * dot(N, T);
-        float t2 = dot(T, T);
-        T = t2 > 1e-20 ? T * rsqrt(t2) : float3(1.0, 0.0, 0.0);
-    } else {
-        make_basis(N, T, B);
-        return;
-    }
-    B = cross(N, T);
 }
 
 [shader("compute")]
@@ -160,7 +137,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
     for (uint k = 0u; k < count; ++k) {
         Hair_Point hp = points[root.point_first + k];
         if (k == 0u && !is_reset) {
-            prev_root = hp.prev_root_dir.xyz;
+            prev_root = hp.prev_root.xyz;
         }
         float3 local_off = hp.rest_local.xyz;
         target[k] = live_root + tri_t * local_off.x + tri_b * local_off.y + tri_n * local_off.z;
@@ -287,11 +264,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID) {
         }
     }
 
-    // Store final simulated points and the live scalp tangent the ribbon lies across.
+    points[root.point_first].prev_root.xyz = live_root;
     for (uint k = 0u; k < count; ++k) {
         uint pi = root.point_first + k;
         points[pi].pos_seg_len.xyz = pos[k];
         points[pi].vel_bend_len.xyz = vel[k];
-        points[pi].prev_root_dir.xyz = (k == 0u) ? live_root : tri_t;
     }
 }

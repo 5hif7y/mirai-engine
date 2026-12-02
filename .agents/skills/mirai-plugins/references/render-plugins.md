@@ -91,15 +91,26 @@ barycentrically to level-0 scalp triangles (`(primitive, bary_u, bary_v, normal_
 TBN rest offsets). In `.Geometry`, `hair_sim.comp` reads live deformed scalp triangles directly from
 the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-resident XPBD substeps
 (root lock, rest-shape restoration that pulls the same whatever the substeps, 2-hop bend, stretch,
-gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`), and `hair_ribbon.comp` writes
-posed 3D ribbon strips into a `Pose_Slot` submitted through `erender.instance_add` (its own
-`copy_owner`, so the ribbon and the scalp are two instances of one entity) so hair shares deferred
-visibility, shadows, GI, reflections, and ray tracing natively.
+gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`). `render_per_guide` (1 by default,
+up to 16) increases the number of drawn strands without increasing the number of simulated guides.
+Each additional strand has a barycentric root and a rest offset in its primary guide's triangle
+frame. It blends displacements from the live rest shapes of the primary guide and its nearest
+neighbor.
+`hair_ribbon.comp` writes the ribbons into the shared `Pose_Slot` facing the primary view, with a
+minimum half-width of `min_pixel_width` pixels (0.5 by default). Hair participates in deferred
+visibility, shadows, GI, reflections and ray tracing through `erender.instance_add`.
+
+Procedural roots obey `growth_min_dot` and `scalp_min_height`. The height runs from 0 at the low
+end of the mesh to 1 at the high end along `growth_axis`. A triangle that crosses the cutoff
+contributes only the area above it. Authored guides supply their own root positions. With no
+material asset selected, the ribbon uses the two-sided `Hair_Fiber` Surface program. Its adjustable
+specular lobes have different shifts along the strand and its transmission gives backlit scatter.
 
 `Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
 of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
-What cannot be simulated is reported (`hair_strands.slots`, `.transform`, `.groom`, `.ribbon`,
-`.pool`) and the entity grows no strands.
+A world has room for at most 8,192 guides, 65,536 guide points, 32,768 render strands and
+2,097,152 cooked ribbon vertices. A groom that exceeds capacity or fails to build is reported
+and stays inactive until its inputs change or another groom frees space.
 
 ## Monitors
 

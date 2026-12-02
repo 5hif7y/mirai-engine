@@ -154,3 +154,100 @@ hair_bone_colliders_follow_a_bone_whose_bind_is_not_the_identity :: proc(t: ^tes
 	row, ok = hair_collider_row(bad, binds[:])
 	testing.expect(t, ok && row.friction == 0)
 }
+
+@(test)
+hair_scalp_height_clips_upward_faces_at_the_crown :: proc(t: ^testing.T) {
+	// Two upward faces, one entirely below the cutoff and one crossing it.
+	positions := [6][3]f32{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, {0, 0.3, 0}, {0, 1, 1}, {1, 1, 0}}
+	indices := [6]u32{0, 1, 2, 3, 4, 5}
+	primitives := [2]u32{21, 38}
+	for cutoff in ([]f32{0, 0.55, 1}) {
+		g, ok := hair_generate_procedural(positions[:], indices[:], primitives[:], 128, 4, 0.3,
+			0.008, 0.002, {0, 1, 0}, 0.25, scalp_min_height = cutoff)
+		if cutoff == 1 {
+			testing.expect(t, !ok, "the upper edge has no area")
+			continue
+		}
+		if !testing.expect(t, ok) {return}
+		defer hair_groom_destroy(&g)
+		saw_face := false
+		for root in g.roots {
+			saw_face |= root.primitive == primitives[0]
+			testing.expect(t, g.points[root.point_first].pos_seg_len.y >= cutoff - 1e-6)
+		}
+		testing.expect_value(t, saw_face, cutoff == 0)
+		if cutoff == 0 {continue}
+		height := hair_scalp_height(positions[:], {0, 1, 0}, cutoff)
+		rows, _, bound := hair_render_bindings(g, 4, 42, positions[:], indices[:], primitives[:], height, context.allocator)
+		if !testing.expect(t, bound) {return}
+		defer delete(rows)
+		for r in rows {
+			y := 0.3 + 0.7 * (r.bary_u + r.bary_v)
+			testing.expect(t, y >= cutoff - 1e-6, "interpolated roots also stay above the cutoff")
+		}
+	}
+}
+
+@(test)
+hair_render_bindings_keep_guides_and_spread_children_deterministically :: proc(t: ^testing.T) {
+	positions := [3][3]f32{{}, {0, 0, 1}, {1, 0, 0}}
+	indices := [3]u32{0, 1, 2}
+	primitives := [1]u32{14}
+	guides := [6][3]f32{{0.2, 0, 0.2}, {0.2, 0.3, 0.2}, {0.2, 0.6, 0.2},
+		{0.1, 0, 0.3}, {0.2, 0.3, 0.4}, {0.3, 0.6, 0.5}}
+	g, ok := hair_bind_guides(positions[:], indices[:], primitives[:], guides[:], 3, 0.008, 0.002)
+	if !testing.expect(t, ok) {return}
+	defer hair_groom_destroy(&g)
+	height := hair_scalp_height(positions[:], {0, 1, 0}, 0)
+	rows, spread, bound := hair_render_bindings(g, 8, 42, positions[:], indices[:], primitives[:], height, context.allocator)
+	if !testing.expect(t, bound && len(rows) == 16 && spread > 0) {return}
+	defer delete(rows)
+	repeat, _, repeated := hair_render_bindings(g, 8, 42, positions[:], indices[:], primitives[:], height, context.allocator)
+	if !testing.expect(t, repeated && len(repeat) == len(rows)) {return}
+	defer delete(repeat)
+	for row, i in rows {
+		testing.expect_value(t, row, repeat[i])
+		guide := u32(i / 8)
+		root := g.roots[guide]
+		testing.expect_value(t, row.guide0, guide)
+		if i % 8 == 0 {
+			testing.expect_value(t, row, Gpu_Hair_Render_Strand{guide, guide, 1, root.bary_u, root.bary_v, {}})
+			continue
+		}
+		testing.expect_value(t, row.guide1, 1 - guide)
+		testing.expect(t, row.weight0 > 0.5 && row.weight0 < 1)
+		testing.expect(t, row.bary_u >= 0 && row.bary_v >= 0 && row.bary_u + row.bary_v <= 1)
+		testing.expect(t, row.bary_u != root.bary_u || row.bary_v != root.bary_v)
+		testing.expect(t, row.rest_local_offset != rows[i - 1].rest_local_offset)
+	}
+}
+
+@(test)
+hair_render_capacity_bounds_counts_and_reclaims_ranges :: proc(t: ^testing.T) {
+	Case :: struct {guides: int, points, per_guide: u32, fits: bool}
+	for c in ([]Case{{1024, 32, 16, true}, {2048, 32, 16, true}, {2049, 32, 16, false},
+		{4096, 8, 8, true}, {4097, 8, 8, false}, {8193, 2, 1, false}, {1, 8, 17, false},
+		{1, 8, max(u32), false}, {1, 1, 1, false}, {0, 4, 4, false}}) {
+		count, fits := hair_render_count(c.guides, c.points, c.per_guide)
+		testing.expect_value(t, fits, c.fits)
+		if fits {testing.expect_value(t, count, u32(c.guides) * c.per_guide)}
+	}
+	mesh, ok := hair_build_ribbon_geometry(16384, 8)
+	if !testing.expect(t, ok) {return}
+	defer free_all(context.temp_allocator)
+	vmap, decoded := hair_decode_ribbon_vertex_map(mesh.positions, 16384, 8)
+	if !testing.expect(t, decoded) {return}
+	defer delete(vmap)
+	testing.expect_value(t, len(vmap), 262144)
+	testing.expect_value(t, vmap[len(vmap) - 1], (16383 << 16) | (7 << 1) | 1)
+	pool: Hair_Pool_Alloc
+	hair_pool_init(&pool, HAIR_MAX_RENDER_STRANDS)
+	a, a_ok := hair_pool_take(&pool, 16384)
+	b, b_ok := hair_pool_take(&pool, 16384)
+	_, overflow := hair_pool_take(&pool, 1)
+	testing.expect(t, a_ok && b_ok && !overflow)
+	hair_pool_release(&pool, a, 16384)
+	hair_pool_release(&pool, b, 16384)
+	first, whole := hair_pool_take(&pool, HAIR_MAX_RENDER_STRANDS)
+	testing.expect(t, whole && first == 0)
+}

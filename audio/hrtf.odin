@@ -3,6 +3,7 @@ package mirai_audio
 
 import "base:runtime"
 import "core:math"
+import mm "mirai:std/math"
 
 // Head-related transfer functions for binaural output, translated from Steam
 // Audio's HRTFMap and HRTFDatabase (hrtf_map.cpp, hrtf_database.cpp). The data
@@ -22,7 +23,7 @@ Hrtf :: struct {
     // Per ear and direction, at the size of interp: the log magnitude and the
     // unwrapped phase of the spectrum of its HRIR.
     magnitude,phase:[]f32,
-    interp:Fft,
+    interp:mm.Fft,
     // A source that turned less than this cosine from the direction of its
     // filters keeps them: a quarter of the finest spacing of the measurements.
     reblend_cos:f32,
@@ -102,19 +103,19 @@ hrtf_load :: proc(h:^Hrtf,sample_rate:int,allocator:runtime.Allocator) -> Error 
     }
     if !found {return .Unsupported_Format}
     at+=skip
-    fft_init(&h.interp,h.samples,allocator) or_return
+    if mm.fft_init(&h.interp,h.samples,allocator)!=nil {return .Out_Of_Memory}
     bins:=h.interp.n/2+1
     if h.magnitude,failed=make([]f32,2*count*bins,allocator);failed!=nil {return .Out_Of_Memory}
     if h.phase,failed=make([]f32,2*count*bins,allocator);failed!=nil {return .Out_Of_Memory}
     if h.blend_magnitude,failed=make([]f32,bins,allocator);failed!=nil {return .Out_Of_Memory}
     if h.blend_phase,failed=make([]f32,bins,allocator);failed!=nil {return .Out_Of_Memory}
     if h.blend_spectrum,failed=make([]f32,2*bins,allocator);failed!=nil {return .Out_Of_Memory}
-    if h.blend_hrir,failed=make([]f32,max(next_pow2(BINAURAL_WINDOW+h.samples-1),h.interp.n),allocator);failed!=nil {return .Out_Of_Memory}
+    if h.blend_hrir,failed=make([]f32,max(mm.next_pow2(BINAURAL_WINDOW+h.samples-1),h.interp.n),allocator);failed!=nil {return .Out_Of_Memory}
     signal:=make([]f32,h.interp.n,context.temp_allocator)
     spectrum:=make([]f32,2*bins,context.temp_allocator)
     for row in 0..<2*count {
         for k in 0..<h.samples {signal[k]=transmute(f32)hrtf_read(data,&at)}
-        fft_forward(&h.interp,signal,spectrum)
+        mm.fft_forward(&h.interp,signal,spectrum)
         magnitude:=h.magnitude[row*bins:][:bins]
         phase:=h.phase[row*bins:][:bins]
         for k in 0..<bins {
@@ -131,7 +132,7 @@ hrtf_destroy :: proc(h:^Hrtf,allocator:runtime.Allocator) {
     delete(h.azimuths,allocator);delete(h.elevations,allocator)
     delete(h.magnitude,allocator);delete(h.phase,allocator)
     delete(h.blend_magnitude,allocator);delete(h.blend_phase,allocator);delete(h.blend_spectrum,allocator);delete(h.blend_hrir,allocator)
-    fft_destroy(&h.interp,allocator)
+    mm.fft_destroy(&h.interp,allocator)
     h^={}
 }
 
@@ -207,7 +208,7 @@ hrtf_weights :: proc "contextless" (h:^Hrtf,direction:[3]f32) -> (indices:[4]int
 // phases of the four measurements around direction, takes them toward a flat
 // filter by spatial_blend (applySpatialBlend with HRTFPhaseType::None) and
 // writes, per ear, the spectrum of the blended HRIR at the size of conv.
-hrtf_interpolate :: proc "contextless" (h:^Hrtf,conv:^Fft,direction:[3]f32,spatial_blend:f32,out:[2][]f32) #no_bounds_check {
+hrtf_interpolate :: proc "contextless" (h:^Hrtf,conv:^mm.Fft,direction:[3]f32,spatial_blend:f32,out:[2][]f32) #no_bounds_check {
     indices,weights:=hrtf_weights(h,direction)
     bins:=h.interp.n/2+1
     for ear in 0..<2 {
@@ -232,8 +233,8 @@ hrtf_interpolate :: proc "contextless" (h:^Hrtf,conv:^Fft,direction:[3]f32,spati
         }
         hrir:=h.blend_hrir[:conv.n]
         for &sample in hrir {sample=0}
-        fft_inverse(&h.interp,h.blend_spectrum,hrir[:h.interp.n])
-        fft_forward(conv,hrir,out[ear])
+        mm.fft_inverse(&h.interp,h.blend_spectrum,hrir[:h.interp.n])
+        mm.fft_forward(conv,hrir,out[ear])
     }
 }
 

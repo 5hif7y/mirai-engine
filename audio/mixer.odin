@@ -2,6 +2,7 @@ package mirai_audio
 
 import "base:runtime"
 import "core:math"
+import mm "mirai:std/math"
 import "core:mem"
 import "core:sync"
 import "core:thread"
@@ -160,7 +161,7 @@ Mixer :: struct {
     binaural_ready:bool, // binaural_init was done before output_now was ever headphones
     spatial_mono,spatial_old:[]f32, // CHUNK_FRAMES per channel: a spatial voice before it is placed
     hrtf:Hrtf,
-    conv:Fft, // of the binaural convolution
+    conv:mm.Fft, // of the binaural convolution
     // Per voice slot (binaural.odin): the HRTF spectra of both ears and the last input.
     binaural_spectra:[]f32, // complex
     binaural_dry:[]f32,
@@ -296,9 +297,9 @@ binaural_init :: proc(m:^Mixer) -> (error:Error) {
     failed:runtime.Allocator_Error
     voices,buses:=len(m.voices),len(m.buses)
     hrtf_load(&m.hrtf,MIXER_RATE,allocator) or_return
-    fft_init(&m.conv,BINAURAL_WINDOW+m.hrtf.samples-1,allocator) or_return
+    if mm.fft_init(&m.conv,BINAURAL_WINDOW+m.hrtf.samples-1,allocator)!=nil {return .Out_Of_Memory}
     bins:=m.conv.n/2+1
-    m.binaural_ring=next_pow2(m.conv.n+BINAURAL_OVERLAP)
+    m.binaural_ring=mm.next_pow2(m.conv.n+BINAURAL_OVERLAP)
     if m.binaural_spectra,failed=make([]f32,voices*2*bins*2,allocator);failed!=nil {return .Out_Of_Memory}
     if m.binaural_sums,failed=make([]f32,buses*2*bins*2,allocator);failed!=nil {return .Out_Of_Memory}
     if m.binaural_rings,failed=make([]f32,buses*2*m.binaural_ring,allocator);failed!=nil {return .Out_Of_Memory}
@@ -346,7 +347,7 @@ mixer_destroy :: proc(m:^Mixer) {
 binaural_destroy :: proc(m:^Mixer) {
     allocator:=m.allocator
     hrtf_destroy(&m.hrtf,allocator)
-    fft_destroy(&m.conv,allocator)
+    mm.fft_destroy(&m.conv,allocator)
     delete(m.binaural_spectra,allocator);delete(m.binaural_rings,allocator);delete(m.binaural_dry,allocator)
     delete(m.binaural_window,allocator);delete(m.binaural_windowed,allocator);delete(m.binaural_wet,allocator)
     delete(m.binaural_dry_spectrum,allocator);delete(m.binaural_sums,allocator);delete(m.binaural_used,allocator)

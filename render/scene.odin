@@ -165,6 +165,7 @@ Translucent :: struct {
 	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	layered:         bool, // a blended material of it has layers: the glass layers keep them in a target
+	transmits:       bool, // a glass material of it may transmit diffusely (its own layers or its program's): glass_light lights its back
 	forward_layered: bool, // a forward blended material of it has layers
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
 }
@@ -1148,6 +1149,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     a.translucent.glass = true
                     if a.translucent.medium == 0 && values.thickness > 0 {a.translucent.medium = row + 1}
                     a.translucent.layered ||= lit != {}
+                    a.translucent.transmits ||= .Diffuse_Transmission in lit
                     if values.thickness > 0 || values.program_id != 0 || values.textures[.Metallic_Roughness] != GPU_NONE || values.roughness > 0.06 {
                         a.translucent.glass_smooth = false
                     }

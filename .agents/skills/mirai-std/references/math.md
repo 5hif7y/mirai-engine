@@ -92,3 +92,12 @@ applied X, then Y, then Z (R = Rz·Ry·Rx).
 - `normal_pack` encodes the 16+16-bit octahedral normal of the mesh vertex; an almost-null normal is
   encoded as 0, which decodes as +Z. `quat_pack` stores the three smallest components; the identity
   is exact.
+
+## Fourier transforms (`fft.odin`)
+
+- Power-of-two sizes; complex values are interleaved real and imaginary `f32`.
+- `Fft_Complex` transforms m complex values in place (`fft_complex`, sign -1 forward, 1 inverse),
+  unscaled: a forward and an inverse give the data back times m.
+- `Fft` is the real transform of n samples (at least 8) as a complex one of n/2: a spectrum holds
+  n/2+1 bins and `fft_inverse` scales by 1/n, so a forward and an inverse give the signal back.
+  The binaural convolution of `audio` and the spectral waves of physics use them.

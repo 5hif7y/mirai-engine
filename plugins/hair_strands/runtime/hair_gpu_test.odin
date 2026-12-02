@@ -66,10 +66,10 @@ is_finite_vec3 :: proc(v: [3]f32) -> bool {
 }
 
 // Proving test 1: strand roots track a live skinned moving scalp triangle on GPU,
-// strands drape under gravity and sway under wind, and produce valid finite ribbon
-// vertices with 0 validation errors or leaks.
+// strands drape under gravity and sway under wind, and produce stable
+// view-independent 3D ribbon vertices with 0 validation errors or leaks.
 @(test)
-gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testing.T) {
+gpu_dense_hair_tracks_skinned_scalp_and_wind_view_independently :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	root, _ := filepath.clean(ROOT, context.temp_allocator)
 	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/hair_strands", root))
@@ -114,9 +114,8 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testin
 	cfg.render_per_guide = 8
 	cfg.points_per_strand = 6
 	cfg.strand_length = 0.50
-	cfg.root_width = 0.008
-	cfg.tip_width = 0.002
-	cfg.min_pixel_width = 0.75
+	cfg.root_width = 0.04
+	cfg.tip_width = 0.02
 	cfg.rest_stiffness = 0.05 // supple so gravity + wind clearly drape/sway tips
 	cfg.wind_drag = 3.0
 	core.add(&w.strands, e, cfg)
@@ -148,11 +147,7 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testin
 	if !testing.expect(t, skin_ok && scalp_pose != 0) {return}
 	defer erender.posed_release_skin(&poses, renderer, e, scalp_pose)
 
-	camera := gpu.Camera{position = {0, 2, 4}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	view := core.View{
-		position = camera.position, rotation = mm.quat_look(camera.forward, camera.up),
-		fov = math.PI / 3, size = {64, 48},
-	}
+	camera := gpu.Camera{position = {0.8, 2.0, 2.5}, forward = linalg.normalize([3]f32{0, -0.3, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
 	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
 	problems := new(core.Problems, context.temp_allocator)
@@ -174,7 +169,7 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testin
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses, problems, view,
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			host.assets_commit(&assets)
@@ -218,13 +213,9 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testin
 			p := (pair[0].position + pair[1].position) * 0.5
 			centers[strand][k] = p
 			width := pair[1].position - pair[0].position
-			to_eye := camera.position - p
-			depth := -linalg.dot(to_eye, camera.forward)
-			pixel_scale := 2 * math.tan(view.fov / 2) / view.size.y
-			expected := 2 * cfg.min_pixel_width * depth * pixel_scale
+			expected := linalg.lerp(cfg.root_width, cfg.tip_width, f32(k) / f32(POINTS - 1))
 			testing.expectf(t, abs(linalg.length(width) - expected) < 1e-4,
-				"ribbon width %f, expected %f", linalg.length(width), expected)
-			testing.expect(t, abs(linalg.dot(to_eye, width)) < 1e-4)
+				"view-independent ribbon width %f, expected %f", linalg.length(width), expected)
 		}
 	}
 
@@ -237,30 +228,25 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_with_pixel_width :: proc(t: ^testin
 	indices := make([dynamic]u32, context.temp_allocator)
 	primitives := make([dynamic]u32, context.temp_allocator)
 	if !testing.expect(t, erender.mesh_level0_primitives(renderer, scalp_mesh, &positions, nil, &indices, &primitives)) {return}
-	triangles: [GUIDES][3][3]f32
-	for guide, strand in s.groom.roots {
-		for primitive, t_idx in primitives {
-			if primitive == guide.primitive {
-				for j in 0 ..< 3 {triangles[strand][j] = positions[indices[t_idx * 3 + j]]}
-				break
-			}
-		}
+	tri_by_prim := make(map[u32][3][3]f32, len(primitives), context.temp_allocator)
+	for primitive, t_idx in primitives {
+		tri: [3][3]f32
+		for j in 0 ..< 3 {tri[j] = positions[indices[t_idx * 3 + j]]}
+		tri_by_prim[primitive] = tri
 	}
 	testing.expect(t, s.groom.roots[0].primitive != s.groom.roots[1].primitive)
 	for binding, strand in s.render_strands {
 		if binding.weight0 == 1 {continue}
-		primary, secondary := triangles[binding.guide0], triangles[binding.guide1]
-		a, b, c := primary[0], primary[1], primary[2]
-		anchor := a + (b-a) * binding.bary_u + (c-a) * binding.bary_v + final_shift
+		tri, found := tri_by_prim[binding.primitive]
+		if !testing.expect(t, found) {continue}
+		a, b, c := tri[0], tri[1], tri[2]
+		_, _, n_s := hair_triangle_frame(a, b, c)
+		anchor := a + (b - a) * binding.bary_u + (c - a) * binding.bary_v + n_s * binding.normal_offset + final_shift
 		testing.expect(t, linalg.length(centers[strand][0] - anchor) < 1e-3)
 		k := POINTS - 1
-		d0 := centers[binding.guide0 * 8][k] - guides[binding.guide0][k] - final_shift
-		d1 := centers[binding.guide1 * 8][k] - guides[binding.guide1][k] - final_shift
-		t0, b0, n0 := hair_triangle_frame(a, b, c)
-		t1, b1, n1 := hair_triangle_frame(secondary[0], secondary[1], secondary[2])
-		d1_in_primary := t0 * linalg.dot(d1, t1) + b0 * linalg.dot(d1, b1) + n0 * linalg.dot(d1, n1)
-		rest := anchor + guides[binding.guide0][k] - guides[binding.guide0][0]
-		expected := rest + linalg.lerp(d1_in_primary, d0, binding.weight0) + n0 * binding.rest_local_offset.z
+		v0 := centers[binding.guide0 * 8][k] - centers[binding.guide0 * 8][0]
+		v1 := centers[binding.guide1 * 8][k] - centers[binding.guide1 * 8][0]
+		expected := anchor + linalg.lerp(v1, v0, binding.weight0) + n_s * binding.rest_local_offset.z
 		testing.expectf(t, linalg.length(centers[strand][k] - expected) < 1e-3,
 			"strand %d tip: %v, expected %v", strand, centers[strand][k], expected)
 	}
@@ -374,7 +360,7 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			&app, &app.extras, sim_time, sim_frame, id, &poses, problems, {},
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
 		)
 		if step == 0 {
 			host.assets_commit(&assets)
@@ -418,5 +404,144 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, max_z > 0.25, "bone-attached capsule must push strand forward along +Z (max_z=%.4f)", max_z)
 	testing.expectf(t, min_dist >= cap_r - 0.02, "strand points stay outside bone capsule (min_dist=%.4f vs r=%.4f)", min_dist, cap_r)
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// Proving test 3: hair respects scalp pose visibility gating (does not defeat
+// gating via external_read), skips simulation while gated, and resets cleanly
+// onto the moved scalp on wake.
+@(test)
+gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root, _ := filepath.clean(ROOT, context.temp_allocator)
+	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/hair_strands", root))
+	if !testing.expect(t, problem == "", problem) {return}
+	device := shared_device.take_or_skip(t)
+	if device == nil {
+		gpu.shader_assets_destroy(&loaded)
+		return
+	}
+	renderer := new(gpu.Renderer); defer free(renderer)
+	settings := gpu.DEFAULT_SETTINGS
+	settings.taa, settings.gi_enabled = false, false
+	if !testing.expect(t, gpu.renderer_init(renderer, {device = device, width = 64, height = 48, settings = settings, shaders = &loaded}), renderer.error) {return}
+	defer gpu.renderer_destroy(renderer)
+
+	assets: host.Assets
+	folder := base.test_folder(t, "hair-gating")
+	if folder == "" || !testing.expect(t, host.assets_init(&assets, {root = folder, renderer = renderer})) {return}
+	defer host.assets_destroy(&assets)
+	app := host.App{allocator = context.allocator, renderer = renderer, assets = &assets, device = device}
+	defer delete(app.extras.instances)
+	gpu.scene_world(renderer, 1)
+
+	w: Hair_Test_World
+	if !test_world_init(t, &w) {return}
+	defer test_world_destroy(&w)
+	state: Hair_Strands_Gpu
+	poses: erender.Posed_Meshes
+	id := core.World_Id{index = 1}
+	defer erender.posed_free(&poses)
+	defer hair_strands_release(&state, renderer, &assets, id)
+
+	scalp_id, scalp_ok := build_scalp_patch_mesh(&assets)
+	if !testing.expect(t, scalp_ok) {return}
+	scalp_entry := host.assets_mesh(&assets, scalp_id)
+	scalp_mesh := scalp_entry.handle
+
+	e := core.create(&w.entities)
+	core.add(&w.meshes, e, erender.Mesh_Renderer{mesh = scalp_id, shadows = true})
+	core.add(&w.worlds, e, core.World_Transform{transform = mm.TRANSFORM_IDENTITY, previous = mm.TRANSFORM_IDENTITY})
+	cfg := HAIR_STRANDS_DEFAULT
+	cfg.points_per_strand = 4
+	core.add(&w.strands, e, cfg)
+
+	guides := [4][3]f32{{0, 1.0, 0}, {0, 1.1, 0}, {0, 1.2, 0}, {0, 1.3, 0}}
+	testing.expect(t, hair_strands_set_guides(&state, e, guides[:], 4))
+	test_world_settle(&w)
+
+	infs := make([]erender.Skin_Influence, scalp_entry.vertex_count, context.temp_allocator)
+	for &inf in infs {inf.joints[0] = 0; inf.weights[0] = 255}
+	scalp_pose, skin_ok := erender.posed_acquire_skin(&poses, renderer, e, scalp_mesh, infs, 1)
+	if !testing.expect(t, skin_ok && scalp_pose != 0) {return}
+	defer erender.posed_release_skin(&poses, renderer, e, scalp_pose)
+
+	camera := gpu.Camera{position = {0, 1.5, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	sim_time := core.Time{playing = true, dt = 1.0 / 60.0}
+	sim_frame := core.Frame_Time{dt = 1.0 / 60.0}
+	problems := new(core.Problems, context.temp_allocator)
+
+	// Frame 0: visible, initializes ribbon at y = 1.0.
+	j0 := gpu.Mat4(1)
+	testing.expect(t, erender.skin_update(renderer, scalp_pose, {j0}, true))
+	clear(&app.extras.instances)
+	hair_strands_render(
+		&state, core.read(&w.strands), core.read(&w.colliders), core.read(&w.meshes),
+		core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+		core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+		core.read(&w.sections), core.read(&w.splines),
+		&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+	)
+	host.assets_commit(&assets)
+	ribbon_inst := app.extras.instances[0]
+	scalp_inst := gpu.Instance_Desc{object_id = u64(e), mesh = scalp_mesh, pose = scalp_pose, transform = gpu.Mat4(1), tint = {1, 1, 1}}
+	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}, true), renderer.error)
+	if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+	rhi.device_wait_idle(device)
+	testing.expect(t, erender.pose_active_frame(renderer, scalp_pose))
+
+	rpose := hair_strands_ribbon_pose(&state, e)
+	rslot := renderer.scene.poses[base.handle_index(base.Handle(rpose))]
+	before := make([]gpu.Gpu_Posed_Vertex, rslot.vertices_posed, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(rslot.posed_word) * 4, before)) {return}
+
+	// Hide scalp and move joint +1.5 Y while hidden: hair must NOT defeat gating!
+	scalp_inst.hidden = true
+	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}))
+	j0[1, 3] = 1.5
+	testing.expect(t, erender.skin_update(renderer, scalp_pose, {j0}))
+	clear(&app.extras.instances)
+	hair_strands_render(
+		&state, core.read(&w.strands), core.read(&w.colliders), core.read(&w.meshes),
+		core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+		core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+		core.read(&w.sections), core.read(&w.splines),
+		&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+	)
+	if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+	rhi.device_wait_idle(device)
+	testing.expect(t, !erender.pose_active_frame(renderer, scalp_pose), "hair must not keep hidden scalp pose active")
+	testing.expect(t, erender.pose_dirty(renderer, scalp_pose), "hidden scalp pose must remain dirty")
+	testing.expect(t, state.slots[0].reset, "gated hair must arm reset for clean wake")
+
+	gated := make([]gpu.Gpu_Posed_Vertex, rslot.vertices_posed, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(rslot.posed_word) * 4, gated)) {return}
+	for v, i in gated {
+		testing.expect(t, linalg.length(v.position - before[i].position) < 1e-5, "gated hair must not dispatch simulation or ribbon write")
+	}
+
+	// Unhide scalp: wakes up and resets strands cleanly to y = 2.5 .. 2.8!
+	scalp_inst.hidden = false
+	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}))
+	clear(&app.extras.instances)
+	hair_strands_render(
+		&state, core.read(&w.strands), core.read(&w.colliders), core.read(&w.meshes),
+		core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+		core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+		core.read(&w.sections), core.read(&w.splines),
+		&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+	)
+	if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+	rhi.device_wait_idle(device)
+	testing.expect(t, erender.pose_active_frame(renderer, scalp_pose))
+	testing.expect(t, !state.slots[0].reset)
+
+	woke := make([]gpu.Gpu_Posed_Vertex, rslot.vertices_posed, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(rslot.posed_word) * 4, woke)) {return}
+	for v, i in woke {
+		k := (state.slots[0].ribbon_vmap[i] >> 1) & 0x7FFF
+		expected_y := f32(2.5) + f32(k) * 0.1
+		testing.expectf(t, abs(v.position.y - expected_y) < 1e-3, "woken strand point %d at y=%.4f want %.4f", k, v.position.y, expected_y)
+	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

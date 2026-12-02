@@ -115,7 +115,7 @@ dag_sources :: proc(dag:^geom.Cluster_Dag,clusters:^[dynamic]Cluster_Source,indi
 // triangles as given, in clusters nothing replaces. Every triangle is of the
 // slot its first vertex names. What it returns is in allocator; false for
 // indices outside the vertices or without memory.
-mesh_build :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,allocator:=context.allocator) -> bool {
+mesh_build :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,allocator:=context.allocator,origins_out:^[dynamic]u32=nil) -> bool {
     if len(indices)==0 || len(indices)%3!=0 {return false}
     for index in indices {if int(index)>=len(source.vertices) {return false}}
     for v in source.vertices {if v.material>=MESH_MAX_SLOTS {return false}}
@@ -132,7 +132,7 @@ mesh_build :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,allocator
     clusters:=make([dynamic]Cluster_Source,scratch)
     cluster_indices:=make([dynamic]u32,scratch)
     dag_sources(&dag,&clusters,&cluster_indices)
-    return mesh_encode(source,clusters[:],cluster_indices[:],out,allocator)
+    return mesh_encode(source,clusters[:],cluster_indices[:],out,allocator,origins_out=origins_out)
 }
 
 // The islands of a mesh its DAG prunes instead of simplifying
@@ -302,7 +302,7 @@ on_grid :: proc "contextless" (value,step:f32) -> i32 {
 // clusters go in pages (mesh_pages_assign), all in the root when whole. What
 // it returns is in allocator; false for clusters out of those bounds or
 // without memory.
-mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,out:^Mesh_Geometry,allocator:=context.allocator,whole:=false) -> bool {
+mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,out:^Mesh_Geometry,allocator:=context.allocator,whole:=false,origins_out:^[dynamic]u32=nil) -> bool {
     scratch:=context.temp_allocator
     count:=len(source.vertices)
     if len(clusters)==0 || len(source.skin)!=0 && len(source.skin)!=count || len(source.surfaces)!=0 && len(source.surfaces)!=count || len(source.islands)!=0 && len(source.islands)!=count {return false}
@@ -470,6 +470,10 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
     whole:=whole || len(source.skin)>0 || len(source.morphs)>0
     if !mesh_pages_assign(&g,clusters,whole,allocator) {return false}
     if mesh_closed(g) {g.flags+={.Closed}}
+    if origins_out!=nil {
+        if resize(origins_out,len(origins))!=nil {return false}
+        copy(origins_out^[:],origins[:])
+    }
     out^=g
     encoded=true
     return true

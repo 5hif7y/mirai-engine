@@ -1,6 +1,5 @@
 package hair_strands
 
-import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "mirai:core"
@@ -68,7 +67,6 @@ Hair_Strands :: struct {
 	strand_length:      f32 `mirai:"min=0.01,unit=m"`,      // procedural strand length (default 0.35m)
 	root_width:         f32 `mirai:"min=0.0005,unit=m"`,    // ribbon width at root (default 0.008m)
 	tip_width:          f32 `mirai:"min=0.0002,unit=m"`,    // ribbon width at tip (default 0.002m)
-	min_pixel_width:    f32 `mirai:"min=0,max=2,unit=px"`, // minimum ribbon half-width in pixels
 	growth_axis:        [3]f32,                             // procedural scalp hemisphere axis (default {0, 1, 0})
 	growth_min_dot:     f32 `mirai:"min=-1,max=1"`,         // min dot(face_normal, growth_axis) (default 0.25)
 	scalp_min_height:   f32 `mirai:"min=0,max=1"`,          // normalized scalp cutoff along growth_axis
@@ -94,7 +92,6 @@ HAIR_STRANDS_DEFAULT :: Hair_Strands{
 	strand_length      = 0.35,
 	root_width         = 0.008,
 	tip_width          = 0.002,
-	min_pixel_width    = 0.5,
 	growth_axis        = {0, 1, 0},
 	growth_min_dot     = 0.25,
 	stretch_compliance = 0.0001,
@@ -146,20 +143,16 @@ Gpu_Hair_Sim_Params :: struct {
 
 @(private)
 Gpu_Hair_Ribbon_Params :: struct {
-	root_first:         u32,
-	render_first:       u32,
-	vertex_map_first:   u32,
-	written_word:       u32,
-	vertex_count:       u32,
-	scalp_mesh:         u32,
-	scalp_pose_slot:    u32,
-	view_kind:          u32, // 0: unavailable, 1: perspective, 2: orthographic
-	eye_pixel_scale:    [4]f32, // xyz: eye in scalp space, w: metres per pixel per unit depth
-	forward_min_width:  [4]f32, // xyz: world view forward, w: minimum half-width in pixels
-	object_to_world:    [3][4]f32,
-	world_to_object:    [3][4]f32,
+	root_first:       u32,
+	render_first:     u32,
+	vertex_map_first: u32,
+	written_word:     u32,
+	vertex_count:     u32,
+	scalp_mesh:       u32,
+	scalp_pose_slot:  u32,
+	pad0:             u32,
 }
-#assert(size_of(Gpu_Hair_Ribbon_Params) == 160)
+#assert(size_of(Gpu_Hair_Ribbon_Params) == 32)
 
 @(private)
 Hair_Range :: struct {
@@ -256,7 +249,7 @@ Hair_Instance :: struct {
 	has_prev_world:       bool,
 	guide_version:        u32,
 	cfg:                  Hair_Strands,
-	ribbon_params:        Gpu_Hair_Ribbon_Params,
+	scalp_pose:           erender.Pose_Handle,
 	scalp_pose_slot:      u32,
 	joint_first:          u32,
 	joint_count:          u32,
@@ -425,7 +418,6 @@ hair_sane :: proc "contextless" (c: Hair_Strands) -> Hair_Strands {
 	s.strand_length = sane(c.strand_length, 0.01, 1e3, d.strand_length)
 	s.root_width = sane(c.root_width, 0.0005, 1e3, d.root_width)
 	s.tip_width = sane(c.tip_width, 0.0002, 1e3, d.tip_width)
-	s.min_pixel_width = sane(c.min_pixel_width, 0, 2, d.min_pixel_width)
 	s.scalp_min_height = sane(c.scalp_min_height, 0, 1, 0)
 	s.growth_min_dot = sane(c.growth_min_dot, -1, 1, d.growth_min_dot)
 	s.stretch_compliance = sane(c.stretch_compliance, 0, 1e6, d.stretch_compliance)
@@ -531,33 +523,6 @@ hair_slot_fail :: proc(state: ^Hair_Strands_Gpu, slot: ^Hair_Instance, e, scalp:
 }
 
 @(private)
-hair_ribbon_camera :: proc(view: core.View, world, inverse: mm.Mat4, min_width: f32) -> (rb: Gpu_Hair_Ribbon_Params) {
-	rb.object_to_world[0], rb.object_to_world[1], rb.object_to_world[2] = rows_3x4(world)
-	rb.world_to_object[0], rb.world_to_object[1], rb.world_to_object[2] = rows_3x4(inverse)
-	forward := core.view_forward(view)
-	if !(view.size.y > 0 && view.size.y <= max(f32)) || !hair_position_valid(view.position) ||
-	   !hair_position_valid(forward) || linalg.length2(forward) < 1e-12 {return}
-	eye := xform_vec_inv(inverse, view.position - [3]f32{world[0, 3], world[1, 3], world[2, 3]})
-	if !hair_position_valid(eye) {return}
-	pixel_scale := f32(0)
-	if view.projection == .Orthographic {
-		rb.view_kind = 2
-		pixel_scale = sane(view.height, 0, max(f32), 0) / view.size.y
-	} else {
-		rb.view_kind = 1
-		fov := view.fov if view.fov > 0 && view.fov < math.PI else f32(math.PI / 3)
-		pixel_scale = 2 * math.tan(0.5 * fov) / view.size.y
-		if view.projection == .Custom && abs(view.custom[1, 1]) > 1e-6 {
-			pixel_scale = 2 / (abs(view.custom[1, 1]) * view.size.y)
-		}
-	}
-	if !(pixel_scale <= max(f32)) {rb.view_kind = 0; return}
-	rb.eye_pixel_scale = {eye.x, eye.y, eye.z, pixel_scale}
-	rb.forward_min_width = {forward.x, forward.y, forward.z, min_width}
-	return
-}
-
-@(private)
 hair_default_material :: proc(assets: ^host.Assets) -> erender.Material_Handle {
 	desc := host.assets_material_values(assets, 0)
 	desc.two_sided = true
@@ -591,7 +556,6 @@ hair_strands_render :: proc(
 	id: core.World_Id,
 	poses: ^erender.Posed_Meshes,
 	problems: ^core.Problems,
-	view: core.View,
 ) {
 	if state == nil || app == nil || app.renderer == nil || app.assets == nil {return}
 	if state.allocator.procedure == nil {state.allocator = app.allocator if app.allocator.procedure != nil else context.allocator}
@@ -710,26 +674,23 @@ hair_strands_render :: proc(
 				}
 				reach := hair_groom_reach(groom) + spread
 
-				// The ribbon the strands draw as: its mesh, the pose they write, and which strand and
-				// point each of its vertices is.
+				// The ribbon the strands draw as: its mesh, the pose they write, and the exact
+				// cooked-vertex origin mapping (no float rounding).
 				ribbon_asset: base.Asset_Id
 				ribbon_mesh: erender.Mesh_Handle
 				ribbon_pose: erender.Pose_Handle
 				vmap: []u32
 				drawn := false
+				r_origins := make([dynamic]u32, context.temp_allocator)
 				if ribbon_geom, rg_ok := hair_build_ribbon_geometry(render_count, groom.points_per_strand, context.temp_allocator); rg_ok {
-					ribbon_asset, _ = host.assets_mesh_generate(app.assets, ribbon_geom, options = {no_lods = true, label = "hair strands ribbon"})
+					ribbon_asset, _ = host.assets_mesh_generate(app.assets, ribbon_geom, options = {no_lods = true, label = "hair strands ribbon", origins = &r_origins})
 				}
 				if ribbon_entry := host.assets_mesh(app.assets, ribbon_asset); ribbon_asset != {} && ribbon_entry != nil && ribbon_entry.handle != host.ASSETS_MESH_NONE {
 					ribbon_mesh = ribbon_entry.handle
 					ribbon_pose, _ = erender.deformable_create(app.renderer, ribbon_mesh)
 				}
 				if ribbon_pose != 0 {
-					r_pos := make([dynamic][3]f32, context.temp_allocator)
-					r_idx := make([dynamic]u32, context.temp_allocator)
-					if erender.pose_topology(app.renderer, ribbon_pose, &r_pos, nil, &r_idx) {
-						vmap, drawn = hair_decode_ribbon_vertex_map(r_pos[:], render_count, groom.points_per_strand, state.allocator)
-					}
+					vmap, drawn = hair_ribbon_vertex_map(r_origins[:], render_count, groom.points_per_strand, state.allocator)
 				}
 				if !drawn {
 					core.report(problems, e, "hair_strands.ribbon", "the ribbon of its %d strands of %d points could not be made: the mesh, pose or ribbon vertex capacity was exceeded, or the cooked topology is invalid", render_count, groom.points_per_strand)
@@ -793,10 +754,10 @@ hair_strands_render :: proc(
 			slot.cfg = cfg
 			slot.dt = dt
 			slot.time = seconds
-			slot.ribbon_params = hair_ribbon_camera(view, world_mat, world_inv, cfg.min_pixel_width)
 
-			// Live scalp Pose_Slot header word (GPU_NONE for static scalp; valid word for skinned/morphed scalp).
+			// Live scalp Pose_Slot handle & non-mutating header/bone queries (respects pose gating).
 			scalp_pose := erender.posed_pose(poses, scalp_e)
+			slot.scalp_pose = scalp_pose
 			slot.scalp_pose_slot = erender.pose_header_word(app.renderer, scalp_pose)
 			j_first, j_count, has_bones := erender.skin_bones_range(app.renderer, scalp_pose)
 			slot.joint_first = j_first if has_bones else 0
@@ -840,26 +801,7 @@ hair_strands_render :: proc(
 				}
 			}
 
-			rb := slot.ribbon_params
 			width := 0.5 * max(cfg.root_width, cfg.tip_width)
-			if rb.view_kind != 0 && cfg.min_pixel_width > 0 {
-				depth := f32(1)
-				if rb.view_kind == 1 {
-					forward := rb.forward_min_width.xyz
-					forward_in_scalp := [3]f32{
-						linalg.dot(forward, {world_mat[0, 0], world_mat[1, 0], world_mat[2, 0]}),
-						linalg.dot(forward, {world_mat[0, 1], world_mat[1, 1], world_mat[2, 1]}),
-						linalg.dot(forward, {world_mat[0, 2], world_mat[1, 2], world_mat[2, 2]}),
-					}
-					half_extent := 0.5 * (slot.scalp_max - slot.scalp_min) + slot.reach
-					depth = max(linalg.dot(forward_in_scalp, center_local - rb.eye_pixel_scale.xyz) +
-						linalg.dot({abs(forward_in_scalp.x), abs(forward_in_scalp.y), abs(forward_in_scalp.z)}, half_extent), 0)
-				}
-				scale := scalp_wt.transform.scale
-				world_pixel := cfg.min_pixel_width * rb.eye_pixel_scale.w * depth
-				object_pixel := world_pixel / max(min(abs(scale.x), abs(scale.y), abs(scale.z)), 1e-8)
-				if object_pixel <= max(f32) {width = max(width, object_pixel)}
-			}
 			pad := slot.reach + width + cfg.collision_margin
 			erender.deformable_update(app.renderer, slot.ribbon_pose, slot.scalp_min - pad, slot.scalp_max + pad, pad)
 
@@ -931,6 +873,13 @@ hair_strands_record :: proc(pass: ^erender.Pass, user: rawptr) {
 
 	for &slot in state.slots {
 		if !slot.valid || slot.failed || slot.idle || !slot.uploaded {continue}
+		// Respect visibility/distance gating: if the scalp pose or ribbon pose is
+		// inactive this frame, skip simulation and reset cleanly on wake.
+		if !erender.pass_pose_active(pass, slot.ribbon_pose) ||
+		   (slot.scalp_pose != 0 && !erender.pass_pose_active(pass, slot.scalp_pose)) {
+			slot.reset = true
+			continue
+		}
 		written, _, count, _, known := erender.pass_deformable(pass, slot.ribbon_pose)
 		if !known || count == 0 {continue}
 		strand_count := u32(len(slot.groom.roots))
@@ -979,20 +928,21 @@ hair_strands_record :: proc(pass: ^erender.Pass, user: rawptr) {
 		erender.pass_dispatch(pass, (strand_count + 63) / 64)
 		slot.reset = false
 
-		// 2. Write posed 3D ribbon strip vertices directly into the ribbon's Pose_Slot.
+		// 2. Write stable view-independent 3D ribbon strip vertices into the ribbon's Pose_Slot.
 		erender.pass_pipeline(pass, state.pipe_ribbon)
 		erender.pass_buffer(pass, 0, HAIR_ROOTS_BUF)
 		erender.pass_buffer(pass, 1, HAIR_POINTS_BUF)
 		erender.pass_buffer(pass, 2, HAIR_VMAP_BUF)
 		erender.pass_buffer(pass, 3, HAIR_RENDER_BUF)
-		rb := slot.ribbon_params
-		rb.root_first = slot.root_first
-		rb.render_first = slot.render_first
-		rb.vertex_map_first = slot.vmap_first
-		rb.written_word = written
-		rb.vertex_count = min(count, u32(len(slot.ribbon_vmap)))
-		rb.scalp_mesh = u32(slot.scalp_mesh)
-		rb.scalp_pose_slot = slot.scalp_pose_slot
+		rb := Gpu_Hair_Ribbon_Params{
+			root_first       = slot.root_first,
+			render_first     = slot.render_first,
+			vertex_map_first = slot.vmap_first,
+			written_word     = written,
+			vertex_count     = min(count, u32(len(slot.ribbon_vmap))),
+			scalp_mesh       = u32(slot.scalp_mesh),
+			scalp_pose_slot  = slot.scalp_pose_slot,
+		}
 		if erender.pass_params(pass, &rb, size_of(Gpu_Hair_Ribbon_Params)) {
 			erender.pass_dispatch(pass, (rb.vertex_count + 63) / 64)
 		}

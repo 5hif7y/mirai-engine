@@ -100,12 +100,14 @@ the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-residen
 (root lock, rest-shape restoration that pulls the same whatever the substeps, 2-hop bend, stretch,
 gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`). `render_per_guide` (1 by default,
 up to 16) increases the number of drawn strands without increasing the number of simulated guides.
-Each additional strand has a barycentric root and a rest offset in its primary guide's triangle
-frame. It blends displacements from the live rest shapes of the primary guide and its nearest
-neighbor.
-`hair_ribbon.comp` writes the ribbons into the shared `Pose_Slot` facing the primary view, with a
-minimum half-width of `min_pixel_width` pixels (0.5 by default). Hair participates in deferred
-visibility, shadows, GI, reflections and ray tracing through `erender.instance_add`.
+Each additional strand binds its own barycentric root on a nearby scalp triangle in the local
+neighborhood (independent of scalp tessellation) and blends live displacements from its primary
+guide and nearest neighbor (found via a spatial grid). `hair_ribbon.comp` writes stable,
+view-independent cross-oriented 3D ribbons into the shared `Pose_Slot` (consistent across shadows,
+reflections, mirrors, portals, and multiple viewports) using an exact cooked-vertex origin mapping.
+Simulation respects scalp and ribbon pose visibility gating (`pass_pose_active`) and resets cleanly
+on wake. Hair participates in deferred visibility, shadows, GI, reflections and ray tracing through
+`erender.instance_add`.
 
 Procedural roots obey `growth_min_dot` and `scalp_min_height`. The height runs from 0 at the low
 end of the mesh to 1 at the high end along `growth_axis`. A triangle that crosses the cutoff

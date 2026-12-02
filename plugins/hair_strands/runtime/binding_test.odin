@@ -96,11 +96,11 @@ hair_ribbon_geometry_and_vertex_map_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(mesh.positions), int(STRANDS * PPS * 2))
 	testing.expect_value(t, len(mesh.indices), int(STRANDS * (PPS - 1) * 6))
 
-	// Reverse positions to simulate cluster reordering, then verify exact decode!
-	shuffled := make([][3]f32, len(mesh.positions), context.temp_allocator)
-	for p, i in mesh.positions {shuffled[len(mesh.positions) - 1 - i] = p}
+	// Reverse exact u32 origin indices to simulate cluster reordering, then verify lossless map!
+	origins := make([]u32, len(mesh.positions), context.temp_allocator)
+	for i in 0 ..< len(origins) {origins[i] = u32(len(origins) - 1 - i)}
 
-	vmap, vm_ok := hair_decode_ribbon_vertex_map(shuffled, STRANDS, PPS)
+	vmap, vm_ok := hair_ribbon_vertex_map(origins, STRANDS, PPS)
 	if !testing.expect(t, vm_ok) {return}
 	defer delete(vmap)
 
@@ -114,6 +114,11 @@ hair_ribbon_geometry_and_vertex_map_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, (packed >> 1) & 0x7FFF, expected_p)
 		testing.expect_value(t, packed & 1, expected_side)
 	}
+
+	// Hostile out-of-range origin index must fail cleanly.
+	bad := [1]u32{STRANDS * PPS * 2}
+	_, bad_ok := hair_ribbon_vertex_map(bad[:], STRANDS, PPS)
+	testing.expect(t, !bad_ok)
 }
 
 // A collider given in the space of a bone lands where the bone is, whatever the bind of its
@@ -211,15 +216,81 @@ hair_render_bindings_keep_guides_and_spread_children_deterministically :: proc(t
 		root := g.roots[guide]
 		testing.expect_value(t, row.guide0, guide)
 		if i % 8 == 0 {
-			testing.expect_value(t, row, Gpu_Hair_Render_Strand{guide, guide, 1, root.bary_u, root.bary_v, {}})
+			testing.expect_value(t, row, Gpu_Hair_Render_Strand{
+				guide0 = guide, guide1 = guide, primitive = root.primitive,
+				weight0 = 1, bary_u = root.bary_u, bary_v = root.bary_v, normal_offset = root.normal_offset,
+			})
 			continue
 		}
 		testing.expect_value(t, row.guide1, 1 - guide)
+		testing.expect_value(t, row.primitive, primitives[0])
 		testing.expect(t, row.weight0 > 0.5 && row.weight0 < 1)
 		testing.expect(t, row.bary_u >= 0 && row.bary_v >= 0 && row.bary_u + row.bary_v <= 1)
 		testing.expect(t, row.bary_u != root.bary_u || row.bary_v != root.bary_v)
 		testing.expect(t, row.rest_local_offset != rows[i - 1].rest_local_offset)
 	}
+}
+
+@(test)
+hair_child_strands_spread_across_subdivided_scalp_neighborhood :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Subdivided 16x16 scalp grid (512 small triangles) in XZ plane at y = 0 facing +Y.
+	CELLS :: 16
+	SIDE :: CELLS + 1
+	positions := make([][3]f32, SIDE * SIDE, context.temp_allocator)
+	indices := make([]u32, CELLS * CELLS * 6, context.temp_allocator)
+	primitives := make([]u32, CELLS * CELLS * 2, context.temp_allocator)
+	for z in 0 ..< SIDE {
+		for x in 0 ..< SIDE {
+			positions[z * SIDE + x] = {f32(x) / f32(CELLS) - 0.5, 0, f32(z) / f32(CELLS) - 0.5}
+		}
+	}
+	for z in 0 ..< CELLS {
+		for x in 0 ..< CELLS {
+			a := u32(z * SIDE + x)
+			tri0 := (z * CELLS + x) * 2
+			indices[tri0 * 3 + 0] = a
+			indices[tri0 * 3 + 1] = a + SIDE
+			indices[tri0 * 3 + 2] = a + 1
+			indices[tri0 * 3 + 3] = a + 1
+			indices[tri0 * 3 + 4] = a + SIDE
+			indices[tri0 * 3 + 5] = a + SIDE + 1
+			primitives[tri0] = u32(tri0)
+			primitives[tri0 + 1] = u32(tri0 + 1)
+		}
+	}
+
+	groom, ok := hair_generate_procedural(positions, indices, primitives, 64, 6, 0.4, 0.008, 0.002, {0, 1, 0}, 0.5, 7)
+	if !testing.expect(t, ok) {return}
+	defer hair_groom_destroy(&groom)
+
+	height := hair_scalp_height(positions, {0, 1, 0}, 0)
+	rows, _, bound := hair_render_bindings(groom, 12, 99, positions, indices, primitives, height, context.allocator)
+	if !testing.expect(t, bound) {return}
+	defer delete(rows)
+
+	// Verify children spread beyond their primary guide's single triangle AND
+	// spatial-grid nearest-guide lookup matches exact brute-force O(N^2) ground truth.
+	crossed_triangles := 0
+	for guide in 0 ..< len(groom.roots) {
+		root := groom.roots[guide]
+		root_p := groom.points[root.point_first].pos_seg_len.xyz
+		expected_neighbor := guide
+		best_d2 := max(f32)
+		for other, j in groom.roots {
+			if j == guide {continue}
+			d := linalg.length2(groom.points[other.point_first].pos_seg_len.xyz - root_p)
+			if d < best_d2 {expected_neighbor, best_d2 = j, d}
+		}
+		for i in 1 ..< 12 {
+			row := rows[guide * 12 + i]
+			testing.expect_value(t, int(row.guide1), expected_neighbor)
+			if row.primitive != root.primitive {crossed_triangles += 1}
+		}
+	}
+	testing.expectf(t, crossed_triangles > len(groom.roots) * 6,
+		"expected majority of children on fine scalp to spread across neighboring triangles (got %d/%d)",
+		crossed_triangles, len(groom.roots) * 11)
 }
 
 @(test)
@@ -235,7 +306,9 @@ hair_render_capacity_bounds_counts_and_reclaims_ranges :: proc(t: ^testing.T) {
 	mesh, ok := hair_build_ribbon_geometry(16384, 8)
 	if !testing.expect(t, ok) {return}
 	defer free_all(context.temp_allocator)
-	vmap, decoded := hair_decode_ribbon_vertex_map(mesh.positions, 16384, 8)
+	origins := make([]u32, len(mesh.positions), context.temp_allocator)
+	for i in 0 ..< len(origins) {origins[i] = u32(i)}
+	vmap, decoded := hair_ribbon_vertex_map(origins, 16384, 8)
 	if !testing.expect(t, decoded) {return}
 	defer delete(vmap)
 	testing.expect_value(t, len(vmap), 262144)

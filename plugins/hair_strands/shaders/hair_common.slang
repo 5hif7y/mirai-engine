@@ -24,13 +24,18 @@ struct Hair_Point {
     float4 prev_root;      // strand point 0: xyz = previous frame root position
 };
 
+// 48 bytes per rendered hair strand (primary guide or interpolated child).
 struct Hair_Render_Strand {
     uint guide0;
     uint guide1;
+    uint primitive;       // scalp triangle carrying this strand's root
     float weight0;
     float bary_u;
     float bary_v;
+    float normal_offset;
+    uint pad0;
     float3 rest_local_offset;
+    uint pad1;
 };
 
 // 48 bytes per sphere or capsule collider (optional GPU bone attachment).

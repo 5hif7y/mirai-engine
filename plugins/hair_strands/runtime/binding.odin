@@ -40,15 +40,20 @@ Gpu_Hair_Point :: struct {
 }
 #assert(size_of(Gpu_Hair_Point) == 64)
 
-// Rest offset in the primary guide's scalp frame. Tangential components spiral
-// along the strand; the normal component varies its length.
+// Per-render-strand binding to its own scalp triangle (so child strands spread
+// smoothly across neighboring scalp triangles independent of tessellation).
+// Tangential offset components spiral along the strand; z varies its length.
 Gpu_Hair_Render_Strand :: struct {
-	guide0, guide1: u32,
-	weight0:        f32,
-	bary_u, bary_v:  f32,
+	guide0, guide1:    u32,
+	primitive:         u32,
+	weight0:           f32,
+	bary_u, bary_v:    f32,
+	normal_offset:     f32,
+	pad0:              u32,
 	rest_local_offset: [3]f32,
+	pad1:              u32,
 }
-#assert(size_of(Gpu_Hair_Render_Strand) == 32)
+#assert(size_of(Gpu_Hair_Render_Strand) == 48)
 
 hair_render_count :: proc "contextless" (guides: int, points, per_guide: u32) -> (u32, bool) {
 	if guides <= 0 || guides > HAIR_MAX_ROOTS || points < 2 || points > HAIR_MAX_POINTS_PER_STRAND ||
@@ -457,6 +462,83 @@ hair_generate_procedural :: proc(
 	}, true
 }
 
+@(private = "file")
+Hair_Point_Grid :: struct {
+	heads:     map[[3]i32]int,
+	next:      []int,
+	origin:    [3]f32,
+	cell_size: f32,
+	inv_cell:  f32,
+}
+
+@(private = "file")
+hair_grid_cell :: proc "contextless" (p, origin: [3]f32, inv_cell: f32) -> [3]i32 {
+	d := (p - origin) * inv_cell
+	return {i32(math.floor(d.x)), i32(math.floor(d.y)), i32(math.floor(d.z))}
+}
+
+@(private = "file")
+hair_point_grid_build :: proc(pts: [][3]f32, allocator := context.temp_allocator) -> (grid: Hair_Point_Grid, ok: bool) {
+	n := len(pts)
+	if n == 0 {return {}, true}
+	lo, hi := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{-max(f32), -max(f32), -max(f32)}
+	for p in pts {lo = linalg.min(lo, p); hi = linalg.max(hi, p)}
+	ext := hi - lo
+	diag := linalg.length(ext)
+	area_est := max(ext.x * ext.y + ext.y * ext.z + ext.z * ext.x, diag * diag * 0.1)
+	cell := max(math.sqrt(area_est / f32(n)) * 1.5, diag * 0.005, f32(1e-4))
+	heads, h_err := make(map[[3]i32]int, n, allocator)
+	next, n_err := make([]int, n, allocator)
+	if h_err != nil || n_err != nil {return {}, false}
+	inv := 1.0 / cell
+	for p, i in pts {
+		c := hair_grid_cell(p, lo, inv)
+		prev, found := heads[c]
+		next[i] = prev if found else -1
+		heads[c] = i
+	}
+	return Hair_Point_Grid{heads = heads, next = next, origin = lo, cell_size = cell, inv_cell = inv}, true
+}
+
+@(private = "file")
+hair_point_grid_nearest_other :: proc(grid: ^Hair_Point_Grid, pts: [][3]f32, idx: int) -> (neighbor: int, best_d2: f32) {
+	n := len(pts)
+	if n <= 1 {return idx, 0}
+	q := pts[idx]
+	c0 := hair_grid_cell(q, grid.origin, grid.inv_cell)
+	neighbor = -1
+	best_d2 = max(f32)
+	MAX_RING :: 8
+	for ring in i32(0) ..= MAX_RING {
+		for dz in -ring ..= ring {
+			for dy in -ring ..= ring {
+				for dx in -ring ..= ring {
+					if max(abs(dx), max(abs(dy), abs(dz))) != ring {continue}
+					cell := c0 + {dx, dy, dz}
+					head, found := grid.heads[cell]
+					if !found {continue}
+					for j := head; j >= 0; j = grid.next[j] {
+						if j == idx {continue}
+						d := linalg.length2(pts[j] - q)
+						if d < best_d2 {neighbor, best_d2 = j, d}
+					}
+				}
+			}
+		}
+		// Any point in shell >= ring+1 is at distance >= ring * cell_size from q inside c0.
+		bound := f32(ring) * grid.cell_size
+		if neighbor >= 0 && best_d2 <= bound * bound {return neighbor, best_d2}
+	}
+	// Rare outlier further than MAX_RING cells from all other guides: exact fallback.
+	for p, j in pts {
+		if j == idx {continue}
+		d := linalg.length2(p - q)
+		if d < best_d2 {neighbor, best_d2 = j, d}
+	}
+	if neighbor < 0 {return idx, 0}
+	return neighbor, best_d2
+}
+
 @(private)
 hair_render_bindings :: proc(
 	groom: Hair_Groom_Data, per_guide, seed: u32,
@@ -469,28 +551,112 @@ hair_render_bindings :: proc(
 	rows, err := make([]Gpu_Hair_Render_Strand, count, allocator)
 	if err != nil {return}
 	defer if !ok {delete(rows, allocator)}
-	triangles: map[u32]int
-	if per_guide > 1 {
-		triangles, err = make(map[u32]int, len(primitives), context.temp_allocator)
-		if err != nil {return}
-		for primitive, i in primitives {triangles[primitive] = i}
+	if per_guide == 1 {
+		for root, guide in groom.roots {
+			rows[guide] = {
+				guide0        = u32(guide),
+				guide1        = u32(guide),
+				primitive     = root.primitive,
+				weight0       = 1,
+				bary_u        = root.bary_u,
+				bary_v        = root.bary_v,
+				normal_offset = root.normal_offset,
+			}
+		}
+		return rows, 0, true
 	}
-	defer delete(triangles)
+
+	scratch := context.temp_allocator
+	tri_count := len(primitives)
+	triangles, t_err := make(map[u32]int, tri_count, scratch)
+	if t_err != nil {return}
+	for primitive, i in primitives {triangles[primitive] = i}
+
+	// Build spatial grid over guide roots for O(N) nearest-guide lookup.
+	guide_pos, gp_err := make([][3]f32, len(groom.roots), scratch)
+	if gp_err != nil {return}
+	for root, g in groom.roots {guide_pos[g] = groom.points[root.point_first].pos_seg_len.xyz}
+	guide_grid, gg_ok := hair_point_grid_build(guide_pos, scratch)
+	if !gg_ok {return}
+
+	// Precompute eligible scalp triangles and bin them into a spatial grid so
+	// child strands distribute smoothly across the local scalp neighborhood
+	// independent of scalp tessellation.
+	Scalp_Tri :: struct {
+		tri_idx: int,
+		normal:  [3]f32,
+		area:    f32,
+		region:  Hair_Scalp_Region,
+	}
+	scalp_tris, st_err := make([]Scalp_Tri, tri_count, scratch)
+	tri_valid, tv_err := make([]bool, tri_count, scratch)
+	tri_stamp, ts_err := make([]u32, tri_count, scratch)
+	if st_err != nil || tv_err != nil || ts_err != nil {return}
+
+	smin, smax := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{-max(f32), -max(f32), -max(f32)}
+	for p in positions {smin = linalg.min(smin, p); smax = linalg.max(smax, p)}
+	scalp_diag := linalg.length(smax - smin)
+	tri_cell := max(scalp_diag / 24.0, guide_grid.cell_size, f32(1e-4))
+	tri_inv := 1.0 / tri_cell
+
+	Tri_Entry :: struct {tri: int, next: int}
+	tri_heads, th_err := make(map[[3]i32]int, tri_count, scratch)
+	tri_entries := make([dynamic]Tri_Entry, 0, tri_count * 2, scratch)
+	if th_err != nil {return}
+
+	for t in 0 ..< tri_count {
+		a := positions[indices[3 * t]]
+		b := positions[indices[3 * t + 1]]
+		c := positions[indices[3 * t + 2]]
+		fn := linalg.cross(b - a, c - a)
+		area := 0.5 * linalg.length(fn)
+		if area <= 1e-8 {continue}
+		region := hair_scalp_region(a, b, c, height)
+		clipped := area * (region.areas.x + region.areas.y)
+		if clipped <= 1e-10 {continue}
+		scalp_tris[t] = {tri_idx = t, normal = fn / (2 * area), area = clipped, region = region}
+		tri_valid[t] = true
+		tmin := linalg.min(a, linalg.min(b, c))
+		tmax := linalg.max(a, linalg.max(b, c))
+		c0 := hair_grid_cell(tmin, smin, tri_inv)
+		c1 := hair_grid_cell(tmax, smin, tri_inv)
+		for cz in c0.z ..= c1.z {
+			for cy in c0.y ..= c1.y {
+				for cx in c0.x ..= c1.x {
+					cell := [3]i32{cx, cy, cz}
+					prev, found := tri_heads[cell]
+					idx := len(tri_entries)
+					if _, a_err := append(&tri_entries, Tri_Entry{tri = t, next = prev if found else -1}); a_err != nil {return}
+					tri_heads[cell] = idx
+				}
+			}
+		}
+	}
+
+	local_cands := make([dynamic]int, 0, 64, scratch)
+	stamp := u32(0)
+
 	for root, guide in groom.roots {
 		at := u32(guide) * per_guide
-		rows[at] = {u32(guide), u32(guide), 1, root.bary_u, root.bary_v, {}}
-		if per_guide == 1 {continue}
-		triangle, found := triangles[root.primitive]
-		if !found {return}
-		a, b, c := positions[indices[3 * triangle]], positions[indices[3 * triangle + 1]], positions[indices[3 * triangle + 2]]
-		region := hair_scalp_region(a, b, c, height)
-		root_p := groom.points[root.point_first].pos_seg_len.xyz
-		neighbor, nearest := guide, max(f32)
-		for other, j in groom.roots {
-			if j == guide {continue}
-			d := linalg.length2(groom.points[other.point_first].pos_seg_len.xyz - root_p)
-			if d < nearest {neighbor, nearest = j, d}
+		rows[at] = {
+			guide0        = u32(guide),
+			guide1        = u32(guide),
+			primitive     = root.primitive,
+			weight0       = 1,
+			bary_u        = root.bary_u,
+			bary_v        = root.bary_v,
+			normal_offset = root.normal_offset,
 		}
+		guide_tri, found := triangles[root.primitive]
+		if !found {return}
+		ga := positions[indices[3 * guide_tri]]
+		gb := positions[indices[3 * guide_tri + 1]]
+		gc := positions[indices[3 * guide_tri + 2]]
+		guide_t, guide_b, guide_n := hair_triangle_frame(ga, gb, gc)
+		guide_region := scalp_tris[guide_tri].region if tri_valid[guide_tri] else hair_scalp_region(ga, gb, gc, height)
+
+		root_p := guide_pos[guide]
+		neighbor, nearest := hair_point_grid_nearest_other(&guide_grid, guide_pos, guide)
 		other := groom.roots[neighbor]
 		length, rest_difference := f32(0), f32(0)
 		for point, k in groom.points[root.point_first:][:root.point_count] {
@@ -499,19 +665,100 @@ hair_render_bindings :: proc(
 			rest_difference = max(rest_difference, linalg.length(point.rest_local.xyz - neighbor_rest))
 		}
 		root_extra := max(abs(root.normal_offset) - abs(other.normal_offset), 0)
-		radius := clamp(0.65 * math.sqrt(nearest), 0.025 * length, 0.2 * length)
+		radius := clamp(0.65 * math.sqrt(nearest), 0.025 * length, 0.2 * length) if (neighbor != guide && nearest > 0) else 0.08 * length
+		radius2 := radius * radius
+
+		// Gather eligible scalp triangles in the local neighborhood around root_p.
+		clear(&local_cands)
+		stamp += 1
+		if tri_valid[guide_tri] {
+			tri_stamp[guide_tri] = stamp
+			append(&local_cands, guide_tri)
+		}
+		q0 := hair_grid_cell(root_p - radius, smin, tri_inv)
+		q1 := hair_grid_cell(root_p + radius, smin, tri_inv)
+		for cz in q0.z ..= q1.z {
+			for cy in q0.y ..= q1.y {
+				for cx in q0.x ..= q1.x {
+					head, has_cell := tri_heads[{cx, cy, cz}]
+					if !has_cell {continue}
+					for e := head; e >= 0; e = tri_entries[e].next {
+						t := tri_entries[e].tri
+						if tri_stamp[t] == stamp {continue}
+						tri_stamp[t] = stamp
+						st := scalp_tris[t]
+						if linalg.dot(st.normal, guide_n) < 0.25 {continue}
+						ta := positions[indices[3 * t]]
+						tb := positions[indices[3 * t + 1]]
+						tc := positions[indices[3 * t + 2]]
+						p_near, _, _ := hair_closest_point_on_triangle(root_p, ta, tb, tc)
+						if linalg.length2(p_near - root_p) > radius2 {continue}
+						append(&local_cands, t)
+					}
+				}
+			}
+		}
+
 		root_uv := [2]f32{root.bary_u, root.bary_v}
 		rng := hair_hash(seed ~ u32(guide))
 		for i in 1 ..< per_guide {
-			uv := hair_scalp_sample(region, &rng)
-			delta := uv - root_uv
-			distance := linalg.length((b - a) * delta.x + (c - a) * delta.y)
-			uv = root_uv + delta * min(1, radius / max(distance, 1e-6))
+			chosen_tri := guide_tri
+			uv: [2]f32
+			placed := false
+			if len(local_cands) > 0 {
+				// Sample uniformly on the tangent-plane disk around root_p and project
+				// onto the nearest local neighborhood scalp triangle so coverage is
+				// uniform and independent of scalp tessellation.
+				theta := 2 * math.PI * hair_rand01(&rng)
+				dist_r := radius * math.sqrt(0.04 + 0.96 * hair_rand01(&rng))
+				target := root_p + (guide_t * math.cos(theta) + guide_b * math.sin(theta)) * dist_r
+				best_d2 := max(f32)
+				best_tri := -1
+				best_q := [3]f32{}
+				best_u, best_v := f32(0), f32(0)
+				for t in local_cands {
+					ta := positions[indices[3 * t]]
+					tb := positions[indices[3 * t + 1]]
+					tc := positions[indices[3 * t + 2]]
+					q, bu, bv := hair_closest_point_on_triangle(target, ta, tb, tc)
+					d2 := linalg.length2(target - q)
+					if d2 < best_d2 {
+						best_d2 = d2
+						best_tri = t
+						best_q = q
+						best_u, best_v = bu, bv
+					}
+				}
+				if best_tri >= 0 && linalg.dot(best_q, height.axis) >= height.cut - 1e-6 &&
+				   linalg.length2(best_q - root_p) > 1e-12 {
+					chosen_tri = best_tri
+					uv = {best_u, best_v}
+					placed = true
+				}
+			}
+			if !placed {
+				sample_uv := hair_scalp_sample(guide_region, &rng)
+				delta := sample_uv - root_uv
+				dist := linalg.length((gb - ga) * delta.x + (gc - ga) * delta.y)
+				uv = root_uv + delta * min(1, radius / max(dist, 1e-6))
+				chosen_tri = guide_tri
+			}
+
 			angle := 2 * math.PI * hair_rand01(&rng)
 			curl := (0.05 + 0.2 * hair_rand01(&rng)) * radius
 			offset := [3]f32{math.cos(angle) * curl, math.sin(angle) * curl, (hair_rand01(&rng) - 0.5) * radius}
 			weight := 0.65 + 0.3 * hair_rand01(&rng)
-			rows[at + i] = {u32(guide), u32(neighbor), weight, uv.x, uv.y, offset}
+			normal_off := linalg.lerp(other.normal_offset, root.normal_offset, weight)
+			rows[at + i] = {
+				guide0            = u32(guide),
+				guide1            = u32(neighbor),
+				primitive         = primitives[chosen_tri],
+				weight0           = weight,
+				bary_u            = uv.x,
+				bary_v            = uv.y,
+				normal_offset     = normal_off,
+				rest_local_offset = offset,
+			}
 			spread = max(spread, root_extra + (1 - weight) * rest_difference + 2 * curl + abs(offset.z))
 		}
 	}
@@ -519,8 +766,8 @@ hair_render_bindings :: proc(
 }
 
 // Builds a quad-strip ribbon mesh geometry for `strand_count` strands x `points_per_strand`
-// control points. Encodes each vertex's exact (strand, point, side) in unique placeholder
-// coordinates so cluster reordering can be decoded back with 100% accuracy into vertex_map.
+// control points. Vertex `orig = strand * (points_per_strand * 2) + k * 2 + side`
+// maps losslessly back after cluster cooking via the exact `origins` u32 slice.
 hair_build_ribbon_geometry :: proc(
 	strand_count: u32,
 	points_per_strand: u32,
@@ -549,13 +796,13 @@ hair_build_ribbon_geometry :: proc(
 	for s in u32(0) ..< strand_count {
 		v_base := int(s) * v_per_strand
 		i_base := int(s) * t_per_strand * 3
-		gx := f32(s % 256) * 0.01
-		gy := f32(s / 256) * 0.01
+		sx := f32(s % 256) * 0.01
+		sy := f32(s / 256) * 0.01
 		for k in u32(0) ..< points_per_strand {
 			v_uv := f32(k) / f32(points_per_strand - 1)
 			for side in u32(0) ..< 2 {
 				vi := v_base + int(k) * 2 + int(side)
-				positions[vi] = {gx + f32(side) * 0.003, gy, f32(k) * 0.01}
+				positions[vi] = {sx + f32(side) * 0.002, sy, f32(k) * 0.01}
 				normals[vi] = {0, 1, 0}
 				uvs[vi] = {f32(side), v_uv}
 			}
@@ -582,33 +829,32 @@ hair_build_ribbon_geometry :: proc(
 	}, true
 }
 
-// Decodes cluster-reordered ribbon rest positions back into packed
-// `(strand_idx << 16) | (point_idx << 1) | side` indices for hair_ribbon.comp.slang.
-hair_decode_ribbon_vertex_map :: proc(
-	positions: [][3]f32,
+// Maps exact cooked cluster vertex origin indices (`origins[cooked_v] = orig_v`)
+// to packed `(strand_idx << 16) | (point_idx << 1) | side` words for
+// hair_ribbon.comp.slang without any float rounding.
+hair_ribbon_vertex_map :: proc(
+	origins: []u32,
 	strand_count: u32,
 	points_per_strand: u32,
 	allocator := context.allocator,
 ) -> (vmap: []u32, ok: bool) {
-	if len(positions) == 0 || len(positions) > HAIR_MAX_RIBBON_VERTS ||
+	if len(origins) == 0 || len(origins) > HAIR_MAX_RIBBON_VERTS ||
 	   strand_count == 0 || strand_count > HAIR_MAX_RENDER_STRANDS ||
 	   points_per_strand < 2 || points_per_strand > HAIR_MAX_POINTS_PER_STRAND {return nil, false}
+	v_per_strand := points_per_strand * 2
+	total_v := strand_count * v_per_strand
 	err: mem.Allocator_Error
-	vmap, err = make([]u32, len(positions), allocator)
+	vmap, err = make([]u32, len(origins), allocator)
 	if err != nil {return nil, false}
-	for p, i in positions {
-		if !hair_position_valid(p) || p.x < -0.001 || p.x > 2.56 || p.y < -0.001 || p.y > 1.28 || p.z < -0.001 || p.z > 0.32 {
+	for orig, i in origins {
+		if orig >= total_v {
 			delete(vmap, allocator)
 			return nil, false
 		}
-		sx, sy := u32(math.round(p.x / 0.01)), u32(math.round(p.y / 0.01))
-		point := u32(math.round(p.z / 0.01))
-		strand := sy * 256 + sx
-		if sx >= 256 || strand >= strand_count || point >= points_per_strand {
-			delete(vmap, allocator)
-			return nil, false
-		}
-		side := u32(p.x - f32(sx) * 0.01 > 0.0015)
+		strand := orig / v_per_strand
+		rem := orig % v_per_strand
+		point := rem / 2
+		side := rem & 1
 		vmap[i] = (strand << 16) | (point << 1) | side
 	}
 	return vmap, true

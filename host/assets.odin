@@ -111,6 +111,7 @@ Mesh_Generate_Options :: struct {
     hull_points:[]geom.Vec3,
     hull_sizes:[]u32,
     tangents:[][4]f32, // one per vertex, with the sign of the bitangent in w, as MikkTSpace gives them; empty: MikkTSpace's over the uvs
+    origins:^[dynamic]u32, // optional: with no_lods, receives the source vertex index of each cooked cluster vertex
     render_geometry:^Mesh_Render_Geometry, // what assets_render_geometry_make made of the mesh ahead; nil: made here
     label:string, // what the mesh is, for whoever names it ("terrain chunk"); the entity that shows it says whose. Cut to ASSETS_LABEL_BYTES
     kind:render.Draw_Kind, // what the instances that show it are, for the counts of the frames
@@ -867,7 +868,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
                 normals=make([]geom.Vec3,count,context.temp_allocator)
                 geom.mesh_compute_normals(mesh.positions,mesh.indices,normals)
             }
-            if !assets_render_geometry(mesh,normals,uv1s,slots,&here,assets_limits(a),options.tangents,!options.no_lods) {
+            if !assets_render_geometry(mesh,normals,uv1s,slots,&here,assets_limits(a),options.tangents,!options.no_lods,origins_out=options.origins) {
                 assets_fail(a,{},.Mesh,.Rejected)
                 return
             }
@@ -966,7 +967,7 @@ assets_render_geometry_add :: proc(a:^Assets,made:^Mesh_Render_Geometry,slot_mat
 // slots: of the mesh, which mesh.materials gives each triangle; 0: none.
 // Scratch from the temporary allocator. False without memory.
 @(private="file")
-assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Vec2,slots:int,out:^Mesh_Render_Geometry,limits:Assets_Limits,tangents:[][4]f32=nil,levels:=false,locked:[]bool=nil) -> bool {
+assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Vec2,slots:int,out:^Mesh_Render_Geometry,limits:Assets_Limits,tangents:[][4]f32=nil,levels:=false,locked:[]bool=nil,origins_out:^[dynamic]u32=nil) -> bool {
     scratch:=context.temp_allocator
     count:=len(mesh.positions)
     flags:asset.Mesh_Flags
@@ -984,6 +985,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     }
     vertices:=make([dynamic]asset.Vertex,0,count,scratch)
     locks:=make([dynamic]bool,0,len(locked),scratch)
+    vert_source:=make([dynamic]u32,0,count if origins_out!=nil else 0,scratch)
     indices,failed:=make([]u32,len(mesh.indices),scratch)
     if failed!=nil || vertices==nil && count>0 {return false}
     given:=len(tangents)==count
@@ -1009,6 +1011,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
                 vertex=u32(len(vertices))
                 known[key]=vertex
                 append(&vertices,vertex_make(mesh,normals,uv1s,index,slot,corners[at],&flags))
+                if origins_out!=nil {append(&vert_source,index)}
                 if len(locked)!=0 {append(&locks,locked[index])}
             }
             indices[at]=vertex
@@ -1021,8 +1024,11 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     out.ahead={}
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
-    built:=asset.mesh_build_dag(source,indices,&out.geometry,allocator) if levels else asset.mesh_build(source,indices,&out.geometry,allocator)
+    built:=asset.mesh_build_dag(source,indices,&out.geometry,allocator) if levels else asset.mesh_build(source,indices,&out.geometry,allocator,origins_out)
     if !built {return false}
+    if origins_out!=nil && len(vert_source)>0 {
+        for &o in origins_out^ {o=vert_source[o]}
+    }
     if !limits.renderer {return true}
     ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator)
     out.ahead=ahead

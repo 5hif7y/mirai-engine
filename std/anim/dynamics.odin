@@ -15,7 +15,7 @@ Dynamics_Settings :: struct {
     world_damping_location,world_damping_rotation:f32 `mirai:"optional,min=0,max=1"`,
     teleport_distance,dummy_bone_length:f32 `mirai:"optional,min=0,unit=m"`,
     max_step:f32 `mirai:"optional,min=0,unit=s"`,
-    cone_limit_cos:f32 `mirai:"optional,max=1"`, // 0 or <= -1 leaves the swing unrestricted
+    cone_limit_deg:f32 `mirai:"optional,min=0,max=180,unit=deg"`, // 0 or 180 leaves the swing unrestricted
 }
 DYNAMICS_SETTINGS_DEFAULT :: Dynamics_Settings{
     root={stiffness=60,damping=7,gravity_scale=1,wind_scale=.5},
@@ -69,10 +69,10 @@ dynamics_transport :: proc "contextless" (point:Dynamics_Point,previous,current:
 dynamics_point_step :: proc "contextless" (
     point:^Dynamics_Point,pivot,animated,gravity,force:math.Vec3,medium:Dynamics_Medium,
     grade:Dynamics_Grade,colliders:[]Dynamics_Collider,step:f32,reset:bool,
-    cone_limit_cos:f32=0,
+    cone_limit_deg:f32=0,
 ) -> (swing:math.Quat,residual:f32,ok:bool) {
     if point==nil || !anim_finite(step) || step<0 || !dynamics_grade_valid(grade) ||
-        !anim_finite(cone_limit_cos) || cone_limit_cos>1 ||
+        !anim_finite(cone_limit_deg) || cone_limit_deg<0 || cone_limit_deg>180 ||
         !anim_vec3_valid(pivot) || !anim_vec3_valid(animated) || !anim_vec3_valid(gravity) ||
         !anim_vec3_valid(force) {return}
     for collider in colliders {if !dynamics_collider_valid(collider) {return}}
@@ -103,8 +103,9 @@ dynamics_point_step :: proc "contextless" (
     if !anim_vec3_valid(position) {return}
     initial:=offset/length
     direction:=chain_direction(position-pivot,initial)
-    limited:=cone_limit_cos!=0 && cone_limit_cos> -1
-    if limited {direction=dynamics_cone(direction,initial,cone_limit_cos)}
+    limited:=cone_limit_deg>0 && cone_limit_deg<180
+    cone_cos:=cmath.cos(cone_limit_deg*math.RAD_PER_DEG) if limited else f32(-1)
+    if limited {direction=dynamics_cone(direction,initial,cone_cos)}
     for _ in 0..<8 {
         corrected:=false
         for collider in colliders {
@@ -114,7 +115,7 @@ dynamics_point_step :: proc "contextless" (
             direction=dynamics_boundary(direction,axis,limit)
         }
         if !corrected {break}
-        if limited {direction=dynamics_cone(direction,initial,cone_limit_cos)}
+        if limited {direction=dynamics_cone(direction,initial,cone_cos)}
     }
     position=pivot+direction*length
     for collider in colliders {

@@ -32,7 +32,6 @@ Match_Info :: struct {
     interval:f32 `mirai:"unit=s"`,     // between searches
     blend:f32 `mirai:"unit=s"`,        // of the inertial blend of a jump
     bias:f32,                          // of cost a jump has to save over playing on
-    continuing_bias:f32 `mirai:"optional,min=0"`, // cost subtracted from the row already playing
     min_rate,max_rate:f32,             // of the speed a clip that travels plays at to follow the body, unless its source has its own
     memory:u32 `mirai:"unit=KiB"`,     // most the database of one skeleton keeps
     foot_position,foot_velocity,hip_velocity,body_velocity,trajectory_position,trajectory_direction:f32, // weights
@@ -114,7 +113,6 @@ match_spans_check :: proc(spans:[]Match_Span) -> bool {
 }
 match_check :: proc(profile:Match_Profile) -> bool {
     info:=profile.info
-    if !finite(info.continuing_bias) || info.continuing_bias<0 {return false}
     if len(profile.clips)>MATCH_CLIPS || len(profile.samples)>MATCH_SAMPLES || !match_spans_check(profile.spans) || info.memory==0 || len(profile.libraries)>MATCH_LIBRARIES {return false}
     for &extra,i in info.extras {
         if extra.bone[0]==0 {
@@ -611,9 +609,9 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
                 if m.phase==.Landing && !entering {toward.event_from=max(ahead,0)}
                 passed=row>=0 && !entering && ahead<0 && lib.match_event_ahead(db,current,0)>=0
                 if m.phase==.Landing && row>=0 && !entering && !excluded {
-                    if _,inside:=lib.match_event_window(db,row,toward);inside {query,weights,_:=lib.match_query(db,toward,current);playing_on=lib.match_cost(db,row,query,weights,info.continuing_bias)}
+                    if _,inside:=lib.match_event_window(db,row,toward);inside {query,weights,_:=lib.match_query(db,toward,current);playing_on=lib.match_cost(db,row,query,weights)}
                 } else if passed && !excluded {
-                    query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights,info.continuing_bias)
+                    query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights)
                 }
                 best,cost,_=lib.match_search(db,toward,row,whole,info.reselect,&m.recent)
                 searched=toward
@@ -623,7 +621,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
                 landing=best>=0
             }
             if !landing && m.phase!=.Landing {
-                if row>=0 && !entering && !ending && !excluded {query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights,info.continuing_bias)}
+                if row>=0 && !entering && !ending && !excluded {query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights)}
                 searched=request
                 best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent)
             }

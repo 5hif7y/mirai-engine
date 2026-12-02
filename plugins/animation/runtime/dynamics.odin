@@ -108,7 +108,7 @@ dynamics_definition_valid :: proc(config:^Bone_Dynamics) -> bool {
         profile_weight(s.world_damping_location) && profile_weight(s.world_damping_rotation) &&
         finite(s.teleport_distance) && s.teleport_distance>=0 &&
         finite(s.dummy_bone_length) && s.dummy_bone_length>=0 && finite(s.max_step) && s.max_step>0 &&
-        finite(s.cone_limit_cos) && s.cone_limit_cos<=1
+        finite(s.cone_limit_deg) && s.cone_limit_deg>=0 && s.cone_limit_deg<=180
 }
 
 @(private)
@@ -281,7 +281,7 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
             posed:=mm.transform_compose(basis,local[bone])
             animated:=mm.transform_point(posed,dynamics_tip(&node,local))
             swing,gap,solved:=lib.dynamics_point_step(&node.point,posed.position,animated,
-                config.gravity,force,node.medium,node.grade,colliders,step,reset,config.cone_limit_cos)
+                config.gravity,force,node.medium,node.grade,colliders,step,reset,config.cone_limit_deg)
             if !solved {
                 // The pose stays coherent even if a numerical failure interrupts a pass.
                 for entry in binding.nodes {

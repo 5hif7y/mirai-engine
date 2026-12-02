@@ -66,8 +66,6 @@ temporal state. The world integration and the authoring are in
   its cost per kind of feature, and gives the same row: each clip is bounded by its own best row.
   The clips it leaves out follow, each by its best row and its `Match_Reject`. That walks every
   clip whole, so only inspection asks for it, never the tick.
-  A positive `continuing_bias` subtracts that amount from the cost of the current row. The
-  runtime applies it to the cost of playing on, in addition to the existing threshold for a jump.
 - An event (a landing): `match_database_build` keeps per row the seconds to the next marker of the
   event in its clip, and a request with `event` searches only the rows in its window
   (`match_event_window`: the marker is reached at a rate of `event_rates` within half a row, and

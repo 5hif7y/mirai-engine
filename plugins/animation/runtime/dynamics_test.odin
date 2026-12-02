@@ -22,13 +22,14 @@ dynamics_test_config :: proc(name:string,roots:[]Bone_Ref) -> Bone_Dynamics {
 
 @(test)
 bone_dynamics_applies_the_cone_to_the_playing_rig :: proc(t:^testing.T) {
-    for limit,i in ([2]f32{0,.7071067811865476}) {
+    Case :: struct {deg,expected_y:f32}
+    for c in ([3]Case{{0,-1},{45,.70710678},{90,0}}) {
         rig:=core.entity_make(1,1)
         state:=rig_test_state(rig,2,1);defer playing_free(&state)
         config:=dynamics_test_config("tail",{bone_ref("joint1")})
         config.settings.root,config.settings.tip={},{}
         config.settings.force={0,-1e6,0}
-        config.settings.cone_limit_cos=limit
+        config.settings.cone_limit_deg=c.deg
         modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
         characters:Character_Assets;defer character_assets_free(&characters)
         if !testing.expect(t,test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})!=nil) {return}
@@ -39,7 +40,7 @@ bone_dynamics_applies_the_cone_to_the_playing_rig :: proc(t:^testing.T) {
                 mm.TRANSFORM_IDENTITY,1.0/60)) {return}
         }
         swung:=mm.quat_rotate(local[1].rotation,{0,1,0})
-        testing.expect(t,abs(swung.y-(-1 if i==0 else limit))<1e-5)
+        testing.expectf(t,abs(swung.y-c.expected_y)<1e-5,"deg=%.0f y=%f want %f",c.deg,swung.y,c.expected_y)
     }
 }
 
@@ -54,9 +55,8 @@ character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.
         if !testing.expect_value(t,asset.asset_load(&file,fmt.tprintf("%s/demo/assets/%s",root,path)),
             asset.Error.None) {return}
         defer asset.asset_close(&file)
-        set,read:=character_view(&file,&types)
+        _,read:=character_view(&file,&types)
         testing.expect_value(t,read,asset.Error.None)
-        testing.expect_value(t,set.match.info.continuing_bias,f32(0))
     }
     Settings_Without_Cone :: struct {
         root,tip:lib.Dynamics_Grade,
@@ -72,9 +72,8 @@ character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.
     }
     Row_Without_Cone :: struct {definition:Definition_Without_Cone,roots,tips,excluded:u8}
     config:=dynamics_test_config("tail",{bone_ref("joint1")})
-    config.settings.cone_limit_cos=.70710677
+    config.settings.cone_limit_deg=90
     set:=character_set_make({})
-    set.match.info.continuing_bias=.25
     set.pose.dynamics={config}
     doc:asset.Document;defer asset.document_destroy(&doc)
     if !testing.expect_value(t,character_document(&doc,&types,{1,2},set),asset.Error.None) {return}
@@ -100,9 +99,8 @@ character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.
         if !testing.expect_value(t,read,asset.Error.None) ||
             !testing.expect_value(t,len(view.pose.dynamics),1) {return}
         settings:=config.settings
-        if !with_cone {settings.cone_limit_cos=0}
+        if !with_cone {settings.cone_limit_deg=0}
         testing.expect_value(t,view.pose.dynamics[0].settings,settings)
-        testing.expect_value(t,view.match.info.continuing_bias,set.match.info.continuing_bias)
     }
 }
 

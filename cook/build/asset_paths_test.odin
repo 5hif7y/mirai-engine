@@ -10,7 +10,8 @@ import "mirai:std/base"
 
 // A path of an asset written in the code of the project names an asset, or
 // the check says where it is written, with the path of the asset of that
-// name; text that only looks like one is not a path. The world generates
+// name; text that only looks like one is not a path. A literal of an id of an
+// asset is collected too, and nothing that only looks like one. The world generates
 // from the code alone, the asset there or not, so what makes the asset (an
 // import, the content tool) builds with it. A kind of an active plugin is an
 // asset before any file of it exists. What the game ships is told apart from
@@ -43,18 +44,39 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     base.text_set(plugins[0].manifest.name[:],"kit")
     base.text_set(plugins[0].manifest.asset_kinds[0].extension[:],".character")
     base.text_set(plugins[0].manifest.asset_kinds[0].kind[:],"CHAR")
-    Case :: struct {source,code,path,says:string,shipped,development:bool}
+    Case :: struct {source,code,path,says:string,shipped,development:bool,id:base.Asset_Id}
     cases:=[]Case{
-        {"game",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",true,false},
-        {"game",`DOG :: "pets/Dgo.scene"`,"pets/Dgo.scene",`"pets/Dgo.scene" names no asset`,true,false},
-        {"game",`DOG :: "Dog.scene"`,"Dog.scene",`the asset of that name is "pets/Dog.scene"`,true,false},
-        {"game",`HERO :: "chars/hero.character"`,"chars/hero.character",`"chars/hero.character" names no asset`,true,false},
-        {"game",`SAID :: "spawned %s.scene"`,"","",false,false},
-        {"game",`SAID :: "a .scene of the assets"`,"","",false,false},
-        {"game",`SAID :: "no level in it: open a .umap"`,"","",false,false},
-        {"editor",`DOG :: "pets/Dgo.scene"`,"pets/Dgo.scene",`"pets/Dgo.scene" names no asset`,false,false},
-        {"plugins/kit/runtime",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",true,false},
-        {"plugins/kit/runtime",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",false,true},
+        {"game",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",true,false,{}},
+        {"game",`DOG :: "pets/Dgo.scene"`,"pets/Dgo.scene",`"pets/Dgo.scene" names no asset`,true,false,{}},
+        {"game",`DOG :: "Dog.scene"`,"Dog.scene",`the asset of that name is "pets/Dog.scene"`,true,false,{}},
+        {"game",`HERO :: "chars/hero.character"`,"chars/hero.character",`"chars/hero.character" names no asset`,true,false,{}},
+        {"game",`SAID :: "spawned %s.scene"`,"","",false,false,{}},
+        {"game",`SAID :: "a .scene of the assets"`,"","",false,false,{}},
+        {"game",`SAID :: "no level in it: open a .umap"`,"","",false,false,{}},
+        {"editor",`DOG :: "pets/Dgo.scene"`,"pets/Dgo.scene",`"pets/Dgo.scene" names no asset`,false,false,{}},
+        {"plugins/kit/runtime",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",true,false,{}},
+        {"plugins/kit/runtime",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",false,true,{}},
+        // An id is written as a literal of two integers of base.Asset_Id; it
+        // may name no asset, and no check says so.
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0xd0,1}`,"","",true,false,{0xd0,1}},
+        {"game",`import b "mirai:std/base"; ARENA :: b.Asset_Id{0x41524541_4147454e,0x54_0000_0001}`,"","",true,false,{0x41524541_4147454e,0x54_0000_0001}},
+        {"game",`import "mirai:std/base"; GONE :: base.Asset_Id{0b1010,0o17}`,"","",true,false,{10,15}},
+        {"editor",`import "mirai:std/base"; DOG :: base.Asset_Id{0xd0,1}`,"","",false,false,{0xd0,1}},
+        {"plugins/kit/runtime",`import "mirai:std/base"; DOG :: base.Asset_Id{0xd0,1}`,"","",false,true,{0xd0,1}},
+        {"game",`DOG :: base.Asset_Id{0xd0,1}`,"","",false,false,{}},
+        {"game",`import base "mirai:std/other"; DOG :: base.Asset_Id{0xd0,1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0xd0}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0xd0,1,2}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0,0}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0x1_0000_0000_0000_0000,1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{-1,1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{"d0",1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{1.5,1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{X,1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Asset_Id{0=0xd0,1=1}`,"","",false,false,{}},
+        {"game",`import "mirai:std/base"; DOG :: base.Name_Id{0xd0,1}`,"","",false,false,{}},
+        {"game",`DOG :: [2]u64{0xd0,1}`,"","",false,false,{}},
     }
     for c in cases {
         for source,i in sources {
@@ -65,11 +87,11 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
         p:=project.Project{root=game,engine_root=engine,plugins=plugins,active={0}}
         out:=world_generate(&p,context.temp_allocator)
         testing.expectf(t,len(out.errors)==0,"%s: the world generates whatever the assets: %v",c.code,out.errors)
-        if c.path=="" {
-            testing.expectf(t,len(out.asset_refs)==0,"%s: no path: %v",c.code,out.asset_refs)
+        if c.path=="" && c.id=={} {
+            testing.expectf(t,len(out.asset_refs)==0,"%s: no path or id: %v",c.code,out.asset_refs)
         } else if testing.expectf(t,len(out.asset_refs)==1,"%s in %s: %v",c.code,c.source,out.asset_refs) {
             ref:=out.asset_refs[0]
-            testing.expectf(t,ref.path==c.path && ref.line==2 && strings.has_suffix(ref.file,strings.concatenate({c.source,"/code.odin"},context.temp_allocator)) && ref.shipped==c.shipped,"%s in %s: %v",c.code,c.source,ref)
+            testing.expectf(t,ref.path==c.path && ref.id==c.id && ref.line==2 && strings.has_suffix(ref.file,strings.concatenate({c.source,"/code.odin"},context.temp_allocator)) && ref.shipped==c.shipped,"%s in %s: %v",c.code,c.source,ref)
         }
         errors:=asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,context.temp_allocator)
         testing.expectf(t,slice.equal(errors,asset_paths_check(&p,context.temp_allocator)),"%s: a check that reads only the code says the same",c.code)

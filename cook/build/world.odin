@@ -299,14 +299,16 @@ Generated :: struct {
     game_world,editor_world,shipped_world,editor_main,game_main:string,
     errors:[]string,
     machine_settings:[]string, // the names of the @(storage,setting="machine"): the sections the file of the engine gives a shipped game
-    asset_refs:[]Asset_Ref,    // the paths of assets the code of the project writes, which a build checks (asset_refs_check)
+    asset_refs:[]Asset_Ref,    // the assets the code of the project names, by path (which a build checks: asset_refs_check) or id
 }
 
 // A string literal of the code of the project that ends in the extension of
 // an asset ("pets/Dog.scene"): the path of an asset of the project, of its
-// plugins or of their packages, from the assets folder, and where it is written.
+// plugins or of their packages, from the assets folder, and where it is
+// written. Or a literal base.Asset_Id{a,b}: the id of an asset, with no path.
 Asset_Ref :: struct {
     path:string,
+    id:base.Asset_Id, // when path is "": an id may name no asset (one the code makes for itself)
     file:string,
     line,column:int,
     shipped:bool, // in the code of the game that ships: not of an editor part or of a development plugin
@@ -3876,9 +3878,10 @@ defaults_check :: proc(g:^Generator) {
     }
 }
 
-// The paths of assets the code of the project writes: its string literals that
-// end in the extension of a kind of the engine or of an active plugin, but for
-// text that only looks like one ("spawned %s.scene"). The tests are not read.
+// The assets the code of the project names: its string literals that end in
+// the extension of a kind of the engine or of an active plugin, but for text
+// that only looks like one ("spawned %s.scene"), and its base.Asset_Id
+// literals of two integers. The tests are not read.
 @(private="file")
 asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
     extensions:=make(map[string]bool,context.temp_allocator)
@@ -3888,10 +3891,16 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
             if extension:=base.text_get(kind.extension[:]);extension!="" {extensions[extension]=true}
         }
     }
-    Walk :: struct {refs:^[dynamic]Asset_Ref,file:^ast.File,extensions:^map[string]bool,shipped:bool}
+    Walk :: struct {g:^Generator,refs:^[dynamic]Asset_Ref,file:^ast.File,extensions:^map[string]bool,shipped:bool}
     visit :: proc(v:^ast.Visitor,node:^ast.Node) -> ^ast.Visitor {
         if node==nil {return nil}
         w:=(^Walk)(v.data)
+        if comp,is_comp:=node.derived.(^ast.Comp_Lit);is_comp {
+            if id,is_id:=asset_id_literal(w.g,w.file,comp);is_id {
+                append(w.refs,Asset_Ref{id=id,file=slashes(w.file.fullpath,context.allocator),line=comp.pos.line,column=comp.pos.column,shipped=w.shipped})
+            }
+            return v
+        }
         lit,is_lit:=node.derived.(^ast.Basic_Lit)
         if !is_lit || lit.tok.kind!=.String || len(lit.tok.text)<2 {return v}
         path:=lit.tok.text[1:len(lit.tok.text)-1]
@@ -3906,12 +3915,29 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
         if !strings.has_prefix(pkg.path,"project:") {continue}
         shipped:=!pkg.editor && (pkg.plugin<0 || !p.plugins[pkg.plugin].manifest.development)
         for file in pkg.files {
-            w:=Walk{&refs,file,&extensions,shipped}
+            w:=Walk{g,&refs,file,&extensions,shipped}
             visitor:=ast.Visitor{visit=visit,data=&w}
             for stmt in file.decls {ast.walk(&visitor,stmt)}
         }
     }
     return refs[:]
+}
+
+// The id a literal base.Asset_Id{a,b} writes, whatever the file names
+// mirai:std/base: a and b integers that fit in 64 bits, not both zero. Any
+// other literal writes none.
+@(private="file")
+asset_id_literal :: proc(g:^Generator,file:^ast.File,lit:^ast.Comp_Lit) -> (id:base.Asset_Id,ok:bool) {
+    if lit.type==nil || len(lit.elems)!=2 {return}
+    selector,is_selector:=lit.type.derived.(^ast.Selector_Expr)
+    if !is_selector || selector.field==nil || selector.field.name!="Asset_Id" {return}
+    if path,found:=import_path(g,file,ident_name(selector.expr));!found || path!="mirai:std/base" {return}
+    for elem,i in lit.elems {
+        number,is_number:=elem.derived.(^ast.Basic_Lit)
+        if !is_number || number.tok.kind!=.Integer {return}
+        id[i]=strconv.parse_u64(number.tok.text) or_return
+    }
+    return id,id!={}
 }
 
 // Of the paths of assets the code writes, those that name no asset of the
@@ -3928,6 +3954,7 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocat
     if asset.registry_scan(&registry)!=.None {return nil}
     errors:=make([dynamic]string,allocator)
     for ref in refs {
+        if ref.path=="" {continue}
         if _,known:=registry.by_path[ref.path];known {continue}
         name:=ref.path[strings.last_index_byte(ref.path,'/')+1:]
         like:=""

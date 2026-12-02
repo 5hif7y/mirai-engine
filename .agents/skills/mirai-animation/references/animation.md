@@ -14,7 +14,9 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | `Animation` | Plays `.anim` (clip) or `.character` set; `library` override, `mirror`, `root_motion` |
 | `Animation_Progress` | Saved clip clock/selection materialized by `Playback` on slot capture |
 | `Pose_Source` | Shares the finished pose of a rig of its skeleton or [follows one of another](#following-a-rig-of-another-skeleton); other proportions [retarget their clips](#retarget) |
-| `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play |
+| `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play; `blend` blends a change of its socket/bone/offset; through an action window `follow_span` it holds on `follow_bone` where it was at the span's start (scabbard on the hip), blending back at its end |
+| `Camera_Bone_Driver` | Moves its entity (camera, viewmodel) to `offset` moved by how `bone` of `rig` moved from rest in rig space, by `weight` (`tag_camera`); `animation_camera_bones` after `animation_place`; its rig is posed in full |
+| `Synced_Rig` | Plays on this rig, by name from its own `.character`, the actions its `master` plays at the master's time (`play_at` before `animation_sample`) and stops the others |
 | `Animation_Budget` | Update cadence/LOD ([budget](animation-budget.md)) |
 | `Morph_Weights` | Blendshape weights ([morphs](animation-morphs.md)) |
 | `Animation_Target` | Hidden imported rigid-target identity; survives entity renames |
@@ -214,7 +216,8 @@ that follow or hang from others) -> hit zones, cues, cinematics.
   corrects root delta. Target windows/warping: [motion](animation-motion.md).
 - **Queries & events:** `animation_curve`, `animation_vector`, `animation_progress`,
   `animation_command`, `animation_sample_pose`, `rig_local_pose`, `rig_world_set`
-  (`animation.world_pose*` problems), `Rig_Poses` reads. `Pose_Read` on a rig poses it in full
+  (`animation.world_pose*` problems), `Rig_Poses` reads, `in_span(actions,rig,name)` (inside an
+  action window). `Pose_Read` on a rig poses it in full
   from the tick it is added (a ragdoll adds it before `animation_sample`). `Animation_Events`
   filters markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
 - **Editor & GPU skinning:** `animation_evaluate` runs `anim`+`core` fixed steps (see

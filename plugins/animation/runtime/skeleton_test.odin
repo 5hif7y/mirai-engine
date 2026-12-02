@@ -46,6 +46,7 @@ Rig_World :: struct {
     zone_sets:core.Table(Hit_Zone_Set),
     zone_poses:core.Table(Hit_Zone_Pose),
     reads:core.Table(Pose_Read),
+    drivers:core.Table(Camera_Bone_Driver),
 }
 
 // A Rig_World with what the application holds for it. The World goes first:
@@ -88,7 +89,7 @@ rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Fram
 
 @(private="file")
 rig_test_inputs :: proc(f:^Rig_Test,time:core.Time) -> Finish_Inputs {
-    return {inputs={worlds=core.read(&f.worlds),problems=&f.problems},runtime=&f.modifiers,transforms=&f.transforms,parents=core.read(&f.parents),dt=time.dt,characters=&f.characters,poses=&f.poses}
+    return {inputs={worlds=core.read(&f.worlds),problems=&f.problems},runtime=&f.modifiers,transforms=&f.transforms,parents=core.read(&f.parents),dt=time.dt,characters=&f.characters,poses=&f.poses,actions=&f.actions}
 }
 
 // A tick whose step between the modifiers and the places sets world bones of rig.
@@ -442,9 +443,9 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     cache:=&w.characters
     step :: proc(w:^Rig_Test,app:^host.App,cache:^Character_Assets) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,cache,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil)
+        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({}),weight=1,enabled=true,goal=true},"foot")
     modifier(&w.requests,{rig=rig,kind=.IK,target=spatial_point({.75,.2,0}),weight=1,enabled=true,goal=true},"reach")
@@ -810,9 +811,9 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
     }
     step :: proc(w:^Rig_Test,app:^host.App,budget:Animation_Budget_Config) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,budget,{},{},nil,nil)
+        animation_sample(core.read(&w.animations),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,budget,{},{},nil,nil,nil)
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     same,moved:=true,false
     for tick in 0..<10 {
@@ -946,6 +947,66 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
         w.problems={}
     }
     testing.expect(t,len(attach_asked_all(&w.modifiers))==1,"what was asked of an entity without a Bone_Attachment is let go")
+}
+
+// A change of the socket of a Bone_Attachment blends over its blend from where it was. Through a
+// span of an action of its rig named follow_span it holds on follow_bone where it was when the span
+// began, whatever its socket says, and at the end of the span blends to its socket.
+@(test)
+bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: proc(t:^testing.T) {
+    directory:=base.test_folder(t,"attach-follow")
+    _,mesh_id,_,saved:=rig_assets(t,directory)
+    if !saved {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Rig_Test
+    if !rig_test_init(t,&w) {return}
+    defer rig_test_destroy(&w)
+    rig,held:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY)
+    core.add(&w.meshes,rig,{mesh=mesh_id})
+    core.add(&w.transforms,held,core.TRANSFORM_IDENTITY)
+    attachment:=BONE_ATTACHMENT_DEFAULT
+    attachment.rig,attachment.blend=rig,.2
+    base.text_set(attachment.socket[:],"belt")
+    base.text_set(attachment.follow_span[:],"LockScabbardOnHip")
+    attachment.follow_bone=bone_ref("upper")
+    core.add(&w.attachments,held,attachment)
+    rig_test_settle(&w)
+    BELT,SOLE,HALF :: [3]f32{0.5,2,0},[3]f32{0,0,0},[3]f32{0.25,1,0}
+    Step :: struct {socket:string,span:bool,at:[3]f32,what:string}
+    steps:=[]Step{
+        {socket="belt",at=BELT,what="it rests at its socket"},
+        {socket="sole",at=HALF,what="a change of its socket is halfway after 0.1 s of its 0.2 s blend"},
+        {socket="sole",at=SOLE,what="and there after 0.2 s"},
+        {socket="sole",span=true,at=SOLE,what="the span begins where it is"},
+        {socket="belt",span=true,at=SOLE,what="through the span it holds on the bone, whatever its socket"},
+        {socket="belt",at=HALF,what="the end of the span blends it to its socket"},
+        {socket="belt",at=BELT,what="and it is there after its blend"},
+    }
+    span:=base.name_hash("LockScabbardOnHip")
+    for s in steps {
+        if config,_:=core.get(&w.attachments,held);base.text_get(config.socket[:])!=s.socket {
+            base.text_set(core.edit(&w.attachments,held).socket[:],s.socket);rig_test_settle(&w)
+        }
+        time:=core.Time{dt=.1,playing=true}
+        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),
+            core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,&app,&w.problems)
+        rig_test_sample(&w,&app,time)
+        if s.span {
+            if len(w.actions.rows)<=int(core.entity_index(rig)) {resize(&w.actions.rows,int(core.entity_index(rig))+1)}
+            if len(w.actions.states)==0 {append(&w.actions.states,Action_State{entity=rig,plan=-1})}
+            w.actions.rows[core.entity_index(rig)]=1
+            w.actions.states[0].slots[0].windows[0]=span
+        } else if len(w.actions.states)>0 {w.actions.states[0].slots[0].windows[0]=0}
+        testing.expect_value(t,in_span(core.ref(&w.actions),rig,"LockScabbardOnHip"),s.span)
+        animation_finish(&w.playback,rig_test_inputs(&w,time))
+        placed,_:=core.get(&w.transforms,held)
+        testing.expectf(t,linalg.length(placed.position-s.at)<1e-4,"%s: at %v, not %v",s.what,placed.position,s.at)
+        testing.expectf(t,w.problems.count==0,"%s: %v",s.what,core.problems_list(&w.problems))
+    }
 }
 
 @(private="file")

@@ -271,7 +271,8 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
 // pose: after the steps that edit it, before the rigs attached to it finish.
 @(private)
 attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modifier_Runtime,
-    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),parent_world:mm.Transform,dt:f32) {
+    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),parent_world:mm.Transform,dt:f32,
+    actions:^Action_Runtime=nil) {
     rig:=modifier_rig(core.ref(runtime),state.entity)
     if rig==nil || len(state.world)!=state.pose_count {return}
     problems:=inputs.problems
@@ -280,13 +281,27 @@ attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modif
         entity:=attachment.entity
         if attachment.bound!=state.bound || attachment.generation!=state.generation {
             attachment.index=bone_find(state,attachment.bone)
+            attachment.follow_index=bone_find(state,attachment.follow_bone) if attachment.follow_span!=0 else -1
             attachment.bound,attachment.generation=state.bound,state.generation
         }
-        offset:=attachment.offset
-        if attachment.index>=0 && attachment.index<len(playing_pose(state,.World)) {
-            offset=attachment_offset(&attachment,playing_pose(state,.World)[attachment.index],dt)
+        world:=playing_pose(state,.World)
+        if attachment.follow_span!=0 {
+            inside:=span_open(actions,state.entity,attachment.follow_span) && attachment.follow_index>=0 && attachment.follow_index<len(world)
+            if inside && !attachment.following && attachment.placed_ok {
+                attachment.follow,attachment.following=mm.transform_relative(attachment.placed,world[attachment.follow_index])
+            } else if !inside && attachment.following {
+                attachment.following=false
+                if attachment.rest_blend>0 {attachment.from,attachment.from_world,attachment.blend,attachment.blended=attachment.placed,true,attachment.rest_blend,0}
+            }
         }
-        transform,ok:=lib.skeleton_socket(playing_pose(state,.World),attachment.index,offset)
+        transform:mm.Transform;ok:bool
+        if attachment.following {
+            transform,ok=mm.transform_compose(world[attachment.follow_index],attachment.follow),true
+        } else {
+            offset:=attachment.offset
+            if attachment.index>=0 && attachment.index<len(world) {offset=attachment_offset(&attachment,world[attachment.index],dt)}
+            transform,ok=lib.skeleton_socket(world,attachment.index,offset)
+        }
         if !ok {
             core.report(problems,entity,"animation.socket_bone","this Bone_Attachment names a bone that the skeleton of its rig does not have; name a bone or socket of that skeleton")
             continue

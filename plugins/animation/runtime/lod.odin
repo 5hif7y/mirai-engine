@@ -50,7 +50,7 @@ lod_presented :: proc "contextless" (app:^host.App) -> bool {
 // only what gameplay reads is posed.
 @(private)
 lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,
-    fields:^Field_Playback,zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),sources:^scene.Simulation_Sources,transforms:^core.Table(core.Transform),
+    fields:^Field_Playback,zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),drivers:^core.Table(Camera_Bone_Driver,.Read),sources:^scene.Simulation_Sources,transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),config:Animation_Budget_Config,time:core.Time,
     presented:bool,problems:^core.Problems) {
     lods:=&playback.work.lods
@@ -73,6 +73,7 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,
         if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig!=nil && len(rig.attachments)>0 {lod.read=true}
     }
     if reads!=nil {for row in 0..<core.count(reads) {mark(playback,core.entity_at(reads,row))}}
+    if drivers!=nil {for row in 0..<core.count(drivers) {if driver:=core.at(drivers,row);driver.enabled {mark(playback,driver.rig)}}}
     if fields!=nil {for bound in fields.fields {mark(playback,bound.player)}}
     if zone_sets!=nil {for row in 0..<core.count(zone_sets) {mark(playback,core.entity_at(zone_sets,row))}}
     // The first rig of each chain: what a rig follows (Pose_Source), else what it is attached to.

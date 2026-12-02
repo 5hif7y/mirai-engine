@@ -12,13 +12,16 @@ import mm "mirai:std/math"
 
 POSE_CONSTRAINTS :: 256
 
-@(component,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset.")
+@(component,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
 Bone_Attachment :: struct {
     rig:core.Entity,
     socket:[64]u8 `mirai:"text"`,
     offset:mm.Transform,
     enabled:bool,
     bone:Bone_Ref `mirai:"optional"`,
+    blend:f32 `mirai:"optional,min=0,max=0.2,unit=s"`, // a change of its socket, bone or offset, and the end of follow_span, blend over it from where it was; 0 cuts
+    follow_span:[64]u8 `mirai:"text,optional"`, // while an action of the rig is inside a span of this name, it holds on follow_bone where it was when the span began (a scabbard on the hip)
+    follow_bone:Bone_Ref `mirai:"optional"`,
 }
 BONE_ATTACHMENT_DEFAULT :: Bone_Attachment{offset=mm.TRANSFORM_IDENTITY,enabled=true}
 
@@ -306,11 +309,11 @@ animation_sample :: proc(animations:^core.Table(Animation,.Read),progress:^core.
     problems:^core.Problems,actions:^Action_Runtime,motion:^Motion_Runtime,
     content_sources:^Source_Assets,paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,
     budget:Animation_Budget_Config,sources:core.Ref(scene.Simulation_Sources),fields:core.Ref(Field_Playback),
-    zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read)) {
+    zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),drivers:^core.Table(Camera_Bone_Driver,.Read)) {
     if !playback.prepared {playback.frame+=1;return}
     modifier_take(runtime,characters,requests,problems,0)
     attaches_take(runtime,requests,problems)
-    lod_decide(playback,runtime,fields.ptr,zone_sets,reads,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
+    lod_decide(playback,runtime,fields.ptr,zone_sets,reads,drivers,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
     animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress)
 }
 
@@ -350,25 +353,25 @@ progress_write :: proc(progress:^core.Table(Animation_Progress),animations:^core
 animation_constraints :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
     if !playback.prepared {return}
     modifier_take(runtime,characters,requests,problems,time.dt)
-    animation_constrain(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,nil,zones,winds))
+    animation_constrain(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,nil,zones,winds,nil))
 }
 
 // Takes the finished poses where they go: the entities of Bone_Attachments to their bones, the
 // bound entities to their transforms and the sockets to Rig_Poses; then finishes the rigs that
 // follow another or are attached to one, after it.
 @(step="fixed",loops="game editor",stage="react",after="animation_constraints")
-animation_place :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
+animation_place :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:core.Ref(Action_Runtime)) {
     if !playback.prepared || poses==nil {return}
-    animation_place_poses(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,places,zones,winds))
+    animation_place_poses(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,places,zones,winds,actions.ptr))
 }
 
 @(private)
-finish_inputs :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) -> Finish_Inputs {
+finish_inputs :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:^Action_Runtime) -> Finish_Inputs {
     query:=core.world_query_read(world,queries)
     return {
         inputs={worlds=worlds,problems=problems,dynamics={winds,zones,query,time.seconds}},
         runtime=runtime,transforms=transforms,parents=parents,dt=time.dt,
         ground={query,core.read(transforms),parents,problems,verticals},
-        motion=motion,characters=characters,paces=paces,clock=clock,places=places,poses=poses,
+        motion=motion,characters=characters,paces=paces,clock=clock,places=places,poses=poses,actions=actions,
     }
 }

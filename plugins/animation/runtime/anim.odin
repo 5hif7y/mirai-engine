@@ -1687,6 +1687,7 @@ Finish_Inputs :: struct {
     clock:core.Clock,
     places:^core.Places,
     poses:^Rig_Poses,
+    actions:^Action_Runtime, // the spans the attachments of a rig follow
 }
 
 // Whether a state finishes in animation_constraints: one that follows no other rig and is attached
@@ -1786,7 +1787,7 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
         return
     }
     pose:=&f.poses.rigs[at]
-    if pose.posed {attachments_place(state,f.inputs,f.runtime,f.transforms,f.parents,pose.parent,f.dt*core.pace_of(f.clock,f.paces,state.entity))}
+    if pose.posed {attachments_place(state,f.inputs,f.runtime,f.transforms,f.parents,pose.parent,f.dt*core.pace_of(f.clock,f.paces,state.entity),f.actions)}
     pose_write(playback,state,f.transforms,f.parents,f.places)
     if pose.posed {rig_sockets_place(f.poses,state)}
     if !state.pose_ready || !slice.equal(playing_pose(state,.Local),playing_pose(state,.Previous)) {state.changed=playback.frame}

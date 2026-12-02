@@ -124,9 +124,9 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     }
     f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads))
+    animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
     animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
+    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
 }
 
 // Fails the test with each problem the world reported.
@@ -204,12 +204,12 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
     lod_problems(t,&lodded)
 }
 
-// A far rig that gameplay reads (Pose_Read, a Bone_Attachment, hit zones) is posed with all its
+// A far rig that gameplay reads (Pose_Read, a Bone_Attachment, hit zones, a Camera_Bone_Driver) is posed with all its
 // modifiers in every tick, from the tick the component is on: none waits for a tick.
 @(test)
 a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-read") {return};defer lod_assets_destroy(&a)
-    Read :: enum {Pose_Read,Attachment,Zones}
+    Read :: enum {Pose_Read,Attachment,Zones,Camera}
     for read in Read {
         f:Lod_Test
         if !lod_init(t,&f) {return}
@@ -224,6 +224,12 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
         }
         if read==.Zones {core.add(&f.zone_sets,rig,Hit_Zone_Set{})}
         if read==.Pose_Read {core.add(&f.reads,rig,Pose_Read{})}
+        if read==.Camera {
+            camera:=core.create(&f.entities)
+            core.add(&f.transforms,camera,core.TRANSFORM_IDENTITY)
+            driver:=CAMERA_BONE_DRIVER_DEFAULT;driver.rig,driver.bone=rig,bone_ref("foot")
+            core.add(&f.drivers,camera,driver)
+        }
         for tick in 0..<u64(20) {
             lod_step(&f,&a.app,tick)
             state:=constraint_playing(core.ref(&f.playback),rig)

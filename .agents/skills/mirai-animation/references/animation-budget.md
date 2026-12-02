@@ -21,7 +21,8 @@ copies, a server and its clients decide alike.
 - After skipped ticks the stack inertia goes on from the pose shown last, over the seconds since
   (`Playing.skipped`, `waited`); bone dynamics and grounding start over from the pose after skipped
   ticks or when they come back on (`lod_restart`).
-- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment`, a field their
+- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment` or
+  `Camera_Bone_Driver`, a field their
   curves write (`Field_Playback`), a `Hit_Zone_Set` or `Pose_Read` (a derived component that
   `ragdoll` keeps on each of its rigs, from before `animation_sample`: no tick of delay).
 - Where the game runs neither the phase Ui nor Render (`host.App.played`, a dedicated server),

@@ -84,8 +84,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         a+=seen*mirai_sample_texture_level(p.maps_a[c],uv,0);
         b+=seen*mirai_sample_texture_level(p.maps_b[c],uv,0);
     }
-    float3 n=float3(1.0+b.z,b.x,a.w);
-    n=normalize(cross(float3(a.w,b.y,1.0+b.w),n));
+    // Where the map folds so far both tangents meet (a degenerate fold), their cross product is nought and
+    // has no direction: the vertex's normal stands in for it, not a NaN the history of the view would keep.
+    float3 n=cross(float3(a.w,b.y,1.0+b.w),float3(1.0+b.z,b.x,a.w));
+    float nn=dot(n,n);
+    n=nn>1e-20?n*rsqrt(nn):ctx.vertex_normal;
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=n;
     s.base_color=p.tint;
@@ -108,7 +111,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
             int3 whole;float3 part;
             origin_lattice(ctx.origin,float3(scale,scale,scale),whole,part);
             int2 texel=whole.xz+int2(floor(part.xz+rest*scale));
-            int2 low=int2(corner_of(mirai_sample_texture_level(p.foam_corner,float2(0.25,0.5),0)),corner_of(mirai_sample_texture_level(p.foam_corner,float2(0.75,0.5),0)));
+            // Its two texels as they are: bytes of an i32 each, which no filter may blend.
+            int2 low=int2(corner_of(mirai_load_texture(p.foam_corner,int2(0,0))),corner_of(mirai_load_texture(p.foam_corner,int2(1,0))));
             int2 inside=texel-low;
             int edge=min(min(inside.x,FOAM_SIDE-1-inside.x),min(inside.y,FOAM_SIDE-1-inside.y));
             near=saturate(float(edge)/64.0);

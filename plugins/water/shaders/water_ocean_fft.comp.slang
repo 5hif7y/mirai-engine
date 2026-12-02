@@ -37,7 +37,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         float2 w = float2(cos(angle), sin(angle));
         float2 a = values[i0], b = values[i1];
         float2 turned = float2(b.x * w.x - b.y * w.y, b.x * w.y + b.y * w.x);
-        GroupMemoryBarrierWithGroupSync();
+        // Each thread reads and writes its own pair alone in a stage: only the next stage needs the sync.
         values[i0] = a + turned;
         values[i1] = a - turned;
         GroupMemoryBarrierWithGroupSync();

@@ -71,13 +71,18 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         // What of the motion of the entity the velocities of the particles do not hold.
         float3 carried = (center - xform_point(params.frame_row0, params.frame_row1, params.frame_row2, center)) * (params.ride / params.sub_dt);
-        float3 own = (v + particles[params.particle_base + corner.b].vel.xyz + particles[params.particle_base + corner.c].vel.xyz) * (1.0 / 3.0) + carried;
-        float3 air = wind - own;
+        float3 v_avg = (v + particles[params.particle_base + corner.b].vel.xyz + particles[params.particle_base + corner.c].vel.xyz) * (1.0 / 3.0);
+        float3 v_now = lerp(v_avg, xform_vec(params.frame_row0, params.frame_row1, params.frame_row2, v_avg), 1.0 - params.ride);
+        float3 n_rot = xform_vec(params.frame_row0, params.frame_row1, params.frame_row2, n);
+        float n_rot2 = dot(n_rot, n_rot);
+        float3 n_now = n_rot2 > 1e-20 ? n_rot * rsqrt(n_rot2) : n;
+        float3 air = wind - (v_now + carried);
         float speed2 = dot(air, air);
         if (!(speed2 > 1e-10)) continue;
         float speed = sqrt(speed2);
-        float across = dot(air, n);
-        float3 accel = params.air_share * ((params.drag - params.lift) * abs(across) * air + params.lift * speed * across * n);
+        float across = dot(air, n_now);
+        // Drag along air; lift strictly orthogonal to air so power >= 0 even when lift > drag.
+        float3 accel = params.air_share * (params.drag * abs(across) * air + params.lift * (speed * across * n_now - (across * across / speed) * air));
         // No more than brings the triangle to the speed of the air within the substep.
         float limit = speed / params.sub_dt;
         float accel2 = dot(accel, accel);

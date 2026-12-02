@@ -758,6 +758,12 @@ hair_strands_render :: proc(
 			// Live scalp Pose_Slot handle & non-mutating header/bone queries (respects pose gating).
 			scalp_pose := erender.posed_pose(poses, scalp_e)
 			slot.scalp_pose = scalp_pose
+			// Keep the scalp pose alive whenever our visible hair ribbon is active so a hidden or
+			// tighter-bounds scalp entity never freezes visible hair; offscreen/hidden hair still
+			// gates both poses.
+			if scalp_pose != 0 && slot.ribbon_pose != 0 && erender.pose_active_frame(app.renderer, slot.ribbon_pose) {
+				erender.pose_mark_external_read(app.renderer, scalp_pose)
+			}
 			slot.scalp_pose_slot = erender.pose_header_word(app.renderer, scalp_pose)
 			j_first, j_count, has_bones := erender.skin_bones_range(app.renderer, scalp_pose)
 			slot.joint_first = j_first if has_bones else 0

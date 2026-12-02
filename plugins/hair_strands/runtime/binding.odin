@@ -598,6 +598,7 @@ hair_render_bindings :: proc(
 	scalp_diag := linalg.length(smax - smin)
 	tri_cell := max(scalp_diag / 24.0, guide_grid.cell_size, f32(1e-4))
 	tri_inv := 1.0 / tri_cell
+	tri_max_cell := hair_grid_cell(smax, smin, tri_inv)
 
 	Tri_Entry :: struct {tri: int, next: int}
 	tri_heads, th_err := make(map[[3]i32]int, tri_count, scratch)
@@ -666,6 +667,7 @@ hair_render_bindings :: proc(
 		}
 		root_extra := max(abs(root.normal_offset) - abs(other.normal_offset), 0)
 		radius := clamp(0.65 * math.sqrt(nearest), 0.025 * length, 0.2 * length) if (neighbor != guide && nearest > 0) else 0.08 * length
+		radius = min(radius, max(scalp_diag, f32(1e-3)))
 		radius2 := radius * radius
 
 		// Gather eligible scalp triangles in the local neighborhood around root_p.
@@ -675,8 +677,8 @@ hair_render_bindings :: proc(
 			tri_stamp[guide_tri] = stamp
 			append(&local_cands, guide_tri)
 		}
-		q0 := hair_grid_cell(root_p - radius, smin, tri_inv)
-		q1 := hair_grid_cell(root_p + radius, smin, tri_inv)
+		q0 := linalg.max(hair_grid_cell(root_p - radius, smin, tri_inv), [3]i32{0, 0, 0})
+		q1 := linalg.min(hair_grid_cell(root_p + radius, smin, tri_inv), tri_max_cell)
 		for cz in q0.z ..= q1.z {
 			for cy in q0.y ..= q1.y {
 				for cx in q0.x ..= q1.x {

@@ -495,10 +495,11 @@ gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
 	before := make([]gpu.Gpu_Posed_Vertex, rslot.vertices_posed, context.temp_allocator)
 	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(rslot.posed_word) * 4, before)) {return}
 
-	// Hide scalp and move joint +1.5 Y while hidden: hair must NOT defeat gating!
+	// 1. Hide ONLY the scalp while the hair ribbon stays visible: active hair keeps the scalp
+	//    pose alive via pose_mark_external_read so visible hair follows head motion instead of freezing.
 	scalp_inst.hidden = true
 	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}))
-	j0[1, 3] = 1.5
+	j0[1, 3] = 0.5
 	testing.expect(t, erender.skin_update(renderer, scalp_pose, {j0}))
 	clear(&app.extras.instances)
 	hair_strands_render(
@@ -510,7 +511,33 @@ gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
 	)
 	if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	rhi.device_wait_idle(device)
-	testing.expect(t, !erender.pose_active_frame(renderer, scalp_pose), "hair must not keep hidden scalp pose active")
+	testing.expect(t, erender.pose_active_frame(renderer, scalp_pose), "visible hair must keep hidden scalp pose active")
+	testing.expect(t, !state.slots[0].reset, "visible hair over hidden scalp must stay active")
+	if !testing.expect(t, rhi.buffer_read_slice(device, renderer.scene.vertex_buffer, u64(rslot.posed_word) * 4, before)) {return}
+	testing.expect(t, before[0].position.y > 1.2, "visible hair must track moved hidden scalp")
+
+	// 2. Hide BOTH ribbon and scalp: now hair must NOT defeat gating!
+	//    Frame 1 transitions ribbon_pose inactive; then moving the bone while hidden leaves
+	//    scalp_pose inactive AND dirty.
+	ribbon_inst.hidden = true
+	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}))
+	for frame in 0 ..< 2 {
+		if frame == 1 {
+			j0[1, 3] = 1.5
+			testing.expect(t, erender.skin_update(renderer, scalp_pose, {j0}))
+		}
+		clear(&app.extras.instances)
+		hair_strands_render(
+			&state, core.read(&w.strands), core.read(&w.colliders), core.read(&w.meshes),
+			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
+			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
+			core.read(&w.sections), core.read(&w.splines),
+			&app, &app.extras, sim_time, sim_frame, id, &poses, problems,
+		)
+		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+		rhi.device_wait_idle(device)
+	}
+	testing.expect(t, !erender.pose_active_frame(renderer, scalp_pose), "hidden hair must not keep hidden scalp pose active")
 	testing.expect(t, erender.pose_dirty(renderer, scalp_pose), "hidden scalp pose must remain dirty")
 	testing.expect(t, state.slots[0].reset, "gated hair must arm reset for clean wake")
 
@@ -520,8 +547,9 @@ gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
 		testing.expect(t, linalg.length(v.position - before[i].position) < 1e-5, "gated hair must not dispatch simulation or ribbon write")
 	}
 
-	// Unhide scalp: wakes up and resets strands cleanly to y = 2.5 .. 2.8!
+	// 3. Unhide both: wakes up and resets strands cleanly to y = 2.5 .. 2.8!
 	scalp_inst.hidden = false
+	ribbon_inst.hidden = false
 	testing.expect(t, gpu.scene_update(renderer, 0, {scalp_inst, ribbon_inst}))
 	clear(&app.extras.instances)
 	hair_strands_render(

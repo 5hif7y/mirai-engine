@@ -910,3 +910,39 @@ gpu_cloth_cape_streams_behind_a_sprint_whatever_the_wind :: proc(t: ^testing.T) 
 	}
 	fixture_clean(f, t)
 }
+
+// Lift stays strictly orthogonal to the airflow: even when lift exceeds drag at an oblique angle,
+// wind never pushes the cloth upwind.
+@(test)
+cloth_gpu_lift_does_not_inject_upwind_energy :: proc(t: ^testing.T) {
+	f := new(Fixture); defer free(f)
+	defer fixture_destroy(f)
+	if !fixture_init(f, t, "cloth-lift") {return}
+
+	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
+	indices := make([dynamic]u32, context.temp_allocator)
+	sheet_mesh({origin = {-0.3, 1.5, 0}, right = {0.6, 0, 0}, down = {0, -1, 0}, columns = 6, rows = 8}, &vertices, &indices)
+	mesh, made := mesh_generated(f, t, vertices[:], indices[:])
+	if !made {return}
+	cfg := CLOTH_DEFAULT
+	cfg.pin_band = 0.02
+	cfg.drag = 0.2
+	cfg.lift = 2.0
+	e := cloth_entity(f, mesh, cfg)
+	// Oblique wind blowing toward +Z and +X: hem must drift downwind (+Z), never upwind (-Z).
+	wind_set(f, {4, 0, 4})
+
+	if !fixture_step(f, t, 90) {return}
+	drawn, read := fixture_read(f, t, e)
+	if !read {return}
+	hem_z, hems: f32
+	for v, i in drawn.vertices {
+		if drawn.rest[i].y < 0.501 {
+			hem_z += v.position.z
+			hems += 1
+		}
+	}
+	hem_z /= hems
+	testing.expectf(t, hem_z > 0.05, "oblique wind with lift > drag must blow hem downwind (+Z), got z=%.4f", hem_z)
+	fixture_clean(f, t)
+}

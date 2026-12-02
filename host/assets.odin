@@ -1024,9 +1024,10 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     out.ahead={}
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
+    if origins_out!=nil {clear(origins_out)}
     built:=asset.mesh_build_dag(source,indices,&out.geometry,allocator) if levels else asset.mesh_build(source,indices,&out.geometry,allocator,origins_out)
     if !built {return false}
-    if origins_out!=nil && len(vert_source)>0 {
+    if !levels && origins_out!=nil && len(vert_source)>0 {
         for &o in origins_out^ {o=vert_source[o]}
     }
     if !limits.renderer {return true}

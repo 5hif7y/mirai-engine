@@ -661,9 +661,17 @@ cloth_slot_fail :: proc(state: ^Cloth_Gpu, slot: ^Cloth_Instance, e: core.Entity
 	}
 }
 
+@(private)
+Cloth_Make_Result :: enum {
+	Ready,
+	Pending, // mesh clusters are still streaming in; retry next frame without failing the slot
+	Failed,
+}
+
 // Makes the cloth of an entity over the pose it was given: the topology of the mesh it simulates
 // (its own, or its proxy), the binds of the vertices of the pose, and their room in the pools.
-// False, with what was wrong reported and nothing held, when it cannot be made.
+// Pending while geometry clusters are not yet resident; Failed (with what was wrong reported and
+// nothing held) when it cannot be made.
 @(private)
 cloth_slot_make :: proc(
 	state: ^Cloth_Gpu,
@@ -677,20 +685,23 @@ cloth_slot_make :: proc(
 	cfg: Cloth,
 	ov_weights: []f32,
 	ov_ver: u32,
-) -> bool {
+) -> Cloth_Make_Result {
 	use_proxy := cfg.proxy != {}
 	what := "proxy mesh" if use_proxy else "mesh"
 	code := "cloth.proxy" if use_proxy else "cloth.topology"
 	rest_min, rest_max, bounded := erender.mesh_bounds(app.renderer, source)
-	if !bounded {return false}
+	if !bounded {return .Pending}
 
 	positions := make([dynamic][3]f32, context.temp_allocator)
 	colors := make([dynamic]u32, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
 	primitives := make([dynamic]u32, context.temp_allocator)
-	if !erender.mesh_level0_primitives(app.renderer, proxy_source if use_proxy else source, &positions, nil, &indices, &primitives, &colors) || len(positions) == 0 || len(indices) < 3 {
+	if !erender.mesh_level0_primitives(app.renderer, proxy_source if use_proxy else source, &positions, nil, &indices, &primitives, &colors) {
+		return .Pending
+	}
+	if len(positions) == 0 || len(indices) < 3 {
 		core.report(problems, e, code, "its %s has no triangles (%d vertices, %d triangles), so this cloth stays as its mesh", what, len(positions), len(indices) / 3)
-		return false
+		return .Failed
 	}
 	skin, joints := mesh_skin_read(app.assets, cfg.proxy if use_proxy else static.mesh, len(positions))
 	if use_proxy && len(skin) > 0 {
@@ -699,7 +710,7 @@ cloth_slot_make :: proc(
 			skin = nil
 		} else if !skin_remap(skin, joints, shown) {
 			core.report(problems, e, code, "its proxy mesh is skinned to bones its mesh has no joint of, so this cloth stays as its mesh: generate the proxy again with cloth.proxy.generate")
-			return false
+			return .Failed
 		}
 	}
 	maps: [][4]f32
@@ -712,12 +723,12 @@ cloth_slot_make :: proc(
 	topo, t_ok := cloth_build_topology({positions = positions[:], indices = indices[:], maps = maps, skin = skin}, state.allocator)
 	if !t_ok {
 		core.report(problems, e, code, "no cloth could be made of its %s (%d vertices, %d triangles): it needs triangles with area, and memory for their constraints", what, len(positions), len(indices) / 3)
-		return false
+		return .Failed
 	}
 	if topo.free_count == 0 {
 		cloth_topology_destroy(&topo)
 		core.report(problems, e, code, "every vertex of its %s is pinned, so this cloth stays as its mesh: lower pin_band, or paint a max distance above zero in the red of its vertex colors", what)
-		return false
+		return .Failed
 	}
 
 	binds: []Gpu_Cloth_Bind
@@ -725,16 +736,18 @@ cloth_slot_make :: proc(
 	if use_proxy {
 		render_pos := make([dynamic][3]f32, context.temp_allocator)
 		render_idx := make([dynamic]u32, context.temp_allocator)
-		if erender.pose_topology(app.renderer, pose, &render_pos, nil, &render_idx) {
-			binds, bound = cloth_bind_proxy(&topo, render_pos[:], cfg.bind_distance, state.allocator)
+		if !erender.pose_topology(app.renderer, pose, &render_pos, nil, &render_idx) {
+			cloth_topology_destroy(&topo)
+			return .Pending
 		}
+		binds, bound = cloth_bind_proxy(&topo, render_pos[:], cfg.bind_distance, state.allocator)
 	} else {
 		binds, bound = cloth_bind_direct(&topo, state.allocator)
 	}
 	if !bound {
 		cloth_topology_destroy(&topo)
 		core.report(problems, e, code, "the vertices of its mesh could not be bound to its cloth: there is no memory for them")
-		return false
+		return .Failed
 	}
 
 	p_first, p_ok := cloth_pool_take(&state.particle_alloc, u32(len(topo.rest)))
@@ -751,7 +764,7 @@ cloth_slot_make :: proc(
 		core.report(problems, e, "cloth.pool", "the cloths of a world hold %d particles, %d constraints, %d triangles and %d vertices at most, and its %d, %d, %d and %d do not fit: give it a coarser proxy (cloth.proxy.generate) or remove the Cloth of another entity", CLOTH_MAX_PARTICLES, CLOTH_MAX_CONSTRAINTS, CLOTH_MAX_TRIS, CLOTH_MAX_VERTICES, len(topo.rest), len(topo.constraints), len(topo.tris), len(binds))
 		delete(binds, state.allocator)
 		cloth_topology_destroy(&topo)
-		return false
+		return .Failed
 	}
 	slot^ = {
 		entity           = e,
@@ -777,7 +790,7 @@ cloth_slot_make :: proc(
 		reset            = true,
 		valid            = true,
 	}
-	return true
+	return .Ready
 }
 
 @(step = "render", loops = "game editor", before = "render_sync")
@@ -898,7 +911,12 @@ cloth_render :: proc(
 				// sheet would be drawn as its coarsest one.
 				pose, acquired := erender.posed_acquire_deform(poses, app.renderer, e, source, recompute_tangents = true, level0_only = true)
 				if !acquired {continue}
-				if !cloth_slot_make(state, app, problems, slot, e, static, source, proxy_source, pose, cfg, ov_weights, ov_ver) {
+				switch cloth_slot_make(state, app, problems, slot, e, static, source, proxy_source, pose, cfg, ov_weights, ov_ver) {
+				case .Ready:
+				case .Pending:
+					erender.posed_release_deform(poses, app.renderer, e, pose)
+					continue
+				case .Failed:
 					erender.posed_release_deform(poses, app.renderer, e, pose)
 					cloth_slot_fail(state, slot, e, source, proxy_source, cfg, ov_ver)
 					continue
@@ -930,8 +948,10 @@ cloth_render :: proc(
 
 			// Query persistent GPU bone range (zero CPU bone upload, zero animation dependency).
 			j_first, j_count, has_bones := erender.skin_bones_range(app.renderer, slot.pose)
+			new_count := j_count if has_bones else 0
+			if slot.joint_count == 0 && new_count > 0 {slot.reset = true}
 			slot.joint_first = j_first if has_bones else 0
-			slot.joint_count = j_count if has_bones else 0
+			slot.joint_count = new_count
 
 			slot.collider_count = 0
 			if colliders_tbl != nil {
@@ -998,15 +1018,18 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 	// not uploaded: the reset of the first frame fills them on the GPU.
 	for &slot in state.slots {
 		if !slot.valid || slot.failed {continue}
-		if !slot.uploaded || reupload_all {
+		if reupload_all {slot.uploaded = false}
+		if !slot.uploaded {
 			topo := &slot.topology
-			erender.pass_buffer_write(pass, CLOTH_REST_BUF, u64(slot.particle_first) * size_of(Gpu_Cloth_Rest), raw_data(topo.rest), len(topo.rest) * size_of(Gpu_Cloth_Rest))
-			erender.pass_buffer_write(pass, CLOTH_CONSTRAINTS_BUF, u64(slot.constraint_first) * size_of(Gpu_Cloth_Constraint), raw_data(topo.constraints), len(topo.constraints) * size_of(Gpu_Cloth_Constraint))
-			erender.pass_buffer_write(pass, CLOTH_TRIS_BUF, u64(slot.tri_first) * size_of(Gpu_Cloth_Tri), raw_data(topo.tris), len(topo.tris) * size_of(Gpu_Cloth_Tri))
-			erender.pass_buffer_write(pass, CLOTH_CORNERS_BUF, u64(slot.corner_first) * size_of(Gpu_Cloth_Corner), raw_data(topo.corners), len(topo.corners) * size_of(Gpu_Cloth_Corner))
-			erender.pass_buffer_write(pass, CLOTH_BINDS_BUF, u64(slot.bind_first) * size_of(Gpu_Cloth_Bind), raw_data(slot.binds), len(slot.binds) * size_of(Gpu_Cloth_Bind))
-			slot.uploaded = true
-			slot.reset = true
+			ok := erender.pass_buffer_write(pass, CLOTH_REST_BUF, u64(slot.particle_first) * size_of(Gpu_Cloth_Rest), raw_data(topo.rest), len(topo.rest) * size_of(Gpu_Cloth_Rest)) &&
+				(len(topo.constraints) == 0 || erender.pass_buffer_write(pass, CLOTH_CONSTRAINTS_BUF, u64(slot.constraint_first) * size_of(Gpu_Cloth_Constraint), raw_data(topo.constraints), len(topo.constraints) * size_of(Gpu_Cloth_Constraint))) &&
+				erender.pass_buffer_write(pass, CLOTH_TRIS_BUF, u64(slot.tri_first) * size_of(Gpu_Cloth_Tri), raw_data(topo.tris), len(topo.tris) * size_of(Gpu_Cloth_Tri)) &&
+				erender.pass_buffer_write(pass, CLOTH_CORNERS_BUF, u64(slot.corner_first) * size_of(Gpu_Cloth_Corner), raw_data(topo.corners), len(topo.corners) * size_of(Gpu_Cloth_Corner)) &&
+				erender.pass_buffer_write(pass, CLOTH_BINDS_BUF, u64(slot.bind_first) * size_of(Gpu_Cloth_Bind), raw_data(slot.binds), len(slot.binds) * size_of(Gpu_Cloth_Bind))
+			if ok {
+				slot.uploaded = true
+				slot.reset = true
+			}
 		}
 	}
 
@@ -1015,7 +1038,7 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 	dummy_collider := Gpu_Cloth_Collider{bone = -1}
 
 	for &slot in state.slots {
-		if !slot.valid || slot.failed || slot.idle {continue}
+		if !slot.valid || slot.failed || slot.idle || !slot.uploaded {continue}
 		if !erender.pass_pose_active(pass, slot.pose) {
 			slot.reset = true
 			continue

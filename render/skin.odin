@@ -402,6 +402,14 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 	Normal_Key :: struct {level: u32, pos: [3]i64, normal: u32}
 	Normal_Slot :: struct {front_idx: u32, back_idx: u32, front_dir: Vec3, has_back: bool}
 	Tangent_Key :: struct {level: u32, pos: [3]i64, normal: u32, uv: [2]i64, side: u8}
+	// Check cluster residency before allocating temporary vertex maps so retries do zero work.
+	for level in u32(0) ..< max(m.level_count, 1) {
+		first_c, count_c := record_level(s, m^, level)
+		for ordinal in first_c ..< first_c + count_c {
+			_, _, resident := pooled_cluster(pm, ordinal)
+			if !resident {return false}
+		}
+	}
 	vc := int(m.vertex_count)
 	geo_n, g_err := make([]Vec3, vc, context.temp_allocator)
 	nmap, n_err := make(map[Normal_Key]Normal_Slot, vc, context.temp_allocator)
@@ -414,9 +422,7 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 	for level in u32(0) ..< max(m.level_count, 1) {
 		first_c, count_c := record_level(s, m^, level)
 		for ordinal in first_c ..< first_c + count_c {
-			g, c, resident := pooled_cluster(pm, ordinal)
-			// A table short of a cluster would weld its vertices to nothing: it is made once every one reads.
-			if !resident {return false}
+			g, c, _ := pooled_cluster(pm, ordinal)
 			whole := pm.clusters[ordinal]
 			for t in 0 ..< asset.cluster_triangle_count(c) {
 				corners := asset.cluster_triangle(g.triangles, c, t)

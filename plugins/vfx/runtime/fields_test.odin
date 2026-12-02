@@ -95,3 +95,53 @@ particles_take_the_gravity_of_their_place_as_the_bodies :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(got-want)<1e-3,"at %v: %v on the GPU, %v for a body",p,got,want)
     }
 }
+
+// Mirrors particle_in_fluid in shaders/particles.slang for CPU verification.
+@(private="file")
+fields_in_fluid :: proc(f:Gpu_Fields,p:[3]f32) -> bool {
+    fl:=f.fluid
+    wet:=false
+    for i in 0..<min(fl.count.x,FLUID_VOLUMES) {
+        v:=fl.volumes[i]
+        local:[3]f32
+        for row,r in v.to_local {local[r]=row.x*p.x+row.y*p.y+row.z*p.z+row.w}
+        depth:f32=-1
+        switch v.kind.x {
+        case 0: depth=1
+        case 1: depth=min(v.shape.x-abs(local.x),v.shape.y-abs(local.y),v.shape.z-abs(local.z))
+        case 2: depth=v.shape.x-linalg.length(local)
+        case 3: depth=-local.y
+        }
+        if depth>=0 {wet=fl.flags[i].x==0}
+    }
+    return wet
+}
+
+// Active Fluid planes, boxes and higher-priority dry boxes upload into
+// Gpu_Fields in ascending priority order and rebase cleanly with origin shifts.
+@(test)
+fluid_planes_boxes_and_dry_boxes_upload_to_gpu_fields :: proc(t:^testing.T) {
+    regions:=[?]core.World_Fluid_Region{
+        // High-priority dry box inside the sea plane (underwater room).
+        {priority=2,dry=true,plane=false,position={10000,-5,0},extents={2,2,2},rotation=1},
+        // Low-priority sea plane at y = 0.
+        {priority=0,dry=false,plane=true,position={10000,0,0},rotation=1},
+        // Elevated pool box above y = 0.
+        {priority=1,dry=false,plane=false,position={10010,5,0},extents={3,2,3},rotation=1},
+    }
+    origin:=[3]f32{10000,0,0}
+    fields:=fields_relative(fields_of((^core.Table(volume.Gravity,.Read))(nil),(^core.Table(volume.Wind,.Read))(nil),{},regions[:]),origin)
+    testing.expect_value(t,fields.fluid.count.x,u32(3))
+    // Sorted ascending by priority: plane(0), pool(1), dry(2).
+    testing.expect(t,fields.fluid.flags[0].x==0 && fields.fluid.flags[1].x==0 && fields.fluid.flags[2].x==1)
+    // Underwater outside dry box -> wet.
+    testing.expect(t,fields_in_fluid(fields,{5,-2,0}),"underwater in sea plane")
+    // Above sea plane outside pool -> dry.
+    testing.expect(t,!fields_in_fluid(fields,{5,2,0}),"above sea plane")
+    // Inside underwater dry box -> dry (higher priority overrides sea plane).
+    testing.expect(t,!fields_in_fluid(fields,{0,-5,0}),"dry box carves out sea plane")
+    // Inside elevated pool box -> wet.
+    testing.expect(t,fields_in_fluid(fields,{10,5,0}),"elevated pool box is wet")
+    // Above elevated pool box -> dry.
+    testing.expect(t,!fields_in_fluid(fields,{10,8,0}),"above pool box is dry")
+}

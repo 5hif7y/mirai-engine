@@ -336,7 +336,7 @@ particle_rows_go_to_the_gpu_only_when_their_emitter_changes :: proc(t: ^testing.
 	problems: core.Problems
 	tell :: proc(f: ^Gpu_Fixture, w: ^Emitters_World, problems: ^core.Problems) {
 		drawn: erender.Render_Sync
-		particles_sync(core.read(&w.emitters), core.read(&w.overrides), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.ref(&w.hierarchy), core.read(&w.bindings), nil, core.read(&w.meshes), core.ref(&drawn), core.read(&w.listeners), core.read(&w.grids), core.read(&w.volumes), core.read(&w.textures), core.ref(&w.clocks), core.ref(&w.settings), &f.sync, nil, {}, {index = 1}, {}, {dt = 1.0 / 60, alpha = 1}, {}, problems, &f.app, {}, {}, {}, {}, {}, {})
+		particles_sync(core.read(&w.emitters), core.read(&w.overrides), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.ref(&w.hierarchy), core.read(&w.bindings), core.read(&w.meshes), core.ref(&drawn), core.read(&w.listeners), core.read(&w.grids), core.read(&w.volumes), core.read(&w.textures), core.ref(&w.clocks), core.ref(&w.settings), &f.sync, nil, {}, {index = 1}, {}, {dt = 1.0 / 60, alpha = 1}, {}, problems, &f.app, {}, {}, {}, {}, {}, {}, {})
 	}
 	for _ in 0 ..< 3 {
 		tell(f, w, &problems)
@@ -1390,10 +1390,10 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 	expect_clean(t, f.device)
 }
 
-// A program reads the bones a resource binds as the frame gives them: each in
-// the world, moving at its velocity, with its parent, its scale and its turn,
-// those several emitters read gathered once; past the bones, or with none
-// bound, it reads none (testdata/bone_probe.slang).
+// A program reads the bones a resource binds directly from the renderer's
+// persistent GPU skin_joints buffer: each in the world, moving at its velocity,
+// with its parent, its scale and its turn, those several emitters read gathered
+// once; past the bones, or with none bound, it reads none (testdata/bone_probe.slang).
 @(test)
 particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -1406,23 +1406,42 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	program := erender.program_find(&f.assets, "Bone_Probe", .Vfx)
 	if !testing.expect(t, program != nil && len(program.resources) == 1 && program.resources[0].kind == .Bones, "testdata has the Vfx program Bone_Probe, which reads bones") {return}
-	// A root, a mirrored spine turned about z, and a negatively scaled hand moved +2 m in 0.5 s.
+	cube := host.assets_shape(&f.assets, .Cube)
+	influences := make([]erender.Skin_Influence, cube.vertex_count, context.temp_allocator)
+	for &influence in influences {influence.weights[0] = 255}
+	posed, made := erender.skin_create(f.app.renderer, f.cube, influences, 3)
+	if !testing.expect(t, made, r.error) {return}
+	// A root, a z-mirrored spine turning 0.5 -> 0.75 rad about z in 0.25 s (1 rad/s),
+	// and a hand moving +1 m along y in 0.25 s (+4 m/s), with non-identity bind poses.
 	rig := core.Entity(7)
-	bones: Particle_Bones
-	defer particle_bones_free(&bones)
-	pose := [3]mm.Transform{
+	DT :: f32(0.25)
+	bind_mats := [3]mm.Mat4{
+		mm.MAT4_IDENTITY,
+		mm.transform_matrix({{0, 0.5, 0}, 1, {1, 1, 1}}),
+		mm.transform_matrix({{0.5, 0, 0}, 1, {1, 1, 1}}),
+	}
+	binds := [3]Gpu_Bone_Bind{
+		{bind = mm.mat4_rows(bind_mats[0]), parent = max(u32)},
+		{bind = mm.mat4_rows(bind_mats[1]), parent = 0},
+		{bind = mm.mat4_rows(bind_mats[2]), parent = 1},
+	}
+	prev_pose := [3]mm.Transform{
 		{{0, 1, 0}, 1, {1, 1, 1}},
-		{{0, 2, 0}, mm.quat_axis_angle({0, 0, 1}, 0.5), {-1.5, 2, 1}},
-		{{1, 1, 0}, 1, {2, -2.5, -3}},
+		{{0, 2, 0}, mm.quat_axis_angle({0, 0, 1}, 0.5), {1.5, 2, -1}},
+		{{1, 1, 0}, 1, {2, 2.5, 3}},
 	}
-	for frame in 0 ..< 2 {
-		// The spine turns 0.5 rad more about z in the 0.5 s: 1 rad/s.
-		if frame == 1 {pose[2].position.y += 2;pose[1].rotation = mm.quat_axis_angle({0, 0, 1}, 1)}
-		bones_begin(&bones)
-		parents := bones_publish(&bones, rig, pose[:], 0.5)
-		if !testing.expect_value(t, len(parents), 3) {return}
-		parents[0], parents[1], parents[2] = max(u32), 0, 1
+	pose := prev_pose
+	pose[1].rotation = mm.quat_axis_angle({0, 0, 1}, 0.75)
+	pose[2].position.y += 1
+	// Skin joints hold pose * inverse(bind); particle_bones multiplies back by bind.
+	prev_skin, curr_skin: [3]mm.Mat4
+	for i in 0 ..< 3 {
+		inv_bind := linalg.inverse(bind_mats[i])
+		prev_skin[i] = mm.transform_matrix(prev_pose[i]) * inv_bind
+		curr_skin[i] = mm.transform_matrix(pose[i]) * inv_bind
 	}
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, prev_skin[:], reset_motion = true))
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, curr_skin[:], reset_motion = false))
 	probe_emitter :: proc(t: ^testing.T, f: ^Gpu_Fixture, id: u64, at: [3]f32) -> (desc: Emitter_Desc, ok: bool) {
 		desc = test_emitter(id, at)
 		desc.info.lifetime = {100, 100}
@@ -1432,20 +1451,27 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 	probe, probe_ok := probe_emitter(t, f, 1, {0, 5, 0})
 	unbound, unbound_ok := probe_emitter(t, f, 2, {10, 0, 0})
 	if !probe_ok || !unbound_ok || !testing.expect(t, probe.program.moves) {return}
-	DT :: f32(1.0 / 60)
 	for i in 0 ..< 4 {
-		clear(&f.sync.resources);clear(&f.sync.bones);clear(&f.sync.bone_sources)
-		body := bones_resource(&f.sync, &bones, rig)
-		testing.expect_value(t, bones_resource(&f.sync, &bones, rig), body)
-		testing.expect_value(t, len(f.sync.bones), 3)
+		clear(&f.sync.resources);clear(&f.sync.bone_sources);f.sync.bones_used = 0
+		body := bones_resource_of_pose(&f.sync, f.app.renderer, rig, posed, mm.MAT4_IDENTITY, mm.MAT4_IDENTITY, binds[:])
+		testing.expect_value(t, bones_resource_of_pose(&f.sync, f.app.renderer, rig, posed, mm.MAT4_IDENTITY, mm.MAT4_IDENTITY, binds[:]), body)
+		testing.expect_value(t, f.sync.bones_used, u32(3))
 		probe.resources = test_resources(&f.sync, {}, body)
 		probe.spawns = test_burst(4) if i == 0 else {}
 		unbound.spawns = test_burst(2) if i == 0 else {}
 		testing.expect(t, frame_emitters(f, &f.sync, {probe, unbound}, DT))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
-	read := test_frame_read(t, f, {probe, unbound}, DT, camera, 4 * DT, {pool_buffer(&f.sync.pool, .Particles), {}})
-	if read[0] == nil {return}
+	// Keep the same bone_sources and fresh previous->current skin motion bound for the readback frame.
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, prev_skin[:], reset_motion = true))
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, curr_skin[:], reset_motion = false))
+	clear(&f.sync.resources);clear(&f.sync.bone_sources);f.sync.bones_used = 0
+	body := bones_resource_of_pose(&f.sync, f.app.renderer, rig, posed, mm.MAT4_IDENTITY, mm.MAT4_IDENTITY, binds[:])
+	probe.resources = test_resources(&f.sync, {}, body)
+	probe.spawns, unbound.spawns = {}, {}
+	read := test_frame_read(t, f, {probe, unbound}, DT, camera, 4 * DT, {pool_buffer(&f.sync.pool, .Particles), world_buffer(&f.sync)})
+	if read[0] == nil || read[1] == nil {return}
+	unpacked := mem.slice_data_cast([]Gpu_Bone, read[1][bones_base(&f.sync):][:3 * size_of(Gpu_Bone)])
 	seen: [3]bool
 	missing := 0
 	for p in mem.slice_data_cast([]Gpu_Particle, read[0]) {
@@ -1458,17 +1484,17 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 		i := int(p.spin)
 		if !testing.expectf(t, i >= 0 && i < 3 && !seen[i], "bone %v once", p.spin) {continue}
 		seen[i] = true
-		uploaded := f.sync.bones[i]
-		testing.expectf(t, linalg.length(p.position - uploaded.position) < 1e-4 && uploaded.position == pose[i].position, "bone %d is at %v, uploaded at %v", i, p.position, uploaded.position)
-		testing.expectf(t, linalg.length(p.velocity - uploaded.velocity) < 1e-4, "bone %d moves at %v, uploaded %v", i, p.velocity, uploaded.velocity)
-		testing.expect_value(t, p.rotation, uploaded.parent == max(u32) ? f32(-1) : f32(uploaded.parent))
+		bone := unpacked[i]
+		testing.expectf(t, linalg.length(p.position - bone.position) < 1e-4 && linalg.length(bone.position - pose[i].position) < 1e-4, "bone %d is at %v, unpacked at %v", i, p.position, bone.position)
+		testing.expectf(t, linalg.length(p.velocity - bone.velocity) < 1e-4, "bone %d moves at %v, unpacked %v", i, p.velocity, bone.velocity)
+		testing.expect_value(t, p.rotation, binds[i].parent == max(u32) ? f32(-1) : f32(binds[i].parent))
 		scale := [3]f32{transmute(f32)p.seed, p.size - 10, p.lifetime - 100}
 		testing.expectf(t, linalg.length(scale - pose[i].scale) < 1e-4 && abs(p.age - 1 - pose[i].rotation.z) < 1e-4, "bone %d: scale %v (want %v) and turn.z %v (want %v)", i, scale, pose[i].scale, p.age - 1, pose[i].rotation.z)
 	}
 	testing.expect_value(t, seen, [3]bool{true, true, true})
 	testing.expect_value(t, missing, 3)
-	testing.expect(t, linalg.length(f.sync.bones[2].velocity - {0, 4, 0}) < 1e-4)
-	testing.expectf(t, linalg.length(f.sync.bones[1].angular - {0, 0, 1}) < 1e-4 && f.sync.bones[2].angular == {}, "the spine turns at %v rad/s, the hand at %v", f.sync.bones[1].angular, f.sync.bones[2].angular)
+	testing.expectf(t, linalg.length(unpacked[2].velocity - {0, 4, 0}) < 1e-3, "hand velocity %v", unpacked[2].velocity)
+	testing.expectf(t, linalg.length(unpacked[1].angular - {0, 0, 1}) < 1e-3 && linalg.length(unpacked[2].angular) < 1e-4, "the spine turns at %v rad/s, the hand at %v", unpacked[1].angular, unpacked[2].angular)
 	expect_clean(t, f.device)
 }
 
@@ -3521,5 +3547,227 @@ flipbook_frames_move_along_their_motion_inside_their_tile :: proc(t: ^testing.T)
 		testing.expectf(t, across >= c.across[0] && across <= c.across[1], "%s: uv0 at %f across its tile, not in %v", c.name, across, c.across)
 	}
 	testing.expectf(t, between[0] > 0.2 && between[0] < 0.7 && abs(between[1] - between[0]) < 0.01 && abs(between[2] - between[0]) < 0.01, "each is as far between its frames: %v", between)
+	expect_clean(t, f.device)
+}
+
+// PARTICLE_FLAG_RESET (bumping generation) clears both live particles and all
+// 512 bytes of PARTICLE_STATES_AT before prepare runs on the reset frame, so
+// neither ghost particles nor stale program state survive a reset.
+@(test)
+particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	settings := test_settings()
+	settings.taa = false
+	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	program := erender.program_find(&f.assets, "State_Probe", .Vfx)
+	if !testing.expect(t, program != nil && program.prepare, "testdata has the Vfx program State_Probe with prepare") {return}
+	probe := test_emitter(1, {0, 0, 0})
+	probe.info.lifetime = {100, 100}
+	base.text_set(probe.info.program[:], program.name)
+	if !testing.expect_value(t, particle_program_check(&f.assets, &probe.info, nil, nil, &probe.program), "") {return}
+	probe.program.parameters[0][0] = transmute(f32)u32(0x12345678)
+	DT :: f32(1.0 / 60)
+	// Run 5 frames: word 0 of PARTICLE_STATES_AT reaches 5, word 1 = 0x12345678, word 127 = 104, and 8 particles live.
+	for i in 0 ..< 5 {
+		probe.spawns = test_burst(8) if i == 0 else {}
+		testing.expect(t, frame_emitters(f, &f.sync, {probe}, DT))
+		testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) * DT}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	testing.expect_value(t, particles_alive(f), u32(8))
+	// Reset via generation bump with stamp = 0xCAFEBABE and 1 new particle:
+	// all 8 old particles must be cleared, and prepare must see word 0 == 0 -> stores 1.
+	probe.generation += 1
+	probe.program.parameters[0][0] = transmute(f32)u32(0xCAFEBABE)
+	probe.spawns = test_burst(1)
+	testing.expect(t, frame_emitters(f, &f.sync, {probe}, DT))
+	testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = 5 * DT}), r.error)
+	probe.spawns = {}
+	read := test_frame_read(t, f, {probe}, DT, FRONT, 6 * DT, {pool_buffer(&f.sync.pool, .Particles), pool_buffer(&f.sync.pool, .Data)})
+	if read[0] == nil || read[1] == nil {return}
+	slot := u32(pool_slot_find(&f.sync.pool, probe.id))
+	live := 0
+	for p in mem.slice_data_cast([]Gpu_Particle, read[0]) {
+		if p.lifetime <= 0 {continue}
+		live += 1
+		// Spawned on the reset frame when prepare incremented 0 -> 1.
+		testing.expect_value(t, p.rotation, f32(1))
+	}
+	testing.expect_value(t, live, 1)
+	// Now reset again with NO program and NO spawns: live must drop to 0 and all 128 state words must be 0.
+	plain := test_emitter(1, {0, 0, 0})
+	plain.generation = probe.generation + 1
+	plain.spawns = {}
+	testing.expect(t, frame_emitters(f, &f.sync, {plain}, DT))
+	testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = 12 * DT}), r.error)
+	read_after := test_frame_read(t, f, {plain}, DT, FRONT, 13 * DT, {pool_buffer(&f.sync.pool, .Particles), pool_buffer(&f.sync.pool, .Data)})
+	if read_after[0] == nil || read_after[1] == nil {return}
+	ghost := 0
+	for p in mem.slice_data_cast([]Gpu_Particle, read_after[0]) {
+		if p.lifetime > 0 {ghost += 1}
+	}
+	testing.expect_value(t, ghost, 0)
+	state_at := int(STATES_AT) + int(slot) * STATE_BYTES
+	state_words := mem.slice_data_cast([]u32, read_after[1][state_at:][:STATE_BYTES])
+	for w, wi in state_words {
+		if !testing.expectf(t, w == 0, "state word %d after reset is %x, want 0", wi, w) {break}
+	}
+	expect_clean(t, f.device)
+}
+
+// Mesh particles with blend == .Distort bypass the G-buffer and refract what is
+// behind them in the Distort pass, both with a normal-mapped material and using
+// mesh surface normals when no normal map is bound.
+@(test)
+mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	settings := test_settings()
+	settings.taa = false
+	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	mapped := gpu.DEFAULT_MATERIAL
+	mapped.textures[.Base_Color] = solid_texture(t, r, {255, 255, 255, 255}, 4, 4)
+	mapped.textures[.Normal] = solid_texture(t, r, {204, 128, 230, 255}, 4, 4, normal_map = true)
+	plain := gpu.DEFAULT_MATERIAL
+	plain.textures[.Base_Color] = solid_texture(t, r, {255, 255, 255, 255}, 4, 4)
+	gpu.materials_set(r, {mapped, plain})
+	gpu.scene_set_environment(r, {direction = {0.2, 0.4, 1}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.02, 0.02, 0.02}})
+	wall := []gpu.Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({-6, 0, -2}, {12, 12, 0.2}), tint = {0.02, 0.02, 0.02}},
+		{object_id = 2, mesh = f.cube, transform = trs({6, 0, -2}, {12, 12, 0.2}), tint = {0.9, 0.9, 0.9}},
+		{object_id = 3, mesh = f.cube, transform = trs({0.8, 0.8, 1.5}, {0.4, 1, 0.4}), tint = {0.9, 0.02, 0.02}},
+	}
+	gpu.scene_update(r, 0, wall, true)
+	row := project(r, FRONT, {0, 0, -2}).y
+	post_row := project(r, FRONT, {0.8, 0.8, 1.5}).y
+	measure :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, row, post_row: int) -> (edge, red: int) {
+		r := &f.renderer
+		frames_of_one(t, f, emitters, 6, FRONT)
+		pixels, w, _, ok := gpu.renderer_capture(r)
+		if !testing.expect(t, ok, r.error) {return -1, 0}
+		defer delete(pixels)
+		dark, bright := pixel(pixels, w, {1, row})[1], pixel(pixels, w, {w - 2, row})[1]
+		edge = -1
+		for x in 0 ..< w {
+			c := pixel(pixels, w, {x, row})
+			if c[1] > (dark + bright) / 2 && edge < 0 {edge = x}
+			rp := pixel(pixels, w, {x, post_row})
+			if rp[0] > rp[1] + 60 {red += 1}
+		}
+		return
+	}
+	none_edge, none_red := measure(t, f, {}, row, post_row)
+	lens := test_emitter(1, {0, 0, 0})
+	lens.info.render, lens.info.blend, lens.info.distortion = .Mesh, .Distort, 1
+	lens.info.lifetime, lens.info.size, lens.info.soft, lens.info.lit = {10, 10}, {3, 3}, 0, false
+	lens.material = 1
+	mesh_choices(&lens, f.app.renderer, {f.cube}, {1})
+	mapped_edge, mapped_red := measure(t, f, {lens}, row, post_row)
+	testing.expect(t, !f.sync.pool.meshes && f.sync.pool.sprites, "distorting mesh particles stay out of the G-buffer")
+	testing.expectf(t, none_edge > 0 && none_edge - mapped_edge >= 4, "normal-mapped mesh shifts edge from %d to %d", none_edge, mapped_edge)
+	testing.expect_value(t, mapped_red, none_red)
+	// Without a normal map, a rotated cube uses its view-transverse geometric normal to distort.
+	geo := lens
+	geo.spec = new(Emitter_Info, context.temp_allocator)
+	geo.spec^ = lens.spec^
+	geo.id, geo.material = 2, 2
+	geo.info.local_space = true
+	geo.transform = mm.transform_matrix({{0, 0, 0}, mm.quat_axis_angle({0, 1, 0}, 0.6), {1, 1, 1}})
+	geo.previous = geo.transform
+	geo_edge, geo_red := measure(t, f, {geo}, row, post_row)
+	testing.expectf(t, geo_edge > 0 && abs(geo_edge - none_edge) >= 2, "geometric-normal mesh shifts edge from %d to %d", none_edge, geo_edge)
+	testing.expect_value(t, geo_red, none_red)
+	expect_clean(t, f.device)
+}
+
+// Declarative Particle_Medium (.Fluid / .Air) rejects out-of-medium births,
+// kills particles crossing the Fluid surface, respects higher-priority dry
+// boxes, and fires .Collision events when .Air particles enter fluid.
+@(test)
+fluid_medium_culls_air_and_fluid_particles_at_surface :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	settings := test_settings()
+	settings.taa = false
+	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	regions := []core.World_Fluid_Region{
+		{plane = true, position = {0, 0, 0}, rotation = 1, priority = 0},
+		{plane = false, position = {4, -2, 0}, rotation = 1, extents = {1, 1, 1}, priority = 1, dry = true},
+	}
+	f.sync.fields = fields_of((^core.Table(evolume.Gravity, .Read))(nil), (^core.Table(evolume.Wind, .Read))(nil), {}, regions)
+	f.sync.fields_ready = true
+	f.sync.fields_dirty = true
+	// 1: .Fluid underwater rising (+3 m/s) -> spawns underwater, dies after crossing y=0.
+	bubble := test_emitter(1, {0, -0.3, 0})
+	bubble.info.medium = .Fluid
+	bubble.info.lifetime, bubble.info.velocity = {5, 5}, {{0, 3, 0}, {0, 3, 0}}
+	// 2: .Fluid in air -> 0 births.
+	bubble_air := test_emitter(2, {0, 1, 0})
+	bubble_air.info.medium = .Fluid
+	bubble_air.info.lifetime = {5, 5}
+	// 3: .Fluid in underwater dry box -> 0 births.
+	bubble_dry := test_emitter(3, {4, -2, 0})
+	bubble_dry.info.medium = .Fluid
+	bubble_dry.info.lifetime = {5, 5}
+	// 4: .Air above surface falling (-3 m/s), triggers splash (6) on collision with fluid.
+	rain := test_emitter(4, {0, 0.3, 0})
+	rain.info.medium = .Air
+	rain.info.lifetime, rain.info.velocity = {5, 5}, {{0, -3, 0}, {0, -3, 0}}
+	rain.info.trigger, rain.info.sub_count = .Collision, 2
+	rain.event_target = 6
+	// 5: .Air underwater -> 0 births.
+	rain_wet := test_emitter(5, {0, -1, 0})
+	rain_wet.info.medium = .Air
+	rain_wet.info.lifetime = {5, 5}
+	// 6: splash sub-emitter triggered by rain hitting the fluid surface.
+	splash := test_emitter(6, {0, 0, 0})
+	splash.info.medium = .Any
+	splash.info.lifetime = {5, 5}
+	// 7: .Air inside underwater dry box -> spawns and survives.
+	dry_sparks := test_emitter(7, {4, -2, 0})
+	dry_sparks.info.medium = .Air
+	dry_sparks.info.lifetime = {5, 5}
+	emitters := [7]Emitter_Desc{bubble, bubble_air, bubble_dry, rain, rain_wet, splash, dry_sparks}
+	DT :: f32(1.0 / 60)
+	// Frame 0: burst of 4 on all non-sub emitters. After 2 frames (0.033s, |dy|=0.1m),
+	// bubble (-0.2m), rain (+0.2m) and dry_sparks are alive; out-of-medium emitters have 0.
+	for i in 0 ..< 2 {
+		for &e in emitters {e.spawns = test_burst(4) if i == 0 && e.id != 6 else {}}
+		testing.expect(t, frame_emitters(f, &f.sync, emitters[:], DT))
+		testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) * DT}), r.error)
+	}
+	for &e in emitters {e.spawns = {}}
+	early := test_frame_read(t, f, emitters[:], DT, FRONT, 2 * DT, {pool_buffer(&f.sync.pool, .Particles), {}})
+	if early[0] == nil {return}
+	count_by_id :: proc(sync: ^Particle_Sync, raw: []u8, id: u64) -> int {
+		slot := u32(pool_slot_find(&sync.pool, id))
+		n := 0
+		for p in mem.slice_data_cast([]Gpu_Particle, raw) {
+			if p.lifetime > 0 && p.emitter == slot {n += 1}
+		}
+		return n
+	}
+	testing.expect_value(t, count_by_id(&f.sync, early[0], 2), 0)
+	testing.expect_value(t, count_by_id(&f.sync, early[0], 3), 0)
+	testing.expect_value(t, count_by_id(&f.sync, early[0], 5), 0)
+	testing.expect_value(t, count_by_id(&f.sync, early[0], 7), 4)
+	// Advance ~0.25s more so bubble crosses above y=0 and rain crosses below y=0.
+	for i in 0 ..< 16 {
+		testing.expect(t, frame_emitters(f, &f.sync, emitters[:], DT))
+		testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i + 10) * DT}), r.error)
+	}
+	late := test_frame_read(t, f, emitters[:], DT, FRONT, 30 * DT, {pool_buffer(&f.sync.pool, .Particles), {}})
+	if late[0] == nil {return}
+	testing.expect_value(t, count_by_id(&f.sync, late[0], 1), 0)
+	testing.expect_value(t, count_by_id(&f.sync, late[0], 4), 0)
+	testing.expect_value(t, count_by_id(&f.sync, late[0], 6), 8)
+	testing.expect_value(t, count_by_id(&f.sync, late[0], 7), 4)
 	expect_clean(t, f.device)
 }

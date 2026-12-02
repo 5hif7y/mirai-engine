@@ -108,6 +108,7 @@ bool particle_start(uint slot, uint seed, uint birth, float3 world_position, flo
     // A leader lives until the next step.
     if (leader) lifetime = min(lifetime, 1e-6);
     if (lived >= lifetime) return false;
+    if (particle_medium_reject(slot, params.fields, world_position)) return false;
     uint previous;
     InterlockedAdd(particle_states[slot].dead, 0xFFFFFFFFu, previous);
     if (previous == 0u || previous > particle_emitters[slot].range.y) {

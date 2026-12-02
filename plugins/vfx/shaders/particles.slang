@@ -11,6 +11,7 @@
 //! mirai constant TURN_AT uint ../runtime/gpu.odin
 //! mirai constant FLAG_MULTIPLY uint ../runtime/gpu.odin
 //! mirai constant FLAG_LIGHT uint ../runtime/gpu.odin
+//! mirai constant FLAG_DISTORT uint ../runtime/gpu.odin
 //! mirai constant LIGHTS_AT uint ../runtime/gpu.odin
 //! mirai constant RIBBON_PIECES uint ../runtime/gpu.odin
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
@@ -115,7 +116,7 @@ struct Particle_Event {
 #define PARTICLE_FLAG_PREPARE 1024u // its program prepares what it keeps each frame
 #define PARTICLE_FLAG_VIEW 2048u // of an effect view: its places are of the view, not of the world
 #define PARTICLE_STATE_BYTES 512u // vfx.STATE_BYTES
-#define PARTICLE_STATES_AT (1024u * PROGRAM_PARAMETER_BYTES) // vfx.STATES_AT
+#define PARTICLE_STATES_AT (EMITTER_CAPACITY * PROGRAM_PARAMETER_BYTES) // vfx.STATES_AT
 
 #define PARTICLE_SHAPE_POINT 0u
 #define PARTICLE_SHAPE_SPHERE 1u
@@ -232,13 +233,17 @@ uint particle_frame_lights() { return particle_frame.Load(24u); }
 #define PARTICLE_LIGHTS_WORD (LIGHTS_AT / 4u)
 #define PARTICLE_LIGHT_WORDS 20u
 
-// The gravity and the wind of the world in the rows of the frame (vfx.Gpu_Fields): the
-// gravity where no Gravity rules, then every Gravity and every Wind in the order they apply.
+// The gravity, wind and fluid volumes of the world in particle_world_bytes (vfx.Gpu_Fields).
 #define PARTICLE_GRAVITY_VOLUMES 8u // vfx.GRAVITY_VOLUMES
+#define PARTICLE_FLUID_VOLUMES 8u   // vfx.FLUID_VOLUMES
 #define PARTICLE_FIELDS_GRAVITY 16u
 // volume.Gpu_Outlines: its count and its rows.
 #define PARTICLE_OUTLINES_BYTES (16u + VOLUME_OUTLINE_POINTS * 8u)
 #define PARTICLE_FIELDS_WIND (PARTICLE_FIELDS_GRAVITY + 16u + PARTICLE_GRAVITY_VOLUMES * 112u + PARTICLE_OUTLINES_BYTES)
+#define PARTICLE_FIELDS_FLUID (PARTICLE_FIELDS_WIND + 16u + WIND_VOLUMES * 96u + PARTICLE_OUTLINES_BYTES)
+#define PARTICLE_MEDIUM_ANY 0u
+#define PARTICLE_MEDIUM_AIR 1u
+#define PARTICLE_MEDIUM_FLUID 2u
 
 float4 particle_field_row(uint at) { return asfloat(particle_world_bytes.Load4(at)); }
 
@@ -296,6 +301,32 @@ float3 particle_fields(uint slot, uint at, float3 p) {
         if (w > 0.0) wind = volume_mix(wind, particle_field_row(winds + 16u + WIND_VOLUMES * 80u + i * 16u), w, v);
     }
     return gravity.xyz * gravity_scale + wind.xyz * drag;
+}
+
+// Whether p lies inside an active Fluid volume (and not carved out by a
+// higher-priority dry box).
+bool particle_in_fluid(uint at, float3 p) {
+    uint f = at + PARTICLE_FIELDS_FLUID;
+    uint count = min(particle_world_bytes.Load(f), PARTICLE_FLUID_VOLUMES);
+    if (count == 0u) return false;
+    Particle_Outlines shapes = {f + 16u + PARTICLE_FLUID_VOLUMES * 96u};
+    bool wet = false;
+    for (uint i = 0u; i < count; i++) {
+        Gpu_Volume v = particle_field_volume(f + 16u + i * 80u);
+        if (volume_weight(v, p, shapes) > 0.0) {
+            wet = particle_world_bytes.Load(f + 16u + PARTICLE_FLUID_VOLUMES * 80u + i * 16u) == 0u;
+        }
+    }
+    return wet;
+}
+
+// True when a particle of `slot` at world point `p` is outside its allowed medium.
+bool particle_medium_reject(uint slot, uint fields_at, float3 p) {
+    uint medium = particle_emitters[slot].program.z;
+    if (medium == PARTICLE_MEDIUM_ANY) return false;
+    if ((particle_emitters[slot].range.w & PARTICLE_FLAG_VIEW) != 0u) return false;
+    bool wet = particle_in_fluid(fields_at, p);
+    return medium == PARTICLE_MEDIUM_AIR ? wet : !wet;
 }
 
 // A birth a game gave a channel (vfx.Gpu_Birth).

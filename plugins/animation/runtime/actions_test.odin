@@ -771,3 +771,55 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     testing.expectf(t,both<=2*alone,"with the look the body turns at most twice as fast as the action alone turns it: %.2f against %.2f rad/s",both,alone)
     testing.expect_value(t,problems.count,0)
 }
+
+// Where an action would end (its exit, or the end of its last section) its wrap ends it, plays the
+// span it is in again from its start, or keeps its last pose; one that loops or holds plays until a
+// stop. interrupt ends at half of its walk (1 s) and attack in its section recover (1 to 1.5 s).
+@(test)
+an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.T) {
+    Case :: struct {wrap:Action_Wrap,action,section:string,times:[4]f32,ticks:int,sections:int}
+    cases:=[?]Case{
+        {.Once,"interrupt","",{.3,.6,.9,1},4,0},
+        {.Loop,"interrupt","",{.3,.6,.9,.2},4,0},
+        {.Hold,"interrupt","",{.3,.6,.9,1},4,0},
+        {.Once,"attack","recover",{1.3,1.5,0,0},2,1},
+        {.Loop,"attack","recover",{1.3,1.1,1.4,1.2},4,3},
+        {.Hold,"attack","recover",{1.3,1.5,1.5,1.5},4,1},
+    }
+    for c in cases {
+        w:Actions_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        entity:=core.create(&w.entities)
+        description:=ANIMATION_DEFAULT;description.asset={3,4};description.loop=false;core.add(&w.descriptions,entity,description);test_world_settle(&w)
+        content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
+        action_test_spans(&content);defer action_test_spans_free(&content)
+        profile:=action_test_profile();defer action_profile_free(&profile)
+        for &action in profile.actions {action.wrap=c.wrap}
+        profile.actions[1].exit=.5
+        cache:Character_Assets;defer character_assets_free(&cache)
+        test_character_seed(&cache,description.asset,action_test_set(profile))
+        host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
+        test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
+        playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
+        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        play(&requests,entity,c.action,c.section)
+        if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
+        ended,sections:=0,0
+        for tick in 0..<c.ticks {
+            if tick>0 {clear(&events.items)}
+            stack_step(&actions,&state,description,&content,&playback,&events,.3)
+            ended+=count(&events,.Ended);sections+=count(&events,.Section)
+            slot:=actions.states[0].slots[0]
+            if slot.finishing {continue}
+            testing.expectf(t,abs(slot.time-c.times[tick])<1e-4,"%v %s, tick %d: at %f s, want %f",c.wrap,c.action,tick,slot.time,c.times[tick])
+        }
+        testing.expectf(t,ended==(1 if c.wrap==.Once else 0) && sections==c.sections,"%v %s: %d ended, %d sections, want %d",c.wrap,c.action,ended,sections,c.sections)
+        if c.wrap==.Once {continue}
+        // A stop ends one that loops or holds.
+        stop(&requests,entity,c.action)
+        testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
+        stack_step(&actions,&state,description,&content,&playback,&events,.3)
+        testing.expectf(t,count(&events,.Interrupted)+count(&events,.Ended)==1,"%v %s: a stop ends it",c.wrap,c.action)
+    }
+}

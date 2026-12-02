@@ -85,6 +85,29 @@ character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: pro
             asset.asset_close(&old_file)
         }
     }
+    // Actions written before they had a wrap end where they did: their wrap reads as Once.
+    {
+        Action_Definition_Unwrapped :: struct {
+            name,clip,layer:[64]u8,root_motion:Root_Motion_Policy,fade_in,fade_out,weight,speed:f32,priority:i16,cancel:Action_Cancel_Policy,
+            animation:base.Asset_Id,clock:Action_Clock,body_move:Action_Body_Move,body_vertical:bool,entry:Action_Entry,exit:f32,exit_marker:[64]u8,
+        }
+        unwrapped:=[1]Action_Definition_Unwrapped{{name=set.actions.actions[0].name,clip=set.actions.actions[0].clip,weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}}
+        doc.kind_version=CHARACTER_VERSION
+        table,found:=asset.document_table(&doc,"actions")
+        if testing.expect(t,found) {
+            asset.document_table_remove(&doc,table)
+            _,put:=asset.document_put(&doc,&types,"actions",unwrapped[:])
+            before:serial.Writer;serial.writer_init(&before);defer serial.writer_destroy(&before)
+            if testing.expect_value(t,put,asset.Error.None) && testing.expect_value(t,asset.document_write(&doc,&before),asset.Error.None) {
+                before_file:asset.Asset
+                if testing.expect_value(t,asset.asset_open(&before_file,serial.writer_bytes(&before)),asset.Error.None) {
+                    before_view,before_read:=character_view(&before_file,&types)
+                    testing.expectf(t,before_read==.None && len(before_view.actions.actions)==1 && before_view.actions.actions[0].wrap==.Once && before_view.actions.actions[0].exit==1,"actions without a wrap read as Once: %v",before_read)
+                    asset.asset_close(&before_file)
+                }
+            }
+        }
+    }
     for length in 0..<len(bytes) {
         damaged:asset.Asset
         if asset.asset_open(&damaged,bytes[:length])==.None {character_view(&damaged,&types);asset.asset_close(&damaged)}

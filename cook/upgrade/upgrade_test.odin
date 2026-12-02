@@ -380,6 +380,37 @@ a_scene_of_version_6_holds_the_frame_of_each_joint_on_its_body :: proc(t:^testin
     }
     _,again,again_error:=bytes(out,&c,steps())
     testing.expect(t,!again && again_error==.None)
+
+    // Whichever allocation has no memory, the steps say so or write the scene whole: never a
+    // file without its entities, as one whose records had no room was.
+    Once :: struct {backing:mem.Allocator,left:int}
+    once :: proc(data:rawptr,mode:mem.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]u8,mem.Allocator_Error) {
+        o:=(^Once)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            o.left-=1
+            if o.left==0 {return nil,.Out_Of_Memory}
+        }
+        return o.backing.procedure(o.backing.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    refused,whole:=0,0
+    for at in 1..=4096 {
+        o:=Once{context.allocator,at}
+        short,short_changed,short_error:=bytes(old,&c,steps(),{once,&o})
+        defer delete(short)
+        if o.left>0 {break}
+        if short_error!=.None {
+            testing.expectf(t,short_error==.Out_Of_Memory,"allocation %d: told as %v",at,short_error)
+            refused+=1
+            continue
+        }
+        partial:asset.Scene
+        if !testing.expectf(t,short_changed && asset.scene_read(&partial,&types,short)==.None,"allocation %d: what it wrote is no scene",at) {continue}
+        _,jointed:=asset.scene_get(&partial,2,"Joint",Joint_7)
+        testing.expectf(t,asset.scene_entity_count(&partial)==5 && jointed,"allocation %d: a scene without its entities",at)
+        asset.scene_destroy(&partial)
+        whole+=1
+    }
+    testing.expect(t,refused>0,"the steps were asked for memory they did not get")
 }
 
 @(private="file") UI_Node_12 :: struct {kind:uf.Node_Kind,parent:i32,style,image:u16}
@@ -512,7 +543,9 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
 
 // A .pcg of version 2 moves authored points off Scatter layers onto first-class
 // Authored layers: density-0 Scatter converts in place, density>0 splits to a
-// new Authored layer, and a second pass does nothing.
+// new Authored layer, and a second pass does nothing. A point of a layer the
+// file does not have, or of one that takes none by hand, goes and is told: its
+// cell holds those that stay, and the rest of the file is upgraded.
 @(test)
 a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testing.T) {
     Pcg_Tier :: enum u8 {Macro,Meso,Micro}
@@ -530,15 +563,22 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     doc:asset.Document;asset.document_init(&doc,PCG_KIND,{0x9c,2});defer asset.document_destroy(&doc)
     doc.kind_version=2
-    info:=Pcg_Info{seed=7,cell_size=32,next_layer=3,next_point=3,revision=1}
-    rows:=[2]Row_2{
+    info:=Pcg_Info{seed=7,cell_size=32,next_layer=7,next_point=8,revision=1}
+    rows:=[4]Row_2{
         {params={id=1,tier=.Macro,kind=.Scatter,asset=A,density=0,scale={1,1},height={1,1}}},
         {params={id=2,tier=.Meso,kind=.Scatter,asset=B,density=0.2,scale={1,1},height={1,1}}},
+        {params={id=5,tier=.Meso,kind=.Cascade,parent_layer=2,asset=A,density=0.1,scale={1,1},height={1,1}}},
+        {params={id=6,tier=.Micro,kind=.Scatter,asset=A,density=0.1,scale={1,1},height={1,1}}},
     }
-    cells:=[1]Cell_Row{{coord={0,0},point_first=0,point_count=2}}
-    pts:=[2]Pcg_Point{
+    cells:=[3]Cell_Row{{coord={0,0},point_first=0,point_count=3},{coord={1,0},point_first=3,point_count=1},{coord={2,0},point_first=4,point_count=2}}
+    // Between those of layers 1 and 2: of no layer, of a cascade and of a micro one.
+    pts:=[6]Pcg_Point{
+        {position={9,0,9},rotation=1,scale={1,1,1},layer=77,point=4},
         {position={2,0,2},rotation=1,scale={1,1,1},layer=1,point=1},
+        {position={8,0,8},rotation=1,scale={1,1,1},layer=5,point=5},
+        {position={7,0,7},rotation=1,scale={1,1,1},layer=77,point=6},
         {position={4,0,4},rotation=1,scale={1,1,1},layer=2,point=2},
+        {position={6,0,6},rotation=1,scale={1,1,1},layer=6,point=7},
     }
     _,e0:=asset.document_put_row(&doc,&types,"pcg",&info);testing.expect_value(t,e0,asset.Error.None)
     _,e1:=asset.document_put(&doc,&types,"layers",rows[:]);testing.expect_value(t,e1,asset.Error.None)
@@ -558,14 +598,48 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     out_layers,rl:=asset.asset_rows(&opened,&types,"layers","",Row_3)
     out_pts,rp:=asset.asset_rows(&opened,&types,"points","",Pcg_Point)
     if !testing.expect(t,ri==.None && rl==.None && rp==.None) {return}
-    testing.expect_value(t,out_info.next_layer,u32(4))
-    testing.expect_value(t,len(out_layers),3)
+    testing.expect_value(t,out_info.next_layer,u32(8))
+    testing.expect_value(t,len(out_layers),5)
     testing.expect(t,out_layers[0].params.id==1 && out_layers[0].params.kind==.Authored && out_layers[0].params.density==0,"density-0 Scatter flipped in place")
     testing.expect(t,out_layers[1].params.id==2 && out_layers[1].params.kind==.Scatter && out_layers[1].params.density==0.2,"density>0 Scatter stays")
-    testing.expect(t,out_layers[2].params.id==3 && out_layers[2].params.kind==.Authored && out_layers[2].params.density==0 && out_layers[2].params.asset==B,"authored points split to new Authored layer")
-    testing.expect(t,len(out_pts)==2 && out_pts[0].layer==1 && out_pts[1].layer==3)
+    testing.expect(t,out_layers[2].params.kind==.Cascade && out_layers[3].params.kind==.Scatter && out_layers[3].params.tier==.Micro,"the layers that take no point by hand stay as they were")
+    testing.expect(t,out_layers[4].params.id==7 && out_layers[4].params.kind==.Authored && out_layers[4].params.density==0 && out_layers[4].params.asset==B,"authored points split to new Authored layer")
+    testing.expect(t,len(out_pts)==2 && out_pts[0].layer==1 && out_pts[0].point==1 && out_pts[1].layer==7 && out_pts[1].point==2,"the points of no layer are gone, the others in their order")
+    out_cells,rc:=asset.asset_rows(&opened,&types,"cells","",Cell_Row)
+    if testing.expect(t,rc==.None && len(out_cells)==3) {
+        testing.expect(t,out_cells[0].point_first==0 && out_cells[0].point_count==1 && out_cells[1].point_first==1 && out_cells[1].point_count==0 && out_cells[2].point_first==1 && out_cells[2].point_count==1,"each cell holds the points of its own that stay")
+        testing.expect(t,out_cells[0].coord=={0,0} && out_cells[1].coord=={1,0} && out_cells[2].coord=={2,0})
+    }
+    testing.expect_value(t,c.left,bit_set[Left]{.Pcg_Points})
+    c.left={}
     _,again,again_err:=bytes(out,&c,steps())
-    testing.expect(t,!again && again_err==.None)
+    testing.expect(t,!again && again_err==.None && c.left=={})
+
+    // With points of no layer alone, none is left and the file has no table of them; with
+    // cells that do not hold its points one after another it is no file to take points from.
+    for whole in ([2]bool{true,false}) {
+        for name in ([2]string{"points","cells"}) {
+            if table,found:=asset.document_table(&doc,name);found {asset.document_table_remove(&doc,table)}
+        }
+        sole:=[1]Cell_Row{{coord={0,0},point_first=0 if whole else 1,point_count=1}}
+        _,e4:=asset.document_put(&doc,&types,"points",pts[:1],{.Bulk});testing.expect_value(t,e4,asset.Error.None)
+        _,e5:=asset.document_put(&doc,&types,"cells",sole[:]);testing.expect_value(t,e5,asset.Error.None)
+        orphans,orphans_error:=asset.document_bytes(&doc);defer delete(orphans)
+        if !testing.expect_value(t,orphans_error,asset.Error.None) {return}
+        c.left={}
+        alone,alone_changed,alone_error:=bytes(orphans,&c,steps());defer delete(alone)
+        if !whole {
+            testing.expect_value(t,alone_error,asset.Error.Invalid)
+            continue
+        }
+        if !testing.expect(t,alone_changed && alone_error==.None && .Pcg_Points in c.left) {return}
+        emptied:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&emptied,alone),asset.Error.None) {return}
+        defer asset.asset_close(&emptied)
+        _,held:=asset.asset_table(&emptied,"points")
+        left_cells,_:=asset.asset_rows(&emptied,&types,"cells","",Cell_Row)
+        testing.expect(t,!held && emptied.blob.header.kind_version==3 && len(left_cells)==1 && left_cells[0].point_count==0)
+    }
 }
 
 @(test)

@@ -1,6 +1,5 @@
 package upgrade
 
-import "core:fmt"
 import "mirai:asset"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -49,13 +48,12 @@ Character_Collider_13 :: struct {
 character_12 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     rows:=make([dynamic]Character_Dynamics_13,doc.allocator)
     bones:=make([dynamic]Character_Bone_12,doc.allocator)
-    colliders:=make([dynamic]Character_Collider_13,doc.allocator)
-    defer {delete(rows);delete(bones);delete(colliders)}
+    defer {delete(rows);delete(bones)}
     if table,found:=asset.document_table(doc,"springs");found {
         old:=make([dynamic]Character_Spring_12,doc.allocator)
         defer delete(old)
         asset.document_rows(doc,c.types,"springs",&old) or_return
-        for &spring,i in old {
+        for &spring in old {
             if int(spring.collision_count)>len(spring.collisions) {return .Invalid}
             s:=spring.settings
             grade:=Character_Grade_13{
@@ -69,29 +67,15 @@ character_12 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
             if append(&rows,row)!=1 || append(&bones,spring.root,spring.end)!=2 {
                 return .Out_Of_Memory
             }
-            // The old centers were world-space. Keep their coordinates as offsets from the root
-            // of the authored path. The new list is shared by all the rows of the character.
-            for collision,j in spring.collisions[:spring.collision_count] {
-                collider:=Character_Collider_13{
-                    bone=spring.root,kind=.Sphere,offset=collision.position,rotation=1,
-                    radius=collision.radius,
-                }
-                duplicate:=false
-                for &prior in colliders {
-                    if prior.bone==collider.bone && prior.offset==collider.offset &&
-                        prior.radius==collider.radius {duplicate=true;break}
-                }
-                if duplicate {continue}
-                if len(colliders)==256 {return .Invalid}
-                base.text_set(collider.name[:],fmt.tprintf("sphere_%d_%d",i,j))
-                if append(&colliders,collider)!=1 {return .Out_Of_Memory}
-            }
+            // The spheres a spring met had their centers in the world: a collider is carried by a
+            // bone, and where the character stood when they were placed is in no file.
+            if spring.collision_count>0 {c.left+={.Spring_Collisions}}
         }
         asset.document_table_remove(doc,table)
     }
     asset.document_put(doc,c.types,"bone_dynamics",rows[:]) or_return
     asset.document_put(doc,c.types,"dynamics_bones",bones[:]) or_return
-    asset.document_put(doc,c.types,"dynamics_colliders",colliders[:]) or_return
+    asset.document_put(doc,c.types,"dynamics_colliders",[]Character_Collider_13{}) or_return
     return .None
 }
 

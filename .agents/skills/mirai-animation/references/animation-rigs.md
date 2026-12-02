@@ -56,9 +56,11 @@ other way to name it.
   A sphere or capsule keeps a tip outside, a plane keeps it on the positive side of local +Y, and
   an inside sphere holds it inside. Capsules extend in both directions along local +Y. Tip
   projection preserves the animated bone length and reports any remaining penetration in meters.
-  Version 13 upgrades a version 12 path into a root and explicit tip, copies its force and grade,
-  and converts its world spheres to offsets on the old root. Review migrated offsets and
-  replace any old per-link bend limits with suitable new rig authoring.
+  Version 13 upgrades a version 12 path into a root and explicit tip and copies its force and
+  grade. Its spheres were placed in the world, where no bone carries them: they go, and the
+  upgrade says of which file ([upgrades](../../mirai-assets/references/formats.md#upgrades)).
+  Author colliders on bones again, and replace any old per-link bend limits with suitable new
+  rig authoring.
 - **Multi IK**: the one solver of chains past two bones (a reach, a tail, a spine, a body of
   several limbs): a subtree with joints (stiffness, preferred pose, limits about axes) and named
   effectors with independent weights of position and rotation. The root is resolved by name, not

@@ -17,6 +17,9 @@ PCG_KIND :: asset.Fourcc(u32('P')|u32('C')<<8|u32('G')<<16|u32('G')<<24)
 //     a new Authored layer with the next id.
 //   - Layers without authored points stay as they were, rewritten with the v3
 //     Pcg_Layer_Kind enum schema.
+//   - A point of a layer the file does not have, or of one that takes none by
+//     hand, was drawn by nothing: it goes (Left.Pcg_Points), and its cell
+//     holds the points that stay.
 @(private)
 pcg_2 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     Pcg_Tier :: enum u8 {Macro,Meso,Micro}
@@ -73,6 +76,12 @@ pcg_2 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
         layer:u32,
         point:u32,
     }
+    Pcg_Cell_Row :: struct {
+        coord:[2]i32,
+        density_first,density_count:u32,
+        ecotope_first,ecotope_count:u32,
+        point_first,point_count:u32,
+    }
 
     LAYERS_MAX :: 256
     allocator:=doc.allocator
@@ -114,44 +123,72 @@ pcg_2 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     if s_idx,has_s:=asset.document_table(doc,"symbols");has_s {symbol_len=u32(doc.tables[s_idx].rows)}
 
     if has_points && len(points)>0 {
+        GONE :: max(u32)
         remap:=make(map[u32]u32,allocator)
         defer delete(remap)
+        gone:=0
         for &pt in points {
-            if mapped,seen:=remap[pt.layer];seen {
-                pt.layer=mapped
-                continue
+            mapped,seen:=remap[pt.layer]
+            if !seen {
+                at:=-1
+                for &l,i in layers {if l.params.id==pt.layer {at=i;break}}
+                mapped=GONE
+                if at>=0 && layers[at].params.kind==.Scatter && layers[at].params.tier!=.Micro {
+                    l:=&layers[at]
+                    has_cascade:=false
+                    for other in layers {if other.params.kind==.Cascade && other.params.parent_layer==l.params.id {has_cascade=true;break}}
+                    if l.params.density==0 && l.field_count==0 && l.params.dither_group==0 && !has_cascade {
+                        l.params.kind=.Authored
+                        l.params.parent_layer=0
+                        mapped=l.params.id
+                    } else {
+                        if len(layers)>=LAYERS_MAX || info.next_layer==0 || info.next_layer==max(u32) {return .Invalid}
+                        mapped=info.next_layer
+                        info.next_layer+=1
+                        created:=l^
+                        created.params.id=mapped
+                        created.params.kind=.Authored
+                        created.params.density=0
+                        created.params.parent_layer=0
+                        created.params.dither_group=0
+                        created.params.ground_rule.enabled=false
+                        created.field_first,created.field_count=text_len,0
+                        created.grammar_first,created.grammar_count=text_len,0
+                        created.symbol_first,created.symbol_count=symbol_len,0
+                        if _,app_err:=append(&layers,created);app_err!=nil {return .Out_Of_Memory}
+                    }
+                }
+                if _,no_room:=map_insert(&remap,pt.layer,mapped);no_room!=nil {return .Out_Of_Memory}
             }
-            at:=-1
-            for &l,i in layers {if l.params.id==pt.layer {at=i;break}}
-            if at<0 || layers[at].params.kind!=.Scatter || layers[at].params.tier==.Micro {return .Invalid}
-            l:=&layers[at]
-            has_cascade:=false
-            for other in layers {if other.params.kind==.Cascade && other.params.parent_layer==l.params.id {has_cascade=true;break}}
-            if l.params.density==0 && l.field_count==0 && l.params.dither_group==0 && !has_cascade {
-                l.params.kind=.Authored
-                l.params.parent_layer=0
-                remap[l.params.id]=l.params.id
-            } else {
-                if len(layers)>=LAYERS_MAX || info.next_layer==0 || info.next_layer==max(u32) {return .Invalid}
-                new_id:=info.next_layer
-                info.next_layer+=1
-                created:=l^
-                created.params.id=new_id
-                created.params.kind=.Authored
-                created.params.density=0
-                created.params.parent_layer=0
-                created.params.dither_group=0
-                created.params.ground_rule.enabled=false
-                created.field_first,created.field_count=text_len,0
-                created.grammar_first,created.grammar_count=text_len,0
-                created.symbol_first,created.symbol_count=symbol_len,0
-                if _,app_err:=append(&layers,created);app_err!=nil {return .Out_Of_Memory}
-                remap[pt.layer]=new_id
-                pt.layer=new_id
+            pt.layer=mapped
+            if mapped==GONE {gone+=1}
+        }
+        kept:=len(points)
+        if gone>0 {
+            // The cells hold the points one after another: each keeps those of its own that stay.
+            cells,_,e3:=read_table(doc,c.types,"cells",Pcg_Cell_Row,allocator)
+            defer delete(cells)
+            if e3!=.None {return e3}
+            kept=0
+            next:=0
+            for &cell in cells {
+                if int(cell.point_first)!=next || int(cell.point_count)>len(points)-next {return .Invalid}
+                first:=kept
+                for pt in points[next:][:cell.point_count] {
+                    if pt.layer==GONE {continue}
+                    points[kept]=pt
+                    kept+=1
+                }
+                next+=int(cell.point_count)
+                cell.point_first,cell.point_count=u32(first),u32(kept-first)
             }
+            if next!=len(points) {return .Invalid}
+            if idx,ok:=asset.document_table(doc,"cells");ok {asset.document_table_remove(doc,idx)}
+            asset.document_put(doc,c.types,"cells",cells[:]) or_return
+            c.left+={.Pcg_Points}
         }
         if idx,ok:=asset.document_table(doc,"points");ok {asset.document_table_remove(doc,idx)}
-        asset.document_put(doc,c.types,"points",points[:],{.Bulk}) or_return
+        if kept>0 {asset.document_put(doc,c.types,"points",points[:kept],{.Bulk}) or_return}
     }
     if idx,ok:=asset.document_table(doc,"pcg");ok {asset.document_table_remove(doc,idx)}
     asset.document_put_row(doc,c.types,"pcg",&info) or_return

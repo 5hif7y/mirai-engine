@@ -1,12 +1,16 @@
 package upgrade
 
+import "core:fmt"
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
-import mm "mirai:std/math"
 
+// The spheres the springs of version 12 met were placed in the world: a collider of version 13
+// rides a bone, so they go, and whoever upgrades the file is told.
 @(test)
-character_12_upgrades_path_settings_and_deduplicates_shared_spheres :: proc(t:^testing.T) {
+character_12_upgrades_path_settings_and_leaves_the_spheres_of_the_world :: proc(t:^testing.T) {
     kind:=asset.Fourcc(0x52414843)
     id:=base.Asset_Id{918,281}
     types:asset.Types
@@ -57,9 +61,24 @@ character_12_upgrades_path_settings_and_deduplicates_shared_spheres :: proc(t:^t
     testing.expect_value(t,bones[0],old[0].root)
     testing.expect_value(t,bones[3],old[1].end)
     colliders,collider_error:=asset.asset_rows(&file,&types,"dynamics_colliders","",Character_Collider_13)
-    if !testing.expect(t,collider_error==.None && len(colliders)==1) {return}
-    testing.expect(t,colliders[0].bone==old[0].root && colliders[0].kind==.Sphere &&
-        colliders[0].offset==mm.Vec3{.1,.2,.3} && colliders[0].radius==.15)
+    testing.expect(t,collider_error==.None && len(colliders)==0,"a sphere of the world rides no bone")
+    testing.expect_value(t,c.left,bit_set[Left]{.Spring_Collisions})
+    c.left={}
     _,changed,upgrade_error=bytes(migrated,&c,steps())
-    testing.expect(t,!changed && upgrade_error==.None)
+    testing.expect(t,!changed && upgrade_error==.None && c.left=={})
+
+    // Upgraded in its folder, the report says of which file they went.
+    folder:=base.test_folder(t,"upgrade-springs")
+    if folder=="" {return}
+    if !testing.expect_value(t,os.write_entire_file(fmt.tprintf("%s/hero.character",folder),original),nil) {return}
+    r:asset.Registry
+    asset.registry_init(&r,folder)
+    defer asset.registry_destroy(&r)
+    if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
+    report:=registry(&r,steps())
+    defer report_destroy(&report)
+    testing.expect_value(t,len(report.failures),0)
+    if testing.expect_value(t,len(report.notes),1) {
+        testing.expect(t,strings.contains(report.notes[0],"hero.character") && strings.contains(report.notes[0],"spheres"),report.notes[0])
+    }
 }

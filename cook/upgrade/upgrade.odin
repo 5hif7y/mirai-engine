@@ -34,6 +34,16 @@ Context :: struct {
     types:^asset.Types,
     registry:^asset.Registry, // the assets of the project the file is of; nil for a file on its own
     slots:map[base.Asset_Id]int, // the slots of the meshes asked for (mesh_slots)
+    left:bit_set[Left], // what the steps of a file left out of it; whoever runs them clears it before
+}
+
+// What a step leaves out of a file: what the version it writes has no place for.
+Left :: enum u8 {Spring_Collisions,Pcg_Points}
+
+@(private,rodata)
+LEFT_TEXT:=[Left]string{
+    .Spring_Collisions="the spheres its springs met were placed in the world, where no bone carries them, and are gone",
+    .Pcg_Points="the points placed by hand in a layer it does not have, or that takes none, are gone",
 }
 
 // Every step, those of a kind in the order of their versions.
@@ -117,13 +127,15 @@ bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) ->
 Report :: struct {
     upgraded:[dynamic]Upgraded,
     failures:[dynamic]string, // what a file was not upgraded for, each with its path
+    notes:[dynamic]string,    // what an upgraded file no longer holds (Left), each with its path
 }
 // version: what the steps of its kind left them at; 0 for those only their streams were old in.
 Upgraded :: struct {kind:asset.Fourcc,version:u16,count:int}
 
 report_destroy :: proc(report:^Report) {
     for failure in report.failures {delete(failure,report.failures.allocator)}
-    delete(report.upgraded);delete(report.failures)
+    for note in report.notes {delete(note,report.notes.allocator)}
+    delete(report.upgraded);delete(report.failures);delete(report.notes)
     report^={}
 }
 
@@ -150,7 +162,7 @@ fourcc_name :: proc(kind:asset.Fourcc) -> string {
 // each written whole over itself, and the registry up to date with them.
 // What is held in memory is left to whoever holds it.
 registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plugin_extensions:map[string]bool=nil) -> (report:Report) {
-    report.upgraded,report.failures=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator)
+    report.upgraded,report.failures,report.notes=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator),make([dynamic]string,allocator)
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
     for &found in r.files {
@@ -179,12 +191,14 @@ registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plu
     written:=make([dynamic]string,context.temp_allocator)
     for found in stale {
         full:=asset.registry_file_path(r,found.path,context.temp_allocator)
+        c.left={}
         kind,version,changed,error:=file(full,&c,table)
         if error!=.None {
             append(&report.failures,failure_text(full,&types,error,allocator))
             continue
         }
         if !changed {continue}
+        for left in c.left {append(&report.notes,fmt.aprintf("%s: %s",full,LEFT_TEXT[left],allocator=allocator))}
         append(&written,found.path)
         counted:=false
         for &u in report.upgraded {
@@ -227,6 +241,7 @@ project_open :: proc(p:^project.Project) -> bool {
     report:=registry(&r,steps(),plugin_extensions=extensions)
     defer report_destroy(&report)
     if text:=report_text(&report,context.temp_allocator);text!="" {fmt.eprintfln("mirai: %s: %s",p.root,text)}
+    for note in report.notes {fmt.eprintfln("mirai: %s",note)}
     for failure in report.failures {fmt.eprintfln("mirai: error: %s",failure)}
     return len(report.failures)==0
 }

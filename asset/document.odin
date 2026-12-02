@@ -416,15 +416,18 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
         serial.write_varint(directory,u64(len(text)))
     }
 
-    chunks:=make([dynamic]Build_Chunk,allocator);defer delete(chunks)
+    // Records first and bulk last: what describes the asset is at its start.
+    HEAD_CHUNKS :: 4
+    columns:=0
+    for table in doc.tables {columns+=len(table.columns)}
+    if HEAD_CHUNKS+columns>MAX_CHUNKS {return .Invalid}
+    // With room for all of them: a chunk that did not fit would leave the ones after it in its place.
+    chunks,no_chunks:=make([dynamic]Build_Chunk,0,HEAD_CHUNKS+columns,allocator);defer delete(chunks)
+    if no_chunks!=nil {return .Out_Of_Memory}
     append(&chunks,Build_Chunk{tag=TAG_DEPS,alignment=align_of(base.Asset_Id),data=mem.slice_to_bytes(dependencies[:])})
     append(&chunks,Build_Chunk{tag=TAG_STRS,alignment=1})
     append(&chunks,Build_Chunk{tag=TAG_SCHM,alignment=1})
     append(&chunks,Build_Chunk{tag=TAG_TDIR,alignment=1})
-    // Records first and bulk last: what describes the asset is at its start.
-    columns:=0
-    for table in doc.tables {columns+=len(table.columns)}
-    if len(chunks)+columns>MAX_CHUNKS {return .Invalid}
     first_chunk,no_first:=make([]int,len(doc.tables),allocator);defer delete(first_chunk,allocator)
     if no_first!=nil {return .Out_Of_Memory}
     counts:[3]u16

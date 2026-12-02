@@ -751,6 +751,7 @@ asset_upgrade :: proc(root:string,args:[]string) -> int {
     report:=upgrade.registry(&r,upgrade.steps())
     defer upgrade.report_destroy(&report)
     if text:=upgrade.report_text(&report,context.temp_allocator);text!="" {fmt.println(text)}
+    for note in report.notes {fmt.println(note)}
     for failure in report.failures {fmt.eprintfln("mirai asset upgrade: %s",failure)}
     return len(report.failures)==0?0:1
 }

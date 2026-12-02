@@ -21,6 +21,15 @@ import "mirai:std/serial"
 // and a of its Joint instead.
 @(private)
 scene_6 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
+    s:asset.Scene
+    asset.scene_from_document(&s,c.types,doc,6) or_return
+    defer asset.scene_destroy(&s)
+    scene_6_joints(&s,c) or_return
+    return scene_give_back(&s,doc)
+}
+
+@(private="file")
+scene_6_joints :: proc(s:^asset.Scene,c:^Context) -> asset.Error {
     Joint_Motion :: enum u32 {Free,Locked,Limited}
     Joint_Drive_Flag :: enum u32 {Position,Velocity,Disabled}
     Joint_Axis :: struct {
@@ -43,16 +52,7 @@ scene_6 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     JOINT :: "Joint"
     TRANSFORM :: "Transform"
 
-    s:asset.Scene
-    asset.scene_from_document(&s,c.types,doc,6) or_return
-    defer {
-        if asset.scene_records_put(&s)==.None {
-            doc^=s.doc
-            s.doc={}
-        }
-        asset.scene_destroy(&s)
-    }
-    table,found:=asset.scene_component(&s,JOINT)
+    table,found:=asset.scene_component(s,JOINT)
     if !found {return .None}
     stored:=s.doc.tables[table].columns[1].type
     if s.doc.schema.types[stored].kind!=.Struct || serial.schema_field(&s.doc.schema,stored,base.name_hash("a_anchor"))!=nil {return .None}
@@ -85,22 +85,22 @@ scene_6 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
         for i:=n-1;i>=0;i-=1 {placed=mm.transform_compose(placed,{chain[i].position,chain[i].rotation==0?1:chain[i].rotation,chain[i].scale})}
         return placed
     }
-    ids:=asset.scene_ids(&s)
+    ids:=asset.scene_ids(s)
     moved:=make(map[base.Entity_Id]bool,allocator);defer delete(moved)
     for &joint,at in joints {
         id:=ids[rows[at]]
         a:=base.Entity_Id(u64(joint.a))
-        if a==0 {a=asset.scene_entity(&s,int(rows[at])).parent}
+        if a==0 {a=asset.scene_entity(s,int(rows[at])).parent}
         joint.a,joint.a_anchor,joint.a_rotation={},{},1
         if a==0 || a==id {continue}
-        here,there:=world(&s,id),world(&s,a)
+        here,there:=world(s,id),world(s,a)
         inverse:=mm.quat_inverse(there.rotation)
         local:=mm.quat_rotate(inverse,here.position-there.position)
         for axis in 0..<3 {if there.scale[axis]!=0 {local[axis]/=there.scale[axis]}}
         joint.a,joint.a_anchor,joint.a_rotation=base.Entity(u64(a)),local,linalg.normalize(inverse*here.rotation)
         moved[id]=true
     }
-    asset.scene_fill(&s,JOINT,rows,joints) or_return
+    asset.scene_fill(s,JOINT,rows,joints) or_return
 
     joint_hash,transform_hash:=base.name_hash(JOINT),base.name_hash(TRANSFORM)
     fixed:=make(map[base.Entity_Id]bool,allocator);defer delete(fixed)
@@ -109,7 +109,7 @@ scene_6 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     }
     for id in ids {
         if !fixed[id] {continue}
-        for path in ([3]string{"a","a_anchor","a_rotation"}) {asset.scene_override_add(&s,id,joint_hash,path) or_return}
+        for path in ([3]string{"a","a_anchor","a_rotation"}) {asset.scene_override_add(s,id,joint_hash,path) or_return}
     }
     return .None
 }

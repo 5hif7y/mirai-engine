@@ -155,6 +155,11 @@ opens. `cook/upgrade` holds it all.
   its own (`upgrade.bytes`, `mirai asset upgrade <folder>` for a folder of no project, as the
   recipes of the engine) upgrades without it, and a step then keeps what it cannot know as it
   was stored.
+- **A step says what it leaves out.** What the version it writes has no place for goes, and the
+  step names it in `Context.left` (`upgrade.Left`): the report lists it with the path of the file
+  (`Report.notes`), on stderr beside what was upgraded. The file still upgrades. A scene step
+  hands its document back with `scene_give_back`, which returns the error of the records it
+  could not put.
 - A kind without steps keeps the rule above: another version is `Version` and the file is made
   again. A plugin's kind names its steps in the same table by its fourcc.
 - **Streams have their step too** (`cook/upgrade/stream.odin`), for every kind at once: a change

@@ -21,6 +21,9 @@ import "mirai:render/abi"
 
 Mesh_Handle :: distinct u32
 
+// Live pose slot sharing topology/clusters/DAG with its source Mesh_Handle; 0 = static/unposed.
+Pose_Handle :: distinct u32
+
 // Row of the material table. 0 is the default material: white, rough, not
 // metallic and without textures.
 Material_Handle :: distinct u32
@@ -55,6 +58,7 @@ Instance_Overlays :: struct {count:u32,entries:[OVERLAY_CAPACITY]Overlay_Desc}
 Instance_Desc :: struct {
 	object_id: u64,
 	mesh:      Mesh_Handle,
+	pose:      Pose_Handle,     // 0: static/unposed; else live Pose_Slot sharing mesh's topology/DAG
 	transform: Mat4,            // object to world, column vectors, relative to anchor
 	// The place of the world transform is relative to; zero for one of the
 	// world. What a camera carries comes from the place of the camera: f32
@@ -255,7 +259,7 @@ occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, hi
 
 // What an instance that came or went covers in the frame it is not there.
 @(private)
-INSTANCE_ABSENT :: Gpu_Instance{meta = {0, 0, 0, INSTANCE_FLAG_HIDDEN}}
+INSTANCE_ABSENT :: Gpu_Instance{meta = {0, 0, 0, INSTANCE_FLAG_HIDDEN}, pose_slot = GPU_NONE}
 
 // An instance that changed what it covers: the box of the frame before, then
 // the one now.
@@ -366,7 +370,14 @@ Scene_State :: struct {
 	vertices:             [dynamic]u32, // the vertex pool (gpu_types.odin)
 	indices:              [dynamic]u32, // the index pool
 	meshes:               [dynamic]Mesh_Record,
-	skinned:              [dynamic]Mesh_Handle,
+	poses:                [dynamic]Pose_Slot,
+	free_poses:           [dynamic]u32,
+	pose_active:          [dynamic]Pose_Handle,
+	skin_joints:          Skin_Pool(Skin_Joint),
+	skin_influences:      Skin_Pool(Skin_Influence),
+	morph_ranges:         Skin_Pool(Morph_Range),
+	morph_deltas:         Skin_Pool(Morph_Delta),
+	morph_weights:        Skin_Pool(Vec2),
 	blas_nodes:           [dynamic]Gpu_Bvh_Node,
 	blas_triangles:       [dynamic]Gpu_Bvh_Triangle,
 	free_meshes:          [dynamic]u32,
@@ -403,6 +414,9 @@ Scene_State :: struct {
 	instances:            [dynamic]Gpu_Instance,
 	instance_next:        [dynamic]i32,
 	instance_prev:        [dynamic]i32, // the one before in the list of its mesh, -1 for the first: an instance leaves it at once
+	instance_pose:        [dynamic]Pose_Handle, // parallel to instances; 0: static/unposed
+	instance_pose_next:   [dynamic]i32, // intrusive list per Pose_Slot
+	instance_pose_prev:   [dynamic]i32,
 	overlays:             [dynamic]Instance_Overlays, // parallel to instances; never ray instances
 	overlay_count:        int,
 	// Opaque instances that need stored F0/F90, and those that need the
@@ -432,7 +446,7 @@ Scene_State :: struct {
 	viewmodel_cameras:    [OWNER_SLOTS]Camera, // of each local slot, the camera its viewmodel is placed for in this frame
 	viewmodel_list:       rhi.Buffer, // the count and the instances of the viewmodel of the view being recorded (viewmodel_list)
 	viewmodel_list_words: [dynamic]u32,
-	displaced:            map[Instance_Key]Mesh_Handle, // the poses of the instances whose material programs move their vertices (displace.odin)
+	displaced:            map[Instance_Key]Pose_Handle, // the displaced Pose_Slots of unposed instances whose material programs move their vertices (displace.odin)
 	displaced_stale:      bool, // an instance may need a pose it lacks or have one it no longer needs: displaced_reconcile
 	material_versions:    [dynamic]u32, // of each row of the table, counted up whenever its values change
 	tlas_nodes:           [dynamic]Gpu_Bvh_Node,
@@ -558,7 +572,14 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.vertices = make([dynamic]u32, a)
 	s.indices = make([dynamic]u32, a)
 	s.meshes = make([dynamic]Mesh_Record, a)
-	s.skinned = make([dynamic]Mesh_Handle, a)
+	s.poses = make([dynamic]Pose_Slot, a)
+	s.free_poses = make([dynamic]u32, a)
+	s.pose_active = make([dynamic]Pose_Handle, a)
+	skin_pool_init(&s.skin_joints, a)
+	skin_pool_init(&s.skin_influences, a)
+	skin_pool_init(&s.morph_ranges, a)
+	skin_pool_init(&s.morph_deltas, a)
+	skin_pool_init(&s.morph_weights, a)
 	s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
@@ -576,13 +597,16 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.instances = make([dynamic]Gpu_Instance, a)
 	s.instance_next=make([dynamic]i32,a)
 	s.instance_prev=make([dynamic]i32,a)
+	s.instance_pose=make([dynamic]Pose_Handle,a)
+	s.instance_pose_next=make([dynamic]i32,a)
+	s.instance_pose_prev=make([dynamic]i32,a)
 	s.overlays = make([dynamic]Instance_Overlays, a)
 	s.reflective = make([dynamic]Reflective_Instance, a)
 	s.materials = make([dynamic]Gpu_Material_Row, a)
 	errors: [3]mem.Allocator_Error
 	s.material_ranges, errors[0] = make([dynamic]Pool_Range, 0, MATERIAL_RANGES_MAX + 1, a)
 	s.instance_keys = make([dynamic]Instance_Key, a)
-	s.displaced = make(map[Instance_Key]Mesh_Handle, a)
+	s.displaced = make(map[Instance_Key]Pose_Handle, a)
 	s.material_versions = make([dynamic]u32, a)
 	s.tlas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.tlas_refs = make([dynamic]u32, a)
@@ -1218,14 +1242,28 @@ meshes_clear :: proc(r: ^Renderer) {
 	s := &r.scene
 	scene_changed(s)
 	for &tree in r.ui_offscreen.trees {mesh_rays_destroy(&tree.rays); tree = {}}
+	for &p in s.poses {
+		if !p.alive {continue}
+		if p.blas != 0 && r.device != nil {rhi.accel_destroy(r.device, p.blas)}
+		delete(p.traced, p.allocator)
+		delete(p.traced_morph, p.allocator)
+		skin_binding_release(r, p.binding)
+	}
+	clear(&s.poses)
+	clear(&s.free_poses)
+	clear(&s.pose_active)
+	skin_pool_clear(&s.skin_joints)
+	skin_pool_clear(&s.skin_influences)
+	skin_pool_clear(&s.morph_ranges)
+	skin_pool_clear(&s.morph_deltas)
+	skin_pool_clear(&s.morph_weights)
 	for &m in s.meshes {
-		skin_free(r,m.skin);skin_binding_release(r,m.skin_binding)
+		skin_binding_release(r, m.skin_binding)
 		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
 	}
 	clear(&s.vertices)
 	clear(&s.indices)
 	clear(&s.meshes)
-	clear(&s.skinned)
 	clear(&s.displaced)
 	clear(&s.blas_nodes)
 	clear(&s.blas_triangles)
@@ -1369,8 +1407,10 @@ meshes_tested_update :: proc(r:^Renderer) {
             }
             if ray.input_vertices>0 {pool_release(&s.vertices,&s.pool_free[.Vertex],ray.input_vertex,ray.input_vertices)}
             if ray.input_indices>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.input_index,ray.input_indices)}
-            ray.input_vertex,ray.input_vertices,ray.input_index,ray.input_indices=0,0,0,0
+            if ray.posed_index_count>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.posed_index_word,ray.posed_index_count)}
+            ray.input_vertex,ray.input_vertices,ray.input_index,ray.input_indices,ray.posed_index_word,ray.posed_index_count=0,0,0,0,0,0
         }
+        poses_source_tested_changed(r, Mesh_Handle(index))
         range_add(&s.mesh_dirty,{u32(index),1})
         changed=true
     }
@@ -1466,12 +1506,13 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	s := &r.scene
 	dirty := s.geometry_dirty
 	// Words written in place (the values of an instance) go without a BLAS or TLAS to build.
-	written := false
+	written := len(s.skin_influences.dirty) > 0 || len(s.morph_ranges.dirty) > 0 || len(s.morph_deltas.dirty) > 0 || s.skin_influences.dirty_all || s.morph_ranges.dirty_all || s.morph_deltas.dirty_all
 	for ranges in s.pool_dirty {written ||= len(ranges) > 0}
 	if !dirty && !written && !geometry_uploads_left(s) {return true}
 	d := r.device
 	blas_inputs_release(r)
 	meshes_tested_update(r)
+	poses_blas_inputs_ensure(r)
 	left := geometry_blas_inputs(r, cmd != nil)
 	held: [Mesh_Pool]int
 	for pool in Mesh_Pool {
@@ -1485,10 +1526,12 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	grown := s.pools_grown
 	s.pools_grown = {}
 	// A BLAS a pose refits reads the pools it was made over: new ones make it again.
-	for &m,index in s.meshes {
-		if m.skin!=nil && grown & {.Vertex,.Node,.Triangle} != {} {m.skin.dirty,m.skin.retrace=true,true}
-		if m.skin!=nil && m.rays[0].blas!=0 && grown & {.Vertex,.Index} != {} {
-			rhi.accel_destroy(d,m.rays[0].blas);m.rays[0].blas=0;range_add(&s.mesh_dirty,{u32(index),1})
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil {continue}
+		if grown & {.Vertex} != {} {p.dirty = true}
+		if p.blas != 0 && grown & {.Vertex, .Index} != {} {
+			rhi.accel_destroy(d, p.blas); p.blas = 0; p.retrace = true; s.tlas_dirty = true
 		}
 	}
 	copies:=make([dynamic]Geometry_Copy,context.temp_allocator)
@@ -1496,7 +1539,10 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	   !geometry_copies_add(r,&copies,s.index_buffer,s.indices[:held[.Index]],s.pool_dirty[.Index][:]) ||
 	   !geometry_mesh_copies_add(r,&copies) ||
 	   !geometry_copies_add(r,&copies,s.blas_node_buffer,s.blas_nodes[:held[.Node]],s.pool_dirty[.Node][:]) ||
-	   !geometry_copies_add(r,&copies,s.blas_triangle_buffer,s.blas_triangles[:held[.Triangle]],s.pool_dirty[.Triangle][:]) {return false}
+	   !geometry_copies_add(r,&copies,s.blas_triangle_buffer,s.blas_triangles[:held[.Triangle]],s.pool_dirty[.Triangle][:]) ||
+	   !skin_pool_copies_add(r,&copies,&s.skin_influences,"skin influences") ||
+	   !skin_pool_copies_add(r,&copies,&s.morph_ranges,"morph ranges") ||
+	   !skin_pool_copies_add(r,&copies,&s.morph_deltas,"morph deltas") {return false}
 	queued:=s.uploads.entries
 	if geometry_uploads_left(s) {
 		budget:=geometry_upload_budget(s) if cmd!=nil else max(u64)
@@ -1733,8 +1779,12 @@ mesh_shown :: proc(r: ^Renderer, handle: u32) {
 	s := &r.scene
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return}
 	m := &s.meshes[handle]
-	// The boxes of its instances follow the pose it has now.
-	if m.skin != nil {m.skin.bounds_dirty = true}
+	// The boxes of its instances follow any poses referencing it.
+	if m.pose_refs > 0 {
+		for ph in s.pose_active {
+			if p := pose_get(s, ph); p != nil && p.source == Mesh_Handle(handle) {p.bounds_dirty = true}
+		}
+	}
 	// An instance whose programs move its vertices takes its pose once its mesh is there.
 	s.displaced_stale = true
 	s.batch.built = false
@@ -2106,12 +2156,16 @@ scene_instance_placed :: proc(r: ^Renderer, descriptor: u32) -> (mesh: Mesh_Hand
 	if int(descriptor) >= len(s.instances) {return}
 	inst := &s.instances[descriptor]
 	mesh = Mesh_Handle(inst.meta.x & INSTANCE_MESH_MASK)
-	// The pose of an instance whose programs move its vertices stands for the mesh it was given.
-	if int(mesh) < len(s.meshes) && s.meshes[mesh].skin != nil && s.meshes[mesh].skin.displaced {mesh = s.meshes[mesh].skin.source}
 	rows := origin_to_world(inst.world, -r.origin)
 	transform = 1
 	for row in 0 ..< 3 {for col in 0 ..< 4 {transform[row, col] = rows[row][col]}}
 	return mesh, transform, true
+}
+
+scene_instance_pose :: proc(r: ^Renderer, descriptor: u32) -> Pose_Handle {
+	s := &r.scene
+	if int(descriptor) >= len(s.instance_pose) {return 0}
+	return s.instance_pose[descriptor]
 }
 
 // The rows of the material table an instance of the scene shows, as its
@@ -2159,6 +2213,7 @@ instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {retu
 @(private="file")
 instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
     return reserve(&s.instances,count)==nil && reserve(&s.instance_next,count)==nil && reserve(&s.instance_prev,count)==nil &&
+           reserve(&s.instance_pose,count)==nil && reserve(&s.instance_pose_next,count)==nil && reserve(&s.instance_pose_prev,count)==nil &&
            reserve(&s.overlays,count)==nil && reserve(&s.instance_keys,count)==nil && reserve(&s.tlas_items,count)==nil &&
            reserve(&s.hw_instances,count)==nil && reserve(&s.touched,(count+63)/64)==nil &&
            reserve(&s.translucent,count)==nil && reserve(&s.reflective,count)==nil &&
@@ -2172,30 +2227,41 @@ instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
 instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,given:Instance_Given) -> (changes:Instance_Changes,ok:bool) {
     s:=&r.scene
     desc:=desc
-    // An instance whose material programs move its vertices shows its own pose of its mesh.
-    desc.mesh=displaced_mesh(r,desc)
+    // An unposed instance whose material programs move its vertices shows its displaced Pose_Slot.
+    pose_handle:=displaced_pose(r,desc)
     count:=int(index)+1
     if before:=len(s.instances);count>before {
-        if resize(&s.instances,count)!=nil || resize(&s.instance_next,count)!=nil || resize(&s.instance_prev,count)!=nil || resize(&s.overlays,count)!=nil ||
-           resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil || resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
-            base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before);base.truncate(&s.overlays,before)
-            base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before);base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
+        if resize(&s.instances,count)!=nil || resize(&s.instance_next,count)!=nil || resize(&s.instance_prev,count)!=nil ||
+           resize(&s.instance_pose,count)!=nil || resize(&s.instance_pose_next,count)!=nil || resize(&s.instance_pose_prev,count)!=nil ||
+           resize(&s.overlays,count)!=nil || resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil ||
+           resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
+            base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before)
+            base.truncate(&s.instance_pose,before);base.truncate(&s.instance_pose_next,before);base.truncate(&s.instance_pose_prev,before)
+            base.truncate(&s.overlays,before);base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before)
+            base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
             return {},false
         }
+        for i in before..<count {s.instance_pose_next[i],s.instance_pose_prev[i]=-1,-1}
     }
 		mesh := s.meshes[desc.mesh]
+		pose := pose_get(s, pose_handle)
 		// The cut rays trace an instance with stays while it shows the same mesh
 		// (ray_cuts_update) and, of a streamed mesh, has its pages in the pools.
-		was := s.instances[index].meta.x >> INSTANCE_RAY_SHIFT & 3
-		kept := s.instances[index].meta.x & INSTANCE_MESH_MASK == u32(desc.mesh) && int(desc.mesh) < len(s.meshes) && was < max(mesh.ray_count, 1) && (mesh.stream == nil || mesh.stream.cut_missing[was] == 0)
-		cut := was << INSTANCE_RAY_SHIFT if kept else u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT
+		cut: u32
+		if pose != nil {
+			cut = pose.ray_cut << INSTANCE_RAY_SHIFT
+		} else {
+			was := s.instances[index].meta.x >> INSTANCE_RAY_SHIFT & 3
+			kept := s.instances[index].meta.x & INSTANCE_MESH_MASK == u32(desc.mesh) && int(desc.mesh) < len(s.meshes) && was < max(mesh.ray_count, 1) && (mesh.stream == nil || mesh.stream.cut_missing[was] == 0)
+			cut = was << INSTANCE_RAY_SHIFT if kept else u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT
+		}
 		if desc.shadowless {cut |= INSTANCE_UNSHADOWED}
 		// A viewmodel is in no layer and casts no shadow: no view, map or ray meets it but by its list (viewmodel.odin).
 		viewmodel := desc.owner != 0 && desc.viewmodel && viewmodel_keep(s, index, true)
 		if !viewmodel {viewmodel_keep(s, index, false)}
 		if viewmodel {cut |= INSTANCE_VIEWMODEL | INSTANCE_UNSHADOWED}
-		reach := pose_reach(mesh)
-		inverse, bmin, bmax, invertible := instance_placement(desc.transform, mesh.bounds_min - reach, mesh.bounds_max + reach)
+		local_min, local_max := pose_bounds_of(s, mesh, pose_handle)
+		inverse, bmin, bmax, invertible := instance_placement(desc.transform, local_min, local_max)
 		key := Instance_Key{desc.object_id, desc.copy_owner, desc.copy_variant}
 
 		// Its mesh is drawn once all its geometry is on the GPU.
@@ -2218,9 +2284,10 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 			prev_world = rows_3x4(previous),
 			meta = {u32(desc.mesh) | cut, material, u32(desc.object_id), flags},
 			bounds_min = bmin,
-			bounds_max = {bmax.x, bmax.y, bmax.z, transmute(f32)u32(Draw_Kind.Skinned if desc.kind == .Static && mesh.skin != nil else desc.kind)},
+			bounds_max = {bmax.x, bmax.y, bmax.z, transmute(f32)u32(Draw_Kind.Skinned if desc.kind == .Static && pose != nil else desc.kind)},
 			wet = given.wet,
 			material_values = given.held,
+			pose_slot = pose.header_word if pose != nil else GPU_NONE,
 		}
 		// Colors of another mesh than the one it shows now are not its own.
 		if given.color_count == mesh.vertex_count {s.instances[index].colors, s.instances[index].color_count = given.colors, given.color_count}
@@ -2242,6 +2309,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}
 		s.meshes[desc.mesh].first_instance=i32(index)
+		pose_link_instance(s, index, pose_handle)
 		layers:=desc.overlays
 		layers.count=min(layers.count,OVERLAY_CAPACITY)
 		for &layer in layers.entries[:layers.count] {
@@ -2267,6 +2335,7 @@ instance_unlink :: proc(s:^Scene_State,index:u32) {
     before,after:=s.instance_prev[index],s.instance_next[index]
     if before>=0 {s.instance_next[before]=after} else if mesh.first_instance==i32(index) {mesh.first_instance=after}
     if after>=0 {s.instance_prev[after]=before}
+    pose_unlink_instance(s,index)
     if inst.meta.w&INSTANCE_FLAG_HIDDEN!=0 {s.hidden_count-=1}
     if inst.meta.w&INSTANCE_HIGHLIGHT_MASK!=0 {s.highlighted-=1}
     if inst.meta.w&(INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)==0 {
@@ -2285,7 +2354,15 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     s:=&r.scene
     old:=len(s.instances)
     if int(first)>old || len(instances)>max(int)-int(first) {return false}
-    for desc in instances {if int(desc.mesh)>=len(s.meshes) || s.meshes[desc.mesh].vertex_count==0 {return false}}
+    for desc in instances {
+        if int(desc.mesh)>=len(s.meshes) || s.meshes[desc.mesh].vertex_count==0 {return false}
+        if desc.pose!=0 {
+            p:=pose_get(s,desc.pose)
+            if p==nil || p.source!=desc.mesh {return false}
+        } else if s.meshes[desc.mesh].retired {
+            return false
+        }
+    }
     end:=int(first)+len(instances)
     if len(instances)==0 && (!truncate || end==old) {return true}
     spatial,classification,ray_properties:bool
@@ -2307,11 +2384,13 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         flags:u32
         given:Instance_Given
         before:Gpu_Instance
+        before_pose:Pose_Handle
         layers:Instance_Overlays
         glowed:bool
         if int(index)<old {
             inst:=s.instances[index]
             before=inst
+            before_pose=s.instance_pose[index]
             layers=s.overlays[index]
             flags=inst.meta.w
             glowed=instance_emission(s,inst.material_values)!={}
@@ -2339,16 +2418,16 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         }
         if int(index)<old {
             mesh:=s.instances[index].meta.x&INSTANCE_MESH_MASK
-            spatial||=before.meta.x&INSTANCE_MESH_MASK!=mesh || before.world!=s.instances[index].world
-            // A pose its instance no longer shows goes.
-            if before.meta.x&INSTANCE_MESH_MASK!=mesh && mesh_displaced(s,before.meta.x&INSTANCE_MESH_MASK) {s.displaced_stale=true}
+            spatial||=before.meta.x&INSTANCE_MESH_MASK!=mesh || before.pose_slot!=s.instances[index].pose_slot || before.world!=s.instances[index].world
+            // A displaced pose its instance no longer shows goes.
+            if before_pose!=s.instance_pose[index] && pose_displaced(s,before_pose) {s.displaced_stale=true}
         }
         if int(index)>=old {before=INSTANCE_ABSENT}
         if !instance_decals_same(before,s.instances[index]) || changes&{.Slots,.Values}!={} {s.decals_stale=true}
         if !instance_shades_same(before,s.instances[index]) || .Slots in changes {occluder_moved(s,index,before,s.instances[index])}
         changed:=flags~s.instances[index].meta.w
         classification||=changed&(INSTANCE_FLAG_BLENDED|INSTANCE_FLAG_HIDDEN)!=0
-        ray_properties||=classification || changed&INSTANCE_FLAG_ALPHA_TESTED!=0 || before.tested!=s.instances[index].tested || (before.meta.x~s.instances[index].meta.x)&(INSTANCE_UNSHADOWED|INSTANCE_VIEWMODEL)!=0
+        ray_properties||=classification || changed&INSTANCE_FLAG_ALPHA_TESTED!=0 || before.tested!=s.instances[index].tested || (before.meta.x~s.instances[index].meta.x)&(INSTANCE_UNSHADOWED|INSTANCE_VIEWMODEL)!=0 || before.pose_slot!=s.instances[index].pose_slot
         instance_touch(s, index)
     }
     if truncate && end<old {
@@ -2356,14 +2435,15 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             if s.instances[index].meta.x&INSTANCE_FLAG_DECAL!=0 {s.decals_stale=true}
             occluder_moved(s,OCCLUDERS_MANY,s.instances[index],INSTANCE_ABSENT)
             instance_changed_near(s,&s.instances[index])
-            if mesh_displaced(s,s.instances[index].meta.x&INSTANCE_MESH_MASK) {s.displaced_stale=true}
+            if pose_displaced(s,s.instance_pose[index]) {s.displaced_stale=true}
             if s.instances[index].meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,u32(index),false)}
             instance_unlink(s,u32(index))
             instance_material_values_release(s,&s.instances[index])
         }
         s.ray_cuts_stale=true
-        base.truncate(&s.instances,end);base.truncate(&s.instance_next,end);base.truncate(&s.instance_prev,end);base.truncate(&s.overlays,end)
-        base.truncate(&s.instance_keys,end);base.truncate(&s.tlas_items,end);base.truncate(&s.hw_instances,end)
+        base.truncate(&s.instances,end);base.truncate(&s.instance_next,end);base.truncate(&s.instance_prev,end)
+        base.truncate(&s.instance_pose,end);base.truncate(&s.instance_pose_next,end);base.truncate(&s.instance_pose_prev,end)
+        base.truncate(&s.overlays,end);base.truncate(&s.instance_keys,end);base.truncate(&s.tlas_items,end);base.truncate(&s.hw_instances,end)
         touched_trim(s,end)
     }
     if identities || len(s.instances)!=old {s.instance_revision+=1}
@@ -3082,10 +3162,6 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		} else {ok = false}
 	}
 	dynamic_lights_settle(r, cmd)
-	// The programs of the instances read the tables just uploaded.
-	zone = render_zone_begin(r, "programs")
-	if ok && !displaced_record(r, cmd) {ok = false}
-	base.profile_end(zone)
 	zone = render_zone_begin(r, "light grid")
 	ok &&= light_grid_update(r)
 	base.profile_end(zone)
@@ -3119,7 +3195,19 @@ scene_destroy :: proc(r: ^Renderer) {
 	s := &r.scene
 	d := r.device
 	batches_destroy(r)
-	for &m in s.meshes {skin_free(r,m.skin);skin_binding_release(r,m.skin_binding);mesh_stream_free(m.stream);for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(d, ray.blas)}}}
+	for &p in s.poses {
+		if !p.alive {continue}
+		if p.blas != 0 && d != nil {rhi.accel_destroy(d, p.blas)}
+		delete(p.traced, p.allocator)
+		delete(p.traced_morph, p.allocator)
+		skin_binding_release(r, p.binding)
+	}
+	for &m in s.meshes {skin_binding_release(r, m.skin_binding); mesh_stream_free(m.stream); for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(d, ray.blas)}}}
+	skin_pool_destroy(d, &s.skin_joints)
+	skin_pool_destroy(d, &s.skin_influences)
+	skin_pool_destroy(d, &s.morph_ranges)
+	skin_pool_destroy(d, &s.morph_deltas)
+	skin_pool_destroy(d, &s.morph_weights)
 	pages_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
@@ -3131,7 +3219,9 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.vertices)
 	delete(s.indices)
 	delete(s.meshes)
-	delete(s.skinned)
+	delete(s.poses)
+	delete(s.free_poses)
+	delete(s.pose_active)
 	delete(s.blas_nodes)
 	delete(s.blas_triangles)
 	delete(s.free_meshes);delete(s.mesh_dirty);delete(s.colors)
@@ -3146,6 +3236,9 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.viewmodel_list_words)
 	delete(s.instance_next)
 	delete(s.instance_prev)
+	delete(s.instance_pose)
+	delete(s.instance_pose_next)
+	delete(s.instance_pose_prev)
 	delete(s.overlays)
 	delete(s.reflective)
 	delete(s.materials)

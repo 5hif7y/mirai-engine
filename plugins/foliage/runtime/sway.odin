@@ -94,7 +94,7 @@ foliage_sway_render :: proc(
         }
         for e in cw.gone {if core.entity_map_get(&resident.sways,e)!=nil {sway_update(resident,t,commands,e,id,problems)}}
     }
-    sway_outlines(resident,highlights,outlines,app,problems)
+    sway_outlines(resident,highlights,outlines,parents,app,problems)
 }
 
 @(private)
@@ -208,7 +208,7 @@ sway_drop :: proc(resident:^Foliage_Resident,t:Sway_Tables,commands:core.Command
 // The outlines of the swaying entities for this frame, made again if
 // anything they show changed.
 @(private)
-sway_outlines :: proc(resident:^Foliage_Resident,highlights:^core.Table(render.Highlight,.Read),outlines:^core.Table(render.Outline,.Read),app:^host.App,problems:^core.Problems) {
+sway_outlines :: proc(resident:^Foliage_Resident,highlights:^core.Table(render.Highlight,.Read),outlines:^core.Table(render.Outline,.Read),parents:^core.Table(core.Parent,.Read),app:^host.App,problems:^core.Problems) {
     o:=&resident.sway_outlines
     levels:=render.highlight_levels_shown(app.renderer)
     o.stale|=core.touched(highlights,&resident.sway_seen.highlights) | core.touched(outlines,&resident.sway_seen.outlines) | (levels!=o.levels)
@@ -217,7 +217,7 @@ sway_outlines :: proc(resident:^Foliage_Resident,highlights:^core.Table(render.H
         clear(&o.instances)
         for e,i in resident.sways.entities {
             held:=resident.sways.values[i]
-            level:=render.instance_outline(highlights,outlines,e)
+            level:=render.instance_outline(highlights,outlines,parents,e)
             if held.handle==0 || level==0 || int(level) not_in levels {continue}
             instance,ok:=render.mesh_instance(app.assets,held.key.renderer,mm.transform_matrix(held.key.transform))
             if !ok {continue}

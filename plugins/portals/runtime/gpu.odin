@@ -134,7 +134,7 @@ portals_render :: proc(
             if instance,usable:=erender.mesh_instance(assets,{shape=portal.ellipse?.Cylinder:.Cube},mm.transform_matrix(body));usable {
                 instance.material=erender.Material_Handle(material)
                 instance.object_id,instance.copy_owner=u64(e),base.name_hash("mirror")
-                instance.highlight=erender.instance_outline(highlights,outlines,e)
+                instance.highlight=erender.instance_outline(highlights,outlines,parents,e)
                 if in_layers,exists:=core.get(layers,e);exists {instance.layers=in_layers.mask}
                 erender.instance_add(extras,instance)
             }

@@ -33,11 +33,20 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     Cluster cluster = mesh_cluster(m, primitive_cluster(triangle));
     if (primitive_triangle(triangle) >= cluster_triangle_count(cluster) || !cluster_resident(m, cluster)) return s;
     uint3 corner = cluster_triangle(m, cluster, primitive_triangle(triangle));
-    Mesh_Point a = cluster_point(m, cluster, corner.x), b = cluster_point(m, cluster, corner.y), c = cluster_point(m, cluster, corner.z);
+    uint posed_word = INVALID, previous_word = INVALID, first_vertex = 0u;
+    if (r.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(r.pose_slot);
+        posed_word = p.posed_word;
+        previous_word = p.previous_word;
+        first_vertex = p.first_vertex;
+    }
+    Mesh_Point a = cluster_point_at(m, cluster, corner.x, posed_word, first_vertex);
+    Mesh_Point b = cluster_point_at(m, cluster, corner.y, posed_word, first_vertex);
+    Mesh_Point c = cluster_point_at(m, cluster, corner.z, posed_word, first_vertex);
     float w = 1.0 - barycentric.x - barycentric.y;
     float3 local = a.position * w + b.position * barycentric.x + c.position * barycentric.y;
-    float3 before = cluster_position_previous(m, cluster, corner.x, m.previous_word) * w + cluster_position_previous(m, cluster, corner.y, m.previous_word) * barycentric.x
-        + cluster_position_previous(m, cluster, corner.z, m.previous_word) * barycentric.y;
+    float3 before = cluster_position_previous(m, cluster, corner.x, previous_word, first_vertex) * w + cluster_position_previous(m, cluster, corner.y, previous_word, first_vertex) * barycentric.x
+        + cluster_position_previous(m, cluster, corner.z, previous_word, first_vertex) * barycentric.y;
     float3 normal = a.normal * w + b.normal * barycentric.x + c.normal * barycentric.y;
     s.position = transform_point(r.world, local);
     s.velocity = dt > 0.0 ? (s.position - transform_point(r.previous, before)) / dt : float3(0.0);
@@ -362,7 +371,7 @@ Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direc
     Instance inst = scene_instance(found.instance);
     float3 a, b, c;
     uint material;
-    mesh_triangle_positions(meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
+    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
     h.inside = dot(transform_normal(inst.world_inv, cross(b - a, c - a)), d) > 0.0;
     return h;
 }

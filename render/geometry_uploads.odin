@@ -67,7 +67,6 @@ Geometry_Upload :: struct {
 	count:    int,
 	at:       int, // the range that goes next
 	sent:     u32, // of it, the elements, or words, that went
-	binding:  ^Skin_Binding, // its buffers go with it: on the GPU once this went
 	inputs:   bool, // the inputs of the native BLAS of a mesh that is drawn
 	geometry: asset.Mesh_Geometry, // whose pages a range of fill .Pages gathers
 	page:     u32, // the next of them
@@ -119,13 +118,6 @@ inputs_queued :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
 	return false
 }
 
-// Whether a pose of the queue carries the buffers of a binding.
-@(private)
-binding_queued :: proc "contextless" (s: ^Scene_State, binding: ^Skin_Binding) -> bool {
-	for &e in s.uploads.entries {if e.active && e.binding == binding {return true}}
-	return false
-}
-
 // Whether ranges wait for the publication of a frame.
 @(private)
 geometry_uploads_left :: proc "contextless" (s: ^Scene_State) -> bool {
@@ -165,7 +157,7 @@ upload_add :: proc(e: ^Geometry_Upload, range: Upload_Range) {
 // The ranges of a mesh and of the buffers of a binding, as they go. from:
 // where the copy of the CPU of a mesh registered over frames comes from.
 @(private)
-upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, binding: ^Skin_Binding, from: ^Upload_From = nil) -> (e: Geometry_Upload) {
+upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, from: ^Upload_From = nil) -> (e: Geometry_Upload) {
 	m := s.meshes[handle]
 	e.request.mesh = handle
 	if from == nil {
@@ -185,12 +177,6 @@ upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, binding: ^Skin_Binding
 		upload_add(&e, {pool = .Index, first = ray.table_word, count = ray.table_count, fill = fill, source = slice_bytes(cut.primitives)})
 		upload_add(&e, {pool = .Node, first = ray.bvh_root, count = ray.bvh_node_count, fill = fill, source = slice_bytes(cut.nodes)})
 		upload_add(&e, {pool = .Triangle, first = ray.triangle_offset, count = ray.triangle_count, fill = fill, source = slice_bytes(cut.triangles)})
-	}
-	if binding == nil {return}
-	e.binding = binding
-	Copied :: struct {buffer: rhi.Buffer, bytes: []u8}
-	for b in ([3]Copied{{binding.source, slice_bytes(binding.influences)}, {binding.morph_ranges, slice_bytes(binding.morph.ranges)}, {binding.morph_deltas, slice_bytes(binding.morph.deltas)}}) {
-		if b.buffer != 0 {upload_add(&e, {buffer = b.buffer, bytes = b.bytes, count = u32(len(b.bytes) / 4)})}
 	}
 	return
 }
@@ -234,7 +220,6 @@ upload_start :: proc(r: ^Renderer, e: Geometry_Upload) -> Mesh_Upload {
 		for range in slot.ranges[:slot.count] {
 			if range.buffer == 0 {range_remove(&s.pool_dirty[range.pool], {range.first, range.count})}
 		}
-		if slot.binding != nil {slot.binding.uploading = true}
 		s.geometry_dirty = true
 		return slot.request
 	}
@@ -321,14 +306,13 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 		ray := m.rays[range.ray]
 		p := record_pooled(s, m)
 		primitives := s.indices[ray.table_word:][:ray.table_count]
-		posed := m.posed_word != GPU_NONE
 		// Whole primitives: nine positions or three indices each.
 		for range.filled < until {
 			if range.pool == .Vertex {
 				blas_input_positions(p, primitives[range.filled / 9], s.vertices[range.first + range.filled:][:9])
 				range.filled += 9
 			} else {
-				blas_input_indices(p, primitives[range.filled / 3], range.filled / 3, posed, s.indices[range.first + range.filled:][:3])
+				blas_input_indices(p, primitives[range.filled / 3], range.filled / 3, false, 0, s.indices[range.first + range.filled:][:3])
 				range.filled += 3
 			}
 		}
@@ -349,8 +333,7 @@ mesh_filled :: proc(s: ^Scene_State, mesh: u32) {
 // more than a frame uploads.
 @(private)
 blas_inputs_over :: proc(r: ^Renderer, m: ^Mesh_Record) -> bool {
-	words := 3 if m.posed_word != GPU_NONE else 12
-	return u64(blas_inputs_cost(r, m)) * u64(words) * size_of(u32) > UPLOAD_FRAME_BYTES
+	return u64(blas_inputs_cost(r, m)) * 12 * size_of(u32) > UPLOAD_FRAME_BYTES
 }
 
 // The inputs whose room blas_inputs_add just took for the cuts of a mesh are
@@ -389,7 +372,6 @@ geometry_uploads_install :: proc(r: ^Renderer) {
 	for &e in r.scene.uploads.entries {
 		if !e.active || !e.done {continue}
 		mesh, inputs := e.request.mesh, e.inputs
-		if e.binding != nil {e.binding.uploading = false}
 		e = {}
 		if inputs {r.scene.geometry_dirty = true} else {mesh_shown(r, u32(mesh))}
 	}

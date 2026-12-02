@@ -338,203 +338,41 @@ island_small :: #force_inline proc "contextless" (triangles,of:u32) -> bool {
 @(private="file")
 vec_length :: #force_inline proc "contextless" (a:geom.Vec3) -> f32 {return math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z)}
 
-// Of a static mesh, sets levels to a DAG of level 0 with its islands; of a
-// skinned one, appends levels to out_lods until it holds LOD_MAX, each
-// pruning the islands and simplifying the rest.
+// Prepares level 0 and its islands for a cluster DAG (both static and skinned
+// meshes share one unified cluster DAG path).
 @(private="file")
 levels_simplify :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex,submeshes:[]Submesh,outlines:Mesh_Outlines,out_vertices:^[dynamic]asset.Vertex,out_indices:^[dynamic]u32,out_skin:^[dynamic]asset.Skin_Vertex,out_lods:^[dynamic]Lod,out_submeshes:^[dynamic]Submesh,out_sources:^[dynamic]u32,levels:^Mesh_Levels,allocator:=context.allocator) {
+    _ = out_indices; _ = out_submeshes; _ = out_sources
     temp:=context.temp_allocator
-    // The vertices of level 0 followed by those of the coarser outlines of its cards, with their skin.
-    every,every_skin:=vertices,skin
-    if len(outlines.cards)>0 {
-        error:mem.Allocator_Error
-        if every,error=make([]asset.Vertex,len(vertices)+len(outlines.vertices),temp);error!=nil {levels.failed=true;return}
-        copy(every,vertices)
-        copy(every[len(vertices):],outlines.vertices)
-        if len(skin)>0 {
-            if every_skin,error=make([]asset.Skin_Vertex,len(every),temp);error!=nil {levels.failed=true;return}
-            copy(every_skin,skin)
-            copy(every_skin[len(skin):],outlines.skin)
-        }
-    }
+    positions,no_positions:=make([]geom.Vec3,len(vertices),temp)
+    if no_positions!=nil {levels.failed=true;return}
+    for v,i in vertices {positions[i]=v.position}
     offset:=u32(len(vertices))
-    positions,attributes,protect:=asset.mesh_simplify_inputs(every)
-    weights:=asset.MESH_SIMPLIFY_WEIGHTS
-    // The islands that are pruned, and the triangles that are simplified.
-    islands,island_of,found:=levels_islands(positions[:len(vertices)],indices,submeshes,outlines,offset,allocator if len(skin)==0 else temp)
+    islands,island_of,found:=levels_islands(positions,indices,submeshes,outlines,offset,allocator)
     if !found {levels.failed=true;return}
     rest:=indices
     if len(islands.islands)>0 {
         levels.pruned=true
-        others,no_others:=make([dynamic]u32,0,len(indices),allocator if len(skin)==0 else temp)
+        others,no_others:=make([dynamic]u32,0,len(indices),allocator)
         if no_others!=nil {levels.failed=true;return}
-        // Within its capacity.
         for i,t in island_of {
             if i==NONE {append(&others,..indices[t*3:][:3])}
         }
         rest=others[:]
     }
-    // What each outline draws, how far each island may grow, and where each island is.
-    areas,measured:=geom.islands_areas(positions,islands.rungs,islands.indices,temp)
-    clouds,bounded:=geom.islands_clouds(islands.islands,temp)
-    states,no_states:=make([]geom.Cluster_Island_State,len(islands.islands),temp)
-    if !measured || !bounded || no_states!=nil {levels.failed=true;return}
     allowed:f32
-    for island,at in islands.islands {
-        first:=islands.rungs[island.first_rung]
-        states[at]={island=u32(at),grow=1,area=areas[island.first_rung],error=first.error}
-        allowed=max(allowed,first.error)
+    for island in islands.islands {
+        allowed=max(allowed,islands.rungs[island.first_rung].error)
     }
     // Level 0 is as far from what the masks keep as its outlines draw.
     out_lods[0].error=allowed
-    if len(skin)==0 {
-        levels.dag=true
-        levels.rest=rest
-        levels.islands=islands
-        if len(outlines.vertices)>0 {
-            if _,error:=append(out_vertices,..outlines.vertices);error!=nil {levels.failed=true}
-        }
-        return
-    }
-    alive:=len(states)
-    // A level whose error passes the radius of the mesh would be drawn only where all of it is within a pixel.
-    low,high:=positions[0],positions[0]
-    for p in positions[:len(vertices)] {low,high=geom.Vec3{min(low.x,p.x),min(low.y,p.y),min(low.z,p.z)},geom.Vec3{max(high.x,p.x),max(high.y,p.y),max(high.z,p.z)}}
-    radius:=0.5*vec_length(high-low)
-    // The submesh of each vertex of level 0; NONE outside all of them.
-    owner:=make([]u32,len(vertices),temp)
-    for &submesh in owner {submesh=NONE}
-    for submesh,at in submeshes {
-        for index in indices[submesh.first_index:][:submesh.index_count] {
-            if owner[index]==NONE {owner[index]=u32(at)}
+    levels.dag=true
+    levels.rest=rest
+    levels.islands=islands
+    if len(outlines.vertices)>0 {
+        if _,error:=append(out_vertices,..outlines.vertices);error!=nil {levels.failed=true}
+        if len(skin)>0 {
+            if _,error:=append(out_skin,..outlines.skin);error!=nil {levels.failed=true}
         }
     }
-
-    simplified:=make([]u32,len(indices),temp)
-    // Of each triangle of the level: its corners (of level 0, or of an outline past it) and its island, NONE for none.
-    level_corners:=make([dynamic]u32,0,len(indices),temp)
-    level_islands:=make([dynamic]u32,0,len(indices)/3,temp)
-    grow_of:=make([]f32,len(islands.islands),temp)
-    local:=make([]u32,len(every),temp)
-    // The triangles of the level by submesh, NONE last: those of group g are order[first[g]:first[g+1]].
-    groups:=len(submeshes)+1
-    order:=make([dynamic]u32,temp)
-    first:=make([]u32,groups+1,temp)
-    next:=make([]u32,groups,temp)
-    // protect without the seams of attributes, for the levels they stop.
-    relaxed:[]geom.Simplify_Vertex
-    previous,previous_rest:=len(indices)/3,len(rest)/3
-    for len(out_lods)<LOD_MAX && previous>=LOD_MIN_TRIANGLES {
-        clear(&level_corners);clear(&level_islands)
-        error:f32
-        if len(rest)>0 {
-            aim:=int(f32(previous_rest)*LOD_SHARE)
-            options:=geom.Simplify_Options{.Lock_Border,.Error_Absolute}
-            result,failed:=geom.simplify(simplified,rest,positions,aim*3,max(f32),options,attributes,weights[:],protect)
-            if failed==.None && result.index_count>aim*3 {
-                result,failed=geom.simplify(simplified,rest,positions,aim*3,max(f32),options+{.Permissive},attributes,weights[:],protect)
-            }
-            error=result.position_error
-            if failed==.None && f32(result.index_count)>LOD_KEEP*f32(previous_rest*3) {
-                if relaxed==nil {relaxed=levels_outlines(every,positions)}
-                // Clamped, the error of the attributes reads as a distance, which the cut must see.
-                result,failed=geom.simplify(simplified,rest,positions,aim*3,max(f32),options+{.Permissive,.Error_Clamped},attributes,weights[:],relaxed)
-                error=max(result.result_error,result.position_error)
-            }
-            if failed!=.None {break}
-            append(&level_corners,..simplified[:result.index_count])
-            for _ in 0..<result.index_count/3 {append(&level_islands,NONE)}
-            previous_rest=result.index_count/3
-        }
-        // The islands go as far as the error allowed lets them; where the level would keep too much
-        // of the one before, they are allowed the least more that moves one more class.
-        allowed=max(allowed,error)
-        kept_islands,reached,islands_error,_,reduced:=geom.islands_reduce(states[:alive],islands.islands,islands.rungs,areas,clouds,allowed,int(LOD_KEEP*f32(previous))-len(level_corners)/3)
-        if !reduced {levels.failed=true;return}
-        alive,allowed=kept_islands,reached
-        error=max(error,islands_error)
-        for s in states[:alive] {
-            island:=islands.islands[s.island]
-            grow_of[s.island]=s.grow
-            rung:=islands.rungs[island.first_rung+min(s.rung,island.rung_count-1)]
-            for index in islands.indices[rung.first_index:][:rung.index_count] {append(&level_corners,index)}
-            for _ in 0..<rung.index_count/3 {append(&level_islands,s.island)}
-        }
-        kept:=len(level_corners)/3
-        if kept==0 || f32(kept)>LOD_KEEP*f32(previous) || error>radius {break}
-        previous=kept
-        level:=Lod{first_index=u32(len(out_indices)),first_vertex=u32(len(out_vertices)),first_submesh=u32(len(out_submeshes)),error=error}
-        for &at in local {at=NONE}
-        // Triangles in the order of the submeshes, so each is one range of the level; an island is of the submesh of its first vertex.
-        resize(&order,kept)
-        for &f in first {f=0}
-        group_of :: proc(owner,level_corners,level_islands:[]u32,islands:asset.Mesh_Islands,groups,t:int) -> u32 {
-            corner:=level_corners[t*3]
-            if i:=level_islands[t];i!=NONE {corner=islands.indices[islands.rungs[islands.islands[i].first_rung].first_index]}
-            return min(owner[corner],u32(groups-1))
-        }
-        for t in 0..<kept {first[group_of(owner,level_corners[:],level_islands[:],islands,groups,t)+1]+=1}
-        for g in 1..=groups {first[g]+=first[g-1]}
-        copy(next,first[:groups])
-        for t in 0..<kept {
-            g:=group_of(owner,level_corners[:],level_islands[:],islands,groups,t)
-            order[next[g]]=u32(t)
-            next[g]+=1
-        }
-        for group in 0..<groups {
-            run:=order[first[group]:first[group+1]]
-            if len(run)==0 {continue}
-            wanted:=group<len(submeshes)?u32(group):NONE
-            range:=Submesh{first_index=u32(len(out_indices))}
-            if wanted!=NONE {range.slot=submeshes[wanted].slot}
-            for t,nth in run {
-                for corner in 0..<3 {
-                    source:=level_corners[t*3+u32(corner)]
-                    position:=positions[source]
-                    // A vertex of an island is of no other triangle: it moves with its island.
-                    if i:=level_islands[t];i!=NONE {
-                        center:=islands.islands[i].center
-                        position=center+(position-center)*grow_of[i]
-                    }
-                    if local[source]==NONE {
-                        local[source]=u32(len(out_vertices))
-                        vertex:=every[source]
-                        vertex.position=position
-                        append(out_vertices,vertex)
-                        if len(skin)>0 {append(out_skin,every_skin[source])}
-                        if out_sources!=nil {append(out_sources,source)}
-                    }
-                    append(out_indices,local[source])
-                    if nth==0 && corner==0 {range.bounds_min,range.bounds_max=position,position}
-                    for axis in 0..<3 {
-                        range.bounds_min[axis]=min(range.bounds_min[axis],position[axis])
-                        range.bounds_max[axis]=max(range.bounds_max[axis],position[axis])
-                    }
-                }
-            }
-            range.index_count=u32(len(out_indices))-range.first_index
-            if wanted!=NONE {append(out_submeshes,range)}
-        }
-        level.index_count=u32(len(out_indices))-level.first_index
-        level.vertex_count=u32(len(out_vertices))-level.first_vertex
-        level.submesh_count=u32(len(out_submeshes))-level.first_submesh
-        append(out_lods,level)
-    }
-    return
-}
-
-// Protect where vertices of different materials meet at one place, and
-// nowhere else: what a level stuck on the seams of attributes keeps.
-@(private="file")
-levels_outlines :: proc(vertices:[]asset.Vertex,positions:[]geom.Vec3) -> []geom.Simplify_Vertex {
-    welds:=make([]u32,len(vertices),context.temp_allocator)
-    geom.positions_weld(positions,0,welds)
-    outlines:=make([]geom.Simplify_Vertex,len(vertices),context.temp_allocator)
-    for first,at in welds {
-        if vertices[at].material!=vertices[first].material {
-            outlines[at]={.Protect}
-            outlines[first]={.Protect}
-        }
-    }
-    return outlines
 }

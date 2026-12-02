@@ -32,6 +32,7 @@ struct Gbuffer_Cluster {
     bool tinted;
     bool mirrored;
     uint posed, previous; // INVALID: at rest
+    uint first_vertex;
     float along;
     uint flags;
     bool still;
@@ -49,12 +50,19 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
     // As instance_color: a program reads the color in its context.
     k.tinted = (inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) == 0u && materials[k.material].shared.program_id == 0u;
     k.mirrored = instance_mirrored(inst);
-    k.posed = mesh.posed_word;
-    k.previous = mesh.previous_word;
-    // The part of a skinned mesh the view does not draw is drawn collapsed.
-    if (mesh.part_word != INVALID && !view_draws_layers(mesh.part_layers, inst.meta.w)) {
-        k.posed = mesh.part_word;
-        k.previous = mesh.part_word + mesh.vertex_count * POSED_WORDS;
+    k.posed = INVALID;
+    k.previous = INVALID;
+    k.first_vertex = 0u;
+    if (inst.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(inst.pose_slot);
+        k.posed = p.posed_word;
+        k.previous = p.previous_word;
+        k.first_vertex = p.first_vertex;
+        // The part of a skinned mesh the view does not draw is drawn collapsed.
+        if (p.part_word != INVALID && !view_draws_layers(p.part_layers, inst.meta.w)) {
+            k.posed = p.part_word;
+            k.previous = p.part_word + p.vertices_posed * POSED_WORDS;
+        }
     }
     k.along = along;
     float fade = instance_fade(index, inst);
@@ -117,7 +125,7 @@ struct Gbuffer_Corner {
 Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
     Gbuffer_Corner p;
     p.local = local;
-    p.v = block_point_at(mesh, c, b, p.local, k.posed);
+    p.v = block_point_at(mesh, c, b, p.local, k.posed, k.first_vertex);
     p.v.color = instance_vertex_color(inst, c.vertex_first + p.local, p.v.color);
     p.offset = k.along != 0.0 ? block_island_offset(mesh, c, b, p.local, k.along) : float3(0.0);
     p.rest = transform_point(inst.world, p.v.position + p.offset);
@@ -132,7 +140,7 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
 // the world: motion vectors see what the hook moves since then.
 float3 gbuffer_corner_world_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
-    float3 before = block_position_previous(mesh, c, b, p.local, k.previous) + p.offset;
+    float3 before = block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset;
     return gbuffer_hooked(k, transform_point(inst.prev_world, before), p.v.color, false);
 }
 

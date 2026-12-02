@@ -50,7 +50,7 @@ skin_shown :: proc(app:^host.App,posed:^erender.Posed_Meshes,meshes:^core.Table(
         world,_:=core.get(worlds,e)
         anchor,transform:=erender.instance_place(world,frame,offsets,parents,worlds,nil,nil,e)
         instance,_:=erender.mesh_instance(app.assets,static,transform)
-        instance.mesh,instance.object_id,instance.anchor=pose.mesh,u64(e),anchor
+        instance.mesh,instance.pose,instance.object_id,instance.anchor=pose.source,pose.pose,u64(e),anchor
         host.extras_instance_add(&app.extras,instance)
     }
 }
@@ -136,9 +136,9 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
     gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
     if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
     for instance,i in state.instances.values {
-        record:=renderer.scene.meshes[instance.mesh]
+        slot:=renderer.scene.poses[instance.pose_handle-1]
         result:[3]gpu.Gpu_Posed_Vertex
-        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(record.posed_word)*4,result[:]))
+        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,result[:]))
         for v,j in vertices {testing.expect_value(t,result[j].position,v.position+[3]f32{0,f32(i)+0.5,0})}
     }
     // A tick that changes the poses, which the frames between it and the next interpolate. The
@@ -163,9 +163,9 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
         if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
         for instance,i in state.instances.values {
-            record:=renderer.scene.meshes[instance.mesh]
+            slot:=renderer.scene.poses[instance.pose_handle-1]
             result:[3]gpu.Gpu_Posed_Vertex
-            testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(record.posed_word)*4,result[:]))
+            testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,result[:]))
             for vertex,j in vertices {testing.expect(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,f32(i)+0.5+alpha,0}))<1e-5)}
         }
     }
@@ -195,7 +195,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
         if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
         result:[3]gpu.Gpu_Posed_Vertex
-        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(renderer.scene.meshes[instance.mesh].posed_word)*4,result[:]))
+        testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(renderer.scene.poses[instance.pose_handle-1].posed_word)*4,result[:]))
         for vertex,j in vertices {testing.expectf(t,linalg.length(result[j].position-(vertex.position+[3]f32{0,2.5,0}))<1e-5,"alpha %v: %v",alpha,result[j].position)}
     }
     testing.expect_value(t,problems.count,0)
@@ -276,15 +276,15 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     gpu.scene_set_environment(renderer,{},gpu.Environment{sky={1,1,1}})
     gpu.scene_update(renderer,0,host.extras_instances(&app.extras),true)
     if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={0,1,8},forward={0,0,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
-    record:=renderer.scene.meshes[instance.mesh]
+    slot:=renderer.scene.poses[instance.pose_handle-1]
     whole,collapsed:[3]gpu.Gpu_Posed_Vertex
-    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(record.posed_word)*4,whole[:]))
-    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(record.part_word)*4,collapsed[:]))
+    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.posed_word)*4,whole[:]))
+    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(slot.part_word)*4,collapsed[:]))
     for v,j in vertices {
         testing.expectf(t,linalg.length(whole[j].position-(v.position+{0.5,2,0}))<1e-5,"vertex %d whole: %v",j,whole[j].position)
         testing.expectf(t,linalg.length(collapsed[j].position-[3]f32{0.5,2,0})<1e-5,"vertex %d collapsed into the bone: %v",j,collapsed[j].position)
     }
-    testing.expect_value(t,renderer.scene.meshes[instance.mesh].skin.part_layers,u32(1<<15))
+    testing.expect_value(t,slot.part_layers,u32(1<<15))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
 

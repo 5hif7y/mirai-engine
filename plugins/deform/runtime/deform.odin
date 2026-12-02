@@ -61,24 +61,24 @@ Gpu_Params :: struct {
 @(private)
 Shaped :: struct {
     entity:core.Entity,
-    source,mesh:erender.Mesh_Handle, // the mesh of the entity, and the copy of it the pass writes
+    source:erender.Mesh_Handle,  // the shared source mesh of the entity
+    pose:erender.Pose_Handle,    // live Pose_Slot (shared with skinning when composed!)
     rest_min,rest_max:[3]f32,
     params:Gpu_Params, // what it was last written with
     pipeline:erender.Pipeline, // of the stage with its equation
     made:u64,          // of the vertex buffer it was last written in
     seen:u64,
+    dirty:bool,        // deform parameters changed this frame
     valid:bool,
 }
 
-// What each world deforms: a world keeps its own copies, which go with it
-// (deform_release). One for all would let a world that draws no Deform (a
-// preview) take the copies of another away while its pass writes them.
+// What each world deforms: a world keeps its own pose references, which go with it
+// (deform_release).
 @(storage,host,by_world)
 Deform_Gpu :: struct {
-    world:u64, // as the renderer names it: its passes write only the copies of that world
+    world:u64, // as the renderer names it: its passes write only the poses of that world
     shaped:[CAPACITY]Shaped,
-    jobs:[CAPACITY]Gpu_Params, // of this frame; rest holds the row of shaped until the pass is recorded
-    job_count:int,
+    active_count:int,
     frame:u64,
 }
 
@@ -99,7 +99,7 @@ deform_render :: proc(
     if state==nil || app.renderer==nil || app.assets==nil {return}
     state.world=erender.world_key(id)
     state.frame+=1
-    state.job_count=0
+    state.active_count=0
     if core.count(deforms)>0 {
         seconds:=time.playing?f32(time.seconds)+frame.alpha*time.dt:f32(app.seconds)
         made:=erender.vertices_made(app.renderer)
@@ -121,13 +121,18 @@ deform_render :: proc(
             }
             if at<0 {continue}
             shaped:=&state.shaped[at]
-            if shaped.valid && (shaped.entity!=e || shaped.source!=source) {shaped_drop(app.renderer,poses,shaped)}
-            if !shaped.valid {
+            // Re-acquire if entity's source mesh changed OR if its shared Pose_Slot was replaced.
+            current_pose:=erender.posed_pose(poses,e)
+            if shaped.valid && (shaped.entity!=e || shaped.source!=source || (current_pose!=0 && current_pose!=shaped.pose)) {
+                shaped_drop(app.renderer,poses,shaped)
+            }
+            fresh:=!shaped.valid
+            if fresh {
                 rest_min,rest_max,bounded:=erender.mesh_bounds(app.renderer,source)
                 if !bounded {continue}
-                mesh,created:=erender.deformable_create(app.renderer,source)
+                pose,created:=erender.posed_acquire_deform(poses,app.renderer,e,source)
                 if !created {continue}
-                shaped^={entity=e,source=source,mesh=mesh,rest_min=rest_min,rest_max=rest_max,valid=true}
+                shaped^={entity=e,source=source,pose=pose,rest_min=rest_min,rest_max=rest_max,valid=true}
             }
             shaped.seen=state.frame
             params:=Gpu_Params{
@@ -135,36 +140,33 @@ deform_render :: proc(
                 amplitude=deform.amplitude,wavelength=deform.wavelength,phase=deform.offset+deform.speed*seconds,
                 bounds_min=shaped.rest_min,bounds_max=shaped.rest_max,pin=deform.pin,values=deform.values,
             }
-            if deform.speed!=0 || params!=shaped.params || pipeline!=shaped.pipeline || made!=shaped.made {
-                // The box the shape stays in: that of the mesh at rest and how far a vertex can leave it.
+            shaped.pipeline=pipeline
+            if fresh || deform.speed!=0 || params!=shaped.params || made!=shaped.made || erender.pose_dirty(app.renderer,shaped.pose) {
                 reach:=own!="" && deform.reach>0?deform.reach:deform.amplitude*1.3
                 bounds_min,bounds_max:=shaped.rest_min-reach,shaped.rest_max+reach
                 if own=="" && deform.kind==.Twist {
                     center,radius:=0.5*(shaped.rest_min+shaped.rest_max),0.5*linalg.length(shaped.rest_max-shaped.rest_min)
                     bounds_min,bounds_max=center-radius,center+radius
                 }
-                if erender.deformable_update(app.renderer,shaped.mesh,bounds_min,bounds_max) {
+                if erender.deformable_update(app.renderer,shaped.pose,bounds_min,bounds_max,reach) {
                     shaped.params=params
-                    shaped.pipeline,shaped.made=pipeline,made
-                    params.rest=u32(at)
-                    state.jobs[state.job_count]=params
-                    state.job_count+=1
+                    shaped.made=made
+                    shaped.dirty=true
                 }
             }
-            if !erender.posed_set(poses,e,{mesh=shaped.mesh}) {shaped_drop(app.renderer,poses,shaped)}
+            state.active_count+=1
         }
     }
     for &shaped in state.shaped {
         if shaped.valid && shaped.seen!=state.frame {shaped_drop(app.renderer,poses,&shaped)}
     }
-    if state.job_count>0 {erender.frame_pass(app.renderer,.Geometry,deform_record,state)}
+    if state.active_count>0 {erender.frame_pass(app.renderer,.Geometry,deform_record,state)}
 }
 
-// Its entity draws its own mesh again, and the copy goes.
+// Releases deform from the entity's Pose_Slot (keeps the Pose_Slot alive if skinned).
 @(private)
 shaped_drop :: proc(renderer:^erender.Renderer,poses:^erender.Posed_Meshes,shaped:^Shaped) {
-    erender.posed_drop(poses,shaped.entity)
-    erender.mesh_remove(renderer,shaped.mesh)
+    erender.posed_release_deform(poses,renderer,shaped.entity,shaped.pose)
     shaped^={}
 }
 
@@ -172,28 +174,36 @@ shaped_drop :: proc(renderer:^erender.Renderer,poses:^erender.Posed_Meshes,shape
 deform_record :: proc(pass:^erender.Pass,user:rawptr) {
     state:=cast(^Deform_Gpu)user
     if pass.world!=state.world {return}
-    if !erender.pass_vertices_begin(pass,"deform") {return}
+    begun:=false
     bound:=erender.Pipeline(0)
-    for &job in state.jobs[:state.job_count] {
-        shaped:=&state.shaped[job.rest]
-        written,rest,count,_,known:=erender.pass_deformable(pass,shaped.mesh)
-        if !known || shaped.pipeline==0 {continue}
+    for &shaped in state.shaped {
+        if !shaped.valid || shaped.pipeline==0 {continue}
+        // Run when deform parameters changed OR when an earlier writer (e.g. skinning) dirtied the Pose_Slot!
+        if !shaped.dirty && !erender.pass_pose_dirty(pass,shaped.pose) {continue}
+        written,input,count,_,known:=erender.pass_deformable(pass,shaped.pose)
+        if !known {continue}
+        if !begun {
+            if !erender.pass_vertices_begin(pass,"deform") {return}
+            begun=true
+        }
         if bound!=shaped.pipeline {
             erender.pass_pipeline(pass,shaped.pipeline)
             bound=shaped.pipeline
         }
-        job.rest,job.written,job.count=rest,written,count
+        job:=shaped.params
+        job.rest,job.written,job.count=input,written,count
         if erender.pass_params(pass,&job,size_of(Gpu_Params)) {erender.pass_dispatch(pass,(count+63)/64)}
+        shaped.dirty=false
     }
 }
 
-// The copies of a world that goes.
+// The poses of a world that goes.
 @(step="release")
-deform_release :: proc(state:^Deform_Gpu,renderer:^erender.Renderer) {
+deform_release :: proc(state:^Deform_Gpu,renderer:^erender.Renderer,poses:^erender.Posed_Meshes) {
     if state==nil {return}
     for &shaped in state.shaped {
-        if shaped.valid && renderer!=nil {erender.mesh_remove(renderer,shaped.mesh)}
+        if shaped.valid {erender.posed_release_deform(poses,renderer,shaped.entity,shaped.pose)}
         shaped={}
     }
-    state.job_count=0
+    state.active_count=0
 }

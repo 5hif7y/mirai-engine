@@ -419,10 +419,12 @@ Outline_Styles :: struct {
 OUTLINE_STYLES_DEFAULT :: Outline_Styles{styles={0..<OUTLINE_STYLES=Outline_Style{color={1,1,1,1},behind=0.35}},width=3}
 
 // The outline level an instance of e is drawn with: the editor's Highlight in
-// place of the game's Outline.
-instance_outline :: proc(highlights:^core.Table(Highlight,$A),outlines:^core.Table(Outline,$B),e:core.Entity) -> u8 {
+// place of the game's Outline (which resolves down Parent via ancestor lookup).
+instance_outline :: proc(highlights:^core.Table(Highlight,$A),outlines:^core.Table(Outline,$B),parents:^core.Table(core.Parent,$C),e:core.Entity) -> u8 {
     if level,has_level:=core.get(highlights,e);has_level && level.level>0 {return min(level.level,HIGHLIGHT_LEVELS)}
-    if outline,has_outline:=core.get(outlines,e);has_outline {return gpu.outline_level(outline.style)}
+    if owner:=core.ancestor_with(parents,outlines,e);owner!=core.NONE {
+        if outline,has_outline:=core.get(outlines,owner);has_outline {return gpu.outline_level(outline.style)}
+    }
     return 0
 }
 
@@ -503,24 +505,32 @@ Drawn :: struct {
     changed:bool, // in changed
 }
 
-// What draws the mesh of an entity in place of the one its Mesh_Renderer
-// names: the copy a library poses on the GPU (a skin, a deformation). The
-// mesh is of its library, which takes the pose away before it removes the
-// mesh.
+// What poses the mesh of an entity on the GPU without cloning its source mesh:
+// one shared Pose_Handle supporting ordered writers (skin + morphs -> external
+// GPU deformers -> //! vertex surface hooks).
 Posed_Mesh :: struct {
-    mesh:Mesh_Handle,
+    pose:   Pose_Handle,
+    source: Mesh_Handle,
+    skin:   bool,
+    deform: u32,
 }
 
-// The posed meshes of a world, by entity. render_sync draws each as any
-// other mesh of its entity: placed, tinted, hidden and outlined by its rows.
+// The posed meshes of a world, by entity. render_sync attaches each Pose_Handle
+// to the entity's instance while keeping its source Mesh_Handle shared.
 @(storage,host,by_world,shared,free="posed_free")
 Posed_Meshes :: struct {
     poses:core.Entity_Map(Posed_Mesh),
     changed:[dynamic]core.Entity, // given, changed or taken since render_sync looked
 }
 
-// Gives an entity its posed mesh; false without memory for it. A world the
-// application did not make has none: nothing draws it.
+// Returns the active Pose_Handle of an entity (0 if unposed).
+posed_pose :: proc(p:^Posed_Meshes,e:core.Entity) -> Pose_Handle {
+    if p==nil {return 0}
+    if held:=core.entity_map_get(&p.poses,e);held!=nil {return held.pose}
+    return 0
+}
+
+// Gives an entity its posed slot directly; false without memory for it.
 posed_set :: proc(p:^Posed_Meshes,e:core.Entity,pose:Posed_Mesh) -> bool {
     if p==nil {return true}
     held:=core.entity_map_get(&p.poses,e)
@@ -533,6 +543,108 @@ posed_set :: proc(p:^Posed_Meshes,e:core.Entity,pose:Posed_Mesh) -> bool {
 // Its own mesh draws the entity again.
 posed_drop :: proc(p:^Posed_Meshes,e:core.Entity) {
     if p!=nil && core.entity_map_remove(&p.poses,e) {append(&p.changed,e)}
+}
+
+// Acquires or attaches skinning onto an entity's shared Pose_Handle (composes
+// cleanly if an external deformer is already attached to the same source mesh).
+posed_acquire_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false,first_level:u32=0) -> (Pose_Handle,bool) {
+    if renderer==nil {return 0,false}
+    if p!=nil {
+        if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source && !held.skin {
+            if !gpu.pose_skin_attach(renderer,held.pose,influences,joint_count,morph,part) {return 0,false}
+            held.skin=true
+            append(&p.changed,e)
+            return held.pose,true
+        }
+    }
+    handle,ok:=gpu.skin_create(renderer,source,influences,joint_count,morph,part,first_level)
+    if !ok {return 0,false}
+    deform_count:u32
+    if p!=nil {
+        if held:=core.entity_map_get(&p.poses,e);held!=nil {
+            if held.deform>0 {
+                if gpu.pose_deform_attach(renderer,handle) {deform_count=held.deform}
+            }
+            if held.pose!=0 && held.pose!=handle {gpu.pose_remove(renderer,held.pose)}
+        }
+        if !posed_set(p,e,{pose=handle,source=source,skin=true,deform=deform_count}) {
+            gpu.pose_remove(renderer,handle)
+            return 0,false
+        }
+    }
+    return handle,true
+}
+
+// Releases skinning from an entity's Pose_Handle; keeps the Pose_Handle alive
+// if external deformers are still attached.
+posed_release_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fallback_pose:Pose_Handle=0) {
+    if p==nil {
+        if renderer!=nil && fallback_pose!=0 {gpu.pose_remove(renderer,fallback_pose)}
+        return
+    }
+    held:=core.entity_map_get(&p.poses,e)
+    if held==nil || !held.skin {
+        if renderer!=nil && fallback_pose!=0 && (held==nil || held.pose!=fallback_pose) {gpu.pose_remove(renderer,fallback_pose)}
+        return
+    }
+    held.skin=false
+    if held.deform>0 {
+        if renderer!=nil {gpu.pose_skin_detach(renderer,held.pose)}
+        append(&p.changed,e)
+        return
+    }
+    pose:=held.pose
+    core.entity_map_remove(&p.poses,e)
+    append(&p.changed,e)
+    if renderer!=nil && pose!=0 {gpu.pose_remove(renderer,pose)}
+}
+
+// Acquires or attaches an external GPU deformer onto an entity's shared
+// Pose_Handle (composes cleanly after skinning if already skinned!).
+posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0) -> (Pose_Handle,bool) {
+    if renderer==nil {return 0,false}
+    if p!=nil {
+        if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source {
+            if !gpu.pose_deform_attach(renderer,held.pose) {return 0,false}
+            held.deform+=1
+            append(&p.changed,e)
+            return held.pose,true
+        }
+    }
+    handle,ok:=gpu.deformable_create(renderer,source,first_level)
+    if !ok {return 0,false}
+    if p!=nil {
+        if !posed_set(p,e,{pose=handle,source=source,deform=1}) {
+            gpu.pose_remove(renderer,handle)
+            return 0,false
+        }
+    }
+    return handle,true
+}
+
+// Releases one external GPU deformer from an entity's Pose_Handle; keeps the
+// Pose_Handle alive if skinning or another deformer is still attached.
+posed_release_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fallback_pose:Pose_Handle=0) {
+    if p==nil {
+        if renderer!=nil && fallback_pose!=0 {gpu.pose_remove(renderer,fallback_pose)}
+        return
+    }
+    held:=core.entity_map_get(&p.poses,e)
+    if held==nil || held.deform==0 {
+        if renderer!=nil && fallback_pose!=0 && (held==nil || held.pose!=fallback_pose) {gpu.pose_remove(renderer,fallback_pose)}
+        return
+    }
+    held.deform-=1
+    if held.deform>0 {return}
+    if held.skin {
+        if renderer!=nil {gpu.pose_deform_detach(renderer,held.pose)}
+        append(&p.changed,e)
+        return
+    }
+    pose:=held.pose
+    core.entity_map_remove(&p.poses,e)
+    append(&p.changed,e)
+    if renderer!=nil && pose!=0 {gpu.pose_remove(renderer,pose)}
 }
 
 posed_free :: proc(p:^Posed_Meshes) {core.value_free(p,type_info_of(Posed_Meshes))}
@@ -711,7 +823,7 @@ render_sync :: proc(
     changes_gather(sync,hierarchy,offsets,c.offsets,true)
     changes_gather(sync,hierarchy,layers,c.layers,false)
     changes_gather(sync,hierarchy,highlights,c.highlights,false)
-    changes_gather(sync,hierarchy,outlines,c.outlines,false)
+    changes_gather(sync,hierarchy,outlines,c.outlines,true)
     changes_gather(sync,hierarchy,viewmodels,c.viewmodels,true)
     // A body of a local player taken or given back: its meshes are marked again.
     bodies_changed:=false
@@ -724,9 +836,9 @@ render_sync :: proc(
     sync.owned=t.owned
     // What names the field of view of a body's viewmodel: the Viewmodels and, while there is one, where it hangs.
     if whole || bodies_changed || c.viewmodels.written || len(c.viewmodels.gone)>0 || viewmodels!=nil && core.count(viewmodels)>0 && (c.parents.written || len(c.parents.gone)>0) {viewmodels_settle(r,t,viewmodels)}
+    for e in c.lives.gone {subtree_gather(sync,hierarchy,e)}
     for e in sync.under {instance_changed(sync,e)}
     for e in c.values.gone {instance_changed(sync,e)}
-    for e in c.lives.gone {instance_changed(sync,e)}
     if posed!=nil {
         for e in posed.changed {instance_changed(sync,e)}
         clear(&posed.changed)
@@ -780,7 +892,7 @@ render_sync :: proc(
     }
     clear(&sync.tinted);clear(&sync.tinted_colors);clear(&sync.tinted_emissions);clear(&sync.tinted_values)
     values_settle(sync,a,r,t,t.values,&c.values)
-    values_settle(sync,a,r,t,t.lives,&c.lives)
+    lives_settle(sync,a,r,t,hierarchy,t.lives,&c.lives)
     // The instances to make again, in runs the renderer takes at once: those that came are the last one.
     clear(&sync.made)
     for e in sync.changed {
@@ -1101,26 +1213,48 @@ instance_make :: proc(a:^host.Assets,t:Sync_Tables,e:core.Entity,static:Mesh_Ren
     instance,ok=mesh_instance(a,static,transform,values,&live,entity_slots(t,e))
     instance.anchor=anchor
     if !ok {return}
-    // A pose whose mesh the renderer no longer has draws nothing: the mesh of the entity shows.
+    // Attach the entity's live Pose_Slot while keeping its shared source Mesh_Handle.
     if pose:=t.posed!=nil?core.entity_map_get(&t.posed.poses,e):nil;pose!=nil {
-        if _,_,known:=gpu.mesh_bounds(a.renderer,pose.mesh);known {instance.mesh=pose.mesh}
+        if gpu.pose_valid(a.renderer,pose.pose) && gpu.pose_source(a.renderer,pose.pose)==instance.mesh {instance.pose=pose.pose}
     }
     instance.object_id=u64(e)
     instance.hidden=is_hidden(t.hidden,t.parents,e) || rider_hidden(t.carried,t.parents,e)
-    if !instance.hidden {instance.highlight=instance_outline(t.highlights,t.outlines,e)}
+    if !instance.hidden {instance.highlight=instance_outline(t.highlights,t.outlines,t.parents,e)}
     if in_layers,has_layers:=core.get(t.layers,e);has_layers {instance.layers=in_layers.mask}
     instance.owner=body_owner(t,e)
     instance.viewmodel=in_viewmodel(t,instance.owner,e)
     return instance,!material_values_plain(&values) || live!={} || instance.overlays.count>0,true
 }
 
+// Wildcard slot marker for Material_Live named values inherited from ancestors
+// (matched by parameter hash across every slot, overridden by child's own).
+@(private)
+MATERIAL_SLOT_ANY :: u8(0xff)
+
 // What an entity gives its materials: what it authors, or the default, and
-// what is live.
+// what is live (inheriting named Material_Live values by parameter hash down Parent).
 @(private)
 entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,live:Material_Live) {
     values=MATERIAL_VALUES_DEFAULT
     if own,has_values:=core.get(t.values,e);has_values {values=own}
     live,_=core.get(t.lives,e)
+    if t.lives==nil || core.count(t.lives)==0 || t.parents==nil {return}
+    at:=e
+    for _ in 0..=core.HIERARCHY_DEPTH {
+        parent,has_parent:=core.get(t.parents,at)
+        if !has_parent || parent.entity==core.NONE {break}
+        at=parent.entity
+        if anc,has_live:=core.get(t.lives,at);has_live {
+            for name,i in anc.names[:min(int(anc.count),len(anc.names))] {
+                if material_value_find(&live,int(MATERIAL_SLOT_ANY),name)>=0 {continue}
+                if int(live.count)>=len(live.names) {break}
+                live.slots[live.count]=MATERIAL_SLOT_ANY
+                live.names[live.count]=name
+                live.values[live.count]=anc.values[i]
+                live.count+=1
+            }
+        }
+    }
     return
 }
 
@@ -1163,20 +1297,36 @@ instance_given :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,at:int,fra
 // they are when they are the same. A texture and layers of its own make the
 // instance again.
 @(private)
+values_settle_entity :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,e:core.Entity) {
+    at:=instance_of(sync,e)
+    if at<0 || sync.drawn.values[at].changed {return}
+    static,has_mesh:=core.get(t.meshes,e)
+    values,live:=entity_values(t,e)
+    made,usable:=mesh_instance(a,static,1,values,&live,entity_slots(t,e))
+    material,slots,overlays,held:=gpu.scene_instance_materials(r,u32(at))
+    if !has_mesh || !usable || !held || made.material!=material || made.slot_materials!=slots || made.overlays!=overlays {
+        instance_changed(sync,e)
+        return
+    }
+    push(sync,&sync.tinted,u32(at));push(sync,&sync.tinted_colors,made.tint);push(sync,&sync.tinted_emissions,made.emission);push(sync,&sync.tinted_values,made.material_values)
+}
+
+@(private)
 values_settle :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,table:^core.Table($T,.Read),c:^core.Changes) {
     for row in core.each_changed(table,c) {
-        e:=core.entity_at(table,row)
-        at:=instance_of(sync,e)
-        if at<0 || sync.drawn.values[at].changed {continue}
-        static,has_mesh:=core.get(t.meshes,e)
-        values,live:=entity_values(t,e)
-        made,usable:=mesh_instance(a,static,1,values,&live,entity_slots(t,e))
-        material,slots,overlays,held:=gpu.scene_instance_materials(r,u32(at))
-        if !has_mesh || !usable || !held || made.material!=material || made.slot_materials!=slots || made.overlays!=overlays {
-            instance_changed(sync,e)
-            continue
+        values_settle_entity(sync,a,r,t,core.entity_at(table,row))
+    }
+}
+
+// Material_Live named values inherit down Parent, so a live change settles the
+// entity and every descendant in its subtree.
+@(private)
+lives_settle :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,h:core.Ref(core.Hierarchy),table:^core.Table(Material_Live,.Read),c:^core.Changes) {
+    for row in core.each_changed(table,c) {
+        root:=core.entity_at(table,row)
+        for at:=root;at!=core.NONE;at=core.subtree_next(h,root,at) {
+            values_settle_entity(sync,a,r,t,at)
         }
-        push(sync,&sync.tinted,u32(at));push(sync,&sync.tinted_colors,made.tint);push(sync,&sync.tinted_emissions,made.emission);push(sync,&sync.tinted_values,made.material_values)
     }
 }
 
@@ -1609,7 +1759,7 @@ material_values_slot :: proc "contextless" (o:^Material_Values,slot:int,live:^Ma
     }
     if live==nil {return false}
     for stored in live.slots[:min(int(live.count),len(live.slots))] {
-        if int(stored)==slot {return true}
+        if stored==MATERIAL_SLOT_ANY || int(stored)==slot {return true}
     }
     return live.screen.texture!=0 && int(live.screen.slot)==slot
 }
@@ -1633,10 +1783,17 @@ material_values_over :: proc(o:^Material_Values,over:^Material_Values) {
 // Without `held`, only what a row holds: the textures.
 material_values_apply :: proc(a:^host.Assets,values:^gpu.Material_Desc,o:^Material_Values,slot:int,held:=true,live:^Material_Live=nil) {
     program:=surface_program(a,values.program_id)
-    for name,i in o.names[:min(int(o.count),len(o.names))] {
-        if held && int(o.slots[i])==slot {material_value_apply(values,program,name,o.values[i])}
+    if o!=nil {
+        for name,i in o.names[:min(int(o.count),len(o.names))] {
+            if held && int(o.slots[i])==slot {material_value_apply(values,program,name,o.values[i])}
+        }
     }
     if live!=nil {
+        // Ancestor-inherited live values apply across all slots by parameter hash,
+        // then the entity's own slot-specific live values override them.
+        for name,i in live.names[:min(int(live.count),len(live.names))] {
+            if held && live.slots[i]==MATERIAL_SLOT_ANY {material_value_apply(values,program,name,live.values[i])}
+        }
         for name,i in live.names[:min(int(live.count),len(live.names))] {
             if held && int(live.slots[i])==slot {material_value_apply(values,program,name,live.values[i])}
         }
@@ -1650,6 +1807,7 @@ material_values_apply :: proc(a:^host.Assets,values:^gpu.Material_Desc,o:^Materi
             }
         }
     }
+    if o==nil {return}
     maps:=MATERIAL_MAP_NAMES
     each: for name,i in o.texture_names[:min(int(o.texture_count),len(o.texture_names))] {
         if int(o.texture_slots[i])!=slot {continue}
@@ -1728,7 +1886,7 @@ material_value_find :: proc "contextless" (o:^$T,slot:int,name:u64) -> int {
 // or one of asset.MATERIAL_VALUE_FIELDS, by its name or the base.name_hash of it.
 // False when the entity holds MATERIAL_VALUES_CAPACITY values of other names,
 // for a slot that does not exist or for a value that is not finite.
-material_value :: proc{material_value_named,material_value_hashed}
+material_value :: proc{material_value_named,material_value_hashed,material_value_live_named,material_value_live_hashed}
 
 material_value_named :: proc(o:^$T,name:string,value:[4]f32,slot:=0) -> bool {
     return material_value_hashed(o,base.name_hash(name),value,slot)
@@ -1737,6 +1895,7 @@ material_value_named :: proc(o:^$T,name:string,value:[4]f32,slot:=0) -> bool {
 material_value_hashed :: proc "contextless" (o:^$T,name:u64,value:[4]f32,slot:=0) -> bool {
     for component in value {if component-component!=0 {return false}}
     if at:=material_value_find(o,slot,name);at>=0 {
+        if o.values[at]==value {return true}
         o.values[at]=value
         return true
     }
@@ -1744,6 +1903,22 @@ material_value_hashed :: proc "contextless" (o:^$T,name:u64,value:[4]f32,slot:=0
     o.slots[o.count],o.names[o.count],o.values[o.count]=u8(slot),name,value
     o.count+=1
     return true
+}
+
+// Writes a live value on an entity without dirtying Material_Live when the
+// stored value is already identical (true no-op).
+material_value_live_named :: proc(lives:^core.Table(Material_Live),e:core.Entity,name:string,value:[4]f32,slot:=0) -> bool {
+    return material_value_live_hashed(lives,e,base.name_hash(name),value,slot)
+}
+
+material_value_live_hashed :: proc(lives:^core.Table(Material_Live),e:core.Entity,name:u64,value:[4]f32,slot:=0) -> bool {
+    for component in value {if component-component!=0 {return false}}
+    if lives==nil {return false}
+    if cur,has:=core.get(lives,e);has {
+        if at:=material_value_find(&cur,slot,name);at>=0 && cur.values[at]==value {return true}
+    }
+    live:=material_live(lives,e)
+    return live!=nil && material_value_hashed(live,name,value,slot)
 }
 
 // Takes the value of one name of a slot away: that of the material shows again.

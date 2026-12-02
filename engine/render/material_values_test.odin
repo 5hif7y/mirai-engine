@@ -169,3 +169,107 @@ what_is_live_goes_over_what_an_entity_authors_and_leaves_it :: proc(t:^testing.T
     testing.expect(t,row(f,authored).textures[.Emission]==0 && row(f,bare).textures[.Emission]==0,"without them their own show again")
     testing.expect(t,!core.has(&w.lives,bare) && !core.has(&w.lives,authored),"what stops takes the component with it")
 }
+
+// Prefab inheritance: Outline and Material_Live named values inherit down
+// Parent (by parameter hash, not slot index), with closer ancestors and the
+// entity itself overriding farther ones, while screen stays entity-local; and
+// writing an unchanged value via material_value is a no-op that leaves
+// Material_Live undirtied.
+@(test)
+outline_and_material_live_inherit_down_parent_and_unchanged_is_noop :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    w:=&f.world
+    root:=core.create(&w.entities)
+    core.add(&w.worlds,root,core.World_Transform{transform={rotation=1,scale=1},previous={rotation=1,scale=1}})
+    mid:=core.create(&w.entities)
+    core.add(&w.worlds,mid,core.World_Transform{transform={rotation=1,scale=1},previous={rotation=1,scale=1}})
+    core.add(&w.parents,mid,core.Parent{entity=root})
+    leaf:=sync_cube(f,0)
+    sibling:=sync_cube(f,2)
+    core.add(&w.parents,leaf,core.Parent{entity=mid})
+    core.add(&w.parents,sibling,core.Parent{entity=root})
+    sync_frame(f)
+    s:=&f.renderer.scene
+
+    outline_of :: proc(f:^Sync_Fixture,e:core.Entity) -> u8 {
+        at:=instance_of(&f.sync,e)
+        return u8((f.renderer.scene.instances[at].meta.w&gpu.INSTANCE_HIGHLIGHT_MASK)>>gpu.INSTANCE_HIGHLIGHT_SHIFT)
+    }
+
+    // 1. Outline inheritance down Parent + subtree sync propagation.
+    core.add(&w.outlines,root,Outline{style=2})
+    sync_frame(f)
+    testing.expect_value(t,outline_of(f,leaf),u8(HIGHLIGHT_LEVELS+2))
+    testing.expect_value(t,outline_of(f,sibling),u8(HIGHLIGHT_LEVELS+2))
+    // Closer ancestor overrides root.
+    core.add(&w.outlines,mid,Outline{style=1})
+    sync_frame(f)
+    testing.expect_value(t,outline_of(f,leaf),u8(HIGHLIGHT_LEVELS+1))
+    testing.expect_value(t,outline_of(f,sibling),u8(HIGHLIGHT_LEVELS+2))
+    // Removing parent outline clears descendants back to root / none.
+    core.remove(&w.outlines,mid)
+    sync_frame(f)
+    testing.expect_value(t,outline_of(f,leaf),u8(HIGHLIGHT_LEVELS+2))
+    core.remove(&w.outlines,root)
+    sync_frame(f)
+    testing.expect_value(t,outline_of(f,leaf),u8(0))
+    testing.expect_value(t,outline_of(f,sibling),u8(0))
+
+    // 2. Material_Live named value inheritance by parameter hash across slots.
+    roughness:=base.name_hash("roughness")
+    metallic:=base.name_hash("metallic")
+    testing.expect(t,material_value(&w.lives,root,"roughness",0.85))
+    testing.expect(t,material_value(&w.lives,root,"metallic",0.5,1))
+    material_screen(&w.lives,root,{texture=9,lit=true,emission=100})
+    sync_frame(f)
+    testing.expect(t,s.instances[instance_of(&f.sync,leaf)].material_values!=0,"descendant inherits parent Material_Live")
+    tables:=Sync_Tables{values=core.read(&w.values),lives=core.read(&w.lives),parents=core.read(&w.parents)}
+    _,resolved_live:=entity_values(tables,leaf)
+    testing.expect(t,resolved_live.count>0)
+    testing.expect(t,resolved_live.screen.texture==0,"screen is not inherited from ancestors")
+    slot0,slot1:=gpu.DEFAULT_MATERIAL,gpu.DEFAULT_MATERIAL
+    material_values_apply(&f.assets,&slot0,nil,0,true,&resolved_live)
+    material_values_apply(&f.assets,&slot1,nil,1,true,&resolved_live)
+    testing.expect_value(t,slot0.roughness,f32(0.85))
+    testing.expect_value(t,slot1.roughness,f32(0.85))
+    testing.expect_value(t,slot0.metallic,f32(0.5))
+    testing.expect_value(t,slot1.metallic,f32(0.5))
+
+    // Child's own Material_Live on slot 0 overrides parent on slot 0 while keeping parent on slot 1.
+    testing.expect(t,material_value(&w.lives,leaf,"roughness",0.25,0))
+    sync_frame(f)
+    _,resolved_live=entity_values(tables,leaf)
+    testing.expect(t,resolved_live.count>0)
+    slot0,slot1=gpu.DEFAULT_MATERIAL,gpu.DEFAULT_MATERIAL
+    material_values_apply(&f.assets,&slot0,nil,0,true,&resolved_live)
+    material_values_apply(&f.assets,&slot1,nil,1,true,&resolved_live)
+    testing.expect_value(t,slot0.roughness,f32(0.25))
+    testing.expect_value(t,slot1.roughness,f32(0.85))
+    testing.expect_value(t,slot0.metallic,f32(0.5))
+
+    // Closer ancestor overrides farther ancestor.
+    testing.expect(t,material_value(&w.lives,mid,"metallic",0.9,2))
+    sync_frame(f)
+    _,resolved_live=entity_values(tables,leaf)
+    slot0=gpu.DEFAULT_MATERIAL
+    material_values_apply(&f.assets,&slot0,nil,0,true,&resolved_live)
+    testing.expect_value(t,slot0.metallic,f32(0.9))
+
+    // 3. material_value is a no-op when the value is unchanged (does not dirty Material_Live).
+    seen:core.Seen
+    _ = core.changes(&w.lives,&seen)
+    testing.expect(t,material_value(&w.lives,root,"roughness",0.85))
+    testing.expect(t,!core.changes(&w.lives,&seen).written,"setting an unchanged value does not dirty Material_Live")
+    testing.expect(t,material_value(&w.lives,root,"roughness",0.4))
+    testing.expect(t,core.changes(&w.lives,&seen).written,"setting a changed value dirties Material_Live")
+    // Clearing ancestor live values propagates removal to descendants.
+    material_value_drop(material_live(&w.lives,root),roughness)
+    material_value_drop(material_live(&w.lives,root),metallic,1)
+    material_screen(&w.lives,root,{})
+    material_value_drop(material_live(&w.lives,mid),metallic,2)
+    material_value_drop(material_live(&w.lives,leaf),roughness,0)
+    sync_frame(f)
+    testing.expect_value(t,s.instances[instance_of(&f.sync,leaf)].material_values,u32(0))
+}

@@ -766,12 +766,31 @@ pass_vertices_begin :: proc(s: ^Stage_Pass, name := "vertices") -> bool {
 	return true
 }
 
-// Where the vertices of a deformable are in the vertex pool of the scene, in
-// words (deformable_vertices): Gpu_Posed_Vertex each, read and written with
-// posed.slang, and its row of the mesh table, through which geometry.slang
-// reads the rest of each vertex (mesh_vertex_color).
-pass_deformable :: proc(s: ^Stage_Pass, handle: Mesh_Handle) -> (written, rest, count, mesh: u32, ok: bool) {
-	return deformable_vertices(s.pass.r, handle)
+// Where the vertices of a deformable Pose_Slot are in the vertex pool of the
+// scene, in words (deformable_vertices): Gpu_Posed_Vertex each, read and
+// written with posed.slang, and its source row of the mesh table.
+pass_deformable :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> (written, input, count, mesh: u32, ok: bool) {
+	written, input, count, mesh, ok = deformable_vertices(s.pass.r, handle)
+	if ok {
+		if p := pose_get(&s.pass.r.scene, handle); p != nil {p.external_written = true}
+	}
+	return
+}
+
+// Whether a Pose_Slot is dirty this frame (e.g. skinning updated its posed
+// vertices so post-skin external deformers must re-apply cleanly).
+pass_pose_dirty :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
+	return pose_dirty(s.pass.r, handle)
+}
+
+// Binds the scene's persistent GPU bone transform buffer (Skin_Joint array) at
+// SLOT_PASS0 + slot for VFX or extension compute shaders.
+pass_skin_bones_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
+	if slot > SLOT_PASS9 - SLOT_PASS0 {return false}
+	buf := skin_bones_buffer(s.pass.r)
+	if buf == 0 {return false}
+	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, buf)
+	return true
 }
 
 // Binds a pipeline of stage_pipeline for what the pass draws or dispatches next.

@@ -142,12 +142,19 @@ OUTLINE_STYLES              :: 15
 
 // Gpu_Mesh.flags.
 MESH_FLAG_CLOSED   :: 1 // asset.Mesh_Flag.Closed: it bounds a solid (glass walks inside it)
-MESH_FLAG_LEVEL0   :: 2
 MESH_FLAG_SURFACE  :: 4
 MESH_FLAG_UV1      :: 8
 MESH_FLAG_COLORS   :: 16
 MESH_FLAG_STREAMED :: 32
 MESH_FLAG_ISLANDS  :: 64
+
+// A pose slot in the index pool (Gpu_Instance.pose_slot, POSE_WORDS u32 words):
+// posed_word, previous_word, part_word, part_layers, bounds_word, vertices_posed,
+// first_vertex, first_cluster, flags, lod_reach (f32 bits), bvh_root, triangle_offset.
+POSE_WORDS            :: 12
+POSE_FLAG_LEVEL0      :: 1  // only level 0 is posed: the cut stays at level 0
+POSE_LEVEL_SHIFT      :: 8  // bits 8-15: finest level posed in a suffix of levels
+SKIN_DISPATCH_X       :: u32(32768)
 
 // The geometry pools, in u32 words.
 Gpu_Posed_Vertex :: struct {

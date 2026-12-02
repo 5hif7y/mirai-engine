@@ -18,18 +18,15 @@
 // The two ways of the light that comes to the eye from inside a solid
 // through a back face of it: what bends out of it within the window of Snell,
 // and what the face reflects back in, all of it beyond the critical angle.
-// The face reflects as Fresnel says for its index (Tessendorf eq. 62), or with
-// GLASS_FRESNEL_SCHLICK as its F0 says at the angle outside, where the light is
-// in the thinner medium. Each adds to the image under what the solid absorbs
-// between the camera and the face.
-static const uint GLASS_FRESNEL_SCHLICK = 1u; // render.Glass_Params.flags
+// The face reflects as Fresnel says for the index of the solid (Tessendorf eq.
+// 62), the one that refracts it. Each adds to the image under what the solid
+// absorbs between the camera and the face.
 float3 leaving_reflectance(Material m, Glass g, out bool out_way) {
     float ior = m.ior;
     float cos_inside = saturate(dot(g.view, g.normal));
     float sin2_outside = ior * ior * (1.0 - cos_inside * cos_inside);
     out_way = sin2_outside < 1.0;
     if (!out_way) return float3(1.0);
-    if ((params.flags & GLASS_FRESNEL_SCHLICK) != 0u) return g.f0 + (1.0 - g.f0) * pow(1.0 - sqrt(1.0 - sin2_outside), 5.0);
     return float3(fresnel_dielectric(cos_inside, 1.0 / max(ior, 1e-3)));
 }
 

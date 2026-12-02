@@ -250,10 +250,19 @@ float3 shading_fresnel(Shading s, float voh) {
 // What the specular lobe reflects of light that comes evenly from around it,
 // the light that bounces between its microfacets included. With an index, the
 // exact Fresnel at the view times the albedo of the lobe (x + y of the table):
-// exact as the lobe narrows to a mirror.
+// exact as the lobe narrows to a mirror. A rough lobe reflects by its microfacets,
+// at the angles of their half vectors, not of the view: the Fresnel at the view
+// alone would reach 1 at grazing where the facets' mean stays lower (a rim that
+// glows). The split sum already holds that mean for Schlick's curve, so the lobe
+// goes over to it as it roughens, fully by a perceptual roughness of 0.5, where
+// the two curves differ least on what the lobe averages; no table more.
 float3 environment_reflectance(Shading s) {
-    if (s.eta > 0.0) return shading_fresnel(s, s.nov) * (s.dfg.x + s.dfg.y) * s.energy;
-    return (s.f0 * s.dfg.x + s.f90 * s.dfg.y) * s.energy;
+    float3 split = s.f0 * s.dfg.x + s.f90 * s.dfg.y;
+    if (s.eta > 0.0) {
+        float3 exact = shading_fresnel(s, s.nov) * (s.dfg.x + s.dfg.y);
+        return lerp(exact, split, smoothstep(0.0, 0.5, s.roughness)) * s.energy;
+    }
+    return split * s.energy;
 }
 // What the specular lobe of the base leaves to what it covers, the diffuse
 // lobe and the diffuse transmission, for every light alike: one minus its

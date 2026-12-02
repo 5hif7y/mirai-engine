@@ -536,14 +536,12 @@ glass_scene_levels_record :: proc(p: ^Pass) {
 
 // glass_pass.slang Params_Block.
 @(private)
-Glass_Params :: struct {light_budget, flags: u32, max_distance: f32, snapshot, medium: u32, near_top: f32, medium_row: u32, medium_top: f32}
-
-GLASS_FRESNEL_SCHLICK :: u32(1) // Glass_Params.flags: faces seen from inside reflect by Schlick from F0
+Glass_Params :: struct {light_budget, pad: u32, max_distance: f32, snapshot, medium: u32, near_top: f32, medium_row: u32, medium_top: f32}
 
 @(private)
 glass_params :: proc(p: ^Pass) -> Glass_Params {
 	settings := &p.r.settings
-	return {light_budget = settings.light_budget, flags = GLASS_FRESNEL_SCHLICK if settings.glass_fresnel_schlick else 0, max_distance = settings.gi_max_distance, medium = p.glass_medium, near_top = GLASS_MEDIUM_NEAR, medium_row = p.glass_medium_row, medium_top = p.glass_medium_top}
+	return {light_budget = settings.light_budget, max_distance = settings.gi_max_distance, medium = p.glass_medium, near_top = GLASS_MEDIUM_NEAR, medium_row = p.glass_medium_row, medium_top = p.glass_medium_top}
 }
 
 @(private = "file")

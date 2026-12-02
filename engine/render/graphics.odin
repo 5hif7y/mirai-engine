@@ -43,8 +43,6 @@ Graphics_Settings :: struct {
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
     texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's (GRAPHICS_TEXTURE_POOL_SHARE)
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
-    glass_fresnel_schlick:bool `mirai:"section=Compare,advanced"`, // a face of glass seen from inside reflects by Schlick's approximation from its F0, not the exact Fresnel of its index (to compare)
-    glass_outside_fresnel_schlick:bool `mirai:"advanced"`, // glass seen from outside (the water from above) reflects by Schlick's approximation from its F0 (to compare)
 }
 
 // Without a device: the High preset. The views draw 1080 lines, so a
@@ -149,7 +147,6 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     // The finest cascade reaches 15 m from the eye: what changes where it hands over to the next is far.
     s.probe_grid=quality.light_probes==.High?32:gpu.DEFAULT_SETTINGS.probe_grid
     s.sun_shadows=quality.sun_shadows
-    s.glass_fresnel_schlick,s.glass_outside_fresnel_schlick=quality.glass_fresnel_schlick,quality.glass_outside_fresnel_schlick
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
     s.direct_half_resolution=quality.light_half_resolution
     s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)

@@ -187,7 +187,6 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"FRAME_FLAG_REFLECTANCE",abi.FRAME_FLAG_REFLECTANCE)
     u(&b,"FRAME_FLAG_SWAY",abi.FRAME_FLAG_SWAY)
     u(&b,"FRAME_FLAG_NESTED",abi.FRAME_FLAG_NESTED)
-    u(&b,"FRAME_FLAG_FRESNEL_SCHLICK",abi.FRAME_FLAG_FRESNEL_SCHLICK)
 
     u(&b,"INSTANCE_MESH_MASK",abi.INSTANCE_MESH_MASK)
     u(&b,"INSTANCE_RAY_SHIFT",abi.INSTANCE_RAY_SHIFT)

@@ -66,8 +66,6 @@ Settings :: struct {
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	sun_distance:          f32,  // metres from the eye, across its light, the shadows of the sun reach in a view with its levels (shadow_sun_levels): every level is drawn again each frame, so what they hold is what a frame costs; past them the sun reaches a point whole. 0: as far as the scene and the camera
 	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
-	glass_fresnel_schlick: bool, // a face of glass seen from inside reflects by Schlick's approximation from its F0, not the exact Fresnel of its index (to compare)
-	glass_outside_fresnel_schlick: bool, // glass seen from outside reflects by Schlick's approximation from its F0 (FRAME_FLAG_FRESNEL_SCHLICK), not the exact Fresnel of its material's index (to compare)
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 	wind_distance:        f32, // metres from the eye within which what a vertex hook sways in the wind moves (Gpu_Frame.cut.z); 0: the wind moves nothing

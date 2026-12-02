@@ -1010,7 +1010,6 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.use_gi && p.plan.gi_given {f.flags |= FRAME_FLAG_GI_GIVEN}
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
-	if settings.glass_outside_fresnel_schlick {f.flags |= FRAME_FLAG_FRESNEL_SCHLICK}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
 	p.reflectance, p.layered, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.

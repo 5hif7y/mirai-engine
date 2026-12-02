@@ -430,21 +430,20 @@ Findings:
   cosine, which in clear water is a / 0.8 over c. Kept: `the_water_takes_the_light_on_its_way_down`
   measures it.
 - Exact Fresnel (eq. 62, `brdf.slang` `fresnel_dielectric`, written by cosines; a GPU test holds it
-  to the paper's sines and tangents) for the faces of glass seen from inside (`render` setting
-  `glass_fresnel_schlick` keeps Schlick from F0, to compare), the view from above (R of eq. 62 times
+  to the paper's sines and tangents) for the faces of glass seen from inside, the view from above (R of eq. 62 times
   the albedo of the split-sum lobe; only the table of the lobe is built with Schlick), and the sun
   entering the water, `1 - R` at the normal where its way crosses the surface
   (`Water_Settings.sun_unreflected` lets it in whole). The audit of 30 Nov found that under a
   spectral ocean the crossing was not refined (the depth and normal were those straight over the
   point, as for a still plane): it now is, for every plane.
 - What each switch compares, all off by default:
-  - `render` setting `glass_outside_fresnel_schlick` (frame flag): glass from outside reflects by
-    Schlick from F0. With the exact Fresnel, the base reflects R(eq. 62) for the index its own F0
-    is of, n = (1 + sqrt F0) / (1 - sqrt F0), times the albedo of the lobe. That is exact as the
-    lobe narrows to a mirror.
+  - Glass from outside (no switch since the review of #136): the base reflects R(eq. 62) for the
+    index its own F0 over f90 is of, n = (1 + sqrt(F0/f90)) / (1 - sqrt(F0/f90)), times the albedo
+    of the lobe, going over to the split sum as the lobe roughens.
     - A first version took the material's refractive index while F0 came from its specular IOR. R
       then passed 1 at grazing angles, and 1 - R drew a black band at the horizon (caught in a
-      capture).
+      capture). A second took the index of F0 itself, with the specular factor in it: glass of
+      factor 0.3 grazed whole.
   - `Water_Settings`:
     - `sun_flat_fresnel`: the sun's 1 - R is that of the still surface, not of the normal where it
       crosses.

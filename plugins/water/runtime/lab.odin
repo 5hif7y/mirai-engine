@@ -11,8 +11,7 @@ import phys "plugins:physics/runtime"
 // Fluid_Waves and Water of the sea and the Water_Settings of the world, and change every method of the water to
 // compare them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the laws
 // past their data, the storm (the share of the wind's sea, choppiness), the
-// light (each switch of Water_Settings, the Atlas term) and the Fresnel of glass (Graphics_Settings). A control
-// is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
+// light (each switch of Water_Settings, the Atlas term). A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
 
 // What the lab is shown with.
 @(actions)
@@ -37,7 +36,7 @@ Water_Lab_State :: struct {
 @(step="fixed",stage="react")
 water_lab :: proc(
     screens:^core.Table(gui.UI_Screen),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
-    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(Water),settings:^Water_Settings,graphics:^render.Graphics_Settings,
+    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(Water),settings:^Water_Settings,
     ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Water_Lab_Action),interface:^gui.Gui,state:^Water_Lab_State,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
@@ -78,7 +77,6 @@ water_lab :: proc(
         {"sky_unreflected",&settings.sky_unreflected},{"caustics_one_plane",&settings.caustics_one_plane},
         {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
         {"detail_caustics",&settings.detail_caustics},
-        {"glass_fresnel_schlick",&graphics.glass_fresnel_schlick},{"glass_outside_fresnel_schlick",&graphics.glass_outside_fresnel_schlick},
     }
     for s in switches {
         if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}

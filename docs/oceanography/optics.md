@@ -19,24 +19,24 @@ $$
 - **Total reflection.** $R = 1$ if $\sin^2\theta_t\ge1$. Seen from below, this is Snell's window
   of $48.6°$ for $n = 1.333$.
 - **Transmission.** $T = 1 - R$ ([T] 61).
-- **Schlick.** The alternative is $F = F_0 + (F_{90} - F_0)(1 - \cos\theta)^5$.
+- **Schlick.** $F = F_0 + (F_{90} - F_0)(1 - \cos\theta)^5$ is what opaque surfaces reflect by,
+  and the split-sum table of every lobe is built with it.
 
 **Glass seen from outside** (the water's surface from above).
 
-- **Index.** It is the one that $F_0$ comes from:
+- **Index.** It is the one that $F_0$ comes from, the specular factor ($F_{90}$) divided out:
 
 $$
-\eta = \frac{1 + \sqrt{F_0}}{1 - \sqrt{F_0}} .
+\eta = \frac{1 + \sqrt{F_0/F_{90}}}{1 - \sqrt{F_0/F_{90}}} .
 $$
 
 - **Base reflectance.** $F_c(\mu) = F_{0,c}\,R(\mu,\eta)\big/\big(\frac{\eta-1}{\eta+1}\big)^2$.
 - **Environment lobe.** $E = F(\mu_v)\,(x_{dfg} + y_{dfg})\,e$, which is exact as the lobe tends
-  to a mirror.
-- **Transmission.** $\tau(1 - E)$.
-- **Switch.** `Graphics_Settings.glass_outside_fresnel_schlick` (off).
+  to a mirror; a rough lobe reflects by its facets, whose mean the split sum
+  $F_0 x_{dfg} + F_{90} y_{dfg}$ holds, so $E$ goes over to it by a perceptual roughness of 0.5.
+- **Transmission.** $\tau(1 - E)$. The diffuse transmission of the layers takes the same $E$.
 
-**From inside.** $R(\mu, 1/n)$ is exact, with the material's index. The switch is
-`Graphics_Settings.glass_fresnel_schlick`.
+**From inside.** $R(\mu, 1/n)$ is exact, with the material's index (the one that refracts it).
 
 ## Sun and sky entering the water
 

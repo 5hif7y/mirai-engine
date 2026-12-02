@@ -61,7 +61,31 @@ overflows.
 
 ## Results
 
-(Filled from the benchmark run: `benchmarks/2026-12-03_simd-on-ripples_odin-dev-2026-12`.)
+i5-7400 (AVX2), Odin dev-2026-12, `--release`, one thread unless said; the mean of two passes
+(`benchmarks/2026-12-03_simd-on-ripples_odin-dev-2026-12`; a step's best, the grid's mean, the
+passes being noisy there). In ms; under each kind, the ratio to Scalar.
+
+| Case | Scalar | Float | Integer |
+|---|---|---|---|
+| Spectrum fields of a time (4 cascades x 4 transforms of 128^2) | 4.40 | 3.82 (0.87x) | 7.29 (1.66x) |
+| Ripples Exact, the grid alone (deep water) | 0.54 | 0.34 (0.63x) | 0.81 (1.50x) |
+| Ripples Exact, the grid alone (TMA 20 m) | 0.52 | 0.39 (0.75x) | 0.80 (1.54x) |
+| Ripples Appendix, the grid alone | 0.70 | 0.14 (0.20x) | 0.08 (0.11x) |
+| Waves step, Fourier JONSWAP + Exact ripples (best) | 4.87 | 4.34 (0.89x) | 8.45 (1.73x) |
+| Waves step, Fourier JONSWAP, 4 threads (best) | 1.26 | 1.13 (0.89x) | 2.04 (1.62x) |
+
+Fidelity of the fields the physics feels against the drawn sea (`bench_spectrum_fidelity`, share of
+the rms): height 0.070 and slope 0.164 for every kind; against the same modes exactly, slope 0.098
+(Scalar, Float) and 0.099 (Integer).
+
+- **Float** is the scalar's bits, 11-37 % faster where the FFTs run, 5x on the Appendix kernel. The
+  FFTs' gain is capped by the gather into nvol's batch layout (nvol's PENDING O5).
+- **Integer** wins the kernel (9x) but loses the FFTs: each sequence is scaled to Q15 and back in
+  scalar code around a short transform, which costs more than it saves. Its error does not show in
+  the fidelity.
+- **Exact against Appendix.** Exact (accurate: [T] eq. 31 within 3 %) caches its depth factor, so
+  in Scalar it is the cheaper at every depth; Appendix with Float is 2.4-2.8x cheaper than Exact
+  with Float, and with Integer the cheapest of all: a speed-for-accuracy choice of the world.
 
 ## Adopting a kernel
 

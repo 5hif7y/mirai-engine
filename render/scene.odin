@@ -400,6 +400,7 @@ Scene_State :: struct {
 	decal_capacity:       int,
 	geometry_dirty:       bool,
 	vertices_made:        u64, // times the vertex buffer was made again: what an extension wrote in it is gone
+	primitive_revision:   u64, // sequence for mesh identities and page residency
 	vertex_buffer:        rhi.Buffer,
 	index_buffer:         rhi.Buffer,
 	mesh_buffer:          rhi.Buffer,

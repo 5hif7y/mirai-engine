@@ -1,5 +1,5 @@
 #include "native.slang"
-// The surface of a mesh for the particles of a world: the area of each
+// A posed mesh surface for the particles of a world: the area of each
 // triangle of its level 0 added up in their order, which a birth searches for
 // a share of the whole (particle_surface_sample). A triangle is a primitive
 // (geometry.slang): CLUSTER_TRIANGLES a cluster, those past its own of no

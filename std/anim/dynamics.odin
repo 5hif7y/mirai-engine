@@ -15,6 +15,7 @@ Dynamics_Settings :: struct {
     world_damping_location,world_damping_rotation:f32 `mirai:"optional,min=0,max=1"`,
     teleport_distance,dummy_bone_length:f32 `mirai:"optional,min=0,unit=m"`,
     max_step:f32 `mirai:"optional,min=0,unit=s"`,
+    cone_limit_cos:f32 `mirai:"optional,max=1"`, // 0 or <= -1 leaves the swing unrestricted
 }
 DYNAMICS_SETTINGS_DEFAULT :: Dynamics_Settings{
     root={stiffness=60,damping=7,gravity_scale=1,wind_scale=.5},
@@ -68,8 +69,10 @@ dynamics_transport :: proc "contextless" (point:Dynamics_Point,previous,current:
 dynamics_point_step :: proc "contextless" (
     point:^Dynamics_Point,pivot,animated,gravity,force:math.Vec3,medium:Dynamics_Medium,
     grade:Dynamics_Grade,colliders:[]Dynamics_Collider,step:f32,reset:bool,
+    cone_limit_cos:f32=0,
 ) -> (swing:math.Quat,residual:f32,ok:bool) {
     if point==nil || !anim_finite(step) || step<0 || !dynamics_grade_valid(grade) ||
+        !anim_finite(cone_limit_cos) || cone_limit_cos>1 ||
         !anim_vec3_valid(pivot) || !anim_vec3_valid(animated) || !anim_vec3_valid(gravity) ||
         !anim_vec3_valid(force) {return}
     for collider in colliders {if !dynamics_collider_valid(collider) {return}}
@@ -100,17 +103,18 @@ dynamics_point_step :: proc "contextless" (
     if !anim_vec3_valid(position) {return}
     initial:=offset/length
     direction:=chain_direction(position-pivot,initial)
+    limited:=cone_limit_cos!=0 && cone_limit_cos> -1
+    if limited {direction=dynamics_cone(direction,initial,cone_limit_cos)}
     for _ in 0..<8 {
         corrected:=false
         for collider in colliders {
             axis,limit,contact:=dynamics_contact(collider,pivot,direction,length,grade.radius)
             if !contact {continue}
             corrected=true
-            cosine:=linalg.dot(direction,axis)
-            tangent:=chain_direction(direction-axis*cosine,anim_perpendicular(axis))
-            direction=axis*limit+tangent*cmath.sqrt(max(0,1-limit*limit))
+            direction=dynamics_boundary(direction,axis,limit)
         }
         if !corrected {break}
+        if limited {direction=dynamics_cone(direction,initial,cone_limit_cos)}
     }
     position=pivot+direction*length
     for collider in colliders {
@@ -131,6 +135,17 @@ dynamics_point_step :: proc "contextless" (
     if !anim_vec3_valid(position) || !anim_vec3_valid(velocity) || !anim_finite(residual) {return}
     point^={position,velocity}
     return anim_between(initial,direction),residual,true
+}
+
+@(private)
+dynamics_cone :: proc "contextless" (direction,axis:math.Vec3,cosine:f32) -> math.Vec3 {
+    return dynamics_boundary(direction,axis,cosine) if linalg.dot(direction,axis)<cosine else direction
+}
+
+@(private)
+dynamics_boundary :: proc "contextless" (direction,axis:math.Vec3,cosine:f32) -> math.Vec3 {
+    tangent:=chain_direction(direction-axis*linalg.dot(direction,axis),anim_perpendicular(axis))
+    return axis*cosine+tangent*cmath.sqrt(max(0,1-cosine*cosine))
 }
 
 dynamics_collider_valid :: proc "contextless" (collider:Dynamics_Collider) -> bool {

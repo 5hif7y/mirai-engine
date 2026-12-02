@@ -12,9 +12,7 @@ import "plugins:vfx/runtime/effect"
 // program declares (`//! resource name kind`), in rows the GPU finds through the emitter (its
 // shape first, then those of its program in their order). A surface is the
 // mesh an entity draws in the frame, as the renderer has it: a skin moves its
-// triangles, and a particle that keeps one follows it. The area of its
-// triangles added up is made on the GPU the first time a world reads it, and
-// again when the vertices of the scene are made again.
+// triangles, and a particle that keeps one follows it.
 
 RESOURCES :: erender.PROGRAM_RESOURCES
 RESOURCE_ROWS :: 1+RESOURCES
@@ -242,19 +240,19 @@ surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,pose:eren
     return {kind=.Surface,mesh=mesh,pose_slot=word,posed=word!=max(u32),triangles=count,transform=transform}
 }
 
-// The areas of the surfaces of a world, in a buffer of the renderer: each
-// surface a run of floats, added up by the GPU when it is new.
+// The surface sampling data of a world: static alias columns and posed area sums.
 Surfaces :: struct {
     entries:[dynamic]Surface_Entry,
-    capacity:u32,      // floats of the buffer
-    used:u32,          // floats the entries take
-    vertices:u64,      // erender.vertices_made when they were made: the vertices of the scene again, the areas again
+    capacity:u32,      // words of the buffer
+    used:u32,          // words the entries take
 }
 
 Surface_Entry :: struct {
     mesh:erender.Mesh_Handle,
     pose_slot:u32,
     first,count:u32,
+    alias:[]Surface_Alias,
+    revision:u64,
     built:bool,
     frame:u64,        // the last frame of the pool that read it
 }
@@ -262,43 +260,54 @@ Surface_Entry :: struct {
 SURFACES_MIN :: 1<<16
 
 surfaces_free :: proc(s:^Surfaces) {
+    for entry in s.entries {delete(entry.alias,s.entries.allocator)}
     delete(s.entries)
     s^={}
 }
 
 
-// Where the areas of a surface are, taking room for a new one. When the
-// buffer has no more room, the surfaces read in the last frames go first,
-// in a buffer large enough for them: all of them are made again.
 @(private)
-surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,pose_slot,count:u32,frame:u64) -> (first:u32,ok:bool) {
+surface_find :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,pose_slot,count:u32) -> ^Surface_Entry {
     for &entry in s.entries {
-        if entry.mesh==mesh && entry.pose_slot==pose_slot && entry.count==count {
-            entry.frame=frame
-            return entry.first,true
-        }
+        if entry.mesh==mesh && entry.pose_slot==pose_slot && entry.count==count {return &entry}
     }
-    if s.used+count>s.capacity {
-        // Those of the last frames stay, from the start of the buffer.
+    return nil
+}
+
+@(private)
+surface_words :: proc "contextless" (pose_slot,count:u32) -> u32 {
+    return count*2 if pose_slot==max(u32) else count
+}
+
+// Reserves a surface before packing any rows that name the layout.
+@(private)
+surface_place :: proc(s:^Surfaces,mesh:erender.Mesh_Handle,pose_slot,count:u32,frame:u64) {
+    // The shader addresses the world buffer in bytes with a u32.
+    MAX_WORDS :: 1<<29
+    if count==0 || count>MAX_WORDS/2 {return}
+    if entry:=surface_find(s,mesh,pose_slot,count);entry!=nil {entry.frame=frame;return}
+    words:=surface_words(pose_slot,count)
+    if s.used+words>s.capacity {
         kept:=0
         s.used=0
         for entry in s.entries {
-            if entry.frame+2<frame {continue}
-            s.entries[kept]={mesh=entry.mesh,pose_slot=entry.pose_slot,first=s.used,count=entry.count,frame=entry.frame}
-            s.used+=entry.count
+            if entry.frame+2<frame {delete(entry.alias,s.entries.allocator);continue}
+            s.entries[kept]=entry
+            if s.entries[kept].first!=s.used {
+                s.entries[kept].first,s.entries[kept].built=s.used,false
+            }
+            s.used+=surface_words(entry.pose_slot,entry.count)
             kept+=1
         }
         base.truncate(&s.entries,kept)
-        need:=s.used+count
+        need:=s.used+words
+        if need>MAX_WORDS {return}
         if need>s.capacity {
-            capacity:=u32(SURFACES_MIN)
-            for capacity<need+need/2 {capacity*=2}
+            capacity:=max(s.capacity,SURFACES_MIN)
+            for capacity<need {capacity*=2}
             s.capacity=capacity
         }
-        for &entry in s.entries {entry.built=false}
     }
-    if _,error:=append(&s.entries,Surface_Entry{mesh=mesh,pose_slot=pose_slot,first=s.used,count=count,frame=frame});error!=nil {return 0,false}
-    first=s.used
-    s.used+=count
-    return first,true
+    if _,error:=append(&s.entries,Surface_Entry{mesh=mesh,pose_slot=pose_slot,first=s.used,count=count,frame=frame});error!=nil {return}
+    s.used+=words
 }

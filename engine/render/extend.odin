@@ -217,6 +217,8 @@ pass_batch_target :: gpu.pass_batch_target
 pass_texture_copy :: gpu.pass_texture_copy
 pass_buffer_held :: gpu.pass_buffer_held
 pass_buffer_write :: gpu.pass_buffer_write
+pass_mesh_primitive_revision :: gpu.pass_mesh_primitive_revision
+pass_mesh_primitive_areas :: gpu.pass_mesh_primitive_areas
 pass_buffer_fill :: gpu.pass_buffer_fill
 pass_dispatch_indirect :: gpu.pass_dispatch_indirect
 pass_draw_indexed_indirect :: gpu.pass_draw_indexed_indirect

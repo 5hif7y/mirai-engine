@@ -57,6 +57,7 @@ Setup_Params :: struct {
     min_rate:f32 `mirai:"optional,min=0,label=The least share of its own speed a locomotion clip plays at to follow the body; omitted is the default of a .character"`,
     max_rate:f32 `mirai:"optional,min=0,label=The most share of its own speed a locomotion clip plays at, at least min_rate"`,
     trajectory_direction:f32 `mirai:"optional,min=0,label=Weight of where the body faces along its trajectory; 0 for a body that never turns, as one that walks sideways"`,
+    continuing_bias:f32 `mirai:"optional,min=0,label=Amount subtracted from the cost of the playing pose when comparing it with a new match"`,
     landing_marker:[64]u8 `mirai:"text,optional,label=The marker of first contact on the clips that land (a jump), played to reach it when the body lands; omitted is the default of a .character, empty plays no landing"`,
     landing_rates:[2]f32 `mirai:"optional,min=0,label=The least and most rate a clip plays at to reach its landing marker when the body lands; omitted is the default of a .character"`,
     spans:[anim.MATCH_SPANS]anim.Match_Span `mirai:"optional,label=Rules over the rows of the locomotion clips inside their spans of each name: Exclude (never searched, left at once), Block (never searched, played on into) or Keep (searched, and played through without a search leaving it)"`,
@@ -526,6 +527,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         info.keep_loop_phase,info.stationary_speed=true,SETUP_STATIONARY_SPEED
         info.min_rate,info.max_rate=rates[0],rates[1]
         if authoring_field_present(call,"trajectory_direction") {info.trajectory_direction=p.trajectory_direction}
+        info.continuing_bias=p.continuing_bias
         if authoring_field_present(call,"landing_marker") {info.landing_marker=p.landing_marker}
         if authoring_field_present(call,"landing_rates") {info.landing_rates=p.landing_rates}
         sources:=make([dynamic]anim.Match_Source,call.allocator)

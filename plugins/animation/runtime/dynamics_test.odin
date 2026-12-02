@@ -1,8 +1,11 @@
 package anim
 
+import "core:fmt"
 import "core:math/linalg"
+import "core:os"
 import "core:testing"
 import "core:slice"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:engine/volume"
 import lib "mirai:std/anim"
@@ -15,6 +18,92 @@ dynamics_test_config :: proc(name:string,roots:[]Bone_Ref) -> Bone_Dynamics {
     base.text_set(config.name[:],name)
     config.roots=roots
     return config
+}
+
+@(test)
+bone_dynamics_applies_the_cone_to_the_playing_rig :: proc(t:^testing.T) {
+    for limit,i in ([2]f32{0,.7071067811865476}) {
+        rig:=core.entity_make(1,1)
+        state:=rig_test_state(rig,2,1);defer playing_free(&state)
+        config:=dynamics_test_config("tail",{bone_ref("joint1")})
+        config.settings.root,config.settings.tip={},{}
+        config.settings.force={0,-1e6,0}
+        config.settings.cone_limit_cos=limit
+        modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
+        characters:Character_Assets;defer character_assets_free(&characters)
+        if !testing.expect(t,test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})!=nil) {return}
+        local:=playing_pose(&state,.Local)
+        for _ in 0..<2 {
+            copy(local,state.rest[:])
+            if !testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,
+                mm.TRANSFORM_IDENTITY,1.0/60)) {return}
+        }
+        swung:=mm.quat_rotate(local[1].rotation,{0,1,0})
+        testing.expect(t,abs(swung.y-(-1 if i==0 else limit))<1e-5)
+    }
+}
+
+@(test)
+character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    root,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
+    if !testing.expect(t,found) {return}
+    for path in ([2]string{"characters/mirai/mirai_matching.character",
+        "animation_gallery/rig_playground/playground_stretch.character"}) {
+        file:asset.Asset
+        if !testing.expect_value(t,asset.asset_load(&file,fmt.tprintf("%s/demo/assets/%s",root,path)),
+            asset.Error.None) {return}
+        defer asset.asset_close(&file)
+        set,read:=character_view(&file,&types)
+        testing.expect_value(t,read,asset.Error.None)
+        testing.expect_value(t,set.match.info.continuing_bias,f32(0))
+    }
+    Settings_Without_Cone :: struct {
+        root,tip:lib.Dynamics_Grade,
+        gravity,force:mm.Vec3,
+        world_damping_location,world_damping_rotation:f32,
+        teleport_distance,dummy_bone_length,max_step:f32,
+    }
+    Definition_Without_Cone :: struct {
+        name:[64]u8 `mirai:"text"`,
+        settings:Settings_Without_Cone,
+        weight:f32,
+        enabled:bool,
+    }
+    Row_Without_Cone :: struct {definition:Definition_Without_Cone,roots,tips,excluded:u8}
+    config:=dynamics_test_config("tail",{bone_ref("joint1")})
+    config.settings.cone_limit_cos=.70710677
+    set:=character_set_make({})
+    set.match.info.continuing_bias=.25
+    set.pose.dynamics={config}
+    doc:asset.Document;defer asset.document_destroy(&doc)
+    if !testing.expect_value(t,character_document(&doc,&types,{1,2},set),asset.Error.None) {return}
+    testing.expect_value(t,doc.kind_version,u16(14))
+    for with_cone in ([2]bool{true,false}) {
+        if !with_cone {
+            table,has_table:=asset.document_table(&doc,"bone_dynamics")
+            if !testing.expect(t,has_table) {return}
+            asset.document_table_remove(&doc,table)
+            s:=config.settings
+            old:=[1]Row_Without_Cone{{definition={name=config.name,weight=config.weight,enabled=true,
+                settings={s.root,s.tip,s.gravity,s.force,s.world_damping_location,s.world_damping_rotation,
+                    s.teleport_distance,s.dummy_bone_length,s.max_step}},roots=1}}
+            _,error:=asset.document_put(&doc,&types,"bone_dynamics",old[:])
+            if !testing.expect_value(t,error,asset.Error.None) {return}
+        }
+        bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
+        if !testing.expect_value(t,error,asset.Error.None) {return}
+        file:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&file,bytes),asset.Error.None) {return}
+        defer asset.asset_close(&file)
+        view,read:=character_view(&file,&types)
+        if !testing.expect_value(t,read,asset.Error.None) ||
+            !testing.expect_value(t,len(view.pose.dynamics),1) {return}
+        settings:=config.settings
+        if !with_cone {settings.cone_limit_cos=0}
+        testing.expect_value(t,view.pose.dynamics[0].settings,settings)
+        testing.expect_value(t,view.match.info.continuing_bias,set.match.info.continuing_bias)
+    }
 }
 
 @(test)

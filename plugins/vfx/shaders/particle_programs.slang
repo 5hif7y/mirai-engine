@@ -61,18 +61,36 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     return s;
 }
 
-// A point of a surface chosen by area: the triangle whose running area
-// passes a random share of the whole, and a point of it chosen evenly.
+// High half of the product, without requiring GPU 64-bit integers.
+uint particle_surface_mul_high(uint a, uint b) {
+    uint al = a & 0xffffu, ah = a >> 16u;
+    uint bl = b & 0xffffu, bh = b >> 16u;
+    uint middle = ah * bl + ((al * bl) >> 16u);
+    return ah * bh + (middle >> 16u) + (((middle & 0xffffu) + al * bh) >> 16u);
+}
+
+// Choose a triangle by area and a point uniformly within it.
 Mirai_Vfx_Surface particle_surface_sample(Particle_Resource r, inout uint seed, float dt) {
     if (r.kind != PARTICLE_RESOURCE_SURFACE || r.count == 0u) return (Mirai_Vfx_Surface)0;
-    float wanted = random01(seed) * particle_surface_area(r.first + r.count - 1u);
-    uint low = 0u, high = r.count - 1u;
-    while (low < high) {
-        uint middle = (low + high) / 2u;
-        if (particle_surface_area(r.first + middle) <= wanted) low = middle + 1u; else high = middle;
+    uint triangle = 0u;
+    if (r.pose_slot == INVALID) {
+        seed = hash_u32(seed);
+        uint column = particle_surface_mul_high(seed, r.count);
+        uint2 entry = particle_world_bytes.Load2((r.first + 2u * column) * 4u);
+        seed = hash_u32(seed);
+        triangle = seed < entry.x ? column : entry.y;
+    } else {
+        float total = particle_surface_area(r.first + r.count - 1u);
+        if (!(total > 0.0)) return (Mirai_Vfx_Surface)0;
+        float wanted = min(random01(seed) * total, asfloat(asuint(total) - 1u));
+        uint high = r.count - 1u;
+        while (triangle < high) {
+            uint middle = (triangle + high) / 2u;
+            if (particle_surface_area(r.first + middle) <= wanted) triangle = middle + 1u; else high = middle;
+        }
     }
     float along = sqrt(random01(seed)), across = random01(seed);
-    return particle_surface_at(r, low, float2(along * (1.0 - across), along * across), dt);
+    return particle_surface_at(r, triangle, float2(along * (1.0 - across), along * across), dt);
 }
 
 Mirai_Vfx_Surface mirai_vfx_surface_sample(Mirai_Vfx_Context ctx, uint resource, inout uint seed) {

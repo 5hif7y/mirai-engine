@@ -195,8 +195,7 @@ struct Particle_Event {
 // What the frame gives the emitters besides their rows: the grids of the world, their
 // resources and stages, then the births of channels.
 [[vk::binding(SLOT_PASS4, 0)]] ByteAddressBuffer particle_frame : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
-// The world buffer: for each surface of the world, the area of its triangles added up in
-// their order, as floats; then the grids (vfx.Gpu_Grid says where).
+// The world buffer: fields, static alias columns, posed area sums, grids and bones.
 #ifdef PARTICLES_WRITABLE
 [[vk::binding(SLOT_PASS6, 0)]] RWByteAddressBuffer particle_world_bytes : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 #else
@@ -207,7 +206,7 @@ float particle_surface_area(uint at) { return asfloat(particle_world_bytes.Load(
 struct Particle_Resource {
     uint kind;
     uint mesh;            // a surface: the mesh of the scene it is; bones: bytes to the first in particle_frame
-    uint first;           // a surface: the area of its first triangle in particle_surfaces; a channel: bytes to its first birth
+    uint first;           // a surface: word of its first entry; a channel: bytes to its first birth
     uint count;           // a surface: its triangles by primitive (geometry.slang), CLUSTER_TRIANGLES a cluster of level 0, of no area past those of the cluster; a channel: its births; bones: how many
     float4 world[3];      // where it is this frame
     float4 previous[3];   // and the frame before

@@ -117,8 +117,8 @@ stages_step :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Para
     params.stage,params.iteration=0,0
 }
 
-// The world buffer of the frame: the areas of the surfaces it does not have
-// yet, the grids zeroed when they were made again, and the cells that came
+// The world buffer of the frame: surface sampling data, grids zeroed when
+// they were made again, and the cells that came
 // into the regions that moved since the frame the GPU went over last.
 // False when the device does not take it.
 @(private)
@@ -139,12 +139,23 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     }
     Surface_Params :: struct {mesh,first,count,pose_slot:u32}
     for &entry in s.entries {
-        if entry.built {continue}
-        surface:=Surface_Params{u32(entry.mesh),entry.first+size_of(Gpu_Fields)/4,entry.count,entry.pose_slot}
+        if entry.frame!=sync.pool.frame {continue}
+        first:=entry.first+size_of(Gpu_Fields)/4
+        if entry.pose_slot==max(u32) {
+            revision:=erender.pass_mesh_primitive_revision(pass,entry.mesh)
+            if revision==0 {return false}
+            if entry.revision!=revision && !surface_alias_refresh(s,&entry,pass,revision) {return false}
+            if !entry.built {
+                if !erender.pass_buffer_write(pass,world,u64(first)*4,raw_data(entry.alias),
+                    len(entry.alias)*size_of(Surface_Alias)) {return false}
+                entry.built=true
+            }
+            continue
+        }
+        surface:=Surface_Params{u32(entry.mesh),first,entry.count,entry.pose_slot}
         erender.pass_pipeline(pass,sync.pipelines.surface)
-        erender.pass_params(pass,&surface,size_of(surface))
+        if !erender.pass_params(pass,&surface,size_of(surface)) {return false}
         erender.pass_dispatch(pass,1)
-        entry.built=true
     }
     if len(sync.bone_sources)>0 && sync.pipelines.bones!=0 {
         clear(&sync.bone_jobs)
@@ -199,7 +210,7 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     return true
 }
 
-// The world buffer: fields, the areas of the surfaces, the grids, and unpacked bones.
+// The world buffer: fields, surface sampling data, grids and unpacked bones.
 @(private)
 world_buffer :: proc "contextless" (sync:^Particle_Sync) -> erender.Buffer_Desc {
     bones:=u64(sync.bones_capacity)*size_of(Gpu_Bone)

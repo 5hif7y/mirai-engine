@@ -56,6 +56,8 @@ other way to name it.
   A sphere or capsule keeps a tip outside, a plane keeps it on the positive side of local +Y, and
   an inside sphere holds it inside. Capsules extend in both directions along local +Y. Tip
   projection preserves the animated bone length and reports any remaining penetration in meters.
+  `cone_limit_cos` bounds the swing about each bone's animated direction. Use the cosine of the
+  maximum angle, with zero or a value at or below -1 leaving the swing unrestricted.
   Version 13 upgrades a version 12 path into a root and explicit tip and copies its force and
   grade. Its spheres were placed in the world, where no bone carries them: they go, and the
   upgrade says of which file ([upgrades](../../mirai-assets/references/formats.md#upgrades)).

@@ -35,6 +35,7 @@ Mesh_Ray_Record :: struct {
 }
 
 Mesh_Record :: struct {
+	primitive_revision:              u64,
 	vertex_word, vertex_span:        u32, // its block of the vertex pool
 	index_word, index_span:          u32, // and of the index pool
 	cluster_word, cluster_count:     u32,
@@ -763,6 +764,8 @@ mesh_store :: proc(r: ^Renderer, record: Mesh_Record, vertex_start, index_start:
 mesh_place :: proc(r: ^Renderer, record: Mesh_Record) -> Mesh_Handle {
 	s := &r.scene
 	record := record
+	s.primitive_revision += 1
+	record.primitive_revision = s.primitive_revision
 	record.first_instance = -1
 	// No instance shows it yet: those that come mark the light around them.
 	s.geometry_dirty = true

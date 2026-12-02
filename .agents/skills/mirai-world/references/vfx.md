@@ -154,8 +154,10 @@ Resource rows per emitter list the shape surface first, then `//! resource name
 surface|channel|grid|bones|transform` in declaration order.
 
 - **Surface**: rendered mesh (`Render_Sync`; skinned meshes move triangles with barycentrics).
-  Triangle area CDF is built on GPU (`particle_surface.comp`, level-0 clusters via `geometry.slang`)
-  once and rebuilt on `erender.vertices_made`.
+  Static surfaces sample level-0 triangle areas in constant time from a CPU-built Walker alias
+  table shared by emitters that bind the same mesh. Each column stores a 32-bit threshold and
+  alias. The cache refreshes when a mesh is replaced or its resident pages change. Posed surfaces
+  compute cumulative areas on the GPU each frame they simulate (`particle_surface.comp`).
 - **Bones**: the world pose of the skeleton the bound entity shows (`mirai_vfx_bone`, `_count`,
   `_sample`: position, turn, signed scale, velocity, angular velocity, parent; `valid` false past
   the bones or unbound). Consumed directly from the renderer's persistent GPU bone pool via

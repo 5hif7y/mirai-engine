@@ -691,6 +691,12 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
     // The rows are relative to the origin of the renderer: where it moved, all of them are built again.
     if reset || pass.origin!=pool.rows_origin {pool_dirty_all(pool)}
     pool.rows_origin=pass.origin
+    for &resource in sync.resources {
+        if resource.kind==.Surface {
+            pose_slot:=resource.pose_slot if resource.posed else max(u32)
+            surface_place(&sync.surfaces,resource.mesh,pose_slot,resource.triangles,pool.frame)
+        }
+    }
     header:Gpu_Frame
     bytes:=size_of(Gpu_Frame)
     bytes+=len(sync.grids.entries)*(size_of(Gpu_Grid)+size_of(Gpu_Volume))
@@ -810,8 +816,8 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
                 case .None:
                 case .Surface:
                     pose_slot:=resource.pose_slot if resource.posed else max(u32)
-                    if first,placed:=surface_place(&sync.surfaces,resource.mesh,pose_slot,resource.triangles,pool.frame);placed {
-                        row.head={u32(Resource_Kind.Surface),u32(resource.mesh),first+size_of(Gpu_Fields)/4,resource.triangles}
+                    if entry:=surface_find(&sync.surfaces,resource.mesh,pose_slot,resource.triangles);entry!=nil {
+                        row.head={u32(Resource_Kind.Surface),u32(resource.mesh),entry.first+size_of(Gpu_Fields)/4,resource.triangles}
                         row.extra[0]=pose_slot
                     }
                 case .Channel: row.head={u32(Resource_Kind.Channel),0,resource.first,resource.count}
@@ -1126,11 +1132,6 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     if pool.regroup {
         if !programs_find(sync,app.renderer,app.assets) {return false}
         pool.regroup=false
-    }
-    // The vertices of the scene made again: so are the areas of its surfaces.
-    if made:=erender.vertices_made(app.renderer);made!=sync.surfaces.vertices {
-        sync.surfaces.vertices=made
-        for &entry in sync.surfaces.entries {entry.built=false}
     }
     world_textures_make(sync,app.renderer)
     if pool.made {erender.frame_pass(app.renderer,.Geometry,particles_shift,sync)}

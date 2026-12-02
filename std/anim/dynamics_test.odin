@@ -5,6 +5,30 @@ import "core:testing"
 import math "mirai:std/math"
 
 @(test)
+dynamics_cone_limits_extreme_swings_and_zero_keeps_the_original_swing :: proc(t:^testing.T) {
+    animated:=math.Vec3{0,1,0}
+    limit:=f32(.7071067811865476)
+    for impulse in ([2]math.Vec3{{0,-1e6,0},{1e4,-1e6,0}}) {
+        start:=Dynamics_Point{position=animated,velocity=impulse}
+        unrestricted,zero,limited:=start,start,start
+        swing,gap,ok:=dynamics_point_step(&unrestricted,{},animated,{},{},{},{},nil,.01,false,-1)
+        zero_swing,zero_gap,zero_ok:=dynamics_point_step(&zero,{},animated,{},{},{},{},nil,.01,false,0)
+        testing.expect(t,ok && zero_ok && zero==unrestricted && zero_swing==swing && zero_gap==gap)
+        testing.expect(t,unrestricted.position.y< -.99)
+        swing,gap,ok=dynamics_point_step(&limited,{},animated,{},{},{},{},nil,.01,false,limit)
+        testing.expect(t,ok && gap==0)
+        testing.expect(t,abs(limited.position.y-limit)<1e-6)
+        testing.expect(t,abs(linalg.length(limited.position)-1)<1e-6)
+        testing.expect(t,linalg.length(math.quat_rotate(swing,animated)-limited.position)<1e-5)
+    }
+    // A contact that would force the bone outside the cone leaves a residual.
+    point:=Dynamics_Point{position=animated}
+    plane:=[1]Dynamics_Collider{{kind=.Plane,axis={0,-1,0},position={0,-.5,0}}}
+    _,gap,ok:=dynamics_point_step(&point,{},animated,{},{},{},{},plane[:],.01,false,limit)
+    testing.expect(t,ok && abs(point.position.y-limit)<1e-6 && abs(gap-(limit+.5))<1e-6)
+}
+
+@(test)
 dynamics_projects_all_collider_shapes_without_changing_bone_length :: proc(t:^testing.T) {
     Test :: struct {collider:Dynamics_Collider,animated:math.Vec3}
     cases:=[4]Test{

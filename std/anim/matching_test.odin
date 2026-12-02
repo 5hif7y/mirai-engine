@@ -38,6 +38,35 @@ match_test_rig :: proc(library:^Library) -> (rig:Match_Rig,clips:[3]Match_Clip,o
 }
 
 @(test)
+matching_continuing_bias_favors_a_close_row_and_yields_to_a_better_pose :: proc(t:^testing.T) {
+    library:Library;defer library_destroy(&library)
+    rig,clips,ok:=match_test_rig(&library)
+    if !testing.expect(t,ok) {return}
+    db:Match_Database;defer match_database_free(&db)
+    if !testing.expect_value(t,match_database_build(&db,&library,rig,clips[:],30,
+        MATCH_WEIGHTS_DEFAULT),Match_Build_Error.None) {return}
+    playing:=int(db.ranges[1].first)+4
+    close:=playing+1
+    request:=Match_Request{query=match_features(&db,close),
+        trajectory=match_row_trajectory(&db,close),modes=1<<1}
+    best,cost,_:=match_search(&db,request,playing)
+    testing.expect(t,best!=playing && cost<1e-5)
+    query,weights,_:=match_query(&db,request,1)
+    playing_cost:=match_cost(&db,playing,query,weights)
+    request.continuing_bias=playing_cost+.01
+    for explain in ([2]bool{false,true}) {
+        notes:Match_Candidates
+        best,cost,_=match_search(&db,request,playing,candidates=&notes if explain else nil)
+        testing.expect_value(t,best,playing)
+        testing.expect(t,abs(cost+.01)<1e-5)
+    }
+    idle:=int(db.ranges[0].first)
+    request.query,request.trajectory=match_features(&db,idle),match_row_trajectory(&db,idle)
+    best,_,_=match_search(&db,request,playing,span=.1)
+    testing.expect_value(t,match_range_of(&db,best),0)
+}
+
+@(test)
 match_database_finds_each_frame_by_its_features_and_the_clip_a_trajectory_asks_for :: proc(t:^testing.T) {
     library:Library;defer library_destroy(&library)
     rig,clips,ok:=match_test_rig(&library)

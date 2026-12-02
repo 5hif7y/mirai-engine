@@ -472,11 +472,12 @@ match_query_pose :: proc "contextless" (db:^Match_Database,parents:[]i32,left_fo
 }
 // The cost of a row against a query, each feature by its weight (match_query gives them), with the
 // bias of its range: what a search weighs it at.
-match_cost :: proc "contextless" (db:^Match_Database,row:int,query,weights:Match_Query) -> f32 {
+match_cost :: proc "contextless" (db:^Match_Database,row:int,query,weights:Match_Query,continuing_bias:f32=0) -> f32 {
     bias:f32
     if range:=match_range_of(db,row);range>=0 {bias=db.ranges[range].bias}
-    if db.lanes==MATCH_LANES_EXTRA {return match_cost_lanes(db,row,query,weights,MATCH_LANES_EXTRA)+bias}
-    return match_cost_lanes(db,row,query,weights,MATCH_LANES_BASE)+bias
+    bonus:=max(continuing_bias,0) if anim_finite(continuing_bias) else 0
+    if db.lanes==MATCH_LANES_EXTRA {return match_cost_lanes(db,row,query,weights,MATCH_LANES_EXTRA)+bias-bonus}
+    return match_cost_lanes(db,row,query,weights,MATCH_LANES_BASE)+bias-bonus
 }
 // The cost of the features of a row of a database of LANES lanes.
 @(private)
@@ -555,7 +556,19 @@ match_query_trajectory :: proc "contextless" (db:^Match_Database,query:^Match_Qu
 // plays: rows further from theirs are out of the window, as an arc in the air only goes on.
 // skip_extras weighs none of the extra points: the pose of query is of another set (a library
 // swapped for that of another weapon), whose points mean nothing to these clips.
-Match_Request :: struct {query:Match_Query,trajectory:Match_Trajectory,modes:u32,min_rate,max_rate,rate:f32,entry:bool,filter_stationary,moving:bool,event:f32,event_rates:[2]f32,event_from:f32,skip_extras:bool}
+Match_Request :: struct {
+    query:Match_Query,
+    trajectory:Match_Trajectory,
+    modes:u32,
+    min_rate,max_rate,rate:f32,
+    entry:bool,
+    filter_stationary,moving:bool,
+    event:f32,
+    event_rates:[2]f32,
+    event_from:f32,
+    skip_extras:bool,
+    continuing_bias:f32, // positive cost bonus for keeping the current row
+}
 
 // Whether rates are none (zero) or a least and a most rate a clip may play at.
 match_rates_valid :: proc "contextless" (rates:[2]f32) -> bool {
@@ -708,6 +721,7 @@ match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Reque
     rows_in :: proc "contextless" (db:^Match_Database,seconds:f32) -> int {return int(min(cmath.ceil(seconds*db.rate),f32(db.rows)))}
     near:=current if current>=0 && current<db.rows else -1
     near_range:=match_range_of(db,near) if near>=0 else -1
+    prefer_current:=request.continuing_bias>0 && anim_finite(request.continuing_bias)
     reach:=rows_in(db,seconds)
     Left :: struct {range,row,reach:int}
     left:[MATCH_RECENT]Left;left_count:=0
@@ -744,6 +758,15 @@ match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Reque
         found,least,found_rate:=-1,max(f32),scaled
         skipped,skipped_cost:=-1,max(f32)
         row,end:=int(r.first),int(r.first)+last
+        // Continuation is evaluated before pruning. The reselect rules apply to jumps.
+        if playing && prefer_current && near<end && .Exclude not_in match_row_flags(db,near) {
+            at_rate,inside:=scaled,true
+            if event {at_rate,inside=match_event_window(db,near,request)}
+            if inside {
+                found,least,found_rate=near,match_cost(db,near,query^,weights^,request.continuing_bias),at_rate
+                if least<=cost {best,cost,rate=found,least,found_rate}
+            }
+        }
         for row<end {
             large_end:=min((row/MATCH_BOUND_LARGE+1)*MATCH_BOUND_LARGE,end)
             if bounded && match_bound(db.large,row/MATCH_BOUND_LARGE,query^,weights^,LANES)+r.bias>=(least if candidates!=nil else cost) {row=large_end;continue}
@@ -773,7 +796,8 @@ match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Reque
         if candidates==nil {continue}
         if found>=0 {
             costs,extra:=match_cost_split(db,found,query^,weights^)
-            match_candidates_add(candidates,{row=i32(found),cost=least,rate=found_rate,costs=costs,extra=extra,bias=r.bias,reason=.Cost})
+            bias:=r.bias-request.continuing_bias if playing && prefer_current && found==near else r.bias
+            match_candidates_add(candidates,{row=i32(found),cost=least,rate=found_rate,costs=costs,extra=extra,bias=bias,reason=.Cost})
         } else if skipped>=0 {
             costs,extra:=match_cost_split(db,skipped,query^,weights^)
             match_candidates_add(candidates,{row=i32(skipped),cost=skipped_cost,rate=found_rate,costs=costs,extra=extra,bias=r.bias,reason=.Reselect})

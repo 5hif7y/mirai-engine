@@ -470,6 +470,8 @@ page_release :: proc(r: ^Renderer, slot: u32) {
 	m := s.meshes[held.mesh]
 	stream := m.stream
 	stream.slots[held.page] = PAGE_SLOT_NONE
+	s.primitive_revision += 1
+	s.meshes[held.mesh].primitive_revision = s.primitive_revision
 	page_entry_write(r, m, held.page, GPU_NONE)
 	for parent in page_parents(stream, held.page) {stream.children[parent] -= 1}
 	for k in 0 ..< asset.MESH_RAY_LEVELS {
@@ -522,6 +524,8 @@ page_slot_take :: proc(r: ^Renderer, stream: ^Mesh_Stream, page: u32) -> (u32, b
 page_assign :: proc(r: ^Renderer, stream: ^Mesh_Stream, page, slot: u32) {
 	s := &r.scene
 	stream.slots[page] = slot
+	s.primitive_revision += 1
+	s.meshes[stream.mesh].primitive_revision = s.primitive_revision
 	s.pages.slots[slot] = {stream.mesh, page, r.frame + 1}
 	for parent in page_parents(stream, page) {stream.children[parent] += 1}
 	for k in 0 ..< asset.MESH_RAY_LEVELS {

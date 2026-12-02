@@ -1,6 +1,8 @@
 package mirai_render
 
 import "core:mem"
+import "core:math/linalg"
+import "mirai:asset"
 import "mirai:rhi"
 import "mirai:std/base"
 
@@ -220,6 +222,39 @@ mesh_primitive_count :: proc(r: ^Renderer, mesh: Mesh_Handle) -> (count: u32, ok
 	if int(mesh) >= len(r.scene.meshes) || r.scene.meshes[mesh].vertex_count == 0 || mesh_pending(&r.scene, u32(mesh)) {return}
 	_, clusters := record_level(&r.scene, r.scene.meshes[mesh], 0)
 	return clusters * CLUSTER_TRIANGLES, true
+}
+
+// A stamp that changes when a handle is reused or its resident pages change.
+pass_mesh_primitive_revision :: proc(pass: ^Stage_Pass, mesh: Mesh_Handle) -> u64 {
+	r := pass.pass.r
+	if int(mesh) >= len(r.scene.meshes) || r.scene.meshes[mesh].vertex_count == 0 ||
+		mesh_pending(&r.scene, u32(mesh)) {return 0}
+	return r.scene.meshes[mesh].primitive_revision
+}
+
+// Level-0 areas indexed by primitive, with zero for padding and nonresident pages.
+pass_mesh_primitive_areas :: proc(pass: ^Stage_Pass, mesh: Mesh_Handle, areas: []f64) -> bool {
+	r := pass.pass.r
+	count, ok := mesh_primitive_count(r, mesh)
+	if !ok || len(areas) != int(count) {return false}
+	scene := &r.scene
+	record := scene.meshes[mesh]
+	pooled := record_pooled(scene, record)
+	first, clusters := record_level(scene, record, 0)
+	mem.zero_slice(areas)
+	for ordinal in first ..< first + clusters {
+		if pooled.pages[pooled.clusters[ordinal].page].base == GPU_NONE {continue}
+		geometry, cluster, available := pooled_cluster(pooled, ordinal)
+		if !available {return false}
+		for triangle in 0 ..< asset.cluster_triangle_count(cluster) {
+			a, b, c := cluster_triangle_positions(geometry, cluster, triangle)
+			ab := [3]f64{f64(b.x) - f64(a.x), f64(b.y) - f64(a.y), f64(b.z) - f64(a.z)}
+			ac := [3]f64{f64(c.x) - f64(a.x), f64(c.y) - f64(a.y), f64(c.z) - f64(a.z)}
+			areas[(ordinal - first) * CLUSTER_TRIANGLES + triangle] =
+				0.5 * linalg.length(linalg.cross(ab, ac))
+		}
+	}
+	return true
 }
 
 // Counters the passes of an extension add to on the GPU, by name: four u32

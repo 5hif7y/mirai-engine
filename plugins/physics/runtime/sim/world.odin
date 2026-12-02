@@ -3,6 +3,7 @@ package mirai_physics
 import "core:mem"
 import "core:time"
 import "mirai:std/base"
+import math "mirai:std/math"
 import "mirai:std/spatial"
 
 // Counters and list heads of the pools. Copied by snapshots with the arrays they describe.
@@ -64,6 +65,11 @@ World :: struct {
     characters:[]Character,
     fluids:[]Fluid,
     fluid_paths:[][FLUID_PATH_POINTS]Path_Point, // the points of the fluid of each slot that is a path
+    spectra:[]Spectrum_Grid, // derived from the fluids of the model Fourier and the time, outside snapshots; nil until one is made
+    fluid_ripples:[]Ripple_Grid, // of each fluid slot, the grid of the waves its bodies make (fluid_ripples.odin)
+    ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
+    ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with ripple_work the first time it is needed
+    ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact)
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -171,6 +177,8 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.characters=alloc(Character,d.character_capacity,a,&ok)
     w.fluids=alloc(Fluid,d.fluid_capacity,a,&ok)
     w.fluid_paths=alloc([FLUID_PATH_POINTS]Path_Point,d.fluid_capacity,a,&ok)
+    w.fluid_ripples=alloc(Ripple_Grid,d.fluid_capacity,a,&ok)
+    w.ripple_kernels=alloc(Ripple_Kernel,d.fluid_capacity,a,&ok)
     w.events.hit=alloc(Contact_Hit_Event,d.event_capacity,a,&ok)
     w.hulls=alloc(Hull_Slot,d.hull_capacity,a,&ok)
     w.meshes=alloc(Mesh_Slot,d.mesh_capacity,a,&ok)
@@ -215,7 +223,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)
@@ -381,11 +389,12 @@ joint_valid :: proc(w:^World,h:Joint_Handle) -> bool {
     return joint!=nil
 }
 
-// Runs a stage over [0,count) through the job interface of the world, or inline when it is small.
+// Runs a stage over [0,count) through the job interface of the world, or inline when it is small or when no job
+// system is linked (parallel_user is set only while a step runs: a fluid made or a world restored between steps).
 @(private)
 world_parallel :: proc(w:^World,count,grain:int,data:rawptr,body:proc(data:rawptr,first,last,worker:int)) {
     if count<=0 {return}
-    if w.desc.parallel_for==nil || w.desc.worker_count<=1 || count<=grain {
+    if w.desc.parallel_for==nil || w.desc.parallel_user==nil || w.desc.worker_count<=1 || count<=grain {
         body(data,0,count,0)
         return
     }

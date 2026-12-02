@@ -48,7 +48,7 @@ UI_Input :: enum u8 {
 // game writes one of a component. A
 // screen whose entity is Hidden, or under one, plays what its nodes play as
 // they hide and then goes.
-@(component)
+@(component,shared)
 UI_Screen :: struct {
     asset:base.Asset_Id `mirai:"kind=.ui"`, // the interface it shows
     order:i32,           // screens of a higher order cover the lower ones

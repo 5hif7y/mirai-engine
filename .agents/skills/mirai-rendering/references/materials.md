@@ -456,9 +456,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   that way, so a drop-off's edge moves alike on both sides, by its own depth.
 - **From inside (`glass_inside.comp`):** Selects smallest `material_solid` box containing or
   within `GLASS_MEDIUM_NEAR` of the camera; back faces mark `GBUFFER_GLASS_EXIT` (Snell window +
-  internal reflection). A pixel is immersed while the camera is under the top of the box and
+  internal reflection). A pixel is immersed while the camera is under the top of the solid and
   its nearest layer is not a front face of the solid; the medium absorbs/scatters from eye to
-  first layer or opaque depth.
+  first layer or opaque depth. The top is that of the box, or the surface over the eye an
+  extension gives each frame with `frame_solid_top` (object and owner of the instance): a sheet on
+  waves, whose box reaches over its crests ([water](../../mirai-world/references/water.md)).
 - **Layers & culling:** Closest layers read a scene copy (rough glass blurs over a disc); deeper
   surfaces filter forward. Blend-only instances sit in `RAY_GLASS`. All glass passes skip when
   no transmissive instance is in frustum, and their full-screen dispatches when none passes the

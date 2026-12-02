@@ -2,10 +2,7 @@ package share
 
 import "base:runtime"
 import "core:fmt"
-import "core:strings"
 import "core:sync"
-import "mirai:asset"
-import "mirai:cook/cache"
 import "mirai:exchange"
 import vcs "mirai:kai"
 import "mirai:std/jobs"
@@ -185,17 +182,10 @@ node_host :: proc(n:^Node,h:^wire.Host) -> bool {
     return true
 }
 
-// What peers may read: the snapshots offered, the manifests of packages, their
-// builds, Final and Fast each under its own namespace, the build this machine
-// chose for each manifest (for a peer without the importer that finds it by
-// key), and the results of cook/cache. Never the origins or the sources of
-// this machine.
+// What peers may read by name: the snapshots offered, nothing else.
 @(private)
 node_expose :: proc(user:rawptr,peer:exchange.Peer_Id,namespace:string) -> bool {
-    switch namespace {
-    case NAMESPACE,asset.REF_PACKAGES,asset.REF_MANIFESTS,asset.REF_IMPORTS,asset.REF_IMPORTS_FAST,asset.REF_BUILDS: return true
-    }
-    return strings.has_prefix(namespace,asset.REF_CACHE_PREFIX)
+    return namespace==NAMESPACE
 }
 
 // One step: every host polled, the exchange updated at now (seconds, never
@@ -393,81 +383,6 @@ node_lease :: proc(n:^Node,now:f64) {
         n.lease=lease
         n.leased=true
     }
-}
-
-// The source a refresh of the library asks: refs of the peers with their
-// objects, and for a build every object it lists, made complete in the store
-// before the ref is set there. The names of one call are asked together, and
-// the objects of their builds fetched together. For a thread other than the pump's.
-node_source :: proc(n:^Node) -> cache.Source {
-    return {fetch=proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
-        node_fetch((^Node)(user),nil,into,namespace,names,status)
-    },user=n}
-}
-
-// node_source whose fetches give nothing once the flag cancel is set
-// (exchange.fetch_cancel), the waits for the peers ending at once. Lives
-// while it is asked.
-Node_Fetching :: struct {node:^Node,cancel:^bool}
-
-node_source_cancellable :: proc(f:^Node_Fetching) -> cache.Source {
-    return {fetch=proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
-        f:=(^Node_Fetching)(user)
-        node_fetch(f.node,f.cancel,into,namespace,names,status)
-    },user=f}
-}
-
-@(private)
-node_fetch :: proc(n:^Node,cancel:^bool,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
-    if into!=n.s || len(names)==0 {return}
-    addresses:=make([]store.Hash,len(names),context.temp_allocator)
-    refs_fetch(&n.x,namespace,names,addresses,cancel)
-    if namespace==asset.REF_IMPORTS || namespace==asset.REF_IMPORTS_FAST || namespace==asset.REF_BUILDS {
-        objects:=make([dynamic]store.Hash,context.temp_allocator)
-        for &address in addresses {
-            if address=={} || !asset.object_whole(into,address) {continue}
-            b,build_error:=asset.build_get(into,address,context.temp_allocator)
-            if build_error!=.None {
-                address={}
-                continue
-            }
-            roots:=asset.Build_Objects{build=&b,with_thumbnails=true}
-            for root in asset.build_object_next(&roots) {append(&objects,root)}
-        }
-        objects_fetch(&n.x,objects[:],cancel)
-        for &address in addresses {
-            if address=={} {continue}
-            b,build_error:=asset.build_get(into,address,context.temp_allocator)
-            if build_error!=.None || !asset.build_whole(into,&b,true) {address={}}
-        }
-    }
-    for address,k in addresses {
-        if address!={} && asset.object_whole(into,address) && store.ref_set(into,namespace,names[k],address)==.None {status[k]=.Taken}
-    }
-}
-
-// The addresses peers name with namespace and names, each with its object
-// complete, or {} for a name none names. A name or an object that none has makes
-// the batch Missing, which says nothing of the others: the batch is asked
-// again by halves, so m missing of n cost about m log n round trips, not n.
-@(private)
-refs_fetch :: proc(x:^exchange.Exchange,namespace:string,names:[]string,addresses:[]store.Hash,cancel:^bool=nil) {
-    error:=exchange.fetch_refs(x,namespace,names,addresses,cancel=cancel)
-    if error!=.Missing || len(names)==1 {return}
-    half:=len(names)/2
-    refs_fetch(x,namespace,names[:half],addresses[:half],cancel)
-    refs_fetch(x,namespace,names[half:],addresses[half:],cancel)
-}
-
-// The objects of addresses fetched together, by halves when some peer lacks one.
-@(private)
-objects_fetch :: proc(x:^exchange.Exchange,addresses:[]store.Hash,cancel:^bool=nil) {
-    if len(addresses)==0 {return}
-    error:=exchange.fetch_all(x,addresses,cancel=cancel)
-    if error!=.Missing || len(addresses)==1 {return}
-    half:=len(addresses)/2
-    objects_fetch(x,addresses[:half],cancel)
-    objects_fetch(x,addresses[half:],cancel)
 }
 
 // The name of the snapshot a share offers under the secret of its invitation:

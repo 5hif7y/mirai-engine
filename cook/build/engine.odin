@@ -492,7 +492,7 @@ import "mirai:editor"
 
 main :: proc() {
     args:=os.args[1:]
-    if len(args)>0 && (args[0]=="share" || args[0]=="join") {os.exit(share.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr),editor.import_library_built))}
+    if len(args)>0 && (args[0]=="share" || args[0]=="join") {os.exit(share.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr)))}
     if len(args)>0 && args[0]=="describe" {os.exit(editor.describe_command(args[1:],os.to_writer(os.stdout),os.to_writer(os.stderr)))}
     os.exit(sources.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr),editor.import_library,ka.peers_open))
 }

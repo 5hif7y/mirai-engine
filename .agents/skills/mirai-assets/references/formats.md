@@ -119,8 +119,8 @@ reads header + `IMPT` before bulk chunks.
   `Version` mismatch). Plugin kinds get `<STEM>_VERSION` from manifest `asset_kinds`
   ([manifests](../../mirai-projects/references/projects.md#manifests)).
 - **Bump = upgrade or rebuild**: a format/meaning change bumps the version and ships its
-  [upgrade step](#upgrades); what packages list is derived, and the next build refreshes those
-  imports ([library](../../mirai-imports/references/imports.md#library)). `version_message`
+  [upgrade step](#upgrades), or the imported asset is imported again
+  ([reimport](../../mirai-imports/references/imports.md#identity-and-reimport)). `version_message`
   reports a file no step reaches, with its reimport command (`mirai asset verify`,
   `asset_errors`).
 - **Schema migration**: game types migrate by field name (`serial.Migration`, missing fields get
@@ -149,11 +149,8 @@ opens. `cook/upgrade` holds it all.
   an asset. It says what it upgraded by kind on stderr and each file it could not as an error
   with its path, which stays as it was and fails where it is read: older than the first step of
   its kind, newer than the build, or with a content hash that does not match. A second pass
-  writes nothing. What packages list is not a file: its import makes it again. A document an
-  import wrote into the project and nobody changed since stays so: its pin
-  (`Package_Written.hash`, `asset.written_hash`) follows what the upgrade wrote and
-  `packages.mirai` is saved, so the next import still writes over it; one a person changed is
-  upgraded and stays changed.
+  writes nothing. An imported document a person changed is upgraded and stays changed; the next
+  import follows it as it follows any document.
 - **A step reads the project**, not only its file: `Context.registry` (`mesh_slots`). A file on
   its own (`upgrade.bytes`, `mirai asset upgrade <folder>` for a folder of no project, as the
   recipes of the engine) upgrades without it, and a step then keeps what it cannot know as it
@@ -188,10 +185,6 @@ on `REGISTRY_CACHE_VERSION` or container `VERSION` mismatch; player/cook/`mirai 
   [previews](../../mirai-editor/references/panels.md#previews); a cached file under a dot mount
   that is not mounted yet is not removed. `registry_prefab` reads
   `Registry_File.flags`. `registry_dependents` uses a live inverse index (`used_by`).
-- **Listed outputs** (`asset/packages_root.odin`): unedited import blobs live in the store via
-  `root_packages` / `packages_resolve` (`Registry_File.listed`; `Not_Built` if missing, `Broken`
-  if mismatched, invalid paths in `Registry.refused`; `registry_file_path` returns `""`; read via
-  `registry_listed_object` / `registry_read` from `Registry.store`). Cooked folders have none.
 - **Mounts**: `registry_mount` adds plugin folders (`plugins/<name>`); dot prefixes (`.editor`)
   are hidden from `registry_listed`; resolve disk paths with `registry_file_path`.
 - **Guest mounts**: `registry_mount_guest` / `registry_unmount` load runtime user/mod folders;
@@ -213,21 +206,6 @@ if asset.registry_init(&reg, "demo/assets", "demo/.mirai/cache/registry") {
     _ = asset.registry_refresh(&reg, {"control/control.scene"})
 }
 ```
-
-## Packages
-
-Import records in the [machine store](../../mirai-store/SKILL.md) (`asset/packages.odin`):
-
-- **`Package` manifest**: `manifests/<BLAKE3>` object (`packages/<id>` ref on ingest machine;
-  versioned copy in `packages/<id>.mirai` via `package_file`). Holds source `identity`, `origin`
-  (root-relative for in-root sources), and asset ids (random on first ingest, preserved on
-  re-ingest). No engine-version data.
-- **`Build` manifest**: `imports/<import_key>` (Final), `imports-fast/<import_key>`, and
-  `builds/<build_select>` (chosen by refresh). Lists outputs and generated shader program objects.
-- **`Packages` list**: versioned `packages.mirai`, written only by `project_pin`/`project_unpin`
-  and by an [upgrade](#upgrades) whose pins follow the documents it wrote.
-  Projects pin manifests, never builds; `package_load` verifies manifest file bytes against pin
-  hash; `packages_resolve` lists outputs read-only.
 
 ## Text
 

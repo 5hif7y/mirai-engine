@@ -164,7 +164,6 @@ Projects :: struct {
     error_length:int,
     error_copied:f64,   // ui.Context.time its banner last copied it (error_banner)
     failed_opening:[project.RECENT_PATH]u8, // the project whose opening failed, which the banner retries
-    error_packages_dirty:bool, // its Kai working copy changed packages.mirai or packages/*.mirai
     error_plugin:project.Name, // a plugin from git whose file the failure named, to update and retry
     menu:[project.RECENT_PATH]u8,     // the folder of the row whose right-click menu is open
     removing:Maybe(Projects_Removal),
@@ -226,7 +225,7 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
 
 // Forgets what an opening that failed said, and which project it was.
 projects_error_clear :: proc(p:^Projects) {
-    p.error_length,p.failed_opening[0],p.error_packages_dirty,p.error_plugin=0,0,false,{}
+    p.error_length,p.failed_opening[0],p.error_plugin=0,0,{}
 }
 
 // What the screen says of each project and the image of its tile, and how many All projects
@@ -765,13 +764,12 @@ projects_poll :: proc(s:^Session) {
 
 // The project being opened failed to build, refresh its assets or build its
 // shaders: the banner offers to retry it, after updating a git plugin the
-// error named, restoring changed package pins, or cleaning its build cache.
+// error named, or cleaning its build cache.
 @(private)
 projects_open_failed :: proc(s:^Session) {
     p:=s.projects
     folder:=base.text_get(p.opening[:])
     base.text_set(p.failed_opening[:],folder)
-    p.error_packages_dirty=ka.project_packages_dirty(&s.store,folder,kai_types(s))
     p.error_plugin={}
     if name:=projects_error_plugin(folder,string(p.error[:p.error_length]));name!="" {base.text_set(p.error_plugin[:],name)}
 }
@@ -1117,7 +1115,6 @@ projects_doing :: proc(p:^Projects) -> string {
         switch build_run_stage(p.run) {
         case .Preparing: return "Generating the world"
         case .Building:  return "Building the editor"
-        case .Importing: return "Refreshing assets"
         case .Shaders:   return "Building the shaders"
         }
     }
@@ -1252,8 +1249,8 @@ projects_section_head :: proc(ctx:^ui.Context,title:string) {
 }
 
 // Wrapped error banner in the launcher so long compiler/pull errors are never truncated, with
-// the retries of an opening that failed: after restoring the package pins its Kai working copy
-// changed, or after cleaning its build cache.
+// the retries of an opening that failed: after updating the git plugin its error names, or after
+// cleaning its build cache.
 @(private)
 projects_error_build :: proc(s:^Session) {
     p:=s.projects
@@ -1270,7 +1267,6 @@ projects_error_build :: proc(s:^Session) {
         if plugin:=base.text_get(p.error_plugin[:]);plugin!="" {
             if ui.button(ctx,ui.id(ctx,"projects_error_plugin"),{label=fmt.tprintf("Update %s & retry",plugin),icon=ui.icon_user(u8(User_Icon.Down)),variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Fetches the latest version of this plugin from its repository and retries opening"}).clicked {projects_retry_plugin(s)}
         }
-        if p.error_packages_dirty && ui.button(ctx,ui.id(ctx,"projects_error_packages"),{label="Restore package pins & retry",icon=ui.icon_user(u8(User_Icon.Retry)),variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Restores packages.mirai and packages/*.mirai from the last change; every other edit stays"}).clicked {projects_retry_packages(s)}
         if ui.button(ctx,ui.id(ctx,"projects_error_clean"),{label="Clean cache & retry",icon=.Refresh,variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Removes the generated build, shader and asset caches in .mirai, never its Kai workspace"}).clicked {projects_retry_clean(s)}
     }
 }

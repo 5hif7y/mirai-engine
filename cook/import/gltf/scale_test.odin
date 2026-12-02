@@ -71,7 +71,7 @@ the_root_scale_goes_into_the_meshes_and_only_a_change_of_units_left_warns :: pro
     }
     for c in cases {
         path:=write_text(folder,fmt.tprintf("%s.gltf",c.name),scaled_gltf(c.nodes,c.scene))
-        model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+        model,error:=importer.import_model(path,FORMATS[:])
         if !testing.expectf(t,error.code==.None,"%s: %s",c.name,error.message) {continue}
         defer importer.model_destroy(&model)
         prop:=find_node(&model,"Prop")
@@ -106,7 +106,7 @@ the_root_scale_above_a_skinned_mesh_stays :: proc(t:^testing.T) {
     scaled,replaced:=strings.replace(string(text),`"name": "shared root",`,`"name": "shared root", "scale": [100, 100, 100],`,1,context.temp_allocator)
     if !testing.expect(t,replaced,"the fixture has its shared root") {return}
     path:=write_text(folder,"rig.gltf",scaled)
-    model,error:=importer.import_model(path,FORMATS[:],{ignore_stored=true})
+    model,error:=importer.import_model(path,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     defer importer.model_destroy(&model)
     root:=find_node(&model,"shared root")

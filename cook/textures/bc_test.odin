@@ -217,13 +217,6 @@ the_rdo_lambda_trades_error_for_files_that_compress_smaller :: proc(t:^testing.T
         testing.expect(t,settings_hash(exact)!=settings_hash(rdo) && settings_hash(options)==settings_hash({srgb=options.srgb,rdo_lambda=RDO_LAMBDA_DEFAULT}),"the lambda is a setting of the import")
         _,refused:=build(rgba8(pixels,SIZE,SIZE),off)
         testing.expect_value(t,refused,Error.Invalid)
-        // Fast: no RDO whatever the lambda, marked for the cook, and kept apart from Final.
-        fast:=rdo
-        fast.speed=.Fast
-        quick,_:=build(rgba8(pixels,SIZE,SIZE),fast,gpu=&gpu);defer built_destroy(&quick)
-        testing.expect(t,.Fast in quick.flags && .Fast not_in traded.flags && .Fast not_in least.flags)
-        testing.expectf(t,file_bytes(t,&types,path,&quick)>traded_bytes,"%v: Fast is not traded for size",quick.format)
-        testing.expect(t,settings_hash(fast)!=settings_hash(rdo) && settings_hash(fast)!=settings_hash(exact),"Fast is built and cached apart")
     }
 }
 
@@ -301,7 +294,7 @@ a_bc7_texture_restores_its_tail_without_its_larger_levels :: proc(t:^testing.T) 
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     types.codecs=.Compressed
     pixels:=smooth_image(SIZE,false);defer delete(pixels)
-    built,error:=build(rgba8(pixels,SIZE,SIZE),{srgb=true,speed=.Fast},gpu=&gpu)
+    built,error:=build(rgba8(pixels,SIZE,SIZE),{srgb=true},gpu=&gpu)
     defer built_destroy(&built)
     testing.expect(t,error==.None && built.format==.BC7)
     desc:=built_desc(&built,{9,99},nil)

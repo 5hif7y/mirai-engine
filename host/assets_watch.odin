@@ -1,7 +1,6 @@
 package host
 
 import "core:fmt"
-import "core:log"
 import "core:strings"
 import "mirai:asset"
 import "mirai:platform"
@@ -11,24 +10,19 @@ import "mirai:std/jobs"
 @(private)
 app_assets_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     root:=desc.assets_root
-    // The project lists its packages and the assets of its plugins; what its packages could not list is
-    // told, and never keeps it from starting.
-    listed:[]asset.Package_Listed
-    problems:[]string
+    // The project mounts the assets of its plugins.
     mounts:=make([dynamic]asset.Registry_Mount,context.temp_allocator)
     if desc.root!="" {
         if p,open_error:=project.open(desc.root,desc.engine_root,context.temp_allocator);open_error.code==.None {
-            found,ok:=project_assets(&p,desc.store_root,context.temp_allocator)
+            found,ok:=project_assets(&p,context.temp_allocator)
             if !ok {return .Out_Of_Memory,"out of memory for the assets"}
-            listed,problems=found.listed,found.problems
-            if _,no_room:=append(&mounts,..found.mounts);no_room!=nil {return .Out_Of_Memory,"out of memory for the assets"}
+            if _,no_room:=append(&mounts,..found);no_room!=nil {return .Out_Of_Memory,"out of memory for the assets"}
         }
     }
     if _,no_room:=append(&mounts,..desc.asset_mounts);no_room!=nil {return .Out_Of_Memory,"out of memory for the assets"}
-    for problem in problems {log.warnf("assets: %s",problem)}
     assets,error:=new(Assets,app.allocator)
     if error!=nil {return .Out_Of_Memory,"out of memory for the assets"}
-    if !assets_init(assets,{root=root,listed=listed,package_problems=problems,cache=desc.assets_cache,renderer=app.renderer,allocator=app.allocator,mounts=mounts[:],store_root=desc.store_root}) {
+    if !assets_init(assets,{root=root,cache=desc.assets_cache,renderer=app.renderer,allocator=app.allocator,mounts=mounts[:]}) {
         free(assets,app.allocator)
         return .Assets_Failed,fmt.tprintf("the assets in %s were not listed: their registry does not read",root)
     }

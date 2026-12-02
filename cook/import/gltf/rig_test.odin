@@ -30,13 +30,13 @@ bone_named :: proc(bones:[]asset.Skeleton_Bone,name:string) -> int {
 
 @(test)
 a_humanoid_rig_fits_the_joints_a_person_placed_and_rests_as_the_template :: proc(t:^testing.T) {
-    placed,placed_ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb",{ignore_stored=true})
+    placed,placed_ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb")
     if !placed_ok {return}
     defer importer.model_destroy(&placed)
-    rigged,rigged_ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb",{settings={rig=.Humanoid},ignore_stored=true})
+    rigged,rigged_ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb",{settings={rig=.Humanoid}})
     if !rigged_ok {return}
     defer importer.model_destroy(&rigged)
-    walk,walk_ok:=import_ok(t,RIG_FIXTURES+"walk.glb",{ignore_stored=true})
+    walk,walk_ok:=import_ok(t,RIG_FIXTURES+"walk.glb")
     if !walk_ok {return}
     defer importer.model_destroy(&walk)
 
@@ -157,7 +157,7 @@ asset_root :: "Armature"
 // joints a person placed, lowered with them, are where the fit should find them.
 @(test)
 a_humanoid_rig_fits_a_person_whose_arms_hang :: proc(t:^testing.T) {
-    placed,ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb",{ignore_stored=true})
+    placed,ok:=import_ok(t,RIG_FIXTURES+"psx-05.glb")
     if !ok {return}
     defer importer.model_destroy(&placed)
     mesh:=&placed.meshes[0]
@@ -207,13 +207,13 @@ a_humanoid_rig_fits_a_person_whose_arms_hang :: proc(t:^testing.T) {
 @(test)
 an_animal_rig_fits_the_joints_a_person_placed_and_rests_as_its_clips :: proc(t:^testing.T) {
     FOX :: FIXTURES+"mesh2motion-fox/"
-    placed,placed_ok:=import_ok(t,FOX+"horse.glb",{ignore_stored=true})
+    placed,placed_ok:=import_ok(t,FOX+"horse.glb")
     if !placed_ok {return}
     defer importer.model_destroy(&placed)
-    rigged,rigged_ok:=import_ok(t,FOX+"horse.glb",{settings={rig=.Fox},ignore_stored=true})
+    rigged,rigged_ok:=import_ok(t,FOX+"horse.glb",{settings={rig=.Fox}})
     if !rigged_ok {return}
     defer importer.model_destroy(&rigged)
-    walk,walk_ok:=import_ok(t,FOX+"walk.glb",{ignore_stored=true})
+    walk,walk_ok:=import_ok(t,FOX+"walk.glb")
     if !walk_ok {return}
     defer importer.model_destroy(&walk)
 

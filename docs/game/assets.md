@@ -23,7 +23,7 @@ Put the file in `assets/`, in the folder of what it is for, and import it where 
 
 ```sh
 mirai import assets/player/hero.glb     # its materials and prefab go to assets/player/hero/
-mirai import assets/arena/rock_n.png    # its texture is listed as assets/arena/rock_n.tex
+mirai import assets/arena/rock_n.png    # its texture is written as assets/arena/rock_n.tex
 mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many files, one run
 ```
 
@@ -32,11 +32,11 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - A model writes meshes, materials, textures, skeletons, clips and a prefab: instantiate that.
 - An image is color unless its name says otherwise (`normal`, `_n`, `rough`, `metal`, `orm`, `_ao`,
   `height`, `mask`); force it: `--srgb`, `--data`, `--normal`, `--normal-green-down`, `--vectors`.
-- An import leaves the source where it is and pins its package in `packages.mirai`, manifest in
-  `packages/` (flags, folder, asset ids): importing again keeps ids and material edits, another
-  edit stops it until `--discard-changes`; a renamed part is a new asset. History keeps both.
-- Meshes, textures, sounds and fonts are built into the machine's store, never into history:
-  `mirai build` makes them again on a machine that receives the project. Edit their source.
+- An import reads the source where it is and writes native files into `assets/` (`--folder`,
+  else the source's folder there) and its material programs into `shaders/`. Importing again
+  writes over them, keeping ids and your edits to materials, skeletons and clips; meshes,
+  textures, sounds and fonts are made again whole (edit their source). A renamed part is a new
+  asset. An import-only plugin (`unreal`) is needed only while importing.
 - A mesh keeps only the colliders its source brings; placed, it collides only with them. An `Auto`
   `Collider` without them is its triangles when still, convex pieces of them when it moves.
 - A model without a skeleton that must animate: `--rig` with the template that fits it. Clips of

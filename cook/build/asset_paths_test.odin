@@ -71,8 +71,8 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
             ref:=out.asset_refs[0]
             testing.expectf(t,ref.path==c.path && ref.line==2 && strings.has_suffix(ref.file,strings.concatenate({c.source,"/code.odin"},context.temp_allocator)) && ref.shipped==c.shipped,"%s in %s: %v",c.code,c.source,ref)
         }
-        errors:=asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,"",context.temp_allocator)
-        testing.expectf(t,slice.equal(errors,asset_paths_check(&p,"",context.temp_allocator)),"%s: a check that reads only the code says the same",c.code)
+        errors:=asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,context.temp_allocator)
+        testing.expectf(t,slice.equal(errors,asset_paths_check(&p,context.temp_allocator)),"%s: a check that reads only the code says the same",c.code)
         if c.says=="" {
             testing.expectf(t,len(errors)==0,"%s: %v",c.code,errors)
             continue

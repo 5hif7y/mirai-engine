@@ -67,7 +67,6 @@ App_Desc :: struct {
     options:string,              // folder of the options the player chose (settings of the machine and input bindings) over those of the project; "": none, as in the editor
     options_kept:bool,           // a person plays: what they change of the options is written to that folder; else it lasts until the game ends (project/settings.odin)
     assets_root:string,          // folder of cooked assets; its changes are reloaded
-    store_root:string,           // the machine store the packages of the project root and its plugins list from (project_assets); "": the machine's. A shipped game opens none
     assets_cache:string,         // file where the registry of assets_root keeps what it saw; "": none
     animation_cache:string,      // folder where the content keeps the .anim it compressed; "": none
     retarget_budget:int,         // bytes the content may hold of retargets it made (content_retarget.odin); 0: CONTENT_RETARGET_BUDGET

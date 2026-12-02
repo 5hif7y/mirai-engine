@@ -298,12 +298,11 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if vcs.agent_start(&agent,&t,{port=-1})!=.None {return kai_why(verb,&t)}
         defer vcs.agent_stop(&agent)
         progress:=progress_start(&agent,.Upload)
-        revision,ddc,published,e:=ka.publish(p,&t,name,a.message,nil,&agent)
+        revision,published,e:=ka.publish(p,&t,name,a.message,nil,&agent)
         progress_stop(progress)
         if e!=.None {return kai_why(verb,&t)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.println(ka.publish_text(ka.change_text(c.id),name,published))
-        if missing:=ka.ddc_missing_text(ddc);missing!="" {fmt.eprintfln("mirai kai publish: warning: %s",missing)}
         ka.publish_settle(&t,&agent,l.org,published)
     case "update":
         // An agent of this call pulls main while it is not all here.
@@ -654,7 +653,6 @@ kai_pull :: proc(t:^vcs.Team,org_text,repo_text,folder:string) -> int {
         bookmark,e:=ka.clone_checkout(p,t)
         if e==.None {
             fmt.printfln("%s holds %s of %s.",root,bookmark!=""?bookmark:"its files",org_name)
-            if text:=ka.pull_ddc_text(ka.pull_ddc(p,t,&agent));text!="" {fmt.println(text)}
             return 0
         }
         if e!=.Missing || time.tick_since(started)>10*time.Minute {return kai_why("pull",t)}

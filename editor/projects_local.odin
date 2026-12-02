@@ -15,9 +15,8 @@ import "mirai:ui"
 
 // What the launcher does to a project of this machine without a terminal: it
 // takes the org's main into its Kai workspace (Update), removes what its
-// builds left, restores the pins of its packages when an opening failed, and
-// moves its folder to the Trash once a snapshot keeps its working copy in the
-// store. The right-click menu of a row reaches each.
+// builds left, and moves its folder to the Trash once a snapshot keeps its
+// working copy in the store. The right-click menu of a row reaches each.
 
 // Takes the org's main into the workspace at folder and says what it did.
 projects_update :: proc(s:^Session,folder:string) {
@@ -112,18 +111,6 @@ projects_retry_plugin :: proc(s:^Session) {
     if folder=="" || plugin=="" {return}
     steps:=[1]install.Step{{kind=.Update,text=plugin}}
     projects_retry(s,folder,steps[:])
-}
-
-// Restores the pins of the packages of the project whose opening failed
-// (ka.packages_restore) and opens it again.
-projects_retry_packages :: proc(s:^Session) {
-    p:=s.projects
-    folder:=strings.clone(base.text_get(p.failed_opening[:]),context.temp_allocator)
-    if _,e:=ka.project_packages_restore(&s.store,folder,kai_types(s));e!=.None {
-        notify(s,fmt.tprintf("Kai could not restore the package pins of %s: %s",folder,vcs.error_text(e)))
-        return
-    }
-    projects_retry(s,folder)
 }
 
 // Cleans the build cache of the project whose opening failed and opens it again.

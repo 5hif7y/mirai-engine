@@ -9,13 +9,11 @@ Build targets, jobs, fingerprint, shaders, cooking, and shipping (`cook/build`):
   project.mirai       project manifest (required)
   settings.mirai      project/machine settings overrides (optional)
   cook.mirai          extra cooking roots (optional)
-  packages.mirai      pinned store package manifests + folders (optional)
-  packages/           <package id>.mirai texts pinned by packages.mirai
-  assets/             authored assets, art sources, import documents
+  assets/             authored and imported assets, art sources
   game/               runtime game library
   editor/             engine-time editor package
   plugins/<name>/     plugin.mirai, runtime/, editor/, shaders/, assets/
-  shaders/            custom Slang programs
+  shaders/            custom Slang programs and those imports generate
   panels/             chat-built editor panels (engine-time)
   tests/scenarios/    mirai play test scenarios (optional)
   .mirai/             generated (git-ignored): gen/, plugins/, editor<ext>, play<ext>,
@@ -31,14 +29,14 @@ First-party plugins live in `<engine>/plugins/<name>/`; engine binaries in
 
 `<folder>/.mirai/tmp` of a project or the engine is scratch (`tools/mirai/scratch.odin`). What a
 command makes there for its own run it removes when it ends: a session copy at `session stop`, the
-scenes `render check` edits (`render-<pid>`) when its editor closes, a package take's project and
-a join's temporary files. `scratch_sweep` removes what outlives its command or a killed one: `mirai
-test` runs it for the engine, `session start --copy`, `session stop --orphans`, `play audit --copy`
-and `bench flight` for their project. A session copy goes once no start holds it and no editor of
-it runs; any other entry once no lock keeps it (a held `.lock` at its top or in its `.mirai/`, or
-`<name>.lock` beside a file) and nothing in it changed for `SCRATCH_AGE` (three days). Results
-meant to stay go to `bin/` or a folder of the project; what must outlive three days unchanged
-while in use holds a lock in its entry.
+scenes `render check` edits (`render-<pid>`) when its editor closes and a join's temporary files.
+`scratch_sweep` removes what outlives its command or a killed one: `mirai test` runs it for the
+engine, `session start --copy`, `session stop --orphans`, `play audit --copy` and `bench flight` for
+their project. A session copy goes once no start holds it and no editor of it runs; any other entry
+once no lock keeps it (a held `.lock` at its top or in its `.mirai/`, or `<name>.lock` beside a
+file) and nothing in it changed for `SCRATCH_AGE` (three days). Results meant to stay go to `bin/`
+or a folder of the project; what must outlive three days unchanged while in use holds a lock in its
+entry.
 
 ## Manifests
 
@@ -241,7 +239,7 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 | Edit / Play | `mirai edit\|play [project] [--release] [--store dir] [args]` |
 | Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--out dir] [--store dir] [--force]` |
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
-| Import / Refresh | `mirai import <file> [--project P] [--folder F]` / `mirai import --refresh <root> [--final]` |
+| Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
 | Share / Join | `mirai share [project] [--port N] [--store S]` / `mirai join <invite> [dir] [--address A]` |
 | Kai VCS & sync | `mirai kai init\|status\|snapshot\|commit\|new\|describe\|split\|log\|diff\|undo\|restore\|conflicts\|prune\|bookmarks\|publish\|update\|sandbox\|workspace\|profile\|org\|invite\|join\|pull\|agent\|peers\|web-login\|serve ...` |
 | Docs without editor | `mirai ui\|scene read\|write\|check ... [--project P]`, `mirai records create\|read\|write\|check ...` |
@@ -283,16 +281,14 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 `cook/share` transfers projects peer-to-peer over `net` and
 [exchange](../../mirai-store/references/exchange.md).
 
-- **Snapshot:** Content-chunked store tree of `project.own_path` files (excludes `.mirai`, VCS, and
-  sources of pinned packages whose build the host has whole). Preserves bytes + executable bit
-  only; skips symlinks/special files with a notice. `.mirai/share` caches settled file hashes.
+- **Snapshot:** Content-chunked store tree of `project.own_path` files (excludes `.mirai` and
+  VCS). Preserves bytes + executable bit only; skips symlinks/special files with a notice.
+  `.mirai/share` caches settled file hashes.
 - **Share (`mirai share`):** Maps port, prints invite, serves ref `shares/<hash(secret)>` plus
-  snapshots, manifests, Final/Fast builds, and `cook/cache` (never raw origins/sources) under a
-  lease.
+  snapshots and `cook/cache` under a lease.
 - **Join (`mirai join`):** Fetches offer only from host, validates tree paths/bounds/case-folding
   (APFS/NTFS in-place case renames) and disk space, downloads manifest + start scene first into
-  atomic temp files, builds editor for plugin importers, and batch-refreshes packages from peers
-  before falling back to local import (release builds still require Final). Re-joins do 3-way merge
+  atomic temp files. Re-joins do 3-way merge
   against `.mirai/share` base (preserving local edits), never follow symlinks/junctions, serve
   while downloading, and exit `3` if any file failed (retry completes remaining).
 

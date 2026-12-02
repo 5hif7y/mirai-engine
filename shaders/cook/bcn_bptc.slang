@@ -395,7 +395,7 @@ static const uint spans2[BC_COOK_SPAN_COUNT_2] = BC_COOK_SPANS_2;
 static const uint spans10[BC_COOK_SPAN_COUNT_10] = BC_COOK_SPANS_10;
 
 Fit encode_block() {
-    uint rounds = params.fast != 0 ? 1 : 2;
+    uint rounds = 2;
     float3 lo = 255, hi = 0;
     for (uint i = 0; i < 16; ++i) {
         lo = min(lo, pixels[i].xyz);
@@ -407,14 +407,11 @@ Fit encode_block() {
     if (best.distortion < 0.08) return best;
     if (mode != 11) choose(best, fit_mode(11, 0, rounds));
 
-    uint trials = params.fast != 0 ? 1 : 3;
-    uint4 pick = select_partitions(32, trials);
-    for (uint i = 0; i < trials; ++i) {
+    uint4 pick = select_partitions(32, 3);
+    for (uint i = 0; i < 3; ++i) {
         choose(best, fit_mode(10, pick[i], rounds));
-        if (params.fast == 0) {
-            choose(best, fit_mode(2, pick[i], rounds));
-            choose(best, fit_mode(1, pick[i], rounds));
-        }
+        choose(best, fit_mode(2, pick[i], rounds));
+        choose(best, fit_mode(1, pick[i], rounds));
     }
     return best;
 }
@@ -465,17 +462,16 @@ void store_block(uint block, Fit fit) {
 
 #else
 Fit encode_block() {
-    uint rounds = params.fast != 0 ? 2 : 3;
+    uint rounds = 3;
     Fit best = fit_mode(6, 0, rounds);
     if (best.distortion == 0) return best;
     bool opaque = true;
     for (uint i = 0; i < 16; ++i) opaque = opaque && pixels[i].w == 255;
     if (opaque) {
-        uint trials = params.fast != 0 ? 2 : 4;
-        uint4 pick = select_partitions(64, trials);
-        for (uint i = 0; i < trials; ++i) choose(best, fit_mode(1, pick[i], rounds));
+        uint4 pick = select_partitions(64, 4);
+        for (uint i = 0; i < 4; ++i) choose(best, fit_mode(1, pick[i], rounds));
     }
-    if (!opaque || params.fast == 0) choose(best, fit_mode(5, 0, rounds));
+    choose(best, fit_mode(5, 0, rounds));
     return best;
 }
 

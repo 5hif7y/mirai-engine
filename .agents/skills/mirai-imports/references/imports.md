@@ -3,22 +3,27 @@
 All packages are *engine-time*: `cook/import` (core: `Imported_Model`, `Reader`, source space, PBR
 conversions, writer, settings, images/sounds/fonts/strings/prompts), format packages
 `cook/import/{obj,gltf,usd,fbx}` (each exports `FORMAT`, zero cross-format deps),
-`cook/import/sources` (`FORMATS`, `source_kind`, `import_source`, store [library](#library), used
-by `editor/import.odin` and `mirai-import`), and `cook/textures`.
+`cook/import/sources` (`FORMATS`, `source_kind`, `project_import`, `import_source`, used by
+`editor/import.odin` and `mirai-import`), and `cook/textures`.
 
 ## API
 
-- `sources.import_source` imports a model (assets + prefab if nodes exist), image (`.tex`), sound,
-  font or prompt pack; package in store retains settings/ids across reimports.
+- `sources.project_import(root, path, folder, options, imports)` imports a source from anywhere
+  into the project at `root` ([into a project](#into-a-project)); `sources.import_source` imports
+  into `Import_Options.documents`: a model (assets + prefab if nodes exist), image (`.tex`),
+  sound, font or prompt pack, or a source a plugin imports whole.
 - `sources.source_kind` sniffs first bytes (TGA by extension, prompts by `.prompts.json`).
 - `importer.import_model` parses into an arena-backed `Imported_Model`; `importer.import_write`
   writes assets (`Import_Report`); `prefab.model_import` adds `cook/prefab.model_prefab`.
-- `Outputs` (`output_root`/`part`/`model`/`input`/`written`, `outputs_end`) handles multi-asset
-  whole-source imports, deduplicating shared parts by `(kind, name)` and hashing all `output_input`
-  files before the first cached output.
-- `Error` is `{code, message}` (`temp_allocator`). `Import_Options` carries settings,
-  `ignore_stored`, `store` (required), `manifest`, `documents`, `root`, `registry`, `rebuild`,
-  caches and `worker`. Also exposes `mesh_levels` and `pbr.odin` conversions.
+- `Outputs` (`outputs_begin`, `output_root`/`part`/`parts`/`model`/`input`/`info`/`written`/
+  `warn`/`program`, `outputs_end`) handles multi-asset whole-source imports, deduplicating shared
+  parts by `(kind, name)` and noting each `output_input` file the caches are told the outputs
+  are made from.
+- `Error` is `{code, message}` (`temp_allocator`). `Import_Options` carries settings, `store`
+  (its caches; nil: none), `cache_source`, `documents`, `root`, `registry`, `world`, `rebuild`,
+  `worker`, `gpu` and `progress`. `Import_Report` lists each `Written` asset (`id`, `kind`,
+  `name`, `path`, `bytes`, `kept`), the warnings and the `programs`. Also exposes `mesh_levels`
+  and `pbr.odin` conversions.
 
 ## Formats
 
@@ -69,46 +74,40 @@ Plugin editor packages provide
   sharing standard cache/documents. `mirai import` loads the project's editor library (building if
   stale) when needed (`editor.import_library`).
 - `Import_Source_Provider{source}`: claims files via `claims(path, head)` before formats and emits
-  whole scenes/assets via `Outputs`. `importer.build_key` hashes `name`, `version` and plugin code.
-  Example: external `unreal` catalog plugin.
+  whole scenes/assets via `Outputs`. Example: external `unreal` catalog plugin, which a project
+  needs only while importing ([into a project](#into-a-project)).
   Providers can read meshes with `keep_oversized_material_meshes` and partition their slots with
   `mesh_material_part` before writing. Each cooked mesh holds up to 32 slots.
 
 ## Import cache
 
-Each asset's `Import_Info` records source name, index, size/hash of decoded input,
-`importer_version` (`IMPORTER_VERSION` + `Format.version`) and `settings_hash` (mesh: levels/front/
-rig/`MESH_CACHE_VERSION`; texture: `Build_Options`/`BUILD_VERSION`/encoder; sound: its coding;
+Each asset's `Import_Info` (`asset.import_peek(path, types)` reads it without the bulk) records
+source file name, part name, index, size/hash of decoded input, `importer` and `importer_version`
+(`IMPORTER_VERSION` + `Format.version`) and `settings_hash` (mesh: levels/front/rig/
+`MESH_CACHE_VERSION`; texture: `Build_Options`/`BUILD_VERSION`/encoder; sound: its coding;
 materials/skeletons/clips: 0). Changing texture settings preserves cached meshes and vice versa.
-`import_write` reuses unchanged mesh/texture objects (`Written.kept`) from current or prior builds
-when version, `owner` and `Import_Info` match (Fast textures upgrade once Final exists in cache).
-Cheap documents (materials/skeletons/clips/prefabs) always rewrite; `--rebuild` bypasses reuse.
+`writer_reuse` keeps a mesh or texture file as it is (`Written.kept`) when its version, `owner`
+and `Import_Info` match what the import would build now. Documents (materials/skeletons/clips/
+prefabs) are always followed; `--rebuild` bypasses reuse.
 
 ## Identity and reimport
 
-Imports ingest sources as store [packages](../../mirai-assets/references/formats.md#packages). The
-package manifest holds `origin`, content `identity` (source/input bytes, settings, whole-source
-plugin code), settings, inputs and asset entries `(kind, name, index -> id, owner, deps)`. First
-ingest assigns random ids; reimports reuse ids via `Import_Options.manifest` or `origins` ref
-(unreadable manifest fails explicitly). Objects are written uncompressed (`Codecs.None`) to store
-builds under `imports/<key>` (Final), `imports-fast/<key>` (Fast) and `builds/<build_select>`:
-- **Cached outputs (`asset.import_cached`):** meshes, textures, sounds, fonts (never user-edited;
-  mounted from packages).
-- **Documents:** materials, prefabs, skeletons, clips, texts, prompts (build stores baseline;
-  `documents_follow` writes/updates project files found by id in `cook/import/documents.odin`).
+`cook/import/identity.odin`: every part of a source is a file of the folder of the outputs
+(`Import_Options.documents` and the import's folder under it), named after what the source calls
+it (`asset.safe_path`), then `<name> (2)` and on. The file there whose `Import_Info` names the
+same source file, kind and part name is that part: importing again writes over it, keeping its
+id and whether it is a part of the prefab. A part without one gets a new file and a random id.
+Each part is written to the scratch folder `.mirai/tmp/import-*` of the project and moved over
+its file once whole; a failure gives back every file the import wrote over and removes those it
+made (`writer_rollback`).
+- **Made again whole:** meshes, textures, sounds, fonts (never edited by hand).
+- **Documents** (`followed`): materials, prefabs, skeletons, clips, texts, prompts. The import
+  writes the document as the source gives it and follows it onto the file there
+  (`document_follow`, `cook/import/documents.odin`): what was changed in it since the last import
+  stays ([what is written](#what-is-written)).
 - **Root & parts:** root is prefab/texture/sound without `owner`. Renamed source parts become new
-  assets; removed parts warn and leave existing project documents intact. Imports never mutate
-  another source's package or documents.
-
-### Changed documents
-
-Project pins record each written document's `content_hash` (`asset.Package_Written`; `asset.detach`
-and materials excluded). `Import_Options.changed` controls conflicts: `Refuse` (default ->
-`Error_Code.Changed`), `Discard` (`--discard-changes` / `discard_changes`, still keeping manual
-skeleton body/sockets and clip roots), or `Keep` (used by refresh/add: keeps user edits, warns,
-still writes build objects). `Documents_Tally` (`Import_Report`/`Library_Report.documents`) counts
-files written again, left because changed, or left because the source dropped them;
-`mirai import` and `asset.import_status.documents` close with its `documents_tally_line`.
+  assets; a part the source no longer has leaves its file as it is. Imports never write another
+  source's files.
 
 ### Parts
 
@@ -119,48 +118,46 @@ edge, leaves `PARTS_MIN_UNUSED` grid cells empty, and its texture does not tile 
 / `PARTS_EDGE_CONTENT`). Textures used exclusively by part materials become parts. `owner` persists
 across reimports (`asset.detach` clears it) unless overridden by `--parts auto|all|none`.
 
-## Library
+## Into a project
 
-`cook/import/sources/library.odin` manages machine-wide store packages and project `packages.mirai`:
-- `ingest(origin, options, settings)`: ingests into `packages/<id>` and `origins/<origin_name>`,
-  serialized by per-origin `<store>/locks/`. No-ops if identity and readable build already match.
-- `project_add` / `project_ingest`: pins package(s) in `packages.mirai` (atomic under project write
-  lock) and follows documents into `folder` (prefab generation needs source + editor game types).
-- `project_refresh`: resolves every pinned package to a readable build from local `imports` /
-  `imports-fast` (with `fast_textures`), optional `cache.Source` (`--from`), or local re-ingest
-  (finalizing Fast builds from texture cache when `--final` is required). Deduplicates pins sharing
-  one origin; never deletes missing sources; tracks file size/mtime in `Source_Hashes` (re-ingest
-  USD stages after editing sublayers). A build is taken only whole and complete
-  (`asset.build_complete`: an output for every cached asset of the pinned manifest); one under the
-  key that lacks some (another ingest, e.g. without `/Engine`) makes the refresh take the peer's
-  `builds/<build_select>` instead.
-- CLI: `mirai import <file>... [--project P] [--folder F] [--final] [--release]` and
-  `mirai import --refresh <root> [--project P] [--from S]`. For refresh, `--project` selects the
-  compiled library and its schema when the pins belong to a plugin. Project builds auto-refresh
-  packages (`build.job_imports`).
-  Several files of one command share its options and its process (`import_file` per file:
-  the import program, the editor library and the peers of the project start once), each with its
-  report; one that fails is said, the others go on, and the exit code is the worst. Group a bulk
-  import by options (color images, `--normal` images, models), not one command per file.
+`sources.project_import` is the one entry point the editor, `mirai import` and content tools
+use. It reads the source where it is (a file or a folder anywhere on disk, never copied) and
+writes under the project's `assets/`: in `folder` when given (relative, forward slashes, never
+leaving the assets), else the source's own folder when it is under them, else their top. The
+formats and whole sources the plugins of the project add, and the game's types the prefab is
+written in, come from `Library_Imports` (`editor.import_library` in the import program).
+- **Programs of materials:** `output_program` writes a generated program as
+  `shaders/<name>.slang` of the project (first line `//! mirai <domain> <name>`), over a file of
+  that name; two programs of one import with one name and other text fail. Each `#include`d file
+  of an import-only plugin's shaders (`program_helpers`) is copied beside it, so the project
+  compiles without that plugin.
+- **Plugins that only import:** `importer.import_only(manifest)` is a plugin without a runtime
+  part that reads sources, or one that depends on such a plugin (such as `unreal` and
+  its bridges). The project needs it only while importing.
+- **CLI:** `mirai import <file>... [settings] [--project P] [--folder F] [--rebuild] [--store S]
+  [--profile]` needs a project: `--project`, else the one whose assets hold the file. It prints
+  one asset per line (id, kind, bytes, path) with what it holds indented, then the warnings;
+  progress and failures (`mirai import: <file>: <reason>`) go to stderr. Exit 0 done, 1 failed,
+  2 misuse. Several files of one command share its options and its process (the import program,
+  the editor library and the peers of the project start once), each with its report; one that
+  fails is said, the others go on, and the exit code is the worst. Group a bulk import by options
+  (color images, `--normal` images, models), not one command per file.
 
 ```bash
-mirai import assets/hero.glb --project demo --front auto
-mirai import assets/fx/*.png --project demo --folder fx
-mirai import assets/walk.glb --project demo --skeleton <skeleton_id>
-mirai import --refresh demo --final --release
+mirai import C:/art/hero.glb --project demo --folder characters --front auto
+mirai import demo/assets/fx/*.png
+mirai import C:/art/walk.glb --project demo --skeleton <skeleton_id>
 ```
 
 ## In parallel
 
 `model_cook` runs `mesh_cook` and `texture_cook` in parallel via `Import_Options.worker`
 (`jobs.Worker_Ref`), while ids, files and parts run deterministically on one thread. Meshes and
-textures are written as the store keeps them (`Codecs.None`) and put from memory on the jobs that
-build them. `output_model_ahead` plans a model's ids at once and builds and puts its objects in a
-job while the caller goes on; `outputs_settle` (called by `output_model`, `output_written` and
-`outputs_end`) takes them in call order, so objects, documents and report match `output_model`.
-Fast->Final finalization bounds in-flight textures to worker count. `--profile` /
-`asset.import {profile:true}` reports per-zone timings (`importer.profile_totals`). Refreshes share
-one `Import_Options.registry`.
+textures are written to their scratch files on the jobs that build them. `output_model_ahead`
+plans a model's ids at once and builds its meshes and textures in a job while the caller goes
+on; `outputs_settle` (called by `output_model`, `output_written` and `outputs_end`) takes them in
+call order, so files, documents and report match `output_model`.
+`--profile` / `asset.import {profile:true}` reports per-zone timings (`importer.profile_totals`).
 
 ### Texture cache
 
@@ -168,9 +165,7 @@ one `Import_Options.registry`.
 by `textures.cache_key_build` (source bytes/texels + `settings_hash`) or `cache_key_blocks` (for
 RGBA8 cooking). Shared across projects/worktrees; `cache.lookup` batches remote `cache.Source`
 fetches before jobs run (in a project of a Kai org, `cook/kai.peers_open` fetches from the org's
-machines and publishes keyed results). `fast_textures` prefers
-an existing Final cache hit, else writes Fast and
-caches lossless texels under the Final key for later finalization. `--rebuild` bypasses reads.
+machines and publishes keyed results). `--rebuild` bypasses reads.
 
 ### Mesh cache
 
@@ -180,8 +175,8 @@ simplification and DAG construction on cache hit; `--rebuild` bypasses reads.
 
 ## Settings of a source
 
-`Import_Settings` (zero = defaults; `IMPORT_USAGE`): only non-default fields persist in the package
-manifest and override CLI options unless `ignore_stored` is set (invalid fields -> `Malformed`):
+`Import_Settings` (zero = defaults; `IMPORT_USAGE`) are given to each import; an asset's
+`Import_Info.settings_hash` records those it is made from:
 - `image` (`Normal_Green_Down` flips green); `alpha_coverage` preserves mip alpha coverage.
 - `rdo_lambda` (0 = default, negative via `--rdo-lambda 0` = lowest error).
 - `front` (`auto|negative_z|z|x|negative_x`); affects mesh hash.
@@ -212,8 +207,8 @@ Clip-only / skin-only files are valid models.
 
 ## What is written
 
-Outputs go to store builds; documents write flat files in the target folder (existing ids followed
-in place) with `Cooked` flag, `Import_Info`, BC textures and compressed mesh/texture streams.
+Every output is a file in the target folder (existing ids followed in place) with `Cooked` flag,
+`Import_Info`, BC textures and compressed mesh/texture streams.
 Materials preserve user overrides via `asset.material_follow` (`imported` vs `material` layers,
 program params, `overlays`, `hidden`); skeletons preserve manual body/sockets; clips preserve
 manual roots. Broken model images warn; broken loose images fail. `mirai import` builds engine
@@ -272,8 +267,8 @@ swizzle/invert, bisected `alpha_coverage` preservation; rejects sides > `asset.T
   are, `Image_Use.Vectors`, `Texture_Flag.Vectors`), `BC6H` opaque non-negative HDR (else
   `RGBA16F`), `BC7` color/alpha-data, `BC1` opaque data (or uncompressed `RGBA8`/`RGBA16`/`RGBA16F`
   when requested).
-- Slang compute encoder runs on a shared headless GPU context (Fast skips RDO; Final enables
-  `rdo_lambda`). Non-BC GPUs decode on load in `host`. Bump `BUILD_VERSION` on output changes.
+- Slang compute encoder runs on a shared headless GPU context and applies `rdo_lambda`. Non-BC
+  GPUs decode on load in `host`. Bump `BUILD_VERSION` on output changes.
 
 ### Heightmaps (`cook/textures/heightmap.odin`)
 

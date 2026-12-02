@@ -6,7 +6,6 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "mirai:asset"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
@@ -90,7 +89,7 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     testing.expect_value(t,oe,vcs.Error.None)
     link,je:=project_join(&p,&mac.team,org,true)
     testing.expect_value(t,je,vcs.Error.None)
-    published,_,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
+    published,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
     testing.expectf(t,moved.nodes==0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"no server to upload to"),"an org with no node has no server to upload to: %v",moved)
     v:Org_View
@@ -168,7 +167,7 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
 
     // The second machine publishes an edit; the first takes it as a new change.
     write(t,clone_root,"assets/readme.txt","edited on the PC\n")
-    second,_,_,se:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil,&pc.agent)
+    second,_,se:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil,&pc.agent)
     testing.expectf(t,se==.None,"the writer publishes: %s",pc.team.why)
     vcs.agent_changed(&pc.agent)
     Arrived :: struct {s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,target:vcs.Revision}
@@ -190,12 +189,11 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     testing.expect_value(t,edited,"edited on the PC\n")
 }
 
-// Publishing a project shares the builds of the packages it pins as this machine has them:
-// by manifest (asset.REF_BUILDS) and by import key (asset.REF_IMPORTS), each one record of the
-// org's derived data, which the org's node then holds whole. Both agents count what moved, by
-// peer and kind, and a second publish adds no record.
+// Publishing a project returns once the org's node holds main whole, and what its imports and
+// cooks keep (mesh_kept) is one record of the org's derived data, which the node then holds whole.
+// Both agents count what moved, by peer and kind, and sharing the same result again adds no record.
 @(test)
-a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
+a_publish_and_the_derived_data_reach_the_node :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-ddc")
     if folder=="" {return}
     mac,server:Team_Machine
@@ -204,40 +202,11 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
     defer team_close(&server)
     root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
     write(t,root,"project.mirai","{\"name\": \"Dreamscape\"}\n")
-    // A package the project pins, with its build: a texture.
-    PACKAGE,TEXTURE :: base.Asset_Id{1,1},base.Asset_Id{1,2}
+    // A result of the mesh cache this machine kept.
+    NAMESPACE,NAME :: "cache-mesh","0000000000000001-0000000000000002"
     blob,be:=store.put(&mac.s,make([]u8,200_000,context.temp_allocator))
     if !testing.expect_value(t,be,store.Error.None) {return}
-    x:=asset.Package{id=PACKAGE,name="sign",origin={path="assets/sign.png",importer="image"},identity=store.address_of_bytes(transmute([]u8)string("sign"))}
-    x.assets=make([dynamic]asset.Package_Asset,context.temp_allocator)
-    append(&x.assets,asset.Package_Asset{kind=asset.KIND_TEXTURE,name="sign",id=TEXTURE})
-    manifest,me:=asset.package_put(&mac.s,&x)
-    if !testing.expect_value(t,me,asset.Error.None) {return}
-    b:=asset.Build{package_id=PACKAGE,key=store.address_of_bytes(transmute([]u8)string("key")),final=true}
-    b.outputs=make([dynamic]asset.Build_Output,context.temp_allocator)
-    append(&b.outputs,asset.Build_Output{id=TEXTURE,kind=asset.KIND_TEXTURE,object=blob})
-    build,ue:=asset.build_put(&mac.s,&b)
-    if !testing.expect_value(t,ue,asset.Error.None) {return}
-    select_digits,key_digits:[64]u8
-    select:=store.hex(asset.build_select(manifest,&x),&select_digits)
-    key:=store.hex(b.key,&key_digits)
-    testing.expect_value(t,store.ref_set(&mac.s,asset.REF_BUILDS,select,build),store.Error.None)
-    testing.expect_value(t,store.ref_set(&mac.s,asset.REF_IMPORTS,key,build),store.Error.None)
-    // And one it pins with no build in the store: nothing to share of it.
-    BARE,BARE_TEXTURE :: base.Asset_Id{2,1},base.Asset_Id{2,2}
-    y:=asset.Package{id=BARE,name="rock",origin={path="assets/rock.png",importer="image"},identity=store.address_of_bytes(transmute([]u8)string("rock"))}
-    y.assets=make([dynamic]asset.Package_Asset,context.temp_allocator)
-    append(&y.assets,asset.Package_Asset{kind=asset.KIND_TEXTURE,name="rock",id=BARE_TEXTURE})
-    bare,ye:=asset.package_put(&mac.s,&y)
-    if !testing.expect_value(t,ye,asset.Error.None) {return}
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    entry:=asset.Project_Package{id=PACKAGE,manifest=manifest}
-    bare_entry:=asset.Project_Package{id=BARE,manifest=bare}
-    append(&list.packages,entry,bare_entry)
-    testing.expect_value(t,asset.packages_save(root,&list),asset.Error.None)
-    testing.expect_value(t,asset.package_file_save(&mac.s,root,&entry),asset.Error.None)
-    testing.expect_value(t,asset.package_file_save(&mac.s,root,&bare_entry),asset.Error.None)
+    testing.expect_value(t,store.ref_set(&mac.s,NAMESPACE,NAME,blob),store.Error.None)
 
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
@@ -253,7 +222,7 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
     why:string
     if _,e:=vcs.agent_join(&server.agent,text,&why);!testing.expectf(t,e==.None,"the node joins: %s",why) {return}
 
-    first,ddc,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first",nil,&mac.agent)
+    first,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first",nil,&mac.agent)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
     // A publish returns once the node holds main whole.
     testing.expectf(t,moved.nodes==1 && moved.bytes>0,"the node took main from this machine: %v",moved)
@@ -262,30 +231,25 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
     missing:=make([dynamic]store.Hash,context.temp_allocator)
     vcs.closure_walk(&server.s,{first},nil,&missing)
     testing.expectf(t,he==.None && len(held.bookmarks)==1 && held.bookmarks[0].target==first && len(missing)==0,"the node holds main whole when the publish returns: %v %d missing",he,len(missing))
-    testing.expectf(t,ddc==Ddc_Published{published=2,missing=1},"both keys of the built package are shared and the bare one is missing: %v",ddc)
-    testing.expect(t,strings.contains(ddc_missing_text(ddc),"1 pinned package has no whole build"),"the publish says what it could not share")
-    testing.expect_value(t,ddc_missing_text({published=2}),"")
-    keys:=[2]store.Hash{ddc_key(asset.REF_BUILDS,select),ddc_key(asset.REF_IMPORTS,key)}
+    c:=Mesh_Cache{team=&mac.team,agent=&mac.agent,org=org}
+    mesh_kept(&c,NAMESPACE,NAME,blob,nil)
+    mesh_here(&c,NAMESPACE,NAME,blob,nil)
+    testing.expect_value(t,c.published,1)
+    key:=ddc_key(NAMESPACE,NAME)
     records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
-    for k in keys {
-        testing.expect_value(t,vcs.ddc_lookup(&mac.s,org,k,&records),vcs.Error.None)
-        testing.expectf(t,len(records)==1,"one record of each key: %d",len(records))
-    }
-    testing.expect_value(t,project_ddc_publish(&p,&mac.team),Ddc_Published{missing=1})
-    vcs.agent_changed(&mac.agent)
-    Kept :: struct {s:^store.Store,org:vcs.Org_Id,keys:[2]store.Hash}
-    kept:=Kept{&server.s,org,keys}
+    testing.expect_value(t,vcs.ddc_lookup(&mac.s,org,key,&records),vcs.Error.None)
+    testing.expectf(t,len(records)==1,"one record of the key: %d",len(records))
+    Kept :: struct {s:^store.Store,org:vcs.Org_Id,key:store.Hash}
+    kept:=Kept{&server.s,org,key}
     whole:=until(20,&kept,proc(data:rawptr) -> bool {
         x:=(^Kept)(data)
         records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
-        for k in x.keys {
-            if vcs.ddc_lookup(x.s,x.org,k,&records)!=.None || len(records)==0 {return false}
-            if _,e:=vcs.ddc_output_lacking(x.s,records[0].output_root,&lacking);e!=.None || len(lacking)>0 {return false}
-        }
-        return true
+        if vcs.ddc_lookup(x.s,x.org,x.key,&records)!=.None || len(records)==0 {return false}
+        _,e:=vcs.ddc_output_lacking(x.s,records[0].output_root,&lacking)
+        return e==.None && len(lacking)==0
     })
-    if !testing.expect(t,whole,"the node holds both builds whole") {return}
+    if !testing.expect(t,whole,"the node holds the result whole") {return}
     counted :: proc(a:^vcs.Agent,direction:vcs.Transfer_Direction,peer:string) -> (bytes:i64) {
         list:=make([dynamic]vcs.Transfer,context.temp_allocator)
         vcs.agent_transfers(a,&list,context.temp_allocator)
@@ -301,7 +265,7 @@ a_publish_shares_the_builds_of_the_pinned_packages :: proc(t:^testing.T) {
     vcs.agent_stop(&server.agent)
     server.running=false
     write(t,root,"assets/readme.txt","after the server stopped\n")
-    _,_,_,fe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"second",nil,&mac.agent)
+    _,_,fe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"second",nil,&mac.agent)
     testing.expectf(t,fe==.Unreachable && strings.contains(mac.team.why,"main did not move"),"refused: %v %s",fe,mac.team.why)
     refs,_,_:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
     testing.expect(t,len(refs.bookmarks)==1 && refs.bookmarks[0].target==first,"main stays where the node holds it")
@@ -335,7 +299,7 @@ a_change_in_conflict_is_not_published :: proc(t:^testing.T) {
     }
     _,me:=new_change(w,sides[:],"",nil)
     testing.expect_value(t,me,vcs.Error.None)
-    _,_,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"merge",nil)
+    _,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"merge",nil)
     testing.expectf(t,pe==.Invalid_Argument && strings.contains(mac.team.why,"conflict"),"refused: %v %s",pe,mac.team.why)
     _,_,re:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
     testing.expect_value(t,re,vcs.Error.Missing)
@@ -398,7 +362,7 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
     org,_:=vcs.team_org_create(&mac.team,"studio")
     link,je:=project_join(&a,&mac.team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
 
     // Two more workspaces of the repository on main: b works on it, c does not.
@@ -430,7 +394,7 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
 
     write(t,a_root,"assets/shared.txt","one\ntwo\nthree\nfour\n")
     write(t,a_root,"assets/clash.txt","theirs, on a\n")
-    _,_,_,pe=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
+    _,_,pe=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
 
     state=project_sync_state(&mac.s,&mac.team,b_root)
@@ -489,7 +453,7 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     defer project_close(&a)
     org,_:=vcs.team_org_create(&mac.team,"studio")
     link,_:=project_join(&a,&mac.team,org,false)
-    _,_,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
     roots:[2]string
     for name,k in ([2]string{"b","c"}) {
@@ -505,7 +469,7 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
         project_close(&q)
     }
     write(t,a_root,"assets/shared.txt","one\ntwo\n")
-    second,_,_,se:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
+    second,_,se:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"second",nil)
     if !testing.expectf(t,se==.None,"publish: %s",mac.team.why) {return}
     state:=project_sync_state(&mac.s,&mac.team,roots[0])
     testing.expectf(t,state.sync==.Diverged,"b has its edit and lacks main: %v",state)
@@ -526,48 +490,4 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     project_close(&q)
     state=project_sync_state(&mac.s,&mac.team,roots[1])
     testing.expectf(t,state.sync==.Synced,"a merge holding main's files alone is synced: %v",state)
-}
-
-// Restoring the pins of the packages takes back packages.mirai and the manifests of
-// packages/ as the working copy's parent has them, removes one it added, and leaves
-// every other edit of the working copy as it is.
-@(test)
-restoring_the_package_pins_leaves_every_other_edit :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-packages-restore")
-    if folder=="" {return}
-    mac:Team_Machine
-    if !team_open(t,&mac,folder,"Ana") {return}
-    defer team_close(&mac)
-    root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
-    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    write(t,root,"packages.mirai","pins one\n")
-    write(t,root,"packages/aa.mirai","manifest one\n")
-    write(t,root,"assets/a.txt","first\n")
-    p:Project
-    if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
-    _,ne:=new_change(&p.workspace,nil,"",nil,closing="first")
-    testing.expect_value(t,ne,vcs.Error.None)
-    project_close(&p)
-    testing.expect(t,!project_packages_dirty(&mac.s,root),"nothing changed yet")
-
-    write(t,root,"packages.mirai","pins two, longer\n")
-    write(t,root,"packages/aa.mirai","manifest two, longer\n")
-    write(t,root,"packages/bb.mirai","added\n")
-    write(t,root,"packages/notes/cc.mirai","not a pin\n")
-    write(t,root,"assets/a.txt","second, longer\n")
-    write(t,root,"assets/b.txt","added\n")
-    testing.expect(t,project_packages_dirty(&mac.s,root),"the pins changed")
-    changed,re:=project_packages_restore(&mac.s,root)
-    testing.expect_value(t,re,vcs.Error.None)
-    slice.sort(changed)
-    testing.expectf(t,slice.equal(changed,[]string{"packages.mirai","packages/aa.mirai","packages/bb.mirai"}),"only the pins are written: %v",changed)
-    for x in ([][2]string{{"packages.mirai","pins one\n"},{"packages/aa.mirai","manifest one\n"},{"packages/notes/cc.mirai","not a pin\n"},{"assets/a.txt","second, longer\n"},{"assets/b.txt","added\n"}}) {
-        text,ok:=read(root,x[0])
-        testing.expectf(t,ok && text==x[1],"%s holds %q",x[0],text)
-    }
-    testing.expect(t,!os.exists(strings.concatenate({root,"/packages/bb.mirai"},context.temp_allocator)),"the pin added is removed")
-    testing.expect(t,!project_packages_dirty(&mac.s,root),"the pins are as the parent has them")
-    for x in ([]struct{path:string,pin:bool}{{"packages.mirai",true},{"packages/aa.mirai",true},{"packages/notes/cc.mirai",false},{"packages/.mirai",false},{"packages",false},{"assets/packages.mirai",false},{"packages.mirai.bak",false}}) {
-        testing.expectf(t,packages_path(x.path)==x.pin,"%s is a pin: %v",x.path,x.pin)
-    }
 }

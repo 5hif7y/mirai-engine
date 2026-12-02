@@ -93,8 +93,7 @@ object_raw :: proc(data:[]u8) -> (raw:bool,error:Error) {
     switch a.blob.header.kind {
     case KIND_TEXTURE:
         info:=asset_row(&a,&types,"texture",Texture_Info) or_return
-        planes:=texture_fields_format(info.format) && .Fast not_in info.flags
-        return planes==(.Fields in info.flags),.None
+        return texture_fields_format(info.format)==(.Fields in info.flags),.None
     case KIND_MESH:
         pages:=table_rows(&a,&types,"pages",Mesh_Page) or_return
         page_data:=table_rows(&a,&types,"page_data",u8) or_return
@@ -219,6 +218,20 @@ object_attach :: proc(a:^Asset,s:^store.Store,address:store.Hash) -> Error {
     if open_error!=.None {return object_error(open_error)}
     a.object.object=o
     return .None
+}
+
+// What a write to the store meets, as an asset error.
+@(private)
+store_error :: proc(error:store.Error) -> Error {
+    switch error {
+    case .None: return .None
+    case .Missing: return .Not_Found
+    case .Corrupt,.Unsupported_Layout: return .Corrupt
+    case .Invalid_Argument: return .Invalid
+    case .Out_Of_Memory: return .Out_Of_Memory
+    case .Io,.No_Space: return .IO
+    }
+    return .IO
 }
 
 // What a read of the store meets, as an asset error: a chunk it does not hold is Not_Here.

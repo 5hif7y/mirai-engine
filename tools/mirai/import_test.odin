@@ -9,8 +9,7 @@ import "mirai:project"
 import "mirai:std/base"
 
 // An import is never run with an editor library its project's sources would
-// not build: that of the project of the file, or of a root of --refresh, is
-// built first while it is missing or built from other sources (the
+// not build: that of the project of the file is built first while it is missing or built from other sources (the
 // fingerprint of its last build no longer matches, or what the engine
 // generates for it changed). What is not in a project, a store and
 // what is not there build nothing.
@@ -49,8 +48,7 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
     Case :: struct {name:string,library:Library,args:[]string,stale:bool}
     cases:=[]Case{
         {"a model of a project never built",.None,{model},true},
-        {"a root to refresh",.None,{"--refresh",folder},true},
-        {"a store",.None,{"--store",folder,"--from",folder},false},
+        {"a store",.None,{"--store",folder},false},
         {"what is not there",.None,{project.path(folder,"assets","gone.glb",allocator=context.temp_allocator)},false},
         {"what is in no project",.None,{outside},false},
         {"a library built from other sources",.Other_Sources,{model},true},

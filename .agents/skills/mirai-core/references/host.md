@@ -17,10 +17,7 @@ servers). On failure it returns the `App_Error` and its cause (temporary allocat
   `core.Simulation_Settings.tick_rate` is captured per created world; `root`, `engine_root`
   (empty in shipped builds), `options` (`project.user_folder` in player, empty in editor),
   `assets_root`, `shaders_root`, `gpu_validation`, `asset_mounts`.
-- **Store & plugins:** `store_root` (empty = machine default) backs packages in `root` and
-  active plugins mounted under `plugins/<name>`; list failures go to `assets_package_problems`;
-  cooked indices open no store (`Assets.store`). Missing chunks yield `Not_Here` stand-ins
-  without error.
+- **Plugins:** active plugins' assets are mounted under `plugins/<name>`.
 - **Clocks & control:** `app.seconds` sums frame `dt` (render clock outside Play); `app_seconds`
   is real wall clock (network). `app_exit(app, code)` ends player at frame end (first caller
   wins, [open and close](../../mirai-networking/references/multiplayer.md#opening-and-closing));
@@ -189,7 +186,7 @@ allocate.
 
 - **Lookups:** `assets_mesh`/`assets_shape` (`ASSETS_MESH_NONE` without renderer),
   `assets_texture`, `assets_material`/`assets_material_row`, `assets_scene`, `assets_file` (any
-  Fourcc, checks memory overlay then disk/store parts,
+  Fourcc, checks memory overlay then disk,
   [registry](../../mirai-assets/references/formats.md#registry),
   [container](../../mirai-assets/references/formats.md#container)).
 - **Runtime textures & geometry:** `assets_texture_generate`/`release` (not unloaded/reloaded;

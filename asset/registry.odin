@@ -11,7 +11,6 @@ import "core:strings"
 import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
 // The assets of a project folder: which file holds which id, of what kind,
 // and what it depends on. A scan reads the first bytes of every file, never
@@ -22,7 +21,7 @@ import "mirai:store"
 REGISTRY_HEAD :: 4096
 REGISTRY_MAX_DEPENDENCIES :: 1<<20
 REGISTRY_CACHE_MAGIC :: u32('M')|u32('R')<<8|u32('E')<<16|u32('G')<<24
-REGISTRY_CACHE_VERSION :: 6 // of its layout; a cache or index of another one, or of another container VERSION, is not read
+REGISTRY_CACHE_VERSION :: 7 // of its layout; a cache or index of another one, or of another container VERSION, is not read
 // The packed index of a folder of cooked assets, inside it: what a scan of
 // the folder would find, written by whoever cooked it. registry_load reads it
 // instead of looking at the files.
@@ -32,7 +31,6 @@ Registry_State :: enum u8 {
     Other,  // not an asset
     Asset,
     Broken, // starts as an asset and contradicts itself: truncated, or with a directory that does not fit
-    Not_Built, // a listed output of a package whose build is not on this machine: its id and kind, no file
 }
 
 Registry_File :: struct {
@@ -40,7 +38,6 @@ Registry_File :: struct {
     size:i64,
     time:i64,    // of its last change, nanoseconds since 1970
     state:Registry_State,
-    listed:bool, // an output of a package the registry was given (Package_Listed): an object of the store, no file
     id:base.Asset_Id,
     owner:base.Asset_Id, // the asset it is a part of; zero for one of its own
     kind:Fourcc,
@@ -84,8 +81,7 @@ Registry_Stats :: struct {
 // A folder of assets seen under prefix/, beside the root: the assets of a
 // plugin. A prefix that starts with a dot is of the program's own assets.
 // A guest is a folder the program did not ship (registry_mount_guest).
-// listed: the outputs of the packages of its root, at paths under the prefix.
-Registry_Mount :: struct {folder,prefix:string,guest:bool,listed:[]Package_Listed}
+Registry_Mount :: struct {folder,prefix:string,guest:bool}
 
 // Whether lists of what a project has show a file: those under a mount whose
 // prefix starts with a dot are the program's own, found by their path.
@@ -93,9 +89,6 @@ registry_listed :: proc "contextless" (file:^Registry_File) -> bool {return len(
 
 Registry :: struct {
     root:string,
-    listed:[]Package_Listed, // the outputs of the packages of the root, listed with its files
-    listed_files:map[string]store.Hash, // the path where each listed output is, to the object of its entry (zero when not built)
-    store:^store.Store, // where the listed outputs are read (registry_read); nil: they are not
     cache:string, // "" for none
     mounts:[dynamic]Registry_Mount,
     files:[dynamic]Registry_File, // every file, sorted by path
@@ -131,24 +124,19 @@ registry_slashed :: proc(path:string,allocator:runtime.Allocator) -> (slashed:st
     return string(bytes),nil
 }
 
-// listed: the outputs of the packages of the root (packages_resolve), which
-// scans list beside its files. False, with a
-// registry of no folder that registry_destroy takes, without memory for it.
-registry_init :: proc(r:^Registry,root:string,cache:="",allocator:=context.allocator,listed:[]Package_Listed=nil) -> bool {
+// False, with a registry of no folder that registry_destroy takes, without
+// memory for it.
+registry_init :: proc(r:^Registry,root:string,cache:="",allocator:=context.allocator) -> bool {
     r^={allocator=allocator}
     no_root,no_cache:runtime.Allocator_Error
     r.root,no_root=registry_slashed(root,allocator)
     r.cache,no_cache=registry_slashed(cache,allocator)
-    kept,no_listed:=registry_listed_clone(listed,allocator)
-    if no_root!=nil || no_cache!=nil || !no_listed {
+    if no_root!=nil || no_cache!=nil {
         delete(r.root,allocator)
         delete(r.cache,allocator)
-        registry_listed_free(kept,allocator)
-        r.root,r.cache,kept="","",nil
+        r.root,r.cache="",""
         no_root=.Out_Of_Memory
     }
-    r.listed=kept
-    r.listed_files=make(map[string]store.Hash,allocator)
     r.files=make([dynamic]Registry_File,allocator)
     r.folders=make([dynamic]string,allocator)
     r.dependencies=make([dynamic]base.Asset_Id,allocator)
@@ -166,75 +154,22 @@ registry_init :: proc(r:^Registry,root:string,cache:="",allocator:=context.alloc
 }
 
 @(private="file")
-registry_mount_add :: proc(r:^Registry,folder,prefix:string,guest:bool,listed:[]Package_Listed=nil) -> bool {
+registry_mount_add :: proc(r:^Registry,folder,prefix:string,guest:bool) -> bool {
     kept_folder,no_folder:=strings.clone(folder,r.allocator)
     kept_prefix,no_prefix:=strings.clone(prefix,r.allocator)
-    kept_listed,listed_ok:=registry_listed_clone(listed,r.allocator)
-    if no_folder==nil && no_prefix==nil && listed_ok {
-        if _,no_room:=append(&r.mounts,Registry_Mount{kept_folder,kept_prefix,guest,kept_listed});no_room==nil {return true}
+    if no_folder==nil && no_prefix==nil {
+        if _,no_room:=append(&r.mounts,Registry_Mount{kept_folder,kept_prefix,guest});no_room==nil {return true}
     }
     delete(kept_folder,r.allocator)
     delete(kept_prefix,r.allocator)
-    registry_listed_free(kept_listed,r.allocator)
     return false
 }
 
-// Adds folder to what the next scan sees, its files under prefix/, and the
-// outputs of the packages of its root, listed under prefix/ too. The prefix
-// is a relative path with '/' that names no folder of the root. False without
-// memory for it.
-registry_mount :: proc(r:^Registry,folder,prefix:string,listed:[]Package_Listed=nil) -> bool {
-    return registry_mount_add(r,folder,prefix,false,listed)
-}
-
-// Replaces the outputs of packages the next scan lists: those of the root
-// ("") or of the mount of prefix. False without memory for them, or with no
-// mount of prefix, which keep what they had.
-registry_listed_set :: proc(r:^Registry,prefix:string,listed:[]Package_Listed) -> bool {
-    kept,ok:=registry_listed_clone(listed,r.allocator)
-    if !ok {return false}
-    if prefix=="" {
-        registry_listed_free(r.listed,r.allocator)
-        r.listed=kept
-        return true
-    }
-    for &mount in r.mounts {
-        if mount.prefix!=prefix {continue}
-        registry_listed_free(mount.listed,r.allocator)
-        mount.listed=kept
-        return true
-    }
-    registry_listed_free(kept,r.allocator)
-    return false
-}
-
-// A copy of entries whose strings live in allocator. False without memory for it.
-@(private="file")
-registry_listed_clone :: proc(entries:[]Package_Listed,allocator:runtime.Allocator) -> (kept:[]Package_Listed,ok:bool) {
-    if len(entries)==0 {return nil,true}
-    no_room:runtime.Allocator_Error
-    if kept,no_room=make([]Package_Listed,len(entries),allocator);no_room!=nil {return nil,false}
-    for entry,at in entries {
-        no_path,no_dependencies:runtime.Allocator_Error
-        copied:=entry
-        copied.path,no_path=strings.clone(entry.path,allocator)
-        copied.dependencies,no_dependencies=slice.clone(entry.dependencies,allocator)
-        kept[at]=copied
-        if no_path!=nil || no_dependencies!=nil {
-            registry_listed_free(kept,allocator)
-            return nil,false
-        }
-    }
-    return kept,true
-}
-
-@(private="file")
-registry_listed_free :: proc(entries:[]Package_Listed,allocator:runtime.Allocator) {
-    for entry in entries {
-        delete(entry.path,allocator)
-        delete(entry.dependencies,allocator)
-    }
-    delete(entries,allocator)
+// Adds folder to what the next scan sees, its files under prefix/. The
+// prefix is a relative path with '/' that names no folder of the root. False
+// without memory for it.
+registry_mount :: proc(r:^Registry,folder,prefix:string) -> bool {
+    return registry_mount_add(r,folder,prefix,false)
 }
 
 // Mounts now a folder the program did not ship (what a player saved or
@@ -303,7 +238,7 @@ registry_unmount :: proc(r:^Registry,prefix:string) -> Error {
     }
     base.truncate(&r.folders,kept)
     registry_refused_clear(r,prefix)
-    delete(r.mounts[at].folder,r.allocator);delete(r.mounts[at].prefix,r.allocator);registry_listed_free(r.mounts[at].listed,r.allocator)
+    delete(r.mounts[at].folder,r.allocator);delete(r.mounts[at].prefix,r.allocator)
     ordered_remove(&r.mounts,at)
     indexed:=registry_index(r)
     if r.cache!="" {registry_cache_write(r)}
@@ -351,23 +286,8 @@ registry_refused_clear :: proc(r:^Registry,prefix:string) {
 
 // The file a path of the registry is: under the root, under the folder of the
 // mount whose prefix it starts with, or itself when it is outside them. ""
-// for a listed output, which is an object of the store and no file
-// (registry_listed_object), and without memory for it.
+// without memory for it.
 registry_file_path :: proc(r:^Registry,path:string,allocator:=context.allocator) -> string {
-    if path in r.listed_files {return ""}
-    return registry_disk_path(r,path,allocator)
-}
-
-// The object of the store a listed output at path is; false for a path that
-// is no listed output, or one not built.
-registry_listed_object :: proc(r:^Registry,path:string) -> (object:store.Hash,ok:bool) {
-    object,ok=r.listed_files[path]
-    return object,ok && object!={}
-}
-
-// The file of the folders at a path of the registry, whatever is listed there.
-@(private="file")
-registry_disk_path :: proc(r:^Registry,path:string,allocator:=context.allocator) -> string {
     parts:=[3]string{r.root,"/",path}
     if registry_outside(path) {
         parts={path,"",""}
@@ -399,11 +319,8 @@ registry_destroy :: proc(r:^Registry) {
     for entry in r.reassigned {registry_reassigned_free(r,entry)}
     delete(r.reassigned)
     delete(r.dependents);delete(r.dependent_files)
-    for mount in r.mounts {delete(mount.folder,r.allocator);delete(mount.prefix,r.allocator);registry_listed_free(mount.listed,r.allocator)}
+    for mount in r.mounts {delete(mount.folder,r.allocator);delete(mount.prefix,r.allocator)}
     delete(r.mounts)
-    registry_listed_free(r.listed,r.allocator)
-    for path in r.listed_files {delete(path,r.allocator)}
-    delete(r.listed_files)
     for &held in r.memory {registry_memory_free(r,&held)}
     delete(r.memory)
     delete(r.removed)
@@ -551,7 +468,6 @@ registry_scan :: proc(r:^Registry) -> Error {
         if !os.is_directory(mount.folder) {continue}
         if error:=registry_walk(r,mount,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     }
-    if error:=registry_listed_add(r,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     indexed:=registry_index(r)
     slice.sort(r.folders[:])
     if r.cache!="" && (r.stats.opened>0 || len(previous)!=len(r.files)) {registry_cache_write(r)}
@@ -586,7 +502,7 @@ registry_path_mounted :: proc(r:^Registry,path:string) -> bool {
 // known says previous had with the same size and time is not opened again.
 @(private)
 registry_walk_reuse :: proc(r:^Registry,file:^Registry_File,full,path:string,known:map[string]u32,previous:[]Registry_File,previous_dependencies:[]base.Asset_Id) -> Error {
-    if at,seen:=known[path];seen && previous[at].size==file.size && previous[at].time==file.time && previous[at].listed==file.listed {
+    if at,seen:=known[path];seen && previous[at].size==file.size && previous[at].time==file.time {
         file^=previous[at]
         file.first_dependency=u32(len(r.dependencies))
         append(&r.dependencies,..previous_dependencies[previous[at].first_dependency:][:previous[at].dependency_count])
@@ -632,82 +548,6 @@ registry_walk :: proc(r:^Registry,folder:Registry_Mount,known:map[string]u32,pre
         r.stats.files+=1
         registry_walk_reuse(r,&file,info.fullpath,path,known,previous,previous_dependencies) or_return
         registry_file_add(r,file,path) or_return
-    }
-    return .None
-}
-
-// Appends the outputs the packages of the root and of each mount that is no
-// guest list, at their paths under its prefix, without looking for a source:
-// a built one is its blob, opened as any file; one whose blob is not on this
-// machine is Not_Built, never left out. A path a file or a folder of the
-// registry or another entry has is no identity: the entry is listed with its
-// id after its name, "<name> (<id>)". An entry without an id, or whose path is
-// empty, leaves its folder or is one a scan leaves out, goes to refused.
-@(private="file")
-registry_listed_add :: proc(r:^Registry,known:map[string]u32,previous:[]Registry_File,previous_dependencies:[]base.Asset_Id) -> Error {
-    for path in r.listed_files {delete(path,r.allocator)}
-    clear(&r.listed_files)
-    claims:=make(map[string]bool,context.temp_allocator)
-    for file in r.files {claims[file.path]=true}
-    for folder in r.folders {claims[folder]=true}
-    registry_listed_under(r,"",r.listed,&claims,known,previous,previous_dependencies) or_return
-    for mount in r.mounts {
-        if !mount.guest {registry_listed_under(r,mount.prefix,mount.listed,&claims,known,previous,previous_dependencies) or_return}
-    }
-    return .None
-}
-
-@(private="file")
-registry_listed_under :: proc(r:^Registry,prefix:string,entries:[]Package_Listed,claims:^map[string]bool,known:map[string]u32,previous:[]Registry_File,previous_dependencies:[]base.Asset_Id) -> Error {
-    for entry in entries {
-        path:=prefix=="" ? entry.path : fmt.tprintf("%s/%s",prefix,entry.path)
-        valid:=entry.id!={} && entry.path!="" && folder_valid(entry.path) && !registry_skipped(entry.path)
-        if valid && (path in claims^ || fmt.tprintf("%s/",path) in claims^) {
-            dot:=strings.last_index_byte(path,'.')
-            if dot<=strings.last_index_byte(path,'/') {dot=len(path)}
-            buffer:[base.ASSET_ID_TEXT]u8
-            path=fmt.tprintf("%s (%s)%s",path[:dot],base.asset_id_format(entry.id,buffer[:]),path[dot:])
-            valid=!(path in claims^)
-        }
-        if !valid {
-            refused,no_room:=strings.clone(path,r.allocator)
-            if no_room!=nil {return .Out_Of_Memory}
-            if _,no_append:=append(&r.refused,refused);no_append!=nil {
-                delete(refused,r.allocator)
-                return .Out_Of_Memory
-            }
-            continue
-        }
-        claims^[path]=true
-        // The folders it is in are folders of the listing, also without a file of the assets.
-        for at:=strings.index_byte(path,'/');at>=0;at=strings.index_byte(path[at+1:],'/')<0?-1:at+1+strings.index_byte(path[at+1:],'/') {
-            if path[:at+1] in claims^ {continue}
-            folder,no_folder:=strings.clone(path[:at+1],r.allocator)
-            if no_folder!=nil {return .Out_Of_Memory}
-            if _,no_room:=append(&r.folders,folder);no_room!=nil {
-                delete(folder,r.allocator)
-                return .Out_Of_Memory
-            }
-            claims^[folder]=true
-        }
-        file:=Registry_File{listed=true,state=.Not_Built,id=entry.id,kind=entry.kind,first_dependency=u32(len(r.dependencies))}
-        if entry.state==.Built && entry.object!={} {
-            h:=entry.header
-            file=Registry_File{listed=true,size=i64(h.total_size),state=.Asset,id=h.id,owner=h.owner,kind=h.kind,kind_version=h.kind_version,flags=h.flags,content_hash=h.content_hash,first_dependency=u32(len(r.dependencies))}
-            registry_dependencies_add(r,&file,entry.dependencies) or_return
-            // An object that is not the asset its entry names contradicts it.
-            if h.magic!=MAGIC || file.id!=entry.id || file.kind!=entry.kind {file.state=.Broken}
-        }
-        r.stats.files+=1
-        registry_file_add(r,file,path) or_return
-        key,no_key:=strings.clone(path,r.allocator)
-        if no_key!=nil {return .Out_Of_Memory}
-        _,object,_,no_entry:=map_entry(&r.listed_files,key)
-        if no_entry!=nil {
-            delete(key,r.allocator)
-            return .Out_Of_Memory
-        }
-        object^=entry.object
     }
     return .None
 }
@@ -857,14 +697,9 @@ registry_copy_id :: proc(r:^Registry,id:base.Asset_Id,path:string) -> base.Asset
 // the files an editor wrote or a watch saw change. A path that is no file
 // now leaves the registry, one that is new joins it, and one whose size and
 // time did not change is not opened. A path held in memory keeps what memory
-// says, and names a scan leaves out are ignored. A listed output stays as it
-// is, unless a file of the folders is at its path now, which scans them.
+// says, and names a scan leaves out are ignored.
 registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
     if !os.is_directory(r.root) {return .Not_Found}
-    // Which of a file and a listed output takes a path is what a scan derives.
-    for path in paths {
-        if path in r.listed_files && os.is_file(registry_disk_path(r,path,context.temp_allocator)) {return registry_scan(r)}
-    }
     changed,exhausted:=false,false
     r.stats.opened,r.stats.reused=0,0
     gone:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -880,11 +715,6 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
         }
         forgot:=registry_reassigned_forget(r,path)
         if _,held:=registry_memory_find(r,path);held {continue}
-        // Blobs do not change: what is listed changes with the entries, at a scan.
-        if path in r.listed_files {
-            r.stats.reused+=1
-            continue
-        }
         full:=registry_file_path(r,path,context.temp_allocator)
         info,stat_error:=os.stat(full,context.temp_allocator)
         present:=stat_error==nil && info.type==.Regular
@@ -1060,8 +890,7 @@ registry_save :: proc(r:^Registry,path:string) -> bool {
         serial.write_svarint(&w,file.size)
         serial.write_svarint(&w,file.time)
         serial.write_u8(&w,u8(file.state))
-        if file.state!=.Asset && file.state!=.Not_Built {continue}
-        serial.write_u8(&w,u8(file.listed))
+        if file.state!=.Asset {continue}
         serial.write_u64(&w,file.id[0]);serial.write_u64(&w,file.id[1])
         serial.write_u64(&w,file.owner[0]);serial.write_u64(&w,file.owner[1])
         serial.write_u32(&w,u32(file.kind))
@@ -1125,10 +954,7 @@ registry_cache_read :: proc(path:string,files:^[dynamic]Registry_File,dependenci
         state:=serial.read_u8(&r)
         if r.failed || state>u8(max(Registry_State)) {ok=false;break}
         file.state=Registry_State(state)
-        if file.state==.Asset || file.state==.Not_Built {
-            listed:=serial.read_u8(&r)
-            if listed>1 {ok=false;break}
-            file.listed=listed==1
+        if file.state==.Asset {
             file.id={serial.read_u64(&r),serial.read_u64(&r)}
             file.owner={serial.read_u64(&r),serial.read_u64(&r)}
             file.kind=Fourcc(serial.read_u32(&r))

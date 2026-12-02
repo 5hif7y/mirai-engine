@@ -19,15 +19,12 @@ the assets.
 
 ## Map
 
-- Packages, `import_source`, the imported model and CLI: [imports.md](references/imports.md#api).
-- The package of a source in the store (settings, ids, build of objects), documents written or
-  followed in a project (`documents_follow`), reimporting and parts with `owner`:
-  [Identity](references/imports.md#identity-and-reimport).
-- The records of the store (package and build manifests, refs, `packages.mirai`):
-  [packages](../mirai-assets/references/formats.md#packages).
-- Ingesting a source from anywhere, adding it to a project (`packages.mirai`), what a build
-  refreshes, a peer without sources, and when a source is imported again:
-  [Library](references/imports.md#library).
+- `project_import`, `import_source`, `Outputs`, the imported model and the CLI:
+  [imports.md](references/imports.md#api).
+- Which file and id each part of a source takes, documents followed when a source is imported
+  again, and parts with `owner`: [Identity](references/imports.md#identity-and-reimport).
+- Importing a source from anywhere into a project, the programs of materials in `shaders/` and
+  the plugins that only import: [into a project](references/imports.md#into-a-project).
 - Adding or changing a format (`Format`, `Reader`, `Source_Space`, version):
   [Formats](references/imports.md#formats).
 - Import cache and versions: [Cache](references/imports.md#import-cache),
@@ -56,15 +53,14 @@ the assets.
 
 ## Workflow
 
-1. **Importing a file.** An import takes the store (`Import_Options.store`) and puts in it the
-   package of the source and a build of its objects; given `documents`, it also writes or follows
-   the documents in that folder of a project. Review the assets with `mirai asset verify`, `ls`
-   and `info`; `packages.mirai` and the documents are files of the project that
-   [Kai](../mirai-kai/SKILL.md) snapshots, the objects stay in the store. The editor, the CLI,
-   the library and the content tools import with the same `sources.import_source`: same assets,
-   prefab included. `mirai import <file>` ingests it and adds it to a project
-   ([library](references/imports.md#library)).
-2. **From code.** `sources.import_source(path,options)` writes everything; for the model
+1. **Importing a file.** `mirai import <file> --project P [--folder F]` writes native compressed
+   files (`.mesh`, `.tex`, `.mat`, `.skeleton`, `.anim`, `.sound`, `.font`, `.prompts`, the prefab
+   `.scene`, a plugin's kinds) into the project's `assets/`, and the programs of its materials to
+   `shaders/<name>.slang`. They are files of the project that [Kai](../mirai-kai/SKILL.md)
+   versions like any other. Review them with `mirai asset verify`, `ls` and `info`. The editor,
+   the CLI and the content tools import with the same `sources.project_import`: same files,
+   prefab included ([into a project](references/imports.md#into-a-project)).
+2. **From code.** `sources.project_import(root,path,folder,options)` writes all; for the model
    without writing it, `importer.import_model(path,sources.FORMATS[:],options)` reads it into an
    `Imported_Model` (plain data, no engine components) and `importer.import_write` writes its
    assets; `cook/prefab.model_prefab` builds the prefab in the types of the game
@@ -79,10 +75,9 @@ the assets.
    model format) or an `Import_Source_Provider` (a source that imports whole); the editor and the
    import program of the engine add its formats to `sources.FORMATS`, which holds only the
    engine's own ([plugins](references/imports.md#plugin-formats)).
-6. **Regenerating imported assets.** `mirai build` refreshes the packages a project and its
-   plugins pin once its target stands (`mirai import --refresh <root>`): builds from the store,
-   from a peer, or by ingesting a source this machine has
-   ([library](references/imports.md#library)).
+6. **Regenerating imported assets.** Import the source again: it writes over the files it wrote,
+   keeping their ids, and keeps a file that already is what it would write (`--rebuild` writes
+   every one) ([reimport](references/imports.md#identity-and-reimport)).
 
 ## Invariants
 
@@ -101,60 +96,49 @@ the assets.
   place after the read: from the `front` its settings state, or else, for a file that is a rig,
   from where its body is found facing ([front](references/imports.md#front)).
 - **The source is not modified.** The same bytes and options give the same assets.
-- **A refresh preserves the package when its source is missing.** It takes a build from the
-  store or the caller's source, finalizes a current local build, or ingests an origin on this
-  machine. If it cannot build the package, it names what is missing.
-- **A source imports from anywhere.** In a project, in a plugin or in no project: what it makes
-  goes to the store, and its documents to the folder of the project given. In a project, it lives
-  beside what it makes, in folders by theme, never a folder per asset type.
-- **The ids of an import live in the manifest of its package, and nothing derives them.** The
-  first ingest gives random ids; importing the package again, on any machine, gives each part
-  the asset it had by its kind and name, even if its document was moved
+- **A source imports from anywhere into a project.** It is read where it is and never copied;
+  what it makes is written under the project's `assets/` (the folder given, else the source's
+  folder there, else the top), beside the other assets of its theme, never in a folder per
+  asset type. A project needs no source to load, cook or ship what was imported.
+- **Every output is a native file of the project**, compressed as every working document
+  (`WORKING_CODECS`), with its `asset.Import_Info`; a document of a plugin's kind takes the
+  extension the plugin's manifest gives it. Each file is written to the import's scratch folder
+  and moved over its target once whole; a failed import gives back what it wrote over. The
+  programs of materials are `shaders/<name>.slang` of the project (first line
+  `//! mirai <domain> <name>`), with a copy of each shader file of an import-only plugin they
+  include ([programs](references/imports.md#into-a-project)).
+- **A plugin that only imports is needed only while importing.** One with no runtime part that
+  reads sources (`importer.import_only`, such as `unreal` and its bridges) leaves nothing the
+  project needs once the import ends.
+- **The ids of an import are those of the files it wrote, and nothing derives them.** The first
+  import gives random ids; importing the same source again into the same folder gives each part
+  the file at its name there whose `Import_Info` names that source, kind and name, with its id
   ([identity](references/imports.md#identity-and-reimport)). A part renamed in the source is a
   new asset. Only what is surely part of a model belongs to its prefab (`owner`), and it is
   decided once ([parts](references/imports.md#parts)).
 - **An import never touches another.** Two models that embed the same image get a texture each,
-  encoded once in the content cache; no import edits the documents or the package of another
-  source. Decided by the owner.
-- **Every output is an immutable object of the store, the same on every machine**
-  (`asset.object_put`, cut where its format reads alone). The build lists the objects, documents
-  among them as their baseline. No object is rewritten in place (a changed owner is a new
-  object), and the source an asset names is relative to its package. A document of a plugin's
-  kind a refresh writes takes the extension the plugin's manifest gives its kind. Materials,
-  prefabs, skeletons, clips, texts and prompts, which the editor edits, are also documents of a
-  project, followed from the baseline. Decided by the owner.
-- **The identity holds no engine version; the key holds the identity and the versions.** The
-  identity (package, source, inputs, settings, plugin code: two packages of the same bytes never
-  share a build, since its objects hold their ids) is in the manifest; the key
-  (`asset.import_key`) adds the writer, format, kind and texture builder versions, so any machine
-  with the manifest finds a build without the source. A Final build is named under `imports`, a
-  Fast one under `imports-fast`, and peers share both; `builds` names the one this machine chose.
-  A refresh that finds none by its key (another importer version or plugin code, or a machine
-  without a plugin's content) takes the choice for the pinned manifest, kept under `builds`
-  only; a source changed here is ingested again first, and an ingest with `rebuild` imports.
-  The editor never imports by itself.
-- **A share serves what the host has; a refresh takes what its build accepts.** Editor, play,
-  join and dev game refreshes accept Final or Fast from the store or a peer before importing.
-  A release game requires Final, and its refresh can upgrade a current local Fast build.
+  encoded once in the content cache; no import writes the files of another source. Decided by
+  the owner.
+- **The editor never imports by itself.** An import runs when a person, an agent or a content
+  tool asks for it.
 - **What imports and cooks build is kept as refs into the machine store** (`cook/cache`): an
   object named by `(cache-<name>, <key>-<version>)`, found by any program or machine that shares
   the store's objects; a miss asks the caller's `cache.Source` before building, what a pass needs
   is looked up at once (`cache.lookup`, one fetch for the pass), and `cook/cache` removes nothing:
   the store owns space ([texture cache](references/imports.md#texture-cache)).
-- **Following a package is a pure function of the package, its build and the game's types**:
-  two refreshes on any machine give the same bytes, and a document, prefab or record that would
+- **An import is a function of the source, its settings, the files it wrote and the game's
+  types**: importing again over its own files writes the same bytes, and a document that would
   be written as it is is not written (`serial.file_write_changed`).
 - **Reimporting keeps what a person changed.** A material stores what the source gave and the next
   import rewrites only that: fields changed afterwards stay, like the overrides of a prefab
-  ([materials](references/imports.md#what-is-written)). Any other document it writes over is
-  never written over unasked: one changed since the import wrote it stops the import, which names
-  it, and only `discard_changes` writes over it; a refresh leaves it as it is and warns
-  ([changed documents](references/imports.md#changed-documents)).
+  ([materials](references/imports.md#what-is-written)); a skeleton keeps its hand-set body and
+  added sockets, a clip its hand-set root, any document the owner its file has. Meshes,
+  textures, sounds and fonts are made again whole.
 - **What an asset was built from is its `Import_Info`**: source (size and hash), writer and format
-  version, and only the settings the asset is made from. Reuse is a ref lookup: a mesh or a
-  texture that a build of the package has, recording what it would be built from now, is taken;
-  the rest is rebuilt, and a texture of the same image and settings or a mesh of the same
-  geometry and settings comes from the content cache.
+  version, and only the settings the asset is made from. Reuse reads the file there: a mesh or a
+  texture whose file records what it would be built from now is kept as it is; the rest is
+  rebuilt, and a texture of the same image and settings or a mesh of the same geometry and
+  settings comes from the content cache.
 - **In parallel, the same bytes.** What is expensive (levels, clusters and colliders of a mesh,
   levels of a texture) is built in jobs; what decides ids and files is written in a single thread,
   in the usual order. Importing with or without the job system gives the same files.
@@ -163,8 +147,8 @@ the assets.
   order of the scalar loop. At the same import settings and texture quality, dev and release
   write the same bytes.
 - **Importing is a transaction.** `import_model` leaves nothing if it fails (own arena, freed by
-  `model_destroy`); `import_write` removes the documents it created and names nothing if it fails
-  midway. Errors name the file, the line or the prim.
+  `model_destroy`); an import that fails midway gives back every file it wrote over and removes
+  those it made (`writer_rollback`). Errors name the file, the line or the prim.
 - **A source does not choose what is read from disk.** A path with a control character or, on
   Windows, a device (`CON`, `NUL`, `COM1`) is not opened. Models only ask for files next to them
   or by path, never more than `MAX_SOURCE_BYTES`, and the hierarchy is bounded (`MAX_DEPTH`).
@@ -187,10 +171,9 @@ the assets.
   `TEXCOORD_0/1`, Draco, meshopt indices and normals, GPU instancing, subdivision surfaces and
   time samples fail with a named error. What is ignored without breaking the source (material
   extensions with no equivalent, missing images) leaves a warning.
-- **Settings live in the package.** Its manifest decides how the source is imported again and wins
-  over the options of whoever imports (except `ignore_stored`). Everything that changes an asset
-  is a setting, also the alpha coverage of a loose image. An unreadable manifest is an error, not
-  the defaults nor new ids.
+- **Settings are those of each import.** Whoever imports gives them; each asset's `Import_Info`
+  records the hash of those it is made from. Everything that changes an asset is a setting, also
+  the alpha coverage of a loose image.
 - **What is imported is used as is.** Levels of detail are made on import and stored in the
   `.mesh`; loading does not recompute them.
 - **Collision is the source's, as authored.** The colliders the source brings are the mesh's and
@@ -201,10 +184,6 @@ the assets.
   Levels of detail are chosen by projected error. Decided by the owner.
 - **Textures in blocks are encoded with a perceptual metric and RDO** at
   `RDO_LAMBDA_DEFAULT` unless the setting `rdo_lambda` says otherwise.
-- **The editor never waits for the final encode** (`textures.Encode_Speed`): its imports take the
-  Final of the texture cache, else build Fast (no RDO, low effort, `Texture_Flag.Fast`).
-  `mirai import` uses the same policy unless asked for `--final`. The editor builds a texture
-  that is a document Final.
 - **One algorithm, once.** Mips, color rules and block compression in
   [texture cooking](references/imports.md#textures-cooktextures); PBR conversions in
   `cook/import/pbr.odin`; triangulation,
@@ -214,9 +193,8 @@ the assets.
 
 ## Verification
 
-- `mirai test cook/import` (source space, PBR, levels, sounds, hand grips, bounded and ordered Final
-  texture refresh), `cook/import/gltf/scale_test.odin` (root scales baked, own ones kept, units
-  warned),
+- `mirai test cook/import` (source space, PBR, levels, sounds, hand grips),
+  `cook/import/gltf/scale_test.odin` (root scales baked, own ones kept, units warned),
   `cook/rig` (fit and weights over a body of boxes, each animal stretched by its skin, meshes
   that are neither a person nor an animal), `cook/import/obj`, `cook/import/gltf` (with the rig
   fits of `rig_test.odin` and the decoding of `meshopt_test.odin`), `cook/import/usd`,
@@ -235,12 +213,7 @@ the assets.
   key records what it is built from now is taken without writing it, and one that records other
   encoders or another builder is built again);
   `cook/build/cook_cache_test.odin` (a cook takes the blocks of a texture from the cache of its
-  content, ships package assets from their objects and looks the cache up once per pass) and
-  `cook/import/sources/cook_test.odin` (Final refresh reuses a current whole-source build
-  and encodes only its Fast textures from the cache, with the same outputs as a clean import;
-  a dev refresh accepts either quality; a peer with only fetched builds cooks
-  what the sources cook, sources inside a root stay behind and a missing build fails by package;
-  a refresh takes builds from a second store and asks that store for Final in release).
+  content and looks the cache up once per pass).
 - Parallel: import a map with `mirai import --rebuild` over a copy of an import made without the
   job system (or before the change) and compare the trees with `diff -r`: the same bytes.
 - Also test `cook/prefab` if the imported hierarchy changes, and `asset` if an asset format or its
@@ -251,32 +224,17 @@ the assets.
   `prompts_kenney` pack again
   ([command](../mirai-plugins/references/plugins.md#first-party-plugins)) and verify it with
   `mirai asset verify`.
-- Identity: `cook/import/sources/reimport_test.odin` (the parts of an import name their prefab and
-  keep their ids where they were moved, a source keeps the ids of its package with the manifest a
-  project pins and a copy is another package, a part renamed in the source is a new one, two
+- Identity: `cook/import/sources/reimport_test.odin` (the parts of an import name their prefab,
+  importing a source again keeps the ids of the files it wrote, a part renamed in the source is a
+  new one, two
   models with the same image get a texture each and neither touches the other, when a material is
-  a part of a model), `cook/import/outputs_test.odin` (the outputs of a source are the assets its
-  package lists, the models of a whole source share their parts by name, inputs count in the
-  identity, importing again keeps ids and objects, a source outside any project imports, a setting
-  changes the identity and an engine version only the key, a Fast build is named apart, two stores
-  hold the same objects), `cook/import/sources/settings_test.odin` (the package keeps the settings;
-  settings that are not this build's are refused) and `cook/import/sources/write_test.odin`
-  (importing again keeps what was changed in a material and takes the rest from the source).
-- Library: `cook/import/sources/library_test.odin` (a peer without sources fetches, lists and
-  loads what a project pins, and without a source of builds reports by package and neither
-  removes nor builds; a source outside any project ingests once and two projects list the same
-  objects; an engine change ingests again where the source is and is reported by name elsewhere;
-  hostile `packages.mirai` and manifests are
-  reported; two ingests of one source at once import it once; a copy of a root with its sources
-  and an empty store builds the same ids, manifests and objects, and without them reports each
-  package; refreshing from two empty stores writes nothing the second time) and
-  `cook/import/sources/reimport_test.odin` (a refresh reads a source again with the formats of
-  the plugins, ingests a whole source again when what it is built from changes, and finds the
-  build of a whole source by key without the source, and for another importer the one a peer
-  chose).
-- Changed documents: `an_import_does_not_write_over_a_document_changed_since_it_wrote_it` and
-  the edited case of `a_refresh_ingests_again_a_whole_source_when_what_it_is_built_from_changes`
-  (reimport tests), the question of the editor in `editor/import_api_test.odin`.
+  a part of a model, a source read again with the formats of the plugins),
+  `cook/import/outputs_test.odin` (the models of a whole source share their parts by name,
+  importing again keeps ids and files, a document of a plugin's kind takes its extension, the
+  programs go to the project's shaders), `cook/import/sources/settings_test.odin` (an asset
+  records only the settings it is made from) and `cook/import/sources/write_test.odin`
+  (importing again keeps what was changed in a material and takes the rest from the source; a
+  failed import leaves the files as they were).
 - `cook/import/sources/cli_test.odin` needs `MIRAI_ROOT` (defined by `mirai test`); run it when
   touching `cook/import/sources/command.odin`. It imports in-process with `command`; the whole
   path (`mirai import` → `mirai-import`) needs the built engine.

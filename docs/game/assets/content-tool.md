@@ -94,9 +94,9 @@ hum:=report.assets[0].id // random the first time, kept after
 ```
 
 - `importer` is `mirai:cook/import`; write the WAV only when its bytes differ. An import's id is
-  random once, then kept by the source's package: read it with `asset.list`, never a constant. The
-  WAV, `packages.mirai` and `packages/` are kept by the project's history; the `.sound` is built
-  from them. Sets: `asset.sound_set_save` ([audio](../audio.md#sets)). Art imports the same way.
+  random once, then kept by the file it wrote: read it with `asset.list`, never a constant. The
+  WAV and the `.sound` beside it are kept by the project's history. Sets:
+  `asset.sound_set_save` ([audio](../audio.md#sets)). Art imports the same way.
 
 ## What is not supported
 

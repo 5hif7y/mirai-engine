@@ -2,6 +2,7 @@ package host
 
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:testing"
 import "mirai:asset"
 import "mirai:render"
@@ -9,7 +10,6 @@ import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
 import mm "mirai:std/math"
-import "mirai:store"
 
 @(test)
 loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
@@ -74,7 +74,7 @@ loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
 }
 
 // A texture an instance shows holds the levels the frames sample: far away,
-// those of side render.TEXTURE_TAIL; near, fresh ones read from the Store.
+// those of side render.TEXTURE_TAIL; near, fresh ones read from its file.
 // Its handle stays, and the materials that name it with it.
 @(test)
 a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
@@ -92,8 +92,14 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
     mips:=make([dynamic][]u8,context.temp_allocator)
     for side:=SIZE;;side/=2 {
         level:=make([]u8,asset.texture_level_size(.BC7,side,side),context.temp_allocator)
+        // BC7 mode 6 with constant endpoints and varying indices so planar Fields compresses smaller.
         block:=[16]u8{192,255,31,0,0,0,254,255,1,0,0,0,0,0,0,0}
-        for at:=0;at<len(level);at+=len(block) {copy(level[at:],block[:])}
+        state:=u64(side)+1
+        for at:=0;at<len(level);at+=len(block) {
+            copy(level[at:],block[:])
+            for k in 8..<16 {state=state*6364136223846793005+1; level[at+k]=u8(state>>56)}
+            level[at+8]&=~u8(1)
+        }
         append(&mips,level)
         if side==1 {break}
     }
@@ -105,20 +111,9 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
     defer asset.document_destroy(&doc)
     bytes,encoded:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,encoded,asset.Error.None) {return}
-    shelf,opened:=store.open(fmt.tprintf("%s/store",root),context.temp_allocator)
-    if !testing.expect_value(t,opened,store.Error.None) {return}
-    defer store.close(&shelf)
-    object,stored:=asset.object_put(&shelf,bytes)
-    if !testing.expect_value(t,stored,asset.Error.None) {return}
-    if !testing.expect_value(t,store.commit(&shelf),store.Error.None) {return}
-    dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    header,found_header:=asset.object_header(&shelf,object,&dependencies)
-    if !testing.expect_value(t,found_header,asset.Error.None) {return}
-    listing:=[]asset.Package_Listed{{path="stone.tex",id=id,kind=asset.KIND_TEXTURE,
-        state=.Built,object=object,header=header,dependencies=dependencies[:]}}
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/stone.tex",root),bytes)==nil) {return}
     a:Assets
-    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r,listed=listing,
-        store_root=shelf.root})) {return}
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r})) {return}
     defer assets_destroy(&a)
     width :: proc(r:^render.Renderer,texture:^Assets_Texture) -> u32 {
         return rhi.texture_desc(r.device,r.textures.textures[texture.handle-1]).width

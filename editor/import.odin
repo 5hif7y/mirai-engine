@@ -14,6 +14,7 @@ import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:cook/build"
+import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/import/sources"
 import ka "mirai:cook/kai"
@@ -29,22 +30,19 @@ import "mirai:store"
 import "mirai:ui"
 
 // Import from the content browser: a source file or folder anywhere on disk
-// is ingested into the library of the machine where it is, nothing copied,
-// and its package is pinned in the project (sources.project_ingest), as mirai
-// import does, with the formats and whole sources of plugins too
-// (Import_Format_Provider, Import_Source_Provider). Its package is listed in
-// the folder of the browser, or for a source in the assets, in its own
-// folder: its meshes, textures, sounds and fonts are blobs of the store the
-// registry lists there, and its documents (materials, skeletons, clips, the
-// prefab of a model) are files of that folder. Importing it again gives the
-// same assets. The Import button of the Assets tab and File > Import ask for
-// the file; a file dropped on the window is imported the same way, and Add
-// from library pins a package the library has (library.odin).
+// is imported into the assets of the project or plugin
+// (sources.project_import), as mirai import does, with the formats and whole
+// sources of plugins too (Import_Format_Provider, Import_Source_Provider). Its
+// assets are written in the folder of the browser, or for a source in the
+// assets, in its own folder. Importing it again writes over the files it
+// wrote, keeping their ids. The Import button of the Assets tab and File >
+// Import ask for the file; a file dropped on the window is imported the same
+// way.
 //
 // The import runs in a thread of its own, with its own job system, while the
 // editor goes on; the content browser shows the dot of what works. When it
-// ends, between frames, the registry lists the packages again and looks at
-// what it wrote, what was loaded of it is read again and, when it wrote
+// ends, between frames, the registry looks at what it wrote, what was loaded
+// of it is read again and, when it wrote
 // Surface programs, the programs of the project are published, so its
 // materials show. One import runs at a time, and while it does nothing else
 // writes assets (import_busy). It is no edit: undo does not take it back.
@@ -52,7 +50,6 @@ import "mirai:ui"
 DIALOG_IMPORT :: u32(0x4d494d50)
 DIALOG_AI_REFERENCE :: u32(0x4d414952)
 IMPORT_MESSAGE_BYTES :: 192
-IMPORT_CHANGED_ROWS :: 6 // documents the question lists; the rest is a count
 
 @(storage)
 Importer :: struct {
@@ -62,32 +59,24 @@ Importer :: struct {
     status:Import_Status, // of the import that runs, or of the last one
     written:[dynamic]Import_Written, // what the last one that ended wrote
     warnings:[dynamic]string,        // what the last one that ended warned of
-    documents:string,                // importer.documents_tally_line of the last one that ended
     zones:[dynamic]importer.Zone_Total, // of the last one that ended, when it was profiled
     publishing:time.Tick, // since the last one asked for its programs to be published, while they are; zero otherwise
     profiled:bool,        // the last one was profiled: the publication it asked for is a zone too
 }
 
-// An import in a thread of its own: of a source (source), or the add of a
-// packages of the library (additions). Its memory is that of allocator, which
-// any thread can call.
+// An import of a source in a thread of its own. Its memory is that of
+// allocator, which any thread can call.
 Import_Job :: struct {
     thread:^thread.Thread,
-    source:string,        // the source, or the name of the package added
-    root:string,          // the project or plugin it is pinned in
-    folder:Maybe(string), // nil: the library chooses the folder of its assets
-    prefix:string,        // of that root in the registry: "" for the project
-    additions:[]sources.Package_Add, // empty for a source
-    group_add:bool,
-    assets:[]base.Asset_Id, // of the package added, those it uses; none: all
-    settings:importer.Import_Settings,
-    settled:bool,         // settings replace those its package keeps
+    source:string,
+    root:string,          // the project or plugin whose assets it writes
+    folder:Maybe(string), // under those assets; nil: the parent of a source inside them, else their root
     claimed:bool,         // a plugin imports the source whole
     imports:sources.Library_Imports, // what the plugins give, prepared on the thread of the editor
     plugin_formats:[]Import_Format_Provider, // with the format.data their prepare gave
     wholes:[]Source_Importer,                // with the state their prepare gave, in imports.wholes
-    store:store.Store,    // the session's
-    options:sources.Library_Options,
+    store:store.Store,    // the session's, whose caches the import uses
+    options:importer.Import_Options,
     allocator:mem.Allocator,
     started:time.Tick,
     profiled:bool,
@@ -141,37 +130,27 @@ import_place :: proc(s:^Session) -> Maybe(string) {
 
 // The root of the registry folder is of, the project or a plugin, and
 // where the folder is under its assets; false for a folder of the editor or
-// of the engine, which pins nothing.
+// of the engine, which takes no imports.
 @(private)
-import_root_of :: proc(s:^Session,r:^asset.Registry,folder:string) -> (root:Library_Root,rest:string,ok:bool) {
+import_root_of :: proc(s:^Session,r:^asset.Registry,folder:string) -> (root,rest:string,ok:bool) {
     for mount in r.mounts {
         if folder!=mount.prefix && !asset_path_inside(folder,mount.prefix) {continue}
         if strings.has_prefix(mount.prefix,".") || filepath.base(mount.folder)!=project.FOLDER_NAMES[.Assets] {return}
-        rest=folder[min(len(mount.prefix)+1,len(folder)):]
-        return {filepath.dir(mount.folder),mount.prefix},rest,true
+        return filepath.dir(mount.folder),folder[min(len(mount.prefix)+1,len(folder)):],true
     }
     if s.project_root=="" {return}
-    return {s.project_root,""},folder,true
+    return s.project_root,folder,true
 }
 
-// Starts importing a source file or folder from anywhere on disk; false,
-// with the reason shown, when it cannot. It is ingested into the library
-// where it is and its package is pinned in the project or plugin whose
-// assets contain folder. Without a folder, the library chooses it.
-// profiled records the zones of the import
-// (importer.profile_totals) for asset.import_status.
-// rig, when given, has the rig, rig_crotch and rig_neck that replace the
-// settings its package keeps for its next import.
-// image, when given, is the use of an image that replaces its settings the same
-// way; without it, its settings say, else its name (sources.image_use).
-// skeleton, when not zero, is the skeleton of the project the clips of a model
-// play on (Import_Settings.skeleton), kept the same way; so is front, when
-// given, where a model stands facing (Import_Settings.front).
-// A source whose import wrote documents that changed since (the entities
-// added to the scene of a map) is not imported unless discard writes over
-// them: ask opens the question (Modal.Import_Changes), else it fails naming
-// them.
-import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=false,rig:Maybe(importer.Import_Settings)=nil,image:Maybe(importer.Image_Use)=nil,skeleton:base.Asset_Id={},front:Maybe(importer.Front)=nil,discard:=false,ask:=false) -> bool {
+// Starts importing a source file or folder from anywhere on disk into the
+// project or plugin whose assets contain folder; false, with the reason
+// shown, when it cannot. profiled records the zones of the import
+// (importer.profile_totals) for asset.import_status. The settings are the
+// defaults with what is given: rig has the rig, rig_crotch and rig_neck;
+// image the use of an image, else its name says (sources.image_use);
+// skeleton, when not zero, the skeleton of the project the clips of a model
+// play on (Import_Settings.skeleton); front where a model stands facing.
+import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=false,rig:Maybe(importer.Import_Settings)=nil,image:Maybe(importer.Image_Use)=nil,skeleton:base.Asset_Id={},front:Maybe(importer.Front)=nil) -> bool {
     a:=s.app.assets
     if a==nil || a.registry.root=="" {
         import_say(s,"There is no asset folder to import into")
@@ -179,10 +158,6 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
     }
     if busy:=import_busy(s);busy!="" {
         import_say(s,"%s",busy)
-        return false
-    }
-    if s.store.root=="" {
-        import_say(s,"The editor has no store to keep imports in: start it with --store <folder>")
         return false
     }
     if importer.unsafe_path(source) || !os.exists(source) {
@@ -201,7 +176,7 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
         return false
     }
     // A source a plugin imports whole goes before the formats, which may read its bytes too.
-    whole,code,claimed:=import_whole(s,origin)
+    whole,claimed:=import_whole(s,origin)
     kind:=sources.Source_Kind.None if claimed else sources.source_kind(origin,import_formats(s))
     switch {
     case kind==.None && !claimed:
@@ -220,60 +195,29 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
         import_say(s,"%s is not an image: only an image imported on its own takes a use; the textures of a model take theirs from its materials",name)
         return false
     }
-    if changed:=import_changed(s,root.root,origin);len(changed)>0 && !discard {
-        if ask && s.gui!=nil {
-            modal_close(s.gui)
-            base.text_set(s.gui.import_source[:],origin)
-            append(&s.gui.import_changed,..changed)
-            s.gui.modal=.Import_Changes
-            return false
-        }
-        paths:=make([]string,len(changed),context.temp_allocator)
-        for id,at in changed {
-            file,_:=asset.registry_find(&a.registry,id)
-            paths[at]=file.path
-        }
-        one:=len(changed)==1
-        import_say(s,"%s: %s changed since it was last imported, and importing it again writes over %s: import with discard_changes to write over %s, or leave it as it is to keep %s",
-            name,strings.join(paths,", ",context.temp_allocator),one?"it":"them",one?"that change":"those changes",one?"it":"them")
-        return false
-    }
     allocator:=runtime.heap_allocator()
     job:=new(Import_Job,allocator)
     job^={allocator=allocator,started=time.tick_now(),profiled=profiled,claimed=claimed}
     job.store=s.store
     job.source=strings.clone(origin,allocator)
-    job.root,job.prefix=strings.clone(root.root,allocator),strings.clone(root.prefix,allocator)
+    job.root=strings.clone(root,allocator)
     if explicit {job.folder=strings.clone(rest,allocator)}
-    // The settings its package keeps, changed by what was asked: given only when they change it.
-    if kind==.Model || kind==.Image {
-        stored,found,settings_error:=importer.settings_load({store=&job.store},origin)
-        if settings_error.code!=.None {
-            import_job_free(job)
-            import_say(s,"%s: %s",name,settings_error.message)
-            return false
-        }
-        chosen:=stored
-        // An image with no settings yet holds what its name says.
-        if kind==.Image && !found {chosen.image=sources.image_use(origin)}
-        if use,given:=image.?;given {chosen.image=use}
-        if wanted,given:=rig.?;given {chosen.rig,chosen.rig_crotch,chosen.rig_neck=wanted.rig,wanted.rig_crotch,wanted.rig_neck}
-        if skeleton!={} {chosen.skeleton=skeleton}
-        if stated,given:=front.?;given {chosen.front=stated}
-        job.settings=chosen
-        job.settled=chosen!=stored || !found
-    }
-    import_plugins_prepare(s,job,kind==.Model,whole if claimed else {},code)
-    job.options.changed=.Discard if discard else .Refuse
+    if s.store.root!="" {job.options.store=&job.store}
+    chosen:=&job.options.settings
+    if kind==.Image {chosen.image=sources.image_use(origin)}
+    if use,given:=image.?;given {chosen.image=use}
+    if wanted,given:=rig.?;given {chosen.rig,chosen.rig_crotch,chosen.rig_neck=wanted.rig,wanted.rig_crotch,wanted.rig_neck}
+    if skeleton!={} {chosen.skeleton=skeleton}
+    if stated,given:=front.?;given {chosen.front=stated}
+    import_plugins_prepare(s,job,kind==.Model,whole if claimed else {})
     return import_job_start(s,job,"Importing %s",name)
 }
 
 // The formats and the whole importers of the plugins job imports with, with
-// what their prepare gives from the library: models takes the formats,
-// whole the one importer that claims its source, with the identity of the
-// code of its plugin.
+// what their prepare gives: models takes the formats, whole the one importer
+// that claims its source.
 @(private)
-import_plugins_prepare :: proc(s:^Session,job:^Import_Job,models:bool,whole:Source_Importer,code:u64) {
+import_plugins_prepare :: proc(s:^Session,job:^Import_Job,models:bool,whole:Source_Importer) {
     job.imports.world=s.info
     if models {
         found:[PROVIDER_CAPACITY]Import_Format_Provider
@@ -281,7 +225,7 @@ import_plugins_prepare :: proc(s:^Session,job:^Import_Job,models:bool,whole:Sour
         job.plugin_formats=slice.clone(plugins,job.allocator)
         formats:=make([]importer.Format,len(plugins),job.allocator)
         for &provider,i in job.plugin_formats {
-            if provider.prepare!=nil {provider.format.data=provider.prepare(&job.store,job.root,s.info,job.allocator)}
+            if provider.prepare!=nil {provider.format.data=provider.prepare(job.options.store,job.root,s.info,job.allocator)}
             formats[i]=provider.format
         }
         job.imports.formats=formats
@@ -290,11 +234,10 @@ import_plugins_prepare :: proc(s:^Session,job:^Import_Job,models:bool,whole:Sour
         job.wholes=make([]Source_Importer,1,job.allocator)
         job.wholes[0]=whole
         wholes:=make([]sources.Whole_Source,1,job.allocator)
-        wholes[0]={name=whole.name,version=whole.version,claims=whole.claims,run=whole.run,code=code}
-        if whole.prepare!=nil {wholes[0].state=whole.prepare(&job.store,job.root,s.info,job.allocator)}
+        wholes[0]={claims=whole.claims,run=whole.run}
+        if whole.prepare!=nil {wholes[0].state=whole.prepare(job.options.store,job.root,s.info,job.allocator)}
         job.imports.wholes=wholes
     }
-    job.options=sources.Library_Options{store=&job.store,fast_textures=true,root=job.root,imports=&job.imports}
 }
 
 // Starts the thread of job, which is the import that runs once started; it
@@ -328,75 +271,20 @@ import_run :: proc(job:^Import_Job) {
     if threaded {job.options.worker={system=&js,worker=jobs.OWNER}}
     defer job.options.worker={}
     // What the peers of the project's org built is taken, and what the import builds is published.
-    shared,close:=ka.peers_open(&job.store,job.root)
-    if close!=nil {job.options.source=shared}
+    shared:cache.Source
+    close:cache.Peers_Close
+    if job.options.store!=nil {shared,close=ka.peers_open(job.options.store,job.root)}
+    if close!=nil {job.options.cache_source=shared}
     defer if close!=nil {
         close(shared)
-        job.options.source={}
+        job.options.cache_source={}
     }
-    if job.profiled {
-        timed:=importer.Import_Options{worker=job.options.worker}
-        if importer.profile_begin(&job.profile,&timed,job.allocator) {job.options.worker=timed.worker} else {job.profiled=false}
-    }
-    added:sources.Library_Report
-    error:importer.Error
-    switch {
-    case job.group_add:
-        added=sources.project_add_many(job.root,job.additions,job.options,job.allocator)
-    case len(job.additions)>0:
-        entry:=job.additions[0]
-        added=sources.project_add(job.root,entry.manifest,entry.folder,job.assets,job.options,job.allocator)
-    case:
-        settings:=&job.settings if job.settled else nil
-        report,ingested,ingest_error:=sources.project_ingest(job.root,job.source,job.folder,job.options,settings,job.allocator)
-        job.report=report
-        added=ingested
-        error=ingest_error
-    }
-    defer sources.library_report_destroy(&added)
-    if error.code==.None && len(added.failures)+len(added.missing)>0 {
-        error={.Write,strings.join(len(added.failures)>0?added.failures[:]:added.missing[:],"; ",context.temp_allocator)}
-    }
-    if error.code==.None && len(job.additions)>0 {import_added_report(job)}
-    for warning in added.warnings {append(&job.report.warnings,strings.clone(warning,job.allocator))}
-    importer.documents_tally_add(&job.report.documents,added.documents)
+    if job.profiled && !importer.profile_begin(&job.profile,&job.options,job.allocator) {job.profiled=false}
+    report,error:=sources.project_import(job.root,job.source,job.folder,job.options,&job.imports,job.allocator)
+    job.report=report
     if error.code!=.None {job.error={error.code,strings.clone(error.message,job.allocator)}}
     job.seconds=time.duration_seconds(time.tick_since(job.started))
     intrinsics.atomic_store(&job.done,true)
-}
-
-// What the add of a package gives: its assets the project uses.
-@(private)
-import_added_report :: proc(job:^Import_Job) {
-    importer.report_init(&job.report,job.allocator)
-    a:=context.temp_allocator
-    list,_,error:=asset.packages_load(job.root,a)
-    if error!=.None {return}
-    pins:=make(map[base.Asset_Id]store.Hash,a)
-    for &entry in list.packages {pins[entry.id]=entry.manifest}
-    digits:[64]u8
-    for entry in job.additions {
-        p,read_error:=asset.package_get(&job.store,entry.manifest,a)
-        if read_error!=.None {continue}
-        manifest,found:=pins[p.id]
-        if !found {continue}
-        if manifest!=entry.manifest {
-            if p,read_error=asset.package_get(&job.store,manifest,a);read_error!=.None {continue}
-        }
-        if hash,e:=store.ref_get(&job.store,asset.REF_BUILDS,
-            store.hex(asset.build_select(manifest,&p),&digits));e==.None {
-            if b,build_error:=asset.build_get(&job.store,hash,a);build_error==.None {
-                for program in b.programs {
-                    append(&job.report.programs,asset.generated_program_id(program,job.allocator))
-                }
-            }
-        }
-        selected,_,select_error:=asset.package_selection(&p,job.assets,a)
-        if select_error!=.None {continue}
-        for &entry,i in p.assets {
-            if selected[i] {append(&job.report.assets,importer.Written{id=entry.id,kind=entry.kind})}
-        }
-    }
 }
 
 @(private)
@@ -405,11 +293,8 @@ import_job_free :: proc(job:^Import_Job) {
     if job.thread!=nil {thread.destroy(job.thread)}
     importer.report_destroy(&job.report)
     delete(job.source,allocator)
-    delete(job.root,allocator);delete(job.prefix,allocator)
+    delete(job.root,allocator)
     if folder,given:=job.folder.?;given {delete(folder,allocator)}
-    for entry in job.additions {delete(entry.folder,allocator)}
-    delete(job.additions,allocator)
-    delete(job.assets,allocator)
     for provider in job.plugin_formats {
         if provider.prepare!=nil && provider.release!=nil {provider.release(provider.format.data,allocator)}
     }
@@ -445,10 +330,10 @@ import_poll :: proc(s:^Session) {
         if job.profiled {import_zones_take(s,profile)}
     }
     a:=s.app.assets
-    // What its package lists is listed again, also after a failure that pinned it.
+    // What it wrote is scanned, also after a failure that wrote some.
     if a!=nil {
         registry_zone:=base.profile_begin(profile,jobs.OWNER,"editor.registry")
-        library_relist(s,{job.root,job.prefix})
+        host.assets_scan(a)
         base.profile_end(registry_zone)
     }
     if job.error.code!=.None {
@@ -477,79 +362,24 @@ import_poll :: proc(s:^Session) {
     s.importer.imports+=1
     status.ok=true
     for warning in report.warnings {append(&s.importer.warnings,strings.clone(warning))}
-    s.importer.documents=strings.clone(importer.documents_tally_line(report.documents))
-    scene_id:base.Asset_Id
-    if job.claimed && len(report.assets)>0 {
-        if p,error:=asset.package_get(&job.store,report.manifest,context.temp_allocator);error==.None {
-            scene_id=asset.package_root(&p)
-        }
-    }
     scene:=""
     for entry in report.assets {
         path:=entry.path
         if a!=nil {
             if file,found:=asset.registry_find(&a.registry,entry.id);found {path=file.path}
         }
-        if entry.id==scene_id && entry.kind==asset.KIND_SCENE {scene=path}
+        if entry.id==report.root && entry.kind==asset.KIND_SCENE {scene=path}
         append(&s.importer.written,Import_Written{id=entry.id,kind=entry.kind,kept=entry.kept,path=strings.clone(path)})
     }
     switch {
     case scene!="":
         base.text_set(status.scene[:],scene)
         import_say(s,"Imported %s: the scene %s and %d assets, %d warnings, in %.1f s",name,scene,len(report.assets)-1,len(report.warnings),job.seconds)
-    case len(job.additions)>0:
-        import_say(s,"Added %s: %d assets",name,len(report.assets))
     case:
         import_say(s,"Imported %s: %d assets",name,len(report.assets))
     }
     base.text_set(status.message[:],string(s.importer.message[:s.importer.message_length]))
     for warning in report.warnings {log.warn(warning)}
-    if s.importer.documents!="" {log.info(s.importer.documents)}
-}
-
-// The documents of the package the source at origin was ingested as that
-// the project at root pins and that changed since an import or a refresh
-// last wrote them (importer.documents_changed), in the temp allocator; none
-// for a source never ingested or a package root does not pin.
-@(private)
-import_changed :: proc(s:^Session,root,origin:string) -> []base.Asset_Id {
-    p,_,found,error:=importer.package_previous(&s.store,{},origin,context.temp_allocator)
-    if !found || error.code!=.None {return nil}
-    list,_,_:=asset.packages_load(root,context.temp_allocator)
-    for &entry in list.packages {
-        if entry.id==p.id {return importer.documents_changed(&p,entry.written[:],&s.app.assets.registry,context.temp_allocator)}
-    }
-    return nil
-}
-
-// Asks before importing a source again over documents of it that changed
-// since its import wrote them: they go back to what the source gives.
-@(private)
-import_changes_modal :: proc(s:^Session) {
-    g:=s.gui;ctx:=g.ctx
-    r:=files_registry(s)
-    closed:=false
-    defer if closed {modal_close(g)}
-    if ui.modal(ctx,shell_id(g,"import_changes"),{width=420,padding=16,gap=12,close=&closed}) {
-        source:=strings.clone(base.text_get(g.import_source[:]),context.temp_allocator)
-        changed:=len(g.import_changed)
-        ui.label(ctx,changed==1?"Discard a change?":fmt.tprintf("Discard %d changes?",changed),ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
-            ui.label(ctx,fmt.tprintf("Changed since %s was imported",filepath.base(source)),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-            for id in g.import_changed[:min(changed,IMPORT_CHANGED_ROWS)] {
-                if r==nil {break}
-                if file,found:=asset.registry_find(r,id);found {modal_asset_row(s,ctx,file)}
-            }
-            if changed>IMPORT_CHANGED_ROWS {ui.label(ctx,fmt.tprintf("and %d more",changed-IMPORT_CHANGED_ROWS),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
-        }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=8,align_x=.End,align_y=.Center}) {
-            if ui.button(ctx,shell_id(g,"import_changes_cancel"),{label="Cancel",variant="field",width=90,height=ui.metric(ctx,"control"),center=true}).clicked {closed=true}
-            if ui.button(ctx,shell_id(g,"import_changes_confirm"),{label="Discard and import",variant="danger",width=150,height=ui.metric(ctx,"control"),center=true}).clicked {
-                modal_close(g)
-                import_file(s,source,discard=true)
-            }
-        }
-    }
 }
 
 // Waits for an import that runs and lets go of what the last one wrote:
@@ -574,8 +404,6 @@ import_written_clear :: proc(s:^Session) {
     clear(&s.importer.written)
     for w in s.importer.warnings {delete(w)}
     clear(&s.importer.warnings)
-    delete(s.importer.documents)
-    s.importer.documents=""
     for z in s.importer.zones {delete(z.name)}
     clear(&s.importer.zones)
     s.importer.status.unzoned=0
@@ -617,32 +445,32 @@ import_working :: proc(s:^Session) -> bool {
 }
 
 // A format of models a plugin adds: its files import as those of the engine,
-// in the editor and in the refresh of every build (import_library).
+// in the editor and in mirai import (import_library).
 Import_Format_Provider :: struct {
     format:importer.Format,
     // Before a model is imported: the options of the format for it
-    // (Format.data), in allocator; nil keeps format.data. library: the store
-    // the packages of the root the import is for are in (asset.root_packages
-    // of root lists them), info: the types of its game.
-    prepare:proc(library:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr,
+    // (Format.data), in allocator; nil keeps format.data. cache: the store
+    // whose caches the import uses, nil for none; root: the project or plugin
+    // the import is for; info: the types of its game.
+    prepare:proc(cache:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr,
     release:proc(data:rawptr,allocator:mem.Allocator), // of what prepare gave, once the import ended
 }
 
 // A source a plugin imports whole with importer.Outputs, the one source of
 // every asset it makes (an Unreal map: a scene and the meshes, materials and
 // textures it names, the packages it reads being its inputs), in the editor
-// and in the refresh of every build (import_library). It is read where it is.
+// and in mirai import (import_library). It is read where it is.
 Source_Importer :: struct {
-    name:string, // "Unreal maps": its filter in the file dialog and in messages, and the importer its packages record
-    version:u16, // the format version its run gives importer.import_version: a build is found by it without the source
+    name:string, // "Unreal maps": its filter in the file dialog and in messages, and the importer its assets record
+    version:u16, // the format version its run gives importer.import_version
     extensions:[importer.FORMAT_EXTENSIONS]string, // lower case, with the dot, "" after the last
     claims:proc(path:string,head:[]u8) -> bool,    // head: up to importer.SNIFF_BYTES from the start of the file
     // Before the import starts: what run needs, in allocator; nil for
-    // nothing. library, root and info as Import_Format_Provider.prepare has them.
-    prepare:proc(library:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr,
+    // nothing. cache, root and info as Import_Format_Provider.prepare has them.
+    prepare:proc(cache:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr,
     // In the thread of the import, with a job system of its own in
-    // options.worker. scene: the scene it wrote, in allocator, "" for none.
-    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error),
+    // options.worker.
+    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error),
     release:proc(state:rawptr,allocator:mem.Allocator), // of what prepare gave, once the import ended
 }
 Import_Source_Provider :: struct {source:Source_Importer}
@@ -671,8 +499,8 @@ Import_Library_Held :: struct {
 
 // The formats of models and the importers of whole sources the plugins of
 // the project at root add, prepared with the store s, and the types of its
-// game, from the library of its editor (sources.Library): what the import
-// program of the engine refreshes and imports its sources with.
+// game, from the library of its editor (sources.Library): what mirai import
+// imports its sources with.
 import_library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> (imports:sources.Library_Imports) {
     path:=project.project_library(root,"editor",context.temp_allocator)
     if !os.is_file(path) {
@@ -695,14 +523,12 @@ import_library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> (i
         if provider.prepare!=nil {held.formats[i].data=provider.prepare(s,root,&held.library.info,allocator)}
     }
     claimed:[PROVIDER_CAPACITY]Import_Source_Provider
-    plugins:[PROVIDER_CAPACITY]string
-    count:=provided_in(&held.library.info,claimed[:],plugins[:])
+    count:=provided_in(&held.library.info,claimed[:])
     held.importers=make([]Source_Importer,count,allocator)
     held.wholes=make([]sources.Whole_Source,count,allocator)
-    engine:=project.engine_root_find("",context.temp_allocator)
     for provider,i in claimed[:count] {
         held.importers[i]=provider.source
-        held.wholes[i]={name=provider.source.name,version=provider.source.version,claims=provider.source.claims,run=provider.source.run,code=plugin_code(root,engine,plugins[i])}
+        held.wholes[i]={claims=provider.source.claims,run=provider.source.run}
         if provider.source.prepare!=nil {held.wholes[i].state=provider.source.prepare(s,root,&held.library.info,allocator)}
     }
     imports.formats=held.formats
@@ -724,9 +550,7 @@ import_library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> (i
 
 // import_library of the project at root with the library of its editor
 // built first from its files as they are, against the binaries of the engine
-// this program runs, its packages left for the caller to refresh: what a join
-// refreshes the packages that just arrived with. problem: why it could not be
-// built, and what to do.
+// this program runs. problem: why it could not be built, and what to do.
 import_library_built :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> sources.Library_Imports {
     opened,open_error:=project.open(root,project.engine_root_find("",context.temp_allocator))
     if open_error.code!=.None {
@@ -734,7 +558,7 @@ import_library_built :: proc(root:string,s:^store.Store,allocator:mem.Allocator)
     }
     defer project.close(&opened)
     runs,_:=os.get_executable_directory(context.temp_allocator)
-    job:=build.job_run({project=&opened,target=.Editor,dev=build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=runs,store_root=s.root,refresh_skip=true})
+    job:=build.job_run({project=&opened,target=.Editor,dev=build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=runs})
     defer build.job_destroy(job)
     if result:=&job.result;result.status==.Failed {
         text:=result.text
@@ -747,30 +571,18 @@ import_library_built :: proc(root:string,s:^store.Store,allocator:mem.Allocator)
     return import_library(root,s,allocator)
 }
 
-// The importer of a plugin that claims source whole, with the identity of
-// the code of that plugin.
+// The importer of a plugin that claims source whole.
 @(private)
-import_whole :: proc(s:^Session,source:string) -> (whole:Source_Importer,code:u64,claimed:bool) {
+import_whole :: proc(s:^Session,source:string) -> (whole:Source_Importer,claimed:bool) {
     if importer.unsafe_path(source) || os.is_dir(source) {return}
     buffer:[importer.SNIFF_BYTES]u8
     head,_,error:=serial.file_read_head(source,buffer[:])
     if error!=.None {return}
     found:[PROVIDER_CAPACITY]Import_Source_Provider
-    plugins:[PROVIDER_CAPACITY]string
-    for provider,i in found[:provided_all(s,found[:],plugins[:])] {
-        if provider.source.claims!=nil && provider.source.run!=nil && provider.source.claims(source,head) {return provider.source,plugin_code(s.project_root,s.engine_root,plugins[i]),true}
+    for provider in found[:provided_all(s,found[:])] {
+        if provider.source.claims!=nil && provider.source.run!=nil && provider.source.claims(source,head) {return provider.source,true}
     }
     return
-}
-
-// sources.code_identity of the plugin named plugin of the project at root; 0
-// when the project or the plugin is not found.
-@(private="file")
-plugin_code :: proc(root,engine_root,plugin:string) -> u64 {
-    opened,error:=project.open(root,engine_root,context.temp_allocator)
-    if error.code!=.None {return 0}
-    index,found:=project.plugin_find(opened.plugins,plugin)
-    return sources.code_identity(opened.plugins[index].folder) if found else 0
 }
 
 // "obj;gltf;glb": the extensions of a file dialog filter.
@@ -809,7 +621,7 @@ import_frame :: proc(s:^Session) {
     p:=s.app.platform
     if p==nil || s.app.assets==nil {return}
     answer:=platform.dialog_result(p)
-    if answer.tag==DIALOG_IMPORT && answer.state==.Accepted {import_file(s,answer.path,folder=import_place(s),ask=true)}
+    if answer.tag==DIALOG_IMPORT && answer.state==.Accepted {import_file(s,answer.path,folder=import_place(s))}
     if answer.tag==DIALOG_AI_REFERENCE && answer.state==.Accepted {ai_reference_add(s,answer.path)}
     for event in platform.input_events(p) {
         if drop,dropped:=event.(platform.Drop_Event);dropped {
@@ -820,7 +632,7 @@ import_frame :: proc(s:^Session) {
                 ai_reference_add(s,path)
                 continue
             }
-            import_file(s,path,folder=import_place(s),ask=true)
+            import_file(s,path,folder=import_place(s))
         }
     }
 }

@@ -217,7 +217,7 @@ Collab_State :: struct {
     virtual:bool,      // on the network of a test, whose clock is now
     now:f64,
     node_jobs:^jobs.Job_System, // of the exchange of node
-    node:^share.Node,  // the project and the library over the connections of the session (collab_project.odin)
+    node:^share.Node,  // the project over the connections of the session (collab_project.odin)
     pump:^Collab_Pump, // the thread that pumps node; none on the network of a test
     join:^Collab_Join, // a guest: what brings its folder to the host's snapshot
     // The host: its project offered, and what changed since (collab_host_changes).
@@ -228,11 +228,6 @@ Collab_State :: struct {
     watch:platform.Watch,
     watching:bool,
     changed_at,offered_at:f64,
-    libraries:^Collab_Libraries, // of the other editors, as last read (collab_library.odin)
-    reading:^Collab_Libraries,   // and as being read again
-    take:^Collab_Take,           // a package of one of them being taken
-    thumbs:[COLLAB_THUMB_FETCHES]Collab_Thumb, // thumbnails asked of them
-    thumbs_absent:map[u64]struct{},            // keys a peer had no thumbnail of
     // A guest: an update asked for, and those done.
     update_due:bool,
     updates:int,

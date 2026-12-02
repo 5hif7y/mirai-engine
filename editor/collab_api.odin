@@ -56,8 +56,6 @@ Api_Collab_Join :: struct {
     kept_count:int,
     failed:[COLLAB_LINES]Api_Collab_Line `mirai:"label=Files not written or removed, each with why and how to fix it; the first of failed_count"`,
     failed_count:int,
-    missing:[COLLAB_LINES]Api_Collab_Line `mirai:"label=Packages no connected peer has a build of and no source here gives, by name; the first of missing_count"`,
-    missing_count:int,
     error:[256]u8 `mirai:"text,label=Why the join stopped"`,
 }
 
@@ -121,7 +119,7 @@ collab_api_register :: proc(s:^Session,st:^Api_State) {
         params=type_info_of(Api_Collab_Host_Params),result=type_info_of(Api_Collab_Status),
         run=api_collab_host,
     })
-    api_register(s,st,{name="collab.join",summary="Enters the session of another editor: first a folder is brought to the host's project (its files, then the builds of its packages from the peers), then the scene is replaced by its scene. Returns at once: poll collab.status until phase is Joined; its join says how far the folder is.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
+    api_register(s,st,{name="collab.join",summary="Enters the session of another editor: first a folder is brought to the host's project (its files), then the scene is replaced by its scene. Returns at once: poll collab.status until phase is Joined; its join says how far the folder is.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
     api_register(s,st,{name="collab.leave",summary="Ends the session; the scene stays as it is.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
     api_register(s,st,{name="collab.invite",summary="Offers the code of the session this editor hosts to a member online of the project's Kai org (members of collab.status), over the members' Kai connection.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
     api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
@@ -188,7 +186,6 @@ api_collab_join_result :: proc(j:^Collab_Join,r:^Api_Collab_Join) {
     r.written,r.removed=j.report.written,j.report.removed
     lines(r.kept[:],&r.kept_count,j.report.kept[:])
     lines(r.failed[:],&r.failed_count,j.report.failed[:])
-    lines(r.missing[:],&r.missing_count,j.report.packages.missing[:])
     base.text_set(r.error[:],j.error)
 }
 
@@ -461,8 +458,8 @@ share_build :: proc(s:^Session) {
     }
 }
 
-// What a guest's join left as it was and could not do: the files it kept, those it could
-// not write and the packages no peer has a build of.
+// What a guest's join left as it was and could not do: the files it kept and those it could
+// not write.
 @(private)
 share_join_lines :: proc(s:^Session,st:^Collab_State) {
     j:=st.join
@@ -473,5 +470,4 @@ share_join_lines :: proc(s:^Session,st:^Collab_State) {
     for line in j.report.kept[:min(len(j.report.kept),COLLAB_LINES)] {ui.text(ctx,line,muted)}
     if len(j.report.kept)>COLLAB_LINES {ui.text(ctx,fmt.tprintf("%d more kept",len(j.report.kept)-COLLAB_LINES),muted)}
     for line in j.report.failed[:min(len(j.report.failed),COLLAB_LINES)] {ui.text(ctx,line,danger)}
-    for line in j.report.packages.missing[:min(len(j.report.packages.missing),COLLAB_LINES)] {ui.text(ctx,line,danger)}
 }

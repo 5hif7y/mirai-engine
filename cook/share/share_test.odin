@@ -267,9 +267,10 @@ wav :: proc(samples:int,seed:u64) -> []u8 {
 }
 
 // A project at <folder>/host with files of its own, some that are not, and a
-// package whose source then leaves the machine; its snapshot offered by peer 0.
+// sound imported into its assets whose source then leaves the machine; its
+// snapshot offered by peer 0. sound: the imported file, relative to root.
 @(private="file")
-host_project :: proc(t:^testing.T,w:^Test_Net) -> (root:string,ok:bool) {
+host_project :: proc(t:^testing.T,w:^Test_Net) -> (root,sound:string,ok:bool) {
     root=fmt.tprintf("%s/host",w.folder)
     file_put(root,"project.mirai",transmute([]u8)string("{}\n"))
     file_put(root,"game/game.odin",transmute([]u8)string("package game\n"))
@@ -282,22 +283,19 @@ host_project :: proc(t:^testing.T,w:^Test_Net) -> (root:string,ok:bool) {
     file_put(root,".git/HEAD",transmute([]u8)string("ref: main"))
     sources_folder:=fmt.tprintf("%s/sources",w.folder)
     file_put(sources_folder,"beep.wav",wav(4800,2))
-    options:=sources.Library_Options{store=&w.peers[0].s,root=root}
-    report,error:=sources.ingest(fmt.tprintf("%s/beep.wav",sources_folder),options,allocator=context.temp_allocator)
-    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    added:=sources.project_add(root,report.manifest,"sounds",nil,options,context.temp_allocator)
-    if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
+    report,error:=sources.project_import(root,fmt.tprintf("%s/beep.wav",sources_folder),"sounds",{store=&w.peers[0].s},allocator=context.temp_allocator)
+    if !testing.expectf(t,error.code==.None,"%s",error.message) || !testing.expect_value(t,len(report.assets),1) {return}
+    sound=fmt.tprintf("assets/sounds/%s",os.base(report.assets[0].path))
     // Its source is on no peer from now on.
     testing.expect(t,os.rename(sources_folder,fmt.tprintf("%s/gone",w.folder))==nil)
-    return root,host_offer(t,w,root)
+    return root,sound,host_offer(t,w,root)
 }
 
 @(private)
 host_offer :: proc(t:^testing.T,w:^Test_Net,root:string) -> bool {
     s:=&w.peers[0].s
     folders:=make([dynamic]store.Hash,context.temp_allocator)
-    built:=library_served(s,root,&folders,nil)
-    snap,address,_,error:=snapshot_take(s,root,"game",&folders,allocator=context.temp_allocator,built=&built)
+    snap,address,_,error:=snapshot_take(s,root,"game",&folders,allocator=context.temp_allocator)
     if !testing.expectf(t,error=="","%s",error) {return false}
     digits:[64]u8
     if !testing.expect_value(t,offer_set(s,root,offer_name(w.peers[0].key.secret,&digits),address,"game"),.None) {return false}
@@ -443,11 +441,11 @@ hostile_snapshots_and_offers_are_refused :: proc(t:^testing.T) {
 }
 
 @(test)
-a_join_reproduces_the_files_and_loads_the_packages_without_sources :: proc(t:^testing.T) {
+a_join_reproduces_the_files_and_its_imported_assets_load_without_sources :: proc(t:^testing.T) {
     w:Test_Net
     if !test_net(t,&w,"share-join",2) {return}
     defer test_net_destroy(&w)
-    root,ok:=host_project(t,&w)
+    root,sound,ok:=host_project(t,&w)
     if !ok {return}
     test_connect(&w,1,0)
     report,error:=test_join(t,&w,1,join_desc(&w,0,""))
@@ -457,16 +455,10 @@ a_join_reproduces_the_files_and_loads_the_packages_without_sources :: proc(t:^te
     testing.expect(t,len(report.kept)==0 && report.written==report.files)
     same_files(t,root,joined)
     testing.expect(t,!os.exists(fmt.tprintf("%s/.mirai/cache",joined)) && !os.exists(fmt.tprintf("%s/.git",joined)),"what is not the project's stays home")
-    testing.expectf(t,len(report.packages.failures)==0 && len(report.packages.missing)==0 && report.packages.fetched==1,"%v",report.packages)
-    listed,listed_error:=asset.root_packages(joined,w.peers[1].s.root,context.temp_allocator)
-    testing.expect_value(t,listed_error,asset.Error.None)
-    testing.expectf(t,len(listed.problems)==0 && len(listed.listed)>0,"%v",listed)
-    for l in listed.listed {
-        a:asset.Asset
-        if testing.expectf(t,asset.asset_open_object(&a,&w.peers[1].s,l.object,context.temp_allocator)==.None,"%s loads on the joiner",l.path) {
-            testing.expect_value(t,a.blob.header.id,l.id)
-            asset.asset_close(&a)
-        }
+    a:asset.Asset
+    if testing.expectf(t,asset.asset_load(&a,fmt.tprintf("%s/%s",joined,sound),context.temp_allocator)==.None,"%s loads on the joiner",sound) {
+        testing.expect_value(t,a.blob.header.kind,asset.KIND_SOUND)
+        asset.asset_close(&a)
     }
 }
 
@@ -723,33 +715,6 @@ a_join_writes_what_it_can_and_running_it_again_completes_it :: proc(t:^testing.T
     same_files(t,root,joined)
 }
 
-// A join that could not write every file refreshes no package: a source not
-// all of whose files arrived would import other assets than the host's. Run
-// again once the files are written, it refreshes them.
-@(test)
-a_join_with_files_not_written_refreshes_no_package :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-incomplete-packages",2) {return}
-    defer test_net_destroy(&w)
-    root,ok:=host_project(t,&w)
-    if !ok {return}
-    test_connect(&w,1,0)
-    joined:=fmt.tprintf("%s/joined",w.folder)
-    if _,error:=test_join(t,&w,1,join_desc(&w,0,joined));!testing.expectf(t,error=="","%s",error) {return}
-    file_put(root,"assets/deep/a/b/c.txt",transmute([]u8)string("changed"))
-    if !host_offer(t,&w,root) {return}
-    locked:=fmt.tprintf("%s/assets/deep/a/b/c.txt",joined)
-    writable_set(locked,false)
-    defer writable_set(locked,true)
-    report,error:=test_join(t,&w,1,join_desc(&w,0,joined))
-    if !testing.expectf(t,error=="","%s",error) {return}
-    testing.expectf(t,len(report.failed)==1 && report.packages.packages==0,"no package is refreshed: %v",report)
-    writable_set(locked,true)
-    again,again_error:=test_join(t,&w,1,join_desc(&w,0,joined))
-    if !testing.expectf(t,again_error=="","%s",again_error) {return}
-    testing.expectf(t,len(again.failed)==0 && again.packages.packages==1 && len(again.packages.missing)==0 && len(again.packages.failures)==0,"%v",again)
-}
-
 @(test)
 a_stopped_join_resumes_without_fetching_again_what_it_has :: proc(t:^testing.T) {
     w:Test_Net
@@ -789,7 +754,7 @@ a_third_peer_joins_from_the_second :: proc(t:^testing.T) {
     w:Test_Net
     if !test_net(t,&w,"share-third",3) {return}
     defer test_net_destroy(&w)
-    root,ok:=host_project(t,&w)
+    root,_,ok:=host_project(t,&w)
     if !ok {return}
     test_connect(&w,1,0)
     second:=fmt.tprintf("%s/second",w.folder)
@@ -803,8 +768,8 @@ a_third_peer_joins_from_the_second :: proc(t:^testing.T) {
     third:=fmt.tprintf("%s/third",w.folder)
     report,error:=test_join(t,&w,2,join_desc(&w,1,third))
     if !testing.expectf(t,error=="","%s",error) {return}
+    testing.expect(t,len(report.failed)==0 && len(report.kept)==0)
     same_files(t,root,third)
-    testing.expectf(t,len(report.packages.missing)==0 && report.packages.fetched==1,"%v",report.packages)
 }
 
 // A peer that joined from the joiner and names another snapshot under the
@@ -1065,102 +1030,6 @@ a_large_file_joins_within_bounded_memory :: proc(t:^testing.T) {
     }
 }
 
-// A join leaves the list of packages and their manifests as the host has
-// them, byte for byte, after its refresh: also the record of a document of a
-// package the joiner's refresh does not write, as a model's prefab, which
-// only a library with the game's types writes.
-@(test)
-the_packages_of_a_joined_project_are_the_hosts :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-packages",2) {return}
-    defer test_net_destroy(&w)
-    root:=fmt.tprintf("%s/host",w.folder)
-    if _,made:=host_project(t,&w);!made {return}
-    list,_,load_error:=asset.packages_load(root,context.temp_allocator)
-    if !testing.expect_value(t,load_error,asset.Error.None) || !testing.expect(t,len(list.packages)==1) {return}
-    entry:=&list.packages[0]
-    p,package_error:=asset.package_load(&w.peers[0].s,root,entry,context.temp_allocator)
-    if !testing.expect_value(t,package_error,asset.Error.None) {return}
-    append(&entry.written,asset.Package_Written{id=p.assets[0].id,hash=0x1234})
-    testing.expect_value(t,asset.packages_save(root,&list),asset.Error.None)
-    if !host_offer(t,&w,root) {return}
-    test_connect(&w,1,0)
-    joined:=fmt.tprintf("%s/joined",w.folder)
-    report,error:=test_join(t,&w,1,join_desc(&w,0,joined))
-    if !testing.expectf(t,error=="","%s",error) {return}
-    testing.expectf(t,len(report.packages.failures)==0 && report.packages.fetched==1,"%v",report.packages)
-    paths:=make([dynamic]string,context.temp_allocator)
-    append(&paths,asset.PACKAGES_FILE)
-    listed,_:=os.read_all_directory_by_path(fmt.tprintf("%s/packages",root),context.temp_allocator)
-    for info in listed {append(&paths,fmt.tprintf("packages/%s",info.name))}
-    testing.expect(t,len(paths)>1)
-    for path in paths {testing.expectf(t,read_text(root,path)==read_text(joined,path),"%s is the host's",path)}
-}
-
-// A source a plugin imports whole: "ROOM <name>", a document of the kind ROOM.
-@(private="file") ROOM :: asset.Fourcc(u32('R')|u32('O')<<8|u32('O')<<16|u32('M')<<24)
-@(private="file") ROOMS :: "Rooms"
-@(private="file") ROOMS_UNBUILT :: "the editor of the project could not be built"
-@(private="file")
-room_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error) {
-    bytes,_:=os.read_entire_file(source,context.temp_allocator)
-    o:importer.Outputs
-    if error=importer.outputs_begin(&o,source,"",u64(len(bytes)),base.hash64(bytes),importer.import_version(1),options,ROOMS,allocator);error.code!=.None {return}
-    id,path,_:=importer.output_root(&o,ROOM,string(bytes[len("ROOM "):]),".room")
-    doc:asset.Document
-    asset.document_init(&doc,ROOM,id,context.temp_allocator)
-    if asset.document_save(&doc,path)!=.None {error=importer.error_make(.Write,"%s could not be written",path)}
-    if error.code==.None {error=importer.output_written(&o,id,"room")}
-    if error.code!=.None {
-        _,_=importer.outputs_end(&o,true)
-        return {},"",error
-    }
-    report,error=importer.outputs_end(&o,false,allocator)
-    return report,"",error
-}
-@(private="file")
-rooms :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> sources.Library_Imports {
-    claims :: proc(path:string,head:[]u8) -> bool {return strings.has_prefix(string(head),"ROOM ")}
-    wholes:=make([]sources.Whole_Source,1,allocator)
-    wholes[0]={name=ROOMS,version=1,claims=claims,run=room_run}
-    return {wholes=wholes}
-}
-@(private="file")
-rooms_unbuilt :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> sources.Library_Imports {return {problem=ROOMS_UNBUILT}}
-
-// A package a plugin imports whole, its source on no peer, joined into an
-// empty folder: its build is fetched by key when the library of the folder
-// has the importer, and when it could not be built, the build the host
-// chose for its manifest; nothing is imported either way.
-@(test)
-a_join_fetches_the_build_of_a_whole_source_with_or_without_its_importer :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-whole",3) {return}
-    defer test_net_destroy(&w)
-    root:=fmt.tprintf("%s/host",w.folder)
-    file_put(root,"project.mirai",transmute([]u8)string("{}\n"))
-    file_put(root,"assets/hall.level",transmute([]u8)string("ROOM hall"))
-    options:=sources.Library_Options{store=&w.peers[0].s,root=root,plugins=rooms}
-    imported,import_error:=sources.ingest(fmt.tprintf("%s/assets/hall.level",root),options,allocator=context.temp_allocator)
-    if !testing.expectf(t,import_error.code==.None,"%s",import_error.message) {return}
-    added:=sources.project_add(root,imported.manifest,"",nil,options,context.temp_allocator)
-    if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
-    testing.expect(t,os.remove(fmt.tprintf("%s/assets/hall.level",root))==nil)
-    if !host_offer(t,&w,root) {return}
-    Case :: struct {library:sources.Library,name:string}
-    for c,k in ([]Case{{rooms,"keyed"},{rooms_unbuilt,"chosen"}}) {
-        test_connect(&w,k+1,0)
-        joined:=fmt.tprintf("%s/%s",w.folder,c.name)
-        desc:=join_desc(&w,0,joined)
-        desc.library=c.library
-        report,error:=test_join(t,&w,k+1,desc)
-        if !testing.expectf(t,error=="","%s: %s",c.name,error) {continue}
-        testing.expectf(t,report.packages.fetched==1 && report.packages.ingested==0 && len(report.packages.missing)==0 && len(report.packages.failures)==0,"%s: %v",c.name,report.packages)
-        listed,listed_error:=asset.root_packages(joined,w.peers[k+1].s.root,context.temp_allocator)
-        testing.expectf(t,listed_error==.None && len(listed.problems)==0 && len(listed.packages)==1,"%s: %v",c.name,listed)
-    }
-}
-
 // Runs work on a thread while the network steps, as test_join does; stop_bytes:
 // in the step peer k has received that many chunk bytes, peer from leaves
 // (its server says goodbye and is pumped no more).
@@ -1200,229 +1069,6 @@ test_run :: proc(t:^testing.T,w:^Test_Net,k:int,work:proc(data:rawptr),data:rawp
     }
     thread.join(th)
     thread.destroy(th)
-}
-
-// A package of the library of peer 0 that no project of it pins: a sound of samples.
-@(private="file")
-library_sound :: proc(t:^testing.T,w:^Test_Net,samples:int) -> (manifest:store.Hash,ok:bool) {
-    sources_folder:=fmt.tprintf("%s/library",w.folder)
-    file_put(sources_folder,"chime.wav",wav(samples,9))
-    report,error:=sources.ingest(fmt.tprintf("%s/chime.wav",sources_folder),{store=&w.peers[0].s},allocator=context.temp_allocator)
-    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-    // Its source leaves the machine: only its build gives it.
-    testing.expect(t,os.rename(sources_folder,fmt.tprintf("%s/library-gone",w.folder))==nil)
-    return report.manifest,true
-}
-
-@(private="file")
-Library_Run :: struct {
-    w:^Test_Net,
-    list:[]Peer_Package,
-    error:string,
-    manifest:store.Hash,
-    root:string,
-}
-
-@(private="file")
-library_list_run :: proc(t:^testing.T,w:^Test_Net,r:^Library_Run) {
-    test_run(t,w,1,proc(data:rawptr) {
-        r:=(^Library_Run)(data)
-        buffer:[PEERS]Peer
-        peers:=node_peers(&r.w.peers[1].n,buffer[:])
-        for tries:=0;len(peers)==0 && tries<1000 && node_wait(&r.w.peers[1].n,0.01);tries+=1 {peers=node_peers(&r.w.peers[1].n,buffer[:])}
-        if len(peers)!=1 {r.error="not one peer";return}
-        r.list,r.error=peer_library(&r.w.peers[1].n,peers[0],context.allocator)
-    },r)
-}
-
-// A peer's library is listed with name, kinds, size and whether this machine
-// has it; one of its packages is taken with its build, pinned into a project
-// that then has it built, stays in the library of this machine, and lists as here.
-@(test)
-a_peers_library_is_listed_and_a_package_of_it_taken_and_pinned :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-library",2) {return}
-    defer test_net_destroy(&w)
-    manifest,made:=library_sound(t,&w,4800)
-    if !made {return}
-    origin:=&w.peers[0].s
-    p,package_error:=asset.package_get(origin,manifest,context.temp_allocator)
-    if !testing.expect_value(t,package_error,asset.Error.None) {return}
-    digits:[64]u8
-    selected:=store.hex(asset.build_select(manifest,&p),&digits)
-    hash,build_ref_error:=store.ref_get(origin,asset.REF_BUILDS,selected)
-    if !testing.expect_value(t,build_ref_error,store.Error.None) {return}
-    b,build_error:=asset.build_get(origin,hash,context.temp_allocator)
-    if !testing.expect_value(t,build_error,asset.Error.None) {return}
-    program,source_error:=asset.record_put(origin,noise(4096,22))
-    if !testing.expect_value(t,source_error,asset.Error.None) {return}
-    append(&b.programs,program)
-    hash,build_error=asset.build_put(origin,&b)
-    if !testing.expect_value(t,build_error,asset.Error.None) {return}
-    name:=store.hex(b.key,&digits)
-    testing.expect_value(t,store.ref_set(origin,asset.REF_IMPORTS,name,hash),store.Error.None)
-    test_connect(&w,1,0)
-    r:=Library_Run{w=&w,root=fmt.tprintf("%s/guest",w.folder)}
-    os.make_directory_all(r.root)
-    library_list_run(t,&w,&r)
-    list_free :: proc(list:[]Peer_Package) {
-        for p in list {
-            for a in p.assets {delete(a.name)}
-            delete(p.assets)
-            delete(p.name)
-            delete(p.origin)
-            delete(p.catalog_path)
-            delete(p.kinds)
-            delete(p.objects)
-        }
-        delete(list)
-    }
-    defer list_free(r.list)
-    if !testing.expectf(t,r.error=="" && len(r.list)==1,"%s: %d",r.error,len(r.list)) {return}
-    listed:=r.list[0]
-    testing.expectf(t,listed.manifest==manifest && listed.name=="chime" && listed.built && !listed.here && listed.bytes>0 && len(listed.kinds)==1,"the package is listed with what it holds: %v",listed)
-    testing.expect(t,listed.root!={} && len(listed.objects)==1 && listed.objects[0]==listed.root,"with the objects of its build")
-    if !testing.expect(t,len(listed.assets)==1 && listed.assets[0].id!={} && listed.assets[0].kind==asset.KIND_SOUND) {return}
-    received:=node_totals(&w.peers[1].n).received
-    testing.expectf(t,received<u64(listed.bytes),"listing fetches none of what the objects hold: %d bytes for %d",received,listed.bytes)
-
-    r.manifest=manifest
-    test_run(t,&w,1,proc(data:rawptr) {
-        r:=(^Library_Run)(data)
-        r.error=strings.clone(package_take(&r.w.peers[1].n,r.manifest,r.root))
-    },&r)
-    if !testing.expectf(t,r.error=="","%s",r.error) {return}
-    s:=&w.peers[1].s
-    testing.expect(t,asset.object_whole(s,program),"the build's generated source reached the peer")
-    added:=sources.project_add(r.root,manifest,"sounds",[]base.Asset_Id{listed.assets[0].id},{store=s,fast_textures=true},context.temp_allocator)
-    testing.expectf(t,len(added.failures)==0 && len(added.missing)==0 && added.fetched==0 && added.ingested==0,"pinned from this machine's library: %v",added)
-    pinned,_:=asset.root_packages(r.root,s.root,context.temp_allocator)
-    testing.expectf(t,len(pinned.problems)==0 && len(pinned.listed)>0,"%v",pinned)
-    for l in pinned.listed {
-        a:asset.Asset
-        if testing.expectf(t,asset.asset_open_object(&a,s,l.object,context.temp_allocator)==.None,"%s is built here",l.path) {asset.asset_close(&a)}
-    }
-    buffer:[base.ASSET_ID_TEXT]u8
-    kept,ref_error:=store.ref_get(s,asset.REF_PACKAGES,base.asset_id_format(listed.id,buffer[:]))
-    testing.expect(t,ref_error==.None && kept==manifest,"it stays in the library of this machine")
-
-    list_free(r.list)
-    r.list=nil
-    library_list_run(t,&w,&r)
-    testing.expect(t,r.error=="" && len(r.list)==1 && r.list[0].here,"listed again, it is here")
-}
-
-// A peer that leaves while a package of it is taken leaves no package in the
-// library of this machine and no project changed, and says why.
-@(test)
-a_peer_that_leaves_mid_take_leaves_nothing_taken :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-library-gone",2) {return}
-    defer test_net_destroy(&w)
-    manifest,made:=library_sound(t,&w,1<<20)
-    if !made {return}
-    test_connect(&w,1,0)
-    r:=Library_Run{w=&w,manifest=manifest,root=fmt.tprintf("%s/guest",w.folder)}
-    os.make_directory_all(r.root)
-    test_run(t,&w,1,proc(data:rawptr) {
-        r:=(^Library_Run)(data)
-        for tries:=0;tries<1000 && node_totals(&r.w.peers[1].n).connected==0 && node_wait(&r.w.peers[1].n,0.01);tries+=1 {}
-        r.error=strings.clone(package_take(&r.w.peers[1].n,r.manifest,r.root))
-    },&r,stop_bytes=256<<10)
-    defer delete(r.error)
-    testing.expectf(t,strings.contains(r.error,"left"),"why: %s",r.error)
-    p,_:=asset.package_get(&w.peers[0].s,manifest,context.temp_allocator)
-    buffer:[base.ASSET_ID_TEXT]u8
-    _,ref_error:=store.ref_get(&w.peers[1].s,asset.REF_PACKAGES,base.asset_id_format(p.id,buffer[:]))
-    testing.expect(t,ref_error!=.None,"nothing taken into the library")
-    testing.expect(t,!os.exists(fmt.tprintf("%s/%s",r.root,asset.PACKAGES_FILE)),"no project changed")
-}
-
-// A take cancelled while its build arrives ends at once, without waiting for
-// the rest, and leaves nothing taken; what it wanted is no longer asked.
-@(test)
-a_cancelled_take_ends_at_once_and_takes_nothing :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-library-cancel",2) {return}
-    defer test_net_destroy(&w)
-    manifest,made:=library_sound(t,&w,4<<20)
-    if !made {return}
-    test_connect(&w,1,0)
-    Take :: struct {w:^Test_Net,manifest:store.Hash,root,error:string,cancel:bool,done:bool}
-    r:=Take{w=&w,manifest=manifest,root=fmt.tprintf("%s/guest",w.folder)}
-    os.make_directory_all(r.root)
-    th:=thread.create_and_start_with_data(&r,proc(data:rawptr) {
-        r:=(^Take)(data)
-        n:=&r.w.peers[1].n
-        for tries:=0;tries<1000 && node_totals(n).connected==0 && node_wait(n,0.01);tries+=1 {}
-        r.error=strings.clone(package_take(n,r.manifest,r.root,cancel=&r.cancel))
-        free_all(context.temp_allocator)
-        sync.atomic_store(&r.done,true)
-    },init_context=context)
-    n:=&w.peers[1].n
-    cancelled_at:=-1.0
-    for steps,yields:=0,0;!sync.atomic_load(&r.done) && steps<600_000; {
-        if !node_waiting(n) && yields<200 {
-            yields+=1
-            thread.yield()
-            continue
-        }
-        yields=0
-        test_step(&w)
-        steps+=1
-        if cancelled_at<0 && node_totals(n).received>=256<<10 {
-            package_take_cancel(n,&r.cancel)
-            cancelled_at=w.now
-        }
-    }
-    thread.join(th)
-    thread.destroy(th)
-    defer delete(r.error)
-    testing.expect(t,cancelled_at>=0,"the take was cancelled mid-transfer")
-    testing.expectf(t,w.now-cancelled_at<1,"it ended %.3f s after its cancel",w.now-cancelled_at)
-    testing.expect_value(t,r.error,TAKE_CANCELLED)
-    wanted:=exchange.want_addresses(&n.x,make([]store.Hash,WANTS,context.temp_allocator))
-    testing.expectf(t,len(wanted)==0,"nothing is wanted any more: %d",len(wanted))
-    p,_:=asset.package_get(&w.peers[0].s,manifest,context.temp_allocator)
-    buffer:[base.ASSET_ID_TEXT]u8
-    _,ref_error:=store.ref_get(&w.peers[1].s,asset.REF_PACKAGES,base.asset_id_format(p.id,buffer[:]))
-    testing.expect(t,ref_error!=.None,"nothing taken into the library")
-}
-
-// Derived data a peer has (a thumbnail, by its key) is fetched from it and
-// kept here under the same ref; one it lacks is Absent, and nothing is made
-// for it on either side.
-@(test)
-a_peer_gives_derived_data_it_has_and_nothing_it_lacks :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-derived",2) {return}
-    defer test_net_destroy(&w)
-    NAMESPACE_THUMBS :: asset.REF_CACHE_PREFIX+"test-thumbnails"
-    image:=noise(4096,5)
-    address,put_error:=store.put(&w.peers[0].s,image)
-    if !testing.expect_value(t,put_error,store.Error.None) {return}
-    testing.expect_value(t,store.ref_set(&w.peers[0].s,NAMESPACE_THUMBS,"00000000000000a1",address),store.Error.None)
-    test_connect(&w,1,0)
-    n:=&w.peers[1].n
-    for steps:=0;node_totals(n).connected==0 && steps<10000;steps+=1 {test_step(&w)}
-    buffer:[PEERS]Peer
-    peers:=node_peers(n,buffer[:])
-    if !testing.expect_value(t,len(peers),1) {return}
-    Case :: struct {name:string,then:Fetch_State}
-    for c in ([]Case{{"00000000000000a1",.Done},{"00000000000000b2",.Absent}}) {
-        f:=fetch_start(n,peers[0],NAMESPACE_THUMBS,c.name)
-        for steps:=0;f.state==.Asking || f.state==.Fetching;steps+=1 {
-            if !testing.expect(t,steps<200_000,"the fetch ends") {fetch_end(n,&f);break}
-            test_step(&w)
-            fetch_poll(n,&f)
-        }
-        testing.expect_value(t,f.state,c.then)
-        here,ref_error:=store.ref_get(&w.peers[1].s,NAMESPACE_THUMBS,c.name)
-        testing.expect_value(t,ref_error==.None,c.then==.Done)
-        if c.then==.Done {testing.expect(t,here==address && asset.object_whole(&w.peers[1].s,address))}
-        _,lacking:=store.ref_get(&w.peers[0].s,NAMESPACE_THUMBS,c.name)
-        testing.expect_value(t,lacking==.None,c.then==.Done)
-    }
 }
 
 // An owner with channels of its own takes the commands of its node's hosts

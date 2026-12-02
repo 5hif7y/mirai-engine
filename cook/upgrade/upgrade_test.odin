@@ -125,27 +125,13 @@ a_scene_of_version_5_is_written_with_its_material_and_its_slots :: proc(t:^testi
     ancient[10]=3
     if !testing.expect(t,os.write_entire_file(older,ancient)==nil) {return}
 
-    // An import wrote the scene and nobody changed it since; another it wrote was changed.
-    edited_id:=base.Asset_Id{0x5cb,1}
-    edited_path:=fmt.tprintf("%s/edited.scene",folder)
-    edited:=scene_5_bytes(t,&types,edited_id);defer delete(edited)
-    if !testing.expect(t,os.write_entire_file(edited_path,edited)==nil) {return}
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    entry:=asset.Project_Package{id={0xac,1},written=make([dynamic]asset.Package_Written,context.temp_allocator)}
-    append(&entry.written,asset.Package_Written{scene_id,asset.written_hash(old)},asset.Package_Written{edited_id,0xed17ed})
-    append(&list.packages,entry)
-    pins:=[1]Pins{{list=&list}}
+    other:=scene_5_bytes(t,&types,{0x5cb,1});defer delete(other)
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/other.scene",folder),other)==nil) {return}
 
     r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
     if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
-    report:=registry(&r,steps(),pins[:]);defer report_destroy(&report)
+    report:=registry(&r,steps());defer report_destroy(&report)
     testing.expect_value(t,report_text(&report,context.temp_allocator),"scene: 2 upgraded to version 6")
-    // The pin of the first follows what the upgrade wrote, so its import still writes over it;
-    // the other stays changed for its import.
-    upgraded,_:=os.read_entire_file(path,context.temp_allocator)
-    testing.expect(t,pins[0].changed && list.packages[0].written[0].hash==asset.written_hash(upgraded) && list.packages[0].written[0].hash!=asset.written_hash(old),"the pin does not follow the upgraded file")
-    testing.expect_value(t,list.packages[0].written[1].hash,u64(0xed17ed))
     if testing.expect_value(t,len(report.failures),1) {
         testing.expect(t,report.failures[0]==fmt.tprintf("%s is a scene of version 3, older than this build reads (version 6); it was not imported: make it again",older),report.failures[0])
     }

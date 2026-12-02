@@ -185,7 +185,7 @@ a_session_copy_takes_the_project_its_caches_and_its_builds_without_the_files_of_
     folder:=base.test_folder(t,"copy")
     if folder=="" {return}
     library:=fmt.tprintf(".mirai/%s",project.library_file("editor"))
-    kept:=[]string{project.PROJECT_FILE,"packages.mirai","assets/scenes/main.scene","game/game.odin","assets/props/art.fbx",
+    kept:=[]string{project.PROJECT_FILE,"assets/scenes/main.scene","game/game.odin","assets/props/art.fbx",
         ".mirai/cache/registry/index",".mirai/thumbs/main.png",".mirai/gen/editor/world.odin",library,
         ".mirai/plugins/lib/libgame-minimal-1.dylib",".mirai/build/o/editor-1/editor.o",
         ".mirai/shaders/manifest.json",".mirai/shaders/mirai_ddc_0123.frag.metal"}

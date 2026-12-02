@@ -6,7 +6,7 @@ description: Mirai machine-wide content-addressed store (the `store` package) - 
   the scrub, leases, open pack files and the default root - and the `exchange` package that moves
   the chunks of objects and refs between peers over `net` (asks with a budget, wants as objects,
   priorities, several sources, lying peers, blocking fetch). Use when storing or sharing heavy
-  content between projects or peers, building an asset library or a derived data cache on top of
+  content between projects or peers, building a derived data cache or version control on top of
   it, fetching an object from another machine, or diagnosing a corrupt, missing, slow or growing
   store.
 ---
@@ -15,8 +15,8 @@ description: Mirai machine-wide content-addressed store (the `store` package) - 
 
 `store` (layer 1) imports only `base`, `core` and `std`, including `std/compressor/data`. A game
 binary may link it.
-It knows chunks, objects and refs and interprets none of them: the transport, the library and the
-derived data cache that use it decide what a ref means and what is live.
+It knows chunks, objects and refs and interprets none of them: the transport, version control and
+the derived data cache that use it decide what a ref means and what is live.
 
 ## Map
 

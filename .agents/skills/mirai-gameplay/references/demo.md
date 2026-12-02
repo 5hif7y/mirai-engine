@@ -118,10 +118,10 @@ mirai content demo -- --physics-only
   compensations: `physics` +2, `portals` +1, template +0.75, `main` +0.6, `animation_features`
   −0.75, `showcase` −1, `monitors` −1.5, `portal_lab` −2.5; `night` uses Manual EV100 3.5. No demo
   camera carries `Exposure`.
-- **Imports**: source beside assets, pinned in `demo/packages.mirai`
+- **Imports**: source beside the native files its import wrote under `demo/assets`
   ([identity](../../mirai-imports/references/imports.md#identity-and-reimport),
-  [cache](../../mirai-imports/references/imports.md#import-cache)). Unversioned textures/meshes
-  live in the store (`imported.odin` reads manifest ids; generated assets use `asset.content_id`).
+  [cache](../../mirai-imports/references/imports.md#import-cache)); generated assets use
+  `asset.content_id`.
 - **Blockout**: `shapes` box Solids with `uv_scale` and box `Collider`
   ([shapes](../../mirai-world/references/shapes.md)); church glass via
   `scripts/demo_church_glass.py`.

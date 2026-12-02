@@ -45,9 +45,11 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
     // What the jobs hold is let go as soon as it can be, in the order it was given.
     outputs_settle(o,false)
     for len(o.ahead)>=jobs.worker_count(js) {ahead_settle(o,pop_front(&o.ahead))}
-    if inputs_error:=model_inputs(o,&owned,caller);inputs_error.code!=.None {
+    if !model_inputs(o,&owned) {
         model_destroy(&owned)
-        return {},inputs_error
+        error:=writer_error(w,caller)
+        w.error={}
+        return {},error
     }
     a,no_room:=new(Model_Ahead,w.allocator)
     if no_room!=nil {
@@ -59,7 +61,7 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
     a.worker=w.options.worker
     a.after.allocator=w.allocator
     // The source its assets name is that of o.
-    a.model.source_size,a.model.source_hash,a.model.version,a.model.stored=o.size,o.hash,o.version,false
+    a.model.source_size,a.model.source_hash,a.model.version=o.size,o.hash,o.version
     mem.dynamic_arena_init(&a.arena,w.allocator,w.allocator,block_size=1<<20,out_band_size=1<<20)
     mem.dynamic_arena_init(&a.held,js.allocator,js.allocator,block_size=1<<12,out_band_size=1<<12)
     context.temp_allocator=mem.dynamic_arena_allocator(&a.arena)

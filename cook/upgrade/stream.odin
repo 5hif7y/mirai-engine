@@ -109,17 +109,6 @@ file_streams_0 :: proc(path:string) -> bool {
     return found && version==0
 }
 
-// What an import recorded of a file it wrote (asset.written_hash), also of
-// one with streams of version 0: its chunks stored as they are hash the same.
-@(private)
-written_hash :: proc(file:[]u8) -> u64 {
-    if hash:=asset.written_hash(file);hash!=0 {return hash}
-    if version,found:=streams_version(file);!found || version!=0 {return 0}
-    opened,error:=streams_0(file)
-    defer mem.free_bytes(opened)
-    return asset.written_hash(opened) if error==.None else 0
-}
-
 // The file data is, whose chunks are streams of version 0, with every chunk
 // stored as it is: what the build opens. A file that is not what was written
 // is Corrupt, as one whose directory or streams contradict themselves.

@@ -9,7 +9,7 @@ import importer "mirai:cook/import"
 // quaternion one, all decoded to the end of each view.
 @(test)
 meshopt_clips_decode_to_continuous_keys :: proc(t:^testing.T) {
-    model,ok:=import_ok(t,RIG_FIXTURES+"walk.glb",{ignore_stored=true})
+    model,ok:=import_ok(t,RIG_FIXTURES+"walk.glb")
     if !ok {return}
     defer importer.model_destroy(&model)
     testing.expect_value(t,len(model.animations),1)

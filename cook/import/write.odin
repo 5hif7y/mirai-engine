@@ -17,97 +17,36 @@ import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
 import "mirai:std/serial"
-import "mirai:store"
 
 Written :: struct {
     id:base.Asset_Id,
     kind:asset.Fourcc,
     name:string,
-    path:string,   // for a document, its file in the folder of the documents; "" for an object of the store alone
-    object:store.Hash,
+    path:string,   // its file in the folder of the outputs
     source:string, // the source as imports name it
     bytes:int,
     detail:string, // what it holds, for a report: levels and colliders of a mesh, format and size of a texture
-    kept:bool,     // an object the store had was taken: nothing was built
-}
-
-// Opens what an import wrote: a document from its file, an output of the
-// cache from its object of s.
-written_open :: proc(s:^store.Store,w:Written,a:^asset.Asset,allocator:=context.allocator) -> asset.Error {
-    if w.path!="" {return asset.asset_load(a,w.path,allocator)}
-    return asset.asset_open_object(a,s,w.object,allocator)
+    kept:bool,     // its file was already what the import makes: nothing was built or written
 }
 
 Import_Report :: struct {
     assets:[dynamic]Written,
     warnings:[dynamic]string,
-    programs:[dynamic]string, // programs the editor publishes after importing
+    programs:[dynamic]string, // the programs whose files the import changed, which the editor publishes after importing
     // The asset of each mesh, material and image of the model, by row; zero for an image that was not written.
     mesh_ids,material_ids,image_ids,skeleton_ids:[]base.Asset_Id,
     animation_id:base.Asset_Id,
-    // The prefab of a model, the owner its parts name: the id the previous
-    // manifest lists, else a new one, and the file it is written to: in the
-    // folder of the documents (none without one), or for Outputs the file
-    // output_written takes. Zero for a model without nodes that had no
-    // prefab. import_source writes it, with prefab_info.
+    // The prefab of a model, the owner its parts name: the id of the one an
+    // import of the source wrote before, else a new one, and the file it is
+    // written to: in the folder of the outputs, or for Outputs the file
+    // output_written takes. Zero for a model without nodes. import_source
+    // writes it, with prefab_info.
     prefab:base.Asset_Id,
     prefab_path:string,
     prefab_info:asset.Import_Info,
-    settings:Import_Settings, // what the source was imported with: what its package keeps
-    // What the project's file of each document the import writes over in
-    // Import_Options.documents holds as it leaves it: the pin records it.
-    written:[dynamic]asset.Package_Written,
-    // The package the import wrote: its id, the hash of its manifest, its
-    // build, the key of the build and whether its textures are Final.
-    package_id:base.Asset_Id,
-    manifest,build,key:store.Hash,
-    final:bool,
-    documents:Documents_Tally,
+    root:base.Asset_Id, // of an import with outputs, the asset output_root named, which the others are parts of; zero for none
+    settings:Import_Settings, // what the source was imported with
     allocator:mem.Allocator,
-}
-
-DOCUMENTS_NAMED :: 3 // changed files a tally names; the rest is a count
-
-// What an import did to the files of the documents of the project it writes
-// over: what closes its report (documents_tally_line).
-Documents_Tally :: struct {
-    written:int,             // written again from the source
-    changed:[dynamic]string, // left as they are: they changed since they were last written; their files under the project
-    gone:int,                // left as they are: their source no longer gives them
-}
-
-// Adds src to dst, cloning its files into the allocator of dst.changed.
-documents_tally_add :: proc(dst:^Documents_Tally,src:Documents_Tally) {
-    if dst.changed.allocator.procedure==nil {dst.changed.allocator=context.allocator}
-    dst.written+=src.written
-    dst.gone+=src.gone
-    for file in src.changed {append(&dst.changed,strings.clone(file,dst.changed.allocator))}
-}
-
-documents_tally_destroy :: proc(t:^Documents_Tally) {
-    for file in t.changed {delete(file,t.changed.allocator)}
-    delete(t.changed)
-}
-
-// One line of what the tally says and how to write over what changed, in
-// allocator; "" when the import wrote or left no file of a document.
-documents_tally_line :: proc(t:Documents_Tally,allocator:=context.temp_allocator) -> string {
-    if t.written==0 && len(t.changed)==0 && t.gone==0 {return ""}
-    b:=strings.builder_make(allocator)
-    fmt.sbprintf(&b,"documents: %d written again",t.written)
-    if len(t.changed)>0 {
-        one:=len(t.changed)==1
-        fmt.sbprintf(&b,", %d left as %s because %s changed since %s last written (",len(t.changed),one?"it is":"they are",one?"it":"they",one?"it was":"they were")
-        for file,at in t.changed[:min(len(t.changed),DOCUMENTS_NAMED)] {
-            if at>0 {strings.write_string(&b,", ")}
-            strings.write_string(&b,file)
-        }
-        if len(t.changed)>DOCUMENTS_NAMED {fmt.sbprintf(&b," and %d more",len(t.changed)-DOCUMENTS_NAMED)}
-        strings.write_string(&b,")")
-    }
-    if t.gone>0 {fmt.sbprintf(&b,", %d left as %s because %s source no longer gives %s",t.gone,t.gone==1?"it is":"they are",t.gone==1?"its":"their",t.gone==1?"it":"them")}
-    if len(t.changed)>0 {strings.write_string(&b,": import again with discard_changes to write over those that changed")}
-    return strings.to_string(b)
 }
 
 report_destroy :: proc(report:^Import_Report) {
@@ -119,11 +58,9 @@ report_destroy :: proc(report:^Import_Report) {
     }
     for warning in report.warnings {delete(warning,report.allocator)}
     for program in report.programs {delete(program,report.allocator)}
-    documents_tally_destroy(&report.documents)
     delete(report.assets)
     delete(report.warnings)
     delete(report.programs)
-    delete(report.written)
     delete(report.mesh_ids,report.allocator)
     delete(report.material_ids,report.allocator)
     delete(report.image_ids,report.allocator)
@@ -138,24 +75,20 @@ report_init :: proc(report:^Import_Report,allocator:=context.allocator) {
     report.assets.allocator=allocator
     report.warnings.allocator=allocator
     report.programs.allocator=allocator
-    report.written.allocator=allocator
-    report.documents.changed.allocator=allocator
 }
 
-// Moves what src lists (assets, warnings, programs and what was written) to the end of dst and
+// Moves what src lists (assets, warnings and programs) to the end of dst and
 // destroys src; both live in the same allocator.
 report_take :: proc(dst,src:^Import_Report) {
     append(&dst.assets,..src.assets[:])
     append(&dst.warnings,..src.warnings[:])
     append(&dst.programs,..src.programs[:])
-    append(&dst.written,..src.written[:])
-    documents_tally_add(&dst.documents,src.documents)
-    clear(&src.assets);clear(&src.warnings);clear(&src.programs);clear(&src.written)
+    clear(&src.assets);clear(&src.warnings);clear(&src.programs)
     report_destroy(src)
 }
 
-// A source path as imports name it, relative to its package: the name of its
-// file, the same on every machine.
+// A source path as imports name it: the name of its file, the same on every
+// machine.
 source_path :: proc(path:string,allocator:=context.temp_allocator) -> string {
     return strings.clone(filepath.base(path_key(path)),allocator)
 }
@@ -170,52 +103,33 @@ read_whole :: proc(path:string) -> ([]u8,serial.File_Error) {
 Writer :: struct {
     options:Import_Options,
     gpu:textures.Gpu_Context,
-    folder:string,               // where new documents go: under the folder of the documents; "": none are written there
-    documents:string,            // under the folder of the documents, where new ones go (asset.Package.documents)
-    catalog_path:string,
-    registry:^asset.Registry,    // the assets of the root, where documents are found by id; nil without a folder of the documents
+    folder:string,               // the folder of the outputs: under Import_Options.documents
+    registry:^asset.Registry,    // the assets of the root, where the clips of a document find their skeletons; nil without one
     types:asset.Types,
     report:^Import_Report,
-    created:[dynamic]string,     // the documents the import wrote that were not there
-    names:map[string]bool,       // files of the folder new parts took, in lower case
+    backups:Document_Backups,    // the files the import wrote over, given back on a failure, and those it made
+    names:map[string]bool,       // files of the folder the parts took, in lower case
     path:string,                 // the source
     origin:string,               // the source as an absolute path with forward slashes
     source:string,               // the source as imports name it (source_path)
-    previous:asset.Package,      // the manifest the source was ingested as, when stored
-    previous_manifest:store.Hash,
-    stored:bool,
-    package_id:base.Asset_Id,
-    taken:[]bool,                // the assets of previous the import gives again
-    outputs:[dynamic]asset.Package_Asset, // what the import gives: the assets of the manifest it writes
+    from:[dynamic]string,        // the files the import read, absolute: what its caches are told (Import_Options.cache_from)
+    outputs:[dynamic]Output,     // what the import gives
     paths:[dynamic]string,       // the scratch file of each of outputs
-    targets:[dynamic]string,     // the file of each document of outputs in the folder of the documents; "": none
-    objects:[dynamic]store.Hash, // the object of each of outputs once the store took it; zero: none
-    programs:map[store.Hash]struct{},
-    followed:[dynamic]Followed_Skeleton, // the baselines of the skeletons taken, which clips follow onto
-    scratch:string,              // the folder parts are written in before the store takes them
+    targets:[dynamic]string,     // the file of each of outputs in the folder of the outputs
+    followed:[dynamic]Followed_Skeleton, // the baselines of the skeletons written, which clips follow onto
+    scratch:string,              // the folder parts are written in before they move to their files
     version:u32,                 // import_version of what reads the source
-    inputs:[dynamic]string,      // the files read besides the source, as the manifest lists them (writer_input)
-    fixed:bool,                  // identity and key are fixed (writer_identity): inputs are whole
-    identity,key:store.Hash,
-    candidates:[dynamic]Candidate, // the builds outputs may be taken from (writer_candidates)
-    candidates_read:bool,
-    fast:bool,                   // a texture taken or built is Fast
     owner:base.Asset_Id,         // of the parts: the prefab of a model
     whole:bool,                  // writes a model for Outputs: its prefab and clips are parts by their names
     given:int,                   // of outputs, those a part of the same kind, name and origin is (parts_plan)
     origins:[dynamic]string,     // the origin of each of outputs (Part.origin)
-    keeping:map[base.Asset_Id]u64, // the documents changed since the import wrote them that it leaves as they are (Changed.Keep), with what the pin recorded of each
+    programs:map[string]u64,     // the programs of the import in the shaders of the root, by name: the hash of their text (writer_program)
+    helpers:map[string]string,   // the shader files of the plugins that only import, by name: where they are (program_helpers)
+    helpers_read:bool,
     rng:base.Rng,
     allocator:mem.Allocator,
     keep:mem.Allocator,          // what lives as long as the writer: the temp allocator it began in
     error:Error,
-}
-
-// A build of the package this machine has, whose objects an import takes.
-@(private)
-Candidate :: struct {
-    build:asset.Build,
-    current:bool, // of what the import is made from now (its key)
 }
 
 // The message goes to the allocator of the writer: the temp one where the
@@ -240,24 +154,19 @@ writer_warn :: proc(w:^Writer,format:string,args:..any) {
     append(&w.report.warnings,fmt.aprintf(format,..args,allocator=w.allocator))
 }
 
-// Lists an output the store took in the report.
+// Lists an output written to its file in the report.
 @(private)
 record :: proc(w:^Writer,output:int,name:string,detail:="",kept:=false) {
     o:=w.outputs[output]
     path:=w.targets[output]
     size:int
-    if path!="" {
-        if info,error:=os.stat(path,context.temp_allocator);error==nil {size=int(info.size)}
-    } else {
-        dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
-        if header,error:=asset.object_header(w.options.store,w.objects[output],&dependencies);error==.None {size=int(header.total_size)}
-    }
+    if info,error:=os.stat(path,context.temp_allocator);error==nil {size=int(info.size)}
     clone,_:=strings.clone(path,w.allocator)
     named,_:=strings.clone(name,w.allocator)
     from,_:=strings.clone(w.source,w.allocator)
     described,_:=strings.clone(detail,w.allocator)
-    append(&w.report.assets,Written{id=o.id,kind=o.kind,name=named,path=clone,object=w.objects[output],source=from,bytes=size,detail=described,kept=kept})
-    progress_written(w.options.progress,len(w.previous.assets))
+    append(&w.report.assets,Written{id=o.id,kind=o.kind,name=named,path=clone,source=from,bytes=size,detail=described,kept=kept})
+    progress_written(w.options.progress)
 }
 
 @(private)
@@ -274,61 +183,26 @@ import_info :: proc(source:string,name:string,index:int,size:u64,hash:u64,settin
     return info
 }
 
-// Reads the builds outputs may be taken from: that of what the import is made
-// from now (which fixes it), Final and Fast; and the one this machine chose
-// for the previous manifest. A Final import can reuse the meshes of a Fast build.
-// Read before any writer_reuse, on the writer's thread.
+// Whether the file of an output already is what the import makes, to keep
+// without building it: the asset id of kind in the version it is written in
+// now, with owner, made from one of expected, which records what decides its
+// bytes (the image of a texture and its encoders, the mesh as read and what
+// builds it). Never with rebuild. Reads the file alone: any thread, with types
+// of its own.
 @(private)
-writer_candidates :: proc(w:^Writer) {
-    if w.candidates_read {return}
-    w.candidates_read=true
-    w.candidates.allocator=w.keep
-    writer_identity(w)
-    s:=w.options.store
-    digits:[64]u8
-    take :: proc(w:^Writer,s:^store.Store,namespace,name:string,current:bool) {
-        hash,error:=store.ref_get(s,namespace,name)
-        if error!=.None {return}
-        b,read_error:=asset.build_get(s,hash,w.keep)
-        if read_error==.None && b.package_id==w.package_id {append(&w.candidates,Candidate{b,current})}
-    }
-    take(w,s,asset.REF_IMPORTS,store.hex(w.key,&digits),true)
-    take(w,s,asset.REF_IMPORTS_FAST,store.hex(w.key,&digits),w.options.fast_textures)
-    if w.stored {take(w,s,asset.REF_BUILDS,store.hex(asset.build_select(w.previous_manifest,&w.previous),&digits),false)}
-}
-
-// The object of a build of the package (writer_candidates) for the output id,
-// to take without building it: of kind in the version it is written in now,
-// with owner, and made from one of expected, which records what decides its
-// bytes beyond the key (the image of a texture and its encoders, the mesh as
-// read and what builds it). Never with rebuild. Reads what it is given only:
-// any thread, with types of its own.
-@(private)
-writer_reuse :: proc(w:^Writer,types:^asset.Types,id:base.Asset_Id,kind:asset.Fourcc,owner:base.Asset_Id,expected:..asset.Import_Info) -> (hash:store.Hash,info:asset.Import_Info,found:bool) {
-    if w.options.rebuild {return}
+writer_reuse :: proc(w:^Writer,types:^asset.Types,target:string,id:base.Asset_Id,kind:asset.Fourcc,owner:base.Asset_Id,expected:..asset.Import_Info) -> bool {
+    if w.options.rebuild {return false}
     known,_:=asset.kind_info(kind)
-    for &c in w.candidates {
-        for o in c.build.outputs {
-            if o.id!=id || o.kind!=kind || o.kind_version!=known.version {continue}
-            header,recorded,imported,error:=asset.object_peek(w.options.store,o.object,types)
-            if error!=.None || !imported || header.kind!=kind || header.owner!=owner || !slice.contains(expected,recorded) {continue}
-            return o.object,recorded,true
-        }
-    }
-    return
+    header,recorded,imported,error:=asset.import_peek(target,types)
+    return error==.None && imported && header.id==id && header.kind==kind && header.kind_version==known.version && header.owner==owner && slice.contains(expected,recorded)
 }
 
-// The object a texture had, built from the same image with the same settings and
-// encoders (Import_Info.settings_hash): Final, or Fast for an import of fast
-// textures while the texture cache holds no Final of it.
+// Whether the file of a texture was built from the same image with the same
+// settings and encoders (Import_Info.settings_hash).
 @(private="file")
-texture_reuse :: proc(w:^Writer,types:^asset.Types,job:Texture_Job,id,owner:base.Asset_Id,source:string) -> (hash:store.Hash,found:bool) {
-    options:=texture_options(w,job)
-    final:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(options),job.version)
-    quick:=final
-    if w.options.fast_textures && !textures.cache_has(import_cache(w.options),textures.cache_key_build(job.bytes,job.made,options)) {quick.settings_hash=fast_settings(options)}
-    hash,_,found=writer_reuse(w,types,id,asset.KIND_TEXTURE,owner,final,quick)
-    return
+texture_reuse :: proc(w:^Writer,types:^asset.Types,job:Texture_Job,target:string,id,owner:base.Asset_Id,source:string) -> bool {
+    info:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(texture_options(w,job)),job.version)
+    return writer_reuse(w,types,target,id,asset.KIND_TEXTURE,owner,info)
 }
 
 // The slots of a mesh as its file stores them, naming the materials by row; in
@@ -405,53 +279,50 @@ texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
     return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
 }
 
-// Builds one texture of source as the asset id, or takes the object it had,
-// and puts it in the store as output; false when the image cannot be turned
-// into one (a warning says why) or the store does not take it (the writer
+// Builds one texture of source as output, or keeps its file when it already
+// is that texture, and moves it to its file; false when the image cannot be
+// turned into one (a warning says why) or it cannot be written (the writer
 // failed).
 @(private)
-write_texture :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,source:string,output:int) -> bool {
-    writer_candidates(w)
-    return texture_written(w,job,texture_write(w,job,id,owner,source,w.options.worker),output)
+write_texture :: proc(w:^Writer,job:Texture_Job,output:int,owner:base.Asset_Id,source:string) -> bool {
+    out:=texture_write(w,job,w.outputs[output].id,owner,w.paths[output],w.targets[output],source,w.options.worker)
+    return texture_written(w,job,out,output)
 }
 
 // What building and saving a texture gave, for its writer to record.
 @(private)
 Texture_Write :: struct {
-    kept:bool,       // an object of a build was taken
-    hash:store.Hash, // the object taken or put
-    fast:bool,       // its blocks are Fast
+    kept:bool, // its file already was this texture
     format:asset.Texture_Format,
     width,height,mips:int,
     built:textures.Error,
     saved:asset.Error,
 }
 
-// Builds a texture and puts it in the store as write_texture does, or finds the
-// object to take (writer_reuse), without changing w: on worker, so that the
-// textures of a model are written on the job system at once.
+// Builds a texture and writes it to path as write_texture does, or finds that
+// target already is it (writer_reuse), without changing w: on worker, so that
+// the textures of a model are written on the job system at once.
 @(private)
-texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,source:string,worker:jobs.Worker_Ref) -> (out:Texture_Write) {
+texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,target,source:string,worker:jobs.Worker_Ref) -> (out:Texture_Write) {
     import_options:=w.options
     import_options.worker=worker
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
-    types.codecs=.None
     options:=texture_options(w,job)
     info:=import_info(source,job.name,job.index,job.size,job.hash,textures.settings_hash(options),job.version)
-    if hash,found:=texture_reuse(w,&types,job,id,owner,source);found {
+    if texture_reuse(w,&types,job,target,id,owner,source) {
         file:asset.Asset
-        if asset.asset_open_object(&file,w.options.store,hash,context.temp_allocator)==.None {
+        if asset.asset_load(&file,target,context.temp_allocator)==.None {
             defer asset.asset_close(&file)
             if view,error:=asset.texture_view(&file,&types);error==.None {
-                return {kept=true,hash=hash,fast=.Fast in view.info.flags,format=view.info.format,width=int(view.info.width),height=int(view.info.height),mips=len(view.mips)}
+                return {kept=true,format=view.info.format,width=int(view.info.width),height=int(view.info.height),mips=len(view.mips)}
             }
         }
     }
     cooked:=job.cooked
     own:Cooked_Texture
-    if cooked==nil || cooked.settings!=info.settings_hash && (!w.options.fast_textures || cooked.settings!=fast_settings(options)) || cooked.size!=job.size || cooked.hash!=job.hash {
+    if cooked==nil || cooked.settings!=info.settings_hash || cooked.size!=job.size || cooked.hash!=job.hash {
         texture_cook(job.bytes,job.made,job.decoded,options,import_options,&own,context.temp_allocator,job.make)
         cooked=&own
     }
@@ -459,27 +330,17 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,source:st
     out.built=cooked.error
     if cooked.error!=.None {return}
     built:=&cooked.built
-    out.fast=.Fast in built.flags
-    info.settings_hash=cooked.settings
     desc:=textures.built_desc(built,id,&info)
     desc.owner=owner
     out.format,out.width,out.height,out.mips=built.format,built.width,built.height,len(built.mips)
     zone(import_options,"texture.save")
-    doc:asset.Document
-    out.saved=asset.texture_document(&doc,&types,desc)
-    if out.saved!=.None {return}
-    defer asset.document_destroy(&doc)
-    if out.fast {
-        _,out.saved=asset.document_put_row(&doc,&types,TEXTURE_FINAL,&cooked.final)
-        if out.saved!=.None {return}
-    }
-    out.hash,out.saved=asset.object_put_document(w.options.store,&doc)
+    out.saved=asset.texture_save(path,&types,desc)
     return
 }
 
-// Puts what texture_write gave in the store as output and records it; false,
-// with a warning, for an image that does not become a texture, or with the
-// writer failed.
+// Moves what texture_write gave to its file and records it; false, with a
+// warning, for an image that does not become a texture, or with the writer
+// failed.
 @(private)
 texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) -> bool {
     switch {
@@ -492,17 +353,15 @@ texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) 
         writer_warn(w,"image %s is not used: %v",job.name,out.built)
         return false
     case out.saved!=.None:
-        return writer_fail(w,.Write,"image %s could not be put in the store at %s: %v",job.name,w.options.store.root,out.saved)
+        return writer_fail(w,.Write,"image %s could not be written to %s: %v",job.name,w.paths[output],out.saved)
     }
-    if !writer_take(w,output,out.hash) {return false}
-    w.fast||=out.fast
+    if !out.kept && !writer_put(w,output,w.paths[output]) {return false}
     record(w,output,job.name,texture_detail(out.format,out.width,out.height,out.mips),kept=out.kept)
     return true
 }
 
 // The textures of parts not given already, written as write_texture writes
-// them, each a job of the job system of worker: into out by row. The
-// candidates of w were read (writer_candidates).
+// them, each a job of the job system of worker: into out by row.
 @(private)
 textures_write :: proc(w:^Writer,texture_jobs:[]Texture_Job,parts:[]Part,source:string,out:[]Texture_Write,worker:jobs.Worker_Ref) {
     Work :: struct {w:^Writer,items:[]Texture_Job,parts:[]Part,source:string,out:[]Texture_Write,worker:jobs.Worker_Ref}
@@ -515,7 +374,7 @@ textures_write :: proc(w:^Writer,texture_jobs:[]Texture_Job,parts:[]Part,source:
             if part.given {continue}
             // What one texture takes is let go before the next on a worker.
             runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-            work.out[i]=texture_write(work.w,work.items[i],part.id,part.owner,work.source,ref)
+            work.out[i]=texture_write(work.w,work.items[i],part.id,part.owner,part.path,part.target,work.source,ref)
         }
     }
     if js:=worker.system;js!=nil {
@@ -537,9 +396,8 @@ texture_detail :: proc(format:asset.Texture_Format,width,height,mips:int) -> str
 @(private)
 writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^Import_Report,allocator:mem.Allocator) -> bool {
     w^={options=options,report=report,allocator=allocator,version=import_version(0)}
+    w.programs.allocator,w.helpers.allocator=allocator,allocator
     if w.options.gpu==nil {w.options.gpu=&w.gpu}
-    w.created.allocator=context.temp_allocator
-    w.names.allocator=context.temp_allocator
     w.followed.allocator=context.temp_allocator
     // From the system: imports in one process can begin in the same tick with
     // the writer at the same address, and their new ids must still differ.
@@ -548,39 +406,18 @@ writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^
     w.rng=base.rng_make(seed[0],seed[1])
     asset.types_init(&w.types)
     zone(options,"import.scan")
-    return writer_source(w,path,folder) && writer_changed(w)
-}
-
-// Whether the build of what the import is made from now has an object in the
-// store for every output of the cache the previous manifest lists: then
-// nothing is built ahead. It fixes what the import is made from.
-@(private)
-writer_current :: proc(w:^Writer) -> bool {
-    if w.options.rebuild || !w.stored {return false}
-    writer_candidates(w)
-    for a in w.previous.assets {
-        if !asset.import_cached(a.kind) {continue}
-        held:=false
-        for &c in w.candidates {
-            if !c.current {continue}
-            for o in c.build.outputs {held||=o.id==a.id && asset.object_whole(w.options.store,o.object)}
-        }
-        if !held {return false}
-    }
-    return true
+    return writer_source(w,path,folder)
 }
 
 // Writes the meshes, materials, textures, skeletons and clips of a model as
-// the objects of a build of its package (package.odin). Importing a source again
-// gives each part the asset the previous manifest lists (identity.odin); a new
-// one gets a random id. A document is also written or followed in the folder
-// of the documents (documents.odin): <name>.mat, <name>.skeleton or
-// <name>.anim there (under model.folder the first time). The parts name the
-// prefab of the model as their owner (Import_Report.prefab), which
-// import_source writes. A mesh or a texture a build of the package already
-// has, made from what it would be made from now, is taken as it is
-// (Written.kept), unless options.rebuild. A failure removes the documents this
-// call created and records nothing.
+// files of the folder of the outputs, under model.folder: <name>.mesh,
+// <name>.mat and so on. Importing a source again writes over the files it
+// wrote and keeps their ids (identity.odin); a document follows its file
+// (documents.odin). The parts name the prefab of the model as their owner
+// (Import_Report.prefab), which import_source writes. A mesh or a texture
+// whose file already is what the import makes is kept as it is
+// (Written.kept), unless options.rebuild. A failure gives back what this
+// call wrote over and records nothing.
 import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
     scratch:mem.Dynamic_Arena
@@ -594,8 +431,7 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
     defer writer_close(&w)
     defer model_cooked_destroy(model)
     if ok {
-        model_begin(&w,model)
-        ok=write_model(&w,model) && writer_finish(&w,model.name if model.name!="" else filepath.stem(model.source),model.format)
+        ok=model_begin(&w,model) && write_model(&w,model) && writer_finish(&w)
     }
     if !ok {
         writer_rollback(&w)
@@ -607,10 +443,9 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
 }
 
 // Writes a model as parts of the import of o, with what import_write writes
-// one with: its meshes, materials, textures, skeletons and clips, each the
-// asset of the previous manifest of its kind and name (then index), named as
-// the model names them, a name with '/' in that folder under the one of the
-// documents. A part of the kind and name of one o already gave is that asset,
+// one with: its meshes, materials, textures, skeletons and clips, each
+// named as the model names them, a name with '/' in that folder under the one
+// of the outputs. A part of the kind and name of one o already gave is that asset,
 // which is not written again. When the model has nodes, its prefab is the
 // scene of its name, the owner of its meshes and skeletons: the caller writes
 // it at prefab_path (cook/prefab.model_prefab) and records it
@@ -631,7 +466,11 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     defer model_cooked_destroy(model)
-    if inputs_error:=model_inputs(o,model,caller);inputs_error.code!=.None {return {},inputs_error}
+    if !model_inputs(o,model) {
+        error=writer_error(w,caller)
+        w.error={}
+        return {},error
+    }
     for warning in model.warnings {writer_warn(w,"%s",warning)}
 
     written:Import_Report
@@ -640,7 +479,7 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     w.report,w.whole,w.given=&written,true,len(w.outputs)
     // The source its assets name is that of o.
     m:=model^
-    m.source_size,m.source_hash,m.version,m.stored=o.size,o.hash,o.version,false
+    m.source_size,m.source_hash,m.version=o.size,o.hash,o.version
     ok:=write_model(w,&m)
     w.report,w.whole,w.given=&o.report,false,0
     output_merge(o,&written)
@@ -662,18 +501,17 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     return report,{}
 }
 
-// The files a model was read from, as inputs of o, and its programs.
+// The files a model was read from, as inputs of o, and its programs, written
+// with them; false when one could not be.
 @(private)
-model_inputs :: proc(o:^Outputs,model:^Imported_Model,allocator:mem.Allocator) -> Error {
+model_inputs :: proc(o:^Outputs,model:^Imported_Model) -> bool {
     w:=&o.w
-    for file in model.files {
-        if !writer_input(w,file) {return input_late(file,allocator)}
-    }
+    for file in model.files {writer_input(w,file)}
     for image in model.images {
-        if image.path!="" && !writer_input(w,image.path) {return input_late(image.path,allocator)}
+        if image.path!="" {writer_input(w,image.path)}
     }
-    for program in model.programs {append(&o.report.programs,strings.clone(program,w.allocator))}
-    return {}
+    for program in model.programs {writer_program(w,program) or_return}
+    return true
 }
 
 // Moves what a model recorded, its assets and warnings, to the report of o.
@@ -684,26 +522,19 @@ output_merge :: proc(o:^Outputs,written:^Import_Report) {
     clear(&written.assets);clear(&written.warnings)
 }
 
-// The error of an input given once what the import is made from was fixed.
-@(private)
-input_late :: proc(file:string,allocator:mem.Allocator) -> Error {
-    return error_make(.Malformed,"%s is an input given after the first output of the cache was planned, when what the import is made from was fixed: give every input (output_input) before",file,allocator=allocator)
-}
-
-// What a model is written with: its settings, its warnings and programs, and
-// the files it was read from.
+// What a model is written with: its settings, its warnings, and the files it
+// was read from; and its programs, written first. False when one could not be.
 @(private="file")
-model_begin :: proc(w:^Writer,model:^Imported_Model) {
-    // The settings its package keeps are those of every import of it.
-    if model.stored && !w.options.ignore_stored {w.options.settings=model.settings}
+model_begin :: proc(w:^Writer,model:^Imported_Model) -> bool {
     w.report.settings=w.options.settings
     for warning in model.warnings {writer_warn(w,"%s",warning)}
-    for program in model.programs {append(&w.report.programs,strings.clone(program,w.allocator))}
     w.version=model.version
     for file in model.files {writer_input(w,file)}
     for image in model.images {
         if image.path!="" {writer_input(w,image.path)}
     }
+    for program in model.programs {writer_program(w,program) or_return}
+    return true
 }
 
 // What writing a model planned and what its build gave, from model_plan to
@@ -718,17 +549,16 @@ Model_Write :: struct {
     first_material,first_skeleton,first_mesh,animation:int,
     reasons:[]string,             // by row of the materials
     kept_images:[]bool,
-    kept_meshes:[]store.Hash,     // the object of a build taken for each mesh; zero: built
+    kept_meshes:[]bool,           // by row of the meshes: its file already is the mesh
     settled:[]bool,               // by row of the meshes: given by a model before, or kept
     material_ids,skeleton_ids:[]base.Asset_Id,
     writes:[]Texture_Write,       // by row of jobs
     meshes:[]Mesh_Write,          // by row of the meshes
 }
 
-// What building and putting a mesh gave, for its writer to take.
+// What building and saving a mesh gave, for its writer to take.
 @(private)
 Mesh_Write :: struct {
-    object:store.Hash,
     saved:asset.Error,
     own:Cooked_Mesh, // built by model_build, not ahead
     built:bool,      // own holds it
@@ -745,9 +575,9 @@ write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
     return model_take(w,&plan)
 }
 
-// Gives each part of a model its asset (parts_plan), finds what a build of
-// the package has and builds its meshes ahead on a job system: on the
-// writer's thread, in the order of the models.
+// Gives each part of a model its asset (parts_plan), finds the files that
+// already are what it makes and builds its meshes ahead on a job system: on
+// the writer's thread, in the order of the models.
 @(private)
 model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     source:=w.source
@@ -755,17 +585,12 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     name:=model.name if model.name!="" else filepath.stem(source)
     plan^={model=model,name=name,chosen=chosen}
 
-    // The prefab of the model: the one its package lists, which a model that lost its nodes keeps.
-    // For Outputs, a scene of its name, written to the file output_written takes.
-    listed:=false
-    for a in w.previous.assets {listed||=a.kind==asset.KIND_SCENE && (!w.whole || a.name==name)}
+    // The prefab of the model. For Outputs, a scene of its name, written to the file output_written takes.
     w.owner={}
-    if listed || len(model.nodes)>0 {
+    if len(model.nodes)>0 {
         prefab:=[1]Part{{kind=asset.KIND_SCENE,name=name,extension=".scene",only=!w.whole}}
         parts_plan(w,prefab[:])
         w.owner=prefab[0].id
-        _,keeping:=w.keeping[w.owner]
-        if keeping && !w.whole {writer_written(w,w.owner,asset.KIND_SCENE,0)}
         w.report.prefab,w.report.prefab_path=w.owner,strings.clone(prefab[0].path if w.whole else prefab[0].target,w.allocator)
         w.report.prefab_info=import_info(source,name,0,model.source_size,model.source_hash,0,model.version)
     }
@@ -819,20 +644,18 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     plan.skeleton_ids=make([]base.Asset_Id,len(model.skeletons),context.temp_allocator)
     for &id,i in plan.skeleton_ids {id=parts[plan.first_skeleton+i].id}
 
-    // What a build of the package has, made from what it is made from now,
-    // is taken, not built; the rest is built ahead on a job system. Without
-    // one the writer builds each when it gets to it, holding one at a time.
-    writer_candidates(w)
+    // A file that already is what the import makes is kept, not built; the
+    // rest is built ahead on a job system. Without one the writer builds each
+    // when it gets to it, holding one at a time.
     plan.kept_images=make([]bool,len(model.images),context.temp_allocator)
-    plan.kept_meshes=make([]store.Hash,len(model.meshes),context.temp_allocator)
+    plan.kept_meshes=make([]bool,len(model.meshes),context.temp_allocator)
     plan.settled=make([]bool,len(model.meshes),context.temp_allocator)
     if !w.options.rebuild {
         reuse_zone:=zone_begin(w.options,"import.reuse")
         defer base.profile_end(reuse_zone)
         for job,i in jobs {
             part:=parts[i]
-            _,found:=texture_reuse(w,&w.types,job,part.id,part.owner,source)
-            plan.kept_images[job.index]=part.given || found
+            plan.kept_images[job.index]=part.given || texture_reuse(w,&w.types,job,part.target,part.id,part.owner,source)
         }
         for &mesh,i in model.meshes {
             part:=parts[plan.first_mesh+i]
@@ -840,10 +663,10 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
             skeleton:base.Asset_Id
             if len(mesh.skin)>0 && mesh.skeleton>=0 && mesh.skeleton<len(model.skeletons) {skeleton=plan.skeleton_ids[mesh.skeleton]}
             info:=mesh_info(source,&mesh,i,mesh_content_hash(&mesh),mesh_slots(&mesh,plan.material_ids),skeleton,chosen,model.version)
-            plan.kept_meshes[i],_,_=writer_reuse(w,&w.types,part.id,asset.KIND_MESH,part.owner,info)
+            plan.kept_meshes[i]=writer_reuse(w,&w.types,part.target,part.id,asset.KIND_MESH,part.owner,info)
         }
     }
-    for &settled,i in plan.settled {settled=parts[plan.first_mesh+i].given || plan.kept_meshes[i]!={}}
+    for &settled,i in plan.settled {settled=parts[plan.first_mesh+i].given || plan.kept_meshes[i]}
     if w.options.worker.system!=nil {
         images:=make([]bool,len(model.images),context.temp_allocator)
         for &kept in images {kept=true}
@@ -866,8 +689,9 @@ model_deferrable :: proc(plan:^Model_Write) -> bool {
     return true
 }
 
-// Builds the textures and the meshes of a planned model and puts them in the
-// store, on worker, without changing w: a job while the writer goes on.
+// Builds the textures and the meshes of a planned model and writes them to
+// their scratch files, on worker, without changing w: a job while the writer
+// goes on.
 // holder: what holds the textures built (model_cook).
 @(private)
 model_build :: proc(w:^Writer,plan:^Model_Write,worker:jobs.Worker_Ref,holder:=mem.Allocator{}) {
@@ -891,7 +715,7 @@ mesh_skeleton_valid :: proc(plan:^Model_Write,i:int) -> bool {
 }
 
 // Builds the mesh of row i of a planned model where it was not built ahead,
-// and puts it in the store.
+// and writes it to its scratch file.
 @(private="file")
 mesh_build :: proc(w:^Writer,plan:^Model_Write,i:int,worker:jobs.Worker_Ref) {
     if !mesh_skeleton_valid(plan,i) {return}
@@ -918,12 +742,15 @@ mesh_build :: proc(w:^Writer,plan:^Model_Write,i:int,worker:jobs.Worker_Ref) {
         colliders=collision.colliders,collision_points=collision.points,collision_indices=collision.indices,source=&import_data,
     }
     save_zone:=zone_begin(options,"mesh.save")
-    out.object,out.saved=mesh_put(w.options.store,desc)
+    types:asset.Types
+    asset.types_init(&types,context.temp_allocator)
+    out.saved=asset.mesh_save(part.path,&types,desc)
+    asset.types_destroy(&types)
     base.profile_end(save_zone)
 }
 
-// Takes what model_build put in the store as the outputs of a planned model,
-// writes its materials, skeletons and clips, and records each: on the
+// Moves what model_build wrote to the files of the outputs of a planned
+// model, writes its materials, skeletons and clips, and records each: on the
 // writer's thread, in the order of the models.
 @(private)
 model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
@@ -974,22 +801,21 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         w.report.mesh_ids[i]=part.id
         if part.given {continue}
         if !mesh_skeleton_valid(plan,i) {return writer_fail(w,.Malformed,"mesh %s has no skeleton",mesh.name)}
-        if kept:=plan.kept_meshes[i];kept!={} {
+        if plan.kept_meshes[i] {
             kept_zone:=zone_begin(w.options,"mesh.kept")
             file:asset.Asset
-            if asset.asset_open_object(&file,w.options.store,kept,context.temp_allocator)==.None {
+            if asset.asset_load(&file,part.target,context.temp_allocator)==.None {
                 view,view_error:=asset.mesh_view(&file,&w.types)
                 detail:=mesh_detail(view.levels,view.colliders,len(view.collision_points),len(view.collision_indices)) if view_error==.None else ""
                 asset.asset_close(&file)
                 if view_error==.None {
-                    writer_take(w,part.output,kept) or_return
                     record(w,part.output,mesh.name,detail,kept=true)
                     base.profile_end(kept_zone)
                     continue
                 }
             }
             base.profile_end(kept_zone)
-            // The object of the build does not read: the mesh is built here.
+            // Its file does not read: the mesh is built here.
             mesh_build(w,plan,i,w.options.worker)
         }
         out:=&plan.meshes[i]
@@ -999,8 +825,8 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         case .Not_Finite:return writer_fail(w,.Malformed,"mesh %s has a vertex whose position or texture coordinate is not a number (NaN or infinite); fix it in the source",mesh.name)
         case .Clusters:return writer_fail(w,.Limit,"mesh %s could not be encoded in clusters: there was no memory left for it, or it is larger than a .mesh holds",mesh.name)
         }
-        if out.saved!=.None {return writer_fail(w,.Write,"mesh %s could not be put in the store at %s: %v",mesh.name,w.options.store.root,out.saved)}
-        writer_take(w,part.output,out.object) or_return
+        if out.saved!=.None {return writer_fail(w,.Write,"mesh %s could not be written to %s: %v",mesh.name,part.path,out.saved)}
+        writer_put(w,part.output,part.path) or_return
         collision:=cooked.collision
         record(w,part.output,mesh.name,mesh_detail(cooked.geometry.levels,collision.colliders,len(collision.points),len(collision.indices)))
     }
@@ -1030,19 +856,6 @@ plan_meshes_destroy :: proc(plan:^Model_Write) {
     for &m in plan.meshes {
         if m.built {cooked_mesh_destroy(&m.own);m.built=false}
     }
-}
-
-// The object of a mesh, put in the store as it keeps it.
-@(private="file")
-mesh_put :: proc(s:^store.Store,desc:asset.Mesh_Desc) -> (object:store.Hash,error:asset.Error) {
-    types:asset.Types
-    asset.types_init(&types,context.temp_allocator)
-    defer asset.types_destroy(&types)
-    types.codecs=.None
-    doc:asset.Document
-    asset.mesh_document(&doc,&types,desc,context.temp_allocator) or_return
-    defer asset.document_destroy(&doc)
-    return asset.object_put_document(s,&doc)
 }
 
 // Only the clips of a model, as an .anim of its own bound to a skeleton the project has
@@ -1165,17 +978,10 @@ mesh_detail :: proc(levels:[]asset.Mesh_Level,colliders:[]asset.Collider,points,
 }
 
 // Imports an image file as a texture of its own, read as options.image says
-// and keeping the coverage of options.alpha_coverage, unless the settings
-// its package keeps say otherwise. The texture is the root of the import:
-// importing the file again gives the asset its package lists.
+// and keeping the coverage of options.alpha_coverage. The texture is the root
+// of the import: importing the file again writes over the file it wrote.
 import_texture :: proc(path:string,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
-    options:=options
-    if !options.ignore_stored {
-        stored,found,settings_error:=settings_load(options,path)
-        if settings_error.code!=.None {return {},settings_error}
-        if found {options.settings=stored}
-    }
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
@@ -1197,10 +1003,10 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
                 name=filepath.stem(path),bytes=data,size=u64(len(data)),hash=base.hash64(data),
                 srgb=use==.Color,normal_map=use==.Normal || use==.Normal_Green_Down,green_down=use==.Normal_Green_Down,vectors=use==.Vectors,alpha_cutoff=options.alpha_coverage,version=import_version(0),
             }
-            id,_,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
-            built:=write_texture(&w,job,id,{},source,output)
+            _,_,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
+            built:=write_texture(&w,job,output,{},source)
             if w.error.code!=.None {ok=false} else if !built {ok=writer_fail(&w,.Unsupported,"%s is not an image that can be decoded",path)}
-            ok=ok && writer_finish(&w,job.name,"image")
+            ok=ok && writer_finish(&w)
         }
     }
     if !ok {

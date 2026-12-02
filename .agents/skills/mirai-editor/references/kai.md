@@ -124,9 +124,7 @@ pulls what the shared bookmarks reach.
   (`ka.project_set_aside`), the confirmation names the folder and warns when no org has all it
   holds, and the folder goes to the Trash, so files Kai does not track can come back. A last
   workspace drops its link, so its repository is offered to pull again.
-- When an opening fails, the error banner offers Clean cache & retry, and Restore package pins &
-  retry when the Kai working copy changed `packages.mirai` or `packages/*.mirai`
-  (`ka.packages_restore`: only those files, from the working copy's parents).
+- When an opening fails, the error banner offers Clean cache & retry.
 - `kai.peers` gives where the agent listens, the machines connected and each repository's pull.
 - The imports of the editor take derived data the org's machines built on a miss and publish what
   they build (`ka.peers_open`), when the project is a workspace of an org's repository.
@@ -178,8 +176,7 @@ pulls what the shared bookmarks reach.
   Refresh icon button below bar height and direct Publish -> Synced transitions.
 - `removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders` and
   `the_launcher_offers_update_recovery_and_a_row_menu` (`editor/projects_test.odin`), with
-  `a_workspace_behind_main_updates_and_keeps_its_work` and
-  `restoring_the_package_pins_leaves_every_other_edit` (`cook/kai`).
+  `a_workspace_behind_main_updates_and_keeps_its_work` (`cook/kai`).
 - In a session: `kai.status`, `kai.commit`, `kai.new`, `kai.split`, `kai.conflicts`, `kai.resolve`
   and `kai.undo` once each, and `capture` with `ui` of the Kai tab in each of its views. The rest of
   Kai is verified by [its skill](../../mirai-kai/SKILL.md#verification).

@@ -330,7 +330,7 @@ Numbered layers; a package only imports lower layers.
 - **1** `store`: the machine-wide content-addressed store of objects and refs under one root.
 - **2** `net`, `asset`, `ui`, `audio`, `rhi`: network transport, asset formats, UI, mixer and GPU;
   independent of each other; `asset` reads from `project` what a project's assets compress with
-  and keeps in `store` the records of imports (package and build manifests, `packages.mirai`).
+  and reads an asset kept in `store` by parts.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
 - **3** `exchange`: objects and refs of `store` between peers over the connections of `net` hosts;
@@ -373,11 +373,11 @@ Numbered layers; a package only imports lower layers.
   when a project opens). The importers are
   `cook/import` (core, no formats), one package per format (`cook/import/obj`, `gltf`, `usd`, `fbx`,
   which reads with the C library of `third_party/ufbx`) and `cook/import/sources` (the table of
-  formats and `import_source`, on top of `cook/prefab`). `cook/kai` is what Kai knows of Mirai on
+  formats and `project_import`, which writes native files into a project's assets, on top of
+  `cook/prefab`). `cook/kai` is what Kai knows of Mirai on
   top of `kai`, `asset`, `project` and `cook/cache`: the asset merge driver, the project filter and
   the operations that need a workspace; the editor and `mirai kai` call it alike.
-  `cook/share` shares a project peer to peer: its snapshot, and its packages refreshed through the
-  library from `exchange` peers.
+  `cook/share` shares a project peer to peer: its snapshot from `exchange` peers.
   `cook/author` is what an interface or a
   scene is authored with as a nested document, between its text and the file of the asset, on top of
   `asset`, `ui`, `core`, `host` and `engine/*`: the editor's `ui.*` methods and `mirai ui` and

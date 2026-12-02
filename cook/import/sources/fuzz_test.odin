@@ -126,7 +126,7 @@ damaged_images_and_settings_are_imported_or_refused :: proc(t:^testing.T) {
     png:=png_bytes(8,8,{200,120,60},true)
     path:=fmt.tprintf("%s/subject.png",folder)
     imported,refused:=0,0
-    options:=test_options(t,path,{root=root,image=.Color,ignore_stored=true})
+    options:=test_options(t,path,{root=root,image=.Color})
     attempt :: proc(path:string,options:importer.Import_Options,data:[]u8,imported,refused:^int) {
         if os.write_entire_file(path,data)!=nil {return}
         report,error:=importer.import_texture(path,options)

@@ -4,6 +4,7 @@ import "core:mem"
 import "core:time"
 import "mirai:std/base"
 import math "mirai:std/math"
+import simd "mirai:std/simd"
 import "mirai:std/spatial"
 
 // Counters and list heads of the pools. Copied by snapshots with the arrays they describe.
@@ -70,6 +71,8 @@ World :: struct {
     ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
     ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with ripple_work the first time it is needed
     ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact)
+    ripple_batch:simd.Fft_Batch,    // RIPPLE_WIDE sequences of RIPPLE_WIDE: ripple_exact's transforms at once (Fluid_Waves.simd)
+    ripple_conv:simd.Conv13,        // the Appendix kernel's scratch of Integer
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -223,7 +226,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a);fluid_spectra_free(w)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a);simd.fft_batch_destroy(&w.ripple_batch,a);simd.conv13_destroy(&w.ripple_conv,a);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)

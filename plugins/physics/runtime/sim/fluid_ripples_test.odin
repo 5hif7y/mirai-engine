@@ -82,11 +82,11 @@ a_drop_on_the_water_spreads_as_a_ring_and_fades :: proc(t:^testing.T) {
 // with the operator Exact; the kernel of the appendix, made for waves a few cells long, misses it.
 @(test)
 the_exact_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
-    quarter :: proc(t:^testing.T,operator:Ripple_Operator) -> f32 {
+    quarter :: proc(t:^testing.T,operator:Ripple_Operator,kind:=Wave_Simd.Scalar) -> f32 {
         w:World
         testing.expect(t,test_world(&w))
         defer world_destroy(&w)
-        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_operator=operator}})
+        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_operator=operator,simd=kind}})
         world_step(&w,1.0/240)
         _,index:=fluid_read(&w,sea)
         g:=&w.fluid_ripples[index]
@@ -111,6 +111,11 @@ the_exact_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
     exact,appendix:=quarter(t,.Exact),quarter(t,.Appendix)
     testing.expectf(t,abs(exact/want-1)<0.03,"Exact: a quarter period in %v s, [T] 31 %v s",exact,want)
     testing.expectf(t,abs(appendix/want-1)>0.03,"Appendix: a quarter period in %v s, [T] 31 %v s",appendix,want)
+    // what runs the transforms keeps it: Float is the scalar's bits, Integer an approximation
+    for kind in ([]Wave_Simd{.Float,.Integer}) {
+        q:=quarter(t,.Exact,kind)
+        testing.expectf(t,abs(q/want-1)<0.03,"Exact by %v: a quarter period in %v s, [T] 31 %v s",kind,q,want)
+    }
 }
 
 // The shore of a prism stops its ripples: what is pushed in the pool stays inside it.
@@ -219,4 +224,61 @@ the_ripples_of_a_river_go_with_its_current :: proc(t:^testing.T) {
     still,flowing:=drift(t,0),drift(t,1)
     testing.expectf(t,abs(still)<0.2,"on still water the waves stay around the drop: %v m",still)
     testing.expectf(t,flowing>1.5 && flowing<2.5,"carried 2 s at 1 m/s: %v m",flowing)
+}
+
+// What runs the transforms of the ripples (Fluid_Waves.simd) for both operators: Float steps a world to
+// the scalar's bits; Integer to its own, the same in another world and again after a restore, near the
+// scalar's.
+@(test)
+every_kind_steps_the_ripples_as_it_should :: proc(t:^testing.T) {
+    N::RIPPLE_CELLS
+    run :: proc(t:^testing.T,operator:Ripple_Operator,kind:Wave_Simd) -> (heights:[N*N]f32,box:Vec3) {
+        w:World
+        testing.expect(t,test_world(&w))
+        defer world_destroy(&w)
+        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_damping=0.3,ripple_operator=operator,simd=kind}})
+        body:=floating(&w,{0.4,0.4,0.4},{0,1,0},500)
+        for _ in 0..<60 {world_step(&w,1.0/60)}
+        _,index:=fluid_read(&w,sea)
+        g:=&w.fluid_ripples[index]
+        for j in 0..<i32(N) {
+            for i in 0..<i32(N) {heights[int(j)*N+int(i)]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
+        }
+        b,_:=body_read(&w,body)
+        return heights,b.position
+    }
+    for operator in Ripple_Operator {
+        scalar,box:=run(t,operator,.Scalar)
+        float,float_box:=run(t,operator,.Float)
+        testing.expectf(t,scalar==float && box==float_box,"%v: Float steps to the scalar's bits",operator)
+        integer,integer_box:=run(t,operator,.Integer)
+        again,again_box:=run(t,operator,.Integer)
+        testing.expectf(t,integer==again && integer_box==again_box,"%v: Integer steps to the same bits again",operator)
+        err,ref:f64
+        for h,i in scalar {d:=f64(integer[i]-h);err+=d*d;ref+=f64(h)*f64(h)}
+        testing.expectf(t,ref>0 && err<0.01*ref,"%v: Integer near the scalar: %.2f%% of its energy off",operator,100*err/ref)
+        testing.expectf(t,abs(integer_box.y-box.y)<0.01,"%v: the box at %v by Integer, %v by the scalar",operator,integer_box.y,box.y)
+    }
+}
+
+// Integer is state of the world as the scalar is: put back from a copy, it steps the same ripples again.
+@(test)
+the_integer_ripples_are_state_of_the_world :: proc(t:^testing.T) {
+    for operator in Ripple_Operator {
+        w,kept:World
+        testing.expect(t,test_world(&w))
+        defer world_destroy(&w)
+        defer world_destroy(&kept)
+        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_damping=0.3,ripple_operator=operator,simd=.Integer}})
+        floating(&w,{0.4,0.4,0.4},{0,1,0},500)
+        for _ in 0..<30 {world_step(&w,1.0/60)}
+        if !testing.expect(t,test_keep(&kept,&w)) {return}
+        _,index:=fluid_read(&w,sea)
+        for _ in 0..<30 {world_step(&w,1.0/60)}
+        first:=w.fluid_ripples[index]
+        testing.expect(t,test_restore(&w,&kept))
+        for _ in 0..<30 {world_step(&w,1.0/60)}
+        again:=w.fluid_ripples[index]
+        testing.expectf(t,first.now==again.now && first.before==again.before,"%v by Integer: the same ripples again",operator)
+    }
 }

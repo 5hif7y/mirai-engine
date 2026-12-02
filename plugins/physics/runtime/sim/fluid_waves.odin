@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import simd "mirai:std/simd"
 
 // The waves of the surface of a plane: a sum of waves of Gerstner. The water
 // at a point of the still surface goes round in the plane of each wave, up by
@@ -34,7 +35,13 @@ Fluid_Waves :: struct {
     ripple_damping:f32, // a of that grid: 1/s its waves fade by
     ripple_follow:u64,  // user_data of the body it follows; 0 none: where it is, or the middle of the fluid
     ripple_operator:Ripple_Operator, // how the grid finds sqrt(-laplacian) of its heights
+    simd:Wave_Simd, // what runs the transforms of the spectrum and of the ripples (std/simd)
 }
+
+// What runs the FFTs of a sea and the kernel of its ripples (std/simd): Scalar, the engine's loops;
+// Float, nvol's f32 lanes, the same bits; Integer, nvol's fixed point, its own bits (an
+// approximation). Every CPU gives a kind the same bits: the world chooses it, not the machine.
+Wave_Simd :: simd.Kind
 
 // A wave at a time, measured from an origin: what wave_point evaluates, on
 // the CPU and in the shaders (water_waves.slang Water_Wave).
@@ -49,7 +56,7 @@ Wave_Term :: struct {
 waves_valid :: proc "contextless" (waves:Fluid_Waves) -> bool {
     if waves.model>max(Wave_Model) || waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
     if !(waves.ripple_cell==0 || (waves.ripple_cell>=RIPPLE_FINEST && waves.ripple_cell<=RIPPLE_COARSEST)) ||
-       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) || waves.ripple_operator>max(Ripple_Operator) {return false}
+       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) || waves.ripple_operator>max(Ripple_Operator) || waves.simd>max(Wave_Simd) {return false}
     if waves.model==.Fourier {return waves.count==0 && spectrum_valid(waves.spectrum)}
     for i in 0..<waves.count {
         wave:=waves.waves[i]

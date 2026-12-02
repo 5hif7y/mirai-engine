@@ -812,3 +812,36 @@ the_lens_sums_the_modes_by_the_tables_of_their_lattice :: proc(t:^testing.T) {
         testing.expectf(t,abs(f64(got)-want)<1e-4,"at %v: %v by the tables, %v by the sines",place,got,want)
     }
 }
+
+// What runs the transforms of the grids (Fluid_Waves.simd): Float evaluates the scalar's fields bit for
+// bit, Integer fields near them.
+@(test)
+every_kind_evaluates_the_fields_as_it_should :: proc(t:^testing.T) {
+    s:=sea_spectrum()
+    scalar,ok:=grid_of(t,&s,37)
+    if !ok {return}
+    defer spectrum_grid_free(&scalar,context.allocator)
+    for kind in ([]Wave_Simd{.Float,.Integer}) {
+        g:Spectrum_Grid
+        if !testing.expect(t,spectrum_grid_make(&g,context.allocator)) {return}
+        defer spectrum_grid_free(&g,context.allocator)
+        spectrum_grid_modes(&g,&s)
+        g.kind=kind
+        spectrum_grid_evaluate(&g,&s,37)
+        if kind==.Float {
+            same:=true
+            for x,i in scalar.fields {same&=transmute(u32)x==transmute(u32)g.fields[i]}
+            testing.expect(t,same,"Float: the scalar's fields, bit for bit")
+            continue
+        }
+        // each field of each cascade near the scalar's
+        for c in 0..<SPECTRUM_CASCADES {
+            for f in 0..<4 {
+                err,ref:f64
+                first:=(c*4+f)*SPECTRUM_GRID*2
+                for i in first..<first+SPECTRUM_GRID*2 {d:=f64(g.fields[i]-scalar.fields[i]);err+=d*d;ref+=f64(scalar.fields[i])*f64(scalar.fields[i])}
+                testing.expectf(t,ref==0 || err<1e-3*ref,"Integer: cascade %v field %v off by %.3f%% of its energy",c,f,100*err/max(ref,1e-30))
+            }
+        }
+    }
+}

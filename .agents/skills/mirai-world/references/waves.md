@@ -189,6 +189,10 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
     3 %). D is the depth of a prism or of the spectrum of a plane.
   - `Appendix`: the 13 x 13 kernel of the paper's code, which misses that speed for long waves (to
     compare).
+- **What computes it.** `Fluid_Waves.simd` (`std/simd`, [docs/SIMD.md](../../../../docs/SIMD.md)):
+  `Scalar` the engine's loops; `Float` nvol's SIMD with the same bits; `Integer` nvol's fixed
+  point, its own bits on every CPU, an approximation (to compare). It runs the FFTs of the spectrum
+  and of `Exact`, and the kernel of `Appendix`; the lab switches it ("FFT and kernel").
 - **Shores.** In a prism the grid is 0 past its loop (fractional over a cell), so waves reflect off
   its shore. On a river (`Path`) it is 0 past its banks, and the current carries the heights of
   both steps before each step (semi-Lagrangian); D is the river's depth at the grid's middle.

@@ -66,6 +66,8 @@ water_lab :: proc(
         // Ripples: cells of 0 none, from sim.RIPPLE_FINEST on a grid; by the exact operator or the appendix's kernel.
         if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:min(f32(v),phys.RIPPLE_COARSEST)}
         if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
+        // What runs the FFTs and the kernel: the engine's loops, SIMD with their bits, SIMD in fixed point.
+        if v,ok:=gui.changed_value(events,lab,"simd");ok {sea.simd=phys.Wave_Simd(clamp(int(v),0,len(phys.Wave_Simd)-1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {
         if state.sea!=screen.entity {

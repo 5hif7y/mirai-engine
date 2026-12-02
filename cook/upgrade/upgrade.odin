@@ -42,6 +42,7 @@ steps :: proc() -> []Step {
         {asset.KIND_SCENE,5,scene_5},
         {asset.KIND_SCENE,6,scene_6},
         {asset.Fourcc(0x52414843),12,character_12}, // CHAR
+        {asset.KIND_UI,12,ui_12},
     }
     return table[:]
 }

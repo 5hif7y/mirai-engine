@@ -77,3 +77,55 @@ style_font_exists :: proc "contextless" (font:u8,rows:int) -> bool {
     if font<FONT_TREE {return font<FONT_CAPACITY}
     return int(font)-FONT_TREE<rows
 }
+
+Binding :: enum u8 {Text,Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant,Format}
+Bindings :: bit_set[Binding;u16]
+
+Binding_Problem :: enum u8 {
+    None,
+    Unsupported,            // this node kind does not take that binding
+    Selected_Without_Value, // visual-only bind_selected on a value control without its value binding
+    Key_Without_Items,      // bind_key on a List without bind_items
+}
+
+// Whether the bindings present on a node are compatible with its kind.
+// Component nodes are checked once expanded.
+node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (problem:Binding_Problem,bad:Binding) {
+    if kind==.Component || present=={} {return .None,.Text}
+    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
+    #partial switch kind {
+    case .Box,.Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
+        allowed+={.Image}
+    case .Text,.Rich_Text:
+        allowed+={.Text,.Format}
+    case .Image:
+        allowed+={.Image}
+    case .Progress:
+        allowed+={.Value,.Image}
+    case .Button:
+        allowed+={.Text,.Format,.Value,.Image}
+    case .Checkbox,.Slider,.Number,.Radio:
+        allowed+={.Value}
+    case .Field:
+        allowed+={.Text}
+    case .Selector,.Dropdown:
+        allowed+={.Text,.Value,.Items}
+    case .Switcher,.Popup:
+        allowed+={.Value,.Image}
+    case .List:
+        allowed+={.Value,.Items,.Key,.Image}
+    case .View,.Draw:
+        allowed+={.Value}
+    }
+    if extra:=present&~allowed;extra!={} {
+        for b in Binding {if b in extra {return .Unsupported,b}}
+    }
+    if .Key in present && .Items not_in present {return .Key_Without_Items,.Key}
+    #partial switch kind {
+    case .Checkbox,.Slider,.Number,.Selector,.Dropdown:
+        if .Selected in present && .Value not_in present {return .Selected_Without_Value,.Selected}
+    case .Field:
+        if .Selected in present && .Text not_in present {return .Selected_Without_Value,.Selected}
+    }
+    return .None,.Text
+}

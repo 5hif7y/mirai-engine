@@ -28,7 +28,7 @@ BIND_KIND_TAKES :: [Bind_Kind]string{
     .Color  = "a color of 3 or 4 f32 or u8",
     .Name   = "an enum or a text",
     .Entity = "an Entity",
-    .Items  = "an array of structs or of entities",
+    .Items  = "an array or slice",
     .Key    = "a whole number, an enum, an Entity or a text",
     .Options = "an array of texts or of enums",
     .Data   = "a struct or an Entity",
@@ -36,10 +36,11 @@ BIND_KIND_TAKES :: [Bind_Kind]string{
 }
 
 // Where a list of paths stands: the sources (the components of the entity
-// and the storages), the fields of a struct, or the components of an entity.
-Path_Scope_Kind :: enum u8 {Sources,Struct,Entity}
+// and the storages), the fields of a struct, the components of an entity, or
+// the element value of a scalar/array List.
+Path_Scope_Kind :: enum u8 {Sources,Struct,Entity,Value}
 
-PATH_SCOPE_NAMES :: [Path_Scope_Kind]string{.Sources="Sources",.Struct="Struct",.Entity="Entity"}
+PATH_SCOPE_NAMES :: [Path_Scope_Kind]string{.Sources="Sources",.Struct="Struct",.Entity="Entity",.Value="Value"}
 
 Path_Scope :: struct {
     kind:Path_Scope_Kind,
@@ -59,7 +60,7 @@ Path_Entry :: struct {
 // The kind of field each binding takes.
 bind_kind :: proc(binding:ui.Binding,node:ui.Node_Kind) -> Bind_Kind {
     switch binding {
-    case .Text:                         return .Shown
+    case .Text,.Format:                 return .Shown
     case .Value:                        return .Entity if node==.View else .Any if node==.Draw else .Number
     case .Visible,.Selected,.Disabled:  return .Number
     case .Items:                        return .Options if node==.Selector || node==.Dropdown else .Items
@@ -90,10 +91,7 @@ type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
         elem:=runtime.type_info_base(v.elem)
         _,is_uint:=elem.variant.(^runtime.Type_Info_Integer)
         _,is_float:=elem.variant.(^runtime.Type_Info_Float)
-        if kind==.Items {
-            _,is_struct:=elem.variant.(^runtime.Type_Info_Struct)
-            return v.elem.id==base.Entity || is_struct && v.elem.id!=base.Asset_Id
-        }
+        if kind==.Items {return v.count>0 && v.elem.size>0}
         if kind==.Options {
             if _,is_enum:=elem.variant.(^runtime.Type_Info_Enum);is_enum {return true}
             text,is_array:=elem.variant.(^runtime.Type_Info_Array)
@@ -103,6 +101,12 @@ type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
         }
         if (v.count==3 || v.count==4) && kind==.Color {return is_float && v.elem.size==4 || is_uint && v.elem.size==1}
         return is_uint && v.elem.size==1 && (kind==.Shown || kind==.Name || kind==.Key)
+    case ^runtime.Type_Info_Enumerated_Array:
+        if kind==.Items {return !v.is_sparse && v.count>0 && v.elem.size>0}
+    case ^runtime.Type_Info_Slice:
+        if kind==.Items {return v.elem.size>0}
+    case ^runtime.Type_Info_Dynamic_Array:
+        if kind==.Items {return v.elem.size>0}
     case ^runtime.Type_Info_Struct:
         return kind==.Data
     }
@@ -153,6 +157,7 @@ path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:Bind_Kind) -> [
         }
     case .Struct:
         struct_fields(scope.info,&list,kind)
+    case .Value:
     }
     return list[:]
 }
@@ -177,9 +182,24 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
         s,rest=data,rest[1:]
         if rest=="" {return s,s.info,true}
     }
+    if rest=="." {
+        if s.kind==.Sources {return}
+        return s,s.info,true
+    }
     for rest!="" {
         name:=rest
         if dot:=strings.index_byte(rest,'.');dot>=0 {name,rest=rest[:dot],rest[dot+1:]} else {rest=""}
+        if s.kind==.Value {
+            array,is_array:=runtime.type_info_base(s.info).variant.(^runtime.Type_Info_Array)
+            element,parsed:=strconv.parse_uint(name,10)
+            if !is_array || !parsed || element>=uint(array.count) {
+                if stop!=nil {stop^={scope=s,name=name,leaf=s.info}}
+                return s,nil,false
+            }
+            leaf=array.elem
+            if next_scope,navigable:=type_next(leaf);navigable {s=next_scope} else {s={kind=.Value,info=leaf}}
+            continue
+        }
         found:=false
         for &e in path_entries(info,s,.Data) {
             if e.name!=name {continue}
@@ -233,10 +253,19 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,row:int,data:Path_
             for &t in info.tables {table||=t.place==.World && t.name==items}
             if table {scope={kind=.Struct,info=leaf};continue}
         }
-        array,is_array:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Array)
-        if !is_array {return {},false}
-        scope,ok=type_next(array.elem)
-        if !ok {return}
+        elem:^runtime.Type_Info
+        #partial switch v in runtime.type_info_base(leaf).variant {
+        case ^runtime.Type_Info_Array:            elem=v.elem
+        case ^runtime.Type_Info_Enumerated_Array: if !v.is_sparse {elem=v.elem}
+        case ^runtime.Type_Info_Slice:            elem=v.elem
+        case ^runtime.Type_Info_Dynamic_Array:    elem=v.elem
+        }
+        if elem==nil || elem.size==0 {return {},false}
+        if next_scope,navigable:=type_next(elem);navigable {
+            scope=next_scope
+        } else {
+            scope={kind=.Value,info=elem}
+        }
     }
     return scope,true
 }
@@ -248,9 +277,24 @@ PATH_WHY_NAMES :: 24 // names a reason lists of what the game has
 // does not take.
 path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:Bind_Kind) -> string {
     takes:=BIND_KIND_TAKES
+    walk_path:=path
+    pred_op:ui.Predicate_Op
+    pred_rhs:string
+    if kind==.Number {
+        split_ok:bool
+        walk_path,pred_op,pred_rhs,split_ok=ui.predicate_split(path)
+        if !split_ok {return "invalid predicate: write field == Value or field != Value"}
+    }
     stop:Path_Stop
-    _,leaf,walked:=path_walk(info,scope,path,{},&stop)
+    _,leaf,walked:=path_walk(info,scope,walk_path,{},&stop)
     if walked {
+        if pred_op!=.Truthy {
+            if leaf==nil || !type_fits(leaf,.Shown) {return fmt.tprintf("it is a %v, which cannot be compared in a predicate",leaf)}
+            if e,is_enum:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Enum);is_enum {
+                return fmt.tprintf("'%s' is no value of %v; it has %s",pred_rhs,leaf,strings.join(e.names,", ",context.temp_allocator))
+            }
+            return fmt.tprintf("'%s' is not a valid value to compare against %v",pred_rhs,leaf)
+        }
         if leaf==nil || type_fits(leaf,kind) {return fmt.tprintf("the game cannot show it there: this binding takes %s",takes[kind])}
         return fmt.tprintf("it is a %v, and this binding takes %s",leaf,takes[kind])
     }
@@ -275,6 +319,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:Bind_Ki
     switch stop.scope.kind {
     case .Sources: return fmt.tprintf("the game has no component or storage '%s'; %s %s",stop.name,"it declares" if game else "there are",has)
     case .Entity:  return fmt.tprintf("the game has no component '%s' for an Entity to lead to; %s %s",stop.name,"it declares" if game else "there are",has)
+    case .Value:   return fmt.tprintf("the list element is a %v; bind '.' to read the element itself",stop.scope.info)
     case .Struct:
     }
     return fmt.tprintf("%v has no field '%s'; it has %s",stop.scope.info,stop.name,has)
@@ -393,6 +438,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         // text with one in its braces.
         if bind_late(&tree,node,failure) {
             switch {
+            case failure.template && failure.binding==.Format: node.binds[.Format]={}
             case failure.template:                             node.text_length=0
             case failure.binding==.Items && node.kind==.List:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
             case:                                              node.binds[failure.binding]={}
@@ -400,7 +446,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             continue
         }
         problem:=Bind_Problem{row=-1,use=-1,node=failure.node,binding=failure.binding,takes=bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
-        if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
+        if !failure.template || failure.binding==.Format {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
         for n,row in linked.nodes {
@@ -417,6 +463,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         // What failed binds nothing from now on, so the next check finds the
         // next; what a List holds would fail with its items.
         switch {
+        case failure.template && failure.binding==.Format: node.binds[.Format]={}
         case failure.template:         node.text_length=0
         case failure.binding==.Items:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
         case:                          node.binds[failure.binding]={}
@@ -427,6 +474,10 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
 
 // Whether what failed is a path that starts with @: one only a use knows.
 bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) -> bool {
+    if failure.binding==.Format {
+        fmt_text:=ui.tree_binding(tree,node,.Format)
+        if strings.index(fmt_text,"{@")>=0 || strings.has_prefix(ui.tree_binding(tree,node,.Text),"@") {return true}
+    }
     if !failure.template {return strings.has_prefix(ui.tree_binding(tree,node,failure.binding),"@")}
     for f in node.fields {
         if f.path.length>0 && tree.strings[f.path.offset]=='@' {return true}
@@ -447,11 +498,16 @@ bind_problem_name :: proc(problem:^Bind_Problem,linked:ui.Tree_Data,row:int,node
     ui.tree_text_set(problem.name[:],name)
 }
 
-// Why records of a .ui do not load, for a person: an override that names a
-// node its widget does not have, or records that contradict themselves.
+// Why records of a .ui do not load, for a person: a validation failure from
+// ui.tree_validate, an override that names a node its widget does not have, or
+// records that contradict themselves.
 load_why :: proc(a:Assets,data:ui.Tree_Data,imports:[]ui.Tree_Data) -> string {
+    if problem,valid:=ui.tree_validate(data.nodes);!valid {return ui.tree_problem_text(data.nodes,problem)}
     linked,ok:=ui.tree_link(data,imports)
     if !ok {return "a widget it uses has no single root"}
+    if expanded,expanded_ok:=ui.tree_expand(linked,context.temp_allocator);expanded_ok {
+        if problem,valid:=ui.tree_validate(expanded);!valid {return ui.tree_problem_text(expanded,problem)}
+    }
     for &o in data.overrides {
         name:=serial.text_field(o.node[:])
         if int(o.instance)>=len(data.nodes) || data.nodes[o.instance].kind!=.Component {return fmt.tprintf("the override of '%s' is of a node that is not an instance",name)}
@@ -654,9 +710,9 @@ slice_has :: proc(list:[]string,name:string) -> bool {
 
 
 // The paths of a node: its bindings and the data of a widget.
-node_paths :: proc(n:^ui.Tree_Node) -> [15][]u8 {
+node_paths :: proc(n:^ui.Tree_Node) -> [16][]u8 {
     f:=&n.fields
-    return {n.bind_text[:],n.bind_value[:],n.bind_visible[:],n.bind_selected[:],n.bind_disabled[:],n.bind_items[:],n.bind_key[:],n.bind_image[:],n.bind_tint[:],n.bind_variant[:],n.data[:],
+    return {n.bind_text[:],n.bind_format[:],n.bind_value[:],n.bind_visible[:],n.bind_selected[:],n.bind_disabled[:],n.bind_items[:],n.bind_key[:],n.bind_image[:],n.bind_tint[:],n.bind_variant[:],n.data[:],
         f[0].path[:],f[1].path[:],f[2].path[:],f[3].path[:]}
 }
 

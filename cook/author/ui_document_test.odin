@@ -394,3 +394,66 @@ a_style_says_its_cursor_by_name_and_comes_back_the_same :: proc(t:^testing.T) {
         testing.expectf(t,!read && strings.contains(said.problem,"cursor"),"cursor %s: %s",bad,said.problem)
     }
 }
+
+@(test)
+document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    Case :: struct {name,doc,want_substr:string,valid:bool}
+    cases:=[]Case{
+        {
+            name="duplicate node names rejected",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"dup","kind":"Text"},{"name":"dup","kind":"Text"}]}]}`,
+            want_substr="declared twice",
+            valid=false,
+        },
+        {
+            name="Checkbox with bind_selected and no bind_value rejected",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"cb","kind":"Checkbox","bind_selected":"S.on"}]}]}`,
+            want_substr="bind_value",
+            valid=false,
+        },
+        {
+            name="Field with bind_value rejected",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Field","bind_value":"S.name"}]}]}`,
+            want_substr="bind_text",
+            valid=false,
+        },
+        {
+            name="Image inline look defaults fill to opaque white",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"pic","kind":"Image","look":{"radius":4}}]}]}`,
+            valid=true,
+        },
+        {
+            name="bind_format round-trips cleanly",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","bind_format":"{S.hp:0}/{S.max:0}"}]}]}`,
+            valid=true,
+        },
+    }
+    reg:asset.Registry
+    for c in cases {
+        r:Records
+        empty:=[1]ui.Node_Style{{}}
+        if !testing.expect(t,records_load(&r,{styles=empty[:]},context.temp_allocator)) {return}
+        reading:Reading
+        args:=call_args(&reading,&types,"{}")
+        args.assets={types=&types,registry=&reg}
+        _,_,applied:=document_apply(&args,&r,-1,c.doc)
+        loads:=false
+        if applied {
+            _,_,loads=document_bytes(&args,{0x99,1},&r)
+        }
+        ok:=applied && loads
+        testing.expectf(t,ok==c.valid,"%s: ok=%v want=%v problem=%q",c.name,ok,c.valid,reading.problem)
+        if !c.valid && c.want_substr!="" {
+            testing.expectf(t,strings.contains(reading.problem,c.want_substr),"%s: problem %q missing %q",c.name,reading.problem,c.want_substr)
+        }
+        if c.name=="Image inline look defaults fill to opaque white" && ok {
+            pic:=document_row_of(&r,"pic")
+            testing.expect_value(t,r.styles[r.nodes[pic].style].fill,ui.WHITE)
+        }
+        if c.name=="bind_format round-trips cleanly" && ok {
+            text:=document_text(&types,&r,-1)
+            testing.expectf(t,strings.contains(text,`"bind_format": "{S.hp:0}/{S.max:0}"`),"bind_format written: %s",text)
+        }
+    }
+}

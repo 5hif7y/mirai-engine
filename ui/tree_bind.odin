@@ -9,6 +9,7 @@ import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
 import mm "mirai:std/math"
+import uf "mirai:std/ui_format"
 
 // How the nodes of a tree read the data of the game. A binding is a path: it
 // names a source first (a component of the entity the tree is built for, or
@@ -36,7 +37,8 @@ import mm "mirai:std/math"
 // keeps which of them changed until the tree is built: only the texts that
 // read those are formatted again.
 
-Binding :: enum u8 {Text,Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant}
+Binding :: uf.Binding
+Bindings :: uf.Bindings
 
 // A name kept in the strings of a tree.
 Name_Ref :: struct {offset,length:u32}
@@ -89,6 +91,8 @@ Bind_Region :: struct {
     last:base.Entity,  // Hop outside arrays: the entity they came from
     unchanged:bool,    // outside arrays: its stamp did not move in the last refresh, so its bytes were not looked at
     pure:bool,         // Array: no entity is reached inside it, so it changes only with the bytes of its parent
+    slice:bool,        // Array: backed by a []T or [dynamic]T header at parent+src
+    live:u32,          // Array (slice): live element count read in the last refresh
 }
 // Bytes of a region the tree reads: where they are in the game and in the
 // copy. step: of an f32 shown only as its rounded multiples (floor: those at
@@ -100,10 +104,10 @@ Bind_Range :: struct {region:i32,src,dst,size:u32,step:f32,floor:bool}
 // Where the paths of a node start.
 @(private)
 Bind_Scope :: struct {
-    kind:enum u8 {Sources,Struct,Entity},
-    region:i32,  // Struct: whose bytes hold the struct; Entity: whose bytes hold the entity
+    kind:enum u8 {Sources,Struct,Entity,Value},
+    region:i32,  // Struct/Value: whose bytes hold it; Entity: whose bytes hold the entity
     offset:u32,  // in them
-    type:serial.Type_Index, // Struct
+    type:serial.Type_Index, // Struct, Value, or Entity
 }
 
 // What failed when an instance did not take its tree: the node and what of it.
@@ -134,16 +138,25 @@ Bound :: struct {
 bound_choices :: proc(b:Bound) -> []serial.Choice {
     return serial.schema_choices(b.choices_of,b.choices_type) if b.choices_of!=nil else nil
 }
+Predicate_Op :: enum u8 {Truthy,Equal,Not_Equal}
 @(private)
-Node_Bound :: struct {text,value,visible,selected,disabled,image,tint,variant:Bound,options:Bound}
+Bound_Predicate :: struct {
+    using field:Bound,
+    op:Predicate_Op,
+    number:f64,
+    match:string, // slice into Widget_Tree.strings when field.text
+}
+@(private)
+Node_Bound :: struct {text,value:Bound,visible,selected,disabled:Bound_Predicate,image,tint,variant,options:Bound}
 // The array a List builds its node for.
 @(private)
 Node_Items :: struct {
     offset,stride:u32, // packed, in the frame of the List
-    count:u32,  // elements of the array, the most rows of a table; of a List that binds none, its count
+    count:u32,  // elements of the array, the most rows of a table or slice; of a List that binds none, its count
     region:i32,
     bound:bool,
     rows:bool,  // of a table: as many elements as the table has rows now, up to count
+    slice:bool, // of a slice/dynamic array: as many elements as live holds, up to count
     key:Bound,  // in the frame of an element: what tells its item apart, its key field or its entity; unbound, its index
 }
 
@@ -231,6 +244,10 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
     if schema==nil || path=="" {return}
     host:=instance.host
     s:=scope
+    if path=="." {
+        if s.kind==.Value || s.kind==.Struct || s.kind==.Entity && s.type!=0 {return s.region,s.offset,s.type,true}
+        return
+    }
     rest:=path
     for rest!="" {
         name:=rest
@@ -252,6 +269,19 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
             at:=bind_region(instance,source)
             if at<0 {return}
             s={kind=.Struct,region=at,offset=0,type=instance.regions[at].type}
+        case .Value:
+            t:=serial.schema_type(schema,s.type)
+            element,parsed:=strconv.parse_uint(name,10)
+            if t==nil || t.kind!=.Array || !parsed || element>=uint(t.count) {return}
+            e:=serial.schema_type(schema,t.elem)
+            if e==nil {return}
+            s.offset+=u32(element)*e.size
+            if rest=="" {return s.region,s.offset,t.elem,true}
+            #partial switch e.kind {
+            case .Struct: s.kind,s.type=.Struct,t.elem
+            case .Entity: s.kind,s.type=.Entity,t.elem
+            case:         s.type=t.elem
+            }
         case .Struct:
             field:=serial.schema_field(schema,s.type,hash)
             if field==nil {return}
@@ -272,7 +302,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
             if rest=="" {return s.region,s.offset,type,true}
             #partial switch t.kind {
             case .Struct: s.type=type
-            case .Entity: s.kind=.Entity
+            case .Entity: s.kind,s.type=.Entity,type
             case:         return
             }
         }
@@ -326,6 +356,83 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
     return bound,true
 }
 
+// Splits a predicate binding ("field", "field == Value", "field != Value")
+// into its path, operator and comparison value. ok false when an operator is
+// present without both sides or repeated.
+predicate_split :: proc(expr:string) -> (lhs:string,op:Predicate_Op,rhs:string,ok:bool) {
+    eq:=strings.index(expr,"==")
+    ne:=strings.index(expr,"!=")
+    at:=-1
+    switch {
+    case eq>=0 && (ne<0 || eq<ne): at,op=eq,.Equal
+    case ne>=0:                    at,op=ne,.Not_Equal
+    case:                          return expr,.Truthy,"",true
+    }
+    lhs=strings.trim_space(expr[:at])
+    rhs=strings.trim_space(expr[at+2:])
+    if lhs=="" || rhs=="" || strings.index(rhs,"==")>=0 || strings.index(rhs,"!=")>=0 {return "",.Truthy,"",false}
+    return lhs,op,rhs,true
+}
+
+// Binds a visibility/selected/disabled predicate: either a truthy number/bool/
+// enum path, or "path == Value" / "path != Value" against a bool, number, enum
+// member name, or text literal.
+@(private)
+tree_bind_predicate :: proc(instance:^Tree_Instance,scope:Bind_Scope,expr:string) -> (pred:Bound_Predicate,ok:bool) {
+    if expr=="" {return {},true}
+    lhs,op,rhs,split_ok:=predicate_split(expr)
+    if !split_ok {return {},false}
+    if op==.Truthy {
+        b:=tree_bind_field(instance,scope,lhs,.Number) or_return
+        return {field=b,op=.Truthy},true
+    }
+    b:=tree_bind_field(instance,scope,lhs,.Shown) or_return
+    pred={field=b,op=op}
+    switch {
+    case b.text:
+        if len(rhs)>=2 && rhs[0]=='"' && rhs[len(rhs)-1]=='"' {
+            pred.match=rhs[1:len(rhs)-1]
+        } else if strings.index_byte(rhs,'"')>=0 {
+            return {},false
+        } else {
+            pred.match=rhs
+        }
+    case b.kind==.Bool:
+        switch rhs {
+        case "true","1":  pred.number=1
+        case "false","0": pred.number=0
+        case:             return {},false
+        }
+    case b.kind==.Enum:
+        matched:=false
+        for choice in bound_choices(b) {
+            if choice.name==rhs {pred.number,matched=f64(choice.value),true;break}
+        }
+        if !matched {
+            v,parsed:=strconv.parse_i64(rhs)
+            if !parsed {return {},false}
+            pred.number=f64(v)
+        }
+    case:
+        v,parsed:=strconv.parse_f64(rhs)
+        if !parsed || math.is_nan(v) || math.is_inf(v) {return {},false}
+        pred.number=v
+    }
+    return pred,true
+}
+
+@(private)
+bound_predicate :: proc(values:rawptr,p:Bound_Predicate) -> bool {
+    if p.op==.Truthy {return bound_number(values,p.field)!=0}
+    equal:bool
+    switch {
+    case p.field.text:                               equal=bound_bytes(values,p.field)==p.match
+    case p.field.kind==.Float && p.field.size==4:    equal=f32(bound_number(values,p.field))==f32(p.number)
+    case:                                            equal=bound_number(values,p.field)==p.number
+    }
+    return equal if p.op==.Equal else !equal
+}
+
 // Writes value into the bytes of the text field b, without what it held.
 @(private)
 bound_write_text :: proc(values:rawptr,b:Bound,value:string) {
@@ -364,21 +471,39 @@ tree_option_chosen :: proc(values:rawptr,b:Bound,options:string) -> int {
 }
 
 // Writes what a Changed event of a control asks for into the game, for a node
-// bound to a field of a storage the host writes this way (Bind_Host.commits).
-// False: the event is for the game to answer.
+// bound to a field of a storage the host writes this way (Bind_Host.commits),
+// including Field controls (bound via bind_text) and controls inside a List
+// over a fixed array of a committing storage. False: the event is for the game
+// to answer.
 tree_commit_event :: proc(instance:^Tree_Instance,event:Tree_Event,host:^Bind_Host) -> bool {
     if host==nil || host.commits==nil || event.kind!=.Changed || event.node<0 || int(event.node)>=len(instance.bounds) {return false}
     bound:=instance.bounds[event.node].value
-    if !bound.bound || bound.region<0 {return false}
+    if !bound.bound {
+        if text:=instance.bounds[event.node].text;text.bound && text.text {bound=text}
+    }
+    if !bound.bound || bound.region<0 || int(bound.region)>=len(instance.regions) {return false}
     r:=instance.regions[bound.region]
-    if r.kind!=.Source || !r.storage || !host.commits(host.user,r.name) {return false}
-    data,_:=host.fetch(host.user,r.name,0)
+    source_name:u64
+    base_offset:u32
+    origin:u32
+    switch {
+    case r.kind==.Source && r.storage:
+        source_name,origin=r.name,r.dst
+    case r.kind==.Array && !r.slice && event.item>=0 && u32(event.item)<r.count && r.parent>=0 && int(r.parent)<len(instance.regions):
+        parent:=instance.regions[r.parent]
+        if parent.kind!=.Source || !parent.storage {return false}
+        source_name,base_offset=parent.name,r.src+u32(event.item)*r.stride
+    case:
+        return false
+    }
+    if !host.commits(host.user,source_name) {return false}
+    data,_:=host.fetch(host.user,source_name,0)
     if data==nil {return false}
     for range in instance.ranges[r.first:][:r.ranges] {
-        at:=r.dst+range.dst
+        at:=origin+range.dst
         if bound.offset<at || bound.offset+bound.size>at+range.size {continue}
         in_game:=bound
-        in_game.offset=range.src+bound.offset-at
+        in_game.offset=base_offset+range.src+bound.offset-at
         if bound.text {
             text:=event.text
             bound_write_text(data,in_game,base.text_get(text[:]))
@@ -443,18 +568,24 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
     }
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
-    if t.kind!=.Array {return}
+    if t==nil || t.kind!=.Array && t.kind!=.Slice {return}
     e:=serial.schema_type(schema,t.elem)
-    if e==nil || e.size==0 || e.kind!=.Struct && e.kind!=.Entity {return}
-    array:=bind_region(instance,{kind=.Array,frame=region_home(instance,region),parent=region,type=t.elem,src=offset,count=t.count,stride=e.size})
+    if e==nil || e.size==0 {return}
+    is_slice:=t.kind==.Slice
+    count:=rows if is_slice else t.count
+    if count==0 {return}
+    array:=bind_region(instance,{kind=.Array,frame=region_home(instance,region),parent=region,type=t.elem,src=offset,count=count,stride=e.size,slice=is_slice})
     if array<0 {return}
-    items={count=t.count,region=array,bound=true}
-    if e.kind==.Struct {
+    items={count=count,region=array,bound=true,slice=is_slice}
+    #partial switch e.kind {
+    case .Struct:
         element={kind=.Struct,region=array,offset=0,type=t.elem}
-    } else {
-        element={kind=.Entity,region=array,offset=0}
+    case .Entity:
+        element={kind=.Entity,region=array,offset=0,type=t.elem}
         bind_want(instance,array,0,size_of(base.Entity)) or_return
         items.key={size=size_of(base.Entity),region=array,kind=.Entity,bound=true}
+    case:
+        element={kind=.Value,region=array,offset=0,type=t.elem}
     }
     return items,element,true
 }
@@ -485,8 +616,8 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
         merged+=1
     }
     base.truncate(&instance.ranges,merged)
-    // An array that reaches entities changes with them, whatever its parent does.
-    for &r in instance.regions {r.pure=r.kind==.Array}
+    // An array that reaches entities or reads through a slice pointer changes independently of its parent's inline bytes.
+    for &r in instance.regions {r.pure=r.kind==.Array && !r.slice}
     for r in instance.regions {
         if r.kind!=.Hop {continue}
         for frame:=r.frame;frame>=0;frame=instance.regions[frame].frame {instance.regions[frame].pure=false}
@@ -542,8 +673,8 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
         if b.bound {b.offset,_=bind_offset(instance,b.region,b.offset,b.size)}
     }
     for &node in instance.bounds {
-        rebase(instance,&node.text);rebase(instance,&node.value);rebase(instance,&node.visible);rebase(instance,&node.selected)
-        rebase(instance,&node.disabled);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
+        rebase(instance,&node.text);rebase(instance,&node.value);rebase(instance,&node.visible.field);rebase(instance,&node.selected.field)
+        rebase(instance,&node.disabled.field);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
     }
     for &part in instance.parts {rebase(instance,&part.bound)}
     for &items in instance.items {
@@ -557,6 +688,22 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
     instance.sources,e[1]=make([]rawptr,len(instance.regions),instance.allocator)
     instance.dirty,e[2]=make([]bool,len(instance.ranges),instance.allocator)
     return e=={}
+}
+
+// Marks every range overlapping b dirty so sibling texts/templates reading the
+// same field re-format after a control edits values directly.
+@(private)
+bound_mark_dirty :: proc(instance:^Tree_Instance,b:Bound) {
+    if !b.bound || b.region<0 || int(b.region)>=len(instance.regions) {return}
+    r:=&instance.regions[b.region]
+    origin:=u32(0) if r.kind==.Array else r.dst
+    for range,i in instance.ranges[r.first:][:r.ranges] {
+        at:=origin+range.dst
+        if b.offset<at+range.size && b.offset+b.size>at {
+            instance.dirty[int(r.first)+i]=true
+            instance.dirty_any=true
+        }
+    }
 }
 
 // Whether a range a bound reads changed since the tree was built last.
@@ -652,15 +799,30 @@ values_copy :: proc(instance:^Tree_Instance,host:^Bind_Host,frame:i32,dst:[^]u8,
             parent:=sources[r.parent]
             from:=&instance.regions[r.parent]
             if r.pure && from.unchanged {continue}
+            base_ptr:=rawptr(uintptr(parent)+uintptr(r.src)) if parent!=nil else nil
             live,stride:=r.count,r.stride
-            if from.kind==.Rows {live,stride=min(from.count,r.count),from.stride}
+            if from.kind==.Rows {
+                live,stride=min(from.count,r.count),from.stride
+            } else if r.slice {
+                if base_ptr!=nil {
+                    raw:=(^runtime.Raw_Slice)(base_ptr)^
+                    base_ptr=raw.data
+                    live=u32(clamp(raw.len,0,int(r.count)))
+                } else {
+                    live=0
+                }
+                if live!=r.live {
+                    r.live=live
+                    changed^=true
+                }
+            }
             for k in 0..<r.count {
                 at:=dst[r.dst+k*r.size:]
-                if parent==nil || k>=live {
+                if base_ptr==nil || k>=live {
                     if values_zero(at[:r.size],changed) {region_dirty(instance,i32(i))}
                     continue
                 }
-                values_copy(instance,host,i32(i),at,rawptr(uintptr(parent)+uintptr(r.src)+uintptr(k*stride)),root,all,sources,changed,missing)
+                values_copy(instance,host,i32(i),at,rawptr(uintptr(base_ptr)+uintptr(k*stride)),root,all,sources,changed,missing)
             }
         }
     }
@@ -697,11 +859,17 @@ values_zero :: proc(bytes:[]u8,changed:^bool) -> bool {
     return false
 }
 
-// Reads a template into parts. Not a template (nothing in braces): false.
-// A path the game does not have: ok false.
+// Reads a template into parts. Not a template (nothing in braces, and not
+// direct): false. With direct (bind_format), names in braces resolve directly
+// as binding paths (or through node.fields if named there, or default_path for
+// empty "{}" / "{:spec}"). A path the game does not have: ok false.
 @(private)
-tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^Tree_Instance,scope:Bind_Scope,tree:^Widget_Tree,node:^Node) -> (template,ok:bool) {
-    if strings.index_byte(text,'{')<0 && strings.index_byte(text,'}')<0 {return false,true}
+tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^Tree_Instance,scope:Bind_Scope,tree:^Widget_Tree,node:^Node,direct:=false,default_path:="",used_default:^bool=nil) -> (template,ok:bool) {
+    if text=="" {return false,true}
+    if strings.index_byte(text,'{')<0 && strings.index_byte(text,'}')<0 {
+        if direct {append(parts,Template_Part{literal=text});return true,true}
+        return false,true
+    }
     literal_start:=0
     i:=0
     flush :: proc(parts:^[dynamic]Template_Part,text:string) {
@@ -722,11 +890,21 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
         inside:=text[i+1:i+close]
         name,spec:=inside,""
         if colon:=strings.index_byte(inside,':');colon>=0 {name,spec=inside[:colon],inside[colon+1:]}
-        // A name of the text: the path of the field of the node it names.
+        trimmed:=strings.trim_space(name)
+        // A name of the text: the path of the field of the node it names, or with direct (bind_format)
+        // the default_path for "{}" / "{:spec}" or the path written inline.
         path:=""
-        named:=base.name_hash(strings.trim_space(name))
-        for f in node.fields {
-            if f.name==named && named!=0 {path=string(tree.strings[f.path.offset:][:f.path.length]);break}
+        if trimmed=="" {
+            if direct && default_path!="" {
+                path=default_path
+                if used_default!=nil {used_default^=true}
+            }
+        } else {
+            named:=base.name_hash(trimmed)
+            for f in node.fields {
+                if f.name==named && named!=0 {path=string(tree.strings[f.path.offset:][:f.path.length]);break}
+            }
+            if path=="" && direct {path=trimmed}
         }
         if path=="" {return true,false}
         part:Template_Part
@@ -1092,7 +1270,7 @@ number_pattern :: proc(part:^Template_Part,spec:string) -> bool {
     body:=spec
     percent:=strings.has_suffix(body,"%")
     if percent {body=body[:len(body)-1]}
-    if body=="" || strings.index_any(body,"#,.")<0 {return false}
+    if body=="" || strings.index_any(body,"#,.")<0 && !(len(body)>1 && body[0]=='0') {return false}
     point:=strings.index_byte(body,'.')
     whole,fraction:=body,""
     if point>=0 {whole,fraction=body[:point],body[point+1:]}

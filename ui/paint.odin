@@ -315,7 +315,7 @@ paint_image :: proc(ctx:^Context,r:Rect,p:^Paint,quad:Quad) {
     case p.border!={}:
         draw_nine_slice(ctx,r,quad,p.border,p.border_uv,p.fill)
     case quad.kind==.Image && (p.program!=0 || radii!={}):
-        draw_program(ctx,place,p.program,p.program_values,p.fill,radii,shown)
+        if p.fill[3]>0 || p.program!=0 {draw_program(ctx,place,p.program,p.program_values,p.fill,radii,shown)}
     case fitted:
         clip_push(ctx,r)
         draw_image(ctx,place,shown,p.fill)

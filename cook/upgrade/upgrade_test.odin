@@ -9,6 +9,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/serial"
+import uf "mirai:std/ui_format"
 
 @(private="file") Shape :: enum u8 {None,Cube,Sphere,Cylinder,Cone,Capsule,Plane,Prism,Pyramid}
 // Mesh_Renderer as a scene of version 5 stored it, and as one of version 6 does.
@@ -378,4 +379,132 @@ a_scene_of_version_6_holds_the_frame_of_each_joint_on_its_body :: proc(t:^testin
     }
     _,again,again_error:=bytes(out,&c,steps())
     testing.expect(t,!again && again_error==.None)
+}
+
+@(private="file") UI_Node_12 :: struct {kind:uf.Node_Kind,parent:i32,style,image:u16}
+@(private="file") UI_Style_12 :: struct {fill:[4]u8,stroke:[4]u8}
+@(private="file") UI_Patch_12 :: struct {fields:bit_set[enum u8 {Fill};u32],values:UI_Style_12}
+@(private="file") UI_Variant_12 :: struct {style:u16,patch:UI_Patch_12}
+
+@(private="file")
+ui_12_doc_bytes :: proc(t:^testing.T,types:^asset.Types,nodes:[]UI_Node_12,styles:[]UI_Style_12,variants:[]UI_Variant_12={}) -> []u8 {
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,{0x01,12})
+    defer asset.document_destroy(&doc)
+    doc.kind_version=12
+    _,e1:=asset.document_put(&doc,types,asset.UI_TABLE_NODES,nodes,{})
+    testing.expect_value(t,e1,asset.Error.None)
+    if len(styles)>0 {_,e2:=asset.document_put(&doc,types,asset.UI_TABLE_STYLES,styles);testing.expect_value(t,e2,asset.Error.None)}
+    if len(variants)>0 {_,e3:=asset.document_put(&doc,types,asset.UI_TABLE_VARIANTS,variants);testing.expect_value(t,e3,asset.Error.None)}
+    raw,err:=asset.document_bytes(&doc)
+    testing.expect_value(t,err,asset.Error.None)
+    return raw
+}
+
+@(test)
+ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
+    WHITE :: [4]u8{255,255,255,255}
+    TINT :: [4]u8{40,80,120,255}
+    ZERO :: [4]u8{0,0,0,0}
+    UI_Case :: struct {
+        name:string,
+        nodes:[]UI_Node_12,
+        styles:[]UI_Style_12,
+        variants:[]UI_Variant_12,
+        want_fills:[]struct{node:int,fill:[4]u8},
+        want_variant_fill:[4]u8,
+    }
+    cases:=[]UI_Case{
+        {
+            name="image-only zero-fill style becomes white in place",
+            nodes={{.Box,-1,0,0},{.Image,0,1,0}},
+            styles={{},{fill=ZERO,stroke=TINT}},
+            want_fills={{0,ZERO},{1,WHITE}},
+        },
+        {
+            name="style 0 on Image/View/Particles clones white while Box keeps transparent",
+            nodes={{.Box,-1,0,0},{.Image,0,0,0},{.View,0,0,0},{.Particles,0,0,0}},
+            styles={{}},
+            want_fills={{0,ZERO},{1,WHITE},{2,WHITE},{3,WHITE}},
+        },
+        {
+            name="shared non-zero style between Box and Image clones white for Image only",
+            nodes={{.Box,-1,1,0},{.Image,0,1,0}},
+            styles={{},{fill=ZERO,stroke=TINT}},
+            want_fills={{0,ZERO},{1,WHITE}},
+        },
+        {
+            name="already tinted image stays unchanged",
+            nodes={{.Box,-1,0,0},{.Image,0,1,0}},
+            styles={{},{fill=TINT}},
+            want_fills={{0,ZERO},{1,TINT}},
+        },
+        {
+            name="image-bearing Box converts zero fill to white",
+            nodes={{.Box,-1,0,1}},
+            styles={{}},
+            want_fills={{0,WHITE}},
+        },
+        {
+            name="variant with zero fill patch on image style becomes white",
+            nodes={{.Box,-1,0,0},{.Image,0,1,0}},
+            styles={{},{fill=ZERO}},
+            variants={{style=1,patch={fields={.Fill},values={fill=ZERO}}}},
+            want_fills={{0,ZERO},{1,WHITE}},
+            want_variant_fill=WHITE,
+        },
+        {
+            name="missing styles table creates white style for Image",
+            nodes={{.Box,-1,0,0},{.Image,0,0,0}},
+            styles={},
+            want_fills={{0,ZERO},{1,WHITE}},
+        },
+    }
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    c:=Context{types=&types};defer delete(c.slots)
+    for tc in cases {
+        old:=ui_12_doc_bytes(t,&types,tc.nodes,tc.styles,tc.variants);defer delete(old)
+        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
+        // Idempotent second pass.
+        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
+        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        nodes,ne:=asset.asset_rows(&a,&types,asset.UI_TABLE_NODES,"",UI_Node_12)
+        styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_12)
+        if !testing.expectf(t,ne==.None && se==.None,"%s: ne=%v se=%v",tc.name,ne,se) {continue}
+        for wf in tc.want_fills {
+            s:=int(nodes[wf.node].style)
+            testing.expectf(t,s<len(styles) && styles[s].fill==wf.fill,"%s: node %d style %d fill=%v want=%v",tc.name,wf.node,s,styles[s].fill if s<len(styles) else ZERO,wf.fill)
+        }
+        if len(tc.variants)>0 {
+            variants,ve:=asset.asset_rows(&a,&types,asset.UI_TABLE_VARIANTS,"",UI_Variant_12)
+            testing.expectf(t,ve==.None && len(variants)==1 && variants[0].patch.values.fill==tc.want_variant_fill,"%s: variant fill=%v",tc.name,variants[0].patch.values.fill if len(variants)>0 else ZERO)
+        }
+    }
+    // Hostile truncated and mutated v12 .ui inputs never panic and any accepted output opens cleanly at UI_VERSION.
+    sample:=ui_12_doc_bytes(t,&types,{{.Box,-1,1,0},{.Image,0,1,0}},{{},{fill=ZERO}})
+    defer delete(sample)
+    check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
+        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        if error!=.None || !changed {return}
+        a:asset.Asset
+        opened:=asset.asset_open(&a,out,context.temp_allocator)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+    }
+    for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
+    hostile:=make([]u8,len(sample));defer delete(hostile)
+    for round in 0..<1000 {
+        copy(hostile,sample)
+        for _ in 0..<1+round%4 {hostile[rand.int_max(len(hostile))]=u8(rand.uint32())}
+        if round%2==0 {
+            if header,read:=asset.header_read(hostile);read==.None {
+                header.content_hash=asset.blob_hash(hostile)
+                mem.copy(raw_data(hostile),&header,size_of(header))
+            }
+        }
+        check(t,&c,hostile,"mutated",round)
+    }
 }

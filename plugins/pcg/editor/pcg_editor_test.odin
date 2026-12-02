@@ -621,7 +621,7 @@ authored_points_absorb_promote_suppress_and_undo_leave_zero_residue :: proc(t:^t
     places_settle(f)
     source_id:=made.source
 
-    // 1. Bulk add via pcg.points auto-creates a density-0 Scatter layer for ROCK.
+    // 1. Bulk add via pcg.points auto-creates a first-class Authored layer for ROCK.
     pts:Points_Params
     entity_named(&pts,"Forest")
     base.text_set(pts.op[:],"add")
@@ -633,7 +633,44 @@ authored_points_absorb_promote_suppress_and_undo_leave_zero_residue :: proc(t:^t
     commit(t,f)
     layer_id:=add_res.layer
     src:=held_source(t,f,source_id)
-    testing.expect(t,len(src.layers)==1 && src.layers[0].density==0 && src.layers[0].asset==ROCK)
+    testing.expect(t,len(src.layers)==1 && src.layers[0].kind==.Authored && src.layers[0].density==0 && src.layers[0].asset==ROCK)
+    pcg.source_destroy(&src)
+
+    // 1b. Adding authored points to a density-0 Scatter layer is refused (no dual path).
+    sc_add:=Layer_Params{asset=ROCK,density=0}
+    entity_named(&sc_add,"Forest");base.text_set(sc_add.op[:],"add");base.text_set(sc_add.kind[:],"scatter")
+    sc_res:=call_run(f,api_layer,&sc_add,Layer_Result,`{"entity":"Forest","op":"add","kind":"scatter","asset":"x","density":0}`)
+    if !testing.expectf(t,!f.call.failed,"%s",f.call.error.message) {return}
+    commit(t,f)
+    bad_pts:Points_Params
+    entity_named(&bad_pts,"Forest");base.text_set(bad_pts.op[:],"add");bad_pts.layer=sc_res.layer
+    bad_pts.points[0]={position={1,0,1}}
+    call_run(f,api_points,&bad_pts,Points_Result,`{"entity":"Forest","op":"add","layer":2,"points":[{"position":[1,0,1]}]}`)
+    testing.expectf(t,f.call.failed && strings.contains(f.call.error.message,"Authored"),"%s",f.call.error.message)
+    sc_rm:=Layer_Params{layer=sc_res.layer}
+    entity_named(&sc_rm,"Forest");base.text_set(sc_rm.op[:],"remove")
+    call_run(f,api_layer,&sc_rm,Layer_Result,`{"entity":"Forest","op":"remove","layer":2}`)
+    testing.expect(t,!f.call.failed)
+    commit(t,f)
+
+    // 1c. pcg.points select (sphere + box) and move (across cell boundary + undo).
+    sel:Points_Params
+    entity_named(&sel,"Forest");base.text_set(sel.op[:],"select")
+    sel.center,sel.radius={4,1,6},2
+    sel_res:=call_run(f,api_points,&sel,Points_Result,`{"entity":"Forest","op":"select","center":[4,1,6],"radius":2}`)
+    if !testing.expectf(t,!f.call.failed && len(sel_res.selected)==1 && sel_res.selected[0].id==add_res.placed[0].id,"%s",f.call.error.message) {return}
+    testing.expect_value(t,len(f.editor_world.tool.selected_points),1)
+    mv:Points_Params
+    entity_named(&mv,"Forest");base.text_set(mv.op[:],"move")
+    mv.moves[0]={coord=add_res.placed[0].coord,id=add_res.placed[0].id,position={-6,4,-8}}
+    mv_res:=call_run(f,api_points,&mv,Points_Result,`{"entity":"Forest","op":"move","moves":[{"coord":[0,0],"id":1,"position":[-6,4,-8]}]}`)
+    if !testing.expectf(t,!f.call.failed && mv_res.moved==1 && mv_res.placed[0].coord=={-1,-1} && mv_res.placed[0].id==add_res.placed[0].id,"%s",f.call.error.message) {return}
+    testing.expect(t,len(f.editor_world.tool.selected_points)==1 && f.editor_world.tool.selected_points[0].coord=={-1,-1},"selection follows cell change")
+    commit(t,f)
+    undo(t,f)
+    src=held_source(t,f,source_id)
+    restored_pt,restored_ok:=pcg.source_point_find(&src,add_res.placed[0].coord,add_res.placed[0].id)
+    testing.expect(t,restored_ok && linalg.length(restored_pt.position-[3]f32{4,1,6})<1e-4,"undo restores original cell and position")
     pcg.source_destroy(&src)
 
     // 2. Painting full density back over the cell does NOT delete authored points.

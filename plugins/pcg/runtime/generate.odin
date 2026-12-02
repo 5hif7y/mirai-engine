@@ -215,7 +215,7 @@ generated_share :: proc "contextless" (s:^Pcg_Source) -> f32 {
         case .Scatter: total+=f64(l.density)*area
         case .Cascade:
             if parent,_:=source_layer(s,l.parent_layer);parent!=nil {total+=f64(parent.density)*area*f64(l.density)}
-        case .Grammar:
+        case .Grammar, .Authored:
         }
     }
     return total>CELL_GENERATED_MAX?f32(CELL_GENERATED_MAX/total):1
@@ -631,7 +631,7 @@ points_place :: proc(cin:^Pcg_Cell_Input,out:^[dynamic]Placed) -> bool {
     if !room(out,len(cin.paint.points)) {return false}
     for pt in cin.paint.points {
         l,_:=source_layer(s,pt.layer)
-        if l==nil || l.kind!=.Scatter || l.tier==.Micro {continue}
+        if l==nil || l.kind!=.Authored || l.tier==.Micro {continue}
         append(out,Placed{position=pt.position,rotation=pt.rotation,scale=pt.scale,id=authored_id(l.id,pt.point),asset=l.asset,layer=l.id,tier=l.tier,collides=l.collides,filler=l.filler})
     }
     return true

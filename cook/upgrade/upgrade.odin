@@ -41,6 +41,7 @@ steps :: proc() -> []Step {
     @(static,rodata) table:=[?]Step{
         {asset.KIND_SCENE,5,scene_5},
         {asset.KIND_SCENE,6,scene_6},
+        {PCG_KIND,2,pcg_2},
     }
     return table[:]
 }

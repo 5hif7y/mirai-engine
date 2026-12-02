@@ -102,8 +102,7 @@ the_steps_of_a_kind_reach_the_version_the_build_reads :: proc(t:^testing.T) {
         }
     }
     for step in steps() {
-        _,engine:=asset.kind_info(step.kind)
-        testing.expect(t,engine && step.run!=nil,"a step of no kind of the engine, or without its function")
+        testing.expect(t,step.kind!={} && step.run!=nil,"a step without kind or function")
     }
 }
 
@@ -378,4 +377,62 @@ a_scene_of_version_6_holds_the_frame_of_each_joint_on_its_body :: proc(t:^testin
     }
     _,again,again_error:=bytes(out,&c,steps())
     testing.expect(t,!again && again_error==.None)
+}
+
+// A .pcg of version 2 moves authored points off Scatter layers onto first-class
+// Authored layers: density-0 Scatter converts in place, density>0 splits to a
+// new Authored layer, and a second pass does nothing.
+@(test)
+a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testing.T) {
+    Pcg_Tier :: enum u8 {Macro,Meso,Micro}
+    Pcg_Layer_Kind_2 :: enum u8 {Scatter,Cascade,Grammar}
+    Pcg_Layer_Kind_3 :: enum u8 {Scatter,Cascade,Grammar,Authored}
+    Pcg_Info :: struct {seed:u32,cell_size:f32,next_layer,next_point,ecotopes,revision:u32}
+    Pcg_Ground_Rule :: struct {enabled:bool,slope,height:[2]f32,layers:[4]base.Asset_Id,weight:f32,whole:bool}
+    Params_2 :: struct {id:u32,tier:Pcg_Tier,kind:Pcg_Layer_Kind_2,parent_layer,channel:u32,asset:base.Asset_Id,density,radius:f32,scale,height:[2]f32,yaw,tilt,align:f32,offset:[2]f32,cull_distance,fade_distance,impostor_distance:f32,filler,collides:bool,dither_group:u16,ground_rule:Pcg_Ground_Rule}
+    Params_3 :: struct {id:u32,tier:Pcg_Tier,kind:Pcg_Layer_Kind_3,parent_layer,channel:u32,asset:base.Asset_Id,density,radius:f32,scale,height:[2]f32,yaw,tilt,align:f32,offset:[2]f32,cull_distance,fade_distance,impostor_distance:f32,filler,collides:bool,dither_group:u16,ground_rule:Pcg_Ground_Rule}
+    Row_2 :: struct {params:Params_2,field_first,field_count,grammar_first,grammar_count,symbol_first,symbol_count:u32}
+    Row_3 :: struct {params:Params_3,field_first,field_count,grammar_first,grammar_count,symbol_first,symbol_count:u32}
+    Cell_Row :: struct {coord:[2]i32,density_first,density_count,ecotope_first,ecotope_count,point_first,point_count:u32}
+    Pcg_Point :: struct {position:[3]f32,rotation:quaternion128,scale:[3]f32,layer,point:u32}
+
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    doc:asset.Document;asset.document_init(&doc,PCG_KIND,{0x9c,2});defer asset.document_destroy(&doc)
+    doc.kind_version=2
+    info:=Pcg_Info{seed=7,cell_size=32,next_layer=3,next_point=3,revision=1}
+    rows:=[2]Row_2{
+        {params={id=1,tier=.Macro,kind=.Scatter,asset=A,density=0,scale={1,1},height={1,1}}},
+        {params={id=2,tier=.Meso,kind=.Scatter,asset=B,density=0.2,scale={1,1},height={1,1}}},
+    }
+    cells:=[1]Cell_Row{{coord={0,0},point_first=0,point_count=2}}
+    pts:=[2]Pcg_Point{
+        {position={2,0,2},rotation=1,scale={1,1,1},layer=1,point=1},
+        {position={4,0,4},rotation=1,scale={1,1,1},layer=2,point=2},
+    }
+    _,e0:=asset.document_put_row(&doc,&types,"pcg",&info);testing.expect_value(t,e0,asset.Error.None)
+    _,e1:=asset.document_put(&doc,&types,"layers",rows[:]);testing.expect_value(t,e1,asset.Error.None)
+    _,e2:=asset.document_put(&doc,&types,"cells",cells[:]);testing.expect_value(t,e2,asset.Error.None)
+    _,e3:=asset.document_put(&doc,&types,"points",pts[:],{.Bulk});testing.expect_value(t,e3,asset.Error.None)
+    old,err:=asset.document_bytes(&doc);defer delete(old)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+
+    c:=Context{types=&types}
+    out,changed,up_err:=bytes(old,&c,steps());defer delete(out)
+    if !testing.expect(t,changed && up_err==.None) {return}
+    opened:asset.Asset
+    if !testing.expect_value(t,asset.asset_open(&opened,out),asset.Error.None) {return}
+    defer asset.asset_close(&opened)
+    testing.expect_value(t,opened.blob.header.kind_version,u16(3))
+    out_info,ri:=asset.asset_row(&opened,&types,"pcg",Pcg_Info)
+    out_layers,rl:=asset.asset_rows(&opened,&types,"layers","",Row_3)
+    out_pts,rp:=asset.asset_rows(&opened,&types,"points","",Pcg_Point)
+    if !testing.expect(t,ri==.None && rl==.None && rp==.None) {return}
+    testing.expect_value(t,out_info.next_layer,u32(4))
+    testing.expect_value(t,len(out_layers),3)
+    testing.expect(t,out_layers[0].params.id==1 && out_layers[0].params.kind==.Authored && out_layers[0].params.density==0,"density-0 Scatter flipped in place")
+    testing.expect(t,out_layers[1].params.id==2 && out_layers[1].params.kind==.Scatter && out_layers[1].params.density==0.2,"density>0 Scatter stays")
+    testing.expect(t,out_layers[2].params.id==3 && out_layers[2].params.kind==.Authored && out_layers[2].params.density==0 && out_layers[2].params.asset==B,"authored points split to new Authored layer")
+    testing.expect(t,len(out_pts)==2 && out_pts[0].layer==1 && out_pts[1].layer==3)
+    _,again,again_err:=bytes(out,&c,steps())
+    testing.expect(t,!again && again_err==.None)
 }

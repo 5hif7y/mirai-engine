@@ -50,14 +50,14 @@ Pcg_Info :: struct {
     revision:u32,   // of the saved data
 }
 
-// An explicit point placed by a Macro/Meso Scatter layer in the frame of the
+// An explicit point placed by a Macro/Meso Authored layer in the frame of the
 // graph, stored in the Pcg_Cell of its x and z. Never references a generated
 // id, so there are no transform overrides or orphans.
 Pcg_Point :: struct {
     position:[3]f32,
     rotation:mm.Quat,
     scale:[3]f32,
-    layer:u32, // id of the Scatter layer that places it
+    layer:u32, // id of the Authored layer that places it
     point:u32, // from 1, stable: Placed.id is stable_id(layer, AUTHORED_POINT_BIT | point)
 }
 
@@ -72,9 +72,10 @@ authored_id :: proc "contextless" (layer,point:u32) -> u64 {return pcg_lib.stabl
 Pcg_Tier :: enum u8 {Macro,Meso,Micro}
 
 Pcg_Layer_Kind :: enum u8 {
-    Scatter, // points over the cells at its density, kept apart by its radius
-    Cascade, // children around each point of parent_layer that stands: density children per parent
-    Grammar, // the modules of its grammar along each span of the Splines of the Pcg_Zones of its channel
+    Scatter,  // points over the cells at its density, kept apart by its radius
+    Cascade,  // children around each point of parent_layer that stands: density children per parent
+    Grammar,  // the modules of its grammar along each span of the Splines of the Pcg_Zones of its channel
+    Authored, // explicit points stored in the cells of the source, placed verbatim without ground or spacing rules
 }
 
 // Where a layer stands: the slope and height of the ground in their ranges,
@@ -207,11 +208,19 @@ source_layer_add :: proc(s:^Pcg_Source,kind:Pcg_Layer_Kind,tier:=Pcg_Tier.Macro)
     if len(s.layers)>=LAYERS_MAX || s.info.next_layer==max(u32) || s.info.next_layer==0 {return nil}
     l:Pcg_Layer
     l.params=PCG_LAYER_DEFAULT
+    if kind==.Authored {l.density=0}
     l.id,l.kind,l.tier=s.info.next_layer,kind,tier
     if _,error:=append(&s.layers,l);error!=nil {return nil}
     s.info.next_layer+=1
     source_compiled_free(s)
     return &s.layers[len(s.layers)-1]
+}
+
+// Whether any layer of s reads the ground (Scatter, Cascade or Grammar).
+// An Authored-only source carries explicit 3D transforms and probes no ground.
+source_uses_ground :: proc "contextless" (s:^Pcg_Source) -> bool {
+    for l in s.layers {if l.kind!=.Authored {return true}}
+    return false
 }
 
 // Takes a layer out; the cascades and authored points of it go with it. False when there is none.
@@ -308,10 +317,10 @@ source_point_count :: proc "contextless" (s:^Pcg_Source,layer:u32=0) -> (count:i
 }
 
 // Whether an authored point has finite values, positive bounded scale, valid
-// rotation, a Macro/Meso Scatter layer and coordinates within POSITION_MAX.
+// rotation, a Macro/Meso Authored layer and coordinates within POSITION_MAX.
 source_point_valid :: proc "contextless" (s:^Pcg_Source,layer:u32,position:[3]f32,rotation:mm.Quat,scale:[3]f32) -> bool {
     l,_:=source_layer(s,layer)
-    if l==nil || l.kind!=.Scatter || l.tier==.Micro {return false}
+    if l==nil || l.kind!=.Authored || l.tier==.Micro {return false}
     for v in position {if !finite(v) || abs(v)>POSITION_MAX {return false}}
     for v in scale {if !finite(v) || v<=0 || v>1000 {return false}}
     q:=[4]f32{rotation.x,rotation.y,rotation.z,rotation.w}
@@ -350,6 +359,57 @@ source_point_find :: proc "contextless" (s:^Pcg_Source,coord:[2]i32,id:u64) -> (
     layer,ord:=point_layer(id),point_ordinal(id)
     for pt in s.cells[at].points {if pt.layer==layer && pt.point==ord {return pt,true}}
     return {},false
+}
+
+// Finds an authored point anywhere in the source by its Placed.id.
+source_point_find_id :: proc "contextless" (s:^Pcg_Source,id:u64) -> (coord:[2]i32,pt:Pcg_Point,found:bool) {
+    if !point_authored(id) {return}
+    layer,ord:=point_layer(id),point_ordinal(id)
+    for &cell in s.cells {
+        for p in cell.points {
+            if p.layer==layer && p.point==ord {return cell.coord,p,true}
+        }
+    }
+    return
+}
+
+// Moves an authored point in graph-local coordinates, re-bucketing it if x/z
+// crosses a cell boundary while keeping its stable id and layer. False on
+// missing point, invalid transform, full destination cell or OOM, leaving s
+// unchanged.
+source_point_move :: proc(s:^Pcg_Source,coord:[2]i32,id:u64,position:[3]f32,rotation:mm.Quat,scale:[3]f32) -> (new_coord:[2]i32,ok:bool) {
+    if !point_authored(id) {return}
+    at:=coord_lower(s.cells[:],coord)
+    if at>=len(s.cells) || s.cells[at].coord!=coord {return}
+    layer,ord:=point_layer(id),point_ordinal(id)
+    pt_idx:=-1
+    for pt,i in s.cells[at].points {
+        if pt.layer==layer && pt.point==ord {pt_idx=i;break}
+    }
+    if pt_idx<0 {return}
+    if !source_point_valid(s,layer,position,rotation,scale) {return}
+    new_coord,_=cell_of(s.info.cell_size,position.xz)
+    updated:=Pcg_Point{position=position,rotation=linalg.normalize(rotation),scale=scale,layer=layer,point=ord}
+    if new_coord==coord {
+        s.cells[at].points[pt_idx]=updated
+        return new_coord,true
+    }
+    dst_at:=coord_lower(s.cells[:],new_coord)
+    created:=dst_at>=len(s.cells) || s.cells[dst_at].coord!=new_coord
+    dst:=source_cell(s,new_coord,true)
+    if dst==nil {return}
+    if len(dst.points)>=POINTS_CELL_MAX {
+        if created {source_cell_prune(s,coord_lower(s.cells[:],new_coord))}
+        return
+    }
+    if _,error:=append(&dst.points,updated);error!=nil {
+        if created {source_cell_prune(s,coord_lower(s.cells[:],new_coord))}
+        return
+    }
+    old_at:=coord_lower(s.cells[:],coord)
+    ordered_remove(&s.cells[old_at].points,pt_idx)
+    source_cell_prune(s,old_at)
+    return new_coord,true
 }
 
 // Removes an authored point from its cell, pruning the cell if left empty.
@@ -501,6 +561,8 @@ params_valid :: proc "contextless" (s:^Pcg_Source,l:Pcg_Layer_Params,index:int) 
         if parent<0 || s.layers[parent].kind!=.Scatter || s.layers[parent].tier>l.tier {return false}
     case .Grammar:
         if l.parent_layer!=0 || l.dither_group!=0 {return false}
+    case .Authored:
+        if l.tier==.Micro || l.density!=0 || l.parent_layer!=0 || l.dither_group!=0 {return false}
     }
     return true
 }
@@ -519,6 +581,7 @@ source_shape_issue :: proc(s:^Pcg_Source) -> Pcg_Issue {
             for other in s.layers {members+=int(other.kind==.Scatter && other.tier==l.tier && other.dither_group==l.dither_group)}
             if members>DITHER_MEMBERS_MAX {return issue_of(.Layer,l.id)}
         }
+        if l.kind==.Authored && len(l.field_expr)>0 {return issue_of(.Layer,l.id)}
         if l.kind!=.Grammar && (len(l.grammar_expr)>0 || len(l.grammar_symbols)>0) {return issue_of(.Layer,l.id)}
         if l.kind==.Grammar && (len(l.grammar_expr)==0 || len(l.grammar_symbols)==0) {
             issue:=issue_of(.Grammar,l.id)

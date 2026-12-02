@@ -46,6 +46,8 @@ Pcg_Tool :: struct {
     dirty:bool,         // a row of a layer changed while a drag holds it
     document:Document_Source,
     seen:[dynamic]Zone_Seen, // where the zones were at the last follow (pcg_follow.odin)
+    selected_graph:core.Entity,
+    selected_points:[dynamic]Point_Ref,
     scroll:[2]f32,
 }
 
@@ -94,7 +96,7 @@ pcg_tool_free :: proc(t:^Pcg_Tool) {
     pcg.source_destroy(&t.edit.source)
     pcg.source_destroy(&t.document.source)
     editor.revision_history_destroy(&t.history,REVISIONS)
-    delete(t.diagnostics);delete(t.open);delete(t.seen)
+    delete(t.diagnostics);delete(t.open);delete(t.seen);delete(t.selected_points)
     t^={}
 }
 
@@ -134,13 +136,13 @@ issue_text :: proc(issue:pcg.Pcg_Issue,allocator:=context.temp_allocator) -> str
     case .Unread: return "the .pcg cannot be read: it is missing, of another kind or version, or damaged"
     case .Memory: return "there is no memory to compile the layers: free memory, or give the source fewer layers"
     case .Info:   return fmt.aprintf("its cell size is out of %v to %v m, or it holds more than %d layers",pcg.CELL_SIZE_MIN,pcg.CELL_SIZE_MAX,pcg.LAYERS_MAX,allocator=allocator)
-    case .Layer:  return fmt.aprintf("layer %d holds a value out of its range: densities and distances at least 0, scales from low to high above 0, align and weight from 0 to 1, a radius at most a quarter of the cell, a Cascade after its Scatter parent of a tier not after it",issue.layer,allocator=allocator)
+    case .Layer:  return fmt.aprintf("layer %d holds a value out of its range: densities and distances at least 0, scales from low to high above 0, align and weight from 0 to 1, a radius at most a quarter of the cell, a Cascade after its Scatter parent of a tier not after it, an Authored layer Macro or Meso with density 0 and no field",issue.layer,allocator=allocator)
     case .Field:  return fmt.aprintf("the field expression of layer %d does not compile at byte %d: %s",issue.layer,issue.field.offset,issue.field.message,allocator=allocator)
     case .Grammar:
         if issue.grammar.kind==.Unexpected_End && issue.grammar.offset==0 {return fmt.aprintf("Grammar layer %d needs a grammar and its symbols",issue.layer,allocator=allocator)}
         return fmt.aprintf("the grammar of layer %d does not compile at byte %d: %v",issue.layer,issue.grammar.offset,issue.grammar.kind,allocator=allocator)
     case .Cell:
-        if issue.layer!=0 {return fmt.aprintf("an authored point of layer %d is not valid: only a Macro or Meso Scatter layer holds points, each in the cell of its x and z with a finite place, a unit rotation and a scale above 0",issue.layer,allocator=allocator)}
+        if issue.layer!=0 {return fmt.aprintf("an authored point of layer %d is not valid: only a Macro or Meso Authored layer holds points, each in the cell of its x and z with a finite place, a unit rotation and a scale above 0",issue.layer,allocator=allocator)}
         return "a painted cell is out of range or of another size, or holds more authored points than it can or an id of one twice"
     }
     return ""
@@ -372,7 +374,7 @@ Rows_Result :: struct {
     cancel:bool,
 }
 
-@(rodata) KIND_NAMES := [pcg.Pcg_Layer_Kind]string{.Scatter="Scatter",.Cascade="Cascade",.Grammar="Grammar"}
+@(rodata) KIND_NAMES := [pcg.Pcg_Layer_Kind]string{.Scatter="Scatter",.Cascade="Cascade",.Grammar="Grammar",.Authored="Authored"}
 @(rodata) TIER_NAMES := [pcg.Pcg_Tier]string{.Macro="Macro",.Meso="Meso",.Micro="Micro"}
 
 // The fields of a layer the rows show, in their order.
@@ -400,7 +402,7 @@ layers_rows :: proc(s:^editor.Session,t:^Pcg_Tool,source:^pcg.Pcg_Source,scope:u
         open:=slice.contains(t.open[:],l.id)
         was:=open
         title:=fmt.tprintf("%d · %s · %s",l.id,KIND_NAMES[l.kind],TIER_NAMES[l.tier])
-        folded:=kit.collapsible(ctx,ui.id(ctx,"layer",int(l.id)),title,&open,{removable=true,note=layer_note(s,t,&l)})
+        folded:=kit.collapsible(ctx,ui.id(ctx,"layer",int(l.id)),title,&open,{removable=true,note=layer_note(s,t,source,&l)})
         if open!=was {
             if open {append(&t.open,l.id)} else if at,found:=slice.linear_search(t.open[:],l.id);found {unordered_remove(&t.open,at)}
         }
@@ -417,10 +419,17 @@ layers_rows :: proc(s:^editor.Session,t:^Pcg_Tool,source:^pcg.Pcg_Source,scope:u
             if field=="parent_layer" && l.kind!=.Cascade {continue}
             if field=="channel" && l.kind!=.Grammar {continue}
             if field=="dither_group" && l.kind!=.Scatter {continue}
+            if l.kind==.Authored {
+                switch field {
+                case "density","scale","height","yaw","tilt","align","offset","ground_rule": continue
+                }
+            }
             if editor.held_field_row(s,h,field) {dirty^=true}
         }
-        if text,changed:=text_row(s,t,&l,false);changed {
-            if pcg.source_layer_texts(source,l.id,text,l.grammar_expr,l.grammar_symbols) {result.label="PCG field expression"}
+        if l.kind!=.Authored {
+            if text,changed:=text_row(s,t,&l,false);changed {
+                if pcg.source_layer_texts(source,l.id,text,l.grammar_expr,l.grammar_symbols) {result.label="PCG field expression"}
+            }
         }
         if l.kind==.Grammar {
             if text,changed:=text_row(s,t,&l,true);changed {
@@ -462,7 +471,7 @@ layer_add :: proc(source:^pcg.Pcg_Source,kind:pcg.Pcg_Layer_Kind) -> ^pcg.Pcg_La
     if l==nil {return nil}
     id:=l.id
     switch kind {
-    case .Scatter:
+    case .Scatter, .Authored:
     case .Cascade: l.parent_layer,l.density=parent,2
     case .Grammar:
         symbols:=[1]pcg.Grammar_Symbol_Def{pcg.grammar_symbol("bay",4,true)}
@@ -472,9 +481,10 @@ layer_add :: proc(source:^pcg.Pcg_Source,kind:pcg.Pcg_Layer_Kind) -> ^pcg.Pcg_La
     return found
 }
 
-// What the title of a layer notes: why its texts do not compile.
+// What the title of a layer notes: why its texts do not compile, or its authored point count.
 @(private)
-layer_note :: proc(s:^editor.Session,t:^Pcg_Tool,l:^pcg.Pcg_Layer) -> string {
+layer_note :: proc(s:^editor.Session,t:^Pcg_Tool,source:^pcg.Pcg_Source,l:^pcg.Pcg_Layer) -> string {
+    if l.kind==.Authored {return fmt.tprintf("%d pts",pcg.source_point_count(source,l.id))}
     if d:=diagnostic_of(t,l,false,l.field_expr);!d.ok {return "field fails"}
     if l.kind==.Grammar {if d:=diagnostic_of(t,l,true,l.grammar_expr);!d.ok {return "grammar fails"}}
     return ""

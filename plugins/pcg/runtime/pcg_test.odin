@@ -783,32 +783,64 @@ no_ground_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
     return {user=w.data,probe=probe,spacing=1},true
 }
 
-// Authored points round-trip through .pcg v2, validate strictly against
-// hostile data, survive absent terrain, rasterize into Micro occupancy across
-// cell borders, re-bucket on cell_size changes, and drop on layer removal.
+// Authored layers round-trip through .pcg v3, validate strictly against
+// hostile data (and reject Scatter piggybacking), move across cell borders
+// keeping stable ids, survive absent terrain with zero probes when Authored-only,
+// rasterize into Micro occupancy across cell borders, re-bucket on cell_size
+// changes, and drop on layer removal.
 @(test)
 authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testing.T) {
     s:Pcg_Source
     source_init(&s)
     defer source_destroy(&s)
-    l:=source_layer_add(&s,.Scatter,.Macro)
-    l.asset,l.density,l.radius={0xaa,0xbb},0,2.5
+    l:=source_layer_add(&s,.Authored,.Macro)
+    testing.expect_value(t,l.density,f32(0))
+    l.asset,l.radius={0xaa,0xbb},2.5
+    sc:=source_layer_add(&s,.Scatter,.Macro)
+    sc.asset,sc.density={0xaa,0xbb},0 // density=0 Scatter must NOT accept authored points
     m:=source_layer_add(&s,.Scatter,.Micro)
     m.asset,m.density={0xcc,0xdd},0.5
     // Near the right border of cell (0,0) so its radius reaches into cell (1,0).
     rot:=linalg.normalize(mm.Quat(quaternion(x=0,y=0.3826834,z=0,w=0.9238795)))
     c0,id0,ok0:=source_point_add(&s,l.id,{31.0,4.5,16.0},rot,{1.5,2.0,1.5})
     testing.expect(t,ok0 && c0=={0,0} && point_authored(id0) && point_layer(id0)==l.id && point_ordinal(id0)==1)
-    // Hostile adds are refused without mutating state.
+    // Hostile adds (including density=0 Scatter piggyback) are refused without mutating state.
+    _,_,bad_scatter:=source_point_add(&s,sc.id,{2,0,2},1,{1,1,1})
     _,_,bad_micro:=source_point_add(&s,m.id,{2,0,2},1,{1,1,1})
     _,_,bad_scale:=source_point_add(&s,l.id,{2,0,2},1,{0,1,1})
     _,_,bad_neg:=source_point_add(&s,l.id,{2,0,2},1,{-1,1,1})
     _,_,bad_nan:=source_point_add(&s,l.id,{math.nan_f32(),0,2},1,{1,1,1})
     _,_,bad_rot:=source_point_add(&s,l.id,{2,0,2},0,{1,1,1})
-    testing.expect(t,!bad_micro && !bad_scale && !bad_neg && !bad_nan && !bad_rot)
+    testing.expect(t,!bad_scatter && !bad_micro && !bad_scale && !bad_neg && !bad_nan && !bad_rot)
     testing.expect_value(t,source_point_count(&s),1)
 
-    // Round-trip through binary .pcg v2 bytes.
+    // Authored layer invariants: Micro tier, density > 0, and field_expr are rejected.
+    bad_authored:Pcg_Source
+    testing.expect(t,source_copy(&bad_authored,&s))
+    defer source_destroy(&bad_authored)
+    bad_authored.layers[0].tier=.Micro
+    testing.expect_value(t,source_issue(&bad_authored).kind,Pcg_Issue_Kind.Layer)
+    bad_authored.layers[0].tier=.Macro
+    bad_authored.layers[0].density=0.1
+    testing.expect_value(t,source_issue(&bad_authored).kind,Pcg_Issue_Kind.Layer)
+    bad_authored.layers[0].density=0
+    testing.expect(t,source_layer_texts(&bad_authored,l.id,"1"))
+    testing.expect_value(t,source_issue(&bad_authored).kind,Pcg_Issue_Kind.Layer)
+
+    // Move across a cell boundary preserves stable id and prunes the empty source cell.
+    moved_src:Pcg_Source
+    testing.expect(t,source_copy(&moved_src,&s))
+    defer source_destroy(&moved_src)
+    mc,mok:=source_point_move(&moved_src,{0,0},id0,{35.0,6.0,18.0},rot,{2,2,2})
+    testing.expect(t,mok && mc=={1,0} && len(moved_src.cells)==1 && moved_src.cells[0].coord=={1,0})
+    mpt,mfound:=source_point_find(&moved_src,{1,0},id0)
+    testing.expect(t,mfound && mpt.position=={35.0,6.0,18.0} && mpt.scale=={2,2,2})
+    fc,_,fok:=source_point_find_id(&moved_src,id0)
+    testing.expect(t,fok && fc=={1,0})
+    _,bad_mv:=source_point_move(&moved_src,{1,0},id0,{35.0,6.0,18.0},0,{1,1,1})
+    testing.expect(t,!bad_mv)
+
+    // Round-trip through binary .pcg v3 bytes.
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
@@ -818,11 +850,13 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&file,bytes),asset.Error.None) {return}
     defer asset.asset_close(&file)
+    testing.expect_value(t,file.blob.header.kind_version,u16(PCG_VERSION))
     read:Pcg_Source
     source_init(&read)
     defer source_destroy(&read)
     rid,issue:=source_read(&read,&file,&types)
     if !testing.expect(t,issue.kind==.None && rid=={0x12,0x34}) {return}
+    testing.expect_value(t,read.layers[0].kind,Pcg_Layer_Kind.Authored)
     testing.expect_value(t,source_point_count(&read),1)
     pt,found:=source_point_find(&read,{0,0},id0)
     testing.expect(t,found && pt.position=={31.0,4.5,16.0} && pt.scale=={1.5,2.0,1.5})
@@ -914,6 +948,28 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     test_step(f);test_step(f)
     placed_after,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(placed_after),0)
+
+    // An Authored-only graph needs NO Volume (unbounded) and runs ZERO ground probes.
+    ao_src:Pcg_Source
+    source_init(&ao_src)
+    defer source_destroy(&ao_src)
+    ao_layer:=source_layer_add(&ao_src,.Authored,.Macro)
+    ao_layer.asset={0xee,0xff}
+    ac0,aid0,aok0:=source_point_add(&ao_src,ao_layer.id,{4,2,5},1,{1,1,1})
+    ac1,aid1,aok1:=source_point_add(&ao_src,ao_layer.id,{96,3,-40},1,{1,2,1})
+    testing.expect(t,aok0 && aok1 && source_compile(&ao_src).kind==.None && !source_uses_ground(&ao_src))
+    fa:=new(Pcg_Test);defer free(fa)
+    if !test_init(t,fa) {return}
+    defer test_destroy(fa)
+    fa.queries.open=hills_open
+    ao_graph:=test_graph(fa,&ao_src,{0x77,0x88}) // NO Volume component!
+    test_world_settle(&fa.w)
+    for _ in 0..<4 {test_step(fa)}
+    testing.expect_value(t,fa.probes,0)
+    p0,_,ok_p0:=pcg_cell(&fa.generated,ao_graph,ac0)
+    p1,_,ok_p1:=pcg_cell(&fa.generated,ao_graph,ac1)
+    testing.expect(t,ok_p0 && len(p0)==1 && p0[0].id==aid0)
+    testing.expect(t,ok_p1 && len(p1)==1 && p1[0].id==aid1)
 }
 
 @(test)

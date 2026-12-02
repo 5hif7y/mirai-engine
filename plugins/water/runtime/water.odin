@@ -56,13 +56,9 @@ Water :: struct {
 @(storage,setting)
 Water_Settings :: struct {
     surface_program:[asset.MATERIAL_NAME_BYTES]u8 `mirai:"text"`,
-    detail_caustics:bool, // a spectral ocean takes its caustics from the small detail waves, not its own maps (to compare)
-    sun_unreflected:bool, // the sun enters the water whole, none of it reflected by the surface (to compare)
-    sun_flat_fresnel:bool, // the surface reflects of the sun what a still one would, not what it does at its normal where the sun crosses it (to compare)
-    sky_unreflected:bool, // the light of the sky the probes give under the water enters it whole, none of it reflected by the surface (to compare)
-    caustics_one_plane:bool, // the caustics are of one plane 6 m down at every depth, faded by a rule of thumb, not of the planes of their depth (to compare)
-    shafts_unpatterned:bool, // the shafts of the sun in the water are even, not gathered and spread as the caustics are (to compare)
-    caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun (to compare)
+    // Quality: each spares GPU time for less of the light under the water; off, the physical side.
+    shafts_unpatterned:bool `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
+    caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
 }
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
@@ -119,20 +115,14 @@ Gpu_Params :: struct {
     caustic_body:i32,    // the spectral ocean the pattern is made of, among the bodies; -1: the detail waves
     caustic_cascade:u32, // its cascade
     caustic_side:f32,    // m: the repeat of the pattern
-    flags:u32,           // WATER_SUN_WHOLE, WATER_SUN_FLAT, WATER_SKY_WHOLE, WATER_CAUSTICS_ONE_PLANE, WATER_CAUSTICS_SHARP
+    flags:u32,           // WATER_CAUSTICS_SHARP
     sun_radius:f32,      // radians: the angular radius of the sun over the water (render.sun_radius)
 }
 
-WATER_SUN_WHOLE :: u32(1) // Gpu_Params.flags: the sun enters the water whole (Water_Settings.sun_unreflected)
-WATER_SUN_FLAT :: u32(2)  // Gpu_Params.flags: the surface reflects of the sun as a still one (Water_Settings.sun_flat_fresnel)
-WATER_SKY_WHOLE :: u32(4) // Gpu_Params.flags: the sky enters the water whole (Water_Settings.sky_unreflected)
-WATER_CAUSTICS_ONE_PLANE :: u32(8) // Gpu_Params.flags: the caustics of one plane (Water_Settings.caustics_one_plane)
-WATER_CAUSTICS_SHARP :: u32(16)    // Gpu_Params.flags: the caustic planes of a point sun (Water_Settings.caustics_sharp)
+WATER_CAUSTICS_SHARP :: u32(1) // Gpu_Params.flags: the caustic planes of a point sun (Water_Settings.caustics_sharp)
 CAUSTIC_PLANES :: 5 // layers of the caustic pattern, one a depth (water.slang WATER_CAUSTIC_DEPTHS)
 CAUSTIC_DEPTHS :: [CAUSTIC_PLANES]f32{1.5,3,6,12,24} // water.slang WATER_CAUSTIC_DEPTHS
 CAUSTIC_PATCHES :: f32(280)                 // m: water_light.comp.slang WATER_CAUSTIC_PATCHES
-CAUSTIC_ONE_PLANE :: 2                      // the plane of Water_Settings.caustics_one_plane (water_light.comp)
-CAUSTIC_ONE_FADE :: [2]f32{0.5,12}          // m: how it grows under the surface and fades deeper (water_light.comp)
 DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the detail waves
 
 // The caustic pattern of the frame (water_caustics.comp), as under_record makes it and the fog reads it.
@@ -152,7 +142,6 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     p.strength=state.bodies[body].look.x
     // The detail waves read it twice, as the light under the water does; a cascade of the ocean once.
     if state.caustic_body<0 {p.patches=CAUSTIC_PATCHES}
-    if state.one_plane {p.one_layer,p.layer,p.fade=true,CAUSTIC_ONE_PLANE,CAUSTIC_ONE_FADE}
     return
 }
 
@@ -169,10 +158,6 @@ Water_Gpu :: struct {
     caustic:bool, // some fluid of the frame has caustics
     ior:f32,      // of the first fluid of the frame with caustics
     caustic_body:i32, // that fluid when it is the spectral ocean and its own maps make the pattern; else -1
-    sun_whole:bool,   // Water_Settings.sun_unreflected
-    sun_flat:bool,    // Water_Settings.sun_flat_fresnel
-    sky_whole:bool,   // Water_Settings.sky_unreflected
-    one_plane:bool,   // Water_Settings.caustics_one_plane
     sharp:bool,       // Water_Settings.caustics_sharp
     sun_radius:f32,   // radians, of the renderer
     looks:[CAPACITY]Water_Look,
@@ -485,7 +470,7 @@ water_render :: proc(
         // water takes of it on its way down.
         medium:=fog.Medium{box=box,priority=desc.priority,dry=true}
         if !dry {medium={box=box,density=extinction(look),color=look.scatter_color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,sun_only=true,shade=absorption(look),diffuse_share=diffuse_share(look),glass=true,
-            top_ior=made.ior,surface=top,sun_unreflected=settings.sun_unreflected,sky_unreflected=settings.sky_unreflected}}
+            top_ior=made.ior,surface=top}}
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
         to_world:=mm.transform_matrix(box)
@@ -518,11 +503,7 @@ water_render :: proc(
         }
     }
     state.sharp=settings.caustics_sharp
-    state.one_plane=settings.caustics_one_plane
-    water_media(state,media,pending[:pending_count],view,!settings.detail_caustics,!settings.shafts_unpatterned)
-    state.sun_whole=settings.sun_unreflected
-    state.sun_flat=settings.sun_flat_fresnel
-    state.sky_whole=settings.sky_unreflected
+    water_media(state,media,pending[:pending_count],view,!settings.shafts_unpatterned)
     state.sun_radius=render.sun_radius(app.renderer)
     for info,i in kept[:state.count] {
         desc:=info.desc
@@ -586,7 +567,7 @@ Body_Medium :: struct {
 // The media of the bodies of the frame into the fog, and the water under_record lights: neither of a water
 // nothing under whose surface shows (water_hidden), and no medium of one that stops no light.
 @(private)
-water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,view:core.View,ocean_caustics:bool,shafts_patterned:bool) {
+water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,view:core.View,shafts_patterned:bool) {
     for b in bodies {
         if !b.medium.dry && b.body>=0 && b.opaque && water_hidden(state,b.body,view) {continue}
         medium:=b.medium
@@ -594,7 +575,7 @@ water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,v
             state.wet=true
             if !state.caustic && b.caustics {
                 state.caustic,state.ior=true,state.bodies[b.body].look.z
-                if ocean_caustics && state.ocean_ready && b.body==ocean_body(state) {state.caustic_body=i32(b.body)}
+                if state.ocean_ready && b.body==ocean_body(state) {state.caustic_body=i32(b.body)}
                 // Its shafts are of the light its caustics gather.
                 if shafts_patterned {medium.pattern=caustic_sun_pattern(state,b.body)}
             }
@@ -688,8 +669,7 @@ bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     sides:=phys.SPECTRUM_SIDES
     params:=Gpu_Params{count=u32(state.count),texels=CAUSTIC_TEXELS,lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:0,
-        flags=(state.sun_whole?WATER_SUN_WHOLE:0)|(state.sun_flat?WATER_SUN_FLAT:0)|(state.sky_whole?WATER_SKY_WHOLE:0)|(state.one_plane?WATER_CAUSTICS_ONE_PLANE:0)|
-            (state.sharp?WATER_CAUSTICS_SHARP:0),sun_radius=state.sun_radius}
+        flags=state.sharp?WATER_CAUSTICS_SHARP:0,sun_radius=state.sun_radius}
     bodies:=bodies_relative(state,pass.origin)
     return render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,state.count*size_of(Gpu_Body))
 }

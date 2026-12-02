@@ -93,23 +93,21 @@ Gpu_Volume :: struct {
 @(private) CARVE_CARVED :: 2
 @(private) CARVE_SUN_ONLY :: 4
 @(private) CARVE_GLASS :: 8
-@(private) CARVE_SUN_WHOLE :: 16 // its surface reflects none of the sun (Medium.sun_unreflected)
-@(private) CARVE_SKY_WHOLE :: 32 // nor of the sky
 @(private) CARVE_SURFACE :: 64   // shade.w is the still surface over it, where the light of the sun enters
 
 // The volumes of the frame for its shaders, whose places are relative to the
 // origin the renderer draws from: built in the world, they move by it. The
 // layers of the wisps of each, where they are at the time of the frame.
 // Of the sun of a frame, what a volume lets reach its inside: toward the sun bent by a still surface over it
-// (Snell, Tessendorf eq. 56-60) and the share that surface lets in (eq. 61-62), all of it with CARVE_SUN_WHOLE;
-// without a surface the sun unbent and whole. Once a frame, for the shaders to read.
+// (Snell, Tessendorf eq. 56-60) and the share that surface lets in (eq. 61-62), none of a sun at or under the
+// horizon; without a surface the sun unbent and whole. Once a frame, for the shaders to read.
 @(private)
 sun_into :: proc "contextless" (v:Gpu_Volume,sun:[3]f32) -> [4]f32 {
     n:=v.carve.w
     if !(n>1) {return {sun.x,sun.y,sun.z,1}}
     way:=sun
     if bent:=linalg.refract(-sun,[3]f32{0,1,0},1/n);bent.y<0 {way=-bent}
-    share:f32=u32(v.carve.y)&CARVE_SUN_WHOLE!=0?1:1-mm.fresnel_dielectric(sun.y,n)
+    share:f32=sun.y>0?1-mm.fresnel_dielectric(sun.y,n):0
     return {way.x,way.y,way.z,share}
 }
 
@@ -167,8 +165,6 @@ Medium :: struct {
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
     top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade) and bends it (Snell): the sun goes down it refracted
     surface:f32,       // with top_ior: the height of that surface (world y), where the light of the sun enters, above the box when the box keeps under waves; not finite: the top of the box
-    sun_unreflected:bool, // the surface reflects none of the sun: it enters whole, still bent (to compare)
-    sky_unreflected:bool, // nor of the light of the sky (to compare)
     diffuse_share:f32, // of shade, what it takes of diffuse light coming down (K / c); 0: as of the sun
     pattern:Sun_Pattern, // the light of the sun in it is gathered and spread as this says; of the first medium of a frame that has one
 }
@@ -191,9 +187,6 @@ Sun_Pattern :: struct {
     // Patches of `patches` m of the world choose between it and a second reading turned by the angle of a
     // 3-4-5 triangle (fog_pattern.slang), whose grid it shares every 5 repeats; 0: one reading.
     patches:f32,
-    one_layer:bool, // the layer `layer` at every depth, not those around the depth of a point (to compare)
-    layer:u32,
-    fade:[2]f32,    // m: of one layer, its strength grows over fade[0] under the surface and falls by 1/e in fade[1]
 }
 
 SUN_PATTERN_LAYERS :: 5
@@ -214,7 +207,7 @@ pattern_params :: proc "contextless" (p:Sun_Pattern,origin,sun:[3]f32) -> (at,de
         px,pz:=f64(origin.x)/f64(p.patches),f64(origin.z)/f64(p.patches)
         varied={f32(tx-math.floor(tx))*5*texels,f32(tz-math.floor(tz))*5*texels,f32(px-math.floor(px)),f32(pz-math.floor(pz))}
     }
-    look={p.strength,p.one_layer?f32(p.layer):-1,p.fade[0],p.fade[1]}
+    look={p.strength,0,0,0}
     // Where the sun that reaches a point crossed the still surface: back along it, bent by the surface (Snell,
     // Tessendorf eq. 56-58), in metres of x and z for each metre under the surface.
     down:=linalg.refract(-sun,[3]f32{0,1,0},1/max(p.ior,1))
@@ -243,7 +236,7 @@ Gpu_Params :: struct {
     pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
     pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none), w m of the patches of its second reading (0 none)
     pattern_varied:[4]f32, // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
-    pattern_look:[4]f32,   // x strength, y the one layer it reads at every depth (-1: by depth), zw its fade
+    pattern_look:[4]f32,   // x strength; yzw none
     pattern_crossing:[4]f32, // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w across its local texture
     outlines:volume.Gpu_Outlines, // of the volumes
 }
@@ -363,7 +356,7 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
     bits:=(medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)
     finite:=medium.surface-medium.surface==0 // else the light enters at the top of the box
     surface:=finite?medium.surface:0
-    if top>1 {bits|=(medium.sun_unreflected?u32(CARVE_SUN_WHOLE):0)|(medium.sky_unreflected?u32(CARVE_SKY_WHOLE):0)|(finite?u32(CARVE_SURFACE):0)}
+    if top>1 && finite {bits|=CARVE_SURFACE}
     state.drift[state.count]={}
     state.volumes[state.count]={
         volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
@@ -372,7 +365,7 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         carve={f32(medium.priority),f32(bits),medium.dry?0:max(shade.r,shade.g,shade.b),top},
         glow={0,0,0,medium.dry?0:max(medium.diffuse_share,0)},
         shade={shade.r,shade.g,shade.b,top>1?surface:0},
-        start={0,top>1 && !medium.sky_unreflected?mm.fresnel_diffuse_transmittance(top):1,0,0},
+        start={0,top>1?mm.fresnel_diffuse_transmittance(top):1,0,0},
     }
     if !medium.dry && medium.pattern.texture.name!="" && medium.pattern.side>0 && state.pattern_volume<0 {
         state.pattern,state.pattern_volume=medium.pattern,i32(state.count)

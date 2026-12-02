@@ -96,23 +96,22 @@ names the Surface program of a water without its own material (empty or unknown:
   so the repeat of the waves does not show as a tile over a wide shallow floor. Under a spectral
   ocean whose maps are ready the pattern is one repeat of its cascade `CAUSTIC_CASCADE` (29.3 m),
   from the slopes of its map B, so the caustics follow the waves it draws; read where that cascade
-  is, without the turned second reading (`Water_Settings.detail_caustics` keeps the detail waves,
-  to compare).
+  is, without the turned second reading.
   - **Depths.** The pattern has one layer at each of 1.5, 3, 6, 12 and 24 m. A point reads between
-    the two around its depth, so the light focuses and spreads as [T] §7.2.1 says
-    (`caustics_one_plane` keeps one plane 6 m down, faded by depth, to compare).
+    the two around its depth, so the light focuses and spreads as [T] §7.2.1 says.
   - **Sun disc and finer waves.** Each plane is the mean over a disc: the sun's at its depth,
     d tan(r / n) wide (`render.sun_radius`), and under a spectral ocean, in quadrature, twice the
     spread the cascades finer than the pattern's give the light, d (1 - 1/n) sqrt(S / 2) with S
     their mean square slope. 13 taps once the disc passes a texel, under which the reading between
-    texels already blurs as much (`caustics_sharp` to compare).
+    texels already blurs as much (quality setting `caustics_sharp`: a point sun, about 0.05 ms
+    spared).
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
-    at their depth (`fog.Sun_Pattern`, [T] §7.2.2; `shafts_unpatterned` to compare), read as the
-    floor reads it: at the strength `Water.caustics`, twice in patches over the detail waves
-    (`fog_pattern.slang`, shared), and of one plane, faded, with `caustics_one_plane`.
-  - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed
-    (`sun_flat_fresnel`: of the still surface). It lets in the hemispherical mean of 1 - R of the
-    sky the probes give (`sky_unreflected`: whole). The shafts take 1 - R through
+    at their depth (`fog.Sun_Pattern`, [T] §7.2.2; quality setting `shafts_unpatterned`: even
+    shafts, about 0.5 ms of the fog's light spared), read as the floor reads it: at the strength
+    `Water.caustics`, twice in patches over the detail waves (`fog_pattern.slang`, shared).
+  - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed, none of a
+    sun at or under the horizon. It lets in the hemispherical mean of 1 - R of the sky the probes
+    give. The shafts take 1 - R through
     `Medium.top_ior`, which also bends the sun down them; they take each colour by its c from the
     still surface (`Medium.surface`), diffuse light by K (`Medium.diffuse_share`).
   - **Atlas.** `Water.atlas` adds to the spectral ocean the scatter term of the Atlas game, as the

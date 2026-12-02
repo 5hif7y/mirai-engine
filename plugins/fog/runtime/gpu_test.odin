@@ -826,17 +826,15 @@ fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
 	turned.pattern.patches = 50
 	twice := shafts(t, f, camera, turned, &fill, HALF)
 	testing.expectf(t, abs(twice - whole) < 0.01 * plain, "two readings of a pattern the same everywhere are that pattern: %v, one %v", twice, whole)
-	layer :: proc(m: Medium, which: u32, fade: [2]f32) -> Medium {
-		out := m
-		out.pattern.one_layer, out.pattern.layer, out.pattern.fade = true, which, fade
-		return out
-	}
-	dark := shafts(t, f, camera, layer(with(water, 1), 0, {1e-3, 1e6}), &fill, RISING)
-	bright := shafts(t, f, camera, layer(with(water, 1), 4, {1e-3, 1e6}), &fill, RISING)
-	faded := shafts(t, f, camera, layer(with(water, 1), 0, {1e-3, 1e-2}), &fill, RISING)
-	testing.expectf(t, dark < 0.03 * plain, "one layer of 0 at every depth puts the shafts out: %v of %v", dark, plain)
-	testing.expectf(t, abs(bright - plain) < 0.01 * plain, "one layer of 1 leaves them: %v of %v", bright, plain)
-	testing.expectf(t, abs(faded - plain) < 0.02 * plain, "faded out within a centimetre, it leaves them deeper down: %v of %v", faded, plain)
+	// Its layers are read by depth: layers of 0 put the shafts out but for the first metre, where the pattern
+	// grows from 1 at the surface; of 1 they leave them; rising and falling with the depth they differ.
+	dark := shafts(t, f, camera, with(water, 1), &fill, {0, 0, 0, 0, 0})
+	bright := shafts(t, f, camera, with(water, 1), &fill, {1, 1, 1, 1, 1})
+	rising := shafts(t, f, camera, with(water, 1), &fill, RISING)
+	falling := shafts(t, f, camera, with(water, 1), &fill, {1, 0.75, 0.5, 0.25, 0})
+	testing.expectf(t, dark < 0.25 * plain, "layers of 0 put the shafts out under the first metre: %v of %v", dark, plain)
+	testing.expectf(t, abs(bright - plain) < 0.01 * plain, "layers of 1 leave them: %v of %v", bright, plain)
+	testing.expectf(t, abs(rising - falling) > 0.05 * plain && rising > dark && falling > dark, "the layers are read by depth: rising %v, falling %v, of %v", rising, falling, plain)
 	expect_clean(t, f.device)
 }
 

@@ -70,20 +70,16 @@ float pattern_deep(float2 crossed, float under) {
 }
 
 // Of the light of the sun that meets the surface where its normal is `normal`, the share it lets in: 1 - R,
-// R the Fresnel reflectance of the sun's angle to it from air into the water (Tessendorf eq. 61-62); as on a
-// still surface with WATER_SUN_FLAT, all of it with WATER_SUN_WHOLE. Here, not in water.slang, which surface
-// programs include before brdf.slang.
+// R the Fresnel reflectance of the sun's angle to it from air into the water (Tessendorf eq. 61-62). Here, not
+// in water.slang, which surface programs include before brdf.slang.
 float water_sun_entering(float ior, float3 normal) {
-    if ((water.flags & WATER_SUN_WHOLE) != 0u) return 1.0;
-    float3 n = (water.flags & WATER_SUN_FLAT) != 0u ? float3(0.0, 1.0, 0.0) : normal;
-    return 1.0 - fresnel_dielectric(dot(frame.sun_direction.xyz, n), ior);
+    return 1.0 - fresnel_dielectric(dot(frame.sun_direction.xyz, normal), ior);
 }
 
 // Of the light that comes evenly from the sky over the surface, the share it lets in
-// (fresnel_diffuse_transmittance, Tessendorf eq. 61-62); all of it with WATER_SKY_WHOLE. The probes do not
-// see the surface (their rays skip glass): what they give under the water came through it whole.
+// (fresnel_diffuse_transmittance, Tessendorf eq. 61-62). The probes do not see the surface (their rays skip
+// glass): what they give under the water came through it whole.
 float water_sky_entering(float ior) {
-    if ((water.flags & WATER_SKY_WHOLE) != 0u) return 1.0;
     return fresnel_diffuse_transmittance(ior);
 }
 
@@ -113,18 +109,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 lit = direct.Load(int3(p, 0)).rgb;
     float3 rest = color.rgb - lit;
     if (sun && b.look.x > 0.0) {
-        float gathered, strength;
-        if ((water.flags & WATER_CAUSTICS_ONE_PLANE) != 0u) {
-            // One plane 6 m down, sharp a little under the surface and softer deep down (to compare;
-            // water.CAUSTIC_ONE_PLANE and CAUSTIC_ONE_FADE, which the shafts take too).
-            gathered = pattern_varied(crossed, 2u);
-            strength = b.look.x * saturate(under / 0.5) * exp(-under / 12.0);
-        } else {
-            // The planes of its depth: the light focuses and spreads again as it goes down (§7.2.1).
-            gathered = pattern_deep(crossed, under);
-            strength = b.look.x;
-        }
-        lit *= 1.0 + (gathered - 1.0) * strength;
+        // The planes of its depth: the light focuses and spreads again as it goes down (§7.2.1).
+        float gathered = pattern_deep(crossed, under);
+        lit *= 1.0 + (gathered - 1.0) * b.look.x;
     }
     // What the water scattered ahead of the sun that came down to the depth,
     // on a horizontal surface: all that diffuse light lets through, but the beam.

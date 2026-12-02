@@ -126,7 +126,7 @@ Enqueue boxes into `Fog_Media` via `medium_add` before `fog_render` (used by
 their sun shade; `sun_only` receives sun shafts only; `shade` (1/m of red, green and blue)
 attenuates sun/ambient along the exit path (`fog_shade`), ambient by `diffuse_share` of it.
 `top_ior` > 1 puts a still surface over the medium at `surface` (world y): the sun's 1 - R and the
-sky's hemispherical 1 - R come off (`sun_unreflected` / `sky_unreflected` keep them whole), the sun
+sky's hemispherical 1 - R come off (none of a sun at or under the horizon comes in), the sun
 goes down refracted (path and phase), and its path starts at that surface. `glass`: the glass of the
 surface takes what it stops of the view.
 

@@ -24,7 +24,7 @@ struct Fog_Params {
     float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
     float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none); w m of the patches of its second reading (0 none)
     float4 pattern_varied; // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
-    float4 pattern_look;   // x strength, y the one layer it reads at every depth (-1: by depth), zw its fade
+    float4 pattern_look;   // x strength; yzw none
     float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w across its local texture
     Gpu_Outlines outlines; // of the volumes
 };
@@ -60,8 +60,6 @@ struct Fog_Volume {
 #define FOG_CARVE_SUN_ONLY 4u
 // The glass of its surface takes what it stops of the view (fog.Medium.glass).
 #define FOG_CARVE_GLASS 8u
-#define FOG_CARVE_SUN_WHOLE 16u // fog.CARVE_SUN_WHOLE
-#define FOG_CARVE_SKY_WHOLE 32u // fog.CARVE_SKY_WHOLE
 #define FOG_CARVE_SURFACE 64u   // fog.CARVE_SURFACE
 bool fog_carve(Fog_Volume v, uint bit) { return (uint(v.carve.y) & bit) != 0u; }
 

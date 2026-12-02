@@ -83,7 +83,7 @@ float fog_pattern_depth(uint layer) { return layer < 4u ? fog.pattern_depths[lay
 // What the sun pattern makes of the light of the sun at a point of the medium it lights: the sun crosses the
 // still surface bent by its index (Snell, Tessendorf eq. 56-58), and the point takes the pattern where it
 // crossed, between the layers around its depth by the logarithm of the depth; over the first, from 1 at the
-// surface; under the last, the last; or one layer at every depth, faded. Its strength scales what it changes.
+// surface; under the last, the last. Its strength scales what it changes.
 // 1 elsewhere.
 float fog_sun_pattern(float3 position) {
     int at = int(fog.pattern_more.w);
@@ -94,11 +94,6 @@ float fog_sun_pattern(float3 position) {
     float2 crossed = position.xz + fog.pattern_crossing.xy * under;
     float strength = fog.pattern_look.x;
     uint layers = uint(fog.pattern_more.z);
-    if (fog.pattern_look.y >= 0.0) {
-        uint one = min(uint(fog.pattern_look.y), layers - 1u);
-        float fade = saturate(under / max(fog.pattern_look.z, 1e-3)) * exp(-under / max(fog.pattern_look.w, 1e-3));
-        return 1.0 + (fog_pattern_read(crossed, one) - 1.0) * strength * fade;
-    }
     float first = fog_pattern_depth(0u);
     float g;
     if (under <= first) {

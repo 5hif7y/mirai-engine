@@ -430,13 +430,15 @@ Findings:
   cosine, which in clear water is a / 0.8 over c. Kept: `the_water_takes_the_light_on_its_way_down`
   measures it.
 - Exact Fresnel (eq. 62, `brdf.slang` `fresnel_dielectric`, written by cosines; a GPU test holds it
-  to the paper's sines and tangents) for the faces of glass seen from inside, the view from above (R of eq. 62 times
-  the albedo of the split-sum lobe; only the table of the lobe is built with Schlick), and the sun
-  entering the water, `1 - R` at the normal where its way crosses the surface
-  (`Water_Settings.sun_unreflected` lets it in whole). The audit of 30 Nov found that under a
-  spectral ocean the crossing was not refined (the depth and normal were those straight over the
-  point, as for a still plane): it now is, for every plane.
-- What each switch compares, all off by default:
+  to the paper's sines and tangents) for the faces of glass seen from inside, the view from above
+  (R of eq. 62 times the albedo of the split-sum lobe; only the table of the lobe is built with
+  Schlick), and the sun entering the water, `1 - R` at the normal where its way crosses the
+  surface. The audit of 30 Nov found that under a spectral ocean the crossing was not refined (the
+  depth and normal were those straight over the point, as for a still plane): it now is, for every
+  plane.
+- Since the review of #136 the comparison switches are gone: each side that won nothing (Schlick for
+  glass, the light under the water let in whole or by the still surface, one caustic plane, the
+  caustics of the detail waves under an ocean) was deleted.
   - Glass from outside (no switch since the review of #136): the base reflects R(eq. 62) for the
     index its own F0 over f90 is of, n = (1 + sqrt(F0/f90)) / (1 - sqrt(F0/f90)), times the albedo
     of the lobe, going over to the split sum as the lobe roughens.
@@ -444,13 +446,10 @@ Findings:
       then passed 1 at grazing angles, and 1 - R drew a black band at the horizon (caught in a
       capture). A second took the index of F0 itself, with the specular factor in it: glass of
       factor 0.3 grazed whole.
-  - `Water_Settings`:
-    - `sun_flat_fresnel`: the sun's 1 - R is that of the still surface, not of the normal where it
-      crosses.
-    - `sky_unreflected`: the probes' sky enters whole, not by 2 int (1 - R) mu dmu. Their rays skip
-      glass, so they see the sky through the surface.
-    - `caustics_one_plane`: one plane 6 m down, with the old fade.
-    - `shafts_unpatterned`: the shafts are not modulated by the pattern.
+  - The probes' sky enters by 2 int (1 - R) mu dmu: their rays skip glass, so they see the sky
+    through the surface.
+  - `Water_Settings.shafts_unpatterned` and `caustics_sharp` stay, as quality settings: each spares
+    GPU time (below) for less of the light under the water.
   - The fog's `Medium.top_ior` takes the 1 - R of the sun into the shafts.
 - Atlas (video ch. 6, repo `FFTWater.shader` 293-308): k1 to k4 as the repo writes them.
   - F is the exact Fresnel, where the repo has its own Schlick.
@@ -481,7 +480,7 @@ Findings:
   | Shafts by the caustic pattern (`shafts_unpatterned` off) | 0.5 ms of `fog light` (3.2 against 2.65) |
   | Sun disc on the caustics, ocean | 0; a first version blurred from half a texel: 1.0 ms for one plane under a texel |
   | Sun disc on the caustics, detail waves (Gerstner, lakes) | 0.02 ms |
-  | `sun_flat_fresnel`, `sky_unreflected`, `caustics_one_plane` | within the noise (0.05 ms) |
+  | Sun at the normal, sky by 1 - R, caustics by depth (their switches deleted) | within the noise (0.05 ms) |
 - Over a sea, `glass light` (the light of each pixel of the glass layer, render `glass_light.comp`)
   took 26 of 48 ms. Not the light of the back of the water, which it never has (no diffuse
   transmission), but the registers of the code for it: a back lit at run time alone changed
@@ -492,9 +491,7 @@ Findings:
   56-60), from that surface (`fog.Medium.surface`; the box of a plane keeps under the troughs, and
   went to its top, short by the reach of the waves), and each colour by its own c
   (`fog.Medium.shade` is of red, green and blue). Diffuse light coming down takes K of §7.1
-  (`Medium.diffuse_share`), as the floor's. `sun_unreflected` and `sky_unreflected` reach the fog
-  as they reach the floor; before, `sun_unreflected` also took the sky's 1 - R off the shafts and
-  `sky_unreflected` did not reach them. Their 1 - R stays that of the still surface: the pattern
+  (`Medium.diffuse_share`), as the floor's. Their 1 - R stays that of the still surface: the pattern
   already gathers and spreads by the real one. The index outside glass is the one its F0 is of;
   inside, and for the sun and the sky, the material's IOR: the same when the specular color and
   factor are 1.

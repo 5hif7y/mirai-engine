@@ -73,10 +73,7 @@ water_lab :: proc(
         }
     }
     switches:=[?]struct{name:string,field:^bool}{
-        {"sun_flat_fresnel",&settings.sun_flat_fresnel},{"sun_unreflected",&settings.sun_unreflected},
-        {"sky_unreflected",&settings.sky_unreflected},{"caustics_one_plane",&settings.caustics_one_plane},
         {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
-        {"detail_caustics",&settings.detail_caustics},
     }
     for s in switches {
         if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}

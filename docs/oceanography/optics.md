@@ -52,9 +52,8 @@ $$
 T_\odot = 1 - R(\mathbf s\cdot\mathbf n', n) ,
 $$
 
-where $\mathbf n'$ is the normal of the surface at the crossing.
-
-- **Switches.** `sun_flat_fresnel` ($\mathbf n = \hat y$) and `sun_unreflected` ($T_\odot = 1$).
+where $\mathbf n'$ is the normal of the surface at the crossing; a sun at or under the horizon
+lets nothing in.
 
 **Sky.** Diffuse sky light enters through the hemispherical transmittance:
 
@@ -64,7 +63,6 @@ T_d = 2\int_0^1\big(1 - R(\mu, n)\big)\,\mu\,d\mu \approx
 $$
 
 - **Value.** 0.9333 for water, within $3\times10^{-4}$ of the integral.
-- **Switch.** `sky_unreflected` ($T_d = 1$).
 
 ## The water volume ([T] §7.1)
 
@@ -117,12 +115,11 @@ r = \sqrt{r_\odot^2 + r_f^2},\qquad r_\odot = w\tan(\theta_\odot/n),\qquad
 r_f = 2w\Big(1 - \frac1n\Big)\sqrt{S/2}
 $$
 
-- **Samples.** 13 samples, or one if $r$ does not pass a texel or with `caustics_sharp`.
+- **Samples.** 13 samples, or one if $r$ does not pass a texel or with `caustics_sharp` (a quality
+  setting: a point sun, sparing about 0.05 ms).
 - **Between planes.** The pattern is interpolated in $\log_2$ of the depth. Above 1.5 m it is
   interpolated linearly from 1.
 - **Applied.** As $L_{dir}[1 + (P\,F_{rip} - 1)\kappa]$, with $\kappa$ = `Water.caustics`.
-- **Switch.** `caustics_one_plane` is the old method: the 6 m plane, with
-  $\kappa\,\mathrm{sat}(z/0.5)\,e^{-z/12}$.
 
 **Breaking the repeats [E].** Under an ocean, the pattern is one repeat of cascade 2, read where
 that cascade is drawn. Under the detail waves, it repeats with their small patch, so a second
@@ -174,10 +171,8 @@ Known approximations:
   one;
 - the shadows are those of the unrefracted sun's maps.
 
-Switches:
-
-- `shafts_unpatterned` sets $P = 1$.
-- `sun_unreflected` and `sky_unreflected` reach the fog as they reach the floor.
+Quality setting: `shafts_unpatterned` sets $P = 1$, sparing about 0.5 ms of the fog's light (3.2
+against 2.65 ms on an RX 580).
 
 ## The Atlas scatter term ([A], chapter 6 of the video)
 

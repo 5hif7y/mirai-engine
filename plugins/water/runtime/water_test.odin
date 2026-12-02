@@ -221,7 +221,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         defer delete(media.queue.items)
         view:=core.View{position={0,c.eye,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
         state.caustic_body=-1
-        water_media(&state,&media,c.media,view,true,true)
+        water_media(&state,&media,c.media,view,true)
         // Without a spectral ocean ready the pattern is of the detail waves.
         testing.expect_value(t,state.caustic_body,i32(-1))
         // The medium of the water whose caustics are drawn lights its shafts by them, at the depths of the
@@ -252,30 +252,28 @@ a_surface_is_opaque_without_glass_blending_or_holes :: proc(t:^testing.T) {
 }
 
 // The shafts of a water read its caustics as the light under it does: at the strength of its caustics, twice
-// in patches as the detail waves are read, of one plane faded with Water_Settings.caustics_one_plane, and not
-// at all with shafts_unpatterned.
+// in patches as the detail waves are read, by the planes of their depth, and not at all with
+// shafts_unpatterned.
 @(test)
 the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing.T) {
     sea:=Gpu_Body{surface={2,1,0,0},look={0.8,0,1.33,0}}
     water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
     view:=core.View{position={0,-5,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
-    Case :: struct {name:string,one_plane,patterned:bool}
-    for c in ([]Case{{"by depth",false,true},{"of one plane",true,true},{"unpatterned",false,false}}) {
+    Case :: struct {name:string,patterned:bool}
+    for c in ([]Case{{"by depth",true},{"unpatterned",false}}) {
         state:Water_Gpu
         state.bodies[0]=sea
         state.count=1
         state.caustic_body=-1
-        state.one_plane=c.one_plane
         media:fog.Fog_Media
         defer delete(media.queue.items)
-        water_media(&state,&media,{{water,0,true,true}},view,true,c.patterned)
+        water_media(&state,&media,{{water,0,true,true}},view,c.patterned)
         if !testing.expectf(t,len(media.queue.items)==1,"%s: one medium",c.name) {continue}
         p:=media.queue.items[0].pattern
         if !c.patterned {
             testing.expectf(t,p.texture.name=="","%s: the shafts are even",c.name)
             continue
         }
-        testing.expectf(t,p.texture==caustic_pattern_desc() && p.strength==0.8 && p.patches==CAUSTIC_PATCHES,"%s: the pattern at the strength of the caustics, read twice: %v",c.name,p)
-        testing.expectf(t,p.one_layer==c.one_plane && (!c.one_plane || p.layer==CAUSTIC_ONE_PLANE && p.fade==CAUSTIC_ONE_FADE),"%s: one plane %v",c.name,p)
+        testing.expectf(t,p.texture==caustic_pattern_desc() && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
     }
 }

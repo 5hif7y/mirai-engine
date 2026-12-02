@@ -854,10 +854,6 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	testing.expectf(t, base > 10 && base < 245, "the floor under the water is lit and not past white: %v", base)
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
-		{"sun_unreflected", {sun_unreflected = true}, true},
-		{"sun_flat_fresnel", {sun_flat_fresnel = true}, false},
-		{"sky_unreflected", {sky_unreflected = true}, true},
-		{"caustics_one_plane", {caustics_one_plane = true}, false},
 		{"caustics_sharp", {caustics_sharp = true}, false},
 	}
 	for c in cases {

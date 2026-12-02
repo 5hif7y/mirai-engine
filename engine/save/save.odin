@@ -95,6 +95,7 @@ Request :: struct {
     slot:[SLOT_CAPACITY]u8 `mirai:"text"`,   // empty for an autosave: the oldest of them
     label:[LABEL_CAPACITY]u8 `mirai:"text"`, // empty: the label of the game (Save_Game)
     invalid:Error, // what is wrong with what was asked: it is not served, and is a problem
+    tag:u64,       // of the caller, which its Result carries back
 }
 
 Result :: struct {
@@ -102,6 +103,7 @@ Result :: struct {
     kind:Slot_Kind,
     error:Error,
     slot:[SLOT_CAPACITY]u8 `mirai:"text"`,
+    tag:u64, // of the Request it answers; 0 for an autosave the library made by itself
 }
 
 // Requests: the games push, this library takes them.
@@ -180,40 +182,41 @@ error_text :: proc(error:Error) -> string {
     return ""
 }
 
-// Requests return nothing: the answer of each is in Save_Results, and a slot
-// or a label that is not valid is also a problem that says how to fix it.
+// Requests return nothing: the answer of each is in Save_Results, with the
+// tag it was asked with, and a slot or a label that is not valid is also a
+// problem that says how to fix it.
 
 // Queues saving the world to a slot, with a label or that of the game.
-request_save :: proc(requests:^Save_Requests,slot:string,label:="") {request(requests,.Save,slot,label=label)}
+request_save :: proc(requests:^Save_Requests,slot:string,label:="",tag:=u64(0)) {request(requests,.Save,slot,label=label,tag=tag)}
 
 // Queues replacing the world with the one of a slot: every entity is destroyed
 // and those of the slot take their place, so handles change and events in
 // flight name entities that are gone.
-request_load :: proc(requests:^Save_Requests,slot:string) {request(requests,.Load,slot)}
+request_load :: proc(requests:^Save_Requests,slot:string,tag:=u64(0)) {request(requests,.Load,slot,tag=tag)}
 
-request_delete :: proc(requests:^Save_Requests,slot:string) {request(requests,.Delete,slot)}
+request_delete :: proc(requests:^Save_Requests,slot:string,tag:=u64(0)) {request(requests,.Delete,slot,tag=tag)}
 
 // Queues an autosave: into the oldest of the slots of autosave.
-request_autosave :: proc(requests:^Save_Requests,label:="") {request(requests,.Save,"",.Autosave,label)}
+request_autosave :: proc(requests:^Save_Requests,label:="",tag:=u64(0)) {request(requests,.Save,"",.Autosave,label,tag)}
 
 // Queues a checkpoint: the world into the slot CHECKPOINT.
-request_checkpoint :: proc(requests:^Save_Requests,label:="") {request(requests,.Save,CHECKPOINT,.Checkpoint,label)}
+request_checkpoint :: proc(requests:^Save_Requests,label:="",tag:=u64(0)) {request(requests,.Save,CHECKPOINT,.Checkpoint,label,tag)}
 
 // Queues loading the last checkpoint.
-request_load_checkpoint :: proc(requests:^Save_Requests) {request(requests,.Load,CHECKPOINT)}
+request_load_checkpoint :: proc(requests:^Save_Requests,tag:=u64(0)) {request(requests,.Load,CHECKPOINT,tag=tag)}
 
 // Queues starting a game: no time played, the label given, and autosaves on.
-request_new_game :: proc(requests:^Save_Requests,label:="") {request(requests,.New,"",label=label)}
+request_new_game :: proc(requests:^Save_Requests,label:="",tag:=u64(0)) {request(requests,.New,"",label=label,tag=tag)}
 
 // Queues ending the game, as a menu does: no autosaves and no time played
 // until a new game or a load.
-request_end_game :: proc(requests:^Save_Requests) {request(requests,.End,"")}
+request_end_game :: proc(requests:^Save_Requests,tag:=u64(0)) {request(requests,.End,"",tag=tag)}
 
 // Queues naming the game: the label of the slots that are not given one.
-request_label :: proc(requests:^Save_Requests,label:string) {request(requests,.Label,"",label=label)}
+request_label :: proc(requests:^Save_Requests,label:string,tag:=u64(0)) {request(requests,.Label,"",label=label,tag=tag)}
 
-request :: proc(requests:^Save_Requests,op:Op,slot:string,kind:=Slot_Kind.Manual,label:="") {
-    r:=Request{op=op,kind=kind,invalid=request_error(op,slot,kind,label)}
+request :: proc(requests:^Save_Requests,op:Op,slot:string,kind:=Slot_Kind.Manual,label:="",tag:=u64(0)) {
+    r:=Request{op=op,kind=kind,invalid=request_error(op,slot,kind,label),tag=tag}
     base.text_set(r.slot[:],slot)
     base.text_set(r.label[:],label)
     core.offer(&requests.queue,r)
@@ -372,7 +375,7 @@ saves_serve :: proc(
     // A load replaces the world, and with it the buffer the requests were taken from.
     asked,_:=slice.clone(core.take(&requests.queue),context.temp_allocator)
     for &r in asked {
-        result:=Result{op=r.op,kind=r.kind,slot=r.slot}
+        result:=Result{op=r.op,kind=r.kind,slot=r.slot,tag=r.tag}
         queued:=false
         switch {
         case r.invalid!=.None:
@@ -590,10 +593,17 @@ capture :: proc(world:core.World_Ref,assets:^host.Assets,allocator:runtime.Alloc
     state:=u64(0)
     temporary:=make(map[core.Entity]base.Entity_Id,context.temp_allocator)
     lent_ids:=make([dynamic]base.Entity_Id,context.temp_allocator)
+    transient:=core.raw(core.world_table_of(w,core.Transient))
     for yes,index in present {
         if !yes {continue}
         e:=core.entity_make(index,es.generation[index])
-        if !core.alive(es,e) || core.id_of(ids,e)!=0 {continue}
+        if !core.alive(es,e) {continue}
+        // Lent no Id, also off: scene.capture leaves it out with what is under it.
+        if transient!=nil && core.raw_row(transient,e)>=0 {
+            if _,err:=map_insert(&temporary,e,base.Entity_Id(0));err!=nil {return .Failed}
+            continue
+        }
+        if core.id_of(ids,e)!=0 {continue}
         id:=core.id_new(es,&state)
         if _,err:=map_insert(&temporary,e,id);err!=nil {return .Failed}
         if _,err:=append(&lent_ids,id);err!=nil {return .Failed}

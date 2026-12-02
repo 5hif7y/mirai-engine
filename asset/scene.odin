@@ -34,7 +34,7 @@ import "mirai:std/serial"
 // places in its hierarchy an instance set itself as of that file; updating
 // it from its prefab replaces everything else.
 
-SCENE_VERSION :: 6 // 6: Mesh_Renderer holds one material and Material_Slots those of its slots (cook/upgrade)
+SCENE_VERSION :: 7 // 7: a Joint holds its frame on a (a_anchor, a_rotation) and a NONE is its own entity (cook/upgrade)
 ENTITY_NAME_BYTES :: 64
 OVERRIDE_PATH_BYTES :: 96
 

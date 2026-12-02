@@ -65,9 +65,11 @@ saves camera/selection. Nothing writes to disk during Play
 
 - **Input & layout:** F1 releases mouse/keyboard; scene click recaptures (`inp.focus` selects
   split-screen view). F5/Shift+F5/Esc stop; F6 pauses; Tab toggles chat only in `Paused` (where
-  clicks select paused entities). `Paused` uses editor camera; `play.step` steps exact ticks while
-  networking continues ([tick](../../mirai-networking/references/multiplayer.md#the-tick)). Open,
-  New, Import, and prefab ops require `Edit`; API scene edits still write the document.
+  clicks select paused entities). In `Play` with the input captured Tab is the game's alone
+  (`play_tab_take`); released, the focused panel gets it. `Paused` uses editor camera; `play.step`
+  steps exact ticks while networking continues
+  ([tick](../../mirai-networking/references/multiplayer.md#the-tick)). Open, New, Import, and prefab
+  ops require `Edit`; API scene edits still write the document.
 - **Agent runs (`Session.runs`, cap `EDITOR_RUNS`):** `play.start` inside an AI turn creates a
   detached offscreen run (`play.status` `detached`; `simulate` and `play.pause` rejected; advances
   only via `play.step` with `Run.ui`/`Run.pointer`; renders via `host.app_capture_world`). Leaving

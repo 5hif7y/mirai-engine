@@ -1,6 +1,7 @@
 package locomotion
 
 import cmath "core:math"
+import "core:math/linalg"
 import "core:reflect"
 import "core:strings"
 import "core:testing"
@@ -823,4 +824,35 @@ runtime_jump_and_acceleration_scales_apply_without_editing_walk :: proc(t:^testi
     authored:=WALK_DEFAULT
     authored.turn_speed=0
     testing.expect_value(t,walk,authored)
+}
+
+// One launch request throws a walker: it leaves the ground with the velocity it was given (added, or in
+// place of its own with Override), keeps it across the drive of its walk and falls without a coyote
+// jump, where set_mode, a layered move and a velocity of the physics took three requests that fought.
+@(test)
+a_launch_throws_a_walker_that_keeps_its_velocity_and_cannot_coyote_jump :: proc(t:^testing.T) {
+    g:=f32(9.81)/60
+    cases:=[?]struct{name:string,walk:[3]f32,velocity:[3]f32,mix:Move_Mix,after:[3]f32}{
+        {"added to a walk",{0,0,-1},{6,4,0},.Additive,{6,4,-5}},
+        {"in place of a walk",{0,0,-1},{6,4,0},.Override,{6,4,0}},
+        {"from rest",{},{0,7,3},.Additive,{0,7,3}},
+    }
+    for c in cases {
+        f:Loco_Test
+        if !loco_test_init(t,&f,{0,0,0}) {return}
+        defer loco_test_destroy(&f)
+        loco_test_tick(&f,c.walk,60)
+        testing.expectf(t,loco_state(&f).mode==MODE_WALKING,"%s: walks",c.name)
+        launch(&f.loco_requests,f.e,c.velocity,c.mix)
+        // What steers the walk asks nothing more of it in the air.
+        loco_test_tick(&f,{})
+        v:=loco_velocity(&f)
+        want:=c.after-{0,g,0}
+        testing.expectf(t,linalg.length(v-want)<0.3,"%s: %v after the launch, not %v",c.name,v,want)
+        state:=loco_state(&f)
+        testing.expectf(t,state.mode==MODE_FALLING && state.jumped && state.launch.ticks==0,"%s: %v",c.name,state.mode)
+        loco_test_tick(&f,{},1,JUMP)
+        testing.expectf(t,loco_velocity(&f).y<v.y,"%s: jumped in the air to %v",c.name,loco_velocity(&f).y)
+        testing.expectf(t,f.problems.count==0,"%s: problems",c.name)
+    }
 }

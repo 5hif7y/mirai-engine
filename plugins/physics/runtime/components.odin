@@ -200,17 +200,20 @@ Joint_Drive :: sim.Joint_Drive
 Joint_Axis :: sim.Joint_Axis
 Joint_Error :: sim.Joint_Error
 
-// Joins two bodies: a, or the body of the parent of its entity when a is NONE, and b, or the world when b is
-// NONE; each needs a body of its own (a Rigid_Body, a Collider without one, a Character). The Transform of
-// its entity is its frame, seen from a, and seen from b where the joint is when it is made, which Joint_State
-// keeps, unless b_frame gives it. Each move along an axis of that frame and each turn about it is free,
-// locked or limited, with an optional drive: the X axis is the one of a hinge or a slider, and the turns
-// about Y and Z, limited together, a cone. The presets joint_fixed, joint_spherical, joint_revolute,
+// Joins two bodies: a, or the body of its own entity when a is NONE, and b, or the world when b is NONE;
+// each needs a body of its own (a Rigid_Body, a Collider without one, a Character). Its frame is a_anchor
+// and a_rotation in the space of a, whatever the hierarchy of its entity, and on b where that frame is
+// when the joint is made, which Joint_State keeps, unless b_frame gives it. Each move along an axis of that
+// frame and each turn about it is free, locked or limited, with an optional drive: the X axis is the one of
+// a hinge or a slider, and the turns about Y and Z, limited together, a cone. Two static bodies make no
+// joint until one of them moves. The presets joint_fixed, joint_spherical, joint_revolute,
 // joint_prismatic and joint_distance lock what each kind locks.
-@(component,replicated,description="Joins two bodies at its own frame: each move along its axes and each turn about them free, locked or limited, with an optional drive.")
+@(component,replicated,description="Joins two bodies at a frame on the first: each move along its axes and each turn about them free, locked or limited, with an optional drive.")
 Joint :: struct {
-    a:core.Entity `mirai:"section=Bodies"`,
-    b:core.Entity,
+    a:core.Entity `mirai:"section=Bodies"`, // NONE: the entity of the joint
+    b:core.Entity,            // NONE: the world
+    a_anchor:[3]f32 `mirai:"unit=m"`, // its frame on a, in the space of a
+    a_rotation:mm.Quat,       // zero: identity
     b_frame:bool,             // b_anchor and b_rotation give its frame on b
     b_anchor:[3]f32 `mirai:"unit=m"`,
     b_rotation:mm.Quat,       // zero: identity
@@ -259,7 +262,7 @@ joint_distance :: proc "contextless" (b:core.Entity,b_anchor:[3]f32,lower,upper:
 
 joint_configuration_error :: proc "contextless" (joint:Joint) -> Joint_Error {
     return sim.joint_configuration_error({
-        frame_b={joint.b_anchor,joint.b_rotation},break_force=joint.break_force,break_torque=joint.break_torque,
+        frame_a={joint.a_anchor,joint.a_rotation},frame_b={joint.b_anchor,joint.b_rotation},break_force=joint.break_force,break_torque=joint.break_torque,
         linear=joint.linear,angular=joint.angular,
     })
 }

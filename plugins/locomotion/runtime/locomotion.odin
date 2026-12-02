@@ -113,6 +113,7 @@ Locomotion_State :: struct {
     move_count:u32 `mirai:"transient,readonly,hidden"`,
     moves:[LAYERED_MOVE_CAPACITY]Layered_Move `mirai:"transient,readonly,hidden"`,
     overridden:bool `mirai:"transient,readonly,hidden"`, // an Override layered move drove its last tick
+    launch:Layered_Move `mirai:"transient,readonly,hidden"`, // launch asked for its next tick when its ticks are 1
     claimed:bool `mirai:"transient,local,hidden"`,         // its custom mode was claimed this tick: only inside locomotion_prepare
     speed_scale:f32 `mirai:"transient,readonly"`,
     jump_scale:f32 `mirai:"transient,readonly"`,
@@ -142,6 +143,7 @@ Locomotion_Request_Kind :: enum u8 {
     Set_Acceleration_Scale,
     Set_Suspended,
     Set_Gravity_Scale, // times the gravity_scale of its Character until asked again: low gravity while charging a dash
+    Launch,            // the velocity and mix of its move, on the next tick
 }
 
 Locomotion_Request :: struct {
@@ -197,6 +199,13 @@ set_jump_scale :: proc(requests:^Locomotion_Requests,e:core.Entity,scale:f32) {
 set_acceleration_scale :: proc(requests:^Locomotion_Requests,e:core.Entity,scale:f32) {
     core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Set_Acceleration_Scale,acceleration_scale=scale})
 }
+// Launches a Character on its next tick: velocity (m/s, world axes) is added to its own, or with
+// Override replaces it, and its drive keeps it: it leaves the ground for that tick, and a walk falls
+// with no coyote time and no jump held. Launches of one tick add up; an Override discards those
+// before it. The one way to throw, knock back or bounce a character that has a locomotion.
+launch :: proc(requests:^Locomotion_Requests,e:core.Entity,velocity:[3]f32,mix:=Move_Mix.Additive) {
+    core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Launch,move={velocity=velocity,mix=mix}})
+}
 set_suspended :: proc(requests:^Locomotion_Requests,e:core.Entity,suspended:bool) {
     core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Set_Suspended,suspended=suspended})
 }
@@ -236,7 +245,7 @@ locomotion_prepare :: proc(
                 continue
             }
             start=asked.mode
-        case .Add_Move,.Remove_Moves,.Set_Speed_Scale,.Set_Jump_Scale,.Set_Acceleration_Scale,.Set_Suspended,.Set_Gravity_Scale:
+        case .Add_Move,.Remove_Moves,.Set_Speed_Scale,.Set_Jump_Scale,.Set_Acceleration_Scale,.Set_Suspended,.Set_Gravity_Scale,.Launch:
         }
         c:^Locomotion_State
         if phys.character_owner(characters,colliders,asked.entity) {
@@ -297,6 +306,13 @@ locomotion_prepare :: proc(
                 continue
             }
             c.gravity=asked.gravity_scale
+        case .Launch:
+            v:=asked.move.velocity
+            if !(abs(v.x)<=max(f32) && abs(v.y)<=max(f32) && abs(v.z)<=max(f32)) {
+                core.report(problems,asked.entity,"locomotion.request","a launch of %v was asked; ask for a finite velocity",v)
+                continue
+            }
+            if asked.move.mix==.Override || c.launch.ticks==0 {c.launch={velocity=v,mix=asked.move.mix,ticks=1}} else {c.launch.velocity+=v}
         }
     }
     // A custom mode lasts while its owner claims it; where this end decides the character, a tick
@@ -384,6 +400,7 @@ locomotion_step :: proc(
         c.turn_speed=turn_speed
         given:=move_facing(asked,c.yaw,frame)
         if c.suspended {
+            c.launch={}
             next.value.flags={.Ghosted}
             character_move_write(moves,e,next)
             continue
@@ -424,7 +441,26 @@ locomotion_step :: proc(
         c.desired*=pace
         c.acceleration*=pace*pace
         c.braking*=pace*pace
+        if c.launch.ticks>0 {launch_apply(c,&next.value,motion.linear,mm.quat_rotate(frame,{0,1,0}))}
         character_move_write(moves,e,next)
+    }
+}
+
+// The launch asked for this tick, in the time of the world, on the move a mode made: the change of
+// velocity, the drive of the air heading where it goes (across the up unless the mode drives up and
+// down) and Airborne, so that no ground holds it back.
+@(private)
+launch_apply :: proc "contextless" (c:^Locomotion_State,move:^phys.Character_Drive,velocity,up:[3]f32) {
+    change:=c.launch.velocity
+    if c.launch.mix==.Override {change-=velocity+move.launch}
+    move.launch+=change
+    move.air.velocity+=change if .Drive_Vertical in move.flags else change-up*linalg.dot(change,up)
+    move.flags+={.Airborne}
+    c.launch={}
+    switch c.mode {
+    case MODE_WALKING,MODE_CROUCHING,MODE_FALLING:
+        move.flags-={.No_Gravity}
+        c.mode,c.jumped,c.coyote,c.jump_rise,c.crouched=MODE_FALLING,true,0,0,false
     }
 }
 

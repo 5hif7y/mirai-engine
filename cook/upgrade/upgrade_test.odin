@@ -132,9 +132,9 @@ a_scene_of_version_5_is_written_with_its_material_and_its_slots :: proc(t:^testi
     r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
     if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
     report:=registry(&r,steps());defer report_destroy(&report)
-    testing.expect_value(t,report_text(&report,context.temp_allocator),"scene: 2 upgraded to version 6")
+    testing.expect_value(t,report_text(&report,context.temp_allocator),fmt.tprintf("scene: 2 upgraded to version %d",asset.SCENE_VERSION))
     if testing.expect_value(t,len(report.failures),1) {
-        testing.expect(t,report.failures[0]==fmt.tprintf("%s is a scene of version 3, older than this build reads (version 6); it was not imported: make it again",older),report.failures[0])
+        testing.expect(t,report.failures[0]==fmt.tprintf("%s is a scene of version 3, older than this build reads (version %d); it was not imported: make it again",older,asset.SCENE_VERSION),report.failures[0])
     }
     if at,listed:=r.by_path["level.scene"];testing.expect(t,listed) {testing.expect_value(t,r.files[at].kind_version,asset.SCENE_VERSION)}
     kept,_:=os.read_entire_file(older,context.temp_allocator)
@@ -326,4 +326,56 @@ unreadable_and_corrupt_assets_are_reported_beside_source_files :: proc(t:^testin
     if testing.expect_value(t,len(report.upgraded),1) {
         testing.expect_value(t,report.upgraded[0].count,1)
     }
+}
+
+@(private="file") Axis_6 :: struct {motion:u32,drive:u32,lower,upper,position,velocity,hertz,damping_ratio,max_force:f32}
+// Joint as a scene of version 6 stored it, and as one of version 7 does.
+@(private="file") Joint_6 :: struct {a,b:base.Entity,b_frame:bool,b_anchor:[3]f32,b_rotation:quaternion128,collide:bool,break_force,break_torque:f32,linear,angular:[3]Axis_6}
+@(private="file") Joint_7 :: struct {a,b:base.Entity,a_anchor:[3]f32,a_rotation:quaternion128,b_frame:bool,b_anchor:[3]f32,b_rotation:quaternion128,collide:bool,break_force,break_torque:f32,linear,angular:[3]Axis_6}
+@(private="file") Transform_6 :: struct {position:[3]f32,rotation:quaternion128,scale:[3]f32}
+
+// A Joint of a scene of version 6 took its frame on a from the Transform of its entity and a from its
+// parent: the upgrade gives it that frame in the space of a, scaled as a is, and keeps the rest.
+@(test)
+a_scene_of_version_6_holds_the_frame_of_each_joint_on_its_body :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    turn:=quaternion128(quaternion(w=0.8,x=0,y=0.6,z=0))
+    s:asset.Scene;asset.scene_init(&s,&types,{0x6a,1});defer asset.scene_destroy(&s)
+    s.doc.kind_version=6
+    // 1: a body twice as large at (1,2,0); 2: its joint under it; 3: a body with its joint on itself;
+    // 4: a joint that names 1 from (3,2,0) at the root; 5: a joint that joins nothing.
+    asset.scene_entity_add(&s,1,0,"body")
+    asset.scene_entity_add(&s,2,1,"under")
+    asset.scene_entity_add(&s,3,0,"itself")
+    asset.scene_entity_add(&s,4,0,"named")
+    asset.scene_entity_add(&s,5,0,"none")
+    asset.scene_set(&s,1,"Transform",&Transform_6{{1,2,0},1,{2,2,2}})
+    asset.scene_set(&s,2,"Transform",&Transform_6{{0.5,0,0},turn,{1,1,1}})
+    asset.scene_set(&s,3,"Transform",&Transform_6{{5,0,0},1,{1,1,1}})
+    asset.scene_set(&s,4,"Transform",&Transform_6{{3,2,0},1,{1,1,1}})
+    held:=Joint_6{b=base.Entity(3),b_frame=true,b_anchor={0,1,0},b_rotation=1,break_force=7}
+    held.angular[1]={motion=2,lower=-1,upper=1}
+    for id in 2..=5 {
+        joint:=held
+        if id==4 {joint.a=base.Entity(1)}
+        if id==3 {joint.b={}}
+        testing.expect_value(t,asset.scene_set(&s,base.Entity_Id(id),"Joint",&joint),asset.Error.None)
+    }
+    old,_:=asset.scene_bytes(&s);defer delete(old)
+    c:=Context{types=&types}
+    out,changed,error:=bytes(old,&c,steps());defer delete(out)
+    if !testing.expect(t,changed && error==.None) {return}
+    read:asset.Scene
+    if !testing.expect_value(t,asset.scene_read(&read,&types,out),asset.Error.None) {return}
+    defer asset.scene_destroy(&read)
+    Want :: struct {id:base.Entity_Id,a:base.Entity,anchor:[3]f32,rotation:quaternion128}
+    for want in ([?]Want{{2,base.Entity(1),{0.5,0,0},turn},{3,{},{},1},{4,base.Entity(1),{1,0,0},1},{5,{},{},1}}) {
+        joint,found:=asset.scene_get(&read,want.id,"Joint",Joint_7)
+        testing.expectf(t,found && joint.a==want.a,"%d: a %v",want.id,joint.a)
+        for axis in 0..<3 {testing.expectf(t,abs(joint.a_anchor[axis]-want.anchor[axis])<1e-5,"%d: anchor %v, not %v",want.id,joint.a_anchor,want.anchor)}
+        testing.expectf(t,abs(abs(joint.a_rotation.w*want.rotation.w+joint.a_rotation.x*want.rotation.x+joint.a_rotation.y*want.rotation.y+joint.a_rotation.z*want.rotation.z)-1)<1e-5,"%d: rotation %v",want.id,joint.a_rotation)
+        testing.expectf(t,joint.b_frame && joint.b_anchor=={0,1,0} && joint.break_force==7 && joint.angular[1].motion==2 && joint.angular[1].lower==-1,"%d: what else it held",want.id)
+    }
+    _,again,again_error:=bytes(out,&c,steps())
+    testing.expect(t,!again && again_error==.None)
 }

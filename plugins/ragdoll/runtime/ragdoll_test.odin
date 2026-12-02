@@ -73,13 +73,12 @@ ragdoll_fixture_init :: proc(t:^testing.T,f:^Ragdoll_Fixture) -> bool {
         binding:=RAGDOLL_BONE_DEFAULT;binding.rig=f.rig;binding.bone=anim.bone_ref("upper" if i==0 else "lower")
         core.add(&f.bones,entity,binding)
     }
-    // The joint of lower, half a meter over it, meets upper half a meter under it.
+    // The joint of lower, on it half a meter over it, meets upper half a meter under it.
     joint:=phys.joint_fixed(f.upper);joint.b_frame,joint.b_anchor,joint.b_rotation=true,{0,-.5,0},1
+    joint.a_anchor,joint.a_rotation={0,.5,0},1
     joint.angular[0]={motion=.Limited,lower=-1,upper=1}
     joint.angular[1],joint.angular[2]={motion=.Limited,lower=-1,upper=1},{motion=.Limited,lower=-1,upper=1}
-    f.joint=core.create(&f.entities)
-    core.add(&f.transforms,f.joint,{{0,.5,0},1,{1,1,1}})
-    core.add(&f.parents,f.joint,core.Parent{entity=f.lower})
+    f.joint=f.lower
     core.add(&f.joints,f.joint,joint)
     config:=RAGDOLL_DEFAULT;config.mode=.Animated;config.max_torque=1000
     core.add(&f.configs,f.rig,config)
@@ -109,7 +108,7 @@ ragdoll_fixture_free :: proc(f:^Ragdoll_Fixture) {
 ragdoll_fixture_step :: proc(f:^Ragdoll_Fixture) {
     settings:=RAGDOLL_SETTINGS_DEFAULT
     time:=core.Time{dt=1.0/60,playing=true}
-    ragdoll_prepare(core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.hierarchy),core.ref(&f.playback),&f.ragdoll,core.ref(&settings),&f.requests,&f.joint_requests,time,&f.poses,&f.problems)
+    ragdoll_prepare(core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),&f.ragdoll,core.ref(&settings),&f.requests,&f.joint_requests,time,&f.poses,&f.problems)
     ragdoll_fixture_settle(f)
     phys.test_step(&f.physics,&f.host,time.dt)
     ragdoll_fixture_settle(f)
@@ -162,9 +161,9 @@ ragdolls_follow_current_animation_preserve_handoff_velocity_and_drive_real_joint
     testing.expect_value(t,f.problems.count,0)
 }
 
-// The joint a Driven body moves is the one on a child of it now, read from the tree, never kept.
+// The joint a Driven body moves is the one on it now, read each tick, never kept.
 @(test)
-a_driven_body_drives_the_joint_its_children_hold_now :: proc(t:^testing.T) {
+a_driven_body_drives_the_joint_it_holds_now :: proc(t:^testing.T) {
     f:Ragdoll_Fixture
     if !ragdoll_fixture_init(t,&f) {return}
     defer ragdoll_fixture_free(&f)
@@ -172,20 +171,18 @@ a_driven_body_drives_the_joint_its_children_hold_now :: proc(t:^testing.T) {
     ragdoll_fixture_step(&f)
     first,_:=core.get(&f.joints,f.joint)
     testing.expect(t,.Position in first.angular[2].drive)
-    moved,_:=core.get(&f.joints,f.joint)
+    // Without its Joint the body drives nothing; given one again, it drives that one.
+    moved:=first
     moved.angular[2].drive={}
-    core.edit(&f.joints,f.joint)^=moved
-    core.edit(&f.parents,f.joint).entity=f.rig
-    second:=core.create(&f.entities)
-    core.add(&f.transforms,second,{{0,.5,0},1,{1,1,1}})
-    core.add(&f.parents,second,core.Parent{entity=f.lower})
-    core.add(&f.joints,second,moved)
+    core.remove(&f.joints,f.lower)
     ragdoll_fixture_settle(&f)
     ragdoll_fixture_step(&f)
-    now,_:=core.get(&f.joints,second)
-    old,_:=core.get(&f.joints,f.joint)
-    testing.expect(t,.Position in now.angular[2].drive,"the joint under the body now is driven")
-    testing.expect(t,.Position not_in old.angular[2].drive,"the joint moved off the body is not")
+    testing.expect(t,!core.has(&f.joints,f.lower))
+    core.add(&f.joints,f.lower,moved)
+    ragdoll_fixture_settle(&f)
+    ragdoll_fixture_step(&f)
+    now,_:=core.get(&f.joints,f.lower)
+    testing.expect(t,.Position in now.angular[2].drive,"the joint the body holds now is driven")
 }
 
 @(test)

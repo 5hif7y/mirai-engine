@@ -13,8 +13,9 @@ The optional `ragdoll` plugin depends on `animation` and `physics`. Its Runtime
   limits or anchors.
 - Each dynamic body has `Ragdoll_Bone{rig,bone,offset}`, with a rigid scale-one `offset` in the
   bone's space; colliders and masses use the normal components. The `Joint` of a child body is on
-  an entity under it whose `b` is the body of its parent bone; the constraints stay active in free
-  simulation and the root moves freely.
+  the body itself, its `b` the body of its parent bone; the constraints stay active in free
+  simulation and the root moves freely. Pairs that overlap at rest get an all-free filter joint on
+  an entity under the body of the pair.
 - The definitions are stored as a scene or prefab. `ragdoll_bind` binds existing bodies as a
   transaction: it validates all entries before adding components.
 
@@ -51,7 +52,7 @@ is detected in memory for the call and the `.skeleton` does not change.
   moves: hinge (elbows and knees) limits only the flexion turn and locks the other two; swing-twist
   (shoulders, hips, neck, spine, wrists, ankles) limits the twist and gives the swings a cone. The
   frame's X axis goes along the child body and Y is the flexion one (elbows forward, knees
-  backward); the entity of the joint gives the frame on the child and `b_frame` the one on the
+  backward); `a_anchor`/`a_rotation` give the frame on the child and `b_frame` the one on the
   parent, so they do not depend on where the bodies are when the joint is made.
 - A rig with `Ragdoll` or with bound bodies fails unless `replace`, which removes in the same step
   the bodies whose `Ragdoll_Bone.rig` is the rig, with what hangs from them. A body that contains

@@ -10,8 +10,9 @@ import "mirai:ui"
 @(test_world)
 Play_Chat_Input_World :: struct {using world:Test_World,time:core.Time,input:core.Input,frame:core.Frame_Input,frame_time:core.Frame_Time}
 
-// While the game plays Tab is its own and the chat stays closed; in the pause
-// Tab opens it, and resuming closes it and gives the capture back.
+// While the game plays with the input Tab is its own and the chat stays
+// closed; in the pause Tab opens it, and resuming closes it and gives the
+// capture back. With the input released Tab is the editor's again.
 @(test)
 the_chat_opens_only_while_the_game_is_paused :: proc(t:^testing.T) {
     p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
@@ -44,6 +45,8 @@ the_chat_opens_only_while_the_game_is_paused :: proc(t:^testing.T) {
     testing.expect(t,!s.play_chat_open && !ai.chat_open && !s.play_input_released && !app.game_input_blocked)
     game_frame(&s)
     testing.expect(t,.Tab in world.input.keys_down && .W in world.input.keys_down)
+    play_tab_take(&s)
+    testing.expect(t,.Tab not_in app.ui_input.keys_pressed && .Tab not_in app.ui_input.keys_down,"the Tab of the game does not move the focus of the editor's panels")
     // The AI action, or a chat asked from elsewhere, does not open it either.
     play_chat_set(&s,true)
     testing.expect(t,!s.play_chat_open && !ai.chat_open && platform.window_relative_mouse(p))
@@ -66,4 +69,9 @@ the_chat_opens_only_while_the_game_is_paused :: proc(t:^testing.T) {
     testing.expect(t,app.game_mouse_off,"the frame that resumed is still the editor's")
     key(&s,p,.Tab,false)
     testing.expect(t,!app.game_mouse_off)
+    // Released, Tab is for the panel that has the focus, and the game gets none of it.
+    play_release_input(&s)
+    key(&s,p,.Tab,true)
+    play_tab_take(&s)
+    testing.expect(t,app.game_input_blocked && .Tab in app.ui_input.keys_pressed,"with the input released Tab is the editor's")
 }

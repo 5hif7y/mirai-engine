@@ -369,43 +369,40 @@ a_read_of_the_small_levels_decodes_only_the_start_of_the_texels :: proc(t:^testi
             for k in 4..<8 {level[at+k]=u8(test_random(&state))}
         }
     }
-    for fast in ([2]bool{false,true}) {
-        doc:Document
-        flags:=Texture_Flags{.Fast} if fast else {}
-        testing.expect_value(t,texture_document(&doc,&types,{id={3,4},width=SIDE,height=SIDE,format=.BC1,flags=flags,mips=levels}),Error.None)
-        w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-        testing.expect_value(t,document_write(&doc,&w),Error.None)
-        document_destroy(&doc)
-        bytes:=serial.writer_bytes(&w)
-        a:Asset
-        testing.expect_value(t,asset_open(&a,bytes),Error.None)
-        view,error:=texture_open(&a,&types)
-        testing.expect(t,error==.None && texture_mip(view,count-1)==nil,"open decodes no level")
-        testing.expectf(t,(.Fields in view.info.flags)==!fast,"planes of fields when they are smaller, never for fast blocks (fast: %v)",fast)
-        testing.expect(t,view.mips[count-1].offset==0 && view.mips[0].offset>view.mips[1].offset,"the smallest level first")
-        testing.expect_value(t,texture_decode(&a,&types,&view,0),Error.None)
-        for level,i in levels {
-            got:=texture_mip(view,i)
-            testing.expect(t,mem.compare(got,level)==0 && uintptr(raw_data(got))%TEXTURE_BULK_ALIGNMENT==0)
-        }
-        table,_:=asset_table(&a,"texels")
-        entry:=blob_chunk(&a.blob,table.columns[0].chunk)
-        testing.expect(t,entry.compression==Compression.Stream && entry.uncompressed_size>u64(len(levels[0])))
-        asset_close(&a)
-
-        // With the end of the stream damaged, the levels at its start still read.
-        damaged:=make([]u8,len(bytes),context.temp_allocator)
-        copy(damaged,bytes)
-        for k in 1..=64 {damaged[entry.offset+entry.size-u64(k)]~=0x5a}
-        testing.expect_value(t,asset_open(&a,damaged),Error.None)
-        view,error=texture_open(&a,&types)
-        testing.expect(t,error==.None && texture_decode(&a,&types,&view,2)==.None)
-        testing.expect(t,view.first==2 && texture_mip(view,1)==nil && len(view.texels)<len(levels[0])/2)
-        for level in 2..<count {testing.expectf(t,mem.compare(texture_mip(view,level),levels[level])==0,"level %d",level)}
-        whole:=texture_decode(&a,&types,&view,0)
-        testing.expect(t,whole!=.None || mem.compare(texture_mip(view,0),levels[0])!=0,"a read of every level decodes the damaged end")
-        asset_close(&a)
+    doc:Document
+    testing.expect_value(t,texture_document(&doc,&types,{id={3,4},width=SIDE,height=SIDE,format=.BC1,mips=levels}),Error.None)
+    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
+    testing.expect_value(t,document_write(&doc,&w),Error.None)
+    document_destroy(&doc)
+    bytes:=serial.writer_bytes(&w)
+    a:Asset
+    testing.expect_value(t,asset_open(&a,bytes),Error.None)
+    view,error:=texture_open(&a,&types)
+    testing.expect(t,error==.None && texture_mip(view,count-1)==nil,"open decodes no level")
+    testing.expect(t,.Fields in view.info.flags,"planes of fields when they are smaller")
+    testing.expect(t,view.mips[count-1].offset==0 && view.mips[0].offset>view.mips[1].offset,"the smallest level first")
+    testing.expect_value(t,texture_decode(&a,&types,&view,0),Error.None)
+    for level,i in levels {
+        got:=texture_mip(view,i)
+        testing.expect(t,mem.compare(got,level)==0 && uintptr(raw_data(got))%TEXTURE_BULK_ALIGNMENT==0)
     }
+    table,_:=asset_table(&a,"texels")
+    entry:=blob_chunk(&a.blob,table.columns[0].chunk)
+    testing.expect(t,entry.compression==Compression.Stream && entry.uncompressed_size>u64(len(levels[0])))
+    asset_close(&a)
+
+    // With the end of the stream damaged, the levels at its start still read.
+    damaged:=make([]u8,len(bytes),context.temp_allocator)
+    copy(damaged,bytes)
+    for k in 1..=64 {damaged[entry.offset+entry.size-u64(k)]~=0x5a}
+    testing.expect_value(t,asset_open(&a,damaged),Error.None)
+    view,error=texture_open(&a,&types)
+    testing.expect(t,error==.None && texture_decode(&a,&types,&view,2)==.None)
+    testing.expect(t,view.first==2 && texture_mip(view,1)==nil && len(view.texels)<len(levels[0])/2)
+    for level in 2..<count {testing.expectf(t,mem.compare(texture_mip(view,level),levels[level])==0,"level %d",level)}
+    whole:=texture_decode(&a,&types,&view,0)
+    testing.expect(t,whole!=.None || mem.compare(texture_mip(view,0),levels[0])!=0,"a read of every level decodes the damaged end")
+    asset_close(&a)
     free_all(context.temp_allocator)
 }
 

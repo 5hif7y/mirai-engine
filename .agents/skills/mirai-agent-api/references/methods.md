@@ -104,8 +104,9 @@ Protocol and errors: [api.md](api.md).
   modes (case-insensitive except layer; prefab -> `-32602`; Play forces Lit).
 - `camera.set` (`idempotent`): `position` != `target`, `fov` 1..170 deg (no roll), or `entity`
   (copies camera pose/FOV/`Exposure`; excludes `position`/`target`/`yaw`/`pitch`). `exposure`:
-  `scene`, `camera`, or `manual` (`ev100` -10..24). While Play is shown, the camera it sets
-  shows the game in place of the game's own until Play stops or `game: true` gives it back.
+  `scene`, `camera`, or `manual` (`ev100` -10..24). While the game is viewed (Play, or paused by
+  `play.step`), a camera it places shows the game in place of the game's own until Play stops,
+  the user pauses or resumes, or `game: true` (alone) gives it back.
 
 ## Collision
 
@@ -445,16 +446,14 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
   `opaque:true`). Derived/hidden/transient need `include_runtime:true`.
 - `asset.list`: rescans registry; filters by `kind` (plugin types use extension, e.g. `particle`);
   returns `used_by`, `owner`, `prefab`, `broken`, `duplicates`, `missing`.
-- `asset.import` / `asset.import_status`: ingests source into session store and pins in `folder`
-  (blocks other asset writes while running). Reimport preserves ids; modified project documents
-  fail unless `discard_changes:true`. `image` overrides channel use (`color`, `data`, `normal`,
-  `normal_green_down`). `documents` is one line: files written again, left because they changed
-  (first names, then a count) or because the source no longer gives them.
-- `packages.list` / `packages.add` / `packages.peers` / `packages.peer_add`: browse and pin store
-  or peer library packages into a folder.
+- `asset.import` / `asset.import_status`: imports a source from anywhere on disk into `folder` of
+  the project's assets as native files, the programs of its materials into `shaders/` (blocks
+  other asset writes while running). Importing again writes over the files it wrote, keeping
+  their ids and what was changed in its documents. `image` overrides channel use (`color`,
+  `data`, `normal`, `normal_green_down`).
 - `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct
-  to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts; package
-  root unpins package; rejects open scenes and engine/plugin assets). `asset.move` (`copy:true`
+  to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts; rejects
+  open scenes and engine/plugin assets). `asset.move` (`copy:true`
   clones with fresh ids; no undo). `asset.users` lists dependent files.
 - Sound: `audio.status` (`mixer:false` headless; meters, solos and filters per bus),
   `audio.play`/`stop` (`loop`, set `parameters`), `audio.snapshot` (blend to a snapshot outside

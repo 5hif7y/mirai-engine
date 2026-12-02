@@ -10,6 +10,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/import/gltf"
 import "mirai:cook/import/obj"
@@ -83,10 +84,7 @@ write_into :: proc(t:^testing.T,model:^importer.Imported_Model,root:string,optio
     }
     options:=options
     options.root=root
-    opened:=test_options(t,model.source,options)
-    report,error=importer.import_write(model,opened)
-    objects_written(opened.store,&report)
-    return
+    return importer.import_write(model,test_options(t,model.source,options))
 }
 
 // Copies files of a folder (FIXTURES, DEMO), by their paths under it, into
@@ -127,31 +125,23 @@ test_options :: proc(t:^testing.T,path:string,options:importer.Import_Options={}
 
 // import_source with test_options.
 import_test :: proc(t:^testing.T,path:string,options:importer.Import_Options={},formats:[]importer.Format=nil,wholes:[]Whole_Source=nil,allocator:=context.allocator,loc:=#caller_location) -> (report:importer.Import_Report,error:importer.Error) {
-    opened:=test_options(t,path,options,loc)
-    report,error=import_source(path,opened,formats,wholes,allocator)
-    objects_written(opened.store,&report,allocator)
-    return
+    return import_source(path,test_options(t,path,options,loc),formats,wholes,allocator)
 }
 
-// Gives each output of the cache a report lists, an object of the store, a
-// file of its bytes beside the store named by its address (objects_folder),
-// as its path: what tests read and compare.
-objects_written :: proc(s:^store.Store,report:^importer.Import_Report,allocator:=context.allocator) {
-    if s==nil {return}
-    for &written in report.assets {
-        if written.path!="" || written.object=={} {continue}
-        digits:[64]u8
-        folder:=objects_folder(s)
-        os.make_directory_all(folder)
-        path:=fmt.tprintf("%s/%s",folder,store.hex(written.object,&digits))
-        if !os.exists(path) {asset.object_file_write(s,written.object,path)}
-        delete(written.path,allocator)
-        written.path=strings.clone(path,allocator)
+// The files under folder, by their paths under it, in the temp allocator.
+files_of :: proc(folder:string) -> map[string]bool {
+    files:=make(map[string]bool,context.temp_allocator)
+    todo:=make([dynamic]string,context.temp_allocator)
+    append(&todo,folder)
+    for next:=0;next<len(todo);next+=1 {
+        entries,_:=os.read_all_directory_by_path(todo[next],context.temp_allocator)
+        for entry in entries {
+            path:=fmt.tprintf("%s/%s",todo[next],entry.name)
+            if entry.type==.Directory {append(&todo,path)} else {files[path[len(folder):]]=true}
+        }
     }
+    return files
 }
-
-// Where objects_written writes the files of objects of s.
-objects_folder :: proc(s:^store.Store) -> string {return fmt.tprintf("%s-objects",s.root)}
 
 // A store at folder, in the temp allocator; nil when it cannot be opened.
 test_store :: proc(t:^testing.T,folder:string,loc:=#caller_location) -> ^store.Store {
@@ -162,26 +152,16 @@ test_store :: proc(t:^testing.T,folder:string,loc:=#caller_location) -> ^store.S
     return kept
 }
 
-// The registry of the assets of the project at root with the cache of the
-// package the import of report wrote listed at their top, as a project that
-// pins it lists them.
-registry_with :: proc(t:^testing.T,root:string,report:^importer.Import_Report,r:^asset.Registry,loc:=#caller_location) -> bool {
-    s:=test_store(t,fmt.tprintf("%s/store",root),loc)
-    if s==nil {return false}
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    append(&list.packages,asset.Project_Package{id=report.package_id,manifest=report.manifest})
-    resolved,error:=asset.packages_resolve(s,"",&list,context.temp_allocator)
-    if !testing.expect_value(t,error,asset.Error.None,loc=loc) {return false}
-    asset.registry_init(r,fmt.tprintf("%s/assets",root),"",context.allocator,resolved.listed[:])
-    r.store=s
+// The registry of the assets of the project at root, scanned.
+registry_of :: proc(t:^testing.T,root:string,r:^asset.Registry,loc:=#caller_location) -> bool {
+    asset.registry_init(r,fmt.tprintf("%s/assets",root),"",context.allocator)
     return testing.expect_value(t,asset.registry_scan(r),asset.Error.None,loc=loc)
 }
 
 // The results a cache of s keeps (cook/cache), in the temp allocator.
 cached_refs :: proc(s:^store.Store,name:string) -> []store.Ref {
     buffer:[store.NAME_MAX]u8
-    refs,_:=store.ref_list(s,asset.cache_namespace(name,&buffer),context.temp_allocator)
+    refs,_:=store.ref_list(s,cache.folder_namespace(name,&buffer),context.temp_allocator)
     return refs
 }
 

@@ -62,22 +62,24 @@ app_textures_stream :: proc(app:^App) {
     }
     if texture_reads_ready(st) {
         if st.load==0 {st.load=assets_load_open(a)}
+        // A scene not resident yet waits for what arrives: it has the frames.
+        assets_load_follow(a,st.load,load_under_way(app))
         share:=assets_load_share(a,app.stats.frames,st.load)
         taken,first:=0,true
         // What has no level yet goes before more levels of what shows.
         for &read in st.arrivals {
             if !read.busy || !intrinsics.atomic_load(&read.ready) {continue}
             if !first && time.duration_seconds(time.tick_since(start))>=share.seconds {break}
-            cost:=read.prepared.cost
+            id:=read.prepared.source.id
+            mesh:=read.prepared.kind==.Mesh
+            cost:=assets_prepared_cost(&read.prepared,over_frames=mesh)
             if !(first && share.alone) && taken+cost>share.bytes {
                 if first {assets_load_alone(a,st.load)}
                 break
             }
-            id:=read.prepared.source.id
-            mesh:=read.prepared.kind==.Mesh
             if assets_arriving(a,id) {
-                // A large mesh waits for room in the uploads of the renderer.
-                if !app_assets_take(app,&read.prepared,over_frames=mesh) {break}
+                // A large mesh waits for room in the uploads of the renderer; what follows it goes.
+                if !app_assets_take(app,&read.prepared,over_frames=mesh) {continue}
                 if assets_loaded(a,id) && mesh {assets_structure_changed(a,id)}
                 // Its file changed after the job read it: it is read again.
                 if assets_arriving(a,id) && append(&a.arrivals,id)!=1 {
@@ -250,8 +252,7 @@ texture_read_take :: proc(app:^App,read:^Texture_Read) -> bool {
     ref,known:=a.index[id]
     if !known || ref.kind!=.Texture || a.textures[ref.index].handle!=read.request.handle {return true}
     if !read.prepared.ok {
-        // Levels not in the store yet are asked for again; any other failure keeps what it has.
-        if read.prepared.problem!=.Not_Here {render.texture_stream_stop(r,read.request)}
+        render.texture_stream_stop(r,read.request)
         return true
     }
     switch render.texture_levels_queue(r,read.request,read.prepared.levels.data) {

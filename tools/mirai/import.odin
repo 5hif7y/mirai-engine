@@ -17,18 +17,17 @@ import "mirai:std/base"
 // program owns the machine's import turn once these builds finish. It loads
 // the project's editor library for its importers and game types: one built
 // from other sources, of the engine or of the project, is built again first,
-// without refreshing packages, checking the assets its code names (which the
-// import may be making) or opening the editor.
+// without checking the assets its code names (which the import may be making)
+// or opening the editor.
 // The program runs in the current folder with the other arguments, and its
 // exit code is the command's.
 
 cmd_import :: proc(root:string,args:[]string) -> int {
     mode,rest:=build_mode_take(args)
     mode=build.engine_mode_resolve(root,mode)
-    store_root,_,_:=store_take(rest)
     for folder in import_libraries_stale(root,rest,mode) {
         fmt.eprintfln("mirai import: building the stale editor library of %s",folder)
-        if code,_,_:=build_project(root,.Editor,{folder},mode,store_root=store_root,library_only=true);code!=0 {return code}
+        if code,_,_:=build_project(root,.Editor,{folder},mode,library_only=true);code!=0 {return code}
     }
     if !c_libraries_current(root) || !build.engine_current(root,mode) {
         lock:=build_lock(root,"import")
@@ -47,22 +46,21 @@ cmd_import :: proc(root:string,args:[]string) -> int {
 // in mode would compile.
 import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []string {
     explicit:string
-    refresh,files:=make([dynamic]string,context.temp_allocator),make([dynamic]string,context.temp_allocator)
+    files:=make([dynamic]string,context.temp_allocator)
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
-        case "--project","--refresh":
+        case "--project":
             if i+1>=len(args) {return nil}
-            if args[i]=="--project" {explicit=args[i+1]} else {append(&refresh,args[i+1])}
+            explicit=args[i+1]
             i+=1
-        case "--store","--from","--folder","--skeleton","--rdo-lambda","--alpha-coverage",
+        case "--store","--folder","--skeleton","--rdo-lambda","--alpha-coverage",
              "--lods","--parts","--front","--rig","--rig-crotch","--rig-neck","--sound":
             i+=1
         case:
             if positional(args[i]) {append(&files,args[i])}
         }
     }
-    candidates:=refresh[:]
-    if len(refresh)==0 {candidates=files[:]}
+    candidates:=files[:]
     if explicit!="" {candidates=[]string{explicit}}
     stale:=make([dynamic]string,context.temp_allocator)
     for path in candidates {

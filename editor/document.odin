@@ -325,8 +325,6 @@ confirm_open :: proc(s:^Session,pending:Pending) {
 modal_close :: proc(g:^Editor_Ui) {
     g.modal=.None
     g.delete_asset={}
-    g.import_source={}
-    clear(&g.import_changed)
 }
 
 // The answer to a question: the agents still working stop and what waited goes on.

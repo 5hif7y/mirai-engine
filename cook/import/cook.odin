@@ -12,8 +12,8 @@ import "mirai:std/jobs"
 // levels and clusters of each mesh and the levels of each
 // texture. model_cook builds them ahead, in parallel on the job system of the
 // import, and the writer takes them; what was not built ahead, the writer
-// builds when it gets to it. Either way they are the same bytes. An import
-// whose files of the cache are current builds nothing (writer_current).
+// builds when it gets to it. Either way they are the same bytes. What an
+// import finds already written as it makes it is not built (writer_reuse).
 //
 // The meshes built are kept by what they are made from in the cache
 // MESH_CACHE of the machine store (Import_Options.store, cook/cache), as
@@ -49,18 +49,10 @@ Cooked_Mesh :: struct {
 // image of size and hash. Its memory is its arena.
 Cooked_Texture :: struct {
     settings:u64,
-    final:Texture_Final,
     size,hash:u64,
     built:textures.Built,
     error:textures.Error,
     arena:mem.Dynamic_Arena,
-}
-
-// The settings a model is written with: those kept with its source, unless
-// the options say to ignore them.
-model_settings :: proc(model:^Imported_Model,options:Import_Options) -> Import_Settings {
-    if model.stored && !options.ignore_stored {return model.settings}
-    return options.settings
 }
 
 // The options a texture of an image is built with.
@@ -171,32 +163,9 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
     c:=import_cache(options)
-    final_key:=textures.cache_key_build(bytes,made,build)
+    key:=textures.cache_key_build(bytes,made,build)
     if !options.rebuild {
-        if built,cached:=textures.cache_read(c,final_key,&types,allocator);cached {cooked.built=built;return}
-    }
-
-    encode:=build
-    key:=final_key
-    if options.fast_textures && build.encoding==.Blocks {
-        encode.speed=.Fast
-        key=textures.cache_key_build(bytes,made,encode)
-        if !options.rebuild {
-            if built,cached:=textures.cache_read(c,key,&types,allocator);cached {
-                cooked.built=built
-                if .Fast in built.flags {
-                    cooked.final={final_key,cooked.settings}
-                    cooked.settings=fast_settings(build)
-                    if !texture_input_has(c,final_key) {
-                        if source,error:=texture_source(bytes,made,decoded,make,options.worker);error==.None {
-                            defer textures.source_destroy(&source)
-                            texture_input_keep(c,final_key,&types,source,build,options.worker)
-                        }
-                    }
-                }
-                return
-            }
-        }
+        if built,cached:=textures.cache_read(c,key,&types,allocator);cached {cooked.built=built;return}
     }
 
     jobs.worker_zone(options.worker,"texture.build")
@@ -205,15 +174,8 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
     base.profile_end(source_zone)
     if error!=.None {cooked.error=error;return}
     defer textures.source_destroy(&source)
-    cooked_set(cooked,textures.build(source,encode,allocator,options.worker,options.gpu))
+    cooked_set(cooked,textures.build(source,build,allocator,options.worker,options.gpu))
     if cooked.error!=.None {return}
-    if .Fast in cooked.built.flags {
-        cooked.final={final_key,cooked.settings}
-        cooked.settings=fast_settings(build)
-        if !texture_input_has(c,final_key) {texture_input_keep(c,final_key,&types,source,build,options.worker)}
-    } else {
-        key=final_key
-    }
     cache_zone:=jobs.worker_zone_begin(options.worker,"texture.cache")
     _=textures.cache_write(c,key,&types,&cooked.built)
     base.profile_end(cache_zone)
@@ -244,14 +206,6 @@ cooked_set :: proc(cooked:^Cooked_Texture,built:textures.Built,error:textures.Er
     cooked.error=error
 }
 
-// The settings hash of a texture of build built Fast.
-@(private)
-fast_settings :: proc(build:textures.Build_Options) -> u64 {
-    fast:=build
-    fast.speed=.Fast
-    return textures.settings_hash(fast)
-}
-
 // The bytes a texture of an image is built from: the image file, the encoded
 // image inside the source, what the format makes the texels of (Image_Make)
 // or the texels the format made (made, of width above 0). In the temp
@@ -274,7 +228,7 @@ image_bytes :: proc(image:Imported_Image) -> (bytes:[]u8,made:textures.Source,ok
 // from the allocator of the model. What holds them comes from holder: by
 // default the arena of the model, or the temp allocator.
 model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bool=nil,kept_images:[]bool=nil,holder:=mem.Allocator{}) {
-    settings:=model_settings(model,options)
+    settings:=options.settings
     mesh_settings:=mesh_settings_hash(settings)
     Item :: struct {mesh,image:int}
     items:=make([dynamic]Item,context.temp_allocator)
@@ -285,7 +239,7 @@ model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bo
     for &image,i in model.images {
         if i<len(kept_images) && kept_images[i] {continue}
         build:=image_build_options(image,settings)
-        if image.cooked!=nil && (image.cooked.settings==textures.settings_hash(build) || options.fast_textures && image.cooked.settings==fast_settings(build)) {continue}
+        if image.cooked!=nil && image.cooked.settings==textures.settings_hash(build) {continue}
         // An image file that cannot be read is the writer's to tell.
         if _,_,ok:=image_bytes(image);!ok {continue}
         append(&items,Item{-1,i})

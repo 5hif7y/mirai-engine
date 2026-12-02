@@ -61,7 +61,7 @@ import_font :: proc(path:string,options:Import_Options={},allocator:=context.all
             ok=save_failed(&w,save_error,target)
         } else if ok=writer_put(&w,output,target);ok {
             record(&w,output,name,fmt.tprintf("%v outlines, %d glyphs of the atlas",outlines,glyphs))
-            ok=writer_finish(&w,name,"font")
+            ok=writer_finish(&w)
         }
     }
     if !ok {

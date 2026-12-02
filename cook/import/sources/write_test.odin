@@ -14,7 +14,6 @@ import stbi "vendor:stb/image"
 import "mirai:asset"
 import anim "mirai:std/anim"
 import "mirai:std/base"
-import "mirai:store"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 import importer "mirai:cook/import"
@@ -77,7 +76,7 @@ a_written_obj_is_read_back_with_its_material_and_its_dependencies :: proc(t:^tes
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     mesh_written,has_mesh:=written_of(&report,asset.KIND_MESH,"ConcaveL")
     material_written,has_material:=written_of(&report,asset.KIND_MATERIAL,"red")
-    testing.expect(t,has_mesh && has_material && strings.contains(mesh_written.path,"/store-objects/") && strings.has_suffix(material_written.path,"/assets/concave/red.mat") && mesh_written.bytes>0)
+    testing.expect(t,has_mesh && has_material && strings.has_suffix(mesh_written.path,"/assets/concave/ConcaveL.mesh") && strings.has_suffix(material_written.path,"/assets/concave/red.mat") && mesh_written.bytes>0)
     if !has_mesh || !has_material {return}
 
     a,loaded:=read_asset(t,mesh_written,&types)
@@ -130,7 +129,7 @@ a_written_model_with_textures_links_materials_to_them :: proc(t:^testing.T) {
 
     plain_folder:=base.test_folder(t,"write-plant-rgba8")
     if plain_folder=="" {return}
-    plain_report,plain_error:=write_into(t,&model,plain_folder,{textures=.Uncompressed,ignore_stored=true})
+    plain_report,plain_error:=write_into(t,&model,plain_folder,{textures=.Uncompressed})
     defer importer.report_destroy(&plain_report)
     testing.expect_value(t,plain_error.code,importer.Error_Code.None)
     if plain_written,found:=written_of(&plain_report,asset.KIND_TEXTURE,"leaves_color");testing.expect(t,found) {
@@ -283,7 +282,7 @@ clips_onto_a_skeleton_write_only_the_anim :: proc(t:^testing.T) {
 a_humanoid_skeleton_is_written_with_its_body_and_keeps_what_a_person_set :: proc(t:^testing.T) {
     _,folder:=test_project(t,"write-body")
     if folder=="" {return}
-    options:=importer.Import_Options{ignore_stored=true}
+    options:=importer.Import_Options{}
     options.textures=.Uncompressed
     body_of :: proc(t:^testing.T,folder:string,options:importer.Import_Options,types:^asset.Types) -> (map_:anim.Body_Map,bones:[]asset.Skeleton_Bone,path:string,sockets:[]asset.Skeleton_Socket) {
         model,ok:=import_ok(t,DEMO+"characters/mirai/mirai.glb",options)
@@ -336,8 +335,7 @@ a_humanoid_skeleton_is_written_with_its_body_and_keeps_what_a_person_set :: proc
     rewritten:=asset.skeleton_save(path,&types,{id=id,bones=view.bones,sockets=sockets[:],body=&body,body_parts=parts[:count],source=view.source})
     asset.asset_close(&file)
     testing.expect_value(t,rewritten,asset.Error.None)
-    // The file changed since the import wrote it: whoever imports again says to go on.
-    options.rebuild,options.changed=true,.Discard
+    options.rebuild=true
     again,_,_,kept:=body_of(t,folder,options,&types)
     testing.expect(t,name(bones,again,.Hand_L)=="head_end" && again.manual=={.Hand_L} && name(bones,again,.Hand_R)=="RightHand")
     weapon:=0
@@ -352,7 +350,7 @@ a_humanoid_skeleton_is_written_with_its_body_and_keeps_what_a_person_set :: proc
 imported_clips_that_move_the_bone_above_the_pelvis_carry_it_as_their_root :: proc(t:^testing.T) {
     _,folder:=test_project(t,"write-root")
     if folder=="" {return}
-    options:=importer.Import_Options{ignore_stored=true}
+    options:=importer.Import_Options{}
     options.textures=.Uncompressed
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     roots_of :: proc(t:^testing.T,folder:string,options:importer.Import_Options,types:^asset.Types) -> (roots:map[string]asset.Animation_Root,path:string,armature:string) {
@@ -409,8 +407,7 @@ imported_clips_that_move_the_bone_above_the_pelvis_carry_it_as_their_root :: pro
     rewritten:=asset.animation_save(path,&types,{id=id,clips=descs,source=view.source})
     asset.asset_close(&file)
     testing.expect_value(t,rewritten,asset.Error.None)
-    // The file changed since the import wrote it: whoever imports again says to go on.
-    options.rebuild,options.changed=true,.Discard
+    options.rebuild=true
     again,_,_:=roots_of(t,folder,options,&types)
     climb:=again["climb"]
     testing.expectf(t,base.text_get(climb.bone[:])==armature && climb.translation && !climb.rotation,"the root a person set stays: %v",climb)
@@ -428,7 +425,7 @@ importing_again_keeps_what_was_changed_in_a_material_and_takes_the_rest_from_the
     texture,_=strings.replace_all(texture,"\\","/",context.temp_allocator)
     gltf,_:=strings.replace_all(string(text),"../textures/leaves_color.png",texture,context.temp_allocator)
     if !testing.expect(t,os.write_entire_file(source,transmute([]u8)gltf)==nil) {return}
-    options:=importer.Import_Options{ignore_stored=true,textures=.Uncompressed}
+    options:=importer.Import_Options{textures=.Uncompressed}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     import_once :: proc(t:^testing.T,source,folder:string,options:importer.Import_Options,types:^asset.Types) -> string {
         model,ok:=import_ok(t,source,options);if !ok {return ""}
@@ -485,31 +482,23 @@ importing_again_keeps_the_identity_of_every_asset :: proc(t:^testing.T) {
         testing.expectf(t,item.id==second.assets[i].id && item.path==second.assets[i].path,"%s keeps its id and its file",item.name)
         testing.expect(t,item.id!=base.Asset_Id{})
     }
-    testing.expect(t,first.manifest==second.manifest,"and its package is the same manifest")
     ids:=make(map[base.Asset_Id]bool,context.temp_allocator)
     for item in first.assets {
         testing.expect(t,!ids[item.id],"ids are distinct")
         ids[item.id]=true
     }
-    // The documents in the folder of the import, and every asset a blob its package lists, with
-    // the prefab import_write leaves to its caller.
-    documents,_:=os.read_all_directory_by_path(fmt.tprintf("%s/one/assets/plant",folder),context.temp_allocator)
-    s:=test_store(t,fmt.tprintf("%s/one/store",folder))
-    p,_:=asset.package_get(s,first.manifest,context.temp_allocator)
-    cached:=0
-    for a in p.assets {cached+=int(asset.import_cached(a.kind))}
-    testing.expectf(t,len(documents)+cached==len(first.assets) && len(p.assets)==len(first.assets)+int(first.prefab!={}),"%d documents, %d of the cache, %d listed, %d written",len(documents),cached,len(p.assets),len(first.assets))
+    // Every asset is a file in the folder of the import; the prefab import_write leaves to its caller.
+    files,_:=os.read_all_directory_by_path(fmt.tprintf("%s/one/assets/plant",folder),context.temp_allocator)
+    testing.expectf(t,len(files)==len(first.assets),"%d files, %d written",len(files),len(first.assets))
 
-    // A copy of a project, its sources and documents, imported with the manifest the project pins, keeps the ids of its assets.
+    // A copy of a project, its sources and the files of their imports, keeps the ids of its assets.
     shared:=test_store(t,fmt.tprintf("%s/shared",folder))
     copy_in(fmt.tprintf("%s/a",folder),DEMO,"gallery/vase.obj","gallery/vase.mtl","gallery/vase_color.png")
     ids_by_root:[2][dynamic]base.Asset_Id
-    pinned:store.Hash
     for root,i in ([]string{"a","b"}) {
         if i==1 {testing.expect(t,base.copy_directory_all(fmt.tprintf("%s/b/assets",folder),fmt.tprintf("%s/a/assets",folder))==nil)}
-        report,vase_error:=import_test(t,fmt.tprintf("%s/%s/assets/gallery/vase.obj",folder,root),{world=prefab.import_world(t),store=shared,manifest=pinned})
+        report,vase_error:=import_test(t,fmt.tprintf("%s/%s/assets/gallery/vase.obj",folder,root),{world=prefab.import_world(t),store=shared})
         testing.expect_value(t,vase_error.code,importer.Error_Code.None)
-        pinned=report.manifest
         ids_by_root[i].allocator=context.temp_allocator
         for item in report.assets {append(&ids_by_root[i],item.id)}
         importer.report_destroy(&report)
@@ -708,7 +697,7 @@ gltf_and_glb_write_pbr_maps_with_color_spaces_channels_and_independent_uvs :: pr
                 if testing.expect(t,asset.mesh_level_decode(mesh.geometry,0,&vertices,&indices)) {testing.expect_value(t,vertices[0].uv1,[2]f32{0.25,0.75})}
             }
         }
-        blocks,blocks_error:=write_into(t,&model,fmt.tprintf("%s/%s",folder,"glb-out" if binary else "gltf-out"),{textures=.Blocks,ignore_stored=true})
+        blocks,blocks_error:=write_into(t,&model,fmt.tprintf("%s/%s",folder,"glb-out" if binary else "gltf-out"),{textures=.Blocks})
         if !testing.expect_value(t,blocks_error.code,importer.Error_Code.None) {continue}
         defer importer.report_destroy(&blocks)
         testing.expect_value(t,len(blocks.warnings),0)
@@ -735,23 +724,23 @@ a_standalone_image_becomes_a_texture :: proc(t:^testing.T) {
     options:=test_options(t,path,{root=root,image=.Color})
     report,error:=importer.import_texture(path,options)
     defer importer.report_destroy(&report)
-    objects_written(options.store,&report)
     testing.expect_value(t,error.code,importer.Error_Code.None)
     if !testing.expect_value(t,len(report.assets),1) {return}
-    testing.expect(t,report.assets[0].id!={} && strings.contains(report.assets[0].path,"/store-objects/"))
+    testing.expect(t,report.assets[0].id!={} && report.assets[0].path==fmt.tprintf("%s/Bricks Color.tex",folder))
     normal:=options
-    normal.image,normal.ignore_stored=.Normal,true
+    normal.image=.Normal
     again,again_error:=importer.import_texture(path,normal)
     defer importer.report_destroy(&again)
-    objects_written(options.store,&again)
     testing.expect_value(t,again_error.code,importer.Error_Code.None)
     if !testing.expect_value(t,len(again.assets),1) {return}
-    testing.expect(t,again.assets[0].id==report.assets[0].id && again.assets[0].path!=report.assets[0].path && os.exists(report.assets[0].path),"imported again as a normal map, the image is the same texture, another object, and the store keeps the one of before")
+    testing.expect(t,again.assets[0].id==report.assets[0].id && again.assets[0].path==report.assets[0].path && !again.assets[0].kept,"imported again as a normal map, the image is the same texture, made again")
+    kept,_:=os.read_entire_file(again.assets[0].path,context.temp_allocator)
 
     _=os.write_entire_file(path,[]u8{1,2,3})
     _,bad:=importer.import_texture(path,options)
     testing.expect_value(t,bad.code,importer.Error_Code.Unsupported)
-    testing.expect(t,asset.object_whole(options.store,again.assets[0].object),"a failed import leaves the objects it had")
+    now,_:=os.read_entire_file(again.assets[0].path,context.temp_allocator)
+    testing.expect(t,len(kept)>0 && slice.equal(now,kept),"a failed import leaves the file it had")
     _,missing:=importer.import_texture(fmt.tprintf("%s/none.png",folder),options)
     testing.expect_value(t,missing.code,importer.Error_Code.Not_Found)
     outside_path:=fmt.tprintf("%s/outside.png",root)
@@ -901,7 +890,7 @@ every_fixture_imports_writes_and_reads_back_with_its_dependencies_resolved :: pr
         }
         testing.expectf(t,counts[0]==len(model.meshes) && counts[1]==len(model.materials),"%s: every mesh and material is an asset",source)
         registry:asset.Registry
-        if !registry_with(t,out,&report,&registry) {continue}
+        if !registry_of(t,out,&registry) {continue}
         missing:[dynamic]asset.Registry_Missing
         missing.allocator=context.temp_allocator
         asset.registry_missing(&registry,&missing)

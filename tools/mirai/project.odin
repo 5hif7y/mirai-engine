@@ -22,10 +22,10 @@ import "mirai:store"
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
 BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
-BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder] [--no-import (editor)]"
+BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder]"
 GENERATE_USAGE :: "generate [project]"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
-PLAY_USAGE :: "play [project] [--release] [--store folder] [player arguments]"
+PLAY_USAGE :: "play [project] [--release] [player arguments]"
 
 // How optimized the engine and a project are built. Dev, what every command
 // builds unless --release is asked for: both at -o:minimal, for checking a
@@ -44,10 +44,9 @@ build_mode_take :: proc(args:[]string) -> (mode:Build_Mode,rest:[]string) {
     return mode,list[:]
 }
 
-// Takes --store <folder> out of args: the store of the library every command
-// that builds, imports or reads the packages of a project works with,
-// absolute; "": the machine's (store.default_root). ok is false when it names
-// no folder.
+// Takes --store <folder> out of args: the store a command that builds, imports
+// or versions a project works with, absolute; "": the machine's
+// (store.default_root). ok is false when it names no folder.
 store_take :: proc(args:[]string) -> (store_root:string,rest:[]string,ok:bool) {
     list:=make([dynamic]string)
     for i:=0;i<len(args);i+=1 {
@@ -130,38 +129,20 @@ cmd_build_project :: proc(root:string,args:[]string) -> int {
     store_root,ok:=store_root_take(&rest,"build")
     if !ok {return 2}
     target:=build.Target.Editor if args[0]=="editor" else .Game
-    no_import,project_args:=build_no_import_take(target,rest)
-    code,_,shaders_failed:=build_project(root,target,project_args,mode,
-        server=args[0]=="server",store_root=store_root,no_import=no_import)
-    if code==0 && target==.Editor && !no_import {
-        scenes_stale_report(root,len(project_args)>0?project_args[0]:".",mode,store_root)
-    }
+    code,_,shaders_failed:=build_project(root,target,rest,mode,server=args[0]=="server",store_root=store_root)
+    if code==0 && target==.Editor {scenes_stale_report(root,len(rest)>0?rest[0]:".",mode)}
     return code!=0?code:shaders_failed?1:0
-}
-
-@(private)
-build_no_import_take :: proc(target:build.Target,args:[]string) -> (bool,[]string) {
-    if target==.Editor {
-        for arg,i in args {
-            if arg!="--no-import" {continue}
-            rest:=make([dynamic]string,0,len(args)-1,context.temp_allocator)
-            append(&rest,..args[:i])
-            append(&rest,..args[i+1:])
-            return true,rest[:]
-        }
-    }
-    return false,args
 }
 
 // One line after the editor of a project builds when its scenes or the recipes
 // of the engine and its plugins store what its game no longer reads (a
 // component it lost, a field under no name), with the command that names
-// them, with the packages of the store at store_root. mirai scene check runs only when a file it reads changed since the
+// them. mirai scene check runs only when a file it reads changed since the
 // last one (SCENES_STAMP: their sizes and times, and how many problems it
 // found), and checks again only the scenes whose key moved. Nothing is
 // changed: a scene is fixed by writing it.
 @(private="file")
-scenes_stale_report :: proc(root,folder:string,mode:Build_Mode,store_root:string) {
+scenes_stale_report :: proc(root,folder:string,mode:Build_Mode) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {return}
     program:=project_engine_paths(root,folder,build.engine_mode_resolve(root,mode)).author_program
@@ -181,7 +162,7 @@ scenes_stale_report :: proc(root,folder:string,mode:Build_Mode,store_root:string
         if r.failed {problems=-1}
     }
     if problems<0 {
-        command:=author_command(program,root,p.root,store_root,"scene",{"check"})
+        command:=author_command(program,root,p.root,"scene",{"check"})
         state,_,errors,run_error:=subprocess.exec({command=command[:]},context.temp_allocator)
         if run_error!=nil || state.exit_code>1 {return}
         problems=0
@@ -294,7 +275,7 @@ cmd_edit :: proc(root:string,args:[]string) -> int {
         folder,launcher=edit_unnamed(root)
     }
     // The launcher draws its screen alone with the shaders of the engine: those of its project are not generated.
-    code,_,_:=build_project(root,.Editor,{folder},mode,store_root=store_root,shaders=!launcher)
+    code,_,_:=build_project(root,.Editor,{folder},mode,shaders=!launcher)
     if code!=0 {return code}
     headless:=slice.contains(rest,"--headless")
     if headless {layers_isolate(root)}
@@ -339,11 +320,9 @@ cmd_play :: proc(root:string,args:[]string) -> int {
     if len(args)>0 && args[0]=="test" {return cmd_play_test(root,args[1:])}
     if len(args)>0 && args[0]=="audit" {return cmd_play_audit(root,args[1:])}
     mode,args:=build_mode_take(args)
-    store_root,ok:=store_root_take(&args,"play")
-    if !ok {return 2}
     folder:=len(args)>0 && !strings.has_prefix(args[0],"-")?args[0]:"."
     rest:=len(args)>0 && folder==args[0]?args[1:]:args
-    code,_,_:=build_project(root,.Editor,{folder},mode,store_root=store_root)
+    code,_,_:=build_project(root,.Editor,{folder},mode)
     if code!=0 {return code}
     headless:=play_runs_headless(rest)
     if headless {layers_isolate(root)}
@@ -357,7 +336,6 @@ cmd_play :: proc(root:string,args:[]string) -> int {
     defer workspace.lock_release(&turn)
     command:=make([dynamic]string)
     append(&command,project_engine_paths(root,folder,mode).player_program,"--project",absolute)
-    if store_root!="" {append(&command,"--store",store_root)}
     append(&command,..play_arguments(rest))
     return run(root,command[:])
 }
@@ -385,7 +363,7 @@ play_arguments :: proc(args:[]string) -> []string {
 
 // Builds a target of a project. shaders_failed: the generation of its shaders
 // failed and the library was built with the ones it had.
-build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true,no_import:=false) -> (code:int,output:string,shaders_failed:bool) {
+build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true) -> (code:int,output:string,shaders_failed:bool) {
     folder,out:=".",""
     named:=false
     for i:=0;i<len(args);i+=1 {
@@ -415,16 +393,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     defer project.close(&p)
     // Assets an older engine wrote, as this build reads them, before the build reads any. What
     // it could not upgrade it said, and those files fail as they are read.
-    if !no_import {_=upgrade.project_open(&p,store_root)}
+    _=upgrade.project_open(&p)
     // The binaries of the engine the libraries are built against.
     engine:=build.engine_mode_resolve(root,mode)
     paths:=build.project_engine(&p,engine,context.temp_allocator)
-    // A game needs them only to import the sources of its project.
-    engine_current:=target==.Game && len(build.imports_roots(&p))==0 || build.engine_current(root,engine,paths.defines)
-    compile_only:=library_only || no_import
-    shaders:=shaders && !compile_only
-    if target==.Editor && engine_current && (compile_only || len(build.imports_roots(&p))==0) &&
-        library_current(root,&p,target,engine,mode==.Dev,store_root,shaders,compile_only) {
+    // A game is built against the sources of the engine.
+    engine_current:=target==.Game || build.engine_current(root,engine,paths.defines)
+    shaders:=shaders && !library_only
+    if target==.Editor && engine_current && library_current(root,&p,target,engine,mode==.Dev,shaders,library_only) {
         log:=os.stderr if library_only else os.stdout
         _=engine_report({status=.Up_To_Date,mode=engine,folder=paths.folder},root,log)
         if shaders && os.is_file(project.path(project.shader_generation(p.root,context.temp_allocator),project.SHADERS_MANIFEST,allocator=context.temp_allocator)) {
@@ -432,23 +408,22 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         }
         output=build.target_output(&p,target,"",context.allocator)
         fmt.fprintfln(log,"%s unchanged.",output)
-        if !compile_only {session_take(p.root,paths)}
+        if !library_only {session_take(p.root,paths)}
         return 0,output,false
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,compile_only)
-    if code==0 && target==.Editor && !compile_only {session_take(p.root,paths)}
+        server,store_root,library_only,shaders)
+    if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,compile_only:bool) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool) -> (code:int,output:string,shaders_failed:bool) {
     log:=os.stderr if library_only else os.stdout
     // The libraries of a project are built against the binaries of the engine,
-    // made first in a turn that holds the engine; the game, against its sources,
-    // with the importer of those binaries, in a turn that holds the engine too.
+    // made first in a turn that holds the engine; the game, against its sources.
     if target!=.Game {
         // build_project found already whether the engine stands.
         if !(engine_current && c_libraries_current(root)) && !project_engine_ready(root,p,engine.mode,fmt.tprintf("build %v %s",target,p.root)) {return 1,"",false}
@@ -467,11 +442,8 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     rebuilt:bool
     // The shaders of the project read neither its library nor those of its
-    // plugins: they generate while those compile. What the refresh of its
-    // packages brings they read: they generate again when it brought something.
+    // plugins: they generate while those compile.
     shaders_wanted:=target==.Editor && shaders
-    roots:=build.imports_roots(p) if shaders_wanted else nil
-    imported:=build.imports_state(roots,store_root)
     generation:^build.Shaders_Job
     built:=false
     defer if generation!=nil {
@@ -480,10 +452,9 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     {
         job:=build.job_start({project=p,target=target,output=out,server=server,dev=mode==.Dev,
-            engine=engine.mode,store_root=store_root,refresh_skip=compile_only,
-            compile_turn=&lock if target==.Editor else nil,peers=kai_assets.peers_open})
+            engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open})
         defer build.job_destroy(job)
-        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,store_root=store_root)}
+        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p)}
         build.job_wait(job)
         result:=&job.result
         for diagnostic in result.diagnostics {
@@ -514,7 +485,6 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             case .Output_Invalid:   fmt.eprintln("mirai build: --out cannot be the project folder")
             case .Copy_Failed:      fmt.eprintfln("mirai build: could not copy the files that go with %s",result.output)
             case .Settings_Invalid: fmt.eprintln("mirai build: could not merge the settings of the engine and the project; fix or delete the file named above")
-            case .Import_Failed:    fmt.eprintln("mirai build: a source of the project did not import")
             case .Cook_Failed:      fmt.eprintfln("mirai build: could not cook the assets: %v %s",result.cook.error,result.cook.detail)
             case .Cancelled:        fmt.eprintln("mirai build: cancelled")
             case .Engine_Time_Code:
@@ -529,14 +499,9 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         rebuilt=result.status==.Built
     }
     built=true
-    if compile_only {return 0,output,false}
+    if library_only {return 0,output,false}
     if generation!=nil {
         shaders_await(generation,log)
-        if len(roots)>0 && build.imports_state(roots,store_root)!=imported {
-            build.shaders_destroy(generation)
-            generation=build.shaders_start(p,store_root=store_root)
-            shaders_await(generation,log)
-        }
         switch generation.result.status {
         case .Running,.None,.Cancelled:
         case .Up_To_Date: fmt.printfln("%s unchanged.",generation.result.output)
@@ -603,12 +568,12 @@ project_engine_paths :: proc(root,folder:string,mode:Build_Mode) -> build.Engine
 // the build would check. What has nothing to compile takes no turn.
 @(private="file")
 // shaders: those of the project are current too.
-library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,store_root:string,shaders:=true,compile_only:=false) -> bool {
+library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,shaders:=true,library_only:=false) -> bool {
     // What the generator parses, the check of the paths of assets reads again.
     parsed:=build.parsed_make(context.temp_allocator)
-    return c_libraries_current(root) && (!shaders || build.shaders_current(p,store_root=store_root)) &&
+    return c_libraries_current(root) && (!shaders || build.shaders_current(p)) &&
         build.target_state(p,target,"",dev,engine,&parsed)==.Current &&
-        (compile_only || len(build.asset_paths_check(p,store_root,context.temp_allocator,&parsed))==0)
+        (library_only || len(build.asset_paths_check(p,context.temp_allocator,&parsed))==0)
 }
 
 // The value after args[index^], advancing the index past it; false at their end.

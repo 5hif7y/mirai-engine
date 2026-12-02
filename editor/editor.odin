@@ -116,7 +116,7 @@ USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidd
   --capture     writes the last frame as a PNG at the end
   --validation  turns on the validation of the graphics API
   --engine      engine root for Build; if missing, MIRAI_ROOT or the engine above the executable or the working folder
-  --store       the store of the packages it imports and lists; the machine's if missing`
+  --store       the store whose caches imports keep their built textures and meshes in; the machine's if missing`
 
 // The arguments the editor was started with.
 Options :: struct {
@@ -187,8 +187,9 @@ Session :: struct {
     engine_stamp:string, // of the binaries of the engine it runs (build.engine_stamp_of): a build of the engine afterwards changes the one beside them
     library_stamp:string, // of the library of the project it loaded last (build.target_stamp_of)
     assets_root:string,
-    // The machine store the library keeps the packages of imports in (--store,
-    // else the machine's); its root is "" when the machine has none.
+    // The machine store whose caches imports keep their built textures and
+    // meshes in (--store, else the machine's); its root is "" when the
+    // machine has none.
     store:store.Store,
     has_project:bool,    // the folder has a project.mirai
     settings_unsaved:bool, // a setting changed that the file of its layer does not have yet
@@ -434,7 +435,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
         // Assets an older engine wrote, as this build reads them, before the editor reads any.
-        if !options.launcher && !options.check_api {_=upgrade.project_open(&p,store_root)}
+        if !options.launcher && !options.check_api {_=upgrade.project_open(&p)}
     }
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
     windowed:=!options.headless
@@ -452,7 +453,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         assets_root=!options.check_api && os.is_dir(assets)?assets:"",assets_cache=project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator),
         animation_cache=project.cache_path(root,project.ANIMATION_CACHE,allocator=context.temp_allocator),
         collision_cache=project.content_cache_path(root,project.COLLISION_CACHE,allocator=context.temp_allocator),
-        asset_mounts=mounts[:],shaders_root=root,store_root=store_root,
+        asset_mounts=mounts[:],shaders_root=root,
         pipeline_cache=project.path(project.machine_folder(engine,context.temp_allocator),project.PIPELINES_FILE,allocator=context.temp_allocator) if engine!="" else "",
         gpu_late_record=project.path(root,".mirai",GPU_LATE_RECORD,allocator=context.temp_allocator) if has_project else "",
         on_pipelines_cancel=launcher_return if back.program!="" else nil,on_pipelines_cancel_user=&back,
@@ -485,7 +486,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     s.library_stamp=library_stamp_here(s)
     s.assets_root=strings.clone(assets)
     if !options.check_api && store_root!="" {
-        if opened,error:=store.open(store_root);error==.None {s.store=opened} else {log.warnf("the store at %s does not open (%v): nothing imports until the editor starts with --store <folder>",store_root,error)}
+        if opened,error:=store.open(store_root);error==.None {s.store=opened} else {log.warnf("the store at %s does not open (%v): imports build their textures and meshes again each time",store_root,error)}
     }
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}

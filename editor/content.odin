@@ -224,15 +224,12 @@ Content_Marks :: struct {
 }
 
 // The folders the browser enters that the registry does not have.
-// Library: a root of libraries (content_library.odin), the one of Content_At.library.
-Content_Virtual :: enum u8 {None,Recent,Scene,Favorites,Library}
-CONTENT_VIRTUAL_LABELS :: [Content_Virtual]string{.None="",.Recent="Recent",.Scene="Current scene",.Favorites="Favorites",.Library="Library"}
+Content_Virtual :: enum u8 {None,Recent,Scene,Favorites}
+CONTENT_VIRTUAL_LABELS :: [Content_Virtual]string{.None="",.Recent="Recent",.Scene="Current scene",.Favorites="Favorites"}
 
 // Where the browser is: a folder of the assets, "" for the root, or a virtual one.
 Content_At :: struct {
     virtual:Content_Virtual,
-    library:i32, // Library: the peer of its root +1; 0: this machine
-    package_id:base.Asset_Id, // package folder open under that library
     length:int,
     folder:[API_PATH_BYTES]u8,
 }
@@ -275,9 +272,6 @@ Content_Card :: struct {
     folder:string,          // a folder: its path under the assets
     virtual:Content_Virtual, // a folder that is a virtual one
     cover:i32,    // a folder: its cover in Registry.files +1; 0: none
-    pack:i32,     // a package of a library: of Content_Libraries.packages +1; 0: none
-    pack_asset:i32, // one asset of pack +1; 0: the package folder
-    library:i32,  // a folder that is a root of libraries: Content_At.library
 }
 
 @(private)
@@ -297,7 +291,6 @@ Content_Line :: struct {
     names:u8,        // cards of a grid with names: the lines the longest name of the row takes, 1 or 2; 0: 2
     parent:i32,      // the header it scrolls under, which stays on top meanwhile; -1: none
     depth:u8,        // a header or a row: the folders above it in the tree
-    library:i32,     // a name of a root of libraries: Content_At.library
 }
 
 // A file of the registry, or a folder of it (index -1, its path with the slash at its end).
@@ -379,15 +372,6 @@ Content :: struct {
     rename_length:int,
     renaming:base.Asset_Id,        // of the asset it renames; zero for a folder
     restore:bool,                  // the registry changed or the navigation was read: checked against the registry when the browser is built
-    libraries:Content_Libraries,   // the roots of libraries and their packages (content_library.odin)
-    library_revision:u64,          // a package was taken or added: they are read again
-    package_selected:base.Asset_Id, // the package last clicked, in package_root
-    package_root:int,
-    package_menu:base.Asset_Id,    // the package whose card opened its menu, of the library package_menu_library
-    package_menu_library:i32,
-    package_menu_asset:base.Asset_Id,
-    thumbs:[CONTENT_THUMBS]Content_Thumb,  // the thumbnails of the cards of packages (content_library.odin)
-    thumb_wants:[dynamic]Content_Thumb_Want, // what the visible cards of peers' roots lack, asked between frames
 }
 
 CONTENT_DEFAULT :: Content{view=CONTENT_VIEW_DEFAULT}
@@ -882,7 +866,6 @@ content_virtual_files :: proc(c:^Content,b:^Content_Build,virtual:Content_Virtua
         for at in c.scene_used {
             if int(at)<len(registry.files) && content_matches(c,b,&registry.files[at],marked=true) {append(&files,i32(at))}
         }
-    case .Library:
     }
     return files[:]
 }
@@ -894,7 +877,6 @@ content_virtual_group :: proc "contextless" (virtual:Content_Virtual) -> u64 {
     case .Recent:    return CONTENT_RECENT_GROUP
     case .Scene:     return CONTENT_SCENE_GROUP
     case .Favorites: return CONTENT_FAVORITES_GROUP
-    case .Library:   return 0
     }
     return 0
 }
@@ -983,13 +965,6 @@ content_tree_add :: proc(c:^Content,b:^Content_Build,entries:[]Content_Entry) {
         content_cards_add(c,b,files)
         content_tree_rows_add(c,first,1,group,header)
     }
-    for root,at in c.libraries.roots {
-        group:=content_library_group(at)
-        header:=i32(len(c.lines))
-        append(&c.lines,Content_Line{kind=.Header,group=group,name=root.name,virtual=.Library,library=i32(root.peer+1),parent=-1})
-        if content_folded(c,group) {continue}
-        content_package_tree_add(c,i32(root.peer+1),at,content_package_entries(c,at,""),"","",1,header)
-    }
     content_branch_add(c,b,entries,"",0,-1)
 }
 
@@ -1041,7 +1016,6 @@ content_folder_cells_add :: proc(c:^Content,b:^Content_Build,entries:[]Content_E
         for virtual in ([2]Content_Virtual{.Scene,.Favorites}) {
             if len(content_virtual_files(c,b,virtual))>0 {append(&c.cards,Content_Card{file=-1,name=labels[virtual],virtual=virtual})}
         }
-        for root in c.libraries.roots {append(&c.cards,Content_Card{file=-1,name=root.name,virtual=.Library,library=i32(root.peer+1)})}
     }
     for child in content_children(under,prefix) {append(&c.cards,Content_Card{file=-1,name=child.name,folder=child.path,cover=content_cover_of(registry,fmt.tprintf("%s/",child.path))})}
     content_cards_add(c,b,content_direct_files(under,prefix))
@@ -1058,13 +1032,6 @@ content_search_add :: proc(c:^Content,b:^Content_Build,entries:[]Content_Entry,p
         file:=&b.registry.files[index]
         append(hits,Hit{index,content_score(c,file,b.filter),asset_name(file.path)})
     }
-    if c.at.virtual==.Library && !b.rows {
-        // Inside a root of libraries, its packages.
-        first:=len(c.cards)
-        content_package_cards_add(c,content_library_root_of(c,c.at.library),b.filter,string(c.at.folder[:c.at.length]),c.at.package_id)
-        content_rows_add(c,first,b.columns)
-        return
-    }
     if c.at.virtual!=.None && !b.rows {
         for index in content_virtual_files(c,b,c.at.virtual) {add(c,b,&hits,index)}
     } else {
@@ -1078,14 +1045,6 @@ content_search_add :: proc(c:^Content,b:^Content_Build,entries:[]Content_Entry,p
     first:=len(c.cards)
     content_cards_add(c,b,files)
     if b.rows {content_tree_rows_add(c,first,0)} else {content_rows_add(c,first,b.columns)}
-    // Folders searches the libraries too, each under the name of its root.
-    if !b.rows {return}
-    for root,at in c.libraries.roots {
-        label:=len(c.lines)
-        append(&c.lines,Content_Line{kind=.Label,name=root.name,parent=-1})
-        content_package_tree_add(c,i32(root.peer+1),at,content_package_entries(c,at,b.filter),b.filter,"",0,-1)
-        if len(c.lines)==label+1 {pop(&c.lines)}
-    }
 }
 
 // What the last asset of the trail uses and what uses it; files that left the
@@ -1153,10 +1112,6 @@ content_lines :: proc(c:^Content,registry:^asset.Registry,width:f32,opened:[]ass
     case len(c.trail)>0:         content_relations_add(c,b)
     case filter!="":             content_search_add(c,b,entries[:],prefix)
     case b.rows:                 content_tree_add(c,b,entries[:])
-    case c.at.virtual==.Library:
-        first:=len(c.cards)
-        content_package_cards_add(c,content_library_root_of(c,c.at.library),"",folder,c.at.package_id)
-        content_rows_add(c,first,b.columns,content_library_group(content_library_root_of(c,c.at.library)))
     case c.at.virtual!=.None:
         first:=len(c.cards)
         content_cards_add(c,b,content_virtual_files(c,b,c.at.virtual))
@@ -1243,14 +1198,14 @@ content_place_set :: proc(c:^Content,folder:string) {c.place_length=copy(c.place
 
 @(private)
 content_at_is :: proc(a,b:^Content_At) -> bool {
-    return a.virtual==b.virtual && a.library==b.library && a.package_id==b.package_id && string(a.folder[:a.length])==string(b.folder[:b.length])
+    return a.virtual==b.virtual && string(a.folder[:a.length])==string(b.folder[:b.length])
 }
 
 // Enters a folder or a virtual one. reset: it forgets where the browser was,
 // as the root of the breadcrumb and a chip do.
-content_enter :: proc(c:^Content,virtual:Content_Virtual,folder:="",reset:=false,library:i32=0,package_id:=base.Asset_Id{}) {
+content_enter :: proc(c:^Content,virtual:Content_Virtual,folder:="",reset:=false) {
     next:Content_At
-    next.virtual,next.library,next.package_id=virtual,library,package_id
+    next.virtual=virtual
     next.length=copy(next.folder[:],folder)
     if reset {
         clear(&c.history)
@@ -1335,8 +1290,6 @@ content_folder_exists :: proc(registry:^asset.Registry,folder:string) -> bool {
 @(private)
 content_navigation_restore :: proc(c:^Content,registry:^asset.Registry) {
     c.restore=false
-    // A root of libraries is there while its peer is.
-    content_library_restore(c)
     place:=string(c.place[:c.place_length])
     for place!="" && !content_folder_exists(registry,place) {place=content_folder_of(place)}
     c.place_length=len(place)
@@ -1461,11 +1414,6 @@ content_move_items :: proc(s:^Session,id:base.Asset_Id,from:string) {
 @(private)
 content_drop :: proc(s:^Session,folder:string) {
     g:=s.gui
-    // A package of a library carried onto a folder of the project is added there.
-    if g.drag.kind==.Package {
-        if !content_package_busy(s) {content_package_add(s,g.drag.library,g.drag.asset_id,folder)}
-        return
-    }
     if g.drag.kind!=.Asset || base.text_get(g.drag.part[:])!="" {return}
     r:=files_registry(s)
     if r==nil {return}
@@ -2091,7 +2039,6 @@ content_folder_icon :: proc(virtual:Content_Virtual) -> ui.Icon {
     case .Recent:    return .History
     case .Scene:     return .Scene
     case .Favorites: return ui.icon_user(u8(User_Icon.Star))
-    case .Library:   return .Import
     }
     return .None
 }
@@ -2103,14 +2050,12 @@ content_folder_cell :: proc(s:^Session,card:Content_Card,id:ui.Id,cell:f32,names
     c:=s.content
     ctx:=s.gui.ctx
     it=ui.interact(ctx,id,{.Focusable})
-    library_folder:=card.virtual==.Library && card.folder!=""
-    icon:=content_folder_icon(.None if library_folder else card.virtual)
+    icon:=content_folder_icon(card.virtual)
     keyboard:=content_keyboard(ctx,it)
     if c.view.mode==.List {
         if ui.box(ctx,asset_row_box(ctx,id,CONTENT_INSET,marked,it.hot,keyboard)) {
             content_row_icon(ctx,icon,ui.tone(ctx,"text_muted"))
             ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0)
-            if library_folder {content_library_folder_button(s,id,card.library,card.folder,show_progress=true)}
         }
         return
     }
@@ -2126,11 +2071,6 @@ content_folder_cell :: proc(s:^Session,card:Content_Card,id:ui.Id,cell:f32,names
                 ui.icon(ctx,icon,ui.tone(ctx,"text_muted"),cell*0.44)
             }
             if !shown {ui.label(ctx,card.name,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text"),cell-4,center=true)}
-            if library_folder {
-                if ui.box(ctx,content_library_badge(ctx)) {
-                    content_library_folder_button(s,id,card.library,card.folder)
-                }
-            }
         }
         if shown {content_name(ctx,card.name,false,cell,names,ink=ui.tone(ctx,"text"))}
     }
@@ -2150,7 +2090,6 @@ content_header :: proc(s:^Session,line:Content_Line,id:ui.Id,width:f32,marked:bo
     case .Recent:    icon,color=.History,ui.tone(ctx,"text_muted")
     case .Scene:     icon,color=ui.icon_user(u8(User_Icon.Scene)),ui.tone(ctx,"text_muted")
     case .Favorites: icon,color=ui.icon_user(u8(User_Icon.Star_Filled)),STAR_COLOR
-    case .Library:   if line.path=="" {icon,color=.Import,ui.tone(ctx,"text_muted")}
     }
     box:=asset_row_box(ctx,id,CONTENT_INSET+f32(line.depth)*CONTENT_TREE_INDENT,marked,it.hot,content_keyboard(ctx,it))
     box.width,box.gap=ui.fixed(width),CONTENT_TREE_GAP
@@ -2162,7 +2101,6 @@ content_header :: proc(s:^Session,line:Content_Line,id:ui.Id,width:f32,marked:bo
         if line.cover>0 {cover=texture_quad(s,s.app.assets.registry.files[line.cover-1].id)}
         content_row_icon(ctx,icon,color,cover)
         ui.label(ctx,line.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_MEDIUM)
-        if line.virtual==.Library && line.path!="" {content_library_folder_button(s,id,line.library,line.path,show_progress=true)}
     }
     if it.hot {ui.tooltip(ctx,line.path if line.virtual==.None else line.name)}
     return it
@@ -2178,7 +2116,7 @@ content_header_take :: proc(s:^Session,act:^Content_Actions,id:ui.Id,it:ui.Inter
         if line.virtual==.None {content_place_set(s.content,line.path)}
         it.clicked=false
     }
-    content_folder_take(s,act,id,it,line.virtual,line.path,library=line.library)
+    content_folder_take(s,act,id,it,line.virtual,line.path)
 }
 
 // What the name that stays on top covers past the edge of the list: at a
@@ -2201,8 +2139,6 @@ content_fold_flip :: proc(c:^Content,group:u64) {
 Content_Actions :: struct {
     enter,reset:bool,        // go to folder or virtual; reset: forgetting where it was
     virtual:Content_Virtual,
-    library:i32,             // of a virtual Library
-    package_id:base.Asset_Id,
     folder:string,
     back:bool,
     cut:int,                 // the trail keeps this many assets; 0: as it is
@@ -2221,19 +2157,19 @@ content_folder_marked :: proc(s:^Session,id:ui.Id,virtual:Content_Virtual,folder
     if virtual!=.None {return false}
     if ui.popup_is_open(ctx,content_create_id(g)) && string(s.content.create_into[:s.content.create_into_length])==folder {return true}
     rect,built:=ui.widget_rect(ctx,id)
-    return built && (g.drag.kind==.Asset || g.drag.kind==.Package) && drag_over(g,rect)
+    return built && g.drag.kind==.Asset && drag_over(g,rect)
 }
 
 // What a name, a chip or a cell of a folder does: a click enters it, the right
 // button opens Create in it and a card let go on it moves there. A virtual
 // folder is only entered.
 @(private)
-content_folder_take :: proc(s:^Session,act:^Content_Actions,id:ui.Id,it:ui.Interaction,virtual:Content_Virtual,folder:string,reset:=false,library:i32=0) {
+content_folder_take :: proc(s:^Session,act:^Content_Actions,id:ui.Id,it:ui.Interaction,virtual:Content_Virtual,folder:string,reset:=false) {
     g:=s.gui
     ctx:=g.ctx
-    if it.clicked {act.enter,act.reset,act.virtual,act.folder,act.library,act.package_id=true,reset,virtual,folder,library,{}}
+    if it.clicked {act.enter,act.reset,act.virtual,act.folder=true,reset,virtual,folder}
     if virtual!=.None {return}
-    if g.drag.kind==.Asset || g.drag.kind==.Package {
+    if g.drag.kind==.Asset {
         if rect,built:=ui.widget_rect(ctx,id);built && drag_dropped(g,rect) {act.dropped,act.drop=true,strings.clone(folder,context.temp_allocator)}
     }
     if it.right {
@@ -2323,16 +2259,15 @@ content_strip_row :: proc(s:^Session) {
 content_tabs_build :: proc(s:^Session,act:^Content_Actions,width:f32) -> (height:f32) {
     c:=s.content
     ctx:=s.gui.ctx
-    Chip :: struct {virtual:Content_Virtual,label,path:string,row:int,library:i32}
+    Chip :: struct {virtual:Content_Virtual,label,path:string,row:int}
     chips:=make([dynamic]Chip,context.temp_allocator)
     labels:=CONTENT_VIRTUAL_LABELS
     append(&chips,Chip{label="All"})
     for virtual in ([3]Content_Virtual{.Recent,.Favorites,.Scene}) {append(&chips,Chip{virtual=virtual,label=labels[virtual]})}
-    for root,at in c.libraries.roots {append(&chips,Chip{virtual=.Library,label=root.name,library=i32(root.peer+1),path="",row=0})}
     for tab in c.tabs {append(&chips,Chip{label=tab.name,path=tab.path,row=tab.row})}
     at:=string(c.at.folder[:c.at.length])
     chip_width :: proc(ctx:^ui.Context,chip:Chip) -> f32 {
-        if chip.virtual!=.None && chip.virtual!=.Library {return CONTENT_TAB_ICON+2*CONTENT_TAB_PADDING}
+        if chip.virtual!=.None {return CONTENT_TAB_ICON+2*CONTENT_TAB_PADDING}
         return ui.text_width(&ctx.font,chip.label,ui.metric(ctx,"font"))+2*CONTENT_TAB_PADDING+1
     }
     rows:=0
@@ -2363,20 +2298,18 @@ content_tabs_build :: proc(s:^Session,act:^Content_Actions,width:f32) -> (height
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(CONTENT_TAB),gap=CONTENT_TAB_GAP}) {
                 for chip in chips[first:end] {
                     group:=content_virtual_group(chip.virtual)
-                    if chip.virtual==.Library {group=content_library_group(content_library_root_of(c,chip.library))}
                     if chip.virtual==.None && chip.path=="" {group=CONTENT_ALL_GROUP}
                     if chip.path!="" {group=base.hash64(transmute([]u8)chip.path)}
                     id:=ui.id(ctx,"content_folder",int(group))
                     it:=ui.interact(ctx,id,{.Focusable})
                     switch {
-                    case chip.virtual==.Library: content_tab_draw(ctx,id,chip.label,c.at.virtual==.Library && c.at.library==chip.library,it,false)
                     case chip.virtual!=.None: on:=c.at.virtual==chip.virtual;content_tab_draw(ctx,id,"",on,it,false,content_folder_icon(chip.virtual))
                     case chip.path=="":       content_tab_draw(ctx,id,chip.label,c.at.virtual==.None && at=="",it,content_folder_marked(s,id,.None,""))
                     case:                     content_tab_draw(ctx,id,chip.label,c.at.virtual==.None && (at==chip.path || asset_path_inside(at,chip.path)),it,content_folder_marked(s,id,.None,chip.path))
                     }
                     if it.hot && chip.path!="" {ui.tooltip(ctx,chip.path)}
-                    if it.hot && chip.virtual!=.None && chip.virtual!=.Library {ui.tooltip(ctx,chip.label)}
-                    content_folder_take(s,act,id,it,chip.virtual,chip.path,reset=true,library=chip.library)
+                    if it.hot && chip.virtual!=.None {ui.tooltip(ctx,chip.label)}
+                    content_folder_take(s,act,id,it,chip.virtual,chip.path,reset=true)
                 }
             }
             first=end
@@ -2415,7 +2348,7 @@ content_crumb :: proc(ctx:^ui.Context,id:ui.Id,name:string,last,slash,marked:boo
 // where it is, and Folders enters none.
 @(private)
 content_back_shown :: proc(c:^Content) -> bool {
-    return len(c.trail)>0 || c.view.arrangement==.Cards || c.at.virtual==.Library && (c.at.length>0 || c.at.package_id!={})
+    return len(c.trail)>0 || c.view.arrangement==.Cards
 }
 
 // The back arrow and the breadcrumb: Project and the folders on the way down,
@@ -2439,14 +2372,8 @@ content_crumbs_build :: proc(s:^Session,act:^Content_Actions) {
             content_folder_take(s,act,root,content_crumb(ctx,root,"Project",c.at.length==0 && c.at.virtual==.None,false,content_folder_marked(s,root,.None,"")),.None,"",reset=true)
             if c.at.virtual!=.None {
                 labels:=CONTENT_VIRTUAL_LABELS
-                label:=labels[c.at.virtual]
-                if root:=content_library_root_of(c,c.at.library);c.at.virtual==.Library && root>=0 {label=c.libraries.roots[root].name}
-                if c.at.virtual==.Library && (folder!="" || c.at.package_id!={}) {
-                    content_library_crumbs(s,act,label,folder)
-                } else {
-                    ui.label(ctx,"/",ui.metric(ctx,"font"),ui.tone(ctx,"text_faint"))
-                    ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"text"))
-                }
+                ui.label(ctx,"/",ui.metric(ctx,"font"),ui.tone(ctx,"text_faint"))
+                ui.label(ctx,labels[c.at.virtual],ui.metric(ctx,"font"),ui.tone(ctx,"text"))
             } else if folder!="" {
                 start,index:=0,1
                 for i in 0..=len(folder) {
@@ -2749,8 +2676,6 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
         if c.creating && asset_create_refusal(s)!="" {content_create_end(c)}
         if c.created!={} {content_created(s,&a.registry)}
         if c.reveal!={} {content_reveal_open(c,&a.registry)}
-        content_libraries_update(s,c)
-        clear(&c.thumb_wants)
         lines:=content_lines(c,&a.registry,width,opened,scene_kinds[:],&ctx.font,ui.metric(ctx,"font_small"))
         searching:=strings.trim_space(string(c.filter[:c.filter_length]))!="" && len(c.trail)==0
         if take_first && searching && len(c.cards)>0 && c.cards[0].file>=0 {content_arm(s,&a.registry.files[c.cards[0].file],c.cards[0].name)}
@@ -2843,11 +2768,6 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
                 content_header_take(s,&act,id,content_header(s,line,id,width,marked),line)
             case .Row:
                 card:=c.cards[line.first]
-                if card.pack>0 {
-                    it,_:=content_package_item(s,card,line.group,width,int(line.depth))
-                    content_package_action(s,&act,card,it)
-                    continue
-                }
                 it,id:=content_item(s,card,line.group,width,whole_line,first_card && line.first==0,depth=int(line.depth))
                 if it.focused {c.card_focus,c.focus_asset=id,card.clip>0?base.Asset_Id{}:a.registry.files[card.file].id}
                 if path:=content_asset_action(s,w,card,it);path!="" {act.open=path}
@@ -2862,19 +2782,13 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
                 _,cell:=content_cells(c.view,width)
                 if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(c.heights[index]),gap=CONTENT_GAP if c.view.mode==.Grid else 0}) {
                     for card,at in c.cards[line.first:][:line.count] {
-                        if card.pack>0 {
-                            it,_:=content_package_item(s,card,line.group,cell)
-                            content_package_action(s,&act,card,it)
-                            continue
-                        }
                         if card.file<0 {
                             group:=content_virtual_group(card.virtual)
                             if card.virtual==.None {group=base.hash64(transmute([]u8)card.folder)}
-                            if card.virtual==.Library {group=content_library_folder_group(content_library_root_of(c,card.library),card.folder)}
                             id:=ui.id(ctx,"content_folder",int(group))
                             marked:=content_folder_marked(s,id,card.virtual,card.folder)
                             it:=content_folder_cell(s,card,id,cell,line.names,marked)
-                            content_folder_take(s,&act,id,it,card.virtual,card.folder,library=card.library)
+                            content_folder_take(s,&act,id,it,card.virtual,card.folder)
                             continue
                         }
                         it,id:=content_item(s,card,line.group,cell,whole_line,first_card && line.first==0 && at==0,line.names)
@@ -2928,11 +2842,10 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
             c.revision+=1
         }
         if act.back {content_back(c)}
-        if act.enter {content_enter(c,act.virtual,act.folder,act.reset,act.library,act.package_id)}
+        if act.enter {content_enter(c,act.virtual,act.folder,act.reset)}
         if act.finish {content_create_finish(s)}
         if act.dropped {content_drop(s,act.drop)}
         if path:=content_menu(s,w);path!="" {act.open=path}
-        content_package_menu(s)
         content_create_menu(s)
         if act.open!="" {file_open_path(s,act.open)}
         host.assets_commit(a)

@@ -167,7 +167,7 @@ projects_open_runs_off_the_frame_and_reports_stages_and_cancel :: proc(t:^testin
     run:Build_Run
     p:=Projects{run=&run}
     Case :: struct {stage:Build_Stage,label:string}
-    for c in ([]Case{{.Preparing,"Generating the world"},{.Building,"Building the editor"},{.Importing,"Refreshing assets"},{.Shaders,"Building the shaders"}}) {
+    for c in ([]Case{{.Preparing,"Generating the world"},{.Building,"Building the editor"},{.Shaders,"Building the shaders"}}) {
         intrinsics.atomic_store(&run.stage,c.stage)
         testing.expect_value(t,projects_doing(&p),c.label)
     }
@@ -290,12 +290,12 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
     projects_view_set(&s,.Recent)
     testing.expect(t,p.view==.Recent && p.row_count==2,"Recent reads its rows again")
     projects_view_set(&s,.All)
-    // A failed opening's error, project and package state go as one.
+    // A failed opening's error, project and plugin go as one.
     p.error_length=copy(p.error[:],"the build failed")
     base.text_set(p.failed_opening[:],p_zeta)
-    p.error_packages_dirty=true
+    base.text_set(p.error_plugin[:],"unreal")
     projects_error_clear(p)
-    testing.expect(t,p.error_length==0 && base.text_get(p.failed_opening[:])=="" && !p.error_packages_dirty,"the error clears whole")
+    testing.expect(t,p.error_length==0 && base.text_get(p.failed_opening[:])=="" && base.text_get(p.error_plugin[:])=="","the error clears whole")
     testing.expect_value(t,base.text_get(p.rows[2].name[:]),"Beta")
     testing.expect_value(t,base.text_get(p.rows[3].name[:]),"Demo")
 }
@@ -575,7 +575,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
     _,je:=ka.project_join(&kp,team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,_,pe:=ka.publish(&kp,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=ka.publish(&kp,team,ka.BOOKMARK_DEFAULT,"first",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     ka.project_close(&kp)
     testing.expect(t,os.write_entire_file(join(proj,"notes.txt"),transmute([]u8)string("not published\n"))==nil)
@@ -624,9 +624,9 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
 }
 
 // A linked project the org's main moved past shows Update available and an Update button that
-// takes main into it; an opening that failed offers to restore the package pins its working copy
-// changed and to clean its build cache; a right click on a row opens its menu, whose Remove local
-// copy asks to confirm.
+// takes main into it; an opening that failed offers to update the git plugin its error names and
+// to clean its build cache; a right click on a row opens its menu, whose Remove local copy asks to
+// confirm.
 @(test)
 the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     f:=new(Prefab_Fixture);defer free(f)
@@ -656,7 +656,7 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect_value(t,ka.project_create(&a,first,&s.store),vcs.Error.None) {return}
     defer ka.project_close(&a)
     link,_:=ka.project_join(&a,team,org,false)
-    _,_,_,pe:=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"first",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     b:ka.Project
     if !testing.expect_value(t,ka.project_clone(&b,team,second,&s.store,org,link.repo),vcs.Error.None) {return}
@@ -664,7 +664,7 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     ka.project_close(&b)
     testing.expectf(t,ce==.None,"checkout: %s",team.why)
     testing.expect(t,os.write_entire_file(project.path(first,"notes.txt",allocator=context.temp_allocator),transmute([]u8)string("from main\n"))==nil)
-    _,_,_,pe=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"second",nil)
+    _,_,pe=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"second",nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
 
     ctx:ui.Context
@@ -697,22 +697,18 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     testing.expect(t,read_error==nil && string(text)=="from main\n","Update wrote main's files")
     testing.expect(t,p.rows[0].sync==.Synced,"the row is synced after Update")
 
-    // An opening that failed with changed pins or a git plugin error offers the matching retries.
-    p.error_length=copy(p.error[:],"The build failed: packages")
+    // An opening that failed with a git plugin error offers the matching retries.
+    p.error_length=copy(p.error[:],"The build failed: unreal")
     base.text_set(p.failed_opening[:],second)
-    p.error_packages_dirty=true
     base.text_set(p.error_plugin[:],"unreal")
     for _ in 0..<2 {frame(t,&ctx,s,{size=size,pointer_absent=true})}
     _,has_plugin:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_plugin"))
-    _,has_pins:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_packages"))
     _,has_clean:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_clean"))
-    testing.expect(t,has_plugin && has_pins && has_clean,"the banner offers Update plugin & retry, Restore package pins & retry and Clean cache & retry")
-    p.error_packages_dirty=false
+    testing.expect(t,has_plugin && has_clean,"the banner offers Update plugin & retry and Clean cache & retry")
     p.error_plugin={}
     frame(t,&ctx,s,{size=size,pointer_absent=true})
     _,has_plugin=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_plugin"))
-    _,has_pins=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_packages"))
-    testing.expect(t,!has_plugin && !has_pins,"no plugin or pins error: neither button shows")
+    testing.expect(t,!has_plugin,"no plugin error: its button does not show")
     p.error_length,p.failed_opening[0]=0,0
 
     // Extracting a git plugin from a compiler error matches only declared git sources.

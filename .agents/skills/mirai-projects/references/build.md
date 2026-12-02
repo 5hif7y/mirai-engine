@@ -37,7 +37,7 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 - **Tools:** Compiler from `Desc.compiler`, `MIRAI_ODIN`, `deps_folder(root)`, or `PATH`. Slang and
   SPIR-V tools come from `deps_folder(root)` (`mirai setup slang`).
 - **`mirai build editor --no-import`:** Compiles the engine and project libraries as needed.
-  Skips package refresh, asset checks, project shaders and the editor API check.
+  Skips asset checks, project shaders and the editor API check.
 
 ## Dependencies and worktrees
 
@@ -61,8 +61,7 @@ OS-released locks live in `<main>/.mirai/cache/locks/` (`<lock>.owner` shown by 
   "unchanged" without waiting (`build game` always locks). `workspace.builds_since` detects builds
   during measurements; editor builds neither lock nor annotate.
 - **Import turn (`import.lock`):** The import program takes it across checkouts and prints the
-  holder's PID, project and elapsed time when it waits. The CLI editor build yields its machine
-  compilation turn before refresh and keeps its project lock until it finishes.
+  holder's PID, project and elapsed time when it waits.
 - **Measurement turn (`measure.lock`):** Exclusive across checkouts (`mirai measure`, benchmark
   `mirai test` with `BENCH` define, `bench compare`/`flight`, `render check` without `--quality`,
   `profile.capture` with `advance`). Non-GPU builds/tests run at `subprocess.Priority.Low` without
@@ -100,8 +99,7 @@ defer build.job_destroy(job)
 
 - `Desc`, `Result`, `Status`, `Failure`: `cook/build/build.odin`. `job_destroy` cancels active work
   and frees `Result`. `target_state` checks staleness without writing.
-- After target compile/up-to-date, the job refreshes pinned packages via `mirai-import` before
-  completing; `job_cancel` kills compiler + import trees, leaving prior output intact.
+- `job_cancel` kills the compiler trees, leaving prior output intact.
 - `Result.diagnostics` holds `-json-errors` + generator warnings; `Result.text` holds unstructured
   output (linker). Compile or `Engine_Time_Code` failures never publish; `Game` `Copy_Failed`/
   `Cook_Failed` leave the executable published and re-run on next job.
@@ -145,9 +143,7 @@ build.shaders_destroy(job) // waits if still running
 - Missing Slang/SPIR-V tools or `engine_root` fail with install guidance. `mirai build editor`
   exits 1 on shader failure; `edit`/`play` report and continue.
 - `mirai build editor` and the editor's build start the generation once `job_start` returned, so it
-  runs while the libraries compile: it reads no library. It reads what the job's refresh of the
-  packages brings, so when `imports_state` (pins and their builds in the store) moved over the
-  job, it generates again. A job that fails cancels it.
+  runs while the libraries compile: it reads no library. A job that fails cancels it.
 
 ## Shipped game
 
@@ -181,23 +177,21 @@ and SDL3.
 
 ## Imported sources
 
-Imported assets live in a content-addressed store (`store.default_root` or `--store <dir>`, passed
-to `Desc.store_root`, `mirai-import`, cook, editor, and player).
+Imported assets are native files of the project's `assets/` and the programs of their materials
+are files of its `shaders/` ([into a
+project](../../mirai-imports/references/imports.md#into-a-project)): a build reads them as any other
+asset and never imports. The machine store (`store.default_root` or `--store <dir>`, passed to
+`Desc.store_root`, `mirai-import`, cook, editor and player) keeps the caches of built meshes and
+textures.
 
-- Project builds with pins refresh `packages.mirai` (`job_imports`/`build.imports_refresh`) using
-  `mirai-import`: checks local store -> `--from` / installed engine `builds/` -> local source
-  ingest (`Import_Failed` if unavailable). Dev accepts Fast imports; `mirai build game --release`
-  requires Final. The editor build publishes its editor and plugin libraries first, and uses that
-  project's library even when refreshing packages pinned by its plugins.
 - Asset path literals of `project:` code (`Generated.asset_refs`, extensions of `asset.KINDS` and
-  the active plugins' `asset_kinds`) are checked only after that refresh (`job_target_done`), and
+  the active plugins' `asset_kinds`) are checked once the target stands (`job_target_done`), and
   by a check of the project after `odin check`: `Asset_Paths` with `file(line:col)`. Generation,
-  `refresh_skip` builds (`--no-import`, `mirai import`, `join`), tests and `mirai content`
-  skip the asset path check, so
-  what makes an asset the code names builds first. `library_current` re-checks
-  (`build.asset_paths_check`) so a current library does not hide a missing asset.
-- Store-only machines build and ship without raw sources. Cooking writes resolved assets + `.index`
-  as loose container files so shipped games never open a store.
+  `--no-import` builds, tests and `mirai content` skip the asset path check, so what makes an
+  asset the code names builds first. `library_current` re-checks (`build.asset_paths_check`) so
+  a current library does not hide a missing asset.
+- A machine without the art sources builds and ships. Cooking writes resolved assets + `.index`
+  as loose container files.
 
 ## Asset cooking
 
@@ -216,13 +210,12 @@ to `Desc.store_root`, `mirai-import`, cook, editor, and player).
 - **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal of
   shipped code (`Asset_Ref.shipped`: not `editor/` or a `development` plugin;
   `Cook_Desc.code_roots`), `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
-  IDs), and all plugin `assets/` files (minus package sources) mounted at `plugins/<name>`.
-  Errors: `Root_Missing`, `Manifest_Invalid`, `Package_Missing`, `Source_Failed` (Fast texture
-  in release), `Duplicate_Id`, `Resolve_Failed`.
+  IDs), and all plugin `assets/` files mounted at `plugins/<name>`.
+  Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.
 - **Scope & transforms:** Transitive dependencies (`dropped` / `missing` reported); parallel worker
   cook (deterministic order; `Balanced` in dev `quick`, `Ultra` in release).
   - *Textures:* `"blocks"` (default) BCn-encodes RGBA8 (UI-only copied), cached by `content_hash`;
-    `"keep"` copies raw. Release requires Final.
+    `"keep"` copies raw.
   - *Animations:* Pre-compressed via `asset.animation_compress`. Each `.anim` a scene or prefab
     plays (`Animation` asset, library or `.character`) on a `Mesh_Renderer` of another skeleton
     gets its retarget beside it, `<anim>.<skeleton id>.anim` (`retargets_cook`,

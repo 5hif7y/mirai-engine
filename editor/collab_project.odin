@@ -21,7 +21,7 @@ import "mirai:store"
 // The project travels with the session, as mirai share and mirai join carry
 // it (cook/share): the host's net host also carries the channels of the
 // exchange, and a node of cook/share over it serves the snapshot of the
-// project and the library of the store the editor started with. A guest,
+// project. A guest,
 // before it says Hello, brings a folder to that snapshot with the join of
 // cook/share: its open project, by three ways, or a folder it names, which it
 // opens once the join is done and joins the session again from there.
@@ -33,7 +33,7 @@ import "mirai:store"
 // the node, in the order they came, for collab_update on the editor's
 // thread; the editor sends between collab_host_lock and its unlock.
 
-COLLAB_LINES :: 8            // kept, failed and missing lines collab.status gives
+COLLAB_LINES :: 8            // kept and failed lines collab.status gives
 COLLAB_LINE_BYTES :: 200
 // What the host changes during the session reaches the guests: once its files
 // are quiet for COLLAB_OFFER_QUIET it takes the snapshot again, at most once a
@@ -259,7 +259,6 @@ collab_host_changes :: proc(s:^Session,st:^Collab_State,now:f64) {
         st.offer=nil
         defer collab_offer_free(o)
         for line in o.result.taken.skipped {log.warnf("the session does not carry it: %s",line)}
-        for line in o.result.problems {log.warnf("a guest will not get it: %s",line)}
         if o.error!="" {
             collab_offer_failed(st,o.error)
             return
@@ -316,23 +315,14 @@ collab_join_start :: proc(s:^Session,st:^Collab_State,folder:string,reopen:bool,
     j.desc={
         node=st.node,offer=share.offer_name(st.invite.secret,&j.digits),
         folder=j.folder,progress=&j.progress,connect_seconds=COLLAB_HELLO_TIMEOUT,require_live=true,
-        gpu=&s.import_gpu,
     }
-    // The importers of the project's plugins, built from the files that arrived, to find its builds by key.
-    j.desc.library=import_library_built
     st.join=j
     // With a context of its own: the temp allocator of the editor's is freed every frame.
     j.thread=thread.create_and_start_with_poly_data(j,proc(j:^Collab_Join) {
         defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
-        js:jobs.Job_System
-        // A core stays with the editor, which keeps drawing.
-        threaded:=jobs.system_init(&js,{threads=max(os.get_processor_core_count()-2,0),allocator=runtime.heap_allocator()})
-        if threaded {j.desc.worker={system=&js,worker=jobs.OWNER}}
         report,error:=share.join(j.desc,j.allocator)
         j.report=report
         j.error=error
-        j.desc.worker={}
-        if threaded {jobs.system_destroy(&js)}
         sync.atomic_store(&j.done,true)
     })
     return j.thread!=nil
@@ -343,8 +333,6 @@ collab_join_start :: proc(s:^Session,st:^Collab_State,folder:string,reopen:bool,
 @(private)
 collab_project_update :: proc(s:^Session,st:^Collab_State,now:f64) {
     if st.node==nil {return}
-    collab_take_update(s,st)
-    collab_thumbs_update(s,st)
     if st.role==.Host {
         collab_host_changes(s,st,now)
         return
@@ -372,11 +360,9 @@ collab_project_update :: proc(s:^Session,st:^Collab_State,now:f64) {
     j.thread=nil
     for line in j.report.kept {log.infof("kept: %s",line)}
     for line in j.report.failed {log.warnf("not written: %s",line)}
-    for line in j.report.packages.missing {log.warnf("%s",line)}
     if j.update {
-        // What changed on disk reloads as any file changed on disk does; the packages are listed again.
+        // What changed on disk reloads as any file changed on disk does.
         if j.error!="" {log.warnf("the project of the host could not be updated: %s",j.error)}
-        library_relist(s,{root=s.project_root})
         st.updates+=1
         return
     }
@@ -395,7 +381,6 @@ collab_project_update :: proc(s:^Session,st:^Collab_State,now:f64) {
         j.opening=true
         return
     }
-    library_relist(s,{root=s.project_root})
     collab_hello(s,st)
 }
 
@@ -408,7 +393,6 @@ collab_project_destroy :: proc(s:^Session,st:^Collab_State) {
         st.offer=nil
     }
     if st.node!=nil {share.node_close(st.node)}
-    collab_library_destroy(st)
     if st.watching {platform.watch_destroy(s.app.platform,st.watch)}
     st.watching=false
     if j:=st.join;j!=nil {
@@ -454,7 +438,6 @@ collab_join_text :: proc(j:^Collab_Join) -> string {
     case .Files:
         left:=state.left>=0?fmt.tprintf(", %s left",share.seconds_text(state.left)):""
         return fmt.tprintf("Files: %d of %d, %s of %s, %s/s%s",state.files_done,state.files,base.bytes_text(state.bytes_done),base.bytes_text(state.bytes),base.bytes_text(i64(state.rate)),left)
-    case .Packages:   return fmt.tprintf("Builds: %s, %s/s",base.bytes_text(i64(state.received)),base.bytes_text(i64(state.rate)))
     case .Done:
     }
     return ""

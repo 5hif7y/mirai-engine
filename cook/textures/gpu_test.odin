@@ -62,74 +62,71 @@ gpu_blocks_decode_and_keep_alpha_coverage :: proc(t:^testing.T) {
         {.BC7,{srgb=true,alpha_coverage=0.5},source},
     }
     for entry in cases {
-        for speed in ([2]Encode_Speed{.Fast,.Final}) {
-            if entry.format==.BC7 {
-                alpha:=[6]u8{0,18,126,128,230,255}
-                for i in 0..<W*H {rgba[4*i+3]=alpha[(i+i/W*3)%len(alpha)]}
-            }
-            options:=entry.options
-            options.speed=speed
-            reference:Built
-            if entry.format==.BC7 {
-                raw:=options
-                raw.encoding=.Uncompressed
-                raw_error:Error
-                reference,raw_error=build(entry.source,raw)
-                if !testing.expect_value(t,raw_error,Error.None) {continue}
-            }
-            defer built_destroy(&reference)
-            built,err:=build(entry.source,options,context.temp_allocator,gpu=&gpu)
-            if !testing.expectf(t,err==.None,"%v %v: %v %s",
-                entry.format,speed,err,rhi.device_error(device)) {continue}
-            defer built_destroy(&built)
-            if !testing.expect_value(t,built.format,entry.format) {continue}
-            for bytes,level in built.mips {
-                w,h:=max(W>>uint(level),1),max(H>>uint(level),1)
-                if entry.format==.BC6H {
-                    out:=make([]u8,w*h*8,context.temp_allocator)
-                    if !testing.expect(t,asset.texture_level_rgba16f(.BC6H,bytes,w,h,out)) {
-                        continue
-                    }
-                    for i in 0..<w*h {
-                        value:=texel_read(out,.RGBA16F,i,&linear)
-                        if !testing.expect(t,value.g>1 && value.g<7 && value.a==1) {break}
-                    }
-                    if level==0 {
-                        quality:=demo_quality(t,entry.source,&built)
-                        testing.expectf(t,quality>28,"%v %v PSNR %.2f",
-                            entry.source.format,speed,quality)
-                    }
+        if entry.format==.BC7 {
+            alpha:=[6]u8{0,18,126,128,230,255}
+            for i in 0..<W*H {rgba[4*i+3]=alpha[(i+i/W*3)%len(alpha)]}
+        }
+        options:=entry.options
+        reference:Built
+        if entry.format==.BC7 {
+            raw:=options
+            raw.encoding=.Uncompressed
+            raw_error:Error
+            reference,raw_error=build(entry.source,raw)
+            if !testing.expect_value(t,raw_error,Error.None) {continue}
+        }
+        defer built_destroy(&reference)
+        built,err:=build(entry.source,options,context.temp_allocator,gpu=&gpu)
+        if !testing.expectf(t,err==.None,"%v: %v %s",
+            entry.format,err,rhi.device_error(device)) {continue}
+        defer built_destroy(&built)
+        if !testing.expect_value(t,built.format,entry.format) {continue}
+        for bytes,level in built.mips {
+            w,h:=max(W>>uint(level),1),max(H>>uint(level),1)
+            if entry.format==.BC6H {
+                out:=make([]u8,w*h*8,context.temp_allocator)
+                if !testing.expect(t,asset.texture_level_rgba16f(.BC6H,bytes,w,h,out)) {
                     continue
                 }
-                out:=make([]u8,w*h*4,context.temp_allocator)
-                if !testing.expect(t,asset.texture_level_rgba8(entry.format,bytes,w,h,out)) {
-                    continue
-                }
-                if entry.format==.BC7 {
-                    raw:=reference.mips[level]
-                    for i in 0..<w*h {
-                        a,b:=raw[4*i+3],out[4*i+3]
-                        if !testing.expectf(t,(a>=128)==(b>=128) &&
-                            ((a>0 && a<255) || a==b),
-                            "%v level %d texel %d: alpha %d decoded as %d",
-                            speed,level,i,a,b) {break}
-                    }
-                }
-                if level!=0 {continue}
-                limit:=3
-                if entry.format==.BC5 {limit=2}
-                sum:f64
                 for i in 0..<w*h {
-                    for channel in 0..<limit {
-                        d:=f64(rgba[4*i+channel])-f64(out[4*i+channel])
-                        sum+=d*d
-                    }
-                    if entry.format!=.BC7 &&
-                        !testing.expect_value(t,out[4*i+3],u8(255)) {break}
+                    value:=texel_read(out,.RGBA16F,i,&linear)
+                    if !testing.expect(t,value.g>1 && value.g<7 && value.a==1) {break}
                 }
-                psnr:=10*math.log10(f64(w*h*limit)*255*255/max(sum,1))
-                testing.expectf(t,psnr>27,"%v %v PSNR %.2f",entry.format,speed,psnr)
+                if level==0 {
+                    quality:=demo_quality(t,entry.source,&built)
+                    testing.expectf(t,quality>28,"%v PSNR %.2f",
+                        entry.source.format,quality)
+                }
+                continue
             }
+            out:=make([]u8,w*h*4,context.temp_allocator)
+            if !testing.expect(t,asset.texture_level_rgba8(entry.format,bytes,w,h,out)) {
+                continue
+            }
+            if entry.format==.BC7 {
+                raw:=reference.mips[level]
+                for i in 0..<w*h {
+                    a,b:=raw[4*i+3],out[4*i+3]
+                    if !testing.expectf(t,(a>=128)==(b>=128) &&
+                        ((a>0 && a<255) || a==b),
+                        "level %d texel %d: alpha %d decoded as %d",
+                        level,i,a,b) {break}
+                }
+            }
+            if level!=0 {continue}
+            limit:=3
+            if entry.format==.BC5 {limit=2}
+            sum:f64
+            for i in 0..<w*h {
+                for channel in 0..<limit {
+                    d:=f64(rgba[4*i+channel])-f64(out[4*i+channel])
+                    sum+=d*d
+                }
+                if entry.format!=.BC7 &&
+                    !testing.expect_value(t,out[4*i+3],u8(255)) {break}
+            }
+            psnr:=10*math.log10(f64(w*h*limit)*255*255/max(sum,1))
+            testing.expectf(t,psnr>27,"%v PSNR %.2f",entry.format,psnr)
         }
     }
 }
@@ -239,7 +236,7 @@ bench_gpu_blocks_on_demo_textures :: proc(t:^testing.T) {
     }
     csv:=strings.builder_make()
     defer strings.builder_destroy(&csv)
-    strings.write_string(&csv,"image,format,width,height,speed,mip_ms,"+
+    strings.write_string(&csv,"image,format,width,height,mip_ms,"+
         "quality_metric,quality,codec_profile,zstd_tex_bytes,mdc1_tex_bytes\n")
     for entry in cases {
         image:=project.path(root,"demo/assets",entry.path,allocator=context.temp_allocator)
@@ -249,36 +246,31 @@ bench_gpu_blocks_on_demo_textures :: proc(t:^testing.T) {
         delete(bytes)
         if !testing.expect_value(t,error,Error.None) {continue}
         defer source_destroy(&source)
-        for speed in ([2]Encode_Speed{.Fast,.Final}) {
-            options:=entry.options
-            options.speed=speed
-            format:=stored_format(source,options)
-            if !testing.expect(t,gpu_pipeline(&gpu,format,.Encode)!=0,
-                rhi.device_error(device)) {continue}
-            if speed==.Final {
-                if !testing.expect(t,gpu_pipeline(&gpu,format,.Rdo)!=0,
-                    rhi.device_error(device)) {continue}
-            }
-            warm,warm_error:=build(source,options,gpu=&gpu)
-            if !testing.expectf(t,warm_error==.None,"%s: %v %s",
-                entry.path,warm_error,rhi.device_error(device)) {continue}
-            built_destroy(&warm)
-            started:=time.tick_now()
-            built,build_error:=build(source,options,gpu=&gpu)
-            elapsed:=time.duration_milliseconds(time.tick_since(started))
-            if !testing.expectf(t,build_error==.None,"%s: %v %s",
-                entry.path,build_error,rhi.device_error(device)) {continue}
-            defer built_destroy(&built)
-            quality:=demo_quality(t,source,&built)
-            metric:="PSNR_dB"
-            if format==.BC5 {metric="angular_RMSE_deg"}
-            if format==.BC6H {metric="log_PSNR_dB"}
-            for profile in ([2]data.Profile{.Balanced,.Ultra}) {
-                zstd,mdc:=demo_tex_sizes(t,&types,&built,profile)
-                fmt.sbprintf(&csv,"%s,%v,%d,%d,%v,%.3f,%s,%.4f,%v,%d,%d\n",
-                    entry.path,format,source.width,source.height,speed,elapsed,
-                    metric,quality,profile,zstd,mdc)
-            }
+        options:=entry.options
+        format:=stored_format(source,options)
+        if !testing.expect(t,gpu_pipeline(&gpu,format,.Encode)!=0,
+            rhi.device_error(device)) {continue}
+        if !testing.expect(t,gpu_pipeline(&gpu,format,.Rdo)!=0,
+            rhi.device_error(device)) {continue}
+        warm,warm_error:=build(source,options,gpu=&gpu)
+        if !testing.expectf(t,warm_error==.None,"%s: %v %s",
+            entry.path,warm_error,rhi.device_error(device)) {continue}
+        built_destroy(&warm)
+        started:=time.tick_now()
+        built,build_error:=build(source,options,gpu=&gpu)
+        elapsed:=time.duration_milliseconds(time.tick_since(started))
+        if !testing.expectf(t,build_error==.None,"%s: %v %s",
+            entry.path,build_error,rhi.device_error(device)) {continue}
+        defer built_destroy(&built)
+        quality:=demo_quality(t,source,&built)
+        metric:="PSNR_dB"
+        if format==.BC5 {metric="angular_RMSE_deg"}
+        if format==.BC6H {metric="log_PSNR_dB"}
+        for profile in ([2]data.Profile{.Balanced,.Ultra}) {
+            zstd,mdc:=demo_tex_sizes(t,&types,&built,profile)
+            fmt.sbprintf(&csv,"%s,%v,%d,%d,%.3f,%s,%.4f,%v,%d,%d\n",
+                entry.path,format,source.width,source.height,elapsed,
+                metric,quality,profile,zstd,mdc)
         }
     }
     folder:=project.path(root,"bin/bench",allocator=context.temp_allocator)

@@ -134,7 +134,7 @@ frame :: proc() -> support.Value {
     defer project.close(&p)
     decl:=engine_paths(engine,.Dev).decl
     if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
-    desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,refresh_skip=true}
+    desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true}
     for value_type,at in ([]string{"i32","i32","i64","i64"}) {
         if at==1 || at==2 {
             write_error:=os.write_entire_file(project.path(folder,source),step(value_type,2))

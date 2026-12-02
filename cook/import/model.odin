@@ -40,8 +40,6 @@ Error_Code :: enum u8 {
     Limit,       // more than an asset can hold
     Tool,        // an external tool failed or is missing
     Write,       // an asset could not be written
-    Changed,     // a document it writes over was changed since it last wrote it (Import_Options.changed)
-    Differs,     // it made another package than the one it had to make again (Import_Options.exact)
 }
 
 // message lives in context.temp_allocator of the caller.
@@ -51,53 +49,27 @@ Error :: struct {
 }
 
 Import_Options :: struct {
-    // Replaced by the settings the package of the source keeps when it was
-    // ingested before, unless ignore_stored.
     using settings:Import_Settings,
-    ignore_stored:bool,
     // The source provider resolves collision from component references to these meshes.
     keep_named_collision_meshes:bool,
     // A whole-source provider partitions these meshes before it writes the assets.
     keep_oversized_material_meshes:bool,
-    // The machine store: where the import puts the blobs of its build and the
-    // records of its package (package.odin), and whose caches keep textures
-    // and meshes built before by what they are built from (tex.cache_read,
-    // mesh_cook).
+    // The machine store, whose caches keep textures and meshes built before by
+    // what they are built from (tex.cache_read, mesh_cook); nil: none.
     store:^mstore.Store,
-    cache_source:cache.Source, // asked on a miss of those caches before building, and told what they and the import keep
-    // What the import is made from, absolute: its source and its inputs. The
-    // import sets it once they are fixed (writer_identity); cache_source is told it.
+    cache_source:cache.Source, // asked on a miss of those caches before building, and told what they keep
+    // What the import is made from, absolute: its source and the files it
+    // reads besides (writer_input), which the import sets; cache_source is told it.
     cache_from:[]string,
-    // The manifest of the package the source was ingested as, whose ids and
-    // settings the import keeps; zero: the one the store names for the path
-    // of the source (package_previous), else a new package.
-    manifest:mstore.Hash,
-    // The import makes manifest again, as it is, for the objects of its build:
-    // one that makes another (the source, or content it reads that is not
-    // among its inputs, differs here) names and shares nothing and fails.
-    exact:bool,
-    // The folder of the assets of a project the documents of the import are
-    // written or followed in (documents.odin), and the prefab of a model;
-    // "": they are blobs of the build alone.
+    // The folder of the assets of a project the import writes its assets in
+    // (identity.odin), and the prefab of a model.
     documents:string,
-    // The project or the plugin the import is for: the codecs of its
-    // assets, and the assets its documents are found among by id.
+    // The project or the plugin the import is for: its shaders take the
+    // programs the import generates (output_program).
     root:string,
     registry:^asset.Registry, // the scanned assets of root, which the import does not change; nil: it scans them
     world:^core.World_Info,   // the types of the game of root, which the prefab of a model is written in
     rebuild:bool,        // writes every asset, also one whose file already is the one the import would write
-    changed:Changed,     // what becomes of a document it writes over in documents that was changed since it last wrote it
-    written:[]asset.Package_Written, // what the files of its documents in documents held when it last wrote them (the project's pin)
-    // A texture is built Fast unless the texture cache keeps it as Final
-    // (tex.Encode_Speed): the imports of the editor, which a cook
-    // encodes again as Final, and mirai import. False: Final, what a build
-    // that cooks and the package of the engine build.
-    fast_textures:bool,
-    // The identity of the code of the plugin that imports the source whole
-    // (sources.code_identity), 0 for the engine's: part of what its outputs
-    // are made from (identity_of).
-    importer_code:u64,
-    hashes:^Source_Hashes, // the files of the source known by size and time (identity_of); nil: every one is read
     material_index:int,   // the index of the first material among those of the source: imports that write its materials apart give each its own
     // Where the import cooks: the worker that calls it (the owner of its
     // job system, or the job that imports), which runs its builds in
@@ -106,13 +78,6 @@ Import_Options :: struct {
     gpu:^tex.Gpu_Context,
     progress:^Progress, // where it says how far it is as it writes; nil: nowhere
 }
-
-// What an import does with the documents it writes over that were changed
-// since it last wrote them (documents_changed). Refuse: it writes nothing and
-// fails with Error_Code.Changed, naming them, so whoever imports decides.
-// Discard: it writes over them. Keep: it leaves them as they are, imports the
-// rest and warns of each: what an import nobody asked for (a refresh) does.
-Changed :: enum u8 {Refuse,Discard,Keep}
 
 // A zone of the import that base.profile_end ends.
 zone_begin :: #force_inline proc "contextless" (options:Import_Options,name:string) -> base.Profile_Scope {
@@ -248,10 +213,9 @@ Imported_Model :: struct {
     skeletons:[]Imported_Skeleton,
     animations:[]asset.Animation_Clip_Desc,
     warnings:[]string,  // what the importer left out or could not honor
-    programs:[]string,  // the Surface programs reading it wrote to the shaders of the project, their files
+    programs:[]string,  // the programs reading it generated, each a Slang text the import writes to the shaders of the project (writer_program)
     files:[]string,     // the files reading it read besides the source and its images (buffers, material libraries)
-    settings:Import_Settings, // those of the package of the source when stored is set, else those of the options it was read with
-    stored:bool,
+    settings:Import_Settings, // those of the options it was read with
     arena:^mem.Dynamic_Arena,
     allocator:mem.Allocator,
 }

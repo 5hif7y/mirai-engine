@@ -57,9 +57,6 @@ uint2 bc4_endpoints(uint channel) {
     }
     uint2 eight = uint2(uint(high), uint(low));
     uint2 six = uint2(uint(min(interior_low, interior_high)), uint(interior_high));
-    if (params.fast != 0) {
-        return scalar_fit(channel, eight).error <= scalar_fit(channel, six).error ? eight : six;
-    }
     ScalarFit best = {eight, INVALID_FIT};
     for (uint mode = 0; mode < 2; ++mode) {
         uint2 ep = mode == 0 ? eight : six;
@@ -203,14 +200,6 @@ Fit encode_block() {
     uint2 x = bc4_endpoints(0), y = bc4_endpoints(1);
     Fit fit = {};
     fit.endpoints.xy = x | (y << 8);
-    if (params.fast != 0) {
-        for (uint i = 0; i < 16; ++i) {
-            float error;
-            set_index(fit, i, nearest_bc4(pixels[i].x, x, error));
-            set_index(fit, i, nearest_bc4(pixels[i].y, y, error), 1);
-        }
-        return fit;
-    }
     assign_indices(fit, false);
     return fit;
 }
@@ -320,48 +309,46 @@ Fit encode_block() {
     Fit best = fit_565(box);
     Line axis = initial_line(0, 0, float4(1, 1, 1, 0));
     choose(best, fit_565(axis));
-    if (params.fast == 0) choose(best, fit_565(axis, true));
-    for (uint attempt = 0; attempt < (params.fast != 0 ? 1 : 3); ++attempt) {
+    choose(best, fit_565(axis, true));
+    for (uint attempt = 0; attempt < 3; ++attempt) {
         Fit refined = fit_565(refine_565(best), best.endpoints.x <= best.endpoints.y);
         if (refined.distortion >= best.distortion) break;
         best = refined;
     }
-    if (params.fast == 0) {
-        for (uint pass = 0; pass < 4; ++pass) {
-            uint side = pass & 1;
-            bool three = best.endpoints.x <= best.endpoints.y;
-            for (uint c = 0; c < 3; ++c) {
-                uint shift = c == 0 ? 11 : (c == 1 ? 5 : 0);
-                uint mask = c == 1 ? 63 : 31;
-                int v = int((best.endpoints[side] >> shift) & mask);
-                for (int d = -1; d <= 1; d += 2) {
-                    if (v + d < 0 || v + d > int(mask)) continue;
-                    Fit trial = best;
-                    trial.endpoints[side] = (trial.endpoints[side] & ~(mask << shift)) |
-                        (uint(v + d) << shift);
-                    if (three != (trial.endpoints.x <= trial.endpoints.y)) continue;
-                    assign_indices(trial, true);
-                    choose(best, trial);
-                }
-            }
-        }
+    for (uint pass = 0; pass < 4; ++pass) {
+        uint side = pass & 1;
+        bool three = best.endpoints.x <= best.endpoints.y;
         for (uint c = 0; c < 3; ++c) {
             uint shift = c == 0 ? 11 : (c == 1 ? 5 : 0);
             uint mask = c == 1 ? 63 : 31;
-            Fit center = best;
-            int2 v = int2((center.endpoints.xy >> shift) & mask);
+            int v = int((best.endpoints[side] >> shift) & mask);
             for (int d = -1; d <= 1; d += 2) {
-                for (int sign = -1; sign <= 1; sign += 2) {
-                    int2 q = v + int2(d, d * sign);
-                    if (any(q < 0) || any(q > int(mask))) continue;
-                    Fit trial = center;
-                    trial.endpoints.xy = (trial.endpoints.xy & ~(mask << shift)) |
-                                         (uint2(q) << shift);
-                    if ((center.endpoints.x > center.endpoints.y) !=
-                        (trial.endpoints.x > trial.endpoints.y)) continue;
-                    assign_indices(trial, true);
-                    choose(best, trial);
-                }
+                if (v + d < 0 || v + d > int(mask)) continue;
+                Fit trial = best;
+                trial.endpoints[side] = (trial.endpoints[side] & ~(mask << shift)) |
+                    (uint(v + d) << shift);
+                if (three != (trial.endpoints.x <= trial.endpoints.y)) continue;
+                assign_indices(trial, true);
+                choose(best, trial);
+            }
+        }
+    }
+    for (uint c = 0; c < 3; ++c) {
+        uint shift = c == 0 ? 11 : (c == 1 ? 5 : 0);
+        uint mask = c == 1 ? 63 : 31;
+        Fit center = best;
+        int2 v = int2((center.endpoints.xy >> shift) & mask);
+        for (int d = -1; d <= 1; d += 2) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                int2 q = v + int2(d, d * sign);
+                if (any(q < 0) || any(q > int(mask))) continue;
+                Fit trial = center;
+                trial.endpoints.xy = (trial.endpoints.xy & ~(mask << shift)) |
+                                     (uint2(q) << shift);
+                if ((center.endpoints.x > center.endpoints.y) !=
+                    (trial.endpoints.x > trial.endpoints.y)) continue;
+                assign_indices(trial, true);
+                choose(best, trial);
             }
         }
     }

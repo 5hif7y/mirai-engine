@@ -67,47 +67,31 @@ the members of the project's Kai org).
   Live edits go to the editors admitted to the scene. An editor presented with an invitation
   from `mirai share` reads the offer before writing any files and tells the user to run
   `mirai join`.
-- **Hosting** takes the snapshot on a worker and offers it under the session's key, with the
-  builds its packages pin. The invitation becomes available after the snapshot is published and
-  router mapping is resolved. The store's library is exposed to whoever holds the invitation,
-  as in `mirai share`. Session leases hold what it serves and what it fetches.
+- **Hosting** takes the snapshot on a worker and offers it under the session's key. The
+  invitation becomes available after the snapshot is published and router mapping is resolved.
+  Session leases hold what it serves and what it fetches.
 - **Joining** first runs the join of `cook/share` (phase `Updating`), and only then says Hello and
   receives the scene. Into the open project (Session > Join, or `collab.join` without `folder`) it
   is the three-way update: a file both changed is merged by the drivers of Kai when they resolve
   it, and otherwise stays the guest's and is listed as kept, never overwritten. Into another
-  `folder` (new, or joined before), once the files and the packages are
+  `folder` (new, or joined before), once the files are
   there the editor opens that folder as File > Open project does, and the editor started on it
   joins the session again with the same invitation, which then finds nothing to fetch. A guest
   needs none of the files beforehand.
-- Session shows the join's step (files and bytes, rate and time left, the builds) where it shows
-  the phase, and after it the files kept, those not written and the packages no connected peer
-  has a build of; `join` of `collab.status` gives the same.
+- Session shows the join's step (files and bytes, rate and time left) where it shows the phase,
+  and after it the files kept and those not written; `join` of `collab.status` gives the same.
 - **What the host changes during the session** (an import, a saved asset, a source file, a file
-  moved or removed, a package build it now pins) reaches the joined guests: the host watches its
+  moved or removed) reaches the joined guests: the host watches its
   folder, and once its files have been quiet for `COLLAB_OFFER_QUIET` it takes the snapshot again,
   at most once a `COLLAB_OFFER_EVERY`. The previous offer stays available while its replacement
   is prepared. When it differs the host sends `Project` through the session. A guest that gets
   it runs the same join into its open project,
   as soon as the update it runs ends: only what differs is fetched, and the three-way rule keeps
-  and lists what it changed. What it wrote reloads as any file changed on disk; its packages are
-  listed again. A guest's document has no file of its own, so the scene file the host writes does
-  not apply its edits a second time.
+  and lists what it changed. What it wrote reloads as any file changed on disk. A guest's
+  document has no file of its own, so the scene file the host writes does not apply its edits a
+  second time.
 - A guest's own imports and file changes do not travel to the host as files; the asset files
   edited in the session travel as below.
-
-## Libraries of the session
-
-- Each editor of a session sees the machine libraries of the others it is connected to (a guest,
-  the host's; the host, each guest's): the packages each one's store exposes, which `exchange`
-  already serves to whoever holds the invitation. They are read on a thread
-  (`collab_library.odin`, `share.peer_library`) when the content browser or `packages.peers` shows
-  them, at most once a `COLLAB_LIBRARY_SECONDS`.
-- Adding one takes it into this machine's library first (`share.package_take`): its manifest and
-  a build this engine reads, as a join fetches builds, refreshed in a project of its own under the
-  generated folder, so nothing is reimported when its source is not here. Only then is it added
-  as a package of this machine. Adding an asset pins that asset and its dependencies in the
-  project. The complete build remains in this machine's library for further additions.
-  A peer that leaves before the build is here leaves the project and the library as they were.
 
 ## What travels
 

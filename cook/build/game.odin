@@ -51,7 +51,7 @@ job_ship :: proc(job:^Job) -> Failure {
         p,error:=project.open(job.root,job.engine_root,context.temp_allocator)
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
-        generation:=shaders_run(&p,store_root=job.store_root)
+        generation:=shaders_run(&p)
         defer shaders_destroy(generation)
         if generation.result.status==.Failed {
             job.result.text=strings.clone(generation.result.message,virtual.arena_allocator(&job.arena))

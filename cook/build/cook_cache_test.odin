@@ -85,16 +85,15 @@ same_tables :: proc(a,b:^asset.Asset) -> bool {
     return true
 }
 
-// The assets a project lists from its packages are objects of the store: a
-// cook ships each as a file that loads as the object does, and looks the
-// texture cache up once for the textures of its pass, in one fetch.
+// A cook ships each texture as a file that loads as its source does, and
+// looks the texture cache up once for the textures of its pass, in one fetch.
 @(test)
-a_cook_ships_package_assets_from_their_objects_and_looks_the_cache_up_once :: proc(t:^testing.T) {
+a_cook_looks_the_texture_cache_up_once_for_its_pass :: proc(t:^testing.T) {
     gpu:textures.Gpu_Context
     if !cook_test_gpu(t,&gpu) {return}
     defer textures.gpu_context_destroy(&gpu)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    folder:=base.test_folder(t,"cook-package-objects")
+    folder:=base.test_folder(t,"cook-texture-lookup")
     if folder=="" {return}
     root:=fmt.tprintf("%s/game",folder)
     assets:=fmt.tprintf("%s/assets",root)
@@ -111,26 +110,12 @@ a_cook_ships_package_assets_from_their_objects_and_looks_the_cache_up_once :: pr
         bytes,_:=asset.document_bytes(&doc,context.temp_allocator)
         return bytes
     }
-    p:=asset.Package{id={40,40},name="kit"}
-    p.assets=make([dynamic]asset.Package_Asset,context.temp_allocator)
-    b:=asset.Build{package_id=p.id,final=true}
-    b.outputs=make([dynamic]asset.Build_Output,context.temp_allocator)
-    info,_:=asset.kind_info(asset.KIND_TEXTURE)
-    objects:[2]store.Hash
+    os.make_directory_all(fmt.tprintf("%s/kit",assets))
+    files:[2][]u8
     for name,at in ([2]string{"wood","stone"}) {
-        id:=base.Asset_Id{41+u64(at),1}
-        append(&p.assets,asset.Package_Asset{kind=asset.KIND_TEXTURE,name=name,id=id})
-        objects[at],_=asset.object_put(&s,file_of(t,&types,id,u8(3+at)))
-        append(&b.outputs,asset.Build_Output{id=id,kind=asset.KIND_TEXTURE,kind_version=info.version,object=objects[at]})
+        files[at]=file_of(t,&types,base.Asset_Id{41+u64(at),1},u8(3+at))
+        testing.expect(t,os.write_entire_file(fmt.tprintf("%s/kit/%s.tex",assets,name),files[at])==nil)
     }
-    manifest,_:=asset.package_put(&s,&p)
-    built,_:=asset.build_put(&s,&b)
-    digits:[64]u8
-    testing.expect_value(t,store.ref_set(&s,asset.REF_BUILDS,store.hex(asset.build_select(manifest,&p),&digits),built),store.Error.None)
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    append(&list.packages,asset.Project_Package{id=p.id,manifest=manifest,folder="kit"})
-    testing.expect_value(t,asset.packages_save(root,&list),asset.Error.None)
     Counted :: struct {calls,names:int}
     counted:Counted
     fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
@@ -142,7 +127,7 @@ a_cook_ships_package_assets_from_their_objects_and_looks_the_cache_up_once :: pr
         manifest_file:=fmt.tprintf("%s/%s-%s",folder,pass,COOK_FILE)
         testing.expect(t,os.write_entire_file(manifest_file,fmt.tprintf(`{{"roots":["kit/"],"textures":"%s"}}`,pass))==nil)
         output:=fmt.tprintf("%s/%s",folder,pass)
-        report:=cook_assets({gpu=&gpu,assets=assets,root=root,output=output,manifest=manifest_file,store=&s,cache_source={fetch=fetch,user=&counted},allocator=context.temp_allocator})
+        report:=cook_assets({gpu=&gpu,assets=assets,output=output,manifest=manifest_file,store=&s,cache_source={fetch=fetch,user=&counted},allocator=context.temp_allocator})
         if !testing.expectf(t,report.error==.None,"%s: %v %s",pass,report.error,report.detail) {continue}
         testing.expect_value(t,len(report.files),2)
         if pass=="blocks" {
@@ -152,8 +137,8 @@ a_cook_ships_package_assets_from_their_objects_and_looks_the_cache_up_once :: pr
         for name,at in ([2]string{"wood","stone"}) {
             shipped,stored:asset.Asset
             testing.expect_value(t,asset.asset_load(&shipped,fmt.tprintf("%s/kit/%s.tex",output,name),context.temp_allocator),asset.Error.None)
-            testing.expect_value(t,asset.asset_open_object(&stored,&s,objects[at],context.temp_allocator),asset.Error.None)
-            testing.expectf(t,same_tables(&shipped,&stored),"%s ships as its object loads",name)
+            testing.expect_value(t,asset.asset_take(&stored,files[at],context.temp_allocator),asset.Error.None)
+            testing.expectf(t,same_tables(&shipped,&stored),"%s ships as its file loads",name)
             asset.asset_close(&shipped)
             asset.asset_close(&stored)
         }

@@ -151,6 +151,6 @@ demo_assets_init :: proc(t:^testing.T,a:^host.Assets) -> bool {
     demo:=fmt.tprintf("%s/demo",root)
     p,error:=project.open(demo,root,context.temp_allocator)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return false}
-    assets,listed:=host.project_assets(&p,"",context.temp_allocator)
-    return testing.expect(t,listed && host.assets_init(a,{root=fmt.tprintf("%s/assets",demo),listed=assets.listed,mounts=assets.mounts,package_problems=assets.problems,capacity=512}))
+    mounts,listed:=host.project_assets(&p,context.temp_allocator)
+    return testing.expect(t,listed && host.assets_init(a,{root=fmt.tprintf("%s/assets",demo),mounts=mounts,capacity=512}))
 }

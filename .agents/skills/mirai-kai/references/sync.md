@@ -188,9 +188,6 @@ a sync; `mirai:net` gives only the
   a pass finds every chunk of every object here, false from a pass only when no chunk arrived
   from another peer meanwhile (`agent_pull_end`). What `mirai kai pull`, the launcher and
   `kai.peers` show; `mirai kai pull` prints it to stderr every 2 s (MB, objects, left, MB/s).
-- Once the files are written, `mirai kai pull` takes the builds the project pins from the org's
-  derived data (`cook/kai` `pull_ddc`, by manifest and by import key, as a publish shared them), so
-  a machine without the importer's tools opens it, and says how many were here, taken and missing.
 
 ## Derived data
 
@@ -209,26 +206,16 @@ a sync; `mirai:net` gives only the
   dials ended unconnected (`agent_org_wait`). A miss asks the connected members
   (`agent_ddc_ask`, a `Ddc_Answer`) and takes the output whole: `Missing` only when every member
   asked answered none (or the org has no other), `Failed` when none was connected, one did not
-  answer or left, or the transfer was cut, which a refresh reports as such and never imports the
-  source here for (`cache.Fetch_Status`). What the cache keeps is published and told to the
-  org's nodes. A record whose output
+  answer or left, or the transfer was cut (`cache.Fetch_Status`), and the caller builds it then.
+  What the cache keeps is published and told to the org's nodes. A record whose output
   the asking store already holds whole under the ref is passed over (the caller asked because
-  that result did not serve it), and with none left the connected machines are asked. A build
-  found here that the org has no record of is published too, so the builds a project came with
-  reach the machines that pull it. Before it stops, an agent that published waits until its
+  that result did not serve it), and with none left the connected machines are asked. Before it
+  stops, an agent that published waits until its
   peers ask it nothing for `DRAIN_IDLE` (at most `DRAIN_MAX`, `agent_drain`), so a node takes
   what it was told.
-- Publishing a project (`cook/kai` `publish`, so `kai.publish`, the Launcher and
-  `mirai kai publish`) also publishes the builds of the packages it pins that the store holds
-  whole, under `asset.REF_BUILDS`/<select> and `asset.REF_IMPORTS[_FAST]`/<key>
-  (`project_ddc_publish`): a project imported before it was the org's reaches whoever pulls it
-  without a source. A running agent tells its nodes of the new sets within `LOOK_SECONDS`. A
-  pinned package with no whole build here is counted (`Ddc_Published.missing`): `mirai kai
-  publish` warns, the editor and the Launcher notify, and `kai.publish` gives `missing_builds`,
-  since the machines that pull build it themselves.
-- A refresh that lacks a pinned build re-imports it only as `Import_Options.exact`: an import
-  that makes another manifest (content the source reads, such as Unreal's `/Engine`, differs on
-  that machine) fails by package and names, pins and shares nothing.
+- A running agent tells its nodes of new sets within `LOOK_SECONDS`. What a project imported is
+  files of its tree, which a pull brings like any other: a machine that pulls it opens it with
+  no source and no importer.
 
 ## Transfers
 

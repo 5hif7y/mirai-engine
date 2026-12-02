@@ -210,8 +210,8 @@ compressible :: proc(size:int,seed:u8,allocator:=context.allocator) -> []u8 {
 // Opening a project writes its files of streams of version 0 as the build
 // reads them, whatever their kind: of one piece, of several, of bytes that
 // shrink to almost nothing and beside the steps of a scene. A second pass
-// writes nothing, the pin of a file an import wrote follows it, and a file
-// of a version the build does not read stays as it was.
+// writes nothing, and a file of a version the build does not read stays as
+// it was.
 @(test)
 a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -240,21 +240,9 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     for fixture in fixtures() {
         if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/%s.fixture",folder,fixture.name),fixture.file)==nil) {return}
     }
-    // An import wrote the first and the scene, and nobody changed them since: what it recorded
-    // of each is what the engine that wrote it hashed.
-    scene:=fixtures()[2]
-    scene_header,_:=asset.header_read(scene.file)
-    list:asset.Packages
-    list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
-    entry:=asset.Project_Package{id={0xac,1},written=make([dynamic]asset.Package_Written,context.temp_allocator)}
-    pinned:=written_hash(written[0])
-    append(&entry.written,asset.Package_Written{{0xd0c,1},pinned},asset.Package_Written{scene_header.id,scene.canonical})
-    append(&list.packages,entry)
-    pins:=[1]Pins{{list=&list}}
-
     r:asset.Registry;asset.registry_init(&r,folder);defer asset.registry_destroy(&r)
     if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
-    report:=registry(&r,steps(),pins[:]);defer report_destroy(&report)
+    report:=registry(&r,steps());defer report_destroy(&report)
     for failure in report.failures {testing.expectf(t,false,"%s",failure)}
     text:=report_text(&report,context.temp_allocator)
     for line in ([?]string{
@@ -292,12 +280,6 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
         }
         if at,listed:=r.by_path[k.name];testing.expect(t,listed) {testing.expect_value(t,r.files[at].state,asset.Registry_State.Asset)}
     }
-    // Streams alone change nothing of what a file holds; the steps of a scene do.
-    first,_:=os.read_entire_file(fmt.tprintf("%s/%s",folder,cases[0].name),context.temp_allocator)
-    testing.expect(t,pinned!=0 && list.packages[0].written[0].hash==pinned && asset.written_hash(first)==pinned,"a file of the same content is pinned otherwise")
-    upgraded,_:=os.read_entire_file(fmt.tprintf("%s/scene.fixture",folder),context.temp_allocator)
-    testing.expect(t,pins[0].changed && list.packages[0].written[1].hash!=scene.canonical && list.packages[0].written[1].hash==asset.written_hash(upgraded),"the pin does not follow the upgraded scene")
-
     again:=registry(&r,steps());defer report_destroy(&again)
     testing.expect(t,len(again.upgraded)==0 && len(again.failures)==0,"a second pass wrote a file")
 }

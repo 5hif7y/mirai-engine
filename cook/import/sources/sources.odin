@@ -6,7 +6,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "mirai:asset"
+import "mirai:core"
 import importer "mirai:cook/import"
 import "mirai:cook/import/fbx"
 import "mirai:cook/import/gltf"
@@ -14,12 +14,12 @@ import "mirai:cook/import/obj"
 import "mirai:cook/import/usd"
 import "mirai:cook/prefab"
 import "mirai:project"
-import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // The source files a project imports and the one way they are imported, the
-// same from the editor, from mirai import, from sync and from the tools that
-// generate content: a model in one of the formats given (FORMATS, and those
+// same from the editor, from mirai import and from the tools that generate
+// content, always into native assets of the project (project_import): a model in one of the formats given (FORMATS, and those
 // the plugins of the project add) becomes its meshes, materials, textures, skeletons and
 // clips with a prefab of its hierarchy; an image becomes a texture; a sound
 // file, a sound; a font, a font; a manifest
@@ -108,46 +108,71 @@ source_kind :: proc(path:string,formats:[]importer.Format=nil) -> Source_Kind {
 // A source a plugin imports whole (editor.Source_Importer), prepared for the
 // assets of a root: claims says whether it is one, by its path and up to
 // importer.SNIFF_BYTES of its head, and run imports it as import_source does,
-// with the state its plugin prepared. scene: the scene it wrote, in
-// allocator, "" for none.
+// with the state its plugin prepared.
 Whole_Source :: struct {
-    name:string,    // what imports it, as its package records it (asset.Package_Origin.importer)
-    version:u16,    // the format version its run gives importer.import_version
     claims:proc(path:string,head:[]u8) -> bool,
-    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,scene:string,error:importer.Error),
+    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error),
     state:rawptr,
-    code:u64, // code_identity of the folder of its plugin: a change of it imports its sources again
 }
 
-// Project-schema outputs have an identity separate from schema-free outputs.
-@(private)
-whole_code :: proc(whole:Whole_Source,with_world:bool) -> u64 {
-    return base.hash_combine(whole.code,1) if with_world else whole.code
+// What the plugins of the project at root give its imports: the formats of
+// models and the importers of whole sources they add, with what they read
+// prepared for its assets, and the types of its game, which the prefab of a
+// model is written in; release(state) lets them go. problem: why there are
+// none. Only a program that links the editor reads it (editor.import_library).
+Library :: #type proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports
+Library_Imports :: struct {
+    formats:[]importer.Format,
+    wholes:[]Whole_Source,
+    world:^core.World_Info,
+    release:proc(state:rawptr),
+    state:rawptr,
+    problem:string,
 }
 
-// The identity of the code of a plugin: the Odin sources but tests in folder
-// and under it, those of the plugins it holds too, by path and bytes. 0 for
-// none.
-code_identity :: proc(folder:string) -> u64 {
-    files:=make([dynamic]string,context.temp_allocator)
-    todo:=make([dynamic]string,context.temp_allocator)
-    append(&todo,folder)
-    for next:=0;next<len(todo);next+=1 {
-        entries,_:=os.read_all_directory_by_path(todo[next],context.temp_allocator)
-        for entry in entries {
-            if strings.has_prefix(entry.name,".") || entry.name=="testdata" {continue}
-            file:=fmt.tprintf("%s/%s",todo[next],entry.name)
-            if entry.type==.Directory {append(&todo,file)} else if strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {append(&files,file)}
+// Imports the source at path, a file or a folder anywhere on disk, into the
+// assets of the project at root, as native files under folder of them (nil:
+// the folder of path when it is under them, else their top), with what the
+// plugins of the project give (imports; nil: the formats of the engine
+// alone). options give the settings and the caches; root, documents and
+// world are set here. Importing the source again writes over the files it
+// wrote, with their ids (identity.odin). In allocator.
+project_import :: proc(root,path:string,folder:Maybe(string),options:importer.Import_Options,imports:^Library_Imports=nil,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
+    caller:=context.temp_allocator
+    top:=project.path_absolute(root,caller)
+    assets:=project.folder_path(top,.Assets,caller)
+    origin:=importer.path_key(path)
+    parent,explicit:=folder.?
+    if !explicit {
+        prefix:=fmt.tprintf("%s/",assets)
+        if len(origin)>len(prefix) && strings.equal_fold(origin[:len(prefix)],prefix) {
+            parent=origin[len(prefix):max(strings.last_index_byte(origin,'/'),len(prefix))]
         }
     }
-    slice.sort(files[:])
-    code:u64
-    for file in files {
-        bytes,error:=os.read_entire_file(file,context.temp_allocator)
-        if error!=nil {continue}
-        code=base.hash_combine(base.hash_combine(code,base.hash64(transmute([]u8)file[len(folder):])),base.hash64(bytes))
+    if strings.has_prefix(parent,"/") || strings.contains(parent,"\\") || strings.contains(parent,":") || slice.contains(strings.split(parent,"/",caller),"..") {
+        return {},importer.error_make(.Write,"%s is no folder of the assets of %s: a folder is relative to them, with forward slashes, and never leaves them",parent,top,allocator=caller)
     }
-    return code
+    o:=options
+    o.root=top
+    o.documents=assets if parent=="" else fmt.tprintf("%s/%s",assets,parent)
+    formats:=FORMATS[:]
+    wholes:[]Whole_Source
+    problem:string
+    if imports!=nil {
+        o.world,wholes,problem=imports.world,imports.wholes,imports.problem
+        if len(imports.formats)>0 {
+            all:=make([dynamic]importer.Format,0,len(FORMATS)+len(imports.formats),caller)
+            append(&all,..FORMATS[:])
+            append(&all,..imports.formats)
+            formats=all[:]
+        }
+    }
+    if problem!="" && os.exists(origin) {
+        if _,claimed:=whole_find(wholes,origin);!claimed && source_kind(origin,formats)==.None {
+            return {},importer.error_make(.Unsupported,"%s is not a source Mirai imports: a model (%s), an image, a sound (WAV, Ogg Vorbis), a font (TrueType, OpenType) or a manifest of prompts (%s); a format a plugin adds imports with the plugin in the project (%s)",origin,importer.format_names(formats),importer.PROMPTS_MANIFEST,problem,allocator=caller)
+        }
+    }
+    return import_source(origin,o,formats,wholes,allocator)
 }
 
 // The first of wholes that claims the file at path.
@@ -162,25 +187,17 @@ whole_find :: proc(wholes:[]Whole_Source,path:string) -> (whole:Whole_Source,cla
     return
 }
 
-// Imports a source file in the assets folder of a project or a plugin
-// (options.root; "": importer.source_root): one of wholes claims is imported whole by
-// it, before the formats; a model writes its assets and, when it
-// has nodes, the prefab of its hierarchy, which the report lists last; an
-// image or a sound writes one asset. The package of the source in
-// options.store keeps the settings it was imported with and the id of each
-// asset: importing the source again gives the same assets. What the import
-// builds that nobody edits is a blob of its build, whatever the format that
-// reads it, and its documents go to options.documents.
+// Imports a source file into options.documents, a folder of the assets of a
+// project or a plugin (options.root; "": importer.source_root): one of
+// wholes claims is imported whole by it, before the formats; a model writes
+// its assets and, when it has nodes, the prefab of its hierarchy, which the
+// report lists last; an image or a sound writes one asset.
 import_source :: proc(path:string,options:importer.Import_Options={},formats:[]importer.Format=nil,wholes:[]Whole_Source=nil,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
     formats:=formats if formats!=nil else FORMATS[:]
     options:=options
     if options.root=="" {options.root,_=importer.source_root(path,context.temp_allocator)}
     if whole,claimed:=whole_find(wholes,path);claimed {
-        options.importer_code=whole_code(whole,options.world!=nil)
-        scene:string
-        report,scene,error=whole.run(whole.state,path,options,allocator)
-        delete(scene,allocator)
-        return
+        return whole.run(whole.state,path,options,allocator)
     }
     kind:=source_kind(path,formats)
     switch kind {

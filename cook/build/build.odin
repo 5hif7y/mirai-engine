@@ -10,7 +10,6 @@ import "core:strings"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/cache"
-import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -42,7 +41,7 @@ Failure :: enum u8 {
     Engine_Incomplete, // an installed engine lacks some of its binaries: Result.text names their folder
     Engine_Defines,   // the binaries that load the library are built with other defines than the project's: Result.text says which and what to run
     Generate,         // the attributes of the project's packages are wrong: Result.text says how
-    Asset_Paths,      // the code of the project names assets that are not there once its packages are refreshed: Result.text says where
+    Asset_Paths,      // the code of the project names assets that are not there: Result.text says where
     Compiler_Missing, // no Odin compiler in MIRAI_ODIN or in PATH
     Shaders,          // the shaders of the engine were not generated: Result.text says why
     Compiler_Failed,  // it could not be started or waited for
@@ -55,7 +54,6 @@ Failure :: enum u8 {
     Copy_Failed,      // Game: what goes next to the executable
     Settings_Invalid, // Game: a settings file of the engine or of the project cannot be read: Result.text says where
     Cook_Failed,      // Game: the assets could not be cooked: Result.cook says why
-    Import_Failed,    // a source of the project did not import: Result.text says which and why
     Tests,            // Test: a test failed or the tests did not finish: Result.tests says which
     Cancelled,
 }
@@ -82,9 +80,8 @@ Desc :: struct {
     action:Action,               // Check, Test and Program: of the Editor target
     package_folder:string,       // Test and Program, and Check of one package: its folder, absolute
     test:Test_Options,           // Test: how its executable runs
-    store_root:string,           // the store the packages of the project and its plugins are refreshed in and listed from; "": the machine's (store.default_root)
-    refresh_skip:bool,           // Build: the packages are left as they are, for a caller that refreshes them with the library built (a join, with its peers, an import), and the paths of assets the code names are not checked
-    compile_turn:^workspace.Lock, // Editor build: the CLI yields its machine turn before importing
+    store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
+    asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
     peers:cache.Peers_Open,      // Game: what gives its cook what the peers of the project's org built and takes what it builds (cook/kai.peers_open); nil: none
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
 }
@@ -120,11 +117,7 @@ Job :: struct {
     engine_folder:string,       // Test and Program: the binaries of the engine its executable loads
     root,engine_root:string,
     engine:Engine_Mode,
-    imports:[]string,           // Build: the roots whose sources it imports once the target stands (imports_roots)
-    import_program:string,      // Build: that of the engine of the project's defines, which imports them
-    refresh:Import_Refresh,
-    compile_turn:^workspace.Lock,
-    compiled_status:Status,
+    compiled_status:Status,     // Built once the target compiled, also when the job fails after
     store_root:string,          // Desc.store_root, or the machine's
     peers:cache.Peers_Open,     // Desc.peers
     compiler:string,
@@ -142,7 +135,7 @@ Job :: struct {
     store:store.Store,          // Game: the store of store_root, which cook.store names; unopened: none
     asset_folders:[]project.Asset_Folder, // project.asset_folders: what asset_refs name; Game: those of its plugins are in cook.plugins
     asset_refs:[]Asset_Ref,     // the paths of assets the code names that it checks (asset_check); Game: those of the code it ships, the roots of its cook too
-    asset_check:bool,           // a build that refreshes the packages, once it has; a check of the project, once its code checks
+    asset_check:bool,           // a build, once it stands; a check of the project, once its code checks
     development:[dynamic]string, // Game: the folders of the active development plugins, which it must not reach
     plugins:[]Plugin_Library,    // the plugin libraries the target links (plugins.odin)
     plugin_hashes:[]u64,
@@ -239,13 +232,6 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.engine=desc.engine
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
     job.peers=desc.peers
-    job.compile_turn=desc.compile_turn
-    if desc.action==.Build && !desc.refresh_skip {
-        roots:=imports_roots(p)
-        job.imports=make([]string,len(roots),a)
-        for root,i in roots {job.imports[i]=strings.clone(root,a)}
-        job.import_program=project_engine(p,desc.engine,a).import_program
-    }
     // The packages the generator reads, the plugin libraries hash and declare them again.
     parsed:=parsed_make(context.temp_allocator)
     generated,written:=generated_write(p,desc.target,&parsed)
@@ -260,7 +246,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         job.result.text=strings.join(errors,"\n",a)
         return job_fail(job,.Generate)
     }
-    job.asset_check=desc.action==.Build && !desc.refresh_skip || desc.action==.Check && desc.package_folder==""
+    job.asset_check=desc.action==.Build && !desc.asset_skip || desc.action==.Check && desc.package_folder==""
     if job.asset_check || desc.target==.Game {job_asset_refs_take(job,p,generated.asset_refs)}
     job.published=target_output(p,desc.target,desc.output,a,desc.server)
     if desc.target==.Game && project.path_same(job.published[:strings.last_index_byte(job.published,'/')],p.root) {return job_fail(job,.Output_Invalid)}
@@ -289,7 +275,7 @@ job_start :: proc(desc:Desc) -> ^Job {
             if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
         }
         if assets:=project.folder_path(p.root,.Assets,a);os.is_dir(assets) {
-            job.cook={assets=assets,output=project.folder_path(folder,.Assets,a),manifest=project.path(p.root,COOK_FILE,allocator=a),collision_cache=project.content_cache_path(p.root,project.COLLISION_CACHE,allocator=a),root=p.root,server=desc.server,quick=desc.dev,keys=project.path(job.work,fmt.tprintf("%s.cook",name),allocator=a),allocator=a}
+            job.cook={assets=assets,output=project.folder_path(folder,.Assets,a),manifest=project.path(p.root,COOK_FILE,allocator=a),collision_cache=project.content_cache_path(p.root,project.COLLISION_CACHE,allocator=a),server=desc.server,quick=desc.dev,keys=project.path(job.work,fmt.tprintf("%s.cook",name),allocator=a),allocator=a}
             job.cook.codecs=asset.project_codecs(p.root)
             if job.store_root!="" {
                 if opened,error:=store.open(job.store_root,a);error==.None {
@@ -347,7 +333,6 @@ build_test_worlds_write :: proc(p:^project.Project,action:Action,target:Target,p
 job_asset_refs_take :: proc(job:^Job,p:^project.Project,refs:[]Asset_Ref) {
     a:=virtual.arena_allocator(&job.arena)
     folders:=project.asset_folders(p,a)
-    for &folder in folders {folder.root=strings.clone(folder.root,a)}
     job.asset_folders=folders
     kept:=make([dynamic]Asset_Ref,0,len(refs),a)
     for ref in refs {
@@ -362,7 +347,7 @@ job_asset_refs_take :: proc(job:^Job,p:^project.Project,refs:[]Asset_Ref) {
 @(private)
 job_asset_refs_check :: proc(job:^Job) -> bool {
     if !job.asset_check {return true}
-    errors:=asset_refs_check(job.asset_folders,job.asset_refs,job.store_root,context.temp_allocator)
+    errors:=asset_refs_check(job.asset_folders,job.asset_refs,context.temp_allocator)
     if len(errors)==0 {return true}
     job.result.text=strings.join(errors,"\n",virtual.arena_allocator(&job.arena))
     job_fail(job,.Asset_Paths)
@@ -611,7 +596,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
                 }
                 if present {
                     job.project_stands=false
-                    return job_imports(job,.Up_To_Date)
+                    return job_target_done(job,.Up_To_Date)
                 }
                 // What the library compiles to is what its last compile
                 // left but for the names of the plugin libraries: it links that again.
@@ -829,18 +814,6 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
 @(private)
 job_advance :: proc(job:^Job,wait:bool) -> bool {
     if job.result.status!=.Running {return true}
-    if job_importing(job) {
-        if done,ok,message:=imports_poll(&job.refresh,wait);done {
-            subprocess.release(&job.refresh.process)
-            if ok {
-                job_target_done(job,job.compiled_status)
-            } else {
-                job.result.text=strings.clone(message,virtual.arena_allocator(&job.arena))
-                job_fail(job,.Import_Failed)
-            }
-        }
-        return job.result.status!=.Running
-    }
     if job.testing {
         job_test_advance(job,wait)
         return job.result.status!=.Running
@@ -989,31 +962,6 @@ job_run :: proc(desc:Desc) -> ^Job {
     return job
 }
 
-job_importing :: proc(job:^Job) -> bool {
-    return job!=nil && job.refresh.process.pid!=0
-}
-
-// The import program reads the formats of the project's published editor library.
-@(private)
-job_imports_command :: proc(job:^Job) -> []string {
-    root:=job.root if job.target==.Editor else ""
-    return imports_command(job.import_program,job.imports,
-        job.cook.assets!="" && !job.cook.quick,job.store_root,project_root=root)
-}
-
-@(private)
-job_imports :: proc(job:^Job,compiled:Status) -> ^Job {
-    job.compiled_status=compiled
-    if len(job.imports)==0 {return job_target_done(job,compiled)}
-    if job.compile_turn!=nil {workspace.build_release_turn(job.compile_turn)}
-    allocator:=virtual.arena_allocator(&job.arena)
-    if error:=imports_start(&job.refresh,job_imports_command(job),allocator);error!=nil {
-        job.result.text=fmt.aprintf("the import program could not run: %v",error,allocator=allocator)
-        return job_fail(job,.Import_Failed)
-    }
-    return job
-}
-
 @(private)
 job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
     if !job_asset_refs_check(job) {return job}
@@ -1042,7 +990,6 @@ job_fail :: proc(job:^Job,failure:Failure) -> ^Job {
         subprocess.release(&compile.process)
     }
     clear(&job.compiles)
-    subprocess.release(&job.refresh.process)
     test_build_cancel(&job.test_build)
     test_run_cancel(&job.test_run)
     job_files_remove(job)
@@ -1143,7 +1090,7 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     job.compiled_status=.Built
     job_files_remove(job)
     objects_sweep(job.root,link_records(job.root))
-    job_imports(job,.Built)
+    job_target_done(job,.Built)
 }
 
 // What the stamp of the last build of a target says: what a program that

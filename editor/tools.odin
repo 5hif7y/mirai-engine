@@ -42,13 +42,12 @@ Import_Params :: struct {
     folder:[API_PATH_BYTES]u8 `mirai:"text,optional,label=Destination under the project assets or / for their root. If omitted, a source inside the assets uses its parent folder and one from outside uses the root. Models and whole-source importers can create a subfolder here"`,
     profile:bool `mirai:"optional,label=Records where its time goes: the answer gives the seconds of each zone"`,
     seconds:int `mirai:"optional,min=1,max=7200,unit=s,label=How long it waits for the end of the import; past that it answers importing and the import goes on"`,
-    rig:[16]u8 `mirai:"text,optional,label=Of a model: a template of Mesh2Motion fitted to its meshes and weighted to them, in place of what the source has: humanoid, fox, horse, bird, dragon, kaiju, shark, snake or spider, standing on +Y and facing -Z; source keeps the source's. Of a source in the project, the choice stays in its settings. Empty: what they say"`,
+    rig:[16]u8 `mirai:"text,optional,label=Of a model: a template of Mesh2Motion fitted to its meshes and weighted to them, in place of what the source has: humanoid, fox, horse, bird, dragon, kaiju, shark, snake or spider, standing on +Y and facing -Z; source keeps the source's. Empty: the default"`,
     rig_crotch:f32 `mirai:"optional,min=0,unit=m,label=With rig humanoid: the height of the crotch in the model, where a skirt or a coat hides it; 0 is where the fit finds it"`,
     rig_neck:f32 `mirai:"optional,min=0,unit=m,label=With rig humanoid: the height of the neck in the model; 0 is where the fit finds it"`,
-    skeleton:[API_PATH_BYTES]u8 `mirai:"text,optional,label=Of a model: the id of a .skeleton of the project (with the same bones) its clips play on; the import writes only its clips, as an .anim bound to it, and no meshes, materials, skeleton or prefab. Of a source in the project the choice stays in its settings. Empty: what they say"`,
-    front:[16]u8 `mirai:"text,optional,label=Of a model: where it stands facing once imported, when that is not the -Z every model faces: z, x or negative_x turn it about +Y to -Z with all its file holds; negative_z keeps it as read; auto turns a file that is a rig (all it draws is skinned) from where the body of its skeleton is found facing, and keeps any other as read. Of a source in the project the choice stays in its settings. Empty: what they say"`,
-    discard_changes:bool `mirai:"optional,label=Writes over the assets of the source that changed since it was last imported (the entities added to the scene it wrote); without it, importing over a change fails naming what changed"`,
-    image:[24]u8 `mirai:"text,optional,label=Of an image: what it holds; color (sRGB) or data (linear: a packed metallic-roughness or occlusion or a mask) or normal or normal_green_down (DirectX) or vectors (two linear channels, 128 zero: the flipbook_motion of a particle effect). Of a source in the project the choice stays in its settings. Empty: what they say or else what its name says"`,
+    skeleton:[API_PATH_BYTES]u8 `mirai:"text,optional,label=Of a model: the id of a .skeleton of the project (with the same bones) its clips play on; the import writes only its clips, as an .anim bound to it, and no meshes, materials, skeleton or prefab. Empty: the default"`,
+    front:[16]u8 `mirai:"text,optional,label=Of a model: where it stands facing once imported, when that is not the -Z every model faces: z, x or negative_x turn it about +Y to -Z with all its file holds; negative_z keeps it as read; auto turns a file that is a rig (all it draws is skinned) from where the body of its skeleton is found facing, and keeps any other as read. Empty: the default"`,
+    image:[24]u8 `mirai:"text,optional,label=Of an image: what it holds; color (sRGB) or data (linear: a packed metallic-roughness or occlusion or a mask) or normal or normal_green_down (DirectX) or vectors (two linear channels, 128 zero: the flipbook_motion of a particle effect). Empty: what its name says"`,
 }
 
 Import_Status_Result :: struct {
@@ -58,7 +57,6 @@ Import_Status_Result :: struct {
     scene:string `mirai:"label=The scene a map became; empty for another source"`,
     message:string,
     warnings:[]string `mirai:"label=What the last import that ended warned of: what it left out or assumed, and how to change it"`,
-    documents:string `mirai:"label=One line: how many files of documents the last import wrote again, which it left because they changed and how many for another reason, and how to write over them"`,
     seconds:f64 `mirai:"label=From the request until the editor took what it wrote"`,
     unzoned:f64 `mirai:"label=Of seconds, those no zone covers on the thread that imports and the editor's; with profile"`,
     publishing:bool `mirai:"label=The programs the last import wrote are being published; with profile, programs.publish is a zone once they are"`,
@@ -185,7 +183,7 @@ api_asset_import :: proc(s:^Session,call:^api.Call) {
         }
         front=stated
     }
-    if !import_file(s,path,folder,params.profile,rig,image,skeleton,front,params.discard_changes) {
+    if !import_file(s,path,folder,params.profile,rig,image,skeleton,front) {
         api.call_fail(call,api.SERVER_ERROR,string(s.importer.message[:s.importer.message_length]))
         return
     }
@@ -203,7 +201,7 @@ api_import_status_answer :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Import_Status_Result)
     r^={
         importing=status.importing,ok=status.ok,path=base.text_get(status.path[:]),scene=base.text_get(status.scene[:]),message=base.text_get(status.message[:]),
-        warnings=s.importer.warnings[:],documents=s.importer.documents,seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
+        warnings=s.importer.warnings[:],seconds=status.seconds,unzoned=status.unzoned,publishing=s.importer.publishing!={},
         assets=make([]Import_Status_Asset,len(s.importer.written),call.allocator),zones=make([]Import_Status_Zone,len(s.importer.zones),call.allocator),
     }
     for written,i in s.importer.written {r.assets[i]={written.path,written.id,api_asset_kind_name(s,written.kind),written.kept}}

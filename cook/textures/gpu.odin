@@ -28,9 +28,9 @@ GPU_BUFFER_ALIGNMENT :: 256
 
 @(private="file")
 Gpu_Params :: struct {
-    width,height,source_format,fast:u32,
+    width,height,source_format:u32,
     cutoff,lambda:f32,
-    srgb,pad:u32,
+    srgb:u32,
 }
 
 @(private="file")
@@ -255,7 +255,7 @@ gpu_chain :: proc(
     if mapped==nil {return .Gpu}
     for batch,i in batches {
         params:=Gpu_Params{u32(batch.width),u32(batch.height),u32(levels[0].format),
-            u32(options.speed==.Fast),options.alpha_coverage,f32(lambda),u32(options.srgb),0}
+            options.alpha_coverage,f32(lambda),u32(options.srgb)}
         if !rhi.buffer_upload(d,gpu.input,u64(batch.input_at),batch.texels) ||
             !rhi.buffer_upload(d,gpu.params,u64(i*GPU_BUFFER_ALIGNMENT),mem.ptr_to_bytes(&params)) {
             return .Gpu

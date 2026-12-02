@@ -2,6 +2,7 @@ package host
 
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:testing"
 import "mirai:asset"
 import "mirai:render"
@@ -9,7 +10,6 @@ import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
 import mm "mirai:std/math"
-import "mirai:store"
 
 @(test)
 loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
@@ -74,7 +74,7 @@ loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
 }
 
 // A texture an instance shows holds the levels the frames sample: far away,
-// those of side render.TEXTURE_TAIL; near, fresh ones read from the Store.
+// those of side render.TEXTURE_TAIL; near, fresh ones read from its file.
 // Its handle stays, and the materials that name it with it.
 @(test)
 a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
@@ -92,8 +92,14 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
     mips:=make([dynamic][]u8,context.temp_allocator)
     for side:=SIZE;;side/=2 {
         level:=make([]u8,asset.texture_level_size(.BC7,side,side),context.temp_allocator)
+        // BC7 mode 6 with constant endpoints and varying indices so planar Fields compresses smaller.
         block:=[16]u8{192,255,31,0,0,0,254,255,1,0,0,0,0,0,0,0}
-        for at:=0;at<len(level);at+=len(block) {copy(level[at:],block[:])}
+        state:=u64(side)+1
+        for at:=0;at<len(level);at+=len(block) {
+            copy(level[at:],block[:])
+            for k in 8..<16 {state=state*6364136223846793005+1; level[at+k]=u8(state>>56)}
+            level[at+8]&=~u8(1)
+        }
         append(&mips,level)
         if side==1 {break}
     }
@@ -105,20 +111,9 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
     defer asset.document_destroy(&doc)
     bytes,encoded:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,encoded,asset.Error.None) {return}
-    shelf,opened:=store.open(fmt.tprintf("%s/store",root),context.temp_allocator)
-    if !testing.expect_value(t,opened,store.Error.None) {return}
-    defer store.close(&shelf)
-    object,stored:=asset.object_put(&shelf,bytes)
-    if !testing.expect_value(t,stored,asset.Error.None) {return}
-    if !testing.expect_value(t,store.commit(&shelf),store.Error.None) {return}
-    dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    header,found_header:=asset.object_header(&shelf,object,&dependencies)
-    if !testing.expect_value(t,found_header,asset.Error.None) {return}
-    listing:=[]asset.Package_Listed{{path="stone.tex",id=id,kind=asset.KIND_TEXTURE,
-        state=.Built,object=object,header=header,dependencies=dependencies[:]}}
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/stone.tex",root),bytes)==nil) {return}
     a:Assets
-    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r,listed=listing,
-        store_root=shelf.root})) {return}
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r})) {return}
     defer assets_destroy(&a)
     width :: proc(r:^render.Renderer,texture:^Assets_Texture) -> u32 {
         return rhi.texture_desc(r.device,r.textures.textures[texture.handle-1]).width
@@ -517,5 +512,60 @@ textures_materials_name_and_meshes_drawn_arrive_from_jobs :: proc(t:^testing.T) 
     testing.expect(t,!assets_mesh_rigged(&a,rock),"arrived without a skin, its file needs no reading for one")
     direct:=assets_mesh(&a,pebble)
     testing.expect(t,direct!=nil && direct.handle!=ASSETS_MESH_NONE && !assets_arriving(&a,pebble),"asked for directly, it loads now")
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// While a scene is not resident, a mesh larger than the bytes of a frame
+// arrives with the frame it is taken in costing nothing, and what arrived
+// after it goes in the same frame.
+@(test)
+a_large_arriving_mesh_lets_what_follows_it_arrive_in_its_frame :: proc(t:^testing.T) {
+    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    if device==nil {return}
+    r:=new(render.Renderer);defer free(r)
+    if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}
+    defer render.renderer_destroy(r)
+    root:=base.test_folder(t,"host-arrivals-large")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    vertices:=make([]asset.Vertex,COUNT);defer delete(vertices)
+    indices:=make([]u32,COUNT-COUNT%3);defer delete(indices)
+    for &v,i in vertices {v={position={f32(i%1000),f32(i/1000),0},normal=mm.normal_pack({0,0,1})}}
+    for &index,i in indices {index=u32(i)}
+    big,stone,material:=base.Asset_Id{4,4},base.Asset_Id{3,3},base.Asset_Id{2,2}
+    testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/big.mesh",root),&types,big,vertices,indices),asset.Error.None)
+    level:=make([]u8,64*64*4,context.temp_allocator)
+    mips:=[1][]u8{level}
+    testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/stone.tex",root),&types,{id=stone,width=64,height=64,format=.RGBA8,flags={.Srgb},mips=mips[:]}),asset.Error.None)
+    info:=asset.MATERIAL_DEFAULTS
+    info.maps.base_color.texture=stone
+    testing.expect_value(t,asset.material_save(fmt.tprintf("%s/stone.mat",root),&types,{id=material,info=info}),asset.Error.None)
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r})) {return}
+    defer assets_destroy(&a)
+    a.arrive=true
+    app:=App{allocator=context.allocator,assets=&a,renderer=r}
+    defer app_assets_releases_stop(&app)
+    defer app_textures_stream_stop(&app)
+    testing.expect(t,assets_mesh_shown(&a,big)==nil && assets_material_row(&a,material)!=0)
+    testing.expect(t,assets_arriving(&a,big) && assets_arriving(&a,stone))
+    // What the jobs of app_textures_stream read, in the order they arrive.
+    st:=&app.texture_streaming
+    for id,i in ([]base.Asset_Id{big,stone}) {
+        read:=&st.arrivals[i]
+        found:bool
+        read.prepared.source,found=assets_source(&a,id,context.allocator)
+        if !testing.expect(t,found) {return}
+        assets_prepare(&read.prepared,assets_limits(&a,tail=true),&types)
+        read.busy,read.ready=true,true
+    }
+    st.arrived=len(a.arrivals)
+    testing.expect(t,st.arrivals[0].prepared.cost>LOAD_FRAME_BYTES)
+    app.stats.frames=1
+    app.load_profile.loading=true
+    app_textures_stream(&app)
+    testing.expect(t,!assets_arriving(&a,big),"the mesh goes over the frames that follow")
+    testing.expect(t,!assets_arriving(&a,stone),"the texture after it arrives in the same frame")
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

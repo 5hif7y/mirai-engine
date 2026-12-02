@@ -425,7 +425,7 @@ Api_Camera_Set_Params :: struct {
     ev100:f32 `mirai:"optional,min=-10,max=24,label=exposure value at ISO 100 of manual; alone, it chooses manual"`,
     frame:[API_SPATIAL_LIMIT]Api_Entity_Text `mirai:"text,entity,optional,label=entities by name, path or id the camera frames with what hangs from them, looking the way it looks now; excludes position, target and entity"`,
     from:[3]f32 `mirai:"optional,label=with frame: the direction from what is framed to the camera"`,
-    game:bool `mirai:"optional,label=while playing: true gives the view back to the camera of the game; otherwise the camera this sets shows the game until Play stops"`,
+    game:bool `mirai:"optional,label=while the game is viewed: true gives the view back to the camera of the game, alone; otherwise a camera placed shows the game until Play stops or the user pauses or resumes"`,
 }
 
 Api_Probe_Diagnostic :: struct {
@@ -985,6 +985,17 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     }
     frame_texts:=p.frame
     framed,_:=api.params_array_count(call,"frame")
+    posed:=has_position || has_target || has_angles || has_from || has_fov || has_entity || framed>0 || api.call_given(call,"distance")
+    if p.game {
+        if posed || has_source || api.call_given(call,"ev100") {
+            api.call_fail(call,api.INVALID_PARAMS,"game gives the view back to the camera of the game: leave out the rest")
+            return
+        }
+        if s.play_camera_held {s.view_cut=true}
+        s.play_camera_held=false
+        api.call_result(call,Api_Camera_Result)^={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,v.orbit.fov,v.exposure_source,v.ev100}
+        return
+    }
     if has_entity {
         if has_position || has_target || has_angles {
             api.call_fail(call,api.INVALID_PARAMS,"entity places the camera: leave out position, target, yaw and pitch")
@@ -1053,8 +1064,9 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     if has_fov {orbit.fov=fov}
     orbit_sanitize(&orbit)
     v.orbit=orbit
-    // While the game is viewed, the camera set shows it, held until Play stops; game gives the view back.
-    if play_shown(s) {s.play_camera_held=!p.game}
+    // While the game is viewed, a camera placed shows it, held until Play stops, the user pauses or resumes, or
+    // game gives the view back.
+    if posed && play_viewed(s) {s.play_camera_held=true}
     v.exposure,v.exposure_source,v.ev100=exposure,source,ev100
     viewport_camera(v)
     s.view_cut=true

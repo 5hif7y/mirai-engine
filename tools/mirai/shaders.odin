@@ -13,12 +13,10 @@ import "mirai:std/serial"
 
 SHADERS_EDITOR_MS :: 610_000 // the 600 s build.start waits by default, and the answer
 
-SHADERS_USAGE :: "shaders [--project <path> [--whole] [--store <path>]] [--output <path>] [--no-odin] [--cache <path>] [--workers <n>] [--backends vulkan|metal|all] | shaders check <program.slang> [--project <path>]"
+SHADERS_USAGE :: "shaders [--project <path> [--whole]] [--output <path>] [--no-odin] [--cache <path>] [--workers <n>] [--backends vulkan|metal|all] | shaders check <program.slang> [--project <path>]"
 
 cmd_shaders :: proc(root:string,args:[]string) -> int {
     if len(args)>0 && args[0]=="check" {return shaders_check(root,args[1:])}
-    store_root,args,store_ok:=store_take(args)
-    if !store_ok {fmt.eprintln("mirai shaders: --store needs a path");return 2}
     options:=shaders.Options{root=root,odin=true}
     whole:=false
     for i:=0;i<len(args);i+=1 {
@@ -56,15 +54,12 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         return 1
     }
     if options.project!="" {
-        opened,sources,uses,roots,ok:=project_shader_sources(options.project,root,"mirai shaders")
+        opened,sources,uses,ok:=project_shader_sources(options.project,root,"mirai shaders")
         if !ok {return 1}
         options.project,options.sources,options.uses=opened,sources,uses
-        if !whole && store_root=="" && options.output=="" && options.cache=="" && options.backends=={} {
+        if !whole && options.output=="" && options.cache=="" && options.backends=={} {
             if file,alive:=session_find(opened);alive {return shaders_publish_editor(opened,file.port,root)}
         }
-        generated,problem:=build.shaders_generated(uses,store_root,roots,context.temp_allocator)
-        if problem!="" {fmt.eprintfln("mirai shaders: %s",problem);return 1}
-        options.generated=generated
     }
     result:=shaders.generate(options)
     defer shaders.result_destroy(&result)
@@ -109,15 +104,14 @@ shaders_publish_editor :: proc(folder:string,port:int,root:string) -> int {
 @(private="file")
 project_shader_sources :: proc(folder,root,who:string) -> (
     project_root:string,sources:[]shaders.Source,uses:[]shaders.Program_Uses_Of,
-    roots:[]string,ok:bool,
+    ok:bool,
 ) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {fmt.eprintfln("%s: could not open the project %s",who,folder);return}
     sources,_=build.shader_sources(&p,context.temp_allocator)
     problem:string
     if uses,_,problem=build.shaders_uses(&p,nil,context.temp_allocator);problem!="" {fmt.eprintfln("%s: %s",who,problem);return}
-    roots=build.shaders_package_roots(&p,context.temp_allocator)
-    return p.root,sources,uses,roots,true
+    return p.root,sources,uses,true
 }
 
 // Checks a program as material.program.check does: the rules of the check and
@@ -138,7 +132,7 @@ shaders_check :: proc(root:string,args:[]string) -> int {
     options:=shaders.Check_Options{root=root,path=path}
     if folder!="" {
         ok:bool
-        options.project,options.sources,_,_,ok=project_shader_sources(folder,root,"mirai shaders check")
+        options.project,options.sources,_,ok=project_shader_sources(folder,root,"mirai shaders check")
         if !ok {return 1}
     }
     result:=shaders.program_check(options)

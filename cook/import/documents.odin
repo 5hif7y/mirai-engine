@@ -8,41 +8,22 @@ import "mirai:asset"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
-// The documents of a package (materials, skeletons, clips, scenes) are edited
-// in each project that uses it. Its build keeps them as the source gives them,
-// their baseline; a project gets a file of each, written from the baseline the
-// first time and followed on every later import: the file keeps what was
-// changed in it after the last import. A material keeps the fields changed
-// over what its source gave, its overlays and hidden names; a skeleton keeps
-// the body parts set by hand and the sockets added to it on bones it still
-// has; a clip keeps the root set by hand while its bone is still in its
-// skeleton. Any document keeps the owner its file has, so one taken out of the
-// package stays out. Any other document, and what of a skeleton or a clip is
-// not kept, is written over: one whose file changed since it was last written
-// (documents_changed) is left as it is unless the changes are discarded.
+// The documents of an import (materials, skeletons, clips, scenes) are edited
+// in the project after it. Each import writes them as the source gives them,
+// their baseline: the first time as they are, and every later time followed
+// onto the file there: the file keeps what was changed in it after the last
+// import. A material keeps the fields changed over what its source gave, its
+// overlays and hidden names; a skeleton keeps the body parts set by hand and
+// the sockets added to it on bones it still has; a clip keeps the root set by
+// hand while its bone is still in its skeleton. Any document keeps the owner
+// its file has, so one taken out of its prefab stays out. Any other document,
+// and what of a skeleton or a clip is not kept, is written over.
 
 // The baseline of a skeleton the clips followed with it play on: the bytes of its file.
 Followed_Skeleton :: struct {
     id:base.Asset_Id,
     data:[]u8,
-}
-
-// The extension of the files of a kind of a plugin, as its manifest declares it.
-Kind_Extension :: struct {
-    kind:asset.Fourcc,
-    extension:string,
-}
-
-// A document documents_follow wrote.
-Followed :: struct {
-    id:base.Asset_Id,
-    kind:asset.Fourcc,
-    path:string,
-    warning:string, // what of the file could not be kept; "" when all
-    hash:u64,       // what the file holds as it is left (asset.Package_Written); 0 for a material, followed field by field
-    kept:bool,      // it changed since it was last written and was left as it is
 }
 
 Document_Backups :: struct {
@@ -62,9 +43,13 @@ document_backups_begin :: proc() -> Document_Backups {
     }
 }
 
-document_backup :: proc(b:^Document_Backups,path:string) -> asset.Error {
+// Keeps what path holds before it is written over, or that it was not there,
+// for document_backups_finish. move: the file is replaced whole and moves
+// aside instead of being copied.
+document_backup :: proc(b:^Document_Backups,path:string,move:=false) -> asset.Error {
     if b==nil {return .None}
     if b.seen[path] {return .None}
+    allocator:=b.entries.allocator
     if reserve(&b.seen,len(b.seen)+1)!=nil {return .Out_Of_Memory}
     backup:string
     _,stat_error:=os.stat(path,context.temp_allocator)
@@ -73,16 +58,19 @@ document_backup :: proc(b:^Document_Backups,path:string) -> asset.Error {
         folder:=b.folders[parent]
         if folder=="" {
             if reserve(&b.folders,len(b.folders)+1)!=nil {return .Out_Of_Memory}
-            dir,dir_error:=os.make_directory_temp(parent,".mirai-restore-",context.temp_allocator)
+            dir,dir_error:=os.make_directory_temp(parent,".mirai-restore-",allocator)
             if dir_error!=nil {return .IO}
             folder=dir
-            b.folders[parent]=dir
+            b.folders[strings.clone(parent,allocator)]=dir
         }
-        backup=fmt.tprintf("%s/%d",folder,len(b.entries))
-        if os.copy_file(backup,path)!=nil {return .IO}
+        backup=fmt.aprintf("%s/%d",folder,len(b.entries),allocator=allocator)
+        if !move || os.rename(path,backup)!=nil {
+            if os.copy_file(backup,path)!=nil {return .IO}
+        }
     } else if stat_error!=.Not_Exist {return .IO}
-    if _,error:=append(&b.entries,Document_Backup{path,backup});error!=nil {return .Out_Of_Memory}
-    b.seen[path]=true
+    kept:=strings.clone(path,allocator)
+    if _,error:=append(&b.entries,Document_Backup{kept,backup});error!=nil {return .Out_Of_Memory}
+    b.seen[kept]=true
     return .None
 }
 
@@ -104,88 +92,6 @@ document_backups_finish :: proc(b:^Document_Backups,committed:bool) -> (path,bac
         for _,folder in b.folders {_=os.remove_all(folder)}
     }
     return
-}
-
-// Writes into folder the documents of the build b of the package p, or
-// follows those whose ids registry has where it has them. A new file is
-// named as the package names its document, under the folder of its documents
-// (asset.Package.documents) in folder. recorded: what the project's pin says
-// its files held when last written; one that changed since is left as it is,
-// with a warning, unless changed is Discard. What it wrote, in allocator.
-// kinds: the extensions of the kinds of the plugins of the project, which a new
-// file of one of their documents takes.
-documents_follow :: proc(s:^store.Store,p:^asset.Package,b:^asset.Build,folder:string,registry:^asset.Registry,recorded:[]asset.Package_Written,changed:Changed,kinds:[]Kind_Extension={},allocator:=context.allocator,backups:^Document_Backups=nil) -> (written:[dynamic]Followed,error:Error) {
-    written=make([dynamic]Followed,allocator)
-    types:asset.Types
-    asset.types_init(&types,context.temp_allocator)
-    defer asset.types_destroy(&types)
-    skeletons:=make([dynamic]Followed_Skeleton,context.temp_allocator)
-    for o in b.outputs {
-        if o.kind!=asset.KIND_SKELETON {continue}
-        if data,read_error:=asset.object_file(s,o.object,context.temp_allocator);read_error==.None {append(&skeletons,Followed_Skeleton{o.id,data})}
-    }
-    taken:=make(map[string]bool,context.temp_allocator)
-    kept:[]base.Asset_Id
-    if changed!=.Discard {kept=documents_changed(p,recorded,registry,context.temp_allocator)}
-    folder:=folder if p.documents=="" else fmt.tprintf("%s/%s",folder,p.documents)
-    each: for o in b.outputs {
-        if asset.import_cached(o.kind) {continue}
-        for id in kept {
-            if id!=o.id {continue}
-            file,_:=asset.registry_find(registry,id)
-            warning:=fmt.tprintf("assets/%s changed since it was last written and was left as it is: import the source of %s with discard_changes to write over it",file.path,p.name)
-            append(&written,Followed{id=o.id,kind=o.kind,path=strings.clone(asset.registry_file_path(registry,file.path,context.temp_allocator),allocator),warning=strings.clone(warning,allocator),hash=written_of(recorded,id),kept=true})
-            continue each
-        }
-        baseline,read_error:=asset.object_file(s,o.object,context.temp_allocator)
-        if read_error!=.None {return written,error_make(.Not_Found,"the store at %s has no object of the document %v of the package %v whole (%v): fetch it from a peer that has it",s.root,o.id,p.id,read_error,allocator=context.temp_allocator)}
-        target:string
-        if registry!=nil {
-            if file,found:=asset.registry_find(registry,o.id);found && file.kind==o.kind {target=asset.registry_file_path(registry,file.path,context.temp_allocator)}
-        }
-        if target=="" {
-            name:="unnamed"
-            for &a in p.assets {
-                if a.id==o.id {name=asset.safe_path(a.name)}
-            }
-            extension:=kind_extension(o.kind,kinds,registry)
-            for at:=1;;at+=1 {
-                candidate:=fmt.tprintf("%s/%s%s",folder,name,extension) if at==1 else fmt.tprintf("%s/%s (%d)%s",folder,name,at,extension)
-                key:=strings.to_lower(candidate,context.temp_allocator)
-                if taken[key] || os.exists(candidate) {continue}
-                taken[key]=true
-                target=candidate
-                break
-            }
-            if under:=filepath.dir(target);!os.is_dir(under) {_=os.make_directory_all(under)}
-        }
-        if backup_error:=document_backup(backups,target);backup_error!=.None {
-            return written,error_make(.Write,"%s could not be backed up before writing: %v",target,backup_error,allocator=context.temp_allocator)
-        }
-        warning,follow_error:=document_follow(&types,o.kind,baseline,target,skeletons[:],registry)
-        if follow_error!=.None {return written,error_make(.Write,"%s could not be written: %v",target,follow_error,allocator=context.temp_allocator)}
-        hash:=written_hash(target) if o.kind!=asset.KIND_MATERIAL else 0
-        append(&written,Followed{id=o.id,kind=o.kind,path=strings.clone(target,allocator),warning=strings.clone(warning,allocator),hash=hash})
-    }
-    return written,{}
-}
-
-// The extension of the files of kind: of the engine, of a plugin as kinds
-// says, else of a file of that kind registry has; "" for none of them.
-@(private="file")
-kind_extension :: proc(kind:asset.Fourcc,kinds:[]Kind_Extension,registry:^asset.Registry) -> string {
-    if info,known:=asset.kind_info(kind);known {return info.extension}
-    for k in kinds {
-        if k.kind==kind {return k.extension}
-    }
-    if registry!=nil {
-        for &file in registry.files {
-            if file.kind!=kind || file.state!=.Asset {continue}
-            dot:=strings.last_index_byte(file.path,'.')
-            if dot>strings.last_index_byte(file.path,'/') {return file.path[dot:]}
-        }
-    }
-    return ""
 }
 
 // Writes the document whose baseline is the file in baseline to target, or

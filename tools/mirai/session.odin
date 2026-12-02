@@ -333,11 +333,7 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
     // The build can close and open the session of the project itself, so it
     // goes before the lock; what is opened meanwhile is found under it.
     if !no_build {
-        store_root:string
-        for arg,i in editor_args {
-            if arg=="--store" && i+1<len(editor_args) {store_root=editor_args[i+1]}
-        }
-        if built,_,_:=build_project(root,.Editor,{folder},mode,store_root=store_root);built!=0 {return {},built}
+        if built,_,_:=build_project(root,.Editor,{folder},mode);built!=0 {return {},built}
     }
     // Two at once would open two editors: the second waits and finds the first.
     lock,_:=workspace.lock_acquire(project.path(folder,".mirai","session.lock",allocator=context.temp_allocator),fmt.tprintf("pid %d, mirai session in %s",os.get_pid(),folder),proc(holder:string) {

@@ -11,7 +11,6 @@ import "mirai:asset"
 import audio "mirai:audio"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
 @(private="file") SINE_OGG :: #load("../../audio/testdata/sine_mono.ogg")           // 0.5 s of 440 Hz at 44.1 kHz, amplitude 0.5
 @(private="file") THREE_OGG :: #load("../../audio/testdata/three_channels.ogg")
@@ -48,8 +47,8 @@ lossless_same :: proc(t:^testing.T,view:asset.Sound_View,samples:[]i16,loc:=#cal
 }
 
 @(private="file")
-sound_open :: proc(t:^testing.T,s:^store.Store,written:Written,types:^asset.Types,a:^asset.Asset) -> (view:asset.Sound_View,ok:bool) {
-    if !testing.expect_value(t,written_open(s,written,a),asset.Error.None) {return}
+sound_open :: proc(t:^testing.T,written:Written,types:^asset.Types,a:^asset.Asset) -> (view:asset.Sound_View,ok:bool) {
+    if !testing.expect_value(t,asset.asset_load(a,written.path),asset.Error.None) {return}
     error:asset.Error
     view,error=asset.sound_view(a,types)
     return view,testing.expect_value(t,error,asset.Error.None)
@@ -58,7 +57,7 @@ sound_open :: proc(t:^testing.T,s:^store.Store,written:Written,types:^asset.Type
 @(test)
 a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    _,folder,s:=test_assets(t,"sound")
+    _,folder,_:=test_assets(t,"sound")
     if folder=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
 
@@ -69,14 +68,14 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     path:=fmt.tprintf("%s/Step Left.wav",folder)
     _=os.write_entire_file(path,wav)
 
-    report,error:=import_sound(path,options={store=s})
+    report,error:=import_sound(path,options={documents=folder})
     testing.expect_value(t,error.code,Error_Code.None)
     testing.expect_value(t,len(report.assets),1)
     if len(report.assets)==1 {
         written:=report.assets[0]
-        testing.expect(t,written.kind==asset.KIND_SOUND && written.id!={} && written.object!={} && written.path=="" && written.bytes<len(samples)*2)
+        testing.expect(t,written.kind==asset.KIND_SOUND && written.id!={} && written.path==fmt.tprintf("%s/Step Left.sound",folder) && written.bytes<len(samples)*2)
         a:asset.Asset
-        if view,ok:=sound_open(t,s,written,&types,&a);ok {
+        if view,ok:=sound_open(t,written,&types,&a);ok {
             testing.expect(t,view.info^==asset.Sound_Info{2,48000,4410,0,.Lossless})
             lossless_same(t,view,samples)
             testing.expect(t,view.source!=nil && serial.text_field(view.source.importer[:])==IMPORTER_NAME && view.source.source_size==u64(len(wav)))
@@ -84,12 +83,12 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
         asset.asset_close(&a)
     }
     // Imported again it is the same asset, with the same coded samples.
-    again,again_error:=import_sound(path,{store=s})
+    again,again_error:=import_sound(path,{documents=folder})
     testing.expect_value(t,again_error.code,Error_Code.None)
     if len(again.assets)==1 && len(report.assets)==1 {
         testing.expect(t,again.assets[0].id==report.assets[0].id)
         a:asset.Asset
-        if view,ok:=sound_open(t,s,again.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,again.assets[0],&types,&a);ok {
             testing.expect(t,view.info^==asset.Sound_Info{2,48000,4410,0,.Lossless})
             lossless_same(t,view,samples)
         }
@@ -101,11 +100,11 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     deep:=wav_bytes(samples,2,48000,low=0x40);defer delete(deep)
     deep_path:=fmt.tprintf("%s/deep.wav",folder)
     _=os.write_entire_file(deep_path,deep)
-    report,error=import_sound(deep_path,{store=s,sound=.File})
+    report,error=import_sound(deep_path,{documents=folder,sound=.File})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
-        if view,ok:=sound_open(t,s,report.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
             testing.expect(t,view.info^==asset.Sound_Info{2,48000,4410,0,.File} && mem.compare(view.file,deep)==0)
         }
         asset.asset_close(&a)
@@ -115,11 +114,11 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     // Half a second of Vorbis at 44.1 kHz told Lossless: coded and brought to the rate of the mixer.
     ogg:=fmt.tprintf("%s/sine.ogg",folder)
     _=os.write_entire_file(ogg,SINE_OGG)
-    report,error=import_sound(ogg,{store=s,sound=.Lossless})
+    report,error=import_sound(ogg,{documents=folder,sound=.Lossless})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
-        if view,ok:=sound_open(t,s,report.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
             testing.expect(t,view.info.encoding==.Lossless && view.info.channels==1 && view.info.sample_rate==audio.MIXER_RATE && abs(int(view.info.frames)-24000)<=70)
             pcm,_:=audio.decode(view.lossless,context.temp_allocator)
             peak:f32
@@ -136,11 +135,11 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     sine_wav:=wav_bytes(sine,1,44100);defer delete(sine_wav)
     sine_path:=fmt.tprintf("%s/air.wav",folder)
     _=os.write_entire_file(sine_path,sine_wav)
-    report,error=import_sound(sine_path,{store=s})
+    report,error=import_sound(sine_path,{documents=folder})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
-        if view,ok:=sound_open(t,s,report.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
             testing.expect(t,view.info.sample_rate==audio.MIXER_RATE && view.info.frames==48000)
             mixer,_:=audio.mixer_create({})
             sound,_:=audio.sound_load(mixer,view.lossless)
@@ -171,11 +170,11 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     // the frames of the file.
     intro_path:=fmt.tprintf("%s/intro.ogg",folder)
     _=os.write_entire_file(intro_path,INTRO_OGG)
-    report,error=import_sound(intro_path,{store=s})
+    report,error=import_sound(intro_path,{documents=folder})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
-        if view,ok:=sound_open(t,s,report.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
             testing.expect(t,view.info.encoding==.File && view.info.sample_rate==44100 && view.info.loop_start==44100 && mem.compare(view.file,INTRO_OGG)==0)
             testing.expectf(t,report.assets[0].bytes-len(INTRO_OGG)<2048,"%d bytes for a file of %d",report.assets[0].bytes,len(INTRO_OGG))
             mixer,_:=audio.mixer_create({})
@@ -221,27 +220,26 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     report_destroy(&report)
 
     // What is not a sound that plays leaves no file.
-    refuse :: proc(t:^testing.T,s:^store.Store,folder,name:string,bytes:[]u8,code:Error_Code) {
+    refuse :: proc(t:^testing.T,folder,name:string,bytes:[]u8,code:Error_Code) {
         path:=fmt.tprintf("%s/%s",folder,name)
         if bytes!=nil {_=os.write_entire_file(path,bytes)}
-        report,error:=import_sound(path,{store=s})
+        report,error:=import_sound(path,{documents=folder})
         testing.expect_value(t,error.code,code)
         testing.expect(t,len(report.assets)==0,name)
     }
-    refuse(t,s,folder,"noise.wav",{1,2,3,4,5,6,7,8,9,10,11,12,13,14},.Malformed)
-    refuse(t,s,folder,"surround.ogg",THREE_OGG,.Unsupported)
-    refuse(t,s,folder,"cut.wav",wav[:44],.Malformed)
-    refuse(t,s,folder,"none.ogg",nil,.Not_Found)
+    refuse(t,folder,"noise.wav",{1,2,3,4,5,6,7,8,9,10,11,12,13,14},.Malformed)
+    refuse(t,folder,"surround.ogg",THREE_OGG,.Unsupported)
+    refuse(t,folder,"cut.wav",wav[:44],.Malformed)
+    refuse(t,folder,"none.ogg",nil,.Not_Found)
 }
 
 // A short Ogg Vorbis keeps by default the smaller of its file and its
 // samples coded: a tone its file, a click and its silence its samples. Kept,
-// it plays as its samples decoded. Lossless and File say which; importing it
-// again without options keeps what its package keeps.
+// it plays as its samples decoded. Lossless and File say which.
 @(test)
 a_short_ogg_keeps_the_smaller_of_its_file_and_its_samples_coded :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    _,folder,s:=test_assets(t,"sound_file")
+    _,folder,_:=test_assets(t,"sound_file")
     if folder=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     ogg:=fmt.tprintf("%s/sine.ogg",folder)
@@ -251,11 +249,10 @@ a_short_ogg_keeps_the_smaller_of_its_file_and_its_samples_coded :: proc(t:^testi
     for c in ([?]Case{
         {nil,true,"by default its file, the smaller"},
         {.Lossless,false,"told Lossless"},
-        {nil,false,"again, by what its package keeps"},
         {.File,true,"told File"},
     }) {
-        options:=Import_Options{store=s}
-        if given,told:=c.given.?;told {options.sound,options.ignore_stored=given,true}
+        options:=Import_Options{documents=folder}
+        if given,told:=c.given.?;told {options.sound=given}
         report,error:=import_sound(ogg,options)
         testing.expectf(t,error.code==.None && len(report.assets)==1,"%s: %v",c.what,error)
         if len(report.assets)!=1 {
@@ -263,7 +260,7 @@ a_short_ogg_keeps_the_smaller_of_its_file_and_its_samples_coded :: proc(t:^testi
             continue
         }
         a:asset.Asset
-        if view,ok:=sound_open(t,s,report.assets[0],&types,&a);ok {
+        if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
             if c.keeps {
                 testing.expectf(t,view.info.encoding==.File && view.info.sample_rate==44100 && view.info.frames==22050 && mem.compare(view.file,SINE_OGG)==0,"%s: %v",c.what,view.info^)
                 mixer,_:=audio.mixer_create({})

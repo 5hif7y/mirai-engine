@@ -438,9 +438,7 @@ recipe_folders :: proc(p:^Project,allocator:=context.allocator) -> []string {
 
 // A folder of assets of a project, and the path its files have among the
 // assets: "" for the ones of the project, plugins/<name> for those of a plugin.
-// root: the project or the plugin the folder is of, where the list of the
-// packages it uses is (asset.root_packages).
-Asset_Folder :: struct {path,prefix,root:string}
+Asset_Folder :: struct {path,prefix:string}
 
 // The assets folder of the project, when it has one, and the one of each
 // active plugin that declares the part, in the order of p.active.
@@ -448,14 +446,13 @@ asset_folders :: proc(p:^Project,allocator:=context.allocator) -> []Asset_Folder
     folders:=make([dynamic]Asset_Folder,allocator)
     names:=FOLDER_NAMES
     parts:=PART_NAMES
-    if own:=folder_path(p.root,.Assets,allocator);os.is_dir(own) {append(&folders,Asset_Folder{own,"",p.root})}
+    if own:=folder_path(p.root,.Assets,allocator);os.is_dir(own) {append(&folders,Asset_Folder{own,""})}
     for index in p.active {
         plugin:=&p.plugins[index]
         if .Assets not_in plugin.manifest.parts {continue}
         append(&folders,Asset_Folder{
             path(plugin.folder,parts[.Assets],allocator=allocator),
             path(names[.Plugins],base.text_get(plugin.manifest.name[:]),allocator=allocator),
-            plugin.folder,
         })
     }
     return folders[:]

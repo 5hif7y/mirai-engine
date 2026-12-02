@@ -7,7 +7,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 import "mirai:asset"
-import "mirai:cook/cache"
 import "mirai:cook/install"
 import "mirai:project"
 import "mirai:std/base"
@@ -222,9 +221,9 @@ clone_checkout :: proc(p:^Project,t:^vcs.Team) -> (bookmark:string,error:vcs.Err
 // Publishes the working copy to the repository's shared bookmark name for
 // the whole org: publish_prepare closes it, and publish_move moves the
 // bookmark there through agent (one of this call when nil), uploading it to
-// the org's nodes first. ddc: publish_prepare's.
-publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,ddc:Ddc_Published,published:vcs.Published,error:vcs.Error) {
-    revision,ddc=publish_prepare(p,t,name,closing,changed,agent) or_return
+// the org's nodes first.
+publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,published:vcs.Published,error:vcs.Error) {
+    revision=publish_prepare(p,t,name,closing,changed,agent) or_return
     published=publish_move(p,t,agent,name,revision) or_return
     return
 }
@@ -232,14 +231,12 @@ publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dyna
 // What a publish moves name to: the working change, closed first and shared
 // as a commit (commit_share) when it changed a file or has a description
 // (closing describes it), or the working copy's parent when there was
-// nothing to close. A change with a file in conflict is refused. ddc: what
-// of the builds the project pins it shared in the org's derived data
-// (project_ddc_publish).
-publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,ddc:Ddc_Published,error:vcs.Error) {
+// nothing to close. A change with a file in conflict is refused.
+publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,error:vcs.Error) {
     l:=project_of(p,t) or_return
     if !vcs.bookmark_name_valid(name) {
         t.why=fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)
-        return {},{},.Invalid_Argument
+        return {},.Invalid_Argument
     }
     w:=&p.workspace
     snapshot(w) or_return
@@ -249,7 +246,7 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     publish_descends(p,t,l,name,working) or_return
     if why:=install.pin_unpushed(w.root);why!="" {
         t.why=why
-        return {},{},.Invalid_Argument
+        return {},.Invalid_Argument
     }
     c:=vcs.change_get(w.repo.s,working,context.temp_allocator) or_return
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
@@ -263,7 +260,7 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     } else {
         if len(c.parents)==0 {
             t.why="the project has no change to publish yet: change a file first"
-            return {},{},.Invalid_Argument
+            return {},.Invalid_Argument
         }
         revision=c.parents[0]
     }
@@ -271,11 +268,10 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     if published,e:=vcs.change_get(w.repo.s,revision,context.temp_allocator);e==.None {
         if totals,te:=vcs.tree_totals(w.repo.s,published.tree);te==.None && totals.conflicts>0 {
             t.why=fmt.tprintf("%d files of the change are in conflict: resolve them in the Kai tab, then publish",totals.conflicts)
-            return {},{},.Invalid_Argument
+            return {},.Invalid_Argument
         }
     }
-    ddc=project_ddc_publish(p,t)
-    return revision,ddc,.None
+    return revision,.None
 }
 
 // Whether working holds where the shared bookmark name of l is now, so a
@@ -421,126 +417,6 @@ commit_text :: proc(change:string,shared:Commit_Shared) -> string {
     return fmt.tprintf("Committed %s and shared it with %d %s of the org.",change,shared.machines,shared.machines==1?"machine":"machines")
 }
 
-// What a publish shared of the builds of the packages the project pins.
-Ddc_Published :: struct {
-    published:int, // keys whose records it added to the org's derived data
-    missing:int,   // pinned packages with no whole build in this store: the machines that pull the project build them themselves
-}
-
-// What a publish says of the builds it could not share, in the temp
-// allocator: "" when every pinned package had one.
-ddc_missing_text :: proc(ddc:Ddc_Published) -> string {
-    if ddc.missing==0 {return ""}
-    return fmt.tprintf("%d pinned %s no whole build in this store to share in the org's derived data: the machines that pull the project build %s themselves. Refresh the project's packages here, then publish again.",ddc.missing,ddc.missing==1?"package has":"packages have",ddc.missing==1?"it":"them")
-}
-
-// Publishes in the org's derived data the builds of the packages the project
-// pins that this store holds whole, as a refresh asks for them: by the
-// manifest (asset.REF_BUILDS) and by import key (asset.REF_IMPORTS or
-// asset.REF_IMPORTS_FAST), so a machine that pulls the project takes the
-// exact builds it was published with. A key the org has a record of this
-// output for is left as it is; the org's nodes hear of the rest from the
-// agent. A pinned package whose build by manifest is not here whole is
-// missing.
-project_ddc_publish :: proc(p:^Project,t:^vcs.Team) -> (ddc:Ddc_Published) {
-    l,e:=project_of(p,t)
-    if e!=.None {return}
-    s,se:=vcs.team_store(t,l.org)
-    if se!=.None {return}
-    root:=p.workspace.root
-    list,_,le:=asset.packages_load(root,context.temp_allocator)
-    if le!=.None {return}
-    for &entry in list.packages {
-        x,pe:=asset.package_load(s,root,&entry,context.temp_allocator)
-        if pe!=.None {
-            ddc.missing+=1
-            continue
-        }
-        select_digits,key_digits:[64]u8
-        select:=store.hex(asset.build_select(entry.manifest,&x),&select_digits)
-        address,re:=store.ref_get(s,asset.REF_BUILDS,select)
-        if re!=.None {
-            ddc.missing+=1
-            continue
-        }
-        b,be:=asset.build_get(s,address,context.temp_allocator)
-        if be!=.None || b.package_id!=entry.id || !asset.build_whole(s,&b) {
-            ddc.missing+=1
-            continue
-        }
-        if _,_,ok:=ddc_share(t,l.org,s,asset.REF_BUILDS,select,address,true);ok {ddc.published+=1}
-        if b.key=={} {continue}
-        namespace:=b.final?asset.REF_IMPORTS:asset.REF_IMPORTS_FAST
-        key:=store.hex(b.key,&key_digits)
-        if held,he:=store.ref_get(s,namespace,key);he!=.None || held!=address {continue}
-        if _,_,ok:=ddc_share(t,l.org,s,namespace,key,address,true);ok {ddc.published+=1}
-    }
-    return
-}
-
-// What a pull took of the builds of the packages the project pins.
-Ddc_Pulled :: struct {
-    pinned:int,  // packages the project pins
-    here:int,    // whose build by manifest was here whole already
-    taken:int,   // whose build came from the org's derived data
-    missing:int, // with no build any connected machine has: they build on this machine
-}
-
-// Takes from the org's derived data, through agent, the builds of the
-// packages a pulled project pins that this store lacks, by manifest
-// (asset.REF_BUILDS) and by import key, as project_ddc_publish shared them:
-// the project then opens with no import, on a machine without the tools that
-// made them. Best effort: what no machine has is missing.
-pull_ddc :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent) -> (pulled:Ddc_Pulled) {
-    l,e:=project_of(p,t)
-    if e!=.None {return}
-    s,se:=vcs.team_store(t,l.org)
-    if se!=.None {return}
-    root:=p.workspace.root
-    list,_,le:=asset.packages_load(root,context.temp_allocator)
-    if le!=.None {return}
-    c:=Mesh_Cache{team=t,agent=agent,org=l.org}
-    for &entry in list.packages {
-        pulled.pinned+=1
-        x,pe:=asset.package_load(s,root,&entry,context.temp_allocator)
-        if pe!=.None {
-            pulled.missing+=1
-            continue
-        }
-        select_digits,key_digits:[64]u8
-        select:=store.hex(asset.build_select(entry.manifest,&x),&select_digits)
-        if address,re:=store.ref_get(s,asset.REF_BUILDS,select);re==.None {
-            if b,be:=asset.build_get(s,address,context.temp_allocator);be==.None && asset.build_whole(s,&b) {
-                pulled.here+=1
-                continue
-            }
-        }
-        status:=[1]cache.Fetch_Status{}
-        mesh_fetch(&c,s,asset.REF_BUILDS,{select},status[:])
-        address,re:=store.ref_get(s,asset.REF_BUILDS,select)
-        b,be:=asset.build_get(s,address,context.temp_allocator)
-        if status[0]!=.Taken || re!=.None || be!=.None || !asset.build_whole(s,&b) {
-            pulled.missing+=1
-            continue
-        }
-        pulled.taken+=1
-        if b.key=={} {continue}
-        namespace:=b.final?asset.REF_IMPORTS:asset.REF_IMPORTS_FAST
-        key:=store.hex(b.key,&key_digits)
-        if _,he:=store.ref_get(s,namespace,key);he!=.None {store.ref_set(s,namespace,key,address)}
-    }
-    return
-}
-
-// What a pull says of the builds it took, in the temp allocator: "" when the
-// project pins none.
-pull_ddc_text :: proc(pulled:Ddc_Pulled) -> string {
-    if pulled.pinned==0 {return ""}
-    text:=fmt.tprintf("Pinned builds: %d of %d here, %d taken from the org's machines",pulled.here+pulled.taken,pulled.pinned,pulled.taken)
-    if pulled.missing==0 {return fmt.tprintf("%s.",text)}
-    return fmt.tprintf("%s; %d with none on any connected machine build here as the project opens, with the tools their importers need.",text,pulled.missing)
-}
-
 // The change text names: a shared bookmark of the workspace's repository,
 // else what revision_find names in the workspace.
 revision_resolve :: proc(p:^Project,t:^vcs.Team,text:string) -> (revision:vcs.Revision,error:vcs.Error) {
@@ -632,8 +508,32 @@ Org_View :: struct {
     repos:[]Repo_View,
 }
 
-// What an org shows; its strings in allocator.
-org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator) -> vcs.Error {
+// What a view knows of the closures of mains: one a walk found whole stays so
+// (a sweep keeps what a bookmark reaches). A main it does not know is Coming
+// in the view and asked, for a walk off the thread that shows it (whole_walk).
+Closures :: struct {
+    whole:map[vcs.Revision]struct{},
+    asked:[dynamic]Closure_Ask,
+}
+
+Closure_Ask :: struct {org:vcs.Org_Id,target:vcs.Revision}
+
+closures_destroy :: proc(c:^Closures) {
+    delete(c.whole)
+    delete(c.asked)
+    c^={}
+}
+
+// Whether every object target reaches is in the store s: a walk of them all.
+whole_walk :: proc(s:^store.Store,target:vcs.Revision) -> bool {
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    vcs.closure_walk(s,{target},nil,&missing)
+    return len(missing)==0
+}
+
+// What an org shows; its strings in allocator. With known, a main is Here
+// only once a walk found it whole; without it, the walk is here.
+org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
     o,_:=vcs.team_org(t,id) or_return
     s:=vcs.team_store(t,id) or_return
     v^={id=id,version=o.version}
@@ -663,9 +563,16 @@ org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_a
                 if ce!=.None {continue}
                 x.main=change_text(c.id,allocator)
                 if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
-                missing:=make([dynamic]store.Hash,context.temp_allocator)
-                vcs.closure_walk(s,{b.target},nil,&missing)
-                if len(missing)==0 {x.main_state=.Here}
+                switch {
+                case known==nil:
+                    if whole_walk(s,b.target) {x.main_state=.Here}
+                case b.target in known.whole:
+                    x.main_state=.Here
+                case:
+                    asked:=false
+                    for a in known.asked {asked||=a=={id,b.target}}
+                    if !asked {append(&known.asked,Closure_Ask{id,b.target})}
+                }
             }
         }
         for l in links {x.linked||=l.org==id && l.repo==r.id}
@@ -911,18 +818,18 @@ project_set_aside :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Ty
 // the Launcher so a project can be published without opening the 3D editor,
 // which then moves main with publish_move's procedure (vcs.agent_publish) for
 // link. agent: the running one, which hears of the commit.
-project_publish_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,agent:^vcs.Agent,types:^asset.Types=nil,allocator:=context.temp_allocator) -> (change:string,revision:vcs.Revision,link:vcs.Link,ddc:Ddc_Published,error:vcs.Error) {
+project_publish_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,agent:^vcs.Agent,types:^asset.Types=nil,allocator:=context.temp_allocator) -> (change:string,revision:vcs.Revision,link:vcs.Link,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
-    if p==nil {return "",{},{},{},.Out_Of_Memory}
+    if p==nil {return "",{},{},.Out_Of_Memory}
     if e:=project_open(p,root,s,types);e!=.None {
         if e==.Locked {t.why="another editor holds this project: publish from that editor"}
-        return "",{},{},{},e
+        return "",{},{},e
     }
     defer project_close(p)
     link=project_of(p,t) or_return
-    revision,ddc=publish_prepare(p,t,BOOKMARK_DEFAULT,"",nil,agent) or_return
+    revision=publish_prepare(p,t,BOOKMARK_DEFAULT,"",nil,agent) or_return
     c:=vcs.change_get(s,revision,context.temp_allocator) or_return
-    return change_text(c.id,allocator),revision,link,ddc,.None
+    return change_text(c.id,allocator),revision,link,.None
 }
 
 @(private)

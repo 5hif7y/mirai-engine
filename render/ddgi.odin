@@ -401,9 +401,9 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 		rays_per_probe = g.rays_per_probe, light_budget = min(settings.light_budget, PROBE_LIGHT_BUDGET), max_distance = 1e4, frame_number = frame_number,
 		room = room, changes = u32(h.listed_count), changes_lost = h.lost, seen_everywhere = g.seen_everywhere, lit_everywhere = g.lit_everywhere, slots = h.count,
 	}
-	// The rays, then what waits for the programs of what they hit.
+	// The rays, then what waits for the GI-overriding programs of what they hit.
 	rhi.cmd_timestamp(cmd, "ddgi trace")
-	batch := points_begin(p)
+	batch := points_begin(p, .Gi)
 	trace := pipeline_of(r, .Ddgi_Trace)^
 	rhi.cmd_bind_pipeline(cmd, trace)
 	set_params(cmd, &update)
@@ -417,7 +417,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	textures_feedback_bind(r, cmd)
 	rhi.cmd_dispatch_indirect(cmd, g.dispatch, 0)
 	if batch {rhi.cmd_timestamp(cmd, "ddgi programs")}
-	points_rounds(p, batch, trace, &update, 1)
+	points_rounds(p, batch, trace, &update, 1, .Gi)
 	for pipeline, i in ([2]Pipeline_Id{.Ddgi_Irradiance, .Ddgi_Distance}) {
 		rhi.cmd_timestamp(cmd, "ddgi irradiance" if i == 0 else "ddgi distance")
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])

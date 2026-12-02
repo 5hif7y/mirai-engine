@@ -413,6 +413,11 @@ Scene_State :: struct {
 	program_rows:         [POINTS_PROGRAM_CAPACITY]u32, // rows of the table of each Surface program, by id
 	program_opaque_rows:  [POINTS_PROGRAM_CAPACITY]u32, // of them, those not blended: the visibility target may hold the program
 	program_shown_opaque: [POINTS_PROGRAM_CAPACITY]bool, // programs of blended rows an instance shows otherwise by its values
+	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
+	active_gi_programs:     [POINTS_PROGRAM_WORDS]u64, // subset of active_opaque_programs that override diffuse/emissive GI output
+	active_opaque_count:    u32,
+	active_gi_count:        u32,
+	active_programs_dirty:  bool,
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
 	programmed_rows:      u32, // rows with a Surface program
@@ -653,6 +658,7 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 			layers += program.layers
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 			if program.reflectance {result.volume.flags |= abi.MATERIAL_PROGRAM_REFLECTANCE}
+			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
 		}
 	}
 	result.layers = transmute(u32)layers
@@ -947,6 +953,7 @@ materials_texture_gone :: proc(r: ^Renderer, entry: u32) {
 @(private = "file")
 instances_classify :: proc(s: ^Scene_State) {
 	s.decals_stale = true
+	s.active_programs_dirty = true
 	clear(&s.translucent)
 	clear(&s.reflective)
 	s.program_shown_opaque = {}
@@ -980,6 +987,87 @@ instances_classify :: proc(s: ^Scene_State) {
 	}
 	overlay_count_update(s)
 	tlas_refs_classify(s)
+}
+
+@(private)
+program_bit_set :: proc "contextless" (bits: ^[POINTS_PROGRAM_WORDS]u64, id: u32) -> bool {
+	if id == 0 || id >= POINTS_PROGRAM_CAPACITY {return false}
+	mask := u64(1) << (id & 63)
+	slot := &bits[id >> 6]
+	if slot^ & mask != 0 {return false}
+	slot^ |= mask
+	return true
+}
+
+@(private)
+program_bit_has :: proc "contextless" (bits: ^[POINTS_PROGRAM_WORDS]u64, id: u32) -> bool {
+	if id == 0 || id >= POINTS_PROGRAM_CAPACITY {return false}
+	return bits[id >> 6] & (u64(1) << (id & 63)) != 0
+}
+
+@(private)
+program_mask_count :: proc "contextless" (bits: ^[POINTS_PROGRAM_WORDS]u64) -> (count: u32) {
+	if bits == nil {return 0}
+	for word in bits {count += u32(intrinsics.count_ones(word))}
+	return
+}
+
+// Opaque/masked Surface programs referenced by a single live instance (e.g. a
+// terrain chunk for ground_bake).
+@(private)
+instance_opaque_program_mask :: proc "contextless" (s: ^Scene_State, index: u32) -> (mask: [POINTS_PROGRAM_WORDS]u64) {
+	if s.programmed_rows == 0 || int(index) >= len(s.instances) {return}
+	inst := &s.instances[index]
+	if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED) != 0 {return}
+	mesh_id := inst.meta.x & INSTANCE_MESH_MASK
+	if int(mesh_id) >= len(s.meshes) {return}
+	mesh := s.meshes[mesh_id]
+	if mesh.slot_count == 0 {return}
+	palette := instance_slots(s, inst.material_values)
+	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+		row := instance_row(packed, inst.meta.y, palette)
+		if int(row) >= len(s.materials) {continue}
+		values := instance_material(s, inst.material_values, row)
+		if alpha_apart(values.alpha_mode) {continue}
+		program_bit_set(&mask, values.program_id)
+	}
+	return
+}
+
+// Rebuilds the sets of opaque/masked Surface programs (and GI-overriding subset)
+// referenced by live non-hidden instances and batches. Called only when scene
+// instances, batches, or materials changed; static frames do no work.
+@(private)
+scene_active_programs_update :: proc(s: ^Scene_State) {
+	s.active_opaque_programs = {}
+	s.active_gi_programs = {}
+	s.active_opaque_count = 0
+	s.active_gi_count = 0
+	s.active_programs_dirty = false
+	if s.programmed_rows == 0 {return}
+	record_instance :: proc "contextless" (s: ^Scene_State, inst: ^Gpu_Instance) {
+		if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED) != 0 {return}
+		mesh_id := inst.meta.x & INSTANCE_MESH_MASK
+		if int(mesh_id) >= len(s.meshes) {return}
+		mesh := s.meshes[mesh_id]
+		if mesh.slot_count == 0 {return}
+		palette := instance_slots(s, inst.material_values)
+		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+			row := instance_row(packed, inst.meta.y, palette)
+			if int(row) >= len(s.materials) {continue}
+			values := instance_material(s, inst.material_values, row)
+			if alpha_apart(values.alpha_mode) {continue}
+			pid := values.program_id
+			if pid == 0 || pid >= POINTS_PROGRAM_CAPACITY {continue}
+			if program_bit_set(&s.active_opaque_programs, pid) {s.active_opaque_count += 1}
+			held := &s.materials[row]
+			if pid != held.program_id || held.volume.flags & abi.MATERIAL_PROGRAM_GI != 0 {
+				if program_bit_set(&s.active_gi_programs, pid) {s.active_gi_count += 1}
+			}
+		}
+	}
+	for &inst in s.instances {record_instance(s, &inst)}
+	for &inst in s.batch.rows {record_instance(s, &inst)}
 }
 
 // Marks the references of the instances that are glass for rays.
@@ -2949,6 +3037,9 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	if !posed {return false}
 	// What the frame's transient memory has no room for stays dirty and goes
 	// with the next frame: the GPU never falls behind the scene unnoticed.
+	if s.active_programs_dirty || s.materials_dirty || len(s.material_ranges) > 0 || s.instances_dirty || s.touched_count > 0 || s.batch.changed {
+		scene_active_programs_update(s)
+	}
 	ok := true
 	if s.materials_dirty {
 		if upload_transient(r, cmd, s.materials[:], s.material_buffer) {

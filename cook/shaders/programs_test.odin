@@ -765,6 +765,35 @@ programs_with_a_detail_are_those_their_rows_stand_for :: proc(t:^testing.T) {
 }
 
 @(test)
+programs_mark_only_gi_affecting_surface_programs_for_probes :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    Case :: struct {name,base,body:string,gi:bool}
+    cases:=[]Case{
+        {"RoughnessOnly","mirai_surface_standard(ctx)","// keeps base_color and emission from row\n s.roughness=p.v.x;",false},
+        {"NormalSpecOnly","mirai_surface_standard(ctx)","s.normal=normalize(ctx.normal+p.v);s.specular_factor=p.v.x;",false},
+        {"BaseColor","mirai_surface_standard(ctx)","s.base_color=p.v;",true},
+        {"Emission","mirai_surface_standard(ctx)","s.emission=p.v;",true},
+        {"Metallic","mirai_surface_standard(ctx)","s.metallic=p.v.x;",true},
+        {"Unlit","mirai_surface_standard(ctx)","s.unlit=true;",true},
+        {"Transmission","mirai_surface_standard(ctx)","s.diffuse_transmission_weight=p.v.x;",true},
+        {"CustomDefault","mirai_surface_default(ctx)","s.roughness=p.v.x;",true},
+    }
+    for c in cases {
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\nnamespace %s {{struct Parameters {{float3 v;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=%s;%sreturn s;}}}}\n",c.name,c.name,c.base,c.body))
+    }
+    catalog,problem:=programs_of(&f)
+    testing.expect_value(t,problem,"")
+    for c in cases {
+        program,found:=program_named(catalog,c.name)
+        if !testing.expectf(t,found,"%s missing",c.name) {continue}
+        testing.expectf(t,program.gi==c.gi,"%s: gi=%v, want %v",c.name,program.gi,c.gi)
+    }
+    grade,has_grade:=program_named(catalog,"ColorGrade")
+    if testing.expect(t,has_grade) {testing.expect_value(t,grade.gi,false)}
+}
+
+@(test)
 vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
     plain:Vfx_Uses={.Emit,.Simulate}
     staged:=plain+{.Stage,.Trace,.Rebase}

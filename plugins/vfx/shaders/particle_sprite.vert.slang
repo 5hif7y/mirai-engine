@@ -39,6 +39,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     uint index;
     float half_size;
     float3 light;
+    float sun_vis = 0.0;
     float life;
     float share = 1.0;
     float3 normal;
@@ -121,6 +122,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         normal = particle_unit(cross(side, path), to_eye(center));
         tangent = particle_tangent(normal, side, trail_b.x >= trail_a.x ? -path : path);
         light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? lerp(particle_light(p), particle_light(q), along_t) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
+        sun_vis = lerp(float((p.flags >> SUN_SHIFT) & 1u), float((q.flags >> SUN_SHIFT) & 1u), along_t);
     } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
         uint slot = params.emitter;
         index = particle_drawn(slot, instance_id / BEAM_PIECES);
@@ -203,7 +205,8 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     output.color = look.color;
     // Lit and shaded where it is drawn, the sun where it reaches its centre: the fragment shades it.
     bool lit = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u;
-    output.light = float4(light, lit && particle_shaded(params.emitter) ? float((p.flags >> SUN_SHIFT) & 1u) : 0.0);
+    if (!ribbon) sun_vis = float((p.flags >> SUN_SHIFT) & 1u);
+    output.light = float4(light, lit && particle_shaded(params.emitter) ? sun_vis : 0.0);
     float frame_index = floor(look.frame);
     output.uv = float4(flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index), flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index + 1.0));
     output.blend_depth_life = float3(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life);

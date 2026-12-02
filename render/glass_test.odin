@@ -886,3 +886,67 @@ blended_decal_indoors_takes_the_shadow_of_the_roof :: proc(t: ^testing.T) {
 	testing.expectf(t, lit == 0, "%d of %d pixels of the decal under the roof are lit, up to %f", lit, w * (h - h / 2), brightest)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// A lit translucent mesh shades both directional sun and local lights by its
+// surface normal, including an edged spotlight in a dense light cell.
+@(test)
+lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	blade := DEFAULT_MATERIAL
+	blade.base_color = {0.8, 0.8, 0.8}
+	blade.opacity = 0.85
+	blade.alpha_mode = .Blend
+	blade.roughness = 0.7
+	blade.transmission = 0
+	materials_set(r, {blade})
+	cube := box_mesh(r)
+	scene_box := Instance_Desc{object_id = 1, mesh = cube, transform = placed({}, {1, 1, 1}), material = 1, tint = {1, 1, 1}}
+	// Viewed from (+X, 0, +Z): face +X (normal +X) and face +Z (normal +Z) are both visible.
+	camera := Camera{position = {2.4, 0, 2.4}, forward = {-2.4, 0, -2.4}, up = {0, 1, 0}, fov_y = 45, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	face_x := Vec3{0.5, 0, 0.05}
+	face_z := Vec3{0.05, 0, 0.5}
+
+	// Directional sun from +X lights +X face over +Z face, and flips when sun comes from +Z.
+	sun_x := Sun_Desc{direction = {1, 0.05, 0}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	sun_z := Sun_Desc{direction = {0, 0.05, 1}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {scene_box}, nil, sun_x, {}), r.error)
+	sx := shown(t, &f, camera, face_x, 3)
+	sz := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
+	testing.expectf(t, sx.x > sz.x * 4 + 0.1, "sun from +X lights +X face (%v) over +Z face (%v)", sx, sz)
+
+	testing.expect(t, scene_given(r, {scene_box}, nil, sun_z, {}), r.error)
+	sx = shown(t, &f, camera, face_x, 3)
+	sz = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
+	testing.expectf(t, sz.x > sx.x * 4 + 0.1, "sun from +Z lights +Z face (%v) over +X face (%v)", sz, sx)
+
+	// Local point light (no sun) from +X vs +Z lights only the facing side.
+	light_x := Light_Desc{position = {2, 0, 0}, color = {1, 1, 1}, intensity = 16, range = 6, indirect = 1, scattering = 1}
+	light_z := Light_Desc{position = {0, 0, 2}, color = {1, 1, 1}, intensity = 16, range = 6, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {scene_box}, {light_x}, {}, {}), r.error)
+	lx := shown(t, &f, camera, face_x, 3)
+	lz := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
+	testing.expectf(t, lx.x > lz.x * 4 + 0.1, "local light at +X lights +X face (%v) over +Z face (%v)", lx, lz)
+
+	testing.expect(t, scene_given(r, {scene_box}, {light_z}, {}, {}), r.error)
+	lx = shown(t, &f, camera, face_x, 3)
+	lz = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
+	testing.expectf(t, lz.x > lx.x * 4 + 0.1, "local light at +Z lights +Z face (%v) over +X face (%v)", lz, lx)
+
+	// Dense local lights (> DIRECT_FEW) plus an edged spotlight: the spotlight still reaches the +X face.
+	dense := make([dynamic]Light_Desc, 0, 24, context.temp_allocator)
+	for i in 0 ..< 16 {
+		append(&dense, Light_Desc{position = {-3, f32(i % 4) * 0.2, -3}, color = {0.01, 0.01, 0.01}, intensity = 0.01, range = 12, indirect = 1, scattering = 1})
+	}
+	append(&dense, Light_Desc{
+		position = {2, 0, 0}, direction = {-1, 0, 0}, cone = 0.6, inner = 0.7,
+		color = {1, 0.2, 0.1}, intensity = 24, range = 8, indirect = 1, scattering = 1,
+	})
+	testing.expect(t, scene_given(r, {scene_box}, dense[:], {}, {}), r.error)
+	spot_x := shown(t, &f, camera, face_x, 3)
+	spot_z := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
+	testing.expectf(t, spot_x.r > 0.2 && spot_x.r > spot_z.r * 4, "edged spotlight in dense cell still lights +X face (%v) over +Z (%v)", spot_x, spot_z)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}

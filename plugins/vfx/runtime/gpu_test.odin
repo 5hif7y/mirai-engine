@@ -857,6 +857,80 @@ lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(
 	expect_clean(t, f.device)
 }
 
+// Lit translucent particles (blended Mesh shards and unmapped Ribbons) respond
+// directionally to local lights and the sun instead of omnidirectional light.
+@(test)
+lit_translucent_particles_shade_directional_sun_and_local_lights :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	settings := test_settings()
+	settings.taa = false
+	settings.gi_enabled = false
+	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	shard := gpu.DEFAULT_MATERIAL
+	shard.base_color, shard.alpha_mode, shard.opacity, shard.roughness = {0.8, 0.8, 0.8}, .Blend, 0.9, 0.6
+	gpu.materials_set(r, {shard})
+	ridge, added := ridge_mesh(r)
+	if !testing.expect(t, added) {return}
+	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	shown := test_emitter(1, {0, 0, 0})
+	shown.info.render, shown.material, shown.blended, shown.info.blend, shown.info.lit = .Mesh, 1, true, .Alpha, true
+	if !testing.expect(t, mesh_choices(&shown, f.app.renderer, {ridge}, {1})) {return}
+	shown.info.lifetime, shown.info.size, shown.info.soft, shown.info.facing = {30, 30}, {1.6, 1.6}, 0, .Emitter
+	DT :: f32(1.0 / 60)
+
+	// Part 1: Local point light (sun off) lights only the face oriented toward the light.
+	mesh_local :: proc(t: ^testing.T, f: ^Gpu_Fixture, shown: ^Emitter_Desc, camera: gpu.Camera, light_pos: [3]f32, first: bool) -> (left, right: f32) {
+		r := &f.renderer
+		gpu.scene_set_environment(r, {}, {sky = {0.005, 0.005, 0.005}})
+		gpu.scene_light_update(r, 0, {position = light_pos, color = {1, 0.95, 0.85}, intensity = 24, range = 10, indirect = 1, scattering = 1})
+		for i in 0 ..< 8 {
+			shown.spawns = test_burst(1) if first && i == 0 else {}
+			testing.expect(t, frame_emitters(f, &f.sync, {shown^}, DT))
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		pixels, w, _, ok := gpu.renderer_capture(r)
+		if !testing.expect(t, ok, r.error) {return}
+		defer delete(pixels)
+		a, b := pixel(pixels, w, project(r, camera, {-0.4, 0, 0.4})), pixel(pixels, w, project(r, camera, {0.4, 0, 0.4}))
+		return a[0] + a[1] + a[2], b[0] + b[1] + b[2]
+	}
+	left, right := mesh_local(t, f, &shown, camera, {2.0, 0.2, 0.8}, true)
+	testing.expectf(t, right > left + 50, "local light on right lights right face (%v) over left (%v)", right, left)
+	left, right = mesh_local(t, f, &shown, camera, {-2.0, 0.2, 0.8}, false)
+	testing.expectf(t, left > right + 50, "local light on left lights left face (%v) over right (%v)", left, right)
+
+	// Part 2: Lit Ribbon (no normal map) responds directionally to sun front vs back.
+	gpu.scene_light_remove(r, 0)
+	ribbon_sun :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun_dir: [3]f32) -> f32 {
+		r := &f.renderer
+		gpu.scene_set_environment(r, {direction = sun_dir, color = {1, 1, 1}, illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
+		trail := test_emitter(2, {-1.5, 0, 0})
+		trail.info.render, trail.info.blend, trail.info.lit = .Ribbon, .Alpha, true
+		trail.info.lifetime, trail.info.size, trail.info.soft = {2, 2}, {0.4, 0.4}, 0
+		for i in 0 ..< 30 {
+			trail.previous = trail.transform
+			trail.transform = trs({-1.5 + f32(i + 1) * 3.0 / 30, 0, 0}, {1, 1, 1})
+			trail.spawns = test_rate(2, DT, u32(i) * 2)
+			testing.expect(t, frame_emitters(f, &f.sync, {trail}, DT))
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		pixels, w, _, ok := gpu.renderer_capture(r)
+		if !testing.expect(t, ok, r.error) {return 0}
+		defer delete(pixels)
+		c := pixel(pixels, w, project(r, camera, {0, 0, 0}))
+		return c[0] + c[1] + c[2]
+	}
+	front := ribbon_sun(t, f, camera, linalg.normalize([3]f32{0, 0.1, 1}))
+	back := ribbon_sun(t, f, camera, linalg.normalize([3]f32{0, 0.1, -1}))
+	testing.expectf(t, front > back + 80, "lit ribbon is brighter front-lit (%v) than backlit (%v)", front, back)
+	expect_clean(t, f.device)
+}
+
 @(test)
 particle_lists_given_between_frames_add_up :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)

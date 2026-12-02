@@ -313,6 +313,11 @@ bodies_relative :: proc "contextless" (state:^Water_Gpu,origin:[3]f32) -> (bodie
     return
 }
 
+// What of an ocean's amplitude its looks follow: the slopes of its material scale by it, so they are made again
+// when it changes by about 3 % (the top 5 bits of the mantissa), not for each change of a rising storm.
+@(private)
+slopes_key :: proc "contextless" (amplitude:f32) -> u64 {return u64(transmute(u32)amplitude>>18)*0x2545f4914f6cdd1d}
+
 // 1/m the water takes of red, green and blue light: what its attenuation takes of each.
 @(private)
 absorption :: proc "contextless" (look:Water) -> (taken:[3]f32) {
@@ -417,8 +422,9 @@ water_render :: proc(
         if state.ocean!=nil && ocean_prepare(state.ocean,app.renderer,info.desc.waves.spectrum) {ocean_at=i}
         break
     }
-    // The looks hold the role of the ocean: the plane that draws it (none while its textures fail) and its modes.
-    role:=ocean_at>=0?(u64(found[ocean_at].entity)+1)*0x9e3779b97f4a7c15+state.ocean.key:0
+    // The looks hold the role of the ocean: the plane that draws it (none while its textures fail), its modes
+    // and its amplitude, which scales the slopes its material widens its lobe by (a storm rising at no cost).
+    role:=ocean_at>=0?(u64(found[ocean_at].entity)+1)*0x9e3779b97f4a7c15+state.ocean.key+slopes_key(state.ocean.spectrum.amplitude):0
     if seen:=app.assets.revision+app.assets.appearance+base.name_hash(program)+role;core.touched(waters,&state.waters_seen) | (seen!=state.looks_seen) {
         state.looks_seen,state.look_count,state.air=seen,0,0
     }

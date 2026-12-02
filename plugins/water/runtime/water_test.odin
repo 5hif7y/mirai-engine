@@ -277,3 +277,14 @@ the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing
         testing.expectf(t,p.texture==caustic_pattern_desc() && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
     }
 }
+
+// The looks of an ocean are made again when its amplitude changes enough to change the slopes its material
+// widens its lobe by (the storm of a rising wind): by 10 % they are, by a tenth of a percent they hold.
+@(test)
+the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
+    for a in ([]f32{2e-8,1.6e-8,3.5e-7,1}) {
+        testing.expectf(t,slopes_key(a)!=slopes_key(a*1.1),"%v and 10 %% more make the looks again",a)
+        testing.expectf(t,slopes_key(a)!=slopes_key(a*0.9),"%v and 10 %% less make the looks again",a)
+    }
+    testing.expect(t,slopes_key(1.5e-8)==slopes_key(1.5e-8*1.001),"a tenth of a percent keeps them")
+}

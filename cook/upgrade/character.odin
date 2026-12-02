@@ -94,3 +94,41 @@ character_12 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     asset.document_put(doc,c.types,"dynamics_colliders",colliders[:]) or_return
     return .None
 }
+
+@(private)
+Character_Suppressed_Layer_14 :: enum u8 {Locomotion,Layers,Aim,Look}
+
+@(private)
+Character_Action_14 :: struct {
+    name,clip:[64]u8 `mirai:"text"`,
+    layer:[64]u8 `mirai:"text,optional"`,
+    root_motion:enum u8 {None,Extract,In_Place} `mirai:"optional"`,
+    fade_in,fade_out:f32 `mirai:"optional,min=0,unit=s"`,
+    weight:f32 `mirai:"optional,min=0,max=1"`,
+    speed:f32 `mirai:"optional,min=0"`,
+    priority:i16 `mirai:"optional"`,
+    cancel:enum u8 {Allow,Finish_Section,Deny} `mirai:"optional"`,
+    animation:base.Asset_Id `mirai:"optional"`,
+    clock:enum u8 {Own,World} `mirai:"optional"`,
+    body_move:enum u8 {None,Additive,Override} `mirai:"optional"`,
+    body_vertical:bool `mirai:"optional"`,
+    entry:enum u8 {Start,Keep_Time,Match_Phase} `mirai:"optional"`,
+    exit:f32 `mirai:"optional,min=0,max=1"`,
+    exit_marker:[64]u8 `mirai:"text,optional"`,
+    wrap:enum u8 {Once,Loop,Hold} `mirai:"optional"`,
+    suppress_layers:bit_set[Character_Suppressed_Layer_14;u8] `mirai:"optional"`,
+}
+
+@(private)
+character_13 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
+    table,found:=asset.document_table(doc,"actions")
+    if !found {return .None}
+    column:=&doc.tables[table].columns
+    if len(column^)!=1 || column^[0].name!="" {return .Invalid}
+    asset.document_column_convert(doc,c.types,table,0,Character_Action_14) or_return
+    for row in 0..<doc.tables[table].rows {
+        cell:=asset.document_cell(doc,table,0,row)
+        cell[offset_of(Character_Action_14,suppress_layers)]=0
+    }
+    return .None
+}

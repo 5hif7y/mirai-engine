@@ -209,6 +209,7 @@ skeleton_mirror_pairs :: proc(bones:[]asset.Skeleton_Bone,allocator:=context.all
 
 Pose_Topology :: struct {
     parents:[dynamic]i32,
+    links:[dynamic]lib.Pose_Link,
     targets,aliases:[dynamic]u64,
     rest:[dynamic]mm.Transform,
     mirror_pairs:[dynamic]i32,
@@ -234,9 +235,16 @@ playing_topology :: #force_inline proc "contextless" (state:^Playing) -> ^Pose_T
 
 @(private)
 pose_topology_free :: proc(data:^Pose_Topology) {
-    delete(data.parents);delete(data.targets);delete(data.aliases);delete(data.rest)
+    delete(data.parents);delete(data.links);delete(data.targets);delete(data.aliases);delete(data.rest)
     delete(data.mirror_pairs);delete(data.mirror_corrections);delete(data.regions)
     data^={}
+}
+
+@(private)
+pose_topology_link :: proc(topology:^Pose_Topology) -> bool {
+    if resize(&topology.links,len(topology.parents))!=nil {return false}
+    _,ok:=lib.pose_hierarchy_prepare(topology.parents[:],topology.links[:])
+    return ok
 }
 
 @(private)
@@ -277,6 +285,7 @@ skeleton_topology_make :: proc(content:^Skeleton_Content) -> (topology:^Skeleton
         next.rest[index]={bone.translation,bone.rotation,bone.scale}
         next.aliases[index]=base.name_hash(base.text_get(bone.name[:]))
     }
+    if !pose_topology_link(&next.data) {return}
     next.plane=lib.MIRROR_PLANE_DEFAULT
     if len(content.mirror)==len(content.bones) {
         scratch,no_scratch:=make([]mm.Transform,count*2,context.temp_allocator)

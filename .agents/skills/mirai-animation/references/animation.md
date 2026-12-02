@@ -169,6 +169,16 @@ if pose, ok := anim.pose_space(playback, body, context.temp_allocator, .Finished
 }
 ```
 
+### Procedural pose operations
+
+A fixed react step ordered after `animation_constraints` and before `animation_place` can call
+`rig_pose_ops` on a finished rig with its bone binding revision. A caller-owned slice of
+`Pose_Op` values applies in order, including successive edits of the same bone. Translation and
+rotation can be additive or override channels in local or rig model space. An aim uses a point in
+the chosen space and a forward axis on the bone. Descendants and sockets follow the edited pose.
+Use `Pose_Read` when the rig must be posed every tick. Followers and attached rigs finish their
+constraints during placement.
+
 ### Multiple sources
 
 Any match source, space sample, layer or action may specify `animation` (empty

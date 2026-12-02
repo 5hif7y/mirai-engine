@@ -565,3 +565,69 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     _,again,again_err:=bytes(out,&c,steps())
     testing.expect(t,!again && again_err==.None)
 }
+
+@(test)
+character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t:^testing.T) {
+    Action_13 :: struct {
+        name,clip:[64]u8 `mirai:"text"`,
+        weight:f32 `mirai:"optional,min=0,max=1"`,
+        wrap:enum u8 {Once,Loop,Hold} `mirai:"optional"`,
+    }
+    kind:=asset.Fourcc(0x52414843)
+    ID :: base.Asset_Id{0x63686172,1}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    doc:asset.Document
+    asset.document_init(&doc,kind,ID)
+    defer asset.document_destroy(&doc)
+    doc.kind_version=13
+    actions:=[2]Action_13{{weight=.75,wrap=.Hold},{weight=1,wrap=.Loop}}
+    base.text_set(actions[0].name[:],"reload")
+    base.text_set(actions[0].clip[:],"rifle_reload")
+    base.text_set(actions[1].name[:],"ready")
+    base.text_set(actions[1].clip[:],"rifle_ready")
+    _,put:=asset.document_put(&doc,&types,"actions",actions[:])
+    if !testing.expect_value(t,put,asset.Error.None) {return}
+    old,written:=asset.document_bytes(&doc)
+    defer delete(old)
+    if !testing.expect_value(t,written,asset.Error.None) {return}
+    c:=Context{types=&types}
+    verify :: proc(t:^testing.T,c:^Context,old:[]u8,want:[]Action_13=nil) {
+        out,changed,error:=bytes(old,c,steps())
+        defer delete(out)
+        if want!=nil && !testing.expect(t,changed && error==.None) {return}
+        if !changed || error!=.None {testing.expect(t,out==nil);return}
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&a,out),asset.Error.None) {return}
+        defer asset.asset_close(&a)
+        testing.expect(t,a.blob.header.kind_version==14 && asset.blob_verify_hash(&a.blob))
+        rows,read:=asset.asset_rows(&a,c.types,"actions","",Character_Action_14)
+        if want!=nil {
+            testing.expect_value(t,a.blob.header.id,ID)
+            if testing.expect(t,read==.None && len(rows)==len(want)) {
+                for &row,i in rows {
+                    testing.expect(t,row.name==want[i].name && row.clip==want[i].clip &&
+                        row.weight==want[i].weight && u8(row.wrap)==u8(want[i].wrap))
+                }
+            }
+            second,rewritten,read_err:=bytes(out,c,steps())
+            defer delete(second)
+            testing.expect(t,!rewritten && read_err==.None && second==nil)
+        }
+        for &row in rows {testing.expect_value(t,row.suppress_layers,{})}
+    }
+    verify(t,&c,old,actions[:])
+    for length in 0..<len(old) {verify(t,&c,old[:length])}
+    hostile:=make([]u8,len(old))
+    defer delete(hostile)
+    for i in 0..<256 {
+        copy(hostile,old)
+        for _ in 0..<1+i%4 {hostile[rand.int_max(len(hostile))]~=u8(1<<uint(rand.int_max(8)))}
+        if header,read:=asset.header_read(hostile);read==.None && i%2==0 {
+            header.content_hash=asset.blob_hash(hostile)
+            mem.copy(raw_data(hostile),&header,size_of(header))
+        }
+        verify(t,&c,hostile)
+    }
+}

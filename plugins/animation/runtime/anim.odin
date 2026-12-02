@@ -14,7 +14,8 @@ import lib "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-EVENT_BATCH :: 16     // markers one clip gives in a tick, and events the world keeps room for by animated entity
+EVENT_BATCH :: 64     // markers one clip can deliver in a single advance
+EVENTS_PER_RIG :: 16 // room in the world event log per animated entity
 CLIP_CAPACITY :: 64
 
 // Sets up the starting clip and clock of an entity. Runtime playback uses Animation_Requests.
@@ -56,6 +57,8 @@ Layer_Ask :: struct {
     reference_clip:u64,  // Additive: name in the library of that clip; 0: its own clip
     curves:Curve_Blend,
     mesh_space:bool, // its rotations blend or add in the space of the rig
+    action:bool,
+    suppress_layers:Layer_Suppression,
     space:u8,        // instead of clip: 1 + the space of the set its parameters sample
 }
 
@@ -141,7 +144,7 @@ Animation_Events :: struct {using queue:core.Events(Animation_Event)}
 @(private)
 event_push :: proc(playback:^Playback,events:^Animation_Events,event:Animation_Event) -> bool {
     if playback==nil || events==nil {return false}
-    needed:=playback.events_from+max(len(playback.states)*EVENT_BATCH,EVENT_BATCH)
+    needed:=playback.events_from+EVENT_BATCH+len(playback.states)*EVENTS_PER_RIG
     if cap(events.items)<needed && reserve(&events.items,needed)!=nil || len(events.items)>=needed {return false}
     append(&events.items,event)
     return true
@@ -177,7 +180,7 @@ Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used: a layer or an 
 // layer changed what it plays. Those slots show their new pose at once and the pose blends from
 // the one shown by inertia, each bone over the shortest time the slots that move it ask; a slot
 // that asks no time cuts. durations: by slot, that time; 0: none.
-Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_SLOTS]f32}
+Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_CAPACITY]f32}
 // The inertia of the pose of a stack: the pose and curves it showed in its last tick and in the
 // one before, and the offsets from them that decay over a blend.
 Stack_Inertia :: struct {
@@ -201,15 +204,17 @@ Root_Inertia :: struct {velocity,offset:[2]mm.Vec3,frame:u64,shown:bool,duration
 // locomotion jumps to. An entity that plays a clip alone, as a prop or a timeline, has none.
 Stack_Playing :: struct {
     allocator:mem.Allocator,                // the one it was made with, which frees it
-    layers:[STACK_SLOTS]Layer_Playing,
-    asked:[STACK_SLOTS]Layer_Ask,           // what each slot plays in this tick
-    clips:[STACK_SLOTS]Slot_Clip,           // what commands play in each slot (layers_advance)
+    layers:[dynamic]Layer_Playing,
+    asked:[dynamic]Layer_Ask,           // what each slot plays in this tick
+    clips:[dynamic]Slot_Clip,           // what commands play in each slot (layers_advance)
     slots:u8,                               // slots its .character or its clips give it
+    suppressions:[STACK_SLOTS]Action_Suppression,
+    suppression:[Suppressed_Layer]f32,
     blend:Stack_Blend,                      // what its slots changed in this tick
     inertia:Stack_Inertia,
     parameters:[STACK_PARAMETERS]Stack_Parameter, // what set gave it; name 0: free
     masks:[dynamic]f32,                // by slot of the stack and binding: the share of its layer each bone takes (layer_mask)
-    masks_over:[STACK_SLOTS]Layer_Over, // the branches each row of masks was made for
+    masks_over:[dynamic]Layer_Over, // the branches each row of masks was made for
     masks_made:u16,                    // a bit a row made for the bindings of masks_bound
     masks_bound:u64,
     scratch:Stack_Scratch,             // a copy of the world keeps its own (playing_copy)
@@ -513,7 +518,15 @@ animation_tick :: proc(
                 state.fader.outgoing_count=0
                 state.fader.current.clip=mapped+lib.Clip(content.clip_count if selection_was.loop else 0)
             }
-            if state.stack!=nil {state.stack.layers,state.stack.asked,state.stack.slots={},{},0}
+            if stack:=state.stack;stack!=nil {
+                for &layer,i in stack.layers {
+                    clip:=&stack.clips[i]
+                    handle:=clip_handle(content,clip.selection) if clip.active else 0
+                    if handle==0 || layer.player.clip==0 {layer={};continue}
+                    layer.clip=lib.clip_data(&content.lib,handle).name
+                    layer.player.clip=handle+lib.Clip(content.clip_count if clip.selection.loop else 0)
+                }
+            }
             mem.zero_slice(state.program.players[:])
             if !skeletal {state.hierarchy_stamp=0}
         }
@@ -559,6 +572,7 @@ animation_tick :: proc(
             if !source_pending || content!=nil {
                 actions_sample(actions,state,animation,dt,problems,content,playback,events,pace)
             }
+            suppression_advance(state.stack,animation.weight,dt if animation.playing else 0)
             layers_advance(playback,state,content,animation,events,dt,problems,characters,app,actions)
             actions_layer_finish(actions,state)
             if stack:=state.stack;stack!=nil {
@@ -606,7 +620,15 @@ animation_tick :: proc(
             state.motion=motion;state.root_enabled=true
         }
         leading,share:=-1,f32(0)
-        if content!=nil {leading,share=stack_root(state,content,animation^);stack_root_inertia(state,playback.frame,dt if animation.playing else 0)}
+        if content!=nil {
+            base_share:=suppression_share(state,.Locomotion)
+            if base_share<1 {
+                state.motion.translation*=base_share
+                state.motion.rotation=mm.quat_slerp(1,state.motion.rotation,base_share)
+            }
+            leading,share=stack_root(state,content,animation^)
+            stack_root_inertia(state,playback.frame,dt if animation.playing else 0)
+        }
         if animation.mirror && len(playing_topology(state).mirror_pairs)>0 {
             state.motion=root_delta_mirror(state.mirror_plane,state.motion)
             state.body_motion.translation=lib.mirror_vector(state.mirror_plane,state.body_motion.translation)
@@ -1019,10 +1041,17 @@ layers_advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_A
         // The share each bone takes, made again only when the branches or the bindings change.
         bit:=u16(1)<<u16(i)
         if asked.over!={} && (stack.masks_made&bit==0 || stack.masks_over[i]!=asked.over) {
-            if len(stack.masks)<STACK_SLOTS*n && resize(&stack.masks,STACK_SLOTS*n)!=nil {memory_problem(problems,state.entity,"the masks of its layers");continue}
+            if len(stack.masks)<(i+1)*n && resize(&stack.masks,(i+1)*n)!=nil {memory_problem(problems,state.entity,"the masks of its layers");continue}
             stack.masks_over[i]=asked.over;stack.masks_made|=bit
             if !layer_mask(state,asked.over,stack.masks[i*n:][:n]) {
-                core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
+                mem.zero_slice(stack.masks[i*n:][:n])
+                if i>=STACK_SLOTS {
+                    core.report(problems,state.entity,"animation.overlay_mask",
+                        "overlay slot %d names a mask bone or body region this rig does not have",
+                        i-STACK_SLOTS)
+                } else {
+                    core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
+                }
             }
         }
         if clip_slot_advance(playback,state,content,animation,events,dt,problems,i) {continue}
@@ -1150,7 +1179,7 @@ pose_base :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animat
         for o in fader.outgoing[:fader.outgoing_count] {lib.bones_blend(bones,tracks,library,o.player,lib.fade_out_weight(o),clip_root_lock(state,content,o.player.clip,animation,transforms))}
         tracks_twins(shared,bones)
     }
-    share:=mm.saturate(animation.weight)
+    share:=mm.saturate(animation.weight)*suppression_share(state,.Locomotion)
     for &binding,i in state.bindings {
         out:=local[i]
         if binding.entity!=core.NONE {
@@ -1253,7 +1282,8 @@ pose_layers :: proc(playback:^Playback,state:^Playing,content:^host.Content_Anim
     if len(local)!=n {faults.memory=true;return}
     for &layer,i in stack.layers[:stack.slots] {
         asked:=stack.asked[i]
-        if layer.weight<=0 {continue}
+        weight:=layer_share(stack,i)
+        if weight<=0 {continue}
         players:[LAYER_PLAYERS]lib.Player
         count:=layer_players(&layer,&players,previous)
         if count==0 {continue}
@@ -1293,7 +1323,7 @@ pose_layers :: proc(playback:^Playback,state:^Playing,content:^host.Content_Anim
         root_bone:=bone_find(state,root.bone) if root.in_place else -1
         reference:=root_reference(state,root_bone,transforms) if root_bone>=0 else mm.TRANSFORM_IDENTITY
         for b in 0..<n {
-            share:=layer.weight*mm.saturate(animation.weight)*(mask[b] if mask!=nil else 1)
+            share:=weight*mm.saturate(animation.weight)*(mask[b] if mask!=nil else 1)
             if mesh && !(pose_layer_mesh_additive(rotations,state,local,bones[b],b,share) if additive else pose_layer_mesh_rotation(rotations,state,local,bones[b],b,share)) {continue}
             if share<=0 {continue}
             turned:=local[b].rotation
@@ -1345,7 +1375,7 @@ emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Enti
 
 // Why markers past EVENT_BATCH in one clip and tick are lost.
 @(private)
-MARKERS_PAST_BATCH :: "a clip gives at most 16 markers in one tick (EVENT_BATCH); space its markers, or play it slower"
+MARKERS_PAST_BATCH :: "a clip gives at most 64 markers in one tick (EVENT_BATCH); space its markers, or play it slower"
 
 @(private)
 targeted :: proc "contextless" (library:^lib.Library,target:u64) -> (driven:Property_Set) {
@@ -1419,7 +1449,7 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         playing_pose(&next,.Local)[i]=next.rest[i]
         playing_pose(&next,.Previous)[i]=next.rest[i]
     }
-    if !tracks_bind(playback,&next,content) {return false}
+    if !pose_topology_link(&next.owned_topology) || !tracks_bind(playback,&next,content) {return false}
     tracks_release(playback,state);state.tracks,next.tracks=next.tracks,0
     playing_topology_free(state)
     delete(state.bindings);delete(state.pose_slab)
@@ -1449,11 +1479,16 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
         for &state in playback.states {
             state.asset={}
             state.clip_event={}
-            if state.stack!=nil {state.stack.clips={}}
+            if stack:=state.stack;stack!=nil {
+                mem.zero_slice(stack.clips[:]);stack.suppressions={};stack.suppression=NO_SUPPRESSION
+            }
             state.restore_time=nil
             state.started=false
         }
-        for &state in actions.states {state.slots={}}
+        for &state in actions.states {
+            state.slots={}
+            for &windows in state.windows {clear(&windows)}
+        }
         clear(&requests.timeline.items);clear(&requests.plays.items)
     }
     playback.previewed=!time.playing
@@ -1554,14 +1589,29 @@ playing_free :: proc(state:^Playing) {
 
 // The stack of state, made the first time it plays more than its base clip; nil when memory ran
 // out. A state keeps it once made, so a stable tick does not make it again.
-stack_make :: proc(state:^Playing) -> ^Stack_Playing {
-    if state.stack==nil {
-        stack,error:=new(Stack_Playing)
+stack_make :: proc(state:^Playing,slots:=STACK_SLOTS) -> ^Stack_Playing {
+    stack:=state.stack
+    if stack==nil {
+        made,error:=new(Stack_Playing)
         if error!=nil {return nil}
-        stack.allocator=context.allocator
-        state.stack=stack
+        made.allocator=context.allocator
+        made.suppression=NO_SUPPRESSION
+        stack=made
     }
-    return state.stack
+    if len(stack.layers)<slots {
+        context.allocator=stack.allocator
+        ready:=program_array_reserve(&stack.layers,slots) &&
+            program_array_reserve(&stack.asked,slots) &&
+            program_array_reserve(&stack.clips,slots) &&
+            program_array_reserve(&stack.masks_over,slots)
+        if !ready || resize(&stack.layers,slots)!=nil || resize(&stack.asked,slots)!=nil ||
+            resize(&stack.clips,slots)!=nil || resize(&stack.masks_over,slots)!=nil {
+            if state.stack==nil {stack_free(stack)}
+            return nil
+        }
+    }
+    state.stack=stack
+    return stack
 }
 
 // The slots of the stack of state; 0 without one.
@@ -1573,6 +1623,7 @@ stack_slots :: #force_inline proc "contextless" (state:^Playing) -> int {
 stack_free :: proc(stack:^Stack_Playing) {
     inertia:=&stack.inertia
     delete(inertia.poses);delete(inertia.history);delete(inertia.bones);delete(inertia.curves)
+    delete(stack.layers);delete(stack.asked);delete(stack.clips);delete(stack.masks_over)
     delete(stack.masks)
     delete(stack.scratch.curves);delete(stack.scratch.values);delete(stack.scratch.durations)
     free(stack,stack.allocator)

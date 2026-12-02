@@ -1,5 +1,7 @@
 package anim
 
+import "core:mem"
+
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
@@ -47,6 +49,7 @@ action_test_set :: proc(profile:Action_Profile) -> Character_Set {return {info={
 stack_step :: proc(actions:^Action_Runtime,state:^Playing,description:Animation,content:^host.Content_Animation,playback:^Playback,events:^Animation_Events,dt:f32,problems:^core.Problems=nil,base:=ROOT_DELTA_DEFAULT) {
     stack_asks(actions,state,description,content)
     actions_sample(actions,state,description,dt,problems,content,playback,events,1)
+    suppression_advance(state.stack,description.weight,dt if description.playing else 0)
     layers_advance(playback,state,content,description,events,dt,problems)
     actions_layer_finish(actions,state)
     state.motion,state.body_motion=base,{}
@@ -87,6 +90,7 @@ count :: proc(events:^Animation_Events,kind:Animation_Event_Kind) -> (n:int) {
 action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies :: proc(t:^testing.T) {
     profile:=action_test_profile();defer action_profile_free(&profile)
     for &action in profile.actions {action.clock=.World}
+    profile.actions[1].suppress_layers={.Locomotion,.Look}
     profile.layers=make([]Stack_Layer,2)
     profile.layers[0]=test_stack_layer("wave",over="arm",weight=.5,fade=.2,mesh_space=true,name="Arm")
     profile.layers[1]=STACK_LAYER_DEFAULT;base.text_set(profile.layers[1].name[:],"Aim");profile.layers[1].mode=.Additive
@@ -107,6 +111,9 @@ action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies 
     // What a table of cases breaks, each put back: the set is refused with it and taken without.
     Break :: proc(profile:^Action_Profile)
     breaks:=[?]struct {what:string,apply,undo:Break}{
+        {"unknown suppression flags",
+         proc(p:^Action_Profile) {p.actions[0].suppress_layers=transmute(Layer_Suppression)u8(128)},
+         proc(p:^Action_Profile) {p.actions[0].suppress_layers={}}},
         {"a section that goes on to none",proc(p:^Action_Profile) {p.sections[0].next=99},proc(p:^Action_Profile) {p.sections[0].next=1}},
         {"a section that goes on to one of another action",proc(p:^Action_Profile) {p.sections[1].action=1},proc(p:^Action_Profile) {p.sections[1].action=0}},
         {"an action in a layer the set does not have",proc(p:^Action_Profile) {base.text_set(p.actions[0].layer[:],"Leg")},proc(p:^Action_Profile) {p.actions[0].layer={}}},
@@ -174,7 +181,7 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     core.add(&w.remotes,entity,core.Remote{});test_world_settle(&w)
     before:Action_Runtime;defer actions_runtime_free(&before)
     if !testing.expect(t,stack_make(&state)!=nil) {return}
-    core.value_copy(&before,&client,type_info_of(Action_Runtime));layers:=state.stack.layers
+    core.value_copy(&before,&client,type_info_of(Action_Runtime));layers:[STACK_SLOTS]Layer_Playing;copy(layers[:],state.stack.layers[:])
     // Two ticks: it starts as far in as the server is, once, and plays on.
     run :: proc(actions:^Action_Runtime,state:^Playing,description:Animation,content:^host.Content_Animation,playback:^Playback,events:^Animation_Events,w:^Actions_World,requests:^Animation_Requests,cache:^Character_Assets,app:^host.App) -> (time:f32,started:int,ok:bool) {
         for tick in u64(11)..=12 {
@@ -189,7 +196,7 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     testing.expectf(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0].active,"a tick late it starts a tick in, once: %v %v",time,started)
     // A rollback to before it was heard plays it the same, and does not start it twice.
     after:=client.states[0].slots[0]
-    actions_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));state.stack.layers=layers
+    actions_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));copy(state.stack.layers[:],layers[:])
     time,started,ok=run(&client,&state,description,&content,&playback,&events,&w,&requests,&cache,&app)
     testing.expect(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0]==after)
 }
@@ -461,7 +468,7 @@ action_root_projection_preserves_each_base_and_action_contribution_and_validates
     // An action kept in place blends the reference of the root bone by its weight, one that extracts
     // its clip: over a base kept in place, the base is at the reference.
     for policy in ([?]Root_Motion_Policy{.In_Place,.Extract}) {
-        actions.plans[0].profile.actions[0].root_motion=policy;actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1};if state.stack!=nil {state.stack.layers={}}
+        actions.plans[0].profile.actions[0].root_motion=policy;actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1};if state.stack!=nil {mem.zero_slice(state.stack.layers[:])}
         description:=ANIMATION_DEFAULT;description.asset=state.asset;state.clip=0
         state.root={bone=base.name_hash("hip"),translation=true,in_place=true} if policy==.Extract else {}
         stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.25,nil,&content,&playback,&events,1);layers_advance(&playback,&state,&content,description,&events,.25,nil);actions_layer_finish(&actions,&state)
@@ -474,7 +481,7 @@ action_root_projection_preserves_each_base_and_action_contribution_and_validates
         testing.expect(t,state.stack.layers[0].root_motion==.None && state.stack.blend.slots==1,"a finishing action hands its layer back, which moves the root no more")
     }
     // The stack has one root bone: an action whose clip moves another than the base is stopped.
-    if state.stack!=nil {state.stack.layers={}};actions.states[0].slots={};actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1};actions.states[0].slots[1]={active=true,starting=true,seeking=true,action=1,section=-1}
+    if state.stack!=nil {mem.zero_slice(state.stack.layers[:])};actions.states[0].slots={};actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1};actions.states[0].slots[1]={active=true,starting=true,seeking=true,action=1,section=-1}
     content.roots[2]=content.roots[0];base.text_set(content.roots[2].bone[:],"spine")
     state.root={bone=base.name_hash("hip"),translation=true}
     problems:core.Problems
@@ -823,5 +830,116 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
         testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
         stack_step(&actions,&state,description,&content,&playback,&events,.3)
         testing.expectf(t,count(&events,.Interrupted)+count(&events,.Ended)==1,"%v %s: a stop ends it",c.wrap,c.action)
+    }
+}
+
+@(test)
+weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_intact :: proc(t:^testing.T) {
+    content:host.Content_Animation
+    state:=layer_fixture(t,&content)
+    defer lib.library_destroy(&content.lib)
+    defer playing_free(&state)
+    profile:=action_test_profile()
+    delete(profile.sections)
+    profile.sections=nil
+    profile.layers=make([]Stack_Layer,2)
+    profile.layers[0]=test_stack_layer("wave",name="Arm")
+    profile.layers[1]=test_stack_layer("wave",name="Coat")
+    base.text_set(profile.actions[1].layer[:],"Arm")
+    first:=&profile.actions[0]
+    first.suppress_layers={.Locomotion,.Layers,.Aim,.Look}
+    first.weight,first.fade_in,first.fade_out,first.wrap=.6,.2,.2,.Hold
+    actions:Action_Runtime
+    defer actions_runtime_free(&actions)
+    action_test_plan(&actions,{profile=profile})
+    action_test_add_state(&actions,{entity=state.entity,plan=0})
+    active:=action_state(&actions,state.entity)
+    playback:Playback
+    defer playback_free(&playback)
+    events:Animation_Events
+    defer delete(events.items)
+    if !testing.expect(t,action_ask(&actions,active,0,-1,false,0,false,&playback,&events,nil) &&
+        action_ask(&actions,active,1,-1,false,0,false,&playback,&events,nil)) {return}
+    for want in ([2]f32{.7,.4}) {
+        stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
+        for kind in Suppressed_Layer {testing.expect(t,abs(suppression_share(&state,kind)-want)<1e-5)}
+        testing.expect(t,abs(layer_share(state.stack,0)-first.weight)<1e-5)
+        testing.expect_value(t,layer_share(state.stack,1),f32(1))
+        testing.expect(t,abs(layer_share(state.stack,2)-want)<1e-5)
+    }
+    testing.expect(t,action_ask(&actions,active,0,-1,true,0,false,&playback,&events,nil))
+    for want in ([2]f32{.7,1}) {
+        stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
+        testing.expect(t,abs(suppression_share(&state,.Look)-want)<1e-5)
+        actions_finish(&actions,&playback,.1)
+    }
+}
+
+@(test)
+action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testing.T) {
+    content:host.Content_Animation
+    state:=layer_fixture(t,&content)
+    defer lib.library_destroy(&content.lib)
+    defer playing_free(&state)
+    profile:=action_test_profile()
+    delete(profile.sections)
+    profile.sections=nil
+    SPANS :: 24
+    content.lib.markers=make([]lib.Marker,SPANS)
+    content.lib.marker_count=SPANS
+    content.lib.clips[0].marker_count=SPANS
+    content.markers=make([]host.Content_Marker,SPANS)
+    defer delete(content.markers)
+    for &marker,i in content.lib.markers {
+        marker={time=.1,id=u32(i),duration=.4}
+        content.markers[i].name=base.name_hash(fmt.tprintf("window %d",i))
+    }
+    actions:Action_Runtime
+    defer actions_runtime_free(&actions)
+    action_test_plan(&actions,{profile=profile})
+    action_test_add_state(&actions,{entity=state.entity,plan=0})
+    active:=action_state(&actions,state.entity)
+    playback:Playback
+    defer playback_free(&playback)
+    events:Animation_Events
+    defer delete(events.items)
+    testing.expect(t,action_ask(&actions,active,0,-1,false,0,false,&playback,&events,nil))
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.2)
+    testing.expect_value(t,count(&events,.Span_Begin),SPANS)
+    snapshot:Action_Runtime
+    defer actions_runtime_free(&snapshot)
+    if !testing.expect(t,core.value_copy(&snapshot,&actions,type_info_of(Action_Runtime))) {return}
+    clear(&events.items)
+    saved:=context
+    context.allocator=runtime.nil_allocator()
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.4)
+    context=saved
+    testing.expect_value(t,count(&events,.Span_End),SPANS)
+    for &marker in content.markers {
+        testing.expect(t,span_open(&snapshot,state.entity,marker.name))
+        testing.expect(t,!span_open(&actions,state.entity,marker.name))
+    }
+}
+
+@(test)
+large_action_profiles_bind_only_the_rows_they_author :: proc(t:^testing.T) {
+    definitions:=[ACTION_CAPACITY+1]Action_Definition{}
+    for &action,i in definitions {
+        action=ACTION_DEFINITION_DEFAULT
+        base.text_set(action.name[:],fmt.tprintf("action%d",i))
+        base.text_set(action.clip[:],"walk")
+    }
+    for size in ([4]int{1,65,ACTION_CAPACITY,ACTION_CAPACITY+1}) {
+        profile:=Action_Profile{actions=definitions[:size]}
+        valid:=action_profile_check(profile)
+        testing.expect_value(t,valid,size<=ACTION_CAPACITY)
+        if !valid {continue}
+        plan:=Action_Plan{profile=profile}
+        defer {delete(plan.slots);delete(plan.names);delete(plan.sections)}
+        if !testing.expect(t,action_plan_bind(&plan,action_test_set(profile))) {continue}
+        testing.expect_value(t,len(plan.names),size)
+        testing.expect_value(t,len(plan.slots),size)
+        testing.expect_value(t,len(plan.sections),0)
+        testing.expect_value(t,plan.names[size-1].name,base.name_hash(base.text_get(definitions[size-1].name[:])))
     }
 }

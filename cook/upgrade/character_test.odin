@@ -40,7 +40,7 @@ character_12_upgrades_path_settings_and_deduplicates_shared_spheres :: proc(t:^t
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&file,migrated),asset.Error.None) {return}
     defer asset.asset_close(&file)
-    testing.expect_value(t,file.blob.header.kind_version,u16(13))
+    testing.expect_value(t,file.blob.header.kind_version,u16(14))
     testing.expect_value(t,file.blob.header.id,id)
     _,found:=asset.asset_table(&file,"springs")
     testing.expect(t,!found)

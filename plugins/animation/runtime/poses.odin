@@ -234,17 +234,8 @@ Bone_World_Target :: struct {bone:i32,world:mm.Transform,weight:f32}
 // (animation_bone_bind, rig_bone). False, with a problem of the rig, for a rig not finished in this
 // tick, a stale revision, a bone it does not have or a target that is not finite.
 rig_world_set :: proc(playback:^Playback,poses:^Rig_Poses,rig:core.Entity,revision:u64,targets:[]Bone_World_Target,problems:^core.Problems) -> bool {
-    if playback==nil || poses==nil {return false}
-    state:=constraint_playing(core.ref(playback),rig)
-    at:=rig_pose_find(poses,rig)
-    if state==nil || at<0 || state.finished!=playback.frame || state.placed==playback.frame || state.lod.skip || !poses.rigs[at].posed || len(state.world)!=state.pose_count {
-        core.report(problems,rig,"animation.world_pose","its world pose was set by a step that does not run between animation_constraints and animation_place, or it is no rig posed in this tick; set it in a step after=\"animation_constraints\" before=\"animation_place\", and give the rig Pose_Read")
-        return false
-    }
-    if revision!=state.bound {
-        core.report(problems,rig,"animation.world_pose_binding","its world pose was set through a bone handle bound before the skeleton of this rig changed; bind the bone again with animation_bone_bind or rig_bone")
-        return false
-    }
+    state,pose:=rig_pose_edit(playback,poses,rig,revision,problems)
+    if state==nil {return false}
     count:=state.pose_count
     if len(playback.work.final_rows)<count && resize(&playback.work.final_rows,count)!=nil {memory_problem(problems,rig,"the world pose set on this rig");return false}
     rows:=playback.work.final_rows[:count]
@@ -255,7 +246,7 @@ rig_world_set :: proc(playback:^Playback,poses:^Rig_Poses,rig:core.Entity,revisi
         rows[target.bone]=i32(i)
     }
     if !valid {core.report(problems,rig,"animation.world_pose_target","a bone set on its world pose is not in its skeleton, or its place is not finite, its rotation not of length 1 or its weight not 0 to 1; set bones of its skeleton with finite places")}
-    parent_world:=poses.rigs[at].parent
+    parent_world:=pose.parent
     local,world:=playing_pose(state,.Local),state.world
     parents:=playing_topology(state).parents[:]
     for bone in 0..<count {
@@ -272,6 +263,23 @@ rig_world_set :: proc(playback:^Playback,poses:^Rig_Poses,rig:core.Entity,revisi
     }
     state.held=false
     return valid
+}
+
+@(private)
+rig_pose_edit :: proc(playback:^Playback,poses:^Rig_Poses,rig:core.Entity,revision:u64,
+    problems:^core.Problems) -> (^Playing,^Rig_Pose) {
+    if playback==nil || poses==nil {return nil,nil}
+    state:=constraint_playing(core.ref(playback),rig)
+    at:=rig_pose_find(poses,rig)
+    if state==nil || at<0 || state.finished!=playback.frame || state.placed==playback.frame || state.lod.skip || !poses.rigs[at].posed || len(state.world)!=state.pose_count {
+        core.report(problems,rig,"animation.world_pose","its world pose was set by a step that does not run between animation_constraints and animation_place, or it is no rig posed in this tick; set it in a step after=\"animation_constraints\" before=\"animation_place\", and give the rig Pose_Read")
+        return nil,nil
+    }
+    if revision!=state.bound {
+        core.report(problems,rig,"animation.world_pose_binding","its world pose was set through a bone handle bound before the skeleton of this rig changed; bind the bone again with animation_bone_bind or rig_bone")
+        return nil,nil
+    }
+    return state,&poses.rigs[at]
 }
 
 @(private)

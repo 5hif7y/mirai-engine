@@ -637,3 +637,85 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
         "ended %v, chained %v",ended,chained)
     testing.expect_value(t,problems.count,0)
 }
+
+@(test)
+overlay_slots_mask_additive_clips_blend_and_stop_with_independent_rollback_state :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x17}
+    keys:=[]lib.Keyframe{{time=0},{time=1,value={0,4,0,0}}}
+    if !timeline_content(t,&app,id,{{"leaf",.Position,keys},{"sibling",.Position,keys}}) {return}
+    w:Timeline_World
+    poses:Rig_Poses
+    defer rig_poses_free(&poses)
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    root:=timeline_named(&w,"root")
+    leaf:=timeline_named(&w,"leaf",root)
+    sibling:=timeline_named(&w,"sibling",root)
+    animation:=ANIMATION_DEFAULT
+    animation.asset=id
+    core.add(&w.animations,root,animation)
+    test_world_settle(&w)
+    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
+    problems:core.Problems
+    y :: proc(w:^Timeline_World,e:core.Entity) -> f32 {
+        transform,_:=core.get(&w.transforms,e)
+        return transform.position.y
+    }
+    timeline_tick(&w,&poses,&app,&problems)
+    testing.expect_value(t,y(&w,leaf),f32(1))
+    play_overlay(&w.requests,root,3,"open",mask=bone_ref("leaf"),additive=true,
+        weight=.5,fade=0,loop=true)
+    timeline_tick(&w,&poses,&app,&problems)
+    testing.expect_value(t,y(&w,leaf),f32(2.5))
+    testing.expect_value(t,y(&w,sibling),f32(2))
+    snapshot:Playback
+    defer playback_free(&snapshot)
+    if !testing.expect(t,playback_copy(&snapshot,&w.playback)) {return}
+    slot:=STACK_SLOTS+3
+    saved:=constraint_playing(core.ref(&snapshot),root)
+    state:=constraint_playing(core.ref(&w.playback),root)
+    if !testing.expect(t,saved!=nil && state!=nil && stack_slots(state)==slot+1) {return}
+    testing.expect(t,raw_data(saved.stack.clips)!=raw_data(state.stack.clips))
+    blend_overlay(&w.requests,root,3,1,fade=0)
+    timeline_tick(&w,&poses,&app,&problems)
+    testing.expect_value(t,y(&w,leaf),f32(5))
+    testing.expect_value(t,y(&w,sibling),f32(3))
+    testing.expect_value(t,saved.stack.clips[slot].selection.weight,f32(.5))
+    testing.expect_value(t,saved.stack.layers[slot].player.time,f32(.25))
+    stop_overlay(&w.requests,root,3,fade=0)
+    timeline_tick(&w,&poses,&app,&problems)
+    testing.expect_value(t,y(&w,leaf),y(&w,sibling))
+    testing.expect(t,!state.stack.clips[slot].active && saved.stack.clips[slot].active)
+    testing.expect_value(t,problems.count,0)
+}
+
+@(test)
+a_clip_delivers_more_than_sixteen_markers_in_one_tick :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x37}
+    markers:[64]asset.Animation_Marker_Desc
+    for &marker,i in markers {marker={time=f32(i+1)/128,name="burst"}}
+    keys:=[]lib.Keyframe{{time=0},{time=1,value={1,0,0,0}}}
+    if !timeline_content(t,&app,id,{{"",.Position,keys}},markers[:]) {return}
+    w:Timeline_World
+    poses:Rig_Poses
+    defer rig_poses_free(&poses)
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    root:=timeline_named(&w,"root")
+    animation:=ANIMATION_DEFAULT
+    animation.asset=id
+    core.add(&w.animations,root,animation)
+    test_world_settle(&w)
+    problems:core.Problems
+    timeline_tick(&w,&poses,&app,&problems,dt=.5)
+    fired:=0
+    for event in w.events.items {if event.kind==.Marker && event.entity==root {fired+=1}}
+    testing.expect_value(t,fired,len(markers))
+    testing.expect_value(t,problems.count,0)
+}

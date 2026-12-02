@@ -66,6 +66,18 @@ The actions of a set are layers, definitions and sections over the `.anim` of th
   the clip is played to its exit; with them it starts at the first of the action or at the one
   `play` asks for. Files and history: [authoring](animation-authoring.md#files-and-history).
 
+### Suppression and overlay slots
+
+- An action's `suppress_layers` fades with its action weight, `fade_in` and `fade_out`. It can
+  attenuate `Locomotion` (the base pose, curves and root motion), `Layers` (authored clips),
+  `Aim` (authored spaces) and `Look` constraints. It leaves other playing actions and command
+  clips at their own weights. Suppression from concurrent actions combines multiplicatively.
+- `play_overlay(requests, entity, slot, clip)` uses slots 0 through 3 above the authored stack,
+  in slot order. It takes a clip from the entity's library or the `animation` asset given, with
+  optional `mask` (a bone branch or body region) and `additive` (relative to the clip's start).
+  `blend_overlay` changes its weight without restarting its clock, and `stop_overlay` fades it
+  out. The slots share command clip resolution and the stack's blending and rollback.
+
 ## Requests and lifecycle
 
 `play`, `play_at`, `stop`, `set` and `look` write to `Animation_Requests`; the equivalent API asks

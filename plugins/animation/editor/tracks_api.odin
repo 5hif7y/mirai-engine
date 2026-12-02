@@ -44,6 +44,7 @@ tracks_command :: proc(s:^editor.Session,entity:core.Entity,command:anim.Timelin
     case .Pause: t.playing=false
     case .Resume: t.playing=true
     case .Stop: t.head,t.playing=0,false
+    case .Blend: return
     case .Seek: if timed {t.head,t.playing=time,false}
     }
     if speed>0 {t.speed=speed}

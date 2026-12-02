@@ -213,6 +213,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         diagnostic:=&binding.diagnostic;diagnostic.valid=false
         control:=&modifier_states(rig,.Look)[at]
         weight,enabled:=modifier_weight(control,runtime.time)
+        weight*=suppression_share(state,.Look)
         if !enabled || weight<=0 {continue}
         if !rig_binding_current(binding,state) {
             binding.bone=bone_resolve(state,config.bone)

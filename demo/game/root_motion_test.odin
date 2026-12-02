@@ -34,7 +34,7 @@ mirai_assets :: proc(t:^testing.T,assets:^host.Assets,character:string,loc:=#cal
 @(private)
 Animation_Input_Fixture :: struct {
     entities:core.Entities,
-    assets:host.Assets,app:host.App,
+    assets:host.Assets,app:^host.App,
     transforms:core.Table(core.Transform),worlds:core.Table(core.World_Transform),parents:core.Table(core.Parent),names:core.Table(core.Name),hierarchy:core.Hierarchy,propagation:core.Propagation,jumps:core.Jumps,
     inputs:core.Table(inp.Move_Input),root_bodies:core.Table(animation_physics.Root_Motion_Body),
     walks:core.Table(locomotion.Walk),flights:core.Table(locomotion.Fly),swims:core.Table(locomotion.Swim),remotes:core.Table(core.Remote),character_moves:core.Table(phys.Character_Move),locomotion_requests:locomotion.Locomotion_Requests,
@@ -47,8 +47,18 @@ Animation_Input_Fixture :: struct {
 }
 
 @(private)
+animation_input_fixture_init_app :: proc(t:^testing.T,f:^Animation_Input_Fixture) -> bool {
+    app,error:=new(host.App)
+    if !testing.expect_value(t,error,nil) {return false}
+    app^={assets=&f.assets,allocator=context.allocator}
+    f.app=app
+    return true
+}
+
+@(private)
 animation_input_fixture_destroy :: proc(f:^Animation_Input_Fixture) {
-    host.app_content_destroy(&f.app);phys.state_destroy(&f.physics);phys.collider_meshes_destroy(&f.collider_meshes);host.assets_destroy(&f.assets)
+    if f.app!=nil {host.app_content_destroy(f.app);free(f.app)}
+    phys.state_destroy(&f.physics);phys.collider_meshes_destroy(&f.collider_meshes);host.assets_destroy(&f.assets)
     anim.playback_free(&f.playback);anim.skeleton_assets_free(&f.skeletons)
     anim.actions_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
     core.value_free(f,type_info_of(Animation_Input_Fixture))
@@ -62,7 +72,7 @@ animation_input_physics :: proc(f:^Animation_Input_Fixture,time:core.Time) {
     core.table_settle(&f.locomotion_states,&f.entities)
     locomotion.locomotion_step(core.read(&f.characters),&f.locomotion_states,&f.character_moves,&f.inputs,core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),core.read(&f.body_states),core.read(&f.transforms),core.read(&f.parents),core.read(&f.remotes),{&f.physics},{&places},{},{},time,core.CLOCK_DEFAULT,&f.problems)
     core.table_settle(&f.locomotion_states,&f.entities);core.table_settle(&f.inputs,&f.entities);core.table_settle(&f.character_moves,&f.entities)
-    phys.physics_step(&f.physics,{&f.settings},&f.body_requests,&f.body_events,&f.collider_meshes,&f.app,time,core.read(&f.rigids),core.read(&f.colliders),core.read(&f.characters),&f.character_moves,&f.joints,core.read(&f.meshes),core.read(&f.parents),core.read(&f.names),&f.transforms,&f.body_states,core.read(&f.replicas),&f.character_states,&f.joint_states,{},nil,{},{},nil,nil,&f.problems,{},{},{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil)
+    phys.physics_step(&f.physics,{&f.settings},&f.body_requests,&f.body_events,&f.collider_meshes,f.app,time,core.read(&f.rigids),core.read(&f.colliders),core.read(&f.characters),&f.character_moves,&f.joints,core.read(&f.meshes),core.read(&f.parents),core.read(&f.names),&f.transforms,&f.body_states,core.read(&f.replicas),&f.character_states,&f.joint_states,{},nil,{},{},nil,nil,&f.problems,{},{},{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil)
     core.table_settle(&f.body_states,&f.entities);core.table_settle(&f.character_states,&f.entities);core.table_settle(&f.joint_states,&f.entities)
     core.hierarchy_settle(&f.hierarchy,&f.parents,&f.entities)
     core.transforms_propagate(core.read(&f.transforms),core.ref(&f.hierarchy),&f.worlds,&f.propagation,&f.jumps,{phase=.Fixed});core.table_settle(&f.worlds,&f.entities)
@@ -75,7 +85,8 @@ animation_input_physics :: proc(f:^Animation_Input_Fixture,time:core.Time) {
 root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they_were_asked :: proc(t:^testing.T) {
     f:Animation_Input_Fixture;defer animation_input_fixture_destroy(&f)
     core.entities_init(&f.entities);testing.expect(t,host.assets_init(&f.assets,{root="assets",capacity=8}))
-    f.app={assets=&f.assets,allocator=context.allocator};f.settings={bodies=8,shapes=8,contacts=32,joints=1,characters=2,hulls=1,meshes=1,heightfields=1}
+    if !animation_input_fixture_init_app(t,&f) {return}
+    f.settings={bodies=8,shapes=8,contacts=32,joints=1,characters=2,hulls=1,meshes=1,heightfields=1}
     controlled,driven,hip,floor:=core.create(&f.entities),core.create(&f.entities),core.create(&f.entities),core.create(&f.entities)
     character:=phys.character_default()
     walk:=locomotion.WALK_DEFAULT;walk.max_speed=5;walk.acceleration,walk.braking=1000,1000
@@ -92,7 +103,7 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     testing.expect(t,advance==1)
     source.lib.clips[1]=source.lib.clips[0];source.lib.clips[1].loop=.Loop;source.lib.clip_count=2
     source.roots=make([]asset.Animation_Root,1);base.text_set(source.roots[0].bone[:],"hip");source.roots[0].translation,source.roots[0].rotation=true,true
-    content:=host.app_content(&f.app);append(&content.animations,source);content.index[source.id]={kind=.Animation,index=0}
+    content:=host.app_content(f.app);append(&content.animations,source);content.index[source.id]={kind=.Animation,index=0}
     animation:=anim.ANIMATION_DEFAULT;animation.asset=source.id;animation.root_motion=.Extract;animation.loop,animation.playing=false,false;base.text_set(animation.clip[:],"advance");core.add(&f.animations,driven,animation)
     core.table_settle(&f.inputs,&f.entities);core.table_settle(&f.characters,&f.entities);core.table_settle(&f.walks,&f.entities);core.table_settle(&f.transforms,&f.entities);core.table_settle(&f.parents,&f.entities);core.table_settle(&f.names,&f.entities);core.table_settle(&f.root_bodies,&f.entities);core.table_settle(&f.colliders,&f.entities);core.table_settle(&f.animations,&f.entities)
     time:=core.Time{dt=1.0/60,playing=true}
@@ -101,8 +112,8 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     anim.play_clip(&f.requests,driven,"advance",fade=0,loop=false)
     progress:core.Table(anim.Animation_Progress);defer core.table_destroy(&progress)
     characters:anim.Character_Assets;defer anim.character_assets_free(&characters)
-    anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,&f.app,nil)
-    anim.animation_sample(core.read(&f.animations),core.read(&progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,&f.app,time,{},nil,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+    anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,nil)
+    anim.animation_sample(core.read(&f.animations),core.read(&progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,time,{},nil,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
     delta,present:=anim.animation_root_delta(core.ref(&f.playback),driven)
     testing.expect(t,present && abs(delta.translation.x-time.dt)<1e-5)
     before_control,_:=core.get(&f.transforms,controlled);before_driven,_:=core.get(&f.transforms,driven)

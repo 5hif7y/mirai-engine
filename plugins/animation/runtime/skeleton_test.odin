@@ -999,8 +999,9 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
             if len(w.actions.rows)<=int(core.entity_index(rig)) {resize(&w.actions.rows,int(core.entity_index(rig))+1)}
             if len(w.actions.states)==0 {append(&w.actions.states,Action_State{entity=rig,plan=-1})}
             w.actions.rows[core.entity_index(rig)]=1
-            w.actions.states[0].slots[0].windows[0]=span
-        } else if len(w.actions.states)>0 {w.actions.states[0].slots[0].windows[0]=0}
+            windows:=&w.actions.states[0].windows[0]
+            if len(windows^)==0 {append(windows,span)} else {windows^[0]=span}
+        } else if len(w.actions.states)>0 {w.actions.states[0].windows[0][0]=0}
         testing.expect_value(t,in_span(core.ref(&w.actions),rig,"LockScabbardOnHip"),s.span)
         animation_finish(&w.playback,rig_test_inputs(&w,time))
         placed,_:=core.get(&w.transforms,held)
@@ -1011,3 +1012,63 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
 
 @(private="file")
 attach_asked_all :: proc(runtime:^Modifier_Runtime) -> []Attach_Asked {return runtime.attached[:]}
+
+@(test)
+pose_ops_compose_in_local_and_model_space_before_sockets_are_placed :: proc(t:^testing.T) {
+    directory:=base.test_folder(t,"pose-ops")
+    _,mesh,_,saved:=rig_assets(t,directory)
+    if !saved {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Rig_Test
+    if !rig_test_init(t,&w) {return}
+    defer rig_test_destroy(&w)
+    rig:=core.create(&w.entities)
+    model:=mm.Transform{{10,2,3},mm.quat_axis_angle({0,0,1},mm.PI/2),{2,1,1}}
+    core.add(&w.transforms,rig,core.from_math(model))
+    core.add(&w.meshes,rig,{mesh=mesh})
+    rig_test_settle(&w)
+    clock:=core.Time{dt=1.0/60,playing=true}
+    rig_test_advance(&w,&app,clock)
+    upper,bound:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("upper"))
+    foot,foot_bound:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("foot"))
+    if !testing.expect(t,bound && foot_bound) {return}
+    rig_test_sample(&w,&app,clock)
+    inputs:=rig_test_inputs(&w,clock)
+    if !testing.expect(t,animation_constrain(&w.playback,inputs)) {return}
+    ops:=[4]Pose_Op{
+        {bone=upper.index,kind=.Override,space=.Model,channels={.Translation},
+         translation={1,3,0},weight=1},
+        {bone=upper.index,kind=.Additive,channels={.Translation},
+         translation={2,0,0},weight=.5},
+        {bone=foot.index,kind=.Additive,channels={.Rotation},
+         rotation=mm.quat_axis_angle({0,0,1},.4),weight=1},
+        {bone=foot.index,kind=.Aim,space=.Model,translation={3,1,0},
+         forward=mm.FORWARD,weight=1},
+    }
+    state:=constraint_playing(core.ref(&w.playback),rig)
+    before:=state.world[upper.index]
+    invalid:=ops
+    invalid[3].bone=0
+    testing.expect(t,!rig_pose_ops(&w.playback,&w.poses,rig,upper.revision,invalid[:],&w.problems))
+    testing.expect_value(t,state.world[upper.index],before)
+    failed_alloc:=Runtime_Allocation_Failure{owner=context.allocator,remaining=0}
+    prior:=context
+    context.allocator={runtime_failure_allocator,&failed_alloc}
+    context.temp_allocator=context.allocator
+    applied:=rig_pose_ops(&w.playback,&w.poses,rig,upper.revision,ops[:],&w.problems)
+    context=prior
+    testing.expect(t,applied && failed_alloc.calls==0)
+    animation_place_poses(&w.playback,inputs)
+    upper_world,up_ok:=bone_world(core.ref(&w.poses),rig,bone_ref("upper"))
+    foot_world,foot_ok:=bone_world(core.ref(&w.poses),rig,bone_ref("foot"))
+    sole,sole_ok:=socket_world(core.ref(&w.poses),rig,"sole")
+    testing.expect(t,up_ok && foot_ok && sole_ok)
+    testing.expect(t,linalg.length(upper_world.position-mm.transform_point(model,{2,3,0}))<1e-5)
+    testing.expect(t,linalg.length(foot_world.position-mm.transform_point(model,{2,1,0}))<1e-5)
+    testing.expect(t,linalg.length(mm.quat_forward(foot_world.rotation)-mm.quat_rotate(model.rotation,{1,0,0}))<1e-5)
+    testing.expect_value(t,sole,foot_world)
+    testing.expect(t,!rig_pose_ops(&w.playback,&w.poses,rig,upper.revision,ops[:],&w.problems))
+}

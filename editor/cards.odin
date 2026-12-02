@@ -48,6 +48,7 @@ EDITOR_CARDS :: [?]Card{
     {recipe="rect_light",group="Logic",icon=.Area_Light,color=LIGHT_COLOR},
     {recipe="sound",group="Logic",icon=.Sound,color=SOUND_COLOR},
     {recipe="reverb_zone",group="Logic",icon=.Collider,color=SOUND_COLOR},
+    {recipe="wind",group="Logic",icon=.Axis,color=GROUP_COLOR},
     {recipe="cube",group="Shapes",icon=.Cube,color=MESH_COLOR},
     {recipe="sphere",group="Shapes",icon=.Sphere,color=MESH_COLOR},
     {recipe="cylinder",group="Shapes",icon=.Cylinder,color=MESH_COLOR},

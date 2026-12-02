@@ -8,7 +8,6 @@ import mm "mirai:std/math"
 
 RIG_CHAIN_BONES :: 64
 RIG_EFFECTORS :: lib.MULTI_IK_EFFECTORS
-RIG_COLLISIONS :: 16
 
 Twist_Constraint :: struct {
     name:[64]u8 `mirai:"text"`,
@@ -21,18 +20,6 @@ Twist_Constraint :: struct {
     enabled:bool,
 }
 TWIST_CONSTRAINT_DEFAULT :: Twist_Constraint{axis={0,1,0},reference=1,weight=1,enabled=true}
-
-Spring_Constraint :: struct {
-    name:[64]u8 `mirai:"text"`,
-    root,end:Bone_Ref,
-    settings:lib.Spring_Chain,
-    limit_count,collision_count:u8,
-    limits:[RIG_CHAIN_BONES-2]lib.Chain_Limit,
-    collisions:[RIG_COLLISIONS]lib.Spring_Collision,
-    weight:f32,
-    enabled:bool,
-}
-SPRING_CONSTRAINT_DEFAULT :: Spring_Constraint{settings=lib.SPRING_CHAIN_DEFAULT,weight=1,enabled=true}
 
 Multi_IK_Joint :: struct {
     bone:Bone_Ref,
@@ -87,14 +74,6 @@ Twist_Binding :: struct {
     amounts:[RIG_CHAIN_BONES]f32,
     original:[RIG_CHAIN_BONES]mm.Quat,
 }
-Spring_Binding :: struct {
-    using binding:Rig_Binding,
-    bones:[RIG_CHAIN_BONES]i32,
-    count:u8,
-    points,solved:[RIG_CHAIN_BONES]mm.Vec3,
-    lengths:[RIG_CHAIN_BONES-1]f32,
-    springs:[RIG_CHAIN_BONES]lib.Spring_Joint_State,
-}
 Multi_IK_Binding :: struct {
     using binding:Rig_Binding,
     root:i32,
@@ -112,6 +91,7 @@ rig_binding_free :: proc(binding:^$T) {
     when T==Follow_Binding || T==IK_Binding || T==Look_Binding {delete(binding.target.path)}
     when T==Look_Binding {delete(binding.previous.path)}
     when T==Spline_IK_Binding {for target in binding.targets {delete(target.path)}}
+    when T==Dynamics_Binding {delete(binding.nodes);delete(binding.followers)}
     when T==Multi_IK_Binding {for target in binding.targets {delete(target.path)};delete(binding.backup);delete(binding.links)}
     binding^={}
 }
@@ -144,26 +124,13 @@ multi_ik_chain_joints :: proc(skeleton:lib.Skeleton,binding:^Multi_IK_Binding,ef
 
 @(private)
 rig_named_valid :: proc(name:[]u8) -> bool {return blend_text_valid(name,false)}
-@(private)
-rig_limits_valid :: proc(limits:[]lib.Chain_Limit) -> bool {
-    for value in limits {if !finite(value.min_bend) || !finite(value.max_bend) || value.min_bend<0 || value.min_bend>value.max_bend || value.max_bend>mm.PI {return false}}
-    return true
-}
-
 rig_profiles_check :: proc(profile:Pose_Profile) -> bool {
-    if len(profile.twist)>POSE_CONSTRAINTS || len(profile.springs)>POSE_CONSTRAINTS || len(profile.multi_ik)>POSE_CONSTRAINTS {return false}
+    if len(profile.twist)>POSE_CONSTRAINTS || len(profile.multi_ik)>POSE_CONSTRAINTS {return false}
     for &value,i in profile.twist {
         if !rig_named_valid(value.name[:]) || !profile_bone(value.source) || !profile_bone(value.root) || !profile_bone(value.end) || !profile_vector(value.axis) || linalg.length(value.axis)<1e-6 || !profile_rotation(value.reference) || !profile_weight(value.weight) || int(value.amount_count)>RIG_CHAIN_BONES {return false}
         total:f32;for amount in value.amounts[:value.amount_count] {if !finite(amount) || amount<0 {return false};total+=amount}
         if value.amount_count>0 && (!finite(total) || total<=0) {return false}
         for &other in profile.twist[:i] {if value.name==other.name {return false}}
-    }
-    for &value,i in profile.springs {
-        s:=value.settings
-        if !rig_named_valid(value.name[:]) || !profile_bone(value.root) || !profile_bone(value.end) || !profile_weight(value.weight) || int(value.limit_count)>RIG_CHAIN_BONES-2 || int(value.collision_count)>RIG_COLLISIONS || !rig_limits_valid(value.limits[:value.limit_count]) || !profile_vector(s.gravity) || !profile_vector(s.force) || s.iterations<1 || s.iterations>256 || !finite(s.max_step) || s.max_step<=0 {return false}
-        for number in ([?]f32{s.stiffness,s.damping,s.radius,s.reset_distance}) {if !finite(number) || number<0 {return false}}
-        for collision in value.collisions[:value.collision_count] {if !profile_vector(collision.position) || !finite(collision.radius) || collision.radius<0 {return false}}
-        for &other in profile.springs[:i] {if value.name==other.name {return false}}
     }
     for &value,i in profile.multi_ik {
         s:=value.settings
@@ -181,7 +148,7 @@ rig_profiles_check :: proc(profile:Pose_Profile) -> bool {
         }
         for &other in profile.multi_ik[:i] {if value.name==other.name {return false}}
     }
-    return rig_shapes_check(profile)
+    return dynamics_profile_check(profile) && rig_shapes_check(profile)
 }
 
 @(private)
@@ -195,9 +162,10 @@ rig_binding_publish :: proc(binding:^$T,state:^Playing,kind:Modifier_Kind) {
 rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,dt:f32,playback:^Playback=nil) -> bool {
     if state==nil || runtime==nil || !finite(dt) || dt<0 {return false}
     valid:=rigs_chains_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,dt,playback)
+    dynamics:=dynamics_apply(state,runtime,rig,pose,inputs,root_transform,dt)
     shaped:=rig_shapes_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,playback)
     followed:=follow_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,playback)
-    return valid && shaped && followed
+    return valid && dynamics && shaped && followed
 }
 
 // Why an operation of the .character of a rig did nothing in a tick.
@@ -219,7 +187,7 @@ rig_problem :: proc(problems:^core.Problems,rig:core.Entity,kind:Modifier_Kind,v
 
 @(private)
 rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,dt:f32,playback:^Playback) -> bool {
-    if len(pose.multi_ik)+len(pose.twist)+len(pose.springs)==0 {return true}
+    if len(pose.multi_ik)+len(pose.twist)==0 {return true}
     skeleton:=playing_skeleton(state);valid:=true
     for &config,slot in pose.multi_ik {
         weight,enabled:=modifier_weight(&modifier_states(rig,.Multi_IK)[slot],runtime.time)
@@ -282,29 +250,6 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
         solved:=lib.skeleton_twist(skeleton,playing_pose(state,.Local),playing_pose(state,.World),binding.source_index,binding.bones[:count],binding.amounts[:count],config.axis,config.reference,binding.original[:count],weight,root_transform)
         if !solved {rig_problem(inputs.problems,state.entity,.Twist,&config,.Solve)}
         binding.diagnostic.valid=solved;valid &&=solved
-    }
-    for &config,slot in pose.springs {
-        weight,enabled:=modifier_weight(&modifier_states(rig,.Spring)[slot],runtime.time)
-        binding:=&rig.spring_states[slot]
-        binding.diagnostic.valid=false
-        if int(config.limit_count)>RIG_CHAIN_BONES-2 || int(config.collision_count)>RIG_COLLISIONS {rig_problem(inputs.problems,state.entity,.Spring,&config,.Bind);valid=false;continue}
-        if !rig_binding_current(binding,state) {
-            binding.ready=false;count,ok:=rig_chain_bind(state,config.root,config.end,binding.bones[:])
-            if !ok || config.limit_count>0 && int(config.limit_count)!=count-2 {rig_problem(inputs.problems,state.entity,.Spring,&config,.Bind);valid=false;continue}
-            binding.count=u8(count);binding.springs={};rig_binding_publish(binding,state,.Spring)
-        }
-        if !enabled || weight<=0 {if binding.springs[0].ready {binding.springs={}};continue}
-        if state.lod.plain {continue}
-        if !lib.skeleton_world(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root_transform) {rig_problem(inputs.problems,state.entity,.Spring,&config,.Solve);valid=false;continue}
-        count:=int(binding.count)
-        for bone,i in binding.bones[:count] {binding.points[i]=playing_pose(state,.World)[bone].position;if i>0 {binding.lengths[i-1]=linalg.length(binding.points[i]-binding.points[i-1])}}
-        settings:=config.settings
-        if override:=modifier_override(rig,.Spring,slot);override!=nil {settings.force=override.position}
-        result,solved:=lib.spring_chain_update(binding.points[:count],binding.lengths[:count-1],config.limits[:config.limit_count],config.collisions[:config.collision_count],settings,dt,binding.springs[:count],binding.solved[:count])
-        if solved {solved=lib.skeleton_chain_from_points(skeleton,playing_pose(state,.Local),playing_pose(state,.World),binding.bones[:count],binding.solved[:count],weight,root_transform)}
-        binding.diagnostic.residual,binding.diagnostic.iterations,binding.diagnostic.valid=result.residual,result.substeps,solved
-        if !solved {rig_problem(inputs.problems,state.entity,.Spring,&config,.Solve)}
-        valid &&=solved
     }
     return valid
 }

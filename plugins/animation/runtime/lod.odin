@@ -13,7 +13,7 @@ Rig_Lod :: struct {
     period:u32, // ticks between two of its poses (ai.cadence_period); 0 or 1: every tick
     wait:bool,  // not a tick of its cadence: its matching searches only when it must
     skip:bool,  // its pose is not evaluated: it keeps the last one, carried with its entity
-    plain:bool, // its grounding, springs, twists and correctives do not run
+    plain:bool, // its grounding, bone dynamics, twists and correctives do not run
 }
 
 // The decision of a rig in the tick under way, and the rig whose decision it shares: the rigs
@@ -137,9 +137,9 @@ lod_settle :: proc(playback:^Playback) {
     }
 }
 
-// Starts the springs and the grounding of a rig over from its pose.
+// Starts the bone dynamics and the grounding of a rig over from its pose.
 @(private)
 lod_restart :: proc "contextless" (rig:^Modifier_Rig) {
     for &binding in rig.grounding {grounding_reset(&binding.record)}
-    for &binding in rig.spring_states {binding.springs={}}
+    for &binding in rig.dynamics_states {binding.active=false}
 }

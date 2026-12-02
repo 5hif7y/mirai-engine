@@ -88,23 +88,24 @@ lod_destroy :: proc(f:^Lod_Test) {
     field_playback_free(&f.fields)
 }
 
-// A rig that walks at x on the ground, showing mesh; spring: with a spring down its column.
+// A rig that walks at x on the ground, showing mesh; with optional bone dynamics down its column.
 @(private="file")
-lod_rig :: proc(f:^Lod_Test,a:^Lod_Assets,x:f32,spring:=false,mesh:base.Asset_Id={},animated:=true) -> core.Entity {
+lod_rig :: proc(f:^Lod_Test,a:^Lod_Assets,x:f32,dynamics:=false,mesh:base.Asset_Id={},animated:=true) -> core.Entity {
     rig:=core.create(&f.entities)
     place:=core.TRANSFORM_IDENTITY;place.position={x,0,0}
     core.add(&f.transforms,rig,place)
     core.add(&f.meshes,rig,{mesh=mesh if mesh!={} else a.mesh})
     animation:=ANIMATION_DEFAULT;animation.asset=a.walk;animation.root_motion=.Extract;animation.fade=0
     if animated {core.add(&f.animations,rig,animation)}
-    if spring {
-        chain:=SPRING_CONSTRAINT_DEFAULT
-        chain.root,chain.end=bone_ref("upper"),bone_ref("foot")
+    if dynamics {
+        chain:=BONE_DYNAMICS_DEFAULT
+        chain.roots=slice.clone([]Bone_Ref{bone_ref("upper")},context.temp_allocator)
+        chain.tips=slice.clone([]Bone_Ref{bone_ref("foot")},context.temp_allocator)
         chain.settings.force={12,0,0}
         base.text_set(chain.name[:],"tail")
         // The profile keeps the rows: they outlive this call.
-        springs:=make([]Spring_Constraint,1,context.temp_allocator);springs[0]=chain
-        test_modifier_profile(&f.modifiers,&f.characters,rig,{springs=springs})
+        configs:=make([]Bone_Dynamics,1,context.temp_allocator);configs[0]=chain
+        test_modifier_profile(&f.modifiers,&f.characters,rig,{dynamics=configs})
     }
     test_world_settle(&f.w)
     return rig
@@ -122,7 +123,7 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     f.playback.prepared=true
     clear(&f.events.items)
     animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets))
-    animation_advance(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,{},{},time,{},&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil)
+    animation_advance(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,{},{},time,{},&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil)
 }
 
 // Fails the test with each problem the world reported.
@@ -153,7 +154,7 @@ lod_foot_offset :: proc(state:^Playing) -> f32 {
 }
 
 // Near the sources a rig is posed with its modifiers in every tick; past cosmetic_distance its
-// springs stop while it is still posed; past twice cadence_near it is posed only on the ticks of
+// bone dynamics stop while it is still posed; past twice cadence_near it is posed only on the ticks of
 // its cadence (ai.cadence_period), and its clock, markers and root motion still run every tick,
 // as those of the same rig in a world without sources; a stable tick takes no memory.
 @(test)
@@ -165,7 +166,7 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
     if !lod_init(t,&lodded) || !lod_init(t,&full) {return}
     defer {lod_destroy(&lodded);lod_destroy(&full)}
     rigs:[3]core.Entity
-    for c,i in cases {rigs[i]=lod_rig(&lodded,&a,c.x,spring=true);lod_rig(&full,&a,c.x,spring=true)}
+    for c,i in cases {rigs[i]=lod_rig(&lodded,&a,c.x,dynamics=true);lod_rig(&full,&a,c.x,dynamics=true)}
     lod_source(&lodded,{})
     TICKS :: 40
     posed,markers:[3]int
@@ -192,7 +193,7 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
             }
             copy(last[i][:],playing_pose(state,.Sampled))
             offset:=lod_foot_offset(state)
-            if c.plain {testing.expectf(t,offset<1e-5,"rig at %.0f m, tick %d: its spring is off (%f)",c.x,tick,offset)} else if tick>4 {testing.expectf(t,offset>1e-3,"rig at %.0f m, tick %d: its spring swings (%f)",c.x,tick,offset)}
+            if c.plain {testing.expectf(t,offset<1e-5,"rig at %.0f m, tick %d: its tail is off (%f)",c.x,tick,offset)} else if tick>4 {testing.expectf(t,offset>1e-3,"rig at %.0f m, tick %d: its tail swings (%f)",c.x,tick,offset)}
         }
     }
     testing.expectf(t,posed[0]==TICKS && posed[1]==TICKS && posed[2]<TICKS/3,"poses by rig: %v",posed)
@@ -210,7 +211,7 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
         f:Lod_Test
         if !lod_init(t,&f) {return}
         defer lod_destroy(&f)
-        rig:=lod_rig(&f,&a,100,spring=true)
+        rig:=lod_rig(&f,&a,100,dynamics=true)
         lod_source(&f,{})
         if read==.Attachment {
             hitbox:=core.create(&f.entities)
@@ -230,7 +231,7 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
             state:=constraint_playing(core.ref(&f.playback),rig)
             if !testing.expect(t,state!=nil) {return}
             testing.expectf(t,state.lod==Rig_Lod{} && state.finished==f.playback.frame,"%v, tick %d: %v",read,tick,state.lod)
-            if tick>4 {testing.expectf(t,lod_foot_offset(state)>1e-3,"%v, tick %d: its spring swings",read,tick)}
+            if tick>4 {testing.expectf(t,lod_foot_offset(state)>1e-3,"%v, tick %d: its tail swings",read,tick)}
         }
         lod_problems(t,&f)
     }
@@ -290,11 +291,11 @@ a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^test
     testing.expect(t,skipped>0)
 }
 
-// A rig whose springs swung near the sources, then went off far from them or were left for
+// A rig whose bone dynamics swung near the sources, then went off far from them or were left for
 // ticks it was not posed, starts them over from its pose when it is posed with them again: no
 // swing carried over from a pose it did not show, while it walked on.
 @(test)
-a_rig_that_comes_back_near_starts_its_springs_over :: proc(t:^testing.T) {
+a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-return") {return};defer lod_assets_destroy(&a)
     // Off past cosmetic_distance, posed in every tick or on the ticks of its cadence; on, but
     // posed on the ticks of a slow cadence. away: how far the source goes.
@@ -306,10 +307,10 @@ a_rig_that_comes_back_near_starts_its_springs_over :: proc(t:^testing.T) {
         defer {lod_destroy(&f);lod_destroy(&near)}
         f.config.cosmetic_distance,f.config.cadence_slowest=c.cosmetic,c.slowest
         near.config=f.config
-        rig:=lod_rig(&f,&a,0,spring=true);lod_rig(&near,&a,0,spring=true)
+        rig:=lod_rig(&f,&a,0,dynamics=true);lod_rig(&near,&a,0,dynamics=true)
         worst,steady:f32
         for tick in 0..<u64(80) {
-            // It walks sideways, which swings its spring; from tick 20 to 50 the source is away.
+            // It walks sideways, which swings its tail; from tick 20 to 50 the source is away.
             x:=f32(tick)*.04
             core.edit(&f.transforms,rig).position.x=x;core.edit(&near.transforms,rig).position.x=x
             lod_source(&f,{x+c.away if tick>=20 && tick<50 else x,0,0});lod_source(&near,{x,0,0})
@@ -325,7 +326,7 @@ a_rig_that_comes_back_near_starts_its_springs_over :: proc(t:^testing.T) {
             }
             steady=max(steady,lod_foot_offset(reference))
         }
-        testing.expectf(t,steady>1e-3 && worst<=steady+1e-3,"%v: back near, its spring moves its foot up to %f m, and %f m always near",c,worst,steady)
+        testing.expectf(t,steady>1e-3 && worst<=steady+1e-3,"%v: back near, its tail moves its foot up to %f m, and %f m always near",c,worst,steady)
         lod_problems(t,&f)
     }
 }
@@ -338,7 +339,7 @@ a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
     f,snapshot:Lod_Test
     if !lod_init(t,&f) || !lod_init(t,&snapshot) {return}
     defer {lod_destroy(&f);lod_destroy(&snapshot)}
-    rigs:=[3]core.Entity{lod_rig(&f,&a,5,spring=true),lod_rig(&f,&a,60,spring=true),lod_rig(&f,&a,100)}
+    rigs:=[3]core.Entity{lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,60,dynamics=true),lod_rig(&f,&a,100)}
     lod_source(&f,{})
     for tick in 0..<u64(7) {lod_step(&f,&a.app,tick)}
     if !testing.expect(t,test_world_copy(&snapshot.w,&f.w)) {return}
@@ -374,8 +375,8 @@ a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
     f,drawn:Lod_Test
     if !lod_init(t,&f) || !lod_init(t,&drawn) {return}
     defer {lod_destroy(&f);lod_destroy(&drawn)}
-    shown,read:=lod_rig(&f,&a,5,spring=true),lod_rig(&f,&a,5,spring=true)
-    lod_rig(&drawn,&a,5,spring=true);lod_rig(&drawn,&a,5,spring=true)
+    shown,read:=lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,5,dynamics=true)
+    lod_rig(&drawn,&a,5,dynamics=true);lod_rig(&drawn,&a,5,dynamics=true)
     markers:=0
     for tick in 0..<u64(30) {
         animation_read(&f.requests,read);animation_read(&drawn.requests,read)

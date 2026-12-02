@@ -25,7 +25,7 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 - **Rigs.** Entity with skinned `Mesh_Renderer` and no same-skeleton `Pose_Source`; needs no
   `Animation` for procedural poses. Each rig owns its pose; prefabs create no bone entities. Rig
   list revision advances only when rig entities or skeletons change (unrelated reloads keep
-  constraints/springs).
+  constraints and bone dynamics).
 - **`.character` set.** Shared per body: locomotion (`Match_Profile`), layer stack, actions +
   sections, aim/additive spaces, warp windows, and modifiers (`Pose_Profile`: IK, Look,
   limits, [grounding](animation-grounding.md), [rigs](animation-rigs.md)). Limbs/pelvis come from

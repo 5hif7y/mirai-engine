@@ -66,6 +66,7 @@ Constraint_Inputs :: struct {
     worlds:^core.Table(core.World_Transform,.Read),
     skeletons:^Skeleton_Assets,
     problems:^core.Problems,
+    dynamics:Dynamics_Environment,
 }
 
 IK_Binding :: struct {
@@ -169,7 +170,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         }
     }
     if rig==nil {final_pose_apply(state,playback,parent_world,final_poses,problems);return}
-    // What its springs and feet kept is of a pose it did not show since: after ticks it was not
+    // What its bone dynamics and feet kept is of a pose it did not show since: after ticks it was not
     // posed, or once they come back on, they start over from this pose rather than jump to it.
     if !state.lod.plain && (state.bare || state.skipped>0) {lod_restart(rig)}
     state.bare=state.lod.plain

@@ -13,6 +13,8 @@ World_Hit :: struct {
     support_transform:mm.Transform, // where the support is
 }
 
+World_Fluid :: struct {current:mm.Vec3,density:f32} // m/s and kg/m3 at the point
+
 World_Query :: struct {
     user:rawptr,
     // The first shape a sphere of radius (a ray at 0) meets going from origin
@@ -20,6 +22,7 @@ World_Query :: struct {
     // collision categories that stop it.
     probe:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:Entity,mask:u32) -> (World_Hit,bool),
     support:proc(user:rawptr,id:u64) -> (mm.Transform,bool), // where a support is now; false once it is gone
+    fluid:proc(user:rawptr,point:mm.Vec3) -> (World_Fluid,bool),
     solid:proc(user:rawptr,e:Entity) -> bool,                // e has a body
 }
 

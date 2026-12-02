@@ -21,7 +21,16 @@ struct Hair_Point {
     float4 pos_seg_len;    // xyz = simulated position (object space), w = rest segment length from k-1
     float4 vel_bend_len;   // xyz = velocity (object space), w = rest 2-hop bend length from k-2
     float4 rest_local;     // xyz = rest offset in scalp triangle TBN frame, w = stiffness weight [0..1]
-    float4 prev_root_dir;  // strand point 0: xyz = previous frame root pos; others: xyz = live scalp tangent, which the ribbon lies across
+    float4 prev_root;      // strand point 0: xyz = previous frame root position
+};
+
+struct Hair_Render_Strand {
+    uint guide0;
+    uint guide1;
+    float weight0;
+    float bary_u;
+    float bary_v;
+    float3 rest_local_offset;
 };
 
 // 48 bytes per sphere or capsule collider (optional GPU bone attachment).
@@ -46,6 +55,29 @@ float3 joint_point(Skin_Joint j, float3 p, float frac) {
     float3 before = float3(dot(j.previous[0].xyz, p) + j.previous[0].w, dot(j.previous[1].xyz, p) + j.previous[1].w, dot(j.previous[2].xyz, p) + j.previous[2].w);
     float3 now = float3(dot(j.current[0].xyz, p) + j.current[0].w, dot(j.current[1].xyz, p) + j.current[1].w, dot(j.current[2].xyz, p) + j.current[2].w);
     return lerp(before, now, frac);
+}
+
+float3 xform_vec(float4 r0, float4 r1, float4 r2, float3 v) {
+    return float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+}
+
+void triangle_frame(float3 a, float3 b, float3 c, out float3 T, out float3 B, out float3 N) {
+    float3 ab = b - a;
+    float3 ac = c - a;
+    float3 fn = cross(ab, ac);
+    float fn2 = dot(fn, fn);
+    N = fn2 > 1e-20 ? fn * rsqrt(fn2) : float3(0.0, 1.0, 0.0);
+    float ab2 = dot(ab, ab);
+    if (ab2 > 1e-20) {
+        T = ab * rsqrt(ab2);
+        T = T - N * dot(N, T);
+        float t2 = dot(T, T);
+        T = t2 > 1e-20 ? T * rsqrt(t2) : float3(1.0, 0.0, 0.0);
+    } else {
+        make_basis(N, T, B);
+        return;
+    }
+    B = cross(N, T);
 }
 
 bool finite3(float3 v) { return !(any(isnan(v)) || any(isinf(v))); }

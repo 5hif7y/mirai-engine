@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "mirai:asset"
@@ -229,6 +230,8 @@ Pose_Tangent_Job :: struct {
 @(private) SKIN_REFIT_DEPTH :: 64
 // Refits between full hardware BLAS rebuilds to keep SAH quality healthy.
 @(private) SKIN_REBUILD_INTERVAL :: 120
+// Minimum projected sphere height fraction below which off-reach poses skip GPU skinning.
+@(private) SKIN_MIN_SCREEN_SIZE :: f32(0.002)
 
 // Shared skinning binding attached to a source Mesh_Record. Multiple Pose_Slots
 // of the same source mesh share one Skin_Binding and its GPU influence/morph slices.
@@ -293,6 +296,8 @@ Pose_Slot :: struct {
 	dirty:              bool,
 	settle:             bool,
 	fresh:              bool,
+	active_frame:       bool, // passed visibility/distance gating for the current frame
+	gated:              bool, // skipped at least one dirty/settle frame while hidden or out of reach
 	bounds_dirty:       bool,
 	bounds_min:         Vec3,
 	bounds_max:         Vec3,
@@ -371,12 +376,16 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 	mesh_filled(s, u32(source))
 	pm := record_pooled(s, m^)
 	// Vertices weld where they are the same step of the grids of the mesh: no rounding of floats.
+	// Opposing faces sharing a quantized position and authored normal (thin double-sided shells)
+	// split into separate weld slots so front and back normals do not cancel each other.
 	Normal_Key :: struct {level: u32, pos: [3]i64, normal: u32}
-	Tangent_Key :: struct {level: u32, pos: [3]i64, normal: u32, uv: [2]i64}
-	nmap, n_err := make(map[Normal_Key]u32, int(m.vertex_count), context.temp_allocator)
+	Normal_Slot :: struct {front_idx: u32, back_idx: u32, front_dir: Vec3, has_back: bool}
+	Tangent_Key :: struct {level: u32, pos: [3]i64, normal: u32, uv: [2]i64, side: u8}
+	geo_n, g_err := make([]Vec3, int(m.vertex_count), context.temp_allocator)
+	nmap, n_err := make(map[Normal_Key]Normal_Slot, int(m.vertex_count), context.temp_allocator)
 	tmap, t_err := make(map[Tangent_Key]u32, int(m.vertex_count), context.temp_allocator)
 	welds, w_err := make([][2]u32, int(m.vertex_count), context.temp_allocator)
-	if n_err != nil || t_err != nil || w_err != nil {return false}
+	if g_err != nil || n_err != nil || t_err != nil || w_err != nil {return false}
 	n_next, t_next: u32
 	for level in u32(0) ..< max(m.level_count, 1) {
 		first_c, count_c := record_level(s, m^, level)
@@ -385,16 +394,54 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 			// A table short of a cluster would weld its vertices to nothing: it is made once every one reads.
 			if !resident {return false}
 			whole := pm.clusters[ordinal]
+			for t in 0 ..< asset.cluster_triangle_count(c) {
+				corners := asset.cluster_triangle(g.triangles, c, t)
+				p0 := asset.cluster_position(g, c, corners[0])
+				p1 := asset.cluster_position(g, c, corners[1])
+				p2 := asset.cluster_position(g, c, corners[2])
+				fn := linalg.cross(p1 - p0, p2 - p0)
+				fn2 := linalg.dot(fn, fn)
+				if !(fn2 > 1e-24) {continue}
+				unit_fn := fn / math.sqrt(fn2)
+				for k in 0 ..< 3 {
+					v_idx := whole.vertex_first + corners[k]
+					if v_idx < m.vertex_count {geo_n[v_idx] += unit_fn}
+				}
+			}
+		}
+		for ordinal in first_c ..< first_c + count_c {
+			g, c, _ := pooled_cluster(pm, ordinal)
+			whole := pm.clusters[ordinal]
 			for local in 0 ..< asset.cluster_vertex_count(c) {
 				v_idx := whole.vertex_first + local
 				if v_idx >= m.vertex_count {continue}
 				v := g.vertices[c.vertex_first + local]
+				dir := geo_n[v_idx]
+				dir2 := linalg.dot(dir, dir)
+				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.normal_unpack(v.normal)
 				qpos := [3]i64{i64(c.position.x) + i64(v.xy & 0xffff), i64(c.position.y) + i64(v.xy >> 16), i64(c.position.z) + i64(v.z_u & 0xffff)}
 				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v_tangent & 0xffff)}
 				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
-				ni, n_found := nmap[nk]
-				if !n_found {ni = n_next; n_next += 1; nmap[nk] = ni}
-				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv}
+				slot, n_found := nmap[nk]
+				ni: u32
+				side: u8
+				if !n_found {
+					ni = n_next
+					n_next += 1
+					nmap[nk] = {front_idx = ni, front_dir = dir}
+				} else if linalg.dot(dir, slot.front_dir) < -0.25 {
+					side = 1
+					if !slot.has_back {
+						slot.back_idx = n_next
+						n_next += 1
+						slot.has_back = true
+						nmap[nk] = slot
+					}
+					ni = slot.back_idx
+				} else {
+					ni = slot.front_idx
+				}
+				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv, side = side}
 				ti, t_found := tmap[tk]
 				if !t_found {ti = t_next; t_next += 1; tmap[tk] = ti}
 				welds[v_idx] = {ni, ti}
@@ -472,10 +519,10 @@ pose_topology :: proc(r: ^Renderer, handle: Pose_Handle, positions: ^[dynamic]Ve
 	return true
 }
 
-// Extracts level-0 positions, unpacked normals, triangle indices, and per-triangle
-// packed primitive IDs ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri) for
-// GPU barycentric triangle binding via mesh_triangle_positions_posed.
-mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, normals: ^[dynamic]Vec3, indices: ^[dynamic]u32, primitives: ^[dynamic]u32) -> bool {
+// Extracts level-0 positions, optional unpacked normals & vertex colors, triangle
+// indices, and per-triangle packed primitive IDs ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri)
+// for GPU barycentric triangle binding via mesh_triangle_positions_posed or cloth proxies.
+mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, normals: ^[dynamic]Vec3, indices: ^[dynamic]u32, primitives: ^[dynamic]u32, colors: ^[dynamic]u32 = nil) -> bool {
 	if r == nil || positions == nil || indices == nil || primitives == nil {return false}
 	s := &r.scene
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
@@ -485,6 +532,7 @@ mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[d
 	_, level0 := record_level(s, m, 0)
 	clear(positions)
 	if normals != nil {clear(normals)}
+	if colors != nil {clear(colors)}
 	clear(indices)
 	clear(primitives)
 	for ordinal in u32(0) ..< level0 {
@@ -495,6 +543,7 @@ mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[d
 			v := asset.cluster_vertex(g, c, local)
 			append(positions, v.position)
 			if normals != nil {append(normals, mm.normal_unpack(v.normal))}
+			if colors != nil {append(colors, v.color)}
 		}
 		for t in 0 ..< asset.cluster_triangle_count(c) {
 			corners := asset.cluster_triangle(g.triangles, c, t)
@@ -1630,11 +1679,123 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 	return true
 }
 
-// Single batched compute skinning dispatch across all dirty/settling poses,
+@(private)
+frame_cameras :: proc(frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+	count := 0
+	window := false
+	for view in frame.views {
+		if view.disabled || count >= len(cams) - 2 {continue}
+		cams[count] = view.camera; count += 1
+		window ||= view.texture == 0
+	}
+	if !window {cams[count] = frame.camera; count += 1}
+	if frame.detail.on {cams[count] = frame.detail.camera; count += 1}
+	return cams[:count]
+}
+
+// Whether a Pose_Slot is needed by any visible instance within conservative
+// camera screen-size, shadow, or GI probe-volume reach for the current frame.
+// Never frustum-culls so nearby offscreen shadow casters, reflections, and GI
+// bounce contributors remain up to date.
+@(private)
+pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera) -> bool {
+	if frame.ui_only || p.first_instance < 0 {return false}
+	s := &r.scene
+	has_ddgi := r.settings.gi_enabled && r.ddgi.valid && r.ddgi.cascades > 0
+	ddgi_min, ddgi_max: Vec3
+	if has_ddgi {
+		last := r.ddgi.cascades - 1
+		corner := r.ddgi.corners[last].xyz
+		spacing := r.ddgi.corners[last].w
+		ddgi_min = corner
+		ddgi_max = corner + Vec3{f32(r.ddgi.counts[0]), f32(r.ddgi.counts[1]), f32(r.ddgi.counts[2])} * spacing
+	}
+	sun_reach := r.settings.sun_distance if (s.sun.enabled && r.settings.sun_shadows && !s.sun.shadowless && r.settings.sun_distance > 0) else f32(0)
+
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		inst := s.instances[index]
+		if inst.meta.w & INSTANCE_FLAG_COLLAPSED != 0 {continue}
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 && inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
+		// Portals/mirrors add nested views during the Mask stage and can observe arbitrary world locations.
+		if r.frame_layout.nested || len(cams) == 0 {return true}
+		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
+		if has_ddgi && low.x <= ddgi_max.x && high.x >= ddgi_min.x && low.y <= ddgi_max.y && high.y >= ddgi_min.y && low.z <= ddgi_max.z && high.z >= ddgi_min.z {
+			return true
+		}
+		radius := 0.5 * linalg.length(high - low)
+		casts_sun := sun_reach > 0 && inst.meta.x & INSTANCE_UNSHADOWED == 0
+		for cam in cams {
+			dist := linalg.length(cam.position - linalg.clamp(cam.position, low, high))
+			if casts_sun && dist <= sun_reach {return true}
+			far_limit := cam.far if cam.far > 0 else max(f32)
+			switch cam.projection {
+			case .Custom:
+				if dist <= far_limit {return true}
+			case .Orthographic:
+				if (2.0 * radius) / max(cam.height, 1e-4) >= SKIN_MIN_SCREEN_SIZE {return true}
+			case .Perspective:
+				if dist <= far_limit {
+					fov := clamp(cam.fov_y if cam.fov_y > 0 else f32(60), f32(1), f32(175)) * mm.RAD_PER_DEG
+					proj_scale := 1.0 / math.tan(fov * 0.5)
+					if radius * proj_scale >= SKIN_MIN_SCREEN_SIZE * max(dist, cam.near, 1e-3) {return true}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Single batched compute skinning dispatch across all dirty/settling active poses,
 // plus dirty-range uploads of the persistent GPU bone & morph weight buffers.
 @(private)
-poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
+	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
+	cams := frame_cameras(frame, &cams_buf)
+
+	// Gate visibility/distance per pose before uploading joint pools so newly
+	// awakened poses snap previous = current to avoid stale motion vectors.
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || mesh_pending(s, u32(p.source)) {continue}
+		p.external_written = false
+		p.active_frame = pose_active_in_frame(r, p, frame, cams)
+		if !p.active_frame {
+			if p.dirty || p.settle {
+				p.gated = true
+				if p.dirty {p.behind = true}
+			}
+			continue
+		}
+		if p.gated {
+			p.gated = false
+			p.fresh = true
+			p.settle = false
+			if p.dirty || p.behind {p.retrace = true}
+			if p.has_skin {
+				j_changed := false
+				for &j in s.skin_joints.data[p.joint_first:][:p.joint_count] {
+					if j.previous != j.current {j.previous = j.current; j_changed = true}
+				}
+				if j_changed {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
+				if p.has_part && p.part_joint_first != GPU_NONE {
+					pj_changed := false
+					for &j in s.skin_joints.data[p.part_joint_first:][:p.joint_count] {
+						if j.previous != j.current {j.previous = j.current; pj_changed = true}
+					}
+					if pj_changed {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
+				}
+				if p.morph_weight_count > 0 {
+					mw_changed := false
+					for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
+						if w.y != w.x {w.y = w.x; mw_changed = true}
+					}
+					if mw_changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
+				}
+			}
+		}
+	}
+
 	// Always sync persistent bone/morph buffers (only dirty ranges upload!).
 	if !skin_pool_upload(r, cmd, &s.skin_joints, "skin joints") {return false}
 	if !skin_pool_upload(r, cmd, &s.morph_weights, "morph weights") {return false}
@@ -1648,8 +1809,7 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || mesh_pending(s, u32(p.source)) {continue}
-		p.external_written = false
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		if !(p.dirty || p.settle) {continue}
 		// Poses with external deformers or //! vertex hooks preserve last frame's
 		// final posed vertices into previous_word before this frame overwrites posed_word.
@@ -1787,7 +1947,7 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	total_accum_words: u32
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || !p.recompute_tangents || mesh_pending(s, u32(p.source)) {continue}
+		if p == nil || !p.active_frame || !p.recompute_tangents || mesh_pending(s, u32(p.source)) {continue}
 		if !(p.dirty || p.retrace || p.external_written) || p.cluster_count == 0 {continue}
 		if !mesh_tangent_welds_ensure(r, p.source) {continue}
 		m := s.meshes[p.source]
@@ -1796,7 +1956,7 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		for posed_word in streams {
 			if posed_word == GPU_NONE {continue}
 			n_base := total_accum_words
-			t_base := n_base + m.tangent_normal_count * 4
+			t_base := n_base + m.tangent_normal_count * 8
 			total_accum_words = t_base + m.tangent_tangent_count * 4
 			append(&jobs, Pose_Tangent_Job{
 				start_group = total_groups,
@@ -1841,6 +2001,7 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	set_params(cmd, &params)
 	rhi.cmd_dispatch(cmd, dx, dy)
 	rhi.cmd_barrier_buffer(cmd, s.tangent_accum, .Shader_Write)
+	rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
 
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Tangents_Resolve])
 	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
@@ -1869,7 +2030,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || mesh_pending(s, u32(p.source)) {continue}
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		if !(p.dirty || p.settle || p.retrace) {continue}
 		if p.fresh && (p.has_external || p.displaced_owned || p.moves) && p.dirty {
 			bytes := u64(p.vertices_posed) * POSED_WORDS * 4
@@ -1916,7 +2077,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	hw_any := false
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || mesh_pending(s, u32(p.source)) {continue}
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		p.trace = false
 		if !pose_traced(r, p, eyes) {
 			if p.dirty {p.behind = true}
@@ -1998,7 +2159,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	// Settle motion state and roll previous = current in persistent joint/morph pools.
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || mesh_pending(s, u32(p.source)) {continue}
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		if !(p.dirty || p.settle || p.trace) {continue}
 		if p.has_skin && (p.dirty || p.settle) {
 			j_changed := false

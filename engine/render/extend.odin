@@ -507,8 +507,8 @@ pose_topology :: proc(renderer:^Renderer,pose:Pose_Handle,positions:^[dynamic][3
     return renderer!=nil && gpu.pose_topology(renderer,pose,positions,colors,indices)
 }
 
-mesh_level0_primitives :: proc(renderer:^Renderer,mesh:Mesh_Handle,positions:^[dynamic][3]f32,normals:^[dynamic][3]f32,indices:^[dynamic]u32,primitives:^[dynamic]u32) -> bool {
-    return renderer!=nil && gpu.mesh_level0_primitives(renderer,mesh,positions,normals,indices,primitives)
+mesh_level0_primitives :: proc(renderer:^Renderer,mesh:Mesh_Handle,positions:^[dynamic][3]f32,normals:^[dynamic][3]f32,indices:^[dynamic]u32,primitives:^[dynamic]u32,colors:^[dynamic]u32=nil) -> bool {
+    return renderer!=nil && gpu.mesh_level0_primitives(renderer,mesh,positions,normals,indices,primitives,colors)
 }
 
 // Persistent GPU bone transform buffer range for a skinned Pose_Slot (Skin_Joint

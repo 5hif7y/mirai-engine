@@ -536,6 +536,8 @@ material_problem :: proc(view:Material_View) -> string {
     maps:=material_maps(&m.maps)
     for &slot,kind in maps {
         if problem!="" {break}
+        // The name of a slot is made only for one that has a problem: a load checks every slot.
+        if finite(slot.scale.x,slot.scale.y,slot.offset.x,slot.offset.y,slot.rotation) && slot.uv_set<=1 {continue}
         name:=fmt.tprintf("maps.%s",strings.to_lower(fmt.tprint(kind),context.temp_allocator))
         number(p,fmt.tprintf("%s.scale.x",name),slot.scale.x);number(p,fmt.tprintf("%s.scale.y",name),slot.scale.y)
         number(p,fmt.tprintf("%s.offset.x",name),slot.offset.x);number(p,fmt.tprintf("%s.offset.y",name),slot.offset.y)
@@ -583,10 +585,14 @@ number :: proc(problem:^string,name:string,value:f32) {
 @(private="file")
 color_number :: proc(problem:^string,name:string,color:[3]f32) {
     channels:=[3]rune{'r','g','b'}
-    for value,i in color {number(problem,fmt.tprintf("%s.%c",name,channels[i]),value)}
+    for value,i in color {
+        if !finite(value) {number(problem,fmt.tprintf("%s.%c",name,channels[i]),value)}
+    }
 }
 @(private="file")
 color_range :: proc(problem:^string,name:string,color:[3]f32) {
     channels:=[3]rune{'r','g','b'}
-    for value,i in color {unit_range(problem,fmt.tprintf("%s.%c",name,channels[i]),value)}
+    for value,i in color {
+        if !(value>=0 && value<=1) {unit_range(problem,fmt.tprintf("%s.%c",name,channels[i]),value)}
+    }
 }

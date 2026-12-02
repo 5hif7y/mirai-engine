@@ -4,10 +4,8 @@ package serial
 import "core:os"
 import "core:sys/posix"
 
-@(private)
 Read_File :: ^os.File
 
-@(private)
 file_open_read :: proc(path:string) -> (Read_File,File_Error) {
     file,error:=os.open(path)
     if error==nil {return file,.None}
@@ -17,16 +15,13 @@ file_open_read :: proc(path:string) -> (Read_File,File_Error) {
     return nil,.Open
 }
 
-@(private)
 file_close :: proc(file:Read_File) {os.close(file)}
 
-@(private)
 file_size :: proc(file:Read_File) -> (i64,bool) {
     size,error:=os.file_size(file)
     return size,error==nil
 }
 
-@(private)
 file_read_at :: proc(file:Read_File,offset:i64,out:[]u8) -> bool {
     for total:=0;total<len(out); {
         count,error:=os.read_at(file,out[total:],offset+i64(total))

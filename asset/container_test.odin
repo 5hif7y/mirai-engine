@@ -3,6 +3,7 @@ package asset
 import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
+import "core:strings"
 import "core:testing"
 import "mirai:std/base"
 import "mirai:std/jobs"
@@ -261,6 +262,21 @@ asset_gives_views_of_the_file_and_lists_what_it_depends_on :: proc(t:^testing.T)
     b:Asset
     testing.expect_value(t,asset_load(&b,fmt.tprintf("%s/missing.test",base.test_folder(t,"asset"))),Error.Not_Found)
     testing.expect_value(t,asset_load(&b,path,limit=64),Error.Too_Large)
+
+    // A whole file comes aligned for its chunks; one that is no asset is refused by its first bytes.
+    whole,whole_error:=asset_file_read(path)
+    defer delete(whole)
+    testing.expect(t,whole_error==.None && string(whole)==string(a.file) && uintptr(raw_data(whole))%uintptr(asset_alignment(a.blob.header))==0)
+    Case :: struct {bytes:[]u8,error:Error}
+    cases:=[?]Case{{a.file[:HEADER_SIZE-1],.Truncated},{transmute([]u8)strings.repeat("not an asset ",8,context.temp_allocator),.Not_An_Asset}}
+    folder:=base.test_folder(t,"asset")
+    for c,at in cases {
+        refused:=fmt.tprintf("%s/refused-%d.test",folder,at)
+        testing.expect_value(t,serial.file_write_atomic(refused,c.bytes),serial.File_Error.None)
+        data,error:=asset_file_read(refused)
+        testing.expect(t,data==nil)
+        testing.expect_value(t,error,c.error)
+    }
 }
 
 @(test)

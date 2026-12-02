@@ -540,3 +540,28 @@ cloth_refuses_a_mesh_no_cloth_can_be_made_of :: proc(t: ^testing.T) {
 	defer cloth_topology_destroy(&topo)
 	testing.expect(t, topo.pinned_count == 1 && topo.free_count == 2 && len(topo.bend_batches) == 0)
 }
+
+@(test)
+cloth_step_timing_scales_substeps_on_slow_frames :: proc(t: ^testing.T) {
+	nan := transmute(f32)u32(0x7fc00000)
+	inf := transmute(f32)u32(0x7f800000)
+	Case :: struct {
+		frame_dt, time_dt: f32,
+		base:              u8,
+		want_dt:           f32,
+		want_substeps:     u32,
+	}
+	for c in ([]Case{
+		{1.0 / 60.0, 0, 6, 1.0 / 60.0, 6},
+		{1.0 / 20.0, 0, 6, 0.05, 6},
+		{0.1, 0, 6, 0.1, 12},
+		{0.25, 0, 4, 0.1, 8},
+		{0, 1.0 / 60.0, 4, 1.0 / 60.0, 4},
+		{nan, 0, 4, 1.0 / 60.0, 4},
+		{inf, -1, 0, 1.0 / 60.0, 1},
+	}) {
+		dt, substeps := cloth_step_timing(c.frame_dt, c.time_dt, c.base)
+		testing.expectf(t, abs(dt - c.want_dt) < 1e-6 && substeps == c.want_substeps, "frame_dt=%v time_dt=%v base=%d -> dt=%v substeps=%d", c.frame_dt, c.time_dt, c.base, dt, substeps)
+		testing.expect(t, dt / f32(substeps) <= 0.05 / f32(max(u32(c.base), 1)) + 1e-6, "sub_dt exceeded 1/(20*base)")
+	}
+}

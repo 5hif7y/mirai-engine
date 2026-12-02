@@ -1,5 +1,6 @@
 package cloth
 
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:slice"
@@ -839,7 +840,7 @@ cloth_render :: proc(
 		zones := volume.Where{volumes = volumes, worlds = worlds, parents = parents, sections = sections, splines = splines}
 		state.fluid_env = fluid_env_build(world_read, queries)
 		seconds := f32(time.seconds) + frame.alpha * time.dt if time.playing else f32(app.seconds)
-		dt := clamp(frame.dt if frame.dt > 0 else (time.dt if time.dt > 0 else f32(1.0 / 60.0)), f32(1e-4), f32(1.0 / 20.0))
+		dt, _ := cloth_step_timing(frame.dt, time.dt, 1)
 
 		for row in 0 ..< core.count(cloths) {
 			e := core.entity_at(cloths, row)
@@ -983,6 +984,18 @@ cloth_render :: proc(
 	}
 }
 
+// Match the frame's dt up to 0.1 s (platform.FRAME_DT_MAX) so skinned and bone-attached motion is
+// not sped up on a slow or background frame, while scaling substeps whenever dt exceeds 1/20 s so
+// sub_dt stays bounded.
+@(private)
+cloth_step_timing :: proc "contextless" (frame_dt, time_dt: f32, base_substeps: u8) -> (dt: f32, substeps: u32) {
+	raw := frame_dt if (frame_dt > 0 && frame_dt <= max(f32)) else (time_dt if (time_dt > 0 && time_dt <= max(f32)) else f32(1.0 / 60.0))
+	dt = clamp(raw, f32(1e-4), f32(0.1))
+	extra := u32(math.ceil(dt * 20.0))
+	substeps = max(u32(base_substeps), 1) * max(extra, 1)
+	return
+}
+
 // From where a point of the world was in the space of an entity at the share `before` of the
 // frame to where it is at the share `now`, as the entity moves from one transform to the other.
 // The identity for one that does not move, or whose space has no inverse on the way.
@@ -1049,7 +1062,7 @@ cloth_record :: proc(pass: ^erender.Pass, user: rawptr) {
 		if n_particles == 0 {continue}
 		cfg := slot.cfg
 
-		substeps := u32(cfg.substeps)
+		_, substeps := cloth_step_timing(slot.dt, 0, cfg.substeps)
 		sub_dt := slot.dt / f32(substeps)
 		inv_dt2 := 1.0 / (sub_dt * sub_dt)
 		w0, w1, w2 := rows_3x4(slot.world_mat)

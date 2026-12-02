@@ -656,7 +656,9 @@ Surface_Desc :: struct {
 }
 
 // How many resources of each kind a device holds at once; a kind left at zero
-// takes its default. Creating one more returns the zero handle.
+// takes its default. pipelines is the initial chunk size of a dynamically
+// growable table; other kinds have fixed capacities and return the zero handle
+// when full.
 Device_Capacities :: struct {
 	buffers, textures, samplers, pipelines, accels: int,
 	deletions: int, // destroyed objects a frame slot keeps until the GPU finished it

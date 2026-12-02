@@ -1,5 +1,6 @@
 package rhi
 
+import "base:runtime"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -18,13 +19,14 @@ Test_Shader :: struct {
 
 @(private="file")
 Test_Shares :: struct {
-	pool:     Pool(Test_Shader),
-	lock:     sync.Mutex,
-	compiled: sync.Cond,
-	start:    sync.Barrier,
-	compiles: int, // libraries compiled
-	ready:    bool, // what each compilation ends as
-	claims:   [Shader_Claim]int,
+	pool:      Grow_Pool(Test_Shader),
+	allocator: runtime.Allocator,
+	lock:      sync.Mutex,
+	compiled:  sync.Cond,
+	start:     sync.Barrier,
+	compiles:  int, // libraries compiled
+	ready:     bool, // what each compilation ends as
+	claims:    [Shader_Claim]int,
 }
 
 // The claim of one pipeline that asks for a shader: compiles it when it is the
@@ -32,7 +34,7 @@ Test_Shares :: struct {
 @(private="file")
 test_share_ask :: proc(s: ^Test_Shares, fingerprint: [32]u8, constants: Shader_Constants) -> (claim: Shader_Claim, handle, sibling: base.Handle) {
 	sync.lock(&s.lock)
-	claim, handle, sibling = shader_claim(&s.pool, &s.compiled, &s.lock, fingerprint, constants)
+	claim, handle, sibling = shader_claim(&s.pool, &s.compiled, &s.lock, fingerprint, constants, s.allocator)
 	s.claims[claim] += 1
 	sync.unlock(&s.lock)
 	if claim != .Compile {return}
@@ -42,8 +44,8 @@ test_share_ask :: proc(s: ^Test_Shares, fingerprint: [32]u8, constants: Shader_C
 		time.sleep(50 * time.Millisecond) // the others ask while it compiles
 	}
 	sync.guard(&s.lock)
-	if sibling != 0 {library = pool_get(&s.pool, sibling).library}
-	pool_get(&s.pool, handle).library = library
+	if sibling != 0 {library = grow_pool_get(&s.pool, sibling).library}
+	grow_pool_get(&s.pool, handle).library = library
 	shader_settle(&s.pool, &s.compiled, handle, s.ready)
 	return
 }
@@ -58,8 +60,9 @@ shader_claims_at_the_same_time_compile_once_and_share_its_failure :: proc(t: ^te
 		s := new(Test_Shares)
 		defer free(s)
 		s.ready = ready
-		testing.expect(t, pool_init(&s.pool, 4, context.allocator))
-		defer pool_destroy(&s.pool, context.allocator)
+		s.allocator = context.allocator
+		testing.expect(t, grow_pool_init(&s.pool, 4, context.allocator))
+		defer grow_pool_destroy(&s.pool, context.allocator)
 		sync.barrier_init(&s.start, THREADS)
 		fingerprint := [32]u8{0 = 7}
 		ask :: proc(s: ^Test_Shares) {
@@ -74,7 +77,10 @@ shader_claims_at_the_same_time_compile_once_and_share_its_failure :: proc(t: ^te
 		if ready {
 			testing.expect_value(t, s.claims[.Shared], THREADS - 1)
 			testing.expect_value(t, s.pool.count, 1)
-			for entry, i in s.pool.items {if s.pool.alive[i] {testing.expect_value(t, entry.users, u32(THREADS)); testing.expect_value(t, entry.waiters, u32(0))}}
+			for c in 0 ..< s.pool.chunk_count {
+				chunk := s.pool.chunks[c]
+				for entry, i in chunk.items {if chunk.alive[i] {testing.expect_value(t, entry.users, u32(THREADS)); testing.expect_value(t, entry.waiters, u32(0))}}
+			}
 		} else {
 			testing.expect_value(t, s.claims[.Failed], THREADS - 1)
 			testing.expect_value(t, s.pool.count, 0)
@@ -86,17 +92,19 @@ shader_claims_at_the_same_time_compile_once_and_share_its_failure :: proc(t: ^te
 }
 
 // Code asked for with other constants while it compiles waits for its library
-// instead of compiling it again, and a full pool refuses new code.
+// instead of compiling it again, grows past its initial chunk, and returns Full
+// when growth cannot allocate.
 @(test)
 shader_claim_with_other_constants_takes_the_library_being_compiled :: proc(t: ^testing.T) {
 	s := new(Test_Shares)
 	defer free(s)
 	s.ready = true
-	testing.expect(t, pool_init(&s.pool, 2, context.allocator))
-	defer pool_destroy(&s.pool, context.allocator)
+	s.allocator = context.allocator
+	testing.expect(t, grow_pool_init(&s.pool, 2, context.allocator))
+	defer grow_pool_destroy(&s.pool, context.allocator)
 	fingerprint := [32]u8{0 = 3}
 	sync.lock(&s.lock)
-	claim, first, _ := shader_claim(&s.pool, &s.compiled, &s.lock, fingerprint, {})
+	claim, first, _ := shader_claim(&s.pool, &s.compiled, &s.lock, fingerprint, {}, s.allocator)
 	sync.unlock(&s.lock)
 	testing.expect_value(t, claim, Shader_Claim.Compile)
 	Other :: struct {s: ^Test_Shares, claim: Shader_Claim, sibling: base.Handle}
@@ -106,7 +114,7 @@ shader_claim_with_other_constants_takes_the_library_being_compiled :: proc(t: ^t
 	})
 	time.sleep(30 * time.Millisecond)
 	sync.lock(&s.lock)
-	pool_get(&s.pool, first).library = 1
+	grow_pool_get(&s.pool, first).library = 1
 	s.compiles = 1
 	shader_settle(&s.pool, &s.compiled, first, true)
 	sync.unlock(&s.lock)
@@ -115,9 +123,20 @@ shader_claim_with_other_constants_takes_the_library_being_compiled :: proc(t: ^t
 	testing.expect_value(t, other.sibling, first)
 	testing.expect_value(t, s.compiles, 1)
 	testing.expect_value(t, s.pool.count, 2)
-	for entry, i in s.pool.items {if s.pool.alive[i] {testing.expect_value(t, entry.library, 1)}}
+	for c in 0 ..< s.pool.chunk_count {
+		chunk := s.pool.chunks[c]
+		for entry, i in chunk.items {if chunk.alive[i] {testing.expect_value(t, entry.library, 1)}}
+	}
+	// Growing past the initial chunk succeeds with a working allocator.
 	sync.lock(&s.lock)
-	claim, _, _ = shader_claim(&s.pool, &s.compiled, &s.lock, [32]u8{0 = 4}, {})
+	claim, _, _ = shader_claim(&s.pool, &s.compiled, &s.lock, [32]u8{0 = 4}, {}, s.allocator)
+	sync.unlock(&s.lock)
+	testing.expect_value(t, claim, Shader_Claim.Compile)
+	testing.expect_value(t, s.pool.chunk_count, 2)
+	// When growth cannot allocate, shader_claim returns Full cleanly.
+	sync.lock(&s.lock)
+	_, _, _ = shader_claim(&s.pool, &s.compiled, &s.lock, [32]u8{0 = 5}, {}, s.allocator)
+	claim, _, _ = shader_claim(&s.pool, &s.compiled, &s.lock, [32]u8{0 = 6}, {}, runtime.nil_allocator())
 	sync.unlock(&s.lock)
 	testing.expect_value(t, claim, Shader_Claim.Full)
 }

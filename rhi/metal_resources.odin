@@ -428,20 +428,21 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 		sync.guard(&d.pipeline_lock)
 		sibling:base.Handle
 		claimed:Shader_Claim
-		claimed,shader,sibling=shader_claim(&d.shaders,&d.shader_compiled,&d.pipeline_lock,fingerprint,constants)
+		claimed,shader,sibling=shader_claim(&d.shaders,&d.shader_compiled,&d.pipeline_lock,fingerprint,constants,d.allocator)
 		switch claimed {
 		case .Shared:
-			function=pool_get(&d.shaders,shader).function
+			function=grow_pool_get(&d.shaders,shader).function
 			mtl_retain(function)
 			return
 		case .Failed:
 			set_error(d, "shader %s did not compile for another pipeline made at the same time as %s", code.name, pipeline)
 			return nil,0
 		case .Full:
-			device_room(d, &d.shaders, "shader functions")
+			sync.atomic_add(&d.stats.exhausted, 1)
+			set_error(d, "pipeline %s: failed to grow shader table past %d entries (out of memory or table limit)", pipeline, d.shaders.capacity)
 			return nil,0
 		case .Compile:
-			if other:=pool_get(&d.shaders,sibling);other!=nil {library=other.library;mtl_retain(library)}
+			if other:=grow_pool_get(&d.shaders,sibling);other!=nil {library=other.library;mtl_retain(library)}
 		}
 	}
 	if library==nil {library=mtl_library(d,code)}
@@ -452,7 +453,7 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 		shader_settle(&d.shaders,&d.shader_compiled,shader,false)
 		return nil,0
 	}
-	entry:=pool_get(&d.shaders,shader)
+	entry:=grow_pool_get(&d.shaders,shader)
 	entry.library,entry.function=library,function
 	shader_settle(&d.shaders,&d.shader_compiled,shader,true)
 	mtl_retain(function)
@@ -508,12 +509,12 @@ mtl_specialize :: proc(d:^Device,library:^MTL.Library,code:^Shader_Code,constant
 @(private)
 mtl_shader_release :: proc(d:^Device,handle:base.Handle) {
 	sync.guard(&d.pipeline_lock)
-	shader:=pool_get(&d.shaders,handle)
+	shader:=grow_pool_get(&d.shaders,handle)
 	if shader==nil {return}
 	assert(shader.users>0)
 	shader.users-=1
 	if shader.users==0 {
-		owned,_:=pool_remove(&d.shaders,handle)
+		owned,_:=grow_pool_remove(&d.shaders,handle)
 		mtl_release(owned.function);mtl_release(owned.library)
 	}
 }
@@ -550,7 +551,6 @@ mtl_release_pipeline :: proc(d:^Device,p: ^Mtl_Pipeline) {
 
 pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipeline {
 	NS.scoped_autoreleasepool()
-	if !mtl_pipeline_room(d) {return 0}
 	p := Mtl_Pipeline{is_compute = true, name = desc.name}
 	ready:=false
 	defer {if !ready {mtl_release_pipeline(d,&p)}}
@@ -594,7 +594,6 @@ mtl_compare :: proc "contextless" (c: Compare) -> MTL.CompareFunction {
 pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pipeline {
 	started := present_now_ns()
 	NS.scoped_autoreleasepool()
-	if !mtl_pipeline_room(d) {return 0}
 	p := Mtl_Pipeline{name = desc.name}
 	ready:=false
 	defer {if !ready {mtl_release_pipeline(d,&p)}}
@@ -673,7 +672,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
-	p, ok := pool_remove(&d.pipelines, base.Handle(pipeline))
+	p, ok := grow_pool_remove(&d.pipelines, base.Handle(pipeline))
 	sync.unlock(&d.pipeline_lock)
 	if ok {
 		mtl_defer(d, p.compute)
@@ -683,18 +682,18 @@ pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	}
 }
 
-// Holds a pipeline made on any thread; 0 when the pool is full.
+// Holds a pipeline made on any thread, growing the table on demand; 0 with an
+// explicit error when growth fails (out of memory or hard table limit).
 @(private)
 mtl_pipeline_add :: proc(d: ^Device, p: Mtl_Pipeline) -> Pipeline {
 	sync.guard(&d.pipeline_lock)
-	if !device_room(d, &d.pipelines, "pipelines") {return 0}
-	return Pipeline(pool_add(&d.pipelines, p))
-}
-
-@(private)
-mtl_pipeline_room :: proc(d: ^Device) -> bool {
-	sync.guard(&d.pipeline_lock)
-	return device_room(d, &d.pipelines, "pipelines")
+	handle := grow_pool_add(&d.pipelines, p, d.allocator)
+	if handle == 0 {
+		sync.atomic_add(&d.stats.exhausted, 1)
+		set_error(d, "pipeline %s: failed to grow pipeline table past %d entries (out of memory or table limit)", p.name, d.pipelines.capacity)
+		return 0
+	}
+	return Pipeline(handle)
 }
 
 // ---------------------------------------------------------------- transactions

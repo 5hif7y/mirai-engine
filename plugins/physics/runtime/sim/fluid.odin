@@ -82,8 +82,9 @@ fluid_desc_valid :: proc "contextless" (d:Fluid_Desc,points:[]Path_Point) -> boo
     if !waves_valid(d.waves) {return false}
     switch d.shape {
     case .Plane: return d.density>0
-    case .Prism: return (d.density>0 || d.waves.count==0) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
-    case .Path:  return d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
+    // A spectral sea fills a plane alone; a dry box holds no waves, a river only still water across.
+    case .Prism: return d.waves.model!=.Fourier && (d.density>0 || d.waves.count==0) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
+    case .Path:  return d.waves.model!=.Fourier && d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
     }
     return false
 }
@@ -128,6 +129,9 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
         w.stats.fluid_capacity_exhausted+=1
         return {}
     }
+    // The grid of a spectral sea is made here, not in a step: without memory for it the fluid is not made, and
+    // the world is as it was.
+    if desc.waves.model==.Fourier && !fluid_spectrum_room(w,index>=0?index:w.fluid_high) {return {}}
     if index>=0 {
         w.fluid_free=w.fluids[index].next_free
     } else {
@@ -137,7 +141,13 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
     w.fluid_count+=1
     stamp(w,.Fluids,index)
     fluid_put(w,index,desc,points,w.fluids[index].generation+1)
-    fluid_spectra_refresh(w)
+    if !fluid_spectra_refresh(w) {
+        f:=&w.fluids[index]
+        f^={generation=f.generation+1,next_free=w.fluid_free}
+        w.fluid_free=index
+        w.fluid_count-=1
+        return {}
+    }
     fluid_changed(w,w.fluids[index].bounds)
     return fluid_handle(w,index)
 }
@@ -156,9 +166,15 @@ fluid_destroy :: proc(w:^World,h:Fluid_Handle) {
 fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}) -> bool {
     f,index:=fluid_get(w,h)
     if f==nil || !fluid_desc_valid(desc,points) {return false}
-    before:=f.bounds
+    if desc.waves.model==.Fourier && !fluid_spectrum_room(w,index) {return false}
+    before,prior,prior_points:=f.bounds,f^,w.fluid_paths[index]
     fluid_put(w,index,desc,points,f.generation)
-    fluid_spectra_refresh(w)
+    if !fluid_spectra_refresh(w) {
+        // No memory for the grid of the new sea: the fluid stays as it was.
+        f^,w.fluid_paths[index]=prior,prior_points
+        fluid_spectra_refresh(w)
+        return false
+    }
     fluid_changed(w,before)
     fluid_changed(w,f.bounds)
     return true
@@ -268,9 +284,7 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
         if prior.model==.Fourier && spectrum_modes_of(prior.spectrum)==spectrum_modes_of(s^) {
             s.spread=prior.spectrum.spread
         } else {
-            unit:=s^
-            unit.amplitude=1
-            s.spread=spectrum_measure(&unit,w.allocator)
+            s.spread=spectrum_spread_of(w,s^)
         }
         s.sigma=spectrum_gain(s)*s.spread
     }

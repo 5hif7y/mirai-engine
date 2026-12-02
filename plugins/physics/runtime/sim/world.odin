@@ -65,6 +65,8 @@ World :: struct {
     fluids:[]Fluid,
     fluid_paths:[][FLUID_PATH_POINTS]Path_Point, // the points of the fluid of each slot that is a path
     spectra:[]Spectrum_Grid, // derived from the fluids of the model Fourier and the time, outside snapshots; nil until one is made
+    spreads:[SPECTRUM_SPREADS]Spectrum_Spread, // the spreads measured last (fluid_put), by the key of their modes: derived
+    spread_next:u32,
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,

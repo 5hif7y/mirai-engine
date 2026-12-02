@@ -773,34 +773,77 @@ spectrum_key :: proc(s:Fluid_Spectrum) -> u64 {
     return base.hash64(mem.ptr_to_bytes(&s))|1
 }
 
-// The grids of the fluids of the model Fourier: their modes made again when their spectrum changed, and
-// their fields taken to the time of the world ahead of the queries of the step while a body may reach them
-// (spectrum_wanted); else the first query takes them there (spectrum_grid_at). A fluid whose grid has no
-// memory stays flat.
+// The grids of the fluids of the model Fourier: their memory and modes made again when their spectrum
+// changed, and their fields taken to the time of the world ahead of the queries of the step while a body may
+// reach them (spectrum_wanted); else the first query takes them there (spectrum_grid_at). allocate: what
+// makes and changes fluids (fluid_create, fluid_set) and puts a world back from a copy may allocate; a step
+// does not, and takes the grids as they were made. False when some grid of a spectral sea has no memory.
 @(private)
-fluid_spectra_refresh :: proc(w:^World) {
+fluid_spectra_refresh :: proc(w:^World,allocate:=true) -> bool {
     if w.spectra==nil {
         any:=false
         for f in w.fluids[:w.fluid_high] {any||=f.generation&1==1 && f.waves.model==.Fourier}
-        if !any {return}
-        failed:mem.Allocator_Error
-        if w.spectra,failed=make([]Spectrum_Grid,len(w.fluids),w.allocator);failed!=nil {return}
+        if !any {return true}
+        if !allocate || !fluid_spectra_room(w) {return false}
     }
+    made:=true
     for &f,i in w.fluids[:w.fluid_high] {
         g:=&w.spectra[i]
         if f.generation&1==0 || f.waves.model!=.Fourier {
             g.key=0
             continue
         }
-        if !spectrum_grid_make(g,w.allocator) {continue}
+        if g.modes==nil && (!allocate || !spectrum_grid_make(g,w.allocator)) {
+            made=false
+            continue
+        }
         key:=spectrum_key(f.waves.spectrum)
         if key!=g.key {
+            if !allocate {
+                made=false
+                continue
+            }
             spectrum_grid_modes(g,&f.waves.spectrum,w.allocator)
             g.key=key
             g.time=cmath.nan_f64()
         }
         if g.time!=w.time && spectrum_wanted(w,&f) {spectrum_grid_evaluate_parallel(w,g,&f.waves.spectrum,w.time)}
     }
+    return made
+}
+
+// The list of the grids of the fluids, made the first time a spectral sea needs it. False without memory.
+@(private)
+fluid_spectra_room :: proc(w:^World) -> bool {
+    if w.spectra!=nil {return true}
+    failed:mem.Allocator_Error
+    w.spectra,failed=make([]Spectrum_Grid,len(w.fluids),w.allocator)
+    return failed==nil
+}
+
+// The memory of the grid of the spectral sea of slot index, made before the sea is: false without it.
+@(private)
+fluid_spectrum_room :: proc(w:^World,index:i32) -> bool {
+    return fluid_spectra_room(w) && spectrum_grid_make(&w.spectra[index],w.allocator)
+}
+
+// The spreads measured last (spectrum_measure, milliseconds), by the key of their modes: a fluid changed back
+// to modes it had, or another fluid of the same modes, takes the spread again without measuring. A pure
+// function of the modes, the same on every machine, outside snapshots.
+SPECTRUM_SPREADS :: 4
+Spectrum_Spread :: struct {key:u64,spread:f32}
+
+@(private)
+spectrum_spread_of :: proc(w:^World,s:Fluid_Spectrum) -> f32 {
+    key:=spectrum_key(s)
+    for kept in w.spreads {if kept.key==key {return kept.spread}}
+    unit:=s
+    unit.amplitude=1
+    spread:=spectrum_measure(&unit,w.allocator)
+    w.spreads[w.spread_next%SPECTRUM_SPREADS]={key,spread}
+    w.spread_next+=1
+    w.stats.spectrum_measures+=1
+    return spread
 }
 
 // Whether a body of the world may reach the waves of a fluid by the next step: some body that is not static

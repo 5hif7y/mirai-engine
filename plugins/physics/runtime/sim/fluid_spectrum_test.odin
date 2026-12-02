@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "base:runtime"
 import "core:testing"
 import cmath "core:math"
 
@@ -805,4 +806,100 @@ the_lens_sums_the_modes_by_the_tables_of_their_lattice :: proc(t:^testing.T) {
         }
         testing.expectf(t,abs(f64(got)-want)<1e-4,"at %v: %v by the tables, %v by the sines",place,got,want)
     }
+}
+
+// A spectral sea fills a plane alone: a box (wet or dry) and a river with the model Fourier are refused, as the
+// component says they make no waves; the same sea on a plane is made.
+@(test)
+a_spectral_sea_fills_a_plane_alone :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    waves:=Fluid_Waves{model=.Fourier,spectrum=sea_spectrum()}
+    square:=[]Path_Point{{position={-2,0,-2}},{position={2,0,-2}},{position={2,0,2}},{position={-2,0,2}}}
+    testing.expect(t,fluid_create(&w,{shape=.Prism,depth=2,density=0,waves=waves},square)=={},"a dry box holds no spectral sea")
+    testing.expect(t,fluid_create(&w,{shape=.Prism,depth=2,density=1000,waves=waves},square)=={},"nor a wet box")
+    river:=[]Path_Point{{position={0,0,0},width=4,height=1},{position={0,-1,20},width=4,height=1}}
+    testing.expect(t,fluid_create(&w,{shape=.Path,density=1000,waves=waves},river)=={},"nor a river")
+    testing.expect(t,fluid_create(&w,{shape=.Path,density=1000},river)!={},"the same river of still water is made")
+    testing.expect(t,w.fluid_count==1 && w.spectra==nil)
+    testing.expect(t,fluid_create(&w,{shape=.Plane,density=1025,waves=waves})!={},"a plane does")
+}
+
+// The spread of a sea (spectrum_measure, milliseconds) is measured when its modes are new to the world: not
+// again for the amplitude alone (a storm rising), for modes it had before, or for another sea of the same modes.
+@(test)
+the_spread_of_a_sea_is_measured_once_for_its_modes :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    calm,other:=sea_spectrum(),sea_spectrum()
+    other.seed=8
+    sea:=fluid_create(&w,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=calm}})
+    if !testing.expect(t,sea!={}) {return}
+    testing.expect_value(t,w.stats.spectrum_measures,1)
+    storm:=calm
+    storm.amplitude*=4
+    testing.expect(t,fluid_set(&w,sea,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=storm}}))
+    testing.expect_value(t,w.stats.spectrum_measures,1)
+    testing.expect(t,fluid_set(&w,sea,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=other}}))
+    testing.expect_value(t,w.stats.spectrum_measures,2)
+    testing.expect(t,fluid_set(&w,sea,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=calm}}))
+    testing.expect_value(t,w.stats.spectrum_measures,2)
+    testing.expect(t,fluid_create(&w,{shape=.Plane,position={0,-50,0},density=1025,waves={model=.Fourier,spectrum=calm}})!={})
+    testing.expect_value(t,w.stats.spectrum_measures,2)
+    // What was measured again is what was measured first: the same bits.
+    testing.expect(t,w.fluids[0].waves.spectrum.spread==w.fluids[1].waves.spectrum.spread)
+}
+
+// The grid of a spectral sea is made with the sea: without memory for it the sea is not made and the world is
+// as it was; with it, a step allocates nothing.
+@(test)
+a_sea_without_memory_for_its_grid_is_not_made_and_its_steps_allocate_nothing :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining,asked:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            limit.asked+=1
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+    desc.allocator={limited,&limit}
+    w:World
+    if !testing.expect(t,world_init(&w,desc)) {return}
+    defer world_destroy(&w)
+    before:=world_hash(&w)
+    s:=sea_spectrum()
+    made,refused:=false,false
+    for served in 0..<64 {
+        limit.remaining=served
+        sea:=fluid_create(&w,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})
+        limit.remaining=max(int)
+        if sea!={} {
+            made=true
+            break
+        }
+        refused=true
+        if !testing.expectf(t,w.fluid_count==0 && world_hash(&w)==before,"with %d requests served the refused sea left something",served) {return}
+    }
+    testing.expect(t,made && refused,"refused without memory, and made with it")
+    // A box floating on it, so the steps take the grid to their time (spectrum_wanted).
+    body:=BODY_DESC_DEFAULT
+    body.position={0,0.5,0}
+    raft:=body_create(&w,body)
+    shape:=SHAPE_DESC_DEFAULT
+    shape.geometry=Box{{0.5,0.25,0.5}}
+    shape.density=400
+    shape_create(&w,raft,shape)
+    world_step(&w,1.0/60)
+    limit.asked=0
+    for _ in 0..<4 {world_step(&w,1.0/60)}
+    testing.expectf(t,limit.asked==0,"the steps of a sea asked for memory %d times",limit.asked)
+    testing.expect(t,w.spectra[0].time==w.time,"the steps took the grid to their time")
 }

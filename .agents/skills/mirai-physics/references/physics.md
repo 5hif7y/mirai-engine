@@ -176,8 +176,11 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
   modes `|n|,|m| < SPECTRUM_CPU_MODES` of every cascade (grids of `SPECTRUM_CPU`) to the world time
   into `World.spectra` (outside snapshots, derived) while a body reaches the waves
   (`spectrum_wanted`; else the first query of a time takes them there, `spectrum_grid_at`, so the
-  answer never hangs on what asked before); `fluid_put` measures sigma as its spectrum changes; and
-  `fluid_spot` inverts
+  answer never hangs on what asked before). A spectral sea fills a `Plane` alone (a box or a river
+  with `Fourier` is refused); its grid is made with it (`fluid_create`/`fluid_set` fail without
+  memory, a step never allocates). `fluid_put` measures sigma when its modes are new to the world
+  (`World.spreads` keeps the last `SPECTRUM_SPREADS` by `spectrum_key`; `Stats.spectrum_measures`
+  counts them), never for the amplitude alone; and `fluid_spot` inverts
   `x0 + lambda D(x0) = x` by Newton (`spectrum_surface`), keeping the unfolded iterate that misses
   least. Reach is `SPECTRUM_REACH` standard deviations (`spectrum_measure`, measured when the
   spectrum changes). Every wave model and its sources:

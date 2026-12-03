@@ -167,6 +167,20 @@ a_dry_box_that_draws_nothing_derives_no_material :: proc(t: ^testing.T) {
 	testing.expectf(t, f.assets.stats.derived == before, "rows derived for a dry box that draws nothing: %v", f.assets.stats.derived - before)
 }
 
+// A frame without water makes no textures of the ripples and records no pass for them: the water costs
+// nothing where there is none.
+@(test)
+a_frame_without_water_makes_nothing_of_the_ripples :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	pixels, ok := water_frame(t, f)
+	if !ok {return}
+	delete(pixels)
+	testing.expectf(t, f.state.ocean_textures.ripples == 0 && f.state.ocean_textures.ripples_corner == 0 && !f.state.ripple_textures, "the ripples of a frame without water: textures %v and %v", f.state.ocean_textures.ripples, f.state.ocean_textures.ripples_corner)
+}
+
 // A lake is a box drawn within its walls, and water along a path a ribbon
 // along it: each changes the floor where its fluid is and leaves it as it was
 // away from it. Probe lighting is off because the added surfaces also change

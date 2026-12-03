@@ -83,8 +83,8 @@ Gpu_Body :: struct {
 RIPPLE_GRID :: phys.RIPPLE_CELLS*phys.RIPPLE_CELLS
 
 // The height of the surface drawn over the eye: of its plane's Gerstner waves or of the spectral ocean at
-// the time of the frame; a plane drawn flat (a second spectral sea) at its still height; else, or out of
-// the reach of the waves, as physics.
+// the time of the frame, with the ripples the bodies make on it as the sheet draws them; a plane drawn flat
+// (a second spectral sea) at its still height; else, or out of the reach of the waves, as physics.
 @(private)
 eye_surface :: proc(state:^Water_Gpu,fluids:[]phys.Fluid_Info,entity:core.Entity,eye:[3]f32,physics:f32) -> f32 {
     for &info,i in fluids {
@@ -93,20 +93,37 @@ eye_surface :: proc(state:^Water_Gpu,fluids:[]phys.Fluid_Info,entity:core.Entity
         waves:=&info.desc.waves
         // Out of the reach of the waves the eye is over or under all of them at either time.
         if abs(eye.y-still)>phys.waves_reach(waves^) {return physics}
+        rippled:=i==state.ripple_body?eye_ripple(state,eye.x,eye.z):0
         if waves.model==.Fourier {
             o:=state.ocean
             if o==nil || o.slot!=i+1 {return still}
             if len(o.kept)==0 {return physics}
             h,_:=phys.spectrum_surface_at(o.kept[:],o.now[:],&o.spectrum,state.time,f64(eye.x),f64(eye.z))
-            return still+h
+            return still+h+rippled
         }
-        if waves.count==0 {return still}
+        if waves.count==0 {return still+rippled}
         origin:=phys.wave_origin(eye.x,eye.z)
         terms,count:=phys.wave_terms(waves,state.time,origin)
         h,_:=phys.wave_surface(terms[:count],eye.x-f32(origin.x),eye.z-f32(origin.y))
-        return still+h
+        return still+h+rippled
     }
     return physics
+}
+
+// The ripples of the frame over (x, z), between the middles of their cells as the sheet draws them
+// (water_sheet.comp.slang sheet_ripple) and the physics takes them; 0 off their grid or without them.
+@(private)
+eye_ripple :: proc "contextless" (state:^Water_Gpu,x,z:f32) -> f32 {
+    N::phys.RIPPLE_CELLS
+    if !state.rippled || !(state.ripple_cell>0) {return 0}
+    u,v:=f32(f64(x)-state.ripple_low.x)/state.ripple_cell-0.5,f32(f64(z)-state.ripple_low.y)/state.ripple_cell-0.5
+    i0,j0:=int(math.floor(u)),int(math.floor(v))
+    fu,fv:=u-f32(i0),v-f32(j0)
+    at :: proc "contextless" (state:^Water_Gpu,i,j:int) -> f32 {
+        if i<0 || j<0 || i>=N || j>=N {return 0}
+        return state.ripples[j*N+i]
+    }
+    return (at(state,i0,j0)*(1-fu)+at(state,i0+1,j0)*fu)*(1-fv)+(at(state,i0,j0+1)*(1-fu)+at(state,i0+1,j0+1)*fu)*fv
 }
 
 // water_light.comp.slang Water_Params.
@@ -472,7 +489,7 @@ water_render :: proc(
     defer sheets_release(state,app.renderer)
     defer ribbons_release(state,app.assets)
     if app.renderer==nil || app.assets==nil {return}
-    state.ripple_textures=ripples_prepare(state,app.renderer)
+    state.ripple_textures=false
     far:=f32(1e30)
     everywhere:=mm.Aabb{{-far,-far,-far},{far,far,far}}
     total:=phys.fluids_in(physics,everywhere,state.fluids[:])
@@ -485,6 +502,8 @@ water_render :: proc(
     count:=water_nearest(state.fluids[:total],view.position,CAPACITY)
     copy(found[:],state.fluids[:count])
     if count==0 {return}
+    // The textures of the ripples and the pass that writes them, only for a frame with water.
+    state.ripple_textures=ripples_prepare(state,app.renderer)
     if !state.made {
         state.made=true
         buffer:geom.Mesh_Buffer

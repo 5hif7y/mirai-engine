@@ -1,7 +1,8 @@
 # Optics: light at and under the surface
 
-Sources: [T] §6–7. Conventions: [README.md](README.md). The switches of this page are fields of
-`Water_Settings` unless they say otherwise. The Oceanography Laboratory shows each one.
+Sources: [T] §6–7. Conventions: [oceanography](oceanography.md#conventions). The settings of this
+page are fields of `Water_Settings` unless they say otherwise. The demo's Oceanography Laboratory
+shows each one.
 
 ## Exact Fresnel ([T] 61–62)
 
@@ -44,7 +45,7 @@ $$
 
 - **Crossing.** From a point under the water, the path climbs along $-\mathbf t$ to where it
   crosses the surface. The crossing is found by Newton's method on the displaced surface
-  ([waves.md](waves.md#height-at-a-fixed-point)).
+  ([waves.md](ocean-waves.md#height-at-a-fixed-point)).
 - **Slope bound [E].** The slope of the path is bounded by $\max(u_y, 0.2)$.
 - **Transmission.** At the crossing,
 

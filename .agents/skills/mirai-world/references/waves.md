@@ -6,7 +6,7 @@ against its source. **[T]** is Tessendorf, *Simulating Ocean Water*, SIGGRAPH 20
 waves and the Jacobian §4.6 eq. 44-49, caustics §7.2.1). **[E]** is an engineering
 choice of the engine that no cited source makes. How the external methods compare (the video *I
 Tried Simulating The Entire Ocean* and its repository) is in
-[the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md#11-comparative-audit).
+[oceanography](oceanography.md#against-the-sources).
 
 ## Overview
 
@@ -78,8 +78,7 @@ not [T]'s `|k^.w^|^2`; amplitudes are deterministic, not the gaussians of eq. 42
 
 `Fluid_Waves.model = Fourier` on a plane: a gaussian random field of the Phillips spectrum taken
 to space by inverse FFT, with choppy displacement and its Jacobian. Every equation and choice,
-with its number, is in [the plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md) and, as the code
-evaluates it, in [docs/oceanography](../../../../docs/oceanography/README.md); in short:
+with its number, is, as the code evaluates it, in [oceanography](oceanography.md); in short:
 
 - Modes (`spectrum_mode`, the one generator of the CPU and the GPU): `h~0 = (xi_r + i xi_i)
   sqrt(P_h / 2)` [T] 42 with Box-Muller from a PCG stream keyed by seed, cascade and (n, m);
@@ -147,7 +146,7 @@ places, `p` = 2, `l` = 0.02 m):
 - **A swell from far away: `distant_share` > 0.** A second JONSWAP sea of its own wind
   (`distant_speed`, `distant_yaw`) and `distant_fetch` adds its energy, by its share of the
   amplitude, as Horvath 2015 adds two seas.
-  See [plan §4](../../../../docs/PLAN_SPECTRAL_OCEAN.md#jonswap-and-tma).
+  See [spectra](ocean-spectra.md#jonswap-h-241245).
 
 ## Detail trains and caustics
 
@@ -192,7 +191,7 @@ Decorative vertex motion of any mesh: no dispersion, no link to fluids.
   where the scene has none.
 - The recipes `water_ocean`, `water_swell`, `water_storm` and `water_shallow_sea` (Create >
   Water) are seas of the model Fourier; they rise under the scene's Wind (Create > Wind):
-  [testbed](../../../../docs/oceanography/README.md#testbed).
+  [testbed](oceanography.md#testbed).
 
 ## Not implemented
 

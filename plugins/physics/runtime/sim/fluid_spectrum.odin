@@ -10,7 +10,7 @@ import math "mirai:std/math"
 // The waves of a plane as a random field built in the frequency domain and
 // taken to space by an inverse FFT: Tessendorf, Simulating Ocean Water (2004),
 // section 4.3 to 4.6; [T] n below is his equation n. The design and the
-// choices no source makes are in docs/PLAN_SPECTRAL_OCEAN.md.
+// choices no source makes are in .agents/skills/mirai-world/references/oceanography.md.
 //
 // Every mode of every cascade comes from spectrum_mode, the one generator of
 // the CPU and the GPU (plugins/water uploads them): the physics takes the
@@ -22,7 +22,7 @@ SPECTRUM_SIZE :: 256 // points across the grid of a cascade on the GPU
 SPECTRUM_CPU :: 128  // points across the grids the physics evaluates
 // The modes |n|, |m| < SPECTRUM_CPU_MODES of each cascade the physics keeps: every band but the last ends
 // under it (SPECTRUM_BAND times the ratio of the sides, near 35.5 steps), and its shortest wave spans
-// 3.6 points of the grid, which bilinear sampling follows (docs/PLAN_SPECTRAL_OCEAN.md §9).
+// 3.6 points of the grid, which bilinear sampling follows (.agents/skills/mirai-world/references/oceanography.md).
 SPECTRUM_CPU_MODES :: 36
 // m: sides of the patch of each cascade, ratios near 6 and not whole, so their repeats do not line up
 SPECTRUM_SIDES :: [SPECTRUM_CASCADES]f32{1024,173,29.3,4.96}
@@ -610,7 +610,7 @@ spectrum_phase :: #force_inline proc "contextless" (q:f32,turn:f64) -> f64 {
 }
 
 // The fields of a fluid of the model Fourier as the physics has them: of each cascade, 4 complex grids of
-// SPECTRUM_CPU points across, P0..P3 of docs/PLAN_SPECTRAL_OCEAN.md §6. Derived from the spectrum of the
+// SPECTRUM_CPU points across, P0..P3 of .agents/skills/mirai-world/references/ocean-waves.md. Derived from the spectrum of the
 // fluid and the time of the world, outside snapshots.
 @(private)
 Spectrum_Grid :: struct {
@@ -677,7 +677,7 @@ spectrum_evolve :: #force_inline proc "contextless" (mode:Spectrum_Mode,turn:f64
 // D is +i (k / |k|) h~, the opposite of [T] 44 as printed (-i): for one mode h = A cos(k.x), that gives
 // D = -(k / |k|) A sin(k.x), the form of Gerstner [T] 26, which moves the water toward the crests and sharpens
 // them, as the text of [T] 4.6 says the displacement does; -i moves it away from them and sharpens the
-// troughs (docs/PLAN_SPECTRAL_OCEAN.md §11). A negative lambda gives the printed form.
+// troughs (.agents/skills/mirai-world/references/oceanography.md). A negative lambda gives the printed form.
 spectrum_packed :: #force_inline proc "contextless" (mode:Spectrum_Mode,turn:f64) -> (p:[4][2]f32) {
     complex_add_i :: #force_inline proc "contextless" (a,b:[2]f32) -> [2]f32 {return {a.x-b.y,a.y+b.x}} // a + i b
     h:=spectrum_evolve(mode,turn)

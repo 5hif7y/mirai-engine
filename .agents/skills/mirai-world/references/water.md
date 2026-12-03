@@ -43,7 +43,7 @@ names the Surface program of a water without its own material (empty or unknown:
   of `water.slang`, the same ones that the caustics follow.
 - **Spectral ocean** (`ocean.odin`): the first plane of the frame whose `Fluid_Waves.model` is
   `Fourier` ([physics](../../mirai-physics/references/physics.md#fluids),
-  [plan](../../../../docs/PLAN_SPECTRAL_OCEAN.md)). Its modes come from `phys.spectrum_mode`, made
+  [oceanography](oceanography.md)). Its modes come from `phys.spectrum_mode`, made
   on the CPU when the spectrum changes and uploaded once. In `Geometry`, before the sheets,
   `water_ocean_spectrum.comp` takes them to the time of the frame, `water_ocean_fft.comp` transforms
   rows then columns in group memory, and `water_ocean_resolve.comp` writes two maps per cascade

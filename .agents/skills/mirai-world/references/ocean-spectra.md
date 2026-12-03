@@ -1,7 +1,7 @@
 # Spectra: how much energy each wave carries
 
-Sources and conventions: [README.md](README.md). The random field the spectrum feeds:
-[waves.md](waves.md#the-random-field-t-36-4243).
+Sources and conventions: [oceanography](oceanography.md#conventions). The random field the
+spectrum feeds: [waves](ocean-waves.md#the-random-field-t-36-4243).
 
 The code is `fluid_spectrum.odin`. `Fluid_Waves.spectrum` chooses $P$: `Phillips`, `JONSWAP`,
 `TMA`, `TMA_1987`, `Pierson_Moskowitz` or `Donelan`.
@@ -32,7 +32,7 @@ F(\mathbf k) = E\big(\omega(k)\big)\,D(\theta)\,\frac{d\omega}{dk}\,\frac1k,\qqu
 $$
 
 Each mode of a cascade of side $L_c$ stands for $\Delta k_c^2 = (2\pi/L_c)^2$, and
-$\langle h^2\rangle = 2\sum P$ ([waves.md](waves.md#the-random-field-t-36-4243)). So
+$\langle h^2\rangle = 2\sum P$ ([waves.md](ocean-waves.md#the-random-field-t-36-4243)). So
 $\langle h^2\rangle = m_0$ requires
 
 $$

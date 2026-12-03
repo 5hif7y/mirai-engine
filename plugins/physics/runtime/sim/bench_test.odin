@@ -336,7 +336,7 @@ bench_spectrum :: proc(t:^testing.T) {
 // How far the surface the physics feels is from the drawn one: at random places, the fields of the grids of
 // the physics (the modes |n|, |m| < keep of each cascade, sampled bilinearly) against every mode the GPU
 // draws summed exactly, and against the kept modes summed exactly (the error of sampling alone), each as a
-// share of the root mean square of the drawn field. docs/PLAN_SPECTRAL_OCEAN.md §9 has the results.
+// share of the root mean square of the drawn field. .agents/skills/mirai-world/references/oceanography.md has the results.
 @(test)
 bench_spectrum_fidelity :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}

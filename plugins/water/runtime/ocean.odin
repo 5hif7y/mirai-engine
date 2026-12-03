@@ -6,7 +6,7 @@ import render "mirai:engine/render"
 import phys "plugins:physics/runtime"
 
 // The spectral ocean: the first plane of the frame whose waves are of the
-// model Fourier (docs/PLAN_SPECTRAL_OCEAN.md). Its modes come from the
+// model Fourier (.agents/skills/mirai-world/references/oceanography.md). Its modes come from the
 // generator of the physics (phys.spectrum_mode), made on the CPU when its
 // spectrum changes and uploaded once; every frame the Geometry stage takes
 // them to the time of the frame (water_ocean_spectrum.comp), transforms them

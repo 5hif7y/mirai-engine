@@ -249,7 +249,7 @@ the_surface_of_a_sea_does_not_hang_on_what_asked_it_before :: proc(t:^testing.T)
 // The surface the physics feels against the one drawn: the grids of the physics (the long modes of each
 // cascade, sampled bilinearly, displaced and inverted) against every mode the GPU draws summed exactly and
 // inverted, at places between the points of the grids. The GPU test of the water holds the drawn surface to
-// that sum; docs/PLAN_SPECTRAL_OCEAN.md §9 has the error of the grids.
+// that sum; .agents/skills/mirai-world/references/oceanography.md has the error of the grids.
 @(test)
 the_physics_feels_the_surface_that_is_drawn :: proc(t:^testing.T) {
     w:World

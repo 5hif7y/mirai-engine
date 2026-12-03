@@ -1,4 +1,4 @@
-// What the stages of the spectral ocean share (docs/PLAN_SPECTRAL_OCEAN.md):
+// What the stages of the spectral ocean share (.agents/skills/mirai-world/references/oceanography.md):
 // the modes the CPU makes (physics.spectrum_mode), the grids of each cascade
 // and the maps the resolve writes for the sheet and the surface program.
 #ifndef WATER_OCEAN_SLANG

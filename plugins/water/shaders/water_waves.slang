@@ -18,7 +18,7 @@ struct Water_Body {
     float4 phases[2];          // of each wave, at the origin and the time of the frame; of an ocean, the indices of the textures of its maps A and B
 };
 
-// Whether a body is a spectral ocean (docs/PLAN_SPECTRAL_OCEAN.md), whose surface its maps hold.
+// Whether a body is a spectral ocean (.agents/skills/mirai-world/references/oceanography.md), whose surface its maps hold.
 bool water_is_ocean(Water_Body b) { return b.absorption.w > 0.0; }
 
 uint water_wave_count(Water_Body b) { return uint(b.look.w); }

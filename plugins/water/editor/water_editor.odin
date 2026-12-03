@@ -5,7 +5,7 @@ import "mirai:ui"
 import phys "plugins:physics/runtime"
 
 // The seas of the Create menu, a recipe each: a sea of the spectrum of a wind over a plane, with that wind on it
-// (docs/oceanography/README.md#testbed).
+// (.agents/skills/mirai-world/references/oceanography.md#testbed).
 @(storage)
 Water_Cards :: struct {provider:editor.Card_Provider}
 

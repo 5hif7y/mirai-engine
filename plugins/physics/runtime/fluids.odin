@@ -85,7 +85,7 @@ FLUID_DEFAULT :: Fluid{density=1000}
 // (Pierson-Moskowitz), and its own, as a swell from far away. Of the model
 // Fourier, on a Plane only: a random field of the spectrum of Phillips under
 // that Wind, by inverse FFT, with choppy displacement (Tessendorf 2004;
-// docs/PLAN_SPECTRAL_OCEAN.md). Bodies float on them, characters swim in them
+// .agents/skills/mirai-world/references/oceanography.md). Bodies float on them, characters swim in them
 // and the water draws them, all from the one surface of the simulation. A
 // river and a dry box (density 0) hold still water.
 @(component,replicated,description="The waves of the Fluid of this entity, when its Volume is a Plane, a Box or an Outline: Gerstner, those the Wind of the world raises where it is and its own; or, on a Plane, Fourier, a random sea of the spectrum of Phillips under that Wind by inverse FFT. Bodies float on them, characters swim in them and the water draws them.")

@@ -1,6 +1,7 @@
 # Waves: the surface, its fields and its foam
 
-Sources and conventions: [README.md](README.md). Spectra: [spectra.md](spectra.md).
+Sources and conventions: [oceanography](oceanography.md#conventions). Spectra:
+[spectra](ocean-spectra.md).
 
 ## The two surfaces
 
@@ -50,7 +51,7 @@ $\mathbf T_x = (J_{xx}, \partial_x y, J_{zx})$ and $\mathbf T_z = (J_{xz}, \part
 the query, so that f32 keeps its precision far from the centre of the world.
 
 **The wind sea with Gerstner** (`fluids.odin`). The waves the user does not give (up to 8) are
-bands of the Pierson-Moskowitz spectrum ([spectra.md](spectra.md#pierson-moskowitz)). They are
+bands of the Pierson-Moskowitz spectrum ([spectra.md](ocean-spectra.md#pierson-moskowitz)). They are
 spaced geometrically from $0.8\,\omega_p$ to $4\,\omega_p$:
 
 $$

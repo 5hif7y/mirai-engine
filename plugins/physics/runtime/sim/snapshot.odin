@@ -37,16 +37,15 @@ state_arrays :: proc(w:^World) -> [15]State_Array {
 // another that only takes its copies and gives them back, only the chunks written since they were last
 // alike are copied; otherwise all of them. Fails, leaving dst unchanged, for a world never made, when the
 // pools of dst do not hold what src uses, when dst lacks the geometry a shape to copy names or has
-// rebuilt its hull since, or without memory for the grids of the spectral seas of src. Returns the bytes
-// of the pools and trees written.
+// rebuilt its hull since, or without memory for the ripple grids or the grids of the spectral seas of src.
+// Returns the bytes of the pools and trees written.
 world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     if dst==src {return 0,true}
     if dst.allocator.procedure==nil || src.allocator.procedure==nil {return}
     if src.breaking.made && !dst.kept && !breakables_make(dst) {return}
-    if src.rippled && !ripples_make(dst) {return}
+    if src.rippled && !ripples_room(dst) {return}
     if !world_state_fits(dst,src) {return}
     if src.fluid_count>0 && !dst.kept && !fluid_scratch_make(dst) {return}
-    if !dst.kept && !fluid_spectra_reserve(dst,src) {return}
     whole:=dst.lineage!=src.lineage
     into,from:=dst.stamps[.Shapes],src.stamps[.Shapes]
     shape_chunks:=base.chunks_of(int(max(src.shape_high,dst.shape_high)))
@@ -63,6 +62,9 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
             if shape.type==.Hull && src.hulls[shape.resource].revision!=dst.hulls[shape.resource].revision {return}
         }
     }
+    // The last that may fail: from here on dst changes.
+    if !dst.kept && !fluid_spectra_reserve(dst,src) {return}
+    if src.rippled {ripples_start(dst)}
     // What the geometry of dst is used by follows the shapes the copy replaces.
     for k in 0..<shape_chunks {
         if !whole && into[k]==base.chunk_stamp_at(from,k) {continue}
@@ -173,10 +175,11 @@ world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
     d.event_capacity,d.static_change_capacity=0,0
     if !world_init(w,d) {return false}
     w.kept=true
-    if (src.breaking.made && !breakables_make(w)) || (src.rippled && !ripples_make(w)) {
+    if (src.breaking.made && !breakables_make(w)) || (src.rippled && !ripples_room(w)) {
         world_destroy(w)
         return false
     }
+    if src.rippled {ripples_start(w)}
     w.desc=src.desc
     w.desc.allocator=allocator
     w.kept=true

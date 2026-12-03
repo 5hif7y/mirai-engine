@@ -13,11 +13,11 @@ int water_ripple_bytes(float4 v) {
     return asint(b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u));
 }
 
-// The height of a cell of the ripples (0 off their grid, as the physics takes it).
+// The height of a cell of the ripples (0 off their grid, as the physics takes it), read whole.
 float water_ripple_texel(uint map, float2 cell) {
     float side = float(WATER_RIPPLE_SIDE);
     if (any(cell < 0.0) || any(cell > side - 1.0)) return 0.0;
-    return mirai_sample_texture_level(map, (cell + 0.5) / side, 0).x;
+    return mirai_load_texture(map, int2(cell)).x;
 }
 
 // A normal tilted by the slope of the ripples over `place` (x and z from the origin of the render, whose steps
@@ -25,9 +25,10 @@ float water_ripple_texel(uint map, float2 cell) {
 // it is past their grid or without them.
 float3 water_ripple_tilt(uint map, uint corner, int3 origin, float2 place, float3 n) {
     if (map == 0xffffffffu || corner == 0xffffffffu) return n;
-    float cell = asfloat(water_ripple_bytes(mirai_sample_texture_level(corner, float2(5.0 / 6.0, 0.5), 0)));
+    // Their bytes read whole: filtered, the texels of the corner would blend into other numbers.
+    float cell = asfloat(water_ripple_bytes(mirai_load_texture(corner, int2(2, 0))));
     if (!(cell > 0)) return n;
-    int2 low = int2(water_ripple_bytes(mirai_sample_texture_level(corner, float2(1.0 / 6.0, 0.5), 0)), water_ripple_bytes(mirai_sample_texture_level(corner, float2(0.5, 0.5), 0)));
+    int2 low = int2(water_ripple_bytes(mirai_load_texture(corner, int2(0, 0))), water_ripple_bytes(mirai_load_texture(corner, int2(1, 0))));
     int3 whole;
     float3 part;
     origin_lattice(origin, float3(1.0 / cell), whole, part);

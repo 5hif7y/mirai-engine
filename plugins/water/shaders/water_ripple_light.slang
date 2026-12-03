@@ -83,7 +83,9 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     }
     float2 bx = both[1] - both[0], bz = both[3] - both[2], wx = waves[1] - waves[0], wz = waves[3] - waves[2];
     float area_both = abs(bx.x * bz.y - bx.y * bz.x), area_waves = abs(wx.x * wz.y - wx.y * wz.x);
-    return clamp(area_waves / max(area_both, 1e-3 * step * step), 0.0, WATER_RIPPLE_FOCUS);
+    // Both floored alike: a flat grid (both the same) changes nothing, whatever the waves focus.
+    float floor_area = 1e-3 * step * step;
+    return clamp(max(area_waves, floor_area) / max(area_both, floor_area), 0.0, WATER_RIPPLE_FOCUS);
 }
 
 

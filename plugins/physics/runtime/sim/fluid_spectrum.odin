@@ -659,16 +659,22 @@ spectrum_grid_modes :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,allocator:=contex
     sums,ok:=spectrum_sums_make(s,allocator)
     if !ok {return false}
     defer spectrum_sums_free(&sums,allocator)
+    spectrum_grid_modes_of(g,s,&sums)
+    return true
+}
+
+// The modes of the grid of a spectrum from the sums of its rings (spectrum_sums_make).
+@(private)
+spectrum_grid_modes_of :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,sums:^Spectrum_Sums) {
     for c in 0..<SPECTRUM_CASCADES {
         for j in 0..<SPECTRUM_CPU {
             for i in 0..<SPECTRUM_CPU {
                 n,m:=spectrum_index(i,SPECTRUM_CPU),spectrum_index(j,SPECTRUM_CPU)
                 kept:=abs(n)<SPECTRUM_CPU_MODES && abs(m)<SPECTRUM_CPU_MODES
-                g.modes[(c*SPECTRUM_CPU+j)*SPECTRUM_CPU+i]=kept?spectrum_mode(s,c,n,m,&sums):Spectrum_Mode{k=spectrum_k(c,n,m)}
+                g.modes[(c*SPECTRUM_CPU+j)*SPECTRUM_CPU+i]=kept?spectrum_mode(s,c,n,m,sums):Spectrum_Mode{k=spectrum_k(c,n,m)}
             }
         }
     }
-    return true
 }
 
 // h~(k, t) of [T] 43 of a mode at turn (the time in repeats, 0 to 1).
@@ -837,13 +843,58 @@ fluid_spectrum_room :: proc(w:^World,index:i32) -> bool {
     return fluid_spectra_room(w) && spectrum_grid_make(&w.spectra[index],w.allocator)
 }
 
-// The memory of the grids of the spectral seas of src in the slots of dst, made before a copy of src changes
-// dst: refreshed after it, dst then allocates and fails at nothing. False without memory; dst.fluids holds
-// the slots of src (world_state_fits).
+// The grid of slot index made, with the modes of the spectral sea of d, before the fluid takes the slot or
+// changes (fluid_create, fluid_set): fluid_spectra_refresh then allocates and fails at nothing. False without
+// memory, the modes of the grid as they were. prior: the waves of the fluid d changes.
+@(private)
+fluid_spectrum_ready :: proc(w:^World,index:i32,d:Fluid_Desc,prior:^Fluid_Waves=nil) -> bool {
+    waves:=waves_of(d.waves)
+    if waves.model!=.Fourier {return true}
+    if !fluid_spectrum_room(w,index) || !fluid_spread_ready(w,d,prior) {return false}
+    g:=&w.spectra[index]
+    key:=spectrum_key(waves.spectrum)
+    if g.key==key {return true}
+    if !spectrum_grid_modes(g,&waves.spectrum,w.allocator) {return false}
+    g.key,g.time=key,cmath.nan_f64()
+    return true
+}
+
+// The grids of the spectral seas of src made in the slots of dst, with their modes, before a copy of src changes
+// dst: refreshed after it, dst then allocates and fails at nothing. All or none: false without memory, the
+// modes of every grid of dst as they were. dst.fluids holds the slots of src (world_state_fits).
 @(private)
 fluid_spectra_reserve :: proc(dst,src:^World) -> bool {
-    for f,i in src.fluids[:src.fluid_high] {
-        if f.generation&1==1 && f.waves.model==.Fourier && !fluid_spectrum_room(dst,i32(i)) {return false}
+    other :: proc(dst:^World,f:^Fluid,i:int) -> bool {
+        return f.generation&1==1 && f.waves.model==.Fourier && dst.spectra[i].key!=spectrum_key(f.waves.spectrum)
+    }
+    others:=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if f.generation&1==0 || f.waves.model!=.Fourier {continue}
+        if !fluid_spectrum_room(dst,i32(i)) {return false}
+        if other(dst,&f,i) {others+=1}
+    }
+    if others==0 {return true}
+    // The sums of the rings of every sea first: only they ask for memory.
+    sums,failed:=make([]Spectrum_Sums,others,dst.allocator)
+    if failed!=nil {return false}
+    defer {
+        for &s in sums {spectrum_sums_free(&s,dst.allocator)}
+        delete(sums,dst.allocator)
+    }
+    k:=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if !other(dst,&f,i) {continue}
+        ok:bool
+        if sums[k],ok=spectrum_sums_make(&f.waves.spectrum,dst.allocator);!ok {return false}
+        k+=1
+    }
+    k=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if !other(dst,&f,i) {continue}
+        g:=&dst.spectra[i]
+        spectrum_grid_modes_of(g,&f.waves.spectrum,&sums[k])
+        g.key,g.time=spectrum_key(f.waves.spectrum),cmath.nan_f64()
+        k+=1
     }
     return true
 }

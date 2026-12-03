@@ -1005,3 +1005,57 @@ a_copy_without_memory_for_the_grid_of_a_sea_fails_and_changes_nothing :: proc(t:
     testing.expect(t,dst.spectra!=nil && dst.spectra[0].key==spectrum_key(s),"the sea of the copy has its grid")
 }
 
+// Making a sea of the wind with ripples, changing a fluid to one or copying a world with one asks for all the
+// memory it needs before it changes anything: refused without it, the world is as it was, hash and all.
+@(test)
+a_sea_with_ripples_refused_for_memory_leaves_the_world_as_it_was :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+    sea:=Fluid_Desc{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=wind_sea(.JONSWAP,.Mitsuyasu),ripple_cell=0.5,ripple_damping=0.3}}
+    src:World
+    if !testing.expect(t,world_init(&src,desc)) {return}
+    defer world_destroy(&src)
+    if !testing.expect(t,fluid_create(&src,sea)!={} && bool(src.rippled)) {return}
+    key:=spectrum_key(src.fluids[0].waves.spectrum)
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    desc.allocator={limited,&limit}
+    Way :: enum {Create,Set,Copy}
+    for way in Way {
+        w:World
+        if !testing.expect(t,world_init(&w,desc)) {return}
+        defer world_destroy(&w)
+        still:Fluid_Handle
+        if way==.Set {still=fluid_create(&w,{shape=.Plane,density=1025})}
+        before:=world_hash(&w)
+        done,refused:=false,false
+        for served in 0..<4096 {
+            limit.remaining=served
+            ok:bool
+            switch way {
+            case .Create: ok=fluid_create(&w,sea)!={}
+            case .Set:    ok=fluid_set(&w,still,sea)
+            case .Copy:   _,ok=world_state_copy(&w,&src)
+            }
+            limit.remaining=max(int)
+            if ok {
+                done=true
+                break
+            }
+            refused=true
+            if !testing.expectf(t,!w.rippled && world_hash(&w)==before,"%v with %d requests served: the refusal changed the world",way,served) {return}
+        }
+        testing.expectf(t,done && refused,"%v: refused without memory, and done with it",way)
+        testing.expectf(t,bool(w.rippled) && w.spectra!=nil && w.spectra[0].key==key,"%v: the sea has its ripples and its grid",way)
+        if way==.Copy {testing.expect(t,world_hash(&w)==world_hash(&src),"the copy is the world it took")}
+    }
+}

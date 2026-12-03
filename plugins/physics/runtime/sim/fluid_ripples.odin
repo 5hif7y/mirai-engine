@@ -77,7 +77,7 @@ Ripple_Body :: struct {
 }
 #assert(size_of(Ripple_Body)==16)
 
-// What a step of a grid works in, made with the grids in a world that steps (ripples_make), so a step neither
+// What a step of a grid works in, made with the grids in a world that steps (ripples_room), so a step neither
 // allocates nor clears more than it must: open and source are set each step, the rest overwritten whole (the
 // border of padded is never written: 0 for the kernel).
 @(private)
@@ -171,11 +171,13 @@ fluid_ripple_at :: proc "contextless" (w:^World,index:i32,x,z:f32) -> (height:f3
 }
 
 // The grids of the fluids with ripples one step on, after the bodies moved: each follows its body, takes
-// its obstruction and source from the bodies in it (the last step's, Fluid_Body) and steps.
+// its obstruction and source from the bodies in it (the last step's, Fluid_Body) and steps. A step longer
+// than RIPPLE_LONGEST, or not finite, moves them on by that much, so its substeps stay few.
 @(private)
 fluid_ripples_step :: proc(w:^World,dt:f32) {
     N::RIPPLE_CELLS
-    if !w.rippled || len(w.fluid_ripples)==0 {return}
+    if !w.rippled || len(w.fluid_ripples)==0 || !(dt>0) {return}
+    dt:=min(dt,RIPPLE_LONGEST)
     for &f,index in w.fluids[:w.fluid_high] {
         if f.generation&1==0 || !(f.waves.ripple_cell>0) {continue}
         g:=&w.fluid_ripples[index]
@@ -378,7 +380,7 @@ ripple_carry :: proc "contextless" (g:^Ripple_Grid,sc:^Ripple_Scratch,points:[]P
 
 // v = |k| tanh(|k| D) of the heights of a grid by FFT (D in m; 0 deep water), in logical order: the heights in
 // the lowest quarter of a grid of RIPPLE_WIDE a side and zeros elsewhere, so a wave of the grid wraps into
-// none of it. Its scratch is made with the grids (ripples_make).
+// none of it. Its scratch is made with the grids (ripples_room).
 @(private)
 ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) #no_bounds_check {
     N,M::RIPPLE_CELLS,RIPPLE_WIDE
@@ -424,13 +426,13 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
     }
 }
 
-// The ripple grids of a world, the kernels of their depths and, in a world that steps, the scratch of the
-// exact operator: made with the first fluid that has ripples (fluid_create, fluid_set) or with the state of a
-// world that has them (world_state_copy, world_kept_init), never in a step. A transaction that allocates;
-// false without memory. Made again after a copy put the world back to before them, the grids start still and
-// every chunk of the fluids is stamped, so the next copy takes them.
+// The memory of the ripple grids of a world, the kernels of their depths and, in a world that steps, the
+// scratch of the exact operator: made with the first fluid that has ripples (fluid_create, fluid_set) or with
+// the state of a world that has them (world_state_copy, world_kept_init), never in a step, and before what
+// makes them changes the world (ripples_start). A transaction that allocates; false without memory, the world
+// as it was.
 @(private)
-ripples_make :: proc(w:^World) -> bool {
+ripples_room :: proc(w:^World) -> bool {
     if w.fluid_ripples==nil {
         d:=w.desc
         a:=w.allocator
@@ -456,14 +458,19 @@ ripples_make :: proc(w:^World) -> bool {
         }
         w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=grids,kernels,work,fft,scratch
         w.ripple_factors=factors
-    } else if !w.rippled {
-        for &g in w.fluid_ripples {g={}}
-    }
-    if !w.rippled {
-        w.rippled=true
-        for k in 0..<base.chunks_of(int(w.fluid_high)) {stamp(w,.Fluids,i32(k*base.CHUNK))}
     }
     return true
+}
+
+// The ripple grids become state of a world that has their memory (ripples_room), once nothing that makes them
+// can fail. Again after a copy put the world back to before them, they start still, and every chunk of the
+// fluids is stamped, so the next copy takes them.
+@(private)
+ripples_start :: proc(w:^World) {
+    if w.rippled {return}
+    for &g in w.fluid_ripples {g={}}
+    w.rippled=true
+    for k in 0..<base.chunks_of(int(w.fluid_high)) {stamp(w,.Fluids,i32(k*base.CHUNK))}
 }
 
 @(private)
@@ -513,6 +520,7 @@ fluid_ripple_push :: proc "contextless" (w:^World,h:Fluid_Handle,x,z,radius,volu
 @(private) RIPPLE_WIDE :: 2*RIPPLE_CELLS // side of the grid of the FFT of ripple_exact
 @(private) RIPPLE_K_CORNER :: f32(cmath.SQRT_TWO*cmath.PI) // the largest |k| of a grid times its cell
 @(private) RIPPLE_STABLE :: f32(4)  // g dt^2 |k| a step of the grid keeps under
+@(private) RIPPLE_LONGEST :: f32(1) // s: the most a step of the grids takes (15 substeps on the finest cell)
 RIPPLE_COARSEST :: f32(1e3)  // m: the largest cell
 @(private) RIPPLE_DAMPEST :: f32(1e3)   // 1/s: the most damping
 @(private) RIPPLE_RISE :: f32(1)        // m the ripples add to the reach of the waves of a fluid

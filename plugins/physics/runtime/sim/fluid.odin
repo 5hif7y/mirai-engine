@@ -82,8 +82,8 @@ fluid_desc_valid :: proc "contextless" (d:Fluid_Desc,points:[]Path_Point) -> boo
     if !waves_valid(d.waves) {return false}
     switch d.shape {
     case .Plane: return d.density>0
-    // A spectral sea fills a plane alone; a dry box holds no waves, a river only still water across.
-    case .Prism: return d.waves.model!=.Fourier && (d.density>0 || d.waves.count==0) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
+    // A spectral sea fills a plane alone; a dry box holds no waves nor ripples, a river only still water across.
+    case .Prism: return d.waves.model!=.Fourier && (d.density>0 || (d.waves.count==0 && d.waves.ripple_cell==0)) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
     case .Path:  return d.waves.model!=.Fourier && d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
     }
     return false
@@ -117,7 +117,7 @@ fluid_valid :: proc(w:^World,h:Fluid_Handle) -> bool {
 }
 
 // Null when the description is not usable (a dry plane, a prism without depth or area or with more than
-// FLUID_PATH_POINTS points, a dry prism with waves, a dry path, one with waves or a current along it, with
+// FLUID_PATH_POINTS points, a dry prism with waves or ripples, a dry path, one with waves or a current along it, with
 // fewer than two points or more than FLUID_PATH_POINTS, a point without width or depth or over the one
 // before it, values that are not finite, waves of no length or of no direction) or World_Desc.fluid_capacity
 // is exhausted. points: of a Path, in the world, one higher than the one before lowered to it; of a Prism,
@@ -129,11 +129,11 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
         w.stats.fluid_capacity_exhausted+=1
         return {}
     }
-    // The grid of a spectral sea is made here, not in a step: without memory for it the fluid is not made, and
-    // the world is as it was.
-    if desc.waves.model==.Fourier && (!fluid_spectrum_room(w,index>=0?index:w.fluid_high) || !fluid_spread_ready(w,desc)) {return {}}
-    // So are the ripple grids, with the first fluid that has them.
-    if desc.waves.ripple_cell>0 && !ripples_make(w) {return {}}
+    // The ripple grids, with the first fluid that has them, and the grid of a spectral sea are made here, not in
+    // a step: without memory for them the fluid is not made, and the world is as it was.
+    if desc.waves.ripple_cell>0 && !ripples_room(w) {return {}}
+    if !fluid_spectrum_ready(w,index>=0?index:w.fluid_high,desc) {return {}}
+    if desc.waves.ripple_cell>0 {ripples_start(w)}
     if index>=0 {
         w.fluid_free=w.fluids[index].next_free
     } else {
@@ -143,13 +143,8 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
     w.fluid_count+=1
     stamp(w,.Fluids,index)
     fluid_put(w,index,desc,points,w.fluids[index].generation+1)
-    if !fluid_spectra_refresh(w) {
-        f:=&w.fluids[index]
-        f^={generation=f.generation+1,next_free=w.fluid_free}
-        w.fluid_free=index
-        w.fluid_count-=1
-        return {}
-    }
+    refreshed:=fluid_spectra_refresh(w)
+    assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,w.fluids[index].bounds)
     return fluid_handle(w,index)
 }
@@ -164,20 +159,18 @@ fluid_destroy :: proc(w:^World,h:Fluid_Handle) {
 }
 
 // Changes a fluid in place, as a room that floods; wakes what it covered and what it covers now. False,
-// changing nothing, for a description that is not usable.
+// changing nothing, for a description that is not usable or without memory for its grids.
 fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}) -> bool {
-    f,index:=fluid_get(w,h)
+    f,index:=fluid_read(w,h)
     if f==nil || !fluid_desc_valid(desc,points) {return false}
-    if desc.waves.model==.Fourier && (!fluid_spectrum_room(w,index) || !fluid_spread_ready(w,desc,&f.waves)) {return false}
-    if desc.waves.ripple_cell>0 && !ripples_make(w) {return false}
-    before,prior,prior_points:=f.bounds,f^,w.fluid_paths[index]
+    if desc.waves.ripple_cell>0 && !ripples_room(w) {return false}
+    if !fluid_spectrum_ready(w,index,desc,&f.waves) {return false}
+    if desc.waves.ripple_cell>0 {ripples_start(w)}
+    stamp(w,.Fluids,index)
+    before:=f.bounds
     fluid_put(w,index,desc,points,f.generation)
-    if !fluid_spectra_refresh(w) {
-        // No memory for the grid of the new sea: the fluid stays as it was.
-        f^,w.fluid_paths[index]=prior,prior_points
-        fluid_spectra_refresh(w)
-        return false
-    }
+    refreshed:=fluid_spectra_refresh(w)
+    assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,before)
     fluid_changed(w,f.bounds)
     return true

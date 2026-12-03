@@ -115,6 +115,20 @@ the_exact_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
     testing.expectf(t,abs(appendix/want-1)>0.03,"Appendix: a quarter period in %v s, [T] 31 %v s",appendix,want)
 }
 
+// A dry box holds no water to ripple: one with ripples is not made, and makes no grids.
+@(test)
+a_dry_box_with_ripples_is_not_made :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    loop:=[]Path_Point{{position={-4,0,-4}},{position={4,0,-4}},{position={4,0,4}},{position={-4,0,4}}}
+    dry:=fluid_create(&w,{shape=.Prism,density=0,depth=2,waves={ripple_cell=0.25}},loop)
+    testing.expect(t,dry=={} && w.fluid_ripples==nil && !w.rippled,"a dry box with ripples is made")
+    box:=fluid_create(&w,{shape=.Prism,density=0,depth=2},loop)
+    testing.expect(t,box!={},"a dry box is made")
+    testing.expect(t,!fluid_set(&w,box,{shape=.Prism,density=0,depth=2,waves={ripple_cell=0.25}},loop) && w.fluid_ripples==nil,"a dry box takes ripples")
+}
+
 // The shore of a prism stops its ripples: what is pushed in the pool stays inside it.
 @(test)
 the_ripples_of_a_pool_stay_inside_its_shore :: proc(t:^testing.T) {
@@ -322,6 +336,12 @@ a_long_step_does_not_blow_the_ripples_up :: proc(t:^testing.T) {
         highest=max(highest,abs(h))
     }
     testing.expectf(t,finite && highest<=first,"after 200 steps of 0.25 s the highest ripple is %v m, the drop %v m",highest,first)
+    // A step that is not finite or of no end takes RIPPLE_LONGEST: a few substeps, not one per tick of it.
+    for dt in ([4]f32{cmath.inf_f32(1),1e30,cmath.nan_f32(),-1}) {
+        fluid_ripples_step(&w,dt)
+        for h in g.now {finite&=h==h && abs(h)<cmath.inf_f32(1)}
+        testing.expectf(t,finite,"a step of %v s left the ripples not finite",dt)
+    }
 }
 
 // The ripples of a river wake a body asleep on it however far down its points it lies: the grid looks for

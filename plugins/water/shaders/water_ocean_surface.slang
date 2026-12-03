@@ -46,12 +46,16 @@ float atlas_masking(float3 h, float3 s, float a) {
 // The light the sun scatters out of the water toward the eye as Atlas fakes it (the video, ch. 6): what of
 // it is not reflected, (1 - F) of the scatter of the wave peaks lit from behind (k1, by their height h over
 // the still surface), of the face toward the eye (k2) and toward the sun (k3), and of bubbles (k4). F is
-// Fresnel's (Tessendorf eq. 62) where the repository has a Schlick of its own. Unshadowed.
+// Fresnel's (Tessendorf eq. 62) where the repository has a Schlick of its own. Unshadowed; none of a sun at
+// or under the horizon. Looking straight at the sun (v = -l) the half way has no direction: its limit is
+// across l, which the masking reads as its floor.
 float3 atlas_scatter(Mirai_Surface_Context ctx, Parameters p, float3 n, float h) {
     if (!(ctx.sun_direction.w > 0.5) || !any(p.atlas > 0.0)) return float3(0.0);
     float3 l = normalize(ctx.sun_direction.xyz), v = ctx.view_direction;
+    if (!(l.y > 0.0)) return float3(0.0);
     float3 sun = ctx.sun_color * 3.14159265; // its illuminance
-    float3 half_way = normalize(l + v);
+    float3 sum = l + v;
+    float3 half_way = dot(sum, sum) > 1e-8 ? normalize(sum) : float3(0.0);
     float lifted = max(h, 0.0) * p.atlas_more.x;
     float k1 = p.atlas.x * lifted * pow(saturate(dot(l, -v)), 4.0) * pow(0.5 - 0.5 * dot(l, n), 3.0);
     float k2 = p.atlas.y * pow(saturate(dot(v, n)), 2.0);

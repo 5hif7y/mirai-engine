@@ -160,7 +160,7 @@ $$
 - **Terms.** $V$ is the sun's visibility, $y_s$ the still surface, and $\mathbf u$ the refracted
   sun (Snell, [T] 56–60).
 - **Pattern.** $P$ is the caustic pattern where the sun crossed, at its depth. It is read the
-  way the floor reads it: both readings, the same strength $\kappa$, and the one-plane mode.
+  way the floor reads it: both readings and the same strength $\kappa$.
 - **Diffuse light.** The light falling from above is attenuated by $e^{-c_\lambda (K/c)\,z}$, as
   on the floor.
 - **Phase.** The Henyey-Greenstein phase uses the refracted sun,

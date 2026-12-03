@@ -94,11 +94,13 @@ float fog_sun_pattern(float3 position) {
     if (!(under > 0.0)) return 1.0;
     float2 crossed = position.xz + fog.pattern_crossing.xy * under;
     float strength = fog.pattern_look.x;
-    uint layers = uint(fog.pattern_more.z);
+    uint layers = uint(clamp(fog.pattern_more.z, 1.0, 5.0));
     float first = fog_pattern_depth(0u);
     float g;
     if (under <= first) {
         g = lerp(1.0, fog_pattern_read(crossed, 0u), saturate(under / first));
+    } else if (layers == 1u) {
+        g = fog_pattern_read(crossed, 0u);
     } else {
         uint low = 0u;
         for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;

@@ -827,6 +827,17 @@ fluid_spectrum_room :: proc(w:^World,index:i32) -> bool {
     return fluid_spectra_room(w) && spectrum_grid_make(&w.spectra[index],w.allocator)
 }
 
+// The memory of the grids of the spectral seas of src in the slots of dst, made before a copy of src changes
+// dst: refreshed after it, dst then allocates and fails at nothing. False without memory; dst.fluids holds
+// the slots of src (world_state_fits).
+@(private)
+fluid_spectra_reserve :: proc(dst,src:^World) -> bool {
+    for f,i in src.fluids[:src.fluid_high] {
+        if f.generation&1==1 && f.waves.model==.Fourier && !fluid_spectrum_room(dst,i32(i)) {return false}
+    }
+    return true
+}
+
 // The spreads measured last (spectrum_measure, milliseconds), by the key of their modes: a fluid changed back
 // to modes it had, or another fluid of the same modes, takes the spread again without measuring. A pure
 // function of the modes, the same on every machine, outside snapshots.
@@ -974,8 +985,10 @@ fold_least :: proc "contextless" (m:matrix[2,2]f32) -> (least:f32,across:[2]f32)
 }
 
 // The fold of the first plane of the model Fourier in a world at a place (x and z of the world). Takes its
-// grids to the time of the world as a query does. False without such a plane or memory for its grids.
+// grids to the time of the world as a query does. False without such a plane or memory for its grids, or at
+// a place that is not finite.
 fluid_fold :: proc(w:^World,x,z:f32) -> (fold:Fluid_Fold,ok:bool) {
+    if !(x-x==0) || !(z-z==0) {return}
     for &f,i in w.fluids[:w.fluid_high] {
         if f.generation&1==0 || f.waves.model!=.Fourier || f.shape!=.Plane {continue}
         if i>=len(w.spectra) || w.spectra[i].key==0 {return}

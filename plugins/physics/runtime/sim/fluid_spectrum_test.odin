@@ -371,6 +371,11 @@ the_fold_of_a_spectral_sea_is_found_where_it_folds :: proc(t:^testing.T) {
         }
     }
     testing.expectf(t,folds>0,"no place of a steep sea folds")
+    // A place that is not finite has no fold, and reads no grid.
+    for place in ([3][2]f32{{cmath.nan_f32(),0},{0,cmath.inf_f32(1)},{cmath.inf_f32(-1),cmath.nan_f32()}}) {
+        _,found:=fluid_fold(&w,place.x,place.y)
+        testing.expectf(t,!found,"a fold at %v",place)
+    }
 }
 
 // The displacement sharpens the crests, as Gerstner's waves and the text of [T] 4.6: where the map folds
@@ -902,4 +907,47 @@ a_sea_without_memory_for_its_grid_is_not_made_and_its_steps_allocate_nothing :: 
     for _ in 0..<4 {world_step(&w,1.0/60)}
     testing.expectf(t,limit.asked==0,"the steps of a sea asked for memory %d times",limit.asked)
     testing.expect(t,w.spectra[0].time==w.time,"the steps took the grid to their time")
+}
+
+// A world that takes the state of one with a spectral sea makes the grid of that sea before it changes: without
+// memory for it the copy fails and the world is as it was; with it, the sea of the copy has its waves.
+@(test)
+a_copy_without_memory_for_the_grid_of_a_sea_fails_and_changes_nothing :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+    src,dst:World
+    if !testing.expect(t,world_init(&src,desc)) {return}
+    defer world_destroy(&src)
+    s:=sea_spectrum()
+    if !testing.expect(t,fluid_create(&src,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})!={}) {return}
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    desc.allocator={limited,&limit}
+    if !testing.expect(t,world_init(&dst,desc)) {return}
+    defer world_destroy(&dst)
+    before:=world_hash(&dst)
+    copied,refused:=false,false
+    for served in 0..<64 {
+        limit.remaining=served
+        _,ok:=world_state_copy(&dst,&src)
+        limit.remaining=max(int)
+        if ok {
+            copied=true
+            break
+        }
+        refused=true
+        if !testing.expectf(t,dst.fluid_count==0 && world_hash(&dst)==before,"with %d requests served the failed copy changed the world",served) {return}
+    }
+    testing.expect(t,copied && refused,"refused without memory, and copied with it")
+    testing.expect(t,dst.fluid_count==1 && world_hash(&dst)==world_hash(&src),"the copy is the world it took")
+    testing.expect(t,dst.spectra!=nil && dst.spectra[0].key==spectrum_key(s),"the sea of the copy has its grid")
 }

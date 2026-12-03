@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "base:runtime"
 import "core:testing"
 import cmath "core:math"
 
@@ -219,4 +220,81 @@ the_ripples_of_a_river_go_with_its_current :: proc(t:^testing.T) {
     still,flowing:=drift(t,0),drift(t,1)
     testing.expectf(t,abs(still)<0.2,"on still water the waves stay around the drop: %v m",still)
     testing.expectf(t,flowing>1.5 && flowing<2.5,"carried 2 s at 1 m/s: %v m",flowing)
+}
+
+// A world holds no ripple grids until a fluid has ripples (2 MiB at 64 fluids, and as much in each copy kept
+// for it): a world put back to before them hashes as it did, and its next fluid with ripples starts still.
+@(test)
+the_ripple_grids_are_made_with_the_first_fluid_that_has_them :: proc(t:^testing.T) {
+    w,kept,early:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    defer world_destroy(&kept)
+    defer world_destroy(&early)
+    still:=fluid_create(&w,{shape=.Plane,density=1000,position={0,-10,0}})
+    testing.expect(t,still!={} && w.fluid_ripples==nil && !w.rippled,"still water makes no grids")
+    floating(&w,{0.4,0.4,0.4},{0,1,0},500)
+    for _ in 0..<5 {world_step(&w,1.0/60)}
+    if !testing.expect(t,test_keep(&early,&w)) {return}
+    testing.expect(t,early.fluid_ripples==nil,"nor does a copy kept for it")
+    before:=world_hash(&w)
+    sea:=rippled_sea(&w)
+    testing.expect(t,sea!={} && w.fluid_ripples!=nil && bool(w.rippled),"the first fluid with ripples makes them")
+    for _ in 0..<30 {world_step(&w,1.0/60)}
+    if !testing.expect(t,test_keep(&kept,&w)) {return}
+    testing.expect(t,kept.fluid_ripples!=nil && bool(kept.rippled),"a copy kept of a world with ripples holds them")
+    testing.expect(t,world_hash(&kept)==world_hash(&w),"and hashes as it")
+    // Back to before the ripples: the grids it holds are no state, and hash nothing.
+    if !testing.expect(t,test_restore(&w,&early)) {return}
+    testing.expect(t,!w.rippled && world_hash(&w)==before,"put back to before the ripples, it hashes as it did")
+    again:=rippled_sea(&w)
+    _,index:=fluid_read(&w,again)
+    testing.expect(t,again!={} && bool(w.rippled) && !w.fluid_ripples[index].placed,"a fluid with ripples after that starts still")
+    for _ in 0..<5 {world_step(&w,1.0/60)}
+    if !testing.expect(t,test_keep(&kept,&w)) {return}
+    testing.expect(t,world_hash(&kept)==world_hash(&w),"and its copies take them")
+}
+
+// The grids and the scratch of the exact operator are made with the fluid: without memory for them the fluid
+// is not made and the world is as it was; with it, its steps allocate nothing.
+@(test)
+a_fluid_without_memory_for_its_ripples_is_not_made_and_its_steps_allocate_nothing :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining,asked:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            limit.asked+=1
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+    desc.allocator={limited,&limit}
+    w:World
+    if !testing.expect(t,world_init(&w,desc)) {return}
+    defer world_destroy(&w)
+    before:=world_hash(&w)
+    made,refused:=false,false
+    sea:Fluid_Handle
+    for served in 0..<64 {
+        limit.remaining=served
+        sea=rippled_sea(&w)
+        limit.remaining=max(int)
+        if sea!={} {
+            made=true
+            break
+        }
+        refused=true
+        if !testing.expectf(t,w.fluid_count==0 && !w.rippled && world_hash(&w)==before,"with %d requests served the refused fluid left something",served) {return}
+    }
+    testing.expect(t,made && refused,"refused without memory, and made with it")
+    floating(&w,{0.4,0.4,0.4},{0,1,0},500)
+    world_step(&w,1.0/60)
+    asked:=limit.asked
+    for _ in 0..<30 {world_step(&w,1.0/60)}
+    testing.expectf(t,limit.asked==asked,"its steps allocate nothing: %d requests",limit.asked-asked)
 }

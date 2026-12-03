@@ -3,6 +3,7 @@ package mirai_physics
 import "base:runtime"
 import cmath "core:math"
 import math "mirai:std/math"
+import base "mirai:std/base"
 
 // The waves the bodies in water make, felt by the bodies and drawn by the water: Tessendorf's iWave ([T]
 // §5, eq. 50-52, and the code of his appendix, §8). A grid of heights over the surface of a plane, a
@@ -151,7 +152,7 @@ fluid_ripple_at :: proc "contextless" (w:^World,index:i32,x,z:f32) -> (height:f3
 @(private)
 fluid_ripples_step :: proc(w:^World,dt:f32) {
     N::RIPPLE_CELLS
-    if len(w.fluid_ripples)==0 {return}
+    if !w.rippled || len(w.fluid_ripples)==0 {return}
     for &f,index in w.fluids[:w.fluid_high] {
         if f.generation&1==0 || !(f.waves.ripple_cell>0) {continue}
         g:=&w.fluid_ripples[index]
@@ -250,7 +251,9 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
         // v of the heights, in logical order; past the edge the grid is 0.
         v:[N*N]f32
         gravity:=SPECTRUM_GRAVITY*dt*dt
-        if f.waves.ripple_operator!=.Exact || !ripple_exact(w,g,cell,depth,&v) {
+        if f.waves.ripple_operator==.Exact {
+        ripple_exact(w,g,cell,depth,&v)
+    } else {
             kernel:=&w.ripple_kernels[index]
             if !kernel.made || kernel.depth!=depth/cell {ripple_kernel_make(kernel,depth/cell)}
             gravity/=cell
@@ -340,15 +343,10 @@ ripple_carry :: proc "contextless" (g:^Ripple_Grid,points:[]Path_Point,current:V
 
 // v = |k| tanh(|k| D) of the heights of a grid by FFT (D in m; 0 deep water), in logical order: the heights in
 // the lowest quarter of a grid of RIPPLE_WIDE a side and zeros elsewhere, so a wave of the grid wraps into
-// none of it. False, and v untouched, while the scratch cannot be made (no memory).
+// none of it. Its scratch is made with the grids (ripples_make).
 @(private)
-ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) -> bool #no_bounds_check {
+ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) #no_bounds_check {
     N,M::RIPPLE_CELLS,RIPPLE_WIDE
-    if w.ripple_work==nil {
-        if math.fft_complex_init(&w.ripple_fft,M,w.allocator)!=nil {return false}
-        failed:runtime.Allocator_Error
-        if w.ripple_work,failed=make([]f32,(M*M+M)*2,w.allocator);failed!=nil {math.fft_complex_destroy(&w.ripple_fft,w.allocator);return false}
-    }
     work:=w.ripple_work[:M*M*2]
     column:=w.ripple_work[M*M*2:][:M*2]
     for &x in work {x=0}
@@ -379,7 +377,50 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
         math.fft_complex(&w.ripple_fft,row,1)
         for i in 0..<N {v[j*N+i]=row[i*2]}
     }
+}
+
+// The ripple grids of a world, the kernels of their depths and, in a world that steps, the scratch of the
+// exact operator: made with the first fluid that has ripples (fluid_create, fluid_set) or with the state of a
+// world that has them (world_state_copy, world_kept_init), never in a step. A transaction that allocates;
+// false without memory. Made again after a copy put the world back to before them, the grids start still and
+// every chunk of the fluids is stamped, so the next copy takes them.
+@(private)
+ripples_make :: proc(w:^World) -> bool {
+    if w.fluid_ripples==nil {
+        d:=w.desc
+        a:=w.allocator
+        ok:=true
+        grids,e0:=make([]Ripple_Grid,d.fluid_capacity,a)
+        kernels,e1:=make([]Ripple_Kernel,d.fluid_capacity,a)
+        ok=e0==nil && e1==nil
+        work:[]f32
+        fft:math.Fft_Complex
+        if ok && !w.kept {
+            M::RIPPLE_WIDE
+            e2:runtime.Allocator_Error
+            work,e2=make([]f32,(M*M+M)*2,a)
+            ok=e2==nil && math.fft_complex_init(&fft,M,a)==nil
+        }
+        if !ok {
+            delete(grids,a);delete(kernels,a);delete(work,a);math.fft_complex_destroy(&fft,a)
+            return false
+        }
+        w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft=grids,kernels,work,fft
+    } else if !w.rippled {
+        for &g in w.fluid_ripples {g={}}
+    }
+    if !w.rippled {
+        w.rippled=true
+        for k in 0..<base.chunks_of(int(w.fluid_high)) {stamp(w,.Fluids,i32(k*base.CHUNK))}
+    }
     return true
+}
+
+@(private)
+ripples_free :: proc(w:^World) {
+    a:=w.allocator
+    delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a)
+    w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft=nil,nil,nil,{}
 }
 
 // Raises the water of a fluid with ripples by a volume (m3; under 0 it sinks) over a disc of a radius (m)

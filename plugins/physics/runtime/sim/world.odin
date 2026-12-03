@@ -34,7 +34,8 @@ World_State :: struct {
     twins:[TWIN_CAPACITY]Twin,
     cuts:[CUT_CAPACITY]Cut,
     awake_head,moved_head:i32, // the lists of the awake bodies and of the moved shapes
-    tire_joint_high,tire_joint_free,tire_joint_count,_tire_pad:i32,
+    tire_joint_high,tire_joint_free,tire_joint_count:i32,
+    rippled:b32, // the ripple grids are state (ripples_make): made with the first fluid with ripples
 }
 #assert(size_of(World_State)==4240)
 
@@ -68,10 +69,10 @@ World :: struct {
     spectra:[]Spectrum_Grid, // derived from the fluids of the model Fourier and the time, outside snapshots; nil until one is made
     spreads:[SPECTRUM_SPREADS]Spectrum_Spread, // the spreads measured last (fluid_put), by the key of their modes: derived
     spread_next:u32,
-    fluid_ripples:[]Ripple_Grid, // of each fluid slot, the grid of the waves its bodies make (fluid_ripples.odin)
+    fluid_ripples:[]Ripple_Grid, // of each fluid slot, the grid of the waves its bodies make (fluid_ripples.odin); nil until ripples_make
     ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
-    ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with ripple_work the first time it is needed
-    ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact)
+    ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with the grids in a world that steps
+    ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -179,8 +180,6 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.characters=alloc(Character,d.character_capacity,a,&ok)
     w.fluids=alloc(Fluid,d.fluid_capacity,a,&ok)
     w.fluid_paths=alloc([FLUID_PATH_POINTS]Path_Point,d.fluid_capacity,a,&ok)
-    w.fluid_ripples=alloc(Ripple_Grid,d.fluid_capacity,a,&ok)
-    w.ripple_kernels=alloc(Ripple_Kernel,d.fluid_capacity,a,&ok)
     w.events.hit=alloc(Contact_Hit_Event,d.event_capacity,a,&ok)
     w.hulls=alloc(Hull_Slot,d.hull_capacity,a,&ok)
     w.meshes=alloc(Mesh_Slot,d.mesh_capacity,a,&ok)
@@ -225,7 +224,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a);fluid_spectra_free(w)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)

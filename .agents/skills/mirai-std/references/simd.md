@@ -86,6 +86,9 @@ the rms): height 0.070 and slope 0.164 for every kind; against the same modes ex
 - **Exact against Appendix.** Exact (accurate: [T] eq. 31 within 3 %) caches its depth factor, so
   in Scalar it is the cheaper at every depth; Appendix with Float is 2.4-2.8x cheaper than Exact
   with Float, and with Integer the cheapest of all: a speed-for-accuracy choice of the world.
+- **The sea's default is Float** (`FLUID_WAVES_DEFAULT`): it gives up nothing against Scalar (the
+  same bits, so rollback hashes agree with a Scalar world) and is faster in every case measured.
+  Scalar stays as the reference the tests compare against; Integer is a choice of the world.
 
 ## Adopting a kernel
 

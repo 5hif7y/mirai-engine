@@ -119,7 +119,7 @@ Fluid_Waves :: struct {
     ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
     ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
     ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper with SIMD, true only for waves a few cells long
-    simd:Wave_Simd `mirai:"section=Compute"`,     // what runs the FFTs of the sea and the kernel of the ripples, a measured tradeoff: Scalar, the engine's loops; Float, SIMD with the same bits, faster; Integer, SIMD in fixed point, its own bits, fastest on the kernel and slower on the FFTs
+    simd:Wave_Simd `mirai:"section=Compute"`,     // what runs the FFTs of the sea and the kernel of the ripples, a measured tradeoff: Scalar, the engine's loops; Float (the default), SIMD with the same bits, faster; Integer, SIMD in fixed point, its own bits, fastest on the kernel and slower on the FFTs
 }
 
 RIPPLE_CELLS :: sim.RIPPLE_CELLS
@@ -143,7 +143,7 @@ Wave_Train :: struct {
     yaw:f32 `mirai:"unit=rad"`,           // where it travels, about +Y from the forward (-Z) of the entity
 }
 
-FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3}
+FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3,simd=.Float}
 
 @(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves
 @(private) WAVE_PEAK_LOW :: f32(0.8) // of the frequency at the peak of the sea of the wind, the lowest of its waves

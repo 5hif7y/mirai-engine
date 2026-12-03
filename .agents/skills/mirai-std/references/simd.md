@@ -62,8 +62,9 @@ overflows.
 ## Results
 
 i5-7400 (AVX2), Odin dev-2026-12, `--release`, one thread unless said; the mean of two passes
-(`benchmarks/2026-12-03_simd-on-ripples_odin-dev-2026-12`; a step's best, the grid's mean, the
-passes being noisy there). In ms; under each kind, the ratio to Scalar.
+(`mirai test plugins/physics/runtime/sim bench_spectrum bench_steps bench_waves --release
+-define:PHYSICS_BENCH=true -define:ODIN_TEST_THREADS=1`; a step's best, the grid's mean, the passes
+being noisy there). In ms; under each kind, the ratio to Scalar.
 
 | Case | Scalar | Float | Integer |
 |---|---|---|---|

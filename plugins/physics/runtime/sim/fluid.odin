@@ -131,7 +131,7 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
     }
     // The grid of a spectral sea is made here, not in a step: without memory for it the fluid is not made, and
     // the world is as it was.
-    if desc.waves.model==.Fourier && !fluid_spectrum_room(w,index>=0?index:w.fluid_high) {return {}}
+    if desc.waves.model==.Fourier && (!fluid_spectrum_room(w,index>=0?index:w.fluid_high) || !fluid_spread_ready(w,desc)) {return {}}
     // So are the ripple grids, with the first fluid that has them.
     if desc.waves.ripple_cell>0 && !ripples_make(w) {return {}}
     if index>=0 {
@@ -168,7 +168,7 @@ fluid_destroy :: proc(w:^World,h:Fluid_Handle) {
 fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}) -> bool {
     f,index:=fluid_get(w,h)
     if f==nil || !fluid_desc_valid(desc,points) {return false}
-    if desc.waves.model==.Fourier && !fluid_spectrum_room(w,index) {return false}
+    if desc.waves.model==.Fourier && (!fluid_spectrum_room(w,index) || !fluid_spread_ready(w,desc,&f.waves)) {return false}
     if desc.waves.ripple_cell>0 && !ripples_make(w) {return false}
     before,prior,prior_points:=f.bounds,f^,w.fluid_paths[index]
     fluid_put(w,index,desc,points,f.generation)
@@ -287,7 +287,7 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
         if prior.model==.Fourier && spectrum_modes_of(prior.spectrum)==spectrum_modes_of(s^) {
             s.spread=prior.spectrum.spread
         } else {
-            s.spread=spectrum_spread_of(w,s^)
+            s.spread,_=spectrum_spread_of(w,s^) // kept: fluid_spread_ready measured it
         }
         s.sigma=spectrum_gain(s)*s.spread
     }

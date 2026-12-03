@@ -691,7 +691,7 @@ the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
     s.swell,s.spread_blend=0.6,0.3
     s.distant={wind={0,10},fetch=2e5,share=0.5,swell=1}
     testing.expect(t,spectrum_swell_integrated(&s))
-    sums:=spectrum_sums_make(&s,context.allocator)
+    sums,_:=spectrum_sums_make(&s,context.allocator)
     defer spectrum_sums_free(&sums,context.allocator)
     testing.expect(t,len(sums.rings)>0)
     worst:f64
@@ -754,7 +754,7 @@ the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
         s:=wind_sea(kind,spreading,kind==.TMA || kind==.TMA_1987?12:0)
         s.swell,s.spread_blend=swell,0.25
         if distant>0 {s.distant={wind={0,9},fetch=3e5,share=distant,swell=swell}}
-        sums:=spectrum_sums_make(&s,context.allocator)
+        sums,_:=spectrum_sums_make(&s,context.allocator)
         defer spectrum_sums_free(&sums,context.allocator)
         if !testing.expect(t,len(sums.rings)>0) {return}
         worst:f64
@@ -902,4 +902,57 @@ a_sea_without_memory_for_its_grid_is_not_made_and_its_steps_allocate_nothing :: 
     for _ in 0..<4 {world_step(&w,1.0/60)}
     testing.expectf(t,limit.asked==0,"the steps of a sea asked for memory %d times",limit.asked)
     testing.expect(t,w.spectra[0].time==w.time,"the steps took the grid to their time")
+}
+
+// The rings shared by the modes of one n^2 + m^2 take the |k| of the first mode that asks, and two modes of it
+// can round |k| otherwise ((5, 0) and (3, 4)): a mode that makes its own ring makes other bits. So a sea of
+// the wind without memory for its rings is not made, rather than made of other bits than a machine with it:
+// whatever is served, the sea made has the modes of the sea made with all the memory it wants.
+@(test)
+a_sea_of_the_wind_without_memory_for_its_rings_is_not_made_of_other_bits :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    world :: proc(w:^World,allocator:runtime.Allocator) -> bool {
+        desc:=world_desc_default()
+        desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+        desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+        desc.allocator=allocator
+        return world_init(w,desc)
+    }
+    s:=wind_sea(.JONSWAP,.Mitsuyasu)
+    reference:World
+    if !testing.expect(t,world(&reference,context.allocator)) {return}
+    defer world_destroy(&reference)
+    sea:=fluid_create(&reference,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})
+    _,index:=fluid_read(&reference,sea)
+    if !testing.expect(t,sea!={} && reference.spectra!=nil) {return}
+    want:=reference.spectra[index].modes
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    w:World
+    if !testing.expect(t,world(&w,{limited,&limit})) {return}
+    defer world_destroy(&w)
+    made,refused:=false,false
+    for served in 0..<64 {
+        limit.remaining=served
+        h:=fluid_create(&w,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})
+        limit.remaining=max(int)
+        if h=={} {
+            refused=true
+            continue
+        }
+        made=true
+        _,at:=fluid_read(&w,h)
+        same:=len(w.spectra[at].modes)==len(want)
+        for mode,i in w.spectra[at].modes {same&=mode==want[i]}
+        testing.expectf(t,same,"with %d requests served the sea is made of the bits of the one with all its memory",served)
+        break
+    }
+    testing.expect(t,made && refused,"refused without memory, and made with it")
 }

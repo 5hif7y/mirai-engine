@@ -172,9 +172,11 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
     }
     if key:=phys.spectrum_key(s);key!=o.key {
         s:=s
-        o.slopes={}
-        sums:=phys.spectrum_sums_make(&s,context.allocator)
+        // Without memory for the sums of its rings the modes are not made (the physics' are of them): again next frame.
+        sums,made_sums:=phys.spectrum_sums_make(&s,context.allocator)
+        if !made_sums {return false}
         defer phys.spectrum_sums_free(&sums,context.allocator)
+        o.slopes={}
         for c in 0..<phys.SPECTRUM_CASCADES {
             for j in 0..<phys.SPECTRUM_SIZE {
                 for i in 0..<phys.SPECTRUM_SIZE {

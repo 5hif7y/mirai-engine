@@ -68,6 +68,51 @@ program_reflectance :: proc(text:string) -> bool {
     return false
 }
 
+// Strips // and /* */ comments so identifier checks ignore words in comments.
+@(private = "file")
+strip_slang_comments :: proc(text: string, allocator := context.temp_allocator) -> string {
+    out := make([dynamic]u8, 0, len(text), allocator)
+    i := 0
+    for i < len(text) {
+        if i + 1 < len(text) && text[i] == '/' && text[i + 1] == '/' {
+            i += 2
+            for i < len(text) && text[i] != '\n' {i += 1}
+            continue
+        }
+        if i + 1 < len(text) && text[i] == '/' && text[i + 1] == '*' {
+            i += 2
+            for i + 1 < len(text) && !(text[i] == '*' && text[i + 1] == '/') {i += 1}
+            i = min(i + 2, len(text))
+            append(&out, ' ')
+            continue
+        }
+        append(&out, text[i])
+        i += 1
+    }
+    return string(out[:])
+}
+
+// Whether a Surface program may override diffuse albedo, emission or diffuse
+// transmission relative to its base material row for GI probe hits
+// (abi.Program.gi). A program starting from mirai_surface_standard that only
+// changes non-GI fields (normal, roughness, occlusion, specular, alpha, vertex
+// motion) evaluates identically to its material row in DDGI diffuse probes.
+@(private)
+program_gi :: proc(text:string,standard:bool) -> bool {
+    if !standard {return true}
+    code := strip_slang_comments(text, context.temp_allocator)
+    for field in ([]string{
+        "base_color","emission","metallic","unlit",
+        "stylized","stylized_shade",
+        "diffuse_transmission_weight","diffuse_transmission_color",
+        "coat_weight","coat_color","fuzz_weight","fuzz_color",
+        "mirai_surface_mix",
+    }) {
+        if word_in(code,field) {return true}
+    }
+    return false
+}
+
 Catalog :: struct {
     fingerprint:string, // of the compiler, the shared includes and every program source
     compiler:   string,
@@ -1484,6 +1529,7 @@ programs_generate :: proc(
         drawn:abi.Program_Uses
         standard:=of==.Surface && word_in(e.text,"mirai_surface_standard")
         reflectance:=of==.Surface && program_reflectance(e.text)
+        gi:=of==.Surface && program_gi(e.text,standard)
         detail:f32
         if of==.Surface {
             problem:string
@@ -1568,7 +1614,7 @@ programs_generate :: proc(
             dispatchers_add(&dispatchers,of,id,name,relative,layout)
         }
         moves,births,prepare:=of==.Vfx && e.said.moves,of==.Vfx && e.said.births,of==.Vfx && e.said.prepare
-        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,reflectance=reflectance,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
+        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,reflectance=reflectance,gi=gi,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
     }
     // A project does without a program of its own that fails; nothing does without one of the engine.
     if len(broken)>0 {

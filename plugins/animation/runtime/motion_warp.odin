@@ -243,12 +243,12 @@ motion_prepare :: proc(runtime:^Motion_Runtime,requests:^Animation_Requests,anim
 }
 
 // Before the rigs sample: a bone or socket reads the pose of the previous tick.
-motion_resolve_targets :: proc(runtime:^Motion_Runtime,playback:^Playback,skeletons:^Skeleton_Assets,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read)) {
+motion_resolve_targets :: proc(runtime:^Motion_Runtime,playback:^Playback,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read)) {
     if runtime==nil {return}
     previous:=playback.frame-1 if playback!=nil && playback.frame>1 else 0
     for &instance in runtime.instances {for &target,i in instance.targets {
         if target.target.kind==.World || !target.enabled {continue}
-        value,ok:=spatial_target_sample(target.target,&instance.bindings[i],playback,skeletons,transforms,parents,worlds,previous)
+        value,ok:=spatial_target_sample(target.target,&instance.bindings[i],playback,transforms,parents,worlds,previous)
         target.resolved=ok
         if !ok {instance.error=.Missing_Target;continue}
         target.world=value

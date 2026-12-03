@@ -146,11 +146,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         } else {
             // Each ray stands for an equal share of the sphere around the probe.
             float spread = 2.0 * sqrt(4.0 / float(params.rays_per_probe));
-            Hit_Point met = hit_point(found.instance, found.primitive, found.bary, found.t * spread);
             t = found.t;
             instance = found.instance;
-            if (met.m.program_id != 0u && !hit_inside(met.m, met.geometric_normal, arrived)) {
-                Material_Point point = {found.instance, found.primitive, found.bary, found.t * spread, met.m.program_id, 0u, INVALID};
+            bool custom_gi;
+            s = ddgi_hit_evaluate(found.instance, found.primitive, found.bary, found.t * spread, material, custom_gi);
+            if (custom_gi && !hit_inside(material, s.geometric_normal, arrived)) {
+                Material_Point point = {found.instance, found.primitive, found.bary, found.t * spread, material.program_id, 0u, INVALID};
                 uint index = point_append(point);
                 if (index != INVALID) {
                     Point_Head waiting = point_head(index, INVALID, slot * params.rays_per_probe + ray);
@@ -161,9 +162,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 }
                 // Without room for its program it shows its row, this update.
                 passing = true;
+                Hit_Point met = hit_point(found.instance, found.primitive, found.bary, found.t * spread);
+                s = surface_from_hit(met, false, (Mirai_Surface)0);
+                material = met.m;
             }
-            s = surface_from_hit(met, false, (Mirai_Surface)0);
-            material = met.m;
             surface = true;
         }
     }
@@ -190,7 +192,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             if (any(s.emission > float3(0.0))) hit.flags |= HIT_FIXED;
             light = !globe;
             // The inside of a surface takes nothing of its program.
-            if (passing || material_changing(material)) hit.flags |= HIT_PASSING;
+            if (passing || (material_gi_program(material) && material_changing(material))) hit.flags |= HIT_PASSING;
         }
     }
     bool gated = gate >= 0.0;

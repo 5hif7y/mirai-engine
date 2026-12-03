@@ -6,7 +6,7 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 // The triangles of the tree of each pose that changed take its posed
-// vertices: a job is a pose, x its mesh and z its first triangle.
+// vertices: a job is a pose, x its source mesh, y its pose slot, z its first triangle.
 [[vk::binding(SLOT_MESHES,0)]] StructuredBuffer<Mesh> meshes : register(MIRAI_REGISTER(t,SLOT_MESHES),space0);
 [[vk::binding(SLOT_VERTICES,0)]] StructuredBuffer<uint> vertex_words : register(MIRAI_REGISTER(t,SLOT_VERTICES),space0);
 [[vk::binding(SLOT_INDICES,0)]] StructuredBuffer<uint> indices : register(MIRAI_REGISTER(t,SLOT_INDICES),space0);
@@ -21,7 +21,7 @@ void main(uint3 tid:SV_DispatchThreadID) {
     Bvh_Triangle triangle=triangles[at];
     float3 a,b,c;
     uint material;
-    mesh_triangle_positions(meshes[job.x],triangle.primitive,a,b,c,material);
+    mesh_triangle_positions_posed(meshes[job.x],job.y,triangle.primitive,a,b,c,material);
     triangle.v0=a;triangle.v1=b;triangle.v2=float4(c,0);
     triangles[at]=triangle;
 }

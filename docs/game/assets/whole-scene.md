@@ -52,3 +52,27 @@ mirai scene check
 
 The document, with presets, placed prefabs and how entities are matched:
 [text-sources.md](text-sources.md#a-scene).
+
+## Typed content tools
+
+To edit an existing scene, pass a `content.Scene_Patch` callback to
+`content.scene_patch(&w, path, patch)`. The callback receives the loaded `asset.Scene`. Use its
+persistent entity IDs with `content.scene_patch_get` and `content.scene_patch_set` to read or
+replace a declared component by its Odin type:
+
+```odin
+patch_crate :: proc(w:^content.Writer, scene:^asset.Scene, data:rawptr) -> asset.Error {
+    entity := (^base.Entity_Id)(data)^
+    crate, found := content.scene_patch_get(w, scene, entity, game.Crate)
+    if !found { return .Not_Found }
+    crate.weight = 3
+    return content.scene_patch_set(w, scene, entity, crate)
+}
+
+// In main, crate_id is the entity's persistent ID in the scene.
+content.scene_patch(&w, "arena/crates.scene", patch_crate, &crate_id)
+```
+
+The callback can also use `asset.scene_entity_add`, `asset.scene_entity_rename`,
+`asset.scene_entity_reparent` and `asset.scene_entities_remove`. The tool writes atomically
+after a successful callback and leaves the file untouched when the bytes match.

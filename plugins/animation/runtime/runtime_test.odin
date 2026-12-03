@@ -1,5 +1,7 @@
 package anim
 
+import "core:mem"
+
 import "base:runtime"
 import "core:math/linalg"
 import "core:strings"
@@ -212,7 +214,7 @@ layers_play_over_the_clip_inside_their_branch_by_weight_and_fade_out :: proc(t:^
     // An additive layer over a reference clip adds what its clip changes from the pose of that
     // clip at reference: wave over walk at 1 s lifts the leg 5 and takes it back the 1 walk has
     // there; the arm, which walk does not move, changes from wave's own pose, by nothing.
-    state.stack.asked,state.stack.layers={},{}
+    mem.zero_slice(state.stack.asked[:]);mem.zero_slice(state.stack.layers[:])
     layer_step(&playback,&state,&content,animation,&events,0)
     leg,arm:=playing_pose(&state,.Local)[3].position,playing_pose(&state,.Local)[2].position
     testing.expect(t,test_layer(&state,1,"wave",mode=.Additive,reference=1,reference_clip="walk"))

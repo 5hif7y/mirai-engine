@@ -117,8 +117,8 @@ stages_step :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Para
     params.stage,params.iteration=0,0
 }
 
-// The world buffer of the frame: the areas of the surfaces it does not have
-// yet, the grids zeroed when they were made again, and the cells that came
+// The world buffer of the frame: surface sampling data, grids zeroed when
+// they were made again, and the cells that came
 // into the regions that moved since the frame the GPU went over last.
 // False when the device does not take it.
 @(private)
@@ -137,14 +137,56 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
         sync.fields_dirty=false
         sync.fields_origin=pass.origin
     }
-    Surface_Params :: struct {mesh,first,count,pad:u32}
+    Surface_Params :: struct {mesh,first,count,pose_slot:u32}
     for &entry in s.entries {
-        if entry.built {continue}
-        surface:=Surface_Params{u32(entry.mesh),entry.first+size_of(Gpu_Fields)/4,entry.count,0}
+        if entry.frame!=sync.pool.frame {continue}
+        first:=entry.first+size_of(Gpu_Fields)/4
+        if entry.pose_slot==max(u32) {
+            revision:=erender.pass_mesh_primitive_revision(pass,entry.mesh)
+            if revision==0 {return false}
+            if entry.revision!=revision && !surface_alias_refresh(s,&entry,pass,revision) {return false}
+            if !entry.built {
+                if !erender.pass_buffer_write(pass,world,u64(first)*4,raw_data(entry.alias),
+                    len(entry.alias)*size_of(Surface_Alias)) {return false}
+                entry.built=true
+            }
+            continue
+        }
+        surface:=Surface_Params{u32(entry.mesh),first,entry.count,entry.pose_slot}
         erender.pass_pipeline(pass,sync.pipelines.surface)
-        erender.pass_params(pass,&surface,size_of(surface))
+        if !erender.pass_params(pass,&surface,size_of(surface)) {return false}
         erender.pass_dispatch(pass,1)
-        entry.built=true
+    }
+    if len(sync.bone_sources)>0 && sync.pipelines.bones!=0 {
+        clear(&sync.bone_jobs)
+        if reserve(&sync.bone_jobs,len(sync.bone_sources))==nil {
+            dt:=sync.pool.dt if sync.pool.dt>0 else pass.delta_time
+            dt_bits:=transmute(u32)dt
+            base_at:=bones_base(sync)
+            total:=u32(0)
+            for &src in sync.bone_sources {
+                append(&sync.bone_jobs,Gpu_Bone_Job{
+                    joint_first=src.joint_first,
+                    joint_count=src.joint_count,
+                    out_at=base_at+src.out_first*size_of(Gpu_Bone),
+                    bind_at=src.bind_at,
+                    world=rows_of(src.transform,pass.origin),
+                    previous=rows_of(src.previous,pass.origin),
+                    start_bone=total,
+                    dt_bits=dt_bits,
+                })
+                total+=src.joint_count
+            }
+            if total>0 && erender.pass_skin_bones_bind(pass,7) &&
+               erender.pass_upload(pass,8,raw_data(sync.bone_jobs),len(sync.bone_jobs)*size_of(Gpu_Bone_Job)) {
+                Bone_Params :: struct {job_count,total_bones,pad0,pad1:u32}
+                bp:=Bone_Params{job_count=u32(len(sync.bone_jobs)),total_bones=total}
+                erender.pass_pipeline(pass,sync.pipelines.bones)
+                if erender.pass_params(pass,&bp,size_of(bp)) {
+                    erender.pass_dispatch(pass,groups(total,64))
+                }
+            }
+        }
     }
     g:=&sync.grids
     if len(g.entries)==0 {return true}
@@ -168,10 +210,12 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     return true
 }
 
-// The world buffer: the areas of the surfaces, then the grids.
+// The world buffer: fields, surface sampling data, grids and unpacked bones.
 @(private)
 world_buffer :: proc "contextless" (sync:^Particle_Sync) -> erender.Buffer_Desc {
-    return {"vfx world",u64(grids_base(sync))+u64(sync.grids.bytes)}
+    bones:=u64(sync.bones_capacity)*size_of(Gpu_Bone)
+    if bones==0 {return {"vfx world",u64(grids_base(sync))+u64(sync.grids.bytes)}}
+    return {"vfx world",u64(bones_base(sync))+bones}
 }
 
 @(private)

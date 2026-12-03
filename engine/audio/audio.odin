@@ -166,13 +166,16 @@ Audio_Source_State :: struct {
 @(component)
 Audio_Listener :: struct {}
 
-// What surrounds a listener besides the air, as the water it is under.
+// What surrounds a listener besides the air, as the water it is under. Its
+// writer fades it in and out by its weight. Its lowpass and reverb are what it
+// sounds like when the settings lack its snapshot: one they have replaces
+// both (medium_own).
 Medium :: struct {
-    lowpass:f32 `mirai:"min=0,unit=Hz"`, // cutoff of the low-pass filter of what the listener hears; 0: none
+    lowpass:f32 `mirai:"min=0,unit=Hz"`, // cutoff of the low-pass filter of what the listener hears, at a whole weight; 0: none
     reverb:Reverb,
-    weight:f32 `mirai:"min=0,max=1"`,    // how much it is in it: of its reverb over that of the room, and of its snapshot
-    // A snapshot of Audio_Settings the buses blend to while the listener is in
-    // it (medium_snapshots); empty, or one the settings lack: none.
+    weight:f32 `mirai:"min=0,max=1"`,    // how much it is in it: of its cutoff by octaves, of its reverb over that of the room, and of its snapshot
+    // A snapshot of Audio_Settings the buses blend to by the weight while the
+    // listener is in it (medium_snapshots); empty, or one the settings lack: none.
     snapshot:[AUDIO_SNAPSHOT_NAME]u8 `mirai:"text"`,
 }
 
@@ -360,6 +363,7 @@ Audio_Scene :: struct {
     view:core.Ref(core.View),
     queries:core.Ref(core.World_Queries),
     medium:core.Ref(Audio_Medium),
+    settings:core.Ref(Audio_Settings),
 }
 
 @(step="late",stage="end",after="camera_view")
@@ -381,7 +385,7 @@ audio_sources :: proc(
         }
     }
     if voices!=nil && voices.paused {return}
-    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems)
+    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems)
 }
 
 VOICE_LEAD :: mixer.CHUNK_FRAMES
@@ -395,6 +399,7 @@ Hearing :: struct {
     listeners:^core.Table(Audio_Listener,.Read),
     view:core.Ref(core.View),
     medium:core.Ref(Audio_Medium),
+    settings:core.Ref(Audio_Settings),
     query:core.World_Query, // what hides a source
     now:u64, // mixer clock read once for the pass
     loaded:bool, // content loaded since the last pass: entries see whether theirs loaded again
@@ -620,8 +625,9 @@ audio_reverb :: proc(
     for i in 0..<count {
         heard:=transmute([4]f32)reverb.rooms[i]
         if medium.ptr!=nil {
-            if weight:=clamp(medium.listeners[i].weight,0,1);weight>0 {
-                heard=heard*(1-weight)+(transmute([4]f32)reverb_clamp(medium.listeners[i].reverb))*weight
+            own:=medium_own(settings.ptr,medium.listeners[i])
+            if weight:=clamp(own.weight,0,1);weight>0 {
+                heard=heard*(1-weight)+(transmute([4]f32)reverb_clamp(own.reverb))*weight
             }
         }
         sum+=heard
@@ -673,21 +679,21 @@ audio_buses :: proc(
     blend:=&applied.blend
     blended:=false
     if changed || !blend.set || snapshot!=blend.snapshot || weights!=blend.medium || blend.t<1 {blended=mix_blend_step(blend,settings.ptr,snapshot,seconds,frame.dt,weights)}
-    lowpass:=medium_lowpass(medium.ptr,count)
+    lowpass:=medium_lowpass(settings.ptr,medium.ptr,count)
     if applied.set && applied.world==id && !changed && !blended && applied.count==mixer.bus_count(m) && applied.lowpass==lowpass {return}
     applied.set=buses_apply(m,settings.ptr,volumes.ptr,lowpass,problems,&blend.now)
     applied.world,applied.count,applied.lowpass=id,mixer.bus_count(m),lowpass
 }
 
-// The cutoff of the master by the medium of count listeners: while every one
-// is under a medium, the highest of their cutoffs, which none hears clearer
-// than; else 0, and the voices of those under one are dulled one by one
-// (medium_bands).
-medium_lowpass :: proc "contextless" (medium:^Audio_Medium,count:int) -> f32 {
+// The cutoff of the master by the medium of count listeners (medium_own):
+// while every one is under a medium, the highest of their cutoffs, which none
+// hears clearer than; else 0, and the voices of those under one are dulled
+// one by one (medium_bands).
+medium_lowpass :: proc(settings:^Audio_Settings,medium:^Audio_Medium,count:int) -> f32 {
     if medium==nil || count<1 {return 0}
     highest:=f32(0)
     for i in 0..<min(count,AUDIO_LISTENERS_MAX) {
-        cutoff:=medium.listeners[i].lowpass
+        cutoff:=medium_own(settings,medium.listeners[i]).lowpass
         if !(cutoff>0) {return 0}
         highest=max(highest,cutoff)
     }
@@ -697,9 +703,9 @@ medium_lowpass :: proc "contextless" (medium:^Audio_Medium,count:int) -> f32 {
 // What the mixer dulls the voices heard from the listener of slot by, of
 // count listeners: the lowpass of its medium as bands while not every
 // listener is under one (the master filters them all when they are).
-medium_bands :: proc "contextless" (medium:^Audio_Medium,count,slot:int) -> [mixer.BANDS]f32 {
-    if medium==nil || slot<0 || slot>=AUDIO_LISTENERS_MAX || medium_lowpass(medium,count)>0 {return {1,1,1}}
-    return mixer.lowpass_bands(medium.listeners[slot].lowpass)
+medium_bands :: proc(settings:^Audio_Settings,medium:^Audio_Medium,count,slot:int) -> [mixer.BANDS]f32 {
+    if medium==nil || slot<0 || slot>=AUDIO_LISTENERS_MAX || medium_lowpass(settings,medium,count)>0 {return {1,1,1}}
+    return mixer.lowpass_bands(medium_own(settings,medium.listeners[slot]).lowpass)
 }
 
 // Gives the buses of the mixer what the settings say at levels (those of the
@@ -930,7 +936,7 @@ listener_update :: proc(listeners:^Mixer_Listeners,m:^Mixer,h:^Hearing,dt:f32) {
     if found.count==0 {return}
     if found.count!=listeners.count && !mixer.listeners_set_count(m,found.count) {return}
     for &l,i in found.slots[:found.count] {
-        l.medium=medium_bands(h.medium.ptr,found.count,i)
+        l.medium=medium_bands(h.settings.ptr,h.medium.ptr,found.count,i)
         held:=listeners.slots[i]
         if i<listeners.count && dt>0 && !cut {l.velocity=(l.position-held.position)/dt}
         if i<listeners.count && held==l {continue}

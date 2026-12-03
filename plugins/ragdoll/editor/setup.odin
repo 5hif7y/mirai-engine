@@ -93,7 +93,7 @@ Plan_Body :: struct {
     collider:phys.Collider,
     size_world:mm.Vec3, // world-space collider dimensions for inertia and rest-overlap checks
     joint:phys.Joint,
-    joint_at:mm.Transform, // where the entity of the joint is under the body: the frame of the joint
+    joint_at:mm.Transform, // the frame of the joint on the body, in its space
     volume,mass:f32,
     inertia:mm.Vec3, // stabilized principal local moments of inertia (kg m^2)
 }
@@ -193,13 +193,9 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         rule:=rules[part]
         core.add(bindings,e,rag.Ragdoll_Bone{rig=rig,bone=bone_named(view.bones,int(body.bone)),offset=body.offset,torque_scale=rule.torque_scale,friction_torque=rule.friction_torque})
         if part==.Pelvis {continue}
-        joined:=editor.entity_create(s,{name=fmt.tprintf("%s %s joint",stem,strings.to_lower(fmt.tprintf("%v",part),call.allocator)),parent=e,transform=core.from_math(body.joint_at)})
-        if joined==core.NONE {
-            failure(call,{"entity","Edit_Refused","a scene that takes new entities","refused","The joints could not be made in the edited scene","Edit the section the rig is in, or reopen the scene"})
-            editor.api_edit_end(s,call,false)
-            return
-        }
-        joint:=body.joint;joint.b=made[body.parent];core.add(joints,joined,joint)
+        joint:=body.joint
+        joint.b,joint.a_anchor,joint.a_rotation=made[body.parent],body.joint_at.position,body.joint_at.rotation
+        core.add(joints,e,joint)
     }
     // Disable collisions only between non-parent-child pairs that overlap in the rest pose.
     for part_a in Ragdoll_Part {

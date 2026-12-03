@@ -707,3 +707,90 @@ what_a_frame_nests_too_deep_is_a_problem_of_the_frame_that_did_it :: proc(t:^tes
     problem:=core.problem_find(problems,core.NONE,"gui.nesting")
     testing.expect(t,problem!=nil && problem.count==1)
 }
+
+@(private)
+@(test_world)
+Two_Way_Test_World :: struct {
+    using world:Test_World,
+    settings:Two_Way_Settings,
+}
+@(private) @(storage,setting="machine")
+Two_Way_Settings :: struct {
+    muted:bool,
+    volume:f32,
+    name:[16]u8 `mirai:"text"`,
+    flags:[2]bool,
+}
+
+@(test)
+storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
+    w:Two_Way_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    w.settings.volume=0.25
+    copy(w.settings.name[:],"Ada")
+
+    gui:Gui
+    gui.allocator=context.allocator
+    defer gui_free(&gui)
+    b:=Bind{gui=&gui,world=core.world_read(test_world_ref(&w)),write=test_world_ref(&w)}
+    h:=bind_host(&b)
+
+    tree:ui.Widget_Tree
+    testing.expect(t,ui.tree_init(&tree))
+    defer ui.tree_destroy(&tree)
+    style,_:=ui.tree_style(&tree,{text={size=12,color=ui.WHITE},fill=ui.WHITE})
+    root:=ui.tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
+    n_check:=ui.tree_node(&tree,root,{kind=.Checkbox,name="mute",style=style,bind_value="Two_Way_Settings.muted",layout={width=ui.fixed(20),height=ui.fixed(20)}})
+    n_slider:=ui.tree_node(&tree,root,{kind=.Slider,name="vol",style=style,bind_value="Two_Way_Settings.volume",layout={width=ui.fixed(100),height=ui.fixed(20)}})
+    n_field:=ui.tree_node(&tree,root,{kind=.Field,name="nick",style=style,bind_text="Two_Way_Settings.name",layout={width=ui.fixed(100),height=ui.fixed(20)}})
+    n_list:=ui.tree_node(&tree,root,{kind=.List,name="flags",bind_items="Two_Way_Settings.flags",layout={direction=.Row}})
+    n_item:=ui.tree_node(&tree,n_list,{kind=.Checkbox,name="flag",style=style,bind_value=".",layout={width=ui.fixed(20),height=ui.fixed(20)}})
+    ui.tree_node(&tree,root,{kind=.Text,name="echo",style=style,bind_format="{Two_Way_Settings.volume:0.00} {Two_Way_Settings.name}"})
+
+    inst:ui.Tree_Instance
+    if !testing.expect(t,ui.tree_instance_init(&inst,&tree,&h)) {return}
+    defer ui.tree_instance_destroy(&inst)
+
+    ctx:ui.Context
+    testing.expect(t,ui.context_init(&ctx,{no_font=true}))
+    defer ui.context_destroy(&ctx)
+
+    // Initial refresh + build populates sibling echo text.
+    ui.tree_values_refresh(&inst,&h,0)
+    ui.frame_begin(&ctx,{size={320,240}})
+    ui.tree_build(&ctx,&tree,&inst,{})
+    ui.frame_end(&ctx)
+
+    // Simulate two-way commits from Checkbox, Slider, Field (bind_text), and fixed-array List Checkbox.
+    h_write:=h
+    h_write.fetch=bind_fetch_write
+    revs:=w.storage_revisions
+    ev_check:=ui.Tree_Event{kind=.Changed,node=i32(n_check),item=-1,value=1}
+    ev_slider:=ui.Tree_Event{kind=.Changed,node=i32(n_slider),item=-1,value=0.75}
+    ev_field:=ui.Tree_Event{kind=.Changed,node=i32(n_field),item=-1}
+    _=base.text_set(ev_field.text[:],"Grace")
+    ev_item:=ui.Tree_Event{kind=.Changed,node=i32(n_item),item=1,value=1}
+
+    testing.expect(t,ui.tree_commit_event(&inst,ev_check,&h_write),"Checkbox commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,ev_slider,&h_write),"Slider commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,ev_field,&h_write),"Field bind_text commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,ev_item,&h_write),"Checkbox inside fixed-array List commits to storage")
+
+    testing.expect(t,w.settings.muted,"muted updated in storage")
+    testing.expect_value(t,w.settings.volume,f32(0.75))
+    testing.expect_value(t,base.text_get(w.settings.name[:]),"Grace")
+    testing.expect(t,!w.settings.flags[0] && w.settings.flags[1],"flags[1] updated in storage")
+    testing.expect(t,w.storage_revisions!=revs,"storage revisions bumped")
+
+    // Refresh + build updates the sibling bind_format text immediately.
+    ui.tree_values_refresh(&inst,&h,0)
+    ui.frame_begin(&ctx,{size={320,240}})
+    ui.tree_build(&ctx,&tree,&inst,{})
+    ui.frame_end(&ctx)
+    found_echo:=false
+    for &p in ctx.paints[:ctx.paint_count] {
+        if p.text=="0.75 Grace" {found_echo=true}
+    }
+    testing.expect(t,found_echo,"sibling bind_format text refreshed after two-way commit")
+}

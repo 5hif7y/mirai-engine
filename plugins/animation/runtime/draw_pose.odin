@@ -1,0 +1,140 @@
+package anim
+
+import "mirai:core"
+import erender "mirai:engine/render"
+import lib "mirai:std/anim"
+import mm "mirai:std/math"
+
+@(private)
+rig_draw_alpha :: proc(pose:^Playing,tick:u64,alpha:f32) -> f32 {
+    return mm.saturate(alpha) if pose.changed==tick else 1
+}
+
+@(private)
+rig_draw_bones :: proc(pose:^Playing,basis:mm.Transform,alpha:f32,out:[]mm.Transform) -> bool {
+    return lib.pose_world(playing_topology(pose).parents[:],playing_pose(pose,.Local),out,
+        basis,playing_pose(pose,.Previous),alpha,true)
+}
+
+@(private)
+draw_bones_room :: proc(buffer:^[dynamic]mm.Transform,count:int) -> []mm.Transform {
+    if len(buffer)<count && resize(buffer,count)!=nil {return nil}
+    return buffer[:count]
+}
+
+// Aim and gameplay still read the finished tick. Only presentation reads these placements.
+@(step="late",loops="game editor",stage="end",after="transforms_propagate",before="camera_blend camera_view")
+animation_draw_poses :: proc(
+    poses:^Rig_Poses,playback:core.Ref(Playback),modifiers:core.Ref(Modifier_Runtime),
+    drivers:^core.Table(Camera_Bone_Driver,.Read),attachments:^core.Table(Bone_Attachment,.Read),
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),draws:^erender.Draw_Transforms,
+    frame:core.Frame_Time,problems:^core.Problems,time:core.Time,
+    cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+) {
+    if draws==nil || poses==nil {return}
+    if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
+    core.entity_map_clear(&draws.roots)
+    core.entity_map_clear(&poses.draw_rigs)
+    if playback.ptr==nil {return}
+    if time.playing {
+        for row in 0..<core.count(drivers) {
+            e:=core.entity_at(drivers,row)
+            driver:=core.at(drivers,row)
+            if !driver.enabled || !(driver.weight>=0 && driver.weight<=1) ||
+                !core.has(worlds,e) || core.owner(transforms,e)!=0 {continue}
+            pose:=constraint_playing(playback,driver.rig)
+            if pose==nil || !pose.pose_ready || pose.shared_topology==nil {continue}
+            bone:=bone_resolve(pose,driver.bone)
+            if bone<=0 {continue}
+            bones:=draw_bones_room(&poses.draw_bones,pose.pose_count)
+            if bones==nil {memory_problem(problems,e,"the draw pose of its camera rig");continue}
+            alpha:=rig_draw_alpha(pose,playback.frame,frame.alpha)
+            world,placed:=core.get(worlds,driver.rig)
+            if !placed {continue}
+            basis:=mm.Transform{rotation=1,scale=erender.drawn_transform(world,frame).scale}
+            if !rig_draw_bones(pose,basis,alpha,bones) {continue}
+            if delta,ok:=camera_bone_delta_of(bones,bone,pose.shared_topology);ok {
+                transform:=camera_bone_transform(driver,delta)
+                if _,placed:=core.entity_map_put(&draws.roots,e,{transform=transform,local=true});!placed {
+                    memory_problem(problems,e,"its camera draw transform")
+                } else if _,kept:=core.entity_map_put(&poses.draw_rigs,driver.rig,true);!kept {
+                    memory_problem(problems,e,"its camera rig draw pose")
+                }
+            }
+        }
+    }
+    if core.count(attachments)==0 {return}
+    for &pose in playback.states {
+        if rig_find(playback.ptr,pose.entity)<0 || !finishes_first(playback.ptr,&pose) {continue}
+        attachments_draw(poses,playback.frame,&pose,modifiers,attachments,transforms,parents,
+            worlds,draws,frame,problems,cameras,offsets)
+    }
+    // Rigs attached to another rig take the already placed draw transform of their entity.
+    for follow in playback.follow_order {
+        pose:=constraint_playing(playback,follow.entity)
+        if pose==nil || finishes_first(playback.ptr,pose) {continue}
+        attachments_draw(poses,playback.frame,pose,modifiers,attachments,transforms,parents,
+            worlds,draws,frame,problems,cameras,offsets)
+    }
+}
+
+@(private)
+attachments_draw :: proc(
+    poses:^Rig_Poses,tick:u64,pose:^Playing,modifiers:core.Ref(Modifier_Runtime),
+    attachments:^core.Table(Bone_Attachment,.Read),transforms:^core.Table(core.Transform,.Read),
+    parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,
+    cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+) {
+    rig:=modifier_rig(modifiers,pose.entity)
+    if !pose.pose_ready || rig==nil || len(rig.attachments)==0 {return}
+    world,placed:=core.get(worlds,pose.entity)
+    if !placed {return}
+    bones:=draw_bones_room(&poses.draw_bones,pose.pose_count)
+    if bones==nil {memory_problem(problems,pose.entity,"the draw pose of its attachments");return}
+    anchor,basis:=erender.mesh_draw_transform(world,frame,offsets,parents,worlds,transforms,
+        cameras,pose.entity,core.ref(draws))
+    if !rig_draw_bones(pose,basis,rig_draw_alpha(pose,tick,frame.alpha),bones) {return}
+    previous:[]mm.Transform
+    alpha:=mm.saturate(frame.alpha)
+    for &binding in rig.attachments {
+        e:=binding.entity
+        config,enabled:=core.get(attachments,e)
+        if !enabled || !config.enabled || config.rig!=pose.entity || !core.has(worlds,e) ||
+            core.owner(transforms,e)!=0 || binding.bound!=pose.bound {continue}
+        before,now:=binding.draw_previous,binding.draw_current
+        if !now.valid || now.bone<0 || int(now.bone)>=len(bones) {continue}
+        if alpha<1 && before.valid && before.bone!=now.bone && previous==nil {
+            previous=draw_bones_room(&poses.draw_previous,pose.pose_count)
+            start:=frame;start.alpha=0
+            if previous==nil {memory_problem(problems,e,"the prior draw pose of its attachment");return}
+            _,start_basis:=erender.mesh_draw_transform(world,start,offsets,parents,worlds,
+                transforms,cameras,pose.entity,core.ref(draws))
+            if !rig_draw_bones(pose,start_basis,rig_draw_alpha(pose,tick,0),previous) {return}
+        }
+        transform:=attachment_draw_transform(before,now,bones,previous,alpha)
+        if _,placed:=core.entity_map_put(&draws.roots,e,{transform=transform,anchor=anchor});!placed {
+            memory_problem(problems,e,"its attachment draw transform")
+        } else if _,kept:=core.entity_map_put(&poses.draw_rigs,pose.entity,true);!kept {
+            memory_problem(problems,e,"its attachment rig draw pose")
+        }
+    }
+}
+
+@(private)
+attachment_draw_transform :: proc(before,now:Attachment_Sample,bones,previous:[]mm.Transform,alpha:f32) -> mm.Transform {
+    offset:=now.offset
+    if alpha<1 && before.valid {
+        from:=before.offset
+        if before.bone!=now.bone {
+            from=now.offset
+            if before.bone>=0 && int(before.bone)<len(previous) && int(now.bone)<len(previous) {
+                old:=mm.transform_compose(previous[before.bone],before.offset)
+                if local,ok:=mm.transform_relative(old,previous[now.bone]);ok {from=local}
+            }
+        }
+        if from!=offset {offset=mm.transform_interpolate(from,offset,alpha)}
+    }
+    return mm.transform_compose(bones[now.bone],offset)
+}

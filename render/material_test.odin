@@ -819,13 +819,95 @@ material_program_shows_in_what_the_probes_find :: proc(t: ^testing.T) {
 		materials_set(r, {floor_mat, wall, other if binned else DEFAULT_MATERIAL})
 		scene_given(r, instances, nil, sun, {})
 		testing.expect_value(t, r.scene.programs_used, u32(2 if binned else 1))
-		// The resolve of the visibility target draws the opaque program alone: the other one is blended.
-		testing.expect_value(t, r.scene.program_opaque_rows[grid.id], 1)
-		testing.expect_value(t, r.scene.program_opaque_rows[pieces.id], 0)
 		frames(t, &f, camera, 16)
+		// The points run the opaque program alone: the other one is blended, and in a row no instance takes.
+		testing.expect(t, program_bit_has(&r.scene.active_opaque_programs, grid.id) && !program_bit_has(&r.scene.active_opaque_programs, pieces.id))
+		testing.expect_value(t, r.scene.active_opaque_count, u32(1))
 		bounced := screen_color(t, &f, camera, {0, 0, -0.5})
 		testing.expectf(t, bounced.r > bounced.b + 20, "binned %v: the probes gather the wall as its program paints it: %v", binned, bounced)
 	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// DDGI evaluates standard and non-GI Surface programs directly from the base
+// material table without binning or dispatching surface_points stages, and
+// dispatches only active GI-overriding programs in the scene.
+@(test)
+ddgi_skips_non_gi_and_inactive_program_dispatches_and_gathers_fast_bindless_bounce :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := material_settings()
+	settings.gi_enabled = true
+	if !fixture_init(t, &f, 96, 64, settings, programs = true, reference = {.Lights}) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	gloss := program_find(r, "Gloss", .Surface)
+	grid := program_find(r, "Grid", .Surface)
+	pieces := program_find(r, "Pieces", .Surface)
+	if !testing.expect(t, gloss != nil && grid != nil && pieces != nil, "the tests have Gloss, Grid and Pieces") {return}
+	testing.expect_value(t, gloss.gi, false)
+	testing.expect_value(t, grid.gi, true)
+	testing.expect_value(t, pieces.gi, true)
+
+	floor_mat, wall_gloss, wall_grid, wall_pieces := DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	floor_mat.base_color = {0.9, 0.9, 0.9}
+	floor_mat.roughness = 0.9
+	// Gloss keeps the row's red base_color for probes without running its Surface stage in DDGI.
+	wall_gloss.base_color = {1, 0, 0}
+	wall_gloss.program_id = gloss.id
+	wall_gloss.custom_params = program_defaults(gloss)
+	// Grid overrides a blue row to red.
+	wall_grid.base_color = {0, 0, 1}
+	wall_grid.program_id = grid.id
+	wall_grid.custom_params = program_defaults(grid)
+	testing.expect(t, program_parameter_set(&wall_grid.custom_params, program_parameter(grid, "color"), {1, 0, 0, 0}))
+	testing.expect(t, program_parameter_set(&wall_grid.custom_params, program_parameter(grid, "line_color"), {1, 0, 0, 0}))
+	// Pieces stays uninstantiated in cases 1-2 and becomes active in case 3.
+	wall_pieces.base_color = {0, 1, 0}
+	wall_pieces.program_id = pieces.id
+	wall_pieces.custom_params = program_defaults(pieces)
+	materials_set(r, {floor_mat, wall_gloss, wall_grid, wall_pieces})
+
+	quad := ground_quad(r)
+	standing := scale_matrix(10)
+	standing[1, 1], standing[1, 2], standing[2, 1], standing[2, 2] = 0, -10, 10, 0
+	standing[2, 3] = -2
+	sun := Sun_Desc{direction = linalg.normalize(Vec3{0, 0.05, 1}), color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+
+	// Case 1: Only non-GI Gloss is active; Grid & Pieces exist in table but are unused -> 0 dispatches + red bounce from base table.
+	scene_given(r, {
+		{object_id = 1, mesh = quad, transform = scale_matrix(20), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = quad, transform = standing, material = 2, tint = {1, 1, 1}},
+	}, nil, sun, {})
+	frames(t, &f, camera, 16)
+	testing.expect_value(t, r.scene.active_opaque_count, u32(1))
+	testing.expect_value(t, r.scene.active_gi_count, u32(0))
+	testing.expect_value(t, r.points.frame_dispatches, u32(0))
+	bounced := screen_color(t, &f, camera, {0, 0, -0.5})
+	testing.expectf(t, bounced.r > bounced.b + 20, "fast bindless DDGI gathers non-GI program row color: %v", bounced)
+
+	// Case 2: Only Grid is active as a GI program; Pieces is unused -> 1 dispatch (whole path) + red bounce from Grid.
+	scene_given(r, {
+		{object_id = 1, mesh = quad, transform = scale_matrix(20), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = quad, transform = standing, material = 3, tint = {1, 1, 1}},
+	}, nil, sun, {})
+	frames(t, &f, camera, 16)
+	testing.expect_value(t, r.scene.active_gi_count, u32(1))
+	testing.expect_value(t, r.points.frame_dispatches, u32(1))
+	bounced = screen_color(t, &f, camera, {0, 0, -0.5})
+	testing.expectf(t, bounced.r > bounced.b + 20, "single active GI program resolves without unused programs: %v", bounced)
+
+	// Case 3: Two active GI programs (Grid + Pieces) -> 2 dispatches (binned path), clean validation.
+	side_wall := standing
+	side_wall[0, 3] = 6
+	scene_given(r, {
+		{object_id = 1, mesh = quad, transform = scale_matrix(20), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = quad, transform = standing, material = 3, tint = {1, 1, 1}},
+		{object_id = 3, mesh = quad, transform = side_wall, material = 4, tint = {1, 1, 1}},
+	}, nil, sun, {})
+	frames(t, &f, camera, 8)
+	testing.expect_value(t, r.scene.active_gi_count, u32(2))
+	testing.expect_value(t, r.points.frame_dispatches, u32(2))
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

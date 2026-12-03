@@ -52,7 +52,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Image in fields {node.image=v.image}
     if .Animations in fields {node.anims=v.anims}
     if .Bindings in fields {
-        node.bind_text=v.bind_text;node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
+        node.bind_text=v.bind_text;node.bind_format=v.bind_format;node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
         node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
         node.data=v.data
     }
@@ -83,11 +83,50 @@ tree_path :: proc "contextless" (out:[]u8,prefix,name:string) -> (path:string,ok
 tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
     if len(path)==0 || path[0]!='@' || data=="" {return path,true}
     rest:=path[1:]
-    length:=len(data)+len(rest)+(1 if rest!="" else 0)
+    sep:=len(rest)>0 && rest[0]!=' ' && rest[0]!='=' && rest[0]!='!'
+    length:=len(data)+len(rest)+(1 if sep else 0)
     if length>=len(out) {return "",false}
     copy(out,data)
-    if rest!="" {out[len(data)]='.';copy(out[len(data)+1:],rest)}
+    if sep {out[len(data)]='.';copy(out[len(data)+1:],rest)} else if rest!="" {copy(out[len(data):],rest)}
     return string(out[:length]),true
+}
+
+// Rewrites every {@...} path inside a bind_format string against data.
+@(private)
+tree_data_format :: proc(field:[]u8,data:string) -> bool {
+    text:=serial.text_field(field)
+    if text=="" || strings.index(text,"{@")<0 {return true}
+    out:[TREE_PATH_CAPACITY]u8
+    n:=0
+    emit :: proc(out:[]u8,n:^int,s:string) -> bool {
+        if n^+len(s)>=len(out) {return false}
+        copy(out[n^:],s);n^+=len(s)
+        return true
+    }
+    for i:=0;i<len(text); {
+        if (text[i]=='{' || text[i]=='}') && i+1<len(text) && text[i+1]==text[i] {
+            emit(out[:],&n,text[i:i+2]) or_return
+            i+=2;continue
+        }
+        if text[i]!='{' {
+            emit(out[:],&n,text[i:i+1]) or_return
+            i+=1;continue
+        }
+        close:=strings.index_byte(text[i:],'}')
+        if close<0 {emit(out[:],&n,text[i:]) or_return;break}
+        inside:=text[i+1:i+close]
+        name,spec:=inside,""
+        if colon:=strings.index_byte(inside,':');colon>=0 {name,spec=inside[:colon],inside[colon:]}
+        buf:[TREE_PATH_CAPACITY]u8
+        joined:=tree_data_join(buf[:],strings.trim_space(name),data) or_return
+        emit(out[:],&n,"{") or_return
+        emit(out[:],&n,joined) or_return
+        emit(out[:],&n,spec) or_return
+        emit(out[:],&n,"}") or_return
+        i+=close+1
+    }
+    tree_text_set(field,string(out[:n]))
+    return true
 }
 
 // The paths of a node of a widget, those of the fields of its text too, joined to data.
@@ -101,7 +140,7 @@ tree_data_paths :: proc(node:^Tree_Node,data:string) -> bool {
         if len(joined)>=len(field) {return false}
         tree_text_set(field,joined)
     }
-    return true
+    return tree_data_format(node.bind_format[:],data)
 }
 
 @(private)

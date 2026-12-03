@@ -100,13 +100,13 @@ asset_image_show :: proc(s:^Session,image:^Asset_Image,height:=ui.GROW) -> (it:u
         if index==0 {return}
         quad:=ui.quad_whole(.Image,index&~gpu.UI_MATERIAL_IMAGE_BIT)
         if image.stretch {
-            ui.image(ctx,{quad=quad,width=ui.GROW,height=ui.GROW})
+            ui.image(ctx,{quad=quad,tint=ui.WHITE,width=ui.GROW,height=ui.GROW})
         } else if image.side>0 && image.size!={} {
             quad.uv={0,0,f32(image.size.x)/f32(image.side),f32(image.size.y)/f32(image.side)}
-            ui.image(ctx,{quad=quad,width=ui.GROW,height=ui.GROW})
+            ui.image(ctx,{quad=quad,tint=ui.WHITE,width=ui.GROW,height=ui.GROW})
         } else {
             side:=found?max(min(rect.w,rect.h)-24,32):160
-            ui.image(ctx,{quad=quad,width=ui.fixed(side),height=ui.fixed(side)})
+            ui.image(ctx,{quad=quad,tint=ui.WHITE,width=ui.fixed(side),height=ui.fixed(side)})
         }
     }
     return

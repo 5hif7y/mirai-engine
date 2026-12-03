@@ -111,20 +111,14 @@ the_root_holds_the_coarsest_levels_and_what_nothing_replaces :: proc(t:^testing.
     for page in g.pages[g.root_page:] {if page.level<u32(len(g.levels)-1) {finer+=page.words}}
     testing.expect(t,starts_with_root || finer<=MESH_ROOT_WORDS && (root.level==0 || g.pages[g.root_page-1].level<root.level))
 
-    // Skinned or of whole levels, a mesh is root whole.
+    // Skinned, a mesh is root whole; so is one of level 0 alone, which nothing replaces.
     skinned:=page_sheet(160,skinned=true)
     testing.expect(t,len(skinned.pages)>1 && skinned.root_page==0)
     vertices,indices:=test_grid(4000,context.temp_allocator)
-    coarse:=make([dynamic]u32,context.temp_allocator)
-    for q:=0;q<len(indices)/6;q+=2 {append(&coarse,..indices[q*6:][:6])}
-    all:=make([dynamic]u32,context.temp_allocator)
-    append(&all,..indices)
-    append(&all,..coarse[:])
-    whole:=[2]Level_Source{{0,u32(len(indices)),0},{u32(len(indices)),u32(len(coarse)),0.1}}
-    levels:Mesh_Geometry
-    testing.expect(t,mesh_build({vertices=vertices},all[:],whole[:],&levels,context.temp_allocator))
-    testing.expect(t,.Levels in levels.flags && len(levels.pages)>2 && levels.root_page==0)
-    for c in levels.clusters {testing.expect_value(t,c.child_page,MESH_PAGE_NONE)}
+    alone:Mesh_Geometry
+    testing.expect(t,mesh_build({vertices=vertices},indices,&alone,context.temp_allocator))
+    testing.expect(t,len(alone.levels)==1 && len(alone.pages)>1 && alone.root_page==0)
+    for c in alone.clusters {testing.expect_value(t,c.child_page,MESH_PAGE_NONE)}
 }
 
 @(test)

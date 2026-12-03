@@ -1,10 +1,10 @@
 # Rigs and chain modifiers
 
-The tables `twist`, `springs`, `multi_ik`, `spline_ik`, `correctives`, `follow` and `curve_poses`
-extend the [modifiers of the `.character`](animation.md#components-and-shared-data): they are rows
-of a shared definition, without components per operation. A `.character` of another
-`CHARACTER_VERSION` is rejected and written again. Math:
-[std/anim](../../mirai-std/references/anim-rigs.md).
+The tables `twist`, `bone_dynamics`, `dynamics_colliders`, `multi_ik`, `spline_ik`, `correctives`,
+`follow` and `curve_poses` extend the [modifiers of the
+`.character`](animation.md#components-and-shared-data): they are rows of a shared definition,
+without components per operation. A `.character` of another `CHARACTER_VERSION` is rejected and
+written again. Math: [std/anim](../../mirai-std/references/anim-rigs.md).
 
 Each row has a name, a weight and an activation; the name is unique in its table and is what an
 instance controls and inspects. The defaults are the `*_DEFAULT` constants of each type; bones are
@@ -46,9 +46,23 @@ other way to name it.
   `keep_world`, when the target changes it keeps the place of the bone as an offset, without jumps.
 - **Twist**: distributes the animated twist of a source, outside the chain, among the bones of the
   chain; without quantities it distributes uniformly and, with them, one per bone.
-- **Spring**: Verlet with explicit spherical collisions in the evaluation space; pose and force
-  arrive as data, without querying physics. It resets when the bind or configuration changes, when
-  deactivated, when reaching zero weight or when passing the teleport distance.
+- **Bone Dynamics**: each row simulates the subtrees of `roots`, with optional `excluded`
+  subtrees. Explicit `tips` select paths from the roots for a more restricted operation. The grade
+  interpolates stiffness, damping, radius, gravity scale and wind scale along the branches.
+  Each bone rotates toward its simulated tip using the longest selected child's local offset.
+  A leaf extends by `dummy_bone_length` along its incoming rest direction in its own local axes.
+  World-space points follow the animated pose and react to wind, buoyancy and fluid current.
+  The rig's named bone-local colliders are shared by every entry and sampled before dynamics.
+  A sphere or capsule keeps a tip outside, a plane keeps it on the positive side of local +Y, and
+  an inside sphere holds it inside. Capsules extend in both directions along local +Y. Tip
+  projection preserves the animated bone length and reports any remaining penetration in meters.
+  `cone_limit_deg` bounds the swing half-angle in degrees about each bone's animated direction:
+  `0` or `180` leaves the swing unrestricted, and `(0, 180)` clamps to that half-angle.
+  Version 13 upgrades a version 12 path into a root and explicit tip and copies its force and
+  grade. Its spheres were placed in the world, where no bone carries them: they go, and the
+  upgrade says of which file ([upgrades](../../mirai-assets/references/formats.md#upgrades)).
+  Author colliders on bones again, and replace any old per-link bend limits with suitable new
+  rig authoring.
 - **Multi IK**: the one solver of chains past two bones (a reach, a tail, a spine, a body of
   several limbs): a subtree with joints (stiffness, preferred pose, limits about axes) and named
   effectors with independent weights of position and rotation. The root is resolved by name, not
@@ -99,7 +113,7 @@ chain, a topology that is too long or an incompatible target is a bind failure o
 ## Order and state
 
 - Order: removal of root motion, the follow of a leader, curve poses, grounding, IK/look-at, Multi
-  IK, twist, springs, Spline IK, correctives, Follow and, at the end, limits and attachments.
+  IK, twist, bone dynamics, Spline IK, correctives, Follow and, at the end, limits and attachments.
 - Each world owns its `Modifier_Runtime`, indexed by generational entity. A row keeps bindings,
   influence, overrides and solver state for one rig. It reads definitions from the shared character
   content by asset identity and revision. A rig without modifiers or attachments takes no row.
@@ -108,23 +122,25 @@ chain, a topology that is too long or an incompatible target is a bind failure o
   bone or socket binding.
 - Each solver keeps only the indices and scratch it uses. A stable tick reuses them.
 - Multi IK with weight one keeps the global pose of the solver; partial weights blend and recompose.
-  Disabling springs resets their state only once.
+  Bone Dynamics binds the topology on load or skeleton change. Its substeps compose bones in
+  parent-first order. Descendants outside the solve inherit the result in one composition pass.
+  State resets after deactivation, skipped posing or movement beyond `teleport_distance`.
 
 ## Requests and diagnostics
 
 - `modifier` queues a `Modifier_Request` addressed by rig, kind and name. The string arguments
   hash operation and effector names at the call boundary. The queue stores compact identifiers
   and resolves them against the rig's current character set.
-- With `goal` set, a request supplies the target, spring force or grounding contact. Otherwise
-  it adjusts the operation's influence independently of its goal. Multi IK and Spline IK name
-  the effector or control whose target changes. Replacing a target leaves the others in place.
+- With `goal` set, a request supplies the target, bone dynamics force or grounding contact.
+  Otherwise it adjusts the operation's influence independently of its goal. Multi IK and Spline IK
+  name the effector or control whose target changes. Replacing a target leaves the others in place.
 - A request follows its name when rows are reordered. A missing name, missing effector or
   unresolved target is reflected in `modifier_request_error`.
 - `animation.inspect` part `Modifiers` lists the operations by name and kind, with influence,
   effectors and the last request error; `diagnostics` adds fade and solver. API contract:
   [control](animation-authoring.md#per-instance-control-and-preview).
-- `animation_rig_diagnostic` gives validity, residual (in springs, length error), angular error,
-  iterations and `reached`; twist gives only validity. Look reports the angular error
+- `animation_rig_diagnostic` gives validity, residual (in Bone Dynamics, contact penetration),
+  angular error, iterations and `reached`; twist gives only validity. Look reports the angular error
   of the aim and how far it passes from the target at its distance. An unreachable effector can
   still give a valid evaluation.
 
@@ -160,8 +176,10 @@ chain, a topology that is too long or an incompatible target is a bind failure o
   and cycle rejection, versions other than this one refused)
 - Curve poses over a follower that reads its leader's curves and its own without them, full poses
   in any order of the rows and curves renamed in place: `follow_test.odin`
-- `multi_ik_and_spring_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_controls` (a Multi
+- `multi_ik_and_dynamics_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_controls` (a Multi
   IK without joints, its pole, and its goal without an effector name)
+- `dynamics_test.odin` for branching, leaf rotation, shared capsule and plane contacts, wind,
+  fluid and fast root motion. `cook/upgrade/character_test.odin` covers asset conversion.
 - `multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solver_scratch`
 - `modifier_controls_preserve_targets_and_fade_independently_through_world_copies` and
   `discovery_test.odin` for live rig state across unrelated despawns and spawns.

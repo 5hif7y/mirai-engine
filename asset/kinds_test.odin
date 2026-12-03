@@ -31,7 +31,7 @@ test_grid :: proc(cells:int,allocator:=context.allocator) -> (vertices:[]Vertex,
 // The geometry of vertices and indices in one level, in the temporary allocator.
 @(private)
 test_geometry :: proc(vertices:[]Vertex,indices:[]u32,skin:[]Skin_Vertex=nil,flags:=Mesh_Flags{},morphs:[]Morph_Target=nil,deltas:[]Morph_Delta=nil,loc:=#caller_location) -> (g:Mesh_Geometry) {
-    built:=mesh_build({vertices=vertices,skin=skin,flags=flags,morphs=morphs,morph_deltas=deltas},indices,nil,&g,context.temp_allocator)
+    built:=mesh_build({vertices=vertices,skin=skin,flags=flags,morphs=morphs,morph_deltas=deltas},indices,&g,context.temp_allocator)
     assert(built,"the test geometry builds",loc)
     return
 }
@@ -83,7 +83,7 @@ mesh_round_trips_its_clusters_compressed :: proc(t:^testing.T) {
     testing.expect(t,!mesh_check_indices(view),"a corner past the vertices of its cluster")
     corner^=kept
     // A slot a cluster: the two slots share no vertex.
-    testing.expect(t,view.info.cluster_count==2 && view.info.triangle_count==16 && view.info.vertex_count==32 && view.info.flags==Mesh_Flags{.Has_Uv1,.Skinned,.Levels}-{.Levels})
+    testing.expect(t,view.info.cluster_count==2 && view.info.triangle_count==16 && view.info.vertex_count==32 && view.info.flags==Mesh_Flags{.Has_Uv1,.Skinned})
     testing.expect(t,len(view.levels)==1 && view.levels[0]==Mesh_Level{0,2,16,0,CLUSTER_ROOT})
     testing.expect(t,cluster_slot(view.clusters[0])==0 && cluster_slot(view.clusters[1])==1)
     testing.expect(t,view.info.bounds_min==[3]f32{0,0,0} && view.info.bounds_max==[3]f32{8,0,1})
@@ -151,30 +151,24 @@ mesh_grids_keep_places_uvs_and_tangents_within_half_a_step :: proc(t:^testing.T)
 }
 
 @(test)
-mesh_build_makes_clusters_of_one_slot_and_levels_of_one_sphere :: proc(t:^testing.T) {
+mesh_build_makes_clusters_of_one_slot_and_one_level_of_one_sphere :: proc(t:^testing.T) {
     vertices,indices:=test_grid(1500,context.temp_allocator)
     for &v,i in vertices {v.material=u32(i/4%3)}
-    // Level 1 keeps every other quad.
-    coarse:=make([dynamic]u32,context.temp_allocator)
-    for q:=0;q<len(indices)/6;q+=2 {append(&coarse,..indices[q*6:][:6])}
-    all:=make([dynamic]u32,context.temp_allocator)
-    append(&all,..indices)
-    append(&all,..coarse[:])
-    levels:=[2]Level_Source{{0,u32(len(indices)),0},{u32(len(indices)),u32(len(coarse)),0.1}}
     g:Mesh_Geometry
-    testing.expect(t,mesh_build({vertices=vertices},all[:],levels[:],&g,context.temp_allocator))
-    testing.expect(t,.Levels in g.flags && len(g.levels)==2)
-    testing.expect(t,g.levels[0].triangle_count==u32(len(indices)/3) && g.levels[1].triangle_count==u32(len(coarse)/3))
-    testing.expect(t,g.levels[0].error==0 && g.levels[0].parent_error==0.1 && g.levels[1].error==0.1 && g.levels[1].parent_error==CLUSTER_ROOT)
+    testing.expect(t,mesh_build({vertices=vertices},indices,&g,context.temp_allocator))
+    testing.expect(t,len(g.levels)==1 && g.levels[0].triangle_count==u32(len(indices)/3))
+    testing.expect(t,g.levels[0].error==0 && g.levels[0].parent_error==CLUSTER_ROOT)
     low,high:=mesh_bounds(vertices)
     sphere:=[4]f32{(low.x+high.x)*0.5,(low.y+high.y)*0.5,(low.z+high.z)*0.5,linalg.length(high-low)*0.5}
-    for c,at in g.clusters {
+    for c in g.clusters {
         testing.expect(t,cluster_triangle_count(c)<=CLUSTER_TRIANGLES && cluster_vertex_count(c)<=CLUSTER_VERTICES)
         testing.expect(t,c.lod==sphere && c.parent==sphere)
-        level:=0 if u32(at)<g.levels[1].first_cluster else 1
-        testing.expect(t,c.error==levels[level].error)
+        testing.expect(t,c.error==0 && c.parent_error==CLUSTER_ROOT && c.child_page==MESH_PAGE_NONE,"nothing replaces a cluster of level 0 alone")
         for local in 0..<cluster_vertex_count(c) {testing.expect(t,cluster_vertex(g,c,local).material==cluster_slot(c))}
     }
+    // No triangles, or indices that are not triangles, make no mesh.
+    refused:Mesh_Geometry
+    testing.expect(t,!mesh_build({vertices=vertices},nil,&refused,context.temp_allocator) && !mesh_build({vertices=vertices},indices[:4],&refused,context.temp_allocator))
     // A grid lies flat: its clusters are seen from both sides, and it is not closed.
     testing.expect(t,.Closed not_in g.flags)
     testing.expect(t,g.clusters[0].counts&CLUSTER_CONE!=0,"a flat cluster has the narrowest cone")
@@ -192,9 +186,8 @@ mesh_build_makes_clusters_of_one_slot_and_levels_of_one_sphere :: proc(t:^testin
     }
     corners:=make([]u32,len(lopsided),context.temp_allocator)
     for &corner,i in corners {corner=u32(i)}
-    one:=[1]Level_Source{{0,u32(len(corners)),0}}
     cone:Mesh_Geometry
-    testing.expect(t,mesh_build({vertices=lopsided[:]},corners,one[:],&cone,context.temp_allocator))
+    testing.expect(t,mesh_build({vertices=lopsided[:]},corners,&cone,context.temp_allocator))
     testing.expect_value(t,len(cone.clusters),1)
     c:=cone.clusters[0]
     cutoff:=f32(i32(c.counts)>>24)/127

@@ -1,5 +1,6 @@
 package rhi
 
+import "base:runtime"
 import "core:sync"
 import "mirai:std/base"
 
@@ -22,19 +23,23 @@ Shader_Claim :: enum u8 {
 // it can take; while only a compiling one exists, the caller waits for it.
 // T has fingerprint, constants, state, users and waiters.
 @(private)
-shader_claim :: proc(pool: ^Pool($T), compiled: ^sync.Cond, lock: ^sync.Mutex, fingerprint: [32]u8, constants: Shader_Constants) -> (claim: Shader_Claim, handle, sibling: base.Handle) {
+shader_claim :: proc(pool: ^Grow_Pool($T), compiled: ^sync.Cond, lock: ^sync.Mutex, fingerprint: [32]u8, constants: Shader_Constants, allocator: runtime.Allocator) -> (claim: Shader_Claim, handle, sibling: base.Handle) {
 	for {
 		same, other := -1, -1
 		other_compiling := false
-		for &entry, i in pool.items[:pool.used] {
-			if !pool.alive[i] || entry.fingerprint != fingerprint {continue}
+		for i in 0 ..< pool.used {
+			chunk := pool.chunks[u32(i) >> pool.chunk_shift]
+			local := u32(i) & pool.chunk_mask
+			if !chunk.alive[local] || chunk.items[local].fingerprint != fingerprint {continue}
+			entry := &chunk.items[local]
 			if entry.constants == constants {same = i; break}
 			if entry.state == .Ready {other = i}
 			if entry.state == .Compiling {other_compiling = true}
 		}
 		if same >= 0 {
-			entry := &pool.items[same]
-			handle = pool_handle(pool, same)
+			chunk := pool.chunks[u32(same) >> pool.chunk_shift]
+			entry := &chunk.items[u32(same) & pool.chunk_mask]
+			handle = grow_pool_handle(pool, same)
 			switch entry.state {
 			case .Ready:
 				entry.users += 1
@@ -48,7 +53,7 @@ shader_claim :: proc(pool: ^Pool($T), compiled: ^sync.Cond, lock: ^sync.Mutex, f
 				for entry.state == .Compiling {sync.cond_wait(compiled, lock)}
 				if entry.state == .Ready {return .Shared, handle, 0}
 				entry.waiters -= 1
-				if entry.waiters == 0 {pool_remove(pool, handle)}
+				if entry.waiters == 0 {grow_pool_remove(pool, handle)}
 				return .Failed, 0, 0
 			}
 		}
@@ -56,11 +61,12 @@ shader_claim :: proc(pool: ^Pool($T), compiled: ^sync.Cond, lock: ^sync.Mutex, f
 			sync.cond_wait(compiled, lock)
 			continue
 		}
-		if !pool_has_room(pool) {return .Full, 0, 0}
-		if other >= 0 {sibling = pool_handle(pool, other)}
+		if other >= 0 {sibling = grow_pool_handle(pool, other)}
 		added: T
 		added.fingerprint, added.constants, added.state = fingerprint, constants, .Compiling
-		return .Compile, pool_add(pool, added), sibling
+		made := grow_pool_add(pool, added, allocator)
+		if made == 0 {return .Full, 0, 0}
+		return .Compile, made, sibling
 	}
 }
 
@@ -68,8 +74,8 @@ shader_claim :: proc(pool: ^Pool($T), compiled: ^sync.Cond, lock: ^sync.Mutex, f
 // ready, with its compiler and each thread that waited for it as users, or
 // failed, which every waiter returns. A failed entry nobody waits for leaves.
 @(private)
-shader_settle :: proc(pool: ^Pool($T), compiled: ^sync.Cond, handle: base.Handle, ready: bool) {
-	entry := pool_get(pool, handle)
+shader_settle :: proc(pool: ^Grow_Pool($T), compiled: ^sync.Cond, handle: base.Handle, ready: bool) {
+	entry := grow_pool_get(pool, handle)
 	if entry == nil || entry.state != .Compiling {return}
 	if ready {
 		entry.state = .Ready
@@ -77,7 +83,7 @@ shader_settle :: proc(pool: ^Pool($T), compiled: ^sync.Cond, handle: base.Handle
 		entry.waiters = 0
 	} else {
 		entry.state = .Failed
-		if entry.waiters == 0 {pool_remove(pool, handle)}
+		if entry.waiters == 0 {grow_pool_remove(pool, handle)}
 	}
 	sync.cond_broadcast(compiled)
 }

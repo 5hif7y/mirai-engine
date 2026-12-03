@@ -10,29 +10,23 @@ import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/subprocess"
 
-// The compilations of every checkout of the repository share a few turns,
-// as many as the memory holds, and go one at a time within a folder they write
-// (workspace.build_acquire). One that waits says for whom. A measurement does
-// not stop them: what they compile while it runs runs at low priority
-// (build.compiler_limits), and it can tell that they ran
-// (workspace.builds_since). When the lock cannot be taken the build goes on
-// without it. This one writes the engine: its folder is held.
+// Builds serialize only in folders they write. During measurements, compilers
+// run at low priority and their activity is reported by workspace.builds_since.
 build_lock :: proc(root,what:string) -> workspace.Lock {return build_lock_folders(root,what,{root})}
 
-// The turn of a build of a project, which holds the folder of the project:
-// the engine only for its game, which compiles the engine from its sources and
-// writes the test worlds of its packages. A library, a test or a program of
-// the project builds against binaries of the engine project_engine_ready made
-// current first, so two projects build side by side.
-project_lock :: proc(root,what,project_root:string,target:build.Target) -> workspace.Lock {
-    if target==.Game {return build_lock_folders(root,what,{root,project_root})}
+// The turn of a build that writes the project's files.
+project_lock :: proc(root,what,project_root:string) -> workspace.Lock {
     return build_lock_folders(root,what,{project_root})
 }
 
 @(private="file")
 build_lock_folders :: proc(root,what:string,folders:[]string) -> workspace.Lock {
-    holder:=fmt.tprintf("pid %d, mirai %s in %s",os.get_pid(),what,root)
-    lock,_:=workspace.build_acquire(root,holder,folders,build_wait_notice)
+    holder:=fmt.tprintf("mirai %s in %s",what,folders[len(folders)-1])
+    lock,ok:=workspace.build_acquire(root,holder,folders,build_wait_notice)
+    if !ok {
+        fmt.eprintfln("mirai: could not lock the build folders for %s",holder)
+        os.exit(1)
+    }
     build_lock_measured(root)
     return lock
 }
@@ -51,14 +45,8 @@ project_engine_ready :: proc(root:string,p:^project.Project,mode:build.Engine_Mo
     return engine_report(build.engine_build({engine_root=root,mode=mode,defines=engine.defines}),root,os.stderr)==0
 }
 
-// The turn of a generation of shaders, which waits for no compilation of
-// another checkout.
-shaders_lock :: proc(root:string) -> workspace.Lock {
-    holder:=fmt.tprintf("pid %d, mirai shaders in %s",os.get_pid(),root)
-    lock,_:=workspace.shaders_acquire(root,holder,build_wait_notice)
-    build_lock_measured(root)
-    return lock
-}
+// Shader generation writes the engine folder.
+shaders_lock :: proc(root:string) -> workspace.Lock {return build_lock(root,"shaders")}
 
 @(private="file")
 build_wait_notice :: proc(holder:string) {
@@ -111,21 +99,21 @@ cmd_locks :: proc(root:string,args:[]string) -> int {
     if len(args)>0 {return argument_unknown("locks",args[0])}
     folder:=workspace.cache_folder(root,"locks",context.temp_allocator)
     names:=make([dynamic]string,context.temp_allocator)
-    append(&names,workspace.BUILD_LOCK,workspace.MEASURE_LOCK,workspace.IMPORT_LOCK)
+    append(&names,workspace.MEASURE_LOCK,workspace.IMPORT_LOCK)
     if entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator);error==nil {
         for entry in entries {
             if !strings.has_suffix(entry.name,".lock") || slice.contains(names[:],entry.name) {continue}
-            if entry.name==workspace.GPU_ADMISSION_LOCK || strings.has_prefix(entry.name,"gpu-") {continue}
+            if entry.name==workspace.GPU_ADMISSION_LOCK || entry.name==workspace.BUILD_ACTIVITY_LOCK || strings.has_prefix(entry.name,"gpu-") {continue}
             append(&names,entry.name)
         }
     }
-    slice.sort(names[3:])
+    slice.sort(names[2:])
     fmt.printfln("Turns of the checkouts of %s (%s):",project.shared_root(root,context.temp_allocator),folder)
     now:=time.now()
+    fmt.printfln("  %-14s %s","builds",workspace.build_active(root)?"active":"free")
     for name in names {
         label:=strings.trim_suffix(name,".lock")
         switch name {
-        case workspace.BUILD_LOCK:   label="build"
         case workspace.MEASURE_LOCK: label="measurement"
         }
         held,holder,since:=workspace.lock_holder(join(folder,name),context.temp_allocator)

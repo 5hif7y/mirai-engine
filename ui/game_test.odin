@@ -61,7 +61,7 @@ images_show_a_part_of_a_texture_with_a_tint :: proc(t:^testing.T) {
     frame:=test_frame(&ctx,&input,proc(ctx:^Context,user:rawptr) {
         if box(ctx,{padding=padding_all(10),gap=10}) {
             image(ctx,{quad={.Image,7,{0.25,0.5,0.5,0.25}},tint={255,128,0,128},width=fixed(64),height=fixed(32)})
-            image(ctx,{quad={quad_user(1),300,{0,0,1,1}},width=fixed(20),height=fixed(20)})
+            image(ctx,{quad={quad_user(1),300,{0,0,1,1}},tint=WHITE,width=fixed(20),height=fixed(20)})
         }
     })
     testing.expect_value(t,len(frame.vertices),12)
@@ -84,8 +84,8 @@ a_box_takes_an_image_or_a_nine_slice_as_its_background :: proc(t:^testing.T) {
     defer context_destroy(&ctx)
     input:=test_input()
     frame:=test_frame(&ctx,&input,proc(ctx:^Context,user:rawptr) {
-        if box(ctx,{id=id(ctx,"window"),width=fixed(200),height=fixed(100),padding=padding_all(16),image={.Image,3,{0,0,1,1}},image_border={16,16,16,16},image_border_uv={0.25,0.25,0.25,0.25},track=true}) {
-            image(ctx,{id=id(ctx,"icon"),quad={.Image,4,{0,0,1,1}},width=fixed(32),height=fixed(32)})
+        if box(ctx,{id=id(ctx,"window"),width=fixed(200),height=fixed(100),padding=padding_all(16),fill=WHITE,image={.Image,3,{0,0,1,1}},image_border={16,16,16,16},image_border_uv={0.25,0.25,0.25,0.25},track=true}) {
+            image(ctx,{id=id(ctx,"icon"),quad={.Image,4,{0,0,1,1}},tint=WHITE,width=fixed(32),height=fixed(32)})
         }
     })
     // Nine quads of the frame, then the icon inside its padding.
@@ -358,4 +358,36 @@ a_canvas_is_drawn_by_its_owner_inside_the_clip_of_its_container :: proc(t:^testi
     test_press(&input)
     test_frame(&ctx,&input,build,&b)
     testing.expect(t,b.it.pressed && b.it.hot)
+}
+
+@(test)
+an_image_tint_is_drawn_literally_transparent_when_zero :: proc(t:^testing.T) {
+    Case :: struct {name:string,tint:Color,nine_slice:bool,want_verts:int}
+    cases:=[]Case{
+        {name="zero tint image is transparent",tint={0,0,0,0},want_verts=0},
+        {name="zero alpha white tint is transparent",tint={255,255,255,0},want_verts=0},
+        {name="white tint image draws",tint=WHITE,want_verts=6},
+        {name="custom tint image draws",tint={80,160,240,128},want_verts=6},
+        {name="zero tint nine-slice is transparent",tint={0,0,0,0},nine_slice=true,want_verts=0},
+        {name="white tint nine-slice draws",tint=WHITE,nine_slice=true,want_verts=54},
+    }
+    for c in cases {
+        ctx:Context
+        testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+        defer context_destroy(&ctx)
+        c:=c
+        build :: proc(ctx:^Context,user:rawptr) {
+            c:=(^Case)(user)
+            desc:=Image{id=id(ctx,"pic"),quad={.Image,7,{0,0,1,1}},tint=c.tint,width=fixed(64),height=fixed(64)}
+            if c.nine_slice {desc.border={8,8,8,8};desc.border_uv={0.25,0.25,0.25,0.25}}
+            image(ctx,desc)
+        }
+        input:=test_input(128,128)
+        frame:=test_frame(&ctx,&input,build,&c)
+        testing.expectf(t,len(frame.vertices)==c.want_verts,"%s: got %d verts, want %d",c.name,len(frame.vertices),c.want_verts)
+        if c.want_verts>0 && len(frame.vertices)>0 {
+            want:=[4]f32{f32(c.tint[0])/255,f32(c.tint[1])/255,f32(c.tint[2])/255,f32(c.tint[3])/255}
+            testing.expectf(t,frame.vertices[0].color==want,"%s: vertex color %v != %v",c.name,frame.vertices[0].color,want)
+        }
+    }
 }

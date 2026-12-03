@@ -1,6 +1,7 @@
 package anim
 
 import "mirai:core"
+import lib "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -35,6 +36,8 @@ test_rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,characters:^Cha
     empty:Pose_Profile
     pose:=modifier_pose(rig,characters)
     if pose==nil {pose=&empty}
+    if len(pose.dynamics)>0 && !lib.pose_world(playing_topology(state).parents[:],
+        playing_pose(state,.Local),playing_pose(state,.World),root) {return false}
     return rigs_apply(state,runtime,rig,pose^,inputs,transforms,parents,root,dt,playback)
 }
 

@@ -34,7 +34,7 @@ Setup_Test_World :: struct {
     joints:core.Table(phys.Joint),
     configs:core.Table(rag.Ragdoll),
     bones:core.Table(rag.Ragdoll_Bone),
-    hierarchy:core.Hierarchy, // a body goes with the entity of its joint
+    hierarchy:core.Hierarchy, // a body goes with its collision filter joints
 }
 Setup_Test :: struct {
     root:string,
@@ -95,7 +95,7 @@ setup_test_rig :: proc(f:^Setup_Test,t:^testing.T,name:string,id:base.Entity_Id,
     skin:[3]aa.Skin_Vertex;for &vertex in skin {vertex.weights[0]=255}
     indices:=[3]u32{0,1,2}
     mesh:=aa.Mesh_Desc{id=mesh_id,skeleton=skeleton_id,joints={{node=0,inverse_bind=1}}}
-    testing.expect(t,aa.mesh_build({vertices=vertices[:],skin=skin[:]},indices[:],nil,&mesh.geometry,context.temp_allocator))
+    testing.expect(t,aa.mesh_build({vertices=vertices[:],skin=skin[:]},indices[:],&mesh.geometry,context.temp_allocator))
     testing.expect_value(t,aa.mesh_save(fmt.tprintf("%s/%s.mesh",f.root,name),&f.assets.types,mesh),aa.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
     w:=&f.world
@@ -156,21 +156,10 @@ setup_test_bodies :: proc(f:^Setup_Test,rig:core.Entity) -> map[string]core.Enti
     return found
 }
 
-// The structural Joint of a body: on a child of it (skipping all-free collision filter joints).
+// The structural Joint of a body: on the body.
 @(private)
-setup_test_joint :: proc(w:^Setup_Test_World,body:core.Entity) -> (e:core.Entity,joint:phys.Joint,found:bool) {
-    is_filter :: proc(j:phys.Joint) -> bool {
-        for a in j.linear {if a.motion!=.Free {return false}}
-        for a in j.angular {if a.motion!=.Free {return false}}
-        return true
-    }
-    for row in 0..<len(w.joints.values) {
-        e=w.joints.entities[row]
-        if parent,ok:=core.get(&w.parents,e);ok && parent.entity==body && !is_filter(w.joints.values[row]) {
-            return e,w.joints.values[row],true
-        }
-    }
-    return core.NONE,{},false
+setup_test_joint :: proc(w:^Setup_Test_World,body:core.Entity) -> (joint:phys.Joint,found:bool) {
+    return core.get(&w.joints,body)
 }
 
 @(test)
@@ -202,19 +191,19 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
     // Spine and chest split the chain; the neck, the clavicles and the toes have no body.
     for name in ([]string{"pelvis","spine_01","spine_02","head","upperarm_l","lowerarm_l","hand_l","thigh_r","calf_r","foot_r"}) {testing.expectf(t,name in bodies,"no body on %s",name)}
     for name in ([]string{"neck_01","spine_03","clavicle_l","ball_l","root","ik_hand_root"}) {testing.expectf(t,!(name in bodies),"a body on %s",name)}
-    _,_,pelvis_joint:=setup_test_joint(w,bodies["pelvis"])
+    _,pelvis_joint:=setup_test_joint(w,bodies["pelvis"])
     testing.expect(t,!pelvis_joint)
     testing.expect_value(t,core.at(&w.colliders,core.row_of(&w.colliders,bodies["pelvis"])).kind,phys.Collider_Kind.Box)
     testing.expect_value(t,core.at(&w.colliders,core.row_of(&w.colliders,bodies["head"])).kind,phys.Collider_Kind.Sphere)
     testing.expect_value(t,core.at(&w.colliders,core.row_of(&w.colliders,bodies["calf_l"])).kind,phys.Collider_Kind.Capsule)
-    _,elbow,_:=setup_test_joint(w,bodies["lowerarm_l"])
+    elbow,_:=setup_test_joint(w,bodies["lowerarm_l"])
     testing.expect(t,elbow.b==bodies["upperarm_l"] && elbow.angular[0].motion==.Locked && elbow.angular[2].motion==.Locked)
     testing.expect(t,elbow.angular[1].motion==.Limited && elbow.angular[1].upper>2 && elbow.angular[1].lower<=0)
-    _,shoulder,_:=setup_test_joint(w,bodies["upperarm_r"])
+    shoulder,_:=setup_test_joint(w,bodies["upperarm_r"])
     testing.expect(t,shoulder.b==bodies["spine_02"] && shoulder.angular[0].motion==.Limited && shoulder.angular[2].motion==.Limited)
-    _,thigh,_:=setup_test_joint(w,bodies["thigh_l"])
+    thigh,_:=setup_test_joint(w,bodies["thigh_l"])
     testing.expect_value(t,thigh.b,bodies["pelvis"])
-    _,head,_:=setup_test_joint(w,bodies["head"])
+    head,_:=setup_test_joint(w,bodies["head"])
     testing.expect_value(t,head.b,bodies["spine_02"])
 
     // Each joint meets the body of its parent part where they touch and with the same frame, and each body sits where its bone and offset put it.
@@ -237,14 +226,14 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
             placed:=mm.transform_compose(world[i],binding.offset)
             testing.expectf(t,linalg.length(placed.position-pose.position)<1e-4 && abs(linalg.dot(placed.rotation,pose.rotation))>.9999,"%s: the bone puts its body at %v, it is at %v",base.text_get(bone.name[:]),placed.position,pose.position)
         }
-        joint_entity,joint,jointed:=setup_test_joint(w,e)
+        joint,jointed:=setup_test_joint(w,e)
         if !jointed {continue}
         testing.expect(t,binding.friction_torque>0)
         parent_rigid:=core.at(&w.rigids,core.row_of(&w.rigids,joint.b))
         ratio:=rigid.mass/parent_rigid.mass
         testing.expectf(t,ratio>=0.8-1e-4 && ratio<=1.2+1e-4,"parent-child mass ratio %v out of [0.8, 1.2]",ratio)
         testing.expect_value(t,phys.joint_configuration_error(joint),phys.Joint_Error.None)
-        frame:=mm.transform_compose(pose,core.to_math(core.at(&w.transforms,core.row_of(&w.transforms,joint_entity))))
+        frame:=mm.transform_compose(pose,{joint.a_anchor,joint.a_rotation,{1,1,1}})
         target:=core.to_math(core.at(&w.transforms,core.row_of(&w.transforms,joint.b)))
         there:=target.position+mm.quat_rotate(target.rotation,joint.b_anchor)
         testing.expectf(t,linalg.length(frame.position-there)<1e-4,"anchors apart: %v %v",frame.position,there)

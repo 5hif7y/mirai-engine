@@ -156,7 +156,8 @@ _ = res; _ = err
 - **Cut contract:** draw cluster where `own` projects within threshold and `parent` does not (`own`
   error 0 at level 0, `parent` error `max(f32)` at root; monotonic errors and nested spheres give
   crack-free cuts). Clusters never span submeshes (`Cluster_Source.ranges`; shared submesh vertex
-  is `Invalid_Mesh`). `cluster_levels_build` encodes discrete LODs in the same format.
+  is `Invalid_Mesh`). `cluster_level_build` encodes level 0 alone in the same format, for a mesh
+  every view draws whole.
 - **Islands (`cluster_islands.odin`):** Aggregate foliage/cards (`Cluster_Source.islands`,
   `island_indices`) prune instead of simplifying (`islands_reduce`: coarsen rungs, halve survivors,
   grow area up to `islands_clouds` bound, error over `ISLAND_PIXELS`, keep last island per class;
@@ -196,7 +197,7 @@ planes.
   - `simplify_of_a_sparse_part_is_that_of_the_part_alone`
   - `cluster_dag_of_a_closed_mesh_cuts_without_cracks_and_is_deterministic`
   - `meshlet_optimize_keeps_each_triangle_and_reuses_vertices_sooner`
-  - `cluster_levels_cut_one_whole_level`
+  - `cluster_level_is_drawn_whole_by_every_view`
   - `a_lone_cluster_is_simplified_into_coarser_levels`
   - `tangents_of_a_curved_grid_match_the_reference`
   - `cook/import`: `the_cluster_dag_of_demo_meshes_cuts_without_cracks_with_errors_that_grow`

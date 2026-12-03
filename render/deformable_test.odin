@@ -4,9 +4,9 @@ import "core:testing"
 import "mirai:asset"
 import mm "mirai:std/math"
 
-// A deformable poses the vertices of level 0 of its source three times
-// (current, previous and rest) after its own copy of its clusters, and stays
-// at level 0.
+// A deformable poses the vertices of its source in a Pose_Slot (current,
+// previous, rest, and posed cluster bounds) without cloning source_mesh's
+// topology, clusters, page tables, or indices.
 @(test)
 a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
@@ -26,34 +26,53 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 			append(&indices, a, a + SIDE, a + 1, a + 1, a + SIDE, a + SIDE + 1)
 		}
 	}
-	whole := len(indices)
-	for q := 0; q < whole / 6; q += 2 {append(&indices, ..indices[q * 6:][:6])}
-	levels := [2]asset.Level_Source{{0, u32(whole), 0}, {u32(whole), u32(len(indices) - whole), 0.1}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices[:], levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices}, indices[:], &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	original := r.scene.meshes[source]
-	testing.expect_value(t, original.level_count, 2)
-	pose, made := deformable_create(r, source)
+	mesh_count_before := len(r.scene.meshes)
+	testing.expect(t, original.level_count >= 2, "the grid has a DAG")
+	// Asked for level 0 alone, as what its topology drives does.
+	testing.expect(t, !first(deformable_create(r, source, 1, true)), "level 0 alone starts at level 0")
+	pose, made := deformable_create(r, source, level0_only = true)
 	if !testing.expect(t, made) {return}
-	mesh := r.scene.meshes[pose]
-	count, _ := level0_vertices(&r.scene, original)
-	testing.expect(t, mesh.flags & MESH_FLAG_LEVEL0 != 0 && mesh.vertices_posed == count && count < original.vertex_count)
-	testing.expect_value(t, mesh.vertex_span, original.vertex_span + 3 * count * POSED_WORDS + original.cluster_count * POSED_BOUNDS_WORDS)
-	testing.expect_value(t, mesh.index_span, original.index_span)
+	testing.expect_value(t, len(r.scene.meshes), mesh_count_before)
+	p := pose_get(&r.scene, pose)
+	if !testing.expect(t, p != nil) {return}
+	count, clusters := level0_vertices(&r.scene, original)
+	testing.expect(t, p.flags & POSE_FLAG_LEVEL0 != 0 && p.vertices_posed == count && count < original.vertex_count)
+	testing.expect_value(t, p.vertex_span, 2 * count * POSED_WORDS + clusters * POSED_BOUNDS_WORDS)
+	testing.expect_value(t, p.rest_span, count * POSED_WORDS)
+	testing.expect(t, p.header_word != GPU_NONE)
 	written, rest, posed, row, known := deformable_vertices(r, pose)
-	testing.expect_value(t, row, u32(pose))
-	testing.expect(t, known && posed == count && written == mesh.posed_word && rest == written + 2 * count * POSED_WORDS)
-	testing.expect_value(t, gpu_mesh(mesh).previous_word, written + count * POSED_WORDS)
-	testing.expect(t, mesh_remove(r, pose))
+	testing.expect_value(t, row, u32(source))
+	testing.expect(t, known && posed == count && written == p.posed_word && rest == p.rest_word)
+	testing.expect_value(t, gpu_pose(p^).previous_word, written + count * POSED_WORDS)
+	testing.expect(t, pose_remove(r, pose))
+	testing.expect(t, !pose_valid(r, pose))
+	// Not asked, it poses every level; locked later it holds level 0 in the words it has.
+	every, every_made := deformable_create(r, source)
+	if !testing.expect(t, every_made) {return}
+	testing.expect(t, !pose_valid(r, pose), "the handle of the pose that left names no other in its slot")
+	q := pose_get(&r.scene, every)
+	span := q.vertex_span
+	testing.expect(t, q.flags & POSE_FLAG_LEVEL0 == 0 && q.vertices_posed == original.vertex_count && q.cluster_count == original.cluster_count)
+	q.fresh, q.dirty = false, false
+	testing.expect(t, pose_level0_lock(r, every) && pose_level0_lock(r, every))
+	testing.expect(t, q.flags & POSE_FLAG_LEVEL0 != 0 && q.vertices_posed == count && q.cluster_count == clusters && q.vertex_span == span)
+	testing.expect(t, q.fresh && q.dirty && q.ray_cut == 0 && q.ray_cut_pinned, "it is posed again, and its rays stay at level 0")
+	testing.expect_value(t, gpu_pose(q^).previous_word, q.posed_word + original.vertex_count * POSED_WORDS)
+	testing.expect(t, pose_remove(r, every))
 }
 
-// An instance whose material program moves vertices shows a pose of its own
-// of level 0 of its mesh, kept while it keeps its identity, mesh and
-// program, with a box grown by the reach the program reads from its
-// parameters; the pose goes when the instance goes or its material stops
-// moving vertices.
+@(private = "file")
+first :: proc(handle: Pose_Handle, ok: bool) -> bool {return ok}
+
+// An instance whose material program moves vertices gets a Pose_Slot over its
+// shared source mesh, kept while it keeps its identity, mesh and program, with
+// a box grown by the reach the program reads from its parameters; the pose
+// goes when the instance goes or its material stops moving vertices.
 @(test)
 an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^testing.T) {
 	r := new(Renderer); defer free(r)
@@ -68,8 +87,7 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	}
 	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
 	g: asset.Mesh_Geometry
-	levels := [1]asset.Level_Source{{0, u32(len(indices)), 0}}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	if !fixture_catalog(t, r) {return}
@@ -84,21 +102,20 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	desc := Instance_Desc{object_id = 1, mesh = source, transform = Mat4(1), material = 1, tint = {1, 1, 1}}
 	scene_given(r, {desc}, nil, {}, {})
 	displaced_prepare(r)
-	pose := Mesh_Handle(s.instances[0].meta.x & INSTANCE_MESH_MASK)
-	if !testing.expect(t, pose != source && mesh_displaced(s, u32(pose)), "the instance shows its pose") {return}
-	skin := s.meshes[pose].skin
-	testing.expect(t, skin.source == source && skin.fresh && skin.dirty && len(s.displaced) == 1)
-	testing.expect_value(t, s.meshes[pose].previous_word, s.meshes[pose].posed_word + s.meshes[pose].vertices_posed * POSED_WORDS)
-	testing.expect(t, s.meshes[pose].bounds_min == s.meshes[source].bounds_min, "the pose keeps the box of its mesh, which programs read")
+	pose := s.instance_pose[0]
+	if !testing.expect(t, pose != 0 && Mesh_Handle(s.instances[0].meta.x & INSTANCE_MESH_MASK) == source && pose_displaced(s, pose), "the instance attaches a pose slot over its shared source mesh") {return}
+	p := pose_get(s, pose)
+	testing.expect(t, p != nil && p.source == source && p.fresh && p.dirty && len(s.displaced) == 1)
+	testing.expect_value(t, p.previous_word, p.posed_word + p.vertices_posed * POSED_WORDS)
 	skins_bounds(r)
 	testing.expect_value(t, s.instances[0].bounds_min.xyz, s.meshes[source].bounds_min - 0.5)
 	testing.expect_value(t, s.instances[0].bounds_max.xyz, s.meshes[source].bounds_max + 0.5)
 	// Another reach grows its box; the same scene keeps its pose.
 	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {1, 0, 0, 0}))
-	skin.inputs = 0
+	p.inputs = 0
 	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
 	displaced_prepare(r)
-	testing.expect(t, skin.dirty && skin.inputs != 0)
+	testing.expect(t, p.dirty && p.inputs != 0)
 	skins_bounds(r)
 	testing.expect_value(t, s.instances[0].bounds_max.xyz, s.meshes[source].bounds_max + 1)
 	// A reach the instance gives over its row grows its box alone and moves its pose again: the row stays.
@@ -107,10 +124,10 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	given: Instance_Material_Values
 	instance_material_values_hold(r, &given, 1, moving, further)
 	version := s.material_versions[1]
-	skin.dirty = false
+	p.dirty = false
 	testing.expect(t, scene_tint(r, {0}, {{1, 1, 1}}, {{}}, {given}))
 	displaced_prepare(r)
-	testing.expect(t, skin.dirty && s.material_versions[1] == version)
+	testing.expect(t, p.dirty && s.material_versions[1] == version)
 	skins_bounds(r)
 	testing.expect_value(t, s.instances[0].bounds_max.xyz, s.meshes[source].bounds_max + 2)
 	testing.expect(t, scene_tint(r, {0}, {{1, 1, 1}}, {{}}, {{}}))
@@ -119,25 +136,25 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	testing.expect_value(t, s.instances[0].bounds_max.xyz, s.meshes[source].bounds_max + 1)
 	scene_given(r, {desc}, nil, {}, {})
 	displaced_prepare(r)
-	testing.expect_value(t, Mesh_Handle(s.instances[0].meta.x & INSTANCE_MESH_MASK), pose)
+	testing.expect_value(t, s.instance_pose[0], pose)
 	// A material that moves nothing gives it its mesh back, and the pose goes.
 	plain := DEFAULT_MATERIAL
 	materials_update(r, {plain, DEFAULT_MATERIAL}, {1})
 	displaced_prepare(r)
-	testing.expect_value(t, Mesh_Handle(s.instances[0].meta.x & INSTANCE_MESH_MASK), source)
-	testing.expect(t, len(s.displaced) == 0 && s.meshes[pose].vertex_count == 0)
+	testing.expect_value(t, s.instance_pose[0], Pose_Handle(0))
+	testing.expect(t, len(s.displaced) == 0 && !pose_valid(r, pose))
 	testing.expect_value(t, s.instances[0].bounds_max.xyz, s.meshes[source].bounds_max)
 	// Moving again it takes a new pose, which goes with the instance.
 	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
 	displaced_prepare(r)
-	testing.expect(t, mesh_displaced(s, s.instances[0].meta.x & INSTANCE_MESH_MASK) && len(s.displaced) == 1)
+	testing.expect(t, pose_displaced(s, s.instance_pose[0]) && len(s.displaced) == 1)
 	other := desc
 	other.object_id = 2
 	testing.expect(t, scene_update(r, 0, {other}))
 	displaced_prepare(r)
-	moved := s.instances[0].meta.x & INSTANCE_MESH_MASK
-	testing.expect(t, mesh_displaced(s, moved) && len(s.displaced) == 1, "another identity, another pose: the first goes")
+	moved := s.instance_pose[0]
+	testing.expect(t, pose_displaced(s, moved) && len(s.displaced) == 1, "another identity, another pose: the first goes")
 	scene_given(r, {}, nil, {}, {})
 	displaced_prepare(r)
-	testing.expect(t, len(s.displaced) == 0 && s.meshes[moved].vertex_count == 0)
+	testing.expect(t, len(s.displaced) == 0 && !pose_valid(r, moved))
 }

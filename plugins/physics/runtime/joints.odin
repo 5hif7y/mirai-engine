@@ -6,9 +6,10 @@ import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
 // Keeps the joints of the simulation equal to the Joint rows, while playing.
-// Body a of a Joint is body A of the simulation, whose frame is the Transform
-// of the entity of the joint, so the angle or translation of the joint is
-// that of b relative to it.
+// Body a of a Joint is body A of the simulation and a_anchor and a_rotation
+// its frame on it, so the angle or translation of the joint is that of b
+// relative to it. Two static bodies are a joint at rest: none is made until
+// one of them moves.
 
 // The link of the joint of an entity; the joint of another generation of its
 // index goes first. nil without memory.
@@ -51,12 +52,18 @@ world_body :: proc(state:^Physics_State) -> sim.Body_Handle {
 @(private)
 joint_quat :: proc "contextless" (q:mm.Quat) -> mm.Quat {return q==0?1:linalg.normalize(q)}
 
-// Entity a of a joint: the parent of its entity unless it names one.
+// Entity a of a joint: the entity of the joint unless it names one.
+joint_a :: proc "contextless" (e:core.Entity,joint:Joint) -> core.Entity {
+    return joint.a if joint.a!=core.NONE else e
+}
+
+// The frame of a joint on the body of a: a_anchor in the space of a, scaled as a is, as its shapes are.
 @(private)
-joint_a :: proc(s:^Sync,e:core.Entity,joint:Joint) -> core.Entity {
-    if joint.a!=core.NONE {return joint.a}
-    parent,_:=core.get(s.parents,e)
-    return parent.entity
+joint_frame_a :: proc(s:^Sync,a:core.Entity,joint:Joint) -> (body:sim.Transform,world:mm.Transform) {
+    there,_:=core.world_of(s.transforms,s.parents,a)
+    body={joint.a_anchor*there.scale,joint_quat(joint.a_rotation)}
+    world={there.position+mm.quat_rotate(there.rotation,body.p),linalg.normalize(there.rotation*body.q),{1,1,1}}
+    return
 }
 
 // Where a frame in the world is seen from an entity, NONE being the world.
@@ -70,7 +77,8 @@ joint_frame_from :: proc(s:^Sync,from:core.Entity,frame:mm.Transform) -> sim.Tra
 
 // What the joint is made from: it is made again when it changes.
 joint_frames_same :: proc "contextless" (a,b:Joint) -> bool {
-    return a.a==b.a && a.b==b.b && a.collide==b.collide && a.b_frame==b.b_frame && a.b_anchor==b.b_anchor && a.b_rotation==b.b_rotation
+    return a.a==b.a && a.b==b.b && a.collide==b.collide && a.a_anchor==b.a_anchor && a.a_rotation==b.a_rotation &&
+        a.b_frame==b.b_frame && a.b_anchor==b.b_anchor && a.b_rotation==b.b_rotation
 }
 
 // What of a Joint_State the joint is made from.
@@ -122,46 +130,45 @@ joint_reconcile :: proc(s:^Sync,states:^core.Table(Joint_State),e:core.Entity,jo
     held,has_state:=joint_state_read(states,e)
     st:=held
     st.error=joint_configuration_error(joint)
-    a:=joint_a(s,e,joint)
-    body_a:=a==core.NONE?sim.Body_Handle{}:joint_body(s,a)
+    a:=joint_a(e,joint)
+    body_a:=joint_body(s,a)
     body_b:=joint.b==core.NONE?world_body(s.state):joint_body(s,joint.b)
     if st.error==.None && (body_a=={} || body_b=={} || body_a==body_b) {st.error=.Invalid_Bodies}
+    resting:=st.error==.None && sim.body_type(w,body_a)==.Static && sim.body_type(w,body_b)==.Static
     wanted:=!st.broken && st.error==.None
-    // Its frame on a moves with its own Transform, unless it is on the entity of a, whose frame it is.
-    local:core.Transform
-    if a!=e {local,_=core.get(s.transforms,e)}
     valid:=sim.joint_valid(w,l.joint)
-    same:=joint_frames_same(l.applied,joint) && l.frames==joint_frames(joint,held) && l.a==body_a && l.b==body_b && l.local==local
+    same:=joint_frames_same(l.applied,joint) && l.frames==joint_frames(joint,held) && l.a==body_a && l.b==body_b && l.resting==resting
     if valid && (!wanted || !same) {
         sim.joint_destroy(w,l.joint)
         l.joint,valid={},false
         // The frame on b of a body another owner places is the one that owner took.
         if !joint.b_frame && !core.has(s.targets,e) {st.taken=false}
     }
-    if !wanted || l.refused && same {
+    if wanted && !joint.b_frame && !st.taken {
+        _,world:=joint_frame_a(s,a,joint)
+        taken:=joint_frame_from(s,joint.b,world)
+        st.b_anchor,st.b_rotation,st.taken=taken.p,taken.q,true
+    }
+    if !wanted || resting || l.refused && same {
         if l.refused && same && st.error==.None {st.error=.Capacity}
+        // At rest it waits as it is: when a body moves it is made from the frames it took.
+        if resting {l.applied,l.frames,l.a,l.b,l.resting,l.refused=joint,joint_frames(joint,st),body_a,body_b,true,false}
         if st!=held || !has_state {core.add(states,e,st)}
         return
     }
     if !valid {
-        here,_:=core.world_of(s.transforms,s.parents,e)
         frame_b:=sim.Transform{joint.b_anchor,joint_quat(joint.b_rotation)}
-        if !joint.b_frame {
-            if !st.taken {
-                taken:=joint_frame_from(s,joint.b,here)
-                st.b_anchor,st.b_rotation,st.taken=taken.p,taken.q,true
-            }
-            frame_b={st.b_anchor,joint_quat(st.b_rotation)}
-        }
+        if !joint.b_frame {frame_b={st.b_anchor,joint_quat(st.b_rotation)}}
+        frame_a,_:=joint_frame_a(s,a,joint)
         desc:=sim.Joint_Desc{
-            body_a=body_a,body_b=body_b,frame_a=joint_frame_from(s,a,here),frame_b=frame_b,
+            body_a=body_a,body_b=body_b,frame_a=frame_a,frame_b=frame_b,
             // The world body carries the static colliders: what is jointed to the world collides with them.
             collide_connected=joint.collide || body_b==s.state.world_body,
             break_force=joint.break_force,break_torque=joint.break_torque,user_data=u64(e),linear=joint.linear,angular=joint.angular,
         }
         l.joint=sim.joint_create(w,desc)
         l.applied=joint
-        l.a,l.b,l.local=body_a,body_b,local
+        l.a,l.b,l.resting=body_a,body_b,false
         l.refused=l.joint=={}
         if l.refused {
             core.report(s.problems,e,"physics.joints","its Joint was refused by the simulation: the %d joints of Physics_Settings.joints are in use; raise joints, or remove joints (Joint_State.error is Capacity)",w.desc.joint_capacity)

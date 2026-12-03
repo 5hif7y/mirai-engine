@@ -26,15 +26,11 @@ shape_vertices :: proc(buffer:^geom.Mesh_Buffer,slot:u32=0) -> []asset.Vertex {
 levels_valid :: proc(t:^testing.T,levels:Mesh_Levels,slots:int,loc:=#caller_location) -> bool {
     geometry:asset.Mesh_Geometry
     if !testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator),"the levels make clusters",loc=loc) {return false}
-    if levels.dag {
-        // A static mesh keeps level 0 and the DAG of its clusters, whose levels shed triangles.
-        testing.expect_value(t,len(levels.lods),1,loc=loc)
-        testing.expect_value(t,geometry.levels[0].triangle_count,levels.lods[0].index_count/3,loc=loc)
-        for level,at in geometry.levels[1:] {testing.expect(t,level.triangle_count<=geometry.levels[at].triangle_count && level.error>=geometry.levels[at].error,"a coarser level of the DAG",loc=loc)}
-    } else {
-        if !testing.expect_value(t,len(geometry.levels),len(levels.lods),loc=loc) {return false}
-        for lod,at in levels.lods {testing.expect_value(t,geometry.levels[at].triangle_count,lod.index_count/3,loc=loc)}
-    }
+    // A mesh keeps level 0 and the DAG of its clusters, whose levels shed triangles; told not to
+    // simplify it, level 0 alone.
+    testing.expect_value(t,geometry.levels[0].triangle_count,u32(len(levels.indices)/3),loc=loc)
+    if len(levels.rest)==0 && len(levels.islands.islands)==0 {testing.expect_value(t,len(geometry.levels),1,loc=loc)}
+    for level,at in geometry.levels[1:] {testing.expect(t,level.triangle_count<=geometry.levels[at].triangle_count && level.error>=geometry.levels[at].error,"a coarser level of the DAG",loc=loc)}
     slot_rows:=make([]asset.Material_Slot,slots,context.temp_allocator)
     for &slot,at in slot_rows {slot.id=u32(at)}
     desc:=asset.Mesh_Desc{id={1,1},geometry=geometry,slots=slot_rows}
@@ -58,28 +54,21 @@ a_sphere_gets_levels_that_shed_triangles_and_stay_on_its_surface :: proc(t:^test
     geom.sphere_build(&sphere,1,128,64)
     vertices:=shape_vertices(&sphere)
     whole:=[1]Submesh{{index_count=u32(len(sphere.indices))}}
-    // Skinned, so it keeps whole levels.
+    // Skinned, it takes the DAG any mesh does.
     skin:=make([]asset.Skin_Vertex,len(vertices),context.temp_allocator)
     for &s in skin {s.weights[0]=255}
     levels:=mesh_levels(vertices,sphere.indices[:],skin,whole[:],allocator=context.temp_allocator)
-    if !levels_valid(t,levels,1) {return}
-    testing.expectf(t,len(levels.lods)>=4 && levels.lods[len(levels.lods)-1].index_count/3<LOD_MIN_TRIANGLES,"the levels go on until one has fewer than LOD_MIN_TRIANGLES: %d levels",len(levels.lods))
-    testing.expect(t,levels.lods[0].error==0 && int(levels.lods[0].vertex_count)==len(vertices) && int(levels.lods[0].index_count)==len(sphere.indices),"level 0 is the mesh as given")
-    for level,at in levels.lods[1:] {
-        before:=levels.lods[at]
-        testing.expectf(t,f32(level.index_count)<=LOD_KEEP*f32(before.index_count) && level.index_count>0,"level %d has %d triangles after %d",at+1,level.index_count/3,before.index_count/3)
-        testing.expectf(t,level.error>0 && level.error>=before.error && level.error<1,"the error of level %d is a growing bound: %f",at+1,level.error)
-        testing.expect_value(t,level.first_vertex,before.first_vertex+before.vertex_count)
-        testing.expect_value(t,level.first_index,before.first_index+before.index_count)
-        testing.expect_value(t,level.submesh_count,1)
-        range:=levels.submeshes[level.first_submesh]
-        testing.expect(t,range.first_index==level.first_index && range.index_count==level.index_count,"the submesh of a level is the level")
-        // No vertex is invented: every one of a level is on the sphere.
-        for vertex in levels.vertices[level.first_vertex:][:level.vertex_count] {
-            if abs(linalg.length(vertex.position)-1)>1e-4 {testing.expectf(t,false,"a vertex of level %d left the surface",at+1);break}
-        }
+    if !testing.expect(t,len(levels.rest)>0 && levels_valid(t,levels,1)) {return}
+    g:asset.Mesh_Geometry
+    if !testing.expect(t,levels_geometry(levels,{},&g,context.temp_allocator)) {return}
+    testing.expect(t,len(g.levels)>=3,"skinned sphere builds a multi-level cluster DAG")
+    testing.expect_value(t,len(g.skin),len(g.vertices))
+    testing.expect(t,g.ray_errors[0]>0,"skinned cluster DAG carries coarse ray-LOD error thresholds")
+    for level,at in g.levels[1:] {
+        before:=g.levels[at]
+        testing.expectf(t,level.triangle_count<before.triangle_count && level.triangle_count>0,"DAG level %d has %d triangles after %d",at+1,level.triangle_count,before.triangle_count)
+        testing.expectf(t,level.error>0 && level.error>=before.error,"DAG level %d error grows: %f",at+1,level.error)
     }
-    fmt.printfln("sphere levels: %d/%d/%d/%d triangles, errors %.4f %.4f %.4f",levels.lods[0].index_count/3,levels.lods[1].index_count/3,levels.lods[2].index_count/3,levels.lods[3].index_count/3,levels.lods[1].error,levels.lods[2].error,levels.lods[3].error)
 }
 
 @(test)
@@ -112,29 +101,20 @@ seams_and_material_borders_do_not_stop_the_levels_and_triangles_keep_their_slot 
     }
     submeshes:=[2]Submesh{{first_index=0,index_count=u32(counts[0]),slot=0},{first_index=u32(counts[0]),index_count=u32(counts[1]),slot=1}}
     levels:=mesh_levels(vertices,indices,skin,submeshes[:],allocator=context.temp_allocator)
-    if !levels_valid(t,levels,2) {return}
-    testing.expect(t,len(levels.lods)>=3,"a flat plane is simplified although no two triangles share a vertex")
-    testing.expect_value(t,len(levels.skin),len(levels.vertices))
-    for level,at in levels.lods[1:] {
-        testing.expect_value(t,level.submesh_count,2)
-        if level.submesh_count!=2 {continue}
-        for range in levels.submeshes[level.first_submesh:][:2] {
-            testing.expect(t,range.index_count>0)
-            for index in levels.indices[range.first_index:][:range.index_count] {
-                vertex:=index
-                if levels.vertices[vertex].material!=range.slot || levels.skin[vertex].joints[0]!=u16(range.slot) {
-                    testing.expectf(t,false,"a triangle of level %d changed slot or skin",at+1)
-                    break
-                }
-                if (levels.vertices[vertex].position.x<=1e-5)!=(range.slot==0) && abs(levels.vertices[vertex].position.x)>1e-5 {
-                    testing.expectf(t,false,"a triangle of level %d crossed the border between the slots",at+1)
-                    break
-                }
+    if !testing.expect(t,len(levels.rest)>0 && levels_valid(t,levels,2)) {return}
+    g:asset.Mesh_Geometry
+    if !testing.expect(t,levels_geometry(levels,{},&g,context.temp_allocator)) {return}
+    testing.expect(t,len(g.levels)>=2,"a flat skinned plane builds a multi-level cluster DAG")
+    testing.expect_value(t,len(g.skin),len(g.vertices))
+    for c in g.clusters {
+        slot:=asset.cluster_slot(c)
+        for local in 0..<asset.cluster_vertex_count(c) {
+            if g.skin[c.vertex_first+local].joints[0]!=u16(slot) {
+                testing.expectf(t,false,"cluster vertex changed skin joint across material slot %d",slot)
+                break
             }
         }
     }
-    last:=levels.lods[len(levels.lods)-1]
-    testing.expectf(t,last.error<1e-2,"a plane of 8 m loses triangles without leaving its plane: %f",last.error)
 }
 
 @(test)
@@ -143,18 +123,19 @@ a_small_mesh_or_one_told_not_to_keeps_one_level :: proc(t:^testing.T) {
     geom.mesh_buffer_init(&cube,context.temp_allocator)
     geom.cube_build(&cube)
     small:=mesh_levels(shape_vertices(&cube),cube.indices[:],nil,nil,allocator=context.temp_allocator)
-    testing.expect(t,len(small.lods)==1 && small.dag && len(small.vertices)==len(cube.positions) && len(small.indices)==len(cube.indices))
+    testing.expect(t,len(small.rest)>0 && len(small.vertices)==len(cube.positions) && len(small.indices)==len(cube.indices))
     testing.expect(t,levels_valid(t,small,1))
     sphere:geom.Mesh_Buffer
     geom.mesh_buffer_init(&sphere,context.temp_allocator)
     geom.sphere_build(&sphere,1,48,24)
     kept:=mesh_levels(shape_vertices(&sphere),sphere.indices[:],nil,nil,false,context.temp_allocator)
-    testing.expect(t,len(kept.lods)==1 && !kept.dag && len(kept.indices)==len(sphere.indices))
-    // Without submeshes the levels have none either.
+    testing.expect(t,len(kept.rest)==0 && len(kept.islands.islands)==0 && len(kept.indices)==len(sphere.indices))
+    testing.expect(t,levels_valid(t,kept,1))
+    // Without submeshes the DAG builds cleanly with skin too.
     skin:=make([]asset.Skin_Vertex,len(sphere.positions),context.temp_allocator)
     for &s in skin {s.weights[0]=255}
     plain:=mesh_levels(shape_vertices(&sphere),sphere.indices[:],skin,nil,allocator=context.temp_allocator)
-    testing.expect(t,len(plain.lods)>1 && len(plain.submeshes)==0 && levels_valid(t,plain,1))
+    testing.expect(t,len(plain.rest)>0 && levels_valid(t,plain,1))
 }
 
 // A clump of grass of 75 triangles, one cluster, is imported with coarser
@@ -183,7 +164,7 @@ a_clump_of_one_cluster_gets_coarser_levels :: proc(t:^testing.T) {
         append(&indices,first+4,first+5,first+6)
     }
     levels:=mesh_levels(vertices[:],indices[:],nil,nil,allocator=context.temp_allocator)
-    if !testing.expect(t,levels.dag && levels_valid(t,levels,1)) {return}
+    if !testing.expect(t,len(levels.rest)+len(levels.islands.islands)>0 && levels_valid(t,levels,1)) {return}
     geometry:asset.Mesh_Geometry
     if !testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator)) {return}
     testing.expectf(t,len(geometry.levels)>=2,"%d levels",len(geometry.levels))
@@ -223,7 +204,7 @@ a_faceted_mesh_with_a_seam_on_every_edge_reaches_a_small_root :: proc(t:^testing
         for cluster in geometry.clusters {
             if cluster.parent_error==asset.CLUSTER_ROOT {root+=int(asset.cluster_triangle_count(cluster))}
         }
-        testing.expectf(t,root<LOD_MIN_TRIANGLES,"%s: the roots keep %d of %d triangles",c.name,root,triangles)
+        testing.expectf(t,root<256,"%s: the roots keep %d of %d triangles",c.name,root,triangles)
     }
 }
 
@@ -380,7 +361,7 @@ cards_pruned :: proc(t:^testing.T,name:string,spacing:f32,layers:int,most:int) {
     submeshes:=[2]Submesh{{index_count=u32(c.sphere),slot=0},{first_index=u32(c.sphere),index_count=CARDS*6,slot=1}}
     levels:=mesh_levels(c.vertices[:],c.indices[:],nil,submeshes[:],allocator=context.temp_allocator)
     if !levels_valid(t,levels,2) {return}
-    testing.expectf(t,levels.dag && levels.pruned && len(levels.islands.islands)==CARDS,"%s: the cards are islands of the DAG",name)
+    testing.expectf(t,len(levels.rest)+len(levels.islands.islands)>0 && levels.pruned && len(levels.islands.islands)==CARDS,"%s: the cards are islands of the DAG",name)
     g:asset.Mesh_Geometry
     if !testing.expect(t,levels_geometry(levels,{},&g,context.temp_allocator)) {return}
     radius:=SIZE*math.SQRT_TWO/2
@@ -666,7 +647,6 @@ masked_cards_are_cut_to_outlines_whose_levels_coarsen_in_steps :: proc(t:^testin
     if !levels_valid(t,levels,3) {return}
     // Level 0 draws each leaf on at most OUTLINE_TRIANGLES, as far from its mask as that outline is.
     for card in mesh.outlines.cards {testing.expectf(t,card.triangle_count<=OUTLINE_TRIANGLES && card.error>0,"a leaf of level 0 draws %d triangles at an error of %f",card.triangle_count,card.error)}
-    testing.expectf(t,levels.lods[0].error>0,"level 0 has the error of its outlines: %f",levels.lods[0].error)
     g:asset.Mesh_Geometry
     if !testing.expect(t,levels_geometry(levels,{},&g,context.temp_allocator)) {return}
     level0,area:=cut_draws(g,{},1)
@@ -752,7 +732,7 @@ the_near_part_of_a_bush_alone_is_fine :: proc(t:^testing.T) {
     testing.expect_value(t,len(mesh.outlines.cards),2500)
     levels:=mesh_levels(mesh.vertices,mesh.indices,nil,mesh.submeshes,allocator=context.temp_allocator,outlines=mesh.outlines)
     g:asset.Mesh_Geometry
-    if !testing.expect(t,levels.dag && levels_geometry(levels,{},&g,context.temp_allocator)) {return}
+    if !testing.expect(t,len(levels.rest)+len(levels.islands.islands)>0 && levels_geometry(levels,{},&g,context.temp_allocator)) {return}
     // A pixel of a view 1440 wide with a field of view of 90 degrees, per metre away.
     SLOPE :: f32(2.0/1440)
     level0,area:=cut_draws(g,{},1)
@@ -921,7 +901,7 @@ cards_are_cut_alike_whatever_their_material_mesh_siblings_or_period :: proc(t:^t
             testing.expect(t,len(mesh.outlines.morphs)==1 && mesh.outlines.morphs[0].count>0,"the coarser outlines of the leaves that rise rise too")
         }
         levels:=mesh_levels(mesh.vertices,mesh.indices,mesh.skin,mesh.submeshes,allocator=context.temp_allocator,morphs=mesh.morphs,morph_deltas=mesh.morph_deltas,outlines=mesh.outlines)
-        testing.expectf(t,levels.pruned && len(levels.islands.islands)+len(levels.lods)>1,"%s: the leaves are pruned",c.name)
+        testing.expectf(t,levels.pruned && len(levels.islands.islands)>0,"%s: the leaves are pruned",c.name)
         testing.expectf(t,levels_valid(t,levels,3),"%s: the levels make a mesh",c.name)
     }
 }

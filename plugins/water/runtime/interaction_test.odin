@@ -74,10 +74,33 @@ a_body_that_leaves_the_water_stays_wet_and_dries_in_wet_seconds :: proc(t:^testi
     testing.expect(t,wet_level(0.5)==0.5 && wet_level(1.0/1000)==0 && wet_level(2)==1)
 }
 
+// A listener that dives under a sea whose surface is at 0 and comes back up,
+// a tick of 0.05 s each: it goes under only past the band below the surface
+// and out only past it above, and its medium fades in over enter and out over
+// exit. A dry box takes it out, and no fluid at all is the air.
 @(test)
-under_the_surface_the_listener_hears_through_the_water :: proc(t:^testing.T) {
-    under:=medium_at({density=1025},true)
-    testing.expect(t,under.lowpass==UNDER_LOWPASS && under.weight==1 && under.reverb==UNDER_REVERB && base.text_get(under.snapshot[:])==UNDER_SNAPSHOT)
-    testing.expect(t,medium_at({density=0},true)=={},"in a dry box or over the surface, the air")
-    testing.expect(t,medium_at({},false)=={},"and where there is no fluid")
+under_the_surface_the_listener_hears_through_the_water_past_its_band_and_fades :: proc(t:^testing.T) {
+    sound:=Water_Acoustics{lowpass=600,reverb={room_size=0.3,damping=0.9,wet=0.5,width=0.5},enter=0.1,exit=0.4,surface_band=0.1}
+    Step :: struct {what:string,y:f32,density:f32,found:bool,under:bool,weight:f32}
+    l:Listener_Water
+    for step in ([?]Step{
+        {"over the sea",1,0,true,false,0},
+        {"its head just under the surface: not yet",-0.05,1025,true,false,0},
+        {"past the band: under, half faded in",-0.15,1025,true,true,0.5},
+        {"under: whole",-0.5,1025,true,true,1},
+        {"back near the surface: still under",-0.05,1025,true,true,1},
+        {"just over it: still under",0.05,0,true,true,1},
+        {"past the band over it: out, fading slower",0.15,0,true,false,0.875},
+        {"out",1,0,true,false,0.75},
+        {"in a dry box under the sea",-3,0,true,false,0.625},
+        {"where there is no fluid",0,0,false,false,0.5},
+    }) {
+        medium:=listener_hear(&l,{height=0,density=step.density},step.found,sound,step.y,0.05)
+        testing.expectf(t,l.under==step.under && abs(l.weight-step.weight)<1e-5,"%s: under %v at %v",step.what,l.under,l.weight)
+        testing.expectf(t,medium.weight==l.weight && (l.weight==0 || (medium.lowpass==600 && medium.reverb==sound.reverb && base.text_get(medium.snapshot[:])==UNDER_SNAPSHOT)),"%s: %v",step.what,medium)
+    }
+    for _ in 0..<10 {listener_hear(&l,{},false,sound,0,0.05)}
+    testing.expect(t,l.weight==0 && listener_hear(&l,{},false,sound,0,0.05)=={},"faded out, the air")
+    instant:=Listener_Water{}
+    testing.expect(t,listener_hear(&instant,{height=0,density=1000},true,{lowpass=800},-1,0.01).weight==1,"no enter and no band: under at once")
 }

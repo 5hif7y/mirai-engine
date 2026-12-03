@@ -24,8 +24,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy);
     if (any(p >= int2(lens.target.xy))) return;
     bool first = lens.level.y != 0u;
-    float lod = first ? 0.0 : float(lens.level.x) - 1.0;
-    float2 texel = 1.0 / float2(texture_size(source, uint(lod)));
+    float lod = 0.0;
+    float2 texel = 1.0 / float2(texture_size(source, 0u));
     float2 uv = (float2(p) + 0.5) * lens.target.zw;
     float3 a = tap(uv, texel, float2(-2.0, -2.0), lod), b = tap(uv, texel, float2(0.0, -2.0), lod), c = tap(uv, texel, float2(2.0, -2.0), lod);
     float3 d = tap(uv, texel, float2(-2.0, 0.0), lod), e = tap(uv, texel, float2(0.0, 0.0), lod), f = tap(uv, texel, float2(2.0, 0.0), lod);

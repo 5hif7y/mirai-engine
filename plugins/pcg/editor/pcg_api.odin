@@ -103,7 +103,7 @@ Layer_Params :: struct {
     op:[8]u8 `mirai:"text,label=add, set or remove"`,
     layer:u32 `mirai:"optional,label=The id of the layer set or remove change, as pcg.inspect lists them"`,
     index:int `mirai:"optional,min=0,label=Its place among the layers from 0; omitted: add puts it at the end and set leaves it"`,
-    kind:[16]u8 `mirai:"text,optional,label=scatter, cascade or grammar; omitted on add: scatter"`,
+    kind:[16]u8 `mirai:"text,optional,label=scatter, cascade, grammar or authored; omitted on add: scatter"`,
     tier:[8]u8 `mirai:"text,optional,label=macro, meso or micro"`,
     asset:base.Asset_Id `mirai:"optional,label=What it places: a prefab, which promoting a point spawns, or a mesh"`,
     density:f32 `mirai:"optional,min=0,label=Scatter: points per m2; Cascade: children per parent"`,
@@ -222,14 +222,29 @@ Point_Ref :: struct {
     id:u64 `mirai:"label=Its stable authored id"`,
 }
 
+Point_Move :: struct {
+    coord:[2]i32 `mirai:"label=The current cell of the point"`,
+    id:u64 `mirai:"label=Its stable authored id"`,
+    position:[3]f32 `mirai:"optional,label=New position in world or local space; omitted: keeps current"`,
+    rotation:[4]f32 `mirai:"optional,label=New x, y, z, w; omitted: keeps current"`,
+    scale:[3]f32 `mirai:"optional,label=New scale along x, y and z; omitted: keeps current"`,
+}
+
 Points_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=The entity of the Pcg_Graph"`,
-    op:[8]u8 `mirai:"text,label=add, remove or clear"`,
-    layer:u32 `mirai:"optional,label=Scatter layer id; omitted on add: first layer placing asset, or a new density-0 layer"`,
+    op:[8]u8 `mirai:"text,label=add, remove, move, select or clear"`,
+    layer:u32 `mirai:"optional,label=Authored layer id; omitted on add: first Authored layer placing asset, or a new Authored layer"`,
     asset:base.Asset_Id `mirai:"optional,label=Prefab or mesh when layer is omitted on add"`,
-    space:[8]u8 `mirai:"text,optional,label=world (default) or local (graph frame) for add"`,
+    space:[8]u8 `mirai:"text,optional,label=world (default) or local (graph frame) for add, move and select"`,
     points:[POINTS_API_MAX]Point_Item `mirai:"optional,label=Points to add (up to 256 per call)"`,
     remove:[POINTS_API_MAX]Point_Ref `mirai:"optional,label=Authored points to remove (up to 256 per call)"`,
+    moves:[POINTS_API_MAX]Point_Move `mirai:"optional,label=Authored points to move (up to 256 per call)"`,
+    select:[POINTS_API_MAX]Point_Ref `mirai:"optional,label=Explicit authored points to select (up to 256); omitted on select: filter by layer and optional box or sphere"`,
+    center:[3]f32 `mirai:"optional,label=Sphere center for select (with radius)"`,
+    radius:f32 `mirai:"optional,min=0,unit=m,label=Sphere radius for select"`,
+    min:[3]f32 `mirai:"optional,label=Box min corner for select (with max)"`,
+    max:[3]f32 `mirai:"optional,label=Box max corner for select"`,
+    limit:u32 `mirai:"optional,min=1,max=4096,clamp,label=Selected points listed at most (default 256)"`,
 }
 
 Point_Placed :: struct {
@@ -242,14 +257,17 @@ Points_Result :: struct {
     layer:u32,
     added:int,
     removed:int,
+    moved:int,
     points:int `mirai:"label=Authored points held in the source after this call"`,
     placed:[]Point_Placed `mirai:"optional"`,
+    selected:[]Sample_Instance `mirai:"optional"`,
+    more:bool `mirai:"optional"`,
 }
 
 Absorb_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=The entity of the Pcg_Graph"`,
     entities:[ABSORB_API_MAX]editor.Api_Entity_Text `mirai:"text,entity,label=Scene entities to move into authored points of the graph (prefab roots without overrides, or childless plain Mesh_Renderer entities)"`,
-    layer:u32 `mirai:"optional,label=Scatter layer id; omitted: first layer placing each asset, or a new density-0 layer"`,
+    layer:u32 `mirai:"optional,label=Authored layer id; omitted: first Authored layer placing each asset, or a new Authored layer"`,
 }
 
 Absorb_Result :: struct {
@@ -270,8 +288,8 @@ pcg_api_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{name="pcg.density",summary="Moves the density the cells of a Pcg_Graph keep toward a value over a disc or a box of the world, as one stroke of the brush and one step of undo.",params=type_info_of(Density_Params),defaults=&density_defaults,result=type_info_of(Density_Result),run=api_density})
     editor.api_method_register(s,{name="pcg.suppress",summary="Takes a point out of a Pcg_Graph (removing an authored point from the .pcg, or adding a Pcg_Suppressed row for a generated one), or restores a generated one, as one step of undo.",params=type_info_of(Point_Params),result=type_info_of(Suppress_Result),run=api_suppress})
     editor.api_method_register(s,{name="pcg.promote",summary="Takes a point out of a Pcg_Graph (removing an authored point from the .pcg, or suppressing a generated one) and places its prefab or mesh as a scene entity where it stood, both in one step of undo.",params=type_info_of(Point_Params),result=type_info_of(Promote_Result),run=api_promote})
-    editor.api_method_register(s,{name="pcg.points",summary="Adds, removes or clears authored points stored in the cells of a Pcg_Graph source in bulk, as one step of undo.",params=type_info_of(Points_Params),result=type_info_of(Points_Result),run=api_points})
-    editor.api_method_register(s,{name="pcg.absorb",summary="Converts prefab-root or childless Mesh_Renderer entities into authored points of a Pcg_Graph and deletes those entities, in one step of undo.",params=type_info_of(Absorb_Params),result=type_info_of(Absorb_Result),run=api_absorb})
+    editor.api_method_register(s,{name="pcg.points",summary="Adds, removes, moves, selects or clears authored points stored in the cells of an Authored layer of a Pcg_Graph source, each write as one step of undo.",params=type_info_of(Points_Params),result=type_info_of(Points_Result),run=api_points})
+    editor.api_method_register(s,{name="pcg.absorb",summary="Converts prefab-root or childless Mesh_Renderer entities into authored points of an Authored layer of a Pcg_Graph and deletes those entities, in one step of undo.",params=type_info_of(Absorb_Params),result=type_info_of(Absorb_Result),run=api_absorb})
     editor.api_method_register(s,{name="pcg.sample",summary="What a Pcg_Graph places in a box of the world, in a stable order with a hash, and the field of a layer over a grid of it.",params=type_info_of(Sample_Params),defaults=&sample_defaults,flags={.Read_Only},result=type_info_of(Sample_Result),run=api_sample})
 }
 
@@ -429,7 +447,7 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
     kind,has_kind:=pcg.Pcg_Layer_Kind.Scatter,editor.tool_call_given(call,"kind")
     if has_kind {
         named:bool
-        if kind,named=kind_named(base.text_get(p.kind[:]));!named {api.call_fail(call,api.INVALID_PARAMS,"kind is scatter, cascade or grammar");return}
+        if kind,named=kind_named(base.text_get(p.kind[:]));!named {api.call_fail(call,api.INVALID_PARAMS,"kind is scatter, cascade, grammar or authored");return}
     }
     tier,has_tier:=pcg.Pcg_Tier.Macro,editor.tool_call_given(call,"tier")
     if has_tier {
@@ -463,10 +481,13 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
     case .Set:
         l,_:=pcg.source_layer(source,id)
         if l==nil {fail(s,t,call,fmt.tprintf("The source has no layer %d: pcg.inspect lists them",id));return}
-        if has_kind {l.kind=kind}
+        if has_kind {
+            if kind==.Authored && l.kind!=.Authored && !editor.tool_call_given(call,"density") {l.density=0}
+            l.kind=kind
+        }
         if has_tier {l.tier=tier}
-        if held:=pcg.source_point_count(source,id);held>0 && (l.kind!=.Scatter || l.tier==.Micro) {
-            fail(s,t,call,fmt.tprintf("Layer %d holds %d authored points, which only a Macro or Meso Scatter layer places: take them out first with pcg.points and op clear",id,held))
+        if held:=pcg.source_point_count(source,id);held>0 && (l.kind!=.Authored || l.tier==.Micro) {
+            fail(s,t,call,fmt.tprintf("Layer %d holds %d authored points, which only a Macro or Meso Authored layer places: take them out first with pcg.points and op clear",id,held))
             return
         }
     }
@@ -828,24 +849,26 @@ transform_into_frame :: proc(to_frame:mm.Mat4,world_tr:mm.Transform) -> (pos:[3]
     return pos,rot,scale,""
 }
 
-// Finds the first Macro/Meso Scatter layer placing what, or 0 if none exists.
+// Finds the first Macro/Meso Authored layer placing what, or 0 if none exists.
 @(private)
 layer_for_asset :: proc "contextless" (s:^pcg.Pcg_Source,what:base.Asset_Id) -> u32 {
     if what=={} {return 0}
-    for &l in s.layers {if l.kind==.Scatter && l.tier!=.Micro && l.asset==what {return l.id}}
+    for &l in s.layers {if l.kind==.Authored && l.tier!=.Micro && l.asset==what {return l.id}}
     return 0
 }
 
 @(private)
 api_points :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Points_Params)
-    Op :: enum u8 {Add,Remove,Clear}
+    Op :: enum u8 {Add,Remove,Move,Select,Clear}
     op:Op
     switch named:=base.text_get(p.op[:]);{
     case strings.equal_fold(named,"add"):    op=.Add
     case strings.equal_fold(named,"remove"): op=.Remove
+    case strings.equal_fold(named,"move"):   op=.Move
+    case strings.equal_fold(named,"select"): op=.Select
     case strings.equal_fold(named,"clear"):  op=.Clear
-    case: api.call_fail(call,api.INVALID_PARAMS,"op is add, remove or clear");return
+    case: api.call_fail(call,api.INVALID_PARAMS,"op is add, remove, move, select or clear");return
     }
     local_space:=false
     if editor.tool_call_given(call,"space") {
@@ -878,6 +901,17 @@ api_points :: proc(s:^editor.Session,call:^api.Call) {
         removed:=pcg.source_points_clear(source,p.layer)
         s.toast_length=0
         if !edit_commit(s,t,world,a,"Clear PCG points") {editor.tool_call_fail(s,call,"The points could not be cleared");return}
+        if t.selected_graph==e {
+            if p.layer==0 {clear(&t.selected_points)} else {
+                kept:=0
+                for ref in t.selected_points {
+                    if pcg.point_layer(ref.id)==p.layer {continue}
+                    t.selected_points[kept]=ref
+                    kept+=1
+                }
+                base.truncate(&t.selected_points,kept)
+            }
+        }
         r.layer,r.removed,r.points=p.layer,removed,pcg.source_point_count(&t.edit.source)
     case .Remove:
         count,has:=api.params_array_count(call,"remove")
@@ -892,7 +926,132 @@ api_points :: proc(s:^editor.Session,call:^api.Call) {
         for i in 0..<count {pcg.source_point_remove(source,p.remove[i].coord,p.remove[i].id)}
         s.toast_length=0
         if !edit_commit(s,t,world,a,"Remove PCG points") {editor.tool_call_fail(s,call,"The points could not be removed");return}
+        if t.selected_graph==e {
+            kept:=0
+            for sel in t.selected_points {
+                gone:=false
+                for i in 0..<count {if p.remove[i].id==sel.id {gone=true;break}}
+                if gone {continue}
+                t.selected_points[kept]=sel
+                kept+=1
+            }
+            base.truncate(&t.selected_points,kept)
+        }
         r.removed,r.points=count,pcg.source_point_count(&t.edit.source)
+    case .Move:
+        count,has:=api.params_array_count(call,"moves")
+        if !has || count<=0 || count>POINTS_API_MAX {api.call_failf(call,api.INVALID_PARAMS,"moves takes between 1 and %d items per call",POINTS_API_MAX);return}
+        Prepared_Move :: struct {coord:[2]i32,id:u64,layer:u32,pos:[3]f32,rot:mm.Quat,scale:[3]f32}
+        prepared,prepared_error:=make([]Prepared_Move,count,context.temp_allocator)
+        out,out_error:=make([]Point_Placed,count,call.allocator)
+        if prepared_error!=nil || out_error!=nil {api.call_fail(call,api.SERVER_ERROR,"There is no memory for the points: free memory and call again");return}
+        raw_items,_:=api.json_elements(api.json_member(call.raw,"moves"))
+        for i in 0..<count {
+            item:=p.moves[i]
+            if !pcg.point_authored(item.id) {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] id %d is not an authored point",i,item.id);return}
+            existing,found:=pcg.source_point_find(source,item.coord,item.id)
+            if !found {api.call_failf(call,api.INVALID_PARAMS,"moves[%d]: cell %v holds no authored point %d",i,item.coord,item.id);return}
+            for j in 0..<i {if p.moves[j].id==item.id {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] duplicates moves[%d]",i,j);return}}
+            raw_item:=raw_items[i] if i<len(raw_items) else ""
+            has_pos:=raw_item=="" || api.json_member(raw_item,"position")!=""
+            has_rot:=raw_item!=""?api.json_member(raw_item,"rotation")!="":(item.rotation!={})
+            has_scale:=raw_item!=""?api.json_member(raw_item,"scale")!="":(item.scale!={})
+            pos:[3]f32
+            rot:mm.Quat
+            sc:[3]f32
+            if local_space {
+                pos=item.position if has_pos else existing.position
+                rot=mm.Quat(quaternion(x=item.rotation.x,y=item.rotation.y,z=item.rotation.z,w=item.rotation.w)) if has_rot else existing.rotation
+                sc=item.scale if has_scale else existing.scale
+                for v in pos {if v-v!=0 || abs(v)>pcg.POSITION_MAX {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] position is non-finite or past POSITION_MAX",i);return}}
+                for v in sc {if v-v!=0 || v<=0 || v>1000 {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] scale must be finite, > 0 and <= 1000",i);return}}
+                q:=[4]f32{rot.x,rot.y,rot.z,rot.w}
+                for v in q {if v-v!=0 {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] rotation is non-finite",i);return}}
+                if linalg.dot(q,q)<1e-8 {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] rotation quaternion is zero",i);return}
+                rot=linalg.normalize(rot)
+                world_pos:=mm.transform_point(frame,pos)
+                if !pcg.region_holds(domain,world_pos) {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] lies outside the Volume of the Pcg_Graph",i);return}
+            } else {
+                cur:=mm.transform_compose(frame,{position=existing.position,rotation=existing.rotation,scale=existing.scale})
+                wpos:=item.position if has_pos else cur.position
+                wrot:=mm.Quat(quaternion(x=item.rotation.x,y=item.rotation.y,z=item.rotation.z,w=item.rotation.w)) if has_rot else cur.rotation
+                wsc:=item.scale if has_scale else cur.scale
+                problem:string
+                pos,rot,sc,problem=transform_into_frame(to_frame,{position=wpos,rotation=wrot,scale=wsc})
+                if problem!="" {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] %s",i,problem);return}
+                if !pcg.region_holds(domain,wpos) {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] lies outside the Volume of the Pcg_Graph",i);return}
+            }
+            new_coord,_:=pcg.cell_of(source.info.cell_size,pos.xz)
+            if abs(new_coord.x)>pcg.COORD_MAX || abs(new_coord.y)>pcg.COORD_MAX {api.call_failf(call,api.INVALID_PARAMS,"moves[%d] cell %v exceeds COORD_MAX",i,new_coord);return}
+            prepared[i]={item.coord,item.id,existing.layer,pos,rot,sc}
+        }
+        if !edit_baseline(t) {api.call_fail(call,api.SERVER_ERROR,"There is no memory to keep the PCG history: free memory and call again");return}
+        for item,i in prepared {
+            new_coord,moved_ok:=pcg.source_point_move(source,item.coord,item.id,item.pos,item.rot,item.scale)
+            if !moved_ok {edit_cancel(s,t,a);api.call_failf(call,api.INVALID_PARAMS,"moves[%d] could not be moved: its destination cell holds %d points already, or there is no memory",i,pcg.POINTS_CELL_MAX);return}
+            out[i]={coord=new_coord,id=item.id,layer=item.layer}
+        }
+        s.toast_length=0
+        if !edit_commit(s,t,world,a,"Move PCG points") {editor.tool_call_fail(s,call,"The points could not be moved");return}
+        if t.selected_graph==e {
+            for &sel in t.selected_points {
+                for m in out {if m.id==sel.id {sel.coord=m.coord;break}}
+            }
+        }
+        r.moved,r.points,r.placed=count,pcg.source_point_count(&t.edit.source),out
+    case .Select:
+        if p.layer!=0 {
+            if l,_:=pcg.source_layer(source,p.layer);l==nil {api.call_failf(call,api.INVALID_PARAMS,"The source has no layer %d: pcg.inspect lists them",p.layer);return}
+        }
+        has_sphere:=editor.tool_call_given(call,"center")
+        has_box:=editor.tool_call_given(call,"min") || editor.tool_call_given(call,"max")
+        if has_sphere && has_box {api.call_fail(call,api.INVALID_PARAMS,"Give either center and radius for a sphere, or min and max for a box");return}
+        if has_box && (!editor.tool_call_given(call,"min") || !editor.tool_call_given(call,"max")) {api.call_fail(call,api.INVALID_PARAMS,"Box selection requires both min and max");return}
+        if has_sphere && (!editor.tool_call_given(call,"radius") || !(p.radius>=0)) {api.call_fail(call,api.INVALID_PARAMS,"Sphere selection requires radius >= 0");return}
+        low,high:=linalg.min(p.min,p.max),linalg.max(p.min,p.max)
+        found:=make([dynamic]Sample_Instance,context.temp_allocator)
+        sel_count,has_explicit:=api.params_array_count(call,"select")
+        if has_explicit {
+            if sel_count<0 || sel_count>POINTS_API_MAX {api.call_failf(call,api.INVALID_PARAMS,"select takes at most %d authored point refs",POINTS_API_MAX);return}
+            for i in 0..<sel_count {
+                ref:=p.select[i]
+                if !pcg.point_authored(ref.id) {api.call_failf(call,api.INVALID_PARAMS,"select[%d] id %d is not an authored point",i,ref.id);return}
+                pt,exists:=pcg.source_point_find(source,ref.coord,ref.id)
+                if !exists {api.call_failf(call,api.INVALID_PARAMS,"select[%d]: cell %v holds no authored point %d",i,ref.coord,ref.id);return}
+                for j in 0..<i {if p.select[j]==ref {api.call_failf(call,api.INVALID_PARAMS,"select[%d] duplicates select[%d]",i,j);return}}
+                l,_:=pcg.source_layer(source,pt.layer)
+                asset_id:=l.asset if l!=nil else base.Asset_Id{}
+                tr:=mm.Transform{position=pt.position,rotation=pt.rotation,scale=pt.scale}
+                if !local_space {tr=mm.transform_compose(frame,tr)}
+                append(&found,Sample_Instance{coord=ref.coord,id=ref.id,layer=pt.layer,asset=asset_id,position=tr.position,rotation={tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w},scale=tr.scale})
+            }
+        } else {
+            for &cell in source.cells {
+                for pt in cell.points {
+                    if p.layer!=0 && pt.layer!=p.layer {continue}
+                    l,_:=pcg.source_layer(source,pt.layer)
+                    asset_id:=l.asset if l!=nil else base.Asset_Id{}
+                    tr:=mm.Transform{position=pt.position,rotation=pt.rotation,scale=pt.scale}
+                    if !local_space {tr=mm.transform_compose(frame,tr)}
+                    if has_sphere && linalg.length2(tr.position-p.center)>p.radius*p.radius {continue}
+                    if has_box && (tr.position.x<low.x || tr.position.y<low.y || tr.position.z<low.z || tr.position.x>high.x || tr.position.y>high.y || tr.position.z>high.z) {continue}
+                    append(&found,Sample_Instance{coord=cell.coord,id=pcg.authored_id(pt.layer,pt.point),layer=pt.layer,asset=asset_id,position=tr.position,rotation={tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w},scale=tr.scale})
+                }
+            }
+        }
+        slice.sort_by(found[:],proc(a,b:Sample_Instance) -> bool {
+            if a.coord!=b.coord {return a.coord.y<b.coord.y || a.coord.y==b.coord.y && a.coord.x<b.coord.x}
+            return a.id<b.id
+        })
+        limit:=int(clamp(p.limit,1,4096)) if editor.tool_call_given(call,"limit") else POINTS_API_MAX
+        n:=min(len(found),limit)
+        clear(&t.selected_points)
+        t.selected_graph=e
+        for inst in found[:n] {append(&t.selected_points,Point_Ref{coord=inst.coord,id=inst.id})}
+        out,out_err:=make([]Sample_Instance,n,call.allocator)
+        if out_err!=nil {api.call_fail(call,api.SERVER_ERROR,"There is no memory for the selected points: free memory and call again");return}
+        copy(out,found[:n])
+        r.layer,r.points,r.selected,r.more=p.layer,pcg.source_point_count(source),out,n<len(found)
     case .Add:
         count,has:=api.params_array_count(call,"points")
         if !has || count<=0 || count>POINTS_API_MAX {api.call_failf(call,api.INVALID_PARAMS,"points takes between 1 and %d items per call",POINTS_API_MAX);return}
@@ -901,9 +1060,9 @@ api_points :: proc(s:^editor.Session,call:^api.Call) {
         if target_layer!=0 {
             l,_:=pcg.source_layer(source,target_layer)
             if l==nil {api.call_failf(call,api.INVALID_PARAMS,"The source has no layer %d: pcg.inspect lists them",target_layer);return}
-            if l.kind!=.Scatter || l.tier==.Micro {api.call_failf(call,api.INVALID_PARAMS,"Layer %d cannot hold authored points: only Macro or Meso Scatter layers can",target_layer);return}
+            if l.kind!=.Authored || l.tier==.Micro {api.call_failf(call,api.INVALID_PARAMS,"Layer %d cannot hold authored points: only Macro or Meso Authored layers can",target_layer);return}
         } else {
-            if p.asset=={} {api.call_fail(call,api.INVALID_PARAMS,"Give layer, or asset (a prefab or mesh) to match or create a density-0 Scatter layer");return}
+            if p.asset=={} {api.call_fail(call,api.INVALID_PARAMS,"Give layer, or asset (a prefab or mesh) to match or create an Authored layer");return}
             file,known:=asset.registry_find(&a.registry,p.asset)
             if !known || !asset.registry_prefab(file) && file.kind!=asset.KIND_MESH {api.call_fail(call,api.INVALID_PARAMS,"asset must be a prefab or mesh of the project");return}
             target_layer=layer_for_asset(source,p.asset)
@@ -948,9 +1107,9 @@ api_points :: proc(s:^editor.Session,call:^api.Call) {
         }
         if !edit_baseline(t) {api.call_fail(call,api.SERVER_ERROR,"There is no memory to keep the PCG history: free memory and call again");return}
         if create_layer {
-            l:=pcg.source_layer_add(source,.Scatter,.Macro)
-            if l==nil {edit_cancel(s,t,a);api.call_fail(call,api.SERVER_ERROR,"Could not add layer for authored points");return}
-            l.asset,l.density=p.asset,0
+            l:=pcg.source_layer_add(source,.Authored,.Macro)
+            if l==nil {edit_cancel(s,t,a);api.call_fail(call,api.SERVER_ERROR,"Could not add Authored layer");return}
+            l.asset=p.asset
             target_layer=l.id
         }
         for item,i in prepared {
@@ -981,7 +1140,7 @@ api_absorb :: proc(s:^editor.Session,call:^api.Call) {
     if p.layer!=0 {
         l,_:=pcg.source_layer(source,p.layer)
         if l==nil {api.call_failf(call,api.INVALID_PARAMS,"The source has no layer %d: pcg.inspect lists them",p.layer);return}
-        if l.kind!=.Scatter || l.tier==.Micro {api.call_failf(call,api.INVALID_PARAMS,"Layer %d cannot hold authored points: only Macro or Meso Scatter layers can",p.layer);return}
+        if l.kind!=.Authored || l.tier==.Micro {api.call_failf(call,api.INVALID_PARAMS,"Layer %d cannot hold authored points: only Macro or Meso Authored layers can",p.layer);return}
     }
     Absorb_Item :: struct {
         entity:core.Entity,
@@ -1079,14 +1238,14 @@ api_absorb :: proc(s:^editor.Session,call:^api.Call) {
         if layer_id==0 {
             layer_id=layer_for_asset(source,item.asset)
             if layer_id==0 {
-                l:=pcg.source_layer_add(source,.Scatter,.Macro)
+                l:=pcg.source_layer_add(source,.Authored,.Macro)
                 if l==nil {
                     edit_cancel(s,t,a)
                     api.call_failf(call,api.INVALID_PARAMS,"The source already has %d layers, as many as it can",pcg.LAYERS_MAX)
                     editor.api_edit_end(s,call,false)
                     return
                 }
-                l.asset,l.density=item.asset,0
+                l.asset=item.asset
                 layer_id=l.id
                 layers_added+=1
             }

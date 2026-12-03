@@ -226,18 +226,28 @@ bool ray_triangle(float3 origin, float3 dir, Bvh_Triangle tri, float t_min, floa
 // is groupshared with the caller, so the world-space closest hit shrinks every
 // subsequent box test. A primitive is its cluster and its triangle. tested:
 // the slots whose triangles ask their material (Instance.tested).
-bool trace_blas(uint mesh_word, float3 origin, float3 dir, float t_min, inout Hit hit, uint instance_index, bool any_hit, uint tested, uint blend) {
-    Mesh_Ray ray = meshes[mesh_word & INSTANCE_MESH_MASK].rays[(mesh_word >> INSTANCE_RAY_SHIFT) & 3u];
+bool trace_blas(uint mesh_word, uint pose_slot, float3 origin, float3 dir, float t_min, inout Hit hit, uint instance_index, bool any_hit, uint tested, uint blend) {
+    uint bvh_root, triangle_offset;
+    if (pose_slot != INVALID) {
+        Pose_Slot p = pose_at(pose_slot);
+        bvh_root = p.bvh_root;
+        triangle_offset = p.triangle_offset;
+    } else {
+        Mesh_Ray ray = meshes[mesh_word & INSTANCE_MESH_MASK].rays[(mesh_word >> INSTANCE_RAY_SHIFT) & 3u];
+        bvh_root = ray.bvh_root;
+        triangle_offset = ray.triangle_offset;
+    }
+    if (bvh_root == INVALID) return false;
     float3 inv_dir = safe_inverse(dir);
     uint stack[TRACE_STACK];
     uint top = 0u;
-    uint node_index = ray.bvh_root;
+    uint node_index = bvh_root;
     bool found = false;
     while (trace_step()) {
         Bvh_Node node = blas_nodes[node_index];
         if (node.count > 0u) {
             for (uint i = 0u; i < node.count && trace_step(); i++) {
-                Bvh_Triangle tri = blas_triangles[ray.triangle_offset + node.left_first + i];
+                Bvh_Triangle tri = blas_triangles[triangle_offset + node.left_first + i];
                 float t;
                 float2 bary;
                 if (ray_triangle(origin, dir, tri, t_min, hit.t, t, bary)) {
@@ -254,7 +264,7 @@ bool trace_blas(uint mesh_word, float3 origin, float3 dir, float t_min, inout Hi
             node_index = stack[--top];
             continue;
         }
-        uint left = ray.bvh_root + node.left_first;
+        uint left = bvh_root + node.left_first;
         uint right = left + 1u;
         Bvh_Node l = blas_nodes[left];
         Bvh_Node r = blas_nodes[right];
@@ -303,7 +313,7 @@ bool trace_batch(uint batch, float3 origin, float3 direction, float t_min, inout
                 float4 world[3], inverse[3];
                 batch_placement(words + local * BATCH_WORDS, float3(0.0), world, inverse);
                 batch_basis_placement(float3(world[0].w, world[1].w, world[2].w), row.prev_world, world, inverse);
-                if (trace_blas(row.meta.x, transform_point(inverse, origin), transform_vector(inverse, direction), t_min, hit, first + local, any_hit, row.tested, blend)) {
+                if (trace_blas(row.meta.x, row.pose_slot, transform_point(inverse, origin), transform_vector(inverse, direction), t_min, hit, first + local, any_hit, row.tested, blend)) {
                     found = true;
                     if (any_hit) return true;
                 }
@@ -372,7 +382,7 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
                 // world units across instances.
                 float3 o = transform_point(inst.world_inv, origin);
                 float3 d = transform_vector(inst.world_inv, direction);
-                if (trace_blas(inst.meta.x, o, d, t_min, hit, instance_index, any_hit, inst.tested, blend) && any_hit) return hit;
+                if (trace_blas(inst.meta.x, inst.pose_slot, o, d, t_min, hit, instance_index, any_hit, inst.tested, blend) && any_hit) return hit;
             }
             if (top == 0u) break;
             node_index = stack[--top];

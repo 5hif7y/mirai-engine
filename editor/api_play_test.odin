@@ -1577,3 +1577,21 @@ trace_rows_text :: proc(trace:^Api_Trace) -> string {
     compact:=api.json_compact(string(text))
     return compact[len(`{"rows":[`):len(compact)-2]
 }
+
+@(test)
+step_draw_requires_a_renderer_and_leaves_cpu_steps_available :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    api_state(&f.s).step_frame=probe_frame
+    for params in ([]string{
+        `{"for":2,"draw":true}`,
+        `{"draw":true,"segments":[{"for":2}]}`,
+        `{"segments":[{"for":2,"draw":true}]}`,
+    }) {
+        error,_:=probe_call(f,"play.step",params)
+        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,"requires a GPU"),"%s: %v",params,error)
+    }
+    error,text:=probe_call(f,"play.step",`{"for":2,"draw":false}`)
+    testing.expectf(t,error.code==0 && api.json_member(text,"ran")=="2" && api.json_member(text,"tick")=="2","%v %s",error,text)
+}

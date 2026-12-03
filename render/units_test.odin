@@ -447,3 +447,34 @@ the_scene_exposes_the_views_whose_camera_has_no_exposure :: proc(t: ^testing.T) 
 	testing.expectf(t, near(replaced.exposure, plain.exposure, 0.01), "the exposure of a camera replaces that of the scene: %v, not %v", replaced.exposure, manual.exposure)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// Split-screen views track and report independent EV100 values, and frame 0
+// snaps immediately on readback without ramping from the cold-start seed.
+@(test)
+per_view_ev100_reports_distinct_exposures_and_snaps_on_frame_zero :: proc(t: ^testing.T) {
+	f: Units_Fixture
+	if !units_fixture(t, &f) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {})
+	left := DOWN
+	left.exposure = {adaptation = 4, own = true}
+	right := DOWN
+	right.exposure = {mode = .Manual, ev100 = 6, own = true}
+	views := [2]Frame_View{
+		{camera = left, rect = {0, 0, 32, 64}},
+		{camera = right, rect = {32, 0, 32, 64}},
+	}
+	testing.expect(t, renderer_frame(r, {camera = left, views = views[:], time = 0}), r.error)
+	rhi.device_wait_idle(f.device)
+	stats := renderer_stats_of_last_frame(r)
+	expected_left := math.log2(MIDDLE_GRAY * f32(100000 / math.PI) * 100 / LIGHT_METER_K)
+	testing.expect_value(t, stats.view_ev100_count, 2)
+	v0, ok0 := renderer_view_ev100(r, 0)
+	v1, ok1 := renderer_view_ev100(r, 1)
+	testing.expectf(t, ok0 && abs(v0 - expected_left) < 0.2, "view 0 snapped to %v, expected %v", v0, expected_left)
+	testing.expectf(t, ok1 && abs(v1 - 6) < 0.01, "view 1 manual EV100 is %v, expected 6", v1)
+	testing.expectf(t, abs(stats.ev100 - v0) < 0.01, "stats.ev100 mirrors view 0: %v vs %v", stats.ev100, v0)
+	testing.expect(t, !renderer_exposure_settling(r), "snapped frame 0 is settled immediately")
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}

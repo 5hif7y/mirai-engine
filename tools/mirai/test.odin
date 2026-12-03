@@ -280,7 +280,7 @@ test_project_run :: proc(root:string,p:Test_Package,release:bool,flags:[]string,
     defer project.close(&opened)
     asked:=time.tick_now()
     if !project_engine_ready(root,&opened,mode,fmt.tprintf("test %s",p.path)) {return}
-    lock:=project_lock(root,fmt.tprintf("test %s",p.path),p.owner,.Editor)
+    lock:=project_lock(root,fmt.tprintf("test %s",p.path),p.owner)
     locked:=true
     defer if locked {workspace.lock_release(&lock)}
     times.turn+=time.tick_since(asked)

@@ -212,6 +212,34 @@ document_rows_remove :: proc(doc:^Document,table:int,at:int,count:int) -> Error 
     return .None
 }
 
+// Removes one row and updates row indices. A row still referenced by another cannot be removed.
+document_row_remove :: proc(doc:^Document,table,row:int) -> Error {
+    document_check(doc) or_return
+    if table<0 || table>=len(doc.tables) {return .Invalid}
+    target:=&doc.tables[table]
+    if row<0 || row>=target.rows || .Single in target.flags {return .Invalid}
+    for &source,i in doc.tables {
+        for &column in source.columns {
+            if column.ref!=table {continue}
+            for at in 0..<source.rows {
+                if i==table && at==row {continue}
+                if index_load(column.data,at,column.size)==u64(row) {return .Invalid}
+            }
+        }
+    }
+    document_rows_remove(doc,table,row,1) or_return
+    for &source in doc.tables {
+        for &column in source.columns {
+            if column.ref!=table {continue}
+            for at in 0..<source.rows {
+                index:=index_load(column.data,at,column.size)
+                if index>u64(row) {index_store(column.data,at,column.size,index-1)}
+            }
+        }
+    }
+    return .None
+}
+
 // The bytes of one row of a column.
 document_cell :: #force_inline proc(doc:^Document,table,column,row:int) -> []u8 {
     target:=&doc.tables[table].columns[column]
@@ -388,15 +416,18 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
         serial.write_varint(directory,u64(len(text)))
     }
 
-    chunks:=make([dynamic]Build_Chunk,allocator);defer delete(chunks)
+    // Records first and bulk last: what describes the asset is at its start.
+    HEAD_CHUNKS :: 4
+    columns:=0
+    for table in doc.tables {columns+=len(table.columns)}
+    if HEAD_CHUNKS+columns>MAX_CHUNKS {return .Invalid}
+    // With room for all of them: a chunk that did not fit would leave the ones after it in its place.
+    chunks,no_chunks:=make([dynamic]Build_Chunk,0,HEAD_CHUNKS+columns,allocator);defer delete(chunks)
+    if no_chunks!=nil {return .Out_Of_Memory}
     append(&chunks,Build_Chunk{tag=TAG_DEPS,alignment=align_of(base.Asset_Id),data=mem.slice_to_bytes(dependencies[:])})
     append(&chunks,Build_Chunk{tag=TAG_STRS,alignment=1})
     append(&chunks,Build_Chunk{tag=TAG_SCHM,alignment=1})
     append(&chunks,Build_Chunk{tag=TAG_TDIR,alignment=1})
-    // Records first and bulk last: what describes the asset is at its start.
-    columns:=0
-    for table in doc.tables {columns+=len(table.columns)}
-    if len(chunks)+columns>MAX_CHUNKS {return .Invalid}
     first_chunk,no_first:=make([]int,len(doc.tables),allocator);defer delete(first_chunk,allocator)
     if no_first!=nil {return .Out_Of_Memory}
     counts:[3]u16

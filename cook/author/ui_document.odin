@@ -42,7 +42,7 @@ DOCUMENT_EVENTS :: [?]string{"shown","hidden","clicked"}
 
 DOC_STATES :: [?]struct{key:string,states:ui.Style_States}{{"hover",{.Hovered}},{"focus",{.Focused}},{"pressed",{.Pressed}},{"disabled",{.Disabled}},{"selected",{.Selected}},{"over",{.Over}}}
 // The fields a parameter of a widget can go to.
-DOC_PARAM_FIELDS :: [ui.Tree_Param_Field]string{.Text="text",.Style="style",.Data="data",.Bind_Text="bind_text",.Bind_Value="bind_value",.Bind_Visible="bind_visible",.Bind_Selected="bind_selected",.Bind_Disabled="bind_disabled",.Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",.Bind_Variant="bind_variant",.Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts"}
+DOC_PARAM_FIELDS :: [ui.Tree_Param_Field]string{.Text="text",.Style="style",.Data="data",.Bind_Text="bind_text",.Bind_Value="bind_value",.Bind_Visible="bind_visible",.Bind_Selected="bind_selected",.Bind_Disabled="bind_disabled",.Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",.Bind_Variant="bind_variant",.Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts",.Bind_Format="bind_format"}
 
 doc_failed :: proc(reading:^Reading,format:string,args:..any) -> bool {
     reading_failf(reading,format,..args)
@@ -835,6 +835,7 @@ doc_param_slot :: proc(n:^ui.Tree_Node,field:ui.Tree_Param_Field) -> []u8 {
     #partial switch field {
     case .Data:          return n.data[:]
     case .Bind_Text:     return n.bind_text[:]
+    case .Bind_Format:   return n.bind_format[:]
     case .Bind_Value:    return n.bind_value[:]
     case .Bind_Visible:  return n.bind_visible[:]
     case .Bind_Selected: return n.bind_selected[:]
@@ -872,7 +873,7 @@ doc_param_value :: proc(w:^Doc_Write,row:int,p:^ui.Tree_Param) -> (value:string,
     case .Style:
         if int(target.style)<len(r.styles) && records_style_named(r,int(target.style)) {return records_style_name(r,int(target.style)),true}
         return "",false
-    case .Data,.Bind_Text,.Bind_Value,.Bind_Visible,.Bind_Selected,.Bind_Disabled,.Bind_Items,.Bind_Key,.Bind_Image,.Bind_Tint,.Bind_Variant,.Variant,.Action,.Tag,.Accepts:
+    case .Data,.Bind_Text,.Bind_Format,.Bind_Value,.Bind_Visible,.Bind_Selected,.Bind_Disabled,.Bind_Items,.Bind_Key,.Bind_Image,.Bind_Tint,.Bind_Variant,.Variant,.Action,.Tag,.Accepts:
         return serial.text_field(doc_param_slot(target,p.field)),true
     }
     return "",false
@@ -931,7 +932,7 @@ doc_node_fields_write :: proc(w:^Doc_Write,row:int,n:^ui.Tree_Node,root_params:[
         for group in ui.Node_Field {
             if group in groups {continue}
             #partial switch group {
-            case .Bindings:   append(&skip,"bind_text","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data")
+            case .Bindings:   append(&skip,"bind_text","bind_format","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data")
             case .Visibility: append(&skip,"selected","disabled")
             case .Variant:    append(&skip,"variant")
             case .Layer:      append(&skip,"layer")
@@ -1755,7 +1756,7 @@ doc_instance_field :: proc(key:string) -> (field:ui.Node_Field,ok:bool) {
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost": return .Drag,true
-    case "bind_text","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data": return .Bindings,true
+    case "bind_text","bind_format","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data": return .Bindings,true
     }
     if _,is_layout:=doc_layout_key(key);is_layout {return .Layout,true}
     return .Text,false
@@ -1808,6 +1809,9 @@ document_node_apply :: proc(args:^Tree_Args,r:^Records,row:int,d:^Document_Node)
         look_args.keys,look_args.values,ok=tree_object(reading,look,"look")
         if !ok {return false}
         if !document_style_apply(&look_args,r,style,false) {return document_failed(reading,"look")}
+        if (n.kind==.Image || n.kind==.View || n.kind==.Particles) && r.style_infos[style].extends[0]==0 && .Fill not_in r.style_infos[style].sets {
+            r.styles[style].fill=ui.WHITE
+        }
         r.nodes[row].style=u16(style)
     } else if !has_style && n.kind!=.Component {
         r.nodes[row].style=records_kind_look(r,n.kind)
@@ -2113,7 +2117,7 @@ doc_use_key :: proc(args:^Tree_Args,r:^Records,use:int,path:string) -> string {
     from_data:=data!="" && (path==data || strings.has_prefix(path,fmt.tprintf("%s.",data)))
     if lib!=nil {
         for &p in lib.linked.params {
-            if p.field<.Data || p.field>.Bind_Variant {continue}
+            if (p.field<.Data || p.field>.Bind_Variant) && p.field!=.Bind_Format {continue}
             target:=n
             if node:=serial.text_field(p.node[:]);node!="" {
                 target=nil
@@ -2172,6 +2176,21 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
             } else {
                 strings.write_string(&b,"; write that file with fields that name what the game has")
             }
+        case problem.fault==.Template && problem.binding==.Format:
+            fmt_text:=serial.text_field(n.bind_format[:])
+            fmt.sbprintf(&b,"bind_format '%s': ",fmt_text)
+            said:=false
+            for name in text_field_names(fmt_text) {
+                at:=text_field_of(r,n,name)
+                field:=serial.text_field(n.fields[at].path[:]) if at>=0 else name
+                if scoped {
+                    _,leaf,walked:=path_walk(info,scope,field)
+                    if walked && type_fits(leaf,.Shown) {continue}
+                    fmt.sbprintf(&b,"%s{{%s}}: %s","; " if said else "",name,path_why(info,scope,field,.Shown))
+                    said=true
+                }
+            }
+            if !said {strings.write_string(&b,"a placeholder has a missing bind_text or an unsupported format specifier")}
         case problem.fault==.Template:
             text:=records_text(r,n.text)
             fmt.sbprintf(&b,"text '%s': ",text)

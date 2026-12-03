@@ -9,6 +9,7 @@ import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/geom"
 
 @(test)
 morph_weights_compose_the_mesh_the_default_the_curve_and_the_overrides_without_allocations :: proc(t:^testing.T) {
@@ -222,6 +223,102 @@ animation_morph_follows_its_mesh_and_its_weights_and_reads_the_curves_of_its_rig
     testing.expect(t,len(state.states)==0 && morph_playing(&state,entity)==nil)
 }
 
+// A state composed without curves to read and unmoved holds without composing again: a weight of
+// its mesh changed behind the revision of its rig does not show. A new weight of Morph_Weights, a
+// new revision of its mesh or a curve of its rig wake it in that tick.
+@(test)
+a_settled_morph_composes_again_only_when_its_binding_or_its_curves_move :: proc(t:^testing.T) {
+    w:Morph_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    rig_entity,entity:=core.create(&w.entities),core.create(&w.entities)
+    id:=base.Asset_Id{89,97}
+    targets:=[1]asset.Morph_Target{{weight=.25}}
+    base.text_set(targets[0].name[:],"Smile")
+    core.add(&w.meshes,entity,erender.Mesh_Renderer{mesh=id})
+    core.add(&w.parents,entity,core.Parent{entity=rig_entity});core.add(&w.animations,rig_entity,ANIMATION_DEFAULT)
+    face:Animation_Target;base.text_set(face.path[:],"Face");core.add(&w.targets,entity,face)
+    test_world_settle(&w)
+    cache:Skin_Runtime
+    cache.rig_rows=make(map[base.Asset_Id]u32)
+    append(&cache.rigs,Skin_Rig{id=id,checked=1,revision=1,morphs=targets[:]})
+    cache.rig_rows[id]=0
+    defer {delete(cache.rig_rows);delete(cache.rigs)}
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    playback:Playback;defer playback_free(&playback)
+    state:Morph_Playback;defer morph_playback_free(&state)
+    Wake :: enum {Weights,Mesh,Curve}
+    expected:=[Wake]f32{.Weights=-.5,.Mesh=-.5,.Curve=.9}
+    for wake in Wake {
+        for _ in 0..<3 {morph_test_step(&w,&playback,&cache,&state,&app)}
+        if !testing.expect(t,len(state.states)==1 && state.states[0].settled,"composed twice alike, it settles") {return}
+        changed,before:=state.states[0].changed,state.states[0].current[0]
+        cache.rigs[0].morphs[0].weight+=1
+        morph_test_step(&w,&playback,&cache,&state,&app)
+        testing.expectf(t,state.states[0].changed==changed && state.states[0].current[0]==before,"%v: settled, it is not composed again",wake)
+        cache.rigs[0].morphs[0].weight-=1
+        switch wake {
+        case .Weights:
+            config:Morph_Weights
+            testing.expect(t,morph_weight_set(&config,"Smile",-.5,.Default))
+            core.add(&w.configs,entity,config);test_world_settle(&w)
+        case .Mesh:
+            cache.rigs[0].revision+=1
+        case .Curve:
+            pose:=state_get(&playback,rig_entity)
+            pose.seen,pose.curves_ready=playback.frame,true
+            append(&pose.curves,Curve_Output{target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.9,0,0,0},weight=1})
+        }
+        morph_test_step(&w,&playback,&cache,&state,&app)
+        playing:=&state.states[0]
+        testing.expectf(t,playing.changed==state.frame && !playing.settled && playing.current[0]==expected[wake],"%v wakes it in its tick: changed %d of %d, weight %f",wake,playing.changed,state.frame,playing.current[0])
+    }
+}
+
+// The weights a skinned mesh shows: those of the mesh until its targets are composed, then those of
+// the tick the frame shows, alpha of the way from the tick before. Once a tick that did not move them
+// is shown they are not written again (a value changed behind its tick does not show) until a tick
+// moves them.
+@(test)
+skinned_morph_weights_are_written_only_while_they_move :: proc(t:^testing.T) {
+    targets:=[2]asset.Morph_Target{{weight=.1},{weight=.2}}
+    rig:=Skin_Rig{id={101,103},revision=1,morphs=targets[:]}
+    shown:[2]f32
+    instance:=Skin_Instance{morph_weights=shown[:]}
+    entity:=core.Entity(1)
+    playback:Morph_Playback;defer morph_playback_free(&playback)
+    resize(&playback.rows,int(core.entity_index(entity))+1)
+    Step :: struct {composed:bool,frame,changed:u64,previous,current:[2]f32,alpha:f32,poke:bool,weights:[2]f32,morphed:bool}
+    steps:=[?]Step{
+        {weights={.1,.2},morphed=true,alpha=1},
+        {poke=true,weights={.1,.2},alpha=1},                     // the weights of the mesh, shown: kept
+        {composed=true,frame=5,changed=5,current={1,1},alpha=.5,weights={.5,.5},morphed=true},
+        {composed=true,frame=5,changed=5,current={1,1},alpha=.75,weights={.75,.75},morphed=true},
+        {composed=true,frame=6,changed=5,previous={1,1},current={1,1},alpha=.3,weights={1,1},morphed=true},
+        {composed=true,frame=6,changed=5,previous={1,1},current={1,1},alpha=.6,poke=true,weights={1,1}},
+        {composed=true,frame=9,changed=5,previous={1,1},current={1,1},alpha=.6,poke=true,weights={1,1}},
+        {composed=true,frame=10,changed=10,previous={1,1},current={0,1},alpha=1,weights={0,1},morphed=true},
+        {composed=true,frame=11,changed=10,previous={0,1},current={0,1},alpha=.5,poke=true,weights={0,1}},
+    }
+    for &step,i in steps {
+        if step.composed && len(playback.states)==0 {
+            append(&playback.states,Morph_Playing{entity=entity,mesh=rig.id,revision=rig.revision})
+            resize(&playback.states[0].current,2);resize(&playback.states[0].previous,2)
+            playback.rows[core.entity_index(entity)]=1
+        }
+        if step.composed {
+            playing:=&playback.states[0]
+            playback.frame,playing.changed=step.frame,step.changed
+            copy(playing.previous[:],step.previous[:]);copy(playing.current[:],step.current[:])
+            if step.poke {playing.current[0]+=3}
+        } else if step.poke {targets[0].weight+=3}
+        morphed:=skin_morph_weights(&instance,&rig,&playback,entity,step.alpha)
+        testing.expectf(t,morphed==step.morphed && shown==step.weights,"step %d: %v %v, expected %v %v",i,morphed,shown,step.morphed,step.weights)
+        if !step.composed && step.poke {targets[0].weight-=3}
+    }
+}
+
 @(test)
 skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_renderer_stores_them :: proc(t:^testing.T) {
     directory:=base.test_folder(t,"animation-skin-levels")
@@ -236,11 +333,15 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     id:=base.Asset_Id{613,617}
     // Level 0 names vertices 6 to 9 and level 1 vertices 1 to 3: the mesh holds them in that order.
     indices:=[9]u32{6,7,8,6,8,9,1,2,3}
-    levels:=[2]asset.Level_Source{{index_count=6},{first_index=6,index_count=3,error=.1}}
+    sphere:=[4]f32{5,0,0,5}
+    clusters:=[2]asset.Cluster_Source{
+        {index_count=6,lod=sphere,parent=sphere,parent_error=.1,generator=geom.NONE},
+        {first_index=6,index_count=3,level=1,group=1,generator=0,lod=sphere,error=.1,parent=sphere,parent_error=asset.CLUSTER_ROOT},
+    }
     deltas:=[3]asset.Morph_Delta{{vertex=1,position={0,.1,0}},{vertex=6,position={0,.6,0},tangent={0,0,.5}},{vertex=9,position={0,.9,0}}}
     description:=asset.Mesh_Desc{id=id,skeleton={619,631},joints={{node=0,inverse_bind=1},{node=1,inverse_bind=1}}}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},morph_deltas=deltas[:]}
-    if !testing.expect(t,asset.mesh_build(source,indices[:],levels[:],&description.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_encode(source,clusters[:],indices[:],&description.geometry,context.temp_allocator)) {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,description),asset.Error.None) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}

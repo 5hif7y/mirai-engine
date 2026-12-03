@@ -38,10 +38,11 @@
   per-frame index list (`mesh_draws.odin`, `Gpu_Mesh.draw_first`), growing to peak demand.
 - **Clusters, levels & foliage.** `.mesh` v6 ([format](../../mirai-assets/references/kinds.md)):
   <= 128 tris/slot on power-of-two grids; GPU reads via `geometry.slang` and `posed.slang`, CPU via
-  `cluster_vertex` and `mesh_level_decode`. Static DAGs and skinned levels share `cut.slang` /
-  `cluster_in_cut` against `lod_error_pixels`. `MESH_FLAG_ISLANDS` (`asset.Island_Vertex`,
-  `cluster_along`, `island_offset` in `geometry.slang`) morphs foliage pop-free; rays hit level 0
-  at rest; boxes hold grown islands.
+  `cluster_vertex` and `mesh_level_decode`. Static and skinned meshes share one DAG cut
+  (`cut.slang`, `cluster_in_cut` against `lod_error_pixels`); a pose locked to level 0
+  (`POSE_FLAG_LEVEL0`, what cloth asks for) draws that level alone. `MESH_FLAG_ISLANDS`
+  (`asset.Island_Vertex`, `cluster_along`, `island_offset` in `geometry.slang`) morphs foliage
+  pop-free; rays hit level 0 at rest; boxes hold grown islands.
 - **Detail camera, distant & raster lists.** `Frame_Desc.detail` (`Gpu_Frame.detail_eye`) overrides
   mesh, ray-cut and texture LOD while keeping view visibility. Distant meshes
   (`asset.mesh_build_far`, `host.assets_mesh_publish`, `Surface_Vertex`, `MESH_FLAG_SURFACE`) carry
@@ -247,6 +248,18 @@ if render.mesh_upload_room(r) {
   once and stop. `mesh_remove` frees it. Previews: `skin_preview_*`
   ([previews](../../mirai-plugins/references/previews.md));
   [deformables](views.md#deformable-meshes) share the refit.
+- **Recompute tangents (`recompute_tangents`).** Opt in per `Pose_Slot` via
+  `pose_recompute_tangents_set` (or `erender.posed_set_recompute_tangents` /
+  `posed_acquire_deform(..., recompute_tangents = true)`). `mesh_tangent_welds_ensure` classifies
+  vertices once on CPU per LOD level: unshared interior/closed-fan vertices get `GPU_NONE`
+  (`INVALID`) and resolve directly in LDS in pass 1 (`pose_tangents_accum.comp`), while only
+  shared seam/boundary weld groups receive compact global accumulator slots resolved in pass 2
+  (`pose_tangents_resolve.comp`, fixed-point 32-bit integer atomics shared across Vulkan and
+  Metal). Runs after skinning, `.Geometry` deformers, and `//! vertex` hooks and before
+  `pose_bounds.comp` / ray refit. If a mesh has non-resident clusters when enabled, the opt-in
+  stays armed and builds welds automatically once pages arrive. `pose_active_frame` /
+  `pass_pose_active` report visibility gating without mutating it; `pose_mark_external_read`
+  explicitly keeps non-instance GPU consumers (VFX surface/bone emitters) active.
 
 ```odin
 skin, ok := render.skin_create(r, base_mesh, influences[:], u32(len(palette)))

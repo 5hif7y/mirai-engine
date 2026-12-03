@@ -22,10 +22,10 @@ bench_palette_jobs_64_bones :: proc(t:^testing.T) {
     }
     sink:f32
     for count in ([4]int{2,8,64,256}) {
-        local:=make([]mm.Transform,count*BONES);world:=make([]mm.Transform,count*BONES);palette:=make([]mm.Mat4,count*BONES)
+        world:=make([]mm.Transform,count*BONES);palette:=make([]mm.Mat4,count*BONES)
         works:=make([]Pose_Palette_Work,count)
-        defer delete(local);defer delete(world);defer delete(palette);defer delete(works)
-        for &work,i in works {work={parents=parents[:],previous=rest[:],current=current[:],local=local[i*BONES:][:BONES],world=world[i*BONES:][:BONES],joints=joints[:],palette=palette[i*BONES:][:BONES],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=.5,enabled=true}}
+        defer delete(world);defer delete(palette);defer delete(works)
+        for &work,i in works {work={parents=parents[:],previous=rest[:],current=current[:],world=world[i*BONES:][:BONES],joints=joints[:],palette=palette[i*BONES:][:BONES],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=.5,enabled=true}}
         workspace:Palette_Workspace;defer palette_workspace_free(&workspace)
         if !testing.expect(t,palette_workspace_prepare(&workspace,count)) {return}
         labels:=[4]string{"serial kernel","serial batch","2 job threads","automatic job threads"}

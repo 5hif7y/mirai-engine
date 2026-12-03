@@ -220,7 +220,7 @@ Match_Fixture :: struct {
     definition:Skeleton_Content,
     content:host.Content_Animation,
     assets:host.Assets,
-    app:host.App,
+    app:^host.App,
     graphs:Character_Assets,
     actions:Action_Runtime,
     playback:Playback,
@@ -300,7 +300,10 @@ match_fixture :: proc(t:^testing.T,f:^Match_Fixture,memory:u32=MATCH_INFO_DEFAUL
     f.content.roots=make([]asset.Animation_Root,len(descs));base.text_set(f.content.roots[6].bone[:],"hips");f.content.roots[6].translation=true
     f.assets.registry.by_id=make(map[base.Asset_Id]u32)
     append(&f.assets.registry.files,asset.Registry_File{id=MATCH_TEST_ID,kind=CHARACTER_KIND,state=.Asset});f.assets.registry.by_id[MATCH_TEST_ID]=0
-    f.app={assets=&f.assets,allocator=context.allocator}
+    app,error:=new(host.App)
+    if error!=nil {return false}
+    f.app=app
+    f.app^={assets=&f.assets,allocator=context.allocator}
     Source :: struct {name:string,modes:u32,loop:bool}
     clips:=make([]Match_Source,5 if leap else 4)
     for value,i in ([5]Source{{"idle",1<<GROUND,true},{"walk",1<<GROUND,true},{"fall",1<<AIR,true},{"jump",1<<AIR,false},{"leap",1<<AIR,false}}) {
@@ -356,6 +359,7 @@ match_fixture_free :: proc(f:^Match_Fixture) {
     character_assets_free(&f.graphs);actions_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
     delete(f.assets.registry.by_id);delete(f.assets.registry.files)
     delete(f.events.items);delete(f.requests.plays.items);delete(f.requests.values.items)
+    free(f.app)
     test_world_destroy(&f.w)
 }
 // A tick of the rig with the body in mode: standing, or going at velocity, asked for desired,
@@ -369,15 +373,15 @@ match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:
     goals:=[1]Match_Goal{{rig=f.rig,mode=mode,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land}}
     copy(playing_pose(f.state,.Local),playing_topology(f.state).rest[:])
     core.edit(&f.animations,f.rig)^=f.animation
-    if !actions_prepare(&f.actions,&f.requests,&f.graphs,core.read(&f.animations),&f.playback,&f.events,&f.app,core.read(&f.remotes),&f.played,{dt=dt,playing=true},&f.problems) {return false}
+    if !actions_prepare(&f.actions,&f.requests,&f.graphs,core.read(&f.animations),&f.playback,&f.events,f.app,core.read(&f.remotes),&f.played,{dt=dt,playing=true},&f.problems) {return false}
     for value in core.take(&f.requests.values) {stack_parameter_set(f.state,value.name,value.value)}
     f.state.root,f.state.body_motion={},{}
     stack_asks(&f.actions,f.state,f.animation,content)
-    output,programmed,ok:=program_resolve(f.state,f.animation,&f.app,&f.graphs,dt,&f.events,&f.playback,content,&f.problems,goals[:])
+    output,programmed,ok:=program_resolve(f.state,f.animation,f.app,&f.graphs,dt,&f.events,&f.playback,content,&f.problems,goals[:])
     if !ok || !programmed || !curves_prepare(f.state,content) || !program_players(f.state,output,content,f.animation,&f.events,&f.playback,dt,-1,nil) {return false}
     if f.state.program.has_root {f.state.root=f.state.program.root}
     actions_sample(&f.actions,f.state,f.animation,dt,&f.problems,content,&f.playback,&f.events,1)
-    layers_advance(&f.playback,f.state,content,f.animation,&f.events,dt,&f.problems,&f.graphs,&f.app,&f.actions)
+    layers_advance(&f.playback,f.state,content,f.animation,&f.events,dt,&f.problems,&f.graphs,f.app,&f.actions)
     actions_layer_finish(&f.actions,f.state)
     stack_parameters_check(f.state,&f.problems)
     if !stack_inertia_prepare(f.state) {return false}
@@ -1517,9 +1521,9 @@ the_libraries_of_a_set_are_built_before_the_tick_that_swaps_them_in :: proc(t:^t
         f:Match_Fixture;defer match_fixture_free(&f)
         if !testing.expect(t,match_fixture(t,&f)) {continue}
         weapon,made:=match_test_weapon(t,&f)
-        native:=host.app_content(&f.app)
+        native:=host.app_content(f.app)
         append(&native.animations,weapon);native.index[MATCH_TEST_LIBRARY]={kind=.Animation,index=0}
-        defer host.app_content_destroy(&f.app)
+        defer host.app_content_destroy(f.app)
         if !made {continue}
         content:=&f.graphs.contents[0]
         libraries:=[1]Match_Library{{animation=MATCH_TEST_LIBRARY}}
@@ -1528,7 +1532,7 @@ the_libraries_of_a_set_are_built_before_the_tick_that_swaps_them_in :: proc(t:^t
         sources:=Source_Assets{allocator=context.allocator};defer source_assets_free(&sources)
         for _ in 0..<5 {
             testing.expect(t,match_step_with(&f,&f.content,dt,GROUND,walking))
-            match_prebuild(f.state,f.animation,&f.app,&f.graphs,&sources,{})
+            match_prebuild(f.state,f.animation,f.app,&f.graphs,&sources,{})
         }
         built:=len(content.databases)
         testing.expectf(t,built==(2 if listed else 1),"listed %v: %d databases before the swap",listed,built)
@@ -1553,7 +1557,7 @@ a_library_made_on_another_skeleton_builds_its_database_over_its_retarget_ahead :
     if !testing.expect(t,match_fixture(t,&f)) {return}
     weapon,made:=match_test_weapon(t,&f)
     retarget,retargeted_made:=match_test_weapon(t,&f)
-    native:=host.app_content(&f.app)
+    native:=host.app_content(f.app)
     // Its clips were made on another skeleton; their retarget onto the rig is already made.
     other:=base.Asset_Id{0x3a7c,9}
     for library in ([2]^host.Content_Animation{&weapon,&retarget}) {
@@ -1566,7 +1570,7 @@ a_library_made_on_another_skeleton_builds_its_database_over_its_retarget_ahead :
     retarget.generation,retarget.retarget=2,{skeleton=f.definition.id,key=key}
     append(&native.animations,weapon,retarget)
     native.index[MATCH_TEST_LIBRARY]={kind=.Animation,index=0};native.index[key]={kind=.Animation,index=1}
-    defer host.app_content_destroy(&f.app)
+    defer host.app_content_destroy(f.app)
     if !made || !retargeted_made {return}
     content:=&f.graphs.contents[0]
     libraries:=[1]Match_Library{{animation=MATCH_TEST_LIBRARY}}
@@ -1576,7 +1580,7 @@ a_library_made_on_another_skeleton_builds_its_database_over_its_retarget_ahead :
     f.state.rig=f.definition.id
     for _ in 0..<5 {
         testing.expect(t,match_step_with(&f,&f.content,dt,GROUND,walking))
-        match_prebuild(f.state,f.animation,&f.app,&f.graphs,&sources,{})
+        match_prebuild(f.state,f.animation,f.app,&f.graphs,&sources,{})
     }
     played:=&native.animations[1]
     testing.expectf(t,len(content.databases)==2 && content.databases[1].key[2]==u64(played.generation),"%d databases, the second of generation %x",len(content.databases),content.databases[len(content.databases)-1].key[2])

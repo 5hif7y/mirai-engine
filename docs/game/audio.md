@@ -57,8 +57,8 @@ drive `curves` (`Gain`/`Pitch`/`Lowpass`) per `layer` (`audio.parameter_set(app,
 below `AUDIO_BUS_CAPACITY` (`BUS_AMBIENCE :: audio.Audio_Bus(5)`). `Audio_Settings` sets per-bus
 `gain` dB, `reverb`, 4 `filters` (`Lowpass`/`Highpass`/`Bandpass`/`Peak`), ducking (`duck_by`,
 `duck_amount`), `send`, `snapshots` (`audio.snapshot_blend(mix,"pause",0.5)`; `water` blends
-`underwater` by listeners under it) and a master limiter, in Project Settings, View > Audio Mixer
-or `audio.audio_bus_setting_set`. The `echo` plugin's `Bus_Echoes` gives a bus an echo.
+`underwater` by listeners under it, in place of `Water_Acoustics`) and a master limiter, in Project
+Settings, View > Audio Mixer or `audio.audio_bus_setting_set`. `echo`'s `Bus_Echoes` echoes a bus.
 
 `Audio_Volumes` is the player's choice per bus, 0 to 1 (`more[]` for added buses), kept with their
 options: a slider bound to `Audio_Volumes.music` writes it itself; the game writes nothing. So is

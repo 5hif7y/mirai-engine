@@ -26,6 +26,12 @@ index 0). `std/serial` remaps `Entity` fields on save, load and replication.
   object and disables the replica except section-disabled ones
   ([network](../../mirai-networking/references/multiplayer.md#what-the-game-declares)).
 
+### Transient entities
+
+`Transient` (`@(component,shared)` tag) leaves an entity and its subtree out of saved games
+(projectiles, effects, previews the game makes again); scenes and prefabs still keep it
+([save](../../mirai-gameplay/references/libraries.md#save)).
+
 ### Persistent identity
 
 `Id` (`base.Entity_Id`, 0 = none) identifies entities in scenes, prefabs, saves, networking and

@@ -209,3 +209,80 @@ a_world_without_vehicles_pays_nothing :: proc(t:^testing.T) {
     move,_:=core.get(&f.inputs,body)
     testing.expect_value(t,move.move,[3]f32{0,0,-1})
 }
+
+// A Look hull with no thrust, in still air, asked a look for 6 s: without a
+// max_pitch it faces the yaw of the look and stays level whatever its pitch;
+// with one it climbs or dives to the pitch of the look within it, and from a
+// roll its upright levels the roll alone, keeping the pitch.
+@(test)
+a_look_vehicle_pitches_within_its_max_pitch_and_levels_only_its_roll :: proc(t:^testing.T) {
+    Case :: struct {what:string,max_pitch,yaw,pitch,roll,start_pitch:f32,want_pitch:f32}
+    for c in ([?]Case{
+        {"no max_pitch: level, the yaw of the look",0,0.6,0.5,0,0,0},
+        {"no max_pitch: a pitch levels back",0,0.6,0,0,0.4,0},
+        {"dives to its look",0.6,-0.4,-0.4,0,0,-0.4},
+        {"climbs no higher than its max_pitch",0.6,0.3,1.2,0,0,0.6},
+        {"levels its roll, keeps its pitch",0.6,0,0.3,0.5,0.3,0.3},
+    }) {
+        f:Vehicle_Test
+        if !vehicle_test_init(t,&f) {return}
+        defer vehicle_test_destroy(&f)
+        vehicle:=VEHICLE_DEFAULT
+        vehicle.facing,vehicle.max_pitch,vehicle.turn_speed=.Look,c.max_pitch,1
+        hull,_:=vehicle_test_hull(&f,{},Thruster{force=1000,top_speed=5},vehicle)
+        start:=mm.quat_axis_angle({1,0,0},c.start_pitch)*mm.quat_axis_angle({0,0,1},c.roll)
+        test_world_settle(&f.w)
+        core.edit(&f.transforms,hull).rotation=start
+        core.edit(&f.inputs,hull)^=inp.Move_Input{look_yaw=c.yaw,look_pitch=c.pitch,frame=.Body}
+        for _ in 0..<6*60 {vehicle_test_tick(&f)}
+        pose,_:=core.get(&f.transforms,hull)
+        forward:=mm.quat_forward(pose.rotation)
+        right:=mm.quat_rotate(pose.rotation,[3]f32{1,0,0})
+        pitch:=math.asin(clamp(forward.y,-1,1))
+        yaw:=mm.yaw_of_direction(forward)
+        testing.expectf(t,abs(pitch-c.want_pitch)<0.02,"%s: pitch %v, want %v",c.what,pitch,c.want_pitch)
+        testing.expectf(t,abs(mm.angle_delta(yaw,c.yaw))<0.02,"%s: yaw %v, want %v",c.what,yaw,c.yaw)
+        testing.expectf(t,abs(right.y)<0.02,"%s: its roll is level: right %v",c.what,right)
+    }
+}
+
+// move_toward asks no rise and no pitch of a point level with the vehicle,
+// and rises and pitches toward one above or below; a submarine with a
+// max_pitch that follows it dives to a point below and ahead.
+@(test)
+move_toward_climbs_and_dives_to_a_point_above_or_below :: proc(t:^testing.T) {
+    level:=mm.TRANSFORM_IDENTITY
+    Case :: struct {what:string,point:[3]f32,rise,pitch:f32}
+    for c in ([?]Case{
+        {"level ahead",{0,0,-20},0,0},
+        {"below ahead",{0,-20,-20},-1,-math.PI/4},
+        {"a little above",{0,2,-20},0.5,math.atan2(f32(2),20)},
+        {"right under",{0,-8,0},-1,-math.PI/2},
+    }) {
+        move:=move_toward(level,c.point)
+        testing.expectf(t,move.move.y==c.rise && abs(move.look_pitch-c.pitch)<1e-5,"%s: %v",c.what,move)
+        if c.point.z<0 {testing.expectf(t,move.move.z<0 && move.move.x==0,"%s: it goes ahead: %v",c.what,move.move)}
+    }
+    f:Vehicle_Test
+    if !vehicle_test_init(t,&f) {return}
+    defer vehicle_test_destroy(&f)
+    vehicle:=VEHICLE_DEFAULT
+    vehicle.facing,vehicle.max_pitch,vehicle.turn_speed=.Look,0.7,1
+    hull,_:=vehicle_test_hull(&f,{},Thruster{force=8000,top_speed=6},vehicle)
+    test_world_settle(&f.w)
+    core.edit(&f.rigids,hull).linear_damping=0.3
+    point:=[3]f32{10,-20,-30}
+    reached:=-1
+    for tick in 0..<40*60 {
+        test_world_settle(&f.w)
+        pose,_:=core.get(&f.transforms,hull)
+        if linalg.length(pose.position-point)<3 {
+            reached=tick
+            break
+        }
+        inp.move_set(&f.inputs,core.ref(&f.seat_state),hull,move_toward({pose.position,pose.rotation,{1,1,1}},point))
+        vehicle_test_tick(&f)
+    }
+    pose,_:=core.get(&f.transforms,hull)
+    testing.expectf(t,reached>=0,"the submarine reaches the point below: it is at %v",pose.position)
+}

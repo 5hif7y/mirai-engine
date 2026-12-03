@@ -22,8 +22,9 @@ Gbuffer_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vu
     uint2 entry = entries[instance_id];
     Instance inst = scene_instance(entry.x);
     Mesh mesh = meshes[instance_mesh(inst)];
-    Cluster c = mesh_cluster(mesh, vertex_id >> DRAW_VERTEX_BITS);
-    if (cluster_slot(c) != entry.y || !cluster_in_cut(view_detail(), inst, instance_scale(inst), mesh, c, frame.cut.x)) {
+    uint ordinal = vertex_id >> DRAW_VERTEX_BITS;
+    Cluster c = mesh_cluster(mesh, ordinal);
+    if (cluster_slot(c) != entry.y || !cluster_in_cut(view_detail(), inst, instance_scale(inst), mesh, ordinal, c, frame.cut.x)) {
         // Outside the volume of the view: the triangle has no area to raster.
         output.position = float4(2.0, 2.0, 2.0, 1.0);
         return output;

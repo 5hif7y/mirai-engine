@@ -441,7 +441,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             strings.write_string(&listed,base.text_get(clip[:]))
         }
         if turned.more {strings.write_string(&listed,", ...")}
-        core.report(problems,state.entity,"animation.match_forward","%s loops clips that travel with the body turned away from -Z, where the rig rests facing, in every frame (%s): they play sideways or backward to where the body goes; turn them to face -Z with the Face_Rest verb of animation.clip.edit",path,strings.to_string(listed))
+        core.report(problems,state.entity,"animation.match_forward","%s loops clips that travel with the body turned away from -Z, where the rig rests facing, in every frame (%s), and none turned the other way: they play sideways or backward to where the body goes; turn them to face -Z with the Face_Rest verb of animation.clip.edit, or for a body that turns to either side as it goes (2.5D) add the clips that turn it the other way",path,strings.to_string(listed))
     }
     if db!=nil && span_fault.kind!=.None {
         name:[base.ASSET_ID_TEXT]u8;path:=host.assets_name(assets,content.id,&name)

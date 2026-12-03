@@ -340,3 +340,64 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
     defer asset.asset_close(&a)
     testing.expect(t,!asset.ui_check(&a,&types),"the check of the file refuses it")
 }
+
+// Duplicate node names and incompatible per-kind bindings (including visual-only
+// bind_selected on value controls) are refused identically by ui_tree_document,
+// ui.tree_load, and asset.ui_check.
+@(test)
+ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    Case :: struct {
+        name:string,
+        kind:ui.Node_Kind,
+        node_name:string,
+        bind_value,bind_text,bind_selected,bind_items,bind_key:string,
+        valid:bool,
+    }
+    cases:=[]Case{
+        {"duplicate name rejected",.Box,"title","","","","","",false},
+        {"Checkbox bind_selected without bind_value rejected",.Checkbox,"cb","","","S.on","","",false},
+        {"Slider bind_selected without bind_value rejected",.Slider,"sl","","","S.on","","",false},
+        {"Number bind_selected without bind_value rejected",.Number,"nm","","","S.on","","",false},
+        {"Selector bind_selected without bind_value rejected",.Selector,"se","","","S.on","","",false},
+        {"Dropdown bind_selected without bind_value rejected",.Dropdown,"dd","","","S.on","","",false},
+        {"Field bind_selected without bind_text rejected",.Field,"fd","","","S.on","","",false},
+        {"Field bind_value rejected",.Field,"fd","S.x","","","","",false},
+        {"Box bind_items rejected",.Box,"bx","","","","S.xs","",false},
+        {"List bind_key without bind_items rejected",.List,"ls","","","","","id",false},
+        {"Checkbox with bind_value accepted",.Checkbox,"cb","S.on","","","","",true},
+        {"Checkbox with bind_value and bind_selected accepted",.Checkbox,"cb","S.on","","S.hi","","",true},
+        {"Button with bind_selected accepted",.Button,"bt","","","S.hi","","",true},
+        {"Box with bind_selected accepted",.Box,"bx","","","S.hi","","",true},
+        {"Field with bind_text accepted",.Field,"fd","","S.name","","","",true},
+    }
+    base_data:=ui_check_base()
+    for c in cases {
+        d:=ui_check_clone(base_data)
+        nodes:=make([]ui.Tree_Node,len(d.nodes)+1,context.temp_allocator)
+        copy(nodes,d.nodes)
+        n:=ui.Tree_Node{kind=c.kind,parent=0}
+        ui.tree_text_set(n.name[:],c.node_name)
+        ui.tree_text_set(n.bind_value[:],c.bind_value)
+        ui.tree_text_set(n.bind_text[:],c.bind_text)
+        ui.tree_text_set(n.bind_selected[:],c.bind_selected)
+        ui.tree_text_set(n.bind_items[:],c.bind_items)
+        ui.tree_text_set(n.bind_key[:],c.bind_key)
+        nodes[len(d.nodes)]=n
+        d.nodes=nodes
+        // List needs one child node to satisfy tree structure.
+        if c.kind==.List {
+            with_child:=make([]ui.Tree_Node,len(d.nodes)+1,context.temp_allocator)
+            copy(with_child,d.nodes)
+            child:=ui.Tree_Node{kind=.Text,parent=i32(len(d.nodes)-1)}
+            ui.tree_text_set(child.name[:],"ls_row")
+            with_child[len(d.nodes)]=child
+            d.nodes=with_child
+        }
+        doc:asset.Document
+        err:=ui_tree_document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
+        if err==.None {asset.document_destroy(&doc)}
+        testing.expectf(t,(err==.None)==c.valid,"%s: ui_tree_document err=%v want valid=%v",c.name,err,c.valid)
+        ui_check_same(t,&types,d,c.name,c.valid)
+    }
+}

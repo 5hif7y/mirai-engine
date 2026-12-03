@@ -83,6 +83,16 @@ play_input_update :: proc(s:^Session) {
     if app.game_input_blocked {_=platform.input_tick_take(app.platform)}
 }
 
+// The Tab of a game that has the keys, in Play with the input on its view, is
+// its own: it does not move the focus of the editor's panels. With the input
+// released (F1, the chat) the panel that has the focus keeps it.
+play_tab_take :: proc(s:^Session) {
+    if s.mode!=.Play || s.app.game_input_blocked {return}
+    s.app.ui_input.keys_down-={.Tab}
+    s.app.ui_input.keys_pressed-={.Tab}
+    s.app.ui_input.keys_repeated-={.Tab}
+}
+
 // Resuming plays on from the newest frame the game played; with here, from
 // the frame its history went back to, dropping the frames after it. stepped:
 // the pause is that of play.step, which keeps the view of the game; any other

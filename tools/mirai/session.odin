@@ -167,7 +167,7 @@ process_end :: proc(pid:int,wait:time.Duration) {
 // What the command draws in a session it reuses waits, saying for whom, for a
 // measurement it is no part of to end (workspace.measurement_wait), as
 // opening one waits for its turn of the GPU.
-session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_root:="") -> (file:api.Port_File,reused:bool,code:int) {
+session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_root:="",timeout:=180) -> (file:api.Port_File,reused:bool,code:int) {
     alive:bool
     file,alive=session_find(folder)
     reused=alive && session_answers(file.port)
@@ -183,7 +183,7 @@ session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_r
             return file,false,1
         }
         given:=[2]string{"--store",store_root}
-        file,code=session_open(root,folder,mode,false,180,given[:] if store_root!="" else nil)
+        file,code=session_open(root,folder,mode,false,timeout,given[:] if store_root!="" else nil)
     }
     return
 }

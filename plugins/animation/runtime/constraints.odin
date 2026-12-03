@@ -64,8 +64,8 @@ ROOT_DELTA_DEFAULT :: Root_Delta{rotation=1}
 
 Constraint_Inputs :: struct {
     worlds:^core.Table(core.World_Transform,.Read),
-    skeletons:^Skeleton_Assets,
     problems:^core.Problems,
+    dynamics:Dynamics_Environment,
 }
 
 IK_Binding :: struct {
@@ -125,11 +125,14 @@ constraint_problem :: proc(problems:^core.Problems,e:core.Entity,kind:Modifier_K
     }
 }
 
+// Runs the modifiers of the .character of a rig over its local pose and gives its World pose:
+// where the parent of its entity is, which bone 0 is below, and false when it could not be placed.
 constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_Inputs,
     runtime:^Modifier_Runtime,transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),dt:f32,ground_inputs:Grounding_Inputs={},
-    motion:^Motion_Runtime=nil,characters:^Character_Assets=nil,final_poses:[]Pose_Request=nil) {
-    if len(playing_pose(state,.Local))==0 {return}
+    motion:^Motion_Runtime=nil,characters:^Character_Assets=nil) -> (parent_world:mm.Transform,placed:bool) {
+    parent_world=mm.TRANSFORM_IDENTITY
+    if len(playing_pose(state,.Local))==0 || len(state.world)!=state.pose_count {return}
     skeleton:=playing_skeleton(state)
     rig:=modifier_rig(core.ref(runtime),state.entity)
     empty_pose:Pose_Profile
@@ -139,7 +142,6 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
     // A root bound to the entity keeps, on the channels its base keeps in place, where the owner of
     // its Transform put it after the pose was sampled.
     if state.root.in_place {if bone,reference,ok:=animation_root_reference(state,state.root,playing_pose(state,.Local),transforms);ok && bone==0 {playing_pose(state,.Local)[0]=reference}}
-    parent_world:=mm.TRANSFORM_IDENTITY
     if parents!=nil {
         if parent,ok:=core.get(parents,state.entity);ok && parent.entity!=core.NONE {
             parent_world,ok=constraint_world(transforms,parents,inputs.worlds,parent.entity)
@@ -158,6 +160,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
     followed:=state.leader!=core.NONE && leader_follow(state,playback,inputs,transforms,parents,parent_world)
     curve_poses_apply(state,playback,runtime,rig,pose^,followed,problems)
     if !lib.pose_world(skeleton.parents,playing_pose(state,.Local),playing_pose(state,.World),parent_world) {pose_problem(problems,state.entity);return}
+    placed=true
     if motion!=nil {
         if instance:=motion_instance(motion,state.entity);instance!=nil {
             actor,ok:=constraint_world(transforms,parents,inputs.worlds,state.entity)
@@ -168,8 +171,8 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
             }
         }
     }
-    if rig==nil {final_pose_apply(state,playback,parent_world,final_poses,problems);return}
-    // What its springs and feet kept is of a pose it did not show since: after ticks it was not
+    if rig==nil {return}
+    // What its bone dynamics and feet kept is of a pose it did not show since: after ticks it was not
     // posed, or once they come back on, they start over from this pose rather than jump to it.
     if !state.lod.plain && (state.bare || state.skipped>0) {lod_restart(rig)}
     state.bare=state.lod.plain
@@ -188,7 +191,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         }
         root,joint,end:=binding.bones[0],binding.bones[1],binding.bones[2]
         definition:=modifier_target(rig,.IK,at,&config.target)
-        target,ok:=spatial_target_sample(definition,&binding.target,playback,inputs.skeletons,transforms,parents,inputs.worlds)
+        target,ok:=spatial_target_sample(definition,&binding.target,playback,transforms,parents,inputs.worlds)
         if !ok {constraint_problem(problems,state.entity,.IK,at,.Target);modifier_request_rejected(runtime,state.entity,.Missing_Target);continue}
         held:=playing_pose(state,.Local)[end].rotation if end>=0 && end<len(playing_pose(state,.Local)) else 1
         if !lib.skeleton_ik(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root,joint,end,target.position,config.pole,weight,parent_world,config.reach) {constraint_problem(problems,state.entity,.IK,at,.Solve);continue}
@@ -210,6 +213,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         diagnostic:=&binding.diagnostic;diagnostic.valid=false
         control:=&modifier_states(rig,.Look)[at]
         weight,enabled:=modifier_weight(control,runtime.time)
+        weight*=suppression_share(state,.Look)
         if !enabled || weight<=0 {continue}
         if !rig_binding_current(binding,state) {
             binding.bone=bone_resolve(state,config.bone)
@@ -218,11 +222,11 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         bone:=binding.bone
         if bone<0 {constraint_problem(problems,state.entity,.Look,at,.Bind,config.bone);continue}
         definition:=modifier_target(rig,.Look,at,&config.target)
-        target,ok:=spatial_target_sample(definition,&binding.target,playback,inputs.skeletons,transforms,parents,inputs.worlds)
+        target,ok:=spatial_target_sample(definition,&binding.target,playback,transforms,parents,inputs.worlds)
         if !ok {constraint_problem(problems,state.entity,.Look,at,.Target);modifier_request_rejected(runtime,state.entity,.Missing_Target);continue}
         turning:=1-modifier_fade(control,runtime.time) if control.turning else 0
         if turning>0 {
-            if from,found:=spatial_target_sample(binding.from,&binding.previous,playback,inputs.skeletons,transforms,parents,inputs.worlds);found {target.position=mm.lerp(target.position,from.position,turning)}
+            if from,found:=spatial_target_sample(binding.from,&binding.previous,playback,transforms,parents,inputs.worlds);found {target.position=mm.lerp(target.position,from.position,turning)}
         }
         direction:=target.position-playing_pose(state,.World)[bone].position
         rotation:mm.Quat;valid:bool
@@ -260,19 +264,45 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
             core.report(problems,state.entity,"animation.constraint_solve","Limit %d of the .character of this rig cannot limit bone '%s': its axis is zero or not finite, or min_twist is above max_twist; fix it in the .character",at,base.text_get(config.bone.path[:]))
         }
     }
-    if limited && !lib.pose_world(skeleton.parents,playing_pose(state,.Local),playing_pose(state,.World),parent_world) {pose_problem(problems,state.entity);return}
-    final_pose_apply(state,playback,parent_world,final_poses,problems)
+    if limited && !lib.pose_world(skeleton.parents,playing_pose(state,.Local),playing_pose(state,.World),parent_world) {pose_problem(problems,state.entity);placed=false}
+    return
+}
+
+// Moves the entities of the Bone_Attachments of a rig to their bones or sockets of its finished
+// pose: after the steps that edit it, before the rigs attached to it finish.
+@(private)
+attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modifier_Runtime,
+    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),parent_world:mm.Transform,dt:f32,
+    actions:^Action_Runtime=nil) {
+    rig:=modifier_rig(core.ref(runtime),state.entity)
+    if rig==nil || len(state.world)!=state.pose_count {return}
+    problems:=inputs.problems
+    skeleton:=playing_skeleton(state)
     for &attachment in rig.attachments {
         entity:=attachment.entity
         if attachment.bound!=state.bound || attachment.generation!=state.generation {
             attachment.index=bone_find(state,attachment.bone)
+            attachment.follow_index=bone_find(state,attachment.follow_bone) if attachment.follow_span!=0 else -1
             attachment.bound,attachment.generation=state.bound,state.generation
         }
-        offset:=attachment.offset
-        if attachment.index>=0 && attachment.index<len(playing_pose(state,.World)) {
-            offset=attachment_offset(&attachment,playing_pose(state,.World)[attachment.index],dt)
+        world:=playing_pose(state,.World)
+        if attachment.follow_span!=0 {
+            inside:=span_open(actions,state.entity,attachment.follow_span) && attachment.follow_index>=0 && attachment.follow_index<len(world)
+            if inside && !attachment.following && attachment.placed_ok {
+                attachment.follow,attachment.following=mm.transform_relative(attachment.placed,world[attachment.follow_index])
+            } else if !inside && attachment.following {
+                attachment.following=false
+                if attachment.rest_blend>0 {attachment.from,attachment.from_world,attachment.blend,attachment.blended=attachment.placed,true,attachment.rest_blend,0}
+            }
         }
-        transform,ok:=lib.skeleton_socket(playing_pose(state,.World),attachment.index,offset)
+        sample:=Attachment_Sample{bone=i32(attachment.index),offset=attachment.offset}
+        if attachment.following {
+            sample.bone,sample.offset=i32(attachment.follow_index),attachment.follow
+        } else if attachment.index>=0 && attachment.index<len(world) {
+            sample.offset=attachment_offset(&attachment,world[attachment.index],dt)
+        }
+        transform,ok:=lib.skeleton_socket(world,int(sample.bone),sample.offset)
+        attachment.draw_previous,attachment.draw_current=attachment.draw_current,{}
         if !ok {
             core.report(problems,entity,"animation.socket_bone","this Bone_Attachment names a bone that the skeleton of its rig does not have; name a bone or socket of that skeleton")
             continue
@@ -294,7 +324,12 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
             }
         }
         current,exists:=core.get(transforms,entity)
-        if exists && core.to_math(current)==transform {continue}
+        if exists && core.owner(transforms,entity)==0 {
+            sample.valid=true
+            attachment.draw_current=sample
+            if !attachment.draw_previous.valid {attachment.draw_previous=sample}
+            if core.to_math(current)==transform {continue}
+        }
         output:=core.free(transforms,entity)
         if output==nil {
             core.report(problems,entity,"animation.socket_owner","this Bone_Attachment cannot move its entity: it has no Transform, or another component owns it (a body of the physics, another animation); attach an entity that only the attachment moves")

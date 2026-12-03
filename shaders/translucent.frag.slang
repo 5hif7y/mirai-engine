@@ -68,13 +68,18 @@ uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
     uint total = row.y + row.z;
     if (total == 0u) return 0u;
     uint limit = min(total, DIRECT_FEW);
+    // When a coarse cell exceeds DIRECT_FEW entries, scan the edged `apart`
+    // lights (at row.x + row.y .. row.x + row.y + row.z) before the table so
+    // directional spots/rects crossing the cell are never dropped.
+    uint apart = total > DIRECT_FEW ? min(row.z, limit) : 0u;
     float weights[TRANSLUCENT_LIGHTS];
     uint count = 0u;
     float worst = FLT_MAX;
     uint worst_at = 0u;
     [loop]
     for (uint i = 0u; i < limit; i++) {
-        uint light = light_grid[row.x + i].x;
+        uint slot = i < apart ? (row.y + i) : (i - apart);
+        uint light = light_grid[row.x + slot].x;
         float w = light_weight(light_grid[params.cells + LIGHT_WEIGHT_ROWS * light],
             light_grid[params.cells + LIGHT_WEIGHT_ROWS * light + 1u], position, normal);
         if (!(w > 0.0)) continue;

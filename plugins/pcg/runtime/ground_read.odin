@@ -237,10 +237,34 @@ graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,bo
         append(&owner.cells,Ground_Want{coord,near})
         return true
     }
-    if near.count==0 {
-        if bounded && box.min.x<=box.max.x {
-            first,last:=range_of(cell,box.min.xz,box.max.xz)
-            all: for z in first.y..=last.y {for x in first.x..=last.x {if !add(owner,{x,z},0) {break all}}}
+    if !source_uses_ground(s) {
+        if bounded && box.min.x>box.max.x {
+            if len(was)!=0 {owner.cells_revision+=1}
+            return
+        }
+        for &c in s.cells {
+            if len(c.points)==0 {continue}
+            corner:=cell_corner(cell,c.coord)
+            if bounded && (corner.x+cell<box.min.x || corner.x>box.max.x || corner.z+cell<box.min.z || corner.z>box.max.z) {continue}
+            n:=f32(0)
+            if near.count>0 {
+                n=scene.box_near(&near,{corner.x,-POSITION_MAX,corner.z},{corner.x+cell,POSITION_MAX,corner.z+cell})
+                at:=coord_lower(was,c.coord)
+                held:=at<len(was) && was[at].coord==c.coord
+                if !scene.resident(n,held) {continue}
+            }
+            if !add(owner,c.coord,n) {break}
+        }
+    } else if near.count==0 {
+        if bounded {
+            if box.min.x<=box.max.x {
+                first,last:=range_of(cell,box.min.xz,box.max.xz)
+                all: for z in first.y..=last.y {for x in first.x..=last.x {if !add(owner,{x,z},0) {break all}}}
+            }
+        } else {
+            for &c in s.cells {
+                if len(c.points)>0 && !add(owner,c.coord,0) {break}
+            }
         }
     } else {
         for point,i in near.points[:near.count] {
@@ -336,9 +360,10 @@ pcg_ground :: proc(
         s:=&entry.source
         cell:=s.info.cell_size
         loaded:=owner.epoch!=entry.epoch || owner.loads!=entry.loads
+        uses_ground:=source_uses_ground(s)
         // As many samples as the ground has under a cell, in the frame.
         samples:=u32(SAMPLES_MIN)
-        if q.probe!=nil {
+        if uses_ground && q.probe!=nil {
             step:=q.spacing/max(abs(frame_pose.scale.x),abs(frame_pose.scale.z),1e-6) if q.spacing>0 else cell
             samples=u32(clamp(int(math.ceil(cell/max(step,1e-3)))+1,SAMPLES_MIN,SAMPLES_MAX))
         }
@@ -347,6 +372,10 @@ pcg_ground :: proc(
         box,bounded,_,domain:=graph_domain(at,e,frame_local)
         if fresh || loaded || all || sources_moved || domain!=owner.domain {graph_wants(owner,s,frame_world,box,bounded,sources.ptr)}
         owner.frame,owner.epoch,owner.loads,owner.domain=frame_pose,entry.epoch,entry.loads,domain
+        if !uses_ground {
+            if len(owner.tiles)>0 {ground_owner_reset(owner,samples,cell)}
+            continue
+        }
         // The tiles of cells it no longer wants go.
         for i:=len(owner.tiles)-1;i>=0;i-=1 {
             if _,wanted:=ground_wants(owner,owner.tiles[i].coord);!wanted {ground_tile_remove(owner,i)}

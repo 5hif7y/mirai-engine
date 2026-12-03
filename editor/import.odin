@@ -466,7 +466,7 @@ Source_Importer :: struct {
     prepare:proc(cache:^store.Store,root:string,info:^core.World_Info,allocator:mem.Allocator) -> rawptr,
     // In the thread of the import, with a job system of its own in
     // options.worker.
-    run:proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error),
+    run:sources.Whole_Run,
     release:proc(state:rawptr,allocator:mem.Allocator), // of what prepare gave, once the import ended
 }
 Import_Source_Provider :: struct {source:Source_Importer}

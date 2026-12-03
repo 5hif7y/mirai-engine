@@ -49,11 +49,11 @@ palette_jobs_evaluate_identical_poses_and_palettes_with_zero_and_two_workers_usi
     joints:=[2]asset.Rig_Joint{{node=1,inverse_bind=mm.MAT4_IDENTITY},{node=2,inverse_bind=mm.MAT4_IDENTITY}}
     previous,current:[COUNT][3]mm.Transform
     for &values,i in previous {values=rest;current[i]=rest;current[i][0].position.x=f32(i);current[i][1].rotation=mm.quat_axis_angle({0,0,1},.5)}
-    local,world:[2][COUNT][3]mm.Transform;palettes:[2][COUNT][2]mm.Mat4
+    world:[2][COUNT][3]mm.Transform;palettes:[2][COUNT][2]mm.Mat4
     works:[2][COUNT]Pose_Palette_Work
     workspace:Palette_Workspace;defer palette_workspace_free(&workspace)
     if !testing.expect(t,palette_workspace_prepare(&workspace,COUNT)) {return}
-    for &pass,p in works {for &work,i in pass {work={parents=parents[:],previous=previous[i][:],current=current[i][:],local=local[p][i][:],world=world[p][i][:],joints=joints[:],palette=palettes[p][i][:],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=.3,enabled=true}}}
+    for &pass,p in works {for &work,i in pass {work={parents=parents[:],previous=previous[i][:],current=current[i][:],world=world[p][i][:],joints=joints[:],palette=palettes[p][i][:],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=.3,enabled=true}}}
     saved:=context;all_ok:=true
     for &pass,p in works {
         system:jobs.Job_System
@@ -73,21 +73,21 @@ palette_jobs_evaluate_identical_poses_and_palettes_with_zero_and_two_workers_usi
         after:=jobs.system_stats(&system);all_ok &&=before.executed==after.executed
         context=saved;jobs.system_destroy(&system)
     }
-    testing.expect(t,all_ok && local[0]==local[1] && world[0]==world[1] && palettes[0]==palettes[1])
-    testing.expect(t,abs(local[0][10][0].position.x-3)<1e-6 && world[0][10][2].position!=rest[2].position)
+    testing.expect(t,all_ok && world[0]==world[1] && palettes[0]==palettes[1])
+    testing.expect(t,abs(world[0][10][0].position.x-3)<1e-6 && world[0][10][2].position!=rest[2].position)
 }
 
 @(test)
 palette_jobs_reject_shared_writes_read_write_aliases_invalid_joints_and_nonfinite_inputs :: proc(t:^testing.T) {
     parents:=[1]i32{-1};rest:=[1]mm.Transform{mm.TRANSFORM_IDENTITY}
-    local,world:[2][1]mm.Transform;palettes:[2][1]mm.Mat4
+    world:[2][1]mm.Transform;palettes:[2][1]mm.Mat4
     joints:=[1]asset.Rig_Joint{{inverse_bind=mm.MAT4_IDENTITY}}
     works:[2]Pose_Palette_Work
-    for &work,i in works {work={parents=parents[:],previous=rest[:],current=rest[:],local=local[i][:],world=world[i][:],joints=joints[:],palette=palettes[i][:],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=1,enabled=true}}
+    for &work,i in works {work={parents=parents[:],previous=rest[:],current=rest[:],world=world[i][:],joints=joints[:],palette=palettes[i][:],basis=mm.TRANSFORM_IDENTITY,inverse=mm.MAT4_IDENTITY,alpha=1,enabled=true}}
     workspace:Palette_Workspace;defer palette_workspace_free(&workspace);testing.expect(t,palette_workspace_prepare(&workspace,2))
     baseline:=works[1]
     works[1].world=works[0].world;testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[1]=baseline
-    works[1].current=works[0].local;testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[1]=baseline
+    works[1].current=works[0].world;testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[1]=baseline
     works[0].palette=palettes[0][:0];testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[0].palette=palettes[0][:]
     works[0].bone_offset=max(u32);testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[0].bone_offset=0
     works[0].alpha=f32(0h7fc00000);testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[0].alpha=1

@@ -37,7 +37,7 @@ sample_curves :: proc(state:^Playing,content:^host.Content_Animation,weight:f32=
         curves_accumulate(state.curves[:],&content.lib,outgoing.player,share)
         total+=share
     }
-    scale:=mm.saturate(weight)/total if total>0 else 0
+    scale:=mm.saturate(weight)*suppression_share(state,.Locomotion)/total if total>0 else 0
     for &result in state.curves {result.value*=scale;result.weight*=scale}
     sample_layer_curves(state,content,animation)
 }
@@ -48,7 +48,8 @@ sample_layer_curves :: proc(state:^Playing,content:^host.Content_Animation,anima
     if stack==nil || stack.slots==0 || len(stack.scratch.curves)<3*len(state.curves) {return}
     for &layer,i in stack.layers[:stack.slots] {
         asked:=stack.asked[i]
-        if layer.weight<=0 || asked.curves==.Ignore {continue}
+        weight:=layer_share(stack,i)
+        if weight<=0 || asked.curves==.Ignore {continue}
         players:[LAYER_PLAYERS]lib.Player
         count:=layer_players(&layer,&players)
         if count==0 {continue}
@@ -77,7 +78,7 @@ sample_layer_curves :: proc(state:^Playing,content:^host.Content_Animation,anima
         for &result,k in state.curves {
             authored:=overlay[k]
             if authored.weight<=0 {continue}
-            alpha:=layer.weight*mm.saturate(animation.weight)*authored.weight/sum
+            alpha:=weight*mm.saturate(animation.weight)*authored.weight/sum
             value:=authored.value/authored.weight
             if additive {
                 reference:=rest[k] if rest[k].weight>0 else own[k]

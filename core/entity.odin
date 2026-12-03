@@ -36,6 +36,12 @@ Entities :: struct {
 @(component,shared,description="Turns this entity and everything under it off: their components keep their values and no system sees them until it is removed.")
 Disabled :: struct {}
 
+// Leaves its entity out of saved games, with everything under it: what the
+// game makes again by itself (projectiles, effects, previews). A field of a
+// saved entity that names it is saved empty.
+@(component,shared,description="A saved game leaves out this entity and everything under it.")
+Transient :: struct {}
+
 entities_init :: proc(es:^Entities,allocator:=context.allocator) -> bool {
     generation,error:=make([dynamic]u32,1,allocator)
     if error!=nil || raw_data(generation)==nil {return false}

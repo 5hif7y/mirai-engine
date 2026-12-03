@@ -248,7 +248,7 @@ bones_blend_what_each_track_gives_their_bones :: proc(t:^testing.T) {
             for c,channel in o[b] {
                 testing.expectf(t,(Property(channel) in properties)==(c.weight>0) && near(weights[channel],math.saturate(c.weight),1e-6),"%s, bone %d: channel %d",what,b,channel)
             }
-            testing.expectf(t,near_vec(got.position,expected.position,1e-5) && near_vec(got.scale,expected.scale,1e-5) && math.quat_angle(got.rotation,expected.rotation)<1e-4,"%s, bone %d: %v, track by track %v",what,b,got,expected)
+            testing.expectf(t,near_vec(got.position,expected.position,1e-5) && near_vec(got.scale,expected.scale,1e-5) && math.quat_angle(got.rotation,expected.rotation)<1e-5,"%s, bone %d: %v, track by track %v",what,b,got,expected)
         }
     }
     added :: proc(t:^testing.T,o:^Oracle,bones:[]Bone_Blend,what:string) {
@@ -257,7 +257,7 @@ bones_blend_what_each_track_gives_their_bones :: proc(t:^testing.T) {
             turned,turns:=bone_added_rotation(bones[b])
             grown,grows:=bone_added_scale(bones[b])
             testing.expectf(t,moves==o[b][0].adds && turns==o[b][1].adds && grows==o[b][2].adds,"%s, bone %d: channels",what,b)
-            testing.expectf(t,(!moves || near_vec(moved,o[b][0].added.xyz,1e-5)) && (!turns || math.quat_angle(turned,linalg.normalize0(vec4_quat(o[b][1].added)))<1e-4) && (!grows || near_vec(grown,o[b][2].added.xyz,1e-5)),"%s, bone %d: %v %v %v",what,b,moved,turned,grown)
+            testing.expectf(t,(!moves || near_vec(moved,o[b][0].added.xyz,1e-5)) && (!turns || math.quat_angle(turned,linalg.normalize0(vec4_quat(o[b][1].added)))<1e-5) && (!grows || near_vec(grown,o[b][2].added.xyz,1e-5)),"%s, bone %d: %v %v %v",what,b,moved,turned,grown)
         }
     }
 

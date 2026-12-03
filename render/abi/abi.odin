@@ -142,12 +142,19 @@ OUTLINE_STYLES              :: 15
 
 // Gpu_Mesh.flags.
 MESH_FLAG_CLOSED   :: 1 // asset.Mesh_Flag.Closed: it bounds a solid (glass walks inside it)
-MESH_FLAG_LEVEL0   :: 2
 MESH_FLAG_SURFACE  :: 4
 MESH_FLAG_UV1      :: 8
 MESH_FLAG_COLORS   :: 16
 MESH_FLAG_STREAMED :: 32
 MESH_FLAG_ISLANDS  :: 64
+
+// A pose slot in the index pool (Gpu_Instance.pose_slot, POSE_WORDS u32 words):
+// posed_word, previous_word, part_word, part_layers, bounds_word, vertices_posed,
+// first_vertex, first_cluster, flags, lod_reach (f32 bits), bvh_root, triangle_offset.
+POSE_WORDS            :: 12
+POSE_FLAG_LEVEL0      :: 1  // only level 0 is posed: the cut stays at level 0
+POSE_LEVEL_SHIFT      :: 8  // bits 8-15: finest level posed in a suffix of levels
+SKIN_DISPATCH_X       :: u32(32768)
 
 // The geometry pools, in u32 words.
 Gpu_Posed_Vertex :: struct {
@@ -365,6 +372,8 @@ POINTS_HEADS_FROM  :: 11 // and the heads of the round it ended, which the resum
 POINTS_HEADS_TO    :: 12
 POINTS_ARGS        :: 13 // three words: a thread per point of the window
 POINTS_HEAD_ARGS   :: 16 // three words: a thread per head of the round, in groups of POINTS_HEAD_GROUP
+POINTS_ARGS_PREFIX :: 6  // three words in material points args: 1 group when window is non-empty, else 0
+POINTS_ARGS_BINS   :: 9  // three words per Surface program bin in material points args
 POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and draws of the resolve of programs; Surface and Sky programs have ids below it
 POINTS_HEADER      :: 20
 POINT_WORDS        :: 9
@@ -488,6 +497,7 @@ MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
 MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
+MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2
@@ -534,7 +544,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 10
+SHADER_CATALOG_VERSION :: 11
 
 Shader_Catalog :: struct {
     version:int,
@@ -656,6 +666,7 @@ Program :: struct {
     coverage:bool,                // of a Surface program: it sets alpha, which a masked material may not (its mask map cuts it)
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
     reflectance:bool,             // of a Surface program: its source names the specular color, factor or IOR of Mirai_Surface, so what it reflects may depart from what its base color and metallic give
+    gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context
     sun:bool,                     // of a Sky program: its evaluation reads the sun of its context, so its image is drawn again as the sun moves
     attributes:int,               // of a Vfx program: bytes of what it keeps of each particle

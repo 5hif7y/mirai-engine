@@ -190,11 +190,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
     if (!MIRAI_CULL_CANDIDATES) cluster_tested(draw_kind(inst), cluster_triangle_count(c));
-    bool posed = mesh.posed_word != INVALID;
+    bool posed = inst.pose_slot != INVALID;
     float3 low = inst.bounds_min.xyz, high = inst.bounds_max.xyz;
-    // A cluster of a pose has a box where the skin wrote one this frame.
+    // A cluster of a pose has a box where pose_bounds wrote one this frame.
     Posed_Bounds pose;
-    bool boxed = !posed || posed_bounds(mesh, ordinal, pose);
+    bool boxed = !posed || posed_bounds(pose_at(inst.pose_slot), ordinal, pose);
     if (!posed) cluster_world_box(inst, mesh, c, low, high);
     else if (boxed) instance_world_box(inst, pose.low, pose.high, low, high);
     // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
@@ -207,7 +207,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) return;
     } else {
         float scale = instance_scale(inst);
-        Cluster_Cut cut = cluster_cut(view_detail(), inst, scale, mesh, c, frame.cut.x);
+        Cluster_Cut cut = cluster_cut(view_detail(), inst, scale, mesh, ordinal, c, frame.cut.x);
         if (!cut.drawn) return;
         Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
         if (material_apart(m)) return;
@@ -215,7 +215,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
             bool away = m.two_sided == 0u && (posed ? pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) : cluster_backfacing(inst, scale, c, low, high));
             if (!frustum_visible(low, high) || away) return;
             // What the depth pyramid hides asks too: it shows once what hides it moves.
-            if (!posed && cut.request) page_request(instance_mesh(inst), mesh, c.child_page, cut.pixels);
+            if (cut.request) page_request(instance_mesh(inst), mesh, c.child_page, cut.pixels);
             if (params.occlusion != 0u) {
                 if (params.phase == 0u) {
                     float3 before_low, before_high;

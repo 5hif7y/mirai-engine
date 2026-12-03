@@ -1395,7 +1395,7 @@ float3 triangle_face(uint instance_index, uint primitive, out uint material) {
     Instance inst = scene_instance(instance_index);
     float3 a, b, c;
     uint word;
-    mesh_triangle_positions(meshes[instance_mesh(inst)], primitive, a, b, c, word);
+    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], primitive, a, b, c, word);
     material = material_of(inst, word);
     return transform_normal(inst.world_inv, cross(b - a, c - a));
 }
@@ -1507,6 +1507,99 @@ uint material_decal_writes(Material m) {
 // Whether what a material gives a point changes with nothing that says so:
 // its program reads the time. A pass that keeps what a ray found does not keep it.
 bool material_changing(Material m) { return m.program_id != 0u && (materials[m.row].volume.flags & MATERIAL_PROGRAM_CHANGING) != 0u; }
+// Whether the program of a material overrides diffuse albedo, emission or
+// transmission for GI probe hits (abi.Program.gi / abi.MATERIAL_PROGRAM_GI).
+bool material_gi_program(Material m) {
+    if (m.program_id == 0u) return false;
+    return m.program_id != materials[m.row].shared.program_id
+        || (materials[m.row].volume.flags & MATERIAL_PROGRAM_GI) != 0u;
+}
+#ifdef MIRAI_DIFFUSE_HITS
+// Fast bindless diffuse material evaluation for DDGI probe hits: evaluates
+// standard materials (and Surface programs that do not override GI diffuse or
+// emissive outputs) directly from the base material table without constructing
+// a full Mirai_Surface_Context, tangent frame, view projection, normal map,
+// occlusion or specular map. Sets `custom_gi` when the hit must be binned into
+// per-program surface_points evaluation.
+Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, float footprint,
+                          out Material material, out bool custom_gi) {
+    Instance inst = scene_instance(instance_index);
+    Mesh_Triangle tri = mesh_triangle(inst, meshes[instance_mesh(inst)], primitive);
+    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    float3 local = tri.a.position * w.x + tri.b.position * w.y + tri.c.position * w.z;
+    float3 n = tri.a.normal * w.x + tri.b.normal * w.y + tri.c.normal * w.z;
+    float4 color = tri.a.color * w.x + tri.b.color * w.y + tri.c.color * w.z;
+    float3 position = transform_point(inst.world, local);
+    float3 vertex_normal = transform_normal(inst.world_inv, n);
+    float3 edge1 = tri.b.position - tri.a.position;
+    float3 edge2 = tri.c.position - tri.a.position;
+    float3 face = cross(edge1, edge2);
+    float3 geometric_normal = dot(face, face) > 1e-20 ? transform_normal(inst.world_inv, face) : vertex_normal;
+    Material m = material_row(material_of(inst, tri.material), inst.material_values);
+    material = m;
+    custom_gi = material_gi_program(m);
+
+    Surface s = (Surface)0;
+    s.position = position;
+    s.normal = vertex_normal;
+    s.geometric_normal = geometric_normal;
+    if (custom_gi) return s;
+
+    float3 world_edge1 = transform_vector(inst.world, edge1);
+    float3 world_edge2 = transform_vector(inst.world, edge2);
+    float2 lod = float2(
+        hit_lod(world_edge1, world_edge2, tri.b.uv - tri.a.uv, tri.c.uv - tri.a.uv, footprint),
+        hit_lod(world_edge1, world_edge2, tri.b.uv1 - tri.a.uv1, tri.c.uv1 - tri.a.uv1, footprint));
+    float2 uv = tri.a.uv * w.x + tri.b.uv * w.y + tri.c.uv * w.z;
+    float2 uv1 = tri.a.uv1 * w.x + tri.b.uv1 * w.y + tri.c.uv1 * w.z;
+    float3 tint = instance_color(inst, instance_tint(instance_index, inst), m, color.rgb);
+
+    Material_Sample sample = (Material_Sample)0;
+    float4 base = material_base_color(m, uv, uv1, lod, tint, true);
+    sample.base_color = base.rgb;
+    sample.alpha = base.a;
+    sample.roughness = m.roughness;
+    sample.metallic = m.metallic;
+    if (material_has(m.textures[MATERIAL_MAP_METALLIC_ROUGHNESS])) {
+        float3 orm = material_map_texel(m, MATERIAL_MAP_METALLIC_ROUGHNESS, m.textures[MATERIAL_MAP_METALLIC_ROUGHNESS], uv, uv1, lod, true).rgb;
+        sample.roughness *= orm.g;
+        sample.metallic *= orm.b;
+    }
+    sample.roughness = clamp(sample.roughness, MIN_ROUGHNESS, 1.0);
+    sample.metallic = saturate(sample.metallic);
+    sample.occlusion = 1.0;
+
+    float3 added_emission = instance_emission(inst) + ((tri.a.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(tri.a.surface.y) : float3(0.0));
+    sample.emission = m.emission;
+    if (material_has(m.textures[MATERIAL_MAP_EMISSION])) {
+        sample.emission *= material_map_texel(m, MATERIAL_MAP_EMISSION, m.textures[MATERIAL_MAP_EMISSION], uv, uv1, lod, true).rgb;
+    }
+    sample.emission += added_emission;
+    sample.emission_relative = m.emission_mode == EMISSION_RELATIVE;
+
+    uint layer_bits = material_layers_allowed(m.layers);
+    if (layer_bits != 0u) {
+        Mirai_Surface_Context ctx = material_context(position, vertex_normal, uv, uv1, lod, true);
+        ctx.material_values = inst.material_values;
+        sample.layers = material_layers(m, ctx);
+    } else {
+        sample.layers = material_layers_none();
+    }
+    material_specular(sample, m.specular_color, m.ior, m.specular_factor);
+    material_wet_apply(sample, m, saturate(inst.wet));
+    material_surface_apply(sample, m, tri.a.surface.x);
+
+    s.albedo = sample_albedo(sample, s.normal);
+    s.emission = hit_emission(sample);
+    s.layers = sample.layers;
+    s.base_color = sample.base_color;
+    s.metallic = sample.metallic;
+    s.roughness = sample.roughness;
+    s.f0 = sample.f0;
+    s.f90 = sample.f90;
+    return s;
+}
+#endif
 Surface surface_from_triangle(uint instance_index, uint primitive, float2 bary, float footprint) {
     return surface_from_hit(hit_point(instance_index, primitive, bary, footprint), false, (Mirai_Surface)0);
 }

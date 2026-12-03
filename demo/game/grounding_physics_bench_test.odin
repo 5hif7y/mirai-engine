@@ -34,7 +34,7 @@ grounding_bench_fixture :: proc(f:^Grounding_Fixture,t:^testing.T,bones,legs:int
         parent:=(bone-count)%count
         pose:=mm.Transform{{.013,f32(bone%3)*.009,-.007},mm.quat_axis_angle({0,1,0},f32(bone%5)*.03),{1.01,.97,1.02}}
         append(&f.state.parents,i32(parent));append(&f.state.targets,base.name_hash(fmt.tprintf("detail.%d",bone)))
-        append(&f.state.rest,pose);anim.playing_pose_resize(&f.state,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
+        append(&f.state.rest,pose);grounding_state_resize(f,len(f.state.rest));anim.playing_pose(&f.state,.Local)[len(f.state.rest)-1]=pose;anim.playing_pose(&f.state,.World)[len(f.state.rest)-1]=pose
     }
     core.edit(&f.configs,f.rig).mode=mode
     return lib.pose_world(f.state.parents[:],anim.playing_pose(&f.state,.Local)[:],anim.playing_pose(&f.state,.World)[:])

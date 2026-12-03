@@ -452,6 +452,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 			if variant == "_hw" && !hardware {continue}
 			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
 				free.pipeline = rhi.pipeline_create_compute(r.device, {shader = code, name = desc.name})
+				if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
 				break
 			}
 		}
@@ -480,6 +481,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 		}
 		if program == 0 {
 			free.pipeline = rhi.pipeline_create_graphics(r.device, made)
+			if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
 			break
 		}
 		free.program, free.code = program, program_stage(r, fragment, program)
@@ -787,12 +789,39 @@ pass_vertices_begin :: proc(s: ^Stage_Pass, name := "vertices") -> bool {
 	return true
 }
 
-// Where the vertices of a deformable are in the vertex pool of the scene, in
-// words (deformable_vertices): Gpu_Posed_Vertex each, read and written with
-// posed.slang, and its row of the mesh table, through which geometry.slang
-// reads the rest of each vertex (mesh_vertex_color).
-pass_deformable :: proc(s: ^Stage_Pass, handle: Mesh_Handle) -> (written, rest, count, mesh: u32, ok: bool) {
-	return deformable_vertices(s.pass.r, handle)
+// Where the vertices of a deformable Pose_Slot are in the vertex pool of the
+// scene, in words (deformable_vertices): Gpu_Posed_Vertex each, read and
+// written with posed.slang, and its source row of the mesh table.
+pass_deformable :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> (written, input, count, mesh: u32, ok: bool) {
+	written, input, count, mesh, ok = deformable_vertices(s.pass.r, handle)
+	if ok {
+		if p := pose_get(&s.pass.r.scene, handle); p != nil {p.external_written = true}
+	}
+	return
+}
+
+// Whether a Pose_Slot is active and dirty this frame (e.g. skinning updated its
+// posed vertices so post-skin external deformers must re-apply cleanly).
+pass_pose_dirty :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
+	if s == nil || s.pass == nil || s.pass.r == nil {return false}
+	p := pose_get(&s.pass.r.scene, handle)
+	return p != nil && p.dirty && p.active_frame
+}
+
+// Whether a Pose_Slot passed visibility/distance gating for the current frame.
+pass_pose_active :: proc(s: ^Stage_Pass, handle: Pose_Handle) -> bool {
+	if s == nil || s.pass == nil || s.pass.r == nil {return false}
+	return pose_active_frame(s.pass.r, handle)
+}
+
+// Binds the scene's persistent GPU bone transform buffer (Skin_Joint array) at
+// SLOT_PASS0 + slot for VFX or extension compute shaders. False for a scene without one yet:
+// the slot holds a buffer of nothing then, for a shader that reads no bone to run with.
+pass_skin_bones_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
+	if slot > SLOT_PASS9 - SLOT_PASS0 {return false}
+	buf := skin_bones_buffer(s.pass.r)
+	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, or_dummy(s.pass.r, buf))
+	return buf != 0
 }
 
 // Binds a pipeline of stage_pipeline for what the pass draws or dispatches next.

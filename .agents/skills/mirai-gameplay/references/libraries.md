@@ -173,10 +173,12 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   path of the cues of a `.character` (`anim.Marker_Cue`) and of ability windows and effects
   ([cues](../../../../docs/game/audio/cues.md)).
 - **Reverb & medium:** `Audio_Reverb` zone volume blends at each listener, averaged, onto
-  `reverb_bus`; `Audio_Medium` (per listener slot, written by `water`) overlays underwater reverb.
-  The master low-pass applies only while every listener is under a medium (`medium_lowpass`, the
-  highest cutoff); else the voices of submerged listeners lose highs through their EQ
-  (`medium_bands` -> `mixer.lowpass_bands`).
+  `reverb_bus`; `Audio_Medium` (per listener slot, written and faded by its `weight` by `water`)
+  overlays underwater reverb. The master low-pass applies only while every listener is under a
+  medium (`medium_lowpass`, the highest cutoff, by weight in octaves); else the voices of
+  submerged listeners lose highs through their EQ (`medium_bands` -> `mixer.lowpass_bands`). A
+  `Medium.snapshot` the settings have replaces its lowpass and reverb (`medium_own`), so they
+  never stack.
 - **Occlusion (`Audio_Occlusion`):** raycasts via `core.World_Query` (`OCCLUSION_SAMPLES`,
   `TRANSMISSION_SURFACES`, `Audio_Material.transmission`) fading `Audio_Source_State.occlusion`.
 - **Buses & state:** named `Audio_Bus` (`master`, `music`, `effects`, `voice`, `ui` + game buses),
@@ -189,7 +191,8 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   `audio.snapshot_blend(mix,"pause",0.5)`; an unknown name -> `audio.snapshot`) and each
   `Medium.snapshot` by weight and share of listeners (`medium_snapshots`; `water` names
   `"underwater"`, absent from the settings: nothing). `audio_buses` blends `Mixer_Buses.blend`
-  (`mix_blend_step`: dB and wet linear, cutoffs by octaves; the medium over `REVERB_FADE`). Game
+  (`mix_blend_step`: dB and wet linear, cutoffs by octaves; medium weights at once, faded by their
+  writer). Game
   code never names a snapshot for where the listener is.
 - **Player options:** machine `Audio_Volumes` & `Audio_Output` (fallback + `audio.output` on
   unplug). `Voices` (`host,by_world`) isolates worlds; failures report
@@ -235,8 +238,12 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
 - **Requests (`Save_Requests` -> `Save_Results`, bad -> `save.request`):** `request_save`,
   `request_checkpoint`/`load_checkpoint`, `request_autosave`, `request_load`, `request_delete`,
   `request_new_game`, `request_end_game`, `request_label` (`Invalid_Slot`/`Invalid_Label`).
+  Each takes `tag:u64` (default 0) that its `Result.tag` echoes, also on a refusal (`Busy`,
+  invalid, `Unavailable`): async saves and checkpoints correlate by tag; autosaves carry 0.
 - **Format & thumbnails:** header + PNG thumbnail + `scene.capture` (IDed entities, non-transient
-  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. Hooks run
+  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. An entity
+  with `core.Transient` (on or off) is left out with its subtree and lent no id; fields naming it
+  save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run
   on a partial snapshot copying only entities and their own library's tables (hooks may only write
   components of their own library; unsettled worlds still copy whole). Captures immediately; waits
   up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in

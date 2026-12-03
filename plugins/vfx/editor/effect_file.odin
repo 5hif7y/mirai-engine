@@ -11,7 +11,7 @@ import "plugins:vfx/runtime/effect"
 // The file of an effect as the editor writes it: a file of the project, as a
 // step of the history it is written in.
 
-PARTICLE_FIELDS :: 64 // of Particle_Info that its hidden fields can name
+PARTICLE_FIELDS :: 80 // of Particle_Info that its hidden fields can name
 
 // What the file of an effect holds, in room of its own: the document copies,
 // compares and merges it as a value, and particle_desc gives it as the file

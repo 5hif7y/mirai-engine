@@ -115,10 +115,14 @@ Match_Clip :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,modes:u32
 // place the one its feet push at. rates and mirror: those of its Match_Clip. rate: its rows per
 // second of its clip, the one that lays them over its whole duration (row k is at k/rate). bias:
 // what the search adds to the cost of its rows, the bias of its Match_Clip plus bias_shift of the
-// database, never negative. turned: a loop that travels (no entry, above MATCH_STILL) whose body
-// faces away from the rest of its rig in every frame (FACE_REST_TURN, body_turn): made facing
-// another axis, it plays sideways or backward to where the body goes.
-Match_Range :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,first,count:i32,modes:u32,loop,entry,mirror,turned:bool,speed:f32,travel:math.Vec3,rates:[2]f32,rate,bias:f32}
+// database, never negative. heading: of a loop that travels (no entry, above MATCH_STILL), the
+// signed radians about up its body faces from the rest of its rig in the frame it faces it most
+// (body_turn); 0 for the others. turned: one whose body faces away from that rest in every frame
+// (FACE_REST_TURN), so that made facing another axis it plays sideways or backward to where the
+// body goes, unless another turned range of the database faces the other way: a body that turns
+// to either side as it goes (the left and right walks of a 2.5D body, a side walk and its mirror)
+// faces where it goes on purpose.
+Match_Range :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,first,count:i32,modes:u32,loop,entry,mirror,turned:bool,speed:f32,travel:math.Vec3,rates:[2]f32,rate,bias,heading:f32}
 // A point a rig declares besides its feet: the tip of bone, offset in the frame of the bone (m: a
 // blade's tip along it), so that where it is says how the bone turns too. Its position and velocity
 // are features of each row, which weigh weight.
@@ -276,12 +280,11 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
             speed=c.speed
         }
         motion:=Match_Motion{frames=frames,world=world[:count*n],rest=rest_world,root=root,in_place=ground.in_place,travel=travel}
-        turned:=false
+        heading:f32
         if frames.loop && !c.entry && speed>MATCH_STILL {
-            turn,result:=body_turn(body_rig,world[:(count+1)*n])
-            turned=result.error==.None && turn.least>FACE_REST_TURN
+            if turn,result:=body_turn(body_rig,world[:(count+1)*n]);result.error==.None {heading=turn.heading}
         }
-        ranges[i]={clips=c.clips if blended else {0=c.clips[0]},weights=weights,first=i32(row),count=i32(count),modes=c.modes,loop=frames.loop,entry=c.entry,mirror=c.mirror,turned=turned,speed=speed,travel=travel,rates=c.rates,rate=exact,bias=c.bias-least_bias}
+        ranges[i]={clips=c.clips if blended else {0=c.clips[0]},weights=weights,first=i32(row),count=i32(count),modes=c.modes,loop=frames.loop,entry=c.entry,mirror=c.mirror,speed=speed,travel=travel,rates=c.rates,rate=exact,bias=c.bias-least_bias,heading=heading}
         for frame in 0..<count {
             values:=&raw[row+frame]
             at:=f32(frame)
@@ -312,6 +315,12 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
             }
         }
         row+=count
+    }
+    for &r in ranges {
+        r.turned=abs(r.heading)>FACE_REST_TURN
+        for other in ranges {
+            if abs(other.heading)>FACE_REST_TURN && abs(math.angle_delta(r.heading,other.heading))>math.PI-FACE_REST_TURN {r.turned=false;break}
+        }
     }
     features,e6:=make([]simd.f32x4,total*lanes)
     if e6!=nil {return .Out_Of_Memory}
@@ -546,7 +555,18 @@ match_query_trajectory :: proc "contextless" (db:^Match_Database,query:^Match_Qu
 // plays: rows further from theirs are out of the window, as an arc in the air only goes on.
 // skip_extras weighs none of the extra points: the pose of query is of another set (a library
 // swapped for that of another weapon), whose points mean nothing to these clips.
-Match_Request :: struct {query:Match_Query,trajectory:Match_Trajectory,modes:u32,min_rate,max_rate,rate:f32,entry:bool,filter_stationary,moving:bool,event:f32,event_rates:[2]f32,event_from:f32,skip_extras:bool}
+Match_Request :: struct {
+    query:Match_Query,
+    trajectory:Match_Trajectory,
+    modes:u32,
+    min_rate,max_rate,rate:f32,
+    entry:bool,
+    filter_stationary,moving:bool,
+    event:f32,
+    event_rates:[2]f32,
+    event_from:f32,
+    skip_extras:bool,
+}
 
 // Whether rates are none (zero) or a least and a most rate a clip may play at.
 match_rates_valid :: proc "contextless" (rates:[2]f32) -> bool {

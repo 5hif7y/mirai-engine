@@ -1,6 +1,7 @@
 package importer
 
 import "core:strings"
+import "core:strconv"
 
 // A format of source files is a package of its own that declares a Format
 // and knows nothing of the others: cook/import/obj, gltf, usd. The table of
@@ -24,11 +25,18 @@ Format :: struct {
     // a constant that is copied, and the copy keeps its extensions.
     extensions:[FORMAT_EXTENSIONS]string,
     version:u16,         // of what read gives for the same bytes: raise it when that changes, and assets of an older one are imported again
-    space:Source_Space,  // of its files, unless read states another with source_space
+    space:Source_Space,  // of its files, subject to source_space and Import_Settings.scale
     sniff:proc(head:[]u8) -> Sniff, // head: up to SNIFF_BYTES from the start of the file
     read:proc(r:^Reader,bytes:[]u8) -> bool,
     data:rawptr,         // given to read as Reader.data: the options of the format, nil for its defaults
     folder:proc(path:string) -> string, // the folder beside a file of it its assets go to; nil: its stem
+}
+
+// The meters per source unit named by --scale.
+scale_from_text :: proc(text:string) -> (scale:f32,ok:bool) {
+    value,parsed:=strconv.parse_f64(text)
+    scale=f32(value)
+    return scale,parsed && valid_units(scale)
 }
 
 // The format of a file: the first whose sniff recognizes its content, or else

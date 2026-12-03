@@ -102,8 +102,8 @@ frames in `ctx.particle_frame`.
 A Vfx program reads a whole skeleton with `//! resource <name> bones` (`mirai_vfx_bones_count`,
 `mirai_vfx_bone`, `mirai_vfx_bone_sample`) or a single tracked entity with
 `//! resource <name> transform` (`mirai_vfx_transform`, `mirai_vfx_transform_at`). Bind each
-resource with `vfx.Particle_Binding` to the rig entity or to any entity with a transform (such as a
-`Bone_Attachment` on a named bone or socket). `mirai_vfx_transform_at(ctx, res, t)` interpolates
-between the previous frame (`t = 0`) and current frame (`t = 1`) along the shortest rotation arc,
-so `initialize` can place sub-frame blade sparks without `delta_time`. Unbound resources return
-`valid = false`.
+resource inline in `Particle_Emitter.bindings` (via `vfx.binding_set` or the inspector) to the rig
+entity or to any entity with a transform (such as a `Bone_Attachment` on a named bone or socket).
+`mirai_vfx_transform_at(ctx, res, t)` interpolates between the previous frame (`t = 0`) and current
+frame (`t = 1`) along the shortest rotation arc, so `initialize` can place sub-frame blade sparks
+without `delta_time`. Unbound resources return `valid = false`.

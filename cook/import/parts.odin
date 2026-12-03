@@ -3,10 +3,13 @@ package importer
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
+import "core:strings"
 import "mirai:asset"
 import "mirai:cook/textures"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import "mirai:std/serial"
 import mm "mirai:std/math"
 
 // Which assets of a model are parts of its prefab (asset.Header.owner): what
@@ -217,26 +220,27 @@ image_tiles :: proc(pixels:[]u8,width,height:int) -> bool {
     return tiles_x || tiles_y
 }
 
-// The RGBA8 pixels of an image the verdict of a material reads: decoded
-// once, and kept in the job for its texture to be built from. None of an
-// image the format made with layers or more than 8 bits.
+// The RGBA8 pixels the material verdict samples, in the temp allocator.
 @(private)
-job_pixels :: proc(job:^Texture_Job,worker:jobs.Worker_Ref) -> (pixels:[]u8,width,height:int) {
+job_pixels :: proc(job:Texture_Job,worker:jobs.Worker_Ref) -> (pixels:[]u8,width,height:int) {
     if job.made.width>0 {
         if job.made.format!=.RGBA8 || job.made.layers>1 {return nil,0,0}
         return job.bytes,job.made.width,job.made.height
     }
-    if job.decoded.pixels==nil && job.make!=nil {
+    if job.make!=nil {
         made,ok:=job.make(job.bytes,context.temp_allocator,worker)
         if !ok || made.format!=.RGBA8 || made.layers>1 {return nil,0,0}
-        job.decoded={pixels=made.texels,width=made.width,height=made.height}
+        return made.texels,made.width,made.height
     }
-    if job.decoded.pixels==nil {
-        image,error:=textures.image_decode(job.bytes,context.temp_allocator)
-        if error!=.None {return nil,0,0}
-        job.decoded=image
+    bytes:=job.bytes
+    if job.input!="" {
+        read_error:serial.File_Error
+        bytes,read_error=read_whole(job.input)
+        if read_error!=.None {return}
     }
-    return job.decoded.pixels,job.decoded.width,job.decoded.height
+    image,error:=textures.image_decode(bytes,context.temp_allocator)
+    if error!=.None {return}
+    return image.pixels,image.width,image.height
 }
 
 // The owner of each part, before anything is written. An asset an earlier
@@ -266,13 +270,18 @@ parts_own :: proc(w:^Writer,model:^Imported_Model,jobs:[]Texture_Job,parts:[]Par
         case p.decided:
             p.owner,reasons[m]=p.part?w.owner:{},"as decided when it was first imported"
         case:
+            caller:=context.temp_allocator
+            scratch:mem.Dynamic_Arena
+            mem.dynamic_arena_init(&scratch)
+            defer mem.dynamic_arena_destroy(&scratch)
+            context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
             pixels:[]u8
             width,height:int
             if row:=material.images[material_analyzed(&material)];row>=0 && row_part[row]>=0 {
-                pixels,width,height=job_pixels(&jobs[row_part[row]],w.options.worker)
+                pixels,width,height=job_pixels(jobs[row_part[row]],w.options.worker)
             }
             verdict:=material_verdict(model,m,pixels,width,height)
-            p.owner,reasons[m]=verdict.part?w.owner:{},verdict.reason
+            p.owner,reasons[m]=verdict.part?w.owner:{},strings.clone(verdict.reason,caller)
         }
     }
     for job,i in jobs {

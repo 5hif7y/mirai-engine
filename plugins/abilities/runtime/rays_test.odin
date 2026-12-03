@@ -517,3 +517,33 @@ a_hit_plays_its_cue_where_the_hitbox_meets_the_target :: proc(t:^testing.T) {
     testing.expect_value(t,births[0].channel,core.birth_channel("impact"))
     testing.expectf(t,linalg.length(births[0].position-[3]f32{0,1.2,-1.6})<1e-4,"the impact is at %v, where the swing meets the body",births[0].position)
 }
+
+// A swing through a floor and a wall of many fixed pieces hits only the fixed target that is an
+// Ability_User: the pieces fill neither the results of the hitbox nor the hits of its user.
+@(test)
+a_hitbox_ignores_the_fixed_pieces_it_sweeps_through :: proc(t:^testing.T) {
+    f:=new(Rifle);defer free(f)
+    if !rifle_make(t,f) {return}
+    defer rifle_destroy(f)
+    f.hitboxes[RAY]={shape=.Box,center={0,0,-1},size={1,1,1},effect={attribute=HEALTH,amount=-25}}
+    gun:=gun_make(f,30,1)
+    ability_wield(&f.requests,gun,f.player)
+    rifle_step(f)
+    for x in 0..<8 {
+        for y in 0..<6 {target_make(f,{f32(x)*0.25-1,f32(y)*0.25+0.5,-1.5},{0.1,0.1,0.1},false)}
+    }
+    target:=target_make(f,{0,1.2,-1.6},{0.2,0.2,0.2})
+    f.down[FIRE_ACTION]=true
+    rifle_step(f,1,physics_overlap)
+    f.down[FIRE_ACTION]=false
+    rifle_step(f,2,physics_overlap)
+    hits:=0
+    for event in f.log {
+        if event.kind!=.Hit {continue}
+        hits+=1
+        testing.expect_value(t,event.target,target)
+    }
+    testing.expect_value(t,hits,1)
+    testing.expect_value(t,health(f,target),75)
+    testing.expect_value(t,f.problems.count,0)
+}

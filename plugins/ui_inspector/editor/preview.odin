@@ -149,11 +149,13 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
         text=base.text(said,text,"") or_else text
         n.flags-={.Localized}
     }
-    if field:=serial.text_field(n.bind_text[:]);field!="" {
+    if fmt_text:=serial.text_field(n.bind_format[:]);fmt_text!="" {
+        n.text=ui.tree_string_add(shown,preview_text(fmt_text))
+    } else if field:=serial.text_field(n.bind_text[:]);field!="" {
         n.text=ui.tree_string_add(shown,strings.concatenate({"{{",preview_last(field),"}}"},context.temp_allocator))
     } else {n.text=ui.tree_string_add(shown,preview_text(text))}
     if n.kind==.List && n.count==0 && serial.text_field(n.bind_items[:])!="" {n.count=3}
-    n.bind_text,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{}
+    n.bind_text,n.bind_format,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
     for &f in n.fields {f.path={}}
 }

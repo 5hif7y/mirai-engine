@@ -51,11 +51,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Cluster c = mesh_cluster(mesh, k);
     Shadow_Map m = shadow_map_at(shadow_data, params.rows, map);
     Detail detail = shadow_map_detail(m);
-    if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, c, frame.cut.x)) return;
+    if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, k, c, frame.cut.x)) return;
     float3 low, high;
     bool rest = (work.y & SHADOW_ENTRY_REST) != 0u;
     // Its box; of a pose not known yet, that of its instance.
-    if (mesh.posed_word == INVALID || rest) {
+    if (inst.pose_slot == INVALID || rest) {
         cluster_world_box(inst, mesh, c, low, high);
         // What the vertex hook sways stays in its box grown by how far it sways now.
         if (instance_batched(instance)) {
@@ -67,7 +67,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         }
     } else {
         Posed_Bounds pose;
-        if (posed_bounds(mesh, k, pose)) instance_world_box(inst, pose.low, pose.high, low, high);
+        if (posed_bounds(pose_at(inst.pose_slot), k, pose)) instance_world_box(inst, pose.low, pose.high, low, high);
         else { low = inst.bounds_min.xyz; high = inst.bounds_max.xyz; }
     }
     if (!shadow_map_draws(m, low, high)) return;

@@ -189,7 +189,9 @@ reports for each ability of the kit.
   move, not a teleport.
 - Hitboxes: `phys.overlap_box`, `overlap_sphere` and `overlap_capsule` at the user's
   `World_Transform` (and between it and its `previous`, above), against the physics of the tick
-  before. Tests pass their own overlap to `abilities_tick`. Rays: `phys.raycast` or `phys.sweep`,
+  before. They keep what moves and, of static bodies, only `Ability_User`s (a training dummy):
+  ground and walls never fill `HITBOX_RESULTS` or `USER_HITS`. Tests pass their own overlap to
+  `abilities_tick`. Rays: `phys.raycast` or `phys.sweep`,
   then `anim.hit_zones_ray` against the zones the animation placed on the pose of the tick before.
 - Held props: an `Ability_Held` on the user names an entity with a `Bone_Attachment` on it (a
   weapon), the `socket` the windows with `attach` hold it at and the `blend` (0 to 0.2 s). Each

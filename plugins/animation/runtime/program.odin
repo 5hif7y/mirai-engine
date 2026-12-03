@@ -243,7 +243,7 @@ program_pose :: proc(playback:^Playback,state:^Playing,content:^host.Content_Ani
     runtime:=&state.program
     scratch,bones,shared,ready:=pose_room(playback,state,worker)
     if !ready {runtime.error=.Out_Of_Memory;return false}
-    share:=mm.saturate(animation.weight)
+    share:=mm.saturate(animation.weight)*suppression_share(state,.Locomotion)
     for &curve in state.curves {curve.value,curve.weight={},0}
     for leaf in output.leaves[:output.count] {
         player:=runtime.players[leaf.player].player

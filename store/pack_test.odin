@@ -406,3 +406,33 @@ open_pack_files_stay_bounded :: proc(t:^testing.T) {
     }
     testing.expect(t,len(s.state.packs)>FILES_MAX,"more packs than files")
 }
+
+@(test)
+an_incompatible_project_cache_is_archived_then_reinitialized :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-project-layout")
+    if folder=="" {return}
+    parent:=fmt.tprintf("%s/.mirai",folder)
+    root:=fmt.tprintf("%s/store",parent)
+    if !testing.expect_value(t,os.make_directory_all(root),nil) {return}
+    layout:=fmt.tprintf("%s/LAYOUT",root)
+    if !testing.expect_value(t,os.write_entire_file(layout,"mirai store 2\n"),nil) {return}
+    if !testing.expect_value(t,os.write_entire_file(fmt.tprintf("%s/old-pack",root),"old"),nil) {return}
+    for _ in 0..<2 {
+        s,error:=open(fmt.tprintf("%s/",root))
+        if !testing.expect_value(t,error,Error.None) {return}
+        close(&s)
+    }
+    bytes,error:=os.read_entire_file(layout,context.temp_allocator)
+    testing.expect_value(t,error,nil)
+    testing.expect_value(t,string(bytes),LAYOUT)
+    testing.expect(t,!os.exists(fmt.tprintf("%s/old-pack",root)))
+    entries,listed:=os.read_all_directory_by_path(parent,context.temp_allocator)
+    if !testing.expect_value(t,listed,nil) {return}
+    archived:=0
+    for entry in entries {
+        if !strings.has_prefix(entry.name,"store.incompatible-") {continue}
+        archived+=1
+        testing.expect(t,os.is_file(fmt.tprintf("%s/%s/store/old-pack",parent,entry.name)))
+    }
+    testing.expect_value(t,archived,1)
+}

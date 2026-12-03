@@ -11,6 +11,7 @@
 //! mirai constant TURN_AT uint ../runtime/gpu.odin
 //! mirai constant FLAG_MULTIPLY uint ../runtime/gpu.odin
 //! mirai constant FLAG_LIGHT uint ../runtime/gpu.odin
+//! mirai constant FLAG_DISTORT uint ../runtime/gpu.odin
 //! mirai constant LIGHTS_AT uint ../runtime/gpu.odin
 //! mirai constant RIBBON_PIECES uint ../runtime/gpu.odin
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
@@ -115,7 +116,7 @@ struct Particle_Event {
 #define PARTICLE_FLAG_PREPARE 1024u // its program prepares what it keeps each frame
 #define PARTICLE_FLAG_VIEW 2048u // of an effect view: its places are of the view, not of the world
 #define PARTICLE_STATE_BYTES 512u // vfx.STATE_BYTES
-#define PARTICLE_STATES_AT (1024u * PROGRAM_PARAMETER_BYTES) // vfx.STATES_AT
+#define PARTICLE_STATES_AT (EMITTER_CAPACITY * PROGRAM_PARAMETER_BYTES) // vfx.STATES_AT
 
 #define PARTICLE_SHAPE_POINT 0u
 #define PARTICLE_SHAPE_SPHERE 1u
@@ -155,7 +156,7 @@ struct Particle_Event {
 // The resources of an emitter in particle_frame: the surface of its shape,
 // then those of its program, in the order it declares them.
 #define PARTICLE_RESOURCES 17u
-#define PARTICLE_RESOURCE_BYTES 112u
+#define PARTICLE_RESOURCE_BYTES 128u
 #define PARTICLE_RESOURCE_NONE 0u
 #define PARTICLE_RESOURCE_SURFACE 1u
 #define PARTICLE_RESOURCE_CHANNEL 2u
@@ -194,8 +195,7 @@ struct Particle_Event {
 // What the frame gives the emitters besides their rows: the grids of the world, their
 // resources and stages, then the births of channels.
 [[vk::binding(SLOT_PASS4, 0)]] ByteAddressBuffer particle_frame : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
-// The world buffer: for each surface of the world, the area of its triangles added up in
-// their order, as floats; then the grids (vfx.Gpu_Grid says where).
+// The world buffer: fields, static alias columns, posed area sums, grids and bones.
 #ifdef PARTICLES_WRITABLE
 [[vk::binding(SLOT_PASS6, 0)]] RWByteAddressBuffer particle_world_bytes : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 #else
@@ -206,10 +206,11 @@ float particle_surface_area(uint at) { return asfloat(particle_world_bytes.Load(
 struct Particle_Resource {
     uint kind;
     uint mesh;            // a surface: the mesh of the scene it is; bones: bytes to the first in particle_frame
-    uint first;           // a surface: the area of its first triangle in particle_surfaces; a channel: bytes to its first birth
+    uint first;           // a surface: word of its first entry; a channel: bytes to its first birth
     uint count;           // a surface: its triangles by primitive (geometry.slang), CLUSTER_TRIANGLES a cluster of level 0, of no area past those of the cluster; a channel: its births; bones: how many
     float4 world[3];      // where it is this frame
     float4 previous[3];   // and the frame before
+    uint pose_slot;       // a surface: word of its Gpu_Pose in indices; INVALID: static
 };
 
 float4 particle_frame_row(uint at) { return asfloat(particle_frame.Load4(at)); }
@@ -231,13 +232,17 @@ uint particle_frame_lights() { return particle_frame.Load(24u); }
 #define PARTICLE_LIGHTS_WORD (LIGHTS_AT / 4u)
 #define PARTICLE_LIGHT_WORDS 20u
 
-// The gravity and the wind of the world in the rows of the frame (vfx.Gpu_Fields): the
-// gravity where no Gravity rules, then every Gravity and every Wind in the order they apply.
+// The gravity, wind and fluid volumes of the world in particle_world_bytes (vfx.Gpu_Fields).
 #define PARTICLE_GRAVITY_VOLUMES 8u // vfx.GRAVITY_VOLUMES
+#define PARTICLE_FLUID_VOLUMES 8u   // vfx.FLUID_VOLUMES
 #define PARTICLE_FIELDS_GRAVITY 16u
 // volume.Gpu_Outlines: its count and its rows.
 #define PARTICLE_OUTLINES_BYTES (16u + VOLUME_OUTLINE_POINTS * 8u)
 #define PARTICLE_FIELDS_WIND (PARTICLE_FIELDS_GRAVITY + 16u + PARTICLE_GRAVITY_VOLUMES * 112u + PARTICLE_OUTLINES_BYTES)
+#define PARTICLE_FIELDS_FLUID (PARTICLE_FIELDS_WIND + 16u + WIND_VOLUMES * 96u + PARTICLE_OUTLINES_BYTES)
+#define PARTICLE_MEDIUM_ANY 0u
+#define PARTICLE_MEDIUM_AIR 1u
+#define PARTICLE_MEDIUM_FLUID 2u
 
 float4 particle_field_row(uint at) { return asfloat(particle_world_bytes.Load4(at)); }
 
@@ -295,6 +300,32 @@ float3 particle_fields(uint slot, uint at, float3 p) {
         if (w > 0.0) wind = volume_mix(wind, particle_field_row(winds + 16u + WIND_VOLUMES * 80u + i * 16u), w, v);
     }
     return gravity.xyz * gravity_scale + wind.xyz * drag;
+}
+
+// Whether p lies inside an active Fluid volume (and not carved out by a
+// higher-priority dry box).
+bool particle_in_fluid(uint at, float3 p) {
+    uint f = at + PARTICLE_FIELDS_FLUID;
+    uint count = min(particle_world_bytes.Load(f), PARTICLE_FLUID_VOLUMES);
+    if (count == 0u) return false;
+    Particle_Outlines shapes = {f + 16u + PARTICLE_FLUID_VOLUMES * 96u};
+    bool wet = false;
+    for (uint i = 0u; i < count; i++) {
+        Gpu_Volume v = particle_field_volume(f + 16u + i * 80u);
+        if (volume_weight(v, p, shapes) > 0.0) {
+            wet = particle_world_bytes.Load(f + 16u + PARTICLE_FLUID_VOLUMES * 80u + i * 16u) == 0u;
+        }
+    }
+    return wet;
+}
+
+// True when a particle of `slot` at world point `p` is outside its allowed medium.
+bool particle_medium_reject(uint slot, uint fields_at, float3 p) {
+    uint medium = particle_emitters[slot].program.z;
+    if (medium == PARTICLE_MEDIUM_ANY) return false;
+    if ((particle_emitters[slot].range.w & PARTICLE_FLAG_VIEW) != 0u) return false;
+    bool wet = particle_in_fluid(fields_at, p);
+    return medium == PARTICLE_MEDIUM_AIR ? wet : !wet;
 }
 
 // A birth a game gave a channel (vfx.Gpu_Birth).
@@ -394,6 +425,7 @@ Particle_Stage particle_stage_of(uint slot, uint k) {
 // The row-th resource of an emitter; kind NONE when it has none.
 Particle_Resource particle_resource(uint slot, uint row) {
     Particle_Resource r = (Particle_Resource)0;
+    r.pose_slot = INVALID;
     uint frame_at = particle_emitters[slot].frame.x;
     if (frame_at == INVALID || row >= particle_emitters[slot].flipbook.z) return r;
     uint at = frame_at + row * PARTICLE_RESOURCE_BYTES;
@@ -403,6 +435,7 @@ Particle_Resource particle_resource(uint slot, uint row) {
         r.world[i] = particle_frame_row(at + 16u + i * 16u);
         r.previous[i] = particle_frame_row(at + 64u + i * 16u);
     }
+    r.pose_slot = particle_frame.Load(at + 112u);
     return r;
 }
 // The grid of a resource of an emitter; false without one.
@@ -723,15 +756,19 @@ float particle_puff(float2 tile, float seed) {
     return disc * disc * saturate(0.35 + n * 1.1);
 }
 
-// Whether the sun of a lit particle is shaded where it is drawn, by the normal
-// of each fragment (SUN_SHIFT), instead of at its centre as a puff with no
-// surface: a mesh, and a sprite whose material has a normal map, a Surface
-// program or diffuse transmission, which takes the sun from behind.
+// Whether a lit particle shades directional sun and local lights per fragment
+// by its surface normal (SUN_SHIFT, particle_sprite.frag) instead of at its
+// centre as an omnidirectional puff: meshes, ribbons, beams and horizontal
+// quads carry oriented geometry normals, and camera-facing sprites shade per
+// fragment when their material has a normal map, a Surface program, or any lit
+// material layer.
 bool particle_shaded(uint slot) {
-    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH) return true;
+    uint kind = particle_emitters[slot].kinds.y;
+    if (kind == PARTICLE_RENDER_MESH || kind == PARTICLE_RENDER_HORIZONTAL
+        || kind == PARTICLE_RENDER_RIBBON || kind == PARTICLE_RENDER_BEAM) return true;
     Material m = material_row(particle_emitters[slot].mesh.w);
     return material_has(m.textures[MATERIAL_MAP_NORMAL]) || m.program_id != 0u
-        || (material_layers_allowed(m.layers) & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
+        || (material_layers_allowed(m.layers) & ~MATERIAL_LAYER_UNLIT) != 0u;
 }
 
 // The tangent of what a particle draws along u of its texture, with in w the

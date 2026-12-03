@@ -160,4 +160,36 @@ bench_procedural_gait_and_chain :: proc(t:^testing.T) {
     }
     log.infof("Multi IK 6 joints + pole: %.2f ns/chain (check %v)",f64(time.duration_nanoseconds(best))/REPEATS,sink)
 }
+
+@(test)
+bench_skeletal_world_and_palette :: proc(t:^testing.T) {
+    BONES :: 257
+    REPEATS :: 1000
+    parents:[BONES]i32
+    local,world:[BONES]math.Transform
+    inverse,palette:[BONES]math.Mat4
+    for &value,i in local {
+        parents[i]=i32(i-1) if i%8!=0 else -1
+        value={{.1,.15,.05},math.quat_axis_angle({0,1,0},.1*f32(i%8)),{1,.95,1.01}}
+        inverse[i]=math.transform_matrix({{-.1,.25,.15},1,{1,1,.95}})
+    }
+    testing.expect(t,pose_world(parents[:],local[:],world[:]) &&
+        skeleton_palette(world[:],inverse[:],palette[:]))
+    want:=palette[BONES-2]
+    best:=max(time.Duration)
+    sink:f32
+    valid:=true
+    for _ in 0..<3 {
+        start:=time.tick_now()
+        for i in 0..<REPEATS {
+            valid=pose_world(parents[:],local[:],world[:]) &&
+                skeleton_palette(world[:],inverse[:],palette[:]) && valid
+            sink+=palette[i%BONES][0,3]
+        }
+        best=min(best,time.tick_since(start))
+    }
+    testing.expect(t,valid && palette[BONES-2]==want && abs(sink)>0)
+    log.infof("world + palette, %d bones: %.2f ns/bone (check %v)",
+        BONES,f64(time.duration_nanoseconds(best))/(REPEATS*BONES),sink)
+}
 }

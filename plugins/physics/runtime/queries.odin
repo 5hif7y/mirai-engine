@@ -9,7 +9,7 @@ import mm "mirai:std/math"
 // feet of a rig) casts against the shapes of its simulation; none until it is ready.
 query_of :: proc(state:^Physics_State) -> (core.World_Query,bool) {
     if state==nil || !state.ready {return {},false}
-    return {user=state,probe=query_probe,support=query_support,solid=query_solid},true
+    return {user=state,probe=query_probe,support=query_support,solid=query_solid,fluid=query_fluid,fluids=query_fluids},true
 }
 
 @(private)
@@ -38,6 +38,42 @@ query_support :: proc(user:rawptr,id:u64) -> (mm.Transform,bool) {
     if !sim.body_valid(&state.world,body) {return {},false}
     transform:=sim.body_transform(&state.world,body)
     return {transform.p,transform.q,{1,1,1}},true
+}
+
+@(private)
+query_fluid :: proc(user:rawptr,point:mm.Vec3) -> (core.World_Fluid,bool) {
+    state:=cast(^Physics_State)user
+    sample,ok:=sim.fluid_sample(&state.world,point)
+    return {sample.current,sample.density},ok
+}
+
+@(private)
+query_fluids :: proc(user:rawptr,out:[]core.World_Fluid_Region) -> (count:int,stamp:u64) {
+    state:=cast(^Physics_State)user
+    w:=&state.world
+    stamp=state.fluids_synced
+    for &link,at in state.fluids.values {
+        if !sim.fluid_valid(w,link.fluid) {continue}
+        if count<len(out) {
+            e:=state.fluids.entities[at]
+            region:=core.World_Fluid_Region{
+                entity=e,
+                priority=link.desc.priority,
+                dry=link.desc.density<=0,
+                plane=link.desc.shape==.Plane,
+                position=link.desc.position,
+                rotation=1,
+            }
+            if !region.plane {
+                bounds:=sim.fluid_bounds(w,link.fluid)
+                region.position=(bounds.min+bounds.max)*0.5
+                region.extents=(bounds.max-bounds.min)*0.5
+            }
+            out[count]=region
+        }
+        count+=1
+    }
+    return
 }
 
 // A Collider on the static body of the world is solid too: a query that ignores it skips its shapes.

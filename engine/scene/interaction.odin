@@ -6,9 +6,10 @@ import "mirai:core"
 import input "mirai:engine/input"
 import mm "mirai:std/math"
 
-// Targets a body can use (a door, a lever, a shop): each Interactor focuses
-// the Interactable it reaches with the highest priority, then the nearest,
-// then the lowest entity; Look mode needs it inside a cone of the aim of the
+// Targets a body can use (a door, a lever, a shop, or a spatial-provider
+// instance such as interactable foliage): each Interactor focuses the target
+// it reaches with the highest priority, then the nearest, then the lowest
+// entity and instance key; Look mode needs it inside a cone of the aim of the
 // player who drives the body (input.aim), or of where the body faces without
 // one, and sight a clear line from that eye (core.World_Queries; nothing
 // blocks it without a library that simulates the world). The player uses it
@@ -16,7 +17,9 @@ import mm "mirai:std/math"
 // press starts a hold of hold_seconds, letting go or losing the focus cancels
 // it, and its end completes it; one more press starts it again. Every change
 // is an Interaction_Event; the state is written when it changes, never while
-// a hold runs. What the target does and what a HUD shows is the game's.
+// a hold runs. Spatial providers register through Interaction_Providers so
+// engine/scene stays decoupled from plugins. What the target does and what a
+// HUD shows is the game's.
 
 Interaction_Mode :: enum u8 {Proximity,Look}
 
@@ -43,6 +46,7 @@ INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 @(component,derived,description="The target an Interactor focuses and its hold on it.")
 Interaction_State :: struct {
     target:core.Entity,
+    instance:u64,        // 0 for entity targets; non-zero instance key for spatial-provider targets
     hold:core.Countdown, // from the press to the end of the hold; stopped when it completes or is cancelled
 }
 
@@ -55,6 +59,7 @@ Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused}
 
 Interaction_Event :: struct {
     actor,target:core.Entity,
+    instance:u64, // 0 for entity targets; non-zero instance key for spatial-provider targets
     kind:Interaction_Kind,
 }
 
@@ -62,6 +67,46 @@ Interaction_Event :: struct {
 Interaction_Events :: struct {using queue:core.Events(Interaction_Event)}
 
 INTERACTION_EVENT_CAPACITY :: 4096
+INTERACTION_PROVIDERS_MAX :: 8
+
+// A target emitted by a spatial provider (non-zero instance key).
+Interaction_Candidate :: struct {
+    entity:core.Entity, // owning entity (for sight self-hit and event routing), or core.NONE
+    instance:u64,       // non-zero stable key for this instance
+    position:[3]f32,    // world position for reach, Look cone and sight
+    item:Interactable,
+}
+
+// Hook for a plugin (such as foliage) to feed non-entity spatial targets into
+// interaction_step without engine/scene importing that plugin. Must not allocate.
+Interaction_Provider :: struct {
+    query:proc(
+        w:core.World_Read,
+        actor:core.Entity,
+        body_position:[3]f32,
+        visit:proc(user:rawptr,candidate:Interaction_Candidate),
+        user:rawptr,
+    ),
+}
+
+@(storage,shared)
+Interaction_Providers :: struct {
+    providers:[INTERACTION_PROVIDERS_MAX]Interaction_Provider,
+    count:u32,
+}
+
+// Registers a spatial interaction provider once (deduplicated by query proc).
+// False when providers is nil, query is nil, or INTERACTION_PROVIDERS_MAX is full.
+interaction_provider_register :: proc(providers:^Interaction_Providers,provider:Interaction_Provider) -> bool {
+    if providers==nil || provider.query==nil {return false}
+    for p in providers.providers[:min(int(providers.count),INTERACTION_PROVIDERS_MAX)] {
+        if p.query==provider.query {return true}
+    }
+    if providers.count>=INTERACTION_PROVIDERS_MAX {return false}
+    providers.providers[providers.count]=provider
+    providers.count+=1
+    return true
+}
 
 // What the interaction step sees of the world.
 @(params)
@@ -70,6 +115,7 @@ Interaction_View :: struct {
     parents:^core.Table(core.Parent,.Read),
     world:core.World_Read,
     queries:core.Ref(core.World_Queries),
+    providers:core.Ref(Interaction_Providers),
 }
 
 @(step="fixed",stage="apply",loops="game")
@@ -78,11 +124,12 @@ interaction_step :: proc(
     states:^core.Table(Interaction_State),events:^Interaction_Events,view:Interaction_View,
     time:core.Time,problems:^core.Problems,
 ) {
-    active:=core.count(interactables)>0 && core.count(actors)>0
+    has_providers:=view.providers.ptr!=nil && view.providers.count>0
+    active:=(core.count(interactables)>0 || has_providers) && core.count(actors)>0
     if !active && core.count(states)==0 {return}
     for actor,row in states.entities[:core.count(states)] {
         if active && core.has(actors,actor) {continue}
-        _=interaction_update(core.at(states,row),actor,core.NONE,0,{},time,events,problems)
+        _=interaction_update(core.at(states,row),actor,core.NONE,0,0,{},time,events,problems)
         core.remove(states,actor)
     }
     if !active {return}
@@ -90,9 +137,9 @@ interaction_step :: proc(
     for row in 0..<core.count(actors) {
         actor:=core.entity_at(actors,row)
         interactor:=core.at(actors,row)
-        target,hold:=interaction_target(interactables,view,query,actor)
+        target,instance,hold:=interaction_target(interactables,view,query,actor)
         was,exists:=core.get(states,actor)
-        if !exists && target==core.NONE {continue}
+        if !exists && target==core.NONE && instance==0 {continue}
         use:input.Action_State
         if interactor.action!=max(input.Action) {
             if int(interactor.action)>=input.ACTION_CAPACITY {
@@ -101,7 +148,7 @@ interaction_step :: proc(
                 use=input.seat_action(view.aims.runtime,input.seat_of(view.aims.seat_state,actor),interactor.action)
             }
         }
-        next:=interaction_update(was,actor,target,hold,use,time,events,problems)
+        next:=interaction_update(was,actor,target,instance,hold,use,time,events,problems)
         if exists {
             if next!=was {core.edit(states,actor)^=next}
         } else if !core.add(states,actor,next) {
@@ -111,64 +158,98 @@ interaction_step :: proc(
 }
 
 @(private)
+Interaction_Best :: struct {
+    body,eye,forward:[3]f32,
+    actor:core.Entity,
+    parents:^core.Table(core.Parent,.Read),
+    query:core.World_Query,
+    target:core.Entity,
+    instance:u64,
+    hold:f32,
+    priority:i16,
+    distance:f32,
+}
+
+@(private)
+interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate) {
+    item:=candidate.item
+    if !item.enabled || !(item.reach>0) {return}
+    if candidate.instance==0 && (candidate.entity==core.NONE || candidate.entity==best.actor) {return}
+    offset:=candidate.position-best.body
+    distance:=linalg.dot(offset,offset)
+    if !(distance<=item.reach*item.reach) {return}
+    if best.target!=core.NONE || best.instance!=0 {
+        if item.priority<best.priority {return}
+        if item.priority==best.priority {
+            if distance>best.distance {return}
+            if distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
+        }
+    }
+    ray:=candidate.position-best.eye
+    along:=linalg.length(ray)
+    if item.mode==.Look && along>0 &&
+        !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
+    if item.sight && best.query.probe!=nil && along>0 {
+        if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
+            (candidate.entity==core.NONE || !core.is_under(best.parents,hit.entity,candidate.entity)) {return}
+    }
+    best.target,best.instance,best.hold,best.priority,best.distance=candidate.entity,candidate.instance,item.hold_seconds,item.priority,distance
+}
+
+@(private)
 interaction_target :: proc(
     interactables:^core.Table(Interactable,.Read),view:Interaction_View,query:core.World_Query,actor:core.Entity,
-) -> (target:core.Entity,hold:f32) {
+) -> (target:core.Entity,instance:u64,hold:f32) {
     body,placed:=core.get(view.aims.worlds,actor)
     if !placed {return}
     eye,forward:=body.position,mm.quat_forward(body.rotation)
     if origin,direction,_,aimed:=input.aim(view.aims,actor);aimed {eye,forward=origin,direction}
-    best_priority:i16
-    best_distance:f32
+    best:=Interaction_Best{
+        body=body.position,eye=eye,forward=forward,
+        actor=actor,parents=view.parents,query=query,
+    }
     for row in 0..<core.count(interactables) {
         entity:=core.entity_at(interactables,row)
-        item:=core.at(interactables,row)
-        if !item.enabled || entity==actor || !(item.reach>0) {continue}
         pose,exists:=core.get(view.aims.worlds,entity)
         if !exists {continue}
-        offset:=pose.position-body.position
-        distance:=linalg.dot(offset,offset)
-        if !(distance<=item.reach*item.reach) {continue}
-        if target!=core.NONE && (item.priority<best_priority ||
-            item.priority==best_priority && (distance>best_distance ||
-            distance==best_distance && entity>target)) {continue}
-        ray:=pose.position-eye
-        along:=linalg.length(ray)
-        if item.mode==.Look && along>0 &&
-            !(linalg.dot(ray/along,forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {continue}
-        if item.sight && query.probe!=nil && along>0 {
-            if hit,blocked:=query.probe(query.user,eye,ray/along,along,0,actor,~u32(0));blocked &&
-                !core.is_under(view.parents,hit.entity,entity) {continue}
-        }
-        target,hold,best_priority,best_distance=entity,item.hold_seconds,item.priority,distance
+        interaction_consider(&best,{entity=entity,instance=0,position=pose.position,item=core.at(interactables,row)})
     }
-    return
+    if view.providers.ptr!=nil && view.world.data!=nil {
+        visit :: proc(user:rawptr,candidate:Interaction_Candidate) {
+            if candidate.instance==0 {return}
+            interaction_consider(cast(^Interaction_Best)user,candidate)
+        }
+        for p in view.providers.providers[:min(int(view.providers.count),INTERACTION_PROVIDERS_MAX)] {
+            if p.query!=nil {p.query(view.world,actor,body.position,visit,&best)}
+        }
+    }
+    return best.target,best.instance,best.hold
 }
 
 @(private)
 interaction_update :: proc(
-    previous:Interaction_State,actor,target:core.Entity,hold:f32,use:input.Action_State,time:core.Time,
+    previous:Interaction_State,actor,target:core.Entity,instance:u64,hold:f32,use:input.Action_State,time:core.Time,
     events:^Interaction_Events,problems:^core.Problems,
 ) -> Interaction_State {
     next:=previous
-    if next.target!=target {
-        if next.hold.active {interaction_emit(events,actor,next.target,.Cancelled,problems)}
-        if next.target!=core.NONE {interaction_emit(events,actor,next.target,.Unfocused,problems)}
-        next={target=target}
-        if target!=core.NONE {interaction_emit(events,actor,target,.Focused,problems)}
+    if next.target!=target || next.instance!=instance {
+        if next.hold.active {interaction_emit(events,actor,next.target,next.instance,.Cancelled,problems)}
+        if next.target!=core.NONE || next.instance!=0 {interaction_emit(events,actor,next.target,next.instance,.Unfocused,problems)}
+        next={target=target,instance=instance}
+        if target!=core.NONE || instance!=0 {interaction_emit(events,actor,target,instance,.Focused,problems)}
     }
-    if target==core.NONE {return next}
+    if target==core.NONE && instance==0 {return next}
     if use.pressed && !next.hold.active {
         core.countdown_start(&next.hold,time,hold)
-        interaction_emit(events,actor,target,.Started,problems)
+        interaction_emit(events,actor,target,instance,.Started,problems)
     }
     if !next.hold.active {return next}
     switch {
     case core.countdown_ended(next.hold,time):
-        interaction_emit(events,actor,target,.Completed,problems)
+        interaction_emit(events,actor,target,instance,.Completed,problems)
         core.countdown_stop(&next.hold)
     case !use.down && !use.pressed:
-        interaction_emit(events,actor,target,.Cancelled,problems)
+        interaction_emit(events,actor,target,instance,.Cancelled,problems)
         core.countdown_stop(&next.hold)
     }
     return next
@@ -176,12 +257,12 @@ interaction_update :: proc(
 
 @(private)
 interaction_emit :: proc(
-    events:^Interaction_Events,actor,target:core.Entity,kind:Interaction_Kind,problems:^core.Problems,
+    events:^Interaction_Events,actor,target:core.Entity,instance:u64,kind:Interaction_Kind,problems:^core.Problems,
 ) {
     if cap(events.items)==0 && reserve(&events.items,INTERACTION_EVENT_CAPACITY)!=nil ||
        len(events.items)>=INTERACTION_EVENT_CAPACITY {
         core.report(problems,actor,"interaction.events","interaction event capacity exhausted")
         return
     }
-    core.push(&events.queue,Interaction_Event{actor,target,kind})
+    core.push(&events.queue,Interaction_Event{actor,target,instance,kind})
 }

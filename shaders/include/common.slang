@@ -187,6 +187,8 @@ struct Instance {
     uint material_values; // 1 + the word of the index pool where what it alone shows starts: its tint, its emission, the rows of its slots and its values over the rows of its materials; 0: its mesh as it is
     uint colors;          // its own color of each vertex of its mesh in vertex_words, by index in the mesh (render.scene_set_instance_colors)
     uint color_count;     // 0: the colors of its mesh
+    uint pose_slot;       // word of its Gpu_Pose in the index pool; INVALID: static/unposed
+    uint pad0; uint pad1; uint pad2;
 };
 uint instance_mesh(Instance inst) { return inst.meta.x & INSTANCE_MESH_MASK; }
 uint instance_ray_cut(Instance inst) { return (inst.meta.x >> INSTANCE_RAY_SHIFT) & 3u; }
@@ -204,23 +206,18 @@ struct Mesh {
     uint page_count;
     uint vertex_count;
     uint slot_word;      // the material word of each slot in the index pool
-    uint posed_word;     // INVALID: as its clusters
-    uint previous_word;
-    uint part_word;      // posed with its part collapsed, then where that was; INVALID: none
-    uint part_layers;    // of its part: a view that does not draw them draws those vertices
     uint flags;          // MESH_FLAG_*
     uint slab_axes;      // bit per object axis across which every vertex lies on a face of the box
     float position_step; // of the grids of its clusters
     float uv_step;
     float uv1_step;
     float lod_reach;     // how far a sphere of its levels reaches past its box
-    uint bounds_word;    // of a pose: the box and the cone of the normals of each cluster it poses, as posed now (geometry.slang, posed_bounds); INVALID: none
-    uint pad0;
+    uint pad0; uint pad1;
     float4 bounds_min;   // object space
     float4 bounds_max;
     Mesh_Ray rays[MESH_RAY_LEVELS];
     uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    uint pad1; uint pad2; uint pad3;
+    uint pad2; uint pad3; uint pad4;
 };
 
 // The maps of a material (MATERIAL_MAP_* of the schema, asset.Material_Maps

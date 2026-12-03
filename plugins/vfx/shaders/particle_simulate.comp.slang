@@ -208,6 +208,14 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         v.position = next;
         v.velocity = velocity;
     }
+    if (particle_medium_reject(slot, params.fields, v.position)) {
+        if (particle_emitters[slot].program.z == PARTICLE_MEDIUM_AIR) {
+            event_push(slot, PARTICLE_EVENT_COLLISION, v.position, v.velocity, p.color, v.seed);
+        }
+        event_push(slot, PARTICLE_EVENT_DEATH, v.position, v.velocity, p.color, v.seed);
+        release(index, slot, range.xy);
+        return;
+    }
     particle_program_store(slot, v, program.x != 0u, p);
     if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH && particle_emitters[slot].mesh.y == PARTICLE_FACING_VELOCITY && length(v.velocity) > PARTICLE_MESH_FACING_SPEED) {
         p.flags = (p.flags & ((1u << RIBBON_SHIFT) - 1u)) | particle_heading_pack(normalize(v.velocity));
@@ -223,7 +231,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             && view_depth(v.position) < min(frame.camera_forward.w, 100.0);
         float radius = v.size * 0.5;
         float3 light = float3(0.0);
-        // One shaded where it is drawn takes the sun by its normal there: its light is the rest.
+        // One shaded where it is drawn takes directional sun and local lights
+        // per fragment by its normal (particle_sprite.frag): p.light keeps only
+        // the indirect irradiance around it.
         bool shaded = particle_shaded(slot);
         p.flags &= ~(1u << SUN_SHIFT);
         if (frame.sun_direction.w > 0.5) {
@@ -232,8 +242,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             if (shaded) p.flags |= reached ? 1u << SUN_SHIFT : 0u;
             else light += sun_light(v.position) * 0.8 * float(reached);
         }
-        Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
-        light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
+        if (!shaded) {
+            Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
+            light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
+        }
         light += indirect_irradiance(v.position, ambient_axis, ambient_axis, false);
         light = finite_or_zero(light);
         p.light = pack_rgbe(light);

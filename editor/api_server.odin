@@ -25,7 +25,7 @@ import "mirai:std/serial"
 // method that edits the scene is one transaction of the history: one step of
 // undo, or nothing at all when any part of it fails.
 
-API_VERSION :: "18"
+API_VERSION :: "19"
 API_INSTRUCTIONS :: "Mirai editor. The tools are the basics of a scene; call runs any other method, of the editor or of a plugin, by its name with its params. engine.describe lists the methods and the plugins of the project, and with methods, prefix or plugin gives their schemas; mirai mcp --plugins <names> lists the tools of those plugins too. Every method takes _select, the fields of its result to keep (a.b,c[0].d), and a read-only one _wait_until, a condition (phase=Built) it is called again until; a method that changes things is called once, and the wait goes on its status method. scene.inspect gives the ids of the entities."
 API_METHOD_CAPACITY :: 384 // methods registered by the editor and its plugins; the server adds engine.describe
 API_PATH_BYTES :: 1024
@@ -465,7 +465,7 @@ api_disk_sync :: proc(s:^Session,call:^api.Call) -> bool {
     if sources==s.build.shader_sources {return true}
     s.build.shader_sources=sources
     programs_publish_request(s)
-    if .Draws not_in call.method.flags {return true}
+    if .Draws not_in call.method.flags && !api_step_draws(call) {return true}
     if ok,message:=programs_wait(s,API_SHADERS_SECONDS,true);!ok {
         api.call_fail(call,api.SERVER_ERROR,message)
         return false
@@ -573,7 +573,7 @@ api_trampoline :: proc(call:^api.Call) {
 @(private)
 api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
     // A call a frame of another one runs is drawn in that one's turn.
-    if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} {return true}
+    if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} && !api_step_draws(call) {return true}
     ok,holder:=gpu_work_begin(s,call.measure,0)
     if !ok {api.call_failf(call,api.CANCELLED,"The call waited for a measurement to finish (%s) and was cancelled first: it draws, and frames drawn now would be timed with it. mirai locks says who measures; call it again when it ends",holder)}
     return ok

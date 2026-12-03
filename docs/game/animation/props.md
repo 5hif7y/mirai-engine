@@ -50,8 +50,8 @@ t,duration,ended,ok:=anim.animation_progress(playback.ptr,e)
 glow:=anim.animation_curve(playback.ptr,e,"pulse")       // Float curve of the clip, by name
 ```
 
-- `animation_vector` reads a Vector curve; `animation_bone_transform(playback.ptr,rig,bone)`
-  gives a finished bone pose in the world.
+- `animation_vector` reads a Vector curve; `anim.bone_world(poses,rig,bone)`
+  (`poses:core.Ref(anim.Rig_Poses)`) gives a finished bone pose in the world.
 - A marker the clip crosses arrives in `Animation_Events.items` as a `Marker` event (`entity`,
   `name` as `base.name_hash`, `fraction` of the tick); for a clip that blends several,
   `event_policy` picks which markers fire. Count arrivals by a marker of the clip, not by

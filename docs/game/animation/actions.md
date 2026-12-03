@@ -19,7 +19,9 @@ of any set (its `layers` and `actions` rows say every field), and `animation.ins
   shows its pose at once: the difference from the pose shown decays over its `fade_in`, and
   when it ends, from its pose to what the layer plays over its `fade_out` (0 cuts). It ends at
   `exit` (a share of its clip), at `exit_marker`, or with its last section; `entry` says where
-  it starts.
+  it starts. Its `wrap` says what it does there: `Once` ends it, `Loop` plays that span again
+  from its start (the clip from 0 without sections) and `Hold` keeps its last pose, until a
+  `stop` or another action takes its slot.
 
 ```odin
 anim.play(requests,e,"Combo")              // from its first section

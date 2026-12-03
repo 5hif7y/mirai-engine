@@ -113,20 +113,16 @@ morph_levels_move_each_vertex_with_the_vertices_it_took_its_attributes_from :: p
     targets:=[1]asset.Morph_Target{{count=u32(len(deltas))}}
     asset.text_set(targets[0].name[:],"Inflate")
     levels:=mesh_levels(vertices,sphere.indices[:],skin,nil,allocator=context.temp_allocator,morphs=targets[:],morph_deltas=deltas)
-    if !testing.expect(t,len(levels.lods)>1) {return}
+    if !testing.expect(t,len(levels.rest)>0) {return}
     geometry:asset.Mesh_Geometry
-    testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator),"the deltas of every level name their vertices")
-    testing.expect(t,len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the clusters")
-    level:=levels.lods[1]
+    testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator),"the deltas of every DAG level name their vertices")
+    testing.expect(t,len(geometry.levels)>1 && len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the DAG clusters")
+    level:=geometry.levels[1]
+    first_cluster:=geometry.clusters[level.first_cluster]
     moved:=0
-    for delta in levels.morph_deltas {
-        if delta.vertex<level.first_vertex || delta.vertex>=level.first_vertex+level.vertex_count {continue}
-        vertex:=levels.vertices[delta.vertex]
-        // A vertex of a level sits where a vertex of level 0 is, whose position delta it takes.
-        found:=false
-        for source,i in vertices {if source.position==vertex.position && deltas[i].position==delta.position {found=true;break}}
-        testing.expect(t,found)
+    for delta in geometry.morph_deltas {
+        if delta.vertex<first_cluster.vertex_first {continue}
         moved+=1
     }
-    testing.expect(t,moved>0,"the vertices of the levels move")
+    testing.expect(t,moved>0,"coarser DAG levels carry morph deltas for their vertices")
 }

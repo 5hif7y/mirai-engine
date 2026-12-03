@@ -71,7 +71,7 @@ every_marker_cue_of_a_character_plays_without_allocating :: proc(t:^testing.T) {
         mem.tracking_allocator_init(&tracker,context.allocator)
         {
             context.allocator=mem.tracking_allocator(&tracker)
-            animation_cues(core.read(&w.animations),core.ref(&w.events),{},core.ref(&characters),{},core.read(&w.cues),&w.index,nil,
+            animation_cues(core.read(&w.animations),core.ref(&w.events),{},core.ref(&characters),core.read(&w.cues),&w.index,nil,
                 core.read(&w.parents),core.read(&w.worlds),&w.sounds,&w.births,{playing=true},nil)
         }
         testing.expectf(t,tracker.total_allocation_count==0,"%s: the tick allocates",c.name)
@@ -121,7 +121,7 @@ marker_cues_play_on_what_plays_a_plain_clip :: proc(t:^testing.T) {
     test_world_settle(w)
     testing.expect(t,reserve(&w.sounds.items,audio.SOUND_REQUESTS)==nil && reserve(&w.births.log.items,core.BIRTHS_CAPACITY)==nil)
     tick :: proc(w:^Cue_World,characters:^Character_Assets,again:bool) {
-        animation_cues(core.read(&w.animations),core.ref(&w.events),{},core.ref(characters),{},core.read(&w.cues),&w.index,nil,
+        animation_cues(core.read(&w.animations),core.ref(&w.events),{},core.ref(characters),core.read(&w.cues),&w.index,nil,
             core.read(&w.parents),core.read(&w.worlds),&w.sounds,&w.births,{tick=5,playing=true,resimulating=again},nil)
     }
     // The rows are found as the scene loads.

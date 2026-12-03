@@ -89,7 +89,11 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	clear(&s.viewmodel_instances)
 	clear(&s.instance_next)
 	clear(&s.instance_prev)
+	clear(&s.instance_pose)
+	clear(&s.instance_pose_next)
+	clear(&s.instance_pose_prev)
 	for &mesh in s.meshes {mesh.first_instance=-1}
+	for &pose in s.poses {pose.first_instance=-1}
 	clear(&s.overlays);s.overlay_count=0;clear(&s.reflective)
 	clear(&s.instance_keys)
 	s.highlighted = 0
@@ -108,71 +112,102 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 }
 
 // Removes only this mesh's ranges and hides the instances that named it.
+// If active Pose_Slots still reference this mesh, hides unposed instances
+// and marks the mesh retired; its pool ranges are freed when the last pose goes.
 mesh_remove :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	s := &r.scene
-	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
+	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 || s.meshes[handle].retired {return false}
 	scene_changed(s)
 	return mesh_release(r, handle)
 }
 
-// The same without changing the light of the scene: for a pose no instance shows.
+// The same without changing the light of the scene.
 @(private)
 mesh_release :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
+	s := &r.scene
+	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 || s.meshes[handle].retired {return false}
+	// Hide unposed instances immediately; posed instances keep referencing this mesh until their Pose_Slots go.
+	if s.meshes[handle].pose_refs > 0 {
+		s.meshes[handle].retired = true
+		for index := s.meshes[handle].first_instance; index >= 0; index = s.instance_next[index] {
+			if int(index) < len(s.instance_pose) && s.instance_pose[index] != 0 {continue}
+			inst := &s.instances[index]
+			if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_TRANSLUCENT) == 0 {
+				for layer in s.overlays[index].entries[:s.overlays[index].count] {if layer.enabled {s.overlay_count -= 1}}
+			}
+			occluder_moved(s, u32(index), inst^, INSTANCE_ABSENT)
+			if inst.meta.w & INSTANCE_FLAG_HIDDEN == 0 {inst.meta.w |= INSTANCE_FLAG_HIDDEN; s.hidden_count += 1}
+			inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
+			s.hw_instances[index].mask_flags = 0
+			s.overlays[index] = {}
+			instance_touch(s, u32(index))
+			s.active_programs_dirty = true
+		}
+		batches_mesh_removed(s, handle)
+		s.decals_stale = true
+		s.tlas_dirty = true
+		return true
+	}
+	return mesh_release_final(r, handle)
+}
+
+// Final release of a Mesh_Record whose pose_refs == 0.
+@(private)
+mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	s := &r.scene
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
 	mesh_ray_release(r, handle)
 	removed := s.meshes[handle]
 	freed := u64(removed.vertex_span + removed.index_span) * 4
 	for ray in removed.rays[:removed.ray_count] {
-		freed += u64(ray.table_count) * 4 + u64(ray.bvh_node_count) * size_of(Gpu_Bvh_Node) + u64(ray.triangle_count) * size_of(Gpu_Bvh_Triangle)
+		freed += u64(ray.table_count + ray.posed_index_count) * 4 + u64(ray.bvh_node_count) * size_of(Gpu_Bvh_Node) + u64(ray.triangle_count) * size_of(Gpu_Bvh_Triangle)
 		if ray.blas != 0 {freed += u64(ray.table_count) * BLAS_TRIANGLE_BYTES}
 	}
 	geometry_released(s, freed)
-	// What still went over frames goes with it, before the binding it may carry.
 	geometry_uploads_cancel(s, i64(handle))
-	skin_free(r,removed.skin)
-	skin_binding_release(r,removed.skin_binding)
-	if removed.stream!=nil {mesh_stream_remove(r,u32(handle),removed.stream)}
-	if removed.skin!=nil {for skin,index in s.skinned {if skin==handle {unordered_remove(&s.skinned,index);break}}}
-	// A pose of it keeps its copy, of a source no other mesh that takes the handle is.
-	for _,pose in s.displaced {if pose!=handle && mesh_displaced(s,u32(pose)) && s.meshes[pose].skin.source==handle {s.meshes[pose].skin.source=Mesh_Handle(GPU_NONE)}}
-	pool_release(&s.vertices,&s.pool_free[.Vertex],removed.vertex_word,removed.vertex_span)
-	pool_release(&s.indices,&s.pool_free[.Index],removed.index_word,removed.index_span)
+	skin_binding_release(r, removed.skin_binding)
+	if removed.tangent_weld_count > 0 {skin_pool_free(&s.tangent_welds, removed.tangent_weld_first, removed.tangent_weld_count)}
+	if removed.stream != nil {mesh_stream_remove(r, u32(handle), removed.stream)}
+	pool_release(&s.vertices, &s.pool_free[.Vertex], removed.vertex_word, removed.vertex_span)
+	pool_release(&s.indices, &s.pool_free[.Index], removed.index_word, removed.index_span)
 	for ray in removed.rays[:removed.ray_count] {
 		if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}
-		if ray.bvh_node_count>0 {
-			pool_release(&s.blas_nodes,&s.pool_free[.Node],ray.bvh_root,ray.bvh_node_count)
-			pool_release(&s.blas_triangles,&s.pool_free[.Triangle],ray.triangle_offset,ray.triangle_count)
+		if ray.bvh_node_count > 0 {
+			pool_release(&s.blas_nodes, &s.pool_free[.Node], ray.bvh_root, ray.bvh_node_count)
+			pool_release(&s.blas_triangles, &s.pool_free[.Triangle], ray.triangle_offset, ray.triangle_count)
 		}
-		if ray.table_count>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.table_word,ray.table_count)}
-		if ray.input_vertices>0 {pool_release(&s.vertices,&s.pool_free[.Vertex],ray.input_vertex,ray.input_vertices)}
-		if ray.input_indices>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.input_index,ray.input_indices)}
+		if ray.table_count > 0 {pool_release(&s.indices, &s.pool_free[.Index], ray.table_word, ray.table_count)}
+		if ray.posed_index_count > 0 {pool_release(&s.indices, &s.pool_free[.Index], ray.posed_index_word, ray.posed_index_count)}
+		if ray.input_vertices > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)}
+		if ray.input_indices > 0 {pool_release(&s.indices, &s.pool_free[.Index], ray.input_index, ray.input_indices)}
 	}
 	// Its instances leave its list: they are in none until written again.
-	for index:=removed.first_instance;index>=0; {
-		inst:=&s.instances[index]
-		next:=s.instance_next[index]
-		s.instance_next[index],s.instance_prev[index]=-1,-1
-		if inst.meta.w&(INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)==0 {
-			for layer in s.overlays[index].entries[:s.overlays[index].count] {if layer.enabled {s.overlay_count-=1}}
+	for index := removed.first_instance; index >= 0; {
+		inst := &s.instances[index]
+		next := s.instance_next[index]
+		s.instance_next[index], s.instance_prev[index] = -1, -1
+		pose_unlink_instance(s, u32(index))
+		inst.pose_slot = GPU_NONE
+		if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_TRANSLUCENT) == 0 {
+			for layer in s.overlays[index].entries[:s.overlays[index].count] {if layer.enabled {s.overlay_count -= 1}}
 		}
-		occluder_moved(s,u32(index),inst^,INSTANCE_ABSENT)
-		if inst.meta.w&INSTANCE_FLAG_HIDDEN==0 {inst.meta.w|=INSTANCE_FLAG_HIDDEN;s.hidden_count+=1}
-		// Hidden for good: no move shows it with the mesh that takes the handle.
-		inst.meta.w&~=INSTANCE_FLAG_COLLAPSED
-		s.hw_instances[index].mask_flags=0
-		s.overlays[index]={}
+		occluder_moved(s, u32(index), inst^, INSTANCE_ABSENT)
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN == 0 {inst.meta.w |= INSTANCE_FLAG_HIDDEN; s.hidden_count += 1}
+		inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
+		s.hw_instances[index].mask_flags = 0
+		s.overlays[index] = {}
 		instance_touch(s, u32(index))
-		index=next
+		s.active_programs_dirty = true
+		index = next
 	}
-	for i:=len(s.translucent)-1;i>=0;i-=1 {if s.instances[s.translucent[i].instance].meta.x&INSTANCE_MESH_MASK==u32(handle) {unordered_remove(&s.translucent,i)}}
+	for i := len(s.translucent) - 1; i >= 0; i -= 1 {if s.instances[s.translucent[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.translucent, i)}}
 	s.decals_stale = true
-	for i:=len(s.reflective)-1;i>=0;i-=1 {if s.instances[s.reflective[i].instance].meta.x&INSTANCE_MESH_MASK==u32(handle) {unordered_remove(&s.reflective,i)}}
+	for i := len(s.reflective) - 1; i >= 0; i -= 1 {if s.instances[s.reflective[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.reflective, i)}}
 	batches_mesh_removed(s, handle)
 	s.triangle_total -= u64(removed.triangle_count)
-	s.meshes[handle] = {first_instance=-1}
-	append(&s.free_meshes,u32(handle))
-	range_add(&s.mesh_dirty,{u32(handle),1})
+	s.meshes[handle] = {first_instance = -1}
+	append(&s.free_meshes, u32(handle))
+	range_add(&s.mesh_dirty, {u32(handle), 1})
 	s.geometry_dirty = true
 	s.tlas_dirty = true
 	return true

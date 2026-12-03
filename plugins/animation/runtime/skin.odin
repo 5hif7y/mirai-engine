@@ -41,16 +41,22 @@ Skin_Instance :: struct {
     pose:core.Entity,
     rig:u32,
     revision:u64,
-    source,mesh:erender.Mesh_Handle, // the mesh of the world, and its copy the renderer deforms (copied)
+    source:erender.Mesh_Handle, // the shared source mesh
+    pose_handle:erender.Pose_Handle, // live Pose_Slot on the GPU (shared with post-skin deformers)
     bound:u64,
-    local,world:[]mm.Transform,
+    world:[]mm.Transform,
     palette:[]mm.Mat4,
     morph_weights:[]f32,       // those the renderer has
+    morph_version:u64,           // 1: the weights of the mesh; Morph_Playing.changed+2 of its composed weights; 0: none
     seen:u64,
-    exact:u64,                 // Playing.changed+1 of the pose the palette was made of, without interpolation; 0: none
-    drawn,basis:mm.Transform,  // of the mesh and of the parent of the rig when it was made
+    pose_version:u64,                 // Playing.changed+1 of the pose the palette was made of; 0: none
+    alpha:f32,
+    morph_alpha:f32,
+    morph_dirty:bool,
+    drawn,basis:mm.Transform,  // of the mesh and its rig, relative to the drawing anchor
+    anchor:mm.Vec3,
     valid,reset:bool,
-    copied:bool, // mesh was made: a rig is drawn as the mesh of the world until its palette leaves the bind pose
+    copied:bool, // pose_handle acquired: a rig stays unposed until its palette leaves the bind pose
     part:int,                  // 1 + the bone of its Skin_Part; 0: none
     part_layers:u32,
     in_part:[]bool,            // by joint of the rig: it hangs from the bone of the part
@@ -59,9 +65,8 @@ Skin_Instance :: struct {
     shown_count:u8,
 }
 
-Skin_Update :: struct {slot:int,drawn,basis:mm.Transform,exact:u64}
-// morphed: its weights changed, and go to the renderer with the palette or on their own.
-Skin_Draw :: struct {work,slot:int,morphed:bool}
+Skin_Update :: struct {slot:int,drawn,basis:mm.Transform,anchor:mm.Vec3,pose_version:u64,alpha:f32}
+Skin_Draw :: struct {work,slot:int}
 // One budget slot per root rig, shared by every skinned mesh following its pose.
 Skin_Rig_Budget :: struct {seen,work_frame:u64,candidate:i32}
 
@@ -88,7 +93,7 @@ Skin_Instances :: struct {
     work_group:[dynamic]u32,
     rig_groups:core.Entity_Map(Skin_Rig_Budget),
     workspace:Palette_Workspace,
-    frame:u64,
+    frame,pose_restore,morph_restore:u64,
 }
 
 // The pose of the skeleton an entity shows in the frame, in the world: the one
@@ -110,7 +115,7 @@ animation_shown_pose :: proc(playback:core.Ref(Playback),instances:core.Ref(Skin
     tick=pose.finished
     if instances.ptr!=nil {
         drawn:=core.entity_map_get(&instances.ptr.instances,e)
-        if drawn!=nil && drawn.copied && drawn.seen==instances.ptr.frame && drawn.pose==rig && len(drawn.world)==len(world) {
+        if drawn!=nil && drawn.copied && drawn.seen==instances.ptr.frame && drawn.pose==rig && len(drawn.world)==pose.pose_count {
             world=drawn.world
             tick=0
         }
@@ -120,9 +125,9 @@ animation_shown_pose :: proc(playback:core.Ref(Playback),instances:core.Ref(Skin
 
 // Ends what an instance holds; taking it out of the map is the caller's.
 @(private)
-skin_instance_free :: proc(renderer:^erender.Renderer,instance:^Skin_Instance) {
-    if instance.copied {erender.mesh_remove(renderer,instance.mesh)}
-    delete(instance.local);delete(instance.world);delete(instance.palette);delete(instance.morph_weights)
+skin_instance_free :: proc(renderer:^erender.Renderer,poses:^erender.Posed_Meshes,entity:core.Entity,instance:^Skin_Instance) {
+    if instance.copied {erender.posed_release_skin(poses,renderer,entity,instance.pose_handle)}
+    delete(instance.world);delete(instance.palette);delete(instance.morph_weights)
     delete(instance.in_part);delete(instance.part_palette)
     // What its entity shows stays its own until the curves stop giving it.
     shown:=instance.shown
@@ -132,15 +137,15 @@ skin_instance_free :: proc(renderer:^erender.Renderer,instance:^Skin_Instance) {
     instance.shown_count=count
 }
 
-// Makes the copy of the mesh of an instance that the renderer deforms.
+// Acquires or attaches skinning onto the entity's Pose_Slot.
 @(private)
-skin_copy :: proc(renderer:^erender.Renderer,instance:^Skin_Instance,rig:^Skin_Rig,problems:^core.Problems,entity:core.Entity) -> bool {
-    mesh,created:=erender.skin_create(renderer,instance.source,rig.influences,u32(len(instance.palette)),rig.morph,instance.part>0)
+skin_copy :: proc(renderer:^erender.Renderer,poses:^erender.Posed_Meshes,instance:^Skin_Instance,rig:^Skin_Rig,problems:^core.Problems,entity:core.Entity) -> bool {
+    pose,created:=erender.posed_acquire_skin(poses,renderer,entity,instance.source,rig.influences,u32(len(instance.palette)),rig.morph,instance.part>0)
     if !created {
         core.report(problems,entity,"animation.skin_gpu","the renderer refused to deform the mesh of this entity: its skin does not match its vertices or names joints it does not have, or memory ran out; import the mesh again, or free memory")
         return false
     }
-    instance.mesh,instance.copied,instance.reset=mesh,true,true
+    instance.pose_handle,instance.copied,instance.reset=pose,true,true
     return true
 }
 
@@ -165,10 +170,10 @@ skin_rig_free :: proc(rig:^Skin_Rig) {
 
 // The meshes a World deformed go with it when it is freed.
 @(step="release")
-animation_skin_release :: proc(state:^Skin_Instances,renderer:^erender.Renderer) {
+animation_skin_release :: proc(state:^Skin_Instances,renderer:^erender.Renderer,poses:^erender.Posed_Meshes) {
     if state==nil {return}
     if state.allocator.procedure!=nil {context.allocator=state.allocator}
-    for &instance in state.instances.values {skin_instance_free(renderer,&instance)}
+    for &instance,i in state.instances.values {skin_instance_free(renderer,poses,state.instances.entities[i],&instance)}
     core.entity_map_clear(&state.instances)
     core.entity_map_clear(&state.rig_groups)
 }
@@ -182,11 +187,11 @@ skin_runtime_free :: proc(state:^Skin_Runtime) {
     state^={}
 }
 
-// What the instances of a world hold in memory. Their meshes go with the
+// What the instances of a world hold in memory. Their poses go with the
 // World that showed them (animation_skin_release) or with the renderer.
 skin_instances_free :: proc(state:^Skin_Instances) {
     if state.allocator.procedure!=nil {context.allocator=state.allocator}
-    for &instance in state.instances.values {skin_instance_free(nil,&instance)}
+    for &instance,i in state.instances.values {skin_instance_free(nil,nil,state.instances.entities[i],&instance)}
     core.entity_map_destroy(&state.instances)
     core.entity_map_destroy(&state.rig_groups)
     delete(state.work);delete(state.updates);delete(state.draws);delete(state.candidates);delete(state.work_group);palette_workspace_free(&state.workspace)
@@ -196,12 +201,20 @@ skin_instances_free :: proc(state:^Skin_Instances) {
 // Root rig of a pose chain (Pose_Source leaders), so every skinned mesh of one character
 // shares one animation-budget decision and never updates out of phase with its own body.
 @(private)
-skin_budget_root :: proc(playback:core.Ref(Playback),owner:core.Entity) -> core.Entity {
+skin_budget_root :: proc(playback:core.Ref(Playback),owner:core.Entity,synced:^core.Table(Synced_Rig,.Read)=nil) -> core.Entity {
     root:=owner
     for _ in 0..<8 {
         pose:=constraint_playing(playback,root)
-        if pose==nil || pose.leader==core.NONE || pose.leader==root {break}
-        root=pose.leader
+        if pose==nil {break}
+        leader:=pose.leader
+        if leader==core.NONE {
+            if at:=rig_find(playback.ptr,root);at>=0 {leader=playback.rigs[at].attachment}
+        }
+        if leader==core.NONE && synced!=nil {
+            if sync,found:=core.get(synced,root);found && sync.enabled {leader=sync.master}
+        }
+        if leader==core.NONE || leader==root {break}
+        root=leader
     }
     return root
 }
@@ -211,6 +224,28 @@ budget_policy_merge :: proc "contextless" (a,b:Animation_Budget) -> Animation_Bu
     period:=b.period if a.period==0 else (a.period if b.period==0 else min(a.period,b.period))
     sig:=b.significance if !finite(b.significance) else (a.significance if !finite(a.significance) else max(a.significance,b.significance))
     return {period=period,significance=sig}
+}
+
+// Gives an instance the weights of the tick the frame shows, alpha of the way from those of the tick
+// before: those of the mesh until its targets are composed. Weights that did not move in the last
+// tick are its own at any alpha, so once shown they stay untouched until a tick moves them. True
+// when they changed.
+@(private)
+skin_morph_weights :: proc(instance:^Skin_Instance,rig:^Skin_Rig,morphs:^Morph_Playback,entity:core.Entity,alpha:f32) -> (morphed:bool) {
+    if len(instance.morph_weights)!=len(rig.morphs) {return}
+    playing:=morph_playing(morphs,entity)
+    composed:=playing!=nil && playing.mesh==rig.id && playing.revision==rig.revision && len(playing.current)==len(rig.morphs) && len(playing.previous)==len(rig.morphs)
+    key:=playing.changed+2 if composed else 1
+    still:=!composed || playing.changed!=morphs.frame
+    sample:=1 if still else alpha
+    if instance.morph_version==key && instance.morph_alpha==sample {return}
+    for &target,t in rig.morphs {
+        value:=mm.lerp(playing.previous[t],playing.current[t],sample) if composed else target.weight
+        morphed ||= value!=instance.morph_weights[t]
+        instance.morph_weights[t]=value
+    }
+    instance.morph_version,instance.morph_alpha=key,sample
+    return
 }
 
 // The rig of a mesh, read again when its file changes; max(u32) without
@@ -264,6 +299,11 @@ skin_rig_read :: proc(assets:^host.Assets,allocator:runtime.Allocator,id:base.As
         return {},.Out_Of_Memory
     }
     copy(joints,view.joints)
+    // The asset accepts roundoff in the affine row; the GPU palette requires it exactly.
+    for &joint in joints {
+        joint.inverse_bind[3,0],joint.inverse_bind[3,1],joint.inverse_bind[3,2]=0,0,0
+        joint.inverse_bind[3,3]=1
+    }
     // Those of every vertex of the mesh, of every level; without a skin its targets move it by one joint.
     if len(view.skin)>0 {copy(influences,view.skin)} else {for &influence in influences {influence.weights[0]=255}}
     return rig,.None
@@ -284,7 +324,9 @@ animation_skin :: proc(
     cache:^Skin_Runtime,state:^Skin_Instances,assets:^host.Assets,renderer:^erender.Renderer,poses:^erender.Posed_Meshes,job_system:^jobs.Job_System,allocator:runtime.Allocator,time:core.Time,frame:core.Frame_Time,playback:core.Ref(Playback),
     morphs:core.Ref(Morph_Playback),problems:^core.Problems,
     policies:^core.Table(Animation_Budget,.Read),budget:^Budget_Runtime,config:Animation_Budget_Config,parts:^core.Table(Skin_Part,.Read),
-    sources:core.Ref(Source_Assets),view:core.Ref(core.View),app:^host.App,
+    sources:core.Ref(Source_Assets),view:core.Ref(core.View),app:^host.App,draws:core.Ref(erender.Draw_Transforms),rig_poses:core.Ref(Rig_Poses),
+    synced:^core.Table(Synced_Rig,.Read),locals:^core.Table(core.Transform,.Read),
+    cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
 ) {
     if state==nil || renderer==nil || assets==nil {return}
     context.allocator=allocator
@@ -298,6 +340,15 @@ animation_skin :: proc(
     if reserve(&state.work,capacity)!=nil || reserve(&state.updates,capacity)!=nil || reserve(&state.draws,capacity)!=nil || reserve(&state.candidates,capacity)!=nil || reserve(&state.work_group,capacity)!=nil {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
     clear(&state.work);clear(&state.updates);clear(&state.draws);clear(&state.candidates);clear(&state.work_group)
     alpha:=mm.saturate(frame.alpha)
+    pose_restore:=playback.ptr.restore if playback.ptr!=nil else 0
+    morph_restore:=morphs.ptr.restore if morphs.ptr!=nil else 0
+    if state.pose_restore!=pose_restore || state.morph_restore!=morph_restore {
+        for &instance in state.instances.values {
+            instance.reset=true
+            instance.morph_version=0
+        }
+        state.pose_restore,state.morph_restore=pose_restore,morph_restore
+    }
     for row in 0..<capacity {
         rigid:=row>=posed
         entity,owner:core.Entity
@@ -331,7 +382,7 @@ animation_skin :: proc(
         slot:=core.entity_map_index(&state.instances,entity)
         if slot<0 {
             // The mesh of another generation of its index goes, and the new one takes its place.
-            if held:=core.entity_map_held(&state.instances,entity);held!=core.NONE {skin_instance_free(renderer,core.entity_map_get(&state.instances,held))}
+            if held:=core.entity_map_held(&state.instances,entity);held!=core.NONE {skin_instance_free(renderer,poses,held,core.entity_map_get(&state.instances,held))}
             if _,kept:=core.entity_map_put(&state.instances,entity,Skin_Instance{rig=max(u32)});!kept {memory_problem(problems,entity,"its skinned mesh");continue}
             slot=core.entity_map_index(&state.instances,entity)
         }
@@ -346,10 +397,10 @@ animation_skin :: proc(
                 } else {part,part_layers=bone+1,config.layers}
             }
         }
-        if instance.valid && instance.part!=part {skin_instance_free(renderer,instance);instance.rig=max(u32)}
+        if instance.valid && instance.part!=part {skin_instance_free(renderer,poses,entity,instance);instance.rig=max(u32)}
         if instance.part_layers!=part_layers {instance.part_layers=part_layers;instance.reset=true}
         if instance.rig!=rig_index || instance.revision!=rig.revision {
-            skin_instance_free(renderer,instance)
+            skin_instance_free(renderer,poses,entity,instance)
             instance.rig,instance.revision=rig_index,rig.revision
             instance.reset=true
         }
@@ -358,23 +409,18 @@ animation_skin :: proc(
         if source==nil || source.handle==host.ASSETS_MESH_NONE {continue}
         if !rigid {material_curves_apply(cache,instance,lives,entity,int(source.slot_count),playback,pose,sources,app,problems)}
         bones:=len(playing_pose(pose,.Local)) if !rigid else 0
-        // Not drawn in the last frame (new, or shown again): it shows the pose and the weights of the
-        // tick, not an interpolation from those of a tick it was not drawn in, as the rest pose of a
-        // weapon that is shown the tick its action starts.
-        fresh:=!instance.valid
         if !instance.valid {
-            local,local_error:=make([]mm.Transform,bones,allocator)
             world_pose,world_error:=make([]mm.Transform,bones,allocator)
             palette,palette_error:=make([]mm.Mat4,max(len(rig.joints),1),allocator)
             weights,weight_error:=make([]f32,len(rig.morphs),allocator)
-            if local_error!=nil || world_error!=nil || palette_error!=nil || weight_error!=nil {delete(local);delete(world_pose);delete(palette);delete(weights);memory_problem(problems,entity,"its skinned mesh");continue}
+            if world_error!=nil || palette_error!=nil || weight_error!=nil {delete(world_pose);delete(palette);delete(weights);memory_problem(problems,entity,"its skinned mesh");continue}
             if rigid {palette[0]=1}
-            instance.source,instance.valid,instance.local,instance.world,instance.palette,instance.morph_weights=source.handle,true,local,world_pose,palette,weights
+            instance.source,instance.valid,instance.world,instance.palette,instance.morph_weights=source.handle,true,world_pose,palette,weights
             instance.part,instance.part_layers=part,part_layers
             if part>0 {
                 in_part,in_error:=make([]bool,len(rig.joints),allocator)
                 part_palette,part_error:=make([]mm.Mat4,len(rig.joints),allocator)
-                if in_error!=nil || part_error!=nil {delete(in_part);delete(part_palette);skin_instance_free(renderer,instance);memory_problem(problems,entity,"its skinned mesh");continue}
+                if in_error!=nil || part_error!=nil {delete(in_part);delete(part_palette);skin_instance_free(renderer,poses,entity,instance);memory_problem(problems,entity,"its skinned mesh");continue}
                 for joint,j in rig.joints {
                     for at:=int(joint.node)+1;at>=0 && at<len(playing_topology(pose).parents);at=int(playing_topology(pose).parents[at]) {
                         if at==part-1 {in_part[j]=true;break}
@@ -383,26 +429,18 @@ animation_skin :: proc(
                 instance.in_part,instance.part_palette=in_part,part_palette
             }
             // Morphs deform from their first weights; a pose waits for a palette off the bind.
-            if (rigid || len(rig.morphs)>0) && !skin_copy(renderer,instance,rig,problems,entity) {skin_instance_free(renderer,instance);continue}
+            if (rigid || len(rig.morphs)>0) && !skin_copy(renderer,poses,instance,rig,problems,entity) {skin_instance_free(renderer,poses,entity,instance);continue}
         }
         if !rigid && (instance.pose!=owner || instance.bound!=pose.bound) {
             instance.pose=owner;instance.bound=pose.bound;instance.reset=true
         }
-        if len(instance.local)!=bones {skin_instance_free(renderer,instance);continue}
-        // The weights of the tick the frame shows; those of the mesh until its targets are composed.
-        morphed:=rigid && instance.reset
-        if len(rig.morphs)>0 {
-            playing:=morph_playing(morphs.ptr,entity)
-            composed:=playing!=nil && playing.mesh==rig.id && playing.revision==rig.revision && len(playing.current)==len(rig.morphs) && len(playing.previous)==len(rig.morphs)
-            for &target,t in rig.morphs {
-                value:=mm.lerp(playing.previous[t],playing.current[t],1 if fresh else alpha) if composed else target.weight
-                morphed ||= value!=instance.morph_weights[t]
-                instance.morph_weights[t]=value
-            }
+        if len(instance.world)!=bones {skin_instance_free(renderer,poses,entity,instance);continue}
+        if len(rig.morphs)>0 && skin_morph_weights(instance,rig,morphs.ptr,entity,alpha) {
+            instance.morph_dirty=true
         }
         work_index:=-1
         if !rigid {
-            rig_root:=skin_budget_root(playback,owner)
+            rig_root:=skin_budget_root(playback,owner,synced)
             group_slot:=core.entity_map_index(&state.rig_groups,rig_root)
             if group_slot<0 {
                 if _,kept:=core.entity_map_put(&state.rig_groups,rig_root,Skin_Rig_Budget{});!kept {memory_problem(problems,entity,"its skinned mesh");continue}
@@ -410,17 +448,22 @@ animation_skin :: proc(
             }
             group:=&state.rig_groups.values[group_slot]
             group.seen=state.frame
-            // Without a change in the last tick, previous and local are the same pose.
-            // Shown as it is in this tick, it stays so until the next one rather than going back.
-            exact:=alpha>=1 || fresh || pose.changed!=playback.ptr.frame || instance.exact==pose.changed+1
-            // The rig is drawn where its entity is, as any entity between its ticks (a jump included);
-            // its bones between their poses of both ticks.
+            sample:=rig_draw_alpha(pose,playback.ptr.frame,alpha)
             owner_world,owner_placed:=core.get(worlds,owner)
             if !owner_placed {continue}
-            basis:=erender.drawn_transform(owner_world,frame)
-            drawn:=erender.drawn_transform(world,frame)
-            if instance.reset || !exact || instance.exact!=pose.changed+1 || instance.drawn!=drawn || instance.basis!=basis {
-                inverse,invertible:=mm.transform_inverse_matrix(drawn)
+            rig_anchor,basis:=erender.mesh_draw_transform(owner_world,frame,offsets,parents,
+                worlds,locals,cameras,owner,draws)
+            anchor,drawn:=erender.mesh_draw_transform(world,frame,offsets,parents,
+                worlds,locals,cameras,entity,draws)
+            basis.position+=rig_anchor-anchor
+            if skin_pose_changed(instance,pose.changed+1,sample,drawn,basis,anchor) {
+                // Factor out the mesh's rigid motion before FK, so it cannot dirty its bones.
+                rigid_space:=drawn;rigid_space.scale=1
+                local_basis:=mm.Transform{rotation=1,scale=basis.scale}
+                if drawn!=basis {local_basis,_=mm.transform_relative(basis,rigid_space)}
+                scaled:=mm.Transform{rotation=1,scale=drawn.scale}
+                inverse,invertible:=mm.transform_inverse_matrix(scaled)
+                rigid_space.position+=anchor
                 if !invertible {
                     core.report(problems,entity,"animation.skin_scale","the skinned mesh of this entity is not drawn: it or one of its parents has a scale of zero; give them a scale")
                     continue
@@ -433,15 +476,16 @@ animation_skin :: proc(
                     }
                 }
                 work_index=len(state.work)
-                append(&state.work,Pose_Palette_Work{parents=playing_topology(pose).parents[:],previous=playing_pose(pose,.Previous),current=playing_pose(pose,.Local),local=instance.local,world=instance.world,joints=rig.joints,palette=instance.palette,basis=basis,inverse=inverse,alpha=1 if exact else alpha,bone_offset=1,enabled=true})
-                append(&state.updates,Skin_Update{slot=slot,drawn=drawn,basis=basis,exact=pose.changed+1 if exact else 0})
+                append(&state.work,Pose_Palette_Work{parents=playing_topology(pose).parents[:],previous=playing_pose(pose,.Previous),current=playing_pose(pose,.Local),world=instance.world,joints=rig.joints,palette=instance.palette,basis=local_basis,anchor=rigid_space,part=i32(instance.part),inverse=inverse,alpha=sample,bone_offset=1,enabled=true})
+                append(&state.updates,Skin_Update{slot=slot,drawn=drawn,basis=basis,anchor=anchor,pose_version=pose.changed+1,alpha=sample})
                 // How large its bounds show in the view of the frame: without a view, as large as it gets.
                 pixels:=math.INF_F32
                 if view.ptr!=nil {
                     radius:=.5*linalg.length(source.bounds_max-source.bounds_min)*max(abs(drawn.scale.x),abs(drawn.scale.y),abs(drawn.scale.z))
-                    pixels=budget_pixels(view.ptr^,mm.transform_point(drawn,.5*(source.bounds_min+source.bounds_max)),radius)
+                    pixels=budget_pixels(view.ptr^,anchor+mm.transform_point(drawn,.5*(source.bounds_min+source.bounds_max)),radius)
                 }
-                force:=instance.reset || !instance.copied || !time.playing
+                force:=instance.reset || !instance.copied || !time.playing ||
+                    rig_poses.ptr!=nil && core.entity_map_get(&rig_poses.draw_rigs,owner)!=nil
                 if group.work_frame!=state.frame {
                     group.work_frame=state.frame
                     group.candidate=i32(len(state.candidates))
@@ -455,9 +499,9 @@ animation_skin :: proc(
                 append(&state.work_group,u32(group.candidate))
             }
         }
-        append(&state.draws,Skin_Draw{work=work_index,slot=slot,morphed=morphed})
+        append(&state.draws,Skin_Draw{work=work_index,slot=slot})
     }
-    if !palette_workspace_prepare(&state.workspace,len(state.instances.values),allocator) {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
+    if !palette_workspace_prepare(&state.workspace,len(state.work),allocator) {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
     if budget!=nil {
         if budget_prepare(budget,len(state.rig_groups.values),problems) && budget_select(budget,state.candidates[:],state.frame,frame.dt,config,problems) {
             for &work,i in state.work {work.enabled=budget.selected[state.work_group[i]]}
@@ -469,62 +513,59 @@ animation_skin :: proc(
             if work.enabled && !work.ok {core.report(problems,state.instances.entities[state.updates[i].slot],"animation.skin_pose","the skinned mesh of this entity is not drawn in this frame: its pose has a value that is not finite or its joints do not match its skeleton; check the pose (animation.analyze) and import the mesh again")}
         }
     }
-    for work,i in state.work {
-        if !work.enabled || !work.ok {continue}
-        update:=state.updates[i];instance:=&state.instances.values[update.slot]
-        if instance.part>0 {
-            // Its part collapsed into the bone, where the drawn mesh has it.
-            p:=instance.world[instance.part-1].position
-            bone:=state.work[i].inverse*mm.Vec4{p.x,p.y,p.z,1}
-            collapsed:=mm.Mat4{}
-            collapsed[0,3],collapsed[1,3],collapsed[2,3],collapsed[3,3]=bone.x,bone.y,bone.z,1
-            for joint,j in instance.palette {instance.part_palette[j]=collapsed if instance.in_part[j] else joint}
-        }
-        if !instance.copied {
-            if instance.part==0 && palette_at_bind(instance.palette) {
-                instance.reset=false;instance.exact=update.exact;instance.drawn,instance.basis=update.drawn,update.basis
-                continue
+    for draw in state.draws {
+        instance:=&state.instances.values[draw.slot]
+        entity:=state.instances.entities[draw.slot]
+        update:^Skin_Update
+        if draw.work>=0 && state.work[draw.work].enabled {
+            work:=&state.work[draw.work]
+            if !work.ok {continue}
+            update=&state.updates[draw.work]
+            if instance.part>0 {
+                bone:=work.collapsed
+                collapsed:=mm.Mat4{}
+                collapsed[0,3],collapsed[1,3],collapsed[2,3],collapsed[3,3]=bone.x,bone.y,bone.z,1
+                for joint,j in instance.palette {instance.part_palette[j]=collapsed if instance.in_part[j] else joint}
             }
-            if !skin_copy(renderer,instance,&cache.rigs[instance.rig],problems,state.instances.entities[update.slot]) {state.work[i].ok=false;continue}
+            if !instance.copied {
+                if instance.part==0 && palette_at_bind(instance.palette) {
+                    skin_pose_committed(instance,update^)
+                    continue
+                }
+                if !skin_copy(renderer,poses,instance,&cache.rigs[instance.rig],problems,entity) {continue}
+            }
         }
-        if !erender.skin_update(renderer,instance.mesh,instance.palette,instance.reset,instance.morph_weights,{palette=instance.part_palette,layers=instance.part_layers}) {
-            state.work[i].ok=false
-            core.report(problems,state.instances.entities[update.slot],"animation.skin_gpu","the renderer refused the new pose of the skinned mesh of this entity, so it shows the last one: a joint of its palette or a morph weight is not finite or does not match the mesh; check the pose (animation.analyze)")
+        if !instance.copied || update==nil && !instance.reset && !instance.morph_dirty {continue}
+        if !erender.skin_update(renderer,instance.pose_handle,instance.palette,instance.reset,
+            instance.morph_weights,{palette=instance.part_palette,layers=instance.part_layers}) {
+            core.report(problems,entity,"animation.skin_gpu","the renderer refused the new pose or morph weights of the skinned mesh of this entity; check them with animation.inspect")
             continue
         }
-        instance.reset=false;instance.exact=update.exact;instance.drawn,instance.basis=update.drawn,update.basis
-    }
-    for &draw in state.draws {
-        if !state.instances.values[draw.slot].copied {continue}
-        if draw.work>=0 && state.work[draw.work].enabled {
-            if !state.work[draw.work].ok {continue}
-        } else if draw.morphed {
-            // New weights over the palette the renderer has.
-            instance:=&state.instances.values[draw.slot]
-            if !erender.skin_update(renderer,instance.mesh,instance.palette,instance.reset,instance.morph_weights) {
-                core.report(problems,state.instances.entities[draw.slot],"animation.skin_gpu","the renderer refused the new morph weights of the mesh of this entity, so it shows the last ones: a weight is not finite or their count does not match the mesh; check them (animation.inspect)")
-                continue
-            }
-            instance.reset=false
-        }
-        // A copy that still goes to the GPU is the mesh of its entity too: the renderer
-        // draws nothing of it until all of the copy went, and it shows posed.
-        if !erender.posed_set(poses,state.instances.entities[draw.slot],{mesh=state.instances.values[draw.slot].mesh}) {
-            memory_problem(problems,state.instances.entities[draw.slot],"its skinned mesh")
-        }
+        if update!=nil {skin_pose_committed(instance,update^)}
+        instance.reset,instance.morph_dirty=false,false
     }
     #reverse for &instance,at in state.instances.values {
-        // At the bind pose the mesh of the world is drawn, shared with the other rigs of the mesh.
-        if instance.seen==state.frame && instance.copied {continue}
-        erender.posed_drop(poses,state.instances.entities[at])
         if instance.seen==state.frame {continue}
-        skin_instance_free(renderer,&instance)
+        skin_instance_free(renderer,poses,state.instances.entities[at],&instance)
         core.entity_map_remove_at(&state.instances,at)
     }
     #reverse for &group,at in state.rig_groups.values {
         if group.seen==state.frame {continue}
         core.entity_map_remove_at(&state.rig_groups,at)
     }
+}
+
+@(private)
+skin_pose_changed :: proc(instance:^Skin_Instance,version:u64,alpha:f32,drawn,basis:mm.Transform,anchor:mm.Vec3) -> bool {
+    return instance.reset || instance.pose_version!=version || instance.alpha!=alpha ||
+        instance.drawn!=drawn || instance.basis!=basis || instance.anchor!=anchor
+}
+
+@(private)
+skin_pose_committed :: proc(instance:^Skin_Instance,update:Skin_Update) {
+    instance.reset=false
+    instance.pose_version,instance.alpha=update.pose_version,update.alpha
+    instance.drawn,instance.basis,instance.anchor=update.drawn,update.basis,update.anchor
 }
 
 MATERIAL_LIVE :: "Material_Live"

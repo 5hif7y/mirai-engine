@@ -206,11 +206,10 @@ sheets_mesh :: proc(t: ^testing.T, f: ^Gpu_Fixture, sheets: []Sheet) -> (mesh: g
 			}
 		}
 	}
-	levels := [1]asset.Level_Source{{0, u32(len(indices)), 0}}
 	g: asset.Mesh_Geometry
 	colored := false
 	for sheet in sheets {colored ||= sheet.color != 0}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices[:], flags = colored ? {.Has_Colors} : {}}, indices[:], levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_build({vertices = vertices[:], flags = colored ? {.Has_Colors} : {}}, indices[:], &g, context.temp_allocator)) {return}
 	return gpu.mesh_add_geometry(&f.renderer, g, {0})
 }
 

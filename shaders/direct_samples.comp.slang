@@ -72,6 +72,7 @@ groupshared uint list_table[DIRECT_TABLE];
 groupshared uint list_count;
 groupshared uint list_ids[DIRECT_LIST_MAX];
 groupshared uint list_mesh[DIRECT_LIST_MAX];
+groupshared uint list_pose[DIRECT_LIST_MAX];
 groupshared uint list_tested[DIRECT_LIST_MAX];
 groupshared float4 list_spheres[DIRECT_LIST_MAX];
 groupshared float4 list_lo[DIRECT_LIST_MAX];
@@ -94,6 +95,7 @@ void list_add(uint id) {
         float3 lo = inst.bounds_min.xyz, hi = inst.bounds_max.xyz;
         list_ids[entry] = id;
         list_mesh[entry] = inst.meta.x;
+        list_pose[entry] = inst.pose_slot;
         list_tested[entry] = inst.tested;
         list_lo[entry] = float4(lo, 0.0);
         list_hi[entry] = float4(hi, 0.0);
@@ -152,7 +154,7 @@ float direct_hit(float3 o, float3 w, float reach, uint2 mask) {
             hit.instance = INVALID;
             hit.primitive = INVALID;
             hit.bary = float2(0.0);
-            if (trace_blas(list_mesh[i], transform_point(inverse, o), transform_vector(inverse, w), 0.0, hit, list_ids[i], true, list_tested[i], BLEND_PASSES)) return hit.t;
+            if (trace_blas(list_mesh[i], list_pose[i], transform_point(inverse, o), transform_vector(inverse, w), 0.0, hit, list_ids[i], true, list_tested[i], BLEND_PASSES)) return hit.t;
         }
     }
     return -1.0;

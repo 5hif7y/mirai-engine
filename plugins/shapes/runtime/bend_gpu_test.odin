@@ -61,7 +61,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     state:Bend_Gpu
     poses:render.Posed_Meshes
     defer render.posed_free(&poses)
-    defer shapes_bend_release(&state,&renderer)
+    defer shapes_bend_release(&state,&renderer,&poses)
 
     quarter:=BEND_DEFAULT
     quarter.end,quarter.start_tangent,quarter.end_tangent={2,0,-2},{0,0,-3.3137},{3.3137,0,0}
@@ -81,7 +81,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     }
     check :: proc(t:^testing.T,r:^gpu.Renderer,device:^rhi.Device,bent:^Bent,bend:Bend,what:string) {
         rhi.device_wait_idle(device)
-        written,rest,count,_,known:=gpu.deformable_vertices(r,bent.mesh)
+        written,rest,count,_,known:=gpu.deformable_vertices(r,bent.pose)
         if !testing.expectf(t,known && count>0,"%s: a deformable",what) {return}
         now:=make([]gpu.Gpu_Posed_Vertex,count,context.temp_allocator)
         if !testing.expect(t,rhi.buffer_read_slice(device,r.scene.vertex_buffer,u64(written)*4,now)) {return}
@@ -117,7 +117,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     frame(t,&w,&state,&app,&poses,id)
     if !testing.expect(t,state.bent[0].valid && state.bent[0].entity==e,"the entity has a copy") {return}
     pose:=core.entity_map_get(&poses.poses,e)
-    testing.expect(t,pose!=nil && pose.mesh==state.bent[0].mesh,"and draws it")
+    testing.expect(t,pose!=nil && pose.pose==state.bent[0].pose,"and draws it")
     check(t,&renderer,device,&state.bent[0],quarter,"quarter")
     // Once the vertex buffer of the scene stays, nothing changed: no job. Another Bend: written again where it
     // puts the vertices.

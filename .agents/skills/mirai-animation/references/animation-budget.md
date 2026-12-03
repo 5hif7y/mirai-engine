@@ -10,7 +10,8 @@ copies, a server and its clients decide alike.
 - Past twice `cadence_near` a rig runs on the ticks of `ai.cadence_period` (up to
   `cadence_slowest`) at the phase of its entity index, as the minds of `behavior` think:
   `skip` leaves its pose (and the pose job) out, `wait` its searches of matching that nothing
-  forces. Past `cosmetic_distance`, `plain` leaves out grounding, springs, twists and correctives.
+  forces. Past `cosmetic_distance`, `plain` leaves out grounding, bone dynamics, twists and
+  correctives.
 - Clocks, markers, events, actions, root motion and warping run in every tick; a skipped rig keeps
   `Local`, `Sampled` and `World` of its last pose, with `Local[0]` carried with its entity and
   `Previous` equal to `Local`, so the palette does not interpolate backwards.
@@ -18,12 +19,12 @@ copies, a server and its clients decide alike.
   when one of its rigs changes what it plays (a matching jump, an action that starts or ends) or
   has no pose yet, so the blend of that change starts in its tick (`lod_settle`).
 - After skipped ticks the stack inertia goes on from the pose shown last, over the seconds since
-  (`Playing.skipped`, `waited`); springs and grounding start over from the pose after skipped ticks
-  or when they come back on (`lod_restart`).
-- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment`, a pose or a
-  final pose asked of them, a field their curves write (`Field_Playback`), a `Hit_Zone_Set` or
-  `animation_read`
-  (`Animation_Requests.reads`, which `ragdoll` sends for each of its rigs).
+  (`Playing.skipped`, `waited`); bone dynamics and grounding start over from the pose after skipped
+  ticks or when they come back on (`lod_restart`).
+- Gameplay-read rigs run everything, with their chain: an enabled `Bone_Attachment` or
+  `Camera_Bone_Driver`, a field their
+  curves write (`Field_Playback`), a `Hit_Zone_Set` or `Pose_Read` (a derived component that
+  `ragdoll` keeps on each of its rigs, from before `animation_sample`: no tick of delay).
 - Where the game runs neither the phase Ui nor Render (`host.App.played`, a dedicated server),
   only those are posed; out of Play, without sources or with both distances 0, every rig runs
   in full.
@@ -84,7 +85,7 @@ names or reference pose) and calls `pose_palette_batch`.
 
 `animation_sample` blends the poses of the tick the same way, between two passes of the owner
 thread: the first advances the clocks, events, actions and layers of each entity in order and the
-last takes pose requests, root motion and warping.
+last takes root motion and warping.
 
 - A pose job blends the clips, layers and program of its entities and samples their curves: it
   writes only the state of each entity and the scratch of its job (`Pose_Scratch`, sized when
@@ -96,11 +97,11 @@ last takes pose requests, root motion and warping.
 
 ## Verification
 
-- `lod_test.odin`: posing, springs, clocks, markers and root motion by distance; gameplay-read
+- `lod_test.odin`: posing, bone dynamics, clocks, markers and root motion by distance; gameplay-read
   rigs in full; followers on the ticks of their leader; `Previous` equal to `Local` between poses;
-  springs that start over back near; identical poses after a rollback; a dedicated server posing
-  only what gameplay reads. `matching_test.odin`: searches on the ticks of the cadence, and blends
-  from the pose shown after skipped ticks.
+  bone dynamics that start over back near; identical poses after a rollback; a dedicated server
+  posing only what gameplay reads. `matching_test.odin`: searches on the ticks of the cadence, and
+  blends from the pose shown after skipped ticks.
 
 - `rig_poses_do_not_depend_on_how_their_jobs_are_split` (`skeleton_test.odin`): the same poses on
   the owner thread and in jobs of two grains, without allocations in a stable tick;

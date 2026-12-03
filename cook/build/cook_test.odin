@@ -95,7 +95,7 @@ project_write :: proc(t:^testing.T,types:^asset.Types,assets:string) {
     corners:=[3]asset.Vertex{{position={0,0,0},color=0xffffffff},{position={1,0,0},color=0xffffffff},{position={0,0,1},color=0xffffffff}}
     slots:=[1]asset.Material_Slot{{id=1,material=WOOD}}
     geometry:asset.Mesh_Geometry
-    testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},nil,&geometry,context.temp_allocator))
+    testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},&geometry,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/models/crate.mesh",assets),types,{id=CRATE,geometry=geometry,slots=slots[:]}),asset.Error.None)
     scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),asset.KIND_SCENE,MAIN,CRATE)
     scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),asset.KIND_SCENE,PROP,CRATE)
@@ -207,10 +207,11 @@ a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing
     testing.expect_value(t,asset.registry_file_path(&mounted,"scenes/main.scene",context.temp_allocator),fmt.tprintf("%s/scenes/main.scene",assets))
 }
 
-// The assets the code of the game names by their paths are roots, as those of
-// cook.mirai, with what they depend on, whichever names one more than once; a
-// dedicated server leaves what is only shown or heard behind all the same, and
-// a path that names no file of the assets fails the cook by that path.
+// The assets the code of the game names by their paths or ids are roots, as
+// those of cook.mirai, with what they depend on, whichever names one more than
+// once; a dedicated server leaves what is only shown or heard behind all the
+// same, a path that names no file of the assets fails the cook by that path,
+// and an id that names none is no root (the code makes it for itself).
 @(test)
 a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -219,15 +220,16 @@ a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
     assets,output:=fmt.tprintf("%s/project/assets",folder),fmt.tprintf("%s/ship/assets",folder)
     project_write(t,&types,assets)
     SCENES :: "materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
-    Case :: struct {roots:[]string,server:bool,error:Cook_Error,kept:string,left:[]string}
+    Case :: struct {roots:[]string,server:bool,error:Cook_Error,kept:string,left:[]string,ids:[]base.Asset_Id}
     cases:=[]Case{
-        {nil,false,.None,SCENES,nil},
-        {{"materials/spare.mat","ui/hud.ui","materials/spare.mat"},false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ",nil},
-        {{"materials/spare.mat","ui/hud.ui"},true,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene ",{"textures/blocks.tex","ui/hud.ui"}},
-        {{"ui/hud.ui","materials/gone.mat"},false,.Root_Missing,"",nil},
+        {nil,false,.None,SCENES,nil,nil},
+        {{"materials/spare.mat","ui/hud.ui","materials/spare.mat"},false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ",nil,nil},
+        {{"materials/spare.mat","ui/hud.ui"},true,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene ",{"textures/blocks.tex","ui/hud.ui"},nil},
+        {{"ui/hud.ui","materials/gone.mat"},false,.Root_Missing,"",nil,nil},
+        {nil,false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/wood_color.tex textures/wood_normal.tex ",nil,{SPARE,{0x6e6f6e65,1},SPARE}},
     }
     for c in cases {
-        report:=cook_assets({assets=assets,output=output,code_roots=c.roots,server=c.server,allocator=context.temp_allocator})
+        report:=cook_assets({assets=assets,output=output,code_roots=c.roots,code_ids=c.ids,server=c.server,allocator=context.temp_allocator})
         if !testing.expectf(t,report.error==c.error,"%v: %v %s",c.roots,report.error,report.detail) {continue}
         if c.error!=.None {
             testing.expect_value(t,report.detail,"materials/gone.mat")
@@ -445,7 +447,7 @@ a_cook_ships_the_convex_pieces_of_a_mesh_a_body_moves :: proc(t:^testing.T) {
         for index in faces {append(&indices,first+index)}
     }
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&g,context.temp_allocator)) {return}
     for id,name in ([2]base.Asset_Id{MOVED,STILL}) {
         testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%s.mesh",assets,name==0?"moved":"still"),&types,{id=id,geometry=g}),asset.Error.None)
     }
@@ -524,7 +526,7 @@ retarget_cook_assets :: proc(t:^testing.T,folder:string,types:^asset.Types) -> (
         for &v in skin {v.weights[0]=255}
         joints:=[1]asset.Rig_Joint{{node=0,inverse_bind=1}}
         desc:=asset.Mesh_Desc{id=MESHES[i],skeleton=SOURCE if i==0 else TARGET,joints=joints[:]}
-        if !testing.expect(t,asset.mesh_build({vertices=vertices[:],skin=skin[:]},{0,1,2},nil,&desc.geometry,context.temp_allocator)) {return}
+        if !testing.expect(t,asset.mesh_build({vertices=vertices[:],skin=skin[:]},{0,1,2},&desc.geometry,context.temp_allocator)) {return}
         testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig%d.mesh",assets,i),types,desc),asset.Error.None)
     }
     bend:=[3]anim.Keyframe{{time=0,value=anim.quat_vec4(1)},{time=.5,value=anim.quat_vec4(mm.quat_axis_angle({1,0,0},.8))},{time=1,value=anim.quat_vec4(1)}}

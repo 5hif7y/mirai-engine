@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
@@ -92,6 +93,7 @@ Api_Status :: struct {
     fps,gpu_ms:f32,
     cold:bool `mirai:"label=The last frame ran on a GPU that idled and lowered its clock (frames a manual editor ran call by call): its times read high and are no measurement; profile.capture with advance warms it"`,
     ev100:f32 `mirai:"label=The exposure of the viewport before its compensation: what the meter took or the manual value"`,
+    view_ev100:[]f32 `mirai:"optional,label=Per-view exposure (EV100 before compensation) for each active window view"`,
     cpu:Api_Cpu `mirai:"label=Time of the main thread in the parts of the last frame in ms"`,
     render_width,render_height:int,
     instances,visible_instances,lights:int,
@@ -616,6 +618,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.visible_late={int(late.instances),int(late.clusters),int(late.triangles)}
         for dropped,k in stats.cull_dropped {r.cull_dropped[k]=int(dropped)}
         r.gpu_ms,r.ev100=stats.gpu_ms,stats.ev100
+        if stats.view_ev100_count>0 {r.view_ev100=slice.clone(stats.view_ev100[:stats.view_ev100_count],call.allocator)}
         r.probes_traced=int(stats.probes_traced)
         r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
         r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}

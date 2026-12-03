@@ -56,7 +56,8 @@ Camera_Views :: struct {
 camera_blend :: proc(
     views:^Camera_Views,shown:core.Ref(Cameras),seat_state:core.Ref(input.Seats),seats:^core.Table(input.Seat,.Read),
     parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),carried:^core.Table(core.Carried,.Read),cameras:^core.Table(render.Camera,.Read),follows:^core.Table(Camera_Follow,.Read),states:^core.Table(Camera_Follow_State,.Read),worlds:^core.Table(core.World_Transform,.Read),chosen:^render.View_Camera,
-    bodies:^render.View_Bodies,slot_views:^input.Slot_Views,verticals:^core.Table(core.Vertical,.Read),frame:core.Frame_Time,
+    bodies:^render.View_Bodies,slot_views:^input.Slot_Views,verticals:^core.Table(core.Vertical,.Read),frame:core.Frame_Time,draws:core.Ref(render.Draw_Transforms),
+    locals:^core.Table(core.Transform,.Read),
 ) {
     player:=input.focused(seat_state,seats)
     n:=clamp(seat_state.local_count,1,input.LOCAL_CAPACITY)
@@ -72,7 +73,7 @@ camera_blend :: proc(
         seat:=seat_state.local_count>0?input.local_seat(seats,slot):core.NONE
         camera,through:=camera_selected(shown,seats,cameras,hierarchy,carried,seat)
         body:=input.body_of(seats,seat)
-        view_update(v,camera,through,body,cameras,follows,states,worlds,frame)
+        view_update(v,camera,through,body,cameras,follows,states,worlds,frame,parents,draws,locals)
         slot_views.views[slot]=view_seen(v.camera,body,follows,parents,worlds,verticals)
         // The own body of the view is the body of its player, or else the one its
         // camera follows. Nearer to it than twice what it allows, the view fades it out.
@@ -117,6 +118,8 @@ view_seen :: proc(camera,body:core.Entity,follows:^core.Table(Camera_Follow,$A),
 view_update :: proc(
     v:^Camera_View,camera:core.Entity,through:Camera_Blend,body:core.Entity,
     cameras:^core.Table(render.Camera,$A),follows:^core.Table(Camera_Follow,$B),states:^core.Table(Camera_Follow_State,$D),worlds:^core.Table(core.World_Transform,$C),frame:core.Frame_Time,
+    parents:^core.Table(core.Parent,.Read)=nil,draws:core.Ref(render.Draw_Transforms)={},
+    locals:^core.Table(core.Transform,.Read)=nil,
 ) {
     c,has_camera:=core.get(cameras,camera)
     world,placed:=core.get(worlds,camera)
@@ -125,7 +128,7 @@ view_update :: proc(
         return
     }
     v.cut=false
-    live:=render.camera_pose(c,world.transform)
+    live:=render.camera_pose(c,render.drawn_entity(world,frame,parents,worlds,camera,draws,locals,live=true))
     follow,follows_it:=core.get(follows,camera)
     state:=&Camera_Follow_State{}
     if row:=core.row_of(states,camera);row>=0 {state=&states.values[row]}
@@ -280,7 +283,8 @@ camera_local_views :: proc(
     views:^Local_Views,seat_state:core.Ref(input.Seats),slots:core.Ref(Camera_Views),
     cameras:^core.Table(render.Camera,.Read),exposures:^core.Table(render.Exposure,.Read),worlds:^core.Table(core.World_Transform,.Read),app:^host.App,
     view_volumes:^core.Table(render.View_Volume,.Read),volumes:^core.Table(volume.Volume,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
-    problems:^core.Problems,
+    problems:^core.Problems,draws:core.Ref(render.Draw_Transforms),frame:core.Frame_Time,
+    locals:^core.Table(core.Transform,.Read),
 ) {
     n:=seat_state.local_count
     if n<2 {return}
@@ -289,7 +293,7 @@ camera_local_views :: proc(
         rects[slot]=host.app_player_rect(app,slot,n)
         seen:=&slots.slots[slot]
         view:=&views.items[slot]
-        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,{f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,seen.cut)
+        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,{f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,seen.cut,parents,draws,frame,locals)
         look:=render.view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},view.position)
         if !view.exposure.own {view.exposure=render.view_exposure_of(look)}
         render.view_postprocess_sync(app.assets,app.renderer,slot+1,look.layers,&views.effects[slot],view_volumes,problems)

@@ -1,6 +1,7 @@
 package importer
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -175,6 +176,10 @@ root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base
 // takes its place. False, with the writer failed, when it cannot be written.
 @(private)
 writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
+    scratch:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&scratch,block_size=64<<10,out_band_size=64<<10)
+    defer mem.dynamic_arena_destroy(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     o:=w.outputs[output]
     target:=w.targets[output]
     writer_backup(w,output) or_return
@@ -182,15 +187,17 @@ writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
         if os.rename(file,target)!=nil {
             data,read_error:=serial.file_read(file,context.temp_allocator)
             if read_error!=.None || serial.file_write_atomic(target,data)!=.None {return writer_fail(w,.Write,"%s could not be written",target)}
+            _=os.remove(file)
         }
         return true
     }
-    baseline,read_error:=serial.file_read(file,w.keep)
+    baseline,read_error:=asset.asset_file_read(file,context.temp_allocator)
     if read_error!=.None {return writer_fail(w,.Write,"%s could not be read: %v",file,read_error)}
-    warning,follow_error:=document_follow(&w.types,o.kind,baseline,target,w.followed[:],w.registry,decided=w.report.settings.parts!=.Auto)
+    warning,follow_error:=document_follow(&w.types,o.kind,baseline,target,w.followed,w.registry,decided=w.report.settings.parts!=.Auto)
     if follow_error!=.None {return save_failed(w,follow_error,target)}
     if warning!="" {writer_warn(w,"%s",warning)}
-    if o.kind==asset.KIND_SKELETON {append(&w.followed,Followed_Skeleton{o.id,baseline})}
+    if o.kind==asset.KIND_SKELETON {w.followed[o.id]=target}
+    _=os.remove(file)
     return true
 }
 

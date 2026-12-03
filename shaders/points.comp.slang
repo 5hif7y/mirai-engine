@@ -19,7 +19,8 @@ struct Params_Block { uint mode; uint capacity; uint programs; uint frame_start;
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // Indirect dispatch arguments, separate from material_points so Surface program
 // dispatches read indirect arguments without Draw_Indirect <-> Shader_Write stalls:
-// [0..2] window points, [3..5] round heads, [6 + 3 * p ..] bin of program p.
+// [0..2] window points, [3..5] round heads, [POINTS_ARGS_PREFIX..+2] prefix pass
+// (1 when window is non-empty, else 0), [POINTS_ARGS_BINS + 3 * p ..] bin of program p.
 // Uses SLOT_PASS9 so points_resolve never clobbers SLOT_PASS0..4 of a pass that resumes across rounds.
 [[vk::binding(SLOT_PASS9, 0)]] RWStructuredBuffer<uint> points_args : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 
@@ -48,6 +49,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint local : SV_GroupIndex) {
         if (i < programs) {
             material_points[points_bin_count(i)] = 0u;
             material_points[points_bin_cursor(i)] = 0u;
+            args_write(POINTS_ARGS_BINS + 3u * i, 0u);
         }
         if (i != 0u) return;
         uint capacity = points_capacity();
@@ -73,20 +75,26 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint local : SV_GroupIndex) {
         material_points[POINTS_HEADS_BASE] = heads_after ? heads_to : 0u;
         material_points[POINTS_HEADS_LIMIT] = heads_after ? capacity : heads_from;
         material_points[POINTS_HEADS] = 0u;
-        args_write(0u, to - from);
+        uint window = to - from;
+        args_write(0u, window);
         args_write(3u, heads_to - heads_from, POINTS_HEAD_GROUP);
+        points_args[POINTS_ARGS_PREFIX] = window > 0u ? 1u : 0u;
+        points_args[POINTS_ARGS_PREFIX + 1u] = 1u;
+        points_args[POINTS_ARGS_PREFIX + 2u] = 1u;
         return;
     }
     uint from = material_points[POINTS_FROM];
     uint to = material_points[POINTS_TO];
     if (params.mode == 3u) {
-        // Few bins: one thread runs the prefix.
+        // Few bins: one thread runs the prefix over non-empty bins only (empty
+        // bins already hold 0-group indirect arguments written by mode 1).
         if (i != 0u) return;
         uint running = 0u;
         for (uint p = 0u; p < programs; p++) {
             uint count = material_points[points_bin_count(p)];
+            if (count == 0u) continue;
             material_points[points_bin_offset(p)] = running;
-            args_write(6u + 3u * p, count);
+            args_write(POINTS_ARGS_BINS + 3u * p, count);
             running += count;
         }
         return;

@@ -155,6 +155,7 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
         {proc(p:^Particle_Info) {p.cutout_count=4;p.cutout[2]={1.2,0.5}},"cutout"},
         {proc(p:^Particle_Info) {p.cutout_count=4;p.cutout[1]={math.nan_f32(),0.5}},"cutout"},
         {proc(p:^Particle_Info) {p.render=Particle_Render(7)},"render"},
+        {proc(p:^Particle_Info) {p.medium=Particle_Medium(3)},"medium"},
     }
     for c in cases {
         info:=PARTICLE_DEFAULTS
@@ -169,9 +170,9 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
     info.scale={0,2,0}
     testing.expect_value(t,particle_scale(&info),[3]f32{1,2,1})
     info.scale=PARTICLE_DEFAULTS.scale
-    // A mesh blends as its material does; only a ribbon has an axis and a tile.
+    // A mesh supports blend (for Distort) and facing; only a ribbon has an axis and a tile.
     info.render=.Mesh
-    testing.expect(t,!particle_field_applies(&info,"blend") && particle_field_applies(&info,"facing") && !particle_field_applies(&info,"ribbon_tile"))
+    testing.expect(t,particle_field_applies(&info,"blend") && particle_field_applies(&info,"facing") && !particle_field_applies(&info,"ribbon_tile"))
     info.render=.Ribbon
     testing.expect(t,particle_field_applies(&info,"blend") && particle_field_applies(&info,"ribbon_axis") && !particle_field_applies(&info,"facing"))
     // A Light particle draws nothing: only its light and its motion mean anything.
@@ -179,13 +180,13 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
     testing.expect(t,!particle_field_applies(&info,"blend") && !particle_field_applies(&info,"material") && !particle_field_applies(&info,"lit"))
     testing.expect(t,particle_field_applies(&info,"light") && particle_field_applies(&info,"velocity"))
     testing.expect_value(t,particle_validate({info=info}).message,"")
-    // Only a sprite, a ribbon or a beam that distorts has a distortion, and a mesh no flipbook motion.
+    // Any drawn particle (including Mesh) that distorts has a distortion; a mesh has no flipbook motion.
     info.render=.Billboard
     testing.expect(t,!particle_field_applies(&info,"distortion") && particle_field_applies(&info,"flipbook_motion"))
     info.blend=.Distort
     testing.expect(t,particle_field_applies(&info,"distortion"))
     info.render=.Mesh
-    testing.expect(t,!particle_field_applies(&info,"distortion") && !particle_field_applies(&info,"flipbook_motion_scale"))
+    testing.expect(t,particle_field_applies(&info,"distortion") && !particle_field_applies(&info,"flipbook_motion_scale"))
     testing.expect_value(t,particle_validate({info=info}).message,"")
     info.render=PARTICLE_DEFAULTS.render
     // Some particles of a range may die as they are born.

@@ -52,14 +52,13 @@ worktree):
 
 OS-released locks live in `<main>/.mirai/cache/locks/` (`<lock>.owner` shown by `mirai locks`).
 
-- **Build turns:** Up to 4 (`build.lock`, `build-1.lock`..., 1 per 2 physical cores, extra turns
-  require 4 GB free) + `.mirai/build-turn.lock` of each folder it writes: the engine's only while
-  engine binaries build (`project_engine_ready`) or a game compiles the engine from its sources,
-  the project's for its libraries, tests and content tool, so two projects build side by side
-  (`two_projects_build_side_by_side`). `shaders.lock` is independent. Commands
-  check currency unlocked (`engine_current`, `shaders_current`, `target_state`) and print
-  "unchanged" without waiting (`build game` always locks). `workspace.builds_since` detects builds
-  during measurements; editor builds neither lock nor annotate.
+- **Build locks:** Each folder a build writes has its own `.mirai/build-turn.lock`. Its owner
+  file records the PID and its modification time is the heartbeat. The OS releases the lock
+  when an owner exits. An expired heartbeat on a live lock fails the waiting build for that
+  folder. Build jobs in other projects keep going. The engine folder is locked while preparing
+  shared files or building engine binaries. A shared activity lock lets measurements detect
+  concurrent builds. Commands check currency unlocked (`engine_current`, `shaders_current`,
+  `target_state`) and print "unchanged" without waiting when current.
 - **Import turn (`import.lock`):** The import program takes it across checkouts and prints the
   holder's PID, project and elapsed time when it waits.
 - **Measurement turn (`measure.lock`):** Exclusive across checkouts (`mirai measure`, benchmark
@@ -207,9 +206,10 @@ textures.
 }
 ```
 
-- **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal of
-  shipped code (`Asset_Ref.shipped`: not `editor/` or a `development` plugin;
-  `Cook_Desc.code_roots`), `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
+- **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal and
+  `base.Asset_Id{a,b}` literal of shipped code (`Asset_Ref.shipped`: not `editor/` or a
+  `development` plugin; `Cook_Desc.code_roots`, `code_ids`; an id naming no asset is skipped),
+  `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
   IDs), and all plugin `assets/` files mounted at `plugins/<name>`.
   Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.
 - **Scope & transforms:** Transitive dependencies (`dropped` / `missing` reported); parallel worker

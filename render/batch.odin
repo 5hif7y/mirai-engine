@@ -49,6 +49,7 @@ Batch_Flags :: bit_set[Batch_Flag;u8]
 
 Batch_Desc :: struct {
 	mesh:           Mesh_Handle,
+	pose:           Pose_Handle,     // optional pose slot over mesh; 0: static/unposed
 	material:       Material_Handle, // replaces the materials of the mesh's vertices; 0 keeps them
 	slot_materials: [32]u32,         // row+1 per source slot; zero inherits
 	tint:           Vec3,            // multiplies the base color
@@ -376,6 +377,14 @@ finite :: #force_inline proc "contextless" (v: f32) -> bool {return v - v == 0}
 batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> string {
 	if int(desc.mesh) >= len(s.meshes) || s.meshes[desc.mesh].vertex_count == 0 {
 		return fmt.tprintf("%s: the mesh is not one of the renderer; give it a handle that mesh_add or the assets returned", by)
+	}
+	if desc.pose != 0 {
+		p := pose_get(s, desc.pose)
+		if p == nil || p.source != desc.mesh {
+			return fmt.tprintf("%s: the pose does not belong to the batch's mesh", by)
+		}
+	} else if s.meshes[desc.mesh].retired {
+		return fmt.tprintf("%s: the mesh is retired", by)
 	}
 	if !finite(desc.fade_distance) || !finite(desc.cull_distance) || desc.fade_distance < 0 || desc.cull_distance < 0 {
 		return fmt.tprintf("%s: a fade or cull distance is negative or not finite; give 0 or more metres (a cull distance of 0 never culls)", by)
@@ -810,6 +819,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		tested = a.tested,
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
 		material_values = held,
+		pose_slot = pose_header_word(r, desc.pose) if desc.pose != 0 else GPU_NONE,
 	}
 	// A box that holds the one it had leaves no side of the box of all.
 	if had := b.boxes[k]; linalg.min(low, had.min) != low || linalg.max(high, had.max) != high {batch_bounds_leave(b, had)}
@@ -1038,10 +1048,15 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 	s := &r.scene
 	d := r.device
 	for &h, i in s.hw_instances {
-		mesh := s.instances[i].meta.x
-		rays := &s.meshes[mesh & INSTANCE_MESH_MASK].rays
-		blas := rays[mesh >> INSTANCE_RAY_SHIFT & 3].blas
-		if blas == 0 {blas = rays[ray_cut_always(s.meshes[mesh & INSTANCE_MESH_MASK])].blas}
+		blas: rhi.Accel
+		if i < len(s.instance_pose) && s.instance_pose[i] != 0 {
+			if p := pose_get(s, s.instance_pose[i]); p != nil {blas = p.blas}
+		} else {
+			mesh := s.instances[i].meta.x
+			rays := &s.meshes[mesh & INSTANCE_MESH_MASK].rays
+			blas = rays[mesh >> INSTANCE_RAY_SHIFT & 3].blas
+			if blas == 0 {blas = rays[ray_cut_always(s.meshes[mesh & INSTANCE_MESH_MASK])].blas}
+		}
 		h.blas = rhi.accel_id(d, blas)
 	}
 	scene := len(s.hw_instances)
@@ -1057,8 +1072,12 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 	for hw, k in s.batch.hw {
 		record := &s.batch.records[hw.record]
 		offset := batch_offset(r, record)
+		batch_blas := s.meshes[record.desc.mesh].rays[ray_cut_always(s.meshes[record.desc.mesh])].blas
+		if record.desc.pose != 0 {
+			if p := pose_get(s, record.desc.pose); p != nil && p.blas != 0 {batch_blas = p.blas}
+		}
 		rows[k] = {
-			words = record.words, first = at, custom = first + hw.slot, blas = rhi.accel_id(d, s.meshes[record.desc.mesh].rays[ray_cut_always(s.meshes[record.desc.mesh])].blas),
+			words = record.words, first = at, custom = first + hw.slot, blas = rhi.accel_id(d, batch_blas),
 			mask_flags = tlas_mask_flags(hw.mask, hw.tested, s.meshes[record.desc.mesh].tested), anchor = {offset.x, offset.y, offset.z, 0},
 			basis = batch_basis_rows(&record.desc),
 		}

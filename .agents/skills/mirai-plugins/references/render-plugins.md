@@ -1,6 +1,6 @@
 # Render plugins
 
-Seven engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
+Nine engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
 importing `render` or `rhi`. They own no GPU resources: each frame requests stage pipelines,
 per-view `pass_texture`s, and uploads frame data built in world space and shifted to `Pass.origin`
 per pass. Shared shader includes live in `engine/render/shaders` (e.g. `nested_face.slang` +
@@ -11,6 +11,8 @@ gizmos, and `portals` adds the `nested` inspection mode.
 | --- | --- | --- |
 | `decals` | `Decal` | `Surface` stage |
 | `deform` | `Deform` | Deformable meshes + `Geometry` stage |
+| `cloth` | `Cloth`, `Cloth_Colliders` | `Deform_Stack` (`posed_acquire_deform`), `recompute_tangents`, `pass_skin_bones_bind`, `Geometry` stage |
+| `hair_strands` | `Hair_Strands`, `Hair_Colliders` | Barycentric `Pose_Slot` scalp reads, posed ribbon `Pose_Slot` + `Geometry` stage |
 | `monitors` | `Screen` | [Texture views][vtex] |
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray/light/probe hooks |
 | `fog` | `Fog_Volume`, `Fog_Settings` | `Lit` stage, 3D view history textures, traced shadows |
@@ -58,6 +60,90 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
     return p + (r / len) * (shape.amplitude * wave * held);
 }
 ```
+
+## Cloth
+
+`Cloth` simulates any static or skinned mesh as composable GPU XPBD cloth via
+`erender.posed_acquire_deform(..., recompute_tangents = true, level0_only = true)`
+(`Deform_Stack`): the entity draws level 0 at any distance, since the error its coarser levels
+were cut with knows nothing of folds. One path simulates the mesh of the entity or, with
+`Cloth.proxy`, an explicit coarser `.mesh`; the runtime derives no geometry of its own.
+`constraints.odin` welds cluster and UV seams into particles on the CPU and gives them physical
+units, so a sheet hangs the same in 200 vertices as in 2,000:
+
+- **Mass and compliance.** A particle weighs `density` (kg/m^2) times a third of the area of its
+  triangles. `stretch_compliance` (m/N) and `bend_compliance` (1/(N m)) are those of the fabric:
+  an edge and a hinge scale them by their share of the surface, and the solver uses
+  `alpha = compliance * scale / sub_dt^2`. One pass per substep stretches fine triangles, so the
+  geodesic tethers (`tether_scale`, 1 by default) are what holds the length of the cloth.
+- **Bending.** Each hinge keeps the signed dihedral angle it was made with (`cloth_dihedral`,
+  `atan2`), so a shape made curved comes back from inside out and a flat one resists from the
+  first.
+- **Air.** `cloth_aero.comp.slang` runs before each predict: every live triangle takes
+  `0.5 * rho * area * ((drag - lift) * |V.n| * V + lift * |V| * (V.n) * n)` of the air relative
+  to its own velocity in the world, gathered per particle over its incident triangles (no
+  atomics). It also writes the live normal of each particle.
+- **Motion of the entity.** The simulation is in the space of the entity. Each substep carries
+  the particles through the share of the move of the entity it holds (`inertia_scale`), from the
+  world transforms of this frame and the one before; a move past `teleport_distance` resets.
+- **Animated pose.** Particles are posed on the GPU with the influences of their own mesh and
+  `skin_joints` (`erender.skin_bones_range`, `pass_skin_bones_bind`): the cloth reads no vertex
+  of the pose it writes. The influences of a proxy name the joints of the mesh by their bone
+  (`Rig_Joint.node`). Morph targets do not move this reference.
+- **Maps.** `Vertex_Colors` reads four per vertex, each a share of its scalar: red
+  `max_distance` (0 pins), green `backstop_distance`, blue `backstop_radius`, alpha `anim_drive`.
+  A mesh nobody painted, and `Auto_Top`, pin the band at the top of `pin_axis`;
+  `cloth_weights_set` overrides the first map from code.
+- **Colliders.** `Cloth_Colliders` attach spheres and capsules to the joints of the entity's
+  mesh (`bone < 0`: to the entity), given in the space of the bone and taken through its bind
+  (`erender.mesh_joint_binds`). `radius_b` tapers a capsule (0: uniform). Each substep meets
+  them where the bone is then, with Coulomb `friction` against the motion of the collider.
+- **Transfer.** `cloth_transfer.comp.slang` puts each bound vertex at its point of a triangle of
+  the cloth plus its rest offset in the frame the interpolated particle normals give
+  (`bind.odin`), so the mesh at rest is unchanged. A vertex is left to its skin when its
+  particle is pinned, when the proxy triangle nearest it has no free particle, or when it is
+  farther from the proxy than `bind_distance` (0: all follow): a body under a skirt stays as it
+  is.
+- **Proxy.** `cloth.proxy.generate` (editor part, `plugins/cloth/editor`) takes the `.mesh` an
+  entity draws and `edge_length`, and writes a new `.mesh` beside it for `Cloth.proxy`: the
+  outer sheet alone of a thin shell with two sides (back to back within 25 mm), simplified with
+  `geom.simplify` to triangles of that edge, each vertex keeping the colors and the skin of the
+  mesh.
+- **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
+  mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.proxy`,
+  `cloth.pool`. Values that are not numbers are taken as their defaults, never passed to the GPU.
+- **Verification.** `mirai test plugins/cloth/runtime` (GPU, `MIRAI_VALIDATION=1`) and
+  `mirai test plugins/cloth/editor --no-gpu`.
+
+## Hair Strands
+
+`Hair_Strands` anchors procedural or authored guide strands (`hair_strands_set_guides`)
+barycentrically to level-0 scalp triangles (`(primitive, bary_u, bary_v, normal_offset)` plus local
+TBN rest offsets). In `.Geometry`, `hair_sim.comp` reads live deformed scalp triangles directly from
+the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-resident XPBD substeps
+(root lock, rest-shape restoration that pulls the same whatever the substeps, 2-hop bend, stretch,
+gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`). `render_per_guide` (1 by default,
+up to 16) increases the number of drawn strands without increasing the number of simulated guides.
+Each additional strand binds its own barycentric root on a nearby scalp triangle in the local
+neighborhood (independent of scalp tessellation) and blends live displacements from its primary
+guide and nearest neighbor (found via a spatial grid). `hair_ribbon.comp` writes stable,
+view-independent cross-oriented 3D ribbons into the shared `Pose_Slot` (consistent across shadows,
+reflections, mirrors, portals, and multiple viewports) using an exact cooked-vertex origin mapping.
+Simulation respects scalp and ribbon pose visibility gating (`pass_pose_active`) and resets cleanly
+on wake. Hair participates in deferred visibility, shadows, GI, reflections and ray tracing through
+`erender.instance_add`.
+
+Procedural roots obey `growth_min_dot` and `scalp_min_height`. The height runs from 0 at the low
+end of the mesh to 1 at the high end along `growth_axis`. A triangle that crosses the cutoff
+contributes only the area above it. Authored guides supply their own root positions. With no
+material asset selected, the ribbon uses the two-sided `Hair_Fiber` Surface program. Its adjustable
+specular lobes have different shifts along the strand and its transmission gives backlit scatter.
+
+`Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
+of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
+A world has room for at most 8,192 guides, 65,536 guide points, 32,768 render strands and
+2,097,152 cooked ribbon vertices. A groom that exceeds capacity or fails to build is reported
+and stays inactive until its inputs change or another groom frees space.
 
 ## Monitors
 

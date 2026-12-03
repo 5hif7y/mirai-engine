@@ -30,11 +30,11 @@ cli_whole_source_providers_receive_the_project_schema :: proc(t:^testing.T) {
         if !project.path_same(root,fixture.root) {return {problem="wrong project library"}}
         wholes:=make([]Whole_Source,1,allocator)
         wholes[0]={claims=level_claims,
-            state=fixture,run=proc(state:rawptr,source:string,
+            state=fixture,run=proc(state:rawptr,source,only:string,
                 options:importer.Import_Options,allocator:mem.Allocator) ->
                 (importer.Import_Report,importer.Error) {
             fixture:=(^Fixture)(state)
-            if !fixture.use_world {return level_run(&fixture.reader,source,options,allocator)}
+            if !fixture.use_world {return level_run(&fixture.reader,source,only,options,allocator)}
             if options.world!=fixture.world || options.world.schema==nil {
                 return {},importer.error_make(.Write,"project schema missing")
             }
@@ -45,15 +45,15 @@ cli_whole_source_providers_receive_the_project_schema :: proc(t:^testing.T) {
             for &table in options.world.tables {
                 if table.name!="Collider" {continue}
                 if _,ok:=asset.types_index_info(&types,table.info);ok {
-                    return level_run(&fixture.reader,source,options,allocator)
+                    return level_run(&fixture.reader,source,only,options,allocator)
                 }
             }
             return {},importer.error_make(.Write,"plugin component missing from schema")
         }}
         return {wholes=wholes,world=fixture.world if fixture.use_world else nil}
     }
-    triangle:="v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
-    _=write_text(assets,"triangle.obj",triangle)
+    TRIANGLE :: "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+    _=write_text(assets,"triangle.obj",TRIANGLE)
     source:=write_text(assets,"level.txt","LEVEL triangle.obj")
     kept:=project.path(root,"store",allocator=context.temp_allocator)
     cases:=[][]string{
@@ -71,6 +71,37 @@ cli_whole_source_providers_receive_the_project_schema :: proc(t:^testing.T) {
         if !testing.expectf(t,code==0,"%v: %s%s",args,strings.to_string(output),strings.to_string(errors)) {return}
         testing.expect_value(t,fixture.reader.runs,i+1)
     }
+    os.make_directory_all(fmt.tprintf("%s/props",assets))
+    _=write_text(assets,"props/first.obj","o First\n"+TRIANGLE)
+    _=write_text(assets,"props/second.obj","o Second\n"+TRIANGLE)
+    source=write_text(assets,"batch.pack","LEVEL props/first.obj\nprops/second.obj\nprops-other/broken.obj")
+    Case :: struct {only,expected:string,mesh_count,code:int}
+    for c in ([]Case{
+        {"props/first.obj","First",1,0},
+        {"props","Second",2,0},
+        {"pr","no entry",0,1},
+        {"Props","no entry",0,1},
+        {"props-other","broken.obj",0,1},
+        {"../props","relative path",0,2},
+        {"/props","relative path",0,2},
+        {"C:/props","relative path",0,2},
+        {"props\\first.obj","relative path",0,2},
+        {"props//first.obj","relative path",0,2},
+        {"props/./first.obj","relative path",0,2},
+        {"props/first.obj\x00","relative path",0,2},
+        {"","relative path",0,2},
+    }) {
+        output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+        args:=[]string{source,"--only",c.only,"--store",kept}
+        code:=command(args,strings.to_writer(&output),strings.to_writer(&errors),library)
+        out,err:=strings.to_string(output),strings.to_string(errors)
+        testing.expectf(t,code==c.code &&
+                        (strings.contains(out,c.expected) || strings.contains(err,c.expected)),
+                        "--only %q: %d, %s%s",c.only,code,out,err)
+        testing.expect_value(t,strings.count(out," mesh "),c.mesh_count)
+    }
+    plain:=import_run(kept,fmt.tprintf("%s/triangle.obj",assets),"--only","props")
+    testing.expect(t,plain.code==2 && strings.contains(plain.err,"import provider"),plain.err)
 }
 
 // End to end: imports the fixtures with the command of `mirai import`, as the
@@ -127,6 +158,44 @@ reported_assets :: proc(out:string) -> []string {
         if len(fields)>=4 && len(fields[0])==32 {append(&lines,line)}
     }
     return lines[:]
+}
+
+@(test)
+cli_scale_overrides_source_units_and_rejects_invalid_values :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"cli-scale")
+    if assets=="" {return}
+    path:=copy_in(root,FIXTURES,"hierarchy.glb")
+    context.user_ptr=prefab.import_world(t)
+    if context.user_ptr==nil {return}
+    kept:=fmt.tprintf("%s/store",root)
+    for scale in ([]string{"0","-1","nan","1e400","1e39","1e-80","1cm",""}) {
+        result:=import_run(kept,path,"--scale",scale)
+        testing.expectf(t,result.code==2 && strings.contains(result.err,"finite positive"),
+                        "--scale %q: %s",scale,result.err)
+    }
+    first:=import_run(kept,path,"--scale","1")
+    scaled:=import_run(kept,path,"--scale","0.01")
+    again:=import_run(kept,path,"--scale","0.01")
+    for result in ([3]Result{first,scaled,again}) {
+        if !testing.expectf(t,result.code==0,"%s",result.err) {return}
+    }
+    testing.expect(t,slice.equal(reported_paths(first.out),reported_paths(scaled.out)),
+                   "the override keeps the asset paths")
+    testing.expect(t,!strings.contains(scaled.out,"already up to date") &&
+                   strings.contains(again.out,"already up to date"),again.out)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for output in reported_paths(scaled.out) {
+        if !strings.has_suffix(output,".mesh") {continue}
+        file:asset.Asset
+        if !testing.expect_value(t,asset.asset_load(&file,output),.None) {return}
+        defer asset.asset_close(&file)
+        view,error:=asset.mesh_view(&file,&types)
+        if !testing.expect_value(t,error,.None) {return}
+        testing.expect(t,view.source!=nil &&
+            view.source.settings_hash==importer.mesh_build_hash({scale=.01}))
+    }
 }
 
 @(test)

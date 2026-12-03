@@ -43,6 +43,10 @@ Particle_Render :: enum u32 {Billboard,Velocity,Horizontal,Ribbon,Mesh,Beam,Ligh
 // A Mesh particle blends as the alpha mode of its material says.
 Particle_Blend :: enum u32 {Additive,Alpha,Multiply,Distort}
 Particle_Collision :: enum u32 {None,World}
+// Where particles of a layer may live: Any anywhere, Air only outside fluids
+// (dying/splashing on entering fluid), Fluid only inside fluids (dying on
+// leaving fluid, e.g. underwater bubbles popping at the surface).
+Particle_Medium :: enum u32 {Any,Air,Fluid}
 // How a Mesh particle turns: Tumble, about an axis of its own by its rotation
 // and spin; Velocity, its front (-Z) along its velocity, its +Y as near the
 // up of the world; Emitter, as its emitter was turned when it was born. The
@@ -138,6 +142,7 @@ Particle_Info :: struct {
     bounce:f32 `mirai:"min=0,max=1"`,
     friction:f32 `mirai:"min=0,max=1"`,       // tangent speed lost per normal speed a surface stops
     collision_life:f32 `mirai:"min=0,max=1"`, // share of its life a particle loses per hit
+    medium:Particle_Medium,                   // Any, Air (dies/splashes entering fluid), Fluid (dies leaving fluid)
     render:Particle_Render `mirai:"section=Look"`,
     blend:Particle_Blend,
     distortion:f32 `mirai:"min=0,unit=m"`,    // Distort: how far it shifts what is behind it, at the particle, along the slope of its normal map or of its puff
@@ -291,6 +296,7 @@ particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem
     if p.distortion<0 {return {"distortion","Use a distance of zero or more metres"}}
     if p.flipbook_motion_scale<0 {return {"flipbook_motion_scale","Use a scale of zero or more; 0 keeps the frames still"}}
     if p.collision>max(Particle_Collision) {return {"collision","Use None or World"}}
+    if p.medium>max(Particle_Medium) {return {"medium","Use Any, Air or Fluid"}}
     if p.facing>max(Particle_Facing) {return {"facing","Use Tumble, Velocity or Emitter"}}
     if p.ribbon_axis>max(Particle_Ribbon_Axis) {return {"ribbon_axis","Use Camera or Emitter_Up"}}
     for scale in p.scale {if scale<0 {return {"scale","Use scales of zero or more; 0 keeps that axis at 1"}}}
@@ -360,9 +366,9 @@ particle_scale :: proc "contextless" (info:^Particle_Info) -> [3]f32 {
 // a tile, and a Light particle draws nothing.
 particle_field_applies :: proc(info:^Particle_Info,top:string) -> bool {
     switch top {
-    case "blend": return info.render!=.Mesh && info.render!=.Light
+    case "blend": return info.render!=.Light
     case "lit","sort","material","soft","stretch","flipbook","flipbook_speed","scale": return info.render!=.Light
-    case "distortion": return info.blend==.Distort && info.render!=.Mesh && info.render!=.Light
+    case "distortion": return info.blend==.Distort && info.render!=.Light
     case "flipbook_motion","flipbook_motion_scale": return info.render!=.Mesh && info.render!=.Light
     case "ribbon_axis","ribbon_tile": return info.render==.Ribbon
     case "facing","meshes","mesh_weights": return info.render==.Mesh

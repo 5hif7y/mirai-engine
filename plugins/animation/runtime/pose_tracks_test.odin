@@ -85,7 +85,7 @@ reference_pose :: proc(state:^Playing,library:^lib.Library,animation:Animation,o
     for &layer,i in state.stack.layers[:state.stack.slots] {
         if layer.clip==0 || layer.weight<=0 {continue}
         asked:=state.stack.asked[i]
-        over:=bone_named(state,asked.over[0].bone) if asked.over!={} else -1
+        over:=topology_bone_named(playing_topology(state),asked.over[0].bone) if asked.over!={} else -1
         count=layer_players(&layer,&players)
         from:=lib.clip_find(library,asked.reference_clip) if asked.reference_clip!=0 else 0
         for binding,b in state.bindings {

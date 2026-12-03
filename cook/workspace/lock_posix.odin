@@ -14,6 +14,8 @@ when ODIN_OS==.Darwin {
 @(private="file")
 LOCK_EX :: 2
 @(private="file")
+LOCK_SH :: 1
+@(private="file")
 LOCK_NB :: 4
 
 @(private="file")
@@ -24,11 +26,12 @@ foreign libc {
 // A lock of the open file, as on Windows: another open of it, also in this
 // process, gets EWOULDBLOCK, and closing that one does not release this one.
 @(private)
-lock_try :: proc(path:string) -> (handle:uintptr,taken,failed:bool) {
+lock_try :: proc(path:string,mode:=Lock_Mode.Exclusive) -> (handle:uintptr,taken,failed:bool) {
     name:=strings.clone_to_cstring(path,context.temp_allocator)
     fd:=posix.open(name,{.RDWR,.CREAT,.CLOEXEC},posix.mode_t{.IRUSR,.IWUSR,.IRGRP,.IROTH})
     if fd<0 {return 0,false,true}
-    if flock(c.int(fd),LOCK_EX|LOCK_NB)==0 {return uintptr(fd),true,false}
+    operation:c.int=LOCK_SH if mode==.Build else LOCK_EX
+    if flock(c.int(fd),operation|LOCK_NB)==0 {return uintptr(fd),true,false}
     errno:=posix.errno()
     posix.close(fd)
     return 0,false,errno!=.EWOULDBLOCK

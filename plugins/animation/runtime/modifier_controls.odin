@@ -12,7 +12,7 @@ Modifier_Request :: struct {
     weight,fade:f32,
     kind:Modifier_Kind,
     enabled:bool,
-    goal:bool, // changes the target, spring force or ground contact along with influence
+    goal:bool, // changes the target, bone dynamics force or ground contact along with influence
 }
 
 modifier :: proc(requests:^Animation_Requests,request:Modifier_Request,name:string="",effector:string="") {
@@ -45,7 +45,7 @@ modifier_count :: proc(pose:Pose_Profile,kind:Modifier_Kind) -> int {
     case .Grounding: return 1 if len(pose.grounding.legs)>0 else 0
     case .Limit: return len(pose.limits)
     case .Twist: return len(pose.twist)
-    case .Spring: return len(pose.springs)
+    case .Bone_Dynamics: return len(pose.dynamics)
     case .Multi_IK: return len(pose.multi_ik)
     case .Spline_IK: return len(pose.spline_ik)
     case .Corrective: return len(pose.correctives)
@@ -65,7 +65,7 @@ modifier_definition :: proc(pose:^Pose_Profile,kind:Modifier_Kind,slot:int) -> (
     case .Grounding: return info(&pose.grounding)
     case .Limit: return info(&pose.limits[slot])
     case .Twist: return info(&pose.twist[slot])
-    case .Spring: return info(&pose.springs[slot])
+    case .Bone_Dynamics: return info(&pose.dynamics[slot])
     case .Multi_IK: return info(&pose.multi_ik[slot])
     case .Spline_IK: return info(&pose.spline_ik[slot])
     case .Corrective: return info(&pose.correctives[slot])
@@ -254,7 +254,7 @@ animation_rig_diagnostic :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.
     case .IK: return read(&rig.ik_states[index])
     case .Look: return read(&rig.look_states[index])
     case .Twist: return read(&rig.twist_states[index])
-    case .Spring: return read(&rig.spring_states[index])
+    case .Bone_Dynamics: return read(&rig.dynamics_states[index])
     case .Multi_IK: return read(&rig.multi_states[index])
     case .Spline_IK: return read(&rig.spline_states[index])
     case .Corrective: return read(&rig.corrective_states[index])

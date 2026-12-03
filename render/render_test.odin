@@ -55,13 +55,13 @@ trs :: proc(position, scale: Vec3) -> Mat4 {
 // A deformable whose vertices are those of its mesh at rest moved along x by
 // x, written by sway_write in the geometry stage of a frame.
 @(private = "file")
-Sway :: struct {mesh: Mesh_Handle, x: f32}
+Sway :: struct {pose: Pose_Handle, x: f32}
 
 @(private = "file")
 sway_write :: proc(s: ^Stage_Pass, user: rawptr) {
 	sway := (^Sway)(user)
 	r := s.pass.r
-	written, rest, count, _, known := deformable_vertices(r, sway.mesh)
+	written, rest, count, _, known := deformable_vertices(r, sway.pose)
 	if !known {return}
 	vertices, at := rhi.frame_alloc_typed(r.device, Gpu_Posed_Vertex, int(count))
 	if vertices == nil {return}
@@ -524,7 +524,7 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 	// The slab 1.5 m under a light 3 m up, placed by its instance at `at` and
 	// moved from there along x by its pose.
 	place :: proc(at: f32) -> Mat4 {return trs({at, 1.5, 0}, {1, 0.2, 1})}
-	pose :: proc(r: ^Renderer, skin: Mesh_Handle, x: f32) -> bool {
+	pose :: proc(r: ^Renderer, skin: Pose_Handle, x: f32) -> bool {
 		shift := Mat4(1)
 		shift[0, 3] = x
 		palette := [2]Mat4{shift, shift}
@@ -532,8 +532,8 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 	}
 	instances := []Instance_Desc{
 		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {16, 0.2, 16}), tint = {0.8, 0.8, 0.8}},
-		{object_id = 2, mesh = skin, transform = place(0), tint = {0.5, 0.5, 0.5}},
-		{object_id = 3, mesh = other, transform = trs({0, 0.5, -6}, {0.3, 0.3, 0.3}), tint = {0.5, 0.5, 0.5}},
+		{object_id = 2, mesh = source, pose = skin, transform = place(0), tint = {0.5, 0.5, 0.5}},
+		{object_id = 3, mesh = source, pose = other, transform = trs({0, 0.5, -6}, {0.3, 0.3, 0.3}), tint = {0.5, 0.5, 0.5}},
 	}
 	light := Light_Desc{position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30 * math.PI, range = 14, indirect = 1, scattering = 1}
 	testing.expect(t, scene_given(r, instances, []Light_Desc{light}, {}, {}))
@@ -541,7 +541,7 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 	frame := 0
 	// The other pose changes; after the frame, the floor at `dark` is in
 	// shadow and the one as far from the light at `lit` is not.
-	expect_shadow :: proc(t: ^testing.T, f: ^Cube_Fixture, camera: Camera, other: Mesh_Handle, frame: ^int, dark, lit: f32, what: string, loc := #caller_location) {
+	expect_shadow :: proc(t: ^testing.T, f: ^Cube_Fixture, camera: Camera, other: Pose_Handle, frame: ^int, dark, lit: f32, what: string, loc := #caller_location) {
 		r := f.renderer
 		frame^ += 1
 		testing.expect(t, pose(r, other, 0.1 * f32(frame^ % 2)), loc = loc)
@@ -600,17 +600,17 @@ render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 	camera := Camera{position = {0, 1.6, 1.2}, forward = {0, -1.6, -1.2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for of_sun in ([]bool{true, false}) {
 		testing.expect(t, scene_given(r, {floor}, nil if of_sun else []Light_Desc{light}, sun if of_sun else {}, {sky = {0, 0, 0}}))
-		mesh, made := deformable_create(r, f.cube)
+		pose, made := deformable_create(r, f.cube)
 		if !testing.expect(t, made) {return}
-		defer mesh_remove(r, mesh)
-		batch, problem := batch_set(r, 0, 0, {mesh = mesh, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.6}, {batch_instance({0, 1, 0}, 1, {1, 0.2, 1})})
+		defer pose_remove(r, pose)
+		batch, problem := batch_set(r, 0, 0, {mesh = f.cube, pose = pose, tint = 0.5, flags = {.Casts_Shadow, .Ray_Visible}, sway = 0.6}, {batch_instance({0, 1, 0}, 1, {1, 0.2, 1})})
 		if !testing.expectf(t, problem == "", "%s", problem) {return}
 		defer batch_remove(r, batch)
-		sway := Sway{mesh = mesh}
+		sway := Sway{pose = pose}
 		for k in 0 ..< 8 {
 			sway.x = f32(-0.4) if k % 2 == 0 else 0.4
 			low, high, _ := mesh_bounds(r, f.cube)
-			testing.expect(t, deformable_update(r, mesh, low - 0.6, high + 0.6))
+			testing.expect(t, deformable_update(r, pose, low - 0.6, high + 0.6))
 			testing.expect(t, frame_pass(r, .Geometry, sway_write, &sway))
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 			if k < 4 {continue}

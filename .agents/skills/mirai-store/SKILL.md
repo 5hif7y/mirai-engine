@@ -69,7 +69,9 @@ the derived data cache that use it decide what a ref means and what is live.
   records the codec in the frame (nodes stay as they are, so a sweep walks them directly), and
   a read decodes into the caller's buffer; a frame stored as it is is a slice of the mapped pack.
   The root's `LAYOUT` carries the layout of packs, frames, generations, nodes and the cut: a root
-  of another layout, or one of the store before packs, is refused, never read or migrated.
+  of another layout, or one of the store before packs, is refused. A project-local
+  `.mirai/store` is a rebuildable cache. Opening it with an incompatible layout moves the old
+  store to a sibling `store.incompatible-*` directory, prints its path and initializes a new one.
 - A frame a caller offers (`chunk_put_frame`) is decoded and checked against its address before
   it is kept. Invalid frames are refused, and a scrub tombstones damaged chunks it finds.
 - Every chunk lives in a pack, appended only by the writer that made it, which holds an OS lock on

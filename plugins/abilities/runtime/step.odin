@@ -41,14 +41,13 @@ Ability_World :: struct {
     verticals:^core.Table(core.Vertical,.Read), // the frame the view of a seat is in, for its aim
     attachments:^core.Table(anim.Bone_Attachment,.Read), // the rig a user hangs from, for a cue at a socket
     clips:^core.Table(anim.Animation,.Read), // a user that animates itself (a weapon's clip) plays its actions; else its wielder
-    playback:core.Ref(anim.Playback),
-    skeletons:core.Ref(anim.Skeleton_Assets),
+    poses:core.Ref(anim.Rig_Poses), // the finished poses of rigs, for a hitbox at a socket
     kicks:^inp.Look_Kicks,
     shots:^Ability_Shots,
 }
 
 // The entities a hitbox at pose touches, written into results.
-Hitbox_Overlap :: #type proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,results:[]core.Entity) -> int
+Hitbox_Overlap :: #type proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,users:^core.Table(Ability_User),results:[]core.Entity) -> int
 
 @(params)
 Ability_Tables :: struct {
@@ -122,14 +121,20 @@ edit_room :: proc(rows:^core.Table($T),room:int) -> bool {
     return core.table_edit_reserve(rows,room)
 }
 
-physics_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,results:[]core.Entity) -> int {
+// A hitbox touches what moves, and of what is fixed only the Ability_Users (a training dummy): the
+// static ground and walls it sweeps through would fill results and the USER_HITS of its user.
+physics_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transform,users:^core.Table(Ability_User),results:[]core.Entity) -> int {
+    target :: proc(data:rawptr,e:core.Entity,moving:bool) -> bool {
+        return moving || core.has((^core.Table(Ability_User))(data),e)
+    }
+    keep:=phys.Overlap_Keep{target,users}
     center,_:=hitbox_world(hitbox,pose)
     count:int
     switch hitbox.shape {
     case .None,.Ray,.Self:
-    case .Box: count,_=phys.overlap_box(w.physics,center,hitbox.size,pose.rotation,results)
-    case .Sphere: count,_=phys.overlap_sphere(w.physics,center,hitbox.size.x,results)
-    case .Capsule: count,_=phys.overlap_capsule(w.physics,center,hitbox.size.x,hitbox.size.y,pose.rotation,results)
+    case .Box: count,_=phys.overlap_box(w.physics,center,hitbox.size,pose.rotation,results,keep=keep)
+    case .Sphere: count,_=phys.overlap_sphere(w.physics,center,hitbox.size.x,results,keep=keep)
+    case .Capsule: count,_=phys.overlap_capsule(w.physics,center,hitbox.size.x,hitbox.size.y,pose.rotation,results,keep=keep)
     }
     return count
 }
@@ -948,7 +953,7 @@ hitboxes :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,before,at:Ability_Tim
             pose:=placed.transform
             if step<steps {pose=mm.transform_interpolate(placed.previous,placed.transform,f32(step)/f32(steps))}
             results:[HITBOX_RESULTS]core.Entity
-            count:=clamp(t.overlap(t.w,h,pose,results[:]),0,HITBOX_RESULTS)
+            count:=clamp(t.overlap(t.w,h,pose,t.users,results[:]),0,HITBOX_RESULTS)
             each: for target in results[:count] {
                 if target==e || target==u.driver || target==core.NONE {continue}
                 for j in 0..<min(int(u.local.hit_count),USER_HITS) {

@@ -339,6 +339,7 @@ fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spo
         at:=path_spot(fluid_points(w,index),p.x,p.z,hint)
         y:=at.point.position.y
         spot={top=y,bottom=y-at.point.height,normal=path_normal(at.along),current=path_current(at,f.current),segment=at.segment,inside=at.inside}
+        if f.waves.ripple_cell>0 && spot.inside {ripple_tilt(w,index,p,&spot)}
         return
     case .Prism:
         spot.inside,spot.bottom=prism_column(w,index,p),f.position.y-f.depth
@@ -362,7 +363,27 @@ fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spo
         spot.top+=height
         spot.normal=normal
     }
+    // The waves the bodies make on a plane or in a prism (fluid_ripples.odin), over those: their height, and
+    // their slope tilts the normal.
+    if f.waves.ripple_cell>0 && spot.inside {ripple_tilt(w,index,p,&spot)}
     return
+}
+
+// Adds to a spot the ripples over (x, z) of a point: their height, and their slope tilts the normal.
+@(private)
+ripple_tilt :: proc "contextless" (w:^World,index:i32,p:Vec3,spot:^Fluid_Spot) {
+    height,slope:=fluid_ripple_at(w,index,p.x,p.z)
+    spot.top+=height
+    n:=spot.normal
+    tilted:=Vec3{n.x-slope.x*n.y,n.y,n.z-slope.y*n.y}
+    spot.normal=tilted/cmath.sqrt(tilted.x*tilted.x+tilted.y*tilted.y+tilted.z*tilted.z)
+}
+
+// The grid of the waves the bodies make on a fluid, and the metres of its cells; nil without one.
+fluid_ripples_of :: proc "contextless" (w:^World,h:Fluid_Handle) -> (grid:^Ripple_Grid,cell:f32) {
+    f,index:=fluid_read(w,h)
+    if f==nil || !(f.waves.ripple_cell>0) || int(index)>=len(w.fluid_ripples) || !w.fluid_ripples[index].placed {return}
+    return &w.fluid_ripples[index],f.waves.ripple_cell
 }
 
 // The surface of a fluid or the top of a dry box over (x, z) (fluid_spot); false for a handle that is gone.

@@ -9,9 +9,9 @@ import "core:testing"
 @(test)
 the_state_of_a_fluid_has_no_padding :: proc(t:^testing.T) {
     unpadded :: proc(t:^testing.T,info:^runtime.Type_Info,name:string) {
-        s,is_struct:=runtime.type_info_base(info).variant.(runtime.Type_Info_Struct)
+        s,is_struct:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Struct)
         if !is_struct {
-            if a,is_array:=runtime.type_info_base(info).variant.(runtime.Type_Info_Array);is_array {unpadded(t,a.elem,name)}
+            if a,is_array:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Array);is_array {unpadded(t,a.elem,name)}
             return
         }
         sum:=0

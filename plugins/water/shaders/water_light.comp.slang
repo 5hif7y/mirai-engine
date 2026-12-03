@@ -88,7 +88,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     int at = water_at(position);
     if (at < 0) return;
     Water_Body b = bodies[at];
-    bool sun = frame.sun_direction.w > 0.5;
+    bool sun = frame.sun_direction.w > 0.5 && frame.sun_direction.y > 0.0;
     float3 toward = sun ? -water_sun_under(b.look.z) : float3(0.0, 1.0, 0.0);
     float under;
     float3 normal;

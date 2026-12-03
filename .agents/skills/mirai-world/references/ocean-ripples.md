@@ -63,16 +63,16 @@ $$
 The two are a tradeoff, a choice of `Fluid_Waves.ripple_operator`:
 
 - **`Exact`** (the default) is the more accurate: every wave of the grid at the speed of [T] 31.
-- **`Appendix`** is cheaper where the grid is shallow and with SIMD. It holds only for waves a few
-  cells long.
+- **`Appendix`** is cheaper with SIMD, a regular kernel for vector lanes. It holds only for waves a
+  few cells long.
 
 The `bench_waves` grid alone (i5-7400), in ms:
 
 | Grid | Exact | Appendix |
 |---|---|---|
-| deep, scalar | 0.48 | 0.67 |
-| TMA 20 m, scalar | 0.75 | 0.67 |
-| nvol f32 | 0.35 | 0.13 |
+| deep, scalar | 0.49 | 0.68 |
+| TMA 20 m, scalar (factors cached by depth) | 0.48 | 0.67 |
+| nvol f32 (before the cache) | 0.35 | 0.13 |
 
 ### Stability
 

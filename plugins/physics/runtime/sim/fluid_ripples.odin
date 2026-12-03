@@ -49,7 +49,7 @@ RIPPLE_FINEST :: f32(0.05) // m: the least cell; at a tick of 1/15 s g dt^2 |k| 
 // How v = sqrt(-laplacian) h is found.
 Ripple_Operator :: enum u32 {
     Exact,    // by FFT: every wave of the grid at the speed of [T] 31-32 (the default: the accurate one)
-    Appendix, // the 13 x 13 kernel of the code of [T] §8: cheaper at a depth and with SIMD, true only for waves a few cells long
+    Appendix, // the 13 x 13 kernel of the code of [T] §8: cheaper with SIMD, true only for waves a few cells long
 }
 @(private) RIPPLE_REACH :: 6     // cells of the kernel each side of a cell: 13 x 13 ([T] §8)
 @(private) RIPPLE_KERNEL :: 2*RIPPLE_REACH+1
@@ -85,6 +85,15 @@ Ripple_Scratch :: struct {
     open,source,v,next:[RIPPLE_CELLS*RIPPLE_CELLS]f32,
     padded:[(RIPPLE_CELLS+2*RIPPLE_REACH)*(RIPPLE_CELLS+2*RIPPLE_REACH)]f32,
     now,before:[RIPPLE_CELLS*RIPPLE_CELLS]f32, // ripple_carry
+}
+
+// |k| tanh(|k| D) / M^2 of the waves of ripple_exact by |kx| and |kz| in steps of the grid, of a depth and a cell:
+// derived from them alone (outside snapshots), made again when they change.
+@(private)
+Ripple_Factors :: struct {
+    table:[(RIPPLE_WIDE/2+1)*(RIPPLE_WIDE/2+1)]f32,
+    depth,cell:f32,
+    made:bool,
 }
 
 // The kernel of a depth in cells, derived from it alone (outside snapshots): one for each fluid slot.
@@ -380,18 +389,28 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
         for i in 0..<i32(N) {work[(int(j)*M+int(i))*2]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
     }
     // The rows of heights out (the rest are zero), every column out and back with |k| tanh(|k| D) between,
-    // then the rows of the grid back.
+    // then the rows of the grid back. The factor of a wave depends on |kx| and |kz| alone: a table of them for
+    // the depth and the cell, made again only when those change (outside snapshots: derived from them).
     for j in 0..<N {math.fft_complex(&w.ripple_fft,work[j*M*2:][:M*2],-1)}
-    step:=2*cmath.PI/(f32(M)*cell)
-    signed :: #force_inline proc "contextless" (i:int) -> f32 {return f32(i<M/2?i:i-M)}
+    F::M/2+1
+    factors:=w.ripple_factors
+    if !factors.made || factors.depth!=depth || factors.cell!=cell {
+        step:=2*cmath.PI/(f32(M)*cell)
+        for b in 0..<F {
+            for a in 0..<F {
+                kx,kz:=f32(a)*step,f32(b)*step
+                k:=cmath.sqrt(kx*kx+kz*kz)
+                factors.table[b*F+a]=k*(depth>0?cmath.tanh(min(k*depth,20)):1)/f32(M*M)
+            }
+        }
+        factors.depth,factors.cell,factors.made=depth,cell,true
+    }
+    away :: #force_inline proc "contextless" (i:int) -> int {return i<M/2?i:M-i} // |the signed index of i|
     for i in 0..<M {
         for j in 0..<M {column[j*2],column[j*2+1]=work[(j*M+i)*2],work[(j*M+i)*2+1]}
         math.fft_complex(&w.ripple_fft,column,-1)
-        kx:=signed(i)*step
         for j in 0..<M {
-            kz:=signed(j)*step
-            k:=cmath.sqrt(kx*kx+kz*kz)
-            factor:=k*(depth>0?cmath.tanh(min(k*depth,20)):1)/f32(M*M)
+            factor:=factors.table[away(j)*F+away(i)]
             column[j*2]*=factor
             column[j*2+1]*=factor
         }
@@ -422,18 +441,21 @@ ripples_make :: proc(w:^World) -> bool {
         work:[]f32
         fft:math.Fft_Complex
         scratch:^Ripple_Scratch
+        factors:^Ripple_Factors
         if ok && !w.kept {
             M::RIPPLE_WIDE
-            e2,e3:runtime.Allocator_Error
+            e2,e3,e4:runtime.Allocator_Error
             work,e2=make([]f32,(M*M+M)*2,a)
             scratch,e3=new(Ripple_Scratch,a)
-            ok=e2==nil && e3==nil && math.fft_complex_init(&fft,M,a)==nil
+            factors,e4=new(Ripple_Factors,a)
+            ok=e2==nil && e3==nil && e4==nil && math.fft_complex_init(&fft,M,a)==nil
         }
         if !ok {
-            delete(grids,a);delete(kernels,a);delete(work,a);free(scratch,a);math.fft_complex_destroy(&fft,a)
+            delete(grids,a);delete(kernels,a);delete(work,a);free(scratch,a);free(factors,a);math.fft_complex_destroy(&fft,a)
             return false
         }
         w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=grids,kernels,work,fft,scratch
+        w.ripple_factors=factors
     } else if !w.rippled {
         for &g in w.fluid_ripples {g={}}
     }
@@ -447,8 +469,9 @@ ripples_make :: proc(w:^World) -> bool {
 @(private)
 ripples_free :: proc(w:^World) {
     a:=w.allocator
-    delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);free(w.ripple_scratch,a);math.fft_complex_destroy(&w.ripple_fft,a)
-    w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=nil,nil,nil,{},nil
+    delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);free(w.ripple_scratch,a);free(w.ripple_factors,a)
+    math.fft_complex_destroy(&w.ripple_fft,a)
+    w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch,w.ripple_factors=nil,nil,nil,{},nil,nil
 }
 
 // Raises the water of a fluid with ripples by a volume (m3; under 0 it sinks) over a disc of a radius (m)

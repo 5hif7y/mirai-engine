@@ -118,7 +118,7 @@ Fluid_Waves :: struct {
     ripple_cell:f32 `mirai:"section=Ripples,min=0,unit=m"`, // on a Plane or a Box: the cells of a grid of RIPPLE_CELLS a side where the bodies in it make waves (Tessendorf's iWave), felt and drawn; 0 none
     ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
     ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
-    ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper at a depth and with SIMD, true only for waves a few cells long
+    ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper with SIMD, true only for waves a few cells long
 }
 
 RIPPLE_CELLS :: sim.RIPPLE_CELLS

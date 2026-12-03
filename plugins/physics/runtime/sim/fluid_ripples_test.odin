@@ -3,6 +3,7 @@ package mirai_physics
 import "base:runtime"
 import "core:testing"
 import cmath "core:math"
+import math "mirai:std/math"
 
 @(private="file")
 rippled_sea :: proc(w:^World,cell:f32=0.5,damping:f32=0.3,follow:u64=0) -> Fluid_Handle {
@@ -351,4 +352,57 @@ the_ripples_of_a_falling_river_wake_a_body_asleep_downstream :: proc(t:^testing.
         if b,_:=body_read(&w,box);b!=nil && .Awake in b.flags {woke=true;break}
     }
     testing.expect(t,woke,"the waves that reach it wake it")
+}
+
+// The exact operator with its factors cached by depth and cell gives the bits it gave computing them for every
+// wave each step: against that, copied here, at deep water and 20 m, alternating so the table is made again.
+@(test)
+the_exact_operator_caches_its_factors_bit_for_bit :: proc(t:^testing.T) {
+    uncached :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) {
+        N,M::RIPPLE_CELLS,RIPPLE_WIDE
+        work:=make([]f32,M*M*2,context.temp_allocator)
+        column:=make([]f32,M*2,context.temp_allocator)
+        for j in 0..<i32(N) {
+            for i in 0..<i32(N) {work[(int(j)*M+int(i))*2]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
+        }
+        for j in 0..<N {math.fft_complex(&w.ripple_fft,work[j*M*2:][:M*2],-1)}
+        step:=2*cmath.PI/(f32(M)*cell)
+        signed :: #force_inline proc "contextless" (i:int) -> f32 {return f32(i<M/2?i:i-M)}
+        for i in 0..<M {
+            for j in 0..<M {column[j*2],column[j*2+1]=work[(j*M+i)*2],work[(j*M+i)*2+1]}
+            math.fft_complex(&w.ripple_fft,column,-1)
+            kx:=signed(i)*step
+            for j in 0..<M {
+                kz:=signed(j)*step
+                k:=cmath.sqrt(kx*kx+kz*kz)
+                factor:=k*(depth>0?cmath.tanh(min(k*depth,20)):1)/f32(M*M)
+                column[j*2]*=factor
+                column[j*2+1]*=factor
+            }
+            math.fft_complex(&w.ripple_fft,column,1)
+            for j in 0..<N {work[(j*M+i)*2],work[(j*M+i)*2+1]=column[j*2],column[j*2+1]}
+        }
+        for j in 0..<N {
+            row:=work[j*M*2:][:M*2]
+            math.fft_complex(&w.ripple_fft,row,1)
+            for i in 0..<N {v[j*N+i]=row[i*2]}
+        }
+    }
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    sea:=rippled_sea(&w,cell=0.25)
+    if !testing.expect(t,sea!={}) {return}
+    g:Ripple_Grid
+    rng:u32=7
+    for &h in g.now {rng=rng*1664525+1013904223;h=f32(rng>>8)/f32(1<<24)-0.5}
+    want,got:[RIPPLE_CELLS*RIPPLE_CELLS]f32
+    for depth in ([]f32{0,20,0,20,3}) {
+        uncached(&w,&g,0.25,depth,&want)
+        ripple_exact(&w,&g,0.25,depth,&got)
+        same:=true
+        for x,i in want {same&=transmute(u32)x==transmute(u32)got[i]}
+        testing.expectf(t,same,"the same bits at a depth of %v m",depth)
+    }
+    free_all(context.temp_allocator)
 }

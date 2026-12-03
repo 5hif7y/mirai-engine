@@ -62,15 +62,29 @@ Ripple_Grid :: struct {
     now,before:[RIPPLE_CELLS*RIPPLE_CELLS]f32, // m over the surface of the plane, at this step and the one before
     low:[2]i32,  // the world cell of its lowest corner
     cell:f32,    // m of its cells when placed
-    placed:bool,
+    placed:b32,
     riding:[RIPPLE_BODIES]Ripple_Body, // the bodies in its plane a step before
     riding_count:i32,
+    _:u32,       // zero: no padding, its bytes are hashed (world_hash)
 }
+#assert(size_of(Ripple_Grid)==2*RIPPLE_CELLS*RIPPLE_CELLS*4+24+RIPPLE_BODIES*size_of(Ripple_Body))
 
 // A body in the plane of a grid at a step: what of it was under the surface.
 Ripple_Body :: struct {
     body:Body_Handle,
     volume:f32, // m3
+    _:u32,      // zero: no padding
+}
+#assert(size_of(Ripple_Body)==16)
+
+// What a step of a grid works in, made with the grids in a world that steps (ripples_make), so a step neither
+// allocates nor clears more than it must: open and source are set each step, the rest overwritten whole (the
+// border of padded is never written: 0 for the kernel).
+@(private)
+Ripple_Scratch :: struct {
+    open,source,v,next:[RIPPLE_CELLS*RIPPLE_CELLS]f32,
+    padded:[(RIPPLE_CELLS+2*RIPPLE_REACH)*(RIPPLE_CELLS+2*RIPPLE_REACH)]f32,
+    now,before:[RIPPLE_CELLS*RIPPLE_CELLS]f32, // ripple_carry
 }
 
 // The kernel of a depth in cells, derived from it alone (outside snapshots): one for each fluid slot.
@@ -156,6 +170,7 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
     for &f,index in w.fluids[:w.fluid_high] {
         if f.generation&1==0 || !(f.waves.ripple_cell>0) {continue}
         g:=&w.fluid_ripples[index]
+        sc:=w.ripple_scratch
         cell:=f.waves.ripple_cell
         // The bodies in the fluid, and the one it follows.
         bodies:[RIPPLE_BODIES]Fluid_Body
@@ -185,12 +200,13 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             points:=fluid_points(w,i32(index))
             middle:=path_spot(points,(f32(g.low.x)+0.5*N)*cell,(f32(g.low.y)+0.5*N)*cell)
             depth=middle.inside?middle.point.height:0
-            ripple_carry(g,points,f.current,cell,dt)
+            ripple_carry(g,sc,points,f.current,cell,dt)
         }
         // Obstruction and source, logical cell (i, j) of the grid at (low + (i, j) + 0.5) cell: the shore of
         // a prism first, fractional over a cell.
-        open,source:[N*N]f32
+        open,source:=&sc.open,&sc.source
         for &o in open {o=1}
+        for &s in source {s=0}
         if f.shape==.Prism {
             points:=fluid_points(w,i32(index))
             for j in 0..<i32(N) {
@@ -217,7 +233,7 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             // The water it displaces more than a step before; none the first step it is in.
             pushed:f32
             for r in g.riding[:g.riding_count] {if r.body==b.body {pushed=b.volume-r.volume}}
-            riding[riding_count]={b.body,b.volume}
+            riding[riding_count]={body=b.body,volume=b.volume}
             riding_count+=1
             // The waterline of a sphere of radius reach with this share of its volume under the surface: the depth
             // f (of the diameter) of a cap of volume share s = f^2 (3 - 2f), a chord of radius 2 reach sqrt(f (1 - f)).
@@ -248,55 +264,65 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
             }
         }
         g.riding,g.riding_count=riding,riding_count
-        // v of the heights, in logical order; past the edge the grid is 0.
-        v:[N*N]f32
-        gravity:=SPECTRUM_GRAVITY*dt*dt
-        if f.waves.ripple_operator==.Exact {
-        ripple_exact(w,g,cell,depth,&v)
-    } else {
-            kernel:=&w.ripple_kernels[index]
-            if !kernel.made || kernel.depth!=depth/cell {ripple_kernel_make(kernel,depth/cell)}
-            gravity/=cell
-            // The heights with RIPPLE_REACH cells of 0 around them for the kernel.
-            P::N+2*RIPPLE_REACH
-            padded:[P*P]f32
-            for j in 0..<i32(N) {
-                for i in 0..<i32(N) {padded[int(j+RIPPLE_REACH)*P+int(i+RIPPLE_REACH)]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
-            }
-            for j in 0..<N {
-                for i in 0..<N {
-                    sum:f32
-                    for dj in 0..<RIPPLE_KERNEL {
-                        row:=padded[(j+dj)*P+i:][:RIPPLE_KERNEL]
-                        taps:=kernel.taps[dj*RIPPLE_KERNEL:][:RIPPLE_KERNEL]
-                        for di in 0..<RIPPLE_KERNEL {sum+=taps[di]*row[di]}
+        // Substeps that keep g dt^2 |k| under RIPPLE_STABLE at the largest |k| of the grid (sqrt(2) pi / cell, the
+        // corner of the exact operator's), so a long step (a hitch, a world stepped coarsely) does not blow up; one
+        // at the ticks of a game (3.87 at 1/15 s and the finest cell). The source rises in the first.
+        substeps:=max(1,int(cmath.ceil(dt*cmath.sqrt(SPECTRUM_GRAVITY*RIPPLE_K_CORNER/(cell*RIPPLE_STABLE)))))
+        for sub in 0..<substeps {
+            h_dt:=dt/f32(substeps)
+            // v of the heights, in logical order; past the edge the grid is 0.
+            v:=&sc.v
+            gravity:=SPECTRUM_GRAVITY*h_dt*h_dt
+            if f.waves.ripple_operator==.Exact {
+                ripple_exact(w,g,cell,depth,v)
+            } else {
+                kernel:=&w.ripple_kernels[index]
+                if !kernel.made || kernel.depth!=depth/cell {ripple_kernel_make(kernel,depth/cell)}
+                gravity/=cell
+                // The heights with RIPPLE_REACH cells of 0 around them for the kernel.
+                P::N+2*RIPPLE_REACH
+                padded:=&sc.padded
+                for j in 0..<i32(N) {
+                    for i in 0..<i32(N) {padded[int(j+RIPPLE_REACH)*P+int(i+RIPPLE_REACH)]=g.now[ripple_slot(g.low.x+i,g.low.y+j)]}
+                }
+                for j in 0..<N {
+                    for i in 0..<N {
+                        sum:f32
+                        for dj in 0..<RIPPLE_KERNEL {
+                            row:=padded[(j+dj)*P+i:][:RIPPLE_KERNEL]
+                            taps:=kernel.taps[dj*RIPPLE_KERNEL:][:RIPPLE_KERNEL]
+                            for di in 0..<RIPPLE_KERNEL {sum+=taps[di]*row[di]}
+                        }
+                        v[j*N+i]=sum
                     }
-                    v[j*N+i]=sum
                 }
             }
-        }
-        // The step.
-        a:=f.waves.ripple_damping
-        next:[N*N]f32
-        for j in 0..<N {
-            for i in 0..<N {
-                slot:=ripple_slot(g.low.x+i32(i),g.low.y+i32(j))
-                edge:=min(min(i,j),min(N-1-i,N-1-j))
-                fade:=clamp(f32(edge)/RIPPLE_EDGE,0,1)
-                at:=j*N+i
-                h:=(g.now[slot]*(2-a*dt)-g.before[slot]-gravity*v[at])/(1+a*dt)+source[at]
-                next[at]=open[at]*fade*h
+            // The step.
+            a:=f.waves.ripple_damping
+            next:=&sc.next
+            for j in 0..<N {
+                for i in 0..<N {
+                    slot:=ripple_slot(g.low.x+i32(i),g.low.y+i32(j))
+                    edge:=min(min(i,j),min(N-1-i,N-1-j))
+                    fade:=clamp(f32(edge)/RIPPLE_EDGE,0,1)
+                    at:=j*N+i
+                    h:=(g.now[slot]*(2-a*h_dt)-g.before[slot]-gravity*v[at])/(1+a*h_dt)+(sub==0?source[at]:0)
+                    next[at]=open[at]*fade*h
+                }
             }
-        }
-        for j in 0..<i32(N) {
-            for i in 0..<i32(N) {
-                slot:=ripple_slot(g.low.x+i,g.low.y+j)
-                g.before[slot],g.now[slot]=g.now[slot],next[int(j)*N+int(i)]
+            for j in 0..<i32(N) {
+                for i in 0..<i32(N) {
+                    slot:=ripple_slot(g.low.x+i,g.low.y+j)
+                    g.before[slot],g.now[slot]=g.now[slot],next[int(j)*N+int(i)]
+                }
             }
         }
         stamp(w,.Fluids,i32(index))
         // A body asleep where the grid moves wakes: the waves that reach it move it.
-        box:=Aabb{{f32(g.low.x)*cell,f.position.y-RIPPLE_WAKE_DEPTH,f32(g.low.y)*cell},{f32(g.low.x+N)*cell,f.position.y+RIPPLE_WAKE_DEPTH,f32(g.low.y+N)*cell}}
+        // A path's surface falls along its points: its bounds hold it.
+        low_y,high_y:=f.position.y,f.position.y
+        if f.shape==.Path {low_y,high_y=f.bounds.min.y,f.bounds.max.y}
+        box:=Aabb{{f32(g.low.x)*cell,low_y-RIPPLE_WAKE_DEPTH,f32(g.low.y)*cell},{f32(g.low.x+N)*cell,high_y+RIPPLE_WAKE_DEPTH,f32(g.low.y+N)*cell}}
         found:[RIPPLE_BODIES]Shape_Handle
         for h in found[:min(overlap_aabb(w,box,found[:]),RIPPLE_BODIES)] {
             shape,_:=shape_read(w,h)
@@ -311,9 +337,9 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
 // The heights of a grid at both steps carried by the current of a path over dt: each cell takes them from
 // where its water was, bilinear between the middles of the cells there (0 past the grid).
 @(private)
-ripple_carry :: proc "contextless" (g:^Ripple_Grid,points:[]Path_Point,current:Vec3,cell,dt:f32) #no_bounds_check {
+ripple_carry :: proc "contextless" (g:^Ripple_Grid,sc:^Ripple_Scratch,points:[]Path_Point,current:Vec3,cell,dt:f32) #no_bounds_check {
     N::RIPPLE_CELLS
-    now,before:[N*N]f32
+    now,before:=&sc.now,&sc.before
     hint:=i32(-1)
     take :: proc "contextless" (g:^Ripple_Grid,field:^[N*N]f32,u,v:f32) -> f32 {
         i0,j0:=i32(cmath.floor(u)),i32(cmath.floor(v))
@@ -395,17 +421,19 @@ ripples_make :: proc(w:^World) -> bool {
         ok=e0==nil && e1==nil
         work:[]f32
         fft:math.Fft_Complex
+        scratch:^Ripple_Scratch
         if ok && !w.kept {
             M::RIPPLE_WIDE
-            e2:runtime.Allocator_Error
+            e2,e3:runtime.Allocator_Error
             work,e2=make([]f32,(M*M+M)*2,a)
-            ok=e2==nil && math.fft_complex_init(&fft,M,a)==nil
+            scratch,e3=new(Ripple_Scratch,a)
+            ok=e2==nil && e3==nil && math.fft_complex_init(&fft,M,a)==nil
         }
         if !ok {
-            delete(grids,a);delete(kernels,a);delete(work,a);math.fft_complex_destroy(&fft,a)
+            delete(grids,a);delete(kernels,a);delete(work,a);free(scratch,a);math.fft_complex_destroy(&fft,a)
             return false
         }
-        w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft=grids,kernels,work,fft
+        w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=grids,kernels,work,fft,scratch
     } else if !w.rippled {
         for &g in w.fluid_ripples {g={}}
     }
@@ -419,8 +447,8 @@ ripples_make :: proc(w:^World) -> bool {
 @(private)
 ripples_free :: proc(w:^World) {
     a:=w.allocator
-    delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);math.fft_complex_destroy(&w.ripple_fft,a)
-    w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft=nil,nil,nil,{}
+    delete(w.fluid_ripples,a);delete(w.ripple_kernels,a);delete(w.ripple_work,a);free(w.ripple_scratch,a);math.fft_complex_destroy(&w.ripple_fft,a)
+    w.fluid_ripples,w.ripple_kernels,w.ripple_work,w.ripple_fft,w.ripple_scratch=nil,nil,nil,{},nil
 }
 
 // Raises the water of a fluid with ripples by a volume (m3; under 0 it sinks) over a disc of a radius (m)
@@ -460,6 +488,8 @@ fluid_ripple_push :: proc "contextless" (w:^World,h:Fluid_Handle,x,z,radius,volu
 }
 
 @(private) RIPPLE_WIDE :: 2*RIPPLE_CELLS // side of the grid of the FFT of ripple_exact
+@(private) RIPPLE_K_CORNER :: f32(cmath.SQRT_TWO*cmath.PI) // the largest |k| of a grid times its cell
+@(private) RIPPLE_STABLE :: f32(4)  // g dt^2 |k| a step of the grid keeps under
 RIPPLE_COARSEST :: f32(1e3)  // m: the largest cell
 @(private) RIPPLE_DAMPEST :: f32(1e3)   // 1/s: the most damping
 @(private) RIPPLE_RISE :: f32(1)        // m the ripples add to the reach of the waves of a fluid

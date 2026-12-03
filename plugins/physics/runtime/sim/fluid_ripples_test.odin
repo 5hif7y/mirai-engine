@@ -47,7 +47,7 @@ a_drop_on_the_water_spreads_as_a_ring_and_fades :: proc(t:^testing.T) {
         world_step(&w,1.0/60)
         _,index:=fluid_read(&w,sea)
         g:=&w.fluid_ripples[index]
-        if !testing.expect(t,g.placed,"the grid is placed with the first step") {return}
+        if !testing.expect(t,bool(g.placed),"the grid is placed with the first step") {return}
         N::RIPPLE_CELLS
         middle:=[2]f32{(f32(g.low.x)+N/2)*0.5,(f32(g.low.y)+N/2)*0.5}
         testing.expect(t,fluid_ripple_push(&w,sea,middle.x,middle.y,1.5,0.2),"the drop is pushed")
@@ -297,4 +297,58 @@ a_fluid_without_memory_for_its_ripples_is_not_made_and_its_steps_allocate_nothin
     asked:=limit.asked
     for _ in 0..<30 {world_step(&w,1.0/60)}
     testing.expectf(t,limit.asked==asked,"its steps allocate nothing: %d requests",limit.asked-asked)
+}
+
+// A step longer than the grid holds (a hitch, a world stepped coarsely: 0.25 s on cells of 5 cm, g dt^2 |k| of
+// 54) takes substeps: the ripples of a drop fade, they do not blow up.
+@(test)
+a_long_step_does_not_blow_the_ripples_up :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    sea:=rippled_sea(&w,cell=0.05)
+    world_step(&w,1.0/60)
+    testing.expect(t,fluid_ripple_push(&w,sea,0,0,0.2,0.002),"the drop is pushed")
+    _,index:=fluid_read(&w,sea)
+    g:=&w.fluid_ripples[index]
+    first:f32
+    for h in g.now {first=max(first,abs(h))}
+    for _ in 0..<200 {world_step(&w,0.25)}
+    highest:f32
+    finite:=true
+    for h in g.now {
+        finite&=h==h && abs(h)<cmath.inf_f32(1)
+        highest=max(highest,abs(h))
+    }
+    testing.expectf(t,finite && highest<=first,"after 200 steps of 0.25 s the highest ripple is %v m, the drop %v m",highest,first)
+}
+
+// The ripples of a river wake a body asleep on it however far down its points it lies: the grid looks for
+// bodies over the height the river falls, not around its first point alone.
+@(test)
+the_ripples_of_a_falling_river_wake_a_body_asleep_downstream :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    // 10 m down over 30 m of river; a box asleep on it 6 m down from its first point, inside the grid (16 m
+    // around the middle of the river).
+    path:=[]Path_Point{{position={-15,10,0},width=12,height=2},{position={15,0,0},width=12,height=2}}
+    river:=fluid_create(&w,{shape=.Path,density=1000,waves={ripple_cell=0.25,ripple_damping=0.1}},path)
+    if !testing.expect(t,river!={},"the river is made") {return}
+    desc:=BODY_DESC_DEFAULT
+    desc.position,desc.asleep={6,2.8,0},true
+    box:=body_create(&w,desc)
+    shape:=SHAPE_DESC_DEFAULT
+    shape.geometry=Box{{0.3,0.3,0.3}}
+    shape.density=500
+    shape_create(&w,box,shape)
+    world_step(&w,1.0/60)
+    if b,_:=body_read(&w,box);!testing.expect(t,b!=nil && .Awake not_in b.flags,"the box sleeps") {return}
+    testing.expect(t,fluid_ripple_push(&w,river,6,1,1,0.2),"a drop is pushed beside it")
+    woke:=false
+    for _ in 0..<30 {
+        world_step(&w,1.0/60)
+        if b,_:=body_read(&w,box);b!=nil && .Awake in b.flags {woke=true;break}
+    }
+    testing.expect(t,woke,"the waves that reach it wake it")
 }

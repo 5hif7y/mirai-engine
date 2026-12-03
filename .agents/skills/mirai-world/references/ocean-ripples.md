@@ -82,6 +82,10 @@ $$
 9.81\cdot\frac1{225}\cdot\frac{\sqrt2\,\pi}{0.05}\approx3.87 .
 $$
 
+A longer step (a hitch, a world stepped coarsely) is split into
+$n = \lceil \Delta t\sqrt{g\,k_{max}/4}\rceil$ substeps, so the grid stays stable at any tick; the
+source rises in the first. At the ticks of a game $n = 1$.
+
 ## Sources and obstruction [E]
 
 No source gives these.

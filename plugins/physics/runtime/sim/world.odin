@@ -73,6 +73,7 @@ World :: struct {
     ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
     ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with the grids in a world that steps
     ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
+    ripple_scratch:^Ripple_Scratch, // what a step of a grid works in, made with them
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,

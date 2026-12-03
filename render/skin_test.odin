@@ -6,6 +6,7 @@ import "core:mem"
 import "core:math"
 import "core:testing"
 import "core:time"
+import "mirai:asset"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import mm "mirai:std/math"
@@ -30,10 +31,10 @@ gpu_skin_preview_reuses_compute_and_buffers_without_mutating_the_scene :: proc(t
     if !testing.expect(t,created_skin) {return}
     palette:=[2]Mat4{Mat4(1),Mat4(1)}
     testing.expect(t,skin_update(r,main_skin,palette[:]))
-    scene_given(r,{{object_id=1,mesh=main_skin,transform=Mat4(1),tint={1,1,1}}},nil,{},Environment{})
+    scene_given(r,{{object_id=1,mesh=source,pose=main_skin,transform=Mat4(1),tint={1,1,1}}},nil,{},Environment{})
     camera:=Camera{position={0,3,5},forward={0,-2,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
     if !testing.expect(t,fixture_frame(&f, {camera=camera}),r.error) {return}
-    record:=r.scene.meshes[main_skin]
+    p:=pose_get(&r.scene,main_skin)
     before,read_before:=test_posed(device,r,main_skin)
     testing.expect(t,read_before)
     preview:Skin_Preview_GPU
@@ -41,8 +42,8 @@ gpu_skin_preview_reuses_compute_and_buffers_without_mutating_the_scene :: proc(t
     if !testing.expect(t,skin_preview_init(r,&preview,g,influences,2)) {return}
     baseline:=rhi.device_stats(device)
     frame,mesh_count,view:=r.frame,len(r.scene.meshes),r.prev_view_proj
-    state:=record.skin^
-    joints:=[2]Skin_Joint{state.joints[0],state.joints[1]}
+    state:=p^
+    joints:=[2]Skin_Joint{r.scene.skin_joints.data[p.joint_first],r.scene.skin_joints.data[p.joint_first+1]}
     actual:=make([]Gpu_Posed_Vertex,len(rest),context.temp_allocator)
     palette[1]=mm.transform_matrix({position={0.3,0.5,-0.2},rotation=mm.quat_axis_angle({0,0,1},0.35),scale={1.1,0.7,1.3}})
     start:=time.tick_now()
@@ -57,8 +58,8 @@ gpu_skin_preview_reuses_compute_and_buffers_without_mutating_the_scene :: proc(t
     }
     fmt.printfln("preview skin 4 vertices: %.3f ms/sample (8 blocking samples)",time.duration_milliseconds(time.tick_since(start))/8)
     testing.expect_value(t,r.frame,frame);testing.expect_value(t,len(r.scene.meshes),mesh_count);testing.expect_value(t,r.prev_view_proj,view)
-    testing.expect_value(t,record.skin.dirty,state.dirty);testing.expect_value(t,record.skin.settle,state.settle)
-    testing.expect_value(t,record.skin.joints[0],joints[0]);testing.expect_value(t,record.skin.joints[1],joints[1])
+    testing.expect_value(t,p.dirty,state.dirty);testing.expect_value(t,p.settle,state.settle)
+    testing.expect_value(t,r.scene.skin_joints.data[p.joint_first],joints[0]);testing.expect_value(t,r.scene.skin_joints.data[p.joint_first+1],joints[1])
     after,read_after:=test_posed(device,r,main_skin)
     testing.expect(t,read_after)
     for v,i in after {testing.expect_value(t,v,before[i])}
@@ -106,22 +107,24 @@ gpu_skin_refits_inner_nodes_after_a_large_deformation :: proc(t:^testing.T) {
     r,device:=f.renderer,f.device
     // Trees of different depths share the passes of the frame.
     cells:=[2]int{32,5}
-    skins:[2]Mesh_Handle
+    sources:[2]Mesh_Handle
+    skins:[2]Pose_Handle
     descs:[2]Instance_Desc
     for count,i in cells {
         vertices,indices,influences:=skin_test_grid(count)
         defer delete(vertices);defer delete(indices);defer delete(influences)
         source,origins,_:=test_mesh_add(r,vertices,indices)
+        sources[i]=source
         created:bool
         skins[i],created=skin_create(r,source,test_by_cluster(origins,influences),2)
         if !testing.expect(t,created,r.error) {return}
         palette:=[2]Mat4{Mat4(1),Mat4(1)}
         palette[0][0,3]=3;palette[1][0,3]=3;palette[1][1,3]=2+f32(i)
         testing.expect(t,skin_update(r,skins[i],palette[:],true))
-        descs[i]={object_id=u64(i+1),mesh=skins[i],transform=Mat4(1),tint={1,1,1}}
+        descs[i]={object_id=u64(i+1),mesh=source,pose=skins[i],transform=Mat4(1),tint={1,1,1}}
     }
     depths:[2]int
-    for skin,i in skins {for level,depth in r.scene.meshes[skin].skin.binding.levels {if level.count>0 {depths[i]=depth}}}
+    for skin,i in skins {for level,depth in pose_get(&r.scene,skin).levels {if level.count>0 {depths[i]=depth}}}
     testing.expectf(t,depths[0]>depths[1],"depths %v",depths)
     scene_given(r,descs[:],nil,{},Environment{})
     testing.expect(t,fixture_frame(&f, {camera={position={3,5,6},forward={0,-4,-6},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}}),r.error)
@@ -129,8 +132,7 @@ gpu_skin_refits_inner_nodes_after_a_large_deformation :: proc(t:^testing.T) {
     rhi.device_wait_idle(device)
     testing.expect_value(t,renderer_stats_of_last_frame(r).tested_kinds[.Skinned].instances,u32(len(skins)))
     for skin,i in skins {
-        record:=r.scene.meshes[skin]
-        nodes,triangles,read:=test_tree(device,r,skin)
+        nodes,triangles,read:=test_pose_tree(device,r,skin)
         testing.expect(t,read)
         for node,i in nodes {if node.count==0 && i!=BVH_UNUSED_NODE {
             left,right:=nodes[node.left_first],nodes[node.left_first+1]
@@ -164,7 +166,7 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
         // A crowd around the eye: near ones in view, the others from 40 to
         // 300 metres, or hidden; and one alone in view.
         COUNT :: 64
-        skins:[COUNT]Mesh_Handle
+        skins:[COUNT]Pose_Handle
         for &skin in skins {
             created:bool;skin,created=skin_create(&r,source,test_by_cluster(origins,influences),2)
             if !testing.expect(t,created,r.error) {return}
@@ -181,7 +183,7 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
                     angle,distance:=f32(i)*2.4,40+f32(i-c.near)*260/f32(COUNT-c.near)
                     transform[0,3]=distance*math.cos(angle);transform[2,3]=distance*math.sin(angle)
                 }
-                instances[i]={object_id=u64(i+1),mesh=skins[i],transform=transform,tint={1,1,1},hidden=c.hidden && i>=c.near}
+                instances[i]={object_id=u64(i+1),mesh=source,pose=skins[i],transform=transform,tint={1,1,1},hidden=c.hidden && i>=c.near}
             }
             scene_given(&r,instances[:c.count],nil,sun,{})
             for hardware in ([2]bool{false,true}) {
@@ -250,23 +252,23 @@ gpu_skin_gets_its_software_tree_when_rays_go_back_to_software :: proc(t:^testing
     influences:=test_by_cluster(origins,given[:])
     skin,created:=skin_create(r,source,influences,2)
     if !testing.expect(t,created,r.error) {return}
-    testing.expect(t,r.scene.meshes[source].rays[0].bvh_node_count==0 && r.scene.meshes[skin].rays[0].bvh_node_count==0,"rays traced by hardware keep no software tree")
-    // The pose builds its own: the source is gone.
+    testing.expect(t,r.scene.meshes[source].rays[0].bvh_node_count==0 && pose_get(&r.scene,skin).bvh_node_count==0,"rays traced by hardware keep no software tree")
+    // The pose keeps source alive while retired.
     testing.expect(t,mesh_remove(r,source))
     palette:=[2]Mat4{Mat4(1),Mat4(1)}
     palette[1][0,3]=0.5;palette[1][1,3]=0.4
     testing.expect(t,skin_update(r,skin,palette[:],true))
-    scene_given(r,{{object_id=1,mesh=skin,transform=Mat4(1),tint={1,1,1}}},nil,{},Environment{})
+    scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),tint={1,1,1}}},nil,{},Environment{})
     camera:=Camera{position={3,4,6},forward={-3,-3.2,-6},up={0,1,0},fov_y=50,near=0.05,far=100,exposure=UNIT_EXPOSURE}
     testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)
     settings:=r.settings
     settings.trace_mode=.Software
     testing.expect(t,renderer_apply_settings(r,settings),r.error)
-    record:=r.scene.meshes[skin]
-    testing.expect(t,!r.hardware_rt && record.rays[0].bvh_node_count>0)
+    p:=pose_get(&r.scene,skin)
+    testing.expect(t,!r.hardware_rt && p.bvh_node_count>0)
     for _ in 0..<2 {testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)}
     rhi.device_wait_idle(device)
-    nodes,triangles,read:=test_tree(device,r,skin)
+    nodes,triangles,read:=test_pose_tree(device,r,skin)
     testing.expect(t,read)
     target:=test_centroid(rest,origins,influences,palette[:])
     ray,primitive:=bvh_ray_triangles(nodes,triangles,target+Vec3{0,5,0},{0,-1,0},10)
@@ -291,13 +293,13 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         if !testing.expect(t,added) {return}
         rest:=test_rest(r,source)
         influences:=test_by_cluster(origins,given[:])
+        mesh_count_before:=len(r.scene.meshes)
         skin,created:=skin_create(r,source,influences,2)
         if !testing.expect(t,created,r.error) {return}
-        first_resources:=rhi.device_stats(device)
         independent,created_second:=skin_create(r,source,influences,2)
         if !testing.expect(t,created_second,r.error) {return}
-        testing.expect_value(t,rhi.device_stats(device).buffers,first_resources.buffers)
-        testing.expect_value(t,r.scene.meshes[skin].slab_axes,u32(0))
+        testing.expect_value(t,len(r.scene.meshes),mesh_count_before)
+        testing.expect_value(t,pose_get(&r.scene,independent).binding,pose_get(&r.scene,skin).binding)
         testing.expect(t,mesh_remove(r,source))
         ground:=[4]Mesh_Vertex{
             {position={-5,0,-5},normal={0,1,0},color={1,1,1}},
@@ -308,7 +310,7 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         floor,_:=mesh_add(r,ground[:],indices[:])
         descs:=[2]Instance_Desc{
             {object_id=1,mesh=floor,transform=Mat4(1),tint={0.7,0.7,0.7}},
-            {object_id=2,mesh=skin,transform=Mat4(1),tint={0.8,0.2,0.1}},
+            {object_id=2,mesh=source,pose=skin,transform=Mat4(1),tint={0.8,0.2,0.1}},
         }
         sun:=Sun_Desc{direction={-0.5,1,0.2},color={1,1,1},illuminance=2 * math.PI,enabled=true,indirect=1,scattering=1}
         environment:=Environment{}
@@ -325,7 +327,7 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         palette[0][0,3]=-0.3;palette[1][0,3]=1.4;palette[1][1,3]=0.4
         testing.expect(t,skin_update(r,skin,palette[:]))
         if !testing.expect(t,fixture_frame(&f, {camera=camera}),r.error) {return}
-        record:=r.scene.meshes[skin]
+        p:=pose_get(&r.scene,skin)
         actual,read_actual:=test_posed(device,r,skin)
         previous,read_previous:=test_posed(device,r,skin,true)
         testing.expect(t,read_actual && read_previous)
@@ -337,12 +339,12 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
             testing.expectf(t,linalg.length(actual[i].position-expected.position)<1e-5,"skin position %d: %v != %v",i,actual[i].position,expected.position)
             testing.expectf(t,linalg.dot(mm.normal_unpack(actual[i].normal),expected.normal)>0.99999,"skin normal %d",i)
             testing.expectf(t,linalg.length(previous[i].position-old.position)<1e-5,"previous skin position %d",i)
-            for axis in 0..<3 {testing.expect(t,expected.position[axis]>=record.bounds_min[axis]-1e-5 && expected.position[axis]<=record.bounds_max[axis]+1e-5)}
+            for axis in 0..<3 {testing.expect(t,expected.position[axis]>=p.bounds_min[axis]-1e-5 && expected.position[axis]<=p.bounds_max[axis]+1e-5)}
         }
         // The box of the cluster as posed now holds its vertices, and its cone
         // holds the normal of each of its triangles.
         bounds:[POSED_BOUNDS_WORDS]u32
-        testing.expect(t,rhi.buffer_read_slice(device,r.scene.vertex_buffer,u64(record.bounds_word)*4,bounds[:]))
+        testing.expect(t,rhi.buffer_read_slice(device,r.scene.vertex_buffer,u64(p.bounds_word)*4,bounds[:]))
         testing.expect(t,bounds[3]&3==3,"a posed cluster has its box and its cone")
         low:=transmute([3]f32)[3]u32{bounds[0],bounds[1],bounds[2]}
         high:=transmute([3]f32)[3]u32{bounds[4],bounds[5],bounds[6]}
@@ -358,9 +360,9 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         testing.expect(t,read_unchanged)
         for v,i in rest {testing.expectf(t,linalg.length(unchanged[i].position-v.position)<1e-5,"a pose never updated keeps vertex %d at rest",i)}
         if hardware {
-            testing.expect(t,record.rays[0].bvh_node_count==0,"rays traced by hardware keep no software tree")
+            testing.expect(t,p.bvh_node_count==0,"rays traced by hardware keep no software tree")
         } else {
-            nodes,triangles,read:=test_tree(device,r,skin)
+            nodes,triangles,read:=test_pose_tree(device,r,skin)
             testing.expect(t,read)
             target:=(reference[0].position+reference[1].position+reference[2].position)/3
             ray,primitive:=bvh_ray_triangles(nodes,triangles,target+Vec3{0,5,0},{0,-1,0},10)
@@ -374,7 +376,7 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         image,_,_,captured:=golden_capture(r);defer delete(image)
         if !testing.expect(t,captured,r.error) {return}
         ref_mesh,_:=mesh_add(r,reference[:],indices[:])
-        descs[1].mesh=ref_mesh
+        descs[1].mesh,descs[1].pose=ref_mesh,0
         scene_given(r,descs[:],nil,sun,environment)
         for _ in 0..<3 {testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)}
         expected_image,_,_,captured_reference:=golden_capture(r);defer delete(expected_image)
@@ -382,7 +384,7 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         difference:=0
         for value,i in image {if abs(int(value)-int(expected_image[i]))>2 {difference+=1}}
         testing.expectf(t,difference<12,"skinned raster and shadow image differs from deformed geometry (%d channels; hardware %v)",difference,hardware)
-        descs[1].mesh=skin;scene_given(r,descs[:],nil,sun,environment)
+        descs[1].mesh,descs[1].pose=source,skin;scene_given(r,descs[:],nil,sun,environment)
         for _ in 0..<3 {testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)}
         if r.hardware_rt {
             // A pose rays tell from the one its BLAS holds, after enough refits, builds it again.
@@ -390,10 +392,10 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
             moved[1][1,3]+=0.5
             testing.expect(t,skin_update(r,skin,moved[:]))
             testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)
-            r.scene.meshes[skin].skin.refits=SKIN_REBUILD_INTERVAL
+            pose_get(&r.scene,skin).refits=SKIN_REBUILD_INTERVAL
             testing.expect(t,skin_update(r,skin,palette[:],true))
             for _ in 0..<3 {testing.expect(t,fixture_frame(&f, {camera=camera}),r.error)}
-            testing.expect_value(t,r.scene.meshes[skin].skin.refits,0)
+            testing.expect_value(t,pose_get(&r.scene,skin).refits,0)
             rebuilt,_,_,captured_rebuilt:=golden_capture(r);defer delete(rebuilt)
             if !testing.expect(t,captured_rebuilt,r.error) {return}
             difference=0
@@ -410,7 +412,7 @@ gpu_skin_preserves_bind_source_motion_normals_bounds_and_refits_both_ray_paths :
         after:=rhi.device_stats(device)
         testing.expect_value(t,after.buffers,before.buffers);testing.expect_value(t,after.accels,before.accels)
         testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
-        testing.expect(t,mesh_remove(r,skin));testing.expect(t,mesh_remove(r,independent))
+        testing.expect(t,pose_remove(r,skin));testing.expect(t,pose_remove(r,independent))
     }
 }
 
@@ -447,7 +449,7 @@ a_view_that_leaves_out_the_layers_of_a_skinned_part_draws_it_collapsed :: proc(t
     palette:=[2]Mat4{Mat4(1),Mat4(1)}
     part:=[2]Mat4{Mat4(1),collapse}
     testing.expect(t,skin_update(r,pose,palette[:],true,nil,{palette=part[:],layers=PART}),r.error)
-    scene_given(r,{{object_id=1,mesh=pose,transform=Mat4(1),tint={1,1,1},owner=1}},nil,{},{})
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1},owner=1}},nil,{},{})
     Case :: struct {own:u8,own_hidden,layers:u32,right:bool}
     cases:=[?]Case{
         {0,0,0,true},        // a view that draws every layer
@@ -469,6 +471,18 @@ a_view_that_leaves_out_the_layers_of_a_skinned_part_draws_it_collapsed :: proc(t
         testing.expectf(t,(right==half)==c.right && (right==0)==!c.right,"own %d, own_hidden %#x, layers %#x: %d pixels of the part",c.own,c.own_hidden,c.layers,right)
     }
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// The software tree of a Pose_Slot, as the GPU holds it.
+@(private)
+test_pose_tree :: proc(device:^rhi.Device,r:^Renderer,handle:Pose_Handle)->(nodes:[]Gpu_Bvh_Node,triangles:[]Gpu_Bvh_Triangle,ok:bool) {
+    p:=pose_get(&r.scene,handle)
+    if p==nil || p.bvh_node_count==0 {return}
+    nodes=make([]Gpu_Bvh_Node,int(p.bvh_node_count),context.temp_allocator)
+    triangles=make([]Gpu_Bvh_Triangle,int(p.triangle_count),context.temp_allocator)
+    ok=rhi.buffer_read_slice(device,r.scene.blas_node_buffer,u64(p.bvh_root)*size_of(Gpu_Bvh_Node),nodes) &&
+       rhi.buffer_read_slice(device,r.scene.blas_triangle_buffer,u64(p.triangle_offset)*size_of(Gpu_Bvh_Triangle),triangles)
+    return
 }
 
 // The software tree of level 0 of a mesh, as the GPU holds it.
@@ -519,7 +533,7 @@ gpu_a_program_moves_a_skin_after_its_skin_now_and_before :: proc(t:^testing.T) {
     for &influence in influences {influence.weights[0]=255}
     skin,created:=skin_create(r,source,influences,1)
     if !testing.expect(t,created,r.error) {return}
-    scene_given(r,{{object_id=1,mesh=skin,transform=Mat4(1),material=1,tint={1,1,1}}},nil,{},{})
+    scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),material=1,tint={1,1,1}}},nil,{},{})
     camera:=Camera{position={3,4,6},forward={-3,-3.2,-6},up={0,1,0},fov_y=50,near=0.05,far=100,exposure=UNIT_EXPOSURE}
     lifted:=[1]Mat4{Mat4(1)}
     lifted[0][1,3]=1
@@ -529,8 +543,9 @@ gpu_a_program_moves_a_skin_after_its_skin_now_and_before :: proc(t:^testing.T) {
     testing.expect(t,skin_update(r,skin,lifted[:]))
     if !testing.expect(t,fixture_frame(&f, {camera=camera}),r.error) {return}
     s:=&r.scene
-    testing.expect(t,s.instances[0].meta.x&INSTANCE_MESH_MASK==u32(skin) && s.meshes[skin].skin.moves,"a skin is moved in place")
-    testing.expect(t,s.instances[0].bounds_max.x>=s.meshes[skin].bounds_max.x+3-1e-4,"its box grows by the reach")
+    p:=pose_get(s,skin)
+    testing.expect(t,s.instances[0].meta.x&INSTANCE_MESH_MASK==u32(source) && s.instance_pose[0]==skin && p.moves,"a skin is moved in place")
+    testing.expect(t,s.instances[0].bounds_max.x>=p.bounds_max.x+3-1e-4,"its box grows by the reach")
     now,read_now:=test_posed(device,r,skin)
     before,read_before:=test_posed(device,r,skin,true)
     if !testing.expect(t,read_now && read_before) {return}
@@ -588,7 +603,7 @@ gpu_skin_refits_only_what_rays_can_tell :: proc(t:^testing.T) {
             if !testing.expect(t,created,r.error) {return}
             descs:=[2]Instance_Desc{
                 {object_id=1,mesh=floor,transform=Mat4(1),tint={0.7,0.7,0.7}},
-                {object_id=2,mesh=skin,transform=Mat4(1),tint={0.8,0.2,0.1},hidden=c.hidden},
+                {object_id=2,mesh=source,pose=skin,transform=Mat4(1),tint={0.8,0.2,0.1},hidden=c.hidden},
             }
             scene_given(r,descs[:],nil,sun,Environment{})
             frame:=Frame_Desc{camera=far if c.far else near}
@@ -601,12 +616,12 @@ gpu_skin_refits_only_what_rays_can_tell :: proc(t:^testing.T) {
                 palette[1][1,3]=0.2 if step%2==1 else -0.2
                 if c.hidden {palette[1][0,3]=0.3*f32(step);palette[1][0,0]=1+0.3*f32(step)}
                 testing.expect(t,skin_update(r,skin,palette[:]))
-                refits:=r.scene.meshes[skin].skin.refits
+                refits:=pose_get(&r.scene,skin).refits
                 if !testing.expect(t,fixture_frame(&f,frame),r.error) {return}
                 refit:bool
-                if hardware {refit=r.scene.meshes[skin].skin.refits!=refits} else {
+                if hardware {refit=pose_get(&r.scene,skin).refits!=refits} else {
                     rhi.device_wait_idle(device)
-                    nodes,triangles,read:=test_tree(device,r,skin)
+                    nodes,triangles,read:=test_pose_tree(device,r,skin)
                     testing.expect(t,read)
                     distance,primitive:=bvh_ray_triangles(nodes,triangles,test_centroid(rest,origins,influences,palette[:])+Vec3{0,5,0},{0,-1,0},10)
                     refit=primitive>=0 && abs(distance-5)<1e-4
@@ -623,7 +638,7 @@ gpu_skin_refits_only_what_rays_can_tell :: proc(t:^testing.T) {
             posed:[4]Mesh_Vertex
             for v,i in rest {posed[origins[i]]=skin_test_sample(v,influences[i],palette[:])}
             mesh,_:=mesh_add(r,posed[:],indices[:])
-            descs[1].mesh=mesh
+            descs[1].mesh,descs[1].pose=mesh,0
             testing.expect(t,scene_update(r,1,descs[1:]))
             for _ in 0..<3 {testing.expect(t,fixture_frame(&f,{camera=near}),r.error)}
             expected,_,_,captured_expected:=golden_capture(r);defer delete(expected)
@@ -634,4 +649,608 @@ gpu_skin_refits_only_what_rays_can_tell :: proc(t:^testing.T) {
         }
         testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
     }
+}
+
+// Unified Pose Slots on a skinned cluster DAG: zero mesh cloning, suffix-of-levels
+// posing (first_level > 0), persistent GPU bone pool dirty-only uploads + readback
+// via skin_bones_range/skin_bones_buffer, exact pose_bounds.comp bounds, and coarse
+// ray-LOD BVH refit with fewer triangles than LOD0.
+@(test)
+gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^testing.T) {
+    if !SOFTWARE_TRACER {return}
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    // A grid large enough for its DAG to have several levels.
+    SIDE :: 33
+    verts:=make([]asset.Vertex,SIDE*SIDE,context.temp_allocator)
+    rest_skin:=make([]asset.Skin_Vertex,SIDE*SIDE,context.temp_allocator)
+    for &v,i in verts {
+        x,z:=f32(i%SIDE)/f32(SIDE-1),f32(i/SIDE)/f32(SIDE-1)
+        v={
+            position={(x-0.5)*4,0.2*math.sin(x*math.PI)*math.sin(z*math.PI),(z-0.5)*4},
+            normal=mm.normal_pack({0,1,0}),
+            color=0xffffffff,
+            tangent=mm.tangent_pack({1,0,0},1),
+            uv={x,z},
+        }
+        rest_skin[i]=test_two_joints(0.5)
+    }
+    tris:=make([dynamic]u32,0,(SIDE-1)*(SIDE-1)*6,context.temp_allocator)
+    for z in 0..<SIDE-1 {
+        for x in 0..<SIDE-1 {
+            a:=u32(z*SIDE+x)
+            append(&tris,a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1)
+        }
+    }
+    g:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build_dag({vertices=verts,skin=rest_skin},tris[:],&g,context.temp_allocator)) {return}
+    g.flags+={.Skinned}
+    asset.mesh_ray_errors(&g)
+    source,added:=mesh_add_geometry(r,g,{0})
+    if !testing.expect(t,added,r.error) {return}
+    s:=&r.scene
+    m:=s.meshes[source]
+    testing.expect(t,m.level_count>=2 && m.ray_count>=2,"source is a multi-level skinned cluster DAG with coarse ray cuts")
+    mesh_count_before:=len(s.meshes)
+    infs:=make([]Skin_Influence,m.vertex_count,context.temp_allocator)
+    for &inf in infs {inf=test_two_joints(0.5)}
+    // Two poses over the SAME shared source mesh: full DAG (first_level=0) and suffix (first_level=1).
+    full_pose,ok0:=skin_create(r,source,infs,2,first_level=0)
+    suffix_pose,ok1:=skin_create(r,source,infs,2,first_level=1)
+    if !testing.expect(t,ok0 && ok1,r.error) {return}
+    testing.expect_value(t,len(s.meshes),mesh_count_before)
+    pf:=pose_get(s,full_pose)
+    ps:=pose_get(s,suffix_pose)
+    testing.expect(t,pf.first_vertex==0 && pf.vertices_posed==m.vertex_count && pf.flags&POSE_FLAG_LEVEL0==0)
+    testing.expect(t,ps.first_level==1 && ps.first_vertex>0 && ps.vertices_posed<m.vertex_count && (ps.flags>>POSE_LEVEL_SHIFT)==1,"suffix pose covers levels [1..]")
+    // Coarse ray-LOD: full_pose selects ray_cut >= 1 with fewer triangles than LOD0.
+    testing.expectf(t,pf.ray_cut>=1 && pf.triangle_count>0 && pf.triangle_count<m.rays[0].triangle_count,"coarse ray cut %d: %d tris vs LOD0 %d",pf.ray_cut,pf.triangle_count,m.rays[0].triangle_count)
+    // Persistent GPU bone pool read handle.
+    bone_first,bone_count,has_bones:=skin_bones_range(r,full_pose)
+    testing.expect(t,has_bones && bone_count==2 && bone_first==pf.joint_first)
+    palette0:=[2]Mat4{Mat4(1),Mat4(1)}
+    palette0[1][1,3]=1.5
+    palette1:=[2]Mat4{Mat4(1),Mat4(1)}
+    palette1[1][1,3]=2.5
+    testing.expect(t,skin_update(r,full_pose,palette0[:],true))
+    testing.expect(t,skin_update(r,suffix_pose,palette1[:],true))
+    scene_given(r,{
+        {object_id=1,mesh=source,pose=full_pose,transform=Mat4(1),tint={1,1,1}},
+        {object_id=2,mesh=source,pose=suffix_pose,transform=linalg.matrix4_translate_f32({6,0,0}),tint={1,1,1}},
+    },nil,{},{})
+    camera:=Camera{position={3,6,10},forward={0,-4,-10},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    testing.expect(t,skin_bones_buffer(r)!=0,"persistent GPU bone buffer allocated")
+    // Verify dirty-only bone upload: unchanged palette marks 0 dirty ranges, changed marks only its range.
+    testing.expect_value(t,len(s.skin_joints.dirty),0)
+    testing.expect(t,skin_update(r,full_pose,palette0[:]))
+    testing.expect_value(t,len(s.skin_joints.dirty),0)
+    palette0[1][1,3]=2.0
+    testing.expect(t,skin_update(r,full_pose,palette0[:]))
+    testing.expect(t,len(s.skin_joints.dirty)==1 && s.skin_joints.dirty[0].first==pf.joint_first && s.skin_joints.dirty[0].count==2)
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    // Verify coarse ray-LOD BVH hits the lifted mesh accurately (half of joint 1's +2.0 Y lift => +1.0 Y).
+    nodes,triangles,read:=test_pose_tree(device,r,full_pose)
+    if !testing.expect(t,read) {return}
+    dist,prim:=bvh_ray_triangles(nodes,triangles,{0,5,0},{0,-1,0},10)
+    testing.expectf(t,prim>=0 && abs(dist-(5-1.2))<0.15,"coarse ray-LOD BVH hit: prim %d dist %.3f",prim,dist)
+    // Verify suffix pose vertices and cluster bounds on GPU.
+    suffix_verts,read_suffix:=test_posed(device,r,suffix_pose)
+    testing.expect(t,read_suffix && len(suffix_verts)==int(ps.vertices_posed))
+    for v in suffix_verts {
+        testing.expectf(t,v.position.y>=1.2 && v.position.y<=1.55,"suffix vertex y=%.3f (expected ~1.25..1.45)",v.position.y)
+    }
+    bounds:[POSED_BOUNDS_WORDS]u32
+    testing.expect(t,rhi.buffer_read_slice(device,s.vertex_buffer,u64(ps.bounds_word)*4,bounds[:]))
+    testing.expect(t,bounds[3]&1!=0,"pose_bounds.comp populated suffix cluster bounds")
+    testing.expect(t,pose_remove(r,full_pose) && pose_remove(r,suffix_pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Composable Deform_Stack: a skinned Pose_Slot ALSO deformed by an external
+// GPU deformer in the Geometry stage composes Skin -> External Deformer ->
+// pose_bounds.comp -> ray refit in the same frame cleanly.
+@(test)
+gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
+    if !SOFTWARE_TRACER {return}
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    vertices,indices,given:=skin_test_geometry()
+    source,origins,added:=test_mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added) {return}
+    rest:=test_rest(r,source)
+    influences:=test_by_cluster(origins,given[:])
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_deform_attach(r,pose),"external deformer attaches onto existing skinned Pose_Slot") {return}
+    Chained_Check :: struct {
+        pose:Pose_Handle,
+        saw_dirty:bool,
+        input_equals_written:bool,
+        saw_count:u32,
+        ran:int,
+    }
+    chained_pass :: proc(pass:^Stage_Pass,user:rawptr) {
+        cc:=(^Chained_Check)(user)
+        cc.saw_dirty=pass_pose_dirty(pass,cc.pose)
+        if !cc.saw_dirty {return}
+        written,input,count,_,ok:=pass_deformable(pass,cc.pose)
+        if !ok {return}
+        cc.input_equals_written=(input==written)
+        cc.saw_count=count
+        cc.ran+=1
+    }
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={3,4,6},forward={-3,-3.2,-6},up={0,1,0},fov_y=50,near=0.05,far=100,exposure=UNIT_EXPOSURE}
+    palette:=[2]Mat4{Mat4(1),Mat4(1)}
+    palette[1][1,3]=1.25
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    cc:=Chained_Check{pose=pose}
+    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc))
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    // Skin ran first in poses_record, so pass_pose_dirty is true AND pass_deformable hands input == written!
+    testing.expect(t,cc.saw_dirty && cc.input_equals_written && cc.saw_count==u32(len(rest)) && cc.ran==1,"external deformer sees skin dirty and chains in-place (input == written)")
+    // Bounds given again and again stay what they were: the reach is not taken of its own result.
+    testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2},0.5))
+    held:=pose_get(&r.scene,pose)
+    first_min,first_max:=held.bounds_min,held.bounds_max
+    for _ in 0..<10 {testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2},0.5))}
+    testing.expectf(t,held.bounds_min==first_min && held.bounds_max==first_max,"the bounds of a deformed skin drift: %v..%v, then %v..%v",first_min,first_max,held.bounds_min,held.bounds_max)
+    // A teleport poses it again from nothing: where it was before is where it is now, with what
+    // deforms it too, however far the palette went.
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    testing.expect(t,!held.fresh)
+    palette[0][0,3],palette[1][0,3]=40,40
+    testing.expect(t,skin_update(r,pose,palette[:],true) && held.fresh && held.dirty && !held.settle)
+    testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}) && !held.settle)
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    now,read_now:=test_posed(device,r,pose)
+    before,read_before:=test_posed(device,r,pose,true)
+    if testing.expect(t,read_now && read_before && len(now)==len(before)) {
+        for v,i in now {
+            if !testing.expectf(t,v.position==before[i].position && v.position.x>30,"vertex %d was at %v and is at %v after a teleport",i,before[i].position,v.position) {break}
+        }
+    }
+    // Detach skin while keeping external deformer: now pass_deformable hands rest_word (input != written)!
+    testing.expect(t,pose_skin_detach(r,pose))
+    testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}))
+    cc2:=Chained_Check{pose=pose}
+    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc2))
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    testing.expect(t,cc2.saw_dirty && !cc2.input_equals_written && cc2.saw_count==u32(len(rest)) && cc2.ran==1,"after skin detach, external deformer reads rest_word (input != written)")
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// GPU recompute tangents: non-uniformly deformed multi-cluster grid produces
+// angle-weighted normals and orthonormal UV-derived tangents matching geometric
+// ground truth, welded seamlessly across cluster boundaries, with 0 SyncVal errors.
+@(test)
+gpu_pose_recompute_tangents_matches_deformed_geometry :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    f:Fixture
+    if !skin_fixture(t,&f,false,mem.tracking_allocator(&tracker)) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    // 20x20 grid spans multiple clusters so cross-cluster seam welding is exercised.
+    CELLS :: 20
+    SIDE :: CELLS+1
+    vertices:=make([]Mesh_Vertex,SIDE*SIDE,context.temp_allocator)
+    given:=make([]Skin_Influence,SIDE*SIDE,context.temp_allocator)
+    indices:=make([]u32,CELLS*CELLS*6,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            vertices[idx]={
+                position={(u-0.5)*2,0,(v-0.5)*2},
+                normal={0,1,0},
+                tangent={1,0,0,1},
+                uv={u,v},
+                color={1,1,1},
+            }
+            given[idx]=test_two_joints(u)
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            quad:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            copy(indices[(z*CELLS+x)*6:][:6],quad[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    m:=r.scene.meshes[source]
+    testing.expectf(t,m.cluster_count>1,"expected multi-cluster grid, got %d clusters",m.cluster_count)
+    influences:=test_by_cluster(origins,given)
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true),"enable recompute_tangents") {return}
+    testing.expect(t,pose_recompute_tangents(r,pose))
+    m_after:=r.scene.meshes[source]
+    testing.expectf(t,m_after.tangent_normal_count>0 && m_after.tangent_normal_count<u32(len(vertices))/2,
+        "only shared cluster-seam vertices should get global normal accum slots (%d vs %d logical verts)",
+        m_after.tangent_normal_count,len(vertices))
+    local_only_count:=0
+    for w in r.scene.tangent_welds.data[m_after.tangent_weld_first:][:m_after.tangent_weld_count] {
+        if w.x==GPU_NONE {local_only_count+=1}
+    }
+    testing.expectf(t,local_only_count>len(vertices)/2,"expected majority of grid vertices to resolve locally in LDS (got %d/%d)",local_only_count,m_after.tangent_weld_count)
+    // Non-uniform bend + twist + anisotropic stretch so LBS normals diverge strongly from geometric normals.
+    palette:=[2]Mat4{
+        Mat4(1),
+        mm.transform_matrix({position={0.2,1.2,0.1},rotation=mm.quat_axis_angle({1,0,0},0.55),scale={1.4,0.6,0.8}}),
+    }
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    // Compute CPU ground-truth angle-weighted normals & UV tangents from the deformed positions.
+    // Accumulate per original logical vertex (origins[v]) so cross-cluster vertices weld cleanly.
+    acc_n:=make([]Vec3,len(vertices),context.temp_allocator)
+    acc_t:=make([]Vec3,len(vertices),context.temp_allocator)
+    acc_s:=make([]f32,len(vertices),context.temp_allocator)
+    orig_pos:=make([]Vec3,len(vertices),context.temp_allocator)
+    for v,i in actual {orig_pos[origins[i]]=v.position}
+    corner_angle :: proc(a,b:Vec3) -> f32 {
+        la,lb:=linalg.dot(a,a),linalg.dot(b,b)
+        if la<=1e-24 || lb<=1e-24 {return 0}
+        return math.acos(clamp(linalg.dot(a,b)/math.sqrt(la*lb),-1,1))
+    }
+    for k:=0;k<len(indices);k+=3 {
+        i0,i1,i2:=indices[k],indices[k+1],indices[k+2]
+        p0,p1,p2:=orig_pos[i0],orig_pos[i1],orig_pos[i2]
+        e1,e2:=p1-p0,p2-p0
+        fn:=linalg.cross(e1,e2)
+        if linalg.dot(fn,fn)<=1e-24 {continue}
+        face_n:=linalg.normalize(fn)
+        angles:=[3]f32{corner_angle(p1-p0,p2-p0),corner_angle(p2-p1,p0-p1),corner_angle(p0-p2,p1-p2)}
+        duv1,duv2:=vertices[i1].uv-vertices[i0].uv,vertices[i2].uv-vertices[i0].uv
+        det:=duv1.x*duv2.y-duv1.y*duv2.x
+        tri_t:=linalg.normalize((e1*duv2.y-e2*duv1.y)/det)
+        tri_b:=(e2*duv1.x-e1*duv2.x)/det
+        tri_s:=f32(-1) if linalg.dot(linalg.cross(face_n,tri_t),tri_b)<0 else f32(1)
+        corners:=[3]u32{i0,i1,i2}
+        for c,j in corners {
+            acc_n[c]+=face_n*angles[j]
+            acc_t[c]+=tri_t*angles[j]
+            acc_s[c]+=tri_s*angles[j]
+        }
+    }
+    worst_n_dot,worst_t_dot,worst_ortho:=f32(1),f32(1),f32(0)
+    for v,i in actual {
+        o:=origins[i]
+        ref_n:=linalg.normalize(acc_n[o])
+        ref_t:=linalg.normalize(acc_t[o]-ref_n*linalg.dot(ref_n,acc_t[o]))
+        ref_s:=f32(-1) if acc_s[o]<0 else f32(1)
+        gn:=mm.normal_unpack(v.normal)
+        gt,gs:=mm.tangent_unpack(v.tangent)
+        worst_n_dot=min(worst_n_dot,linalg.dot(gn,ref_n))
+        worst_t_dot=min(worst_t_dot,linalg.dot(gt,ref_t))
+        worst_ortho=max(worst_ortho,abs(linalg.dot(gn,gt)))
+        testing.expectf(t,gs==ref_s,"vertex %d tangent sign %f != %f",i,gs,ref_s)
+    }
+    testing.expectf(t,worst_n_dot>0.9995,"recomputed normals match deformed geometry (worst dot %.6f)",worst_n_dot)
+    testing.expectf(t,worst_t_dot>0.999,"recomputed tangents match deformed UV frame (worst dot %.6f)",worst_t_dot)
+    testing.expectf(t,worst_ortho<1e-3,"recomputed tangent orthogonal to normal (worst |dot| %.6f)",worst_ortho)
+
+    // Warm up both in-flight frame slots, then verify steady frames allocate 0 heap bytes & 0 GPU buffers.
+    for _ in 0..<2 {
+        palette[1][1,3]+=0.01
+        testing.expect(t,skin_update(r,pose,palette[:]))
+        testing.expect(t,fixture_frame(&f,{camera=camera}),r.error)
+    }
+    before_stats:=rhi.device_stats(device)
+    allocs_before:=tracker.total_allocation_count
+    {
+        context.allocator=mem.tracking_allocator(&tracker)
+        for _ in 0..<4 {
+            palette[1][1,3]+=0.05
+            testing.expect(t,skin_update(r,pose,palette[:]))
+            testing.expect(t,fixture_frame(&f,{camera=camera}),r.error)
+        }
+    }
+    testing.expect_value(t,tracker.total_allocation_count,allocs_before)
+    after_stats:=rhi.device_stats(device)
+    testing.expect_value(t,after_stats.buffers,before_stats.buffers)
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Relative Rodrigues recompute tangents: preserves authored custom/tilted
+// normals across both closed-fan interior vertices and open-fan cluster seams
+// under rigid/uniformly scaled rotation (rather than clobbering with raw
+// face-average normals).
+@(test)
+gpu_pose_recompute_tangents_preserves_authored_normals_and_closed_fans :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    // 20x20 grid produces multiple clusters with both closed-fan interiors and open-fan boundaries.
+    CELLS :: 20
+    SIDE :: CELLS+1
+    authored_n:=linalg.normalize(Vec3{0.5,0.8660254,0.0}) // tilted 30 deg from geometric +Y
+    vertices:=make([]Mesh_Vertex,SIDE*SIDE,context.temp_allocator)
+    given:=make([]Skin_Influence,SIDE*SIDE,context.temp_allocator)
+    indices:=make([]u32,CELLS*CELLS*6,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            vertices[idx]={
+                position={(u-0.5)*2,0,(v-0.5)*2},
+                normal=authored_n,
+                tangent={1,0,0,1},
+                uv={u,v},
+                color={1,1,1},
+            }
+            given[idx]={joints={0,0,0,0,0,0,0,0},weights={255,0,0,0,0,0,0,0}}
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            quad:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            copy(indices[(z*CELLS+x)*6:][:6],quad[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    testing.expect(t,r.scene.meshes[source].cluster_count>1,"expected multiple clusters for interior + seam coverage")
+    pose,created:=skin_create(r,source,test_by_cluster(origins,given),1)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true)) {return}
+
+    // Rotate 50 deg around X (orthogonal to rest face normal +Y) + uniform scale + translation.
+    rot:=mm.quat_axis_angle({1,0,0},0.8726646)
+    palette:=[1]Mat4{mm.transform_matrix({position={0.3,0.4,-0.2},rotation=rot,scale={1.3,1.3,1.3}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    expected_n:=linalg.normalize(mm.quat_rotate(rot,authored_n))
+    raw_face_n:=linalg.normalize(mm.quat_rotate(rot,Vec3{0,1,0}))
+    worst_dot,worst_ortho:=f32(1),f32(0)
+    for v in actual {
+        gn:=mm.normal_unpack(v.normal)
+        gt,gs:=mm.tangent_unpack(v.tangent)
+        worst_dot=min(worst_dot,linalg.dot(gn,expected_n))
+        worst_ortho=max(worst_ortho,abs(linalg.dot(gn,gt)))
+        testing.expect(t,abs(linalg.length(gn)-1)<1e-2 && abs(linalg.length(gt)-1)<1e-2 && (gs==1 || gs==-1))
+    }
+    testing.expectf(t,worst_dot>0.999,"authored tilted normal should be preserved across closed fans and seams (worst dot %.6f, raw face dot %.4f)",worst_dot,linalg.dot(expected_n,raw_face_n))
+    testing.expectf(t,worst_ortho<1e-3,"recomputed tangent orthogonal to authored normal (worst |dot| %.6f)",worst_ortho)
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Thin double-sided shell: coincident front (+Y) and back (-Y) triangles at
+// identical positions split cleanly during weld resolution so opposing faces
+// never cancel each other to zero, even when sharing identical authored normals.
+@(test)
+gpu_pose_recompute_tangents_splits_thin_double_sided_shell :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    CELLS :: 12
+    SIDE :: CELLS+1
+    half_verts:=SIDE*SIDE
+    half_idx:=CELLS*CELLS*6
+    vertices:=make([]Mesh_Vertex,half_verts*2,context.temp_allocator)
+    given:=make([]Skin_Influence,half_verts*2,context.temp_allocator)
+    indices:=make([]u32,half_idx*2,context.temp_allocator)
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            u,v:=f32(x)/f32(CELLS),f32(z)/f32(CELLS)
+            pos:=Vec3{(u-0.5)*2,0,(v-0.5)*2}
+            // Front shell: +Y winding & +Y authored normal.
+            vertices[idx]={position=pos,normal={0,1,0},tangent={1,0,0,1},uv={u,v},color={1,1,1}}
+            // Back shell: coincident position, -Y winding; first half uses -Y authored normal,
+            // second half deliberately shares +Y authored normal to test weld-side splitting.
+            back_n:=Vec3{0,-1,0} if x<SIDE/2 else Vec3{0,1,0}
+            vertices[half_verts+idx]={position=pos,normal=back_n,tangent={1,0,0,1},uv={u,v},color={1,1,1}}
+            inf:=test_two_joints(u)
+            given[idx]=inf
+            given[half_verts+idx]=inf
+        }
+    }
+    for z in 0..<CELLS {
+        for x in 0..<CELLS {
+            a:=u32(z*SIDE+x)
+            front:=[6]u32{a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1}
+            b:=u32(half_verts)+a
+            back:=[6]u32{b,b+1,b+SIDE,b+1,b+SIDE+1,b+SIDE}
+            copy(indices[(z*CELLS+x)*6:][:6],front[:])
+            copy(indices[half_idx+(z*CELLS+x)*6:][:6],back[:])
+        }
+    }
+    source,origins,added:=test_mesh_add(r,vertices,indices)
+    if !testing.expect(t,added,r.error) {return}
+    pose,created:=skin_create(r,source,test_by_cluster(origins,given),2)
+    if !testing.expect(t,created,r.error) {return}
+    if !testing.expect(t,pose_recompute_tangents_set(r,pose,true)) {return}
+
+    rot:=mm.quat_axis_angle({1,0,0},0.6)
+    palette:=[2]Mat4{Mat4(1),mm.transform_matrix({position={0,0.8,0},rotation=rot,scale={1,1,1}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    scene_given(r,{{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1}}},nil,{},{})
+    camera:=Camera{position={0,4,5},forward={0,-3,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    actual,read_ok:=test_posed(device,r,pose)
+    if !testing.expect(t,read_ok) {return}
+
+    front_n:=make([]Vec3,half_verts,context.temp_allocator)
+    back_n:=make([]Vec3,half_verts,context.temp_allocator)
+    for v,i in actual {
+        gn:=mm.normal_unpack(v.normal)
+        gt,_:=mm.tangent_unpack(v.tangent)
+        testing.expectf(t,abs(linalg.length(gn)-1)<1e-2 && abs(linalg.dot(gn,gt))<1e-2,"vertex %d invalid normal/tangent on thin shell",i)
+        o:=int(origins[i])
+        if o<half_verts {front_n[o]=gn} else {back_n[o-half_verts]=gn}
+    }
+    // Opposing authored halves must keep opposing bent normals (not cancelled); shared-normal halves
+    // must also stay unit-length and bent (dot with deformed front normal > 0.99, never stale rest +Y).
+    bent_shared_count:=0
+    for z in 0..<SIDE {
+        for x in 0..<SIDE {
+            idx:=z*SIDE+x
+            if x<SIDE/2 {
+                testing.expectf(t,linalg.dot(front_n[idx],back_n[idx])<-0.98,"thin shell front/back normals at (%d,%d) should oppose (dot=%.4f)",x,z,linalg.dot(front_n[idx],back_n[idx]))
+            } else {
+                testing.expectf(t,linalg.dot(front_n[idx],back_n[idx])>0.98,"shared-authored back shell should follow bent surface without cancellation (dot=%.4f)",linalg.dot(front_n[idx],back_n[idx]))
+                if back_n[idx].y<0.95 {bent_shared_count+=1}
+            }
+        }
+    }
+    testing.expect(t,bent_shared_count>0,"shared-authored thin shell half must rotate with deformed geometry instead of cancelling to rest")
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Skinned DAG visibility and distance gating: hidden, unreferenced, or far
+// sub-threshold poses skip GPU skinning/tangent/bounds dispatches while staying
+// dirty, then skin immediately on the exact frame they become visible with
+// clean zero-streak previous positions and 0 validation errors.
+@(test)
+gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    vertices,indices,given:=skin_test_geometry()
+    source,origins,added:=test_mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added,r.error) {return}
+    rest:=test_rest(r,source)
+    influences:=test_by_cluster(origins,given[:])
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+    testing.expect(t,pose_recompute_tangents_set(r,pose,true))
+
+    near_cam:=Camera{position={0,3,5},forward={0,-2,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    // Place camera far past the mesh's screen-size threshold and far clip plane.
+    far_cam:=Camera{position={0,3,5000},forward={0,0,-1},up={0,1,0},fov_y=50,near=0.1,far=500,exposure=UNIT_EXPOSURE}
+
+    // 1. Hidden instance: non-mutating skin_bones_range / pose_header_word must NOT defeat gating;
+    // skin_update marks pose dirty, frame skips GPU skinning, pose stays dirty and at rest.
+    desc:=Instance_Desc{object_id=1,mesh=source,pose=pose,transform=Mat4(1),tint={1,1,1},hidden=true}
+    scene_given(r,{desc},nil,{},{})
+    palette:=[2]Mat4{Mat4(1),Mat4(1)}
+    palette[1][1,3]=2.5
+    testing.expect(t,skin_update(r,pose,palette[:]))
+    _,bone_count,has_bones:=skin_bones_range(r,pose)
+    testing.expect(t,has_bones && bone_count==2)
+    testing.expect(t,pose_header_word(r,pose)!=GPU_NONE)
+    testing.expect(t,pose_dirty(r,pose))
+    if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,!pose_active_frame(r,pose),"hidden pose must report pose_active_frame=false even after skin_bones_range/pose_header_word")
+    testing.expect(t,pose_dirty(r,pose),"hidden pose must stay dirty after gated frame")
+    skipped_verts,read_skip:=test_posed(device,r,pose)
+    if !testing.expect(t,read_skip) {return}
+    for v,i in skipped_verts {
+        testing.expectf(t,linalg.length(v.position-rest[i].position)<1e-5,"hidden pose must not dispatch skinning (v%d moved from %v to %v)",i,rest[i].position,v.position)
+    }
+
+    // 2. Visible but far beyond minimum screen size & far clip: still gated and stays dirty.
+    desc.hidden=false
+    testing.expect(t,scene_update(r,0,{desc}))
+    palette[1][1,3]=3.0
+    testing.expect(t,skin_update(r,pose,palette[:]))
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,!pose_active_frame(r,pose),"far pose must report pose_active_frame=false")
+    testing.expect(t,pose_dirty(r,pose),"far sub-threshold pose must stay dirty after gated frame")
+    far_verts,read_far:=test_posed(device,r,pose)
+    if !testing.expect(t,read_far) {return}
+    for v,i in far_verts {
+        testing.expectf(t,linalg.length(v.position-rest[i].position)<1e-5,"far gated pose must not dispatch skinning (v%d moved)",i)
+    }
+
+    // 3. Exact frame the camera moves near: wakes up immediately, skins latest palette, clears dirty, snaps previous == current.
+    if !testing.expect(t,fixture_frame(&f,{camera=near_cam}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,pose_active_frame(r,pose),"visible near pose must report pose_active_frame=true")
+    testing.expect(t,!pose_dirty(r,pose),"awakened pose must settle dirty on its first visible frame")
+    woke_now,read_now:=test_posed(device,r,pose)
+    woke_prev,read_prev:=test_posed(device,r,pose,true)
+    if !testing.expect(t,read_now && read_prev) {return}
+    for v,i in woke_now {
+        expected:=skin_test_sample(rest[i],influences[i],palette[:])
+        testing.expectf(t,linalg.length(v.position-expected.position)<1e-4,"awakened vertex %d mismatch: got %v want %v",i,v.position,expected.position)
+        testing.expectf(t,linalg.length(woke_prev[i].position-v.position)<1e-5,"awakened vertex %d should snap previous == current to avoid stale motion streak",i)
+    }
+
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// Non-resident clusters: pose_recompute_tangents_set keeps the opt-in armed and
+// retries once clusters become resident, and pose_topology returns false until
+// every required cluster is resident. Also exercises explicit pose_mark_external_read.
+@(test)
+gpu_pose_residency_defers_tangent_welds_and_topology :: proc(t:^testing.T) {
+    f:Fixture
+    if !skin_fixture(t,&f,false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    vertices,indices,given:=skin_test_geometry()
+    source,origins,added:=test_mesh_add(r,vertices[:],indices[:])
+    if !testing.expect(t,added,r.error) {return}
+    influences:=test_by_cluster(origins,given[:])
+    pose,created:=skin_create(r,source,influences,2)
+    if !testing.expect(t,created,r.error) {return}
+
+    // Temporarily mark cluster 0's page non-resident to simulate streaming arrival.
+    m:=&r.scene.meshes[source]
+    pm:=record_pooled(&r.scene,m^)
+    c0_page:=pm.clusters[0].page
+    saved_base:=pm.pages[c0_page].base
+    pm.pages[c0_page].base=GPU_NONE
+
+    pos:=make([dynamic]Vec3,context.temp_allocator)
+    idx:=make([dynamic]u32,context.temp_allocator)
+    testing.expect(t,!pose_topology(r,pose,&pos,nil,&idx),"pose_topology must return false when a cluster is non-resident")
+    testing.expect_value(t,len(pos),0)
+    testing.expect_value(t,len(idx),0)
+    testing.expect(t,pose_recompute_tangents_set(r,pose,true),"opt-in must succeed and stay armed while non-resident")
+    testing.expect(t,pose_recompute_tangents(r,pose),"recompute_tangents opt-in must not be silently dropped")
+    testing.expect_value(t,m.tangent_weld_count,u32(0))
+
+    // Restore residency: pose_topology succeeds and the next frame builds welds & recomputes tangents automatically.
+    pm.pages[c0_page].base=saved_base
+    testing.expect(t,pose_topology(r,pose,&pos,nil,&idx),"pose_topology must succeed once all clusters are resident")
+    testing.expect(t,len(pos)>0 && len(idx)>0)
+
+    palette:=[2]Mat4{Mat4(1),mm.transform_matrix({position={0,0.4,0},rotation=mm.quat_axis_angle({1,0,0},0.4),scale={1,1,1}})}
+    testing.expect(t,skin_update(r,pose,palette[:],true))
+    // Exercise explicit pose_mark_external_read with no scene instance attached.
+    pose_mark_external_read(r,pose)
+    camera:=Camera{position={0,3,5},forward={0,-2,-5},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
+    if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expect(t,pose_active_frame(r,pose),"pose_mark_external_read keeps unreferenced pose active for the frame")
+    testing.expect_value(t,m.tangent_weld_count,m.vertex_count)
+    testing.expect(t,pose_remove(r,pose))
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

@@ -86,3 +86,62 @@ pose_corrective_authoring_roundtrips_inspects_and_rejects_invalid_rows :: proc(t
     testing.expect_value(t,len(set.pose.correctives),2)
     asset.asset_close(&file)
 }
+
+@(test)
+bone_dynamics_authoring_edits_branches_and_shared_colliders_by_name :: proc(t:^testing.T) {
+    f:=new(Authoring_Test)
+    defer free(f)
+    if !authoring_test_init(f,t,"bone-dynamics") {return}
+    defer authoring_test_destroy(f)
+    defaults:=new(Profile_Set_Params)
+    defer free(defaults)
+    profile_constraints_defaults(defaults)
+    inspect:=Asset_Inspect_Params{limit=8}
+    authoring_test_register(f,t,"set",Profile_Set_Params,authoring_profile_set,defaults)
+    authoring_test_register(f,t,"inspect",Asset_Inspect_Params,asset_inspect,&inspect)
+    for input in ([3]string{
+        `{"path":"hair.character","table":"Bone_Dynamics","bone_dynamics":{"name":"tufts","roots":[{"path":"scalp"},{"path":"tail"}],"excluded":[{"path":"ornament"}],"settings":{"tip":{"damping":2},"dummy_bone_length":0.12}}}`,
+        `{"path":"hair.character","table":"Dynamics_Collider","dynamics_collider":{"name":"chest","bone":{"path":"spine"},"kind":"Capsule","offset":[0,0.2,0],"half_length":0.3,"radius":0.15}}`,
+        `{"path":"hair.character","table":"Dynamics_Collider","dynamics_collider":{"name":"face","bone":{"path":"head"},"kind":"Plane","rotation":[0,0,0,1]}}`,
+    }) {
+        result:=authoring_test_execute(f,"set",input)
+        if !testing.expectf(t,result.code==0,"%s: %s",input,result.message) {return}
+    }
+
+    id:=authoring_test_id_text(authoring_test_id(f,"hair.character"))
+    for table in ([2]string{"Bone_Dynamics","Dynamics_Collider"}) {
+        result:=authoring_test_execute(f,"inspect",fmt.tprintf(
+            `{{"asset":"%s","table":"%s"}}`,id,table))
+        if !testing.expectf(t,result.code==0,"%s: %s",table,result.message) {return}
+        output:=api.json_compact(string(serial.writer_bytes(&f.out)))
+        testing.expect(t,strings.contains(output,`"Bone_Dynamics":1`) &&
+            strings.contains(output,`"Dynamics_Collider":2`))
+        if table=="Bone_Dynamics" {
+            testing.expect(t,strings.contains(output,`"path":"scalp"`) &&
+                strings.contains(output,`"path":"tail"`) &&
+                strings.contains(output,`"path":"ornament"`) &&
+                strings.contains(output,`"dummy_bone_length":0.12`))
+        } else {
+            testing.expect(t,strings.contains(output,`"kind":"Capsule"`) &&
+                strings.contains(output,`"kind":"Plane"`))
+        }
+    }
+    revision:=authoring_test_revision(f,"hair.character")
+    bad:=authoring_test_execute(f,"set",
+        `{"path":"hair.character","table":"Bone_Dynamics","bone_dynamics":{"name":"tufts","roots":[]}}`)
+    testing.expect_value(t,bad.code,api.INVALID_PARAMS)
+    testing.expect_value(t,authoring_test_revision(f,"hair.character"),revision)
+    removed:=authoring_test_execute(f,"set",
+        `{"path":"hair.character","table":"Dynamics_Collider","dynamics_collider":{"name":"face","bone":{"path":"head"},"kind":"Plane"},"remove":true}`)
+    testing.expect_value(t,removed.code,0)
+    file:asset.Asset
+    if !testing.expect_value(t,authoring_test_load(f,"hair.character",&file),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    set,error:=anim.character_view(&file,&f.assets.types)
+    if !testing.expect_value(t,error,asset.Error.None) {return}
+    testing.expect_value(t,len(set.pose.dynamics),1)
+    testing.expect_value(t,len(set.pose.dynamics_colliders),1)
+    testing.expect_value(t,set.pose.dynamics[0].settings.tip.damping,f32(2))
+    testing.expect_value(t,set.pose.dynamics[0].settings.root.stiffness,f32(60))
+    testing.expect_value(t,set.pose.dynamics_colliders[0].rotation,1)
+}

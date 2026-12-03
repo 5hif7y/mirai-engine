@@ -13,8 +13,9 @@ The optional `ragdoll` plugin depends on `animation` and `physics`. Its Runtime
   limits or anchors.
 - Each dynamic body has `Ragdoll_Bone{rig,bone,offset}`, with a rigid scale-one `offset` in the
   bone's space; colliders and masses use the normal components. The `Joint` of a child body is on
-  an entity under it whose `b` is the body of its parent bone; the constraints stay active in free
-  simulation and the root moves freely.
+  the body itself, its `b` the body of its parent bone; the constraints stay active in free
+  simulation and the root moves freely. Pairs that overlap at rest get an all-free filter joint on
+  an entity under the body of the pair.
 - The definitions are stored as a scene or prefab. `ragdoll_bind` binds existing bodies as a
   transaction: it validates all entries before adding components.
 
@@ -51,7 +52,7 @@ is detected in memory for the call and the `.skeleton` does not change.
   moves: hinge (elbows and knees) limits only the flexion turn and locks the other two; swing-twist
   (shoulders, hips, neck, spine, wrists, ankles) limits the twist and gives the swings a cone. The
   frame's X axis goes along the child body and Y is the flexion one (elbows forward, knees
-  backward); the entity of the joint gives the frame on the child and `b_frame` the one on the
+  backward); `a_anchor`/`a_rotation` give the frame on the child and `b_frame` the one on the
   parent, so they do not depend on where the bodies are when the joint is made.
 - A rig with `Ragdoll` or with bound bodies fails unless `replace`, which removes in the same step
   the bodies whose `Ragdoll_Bone.rig` is the rig, with what hangs from them. A body that contains
@@ -74,14 +75,17 @@ is detected in memory for the call and the `.skeleton` does not change.
 
 ## Order and memory
 
-- `ragdoll_prepare` (`simulate` stage, after `animation_sample` and before `physics_prepare`) is
-  the sole writer of the auxiliary rows: it creates them, takes the animated sample and queues
-  movements or drives. It asks `animation_read` for each rig that is not `Disabled`, so the
-  animation poses it in full from the next tick at any distance ([level of
+- `ragdoll_prepare` (`simulate` stage, before `physics_prepare` and `animation_sample`) is the
+  sole writer of the auxiliary rows: it creates them, takes the sample of the last tick and queues
+  movements or drives. It keeps `anim.Pose_Read` on each rig that is not `Disabled` (and takes it
+  from the rigs it gave it), so the animation poses it in full from that same tick at any
+  distance ([level of
   detail](../../mirai-animation/references/animation-budget.md#level-of-detail-by-distance)).
-- After physics, `ragdoll_pose` (`react` stage, before `animation_advance`) queues the world
-  physical poses, which `animation_advance` applies before sockets and skinning in the same tick.
-  The plugin never writes the `animation` buffers or the body transforms.
+- After physics, `ragdoll_pose` (`react` stage, `after="animation_constraints"
+  before="animation_place"`) sets the bones of `Simulated` and `Driven` bodies in the finished
+  pose of each rig with one `anim.rig_world_set` per rig (scratch `Ragdoll_Runtime.targets`), so
+  attachments, sockets and skinning take them in the same tick. It never writes the body
+  transforms.
 - It resolves paths only when the binding changes. `Ragdoll_Runtime.pose` is reused between rigs
   up to `Ragdoll_Settings.max_bones`; the initial reservations are transactions and stable steps do
   not allocate.

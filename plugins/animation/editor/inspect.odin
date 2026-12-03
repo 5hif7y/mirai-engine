@@ -93,7 +93,8 @@ Asset_Inspect_Result :: struct {
     limits:[]Authoring_Page(anim.Rotation_Constraint) `mirai:"optional"`,
     grounding:[]Authoring_Page(Profile_Grounding_Params) `mirai:"optional"`,
     twist:[]Authoring_Page(Profile_Twist_Params) `mirai:"optional"`,
-    springs:[]Authoring_Page(Profile_Spring_Params) `mirai:"optional"`,
+    bone_dynamics:[]Authoring_Page(Profile_Dynamics_Params) `mirai:"optional"`,
+    dynamics_colliders:[]Authoring_Page(anim.Bone_Dynamics_Collider) `mirai:"optional"`,
     multi_ik:[]Authoring_Page(Profile_Multi_Params) `mirai:"optional"`,
     spline_ik:[]Authoring_Page(Profile_Spline_Params) `mirai:"optional"`,
     correctives:[]Authoring_Page(anim.Pose_Corrective) `mirai:"optional"`,
@@ -112,7 +113,7 @@ Asset_Match_Clip :: struct {
     samples:[]Asset_Match_Sample `mirai:"optional,label=A blend: its points the search picks"`,
 }
 Asset_Match_Sample :: struct {weights:[anim.MATCH_BLEND]f32 `mirai:"label=Of clip, then of each of blend"`,speed:f32 `mirai:"optional,unit=m/s,label=Set by hand; omitted is measured from the blended feet"`}
-Asset_Match_Database :: struct {rows:u32,lanes:u32 `mirai:"optional,label=f32x4 a row: 8, or 12 with extra points"`,bytes:u64 `mirai:"optional"`,error:lib.Match_Build_Error `mirai:"label=Memory_Limit: it keeps more than memory; Invalid: a bone or clip is missing on the skeleton"`,turned:[][aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text,optional,label=Looping clips that travel with the body turned away from -Z, where the rig rests facing, in every frame: turn them with the Face_Rest verb of animation.clip.edit"`,turned_more:bool `mirai:"optional,label=More clips are turned than turned lists"`}
+Asset_Match_Database :: struct {rows:u32,lanes:u32 `mirai:"optional,label=f32x4 a row: 8, or 12 with extra points"`,bytes:u64 `mirai:"optional"`,error:lib.Match_Build_Error `mirai:"label=Memory_Limit: it keeps more than memory; Invalid: a bone or clip is missing on the skeleton"`,turned:[][aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text,optional,label=Looping clips that travel with the body turned away from -Z, where the rig rests facing, in every frame, and no clip of the set turned the other way: turn them with the Face_Rest verb of animation.clip.edit"`,turned_more:bool `mirai:"optional,label=More clips are turned than turned lists"`}
 Asset_Clip_Track :: struct {target:[aa.NODE_PATH_CAPACITY]u8 `mirai:"text"`,property:lib.Property,slot:u8,keys_total:u32}
 // What a part the entity lacks holds instead of its fields.
 Instance_Missing :: struct {
@@ -197,7 +198,7 @@ Instance_Lod :: struct {
     period:u32 `mirai:"optional,label=Ticks between two of its poses; 0 or 1: every tick"`,
     wait:bool `mirai:"optional,label=Not a tick of its cadence: its matching searches only when it must"`,
     skip:bool `mirai:"optional,label=Its pose was not evaluated: it keeps the last one"`,
-    plain:bool `mirai:"optional,label=Its grounding, springs, twists and correctives did not run"`,
+    plain:bool `mirai:"optional,label=Its grounding, bone dynamics, twists and correctives did not run"`,
     skipped:u32 `mirai:"optional,label=Ticks since its pose was last evaluated"`,
     waited:f32 `mirai:"optional,unit=s,label=Seconds of those ticks"`,
 }

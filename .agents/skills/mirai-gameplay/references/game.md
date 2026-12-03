@@ -15,12 +15,14 @@ Libraries talk to each other through queues in storages
 ([core](../../mirai-core/references/core.md#queues-and-references)). Each request goes to the queue
 of its owner and is taken by the function in parentheses:
 
-- **Move a body**: `phys.set_velocity(&requests, e, v)`, `apply_impulse`, `move_kinematic`,
-  `launch` in `^phys.Body_Requests` (`physics_step`); teleport it with `core.place(placer, ...)`
-  in `^core.Places` (`physics_places`).
+- **Move a body**: `phys.set_velocity(&requests, e, v)`, `apply_impulse`, `move_kinematic` in
+  `^phys.Body_Requests` (`physics_step`); teleport it with `core.place(placer, ...)` in
+  `^core.Places` (`physics_places`).
 - **Layered moves and mode of a character** (dash, wind; swimming): `locomotion.add_move`,
   `remove_moves`, `set_mode`, `claim_mode` (a custom mode, every tick it drives) in
-  `^locomotion.Locomotion_Requests` (`locomotion_step`).
+  `^locomotion.Locomotion_Requests` (`locomotion_step`). Throw, knock back or bounce a character
+  with a locomotion with one `locomotion.launch(&r, e, v, mix)`, never `set_mode` + `add_move` +
+  `phys.set_velocity`.
 - **Damage or cut**: `destruct.damage(&r, e, point, radius, impulse)`, `slice` in
   `^destruct.Destruct_Requests` (`destruct_step`).
 - **Drive a body, block actions**: `inp.drive`, `release`, `focus`,

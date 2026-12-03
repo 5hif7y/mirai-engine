@@ -50,6 +50,7 @@ PARTICLE_ATTRIBUTE_BYTES :: gpu.PARTICLE_ATTRIBUTE_BYTES
 Nested_View :: gpu.Nested_View
 NESTED_VIEW_CAPACITY :: gpu.NESTED_VIEW_CAPACITY
 Mesh_Handle :: gpu.Mesh_Handle
+Pose_Handle :: gpu.Pose_Handle
 Colors_Handle :: gpu.Colors_Handle
 Texture_Handle :: gpu.Texture_Handle
 Material_Handle :: gpu.Material_Handle
@@ -208,6 +209,9 @@ pass_texture :: gpu.pass_texture
 pass_texture_sample :: gpu.pass_texture_sample
 pass_vertices_begin :: gpu.pass_vertices_begin
 pass_deformable :: gpu.pass_deformable
+pass_pose_dirty :: gpu.pass_pose_dirty
+pass_pose_active :: gpu.pass_pose_active
+pass_skin_bones_bind :: gpu.pass_skin_bones_bind
 pass_end :: gpu.pass_end
 pass_pipeline :: gpu.pass_pipeline
 pass_params :: gpu.pass_params
@@ -222,6 +226,8 @@ pass_batch_target :: gpu.pass_batch_target
 pass_texture_copy :: gpu.pass_texture_copy
 pass_buffer_held :: gpu.pass_buffer_held
 pass_buffer_write :: gpu.pass_buffer_write
+pass_mesh_primitive_revision :: gpu.pass_mesh_primitive_revision
+pass_mesh_primitive_areas :: gpu.pass_mesh_primitive_areas
 pass_buffer_fill :: gpu.pass_buffer_fill
 pass_dispatch_indirect :: gpu.pass_dispatch_indirect
 pass_draw_indexed_indirect :: gpu.pass_draw_indexed_indirect
@@ -401,6 +407,11 @@ instance_placed :: proc(renderer:^Renderer,index:int) -> (mesh:Mesh_Handle,trans
     if renderer==nil || index<0 {return}
     return gpu.scene_instance_placed(renderer,u32(index))
 }
+
+instance_pose :: proc(renderer:^Renderer,index:int) -> Pose_Handle {
+    if renderer==nil || index<0 {return 0}
+    return gpu.scene_instance_pose(renderer,u32(index))
+}
 // How wet an instance of the renderer is, by its index (instance_object): 0 dry to 1
 // soaked. Every material darkens and smooths by it what is not metal, glass
 // or unlit, and a program reads it in Mirai_Surface_Context.wet. It stays
@@ -453,18 +464,87 @@ mesh_uploading :: proc(renderer:^Renderer,mesh:Mesh_Handle) -> bool {
     return renderer!=nil && gpu.mesh_uploading(renderer,mesh)
 }
 
-// A copy of level 0 of a mesh whose vertices the plugin writes in its
-// Geometry stage, in each frame it asked deformable_update for. A load
-// transaction.
-deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle) -> (Mesh_Handle,bool) {
+// Creates an external-deformer Pose_Slot sharing source's topology/clusters/DAG.
+deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle,first_level:u32=0,level0_only:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
-    return gpu.deformable_create(renderer,source)
+    return gpu.deformable_create(renderer,source,first_level,level0_only)
 }
 
-// Says that the next frame writes the vertices of a deformable, and the box
-// they stay in, in the space of the mesh.
-deformable_update :: proc(renderer:^Renderer,mesh:Mesh_Handle,bounds_min,bounds_max:[3]f32) -> bool {
-    return renderer!=nil && gpu.deformable_update(renderer,mesh,bounds_min,bounds_max)
+// Updates a deformable Pose_Slot's object-space bounds and marks it dirty.
+deformable_update :: proc(renderer:^Renderer,pose:Pose_Handle,bounds_min,bounds_max:[3]f32,reach:f32=0) -> bool {
+    return renderer!=nil && gpu.deformable_update(renderer,pose,bounds_min,bounds_max,reach)
+}
+
+pose_remove :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_remove(renderer,pose)
+}
+
+pose_valid :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_valid(renderer,pose)
+}
+
+pose_dirty :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_dirty(renderer,pose)
+}
+
+pose_active_frame :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_active_frame(renderer,pose)
+}
+
+pose_mark_external_read :: proc(renderer:^Renderer,pose:Pose_Handle) {
+    if renderer!=nil {gpu.pose_mark_external_read(renderer,pose)}
+}
+
+pose_source :: proc(renderer:^Renderer,pose:Pose_Handle) -> Mesh_Handle {
+    return renderer!=nil?gpu.pose_source(renderer,pose):0
+}
+
+pose_header_word :: proc(renderer:^Renderer,pose:Pose_Handle) -> u32 {
+    return renderer!=nil?gpu.pose_header_word(renderer,pose):gpu.GPU_NONE
+}
+
+pose_ray_cut_set :: proc(renderer:^Renderer,pose:Pose_Handle,cut:u32,pinned:=true) -> bool {
+    return renderer!=nil && gpu.pose_ray_cut_set(renderer,pose,cut,pinned)
+}
+
+pose_skin_attach :: proc(renderer:^Renderer,pose:Pose_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false) -> bool {
+    return renderer!=nil && gpu.pose_skin_attach(renderer,pose,influences,joint_count,morph,part)
+}
+
+pose_skin_detach :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_skin_detach(renderer,pose)
+}
+
+pose_deform_attach :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_deform_attach(renderer,pose)
+}
+
+pose_deform_detach :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_deform_detach(renderer,pose)
+}
+
+pose_recompute_tangents_set :: proc(renderer:^Renderer,pose:Pose_Handle,enabled:bool) -> bool {
+    return renderer!=nil && gpu.pose_recompute_tangents_set(renderer,pose,enabled)
+}
+
+pose_recompute_tangents :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
+    return renderer!=nil && gpu.pose_recompute_tangents(renderer,pose)
+}
+
+pose_topology :: proc(renderer:^Renderer,pose:Pose_Handle,positions:^[dynamic][3]f32,colors:^[dynamic]u32,indices:^[dynamic]u32) -> bool {
+    return renderer!=nil && gpu.pose_topology(renderer,pose,positions,colors,indices)
+}
+
+mesh_level0_primitives :: proc(renderer:^Renderer,mesh:Mesh_Handle,positions:^[dynamic][3]f32,normals:^[dynamic][3]f32,indices:^[dynamic]u32,primitives:^[dynamic]u32,colors:^[dynamic]u32=nil) -> bool {
+    return renderer!=nil && gpu.mesh_level0_primitives(renderer,mesh,positions,normals,indices,primitives,colors)
+}
+
+// Persistent GPU bone transform buffer range for a skinned Pose_Slot (Skin_Joint
+// elements: current+previous 3x4 rows). VFX and extensions can read directly
+// from skin_bones_buffer / pass_skin_bones_bind without depending on animation.
+skin_bones_range :: proc(renderer:^Renderer,pose:Pose_Handle) -> (first,count:u32,ok:bool) {
+    if renderer==nil {return 0,0,false}
+    return gpu.skin_bones_range(renderer,pose)
 }
 
 Skin_Influence :: gpu.Skin_Influence
@@ -473,28 +553,15 @@ Morph_Range :: gpu.Morph_Range
 Morph_Delta :: gpu.Morph_Delta
 Skin_Part_Pose :: gpu.Skin_Part_Pose
 
-// A copy of a skinned mesh, posed on its own, that the renderer deforms by
-// joints on the GPU: the influences of its vertices name joints of the
-// palettes skin_update gives it. Influences for the vertices of level 0 pose
-// that level; for every vertex of the mesh, every level. morph: the targets
-// of those vertices, which move them before the joints do. part: it has a
-// part that a view which does not draw its layers draws collapsed
-// (Skin_Part_Pose). A load transaction; mesh_remove frees it. One larger than
-// what a frame uploads goes over frames: an instance of it, and the mesh it
-// replaces (Instance_Desc.replace_source), are drawn once all of it went
-// (mesh_uploading).
-skin_create :: proc(renderer:^Renderer,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false) -> (Mesh_Handle,bool) {
+// Creates a skinned Pose_Slot over source without cloning its mesh data.
+skin_create :: proc(renderer:^Renderer,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false,first_level:u32=0) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
-    return gpu.skin_create(renderer,source,influences,joint_count,morph,part)
+    return gpu.skin_create(renderer,source,influences,joint_count,morph,part,first_level)
 }
 
-// The palette the next frame deforms a skin with: by joint, from the bind
-// pose to the space of the mesh, and the weights of its morph targets (none:
-// those it had). reset_motion: no motion since the frame before is drawn, as
-// after a cut. part: the palette that collapses its part and its layers.
-// Unchanged ones cost nothing.
-skin_update :: proc(renderer:^Renderer,mesh:Mesh_Handle,palette:[]matrix[4,4]f32,reset_motion:=false,morph_weights:[]f32=nil,part:Skin_Part_Pose={}) -> bool {
-    return renderer!=nil && gpu.skin_update(renderer,mesh,palette,reset_motion,morph_weights,part)
+// Updates a skinned Pose_Slot's bone palette, morph weights, and optional part palette.
+skin_update :: proc(renderer:^Renderer,pose:Pose_Handle,palette:[]matrix[4,4]f32,reset_motion:=false,morph_weights:[]f32=nil,part:Skin_Part_Pose={}) -> bool {
+    return renderer!=nil && gpu.skin_update(renderer,pose,palette,reset_motion,morph_weights,part)
 }
 
 Batch_Handle :: gpu.Batch_Handle

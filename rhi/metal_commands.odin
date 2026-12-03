@@ -335,7 +335,7 @@ cmd_set_scissor :: proc(c: ^Command_List, x, y: i32, width, height: u32) {
 // ---------------------------------------------------------------- bindings
 
 cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
-	p := pool_get(&c.device.pipelines, base.Handle(pipeline))
+	p := grow_pool_get(&c.device.pipelines, base.Handle(pipeline))
 	if p == nil {set_error(c.device, "bind of an invalid pipeline"); c.pipeline = 0; return}
 	if c.pipeline == pipeline {return}
 	mtl_count(c, .Pipeline_Bind)
@@ -427,7 +427,7 @@ mtl_use_accel :: proc(c: ^Command_List, a: ^Mtl_Accel) {
 @(private)
 mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 	d := c.device
-	p := pool_get(&d.pipelines, base.Handle(c.pipeline))
+	p := grow_pool_get(&d.pipelines, base.Handle(c.pipeline))
 	if p == nil {set_error(d, "draw or dispatch without a pipeline"); return false}
 	if p.is_compute != compute {
 		set_error(d, "pipeline %s is a %s pipeline", p.name, "compute" if p.is_compute else "graphics")
@@ -543,7 +543,7 @@ mtl_index_buffer :: proc(c: ^Command_List) -> ^MTL.Buffer {
 
 @(private)
 mtl_primitive :: proc(c: ^Command_List) -> MTL.PrimitiveType {
-	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline))
+	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline))
 	return p.primitive if p != nil else .Triangle
 }
 
@@ -601,7 +601,7 @@ cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {
 	if x == 0 || y == 0 || z == 0 {return}
 	if !mtl_flush_bindings(c, true) {return}
 	mtl_count(c, .Dispatch)
-	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline))
+	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline))
 	MTL.ComputeCommandEncoder_dispatchThreadgroups(c.compute, MTL.Size{NS.UInteger(x), NS.UInteger(y), NS.UInteger(z)}, p.threadgroup)
 }
 
@@ -611,7 +611,7 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 	if b == nil {return}
 	if !mtl_flush_bindings(c, true) {return}
 	mtl_count(c, .Indirect_Dispatch)
-	p := pool_get(&c.device.pipelines, base.Handle(c.pipeline))
+	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline))
 	MTL.ComputeCommandEncoder_dispatchThreadgroupsWithIndirectBuffer(c.compute, b.handle, NS.UInteger(offset), p.threadgroup)
 }
 

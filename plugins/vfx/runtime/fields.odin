@@ -2,18 +2,22 @@ package vfx
 
 import "core:math/linalg"
 import "core:mem"
+import "core:slice"
 import "mirai:core"
 import erender "mirai:engine/render"
 import volume "mirai:engine/volume"
+import mm "mirai:std/math"
 
 // The particles of the world fall and blow as the bodies and the foliage do:
 // each one, on the GPU, with the gravity and the wind of where it is, from
 // the same volumes (volume.Gravity, volume.Wind) combined as engine/volume
-// combines them. Its effect says what share of the gravity it takes
-// (effect gravity) and its drag how fast it reaches the wind. The particles
-// of an effect view are of no place: they fall with GRAVITY.
+// combines them, and active Fluid volumes/planes (via core.World_Queries) so
+// declarative Particle_Medium (.Air/.Fluid) culls particles at the water
+// surface without manual game-side emitter toggling. The particles of an
+// effect view are of no place: they fall with GRAVITY.
 
 GRAVITY_VOLUMES :: 8 // the most a particle combines; past it the lowest priorities are left out
+FLUID_VOLUMES :: 8   // active fluid planes/boxes and dry boxes uploaded to GPU
 
 // particles.slang Particle_Gravity: every Gravity of the world in the order they apply.
 Gpu_Gravity :: struct {
@@ -24,39 +28,109 @@ Gpu_Gravity :: struct {
     outlines:volume.Gpu_Outlines,
 }
 
+// particles.slang Particle_Fluids: active Fluid volumes/planes and dry boxes
+// in ascending priority order (last matching volume wins).
+Gpu_Fluids :: struct {
+    count:[4]u32,
+    volumes:[FLUID_VOLUMES]volume.Gpu_Volume,
+    flags:[FLUID_VOLUMES][4]u32, // x: 0 = fluid (wet), 1 = dry box (air)
+    outlines:volume.Gpu_Outlines,
+}
+
 // particles.slang: what pool_prepare puts in the rows of the frame for the
 // particles of the world, relative to the origin of the frame.
 Gpu_Fields :: struct {
     fallback:[4]f32, // xyz the gravity where no Gravity rules
     gravity:Gpu_Gravity,
     wind:volume.Gpu_Wind,
+    fluid:Gpu_Fluids,
 }
-#assert(size_of(Gpu_Fields)==16+16+GRAVITY_VOLUMES*(80+32)+size_of(volume.Gpu_Outlines)+size_of(volume.Gpu_Wind))
+#assert(offset_of(Gpu_Fields,wind)==16+16+GRAVITY_VOLUMES*(80+32)+size_of(volume.Gpu_Outlines))
+#assert(offset_of(Gpu_Fields,fluid)==offset_of(Gpu_Fields,wind)+size_of(volume.Gpu_Wind))
+#assert(size_of(Gpu_Fields)==offset_of(Gpu_Fields,fluid)+16+FLUID_VOLUMES*(80+16)+size_of(volume.Gpu_Outlines))
 
-// The gravity and the wind of the world, from its fields.
-fields_of :: proc(gravities:^core.Table(volume.Gravity,$A),winds:^core.Table(volume.Wind,.Read),zones:volume.Where) -> (f:Gpu_Fields) {
+@(private="file")
+fluid_volume_size :: proc "contextless" (v:volume.Volume,at:mm.Transform) -> f32 {
+    switch v.shape {
+    case .Unbounded,.Plane: return max(f32)
+    case .Box,.Outline:
+        s:=v.extents*linalg.abs(at.scale)*2
+        return s.x*s.y*s.z
+    case .Sphere:
+        scale:=linalg.abs(at.scale)
+        r:=v.extents.x*max(scale.x,scale.y,scale.z)
+        return r*r*r
+    }
+    return max(f32)
+}
+
+// The gravity, wind and fluid volumes of the world, from its fields.
+fields_of :: proc(gravities:^core.Table(volume.Gravity,$A),winds:^core.Table(volume.Wind,.Read),zones:volume.Where,fluids:[]core.World_Fluid_Region=nil) -> (f:Gpu_Fields) {
     f.fallback.xyz=volume.GRAVITY_WORLD
     if winds!=nil {f.wind=volume.gpu_wind(winds,zones)}
-    if gravities==nil {return}
-    rows:[GRAVITY_VOLUMES]i32
-    n:=volume.ordered(zones,gravities,rows[:])
-    g:=&f.gravity
-    for i in 0..<n {
-        e:=core.entity_at(gravities,int(rows[i]))
-        v,at,outline,_:=volume.placed(zones,e)
-        world,_:=core.get(zones.worlds,e)
-        field:=core.at(gravities,int(rows[i]))
-        g.volumes[i]=volume.gpu_volume(v,at,field.zone,outline,&g.outlines)
-        switch field.pull {
-        case .Down:
-            g.pulls[i].xyz=volume.gravity_of(field,world.transform,{})
-        case .Center:
-            scale:=linalg.abs(world.scale)
-            g.pulls[i].xyz=world.position
-            g.centers[i]={1,field.acceleration,field.radius*max(scale.x,scale.y,scale.z),0}
+    if gravities!=nil {
+        rows:[GRAVITY_VOLUMES]i32
+        n:=volume.ordered(zones,gravities,rows[:])
+        g:=&f.gravity
+        for i in 0..<n {
+            e:=core.entity_at(gravities,int(rows[i]))
+            v,at,outline,_:=volume.placed(zones,e)
+            world,_:=core.get(zones.worlds,e)
+            field:=core.at(gravities,int(rows[i]))
+            g.volumes[i]=volume.gpu_volume(v,at,field.zone,outline,&g.outlines)
+            switch field.pull {
+            case .Down:
+                g.pulls[i].xyz=volume.gravity_of(field,world.transform,{})
+            case .Center:
+                scale:=linalg.abs(world.scale)
+                g.pulls[i].xyz=world.position
+                g.centers[i]={1,field.acceleration,field.radius*max(scale.x,scale.y,scale.z),0}
+            }
         }
+        g.count.x=u32(n)
     }
-    g.count.x=u32(n)
+    if len(fluids)>0 {
+        Entry :: struct {
+            region:core.World_Fluid_Region,
+            v:volume.Volume,
+            at:mm.Transform,
+            outline:[]mm.Path_Point,
+            size:f32,
+        }
+        entries:[FLUID_VOLUMES*2]Entry
+        count:=0
+        for region in fluids {
+            if count>=len(entries) {break}
+            v:volume.Volume
+            at:mm.Transform
+            outline:[]mm.Path_Point
+            if region.entity!=core.NONE && zones.volumes!=nil && zones.worlds!=nil && core.has(zones.volumes,region.entity) {
+                ok:bool
+                v,at,outline,ok=volume.placed(zones,region.entity)
+                if !ok {continue}
+            } else {
+                v=volume.plane() if region.plane else volume.box(region.extents)
+                at={position=region.position,rotation=region.rotation==0?1:region.rotation,scale={1,1,1}}
+            }
+            entries[count]={region=region,v=v,at=at,outline=outline,size=fluid_volume_size(v,at)}
+            count+=1
+        }
+        // Ascending priority; ties put larger volumes first so smaller nested volumes win.
+        slice.sort_by(entries[:count],proc(a,b:Entry) -> bool {
+            if a.region.priority!=b.region.priority {return a.region.priority<b.region.priority}
+            return a.size>b.size
+        })
+        // Keep the highest-priority FLUID_VOLUMES entries.
+        start:=max(count-FLUID_VOLUMES,0)
+        fl:=&f.fluid
+        n:=0
+        for &entry in entries[start:count] {
+            fl.volumes[n]=volume.gpu_volume(entry.v,entry.at,{},entry.outline,&fl.outlines)
+            fl.flags[n]={1 if entry.region.dry else 0,0,0,0}
+            n+=1
+        }
+        fl.count.x=u32(n)
+    }
     return
 }
 
@@ -69,13 +143,17 @@ fields_relative :: proc "contextless" (f:Gpu_Fields,origin:[3]f32) -> Gpu_Fields
         if g.centers[i].x!=0 {g.pulls[i].xyz=erender.origin_point(g.pulls[i].xyz,origin)}
     }
     f.wind=volume.gpu_wind_relative(f.wind,origin)
+    fl:=&f.fluid
+    for i in 0..<min(fl.count.x,FLUID_VOLUMES) {
+        fl.volumes[i]=volume.gpu_volume_relative(fl.volumes[i],origin)
+    }
     return f
 }
-
 
 @(private)
 fields_sync :: proc(sync:^Particle_Sync,gravities:^core.Table(volume.Gravity,.Read),
     winds:^core.Table(volume.Wind,.Read),zones:volume.Where,
+    world:core.World_Read={},queries:core.Ref(core.World_Queries)={},
 ) {
     touched :: proc(table:^core.Table($T,$A),seen:^core.Seen) -> bool {
         return table!=nil && core.touched(table,seen)
@@ -85,8 +163,20 @@ fields_sync :: proc(sync:^Particle_Sync,gravities:^core.Table(volume.Gravity,.Re
         touched(zones.volumes,&seen[2]) | touched(zones.worlds,&seen[3]) |
         touched(zones.parents,&seen[4]) | touched(zones.sections,&seen[5]) |
         touched(zones.splines,&seen[6])
+    regions:[FLUID_VOLUMES*2]core.World_Fluid_Region
+    fluid_count:=0
+    fluid_stamp:=u64(0)
+    if q:=core.world_query_read(world,queries);q.fluids!=nil {
+        total:int
+        total,fluid_stamp=q.fluids(q.user,regions[:])
+        fluid_count=min(total,len(regions))
+    }
+    if fluid_stamp!=sync.fields_fluid_stamp {
+        sync.fields_fluid_stamp=fluid_stamp
+        changed=true
+    }
     if !changed && sync.fields_ready {return}
-    fields:=fields_of(gravities,winds,zones)
+    fields:=fields_of(gravities,winds,zones,regions[:fluid_count])
     if !sync.fields_ready || mem.compare(mem.ptr_to_bytes(&fields),mem.ptr_to_bytes(&sync.fields))!=0 {
         sync.fields=fields
         sync.fields_ready=true

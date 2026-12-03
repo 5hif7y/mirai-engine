@@ -219,7 +219,7 @@ ground_table_fill :: proc "contextless" (g: ^Ground, entries: [][4]u8) -> (low: 
 ground_programs_ready :: proc(r: ^Renderer) -> bool {
 	m := &r.points
 	for program in renderer_programs(r) {
-		if program.domain != .Surface || program.id >= m.programs || r.scene.program_rows[program.id] == 0 {continue}
+		if program.domain != .Surface || program.id >= m.programs || !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
 		if points_pipeline(r, program) == 0 && m.codes[program.id] != nil {return false}
 	}
 	return true
@@ -261,13 +261,14 @@ ground_bake :: proc(p: ^Pass) {
 		height = inst.bounds_max.y - inst.bounds_min.y + 2,
 	}
 	rhi.cmd_timestamp(cmd, "ground color")
-	batch := points_begin(p)
+	mask := instance_opaque_program_mask(&r.scene, slot.chunk.instance)
+	batch := points_begin(p, .Mask, &mask)
 	rhi.cmd_bind_pipeline(cmd, pipeline^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, g.staging)
 	points_bind(p)
 	rhi.cmd_dispatch(cmd, groups(GROUND_TEXELS * GROUND_TEXELS, 32))
-	points_rounds(p, batch, pipeline^, &params, 1)
+	points_rounds(p, batch, pipeline^, &params, 1, .Mask, &mask)
 	for level in u32(1) ..< GROUND_MIPS {
 		params.level = level
 		set_params(cmd, &params)

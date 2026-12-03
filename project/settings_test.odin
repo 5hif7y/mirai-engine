@@ -83,42 +83,51 @@ settings_layers_read_from_the_code_up_and_keep_what_differs :: proc(t:^testing.T
     settings_save(settings,.Engine,root,engine)
     testing.expect(t,strings.contains(file_text(engine_file),`"Rule": {"count": 8}`))
 
+    // The file of the project holds what the project sets, never what only
+    // the engine layer of this machine holds.
     testing.expect(t,os.write_entire_file(project_file,`{"Plugin": {"strength": 0.5}, "Sample": {"scale": 1}}`)==nil)
+    settings_load(settings,root,engine)
+    testing.expect_value(t,sample,Sample{count=1,scale=1,inner={level=3}})
     sample.count=7
     error,_=settings_save(settings,.Project,root,engine)
     testing.expect_value(t,error.code,Error_Code.None)
     text=file_text(project_file)
-    testing.expect(t,strings.contains(text,`"count": 7`) && strings.contains(text,`"Plugin": {"strength": 0.5}`),text)
-    testing.expect(t,!strings.contains(text,`"scale"`) && !strings.contains(text,`"inner"`),text)
+    testing.expect(t,strings.contains(text,`"count": 7`) && strings.contains(text,`"scale": 1`) && strings.contains(text,`"Plugin": {"strength": 0.5}`),text)
+    testing.expect(t,!strings.contains(text,`"inner"`),text)
 
     sample={}
     error,_=settings_load(settings,root,engine)
     testing.expect_value(t,error.code,Error_Code.None)
-    testing.expect_value(t,sample,Sample{count=7,scale=5,inner={level=3}})
+    testing.expect_value(t,sample,Sample{count=7,scale=1,inner={level=3}})
     error,_=settings_load(settings,root,engine,{.Engine})
     testing.expect_value(t,sample,Sample{count=1,scale=5,inner={level=3}})
 
     // The engine changes what the project does not set.
-    sample.scale=9
+    sample.inner.level=9
     error,_=settings_save(settings,.Engine,root,engine)
     testing.expect_value(t,error.code,Error_Code.None)
     settings_load(settings,root,engine)
-    testing.expect_value(t,sample,Sample{count=7,scale=9,inner={level=3}})
+    testing.expect_value(t,sample,Sample{count=7,scale=1,inner={level=9}})
 
-    // The project sets it, and keeps it while the engine changes; back to the
-    // value of the engine, its file forgets it.
-    sample.scale=4
-    settings_save(settings,.Project,root,engine)
-    testing.expect(t,strings.contains(file_text(project_file),`"scale": 4`))
+    // A field the project sets stays in its file when the engine layer of this
+    // machine holds the same value: the other machines read the file without it.
     settings_load(settings,root,engine,{.Engine})
-    sample.scale=6
+    sample.scale=1
     settings_save(settings,.Engine,root,engine)
     settings_load(settings,root,engine)
-    testing.expect_value(t,sample.scale,f32(4))
-    sample.scale=6
-    settings_save(settings,.Project,root,engine)
-    testing.expect(t,!strings.contains(file_text(project_file),`"scale"`))
-    sample.count=1
+    sample.count=8
+    error,_=settings_save(settings,.Project,root,engine)
+    testing.expect_value(t,error.code,Error_Code.None)
+    text=file_text(project_file)
+    testing.expect(t,strings.contains(text,`"count": 8`) && strings.contains(text,`"scale": 1`) && !strings.contains(text,`"inner"`),text)
+
+    // Back to what the layers under it leave, the file forgets it.
+    settings_load(settings,root,engine,{.Engine})
+    sample.scale=5
+    settings_save(settings,.Engine,root,engine)
+    settings_load(settings,root,engine)
+    testing.expect_value(t,sample,Sample{count=8,scale=1,inner={level=9}})
+    settings_load(settings,root,engine,{.Engine})
     settings_save(settings,.Project,root,engine)
     text=file_text(project_file)
     testing.expect(t,!strings.contains(text,`"Sample"`) && strings.contains(text,`"Plugin"`),text)
@@ -128,6 +137,14 @@ settings_layers_read_from_the_code_up_and_keep_what_differs :: proc(t:^testing.T
     error,failed=settings_save(settings,.Project,root,engine)
     testing.expect_value(t,error.code,Error_Code.Text)
     testing.expect_value(t,failed,Settings_Layer.Engine)
+
+    // A broken file of the project is not written over.
+    broken:=`{"Sample": {"scale": }}`
+    testing.expect(t,os.write_entire_file(engine_file,`{"version": 3}`)==nil && os.write_entire_file(project_file,broken)==nil)
+    error,failed=settings_save(settings,.Project,root,engine)
+    testing.expect_value(t,error.code,Error_Code.Text)
+    testing.expect_value(t,failed,Settings_Layer.Project)
+    testing.expect_value(t,file_text(project_file),broken)
 }
 
 // A file of the machine of another version, or of none, is not read; the next

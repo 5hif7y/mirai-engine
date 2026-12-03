@@ -151,10 +151,10 @@ Cinematic_Seats :: struct {
     seats:^core.Table(input.Seat,.Read),
 }
 
-// Runs after animation_advance, whose Playback it reads: the seats see the cameras where the clip put
+// Runs after animation_place, whose Playback it reads: the seats see the cameras where the clip put
 // them in this tick, and the actions of the actors are where the clip is. In the editor, where the
 // game does not play, only the actors follow the head of the clip.
-@(step="fixed",loops="game editor",stage="react",after="animation_advance")
+@(step="fixed",loops="game editor",stage="react",after="animation_place")
 cinematic_advance :: proc(
     entities:core.Ref(core.Entities),cinematics:^core.Table(Cinematic,.Read),
     states:^core.Table(Cinematic_State),actors:Cinematic_Actors,audience:Cinematic_Seats,

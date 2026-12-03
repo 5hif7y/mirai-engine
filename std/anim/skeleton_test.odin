@@ -1,5 +1,6 @@
 package mirai_anim
 
+import "base:runtime"
 import "core:testing"
 import "core:math/linalg"
 import math "mirai:std/math"
@@ -209,4 +210,61 @@ quaternion_cubic_spline_uses_authored_component_tangents :: proc(t:^testing.T) {
     }
     value:=track_evaluate(keys[:],.Rotation,1)
     testing.expect(t,near(value.y,0.70710677) && near(value.w,0.70710677))
+}
+
+@(test)
+simd_hierarchy_and_palette_match_scalar_for_empty_odd_and_large_rigs :: proc(t:^testing.T) {
+    BONES :: 257
+    parents:[BONES]i32
+    local,world,reference:[BONES]math.Transform
+    inverse,palette:[BONES]math.Mat4
+    root:=math.Transform{{1,-1,2},math.quat_axis_angle({0,1,0},.3),{1.1,.8,-.9}}
+    for &value,i in local {
+        parents[i]=i32(i-1) if i%7!=0 else -1
+        value={
+            position={f32(i%4)*.13,-.15,.7},
+            rotation=math.quat_axis_angle({1,2,3},f32(i%7)*.19-.5),
+            scale={1.03,1.02,1.01},
+        }
+        if i%2==1 {value.rotation=-value.rotation}
+        inverse[i]=math.transform_matrix({{.2,-.5,.9},math.quat_axis_angle({0,1,1},.35),{.7,1.2,.5}})
+    }
+    compose_scalar :: proc(a,b:math.Transform) -> math.Transform {
+        v:=a.scale*b.position
+        u:=math.Vec3{a.rotation.x,a.rotation.y,a.rotation.z}
+        twice:=2*linalg.cross(u,v)
+        return {a.position+(v+a.rotation.w*twice+linalg.cross(u,twice)),
+            a.rotation*b.rotation,a.scale*b.scale}
+    }
+    for n in ([6]int{0,1,3,4,5,BONES}) {
+        for parent,i in parents[:n] {
+            above:=reference[parent] if parent>=0 else root
+            reference[i]=compose_scalar(above,local[i])
+        }
+        saved:=context
+        context.allocator=runtime.nil_allocator()
+        context.temp_allocator=context.allocator
+        posed:=pose_world(parents[:n],local[:n],world[:n],root)
+        computed:=skeleton_palette(world[:n],inverse[:n],palette[:n])
+        context=saved
+        testing.expect_value(t,posed,n>0)
+        testing.expect(t,computed)
+        for expected,i in reference[:n] {
+            actual:=world[i]
+            testing.expectf(t,near_vec(actual.position,expected.position,1e-5) &&
+                near_vec(actual.scale,expected.scale,1e-5) &&
+                math.quat_angle(actual.rotation,expected.rotation)<1e-5 &&
+                abs(linalg.dot(actual.rotation,actual.rotation)-1)<1e-5,
+                "%d bones, world transform %d",n,i)
+            basis:=math.transform_matrix(expected)
+            for col in 0..<4 {
+                for row in 0..<4 {
+                    sum:=f32(0)
+                    for k in 0..<4 {sum+=basis[row,k]*inverse[i][k,col]}
+                    testing.expectf(t,abs(palette[i][row,col]-sum)<=1e-5,
+                        "%d bones, palette %d at (%d, %d)",n,i,row,col)
+                }
+            }
+        }
+    }
 }

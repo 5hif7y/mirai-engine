@@ -18,7 +18,7 @@ Preview_Goal :: struct {
     name:[256]u8 `mirai:"text"`,
     effector:[64]u8 `mirai:"text,optional"`,
     target:Spatial_Target_Params `mirai:"optional"`,
-    position:mm.Vec3 `mirai:"optional,label=Spring: the force"`,
+    position:mm.Vec3 `mirai:"optional,label=Bone Dynamics: the force"`,
     contact:f32 `mirai:"optional,min=0,max=1"`,
     grounded:bool `mirai:"optional"`,
 }

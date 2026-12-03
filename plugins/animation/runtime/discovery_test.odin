@@ -29,11 +29,11 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     tracked:=mem.tracking_allocator(&tracker)
     characters:Character_Assets;defer character_assets_free(&characters)
     look:=make([]Look_Constraint,1);defer delete(look);look[0]=LOOK_CONSTRAINT_DEFAULT;look[0].bone=bone_ref("head")
-    spring:=SPRING_CONSTRAINT_DEFAULT;base.text_set(spring.name[:],"tail")
-    spring.root,spring.end=bone_ref("joint1"),bone_ref("joint3")
+    dynamics_config:=BONE_DYNAMICS_DEFAULT;base.text_set(dynamics_config.name[:],"tail")
+    dynamics_config.roots,dynamics_config.tips={bone_ref("joint1")},{bone_ref("joint3")}
     follow:=FOLLOW_CONSTRAINT_DEFAULT;base.text_set(follow.name[:],"chest")
     follow.bone=bone_ref("joint2");follow.keep_world=true
-    test_character_seed(&characters,{3,4},{pose={look=look,springs={spring},follow={follow}}})
+    test_character_seed(&characters,{3,4},{pose={look=look,dynamics={dynamics_config},follow={follow}}})
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=tracked}
     test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
@@ -57,13 +57,13 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
 
     state:=rig_test_state(looker,3,1);defer playing_free(&state)
     requests:Animation_Requests;defer delete(requests.modifiers.items)
-    modifier(&requests,{rig=looker,kind=.Spring,position={1,0,0},weight=1,enabled=true,goal=true},"tail")
+    modifier(&requests,{rig=looker,kind=.Bone_Dynamics,position={1,0,0},weight=1,enabled=true,goal=true},"tail")
     modifier(&requests,{rig=looker,kind=.Follow,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"chest")
     modifier_take(&modifiers,&characters,&requests,nil,0)
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
-    spring_state,follow_state:=raw_data(rig.spring_states),raw_data(rig.follow_states)
-    joint,offset:=spring_state[0].springs[1],follow_state[0].offset
-    testing.expect(t,joint.ready && follow_state[0].space_ready)
+    dynamics_state,follow_state:=raw_data(rig.dynamics_states),raw_data(rig.follow_states)
+    joint,offset:=dynamics_state[0].nodes[1].point,follow_state[0].offset
+    testing.expect(t,dynamics_state[0].active && follow_state[0].space_ready)
 
     testing.expect(t,reserve(&modifiers.rigs,4)==nil && reserve(&modifiers.rows,8)==nil)
     testing.expect(t,resize(&modifiers.rows,8)==nil)
@@ -73,9 +73,9 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     if !testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)) {return}
     rig=modifier_rig(core.ref(&modifiers),looker)
     testing.expect(t,modifier_rig(core.ref(&modifiers),born)!=nil && raw_data(modifiers.rigs)==rigs &&
-        raw_data(modifiers.rows)==rows && raw_data(rig.spring_states)==spring_state &&
+        raw_data(modifiers.rows)==rows && raw_data(rig.dynamics_states)==dynamics_state &&
         raw_data(rig.follow_states)==follow_state)
-    testing.expect(t,spring_state[0].springs[1]==joint && follow_state[0].offset==offset)
+    testing.expect(t,dynamics_state[0].nodes[1].point==joint && follow_state[0].offset==offset)
 
     core.destroy(&w.entities,born);test_world_settle(&w)
     allocations:=tracker.total_allocation_count
@@ -83,7 +83,7 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     context.allocator={runtime_failure_allocator,&failure}
     context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)
-    preserved:=spring_state[0].springs[1]==joint && follow_state[0].offset==offset
+    preserved:=dynamics_state[0].nodes[1].point==joint && follow_state[0].offset==offset
     stable:=true
     for _ in 0..<64 {
         copy(playing_pose(&state,.Local),state.rest[:])
@@ -93,7 +93,7 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     context=saved;app.allocator=tracked;characters.allocator=tracked
     testing.expect_value(t,tracker.total_allocation_count,allocations)
     testing.expect(t,prepared && stable && preserved && failure.calls==0 &&
-        modifier_rig(core.ref(&modifiers),born)==nil && raw_data(modifier_rig(core.ref(&modifiers),looker).spring_states)==spring_state)
+        modifier_rig(core.ref(&modifiers),born)==nil && raw_data(modifier_rig(core.ref(&modifiers),looker).dynamics_states)==dynamics_state)
 
     look[0].weight=.3;characters.contents[0].revision+=1;host_assets.revision+=1
     if !testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)) {return}

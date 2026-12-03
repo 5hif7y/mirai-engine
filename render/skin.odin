@@ -7,907 +7,2304 @@ import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
 import "mirai:std/base"
+import mm "mirai:std/math"
 
-// The influences of a vertex as a mesh stores them: eight joints and their
-// weights in 255ths that add up to 255.
+// Unified GPU pose slots, persistent skinning/morph pools, single-dispatch
+// batched compute skinning and cluster bounds/cones, coarse ray-LOD, and
+// composable post-skin deformers (Deform_Stack).
+//
+// A Pose_Slot shares topology, clusters, page tables, indices, UVs, and
+// streaming with its source Mesh_Record. It allocates ONLY its posed vertex
+// streams + per-cluster posed bounds/cones in s.vertices, its Gpu_Pose header
+// (POSE_WORDS) in s.indices, and its ray structure (coarse SW BVH or HW BLAS).
+
+// Per-vertex joint bindings: eight joint indices and eight weights that sum to 255.
 Skin_Influence :: asset.Skin_Vertex
 
-// The morph targets of a pose, by vertex: the deltas of a vertex are a range
-// of deltas, by target, each what its target at weight 1 adds before skinning.
-// A delta is quantized as a mesh stores it (asset.Morph_Cluster_Delta), its
-// position in steps of step, and skin.comp reads it as it is.
-Morph_Range :: struct {first,count:u32}
+// The morph targets of a skinned mesh, in the order of its vertices: each
+// vertex names a slice of deltas (count 0 when none moves it), each delta a
+// target 0..<count and its packed offsets (asset.Morph_Cluster_Delta).
+Morph_Range :: struct {
+	first, count: u32,
+}
 Morph_Delta :: struct {
-    target:u32,
-    position,normal:[3]i16,
-    tangent:u32,
+	target:           u32,
+	position, normal: [3]i16,
+	tangent:          u32,
 }
-#assert(size_of(Morph_Delta)==size_of(asset.Morph_Cluster_Delta) && offset_of(Morph_Delta,tangent)==offset_of(asset.Morph_Cluster_Delta,tangent))
-Morph_Data :: struct {ranges:[]Morph_Range,deltas:[]Morph_Delta,count:u32,step:f32}
+#assert(size_of(Morph_Delta) == size_of(asset.Morph_Cluster_Delta) && offset_of(Morph_Delta, tangent) == offset_of(asset.Morph_Cluster_Delta, tangent))
+
+Morph_Data :: struct {
+	ranges: []Morph_Range,
+	deltas: []Morph_Delta,
+	count:  u32,
+	step:   f32, // of the quantized positions in deltas
+}
 MORPH_MAX_TARGETS :: 256
-
-// The part of a pose that a view which does not draw its layers draws
-// collapsed: the palette that collapses it, as a scale of zero on its bones
-// does, and the layers it is in.
-Skin_Part_Pose :: struct {palette:[]Mat4,layers:u32}
-
-// Refits of the native BLAS of a pose before it is built again over the shape it has then.
-SKIN_REBUILD_INTERVAL :: 120
-
-@(private) Skin_Joint :: struct {current,previous:[3]Vec4}
-// skin.comp: mesh is the row of the mesh table it reads clusters from,
-// clusters those it poses, output and previous words of the vertex pool.
-// bounds: where the box and the cone of each cluster posed go (POSED_BOUNDS_WORDS each), GPU_NONE for none;
-// reach: how far programs move the vertices after the skin (Skin_State.reach), which grows the boxes.
-@(private) Skin_Params :: struct {mesh,clusters,output,previous,morph_count:u32,morph_step:f32,bounds:u32,reach:f32}
 POSED_BOUNDS_WORDS :: abi.POSED_BOUNDS_WORDS
-// How far the deltas of a target move the vertices of a joint, at weight 1.
-@(private) Morph_Joint_Bounds :: struct {joint,target:u32,lo,hi:Vec3}
-// The threads of a batched pass from start on work on one pose. Triangles:
-// x its mesh, z its first triangle. Refit: its root, its triangle offset and
-// the first node of the level.
-@(private) Skin_Job :: struct {x,y,z,start:u32}
-@(private) Skin_Jobs_Params :: struct {first,count,total,pad:u32}
-@(private) Skin_Bounds :: struct {lo,hi:Vec3}
-@(private) Skin_Binding :: struct {
-    source:rhi.Buffer, // the influences of the vertices it poses
-    morph_ranges,morph_deltas:rhi.Buffer,
-    morph:Morph_Data,
-    morph_bounds:[]Morph_Joint_Bounds,
-    influences:[]Skin_Influence,
-    bounds:[]Skin_Bounds,
-    levels:[BVH_MAX_DEPTH+1]Pool_Range, // the nodes of each depth of a pose, whose tree is stored breadth first
-    references:u32,
-    uploading:bool, // its buffers wait for the copies of the CPU: skin_binding_upload, or a pose that goes over frames
-    allocator:mem.Allocator,
+
+// A part of a skinned mesh whose palette is posed alongside the whole one
+// with the part collapsed: a view that does not draw any of `layers` draws
+// those vertices instead.
+Skin_Part_Pose :: struct {
+	palette: []Mat4,
+	layers:  u32, // bitmask over the 16 view layers
 }
-// A pose: a mesh whose vertices change on the GPU, with its own copy of the
-// clusters, of where they are posed (current, then previous: Gpu_Posed_Vertex
-// in the vertex pool), of the tree of its triangles and of its native BLAS.
-// Skinning writes those of a skinned one from its joints; an extension writes
-// those of an external one in the Geometry stage of the frame, from the rest
-// vertices that follow them; the vertex functions of the programs of its
-// instance write those of a displaced one from the rest of its clusters, and
-// move those of a skinned one after its skin (displace.odin).
-@(private) Skin_State :: struct {
-    binding:^Skin_Binding,
-    joints:[]Skin_Joint,
-    part_joints:[]Skin_Joint, // those that collapse its part; nil without one
-    part_layers:u32,
-    morph_weights:[]Vec2, // current and previous, by target
-    bounds:[]Skin_Bounds, // of each joint with its morph targets at their weights
-    refits:u32, // of its native BLAS since it was last built
-    traced:[][3]Vec4, // of a skinned one, the palette its ray structure was last refit to
-    trace:bool,   // its ray structure is refit in this frame (pose_traced)
-    behind:bool,  // its ray structure holds an older pose than its vertices
-    retrace:bool, // its ray structure takes its vertices before a ray meets it again, however far
-    dirty,bounds_dirty,settle:bool,
-    external:bool,
-    vertices:u32, // that an extension writes in an external one: of its first level, or of each of its levels
-    displaced:bool, // of an instance whose material programs move the vertices of source
-    moves:bool,     // a skinned one whose instance has programs that move its vertices after its skin
-    fresh:bool,     // displaced and not written yet: its previous vertices take the first ones too
-    source:Mesh_Handle, // of a displaced one
-    reach:f32,      // how far those programs move a vertex, in its own space: the boxes of its instances grow by it
-    rest_min,rest_max:Vec3,
-    rest_lod_reach:f32,
-    inputs:u64,     // what its vertices were last moved from (displaced_prepare)
-    allocator:mem.Allocator,
+
+// Persistent GPU-mirrored pool for skinning data (joints, influences, morphs)
+// with free-list reuse and dirty-range uploads.
+@(private)
+Skin_Pool :: struct($T: typeid) {
+	data:      [dynamic]T,
+	free:      [dynamic]Pool_Range,
+	dirty:     [dynamic]Pool_Range,
+	buffer:    rhi.Buffer,
+	capacity:  u32,
+	dirty_all: bool,
 }
 
 @(private)
-skin_influences_valid :: proc(influences:[]Skin_Influence,joint_count:u32)->bool {
-    if joint_count==0 || joint_count>65536 {return false}
-    for influence in influences {
-        total:u32
-        for weight,i in influence.weights {
-            if weight>0 && u32(influence.joints[i])>=joint_count {return false}
-            total+=u32(weight)
-        }
-        if total!=255 {return false}
-    }
-    return true
+skin_pool_init :: proc(p: ^Skin_Pool($T), a: mem.Allocator) {
+	p.data = make([dynamic]T, a)
+	p.free = make([dynamic]Pool_Range, a)
+	p.dirty = make([dynamic]Pool_Range, a)
 }
 
 @(private)
-skin_palette_valid :: proc(palette:[]Mat4)->bool {
-    for transform in palette {
-        for column in 0..<4 {for row in 0..<4 {if math.is_nan(transform[row,column]) || math.is_inf(transform[row,column]) {return false}}}
-        if abs(transform[3,0])+abs(transform[3,1])+abs(transform[3,2])+abs(transform[3,3]-1)>1e-5 {return false}
-    }
-    return true
-}
-
-// The deltas of a pose without targets are not read: the source stands in for their buffers.
-@(private)
-Skin_Morph_Buffers :: struct {ranges,deltas,weights:rhi.Buffer,weights_offset:u64,count:u32,step:f32}
-
-// Poses the clusters of a mesh of the table bound at SLOT_MESHES, reading
-// its clusters and vertices from the pools bound there too.
-@(private)
-skin_dispatch :: proc(r:^Renderer,cmd:^rhi.Command_List,source,palette:rhi.Buffer,palette_offset:u64,meshes,vertices,indices:rhi.Buffer,params:Skin_Params,constants:rhi.Buffer=0,morph:Skin_Morph_Buffers={}) {
-    params:=params
-    params.morph_count,params.morph_step=morph.count,morph.step
-    rhi.cmd_bind_pipeline(cmd,r.pipelines[.Skin])
-    rhi.cmd_bind_buffer(cmd,SLOT_PASS0,source)
-    rhi.cmd_bind_buffer(cmd,SLOT_PASS1,palette,palette_offset)
-    rhi.cmd_bind_buffer(cmd,SLOT_PASS2,morph.ranges if morph.count>0 else source)
-    rhi.cmd_bind_buffer(cmd,SLOT_PASS3,morph.deltas if morph.count>0 else source)
-    rhi.cmd_bind_buffer(cmd,SLOT_PASS4,morph.weights if morph.count>0 else source,morph.weights_offset)
-    rhi.cmd_bind_buffer(cmd,SLOT_MESHES,meshes)
-    rhi.cmd_bind_buffer(cmd,SLOT_VERTICES,vertices)
-    rhi.cmd_bind_buffer(cmd,SLOT_INDICES,indices)
-    if constants!=0 {rhi.cmd_bind_buffer(cmd,SLOT_PARAMS,constants)} else {set_params(cmd,&params)}
-    rhi.cmd_dispatch(cmd,params.clusters,1)
+skin_pool_clear :: proc(p: ^Skin_Pool($T)) {
+	clear(&p.data)
+	clear(&p.free)
+	clear(&p.dirty)
+	p.dirty_all = true
 }
 
 @(private)
-skin_free :: proc(r:^Renderer,skin:^Skin_State) {
-    if skin==nil {return}
-    skin_binding_release(r,skin.binding)
-    delete(skin.joints,skin.allocator);delete(skin.part_joints,skin.allocator);delete(skin.traced,skin.allocator)
-    delete(skin.morph_weights,skin.allocator);delete(skin.bounds,skin.allocator)
-    free(skin,skin.allocator)
+skin_pool_destroy :: proc(d: ^rhi.Device, p: ^Skin_Pool($T)) {
+	if d != nil && p.buffer != 0 {rhi.buffer_destroy(d, p.buffer)}
+	delete(p.data)
+	delete(p.free)
+	delete(p.dirty)
+	p^ = {}
 }
 
 @(private)
-skin_binding_release :: proc(r:^Renderer,binding:^Skin_Binding) {
-    if binding==nil {return}
-    binding.references-=1
-    if binding.references!=0 {return}
-    if binding.source!=0 {rhi.buffer_destroy(r.device,binding.source)}
-    if binding.morph_ranges!=0 {rhi.buffer_destroy(r.device,binding.morph_ranges)}
-    if binding.morph_deltas!=0 {rhi.buffer_destroy(r.device,binding.morph_deltas)}
-    delete(binding.morph.ranges,binding.allocator);delete(binding.morph.deltas,binding.allocator);delete(binding.morph_bounds,binding.allocator)
-    delete(binding.influences,binding.allocator);delete(binding.bounds,binding.allocator)
-    free(binding,binding.allocator)
-}
-
-// Ranges that cover the deltas one after another, each delta of a target of
-// the pose, after the target of the delta before it in its range, on a step
-// that is a positive finite number.
-@(private)
-skin_morph_valid :: proc(morph:Morph_Data,vertices:int) -> bool {
-    if morph.count==0 {return len(morph.ranges)==0 && len(morph.deltas)==0}
-    if morph.count>MORPH_MAX_TARGETS || len(morph.ranges)!=vertices {return false}
-    if !(morph.step>0) || math.is_inf(morph.step) {return false}
-    used:u64
-    for range in morph.ranges {
-        if u64(range.first)!=used || u64(range.first)+u64(range.count)>u64(len(morph.deltas)) {return false}
-        for delta,i in morph.deltas[range.first:][:range.count] {
-            if delta.target>=morph.count || i>0 && delta.target<=morph.deltas[int(range.first)+i-1].target {return false}
-        }
-        used+=u64(range.count)
-    }
-    return used==u64(len(morph.deltas))
+skin_pool_alloc :: proc(p: ^Skin_Pool($T), count: u32) -> (first: u32, ok: bool) {
+	return pool_take(&p.data, &p.free, count)
 }
 
 @(private)
-skin_morph_equal :: proc(a,b:Morph_Data) -> bool {
-    return a.count==b.count && a.step==b.step && len(a.ranges)==len(b.ranges) && len(a.deltas)==len(b.deltas) &&
-        mem.compare(slice_bytes(a.ranges),slice_bytes(b.ranges))==0 && mem.compare(slice_bytes(a.deltas),slice_bytes(b.deltas))==0
+skin_pool_free :: proc(p: ^Skin_Pool($T), first, count: u32) {
+	if count == 0 {return}
+	pool_release(&p.data, &p.free, first, count)
 }
 
-// The targets of a binding: its copy of the deltas, their buffers, and how
-// far each target moves the vertices of each joint.
 @(private)
-skin_morph_binding :: proc(r:^Renderer,binding:^Skin_Binding,morph:Morph_Data) -> bool {
-    if morph.count==0 {return true}
-    error:mem.Allocator_Error
-    binding.morph.count,binding.morph.step=morph.count,morph.step
-    binding.morph.ranges,error=make([]Morph_Range,len(morph.ranges),r.allocator);if error!=nil {return false}
-    binding.morph.deltas,error=make([]Morph_Delta,len(morph.deltas),r.allocator);if error!=nil {return false}
-    copy(binding.morph.ranges,morph.ranges);copy(binding.morph.deltas,morph.deltas)
-    bounds:=make([dynamic]Morph_Joint_Bounds,r.allocator);defer delete(bounds)
-    rows:=make(map[u64]int,r.allocator);defer delete(rows)
-    for range,v in morph.ranges {
-        influence:=binding.influences[v]
-        for delta in morph.deltas[range.first:][:range.count] {
-            if delta.position=={} {continue}
-            for weight,k in influence.weights {
-                if weight==0 {continue}
-                joint:=u32(influence.joints[k])
-                key:=u64(delta.target)<<32|u64(joint)
-                row,found:=rows[key]
-                if !found {
-                    row=len(bounds)
-                    if _,appended:=append(&bounds,Morph_Joint_Bounds{joint=joint,target=delta.target});appended!=nil {return false}
-                    if map_insert(&rows,key,row)==nil {return false}
-                }
-                position:=asset.morph_position(delta.position,morph.step)
-                bounds[row].lo=linalg.min(bounds[row].lo,position);bounds[row].hi=linalg.max(bounds[row].hi,position)
-            }
-        }
-    }
-    binding.morph_bounds,error=make([]Morph_Joint_Bounds,len(bounds),r.allocator);if error!=nil {return false}
-    copy(binding.morph_bounds,bounds[:])
-    binding.morph_ranges=rhi.buffer_create(r.device,{size=u64(len(morph.ranges))*size_of(Morph_Range),usage={.Storage},name="morph vertex ranges"})
-    binding.morph_deltas=rhi.buffer_create(r.device,{size=u64(max(1,len(morph.deltas)))*size_of(Morph_Delta),usage={.Storage},name="morph deltas"})
-    return binding.morph_ranges!=0 && binding.morph_deltas!=0
+skin_pool_mark :: proc(p: ^Skin_Pool($T), first, count: u32) {
+	if count == 0 {return}
+	range_add(&p.dirty, {first, count})
 }
 
-// The influences of a pose and how far the vertices of each joint reach at
-// rest, in its own buffer of influences, which waits for them
-// (Skin_Binding.uploading).
 @(private)
-skin_binding_create :: proc(r:^Renderer,original:Mesh_Record,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data)->^Skin_Binding {
-    binding,error:=new(Skin_Binding,r.allocator)
-    if error!=nil {return nil}
-    binding.allocator=r.allocator;binding.references=1
-    success:=false
-    defer if !success {skin_binding_release(r,binding)}
-    binding.bounds,error=make([]Skin_Bounds,int(joint_count),r.allocator)
-    if error!=nil {return nil}
-    binding.influences,error=make([]Skin_Influence,len(influences),r.allocator)
-    if error!=nil {return nil}
-    copy(binding.influences,influences)
-    for &bounds in binding.bounds {bounds.lo,bounds.hi=Vec3{1e30,1e30,1e30},Vec3{-1e30,-1e30,-1e30}}
-    p:=record_pooled(&r.scene,original)
-    for whole,ordinal in p.clusters {
-        g,c,resident:=pooled_cluster(p,u32(ordinal))
-        if !resident {continue}
-        for local in 0..<asset.cluster_vertex_count(c) {
-            index:=int(whole.vertex_first+local)
-            if index>=len(influences) {continue}
-            position:=asset.cluster_position(g,c,local)
-            for weight,j in influences[index].weights {
-                if weight==0 {continue}
-                bounds:=&binding.bounds[influences[index].joints[j]]
-                bounds.lo=linalg.min(bounds.lo,position);bounds.hi=linalg.max(bounds.hi,position)
-            }
-        }
-    }
-    binding.source=rhi.buffer_create(r.device,{size=u64(len(influences)*size_of(Skin_Influence)),usage={.Storage},name="skin influences"})
-    if binding.source==0 || !skin_morph_binding(r,binding,morph) {return nil}
-    binding.uploading=true
-    success=true
-    return binding
+skin_pool_ensure :: proc(r: ^Renderer, p: ^Skin_Pool($T), name: string) -> bool {
+	if r.device == nil {return true}
+	needed := u64(max(len(p.data), 1)) * size_of(T)
+	ok, recreated := ensure_buffer(r, &p.buffer, needed, {.Storage}, name)
+	if !ok {
+		set_error(r, "%s: %s", name, rhi.device_error(r.device))
+		return false
+	}
+	if recreated {
+		p.capacity = u32(rhi.buffer_size(r.device, p.buffer) / size_of(T))
+		p.dirty_all = true
+	}
+	return true
 }
 
-// The copies of the CPU of a binding into its buffers, as a transaction.
 @(private)
-skin_binding_upload :: proc(r:^Renderer,binding:^Skin_Binding) -> bool {
-    if !binding.uploading {return true}
-    copies,copies_error:=make([dynamic]Geometry_Copy,0,3,r.allocator)
-    if copies_error!=nil {set_error(r,"skin binding: out of memory for its upload");return false}
-    defer delete(copies)
-    append(&copies,Geometry_Copy{binding.source,0,slice_bytes(binding.influences)})
-    if binding.morph_ranges!=0 {append(&copies,Geometry_Copy{binding.morph_ranges,0,slice_bytes(binding.morph.ranges)})}
-    if binding.morph_deltas!=0 && len(binding.morph.deltas)>0 {append(&copies,Geometry_Copy{binding.morph_deltas,0,slice_bytes(binding.morph.deltas)})}
-    if !geometry_copies_commit(r,copies[:],nil) {return false}
-    binding.uploading=false
-    return true
+skin_pool_upload :: proc(r: ^Renderer, cmd: ^rhi.Command_List, p: ^Skin_Pool($T), name: string) -> bool {
+	if !skin_pool_ensure(r, p, name) {return false}
+	if len(p.data) == 0 {
+		p.dirty_all = false
+		clear(&p.dirty)
+		return true
+	}
+	if p.dirty_all {
+		if !upload_transient(r, cmd, p.data[:], p.buffer) {return false}
+		p.dirty_all = false
+		clear(&p.dirty)
+		return true
+	}
+	if len(p.dirty) > 0 {
+		if !upload_ranges(r, cmd, p.data[:], p.dirty[:], p.buffer) {return false}
+		clear(&p.dirty)
+	}
+	return true
 }
 
-// Copies a tree breadth first: the nodes of each depth follow one another
-// from the root and the children of a node stay together, so a refit runs a
-// level at a time over contiguous nodes. The unused slot of the tree
-// (BVH_UNUSED_NODE) stays where spatial.bvh_build leaves it, out of every
-// level. False for a tree deeper than levels.
 @(private)
-bvh_breadth_first :: proc(nodes,out:[]Gpu_Bvh_Node,levels:^[BVH_MAX_DEPTH+1]Pool_Range)->bool {
-    if len(nodes)==0 || len(out)!=len(nodes) {return false}
-    first:=1
-    if len(nodes)>BVH_UNUSED_NODE {out[BVH_UNUSED_NODE],first={},BVH_UNUSED_NODE+1}
-    out[0]=nodes[0]
-    head,end,next:=0,1,first
-    for &level in levels {
-        level={u32(head),u32(end-head)}
-        for &node in out[head:end] {
-            if node.count!=0 {continue}
-            if int(node.left_first)+1>=len(nodes) || next+1>=len(out) {return false}
-            out[next],out[next+1]=nodes[node.left_first],nodes[node.left_first+1]
-            node.left_first=u32(next)
-            next+=2
-        }
-        head,end=max(end,first),next
-    }
-    return head==end && next==len(out)
+skin_pool_copies_add :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, p: ^Skin_Pool($T), name: string) -> bool {
+	if !skin_pool_ensure(r, p, name) {return false}
+	if len(p.data) == 0 {
+		p.dirty_all = false
+		clear(&p.dirty)
+		return true
+	}
+	if p.dirty_all {
+		all := [1]Pool_Range{{0, u32(len(p.data))}}
+		if !geometry_copies_add(r, copies, p.buffer, p.data[:], all[:]) {return false}
+		p.dirty_all = false
+		clear(&p.dirty)
+		return true
+	}
+	if len(p.dirty) > 0 {
+		if !geometry_copies_add(r, copies, p.buffer, p.data[:], p.dirty[:]) {return false}
+		clear(&p.dirty)
+	}
+	return true
 }
 
-// The tree of level 0 of a pose, which mesh_rays_complete just made, stored
-// breadth first where it is, so that its refit runs a level at a time.
+@(private) Skin_Joint :: struct {current, previous: [3]Vec4}
+#assert(size_of(Skin_Joint) == 96)
+
+@(private) Skin_Dispatch_Params :: struct {count, total_groups, pad0, pad1: u32}
+#assert(size_of(Skin_Dispatch_Params) == 16)
+
 @(private)
-pose_tree_breadth_first :: proc(r:^Renderer,m:^Mesh_Record)->bool {
-    s:=&r.scene
-    ray:=&m.rays[0]
-    if ray.bvh_node_count==0 || m.skin==nil {return true}
-    nodes:=s.blas_nodes[ray.bvh_root:][:ray.bvh_node_count]
-    depth_first,depth_first_error:=make([]Gpu_Bvh_Node,len(nodes),r.allocator)
-    if depth_first_error!=nil {set_error(r,"pose tree of %d nodes: out of memory",len(nodes));return false}
-    defer delete(depth_first,r.allocator)
-    copy(depth_first,nodes)
-    if !bvh_breadth_first(depth_first,nodes,&m.skin.binding.levels) {return false}
-    m.skin.dirty,m.skin.retrace=true,true
-    return true
+Skin_Dispatch_Job :: struct {
+	start_group:       u32,
+	cluster_first:     u32,
+	cluster_count:     u32,
+	mesh:              u32,
+	output:            u32,
+	previous:          u32,
+	first_vertex:      u32,
+	joint_base:        u32,
+	influence_base:    u32,
+	morph_range_base:  u32,
+	morph_delta_base:  u32,
+	morph_weight_base: u32,
+	morph_count:       u32,
+	morph_step:        f32,
+	pad0, pad1:        u32,
 }
+#assert(size_of(Skin_Dispatch_Job) == 64)
 
-// The vertices of level 0 of a mesh, the first of its vertices, and its clusters.
+@(private) Pose_Bounds_Params :: struct {count, total_groups, pad0, pad1: u32}
+#assert(size_of(Pose_Bounds_Params) == 16)
+
 @(private)
-level0_vertices :: proc(s:^Scene_State,m:Mesh_Record)->(vertices,clusters:u32) {
-    _,clusters=record_level(s,m,0)
-    if clusters==m.cluster_count {return m.vertex_count,clusters}
-    return s.indices[m.cluster_word+clusters*CLUSTER_WORDS+3],clusters
+Pose_Bounds_Job :: struct {
+	start_group:   u32,
+	cluster_first: u32,
+	mesh:          u32,
+	posed_word:    u32,
+	first_vertex:  u32,
+	bounds_word:   u32,
+	reach:         f32,
+	pad:           u32,
 }
+#assert(size_of(Pose_Bounds_Job) == 32)
 
-// The clusters a pose poses: those of level 0, or all of them.
+@(private) Pose_Tangent_Params :: struct {count, total_groups, pad0, pad1: u32}
+#assert(size_of(Pose_Tangent_Params) == 16)
+
 @(private)
-posed_clusters :: proc(s:^Scene_State,m:Mesh_Record)->u32 {
-    if m.flags&MESH_FLAG_LEVEL0==0 {return m.cluster_count}
-    _,clusters:=record_level(s,m,0)
-    return clusters
+Pose_Tangent_Job :: struct {
+	start_group:        u32,
+	cluster_first:      u32,
+	mesh:               u32,
+	posed_word:         u32,
+	first_vertex:       u32,
+	weld_base:          u32,
+	normal_accum_base:  u32,
+	tangent_accum_base: u32,
 }
+#assert(size_of(Pose_Tangent_Job) == 32)
 
-// The words of the blocks of the pages of a pose of a mesh: a streamed mesh
-// has its pages out of the root elsewhere, and its pose holds every one.
+@(private) Skin_Job_Params :: struct {first, count, total, pad: u32}
+@(private) Skin_Job :: struct {x, y, z, start: u32}
+@(private) Skin_Level :: struct {first, count: u32}
+@(private) Skin_Joint_Bounds :: struct {min, max: Vec3, valid: bool}
+
+// Maximum depth of a pose's software BVH for bottom-up level refit.
+@(private) SKIN_REFIT_DEPTH :: 64
+// Refits between full hardware BLAS rebuilds to keep SAH quality healthy.
+@(private) SKIN_REBUILD_INTERVAL :: 120
+// Minimum projected sphere height fraction below which off-reach poses skip GPU skinning.
+@(private) SKIN_MIN_SCREEN_SIZE :: f32(0.002)
+
+// Shared skinning binding attached to a source Mesh_Record. Multiple Pose_Slots
+// of the same source mesh share one Skin_Binding and its GPU influence/morph slices.
 @(private)
-pose_blocks :: proc(original:Mesh_Record) -> (blocks:int) {
-    if original.stream==nil {return int(original.vertex_span)}
-    for page in original.stream.pages {blocks+=int(page.words)}
-    return
+Skin_Binding :: struct {
+	allocator:         mem.Allocator,
+	references:        int,
+	influence_first:   u32,
+	influence_count:   u32,
+	morph_range_first: u32,
+	morph_range_count: u32,
+	morph_delta_first: u32,
+	morph_delta_count: u32,
+	morph_count:       u32,
+	morph_step:        f32,
+	bounds:            []Skin_Joint_Bounds,
+	morph_reach:       []f32,
 }
 
-// What a pose of streams runs of posed vertices gives the pools, and the
-// buffers of a binding that is not on the GPU yet.
+// One live posed instance slot sharing its source mesh's topology/clusters/DAG.
 @(private)
-pose_bytes :: proc(original:Mesh_Record,posed:u32,streams:int,binding:^Skin_Binding) -> (bytes:u64) {
-    bytes=u64(pose_blocks(original)+streams*int(posed)*POSED_WORDS+int(original.cluster_count)*POSED_BOUNDS_WORDS+int(original.index_span))*size_of(u32)
-    bytes+=u64(original.rays[0].bvh_node_count)*size_of(Gpu_Bvh_Node)+u64(original.rays[0].triangle_count)*size_of(Gpu_Bvh_Triangle)
-    if binding.uploading {bytes+=u64(len(slice_bytes(binding.influences))+len(slice_bytes(binding.morph.ranges))+len(slice_bytes(binding.morph.deltas)))}
-    return
+Pose_Slot :: struct {
+	allocator:          mem.Allocator,
+	alive:              bool,
+	generation:         u32, // odd while alive: what its Pose_Handle holds
+	source:             Mesh_Handle,
+	header_word:        u32, // Gpu_Pose word offset in s.indices (POSE_WORDS)
+	posed_word:         u32, // current posed vertices in s.vertices
+	previous_word:      u32, // previous posed vertices in s.vertices
+	bounds_word:        u32, // per-cluster posed AABB + normal cone in s.vertices
+	vertex_span:        u32, // total words owned at posed_word
+	part_word:          u32, // collapsed part current+previous in s.vertices; GPU_NONE if none
+	part_span:          u32,
+	rest_word:          u32, // rest vertices in s.vertices for external-only deformers; GPU_NONE if none
+	rest_span:          u32,
+	first_level:        u32,
+	first_cluster:      u32,
+	cluster_count:      u32,
+	first_vertex:       u32,
+	vertices_posed:     u32,
+	flags:              u32, // POSE_FLAG_LEVEL0 | (first_level << POSE_LEVEL_SHIFT)
+	// Skinning
+	has_skin:           bool,
+	binding:            ^Skin_Binding,
+	joint_first:        u32,
+	joint_count:        u32,
+	part_joint_first:   u32,
+	part_layers:        u32,
+	morph_weight_first: u32,
+	morph_weight_count: u32,
+	has_part:           bool,
+	// Composable deformers & surface vertex hooks
+	has_external:       bool,
+	external_written:   bool,
+	recompute_tangents: bool,
+	tangents_pending:   bool, // opted in while clusters were non-resident; retry once resident
+	displaced_owned:    bool,
+	displaced_pending:  bool,
+	moves:              bool,
+	reach:              f32,
+	inputs:             u64,
+	// Dirty / motion / bounds
+	dirty:              bool,
+	settle:             bool,
+	fresh:              bool,
+	active_frame:       bool, // passed visibility/distance gating for the current frame
+	gated:              bool, // skipped at least one dirty/settle frame while hidden or out of reach
+	external_read:      bool, // kept active this frame via pose_mark_external_read (non-instance GPU consumers like VFX)
+	bounds_dirty:       bool,
+	bounds_min:         Vec3,
+	bounds_max:         Vec3,
+	skin_bounds_min:    Vec3, // what its skin last gave, before what deforms it reaches past them
+	skin_bounds_max:    Vec3,
+	lod_reach:          f32,
+	has_bounds:         bool,
+	has_skin_bounds:    bool,
+	// Per-pose coarse ray-LOD structure
+	ray_cut:            u32,
+	ray_cut_pinned:     bool,
+	bvh_root:           u32,
+	bvh_node_count:     u32,
+	triangle_offset:    u32,
+	triangle_count:     u32,
+	levels:             [SKIN_REFIT_DEPTH]Skin_Level,
+	blas:               rhi.Accel,
+	blas_index_word:    u32, // pose-private index range only when first_vertex > 0
+	blas_index_count:   u32,
+	refits:             int,
+	trace:              bool,
+	retrace:            bool,
+	behind:             bool,       // vertices moved since last ray refit
+	traced:             [][3]Vec4,  // joint transforms at last ray refit (for pose_traced error skipping)
+	traced_morph:       []f32,      // morph weights at last ray refit
+	// Intrusive list of instances referencing this Pose_Slot
+	first_instance:     i32,
 }
 
-// A copy of the clusters of a mesh, posed: after its own blocks come
-// `streams` runs of posed vertices (current, previous, then those of a part
-// or the rest an extension deforms from), each filled with the vertices at
-// rest. Its software tree is that of level 0 of the source, breadth first.
 @(private)
-pose_store :: proc(r:^Renderer,original:Mesh_Record,posed:u32,streams:int,skin:^Skin_State)->(Mesh_Handle,bool) {
-    s:=&r.scene
-    words:=int(posed)*POSED_WORDS
-    bounds:=int(original.cluster_count)*POSED_BOUNDS_WORDS
-    // A streamed mesh has its pages out of the root elsewhere: its pose holds every one.
-    blocks:=pose_blocks(original)
-    if !pool_room(r,.Vertex,blocks+streams*words+bounds) || !pool_room(r,.Index,int(original.index_span)) ||
-       !pool_room(r,.Node,int(original.rays[0].bvh_node_count)) || !pool_room(r,.Triangle,int(original.rays[0].triangle_count)) {
-        s.refused.meshes+=1
-        s.refused.triangles+=u64(original.triangle_count)
-        return 0,false
-    }
-    if reserve(&s.vertices,len(s.vertices)+blocks+streams*words+bounds)!=nil ||
-       reserve(&s.indices,len(s.indices)+int(original.index_span))!=nil ||
-       reserve(&s.blas_nodes,len(s.blas_nodes)+int(original.rays[0].bvh_node_count))!=nil ||
-       reserve(&s.blas_triangles,len(s.blas_triangles)+int(original.rays[0].triangle_count))!=nil ||
-       reserve(&s.meshes,len(s.meshes)+1)!=nil || reserve(&s.skinned,len(s.skinned)+1)!=nil ||
-       reserve(&s.mesh_dirty,len(s.mesh_dirty)+1)!=nil {return 0,false}
-    for &ranges in s.pool_dirty {if reserve(&ranges,len(ranges)+4)!=nil {return 0,false}}
-    record:=original
-    record.skin,record.skin_binding,record.stream=skin,nil,nil
-    skin.rest_min,skin.rest_max,skin.rest_lod_reach=original.bounds_min,original.bounds_max,original.lod_reach
-    record.flags&~=MESH_FLAG_STREAMED
-    record.rays={}
-    record.ray_count=1
-    record.draw_listed,record.draw_written,record.draw_asked=false,false,0
-    // A pose leaves the faces of its box: it is no slab.
-    record.slab_axes=0
-    record.vertices_posed=posed
-    record.cluster_word,record.page_word=original.cluster_word-original.index_word,original.page_word-original.index_word
-    record.level_word,record.slot_word=original.level_word-original.index_word,original.slot_word-original.index_word
-    vertex_start,index_start:=u32(len(s.vertices)),u32(len(s.indices))
-    append(&s.indices,..s.indices[original.index_word:][:original.index_span])
-    table:=mem.slice_data_cast([]Gpu_Mesh_Page,s.indices[index_start+record.page_word:][:record.page_count*PAGE_ENTRY_WORDS])
-    // The copy of the page table names the blocks of the copy, from its own block until mesh_store places it.
-    if original.stream==nil {
-        append(&s.vertices,..s.vertices[original.vertex_word:][:original.vertex_span])
-        for &page in table {if page.base!=GPU_NONE {page.base-=original.vertex_word}}
-    } else {
-        p:=record_pooled(s,original)
-        for &page,k in table {
-            size:=original.stream.pages[k].words
-            block:=pooled_page_block(p,u32(k))
-            if block==nil {base.truncate(&s.vertices,vertex_start);base.truncate(&s.indices,index_start);return 0,false}
-            page.base=u32(len(s.vertices))-vertex_start
-            append(&s.vertices,..block[:size])
-        }
-    }
-    // The rest of every vertex posed, as a pose holds it before the GPU first writes it.
-    rest,rest_error:=make([]Gpu_Posed_Vertex,posed,r.allocator)
-    if rest_error!=nil {base.truncate(&s.vertices,vertex_start);base.truncate(&s.indices,index_start);return 0,false}
-    defer delete(rest,r.allocator)
-    p:=record_pooled(s,original)
-    for whole,ordinal in p.clusters {
-        g,c,resident:=pooled_cluster(p,u32(ordinal))
-        if !resident {continue}
-        for local in 0..<asset.cluster_vertex_count(c) {
-            index:=whole.vertex_first+local
-            if index>=posed {continue}
-            v:=asset.cluster_vertex(g,c,local)
-            rest[index]={position=v.position,normal=v.normal,tangent=v.tangent}
-        }
-    }
-    first:=u32(len(s.vertices))-vertex_start
-    for _ in 0..<streams {append(&s.vertices,..mem.slice_data_cast([]u32,rest))}
-    record.posed_word,record.previous_word=first,first+u32(words)
-    // The boxes and cones, none known until the skin writes them.
-    record.bounds_word=u32(len(s.vertices))-vertex_start
-    if resize(&s.vertices,len(s.vertices)+bounds)!=nil {base.truncate(&s.vertices,vertex_start);base.truncate(&s.indices,index_start);return 0,false}
-    record.part_word,record.rest_word=GPU_NONE,GPU_NONE
-    if skin.part_joints!=nil {record.part_word=first+2*u32(words)}
-    if skin.external {record.rest_word=first+2*u32(words)}
-    if posed<original.vertex_count {record.flags|=MESH_FLAG_LEVEL0}
-    source:=original.rays[0]
-    if source.bvh_node_count>0 {
-        nodes:=len(s.blas_nodes)
-        if resize(&s.blas_nodes,nodes+int(source.bvh_node_count))!=nil ||
-           !bvh_breadth_first(s.blas_nodes[source.bvh_root:][:source.bvh_node_count],s.blas_nodes[nodes:],&skin.binding.levels) {
-            base.truncate(&s.blas_nodes,nodes);base.truncate(&s.vertices,vertex_start);base.truncate(&s.indices,index_start)
-            return 0,false
-        }
-        triangles:=u32(len(s.blas_triangles))
-        append(&s.blas_triangles,..s.blas_triangles[source.triangle_offset:][:source.triangle_count])
-        record.rays[0].bvh_node_count,record.rays[0].triangle_count=source.bvh_node_count,source.triangle_count
-        record.rays[0].bvh_root=pool_store(&s.blas_nodes,&s.pool_free[.Node],&s.pool_dirty[.Node],u32(nodes))
-        record.rays[0].triangle_offset=pool_store(&s.blas_triangles,&s.pool_free[.Triangle],&s.pool_dirty[.Triangle],triangles)
-    }
-    handle:=mesh_store(r,record,vertex_start,index_start)
-    skin.refits=u32(handle)%SKIN_REBUILD_INTERVAL
-    skin.dirty=true
-    append(&s.skinned,handle)
-    return handle,true
+pose_get :: proc "contextless" (s: ^Scene_State, handle: Pose_Handle) -> ^Pose_Slot {
+	index := base.handle_index(base.Handle(handle))
+	if int(index) >= len(s.poses) {return nil}
+	p := &s.poses[index]
+	return p if p.alive && p.generation == base.handle_generation(base.Handle(handle)) else nil
 }
 
-// A mesh an extension deforms on the GPU: a copy of `source` whose vertices
-// the extension writes in the Geometry stage of each frame it asked
-// deformable_update for. The renderer keeps its motion, the tree of its
-// triangles and its native BLAS up to those vertices, for raster and for rays
-// alike, at level 0. The source may be retired after this load transaction.
-deformable_create :: proc(r:^Renderer,source:Mesh_Handle)->(Mesh_Handle,bool) {
-    s:=&r.scene
-    if int(source)>=len(s.meshes) {return 0,false}
-    mesh_filled(s,u32(source))
-    original:=s.meshes[source]
-    if original.skin!=nil || original.vertex_count==0 {return 0,false}
-    skin,error:=new(Skin_State,r.allocator)
-    if error!=nil {return 0,false}
-    skin.allocator,skin.external=r.allocator,true
-    skin.binding,error=new(Skin_Binding,r.allocator)
-    if error!=nil {free(skin,r.allocator);return 0,false}
-    skin.binding.allocator,skin.binding.references=r.allocator,1
-    posed,_:=level0_vertices(s,original)
-    // Current, previous and rest.
-    handle,ok:=pose_store(r,original,posed,3,skin)
-    if !ok {skin_free(r,skin);return 0,false}
-    return handle,true
+pose_valid :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	return r != nil && pose_get(&r.scene, handle) != nil
 }
 
-// The box of a mesh, in its own space; that of a deformable is the one its
-// last deformable_update gave.
-mesh_bounds :: proc(r:^Renderer,handle:Mesh_Handle)->(bounds_min,bounds_max:Vec3,ok:bool) {
-    s:=&r.scene
-    if int(handle)>=len(s.meshes) || s.meshes[handle].vertex_count==0 {return}
-    return s.meshes[handle].bounds_min,s.meshes[handle].bounds_max,true
+pose_dirty :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	p := pose_get(&r.scene, handle)
+	return p != nil && p.dirty
 }
 
-// Says that the extension writes the vertices of a deformable in the Geometry
-// stage of the next frame, and the box they stay in, in the space of the mesh.
-deformable_update :: proc(r:^Renderer,handle:Mesh_Handle,bounds_min,bounds_max:Vec3)->bool {
-    s:=&r.scene
-    if int(handle)>=len(s.meshes) {return false}
-    m:=&s.meshes[handle]
-    if m.skin==nil || !m.skin.external {return false}
-    for i in 0..<3 {if !(bounds_min[i]<=bounds_max[i]) || math.is_inf(bounds_min[i]) || math.is_inf(bounds_max[i]) {return false}}
-    if m.bounds_min!=bounds_min || m.bounds_max!=bounds_max {
-        m.bounds_min,m.bounds_max=bounds_min,bounds_max
-        m.lod_reach=pose_lod_reach(m.skin,bounds_min,bounds_max)
-        m.skin.bounds_dirty=true
-    }
-    m.skin.dirty=true
-    return true
+pose_source :: proc(r: ^Renderer, handle: Pose_Handle) -> Mesh_Handle {
+	if r == nil {return 0}
+	p := pose_get(&r.scene, handle)
+	return p.source if p != nil else 0
 }
 
-// Where the vertices of a deformable are in the vertex pool of the scene, in
-// words, Gpu_Posed_Vertex each: those the extension writes, and those of its
-// rest shape, which it reads; and its row of the mesh table, through which
-// the rest of each vertex is read (geometry.slang, mesh_vertex_color).
-deformable_vertices :: proc(r:^Renderer,handle:Mesh_Handle)->(written,rest,count,mesh:u32,ok:bool) {
-    s:=&r.scene
-    if int(handle)>=len(s.meshes) {return}
-    m:=s.meshes[handle]
-    if m.skin==nil || !m.skin.external {return}
-    return m.posed_word,m.rest_word,m.vertices_posed,u32(handle),true
+pose_active_frame :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	p := pose_get(&r.scene, handle)
+	return p != nil && p.active_frame
 }
 
-// How many times the vertex buffer of the scene was made again: what an
-// extension wrote in a deformable is gone with the buffer it was written in,
-// and its vertices are those at rest.
-vertices_made :: proc(r:^Renderer)->u64 {return r.scene.vertices_made}
-
-// One independently posed mesh. With influences for the vertices of level 0
-// it is that level alone; with influences for every vertex of the mesh,
-// every level is posed and the GPU keeps choosing among them.
-// morph: the targets of those vertices, whose weights skin_update gives.
-// part: it has a part some views draw collapsed (Skin_Part_Pose), with its
-// own vertices. The source may be retired after this load transaction.
-skin_create :: proc(r:^Renderer,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false)->(Mesh_Handle,bool) {
-    s:=&r.scene
-    if int(source)>=len(s.meshes) || joint_count==0 || joint_count>65536 {return 0,false}
-    mesh_filled(s,u32(source))
-    original:=s.meshes[source]
-    if original.skin!=nil || original.vertex_count==0 {return 0,false}
-    level0,_:=level0_vertices(s,original)
-    if len(influences)!=int(original.vertex_count) && len(influences)!=int(level0) {return 0,false}
-    if original.skin_binding!=nil && (len(original.skin_binding.bounds)!=int(joint_count) ||
-       mem.compare(slice_bytes(influences),slice_bytes(original.skin_binding.influences))!=0 || !skin_morph_equal(original.skin_binding.morph,morph)) {return 0,false}
-    if !skin_influences_valid(influences,joint_count) || !skin_morph_valid(morph,len(influences)) {return 0,false}
-    skin,error:=new(Skin_State,r.allocator)
-    if error!=nil {return 0,false}
-    skin.allocator=r.allocator
-    success:=false
-    defer if !success {skin_free(r,skin)}
-    skin.joints,error=make([]Skin_Joint,int(joint_count),r.allocator)
-    if error!=nil {return 0,false}
-    for &joint in skin.joints {joint.current=rows_3x4(Mat4(1));joint.previous=joint.current}
-    // Its ray structure starts at rest.
-    skin.traced,error=make([][3]Vec4,int(joint_count),r.allocator)
-    if error!=nil {return 0,false}
-    for &rows in skin.traced {rows=rows_3x4(Mat4(1))}
-    if part {
-        skin.part_joints,error=make([]Skin_Joint,int(joint_count),r.allocator)
-        if error!=nil {return 0,false}
-        copy(skin.part_joints,skin.joints)
-    }
-    if morph.count>0 {
-        skin.morph_weights,error=make([]Vec2,int(morph.count),r.allocator)
-        if error!=nil {return 0,false}
-        skin.bounds,error=make([]Skin_Bounds,int(joint_count),r.allocator)
-        if error!=nil {return 0,false}
-    }
-    skin.binding=original.skin_binding
-    if skin.binding!=nil {skin.binding.references+=1} else {skin.binding=skin_binding_create(r,original,influences,joint_count,morph)}
-    if skin.binding==nil {return 0,false}
-    binding:=skin.binding
-    // Current, then previous; those of its collapsed part follow, the same way.
-    streams:=4 if part else 2
-    // More than a frame uploads goes over frames, and so does a pose of a mesh
-    // or a binding that still go; any other is there in the next frame.
-    over:=pose_bytes(original,u32(len(influences)),streams,binding)>UPLOAD_FRAME_BYTES || mesh_pending(s,u32(source)) || binding_queued(s,binding)
-    over&&=mesh_upload_room(r)
-    if !over && !skin_binding_upload(r,binding) {return 0,false}
-    handle,ok:=pose_store(r,original,u32(len(influences)),streams,skin)
-    if !ok {return 0,false}
-    success=true
-    if s.meshes[source].skin_binding==nil {s.meshes[source].skin_binding=binding;binding.references+=1}
-    if over {upload_start(r,upload_make(s,handle,binding if binding.uploading else nil))}
-    return handle,true
+// Marks a Pose_Slot as read this frame by an external GPU consumer that lacks
+// a rendered scene instance (such as a VFX surface or bone emitter), keeping
+// skinning active for the next frame even when no instance draws the pose.
+pose_mark_external_read :: proc(r: ^Renderer, handle: Pose_Handle) {
+	if r == nil {return}
+	if p := pose_get(&r.scene, handle); p != nil {p.external_read = true}
 }
 
-// Palette maps bind vertices to current mesh space; inverse bind is already
-// composed. morph_weights: one per target of the pose, or none to keep them.
-// part: of a pose made with one; a palette of no joints keeps the one it has.
-skin_update :: proc(r:^Renderer,handle:Mesh_Handle,palette:[]Mat4,reset_motion:bool=false,morph_weights:[]f32=nil,part:Skin_Part_Pose={})->bool {
-    s:=&r.scene
-    if int(handle)>=len(s.meshes) {return false}
-    m:=&s.meshes[handle];skin:=m.skin
-    if skin==nil || len(palette)!=len(skin.joints) {return false}
-    if !skin_palette_valid(palette) {return false}
-    if len(morph_weights)!=0 && len(morph_weights)!=len(skin.morph_weights) {return false}
-    if len(part.palette)!=0 && (len(part.palette)!=len(skin.part_joints) || !skin_palette_valid(part.palette)) {return false}
-    for weight in morph_weights {if math.is_nan(weight) || math.is_inf(weight) {return false}}
-    changed:=false
-    for transform,i in palette {
-        rows:=rows_3x4(transform)
-        changed ||= rows!=skin.joints[i].current
-        skin.joints[i].current=rows
-        if reset_motion {skin.joints[i].previous=rows}
-    }
-    for transform,i in part.palette {
-        rows:=rows_3x4(transform)
-        changed ||= rows!=skin.part_joints[i].current
-        skin.part_joints[i].current=rows
-        if reset_motion {skin.part_joints[i].previous=rows}
-    }
-    if skin.part_joints!=nil && part.layers!=skin.part_layers {skin.part_layers=part.layers;changed=true}
-    for weight,i in morph_weights {
-        // What its targets move is not measured: rays meet it once refit.
-        skin.retrace ||= weight!=skin.morph_weights[i].x
-        changed ||= weight!=skin.morph_weights[i].x
-        skin.morph_weights[i].x=weight
-    }
-    if reset_motion {for &weight in skin.morph_weights {weight.y=weight.x}}
-    if !changed && !reset_motion {return true}
-    joints:=skin.binding.bounds
-    if len(skin.morph_weights)>0 {
-        copy(skin.bounds,joints);joints=skin.bounds
-        for moved in skin.binding.morph_bounds {
-            weight:=skin.morph_weights[moved.target].x
-            if weight==0 {continue}
-            a,b:=moved.lo*weight,moved.hi*weight
-            joints[moved.joint].lo+=linalg.min(a,b);joints[moved.joint].hi+=linalg.max(a,b)
-        }
-    }
-    lo,hi:=Vec3{1e30,1e30,1e30},Vec3{-1e30,-1e30,-1e30}
-    for transform,i in palette {
-        bounds:=joints[i]
-        if bounds.lo.x>bounds.hi.x {continue}
-        a,b:=transform_bounds(transform,bounds.lo,bounds.hi)
-        lo=linalg.min(lo,a);hi=linalg.max(hi,b)
-    }
-    m.bounds_min,m.bounds_max=lo,hi
-    m.lod_reach=pose_lod_reach(skin,lo,hi)
-    skin.dirty,skin.bounds_dirty=true,true
-    return true
+pose_header_word :: proc(r: ^Renderer, handle: Pose_Handle) -> u32 {
+	if r == nil {return GPU_NONE}
+	p := pose_get(&r.scene, handle)
+	if p == nil {return GPU_NONE}
+	return p.header_word
 }
 
-// How far any rest-pose LOD sphere reaches past a pose's current box: the rest
-// reach plus the greatest distance from the rest box to the posed box.
+pose_recompute_tangents :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	p := pose_get(&r.scene, handle)
+	return p != nil && p.recompute_tangents
+}
+
+// Lazily computes per-vertex (normal_weld, tangent_weld) indices for a source
+// mesh so GPU recompute tangents welds cluster and UV seams seamlessly while
+// keeping hard edges crisp per LOD level. Vertices whose normal weld group has
+// multiplicity 1 (all incident triangles reside in their own cluster: interior
+// closed fans and unshared borders) get {GPU_NONE, GPU_NONE} and resolve in LDS
+// with zero global atomics; only shared seam/boundary weld groups receive
+// compact global accumulator slots.
 @(private)
-pose_lod_reach :: proc "contextless" (skin:^Skin_State,lo,hi:Vec3) -> f32 {
-    shift:=linalg.max(linalg.max(lo-skin.rest_min,skin.rest_max-hi),0)
-    return skin.rest_lod_reach+linalg.length(shift)
+mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
+	s := &r.scene
+	if int(source) >= len(s.meshes) {return false}
+	m := &s.meshes[source]
+	if m.vertex_count == 0 || m.retired {return false}
+	if m.tangent_weld_count == m.vertex_count {return true}
+	mesh_filled(s, u32(source))
+	pm := record_pooled(s, m^)
+	// Vertices weld where they are the same step of the grids of the mesh: no rounding of floats.
+	// Opposing faces sharing a quantized position and authored normal (thin double-sided shells)
+	// split into separate weld slots so front and back normals do not cancel each other.
+	Normal_Key :: struct {level: u32, pos: [3]i64, normal: u32}
+	Normal_Slot :: struct {front_idx: u32, back_idx: u32, front_dir: Vec3, has_back: bool}
+	Tangent_Key :: struct {level: u32, pos: [3]i64, normal: u32, uv: [2]i64, side: u8}
+	// Check cluster residency before allocating temporary vertex maps so retries do zero work.
+	for level in u32(0) ..< max(m.level_count, 1) {
+		first_c, count_c := record_level(s, m^, level)
+		for ordinal in first_c ..< first_c + count_c {
+			_, _, resident := pooled_cluster(pm, ordinal)
+			if !resident {return false}
+		}
+	}
+	vc := int(m.vertex_count)
+	geo_n, g_err := make([]Vec3, vc, context.temp_allocator)
+	nmap, n_err := make(map[Normal_Key]Normal_Slot, vc, context.temp_allocator)
+	tmap, t_err := make(map[Tangent_Key]u32, vc, context.temp_allocator)
+	welds, w_err := make([][2]u32, vc, context.temp_allocator)
+	n_refs, nr_err := make([]u32, vc, context.temp_allocator)
+	if g_err != nil || n_err != nil || t_err != nil || w_err != nil || nr_err != nil {return false}
+	for &w in welds {w = {GPU_NONE, GPU_NONE}}
+	n_next, t_next: u32
+	for level in u32(0) ..< max(m.level_count, 1) {
+		first_c, count_c := record_level(s, m^, level)
+		for ordinal in first_c ..< first_c + count_c {
+			g, c, _ := pooled_cluster(pm, ordinal)
+			whole := pm.clusters[ordinal]
+			for t in 0 ..< asset.cluster_triangle_count(c) {
+				corners := asset.cluster_triangle(g.triangles, c, t)
+				p0 := asset.cluster_position(g, c, corners[0])
+				p1 := asset.cluster_position(g, c, corners[1])
+				p2 := asset.cluster_position(g, c, corners[2])
+				fn := linalg.cross(p1 - p0, p2 - p0)
+				fn2 := linalg.dot(fn, fn)
+				if !(fn2 > 1e-24) {continue}
+				unit_fn := fn / math.sqrt(fn2)
+				for k in 0 ..< 3 {
+					v_idx := whole.vertex_first + corners[k]
+					if v_idx < m.vertex_count {geo_n[v_idx] += unit_fn}
+				}
+			}
+		}
+		for ordinal in first_c ..< first_c + count_c {
+			g, c, _ := pooled_cluster(pm, ordinal)
+			whole := pm.clusters[ordinal]
+			for local in 0 ..< asset.cluster_vertex_count(c) {
+				v_idx := whole.vertex_first + local
+				if v_idx >= m.vertex_count {continue}
+				v := g.vertices[c.vertex_first + local]
+				dir := geo_n[v_idx]
+				dir2 := linalg.dot(dir, dir)
+				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.normal_unpack(v.normal)
+				qpos := [3]i64{i64(c.position.x) + i64(v.xy & 0xffff), i64(c.position.y) + i64(v.xy >> 16), i64(c.position.z) + i64(v.z_u & 0xffff)}
+				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v_tangent & 0xffff)}
+				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
+				slot, n_found := nmap[nk]
+				ni: u32
+				side: u8
+				if !n_found {
+					ni = n_next
+					n_next += 1
+					nmap[nk] = {front_idx = ni, front_dir = dir}
+				} else if linalg.dot(dir, slot.front_dir) < -0.25 {
+					side = 1
+					if !slot.has_back {
+						slot.back_idx = n_next
+						n_next += 1
+						slot.has_back = true
+						nmap[nk] = slot
+					}
+					ni = slot.back_idx
+				} else {
+					ni = slot.front_idx
+				}
+				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv, side = side}
+				ti, t_found := tmap[tk]
+				if !t_found {ti = t_next; t_next += 1; tmap[tk] = ti}
+				welds[v_idx] = {ni, ti}
+				n_refs[ni] += 1
+			}
+		}
+	}
+	// Assign compact global accumulator indices only to weld groups shared by 2+ vertices.
+	n_compact, nc_err := make([]u32, int(n_next), context.temp_allocator)
+	t_compact, tc_err := make([]u32, int(t_next), context.temp_allocator)
+	if nc_err != nil || tc_err != nil {return false}
+	for &v in n_compact {v = GPU_NONE}
+	for &v in t_compact {v = GPU_NONE}
+	global_n, global_t: u32
+	for &w in welds {
+		if w.x == GPU_NONE {continue}
+		ni, ti := w.x, w.y
+		if n_refs[ni] <= 1 {
+			w = {GPU_NONE, GPU_NONE}
+			continue
+		}
+		gn := n_compact[ni]
+		if gn == GPU_NONE {
+			gn = global_n
+			global_n += 1
+			n_compact[ni] = gn
+		}
+		gt := t_compact[ti]
+		if gt == GPU_NONE {
+			gt = global_t
+			global_t += 1
+			t_compact[ti] = gt
+		}
+		w = {gn, gt}
+	}
+	first, ok := skin_pool_alloc(&s.tangent_welds, m.vertex_count)
+	if !ok {return false}
+	copy(s.tangent_welds.data[first:][:m.vertex_count], welds)
+	skin_pool_mark(&s.tangent_welds, first, m.vertex_count)
+	m.tangent_weld_first = first
+	m.tangent_weld_count = m.vertex_count
+	m.tangent_normal_count = global_n
+	m.tangent_tangent_count = global_t
+	s.geometry_dirty = true
+	return true
 }
 
-// The boxes of the instances of the poses that changed their own, and the
-// shadows of every pose that changed (occluder_moved).
-@(private)
-skins_bounds :: proc(r:^Renderer) {
-    s:=&r.scene
-    changed:=false
-    for handle in s.skinned {
-        mesh:=s.meshes[handle]
-        if mesh.skin==nil {continue}
-        if mesh.skin.dirty && !mesh.skin.bounds_dirty {
-            for index:=mesh.first_instance;index>=0;index=s.instance_next[index] {occluder_moved(s,u32(index),s.instances[index],s.instances[index])}
-        }
-        if !mesh.skin.bounds_dirty {continue}
-        mesh.skin.bounds_dirty=false
-        for index:=mesh.first_instance;index>=0;index=s.instance_next[index] {
-            if pose_instance_box(s,u32(index)) {changed=true}
-        }
-    }
-    if !changed {return}
-
-    instances_moved(s)
+// Opts a Pose_Slot into batched GPU normal + MikkTSpace tangent recomputation
+// after skinning and external Deform_Stack passes, before pose_bounds & ray refit.
+// If the mesh has non-resident clusters, keeps the opt-in armed and builds the
+// weld table automatically once clusters arrive.
+pose_recompute_tangents_set :: proc(r: ^Renderer, handle: Pose_Handle, enabled: bool) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || int(p.source) >= len(s.meshes) {return false}
+	m := &s.meshes[p.source]
+	if m.vertex_count == 0 || m.retired {return false}
+	if enabled {
+		ready := mesh_tangent_welds_ensure(r, p.source)
+		if !p.recompute_tangents || !ready {p.dirty = true}
+		p.recompute_tangents = true
+		p.tangents_pending = !ready
+		return true
+	}
+	p.recompute_tangents = false
+	p.tangents_pending = false
+	return true
 }
 
-// How far the programs of the instance of a pose move its vertices out of its box.
-@(private)
-pose_reach :: proc "contextless" (m:Mesh_Record) -> f32 {return m.skin.reach if m.skin!=nil else 0}
-
-// The box of an instance of a pose, from the box of the pose and its reach;
-// false for one hidden until it can be drawn.
-@(private)
-pose_instance_box :: proc(s:^Scene_State,index:u32) -> bool {
-    inst:=&s.instances[index]
-    if inst.meta.w&INSTANCE_FLAG_COLLAPSED!=0 {return false}
-    mesh:=s.meshes[inst.meta.x&INSTANCE_MESH_MASK]
-    reach:=pose_reach(mesh)
-    before:=inst^
-    transform:=Mat4(1)
-    for row in 0..<3 {for column in 0..<4 {transform[row,column]=inst.world[row][column]}}
-    lo,hi:=transform_bounds(transform,mesh.bounds_min-reach,mesh.bounds_max+reach)
-    scene_changed_box(s,inst.bounds_min.xyz,inst.bounds_max.xyz)
-    scene_changed_box(s,lo,hi)
-    inst.bounds_min.xyz=lo;inst.bounds_max.xyz=hi
-    instance_resized(s,int(index),lo,hi)
-    occluder_moved(s,index,before,inst^)
-    s.tlas_items[index]={lo,hi}
-    instance_touch(s, index)
-    return true
+// Extracts rest positions and vertex colors in exact Pose_Slot vertex order
+// [0 ..< vertices_posed), plus triangle indices of the pose's base LOD level.
+// Returns false if any required cluster is non-resident so callers wait cleanly.
+pose_topology :: proc(r: ^Renderer, handle: Pose_Handle, positions: ^[dynamic]Vec3, colors: ^[dynamic]u32, indices: ^[dynamic]u32) -> bool {
+	if r == nil || positions == nil || indices == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || int(p.source) >= len(s.meshes) {return false}
+	m := s.meshes[p.source]
+	if m.vertex_count == 0 {return false}
+	mesh_filled(s, u32(p.source))
+	pm := record_pooled(s, m)
+	n := int(p.vertices_posed)
+	if resize(positions, n) != nil {return false}
+	if colors != nil {
+		if resize(colors, n) != nil {return false}
+		for &c in colors^ {c = 0xffffffff}
+	}
+	clear(indices)
+	first_c, base_count := record_level(s, m, p.first_level)
+	base_end := first_c + base_count
+	for ordinal in p.first_cluster ..< p.first_cluster + p.cluster_count {
+		g, c, resident := pooled_cluster(pm, ordinal)
+		if !resident {
+			clear(positions)
+			if colors != nil {clear(colors)}
+			clear(indices)
+			return false
+		}
+		whole := pm.clusters[ordinal]
+		base_v := whole.vertex_first - p.first_vertex
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			idx := int(base_v + local)
+			if idx >= n {continue}
+			v := asset.cluster_vertex(g, c, local)
+			positions[idx] = v.position
+			if colors != nil {colors[idx] = v.color}
+		}
+		if ordinal >= first_c && ordinal < base_end {
+			for t in 0 ..< asset.cluster_triangle_count(c) {
+				corners := asset.cluster_triangle(g.triangles, c, t)
+				append(indices, base_v + corners[0], base_v + corners[1], base_v + corners[2])
+			}
+		}
+	}
+	return true
 }
 
-// The vertices of the poses that changed or settle, before the Geometry stage
-// of the frame: those of the skinned ones from their joints, and for the ones
-// an extension deforms, the vertices they had as their previous ones. Every
-// pose is written before any refit: each pass covers every pose, so the
-// barriers separate passes and not poses.
-@(private)
-poses_record :: proc(r:^Renderer,cmd:^rhi.Command_List)->bool {
-    s:=&r.scene
-    posed:=0
-    for handle in s.skinned {
-        skin:=s.meshes[handle].skin
-        if skin!=nil && (skin.dirty || skin.settle) && !mesh_pending(s,u32(handle)) {posed+=1}
-    }
-    if posed==0 {return true}
-    rhi.cmd_timestamp(cmd,"skinning")
-    for handle in s.skinned {
-        mesh:=s.meshes[handle]
-        if mesh.skin==nil || !mesh.skin.dirty || mesh_pending(s,u32(handle)) {continue}
-        row:=rhi.frame_alloc(r.device,size_of(Gpu_Mesh),16)
-        if row.ptr==nil {set_error(r,"transient ring exhausted uploading skin mesh");return false}
-        (cast(^Gpu_Mesh)row.ptr)^=gpu_mesh(mesh)
-        rhi.cmd_copy_buffer(cmd,row.buffer,row.offset,s.mesh_buffer,u64(handle)*size_of(Gpu_Mesh),size_of(Gpu_Mesh))
-    }
-    // What an extension deforms, or the programs of its instance move, keeps the vertices it had as its previous ones.
-    for handle in s.skinned {
-        mesh:=s.meshes[handle]
-        if mesh.skin==nil || !(mesh.skin.external || mesh.skin.displaced) || !(mesh.skin.dirty || mesh.skin.settle) || mesh_pending(s,u32(handle)) {continue}
-        bytes:=u64(mesh.vertices_posed)*size_of(Gpu_Posed_Vertex)
-        rhi.cmd_copy_buffer(cmd,s.vertex_buffer,u64(mesh.posed_word)*4,s.vertex_buffer,u64(mesh.previous_word)*4,bytes)
-    }
-    for handle in s.skinned {
-        mesh:=s.meshes[handle]
-        skin:=mesh.skin
-        if skin==nil || skin.external || skin.displaced || !(skin.dirty || skin.settle) || mesh_pending(s,u32(handle)) {continue}
-        size:=len(skin.joints)*size_of(Skin_Joint)
-        palette:=rhi.frame_alloc(r.device,u64(size),16)
-        if palette.ptr==nil {set_error(r,"transient ring exhausted uploading skin palette");return false}
-        mem.copy(palette.ptr,raw_data(skin.joints),size)
-        // Targets at rest now and before add nothing: they are not read.
-        morph:Skin_Morph_Buffers
-        for weight in skin.morph_weights {if weight!={} {morph.count=u32(len(skin.morph_weights));break}}
-        if morph.count>0 && len(skin.binding.morph.deltas)>0 {
-            bytes:=len(skin.morph_weights)*size_of(Vec2)
-            weights:=rhi.frame_alloc(r.device,u64(bytes),16)
-            if weights.ptr==nil {set_error(r,"transient ring exhausted uploading morph weights");return false}
-            mem.copy(weights.ptr,raw_data(skin.morph_weights),bytes)
-            morph.ranges,morph.deltas,morph.weights,morph.weights_offset,morph.step=skin.binding.morph_ranges,skin.binding.morph_deltas,weights.buffer,weights.offset,skin.binding.morph.step
-        } else {morph.count=0}
-        params:=Skin_Params{mesh=u32(handle),clusters=posed_clusters(s,mesh),output=mesh.posed_word,previous=mesh.previous_word,bounds=mesh.bounds_word,reach=skin.reach if skin.moves else 0}
-        skin_dispatch(r,cmd,skin.binding.source,palette.buffer,palette.offset,s.mesh_buffer,s.vertex_buffer,s.index_buffer,params,morph=morph)
-        if skin.part_joints!=nil {
-            part:=rhi.frame_alloc(r.device,u64(size),16)
-            if part.ptr==nil {set_error(r,"transient ring exhausted uploading skin palette");return false}
-            mem.copy(part.ptr,raw_data(skin.part_joints),size)
-            params.output,params.previous,params.bounds=mesh.part_word,mesh.part_word+mesh.vertices_posed*POSED_WORDS,GPU_NONE
-            skin_dispatch(r,cmd,skin.binding.source,part.buffer,part.offset,s.mesh_buffer,s.vertex_buffer,s.index_buffer,params,morph=morph)
-        }
-    }
-    return true
+// Extracts level-0 positions, optional unpacked normals & vertex colors, triangle
+// indices, and per-triangle packed primitive IDs ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri)
+// for GPU barycentric triangle binding via mesh_triangle_positions_posed or cloth proxies.
+// Returns false if any level-0 cluster is non-resident so callers wait cleanly.
+mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, normals: ^[dynamic]Vec3, indices: ^[dynamic]u32, primitives: ^[dynamic]u32, colors: ^[dynamic]u32 = nil) -> bool {
+	if r == nil || positions == nil || indices == nil || primitives == nil {return false}
+	s := &r.scene
+	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
+	mesh_filled(s, u32(handle))
+	m := s.meshes[handle]
+	pm := record_pooled(s, m)
+	_, level0 := record_level(s, m, 0)
+	clear(positions)
+	if normals != nil {clear(normals)}
+	if colors != nil {clear(colors)}
+	clear(indices)
+	clear(primitives)
+	for ordinal in u32(0) ..< level0 {
+		g, c, resident := pooled_cluster(pm, ordinal)
+		if !resident {
+			clear(positions)
+			if normals != nil {clear(normals)}
+			if colors != nil {clear(colors)}
+			clear(indices)
+			clear(primitives)
+			return false
+		}
+		first := u32(len(positions))
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			v := asset.cluster_vertex(g, c, local)
+			append(positions, v.position)
+			if normals != nil {append(normals, mm.normal_unpack(v.normal))}
+			if colors != nil {append(colors, v.color)}
+		}
+		for t in 0 ..< asset.cluster_triangle_count(c) {
+			corners := asset.cluster_triangle(g.triangles, c, t)
+			append(indices, first + corners[0], first + corners[1], first + corners[2])
+			append(primitives, (ordinal << PRIMITIVE_TRIANGLE_BITS) | t)
+		}
+	}
+	return true
 }
 
-// The eyes of the views a frame traces from: those it draws, and the camera
-// of the frame when none is a view of the window, or of its detail.
-@(private)
-frame_eyes :: proc(frame:Frame_Desc,eyes:^[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Vec3)->[]Vec3 {
-    count:=0
-    window:=false
-    for view in frame.views {
-        if view.disabled || count>=len(eyes)-2 {continue}
-        eyes[count]=view.camera.position;count+=1
-        window||=view.texture==0
-    }
-    if !window {eyes[count]=frame.camera.position;count+=1}
-    if frame.detail.on {eyes[count]=frame.detail.camera.position;count+=1}
-    return eyes[:count]
+// Non-mutating read handle to the persistent GPU bone transform buffer for VFX
+// and extensions: returns the first Skin_Joint index and joint count of a posed
+// skinned mesh without overriding visibility gating.
+skin_bones_range :: proc(r: ^Renderer, handle: Pose_Handle) -> (first, count: u32, ok: bool) {
+	if r == nil {return 0, 0, false}
+	p := pose_get(&r.scene, handle)
+	if p == nil || !p.has_skin || p.joint_count == 0 {return 0, 0, false}
+	return p.joint_first, p.joint_count, true
 }
 
-// Whether the ray structure of a pose takes its vertices in this frame. Not
-// while no ray can meet it (none of its instances is traced); a skinned one,
-// also not while no joint has carried a point of it farther from where the
-// structure holds it than rays tell apart at the distance of its nearest
-// instance to an eye: the error a coarser cut may have there
-// (ray_cut_distance). A structure behind is refit the first frame that tells.
-@(private)
-pose_traced :: proc(r:^Renderer,handle:Mesh_Handle,eyes:[]Vec3)->bool {
-    s:=&r.scene
-    mesh:=s.meshes[handle]
-    skin:=mesh.skin
-    if skin==nil || !(skin.dirty || skin.behind) || mesh_pending(s,u32(handle)) {return false}
-    distance,scale:=max(f32),f32(0)
-    met:=false
-    for index:=mesh.first_instance;index>=0;index=s.instance_next[index] {
-        inst:=s.instances[index]
-        // Rays meet no hidden instance.
-        if inst.meta.w&(INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_COLLAPSED)!=0 {continue}
-        met=true
-        low,high:=inst.bounds_min.xyz,inst.bounds_max.xyz
-        for eye in eyes {distance=min(distance,linalg.length(eye-linalg.clamp(eye,low,high)))}
-        for k in 0..<3 {scale=max(scale,linalg.length(Vec3{inst.world[0][k],inst.world[1][k],inst.world[2][k]}))}
-    }
-    if !met {return false}
-    if skin.retrace || skin.external || skin.displaced || skin.moves || len(skin.traced)!=len(skin.joints) {return true}
-    boxes:=skin.bounds if len(skin.morph_weights)>0 else skin.binding.bounds
-    moved:f32
-    for joint,i in skin.joints {
-        box:=boxes[i]
-        if box.lo.x>box.hi.x {continue}
-        // Over the box of the joint, the most the difference of its two
-        // matrices moves a point: at its center, and along each half side.
-        d:=[3]Vec4{joint.current[0]-skin.traced[i][0],joint.current[1]-skin.traced[i][1],joint.current[2]-skin.traced[i][2]}
-        center,half:=(box.lo+box.hi)*0.5,(box.hi-box.lo)*0.5
-        at:=Vec3{linalg.dot(d[0].xyz,center)+d[0].w,linalg.dot(d[1].xyz,center)+d[1].w,linalg.dot(d[2].xyz,center)+d[2].w}
-        reach:=linalg.length(at)
-        for k in 0..<3 {reach+=linalg.length(Vec3{d[0][k],d[1][k],d[2][k]})*half[k]}
-        moved=max(moved,reach)
-    }
-    return ray_cut_distance(r.settings,moved*scale)>distance
+skin_bones_buffer :: proc(r: ^Renderer) -> rhi.Buffer {
+	if r == nil {return 0}
+	return r.scene.skin_joints.buffer
 }
 
-// The trees or the native BLAS of the poses rays can meet, as pose_traced
-// tells, up to the vertices they have after the Geometry stage, and the
-// instances of the native TLAS.
 @(private)
-poses_refit :: proc(r:^Renderer,cmd:^rhi.Command_List,eyes:[]Vec3)->bool {
-    s:=&r.scene
-    // A pose whose geometry still goes to the GPU waits for it, dirty.
-    posing :: proc(s:^Scene_State,handle:Mesh_Handle)->bool {skin:=s.meshes[handle].skin;return skin!=nil && (skin.dirty || skin.settle) && !mesh_pending(s,u32(handle))}
-    tree_refit :: proc(r:^Renderer,handle:Mesh_Handle)->bool {mesh:=r.scene.meshes[handle];return mesh.skin!=nil && mesh.skin.trace && !r.hardware_rt && mesh.rays[0].bvh_node_count>0}
-    posed,refit,level_jobs,deepest:int
-    for handle in s.skinned {
-        skin:=s.meshes[handle].skin
-        if skin==nil {continue}
-        skin.trace=pose_traced(r,handle,eyes)
-        if !skin.trace && !posing(s,handle) {continue}
-        posed+=1
-        if !tree_refit(r,handle) {continue}
-        refit+=1
-        for level,depth in skin.binding.levels {if level.count>0 {level_jobs+=1;deepest=max(deepest,depth)}}
-    }
-    if posed==0 {return true}
-    rhi.cmd_timestamp(cmd,"ray refit")
-    if refit>0 {
-        size:=u64(refit+level_jobs)*size_of(Skin_Job)
-        bytes:=rhi.frame_alloc(r.device,size,16)
-        if bytes.ptr==nil {set_error(r,"transient ring exhausted uploading skin jobs");return false}
-        jobs:=([^]Skin_Job)(bytes.ptr)[:refit+level_jobs]
-        at:=0
-        triangles:u32
-        for handle in s.skinned {
-            mesh:=s.meshes[handle]
-            if !tree_refit(r,handle) {continue}
-            jobs[at]={u32(handle),0,mesh.rays[0].triangle_offset,triangles}
-            triangles+=mesh.rays[0].triangle_count;at+=1
-        }
-        params:=Skin_Jobs_Params{0,u32(refit),triangles,0}
-        rhi.cmd_bind_pipeline(cmd,r.pipelines[.Skin_Triangles])
-        rhi.cmd_bind_buffer(cmd,SLOT_PASS0,bytes.buffer,bytes.offset,size)
-        rhi.cmd_bind_buffer(cmd,SLOT_MESHES,s.mesh_buffer)
-        rhi.cmd_bind_buffer(cmd,SLOT_VERTICES,s.vertex_buffer)
-        rhi.cmd_bind_buffer(cmd,SLOT_INDICES,s.index_buffer)
-        rhi.cmd_bind_buffer(cmd,SLOT_BLAS_TRIANGLES,s.blas_triangle_buffer)
-        set_params(cmd,&params)
-        rhi.cmd_dispatch(cmd,groups(triangles,64),1)
-        // From the deepest level up: a node reads the boxes the level below wrote.
-        rhi.cmd_bind_pipeline(cmd,r.pipelines[.Skin_Refit])
-        rhi.cmd_bind_buffer(cmd,SLOT_PASS0,bytes.buffer,bytes.offset,size)
-        rhi.cmd_bind_buffer(cmd,SLOT_BLAS_TRIANGLES,s.blas_triangle_buffer)
-        rhi.cmd_bind_buffer(cmd,SLOT_BLAS_NODES,s.blas_node_buffer)
-        for depth:=deepest;depth>=0;depth-=1 {
-            first:=at
-            nodes:u32
-            for handle in s.skinned {
-                mesh:=s.meshes[handle]
-                if !tree_refit(r,handle) {continue}
-                level:=mesh.skin.binding.levels[depth]
-                if level.count==0 {continue}
-                jobs[at]={mesh.rays[0].bvh_root,mesh.rays[0].triangle_offset,level.first,nodes}
-                nodes+=level.count;at+=1
-            }
-            if nodes==0 {continue}
-            params=Skin_Jobs_Params{u32(first),u32(at-first),nodes,0}
-            set_params(cmd,&params)
-            rhi.cmd_dispatch(cmd,groups(nodes,64),1)
-        }
-    }
-    if r.hardware_rt {
-        for handle in s.skinned {
-            mesh:=s.meshes[handle]
-            skin:=mesh.skin
-            if skin==nil || !skin.trace || mesh.rays[0].blas==0 {continue}
-            rebuild:=skin.refits>=SKIN_REBUILD_INTERVAL
-            rhi.cmd_build_blas(cmd,mesh.rays[0].blas,rebuild)
-            skin.refits=0 if rebuild else skin.refits+1
-            s.tlas_dirty=true
-        }
-    }
-    for handle in s.skinned {
-        mesh:=s.meshes[handle]
-        skin:=mesh.skin
-        if skin==nil {continue}
-        if skin.trace && (mesh.rays[0].blas!=0 if r.hardware_rt else mesh.rays[0].bvh_node_count>0) {
-            skin.behind,skin.retrace=false,false
-            for joint,i in skin.joints {if i<len(skin.traced) {skin.traced[i]=joint.current}}
-        } else if posing(s,handle) && skin.dirty {skin.behind=true}
-        skin.trace=false
-        if !posing(s,handle) {continue}
-        // What moved is drawn once more at rest: its previous vertices take the current ones.
-        moving:=(skin.external || skin.displaced) && skin.dirty
-        for &joint in skin.joints {moving ||= joint.current!=joint.previous;joint.previous=joint.current}
-        for &joint in skin.part_joints {moving ||= joint.current!=joint.previous;joint.previous=joint.current}
-        for &weight in skin.morph_weights {moving ||= weight.x!=weight.y;weight.y=weight.x}
-        skin.dirty=false;skin.settle=moving
-    }
-    rhi.cmd_timestamp(cmd,"skin end")
-    return true
+gpu_pose :: proc(p: Pose_Slot) -> Gpu_Pose {
+	return Gpu_Pose{
+		posed_word = p.posed_word,
+		previous_word = p.previous_word,
+		part_word = p.part_word,
+		part_layers = p.part_layers,
+		bounds_word = p.bounds_word,
+		vertices_posed = p.vertices_posed,
+		first_vertex = p.first_vertex,
+		first_cluster = p.first_cluster,
+		flags = p.flags,
+		lod_reach = p.lod_reach,
+		bvh_root = p.bvh_root if p.bvh_node_count > 0 else GPU_NONE,
+		triangle_offset = p.triangle_offset,
+	}
+}
+
+@(private)
+pose_header_write :: proc(s: ^Scene_State, p: ^Pose_Slot) {
+	if p.header_word == GPU_NONE {return}
+	header := gpu_pose(p^)
+	words := transmute([POSE_WORDS]u32)header
+	copy(s.indices[p.header_word:][:POSE_WORDS], words[:])
+	range_add(&s.pool_dirty[.Index], {p.header_word, POSE_WORDS})
+	s.geometry_dirty = true
+}
+
+// How many times the scene's vertex pool buffer was rebuilt (extensions watch this to rewrite their vertices).
+vertices_made :: proc(r: ^Renderer) -> u64 {return r.scene.vertices_made}
+
+@(private)
+frame_eyes :: proc(frame: Frame_Desc, eyes: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Vec3) -> []Vec3 {
+	count := 0
+	window := false
+	for view in frame.views {
+		if view.disabled || count >= len(eyes) - 2 {continue}
+		eyes[count] = view.camera.position; count += 1
+		window ||= view.texture == 0
+	}
+	if !window {eyes[count] = frame.camera.position; count += 1}
+	if frame.detail.on {eyes[count] = frame.detail.camera.position; count += 1}
+	return eyes[:count]
+}
+
+@(private)
+pose_reach :: proc "contextless" (s: ^Scene_State, handle: Pose_Handle) -> f32 {
+	p := pose_get(s, handle)
+	return p.reach if p != nil else 0
+}
+
+@(private)
+pose_bounds_of :: proc "contextless" (s: ^Scene_State, mesh: Mesh_Record, handle: Pose_Handle) -> (low, high: Vec3) {
+	p := pose_get(s, handle)
+	if p != nil && p.has_bounds {
+		return p.bounds_min - p.reach, p.bounds_max + p.reach
+	}
+	reach := p.reach if p != nil else 0
+	return mesh.bounds_min - reach, mesh.bounds_max + reach
+}
+
+@(private)
+pose_unlink_instance :: proc(s: ^Scene_State, index: u32) {
+	if int(index) >= len(s.instance_pose) {return}
+	handle := s.instance_pose[index]
+	if handle == 0 {return}
+	p := pose_get(s, handle)
+	before, after := s.instance_pose_prev[index], s.instance_pose_next[index]
+	if before >= 0 {s.instance_pose_next[before] = after} else if p != nil && p.first_instance == i32(index) {p.first_instance = after}
+	if after >= 0 {s.instance_pose_prev[after] = before}
+	s.instance_pose[index] = 0
+	s.instance_pose_prev[index], s.instance_pose_next[index] = -1, -1
+}
+
+@(private)
+pose_link_instance :: proc(s: ^Scene_State, index: u32, handle: Pose_Handle) {
+	pose_unlink_instance(s, index)
+	p := pose_get(s, handle)
+	if p == nil {return}
+	head := p.first_instance
+	s.instance_pose[index] = handle
+	s.instance_pose_next[index], s.instance_pose_prev[index] = head, -1
+	if head >= 0 {s.instance_pose_prev[head] = i32(index)}
+	p.first_instance = i32(index)
+}
+
+@(private)
+skin_binding_release :: proc(r: ^Renderer, binding: ^Skin_Binding) {
+	if binding == nil {return}
+	binding.references -= 1
+	if binding.references > 0 {return}
+	s := &r.scene
+	skin_pool_free(&s.skin_influences, binding.influence_first, binding.influence_count)
+	skin_pool_free(&s.morph_ranges, binding.morph_range_first, binding.morph_range_count)
+	skin_pool_free(&s.morph_deltas, binding.morph_delta_first, binding.morph_delta_count)
+	delete(binding.bounds, binding.allocator)
+	delete(binding.morph_reach, binding.allocator)
+	free(binding, binding.allocator)
+}
+
+@(private)
+skin_influences_valid :: proc(influences: []Skin_Influence, joint_count: u32) -> bool {
+	if joint_count == 0 {return false}
+	for inf in influences {
+		sum: u32
+		for w, i in inf.weights {
+			if w == 0 {continue}
+			if u32(inf.joints[i]) >= joint_count {return false}
+			sum += u32(w)
+		}
+		if sum == 0 {return false}
+	}
+	return true
+}
+
+@(private)
+skin_palette_valid :: proc(palette: []Mat4) -> bool {
+	for transform in palette {
+		for row in 0 ..< 3 {
+			for col in 0 ..< 4 {
+				v := transform[row, col]
+				if !(abs(v) <= max(f32)) {return false}
+			}
+		}
+		if transform[3, 0] != 0 || transform[3, 1] != 0 || transform[3, 2] != 0 || transform[3, 3] != 1 {return false}
+	}
+	return true
+}
+
+@(private)
+skin_morph_valid :: proc(morph: Morph_Data, vertex_count: int) -> bool {
+	if morph.count == 0 {return len(morph.ranges) == 0 && len(morph.deltas) == 0}
+	if morph.count > MORPH_MAX_TARGETS || len(morph.ranges) != vertex_count {return false}
+	if len(morph.deltas) > 0 && !(morph.step > 0 && morph.step <= max(f32)) {return false}
+	if len(morph.deltas) == 0 && !(morph.step >= 0 && morph.step <= max(f32)) {return false}
+	for r in morph.ranges {
+		if u64(r.first) + u64(r.count) > u64(len(morph.deltas)) {return false}
+	}
+	for d in morph.deltas {
+		if d.target >= morph.count {return false}
+	}
+	return true
+}
+
+@(private)
+skin_morph_equal :: proc(s: ^Scene_State, binding: ^Skin_Binding, morph: Morph_Data) -> bool {
+	if binding.morph_count != morph.count {return false}
+	if morph.count == 0 {return true}
+	if binding.morph_step != morph.step || int(binding.morph_range_count) != len(morph.ranges) || int(binding.morph_delta_count) != len(morph.deltas) {return false}
+	held_ranges := s.morph_ranges.data[binding.morph_range_first:][:binding.morph_range_count]
+	held_deltas := s.morph_deltas.data[binding.morph_delta_first:][:binding.morph_delta_count]
+	return mem.compare(slice_bytes(held_ranges), slice_bytes(morph.ranges)) == 0 && mem.compare(slice_bytes(held_deltas), slice_bytes(morph.deltas)) == 0
+}
+
+@(private)
+skin_binding_create :: proc(r: ^Renderer, original: Mesh_Record, influences: []Skin_Influence, joint_count: u32, morph: Morph_Data) -> ^Skin_Binding {
+	s := &r.scene
+	binding, alloc_err := new(Skin_Binding, r.allocator)
+	if alloc_err != nil {return nil}
+	binding.allocator, binding.references = r.allocator, 1
+	success := false
+	defer if !success {skin_binding_release(r, binding)}
+	inf_first, inf_ok := skin_pool_alloc(&s.skin_influences, u32(len(influences)))
+	if !inf_ok {return nil}
+	copy(s.skin_influences.data[inf_first:][:len(influences)], influences)
+	skin_pool_mark(&s.skin_influences, inf_first, u32(len(influences)))
+	binding.influence_first, binding.influence_count = inf_first, u32(len(influences))
+	if morph.count > 0 {
+		r_first, r_ok := skin_pool_alloc(&s.morph_ranges, u32(len(morph.ranges)))
+		if !r_ok {return nil}
+		copy(s.morph_ranges.data[r_first:][:len(morph.ranges)], morph.ranges)
+		skin_pool_mark(&s.morph_ranges, r_first, u32(len(morph.ranges)))
+		binding.morph_range_first, binding.morph_range_count = r_first, u32(len(morph.ranges))
+		if len(morph.deltas) > 0 {
+			d_first, d_ok := skin_pool_alloc(&s.morph_deltas, u32(len(morph.deltas)))
+			if !d_ok {return nil}
+			copy(s.morph_deltas.data[d_first:][:len(morph.deltas)], morph.deltas)
+			skin_pool_mark(&s.morph_deltas, d_first, u32(len(morph.deltas)))
+			binding.morph_delta_first, binding.morph_delta_count = d_first, u32(len(morph.deltas))
+		}
+		binding.morph_count, binding.morph_step = morph.count, morph.step
+	}
+	if binding.bounds, alloc_err = make([]Skin_Joint_Bounds, joint_count, r.allocator); alloc_err != nil {return nil}
+	p := record_pooled(s, original)
+	for whole, ordinal in p.clusters {
+		g, c, resident := pooled_cluster(p, u32(ordinal))
+		if !resident {continue}
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			v_idx := int(whole.vertex_first + local)
+			if v_idx >= len(influences) {continue}
+			pos := asset.cluster_position(g, c, local)
+			inf := influences[v_idx]
+			for w, i in inf.weights {
+				if w == 0 {continue}
+				b := &binding.bounds[inf.joints[i]]
+				if !b.valid {b^ = {pos, pos, true}} else {b.min = linalg.min(b.min, pos); b.max = linalg.max(b.max, pos)}
+			}
+		}
+	}
+	if morph.count > 0 {
+		if binding.morph_reach, alloc_err = make([]f32, morph.count, r.allocator); alloc_err != nil {return nil}
+		for delta in morph.deltas {
+			binding.morph_reach[delta.target] = max(binding.morph_reach[delta.target], linalg.length(asset.morph_position(delta.position, morph.step)))
+		}
+	}
+	s.geometry_dirty = true
+	success = true
+	return binding
+}
+
+// The vertices of level 0 of a mesh: what a pose locked to level 0 holds.
+@(private)
+level0_vertices :: proc(s: ^Scene_State, m: Mesh_Record) -> (count, clusters: u32) {
+	first, cluster_count := record_level(s, m, 0)
+	clusters = cluster_count
+	for ordinal in first ..< first + cluster_count {
+		c := mem.slice_data_cast([]asset.Cluster, s.indices[m.cluster_word + ordinal * CLUSTER_WORDS:][:CLUSTER_WORDS])[0]
+		count = max(count, c.vertex_first + asset.cluster_vertex_count(c))
+	}
+	return
+}
+
+// The vertex and cluster range posed by a Pose_Slot on source mesh m.
+@(private)
+pose_range_compute :: proc(s: ^Scene_State, m: Mesh_Record, first_level: u32, level0_only: bool) -> (level, first_cluster, cluster_count, first_vertex, vertices_posed, flags: u32) {
+	if level0_only {
+		count, clusters := level0_vertices(s, m)
+		return 0, 0, clusters, 0, count, POSE_FLAG_LEVEL0
+	}
+	level = min(first_level, max(m.level_count, 1) - 1)
+	first_cluster, _ = record_level(s, m, level)
+	cluster_count = m.cluster_count - first_cluster
+	if cluster_count == 0 {return 0, 0, 0, 0, 0, 0}
+	clusters := mem.slice_data_cast([]asset.Cluster, s.indices[m.cluster_word:][:m.cluster_count * CLUSTER_WORDS])
+	first_vertex = clusters[first_cluster].vertex_first
+	vertices_posed = m.vertex_count - first_vertex
+	flags = level << POSE_LEVEL_SHIFT
+	return
+}
+
+// Reorders the software BVH nodes of a pose breadth-first so skin_refit.comp
+// can refit every level bottom-up in parallel. Preserves BVH_UNUSED_NODE.
+@(private)
+pose_tree_breadth_first :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
+	s := &r.scene
+	if p.bvh_node_count == 0 {return true}
+	n := int(p.bvh_node_count)
+	nodes := s.blas_nodes[p.bvh_root:][:n]
+	out, err := make([]Gpu_Bvh_Node, n, context.temp_allocator)
+	if err != nil {return false}
+	p.levels = {}
+	first := 1
+	if n > BVH_UNUSED_NODE {out[BVH_UNUSED_NODE], first = {}, BVH_UNUSED_NODE + 1}
+	out[0] = nodes[0]
+	head, end, next := 0, 1, first
+	for &level in p.levels {
+		level = {u32(head), u32(end - head)}
+		for &node in out[head:end] {
+			if node.count != 0 {continue}
+			if int(node.left_first) + 1 >= n || next + 1 >= n {return false}
+			out[next], out[next + 1] = nodes[node.left_first], nodes[node.left_first + 1]
+			node.left_first = u32(next)
+			next += 2
+		}
+		head, end = max(end, first), next
+	}
+	if head != end || next != n {return false}
+	copy(nodes, out)
+	range_add(&s.pool_dirty[.Node], {p.bvh_root, p.bvh_node_count})
+	return true
+}
+
+// Whether ray cut k on source mesh m only references clusters >= first_cluster.
+@(private)
+pose_ray_cut_valid :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, cut: u32) -> bool {
+	if cut >= m.ray_count {return false}
+	if first_cluster == 0 {return true}
+	ray := m.rays[cut]
+	if ray.table_count > 0 {
+		for primitive in s.indices[ray.table_word:][:ray.table_count] {
+			if primitive >> PRIMITIVE_TRIANGLE_BITS < first_cluster {return false}
+		}
+		return true
+	}
+	if ray.triangle_count > 0 {
+		for tri in s.blas_triangles[ray.triangle_offset:][:ray.triangle_count] {
+			if tri.primitive >> PRIMITIVE_TRIANGLE_BITS < first_cluster {return false}
+		}
+		return true
+	}
+	return false
+}
+
+// Default ray cut for a new pose: uses a coarse ray cut (cut >= 1) when the
+// source mesh has multiple ray cuts and the pose is not locked to level 0.
+@(private)
+pose_ray_cut_default :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, level0_only: bool) -> u32 {
+	if level0_only || m.ray_count <= 1 {return 0}
+	for k in u32(1) ..< m.ray_count {
+		if pose_ray_cut_valid(s, m, first_cluster, k) {return k}
+	}
+	return 0
+}
+
+// Releases a pose's software BVH and/or hardware BLAS.
+@(private)
+pose_ray_release :: proc(r: ^Renderer, p: ^Pose_Slot) {
+	s := &r.scene
+	if p.blas != 0 {
+		if r.device != nil {rhi.accel_destroy(r.device, p.blas)}
+		p.blas = 0
+	}
+	if p.blas_index_count > 0 {
+		pool_release(&s.indices, &s.pool_free[.Index], p.blas_index_word, p.blas_index_count)
+		p.blas_index_word, p.blas_index_count = 0, 0
+	}
+	if p.bvh_node_count > 0 {
+		pool_release(&s.blas_nodes, &s.pool_free[.Node], p.bvh_root, p.bvh_node_count)
+		pool_release(&s.blas_triangles, &s.pool_free[.Triangle], p.triangle_offset, p.triangle_count)
+		p.bvh_root, p.bvh_node_count = 0, 0
+		p.triangle_offset, p.triangle_count = 0, 0
+		p.levels = {}
+	}
+}
+
+// Clones source.rays[cut]'s software BVH into the pose slot (reordered breadth-first).
+@(private)
+pose_sw_bvh_init :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
+	s := &r.scene
+	if int(p.source) >= len(s.meshes) {return false}
+	m := s.meshes[p.source]
+	if p.ray_cut >= m.ray_count {return false}
+	ray := m.rays[p.ray_cut]
+	if ray.bvh_node_count == 0 || ray.triangle_count == 0 {return true}
+	if !pool_room(r, .Node, int(ray.bvh_node_count)) || !pool_room(r, .Triangle, int(ray.triangle_count)) {return false}
+	node_first, node_ok := pool_take(&s.blas_nodes, &s.pool_free[.Node], ray.bvh_node_count)
+	if !node_ok {return false}
+	tri_first, tri_ok := pool_take(&s.blas_triangles, &s.pool_free[.Triangle], ray.triangle_count)
+	if !tri_ok {
+		pool_release(&s.blas_nodes, &s.pool_free[.Node], node_first, ray.bvh_node_count)
+		return false
+	}
+	copy(s.blas_nodes[node_first:][:ray.bvh_node_count], s.blas_nodes[ray.bvh_root:][:ray.bvh_node_count])
+	copy(s.blas_triangles[tri_first:][:ray.triangle_count], s.blas_triangles[ray.triangle_offset:][:ray.triangle_count])
+	range_add(&s.pool_dirty[.Node], {node_first, ray.bvh_node_count})
+	range_add(&s.pool_dirty[.Triangle], {tri_first, ray.triangle_count})
+	p.bvh_root, p.bvh_node_count = node_first, ray.bvh_node_count
+	p.triangle_offset, p.triangle_count = tri_first, ray.triangle_count
+	if !pose_tree_breadth_first(r, p) {
+		pose_ray_release(r, p)
+		return false
+	}
+	pose_header_write(s, p)
+	return true
+}
+
+// Ensures the index buffer for a pose's HW BLAS is populated in s.indices.
+// When first_vertex == 0, shares source.rays[cut].posed_index_word across all
+// poses of source at that cut.
+@(private)
+pose_hw_indices_ensure :: proc(r: ^Renderer, p: ^Pose_Slot) -> (index_word, index_count: u32, ok: bool) {
+	s := &r.scene
+	if int(p.source) >= len(s.meshes) {return 0, 0, false}
+	m := &s.meshes[p.source]
+	if p.ray_cut >= m.ray_count {return 0, 0, false}
+	ray := &m.rays[p.ray_cut]
+	if ray.table_count == 0 {return 0, 0, false}
+	if p.first_vertex == 0 && ray.posed_index_count == ray.table_count * 3 {
+		return ray.posed_index_word, ray.posed_index_count, true
+	}
+	if p.first_vertex > 0 && p.blas_index_count == ray.table_count * 3 {
+		return p.blas_index_word, p.blas_index_count, true
+	}
+	need := ray.table_count * 3
+	if !pool_room(r, .Index, int(need)) {return 0, 0, false}
+	if reserve(&s.indices, len(s.indices) + int(need)) != nil {return 0, 0, false}
+	mesh_filled(s, u32(p.source))
+	pm := record_pooled(s, m^)
+	// Ensure table_opaque matches current m.tested before reading primitives.
+	if ray.blas == 0 && ray.input_indices == 0 {
+		ray.table_opaque = table_partition(pm, m.tested, s.indices[ray.table_word:][:ray.table_count])
+		range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})
+		range_add(&s.mesh_dirty, {u32(p.source), 1})
+	}
+	first, taken := pool_take(&s.indices, &s.pool_free[.Index], need)
+	if !taken {return 0, 0, false}
+	primitives := s.indices[ray.table_word:][:ray.table_count]
+	for primitive, t in primitives {
+		blas_input_indices(pm, primitive, u32(t), true, p.first_vertex, s.indices[first + u32(t) * 3:][:3])
+	}
+	range_add(&s.pool_dirty[.Index], {first, need})
+	s.geometry_dirty = true
+	if p.first_vertex == 0 {
+		ray.posed_index_word, ray.posed_index_count = first, need
+	} else {
+		p.blas_index_word, p.blas_index_count = first, need
+	}
+	return first, need, true
+}
+
+@(private)
+pose_blas_desc :: proc(r: ^Renderer, p: ^Pose_Slot) -> (desc: rhi.Blas_Desc, ok: bool) {
+	s := &r.scene
+	if int(p.source) >= len(s.meshes) {return}
+	m := s.meshes[p.source]
+	if p.ray_cut >= m.ray_count {return}
+	ray := m.rays[p.ray_cut]
+	index_word, index_count: u32
+	if p.first_vertex == 0 {
+		index_word, index_count = ray.posed_index_word, ray.posed_index_count
+	} else {
+		index_word, index_count = p.blas_index_word, p.blas_index_count
+	}
+	if index_count == 0 || ray.table_count == 0 {return}
+	desc = rhi.Blas_Desc{
+		vertex_buffer = s.vertex_buffer,
+		vertex_offset = u64(p.posed_word) * 4,
+		vertex_stride = size_of(Gpu_Posed_Vertex),
+		vertex_count = p.vertices_posed,
+		index_buffer = s.index_buffer,
+		index_offset = u64(index_word) * 4,
+		triangle_count = index_count / 3,
+		masked_count = (index_count / 3) - min(ray.table_opaque, index_count / 3),
+		name = "pose blas",
+		deformable = true,
+		compact = false,
+	}
+	return desc, true
+}
+
+// Called inside renderer_commit_geometry before pool_dirty copies are recorded
+// so posed HW BLAS index buffers and Gpu_Pose headers are uploaded in time.
+@(private)
+poses_blas_inputs_ensure :: proc(r: ^Renderer) {
+	if !r.hardware_rt {return}
+	s := &r.scene
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || p.blas != 0 || mesh_pending(s, u32(p.source)) {continue}
+		pose_hw_indices_ensure(r, p)
+	}
+}
+
+// Called when mesh_rays_complete builds SW trees or HW tables for a source mesh.
+@(private)
+poses_source_rays_completed :: proc(r: ^Renderer, source: Mesh_Handle) {
+	s := &r.scene
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || p.source != source {continue}
+		if !r.hardware_rt && p.bvh_node_count == 0 {
+			pose_sw_bvh_init(r, p)
+		}
+		p.dirty, p.retrace = true, true
+	}
+}
+
+// Called when meshes_tested_update changes m.tested on a source mesh.
+@(private)
+poses_source_tested_changed :: proc(r: ^Renderer, source: Mesh_Handle) {
+	s := &r.scene
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || p.source != source {continue}
+		if p.blas != 0 && r.device != nil {
+			rhi.accel_destroy(r.device, p.blas)
+			p.blas = 0
+		}
+		if p.blas_index_count > 0 {
+			pool_release(&s.indices, &s.pool_free[.Index], p.blas_index_word, p.blas_index_count)
+			p.blas_index_word, p.blas_index_count = 0, 0
+		}
+		p.retrace = true
+		s.tlas_dirty = true
+	}
+}
+
+// Updates the coarse ray-LOD cut of a pose, rebuilding/swapping its SW BVH or HW BLAS.
+pose_ray_cut_set :: proc(r: ^Renderer, handle: Pose_Handle, cut: u32, pinned := true) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || int(p.source) >= len(s.meshes) {return false}
+	m := s.meshes[p.source]
+	if cut >= m.ray_count {return false}
+	if p.flags & POSE_FLAG_LEVEL0 != 0 && cut != 0 {return false}
+	if !pose_ray_cut_valid(s, m, p.first_cluster, cut) {return false}
+	p.ray_cut_pinned = pinned
+	if cut == p.ray_cut {return true}
+	pose_ray_release(r, p)
+	p.ray_cut = cut
+	if !r.hardware_rt {
+		if !pose_sw_bvh_init(r, p) {return false}
+	} else {
+		pose_hw_indices_ensure(r, p)
+		pose_header_write(s, p)
+	}
+	p.retrace = true
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		inst := &s.instances[index]
+		mesh_id := inst.meta.x & INSTANCE_MESH_MASK
+		inst.meta.x = mesh_id | cut << INSTANCE_RAY_SHIFT | inst.meta.x & (INSTANCE_UNSHADOWED | INSTANCE_VIEWMODEL | INSTANCE_FLAG_GLASS)
+		instance_touch(s, u32(index))
+	}
+	s.tlas_dirty = true
+	return true
+}
+
+// Fills dst_word (vertices_posed * POSED_WORDS u32s) with rest vertices from source.
+@(private)
+pose_fill_rest :: proc(s: ^Scene_State, m: Mesh_Record, p: ^Pose_Slot, dst_word: u32) {
+	span := p.vertices_posed * POSED_WORDS
+	dst := mem.slice_data_cast([]Gpu_Posed_Vertex, s.vertices[dst_word:][:span])
+	pm := record_pooled(s, m)
+	for ordinal in p.first_cluster ..< p.first_cluster + p.cluster_count {
+		g, c, resident := pooled_cluster(pm, ordinal)
+		if !resident {continue}
+		whole := pm.clusters[ordinal]
+		for local in 0 ..< asset.cluster_vertex_count(c) {
+			v := asset.cluster_vertex(g, c, local)
+			dst[whole.vertex_first + local - p.first_vertex] = {
+				position = v.position,
+				normal = v.normal,
+				tangent = v.tangent,
+			}
+		}
+	}
+}
+
+// Allocates a Pose_Slot's rest vertex buffer in s.vertices and fills it from source.
+@(private)
+pose_rest_ensure :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
+	if p.rest_word != GPU_NONE {return true}
+	s := &r.scene
+	if int(p.source) >= len(s.meshes) {return false}
+	m := s.meshes[p.source]
+	mesh_filled(s, u32(p.source))
+	span := p.vertices_posed * POSED_WORDS
+	if !pool_room(r, .Vertex, int(span)) {return false}
+	word, ok := pool_take(&s.vertices, &s.pool_free[.Vertex], span)
+	if !ok {return false}
+	pose_fill_rest(s, m, p, word)
+	range_add(&s.pool_dirty[.Vertex], {word, span})
+	p.rest_word, p.rest_span = word, span
+	s.geometry_dirty = true
+	return true
+}
+
+@(private)
+pose_part_ensure :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
+	if p.part_word != GPU_NONE {return true}
+	s := &r.scene
+	single := p.vertices_posed * POSED_WORDS
+	span := 2 * single
+	if !pool_room(r, .Vertex, int(span)) {return false}
+	word, ok := pool_take(&s.vertices, &s.pool_free[.Vertex], span)
+	if !ok {return false}
+	copy(s.vertices[word:][:single], s.vertices[p.posed_word:][:single])
+	copy(s.vertices[word + single:][:single], s.vertices[p.posed_word:][:single])
+	range_add(&s.pool_dirty[.Vertex], {word, span})
+	p.part_word, p.part_span = word, span
+	pose_header_write(s, p)
+	return true
+}
+
+// Core Pose_Slot allocator shared by skin_create, deformable_create, and displaced_create.
+@(private)
+pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32, with_rest: bool, with_part: bool, level0_only := false) -> (handle: Pose_Handle, ok: bool) {
+	s := &r.scene
+	if int(source) >= len(s.meshes) {return 0, false}
+	original := s.meshes[source]
+	if original.vertex_count == 0 || original.retired {return 0, false}
+	mesh_filled(s, u32(source))
+	level, first_cluster, cluster_count, first_vertex, vertices_posed, flags := pose_range_compute(s, original, first_level, level0_only)
+	if vertices_posed == 0 || cluster_count == 0 {return 0, false}
+	vertex_span := 2 * vertices_posed * POSED_WORDS + cluster_count * POSED_BOUNDS_WORDS
+	part_span := 2 * vertices_posed * POSED_WORDS if with_part else u32(0)
+	rest_span := vertices_posed * POSED_WORDS if with_rest else u32(0)
+	if !pool_room(r, .Vertex, int(vertex_span + part_span + rest_span)) || !pool_room(r, .Index, POSE_WORDS) {return 0, false}
+	if len(s.free_poses) == 0 && reserve(&s.poses, len(s.poses) + 1) != nil {return 0, false}
+	if reserve(&s.pose_active, len(s.pose_active) + 1) != nil {return 0, false}
+	posed_word, took_v := pool_take(&s.vertices, &s.pool_free[.Vertex], vertex_span)
+	if !took_v {return 0, false}
+	header_word, took_i := pool_take(&s.indices, &s.pool_free[.Index], POSE_WORDS)
+	if !took_i {
+		pool_release(&s.vertices, &s.pool_free[.Vertex], posed_word, vertex_span)
+		return 0, false
+	}
+	mem.zero_slice(s.vertices[posed_word:][:vertex_span])
+	range_add(&s.pool_dirty[.Vertex], {posed_word, vertex_span})
+	slot_idx: u32
+	if len(s.free_poses) > 0 {
+		slot_idx = pop(&s.free_poses)
+	} else {
+		slot_idx = u32(len(s.poses))
+		append(&s.poses, Pose_Slot{})
+	}
+	p := &s.poses[slot_idx]
+	generation := p.generation + 1
+	handle = Pose_Handle(base.handle_make(slot_idx, generation))
+	p^ = {
+		allocator = r.allocator,
+		alive = true,
+		generation = generation,
+		source = source,
+		header_word = header_word,
+		posed_word = posed_word,
+		previous_word = posed_word + vertices_posed * POSED_WORDS,
+		bounds_word = posed_word + 2 * vertices_posed * POSED_WORDS,
+		vertex_span = vertex_span,
+		part_word = GPU_NONE,
+		rest_word = GPU_NONE,
+		part_joint_first = GPU_NONE,
+		first_level = level,
+		first_cluster = first_cluster,
+		cluster_count = cluster_count,
+		first_vertex = first_vertex,
+		vertices_posed = vertices_posed,
+		flags = flags,
+		bounds_min = original.bounds_min,
+		bounds_max = original.bounds_max,
+		lod_reach = original.lod_reach,
+		first_instance = -1,
+		refits = int(slot_idx) % SKIN_REBUILD_INTERVAL,
+		fresh = true,
+		dirty = true,
+		retrace = false,
+	}
+	p.source = source
+	// Fill current and previous posed streams with rest vertices so an un-updated pose stays at rest.
+	single_span := vertices_posed * POSED_WORDS
+	pose_fill_rest(s, original, p, posed_word)
+	copy(s.vertices[posed_word + single_span:][:single_span], s.vertices[posed_word:][:single_span])
+	s.meshes[source].pose_refs += 1
+	append(&s.pose_active, handle)
+	success := false
+	defer if !success {pose_remove(r, handle)}
+	if with_part && !pose_part_ensure(r, p) {return 0, false}
+	if with_rest && !pose_rest_ensure(r, p) {return 0, false}
+	p.ray_cut = pose_ray_cut_default(s, s.meshes[source], first_cluster, flags & POSE_FLAG_LEVEL0 != 0)
+	if !r.hardware_rt {
+		if !pose_sw_bvh_init(r, p) {return 0, false}
+	} else {
+		pose_hw_indices_ensure(r, p)
+	}
+	pose_header_write(s, p)
+	s.geometry_dirty = true
+	success = true
+	return handle, true
+}
+
+// Attaches skinning (joints, influences, optional morph targets and collapsed part)
+// to an existing Pose_Slot (e.g. one that already has an external deformer).
+pose_skin_attach :: proc(r: ^Renderer, handle: Pose_Handle, influences: []Skin_Influence, joint_count: u32, morph := Morph_Data{}, part := false) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || p.has_skin {return false}
+	original := &s.meshes[p.source]
+	valid_len := len(influences) == int(original.vertex_count) || (p.flags & POSE_FLAG_LEVEL0 != 0 && len(influences) == int(p.vertices_posed))
+	if !valid_len || !skin_influences_valid(influences, joint_count) || !skin_morph_valid(morph, len(influences)) {return false}
+	if original.skin_binding != nil {
+		b := original.skin_binding
+		held := s.skin_influences.data[b.influence_first:][:b.influence_count]
+		if int(b.influence_count) != len(influences) || len(b.bounds) != int(joint_count) || mem.compare(slice_bytes(influences), slice_bytes(held)) != 0 || !skin_morph_equal(s, b, morph) {return false}
+	}
+	binding := original.skin_binding
+	if binding != nil {
+		binding.references += 1
+	} else {
+		binding = skin_binding_create(r, original^, influences, joint_count, morph)
+		if binding == nil {return false}
+		original.skin_binding = binding
+		binding.references += 1
+	}
+	joint_first, j_ok := skin_pool_alloc(&s.skin_joints, joint_count)
+	if !j_ok {
+		skin_binding_release(r, binding)
+		return false
+	}
+	identity := rows_3x4(Mat4(1))
+	for i in 0 ..< joint_count {s.skin_joints.data[joint_first + i] = {identity, identity}}
+	skin_pool_mark(&s.skin_joints, joint_first, joint_count)
+	part_joint_first := GPU_NONE
+	if part {
+		if !pose_part_ensure(r, p) {
+			skin_pool_free(&s.skin_joints, joint_first, joint_count)
+			skin_binding_release(r, binding)
+			return false
+		}
+		pj_ok: bool
+		part_joint_first, pj_ok = skin_pool_alloc(&s.skin_joints, joint_count)
+		if !pj_ok {
+			skin_pool_free(&s.skin_joints, joint_first, joint_count)
+			skin_binding_release(r, binding)
+			return false
+		}
+		for i in 0 ..< joint_count {s.skin_joints.data[part_joint_first + i] = {identity, identity}}
+		skin_pool_mark(&s.skin_joints, part_joint_first, joint_count)
+	}
+	mw_first := u32(0)
+	if morph.count > 0 {
+		mw_ok: bool
+		mw_first, mw_ok = skin_pool_alloc(&s.morph_weights, morph.count)
+		if !mw_ok {
+			if part_joint_first != GPU_NONE {skin_pool_free(&s.skin_joints, part_joint_first, joint_count)}
+			skin_pool_free(&s.skin_joints, joint_first, joint_count)
+			skin_binding_release(r, binding)
+			return false
+		}
+		mem.zero_slice(s.morph_weights.data[mw_first:][:morph.count])
+		skin_pool_mark(&s.morph_weights, mw_first, morph.count)
+	}
+	p.has_skin = true
+	p.binding = binding
+	p.joint_first = joint_first
+	p.joint_count = joint_count
+	p.part_joint_first = part_joint_first
+	p.has_part = part
+	p.morph_weight_first = mw_first
+	p.morph_weight_count = morph.count
+	traced, tr_err := make([][3]Vec4, joint_count, r.allocator)
+	if tr_err == nil {
+		for &rows in traced {rows = identity}
+		p.traced = traced
+	}
+	if morph.count > 0 {
+		tm, tm_err := make([]f32, morph.count, r.allocator)
+		if tm_err == nil {p.traced_morph = tm}
+	}
+	p.dirty = true
+	pose_header_write(s, p)
+	return true
+}
+
+// Detaches skinning from a Pose_Slot without destroying external deformers.
+pose_skin_detach :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || !p.has_skin {return false}
+	skin_pool_free(&s.skin_joints, p.joint_first, p.joint_count)
+	if p.part_joint_first != GPU_NONE {
+		skin_pool_free(&s.skin_joints, p.part_joint_first, p.joint_count)
+		p.part_joint_first = GPU_NONE
+	}
+	if p.morph_weight_count > 0 {
+		skin_pool_free(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)
+		p.morph_weight_first, p.morph_weight_count = 0, 0
+	}
+	if p.part_span > 0 {
+		pool_release(&s.vertices, &s.pool_free[.Vertex], p.part_word, p.part_span)
+		p.part_word, p.part_span = GPU_NONE, 0
+	}
+	delete(p.traced, p.allocator); p.traced = nil
+	delete(p.traced_morph, p.allocator); p.traced_morph = nil
+	skin_binding_release(r, p.binding)
+	p.binding = nil
+	p.has_skin = false
+	p.has_part = false
+	p.part_layers = 0
+	p.joint_first, p.joint_count = 0, 0
+	if p.has_external {
+		pose_rest_ensure(r, p)
+	}
+	p.dirty, p.retrace = true, true
+	pose_header_write(s, p)
+	return true
+}
+
+// Attaches an external GPU deformer onto an existing Pose_Slot (including an
+// already-skinned Pose_Slot for composable skin -> deform -> //! vertex).
+pose_deform_attach :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil {return false}
+	if p.has_external {return true}
+	if !p.has_skin {
+		if !pose_rest_ensure(r, p) {return false}
+	}
+	p.has_external = true
+	p.dirty, p.retrace = true, true
+	return true
+}
+
+// Detaches an external GPU deformer from a Pose_Slot.
+pose_deform_detach :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || !p.has_external {return false}
+	p.has_external = false
+	if p.has_skin {
+		p.dirty, p.retrace = true, true
+	}
+	return true
+}
+
+// Creates a skinned Pose_Slot over source without cloning source's mesh data.
+skin_create :: proc(r: ^Renderer, source: Mesh_Handle, influences: []Skin_Influence, joint_count: u32, morph := Morph_Data{}, part := false, first_level: u32 = 0) -> (Pose_Handle, bool) {
+	if r == nil {return 0, false}
+	s := &r.scene
+	if int(source) >= len(s.meshes) || s.meshes[source].vertex_count == 0 || s.meshes[source].retired {return 0, false}
+	original := s.meshes[source]
+	level0_only := false
+	if len(influences) != int(original.vertex_count) {
+		level0, _ := level0_vertices(s, original)
+		if first_level != 0 || len(influences) != int(level0) {return 0, false}
+		level0_only = true
+	}
+	if !skin_influences_valid(influences, joint_count) || !skin_morph_valid(morph, len(influences)) {return 0, false}
+	if first_level >= max(original.level_count, 1) {return 0, false}
+	handle, ok := pose_slot_alloc(r, source, first_level, false, part, level0_only)
+	if !ok {return 0, false}
+	if !pose_skin_attach(r, handle, influences, joint_count, morph, part) {
+		pose_remove(r, handle)
+		return 0, false
+	}
+	return handle, true
+}
+
+// Returns the rest object-space bounds of a mesh.
+mesh_bounds :: proc(r: ^Renderer, handle: Mesh_Handle) -> (bounds_min, bounds_max: Vec3, ok: bool) {
+	if r == nil {return}
+	s := &r.scene
+	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return}
+	return s.meshes[handle].bounds_min, s.meshes[handle].bounds_max, true
+}
+
+// Creates an external-deformer Pose_Slot over source without cloning source's mesh data.
+// level0_only: the pose holds the vertices of level 0 alone and its cut stays there, for a
+// deformer driven by the topology of level 0 (cloth), which the coarser levels do not share.
+deformable_create :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32 = 0, level0_only := false) -> (Pose_Handle, bool) {
+	if r == nil {return 0, false}
+	s := &r.scene
+	if int(source) >= len(s.meshes) || s.meshes[source].vertex_count == 0 || s.meshes[source].retired {return 0, false}
+	original := s.meshes[source]
+	if first_level >= max(original.level_count, 1) || level0_only && first_level != 0 {return 0, false}
+	handle, ok := pose_slot_alloc(r, source, first_level, true, false, level0_only)
+	if !ok {return 0, false}
+	p := pose_get(s, handle)
+	p.has_external = true
+	return handle, true
+}
+
+// Locks a live pose to level 0 of its mesh, as deformable_create makes one with level0_only: it
+// holds the vertices of level 0 alone from then on, in the words it already owns, and its cut
+// stays there. For a deformer of level 0 that joins a pose skinned over every level. False for a
+// pose that starts above level 0.
+pose_level0_lock :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || int(p.source) >= len(s.meshes) {return false}
+	if p.flags & POSE_FLAG_LEVEL0 != 0 {return true}
+	if p.first_level != 0 || p.first_vertex != 0 || mesh_pending(s, u32(p.source)) {return false}
+	count, clusters := level0_vertices(s, s.meshes[p.source])
+	if count == 0 || clusters == 0 || count > p.vertices_posed || clusters > p.cluster_count {return false}
+	if p.ray_cut != 0 && !pose_ray_cut_set(r, handle, 0) {return false}
+	p.ray_cut_pinned = true
+	if p.blas != 0 {
+		if r.device != nil {rhi.accel_destroy(r.device, p.blas)}
+		p.blas = 0
+		s.tlas_dirty = true
+	}
+	p.cluster_count, p.vertices_posed = clusters, count
+	p.flags |= POSE_FLAG_LEVEL0
+	// The previous stream of its collapsed part follows the shorter current one: both are written again.
+	p.fresh, p.dirty, p.retrace = true, true, true
+	pose_header_write(s, p)
+	return true
+}
+
+// Releases a Pose_Slot and all GPU pool ranges it owns. If its source mesh was
+// previously retired by mesh_remove while poses still referenced it, releases
+// the source mesh once the last pose goes.
+pose_remove :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil {return false}
+	// Unlink every scene instance referencing this pose.
+	for index := p.first_instance; index >= 0; {
+		next := s.instance_pose_next[index]
+		s.instance_pose[index] = 0
+		s.instance_pose_prev[index], s.instance_pose_next[index] = -1, -1
+		if int(index) < len(s.instances) {
+			s.instances[index].pose_slot = GPU_NONE
+			instance_touch(s, u32(index))
+		}
+		index = next
+	}
+	p.first_instance = -1
+	pose_ray_release(r, p)
+	if p.has_skin {
+		skin_pool_free(&s.skin_joints, p.joint_first, p.joint_count)
+		if p.part_joint_first != GPU_NONE {skin_pool_free(&s.skin_joints, p.part_joint_first, p.joint_count)}
+		if p.morph_weight_count > 0 {skin_pool_free(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
+		delete(p.traced, p.allocator)
+		delete(p.traced_morph, p.allocator)
+		skin_binding_release(r, p.binding)
+	}
+	if p.vertex_span > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], p.posed_word, p.vertex_span)}
+	if p.part_span > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], p.part_word, p.part_span)}
+	if p.rest_span > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], p.rest_word, p.rest_span)}
+	if p.header_word != GPU_NONE {pool_release(&s.indices, &s.pool_free[.Index], p.header_word, POSE_WORDS)}
+	source := p.source
+	p^ = {first_instance = -1, generation = p.generation + 1}
+	append(&s.free_poses, base.handle_index(base.Handle(handle)))
+	for active, i in s.pose_active {
+		if active == handle {unordered_remove(&s.pose_active, i); break}
+	}
+	s.tlas_dirty = true
+	if int(source) < len(s.meshes) && s.meshes[source].pose_refs > 0 {
+		s.meshes[source].pose_refs -= 1
+		if s.meshes[source].retired && s.meshes[source].pose_refs == 0 {
+			mesh_release_final(r, source)
+		}
+	}
+	return true
+}
+
+// Updates a skinned Pose_Slot's bone palette, optional morph weights, and optional
+// collapsed part palette. Only dirty ranges in the persistent GPU bone/morph
+// buffers are uploaded.
+skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_motion := false, morph_weights: []f32 = nil, part := Skin_Part_Pose{}) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || !p.has_skin || p.binding == nil || len(palette) != int(p.joint_count) || !skin_palette_valid(palette) {return false}
+	if len(morph_weights) > 0 && len(morph_weights) != int(p.morph_weight_count) {return false}
+	for w in morph_weights {if !(abs(w) <= max(f32)) {return false}}
+	if len(part.palette) > 0 {
+		if !p.has_part || p.part_joint_first == GPU_NONE || len(part.palette) != int(p.joint_count) || !skin_palette_valid(part.palette) {return false}
+	}
+	// A teleport is a pose made again: nothing of it, its part or what deforms it keeps the frame before.
+	if reset_motion {p.fresh = true}
+	joints := s.skin_joints.data[p.joint_first:][:p.joint_count]
+	moved := false
+	for transform, i in palette {
+		rows := rows_3x4(transform)
+		prev := rows if p.fresh else joints[i].previous
+		if joints[i].current != rows || joints[i].previous != prev {
+			joints[i] = {rows, prev}
+			moved = true
+		}
+	}
+	if moved {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
+	if p.morph_weight_count > 0 {
+		mw := s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count]
+		mw_moved := false
+		for i in 0 ..< int(p.morph_weight_count) {
+			w := morph_weights[i] if i < len(morph_weights) else 0
+			prev := w if p.fresh else mw[i].y
+			if mw[i].x != w || mw[i].y != prev {
+				mw[i] = {w, prev}
+				mw_moved = true
+			}
+		}
+		if mw_moved {
+			skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)
+			moved = true
+		}
+	}
+	if p.has_part && p.part_joint_first != GPU_NONE {
+		pjoints := s.skin_joints.data[p.part_joint_first:][:p.joint_count]
+		part_pal := part.palette if len(part.palette) > 0 else palette
+		p_moved := false
+		for transform, i in part_pal {
+			rows := rows_3x4(transform)
+			prev := rows if p.fresh else pjoints[i].previous
+			if pjoints[i].current != rows || pjoints[i].previous != prev {
+				pjoints[i] = {rows, prev}
+				p_moved = true
+			}
+		}
+		if p_moved {
+			skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)
+			moved = true
+		}
+		layers := part.layers & LAYERS_ALL
+		if layers != p.part_layers {
+			p.part_layers = layers
+			pose_header_write(s, p)
+			moved = true
+		}
+	}
+	// Compute conservative posed object-space AABB from per-joint bind bounds + morph reach.
+	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
+	any_bound := false
+	for b, i in p.binding.bounds {
+		if !b.valid {continue}
+		lo, hi := transform_bounds(palette[i], b.min, b.max)
+		if !any_bound {low, high, any_bound = lo, hi, true} else {low = linalg.min(low, lo); high = linalg.max(high, hi)}
+	}
+	if any_bound {
+		morph_pad: f32
+		for reach, i in p.binding.morph_reach {
+			if i < len(morph_weights) {morph_pad += abs(morph_weights[i]) * reach}
+		}
+		low -= morph_pad
+		high += morph_pad
+		p.skin_bounds_min, p.skin_bounds_max, p.has_skin_bounds = low, high, true
+		if low != p.bounds_min || high != p.bounds_max || !p.has_bounds {
+			p.bounds_min, p.bounds_max, p.has_bounds = low, high, true
+			p.bounds_dirty = true
+			// Update lod_reach conservatively so DAG instance_levels covers moved limbs.
+			orig := s.meshes[p.source]
+			drift := linalg.length(linalg.max(linalg.max(orig.bounds_min - low, high - orig.bounds_max), 0))
+			reach := orig.lod_reach + drift
+			if reach != p.lod_reach {
+				p.lod_reach = reach
+				pose_header_write(s, p)
+			}
+		}
+	}
+	if moved || p.fresh {
+		p.dirty = true
+		p.settle = !p.fresh
+		p.behind = true
+	}
+	return true
+}
+
+// Updates an external deformer's posed object-space bounds and marks the Pose_Slot dirty.
+deformable_update :: proc(r: ^Renderer, handle: Pose_Handle, bounds_min, bounds_max: Vec3, reach: f32 = 0) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || !p.has_external {return false}
+	for a in 0 ..< 3 {
+		if !(abs(bounds_min[a]) <= max(f32)) || !(abs(bounds_max[a]) <= max(f32)) || bounds_min[a] > bounds_max[a] {return false}
+	}
+	if !(reach >= 0 && reach <= max(f32)) {return false}
+	// With what its skin last gave alone: bounds that took their own union in would grow every frame.
+	low, high := bounds_min, bounds_max
+	if p.has_skin && p.has_skin_bounds {
+		low = linalg.min(low, p.skin_bounds_min - reach)
+		high = linalg.max(high, p.skin_bounds_max + reach)
+	}
+	if low != p.bounds_min || high != p.bounds_max || !p.has_bounds {
+		p.bounds_min, p.bounds_max, p.has_bounds = low, high, true
+		p.bounds_dirty = true
+		orig := s.meshes[p.source]
+		drift := linalg.length(linalg.max(linalg.max(orig.bounds_min - low, high - orig.bounds_max), 0))
+		lod_r := orig.lod_reach + drift
+		if lod_r != p.lod_reach {
+			p.lod_reach = lod_r
+			pose_header_write(s, p)
+		}
+	}
+	p.dirty = true
+	p.settle = !p.fresh
+	p.retrace = true
+	return true
+}
+
+// Vertex-pool words for an external GPU deformer writing a Pose_Slot:
+// written = posed_word; input = posed_word when skinning or an earlier deformer
+// already wrote this pose, else rest_word; count = vertices_posed; source = source mesh.
+deformable_vertices :: proc(r: ^Renderer, handle: Pose_Handle) -> (written, input, count, source_mesh: u32, ok: bool) {
+	if r == nil {return 0, 0, 0, 0, false}
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || !p.has_external || mesh_pending(s, u32(p.source)) {return 0, 0, 0, 0, false}
+	src := p.posed_word if (p.has_skin || p.external_written) else p.rest_word
+	if src == GPU_NONE {return 0, 0, 0, 0, false}
+	return p.posed_word, src, p.vertices_posed, u32(p.source), true
+}
+
+// Updates world-space AABBs of instances whose poses changed bounds.
+@(private)
+skins_bounds :: proc(r: ^Renderer) {
+	s := &r.scene
+	changed := false
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.bounds_dirty {continue}
+		p.bounds_dirty = false
+		for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+			if pose_instance_box(s, u32(index)) {changed = true}
+		}
+	}
+	if changed {
+		s.tlas_moved = true
+		s.bounds_stale = true
+	}
+}
+
+@(private)
+pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
+	inst := &s.instances[index]
+	mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	handle := s.instance_pose[index] if int(index) < len(s.instance_pose) else 0
+	low, high := pose_bounds_of(s, mesh, handle)
+	world := Mat4(1)
+	for row in 0 ..< 3 {for col in 0 ..< 4 {world[row, col] = inst.world[row][col]}}
+	bmin, bmax := transform_bounds(world, low, high)
+	if bmin == inst.bounds_min && bmax == inst.bounds_max.xyz {return false}
+	before := inst^
+	inst.bounds_min = bmin
+	inst.bounds_max.xyz = bmax
+	s.tlas_items[index] = {bmin, bmax}
+	instance_changed_near(s, inst)
+	occluder_moved(s, index, before, inst^)
+	instance_touch(s, index)
+	return true
+}
+
+@(private)
+frame_cameras :: proc(frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+	count := 0
+	window := false
+	for view in frame.views {
+		if view.disabled || count >= len(cams) - 2 {continue}
+		cams[count] = view.camera; count += 1
+		window ||= view.texture == 0
+	}
+	if !window {cams[count] = frame.camera; count += 1}
+	if frame.detail.on {cams[count] = frame.detail.camera; count += 1}
+	return cams[:count]
+}
+
+// Whether a Pose_Slot is needed by any visible instance within conservative
+// camera screen-size, shadow, or GI probe-volume reach for the current frame.
+// Never frustum-culls so nearby offscreen shadow casters, reflections, and GI
+// bounce contributors remain up to date.
+@(private)
+pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera) -> bool {
+	if frame.ui_only {return false}
+	if p.external_read {return true}
+	if p.first_instance < 0 {return false}
+	s := &r.scene
+	has_ddgi := r.settings.gi_enabled && r.ddgi.valid && r.ddgi.cascades > 0
+	ddgi_min, ddgi_max: Vec3
+	if has_ddgi {
+		last := r.ddgi.cascades - 1
+		corner := r.ddgi.corners[last].xyz
+		spacing := r.ddgi.corners[last].w
+		ddgi_min = corner
+		ddgi_max = corner + Vec3{f32(r.ddgi.counts[0]), f32(r.ddgi.counts[1]), f32(r.ddgi.counts[2])} * spacing
+	}
+	sun_reach := r.settings.sun_distance if (s.sun.enabled && r.settings.sun_shadows && !s.sun.shadowless && r.settings.sun_distance > 0) else f32(0)
+
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		inst := s.instances[index]
+		if inst.meta.w & INSTANCE_FLAG_COLLAPSED != 0 {continue}
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 && inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
+		// Portals/mirrors add nested views during the Mask stage and can observe arbitrary world locations.
+		if r.frame_layout.nested || len(cams) == 0 {return true}
+		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
+		if has_ddgi && low.x <= ddgi_max.x && high.x >= ddgi_min.x && low.y <= ddgi_max.y && high.y >= ddgi_min.y && low.z <= ddgi_max.z && high.z >= ddgi_min.z {
+			return true
+		}
+		radius := 0.5 * linalg.length(high - low)
+		casts_sun := sun_reach > 0 && inst.meta.x & INSTANCE_UNSHADOWED == 0
+		for cam in cams {
+			dist := linalg.length(cam.position - linalg.clamp(cam.position, low, high))
+			if casts_sun && dist <= sun_reach {return true}
+			far_limit := cam.far if cam.far > 0 else max(f32)
+			switch cam.projection {
+			case .Custom:
+				if dist <= far_limit {return true}
+			case .Orthographic:
+				if (2.0 * radius) / max(cam.height, 1e-4) >= SKIN_MIN_SCREEN_SIZE {return true}
+			case .Perspective:
+				if dist <= far_limit {
+					fov := clamp(cam.fov_y if cam.fov_y > 0 else f32(60), f32(1), f32(175)) * mm.RAD_PER_DEG
+					proj_scale := 1.0 / math.tan(fov * 0.5)
+					if radius * proj_scale >= SKIN_MIN_SCREEN_SIZE * max(dist, cam.near, 1e-3) {return true}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Single batched compute skinning dispatch across all dirty/settling active poses,
+// plus dirty-range uploads of the persistent GPU bone & morph weight buffers.
+@(private)
+poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
+	s := &r.scene
+	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
+	cams := frame_cameras(frame, &cams_buf)
+
+	// Gate visibility/distance per pose before uploading joint pools so newly
+	// awakened poses snap previous = current to avoid stale motion vectors.
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || mesh_pending(s, u32(p.source)) {continue}
+		p.external_written = false
+		p.active_frame = pose_active_in_frame(r, p, frame, cams)
+		p.external_read = false
+		if !p.active_frame {
+			if p.dirty || p.settle {
+				p.gated = true
+				if p.dirty {p.behind = true}
+			}
+			continue
+		}
+		if p.gated {
+			p.gated = false
+			p.fresh = true
+			p.settle = false
+			if p.dirty || p.behind {p.retrace = true}
+			if p.has_skin {
+				j_changed := false
+				for &j in s.skin_joints.data[p.joint_first:][:p.joint_count] {
+					if j.previous != j.current {j.previous = j.current; j_changed = true}
+				}
+				if j_changed {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
+				if p.has_part && p.part_joint_first != GPU_NONE {
+					pj_changed := false
+					for &j in s.skin_joints.data[p.part_joint_first:][:p.joint_count] {
+						if j.previous != j.current {j.previous = j.current; pj_changed = true}
+					}
+					if pj_changed {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
+				}
+				if p.morph_weight_count > 0 {
+					mw_changed := false
+					for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
+						if w.y != w.x {w.y = w.x; mw_changed = true}
+					}
+					if mw_changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
+				}
+			}
+		}
+	}
+
+	// Always sync persistent bone/morph buffers (only dirty ranges upload!).
+	if !skin_pool_upload(r, cmd, &s.skin_joints, "skin joints") {return false}
+	if !skin_pool_upload(r, cmd, &s.morph_weights, "morph weights") {return false}
+	if !skin_pool_ensure(r, &s.skin_influences, "skin influences") {return false}
+	if !skin_pool_ensure(r, &s.morph_ranges, "morph ranges") {return false}
+	if !skin_pool_ensure(r, &s.morph_deltas, "morph deltas") {return false}
+
+	jobs := make([dynamic]Skin_Dispatch_Job, context.temp_allocator)
+	total_groups: u32
+	copied_prev := false
+
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
+		if !(p.dirty || p.settle) {continue}
+		// Poses with external deformers or //! vertex hooks preserve last frame's
+		// final posed vertices into previous_word before this frame overwrites posed_word.
+		preserve_prev := (p.has_external || p.displaced_owned || p.moves) && !p.fresh
+		if preserve_prev {
+			bytes := u64(p.vertices_posed) * POSED_WORDS * 4
+			rhi.cmd_copy_buffer(cmd, s.vertex_buffer, u64(p.posed_word) * 4, s.vertex_buffer, u64(p.previous_word) * 4, bytes)
+			copied_prev = true
+		}
+		if !p.has_skin || p.binding == nil {continue}
+		b := p.binding
+		// On a pure settle what an external deformer or a hook wrote stays as it was copied to its
+		// previous; the collapsed part, which the skin alone writes, settles as any skin does.
+		if p.dirty || !preserve_prev {
+			prev_out := GPU_NONE if preserve_prev else p.previous_word
+			append(&jobs, Skin_Dispatch_Job{
+				start_group = total_groups,
+				cluster_first = p.first_cluster,
+				cluster_count = p.cluster_count,
+				mesh = u32(p.source),
+				output = p.posed_word,
+				previous = prev_out,
+				first_vertex = p.first_vertex,
+				joint_base = p.joint_first,
+				influence_base = b.influence_first,
+				morph_range_base = b.morph_range_first,
+				morph_delta_base = b.morph_delta_first,
+				morph_weight_base = p.morph_weight_first,
+				morph_count = b.morph_count,
+				morph_step = b.morph_step,
+			})
+			total_groups += p.cluster_count
+		}
+		if p.has_part && p.part_word != GPU_NONE && p.part_joint_first != GPU_NONE {
+			append(&jobs, Skin_Dispatch_Job{
+				start_group = total_groups,
+				cluster_first = p.first_cluster,
+				cluster_count = p.cluster_count,
+				mesh = u32(p.source),
+				output = p.part_word,
+				previous = p.part_word + p.vertices_posed * POSED_WORDS,
+				first_vertex = p.first_vertex,
+				joint_base = p.part_joint_first,
+				influence_base = b.influence_first,
+				morph_range_base = b.morph_range_first,
+				morph_delta_base = b.morph_delta_first,
+				morph_weight_base = p.morph_weight_first,
+				morph_count = b.morph_count,
+				morph_step = b.morph_step,
+			})
+			total_groups += p.cluster_count
+		}
+	}
+
+	if copied_prev {
+		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Transfer_Write)
+	}
+	if len(jobs) == 0 {return true}
+
+	job_mem := rhi.frame_alloc(r.device, u64(len(jobs)) * size_of(Skin_Dispatch_Job), 16)
+	if job_mem.ptr == nil {return false}
+	mem.copy(job_mem.ptr, raw_data(jobs), len(jobs) * size_of(Skin_Dispatch_Job))
+	rhi.cmd_timestamp(cmd, "skin")
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Skin])
+	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.skin_joints.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.skin_influences.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.morph_ranges.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.morph_deltas.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.morph_weights.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+	params := Skin_Dispatch_Params{count = u32(len(jobs)), total_groups = total_groups}
+	set_params(cmd, &params)
+	dx := min(total_groups, SKIN_DISPATCH_X)
+	dy := (total_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
+	rhi.cmd_dispatch(cmd, dx, dy)
+	rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
+	return true
+}
+
+// Whether a pose's ray structure needs refitting for the current camera positions
+// (preserving error-based refit skipping when joint displacement is below the
+// ray error threshold at the camera distance).
+@(private)
+pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
+	s := &r.scene
+	if !(p.dirty || p.behind || p.retrace) || mesh_pending(s, u32(p.source)) {return false}
+	distance, scale := max(f32), f32(0)
+	met := false
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		inst := s.instances[index]
+		// Rays meet no hidden instance.
+		if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED) != 0 {continue}
+		met = true
+		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
+		for eye in eyes {distance = min(distance, linalg.length(eye - linalg.clamp(eye, low, high)))}
+		for k in 0 ..< 3 {scale = max(scale, linalg.length(Vec3{inst.world[0][k], inst.world[1][k], inst.world[2][k]}))}
+	}
+	if !met {return false}
+	if p.retrace || p.has_external || p.displaced_owned || p.moves || !p.has_skin || p.binding == nil || len(p.traced) != int(p.joint_count) {return true}
+	if len(eyes) == 0 {return true}
+	moved: f32
+	morph_pad: f32
+	if p.morph_weight_count > 0 && len(p.traced_morph) == int(p.morph_weight_count) {
+		mw := s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count]
+		for reach, i in p.binding.morph_reach {
+			morph_pad += abs(mw[i].x - p.traced_morph[i]) * reach
+		}
+	}
+	joints := s.skin_joints.data[p.joint_first:][:p.joint_count]
+	for joint, i in joints {
+		box := p.binding.bounds[i]
+		if !box.valid {continue}
+		d := [3]Vec4{joint.current[0] - p.traced[i][0], joint.current[1] - p.traced[i][1], joint.current[2] - p.traced[i][2]}
+		center, half := (box.min + box.max) * 0.5, (box.max - box.min) * 0.5
+		at := Vec3{linalg.dot(d[0].xyz, center) + d[0].w, linalg.dot(d[1].xyz, center) + d[1].w, linalg.dot(d[2].xyz, center) + d[2].w}
+		reach := linalg.length(at)
+		for k in 0 ..< 3 {reach += linalg.length(Vec3{d[0][k], d[1][k], d[2][k]}) * half[k]}
+		moved = max(moved, reach)
+	}
+	moved += morph_pad
+	return ray_cut_distance(r.settings, moved * scale) > distance
+}
+
+// Batched GPU normal & UV-derived tangent recomputation for poses that opted in
+// via pose_recompute_tangents_set. Runs after skinning, external Deform_Stack
+// passes, and //! vertex hooks, and before pose_bounds.comp & ray refit.
+@(private)
+poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+	s := &r.scene
+	jobs := make([dynamic]Pose_Tangent_Job, context.temp_allocator)
+	resolve_jobs := make([dynamic]Pose_Tangent_Job, context.temp_allocator)
+	total_groups: u32
+	resolve_groups: u32
+	total_accum_words: u32
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.active_frame || !p.recompute_tangents || mesh_pending(s, u32(p.source)) {continue}
+		if !(p.dirty || p.retrace || p.external_written || p.tangents_pending) || p.cluster_count == 0 {continue}
+		if !mesh_tangent_welds_ensure(r, p.source) {
+			p.tangents_pending = true
+			continue
+		}
+		p.tangents_pending = false
+		m := s.meshes[p.source]
+		// The collapsed part is a stream of its own: the views that draw it shade the same normals.
+		streams := [2]u32{p.posed_word, p.part_word if p.has_part else GPU_NONE}
+		for posed_word in streams {
+			if posed_word == GPU_NONE {continue}
+			n_base := total_accum_words
+			t_base := n_base + m.tangent_normal_count * 6
+			total_accum_words = t_base + m.tangent_tangent_count * 4
+			job := Pose_Tangent_Job{
+				start_group = total_groups,
+				cluster_first = p.first_cluster,
+				mesh = u32(p.source),
+				posed_word = posed_word,
+				first_vertex = p.first_vertex,
+				weld_base = m.tangent_weld_first,
+				normal_accum_base = n_base,
+				tangent_accum_base = t_base,
+			}
+			append(&jobs, job)
+			total_groups += p.cluster_count
+			if m.tangent_normal_count > 0 {
+				rjob := job
+				rjob.start_group = resolve_groups
+				append(&resolve_jobs, rjob)
+				resolve_groups += p.cluster_count
+			}
+		}
+	}
+	if len(jobs) == 0 {return true}
+	if !skin_pool_upload(r, cmd, &s.tangent_welds, "tangent welds") {return false}
+	accum_bytes := u64(max(total_accum_words, 1)) * 4
+	ok, _ := ensure_buffer(r, &s.tangent_accum, accum_bytes, {.Storage}, "pose tangent accum")
+	if !ok {
+		set_error(r, "pose tangent accum: %s", rhi.device_error(r.device))
+		return false
+	}
+	job_mem := rhi.frame_alloc(r.device, u64(len(jobs)) * size_of(Pose_Tangent_Job), 16)
+	if job_mem.ptr == nil {return false}
+	mem.copy(job_mem.ptr, raw_data(jobs), len(jobs) * size_of(Pose_Tangent_Job))
+
+	rhi.cmd_timestamp(cmd, "pose tangents")
+	if total_accum_words > 0 {
+		rhi.cmd_fill_buffer(cmd, s.tangent_accum, 0, u64(total_accum_words) * 4, 0)
+		rhi.cmd_barrier_buffer(cmd, s.tangent_accum, .Transfer_Write)
+	}
+
+	params := Pose_Tangent_Params{count = u32(len(jobs)), total_groups = total_groups}
+	dx := min(total_groups, SKIN_DISPATCH_X)
+	dy := (total_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
+
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Tangents_Accum])
+	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.tangent_welds.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.tangent_accum)
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+	set_params(cmd, &params)
+	rhi.cmd_dispatch(cmd, dx, dy)
+	rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
+
+	if len(resolve_jobs) > 0 {
+		rhi.cmd_barrier_buffer(cmd, s.tangent_accum, .Shader_Write)
+		rmem := job_mem
+		rparams := params
+		rdx, rdy := dx, dy
+		if len(resolve_jobs) != len(jobs) {
+			rmem = rhi.frame_alloc(r.device, u64(len(resolve_jobs)) * size_of(Pose_Tangent_Job), 16)
+			if rmem.ptr == nil {return false}
+			mem.copy(rmem.ptr, raw_data(resolve_jobs), len(resolve_jobs) * size_of(Pose_Tangent_Job))
+			rparams = Pose_Tangent_Params{count = u32(len(resolve_jobs)), total_groups = resolve_groups}
+			rdx = min(resolve_groups, SKIN_DISPATCH_X)
+			rdy = (resolve_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
+		}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Tangents_Resolve])
+		rhi.cmd_bind_transient(cmd, SLOT_PASS0, rmem)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.tangent_welds.buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.tangent_accum)
+		rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+		set_params(cmd, &rparams)
+		rhi.cmd_dispatch(cmd, rdx, rdy)
+		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
+	}
+	return true
+}
+
+// After skinning, external GPU deformers, and //! vertex surface hooks have all
+// written final posed vertices: recomputes normals & tangents where requested,
+// computes exact per-cluster bounds/cones in one batched dispatch, refits SW
+// BVH or HW BLAS on each pose's coarse ray cut, and settles pose motion state.
+@(private)
+poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool {
+	if !poses_recompute_tangents(r, cmd) {return false}
+	s := &r.scene
+	fresh_copied := false
+	bounds_jobs := make([dynamic]Pose_Bounds_Job, context.temp_allocator)
+	bounds_groups: u32
+
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
+		if !(p.dirty || p.settle || p.retrace) {continue}
+		if p.fresh && (p.has_external || p.displaced_owned || p.moves) && p.dirty {
+			bytes := u64(p.vertices_posed) * POSED_WORDS * 4
+			rhi.cmd_copy_buffer(cmd, s.vertex_buffer, u64(p.posed_word) * 4, s.vertex_buffer, u64(p.previous_word) * 4, bytes)
+			fresh_copied = true
+		}
+		if (p.dirty || p.retrace) && p.bounds_word != GPU_NONE && p.cluster_count > 0 {
+			append(&bounds_jobs, Pose_Bounds_Job{
+				start_group = bounds_groups,
+				cluster_first = p.first_cluster,
+				mesh = u32(p.source),
+				posed_word = p.posed_word,
+				first_vertex = p.first_vertex,
+				bounds_word = p.bounds_word,
+				reach = p.reach if p.displaced_pending else 0,
+			})
+			bounds_groups += p.cluster_count
+		}
+	}
+	if fresh_copied {
+		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Transfer_Write)
+	}
+	if len(bounds_jobs) > 0 {
+		job_mem := rhi.frame_alloc(r.device, u64(len(bounds_jobs)) * size_of(Pose_Bounds_Job), 16)
+		if job_mem.ptr == nil {return false}
+		mem.copy(job_mem.ptr, raw_data(bounds_jobs), len(bounds_jobs) * size_of(Pose_Bounds_Job))
+		rhi.cmd_timestamp(cmd, "pose bounds")
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Pose_Bounds])
+		rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
+		rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+		params := Pose_Bounds_Params{count = u32(len(bounds_jobs)), total_groups = bounds_groups}
+		set_params(cmd, &params)
+		dx := min(bounds_groups, SKIN_DISPATCH_X)
+		dy := (bounds_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
+		rhi.cmd_dispatch(cmd, dx, dy)
+		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Shader_Write)
+	}
+
+	// Determine which poses need ray-structure updates.
+	sw_jobs := make([dynamic]Skin_Job, context.temp_allocator)
+	sw_total: u32
+	hw_any := false
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
+		p.trace = false
+		if !pose_traced(r, p, eyes) {
+			if p.dirty {p.behind = true}
+			continue
+		}
+		p.trace = true
+		if r.hardware_rt {
+			fresh_blas := p.blas == 0
+			if fresh_blas {
+				if desc, ok := pose_blas_desc(r, p); ok {
+					p.blas = rhi.blas_create(r.device, desc)
+				}
+			}
+			if p.blas != 0 {
+				rebuild := fresh_blas || p.refits >= SKIN_REBUILD_INTERVAL
+				rhi.cmd_build_blas(cmd, p.blas, rebuild)
+				p.refits = 0 if (!fresh_blas && rebuild) else p.refits + 1
+				hw_any = true
+				s.tlas_dirty = true
+			}
+		} else if p.bvh_node_count > 0 && p.triangle_count > 0 {
+			append(&sw_jobs, Skin_Job{start = sw_total, x = u32(p.source), y = p.header_word, z = p.triangle_offset})
+			sw_total += p.triangle_count
+		}
+	}
+	_ = hw_any
+
+	// Software RT: batched triangle update + bottom-up breadth-first BVH refit.
+	if len(sw_jobs) > 0 {
+		tri_mem := rhi.frame_alloc(r.device, u64(len(sw_jobs)) * size_of(Skin_Job), 16)
+		if tri_mem.ptr == nil {return false}
+		mem.copy(tri_mem.ptr, raw_data(sw_jobs), len(sw_jobs) * size_of(Skin_Job))
+		rhi.cmd_timestamp(cmd, "skin triangles")
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Skin_Triangles])
+		rhi.cmd_bind_transient(cmd, SLOT_PASS0, tri_mem)
+		rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_BLAS_TRIANGLES, s.blas_triangle_buffer)
+		tparams := Skin_Job_Params{count = u32(len(sw_jobs)), total = sw_total}
+		set_params(cmd, &tparams)
+		rhi.cmd_dispatch(cmd, groups(sw_total, 64), 1)
+		rhi.cmd_barrier_buffer(cmd, s.blas_triangle_buffer, .Shader_Write)
+
+		max_depth := 0
+		for handle in s.pose_active {
+			p := pose_get(s, handle)
+			if p == nil || !p.trace || p.bvh_node_count == 0 {continue}
+			for level, d in p.levels {if level.count > 0 && d > max_depth {max_depth = d}}
+		}
+		refit_jobs := make([dynamic]Skin_Job, context.temp_allocator)
+		rhi.cmd_timestamp(cmd, "skin refit")
+		for depth := max_depth; depth >= 0; depth -= 1 {
+			clear(&refit_jobs)
+			total: u32
+			for handle in s.pose_active {
+				p := pose_get(s, handle)
+				if p == nil || !p.trace || p.bvh_node_count == 0 {continue}
+				level := p.levels[depth]
+				if level.count == 0 {continue}
+				append(&refit_jobs, Skin_Job{x = p.bvh_root, y = p.triangle_offset, z = level.first, start = total})
+				total += level.count
+			}
+			if len(refit_jobs) == 0 {continue}
+			rmem := rhi.frame_alloc(r.device, u64(len(refit_jobs)) * size_of(Skin_Job), 16)
+			if rmem.ptr == nil {return false}
+			mem.copy(rmem.ptr, raw_data(refit_jobs), len(refit_jobs) * size_of(Skin_Job))
+			rhi.cmd_bind_pipeline(cmd, r.pipelines[.Skin_Refit])
+			rhi.cmd_bind_transient(cmd, SLOT_PASS0, rmem)
+			rhi.cmd_bind_buffer(cmd, SLOT_BLAS_NODES, s.blas_node_buffer)
+			rhi.cmd_bind_buffer(cmd, SLOT_BLAS_TRIANGLES, s.blas_triangle_buffer)
+			rparams := Skin_Job_Params{count = u32(len(refit_jobs)), total = total}
+			set_params(cmd, &rparams)
+			rhi.cmd_dispatch(cmd, groups(total, 64), 1)
+			rhi.cmd_barrier_buffer(cmd, s.blas_node_buffer, .Shader_Write)
+		}
+	}
+
+	// Settle motion state and roll previous = current in persistent joint/morph pools.
+	for handle in s.pose_active {
+		p := pose_get(s, handle)
+		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
+		if !(p.dirty || p.settle || p.trace) {continue}
+		if p.has_skin && (p.dirty || p.settle) {
+			j_changed := false
+			for &j in s.skin_joints.data[p.joint_first:][:p.joint_count] {
+				if j.previous != j.current {j.previous = j.current; j_changed = true}
+			}
+			if j_changed {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
+			if p.has_part && p.part_joint_first != GPU_NONE {
+				pj_changed := false
+				for &j in s.skin_joints.data[p.part_joint_first:][:p.joint_count] {
+					if j.previous != j.current {j.previous = j.current; pj_changed = true}
+				}
+				if pj_changed {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
+			}
+			if p.morph_weight_count > 0 {
+				mw_changed := false
+				for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
+					if w.y != w.x {w.y = w.x; mw_changed = true}
+				}
+				if mw_changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
+			}
+		}
+		if p.trace {
+			p.retrace = false
+			p.behind = false
+			if p.has_skin && len(p.traced) == int(p.joint_count) {
+				for j, i in s.skin_joints.data[p.joint_first:][:p.joint_count] {p.traced[i] = j.current}
+			}
+			if p.has_skin && p.morph_weight_count > 0 && len(p.traced_morph) == int(p.morph_weight_count) {
+				for w, i in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {p.traced_morph[i] = w.x}
+			}
+		}
+		if !p.displaced_pending {p.fresh = false}
+		p.settle = p.dirty && p.settle
+		p.dirty = false
+	}
+	return true
 }

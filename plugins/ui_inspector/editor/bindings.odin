@@ -219,7 +219,7 @@ bind_only :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about:="
 bind_binding :: proc(p:^Pane,field:[]u8) -> ui.Binding {
     n:=selected_node(p.u)
     if n==nil {return .Text}
-    fields:=[ui.Binding][]u8{.Text=n.bind_text[:],.Value=n.bind_value[:],.Visible=n.bind_visible[:],.Selected=n.bind_selected[:],.Disabled=n.bind_disabled[:],
+    fields:=[ui.Binding][]u8{.Text=n.bind_text[:],.Format=n.bind_format[:],.Value=n.bind_value[:],.Visible=n.bind_visible[:],.Selected=n.bind_selected[:],.Disabled=n.bind_disabled[:],
         .Items=n.bind_items[:],.Key=n.bind_key[:],.Image=n.bind_image[:],.Tint=n.bind_tint[:],.Variant=n.bind_variant[:]}
     for f,binding in fields {if raw_data(f)==raw_data(field) {return binding}}
     return .Text

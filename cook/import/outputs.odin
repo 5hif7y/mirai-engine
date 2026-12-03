@@ -26,7 +26,7 @@ Outputs :: struct {
     size,hash:u64,
     version:u32,
     scratch:mem.Dynamic_Arena,   // the temp memory of the search
-    ahead:[dynamic]^Model_Ahead, // given by output_model_ahead, not taken yet, in their order
+    ahead:^Model_Ahead,
     failure:Error,               // of a take after its output_model_ahead, in the allocator of the writer
 }
 
@@ -37,10 +37,9 @@ Outputs :: struct {
 outputs_begin :: proc(o:^Outputs,source,folder:string,size,hash:u64,version:u32,options:Import_Options,allocator:=context.allocator) -> Error {
     o^={size=size,hash=hash,version=version}
     caller:=context.temp_allocator
-    mem.dynamic_arena_init(&o.scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
+    mem.dynamic_arena_init(&o.scratch,block_size=1<<20,out_band_size=1<<20)
     context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     report_init(&o.report,allocator)
-    o.ahead.allocator=allocator
     o.source=source_path(source)
     if !writer_init(&o.w,source,folder,options,&o.report,allocator) {
         error:=writer_error(&o.w,caller)
@@ -56,12 +55,10 @@ outputs_begin :: proc(o:^Outputs,source,folder:string,size,hash:u64,version:u32,
 // the asset of kind an import of the source wrote as name before, else a new
 // one.
 output_root :: proc(o:^Outputs,kind:asset.Fourcc,name,extension:string) -> (id:base.Asset_Id,path:string) {
-    caller:=context.temp_allocator
-    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     parts:=[1]Part{{kind=kind,name=name,extension=extension,only=true}}
     parts_plan(&o.w,parts[:])
     o.report.root=parts[0].id
-    return parts[0].id,strings.clone(parts[0].path,caller)
+    return parts[0].id,strings.clone(parts[0].path,context.temp_allocator)
 }
 
 // The scratch file to write and the id of another output of kind: the asset
@@ -76,17 +73,15 @@ output_part :: proc(o:^Outputs,kind:asset.Fourcc,name:string,index:int,extension
 // The files and ids of other outputs of kind, by name, as output_part gives
 // each. In the temp allocator.
 output_parts :: proc(o:^Outputs,kind:asset.Fourcc,names:[]string,index:int,extension:string,folder:="") -> (ids:[]base.Asset_Id,paths:[]string) {
-    caller:=context.temp_allocator
-    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     parts:=make([]Part,len(names),context.temp_allocator)
     for name,i in names {parts[i]={kind=kind,name=name,index=index,extension=extension}}
     kept:=o.w.folder
     if folder!="" {o.w.folder=folder}
     parts_plan(&o.w,parts)
     o.w.folder=kept
-    ids=make([]base.Asset_Id,len(parts),caller)
-    paths=make([]string,len(parts),caller)
-    for &p,i in parts {ids[i],paths[i]=p.id,strings.clone(p.path,caller)}
+    ids=make([]base.Asset_Id,len(parts),context.temp_allocator)
+    paths=make([]string,len(parts),context.temp_allocator)
+    for &p,i in parts {ids[i],paths[i]=p.id,strings.clone(p.path,context.temp_allocator)}
     return
 }
 
@@ -101,9 +96,15 @@ output_info :: proc(o:^Outputs,name:string,index:int,settings:u64=0) -> asset.Im
 output_written :: proc(o:^Outputs,id:base.Asset_Id,name:string,detail:="") -> Error {
     caller:=context.temp_allocator
     outputs_settle(o,true)
-    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
+    if o.failure.code!=.None {
+        return error_make(o.failure.code,"%s",o.failure.message,allocator=caller)
+    }
     for output,at in o.w.outputs {
         if output.id!=id {continue}
+        if output.kind==asset.KIND_MESH || output.kind==asset.KIND_SKELETON ||
+           output.kind==asset.KIND_ANIMATION {
+            return error_make(.Malformed,"%s: write meshes, skeletons and clips through output_model to validate their basis",o.source,allocator=caller)
+        }
         if !writer_put(&o.w,at,o.w.paths[at]) {
             error:=writer_error(&o.w,caller)
             o.w.error={}
@@ -118,7 +119,7 @@ output_written :: proc(o:^Outputs,id:base.Asset_Id,name:string,detail:="") -> Er
 output_warn :: proc(o:^Outputs,format:string,args:..any) {
     warning:=fmt.aprintf(format,..args,allocator=o.report.allocator)
     // After what the models given before record.
-    if n:=len(o.ahead);n>0 {append(&o.ahead[n-1].after,warning)} else {append(&o.report.warnings,warning)}
+    if o.ahead!=nil {append(&o.ahead.after,warning)} else {append(&o.report.warnings,warning)}
 }
 
 // Writes a program the import generates (Slang, its first lines naming it as
@@ -126,7 +127,10 @@ output_warn :: proc(o:^Outputs,format:string,args:..any) {
 // material or an effect names it by, until outputs_end.
 output_program :: proc(o:^Outputs,source:string) -> (name:string,error:Error) {
     caller:=context.temp_allocator
-    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
+    scratch:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&scratch)
+    defer mem.dynamic_arena_destroy(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     ok:bool
     if name,ok=writer_program(&o.w,source);!ok {return "",writer_error(&o.w,caller)}
     return
@@ -293,7 +297,6 @@ outputs_end :: proc(o:^Outputs,failed:bool,allocator:=context.allocator) -> (rep
     writer_close(&o.w)
     delete(o.w.error.message,o.w.allocator)
     delete(o.failure.message,o.w.allocator)
-    delete(o.ahead)
     mem.dynamic_arena_destroy(&o.scratch)
     o^={}
     return

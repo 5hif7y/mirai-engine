@@ -12,7 +12,7 @@ struct Params_Block { uint count; };
 uint particle_mesh_level(Mesh mesh, uint slot) {
     // The streamed root is resident even when there are no scene instances of this mesh.
     if ((mesh.flags & MESH_FLAG_STREAMED) != 0u) return max(mesh.level_count, 1u) - 1u;
-    if ((mesh.flags & MESH_FLAG_LEVEL0) != 0u || particle_emitters[slot].program.x != 0u) return 0u;
+    if (particle_emitters[slot].program.x != 0u) return 0u;
     float3 center = transform_point(particle_emitters[slot].world, float3(0.0));
     float size = max(particle_emitters[slot].size_rotation.x, particle_emitters[slot].size_rotation.y);
     float4 sizes0 = particle_emitters[slot].size_curve[0], sizes1 = particle_emitters[slot].size_curve[1];

@@ -17,24 +17,35 @@ import "mirai:render/abi"
 POINTS_START :: 1 << 16 // points the buffer holds at first; it grows to what a frame asked for
 POINTS_MAX :: 1 << 21 // the most points it holds: past them a pass does without the programs
 POINTS_PROGRAM_CAPACITY :: abi.POINTS_PROGRAM_CAPACITY
+POINTS_PROGRAM_WORDS :: POINTS_PROGRAM_CAPACITY / 64
 @(private) POINTS_HEADER :: abi.POINTS_HEADER
 @(private) POINT_WORDS :: abi.POINT_WORDS
 @(private) RECORD_WORDS :: abi.RECORD_WORDS
 @(private) HEAD_WORDS :: abi.HEAD_WORDS
-// Words of the header.
+// Words of the header and indirect args buffer.
 @(private) POINTS_WANTED :: abi.POINTS_WANTED
 @(private) POINTS_ARGS :: abi.POINTS_ARGS
 @(private) POINTS_HEAD_ARGS :: abi.POINTS_HEAD_ARGS
+@(private) POINTS_ARGS_PREFIX :: abi.POINTS_ARGS_PREFIX
+@(private) POINTS_ARGS_BINS :: abi.POINTS_ARGS_BINS
+
+// Which subset of active opaque Surface programs a points batch may append.
+Points_Scope :: enum u8 {
+	All,  // every opaque/masked Surface program referenced by live instances or batches
+	Gi,   // only those that override diffuse albedo, emission or transmission for GI probes
+	Mask, // explicit per-program bitmask (e.g. a single terrain instance in ground_bake)
+}
 
 Material_Points :: struct {
-	buffer:    rhi.Buffer,
-	args:      rhi.Buffer, // indirect dispatch arguments, separate from buffer to avoid Draw_Indirect <-> Shader_Write stalls
-	capacity:  u32, // points a batch holds at once
-	programs:  u32, // bins: the largest Surface program id of the catalog, plus one
-	wanted:    u32, // the most points a batch asked for since the marks were set (renderer_capacity_marks_set), read back: the buffer grows to it
-	readback:  [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
-	using stages: Program_Computes, // of surface_points__<program>.comp
-	started:   bool, // a batch started this frame: the next one keeps what it asked for
+	buffer:           rhi.Buffer,
+	args:             rhi.Buffer, // indirect dispatch arguments, separate from buffer to avoid Draw_Indirect <-> Shader_Write stalls
+	capacity:         u32, // points a batch holds at once
+	programs:         u32, // bins: the largest Surface program id of the catalog, plus one
+	wanted:           u32, // the most points a batch asked for since the marks were set (renderer_capacity_marks_set), read back: the buffer grows to it
+	readback:         [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
+	using stages:     Program_Computes, // of surface_points__<program>.comp
+	started:          bool, // a batch started this frame: the next one keeps what it asked for
+	frame_dispatches: u32, // surface_points program dispatches recorded in the last frame
 }
 
 // The pipelines of a compute stage of the engine compiled for each Surface
@@ -50,6 +61,7 @@ Program_Computes :: struct {
 @(private)
 points_prepare :: proc(r: ^Renderer) -> bool {
 	m := &r.points
+	m.frame_dispatches = 0
 	programs: u32
 	for program in renderer_programs(r) {
 		if program.domain == .Surface {programs = max(programs, program.id + 1)}
@@ -64,7 +76,7 @@ points_prepare :: proc(r: ^Renderer) -> bool {
 	if m.args != 0 {rhi.buffer_destroy(r.device, m.args)}
 	words := u64(POINTS_HEADER) + 3 * u64(programs) + u64(capacity) * (POINT_WORDS + RECORD_WORDS + 1 + HEAD_WORDS)
 	m.buffer = rhi.buffer_create(r.device, {size = words * size_of(u32), usage = {.Storage}, name = "material points"})
-	m.args = rhi.buffer_create(r.device, {size = u64(6 + 3 * max(programs, 1)) * size_of(u32), usage = {.Storage, .Indirect}, name = "material points args"})
+	m.args = rhi.buffer_create(r.device, {size = u64(POINTS_ARGS_BINS + 3 * max(programs, 1)) * size_of(u32), usage = {.Storage, .Indirect}, name = "material points args"})
 	for &b in m.readback {
 		if b == 0 {b = rhi.buffer_create(r.device, {size = size_of(u32), memory = .Readback, name = "material points readback"})}
 	}
@@ -154,10 +166,22 @@ points_pipeline :: proc(r: ^Renderer, program: Program, early := false) -> rhi.P
 	return program_compute(r, &r.points.stages, program, "surface_points", early)
 }
 
-// Whether the passes of the frame need batches: a material of the scene has a program.
+@(private = "file")
+points_scope_bits :: proc "contextless" (r: ^Renderer, scope: Points_Scope, mask: ^[POINTS_PROGRAM_WORDS]u64) -> (bits: ^[POINTS_PROGRAM_WORDS]u64, count: u32) {
+	switch scope {
+	case .All:  return &r.scene.active_opaque_programs, r.scene.active_opaque_count
+	case .Gi:   return &r.scene.active_gi_programs, r.scene.active_gi_count
+	case .Mask: return mask, program_mask_count(mask)
+	}
+	return nil, 0
+}
+
+// Whether a pass needs a points batch for the active programs in `scope`.
 @(private)
-points_needed :: proc(r: ^Renderer) -> bool {
-	return r.points.capacity > 0 && r.scene.programmed_rows > 0
+points_needed :: proc(r: ^Renderer, scope: Points_Scope = .All, mask: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
+	if r.points.capacity == 0 {return false}
+	_, count := points_scope_bits(r, scope, mask)
+	return count > 0
 }
 
 // Binds the buffer where the passes find it.
@@ -167,7 +191,7 @@ points_bind :: proc(p: ^Pass) {
 }
 
 @(private)
-points_dispatch :: proc(p: ^Pass, mode: u32, x: u32 = 1, indirect: bool = false) {
+points_dispatch :: proc(p: ^Pass, mode: u32, x: u32 = 1, indirect: bool = false, args_word: u64 = 0) {
 	r, cmd := p.r, p.cmd
 	m := &r.points
 	Params :: struct {mode, capacity, programs, frame_start: u32}
@@ -178,51 +202,68 @@ points_dispatch :: proc(p: ^Pass, mode: u32, x: u32 = 1, indirect: bool = false)
 	points_bind(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, m.args)
 	if indirect {
-		rhi.cmd_dispatch_indirect(cmd, m.args, 0)
+		rhi.cmd_dispatch_indirect(cmd, m.args, args_word * size_of(u32))
 	} else {
 		rhi.cmd_dispatch(cmd, x, 1)
 	}
 }
 
 // Starts the batch of a pass: its threads after it append their points and
-// heads. False when the frame needs none: the pass runs without rounds.
+// heads. False when the frame needs none for `scope`: the pass runs without rounds.
 @(private)
-points_begin :: proc(p: ^Pass) -> bool {
+points_begin :: proc(p: ^Pass, scope: Points_Scope = .All, mask: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
 	m := &p.r.points
-	if !points_needed(p.r) {return false}
+	if !points_needed(p.r, scope, mask) {return false}
 	points_dispatch(p, 0)
 	m.started = true
 	return true
 }
 
 // Evaluates the points appended since the last resolve, and readies the
-// dispatch of a resume over the heads appended since. With one program in
-// the scene its stage goes over the whole window, without binning it.
+// dispatch of a resume over the heads appended since. Only active programs in
+// `scope` are considered; when at most one program is eligible its stage goes
+// over the whole window without binning, and when no points were appended in a
+// binned pass modes 2, 3 and 4 all execute zero GPU groups.
 @(private)
-points_resolve :: proc(p: ^Pass) {
+points_resolve :: proc(p: ^Pass, scope: Points_Scope = .All, mask: ^[POINTS_PROGRAM_WORDS]u64 = nil) {
 	r, cmd := p.r, p.cmd
 	m := &r.points
-	whole := r.scene.programs_used == 1
+	bits, scope_count := points_scope_bits(r, scope, mask)
+	Entry :: struct {id: u32, pipeline: rhi.Pipeline}
+	active: [POINTS_PROGRAM_CAPACITY]Entry
+	active_count := 0
+	if bits != nil && scope_count > 0 {
+		for program in renderer_programs(r) {
+			if program.domain != .Surface || program.id >= m.programs || !program_bit_has(bits, program.id) {continue}
+			pipeline := points_pipeline(r, program)
+			if pipeline == 0 {continue}
+			active[active_count] = {program.id, pipeline}
+			active_count += 1
+		}
+	}
+	// When only one program is eligible in the scope, skip binning (modes 2-4)
+	// and evaluate the whole window directly. If another unready program in the
+	// scope may still have appended points, keep binning so each stage reads only
+	// its own bin.
+	whole := scope_count == 1 && active_count == 1
 	points_dispatch(p, 1, groups(max(m.programs, 1), 64))
+	if active_count == 0 {return}
 	if !whole {
-		points_dispatch(p, 2, indirect = true)
-		points_dispatch(p, 3)
-		points_dispatch(p, 4, indirect = true)
+		points_dispatch(p, 2, indirect = true, args_word = 0)
+		points_dispatch(p, 3, indirect = true, args_word = POINTS_ARGS_PREFIX)
+		points_dispatch(p, 4, indirect = true, args_word = 0)
 	}
 	// Indirect args live in m.args so dispatching each program does not stall Draw_Indirect on m.buffer.
 	points_bind(p)
 	textures_feedback_bind(r, cmd)
 	Params :: struct {program, whole, pad0, pad1: u32}
-	for program in renderer_programs(r) {
-		if program.domain != .Surface || program.id >= m.programs || r.scene.program_rows[program.id] == 0 {continue}
-		if r.scene.program_opaque_rows[program.id] == 0 && !r.scene.program_shown_opaque[program.id] {continue}
-		pipeline := points_pipeline(r, program)
-		if pipeline == 0 {continue}
-		rhi.cmd_bind_pipeline(cmd, pipeline)
-		params := Params{program = program.id, whole = u32(whole)}
+	for entry in active[:active_count] {
+		rhi.cmd_bind_pipeline(cmd, entry.pipeline)
+		params := Params{program = entry.id, whole = u32(whole)}
 		set_params(cmd, &params)
-		args := u64(0) if whole else u64(6 + 3 * program.id)
+		args := u64(0) if whole else u64(POINTS_ARGS_BINS + 3 * entry.id)
 		rhi.cmd_dispatch_indirect(cmd, m.args, args * size_of(u32))
+		m.frame_dispatches += 1
 	}
 }
 
@@ -238,11 +279,11 @@ points_resume :: proc(p: ^Pass) {
 // ran once: each evaluates what its threads appended and runs the pipeline
 // again over the heads they left, with params.resume set.
 @(private)
-points_rounds :: proc(p: ^Pass, batch: bool, pipeline: rhi.Pipeline, params: ^$T, rounds: int) {
+points_rounds :: proc(p: ^Pass, batch: bool, pipeline: rhi.Pipeline, params: ^$T, rounds: int, scope: Points_Scope = .All, mask: ^[POINTS_PROGRAM_WORDS]u64 = nil) {
 	if !batch {return}
 	params.resume = 1
 	for _ in 0 ..< rounds {
-		points_resolve(p)
+		points_resolve(p, scope, mask)
 		rhi.cmd_bind_pipeline(p.cmd, pipeline)
 		set_params(p.cmd, params)
 		points_resume(p)

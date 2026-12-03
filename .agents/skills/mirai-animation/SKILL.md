@@ -266,8 +266,8 @@ Adapt the source's data to these features instead of rebuilding its runtime:
   the same mapping. A contact is an IK row with a spatial target, or grounding. A
   face is curves over poses and morphs, with no rig evaluator in the plugin.
 - **Pruned/unified surfaces (do not look for or reintroduce):** multi-bone chains use `Multi_IK`
-  (no `Chain_IK`), command clips play in layer stack slots (no `Clip_Overlay`), material curves
-  are `@field/Material_Live` clip tracks (no `Curve_Material`), retargeting runs on load in
+  (no `Chain_IK`), command clips play in authored or overlay slots of the same layer stack, material
+  curves are `@field/Material_Live` clip tracks (no `Curve_Material`), retargeting runs on load in
   `Source_Assets` (no per-tick `Chain_Retarget` or `Pose_Source.stage`), and `Distance_Key` and
   `Curve_Drive` do not exist (use `Curve_Pose`, `Pose_Corrective`, clips and morphs).
 - What the runtime cannot do is a problem of the entity (`core.report` with an `animation.*` code

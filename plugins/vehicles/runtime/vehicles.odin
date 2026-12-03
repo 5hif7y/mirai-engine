@@ -16,7 +16,9 @@ import phys "plugins:physics/runtime"
 // is asked (smoothing), each thruster pushes along its forward at its place
 // with a force that fades to nothing at its top speed, in the medium it
 // works in, and the hull turns toward its steer or its look and keeps
-// upright with torques: everything through the requests of physics, so a
+// upright with torques; one with a max_pitch climbs and dives toward the
+// pitch of its look too and keeps only its roll level (a submarine, a craft
+// that flies): everything through the requests of physics, so a
 // tick simulated again pushes alike. An Aim turns its entity about one axis
 // toward the look of the body it hangs from (a turret ring, a barrel).
 // Fuel, damage and who may drive are the game's.
@@ -39,7 +41,7 @@ vehicle_action_defaults :: proc "contextless" () -> [Vehicle_Action]inp.Action_B
 Vehicle_Facing :: enum u8 {
     None,  // only its thrusters turn it
     Steer, // its steer turns it, at turn_speed for a whole steer
-    Look,  // it turns toward the yaw of its look, at turn_speed at most
+    Look,  // it turns toward the yaw of its look, and its pitch within max_pitch, at turn_speed at most
 }
 
 @(component,replicated,description="A rigid body its thrusters push and its Move_Input steers in its own axes: a boat, a submarine, a hovercraft.")
@@ -47,7 +49,8 @@ Vehicle :: struct {
     smoothing:f32 `mirai:"min=0,unit=s"`,    // the controls close half of the way to what is asked in this time; 0: at once
     facing:Vehicle_Facing,
     turn_speed:f32 `mirai:"min=0,unit=rad/s"`, // the yaw rate it turns at, about the up of the world
-    upright:f32 `mirai:"min=0,unit=rad/s"`,    // how fast a spring brings its up back to the up of the world; 0: no spring
+    upright:f32 `mirai:"min=0,unit=rad/s"`,    // how fast a spring brings its up back to the up of the world, or only its roll level while it pitches; 0: no spring
+    max_pitch:f32 `mirai:"angle,min=0,optional"`, // Look: it pitches toward the pitch of its look up to this either way; 0: it stays level
 }
 
 VEHICLE_DEFAULT :: Vehicle{smoothing=0.15,facing=.Steer,turn_speed=0.8,upright=2}
@@ -161,29 +164,78 @@ vehicle_step :: proc(e:core.Entity,vehicle:Vehicle,controls:^core.Table(Vehicle_
     up:=[3]f32{0,1,0}
     turn:[3]f32 // angular acceleration asked, rad/s^2
     spin:=linalg.dot(body.angular,up)
+    forward:=mm.quat_forward(body.pose.rotation)
+    pitched:=vehicle.facing==.Look && vehicle.max_pitch>0
     switch vehicle.facing {
     case .None:
     case .Steer:
         turn+=up*(-next.steer*vehicle.turn_speed-spin)/TURN_RESPONSE
     case .Look:
-        heading:=mm.yaw_of_direction(mm.quat_forward(body.pose.rotation))
-        look:=move.look_yaw
-        if vertical:=core.vertical_of(view.verticals,e);vertical!=mm.QUAT_IDENTITY {
-            look=mm.yaw_of_direction(mm.quat_rotate(vertical,mm.quat_rotate(mm.quat_axis_angle({0,1,0},look),[3]f32{0,0,-1})))
+        vertical:=core.vertical_of(view.verticals,e)
+        if pitched {
+            turn+=look_turn(forward,body.angular,look_direction(move,vehicle.max_pitch,vertical),vehicle.turn_speed)
+        } else {
+            heading:=mm.yaw_of_direction(forward)
+            look:=move.look_yaw
+            if vertical!=mm.QUAT_IDENTITY {
+                look=mm.yaw_of_direction(mm.quat_rotate(vertical,mm.quat_rotate(mm.quat_axis_angle({0,1,0},look),[3]f32{0,0,-1})))
+            }
+            wanted:=clamp(mm.angle_delta(heading,look)/TURN_RESPONSE,-vehicle.turn_speed,vehicle.turn_speed)
+            turn+=up*(wanted-spin)/TURN_RESPONSE
         }
-        wanted:=clamp(mm.angle_delta(heading,look)/TURN_RESPONSE,-vehicle.turn_speed,vehicle.turn_speed)
-        turn+=up*(wanted-spin)/TURN_RESPONSE
     }
     if vehicle.upright>0 {
-        // A critically damped spring from its up to the up of the world.
-        tilt:=linalg.cross(mm.quat_rotate(body.pose.rotation,up),up)
-        swing:=body.angular-up*spin
-        turn+=tilt*vehicle.upright*vehicle.upright-swing*2*vehicle.upright
+        // A critically damped spring from its up to the up of the world; of
+        // one that pitches, about its forward only, from its up to the up of
+        // the world seen along it.
+        k:=vehicle.upright
+        if pitched {
+            level:=up-forward*linalg.dot(up,forward)
+            if linalg.length(level)>1e-3 {
+                tilt:=linalg.cross(mm.quat_rotate(body.pose.rotation,up),linalg.normalize(level))
+                roll:=forward*linalg.dot(body.angular,forward)
+                turn+=forward*linalg.dot(tilt,forward)*k*k-roll*2*k
+            }
+        } else {
+            tilt:=linalg.cross(mm.quat_rotate(body.pose.rotation,up),up)
+            swing:=body.angular-up*spin
+            turn+=tilt*k*k-swing*2*k
+        }
     }
     if turn=={} || !(linalg.length(turn)<1e6) {return}
     // The torque that gives it that acceleration: its inertia turned into the world.
     local:=mm.quat_rotate(conj(body.pose.rotation),turn)
     phys.apply_torque(requests,e,mm.quat_rotate(body.pose.rotation,body.inertia*local))
+}
+
+// Where a Look vehicle that pitches faces: the yaw of its look and its pitch
+// within max_pitch, turned by the vertical of the ground it stands on.
+look_direction :: proc "contextless" (move:inp.Move_Input,max_pitch:f32,vertical:mm.Quat=mm.QUAT_IDENTITY) -> [3]f32 {
+    yaw:=mm.quat_axis_angle({0,1,0},move.look_yaw)
+    pitch:=mm.quat_axis_angle({1,0,0},clamp(move.look_pitch,-max_pitch,max_pitch))
+    return mm.quat_rotate(vertical,mm.quat_rotate(yaw*pitch,[3]f32{0,0,-1}))
+}
+
+// The angular acceleration that turns forward toward wanted at turn_speed at
+// most, along the shortest arc, and damps the turn across forward: its roll
+// is left to the upright spring.
+look_turn :: proc "contextless" (forward,angular,wanted:[3]f32,turn_speed:f32) -> [3]f32 {
+    axis:=linalg.cross(forward,wanted)
+    across:=linalg.length(axis)
+    angle:=math.atan2(across,linalg.dot(forward,wanted))
+    if across>1e-6 {
+        axis/=across
+    } else if angle>1 {
+        // Right behind: about the up of the world as seen across forward.
+        axis={0,1,0}-forward*forward.y
+        if linalg.length(axis)<1e-3 {axis={1,0,0}-forward*forward.x}
+        axis=linalg.normalize(axis)
+    } else {
+        axis={}
+    }
+    rate:=min(angle/TURN_RESPONSE,turn_speed)
+    swing:=angular-forward*linalg.dot(angular,forward)
+    return (axis*rate-swing)/TURN_RESPONSE
 }
 
 // Each thruster pushes the vehicle it hangs from by the control it follows.
@@ -226,14 +278,27 @@ thrusters_push :: proc(vehicles:^core.Table(Vehicle,$A),controls:^core.Table(Veh
 
 // The Move_Input in the axes of a vehicle at pose that takes it toward a point
 // and slows it within arrive meters of it: what an AI writes with
-// input.move_set, as a seat would steer.
+// input.move_set, as a seat would steer. Across the up of the world it
+// steers and throttles; a point above or below it rises toward, and looks
+// at, so a Look vehicle with a max_pitch climbs or dives to it. A point level
+// with it asks no rise and no pitch.
 move_toward :: proc "contextless" (pose:mm.Transform,point:[3]f32,arrive:f32=4) -> inp.Move_Input {
-    toward:=mm.quat_rotate(conj(pose.rotation),point-pose.position)
+    delta:=point-pose.position
+    arrive:=max(arrive,1e-3)
+    toward:=mm.quat_rotate(conj(pose.rotation),delta)
     toward.y=0
     distance:=linalg.length(toward)
-    if distance<1e-3 {return {frame=.Body}}
+    rise:=clamp(delta.y/arrive,-1,1)
+    level:=linalg.length(delta.xz)
+    look:=inp.Move_Input{frame=.Body,look_yaw=mm.yaw_of_direction(delta),look_pitch=math.atan2(delta.y,level)}
+    if level<1e-3 {look.look_yaw=mm.yaw_of_direction(mm.quat_forward(pose.rotation))}
+    if distance<1e-3 {
+        look.move={0,rise,0}
+        return look
+    }
     // Right of it steers right; behind it, a full turn toward the side it is on.
     steer:=clamp(math.atan2(toward.x,-toward.z)/(0.25*math.PI),-1,1)
-    throttle:=clamp(distance/max(arrive,1e-3),0,1)*clamp(-toward.z/distance+0.5,0,1)
-    return {move={steer,0,-throttle},frame=.Body}
+    throttle:=clamp(distance/arrive,0,1)*clamp(-toward.z/distance+0.5,0,1)
+    look.move={steer,rise,-throttle}
+    return look
 }

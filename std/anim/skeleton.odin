@@ -111,12 +111,22 @@ skeleton_world :: proc "contextless" (s:Skeleton,local:[]math.Transform,out:[]ma
     return pose_world(s.parents,local,out,root_transform)
 }
 
-pose_world :: proc "contextless" (parents:[]i32,local:[]math.Transform,out:[]math.Transform,root_transform:math.Transform=math.TRANSFORM_IDENTITY) -> bool {
+pose_world :: proc "contextless" (parents:[]i32,local:[]math.Transform,out:[]math.Transform,root_transform:math.Transform=math.TRANSFORM_IDENTITY,
+    previous:[]math.Transform=nil,alpha:f32=1,placed_root:=false,
+) -> bool {
+    if len(previous)>0 && (len(previous)!=len(local) || !(alpha>=0 && alpha<=1) ||
+        raw_data(previous)!=raw_data(out) && inertial_buffers_overlap(previous,out)) {return false}
     if len(local)==0 || len(parents)!=len(local) || len(out)!=len(local) || !anim_transform_valid(root_transform) {return false}
     if raw_data(local)!=raw_data(out) && inertial_buffers_overlap(local,out) {return false}
     for parent,i in parents {
-        if parent< -1 || int(parent)>=i || !anim_transform_valid(local[i]) {return false}
-        out[i]=math.transform_compose(root_transform,local[i]) if parent<0 else math.transform_compose(out[parent],local[i])
+        if parent< -1 || int(parent)>=i {return false}
+        if i==0 && placed_root {out[i]=root_transform;continue}
+        value:=local[i]
+        if len(previous)>0 && alpha<1 && value!=previous[i] {
+            value=previous[i] if alpha==0 else math.transform_interpolate(previous[i],value,alpha)
+        }
+        if !anim_transform_valid(value) {return false}
+        out[i]=math.transform_compose(root_transform,value) if parent<0 else math.transform_compose(out[parent],value)
         if !anim_transform_valid(out[i]) {return false}
     }
     return true
@@ -160,8 +170,19 @@ pose_world_branch :: proc "contextless" (hierarchy:Pose_Hierarchy,local,world:[]
 skeleton_palette :: proc "contextless" (world:[]math.Transform,inverse_bind:[]math.Mat4,out:[]math.Mat4) -> bool {
     if len(world)!=len(inverse_bind) || len(out)!=len(world) || !anim_pose_valid(world) {return false}
     for m in inverse_bind {for r in 0..<4 {for c in 0..<4 {if !anim_finite(m[r,c]) {return false}}}}
-    for transform,i in world {out[i]=math.transform_matrix(transform)*inverse_bind[i]}
+    for transform,i in world {out[i]=skin_matrix(math.transform_matrix(transform),inverse_bind[i])}
     return true
+}
+
+// Multiplies a posed joint in mesh space by its inverse bind.
+skin_matrix :: #force_inline proc "contextless" (posed,bind:math.Mat4) -> math.Mat4 {
+    // Odin's matrices are column-major. Each lane is a row of the result.
+    basis:=transmute([4]Pose_F4)posed
+    columns:[4]Pose_F4
+    #unroll for c in 0..<4 {
+        columns[c]=basis[0]*bind[0,c]+basis[1]*bind[1,c]+basis[2]*bind[2,c]+basis[3]*bind[3,c]
+    }
+    return transmute(math.Mat4)columns
 }
 
 skeleton_socket :: proc "contextless" (world:[]math.Transform,bone:int,offset:math.Transform) -> (math.Transform,bool) {
@@ -198,4 +219,11 @@ anim_between :: proc "contextless" (from,to:math.Vec3) -> math.Quat {
     if dot< -0.999999 {return math.quat_axis_angle(anim_perpendicular(from),cmath.PI)}
     v:=linalg.cross(from,to)
     return linalg.normalize0(quaternion(w=1+dot,x=v.x,y=v.y,z=v.z))
+}
+
+@(private)
+chain_direction :: proc "contextless" (value,fallback:math.Vec3) -> math.Vec3 {
+    result,ok:=anim_unit(value)
+    if !ok {result,ok=anim_unit(fallback)}
+    return result if ok else math.Vec3{1,0,0}
 }

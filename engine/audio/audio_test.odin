@@ -107,7 +107,7 @@ world_destroy :: proc(w:^Heard_World) {
 
 @(private="file")
 world_run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,dt:f32=1.0/60) {
-    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},w.query,0,false}
+    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
     sources_update(core.read(&w.sources),&w.states,hearing,dt,&w.voices,listener,app,nil)
     test_world_settle(&w.data)
 }
@@ -774,29 +774,38 @@ the_medium_of_each_listener_dulls_the_master_or_its_voices :: proc(t:^testing.T)
     water:=Medium{lowpass=700,reverb={room_size=0.3,damping=0.9,wet=0.6,width=0.5},weight=1}
     lake:=water
     lake.lowpass=900
+    named:=water
+    base.text_set(named.snapshot[:],"underwater")
+    halfway:=water
+    halfway.weight=0.5
     FLAT :: [mixer.BANDS]f32{1,1,1}
     lowpass_at :: proc(m:^Mixer,band:int) -> f32 {f:=mixer.bus_filter(m,mixer.BUS_MASTER,band);return f.frequency if f.kind==.Lowpass else 0}
-    Case :: struct {name:string,media:[2]Medium,count:int,setting,master:f32,bands:[2][mixer.BANDS]f32}
+    Case :: struct {name:string,media:[2]Medium,count:int,setting,master:f32,bands:[2][mixer.BANDS]f32,snapshot:bool}
     for c in ([?]Case{
-        {"one under water",{water,{}},1,0,700,{FLAT,FLAT}},
-        {"its own cutoff lower",{water,{}},1,500,500,{FLAT,FLAT}},
-        {"its own cutoff higher",{water,{}},1,4000,700,{FLAT,FLAT}},
-        {"one in the air",{},1,4000,4000,{FLAT,FLAT}},
-        {"one of two under water",{water,{}},2,0,0,{mixer.lowpass_bands(700),FLAT}},
-        {"the other of two under water",{{},water},2,4000,4000,{FLAT,mixer.lowpass_bands(700)}},
-        {"both under water: the clearer",{water,lake},2,0,900,{FLAT,FLAT}},
+        {"one under water",{water,{}},1,0,700,{FLAT,FLAT},false},
+        {"its own cutoff lower",{water,{}},1,500,500,{FLAT,FLAT},false},
+        {"its own cutoff higher",{water,{}},1,4000,700,{FLAT,FLAT},false},
+        {"one in the air",{},1,4000,4000,{FLAT,FLAT},false},
+        {"one of two under water",{water,{}},2,0,0,{mixer.lowpass_bands(700),FLAT},false},
+        {"the other of two under water",{{},water},2,4000,4000,{FLAT,mixer.lowpass_bands(700)},false},
+        {"both under water: the clearer",{water,lake},2,0,900,{FLAT,FLAT},false},
+        {"half in: halfway by octaves",{halfway,{}},1,0,4098.78,{FLAT,FLAT},false},
+        {"its snapshot the settings lack: its own lowpass",{named,{}},1,0,700,{FLAT,FLAT},false},
+        {"its snapshot in the settings replaces its lowpass",{named,{}},1,0,0,{FLAT,FLAT},true},
+        {"and dulls none of the voices",{named,{}},2,0,0,{FLAT,FLAT},true},
     }) {
         settings:Audio_Settings
+        if c.snapshot {base.text_set(settings.snapshots[0].name[:],"underwater")}
         if c.setting>0 {
             testing.expect(t,audio_bus_setting_set(&settings,{bus=BUS_MASTER,filters={0={kind=.Highpass,frequency=40},1={kind=.Lowpass,frequency=c.setting}}}))
         }
         medium:Audio_Medium
         medium.listeners[0],medium.listeners[1]=c.media[0],c.media[1]
-        buses_apply(m,&settings,&volumes,medium_lowpass(&medium,c.count),nil)
+        buses_apply(m,&settings,&volumes,medium_lowpass(&settings,&medium,c.count),nil)
         band:=1 if c.setting>0 else 0
-        testing.expectf(t,lowpass_at(m,band)==c.master,"%s: the master at %v, not %v",c.name,lowpass_at(m,band),c.master)
+        testing.expectf(t,abs(lowpass_at(m,band)-c.master)<0.01,"%s: the master at %v, not %v",c.name,lowpass_at(m,band),c.master)
         if c.setting>0 {testing.expect_value(t,mixer.bus_filter(m,mixer.BUS_MASTER,0).kind,mixer.Filter_Kind.Highpass)}
-        for slot in 0..<c.count {testing.expectf(t,medium_bands(&medium,c.count,slot)==c.bands[slot],"%s: listener %d dulled by %v",c.name,slot,medium_bands(&medium,c.count,slot))}
+        for slot in 0..<c.count {testing.expectf(t,medium_bands(&settings,&medium,c.count,slot)==c.bands[slot],"%s: listener %d dulled by %v",c.name,slot,medium_bands(&settings,&medium,c.count,slot))}
     }
 
     room:Audio_World
@@ -824,6 +833,13 @@ the_medium_of_each_listener_dulls_the_master_or_its_voices :: proc(t:^testing.T)
     half:=Reverb{0.4,0.5,0.4,0.75}
     testing.expect(t,near(hear(&room,&settings,&half_under,&mixed,&f.app),half),"half of each")
     testing.expect(t,near(hear(&room,&settings,&air,&mixed,&f.app),(^Reverb)(&level)^),"in the air, the room")
+    // A snapshot of the settings the medium names replaces its reverb: the room's rings, which the snapshot shapes.
+    replaced:Audio_Medium
+    replaced.listeners[0]=named
+    testing.expect(t,near(hear(&room,&settings,&replaced,&mixed,&f.app),water.reverb),"its snapshot the settings lack: its own reverb")
+    base.text_set(settings.snapshots[0].name[:],"underwater")
+    testing.expect(t,near(hear(&room,&settings,&replaced,&mixed,&f.app),(^Reverb)(&level)^),"its snapshot in the settings: the room, not its reverb too")
+    settings={}
     positions,count:=listener_positions(core.read(&room.worlds),core.read(&room.listeners),core.ref(&room.view))
     testing.expect(t,count==1 && positions[0]==room.view.position,"without an Audio_Listener the View hears")
     // Two players, one under water: the average of the room of each.
@@ -1048,7 +1064,7 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
     for _ in 0..<100 {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
         {
             context.allocator,context.temp_allocator=mem.tracking_allocator(&track),mem.tracking_allocator(&track)
             sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,nil)
@@ -1096,7 +1112,7 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
         test_world_settle(&sw.data)
         step_audio :: proc(w:^Heard_World,l:^Mixer_Listeners,app:^host.App,paused:bool,frames:int) -> []f32 {
             test_world_settle(&w.data)
-            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{}}
+            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},{}}
             audio_sources(core.read(&w.sources),&w.states,space,{dt=1.0/60},{paused=paused},&w.voices,l,app,nil)
             test_world_settle(&w.data)
             out:=make([]f32,frames*2,context.temp_allocator)
@@ -1156,7 +1172,7 @@ a_source_of_hostile_values_is_refused :: proc(t:^testing.T) {
         w:Heard_World
         e,made:=world_init(t,&w,source,{0,0,-2})
         if !made {return}
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,&problems)
         testing.expectf(t,core.entity_map_get(&w.voices.entries,e)==nil && core.problem_find(&problems,e,"audio.source")!=nil,"%s is refused",c.name)
         world_destroy(&w)
@@ -1234,7 +1250,7 @@ each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^test
     w.query={user=&wall,probe=east_wall_probe}
     medium:Audio_Medium
     run :: proc(w:^Heard_World,listeners:^Mixer_Listeners,medium:^Audio_Medium,app:^host.App) {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listeners,app,nil)
         test_world_settle(&w.data)
         out:[mixer.CHUNK_FRAMES*2]f32
@@ -1422,8 +1438,8 @@ a_source_starts_again_when_its_set_loads_again :: proc(t:^testing.T) {
 }
 
 // A medium that names a snapshot of the settings blends the buses to it by
-// the share of the listeners under it, over REVERB_FADE, with no Audio_Mix:
-// one of two players under water is half of it. The snapshot Audio_Mix
+// its weight, which its writer fades, and the share of the listeners under
+// it, with no Audio_Mix: one of two players under water is half of it. The snapshot Audio_Mix
 // names counts whole, and once when the medium names the same.
 @(test)
 the_medium_of_the_listeners_blends_the_buses_to_its_snapshot :: proc(t:^testing.T) {
@@ -1454,19 +1470,22 @@ the_medium_of_the_listeners_blends_the_buses_to_its_snapshot :: proc(t:^testing.
     test_world_settle(&w)
     water:=Medium{lowpass=800,weight=1}
     base.text_set(water.snapshot[:],"underwater")
-    Step :: struct {what:string,under:[2]bool,mix:string,dt:f32,gain,cutoff,master:f32}
+    Step :: struct {what:string,under:[2]f32,mix:string,dt:f32,gain,cutoff,master:f32}
     for step in ([?]Step{
-        {"both in the air",{false,false},"",0,0,8000,0},
-        {"both dive: halfway through the fade",{true,true},"",REVERB_FADE/2,-6,2000,0},
-        {"both under",{true,true},"",REVERB_FADE,-12,500,0},
-        {"one comes up: half",{true,false},"",REVERB_FADE,-6,2000,0},
-        {"the game names the same: once, whole",{true,false},"underwater",1,-12,500,0},
-        {"the game names another: both",{true,false},"pause",1,-6,2000,-20},
-        {"both up",{false,false},"",REVERB_FADE,0,8000,0},
+        {"both in the air",{0,0},"",0,0,8000,0},
+        {"both dive: halfway through their fade",{0.5,0.5},"",0.1,-6,2000,0},
+        {"both under",{1,1},"",0.1,-12,500,0},
+        {"one comes up: half",{1,0},"",0.1,-6,2000,0},
+        {"the game names the same: once, whole",{1,0},"underwater",1,-12,500,0},
+        {"the game names another: both",{1,0},"pause",1,-6,2000,-20},
+        {"both up",{0,0},"",0.1,0,8000,0},
     }) {
         medium:Audio_Medium
-        for under,i in step.under {
-            if under {medium.listeners[i]=water}
+        for weight,i in step.under {
+            if weight>0 {
+                medium.listeners[i]=water
+                medium.listeners[i].weight=weight
+            }
         }
         mix:Audio_Mix
         snapshot_blend(&mix,step.mix,0)

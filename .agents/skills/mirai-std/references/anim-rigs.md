@@ -9,7 +9,7 @@ names or the reference again.
 ## Chains
 
 - `skeleton_chain` (`skeleton.odin`) resolves a `root`→`end` chain of parent-child indices into a
-  caller buffer, for the twists, springs and Spline IK of a rig. A nonexistent path, a one-bone
+  caller buffer, for the twists and Spline IK of a rig. A nonexistent path, a one-bone
   chain or insufficient capacity fail.
 
 ## IK with several targets
@@ -41,19 +41,16 @@ without clips or an assumed human rig.
   is measured from the softened goal. A reach or pole that is not finite, a negative reach and a
   soft distance longer than the chain are refused; at most `MULTI_IK_EFFECTORS` effectors.
 
-## Springs
+## Bone dynamics
 
-- `spring_chain_update` integrates with damped Verlet (force, gravity and attraction to the animated
-  pose) and then projects lengths, bend limits and spherical collisions; the root stays anchored to
-  the first animated point.
-- `max_step` splits the dt into substeps, with a cap; an input that exceeds it fails.
-  `reset_distance` resets the chain on a root jump, and the initial evaluation or one after a
-  teleport reports `reset`. `dt=0` initializes or queries without simulating.
-- `Spring_Result.residual` is the length error after the collisions: incompatible constraints leave
-  it nonzero.
-- The state is plain and is copied for replay; collisions, points and forces go in the same global
-  space. `skeleton_chain_from_points` passes the simulated shape to rotations of the chain, keeping
-  local translations, lengths and the global orientation of the end.
+- `dynamics_point_step` integrates a tip with implicit attraction and drag, then projects its
+  direction onto a fixed-length sphere about the animated pivot. It returns the swing from the
+  animated orientation and a residual in meters for contact constraints that still overlap.
+- Sphere and plane projection constrain the direction by a spherical cap. Capsules use their
+  nearest centerline point, refreshed during projection. The inside sphere reverses the contact.
+- `dynamics_transport` carries point history across rig motion with independent translation and
+  rotation fractions. Wind velocity, fluid density and current arrive from the caller.
+- `dynamics_test.odin` covers exact length and contact, replay, drag and motion transport.
 
 ## Twist distribution
 

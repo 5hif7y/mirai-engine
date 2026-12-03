@@ -410,12 +410,20 @@ the_editor_outlines_an_entity_in_place_of_the_game :: proc(t:^testing.T) {
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     plain,outlined,both:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    child,grandchild,override_child:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
     core.add(&w.outlines,outlined,Outline{style=2});core.add(&w.outlines,both,Outline{style=2})
     core.add(&w.highlights,both,Highlight{level=1})
+    core.add(&w.parents,child,core.Parent{entity=outlined})
+    core.add(&w.parents,grandchild,core.Parent{entity=child})
+    core.add(&w.parents,override_child,core.Parent{entity=outlined})
+    core.add(&w.outlines,override_child,Outline{style=1})
     test_world_settle(&w)
-    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),plain),u8(0))
-    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),outlined),u8(HIGHLIGHT_LEVELS+2))
-    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),both),u8(1))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),plain),u8(0))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),outlined),u8(HIGHLIGHT_LEVELS+2))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),both),u8(1))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),child),u8(HIGHLIGHT_LEVELS+2))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),grandchild),u8(HIGHLIGHT_LEVELS+2))
+    testing.expect_value(t,instance_outline(core.read(&w.highlights),core.read(&w.outlines),core.read(&w.parents),override_child),u8(HIGHLIGHT_LEVELS+1))
     styles:=OUTLINE_STYLES_DEFAULT
     styles.styles[1]={color={2,0,0,1},fill=-1,behind=0.5}
     style:=outline_style_of(styles)

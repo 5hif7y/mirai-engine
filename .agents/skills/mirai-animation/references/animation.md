@@ -14,7 +14,9 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | `Animation` | Plays `.anim` (clip) or `.character` set; `library` override, `mirror`, `root_motion` |
 | `Animation_Progress` | Saved clip clock/selection materialized by `Playback` on slot capture |
 | `Pose_Source` | Shares the finished pose of a rig of its skeleton or [follows one of another](#following-a-rig-of-another-skeleton); other proportions [retarget their clips](#retarget) |
-| `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play |
+| `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play; `blend` blends a change of its socket/bone/offset; through an action window `follow_span` it holds on `follow_bone` where it was at the span's start (scabbard on the hip), blending back at its end |
+| `Camera_Bone_Driver` | Moves its entity (camera, viewmodel) to `offset` moved by how `bone` of `rig` moved from rest in rig space, by `weight` (`tag_camera`); `animation_camera_bones` after `animation_place`; its rig is posed in full |
+| `Synced_Rig` | Plays on this rig, by name from its own `.character`, the actions its `master` plays at the master's time (`play_at` before `animation_sample`) and stops the others |
 | `Animation_Budget` | Update cadence/LOD ([budget](animation-budget.md)) |
 | `Morph_Weights` | Blendshape weights ([morphs](animation-morphs.md)) |
 | `Animation_Target` | Hidden imported rigid-target identity; survives entity renames |
@@ -25,7 +27,7 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 - **Rigs.** Entity with skinned `Mesh_Renderer` and no same-skeleton `Pose_Source`; needs no
   `Animation` for procedural poses. Each rig owns its pose; prefabs create no bone entities. Rig
   list revision advances only when rig entities or skeletons change (unrelated reloads keep
-  constraints/springs).
+  constraints and bone dynamics).
 - **`.character` set.** Shared per body: locomotion (`Match_Profile`), layer stack, actions +
   sections, aim/additive spaces, warp windows, and modifiers (`Pose_Profile`: IK, Look,
   limits, [grounding](animation-grounding.md), [rigs](animation-rigs.md)). Limbs/pelvis come from
@@ -78,9 +80,11 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   non-entry clips that travel (above `MATCH_STILL`) with the body turned away from `-Z` in every
   frame (`body_turn`, so pivots stay quiet) report `animation.match_forward` once per build
   (`animation.asset.inspect` lists them as `turned`): turn them with the `Face_Rest` verb of
-  `animation.clip.edit`. 8 lanes a row, 12 with extras. Linear SIMD below `MATCH_LINEAR_ROWS`,
-  bounded runs above. A database of an
-  older library generation or skeleton revision is released when its successor builds.
+  `animation.clip.edit`. A set whose loops turn the body to either side as it goes (a 2.5D body:
+  a walk to each side, or a side walk turned below the root and its mirror) faces where it goes
+  on purpose and reports none of those; a mirror keeps the turn of a root bone. 8 lanes a row, 12
+  with extras. Linear SIMD below `MATCH_LINEAR_ROWS`, bounded runs above. A database of an older
+  library generation or skeleton revision is released when its successor builds.
 - **Per tick.** `match_goal` feeds mode, velocity, desired velocity, accel/braking, facing, wall
   normal, and `time_to_land`. An animated entity with `core.Motion` and no `Character` or
   `Rigid_Body` walks by its Motion (`motion_goal`). With physics, `animation_physics` feeds it
@@ -165,6 +169,16 @@ if pose, ok := anim.pose_space(playback, body, context.temp_allocator, .Finished
 }
 ```
 
+### Procedural pose operations
+
+A fixed react step ordered after `animation_constraints` and before `animation_place` can call
+`rig_pose_ops` on a finished rig with its bone binding revision. A caller-owned slice of
+`Pose_Op` values applies in order, including successive edits of the same bone. Translation and
+rotation can be additive or override channels in local or rig model space. An aim uses a point in
+the chosen space and a forward axis on the bone. Descendants and sockets follow the edited pose.
+Use `Pose_Read` when the rig must be posed every tick. Followers and attached rigs finish their
+constraints during placement.
+
 ### Multiple sources
 
 Any match source, space sample, layer or action may specify `animation` (empty
@@ -193,23 +207,37 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
   deformed meshes live in `Skin_Instances` (`animation_skin_release` on world free).
 
 **Fixed-step order:** `animation_prepare` (`apply`) -> physics `simulate` -> `animation_sample` +
-`animation_fields` (`simulate`) -> `animation_advance` (`react`: root removal, warping,
-grounding, IK/Look, rigs, limits, final poses, attachments).
+`animation_fields` (`simulate`) -> [window: steps `after="animation_sample"
+before="animation_constraints"` edit local poses with `rig_local_pose`] -> `animation_constraints`
+(`react`: root removal, warping, grounding, IK/Look, rigs, limits of root rigs) -> [window: steps
+`after="animation_constraints" before="animation_place"` set world bones with `rig_world_set`, as
+[Ragdoll][ragdoll] does] -> `animation_place` (attachments, `Rig_Poses`, sockets, then the rigs
+that follow or hang from others) -> hit zones, cues, cinematics.
+
+- **Pose lifetime:** `Playback` keeps only what rollback needs (`Local`, `Sampled`, `Previous`).
+  The world pose of every rig and its sockets live in the by_world storage `Rig_Poses`
+  (`poses.odin`), derived each tick and never copied, saved or rolled back; `Playing.world` is a
+  view into it that `rig_poses_layout` points (nil in a copy until the next tick). Gameplay reads it
+  with `world_slice`, `bone_world` (`rig_bone` handle), `socket_world` (socket, else bone of that
+  name). Parents, rest and body stay in the shared `Skeleton_Topology` with its `sockets`.
 
 - **Root motion:** `None`, `Extract`, or `In_Place` (`Pose_Lock` per fading clip). Blended clips
   must match root bone/channels (`Incompatible_Root`). Seeks emit zero delta; inertialization
   corrects root delta. Target windows/warping: [motion](animation-motion.md).
 - **Queries & events:** `animation_curve`, `animation_vector`, `animation_progress`,
-  `animation_command`, `animation_pose`, `animation_bone_transform`, `animation_sample_pose`,
-  `animation_pose_final` (`animation.final_pose_binding` / `animation.final_pose_bone`; reserve
-  extra room with `animation_requests_reserve` for [Ragdoll][ragdoll]). `Animation_Events` filters
-  markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
+  `animation_command`, `animation_sample_pose`, `rig_local_pose`, `rig_world_set`
+  (`animation.world_pose*` problems), `Rig_Poses` reads, `in_span(actions,rig,name)` (inside an
+  action window). `Pose_Read` on a rig poses it in full
+  from the tick it is added (a ragdoll adds it before `animation_sample`). `Animation_Events`
+  filters markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
 - **Editor & GPU skinning:** `animation_evaluate` runs `anim`+`core` fixed steps (see
-  `pose_bake_test.odin`). `animation_skin` interpolates last two poses (no interpolation when newly
-  shown after `Hidden`), shares base mesh while `palette_at_bind` (allocates deformed copy + BLAS
-  only once posed or morphed; large uploads stream [over several frames][geom-frames]), applies
-  `Skin_Part` collapse and the `@field/Material_Live` values of the clips. GPU contract:
-  [GPU skinning](../../mirai-rendering/references/scene.md#gpu-skinning).
+  `pose_bake_test.odin`). `animation_skin` interpolates the last two finished poses, shares the base
+  mesh while `palette_at_bind` (allocates deformed copy + BLAS only once posed or morphed; large
+  uploads stream [over several frames][geom-frames]), applies `Skin_Part` collapse and the
+  `@field/Material_Live` values of the clips. GPU contract: [GPU
+  skinning](../../mirai-rendering/references/scene.md#gpu-skinning). Bone attachments and camera
+  drivers use the same interpolated pose in the frame. The first pose initializes both endpoints.
+  Their fixed-step transforms remain available to gameplay.
 
 ## Retarget
 

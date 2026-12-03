@@ -345,17 +345,27 @@ a_format_of_a_plugin_imports_with_the_plugins_of_the_project :: proc(t:^testing.
 @(private)
 level_claims :: proc(path:string,head:[]u8) -> bool {return strings.has_prefix(string(head),"LEVEL ")}
 @(private)
-level_run :: proc(state:rawptr,source:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error) {
+level_run :: proc(state:rawptr,source,only:string,options:importer.Import_Options,allocator:mem.Allocator) -> (report:importer.Import_Report,error:importer.Error) {
     (^Level_Importer)(state).runs+=1
     (^Level_Importer)(state).given=allocator
     bytes,_:=os.read_entire_file(source,context.temp_allocator)
-    model_path:=fmt.tprintf("%s/%s",filepath.dir(source),string(bytes[len("LEVEL "):]))
     o:importer.Outputs
     if error=importer.outputs_begin(&o,source,filepath.stem(source),u64(len(bytes)),base.hash64(bytes),importer.import_version((^Level_Importer)(state).version),options,allocator);error.code!=.None {return}
-    model:importer.Imported_Model
-    model,error=importer.import_model(model_path,FORMATS[:],options)
-    defer importer.model_destroy(&model)
-    if error.code==.None {_,error=importer.output_model(&o,&model,context.temp_allocator)}
+    entries:=string(bytes[len("LEVEL "):])
+    matched:=false
+    for entry in strings.split_lines_iterator(&entries) {
+        if !only_matches(only,entry) {continue}
+        matched=true
+        model_path:=fmt.tprintf("%s/%s",filepath.dir(source),entry)
+        model:importer.Imported_Model
+        model,error=importer.import_model(model_path,FORMATS[:],options)
+        defer importer.model_destroy(&model)
+        if error.code==.None {_,error=importer.output_model(&o,&model,context.temp_allocator)}
+        if error.code!=.None {break}
+    }
+    if !matched {
+        error=importer.error_make(.Not_Found,"no entry in %s matches --only %s",source,only)
+    }
     if version:=(^Level_Importer)(state).kit;version!=0 && error.code==.None {
         id,path:=importer.output_part(&o,KIT,"hall",0,".kit")
         kit:asset.Document

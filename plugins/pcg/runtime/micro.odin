@@ -57,7 +57,7 @@ occupancy_raster :: proc(o:^Occupancy,cell_size:f32,stood:[]Stood,s:^Pcg_Source=
                 if cell==nil || len(cell.points)==0 {continue}
                 for pt in cell.points {
                     l,_:=source_layer(s,pt.layer)
-                    if l==nil || l.tier==.Micro || !(l.radius>0) {continue}
+                    if l==nil || l.kind!=.Authored || l.tier==.Micro || !(l.radius>0) {continue}
                     r:=l.radius*max(pt.scale.x,pt.scale.z)
                     mark(o,step,{pt.position.x-corner.x,pt.position.z-corner.z},r,&any)
                 }

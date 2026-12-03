@@ -24,6 +24,25 @@ import "mirai:std/serial"
 // material of its renderer.
 @(private)
 scene_5 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
+    s:asset.Scene
+    asset.scene_from_document(&s,c.types,doc,5) or_return
+    defer asset.scene_destroy(&s)
+    scene_5_slots(&s,c) or_return
+    return scene_give_back(&s,doc)
+}
+
+// The document of a scene a step read goes back to whoever runs the steps, with the records
+// of the scene in it: without room for them it is no scene, and the step did not run.
+@(private)
+scene_give_back :: proc(s:^asset.Scene,doc:^asset.Document) -> asset.Error {
+    asset.scene_records_put(s) or_return
+    doc^=s.doc
+    s.doc={}
+    return .None
+}
+
+@(private="file")
+scene_5_slots :: proc(s:^asset.Scene,c:^Context) -> asset.Error {
     SLOTS_5 :: 8
     Shape :: enum u8 {None,Cube,Sphere,Cylinder,Cone,Capsule,Plane,Prism,Pyramid}
     Renderer_5 :: struct {mesh:base.Asset_Id,shape:Shape,materials:[SLOTS_5]base.Asset_Id,shadows:bool}
@@ -32,17 +51,7 @@ scene_5 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     RENDERER :: "Mesh_Renderer"
     SLOTS :: "Material_Slots"
 
-    s:asset.Scene
-    asset.scene_from_document(&s,c.types,doc,5) or_return
-    defer {
-        // The document goes back to whoever runs the steps, with the records of the scene in it.
-        if asset.scene_records_put(&s)==.None {
-            doc^=s.doc
-            s.doc={}
-        }
-        asset.scene_destroy(&s)
-    }
-    table,found:=asset.scene_component(&s,RENDERER)
+    table,found:=asset.scene_component(s,RENDERER)
     if !found {return .None}
     stored:=s.doc.tables[table].columns[1].type
     if s.doc.schema.types[stored].kind!=.Struct || serial.schema_field(&s.doc.schema,stored,base.name_hash("materials"))==nil {return .None}
@@ -69,7 +78,7 @@ scene_5 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     rows,no_copy:=mem.make_slice([]u32,count,allocator);defer delete(rows,allocator)
     if no_copy!=nil {return .Out_Of_Memory}
     copy(rows,mem.slice_data_cast([]u32,s.doc.tables[table].columns[0].data))
-    ids:=asset.scene_ids(&s)
+    ids:=asset.scene_ids(s)
     for &o,at in old {
         renderers[at]={mesh=o.mesh,shape=o.shape,shadows=o.shadows}
         last:=-1
@@ -95,8 +104,8 @@ scene_5 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
         slotted[ids[rows[at]]]=true
     }
     asset.document_column_convert(&s.doc,c.types,table,1,Mesh_Renderer) or_return
-    asset.scene_fill(&s,RENDERER,rows,renderers) or_return
-    if len(slots)>0 {asset.scene_fill(&s,SLOTS,slot_rows[:],slots[:]) or_return}
+    asset.scene_fill(s,RENDERER,rows,renderers) or_return
+    if len(slots)>0 {asset.scene_fill(s,SLOTS,slot_rows[:],slots[:]) or_return}
 
     // What the instances fixed of the materials of a renderer, said of where they are now.
     renderer_hash,slots_hash:=base.name_hash(RENDERER),base.name_hash(SLOTS)
@@ -119,15 +128,15 @@ scene_5 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     for &override in moved {
         path:=serial.text_field(override.path[:])
         if !slotted[override.entity] {
-            if override.kind==.Field && path!="" {asset.scene_override_add(&s,override.entity,renderer_hash,"material") or_return}
+            if override.kind==.Field && path!="" {asset.scene_override_add(s,override.entity,renderer_hash,"material") or_return}
             continue
         }
         // Its Material_Slots is its own where its prefab holds none, and the slot it fixed where it does.
         if !held[override.entity] {
-            asset.scene_override_add(&s,override.entity,slots_hash,"",.Added) or_return
+            asset.scene_override_add(s,override.entity,slots_hash,"",.Added) or_return
             held[override.entity]=true
         }
-        if override.kind==.Field {asset.scene_override_add(&s,override.entity,slots_hash,path) or_return}
+        if override.kind==.Field {asset.scene_override_add(s,override.entity,slots_hash,path) or_return}
     }
     return .None
 }

@@ -152,3 +152,60 @@ device_tables_without_memory_are_refused_and_keep_what_they_had :: proc(t:^testi
         free(device)
     }
 }
+
+// Grow_Pool grows across chunks without moving earlier slot addresses, recycles
+// freed slots with incremented generations, and fails cleanly on OOM at any step.
+@(test)
+grow_pool_grows_preserving_pointers_and_reports_exhaustion :: proc(t:^testing.T) {
+    p:Grow_Pool(int)
+    if !testing.expect(t,grow_pool_init(&p,3,context.allocator)) {return}
+    defer grow_pool_destroy(&p,context.allocator)
+    testing.expect_value(t,p.chunk_size,4)
+    testing.expect_value(t,p.capacity,4)
+
+    handles:[10]base.Handle
+    first_ptr:^int
+    for i in 0..<len(handles) {
+        handles[i]=grow_pool_add(&p,100+i,context.allocator)
+        testing.expect(t,handles[i]!=0)
+        if i==0 {first_ptr=grow_pool_get(&p,handles[0])}
+    }
+    testing.expect_value(t,p.chunk_count,3)
+    testing.expect_value(t,p.count,10)
+    testing.expect(t,grow_pool_get(&p,handles[0])==first_ptr,"earlier slot addresses never move when chunks grow")
+    for h,i in handles {
+        got:=grow_pool_get(&p,h)
+        testing.expect(t,got!=nil && got^ == 100+i)
+    }
+
+    removed,ok:=grow_pool_remove(&p,handles[2])
+    testing.expect(t,ok && removed==102)
+    testing.expect(t,grow_pool_get(&p,handles[2])==nil)
+    h10:=grow_pool_add(&p,110,context.allocator)
+    h11:=grow_pool_add(&p,111,context.allocator)
+    reused:=grow_pool_add(&p,202,context.allocator)
+    testing.expect(t,h10!=0 && h11!=0 && reused!=0 && reused!=handles[2])
+    testing.expect_value(t,base.handle_index(reused),base.handle_index(handles[2]))
+    testing.expect_value(t,grow_pool_get(&p,reused)^,202)
+    testing.expect_value(t,p.chunk_count,3)
+
+    // OOM at every allocation step of growing chunk 4 leaves the existing pool intact.
+    limit:=Memory_Limit{owner=context.allocator,remaining=max(int)}
+    limited:=runtime.Allocator{memory_limit_proc,&limit}
+    done,refused:=false,false
+    for served in 0..<10 {
+        limit.remaining=served
+        h:=grow_pool_add(&p,999,limited)
+        limit.remaining=max(int)
+        if h!=0 {
+            testing.expect_value(t,grow_pool_get(&p,h)^,999)
+            done=true
+            break
+        }
+        refused=true
+        testing.expect_value(t,p.chunk_count,3)
+        testing.expect_value(t,grow_pool_get(&p,handles[0])^,100)
+        testing.expect_value(t,grow_pool_get(&p,reused)^,202)
+    }
+    testing.expect(t,done && refused,"grow refused without memory and succeeded with it")
+}

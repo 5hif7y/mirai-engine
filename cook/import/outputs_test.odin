@@ -125,7 +125,7 @@ model_of :: proc(name,mesh,image:string,materials:..string) -> Imported_Model {
     meshes[0]=quad_mesh(mesh,0)
     nodes:=make([]Imported_Node,1,context.temp_allocator)
     nodes[0]={name=name,path=name,parent=-1,transform=mm.TRANSFORM_IDENTITY,mesh=0,visible=true}
-    return {name=name,meshes=meshes,materials=listed,images=images,nodes=nodes}
+    return {space=ENGINE_SPACE,name=name,meshes=meshes,materials=listed,images=images,nodes=nodes}
 }
 
 // The models a plugin reads in a source it imports whole are parts of that
@@ -321,6 +321,57 @@ importing_again_keeps_the_ids_and_the_files_of_every_asset :: proc(t:^testing.T)
 // output_model writes them: an import of the same models again, rebuilt that
 // way, gives the same files and report, its assets and warnings in the same
 // order, the warnings given between the models included.
+@(test)
+followed_assets_release_their_buffers_before_the_batch_ends :: proc(t:^testing.T) {
+    root,assets,_:=test_assets(t,"outputs-stream")
+    if root=="" {return}
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    allocator:=mem.tracking_allocator(&tracking)
+    payload:=make([]u8,2<<20,context.temp_allocator)
+    bits:=u32(17)
+    for &byte in payload {
+        bits=1664525*bits+1013904223
+        byte=u8(bits>>24)
+    }
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for fail_batch in ([2]bool{true,false}) {
+        context.allocator=allocator
+        o:Outputs
+        source:=fmt.tprintf("%s/batch.pack",root)
+        if !testing.expect_value(t,outputs_begin(&o,source,"",0,0,import_version(0),
+                                                  {documents=assets},allocator).code,.None) {return}
+        first: i64
+        for i in 0..<4 {
+            name:=fmt.tprintf("Record %d",i)
+            id,path:=output_part(&o,asset.KIND_SCENE,name,0,".scene")
+            doc:asset.Document
+            asset.document_init(&doc,asset.KIND_SCENE,id)
+            defer asset.document_destroy(&doc)
+            _,put_error:=asset.document_put(&doc,&types,"Payload",payload)
+            testing.expect_value(t,put_error,.None)
+            testing.expect_value(t,asset.document_save(&doc,path),.None)
+            info,stat_error:=os.stat(path,context.temp_allocator)
+            testing.expect(t,stat_error==nil && info.size>=i64(len(payload)))
+            error:=output_written(&o,id,name)
+            testing.expectf(t,error.code==.None,"%s",error.message)
+            testing.expect(t,!os.exists(path),"the completed scratch file is gone")
+            retained:=tracking.total_memory_allocated-tracking.total_memory_freed
+            if i==0 {first=retained}
+            testing.expectf(t,retained<=first+(128<<10),"after asset %d: %d live bytes",i,retained)
+        }
+        report,error:=outputs_end(&o,fail_batch,context.temp_allocator)
+        testing.expect_value(t,error.code,.None)
+        testing.expect_value(t,len(report.assets),0 if fail_batch else 4)
+        report_destroy(&report)
+        testing.expect_value(t,len(tracking.allocation_map),0)
+        testing.expect_value(t,os.exists(fmt.tprintf("%s/Record 0.scene",assets)),!fail_batch)
+    }
+}
+
 @(test)
 models_given_ahead_are_written_as_output_model_writes_them :: proc(t:^testing.T) {
     root,assets,s:=test_assets(t,"outputs-ahead")

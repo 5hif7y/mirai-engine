@@ -176,6 +176,8 @@ VALUE_FIELDS := [?]Value_Entry{
         offset_of(Particle_Info,cull_distance),.Float},
     {0xc475aa61e39f21e6,"ribbon_tile",f32,
         offset_of(Particle_Info,ribbon_tile),.Float},
+    {0xc76a095e1ffa22b6,"medium",Particle_Medium,
+        offset_of(Particle_Info,medium),.Enum},
     {0xc863509ff67c719c,"bursts.3.count",u32,
         offset_of(Particle_Info,bursts)+3*size_of(Particle_Burst)+offset_of(Particle_Burst,count),.Integer},
     {0xca33c8a4b2cff398,"size_over_life.times.0",f32,

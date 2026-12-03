@@ -97,8 +97,7 @@ world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t
     testing.expect_value(t,f.problems.count,0)
     for b in ([2]core.Entity{parent,other}) {
         // Another body and another frame: the frame on b is taken again.
-        joint.b=b
-        core.add(&f.transforms,e,core.Transform{{0.1,0.15,0},mm.quat_axis_angle({0,0,1},1.2),{1,1,1}})
+        joint.b,joint.a_anchor,joint.a_rotation=b,{0.1,0.15,0},mm.quat_axis_angle({0,0,1},1.2)
         set_joint_configuration(&f.joint_requests,e,joint)
         set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
         physics_test_step(&f)
@@ -192,12 +191,20 @@ a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
     }
     self:=physics_test_box(&f,{-10,5,0},{0.2,0.2,0.2})
     looped:=physics_test_joint(&f,self,{},joint_spherical(self))
+    // A fixed piece of the level jointed to the world, as a level may have many: at rest too.
+    pinned:=physics_test_joint(&f,physics_test_box(&f,{-20,5,0},{0.2,0.2,0.2}),{},joint_fixed(core.NONE))
     for _ in 0..<3 {physics_test_step(&f)}
+    // At rest they cost the simulation nothing and say nothing wrong.
+    testing.expect_value(t,f.state.world.joint_count,0)
     for c,i in cases {
         state,_:=core.get(&f.joint_states,joined[i][2])
         testing.expectf(t,state.error==.None && state.taken,"%s: error %v, taken %v",c.name,state.error,state.taken)
+        testing.expectf(t,!sim.joint_valid(&f.state.world,core.entity_map_get(&f.state.joints,joined[i][2]).joint),"%s: a joint at rest",c.name)
         core.add(&f.rigids,joined[i][0] if c.moves_a else joined[i][1],RIGID_BODY_DYNAMIC)
     }
+    pinned_state,_:=core.get(&f.joint_states,pinned)
+    testing.expect_value(t,pinned_state.error,Joint_Error.None)
+    testing.expect(t,core.problem_find(&f.problems,pinned,"physics.joints")==nil)
     for _ in 0..<120 {physics_test_step(&f)}
     for c,i in cases {
         a,b,joint:=joined[i][0],joined[i][1],joined[i][2]
@@ -212,4 +219,31 @@ a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
     }
     state,_:=core.get(&f.joint_states,looped)
     testing.expect_value(t,state.error,Joint_Error.Invalid_Bodies)
+}
+
+// A Joint lives on the body it holds, with its frame on that body: no entity of its own, and the
+// hierarchy of its entity says nothing of where it holds. A pendulum hangs 1 m under its pivot, from the
+// end of its rod, whether its entity is a root or the child of another.
+@(test)
+a_joint_on_its_own_body_holds_at_its_anchor_whatever_the_hierarchy :: proc(t:^testing.T) {
+    for parented in ([2]bool{false,true}) {
+        f:Physics_Test
+        if !physics_test_init(t,&f) {return}
+        defer physics_test_destroy(&f)
+        f.gravity={0,-9.81,0}
+        rigid:=RIGID_BODY_DYNAMIC;rigid.mass=1
+        bob:=physics_test_box(&f,{0.5,4,0},{0.1,0.1,0.1},rigid)
+        if parented {core.add(&f.parents,bob,core.Parent{entity=physics_test_box(&f,{},{0.2,0.2,0.2})})}
+        joint:=joint_spherical(core.NONE)
+        joint.a_anchor={-1,0,0}
+        core.add(&f.joints,bob,joint)
+        for _ in 0..<600 {physics_test_step(&f)}
+        state,_:=core.get(&f.joint_states,bob)
+        testing.expectf(t,state.error==.None && state.taken,"parented %v: error %v",parented,state.error)
+        // The pivot, frame b on the world, stays where the anchor started: (-0.5, 4, 0).
+        testing.expectf(t,linalg.length(state.b_anchor-[3]f32{-0.5,4,0})<1e-4,"parented %v: pivot %v",parented,state.b_anchor)
+        p:=physics_test_pose(&f,bob).position
+        testing.expectf(t,abs(linalg.length(p-[3]f32{-0.5,4,0})-1)<0.02,"parented %v: %v from the pivot",parented,linalg.length(p-[3]f32{-0.5,4,0}))
+        testing.expectf(t,p.y<3.5,"parented %v: it hangs at %v",parented,p)
+    }
 }

@@ -274,7 +274,7 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
         }
         render.pass_timestamp(pass,"lens bloom")
         for level in 0..<levels {
-            if level==0 {render.pass_image_bind(pass,0)} else {render.pass_texture(pass,0,chain)}
+            if level==0 {render.pass_image_bind(pass,0)} else {render.pass_texture(pass,0,chain,mip=i32(level-1))}
             if ok,_:=render.pass_texture(pass,1,chain,mip=i32(level));!ok {return}
             w,h:=max(half_width>>level,1),max(half_height>>level,1)
             params.target=sizes(w,h)
@@ -282,7 +282,7 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
             if !dispatch(pass,state.pipelines[.Bloom_Down],params,groups(w),groups(h)) {return}
         }
         for level:=int(levels)-2;level>=0;level-=1 {
-            render.pass_texture(pass,0,chain)
+            render.pass_texture(pass,0,chain,mip=i32(level+1))
             render.pass_texture(pass,1,chain,mip=i32(level))
             w,h:=max(half_width>>u32(level),1),max(half_height>>u32(level),1)
             params.target=sizes(w,h)
@@ -298,7 +298,7 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
     params.target=params.image
     render.pass_timestamp(pass,"lens")
     // Without bloom the chain is not there: its slot reads the image, which the pass leaves alone.
-    if levels>0 {render.pass_texture(pass,2,chain)} else {render.pass_image_bind(pass,2)}
+    if levels>0 {render.pass_texture(pass,2,chain,mip=0)} else {render.pass_image_bind(pass,2)}
     if !render.pass_image_write(pass,0,1) {return}
     dispatch(pass,state.pipelines[.Final],params,groups(width),groups(height))
 }

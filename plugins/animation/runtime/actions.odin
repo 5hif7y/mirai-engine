@@ -15,14 +15,21 @@ import "base:runtime"
 // it, replacing or adding; an action plays its clip once in a layer, or over the whole body when
 // it names none. Its sections are spans of its clip it names; the other spans of its clip are its
 // windows.
-ACTION_CAPACITY :: 64
-ACTION_ROWS :: 256
+ACTION_CAPACITY :: 128
+ACTION_ROWS :: 512
 ACTION_PASSES :: 128
 STACK_LAYERS :: 8
 // Slot 0 is the whole body, where an action without a layer plays; slot n, layer n-1 of the set.
 STACK_SLOTS :: STACK_LAYERS+1
-STACK_PARAMETERS :: 16 // names set (set) on one entity
-ACTION_WINDOWS :: 8    // windows of one action open at once
+OVERLAY_SLOTS :: 4
+STACK_CAPACITY :: STACK_SLOTS+OVERLAY_SLOTS
+STACK_PARAMETERS :: STACK_LAYERS*3 // a weight and two axes per authored layer
+
+Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look}
+Layer_Suppression :: bit_set[Suppressed_Layer;u8]
+SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look}
+@(private)
+NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1}
 
 Layer_Mode :: enum u8 {Override,Additive}
 Action_Cancel_Policy :: enum u8 {Allow,Finish_Section,Deny}
@@ -34,6 +41,10 @@ Action_Clock :: enum u8 {
     Own,   // its entity's own time (core.Own_Pace), as the rest of its animation: slowed with it
     World, // the time of the world: it plays at its speed while its entity is slowed or sped up, as a clip whose play rate makes up for the dilation
 }
+// What an action does where it would end (its exit, or the end of its last section): Once ends it,
+// Loop plays the span it is in again from its start (the clip from 0 without sections) and Hold
+// keeps its last pose. Looping and holding ones play until a stop or another action takes their slot.
+Action_Wrap :: enum u8 {Once,Loop,Hold}
 // What the root motion of an action does to the body of its entity. With physics, animation_physics
 // moves its Character by it on every tick the action plays, as a layered move of this mix.
 Action_Body_Move :: enum u8 {
@@ -83,6 +94,8 @@ Action_Definition :: struct {
     entry:Action_Entry `mirai:"optional"`,
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
+    wrap:Action_Wrap `mirai:"optional"`,
+    suppress_layers:Layer_Suppression `mirai:"optional"`,
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
@@ -107,7 +120,8 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
         for previous in profile.layers[:i] {if previous.name==layer.name {return false}}
     }
     for &value,i in profile.actions {
-        if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
+        if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || value.wrap>max(Action_Wrap) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
+        if value.suppress_layers-SUPPRESSIBLE_LAYERS!={} {return false}
         layer,found:=action_layer_find(profile,value.layer)
         if !found {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
@@ -188,11 +202,11 @@ LOOK_FADE :: .25 // seconds
 Action_Plan :: struct {
     asset:base.Asset_Id,revision:u64,profile:Action_Profile,
     animation:base.Asset_Id,           // of the clips of its set
-    slots:[ACTION_CAPACITY]u8,         // by action: the slot it plays in
+    slots:[dynamic]u8,                 // by action: the slot it plays in
     layers:[STACK_LAYERS]Layer_Ask,    // by layer: what it asks for by itself, its clips named as its source names them
     layer_names:[STACK_LAYERS]u64,     // base.name_hash of the name of each layer: the parameter that is its weight
-    names:[ACTION_CAPACITY]Action_Names, // by action
-    sections:[ACTION_ROWS]u64,         // by section of the profile: base.name_hash of its name, the span of its clip
+    names:[dynamic]Action_Names, // by action
+    sections:[dynamic]u64,         // by section of the profile: base.name_hash of its name, the span of its clip
 }
 // The base.name_hash of the name, the clip and the exit marker (0: none) of an action, made once
 // when its plan binds so that a tick compares names without hashing them.
@@ -205,7 +219,7 @@ Action_Playing :: struct {
     active,starting,seeking,finishing,cancel_pending:bool,
     entering:bool,          // the next sample starts it at its section, from the span of its clip, and tells it
     late:f32,               // seconds of its clip it starts past its section: another end started it that much before
-    windows:[ACTION_WINDOWS]u64, // the names of the spans of its clip it is inside of; 0: free
+    generation:u32,         // of the clip for which its window room was prepared
     origin:f32,             // where its clip started, in origin_section
     origin_section:i16,
     elapsed:f32,            // seconds it played since it started
@@ -217,10 +231,36 @@ Action_Playing :: struct {
     speed,fade_out:f32,    // of its action, which a change of the actions asset does not take from a finishing slot
 }
 // heard: by slot, the tick of the last action Animation_Played told of an entity another end decides.
-Action_State :: struct {entity:core.Entity,plan,content:i32,slots:[STACK_SLOTS]Action_Playing,heard:[STACK_SLOTS]u64,seen:u64,retry:bool}
+Action_State :: struct {
+    entity:core.Entity,
+    plan,content:i32,
+    slots:[STACK_SLOTS]Action_Playing,
+    windows:[STACK_SLOTS][dynamic]u64, // open spans by slot; 0: free
+    heard:[STACK_SLOTS]u64,
+    seen:u64,
+    retry:bool,
+}
 @(storage,free="actions_runtime_free")
 Action_Runtime :: struct {allocator:mem.Allocator,plans:[dynamic]Action_Plan,states:[dynamic]Action_State,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
-actions_runtime_free :: proc(runtime:^Action_Runtime) {allocator:=runtime.allocator if runtime.allocator.procedure!=nil else context.allocator;for &plan in runtime.plans {action_profile_free(&plan.profile,allocator)};delete(runtime.plans);delete(runtime.states);delete(runtime.rows);runtime^={}}
+actions_runtime_free :: proc(runtime:^Action_Runtime) {
+    allocator:=runtime.allocator if runtime.allocator.procedure!=nil else context.allocator
+    for &plan in runtime.plans {action_plan_free(&plan,allocator)}
+    for &state in runtime.states {action_state_free(&state)}
+    delete(runtime.plans);delete(runtime.states);delete(runtime.rows);runtime^={}
+}
+
+@(private)
+action_plan_free :: proc(plan:^Action_Plan,allocator:=context.allocator) {
+    action_profile_free(&plan.profile,allocator)
+    delete(plan.slots);delete(plan.names);delete(plan.sections)
+    plan^={}
+}
+
+@(private)
+action_state_free :: proc(state:^Action_State) {
+    for windows in state.windows {delete(windows)}
+    state^={}
+}
 
 // An action started, stopped or moved to a section by the end that decides its entity: base.name_hash
 // of its name and section, and the tick it was asked at.
@@ -246,9 +286,12 @@ action_plan :: proc(runtime:^Action_Runtime,entity:core.Entity) -> ^Action_Plan 
 }
 // What the layers and the actions of a set resolve to once, when its plan takes it.
 @(private)
-action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) {
+action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
+    if !program_array_resize(&plan.slots,len(plan.profile.actions)) ||
+        !program_array_resize(&plan.names,len(plan.profile.actions)) ||
+        !program_array_resize(&plan.sections,len(plan.profile.sections)) {return false}
     plan.animation=set.info.animation
-    plan.slots,plan.layers,plan.layer_names,plan.names,plan.sections={},{},{},{},{}
+    plan.layers,plan.layer_names={},{}
     for &layer,i in plan.profile.layers {
         plan.layer_names[i]=base.name_hash(base.text_get(layer.name[:]))
         plan.layers[i]={
@@ -262,6 +305,7 @@ action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) {
         if value.exit_marker[0]!=0 {plan.names[i].exit_marker=base.name_hash(base.text_get(value.exit_marker[:]))}
     }
     for &section,i in plan.profile.sections {plan.sections[i]=base.name_hash(base.text_get(section.name[:]))}
+    return true
 }
 // Whether section k of the profile of plan is one of action, whose span is a section and not a
 // window.
@@ -350,8 +394,9 @@ action_emit :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Pla
 // end between from and to, in the clip handle of content. leave ends those it is inside of.
 @(private)
 action_windows :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Playing,content:^host.Content_Animation,handle:lib.Clip,from,to:f32,playback:^Playback,events:^Animation_Events,problems:^core.Problems,enter:bool=false,leave:bool=false) {
+    windows:=state.windows[mem.ptr_sub(slot,&state.slots[0])][:]
     if leave {
-        for &name in slot.windows {if name!=0 {action_emit(runtime,state,slot,.Span_End,to,playback,events,problems,name);name=0}}
+        for &name in windows {if name!=0 {action_emit(runtime,state,slot,.Span_End,to,playback,events,problems,name);name=0}}
         return
     }
     if content==nil || !lib.clip_valid(&content.lib,handle) {return}
@@ -362,11 +407,11 @@ action_windows :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_
         if action_section_named(plan,slot.action,name) {continue}
         start,end:=marker.time,marker.time+marker.duration
         open:=-1;free:=-1
-        for value,k in slot.windows {if value==name {open=k};if value==0 && free<0 {free=k}}
+        for value,k in windows {if value==name {open=k};if value==0 && free<0 {free=k}}
         if open<0 && free>=0 && (enter && from>=start && from<end || start>from && start<=to || enter && start==from) {
-            slot.windows[free]=name;open=free;action_emit(runtime,state,slot,.Span_Begin,max(from,start),playback,events,problems,name)
+            windows[free]=name;open=free;action_emit(runtime,state,slot,.Span_Begin,max(from,start),playback,events,problems,name)
         }
-        if open>=0 && to>=end {slot.windows[open]=0;action_emit(runtime,state,slot,.Span_End,min(to,end),playback,events,problems,name)}
+        if open>=0 && to>=end {windows[open]=0;action_emit(runtime,state,slot,.Span_End,min(to,end),playback,events,problems,name)}
     }
 }
 // Ends the action of a slot; one that has not started playing yet ends without a word.
@@ -402,6 +447,7 @@ actions_discover :: proc(runtime:^Action_Runtime,animations:^core.Table(Animatio
         if slot>=0 && slot<len(runtime.states) && core.entity_index(runtime.states[slot].entity)==index {
             if runtime.states[slot].entity==entity {continue}
             state:=&runtime.states[slot];actions_interrupt(runtime,state,playback,events,problems)
+            action_state_free(state)
             state^=Action_State{entity=entity,plan=-1}
         } else {slot=len(runtime.states);append(&runtime.states,Action_State{entity=entity,plan=-1})}
         runtime.rows[index]=i32(slot+1)
@@ -493,15 +539,23 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         plan:=int(state.plan)
         if plan<0 || plan>=len(runtime.plans) || runtime.plans[plan].asset!=content.id {plan=-1;for value,j in runtime.plans {if value.asset==content.id {plan=j;break}}}
         if plan<0 || runtime.plans[plan].revision!=content.revision {
-            copy,ok:=action_profile_clone(content.set.actions,allocator);if !ok {memory_problem(problems,state.entity,"its actions");state.retry=true;continue}
-            if plan<0 {
-                plan=len(runtime.plans);if append(&runtime.plans,Action_Plan{})!=1 {action_profile_free(&copy,allocator);memory_problem(problems,state.entity,"its actions");state.retry=true;continue}
-            } else {
-                for &previous in runtime.states {if int(previous.plan)==plan {actions_interrupt(runtime,&previous,playback,events,problems)}}
-                action_profile_free(&runtime.plans[plan].profile)
+            next:=Action_Plan{asset=content.id,revision=content.revision}
+            copy,ok:=action_profile_clone(content.set.actions,allocator)
+            next.profile=copy
+            if !ok || !action_plan_bind(&next,content.set) ||
+                plan<0 && append(&runtime.plans,next)!=1 {
+                action_plan_free(&next,allocator)
+                memory_problem(problems,state.entity,"its actions");state.retry=true;continue
             }
-            runtime.plans[plan]=Action_Plan{asset=content.id,revision=content.revision,profile=copy}
-            action_plan_bind(&runtime.plans[plan],content.set)
+            if plan<0 {
+                plan=len(runtime.plans)-1
+            } else {
+                for &previous in runtime.states {
+                    if int(previous.plan)==plan {actions_interrupt(runtime,&previous,playback,events,problems)}
+                }
+                action_plan_free(&runtime.plans[plan],allocator)
+                runtime.plans[plan]=next
+            }
         }
         if state.plan!=i32(plan) {actions_interrupt(runtime,&state,playback,events,problems);state.plan=i32(plan)}
     }
@@ -581,7 +635,12 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
     kept:=0
     for &state,i in runtime.states {
         index:=core.entity_index(state.entity)
-        if state.seen!=runtime.frame {actions_interrupt(runtime,&state,playback,events,problems);if index<len(runtime.rows) && runtime.rows[index]==i32(i+1) {runtime.rows[index]=0};continue}
+        if state.seen!=runtime.frame {
+            actions_interrupt(runtime,&state,playback,events,problems)
+            action_state_free(&state)
+            if index<len(runtime.rows) && runtime.rows[index]==i32(i+1) {runtime.rows[index]=0}
+            continue
+        }
         if kept!=i {runtime.states[kept]=state};runtime.rows[index]=i32(kept+1);kept+=1
     }
     base.truncate(&requests.plays.items,pending)
@@ -603,12 +662,18 @@ stack_asks :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,co
         if stack=stack_make(state);stack==nil {return false}
     }
     clips:=0
-    for &c,i in stack.clips {if c.active {clips=i+1}}
+    for &c,i in stack.clips {
+        if c.active {clips=i+1} else if !stack.inertia.state.active {c.selection.asset={}}
+    }
     if clips>0 || stack.inertia.state.active {count=max(count,clips,int(stack.slots))}
     if count<int(stack.slots) {for &layer in stack.layers[count:stack.slots] {layer={}}}
     stack.blend={}
     if count==0 && stack.slots==0 {return true}
-    stack.slots=u8(count);stack.asked={}
+    stack.slots=u8(count)
+    mem.zero_slice(stack.asked[:])
+    for &clip,i in stack.clips[STACK_SLOTS:] {
+        if clip.active && clip.mask!=0 {stack.asked[STACK_SLOTS+i].over[0].bone=clip.mask}
+    }
     // The root motion of a layer counts from where its clip is now.
     for &layer in stack.layers[:stack.slots] {layer.from,layer.carried=layer.time if layer.space!=0 else layer.player.time,ROOT_DELTA_DEFAULT}
     if plan==nil || content==nil {return true}
@@ -675,6 +740,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         standing:=stack.asked[i]
         asked:=standing
         asked.clip,asked.space,asked.weight,asked.speed,asked.fade,asked.loop,asked.sync=source_clip_name(content.id,source,plan.names[slot.action].clip),0,definition.weight,0,definition.fade_in,false,false
+        asked.action,asked.suppress_layers=true,definition.suppress_layers
         handle:=lib.clip_find(&content.lib,asked.clip)
         duration:=lib.clip_duration(&content.lib,handle)
         // A play asked in this tick starts at the span of its section, and tells it started.
@@ -698,6 +764,18 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             action_end(runtime,active,&slot,true,playback,events,problems)
             action_hand_back(stack,i,&slot,definition.fade_out)
             continue
+        }
+        if slot.starting || slot.player.clip!=handle || slot.generation!=content.generation {
+            windows:=&active.windows[i]
+            count:=0
+            for marker in lib.clip_markers(&content.lib,handle) {if marker.duration>0 {count+=1}}
+            if !program_array_resize(windows,count) {
+                memory_problem(problems,state.entity,"the open spans of its action")
+                action_end(runtime,active,&slot,true,playback,events,problems)
+                action_hand_back(stack,i,&slot,definition.fade_out)
+                continue
+            }
+            slot.generation=content.generation
         }
         layer.root_motion,layer.body,layer.body_vertical=definition.root_motion,definition.body_move,definition.body_vertical
         if slot.starting && slot.section<0 && !driven {
@@ -753,7 +831,13 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             slot.elapsed+=step
             if slot.time<end || remaining<=0 && slot.time<end {break}
             next:=profile.sections[slot.section].next if slot.section>=0 else -1
-            if slot.cancel_pending || next<0 {
+            if !slot.cancel_pending && next<0 && definition.wrap!=.Once {
+                // It holds its last pose, or plays its span again, a span without length held.
+                next=slot.section
+                start:=f32(0)
+                if next>=0 {start,_,_=section_span(plan,content,handle,int(next))}
+                if definition.wrap==.Hold || start>=end {break}
+            } else if slot.cancel_pending || next<0 {
                 if !slot.cancel_pending && slot.next_clip!=0 && silent<0 {
                     selection:=Clip_Selection{clip=slot.next_clip,asset=source,
                         fade=definition.fade_out,weight=definition.weight}
@@ -769,7 +853,8 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                 break
             }
             action_windows(runtime,active,&slot,nil,0,slot.time,slot.time,playback,events,problems,leave=true)
-            next_start,_,_:=section_span(plan,content,handle,int(next))
+            next_start:=f32(0)
+            if next>=0 {next_start,_,_=section_span(plan,content,handle,int(next))}
             // The root motion before a jump is kept, and what follows counts from where it lands.
             if next_start!=slot.time {
                 slot.continuous=false
@@ -780,7 +865,8 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                 layer.from=next_start
             }
             slot.section=next;slot.time=next_start;current.time=slot.time;current.fresh=true;current.done=false
-            action_emit(runtime,active,&slot,.Section,slot.time,playback,events,problems);action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,events,problems,true)
+            if next>=0 {action_emit(runtime,active,&slot,.Section,slot.time,playback,events,problems)}
+            action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,events,problems,true)
             if remaining<=0 {break}
             if pass+1==ACTION_PASSES {
                 core.report(problems,state.entity,"animation.action_sections","action '%s' crossed %d sections in one tick and was stopped: its sections loop without length between them; give them length",base.text_get(definition.name[:]),ACTION_PASSES)
@@ -816,6 +902,48 @@ action_hand_back :: proc(stack:^Stack_Playing,i:int,slot:^Action_Playing,fade:f3
     if layer.weight>0 && layer.player.clip==slot.player.clip {stack_blend(stack,i,fade)}
     layer.root_motion,layer.body,layer.body_vertical=.None,.None,false
 }
+// Suppression follows the same play weight and fade times as the action that asks for it.
+@(private)
+Action_Suppression :: struct {
+    from:[Suppressed_Layer]f32,
+    flags:Layer_Suppression,
+    weight,elapsed,fade:f32,
+}
+
+@(private)
+suppression_amount :: proc "contextless" (s:^Action_Suppression,kind:Suppressed_Layer) -> f32 {
+    weight:=s.weight if kind in s.flags else 0
+    return mm.lerp(s.from[kind],weight,s.elapsed/s.fade) if s.elapsed<s.fade else weight
+}
+
+@(private)
+suppression_advance :: proc "contextless" (stack:^Stack_Playing,weight,dt:f32) {
+    if stack==nil {return}
+    stack.suppression=NO_SUPPRESSION
+    for &s,i in stack.suppressions {
+        asked:=&stack.asked[i]
+        target:=asked.weight*mm.saturate(weight) if asked.suppress_layers!={} else 0
+        if s.flags!=asked.suppress_layers || s.weight!=target {
+            for kind in Suppressed_Layer {s.from[kind]=suppression_amount(&s,kind)}
+            s.flags,s.weight,s.elapsed,s.fade=asked.suppress_layers,target,0,asked.fade
+        }
+        s.elapsed=min(s.elapsed+dt,s.fade)
+        for kind in Suppressed_Layer {stack.suppression[kind]*=1-suppression_amount(&s,kind)}
+    }
+}
+
+@(private)
+suppression_share :: #force_inline proc "contextless" (state:^Playing,kind:Suppressed_Layer) -> f32 {
+    return state.stack.suppression[kind] if state.stack!=nil else 1
+}
+
+@(private)
+layer_share :: #force_inline proc "contextless" (stack:^Stack_Playing,slot:int) -> f32 {
+    asked:=&stack.asked[slot]
+    if asked.action || stack.clips[slot].active {return stack.layers[slot].weight}
+    return stack.layers[slot].weight*stack.suppression[.Aim if asked.space!=0 else .Layers]
+}
+
 // The clock of the action that plays in the layer leading, which has share of the root of state;
 // none for a layer without one.
 action_clock :: proc(runtime:^Action_Runtime,state:^Playing,content:^host.Content_Animation,leading:int,share:f32) -> (clock:Motion_Clock) {
@@ -835,7 +963,7 @@ actions_finish :: proc(runtime:^Action_Runtime,playback:^Playback,dt:f32) {
         for &slot,i in active.slots {
             if !slot.active || !slot.finishing {continue}
             layer:=state.stack.layers[i] if state.stack!=nil else Layer_Playing{}
-            if !(layer.weight>0 && layer.player.clip==slot.player.clip) {slot={}}
+            if !(layer.weight>0 && layer.player.clip==slot.player.clip) {slot={};clear(&active.windows[i])}
         }
     }
 }

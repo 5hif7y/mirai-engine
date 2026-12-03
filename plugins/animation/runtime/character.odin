@@ -94,7 +94,8 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     asset.document_put_row(doc,types,"grounding",&grounding) or_return
     asset.document_put(doc,types,"grounding_legs",pose.grounding.legs) or_return
     asset.document_put(doc,types,"twist",pose.twist) or_return
-    asset.document_put(doc,types,"springs",pose.springs) or_return
+    character_dynamics_write(doc,types,pose.dynamics) or_return
+    asset.document_put(doc,types,"dynamics_colliders",pose.dynamics_colliders) or_return
     character_multi_write(doc,types,pose.multi_ik) or_return
     asset.document_put(doc,types,"spline_ik",pose.spline_ik) or_return
     if len(pose.correctives)>0 {asset.document_put(doc,types,"correctives",pose.correctives) or_return}
@@ -103,6 +104,49 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     asset.document_put(doc,types,"cues",set.cues) or_return
     return .None
 }
+@(private)
+Bone_Dynamics_Row :: struct {definition:Bone_Dynamics_Definition,roots,tips,excluded:u8}
+
+@(private)
+character_dynamics_write :: proc(doc:^asset.Document,types:^asset.Types,
+    configs:[]Bone_Dynamics) -> asset.Error {
+    rows,error:=make([]Bone_Dynamics_Row,len(configs),doc.allocator)
+    if error!=nil {return .Out_Of_Memory}
+    defer delete(rows,doc.allocator)
+    bones:=make([dynamic]Bone_Ref,doc.allocator)
+    defer delete(bones)
+    for &config,i in configs {
+        rows[i]={config.definition,u8(len(config.roots)),u8(len(config.tips)),u8(len(config.excluded))}
+        for list in ([3][]Bone_Ref{config.roots,config.tips,config.excluded}) {
+            if append(&bones,..list)!=len(list) {return .Out_Of_Memory}
+        }
+    }
+    asset.document_put(doc,types,"bone_dynamics",rows) or_return
+    asset.document_put(doc,types,"dynamics_bones",bones[:]) or_return
+    return .None
+}
+
+@(private)
+character_dynamics_read :: proc(file:^asset.Asset,types:^asset.Types) -> (
+    configs:[]Bone_Dynamics,error:asset.Error,
+) {
+    rows:=asset.asset_rows(file,types,"bone_dynamics","",Bone_Dynamics_Row) or_return
+    bones:=asset.asset_rows(file,types,"dynamics_bones","",Bone_Ref) or_return
+    if len(rows)>POSE_CONSTRAINTS {return nil,.Corrupt}
+    block:=asset.asset_alloc(file,len(rows)*size_of(Bone_Dynamics),align_of(Bone_Dynamics)) or_return
+    configs=mem.slice_data_cast([]Bone_Dynamics,block)
+    for row,i in rows {
+        a:=int(row.roots)
+        b:=a+int(row.tips)
+        end:=b+int(row.excluded)
+        if end>len(bones) {return nil,.Corrupt}
+        configs[i]={definition=row.definition,roots=bones[:a],tips=bones[a:b],excluded=bones[b:end]}
+        bones=bones[end:]
+    }
+    if len(bones)!=0 {return nil,.Corrupt}
+    return configs,.None
+}
+
 @(private)
 Multi_IK_Row :: struct {definition:Multi_IK_Definition,joints,effectors:u8}
 
@@ -171,7 +215,8 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     pose.grounding.definition=(asset.asset_row(file,types,"grounding",Grounding_Definition) or_return)^
     pose.grounding.legs=asset.asset_rows(file,types,"grounding_legs","",Grounded_Leg) or_return
     pose.twist=asset.asset_rows(file,types,"twist","",Twist_Constraint) or_return
-    pose.springs=asset.asset_rows(file,types,"springs","",Spring_Constraint) or_return
+    pose.dynamics=character_dynamics_read(file,types) or_return
+    pose.dynamics_colliders=asset.asset_rows(file,types,"dynamics_colliders","",Bone_Dynamics_Collider) or_return
     pose.multi_ik=character_multi_read(file,types) or_return
     pose.spline_ik=asset.asset_rows(file,types,"spline_ik","",Spline_IK_Constraint) or_return
     if _,found:=asset.asset_table(file,"correctives");found {

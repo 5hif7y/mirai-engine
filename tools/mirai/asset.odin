@@ -1,5 +1,6 @@
 package main
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -30,12 +31,13 @@ Asset_Command :: struct {name,usage,summary:string,run:proc(root:string,args:[]s
 
 ASSET_COMMANDS :: [?]Asset_Command{
     {"info","info <file>","Header, chunks and tables",asset_info},
-    {"ls","ls <folder> [--cache <file>]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
+    {"ls","ls <folder> [--cache <file>] [--json]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
     {"deps","deps <file> [--root <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},
     {"verify","verify <file>...","Checks the container, hash, tables and the rules of the kind; of a scene, what mirai scene check says",asset_verify},
     {"dump","dump <file> [--schema]","The whole asset as JSON, a scene or a .ui as its document",asset_dump},
     {"get","get <file> <path>","A table, a row or a value as JSON",asset_get},
     {"set","set <file> <path>=<value>...","Changes values and rewrites the file",asset_set},
+    {"rm","rm <file> [<table>[row]]","Deletes an asset or one row by index or key",asset_rm},
     {"diff","diff <a> <b>","Differences by row key and field path",asset_diff},
     {"unpack","unpack <file> <folder>","asset.json and one file per bulk column",asset_unpack},
     {"pack","pack <folder> <file>","The binary file of an unpack folder",asset_pack},
@@ -219,52 +221,93 @@ asset_info :: proc(_:string,args:[]string) -> int {
     return 0
 }
 
+Asset_Listing :: struct {
+    assets:[]Asset_List_File,
+    broken:[]string,
+    duplicates:[]Asset_List_Duplicate,
+    missing:[]Asset_List_Missing,
+}
+Asset_List_File :: struct {id,kind:string,size:i64,dependency_count:u32,path:string}
+Asset_List_Duplicate :: struct {id,first,second:string}
+Asset_List_Missing :: struct {id,path:string}
+
+@(private="file")
+asset_id_string :: proc(id:base.Asset_Id) -> string {
+    buffer:[32]u8
+    return strings.clone(base.asset_id_format(id,buffer[:]),context.temp_allocator)
+}
+
+asset_listing :: proc(r:^asset.Registry,under:string) -> Asset_Listing {
+    files:=make([dynamic]Asset_List_File,context.temp_allocator)
+    broken:=make([dynamic]string,context.temp_allocator)
+    duplicates:=make([dynamic]Asset_List_Duplicate,context.temp_allocator)
+    missing:=make([dynamic]Asset_List_Missing,context.temp_allocator)
+    for &file in r.files {
+        if !path_under(file.path,under) {continue}
+        switch file.state {
+        case .Asset:
+            buffer:[4]u8
+            kind:=strings.clone(asset.fourcc_text(file.kind,&buffer),context.temp_allocator)
+            append(&files,{asset_id_string(file.id),kind,file.size,file.dependency_count,file.path})
+        case .Broken: append(&broken,file.path)
+        case .Other:
+        }
+    }
+    for entry in r.duplicates {
+        first,second:=r.files[entry.first].path,r.files[entry.second].path
+        if path_under(first,under) || path_under(second,under) {
+            append(&duplicates,{asset_id_string(entry.id),first,second})
+        }
+    }
+    entries:=make([dynamic]asset.Registry_Missing,context.temp_allocator)
+    asset.registry_missing(r,&entries)
+    for entry in entries {
+        path:=r.files[entry.file].path
+        if path_under(path,under) {append(&missing,{asset_id_string(entry.id),path})}
+    }
+    return {files[:],broken[:],duplicates[:],missing[:]}
+}
+
 asset_ls :: proc(_:string,args:[]string) -> int {
     folder,cache:="",""
+    as_json:=false
     for i:=0;i<len(args);i+=1 {
         switch {
         case args[i]=="--cache" && i+1<len(args): i+=1;cache=args[i]
+        case args[i]=="--json": as_json=true
         case !positional(args[i]): return unknown("ls",args[i])
         case folder=="": folder=args[i]
         case: return misuse("ls")
         }
     }
     if folder=="" {return misuse("ls")}
-    // A folder inside the assets of a project lists its files against all of them: a
-    // dependency elsewhere in the project is there.
     root,under:=assets_root_of(folder)
     r:asset.Registry
     asset.registry_init(&r,root,cache)
+    defer asset.registry_destroy(&r)
     if error:=asset.registry_scan(&r);error!=.None {return failed("ls",folder,asset.error_text(error))}
-    w:serial.Writer;serial.writer_init(&w)
-    problems:=0
-    for &file in r.files {
-        if file.state!=.Asset || !path_under(file.path,under) {continue}
-        write_id(&w,file.id);serial.write_u8(&w,' ');write_kind(&w,file.kind)
-        serial.text_write_raw(&w,fmt.tprintf(" %d %d %s\n",file.size,file.dependency_count,file.path))
+    listed:=asset_listing(&r,under)
+    if as_json {
+        data,error:=json.marshal(listed,allocator=context.temp_allocator)
+        if error!=nil {return failed("ls",folder,"could not encode the listing: %v",error)}
+        fmt.println(string(data))
+    } else {
+        w:serial.Writer
+        serial.writer_init(&w,0,context.temp_allocator)
+        for file in listed.assets {
+            serial.text_write_raw(&w,fmt.tprintf("%s %s %d %d %s\n",
+                file.id,file.kind,file.size,file.dependency_count,file.path))
+        }
+        for path in listed.broken {serial.text_write_raw(&w,fmt.tprintf("! broken %s\n",path))}
+        for entry in listed.duplicates {
+            serial.text_write_raw(&w,fmt.tprintf("! duplicate %s %s %s\n",entry.id,entry.first,entry.second))
+        }
+        for entry in listed.missing {
+            serial.text_write_raw(&w,fmt.tprintf("! missing %s %s\n",entry.id,entry.path))
+        }
+        print(&w)
     }
-    for file in r.files {
-        if file.state!=.Broken || !path_under(file.path,under) {continue}
-        problems+=1
-        serial.text_write_raw(&w,fmt.tprintf("! broken %s\n",file.path))
-    }
-    for duplicate in r.duplicates {
-        first,second:=r.files[duplicate.first].path,r.files[duplicate.second].path
-        if !path_under(first,under) && !path_under(second,under) {continue}
-        problems+=1
-        serial.text_write_raw(&w,"! duplicate ");write_id(&w,duplicate.id)
-        serial.text_write_raw(&w,fmt.tprintf(" %s %s\n",first,second))
-    }
-    missing:[dynamic]asset.Registry_Missing
-    asset.registry_missing(&r,&missing)
-    for entry in missing {
-        if !path_under(r.files[entry.file].path,under) {continue}
-        problems+=1
-        serial.text_write_raw(&w,"! missing ");write_id(&w,entry.id)
-        serial.text_write_raw(&w,fmt.tprintf(" %s\n",r.files[entry.file].path))
-    }
-    print(&w)
-    return problems==0?0:1
+    return int(len(listed.broken)+len(listed.duplicates)+len(listed.missing)>0)
 }
 
 asset_deps :: proc(_:string,args:[]string) -> int {
@@ -522,6 +565,84 @@ asset_set :: proc(_:string,args:[]string) -> int {
     return 0
 }
 
+asset_rm :: proc(_:string,args:[]string) -> int {
+    if code:=positionals("rm",args);code!=0 {return code}
+    if len(args)<1 || len(args)>2 {return misuse("rm")}
+    file:=args[0]
+    if len(args)==1 {return asset_rm_file(file)}
+    path:=args[1]
+    doc:asset.Document
+    if !load("rm",file,&doc) {return 1}
+    defer asset.document_destroy(&doc)
+    location,error:=asset.document_locate(&doc,path)
+    if error!=.None {return failed("rm",file,"%s: %s",path,locate_text(location,error))}
+    if location.row<0 || !strings.contains_rune(path,'[') || strings.index_byte(path,']')!=len(path)-1 {
+        return failed("rm",file,"%s: name one row as table[row] or table[@key]",path)
+    }
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    bytes:[]u8
+    changed:asset.Error
+    if doc.kind==asset.KIND_SCENE {
+        bytes,changed=asset_rm_scene_row(&doc,&types,location)
+    } else {
+        changed=asset.document_row_remove(&doc,location.table,location.row)
+        if changed==.None {bytes,changed=asset.document_bytes(&doc,context.temp_allocator)}
+    }
+    if changed!=.None {return failed("rm",file,"%s: %s",path,asset.error_text(changed))}
+    a:asset.Asset
+    if open:=asset.asset_open(&a,bytes,context.temp_allocator);open!=.None {return failed("rm",file,asset.error_text(open))}
+    defer asset.asset_close(&a)
+    if problem:=asset.verify(&a,&types,"");problem!="" {return failed("rm",file,"%s: %s",path,problem)}
+    if serial.file_write_atomic(file,bytes)!=.None {return failed("rm",file,"could not be written")}
+    return 0
+}
+
+@(private="file")
+asset_rm_scene_row :: proc(doc:^asset.Document,types:^asset.Types,location:asset.Location) -> (bytes:[]u8,error:asset.Error) {
+    name:=strings.clone(doc.tables[location.table].name,context.temp_allocator)
+    scene:asset.Scene
+    asset.scene_from_document(&scene,types,doc) or_return
+    defer asset.scene_destroy(&scene)
+    if name==asset.TABLE_ENTITIES {
+        ids:=[1]base.Entity_Id{asset.scene_entity(&scene,location.row).id}
+        asset.scene_entities_remove(&scene,ids[:]) or_return
+    } else {
+        table,component:=asset.scene_component(&scene,name)
+        if !component {return nil,.Invalid}
+        row:=mem.slice_data_cast([]u32,scene.doc.tables[table].columns[0].data)[location.row]
+        entity:=asset.scene_entity(&scene,int(row)).id
+        if !asset.scene_component_remove(&scene,table,entity) {return nil,.Invalid}
+        if asset.scene_entity_instance(&scene,entity)!=0 {
+            asset.scene_override_add(&scene,entity,base.name_hash(name),"",.Removed) or_return
+        }
+    }
+    return asset.scene_bytes(&scene,context.temp_allocator)
+}
+
+@(private="file")
+asset_rm_file :: proc(file:string) -> int {
+    a:asset.Asset
+    if error:=asset.asset_load_front(&a,file);error!=.None {return failed("rm",file,asset.error_text(error))}
+    id:=a.blob.header.id
+    asset.asset_close(&a)
+    root,_:=assets_root_of(os.dir(project.path_absolute(file,context.temp_allocator)))
+    r:asset.Registry
+    asset.registry_init(&r,root)
+    defer asset.registry_destroy(&r)
+    if error:=asset.registry_scan(&r);error!=.None {return failed("rm",file,asset.error_text(error))}
+    for at in asset.registry_dependents(&r,id) {
+        dependent:=r.files[at].path
+        full:=asset.registry_file_path(&r,dependent,context.temp_allocator)
+        if !project.path_same(project.path_absolute(file),project.path_absolute(full)) {
+            return failed("rm",file,"referenced by %s",dependent)
+        }
+    }
+    if error:=os.remove(file);error!=nil {return failed("rm",file,"could not be removed: %v",error)}
+    return 0
+}
+
 asset_diff :: proc(_:string,args:[]string) -> int {
     if code:=positionals("diff",args);code!=0 {return code}
     if len(args)!=2 {return misuse("diff")}
@@ -630,6 +751,7 @@ asset_upgrade :: proc(root:string,args:[]string) -> int {
     report:=upgrade.registry(&r,upgrade.steps())
     defer upgrade.report_destroy(&report)
     if text:=upgrade.report_text(&report,context.temp_allocator);text!="" {fmt.println(text)}
+    for note in report.notes {fmt.println(note)}
     for failure in report.failures {fmt.eprintfln("mirai asset upgrade: %s",failure)}
     return len(report.failures)==0?0:1
 }

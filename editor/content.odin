@@ -1737,7 +1737,7 @@ CONTENT_SLOT :: 20 // side of the square of the icon of a row of the browser, an
 @(private)
 content_row_icon :: proc(ctx:^ui.Context,icon:ui.Icon,color:ui.Color,cover:=ui.Quad{}) {
     if ui.box(ctx,{width=ui.fixed(CONTENT_SLOT),height=ui.fixed(CONTENT_SLOT),align_x=.Center,align_y=.Center,radius=2,clip_x=true,clip_y=true}) {
-        if cover.kind!=.Solid {ui.image(ctx,{quad=cover,width=ui.GROW,height=ui.GROW})} else {ui.icon(ctx,icon,color,14)}
+        if cover.kind!=.Solid {ui.image(ctx,{quad=cover,tint=ui.WHITE,width=ui.GROW,height=ui.GROW})} else {ui.icon(ctx,icon,color,14)}
     }
 }
 
@@ -1896,7 +1896,7 @@ asset_frame :: proc(s:^Session,side:f32,color,stroke:ui.Color,stroke_width:f32,q
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center}) {
             if quad.kind!=.Solid {
                 inner:=side-2 if kind==asset.KIND_TEXTURE || kind==asset.KIND_SCENE else side*(0.78 if kind==asset.KIND_MATERIAL else 0.86)
-                ui.image(ctx,{quad=quad,width=ui.fixed(min(inner,side-2)),height=ui.fixed(min(inner,side-2-CONTENT_BAR))})
+                ui.image(ctx,{quad=quad,tint=ui.WHITE,width=ui.fixed(min(inner,side-2)),height=ui.fixed(min(inner,side-2-CONTENT_BAR))})
             } else if icon!=.None {ui.icon(ctx,icon,icon_color,side*0.42)}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(CONTENT_BAR),fill=color}) {}
@@ -2066,7 +2066,7 @@ content_folder_cell :: proc(s:^Session,card:Content_Card,id:ui.Id,cell:f32,names
             cover:ui.Quad
             if card.cover>0 {cover=texture_quad(s,s.app.assets.registry.files[card.cover-1].id)}
             if cover.kind!=.Solid {
-                ui.image(ctx,{quad=cover,width=ui.GROW,height=ui.GROW})
+                ui.image(ctx,{quad=cover,tint=ui.WHITE,width=ui.GROW,height=ui.GROW})
             } else {
                 ui.icon(ctx,icon,ui.tone(ctx,"text_muted"),cell*0.44)
             }

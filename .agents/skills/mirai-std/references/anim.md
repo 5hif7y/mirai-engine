@@ -9,7 +9,7 @@ depends on `core:`, `std/base` and `std/math`.
   with `track_evaluate`, in a library of its own: its nodes are not entities.
 - The definition (`Library`) is created with capacities, prepared at load or authoring time, and is
   shared and immutable during playback. The temporal state (`Player`, `Fader`,
-  `Inertial_State`, `Spring_Joint_State`) is plain and copyable; the solvers receive caller buffers.
+  `Inertial_State`, `Dynamics_Point`) is plain and copyable; the solvers receive caller buffers.
   Playback does not allocate.
 - Creation and [resident compression](anim-storage.md) are explicit transactions; what is rejected
   returns its cause (`Clip_Error`) or `false`, and poses count in `failed`.
@@ -98,7 +98,8 @@ equal length, at least one bone, finite transforms and unit quaternions. No proc
   `skeleton_sample` writes a dense pose without searching by names.
 - `pose_world` composes the hierarchy with `math.transform_compose` and receives only what the
   composition needs: it validates sizes, earlier parents, root and TRS in the same pass.
-  `skeleton_world` also validates the definition. There is no mode without validations.
+  For a draw pose it interpolates the previous and current locals during that pass, and can take
+  the placement of bone 0 from the draw transform. `skeleton_world` also validates the definition.
 - `skeleton_palette` multiplies each global pose by its inverse bind; the space of the mesh instance
   belongs to the consumer. `skeleton_socket` composes an offset with a bone.
 - `pose_hierarchy_prepare` validates the topology and fills the child and sibling links; the
@@ -184,8 +185,8 @@ equal length, at least one bone, finite transforms and unit quaternions. No proc
   logarithms, scales multiplied). `pose_accumulated_apply` blends the bone to the average of the
   full poses by their total, normalized past 1, and adds the additive ones over it.
 - [Chains and modifiers](anim-rigs.md): chains of a skeleton, Multi IK,
-  twist and springs. The definition is shared among characters; each parallel evaluation receives
-  its state and its scratch.
+  twist and bone dynamics. The definition is shared among characters; each parallel evaluation
+  receives its state and its scratch.
 
 ## Procedural without clips (`procedural.odin`)
 

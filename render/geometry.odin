@@ -28,24 +28,25 @@ Mesh_Ray_Record :: struct {
 	blas:                            rhi.Accel,
 	input_vertex, input_vertices:    u32, // f32 positions in the vertex pool, while its BLAS waits to be built
 	input_index, input_indices:      u32, // u32 indices in the index pool
+	posed_index_word, posed_index_count: u32, // shared u32 vertex indices in index pool for posed BLASes (first_vertex == 0)
 	error:                           f32,
 	wanted:                          u64, // the last frame + 1 an instance wanted the cut or traced it (ray_cuts_update); 0: never
 	traced:                          u64, // the last frame + 1 an instance traced it: its pages stay in the pools
 }
 
 Mesh_Record :: struct {
+	primitive_revision:              u64,
 	vertex_word, vertex_span:        u32, // its block of the vertex pool
 	index_word, index_span:          u32, // and of the index pool
 	cluster_word, cluster_count:     u32,
 	page_word, page_count:           u32, // its page table, PAGE_ENTRY_WORDS a page
 	level_word, level_count:         u32,
-	vertex_count, vertices_posed:    u32, // of its clusters, and of those a pose moves (level 0, or all)
+	vertex_count:                    u32, // of its clusters
 	slot_word, slot_count:           u32,
 	tested:                          u32, // the slots whose own rows rays ask, a bit each: the BLASes of its cuts hold their triangles apart (mesh_tested)
-	posed_word, previous_word:       u32, // GPU_NONE: as its clusters
-	part_word, rest_word:            u32, // posed with its part collapsed, and the rest an extension deforms from; GPU_NONE: none
-	bounds_word:                     u32, // of a pose: the box and the cone of each cluster it poses (Gpu_Mesh.bounds_word); GPU_NONE: none
 	flags:                           u32, // MESH_FLAG_*
+	pose_refs:                       u32,  // active Pose_Slots referencing this source mesh
+	retired:                         bool, // mesh_remove called while pose_refs > 0; freed when last Pose_Slot goes
 	position_step, uv_step, uv1_step, lod_reach: f32,
 	bounds_min, bounds_max:          Vec3,
 	slab_axes:                       u32,
@@ -53,8 +54,11 @@ Mesh_Record :: struct {
 	rays:                            [asset.MESH_RAY_LEVELS]Mesh_Ray_Record,
 	ray_count:                       u32,
 	first_instance:                  i32,
-	skin:                            ^Skin_State,
 	skin_binding:                    ^Skin_Binding,
+	tangent_weld_first:              u32,
+	tangent_weld_count:              u32,
+	tangent_normal_count:            u32,
+	tangent_tangent_count:           u32,
 	stream:                          ^Mesh_Stream, // of a mesh whose pages out of the root come and go (pages.odin)
 	whole:                           u64, // the frame + 1 an extension last drew all of its level 0 (frame_mesh_whole); 0: none
 	draw_first:                      u32,  // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws_plan), CLUSTER_DRAW_VERTICES each
@@ -481,7 +485,7 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 		return 0, false
 	}
 
-	record := Mesh_Record{vertex_count = u32(len(g.vertices)), vertices_posed = u32(len(g.vertices)), position_step = g.position_step, uv_step = g.uv_step, uv1_step = g.uv1_step, bounds_min = g.bounds_min, bounds_max = g.bounds_max}
+	record := Mesh_Record{vertex_count = u32(len(g.vertices)), position_step = g.position_step, uv_step = g.uv_step, uv1_step = g.uv1_step, bounds_min = g.bounds_min, bounds_max = g.bounds_max}
 	record.flags = MESH_FLAG_CLOSED if .Closed in g.flags else 0
 	record.flags |= mesh_stream_flags(g.flags)
 	if streamed {
@@ -494,7 +498,6 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 			return 0, false
 		}
 	}
-	record.posed_word, record.previous_word, record.part_word, record.rest_word, record.bounds_word = GPU_NONE, GPU_NONE, GPU_NONE, GPU_NONE, GPU_NONE
 	record.cluster_count, record.page_count, record.level_count, record.slot_count = u32(len(g.clusters)), u32(len(g.pages)), u32(len(g.levels)), u32(len(slot_words))
 	record.triangle_count = g.levels[0].triangle_count
 	record.lod_reach = ahead.lod_reach if checked else lod_reach(g)
@@ -548,7 +551,7 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 	if r.hardware_rt {mesh_tables_publish(r, m, given^, deferred)}
 	if later != nil {
 		from := Upload_From{geometry = g, stored = stored, rays = rays if deferred else nil}
-		later^ = upload_make(s, handle, nil, &from)
+		later^ = upload_make(s, handle, &from)
 	}
 	return handle, true
 }
@@ -714,10 +717,8 @@ mesh_rays_complete :: proc(r: ^Renderer, handle: u32) -> bool {
 	defer mesh_rays_destroy(&rays)
 	if software {
 		if !mesh_rays_publish(r, m, rays) {return false}
-		if m.skin != nil {
-			if !pose_tree_breadth_first(r, m) {return false}
-		}
 	} else if !mesh_tables_publish(r, m, rays) {return false}
+	poses_source_rays_completed(r, Mesh_Handle(handle))
 	range_add(&s.mesh_dirty, {handle, 1})
 	return true
 }
@@ -728,8 +729,7 @@ gpu_mesh :: proc(m: Mesh_Record) -> Gpu_Mesh {
 	row := Gpu_Mesh{
 		cluster_word = m.cluster_word, cluster_count = m.cluster_count, level_word = m.level_word, level_count = m.level_count,
 		page_word = m.page_word, page_count = m.page_count, vertex_count = m.vertex_count, slot_word = m.slot_word,
-		posed_word = m.posed_word, previous_word = m.previous_word, bounds_word = m.bounds_word,
-		part_word = m.part_word, part_layers = m.skin.part_layers if m.skin != nil else 0, flags = m.flags, slab_axes = m.slab_axes,
+		flags = m.flags, slab_axes = m.slab_axes,
 		position_step = m.position_step, uv_step = m.uv_step, uv1_step = m.uv1_step, lod_reach = m.lod_reach,
 		bounds_min = {m.bounds_min.x, m.bounds_min.y, m.bounds_min.z, 0}, bounds_max = {m.bounds_max.x, m.bounds_max.y, m.bounds_max.z, 0},
 		draw_first = m.draw_first if m.draw_listed else GPU_NONE,
@@ -751,9 +751,6 @@ mesh_store :: proc(r: ^Renderer, record: Mesh_Record, vertex_start, index_start:
 	record.index_span = u32(len(s.indices)) - index_start
 	record.vertex_word = pool_store(&s.vertices, &s.pool_free[.Vertex], &s.pool_dirty[.Vertex], vertex_start)
 	record.index_word = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], index_start)
-	for word in ([]^u32{&record.posed_word, &record.previous_word, &record.part_word, &record.rest_word, &record.bounds_word}) {
-		if word^ != GPU_NONE {word^ += record.vertex_word}
-	}
 	for word in ([]^u32{&record.cluster_word, &record.page_word, &record.level_word, &record.slot_word}) {word^ += record.index_word}
 	for &page in mem.slice_data_cast([]Gpu_Mesh_Page, s.indices[record.page_word:][:record.page_count * PAGE_ENTRY_WORDS]) {
 		if page.base != GPU_NONE {page.base += record.vertex_word}
@@ -767,6 +764,8 @@ mesh_store :: proc(r: ^Renderer, record: Mesh_Record, vertex_start, index_start:
 mesh_place :: proc(r: ^Renderer, record: Mesh_Record) -> Mesh_Handle {
 	s := &r.scene
 	record := record
+	s.primitive_revision += 1
+	record.primitive_revision = s.primitive_revision
 	record.first_instance = -1
 	// No instance shows it yet: those that come mark the light around them.
 	s.geometry_dirty = true
@@ -825,11 +824,10 @@ blas_inputs_cost :: proc(r: ^Renderer, m: ^Mesh_Record) -> (triangles: int) {
 @(private)
 blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false) -> (words: int, ok: bool) {
 	s := &r.scene
-	posed := m.posed_word != GPU_NONE
 	vertices, indices := 0, 0
 	for ray, k in m.rays[:m.ray_count] {
 		if ray.blas != 0 || ray.table_count == 0 || ray.input_indices > 0 || !ray_cut_wanted(r, m^, k) {continue}
-		if !posed {vertices += int(ray.table_count) * 9}
+		vertices += int(ray.table_count) * 9
 		indices += int(ray.table_count) * 3
 	}
 	if !pool_room(r, .Vertex, vertices) || !pool_room(r, .Index, indices) {return 0, false}
@@ -841,22 +839,21 @@ blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false) -> (words
 		range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})
 		if later {
 			// What was reserved holds them: neither take fails.
-			if !posed {ray.input_vertex, _ = pool_take(&s.vertices, &s.pool_free[.Vertex], ray.table_count * 9);ray.input_vertices = ray.table_count * 9}
+			ray.input_vertex, _ = pool_take(&s.vertices, &s.pool_free[.Vertex], ray.table_count * 9)
+			ray.input_vertices = ray.table_count * 9
 			ray.input_index, _ = pool_take(&s.indices, &s.pool_free[.Index], ray.table_count * 3)
 			ray.input_indices = ray.table_count * 3
 			continue
 		}
 		primitives := s.indices[ray.table_word:][:ray.table_count]
-		if !posed {
-			first := len(s.vertices)
-			if resize(&s.vertices, first + len(primitives) * 9) != nil {return 0, false}
-			for primitive, t in primitives {blas_input_positions(p, primitive, s.vertices[first + t * 9:][:9])}
-			ray.input_vertices = u32(len(s.vertices) - first)
-			ray.input_vertex = pool_store(&s.vertices, &s.pool_free[.Vertex], &s.pool_dirty[.Vertex], u32(first))
-		}
-		first := len(s.indices)
+		first := len(s.vertices)
+		if resize(&s.vertices, first + len(primitives) * 9) != nil {return 0, false}
+		for primitive, t in primitives {blas_input_positions(p, primitive, s.vertices[first + t * 9:][:9])}
+		ray.input_vertices = u32(len(s.vertices) - first)
+		ray.input_vertex = pool_store(&s.vertices, &s.pool_free[.Vertex], &s.pool_dirty[.Vertex], u32(first))
+		first = len(s.indices)
 		if resize(&s.indices, first + len(primitives) * 3) != nil {return 0, false}
-		for primitive, t in primitives {blas_input_indices(p, primitive, u32(t), posed, s.indices[first + t * 3:][:3])}
+		for primitive, t in primitives {blas_input_indices(p, primitive, u32(t), false, 0, s.indices[first + t * 3:][:3])}
 		ray.input_indices = u32(len(s.indices) - first)
 		ray.input_index = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], u32(first))
 	}
@@ -888,9 +885,9 @@ blas_input_positions :: proc(p: Pooled_Mesh, primitive: u32, out: []u32) {
 }
 
 // The indices of primitive, the t-th of its cut, as the inputs of a native
-// BLAS hold them: of the posed vertices of its mesh, or of its own positions.
+// BLAS hold them: of the posed vertices (relative to vertex_base), or of its own positions.
 @(private)
-blas_input_indices :: proc(p: Pooled_Mesh, primitive, t: u32, posed: bool, out: []u32) {
+blas_input_indices :: proc(p: Pooled_Mesh, primitive, t: u32, posed: bool, vertex_base: u32, out: []u32) {
 	if !posed {
 		out[0], out[1], out[2] = t * 3, t * 3 + 1, t * 3 + 2
 		return
@@ -898,7 +895,7 @@ blas_input_indices :: proc(p: Pooled_Mesh, primitive, t: u32, posed: bool, out: 
 	first_vertex := p.clusters[primitive >> PRIMITIVE_TRIANGLE_BITS].vertex_first
 	g, cluster, _ := pooled_cluster(p, primitive >> PRIMITIVE_TRIANGLE_BITS)
 	corners := asset.cluster_triangle(g.triangles, cluster, primitive & (1 << PRIMITIVE_TRIANGLE_BITS - 1))
-	out[0], out[1], out[2] = first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]
+	out[0], out[1], out[2] = first_vertex + u32(corners[0]) - vertex_base, first_vertex + u32(corners[1]) - vertex_base, first_vertex + u32(corners[2]) - vertex_base
 }
 
 // The inputs of the BLAS of meshes at rest built by the publication before.
@@ -906,7 +903,6 @@ blas_input_indices :: proc(p: Pooled_Mesh, primitive, t: u32, posed: bool, out: 
 blas_inputs_release :: proc(r: ^Renderer) {
 	s := &r.scene
 	for &m in s.meshes {
-		if m.posed_word != GPU_NONE {continue}
 		for &ray in m.rays[:m.ray_count] {
 			if ray.blas == 0 || ray.input_indices == 0 {continue}
 			if ray.input_vertices > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)}
@@ -916,21 +912,16 @@ blas_inputs_release :: proc(r: ^Renderer) {
 	}
 }
 
-// The native BLAS of a cut whose inputs are in the pools.
+// The native BLAS of a static mesh cut whose inputs are in the pools.
 @(private)
 blas_desc :: proc(r: ^Renderer, m: Mesh_Record, ray: Mesh_Ray_Record) -> rhi.Blas_Desc {
 	s := &r.scene
-	posed := m.posed_word != GPU_NONE
 	desc := rhi.Blas_Desc{
 		vertex_buffer = s.vertex_buffer, index_buffer = s.index_buffer, index_offset = u64(ray.input_index) * 4,
-		triangle_count = ray.input_indices / 3, name = "mesh blas", deformable = posed, compact = !posed,
+		vertex_offset = u64(ray.input_vertex) * 4, vertex_stride = size_of(Vec3), vertex_count = ray.input_vertices / 3,
+		triangle_count = ray.input_indices / 3, name = "mesh blas", deformable = false, compact = true,
 	}
 	desc.masked_count = desc.triangle_count - min(ray.table_opaque, desc.triangle_count)
-	if posed {
-		desc.vertex_offset, desc.vertex_stride, desc.vertex_count = u64(m.posed_word) * 4, size_of(Gpu_Posed_Vertex), m.vertices_posed
-	} else {
-		desc.vertex_offset, desc.vertex_stride, desc.vertex_count = u64(ray.input_vertex) * 4, size_of(Vec3), ray.input_vertices / 3
-	}
 	return desc
 }
 
@@ -980,6 +971,6 @@ mesh_add :: proc(r: ^Renderer, vertices: []Mesh_Vertex, indices: []u32) -> (Mesh
 		if v.uv1 != v.uv {flags += {.Has_Uv1}}
 	}
 	g: asset.Mesh_Geometry
-	if !asset.mesh_build({vertices = source, flags = flags}, indices, nil, &g, context.temp_allocator) {return 0, false}
+	if !asset.mesh_build({vertices = source, flags = flags}, indices, &g, context.temp_allocator) {return 0, false}
 	return mesh_add_geometry(r, g, slot_words[:])
 }

@@ -63,7 +63,7 @@ Capture_Desc :: struct {
     sections:bool,          // also what hangs from a Scene_Reference, which its own scene keeps otherwise: a saved game
     section:core.Entity,    // only what hangs from this Scene_Reference, as its own scene, with the Ids of that scene
     excluded:[]typeid,      // components left out: what a network session keeps on entities, which a saved game does not
-    temporary_ids:map[core.Entity]base.Entity_Id, // identities used only in this capture
+    temporary_ids:map[core.Entity]base.Entity_Id, // identities used only in this capture; 0: left out with what is under it, also when it has an Id
     outside:bool,           // with root: its Entity fields keep the Id of an entity outside it, which are empty otherwise
 }
 
@@ -526,7 +526,8 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
         append(&roots,Root{entity=desc.root})
     } else if desc.entities==nil {
         for row in 0..<core.count(ids) {
-            e,identity:=core.entity_at(ids,row),core.at(ids,row).value
+            e:=core.entity_at(ids,row)
+            identity:=capture_id(ids,temporary,e)
             if identity==0 || core.has(parents,e) {continue}
             root:=Root{entity=e,tie=u32(core.entity_index(e))}
             if previous!=nil {
@@ -536,8 +537,8 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
             }
             append(&roots,root)
         }
-        for e in temporary {
-            if !core.has(parents,e) {append(&roots,Root{entity=e,tie=u32(core.entity_index(e))})}
+        for e,identity in temporary {
+            if identity!=0 && !core.has(parents,e) {append(&roots,Root{entity=e,tie=u32(core.entity_index(e))})}
         }
         slice.sort_by(roots[:],proc(a,b:Root) -> bool {
             if a.known!=b.known {return a.known}

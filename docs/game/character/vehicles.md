@@ -35,6 +35,9 @@ each -1 to 1. Its children with a `veh.Thruster` push it.
 - `Vehicle.facing`: `Steer` turns it at `turn_speed` for a whole steer, `Look` turns it toward the
   yaw of its look (a hovercraft that faces the camera), `None` leaves turning to its thrusters.
   `upright` is a spring that keeps it level; 0 lets it roll.
+- `Vehicle.max_pitch` (with `Look`): it also climbs and dives toward the pitch of its look, up to
+  that angle either way, and `upright` then levels only its roll (a submarine that dives where
+  the camera looks, a craft that flies). 0 keeps it level.
 - Floating is physics: a hull lighter than the water it can displace floats
   ([swimming](swimming.md#floating-things)); a submarine as heavy as the water it displaces holds
   its depth, and `Rise` thrusters move it up and down.
@@ -106,7 +109,8 @@ and the `Aim`s follow at their speed.
 ## AI
 
 An AI writes the same input as a seat: `inp.move_set(moves,seat_state,boat,veh.move_toward(pose,
-point))` steers toward a point and slows within `arrive` meters of it.
+point))` steers toward a point and slows within `arrive` meters of it; a point above or below it
+asks a rise and a look pitched at it, so a `Look` vehicle with a `max_pitch` dives or climbs to it.
 
 ## Pitfalls that fail silently
 

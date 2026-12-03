@@ -346,10 +346,10 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 	}
 	rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, 0))
 	rhi.cmd_draw_indirect(cmd, s.program_draws, 0, 1, size_of(Gpu_Program_Draw))
-	if s.programmed_rows == 0 {return}
+	if s.active_opaque_count == 0 {return}
 	for program in renderer_programs(r) {
-		// A program only blended rows show has no pixel there.
-		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
+		// Only programs actually referenced by live opaque/masked instances or batches have pixels there.
+		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, program.id))
 		rhi.cmd_draw_indirect(cmd, s.program_draws, u64(program.id) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))
 	}
@@ -631,7 +631,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     recorded_ok:=renderer_commit_geometry(r,cmd,slot) && font_record(r,cmd,slot) && ground_table_record(r,cmd)
     base.profile_end(zone)
     zone=render_zone_begin(r,"scene tables")
-    recorded_ok=recorded_ok && upload_scene(r,cmd) && viewmodels_place(r,cmd,frame)
+    recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
     base.profile_end(zone)
     zone=render_zone_begin(r,"mesh draws")
     recorded_ok=recorded_ok && decals_order(r,cmd) && mesh_draws_record(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
@@ -655,9 +655,12 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         geometry:=Pass{r=r,cmd=cmd,slot=slot}
         stage_run(&geometry,.Geometry)
         base.profile_end(zone)
+        zone=render_zone_begin(r,"programs")
+        recorded_ok=displaced_record(r,cmd)
+        base.profile_end(zone)
         zone=render_zone_begin(r,"ray structures")
         eyes:[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Vec3
-        recorded_ok=deformables_record(r,cmd,frame_eyes(frame,&eyes))
+        recorded_ok=recorded_ok && deformables_record(r,cmd,frame_eyes(frame,&eyes))
         base.profile_end(zone)
     }
     // The views drawn into a texture come first: those of the window may show
@@ -686,6 +689,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         compose_views(r,cmd,{ui=frame.ui},slot,&ui_written)
         base.profile_end(zone)
     } else if recorded_ok && !alone && r.view_count==0 {
+        r.stats.view_ev100_count=0
         single:=Frame_View{camera=frame.camera,camera_cut=frame.camera_cut,carried=frame.carried,inspection=frame.inspection}
         for view in frame.views {
             if view.texture==0 {single.camera,single.camera_cut,single.carried,single.pipeline,single.inspection=view.camera,view.camera_cut,view.carried,view.pipeline,view.inspection;break}
@@ -693,6 +697,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         recorded_ok=record_view(r,cmd,&r.main,single,frame,slot,&ui_written,first)
         generated=recorded_ok && r.main.generated
     } else if recorded_ok && !alone {
+        r.stats.view_ev100_count=0
         index:=0
         for view in frame.views {
             if view.texture!=0 {continue}
@@ -2175,7 +2180,11 @@ gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 // a later frame needs its slot: for whoever has just read an image of that
 // frame (renderer_capture, view_texture_capture), so the GPU is idle.
 renderer_stats_of_last_frame :: proc(r: ^Renderer) -> ^Stats {
-	if r.frame > 0 {read_stats(r, int((rhi.frame_number(r.device) + rhi.MAX_FRAMES_IN_FLIGHT - 1) % rhi.MAX_FRAMES_IN_FLIGHT))}
+	if r.frame > 0 {
+		last := int((rhi.frame_number(r.device) + rhi.MAX_FRAMES_IN_FLIGHT - 1) % rhi.MAX_FRAMES_IN_FLIGHT)
+		read_stats(r, last)
+		read_exposure_stats(r, last)
+	}
 	return &r.stats
 }
 

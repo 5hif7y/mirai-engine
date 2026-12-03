@@ -508,7 +508,7 @@ draw_quad :: proc(ctx:^Context,rect,uv:Rect,color:Color,quad:u32) {
     out[0],out[1],out[2],out[3],out[4],out[5]=a,b,c,a,c,e
 }
 draw_image :: proc(ctx:^Context,rect:Rect,image:Quad,tint:Color={255,255,255,255}) {
-    if image.kind==.Solid {return}
+    if image.kind==.Solid || tint[3]==0 {return}
     draw_quad(ctx,rect,image.uv,tint,quad_pack(image.kind,image.data))
 }
 
@@ -516,7 +516,7 @@ draw_image :: proc(ctx:^Context,rect:Rect,image:Quad,tint:Color={255,255,255,255
 // left, top, right and bottom, in layout units on the rectangle and as a
 // fraction of the image in border_uv.
 draw_nine_slice :: proc(ctx:^Context,rect:Rect,image:Quad,border,border_uv:[4]f32,tint:Color={255,255,255,255}) {
-    if image.kind==.Solid || rect.w<=0 || rect.h<=0 {return}
+    if image.kind==.Solid || tint[3]==0 || rect.w<=0 || rect.h<=0 {return}
     b:=border
     // Borders shrink together when the rectangle is smaller than both.
     if horizontal:=b[0]+b[2];horizontal>rect.w && horizontal>0 {b[0]*=rect.w/horizontal;b[2]*=rect.w/horizontal}

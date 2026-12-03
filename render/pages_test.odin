@@ -29,7 +29,7 @@ pages_grid :: proc(side: int, surfaces: bool, height: f32 = 0) -> (g: asset.Mesh
 	source := asset.Mesh_Source{vertices = vertices, surfaces = values, flags = {.Has_Colors, .Has_Uv1}}
 	if surfaces {
 		source.flags += {.Has_Surface}
-		ok = asset.mesh_build(source, indices[:], nil, &g, context.temp_allocator)
+		ok = asset.mesh_build(source, indices[:], &g, context.temp_allocator)
 	} else {
 		ok = asset.mesh_build_dag(source, indices[:], &g, context.temp_allocator)
 	}
@@ -129,12 +129,13 @@ meshes_removed_added_and_posed_keep_reading_their_own_pages :: proc(t: ^testing.
 	pages_read_back(t, r, reused, small)
 	pose, made := deformable_create(r, handles[2])
 	if !testing.expect(t, made) {return}
-	posed := s.meshes[pose]
-	for page in record_pooled(s, posed).pages {
-		testing.expect(t, page.base >= posed.vertex_word && page.base < posed.vertex_word + posed.vertex_span, "the pages of a pose are in its own block")
-	}
-	pages_read_back(t, r, pose, grids[2])
+	testing.expect_value(t, pose_source(r, pose), handles[2])
+	testing.expect_value(t, s.meshes[handles[2]].pose_refs, u32(1))
+	// Retiring source while a pose references it keeps source pages resident until pose_remove.
 	testing.expect(t, mesh_remove(r, handles[2]))
-	pages_read_back(t, r, pose, grids[2])
+	testing.expect(t, s.meshes[handles[2]].retired && s.meshes[handles[2]].vertex_count > 0)
+	pages_read_back(t, r, handles[2], grids[2])
+	testing.expect(t, pose_remove(r, pose))
+	testing.expect_value(t, s.meshes[handles[2]].vertex_count, u32(0))
 	pages_read_back(t, r, handles[0], grids[0])
 }

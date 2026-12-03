@@ -8,8 +8,8 @@ import "mirai:std/base"
 import anim "plugins:animation/runtime"
 
 // The tables of the modifiers of a .character.
-Profile_Table :: enum u8 {IK,Look,Limit,Grounding,Twist,Spring,Multi_IK,Spline_IK,Corrective,Follow,Curve_Pose}
-Profile_Counts :: struct {IK,Look,Limit,Grounding,Twist,Spring,Multi_IK,Spline_IK,Corrective,Follow,Curve_Pose:u32}
+Profile_Table :: enum u8 {IK,Look,Limit,Grounding,Twist,Bone_Dynamics,Multi_IK,Spline_IK,Corrective,Follow,Curve_Pose,Dynamics_Collider}
+Profile_Counts :: struct {IK,Look,Limit,Grounding,Twist,Bone_Dynamics,Multi_IK,Spline_IK,Corrective,Follow,Curve_Pose,Dynamics_Collider:u32}
 Profile_Set_Params :: struct {
     path:[1024]u8 `mirai:"text,label=Ending in .character: its other tables are kept"`,
     animation:base.Asset_Id `mirai:"optional,label=The .anim of the clips of a new .character; none for one of only modifiers"`,
@@ -19,7 +19,8 @@ Profile_Set_Params :: struct {
     limit:anim.Rotation_Constraint `mirai:"optional"`,
     grounding:Profile_Grounding_Params `mirai:"optional"`,
     twist:Profile_Twist_Params `mirai:"optional"`,
-    spring:Profile_Spring_Params `mirai:"optional"`,
+    bone_dynamics:Profile_Dynamics_Params `mirai:"optional"`,
+    dynamics_collider:anim.Bone_Dynamics_Collider `mirai:"optional,label=One named collider shared by all Bone Dynamics rows"`,
     multi_ik:Profile_Multi_Params `mirai:"optional"`,
     spline_ik:Profile_Spline_Params `mirai:"optional"`,
     corrective:anim.Pose_Corrective `mirai:"optional"`,
@@ -45,7 +46,7 @@ authoring_profile_register :: proc(s:^editor.Session) {
 @(private)
 // The modifiers of a .character: the rows of each table and a page of the rows of one.
 character_modifiers :: proc(call:^api.Call,profile:anim.Pose_Profile,table:Profile_Table,offset,limit:u32,r:^Asset_Inspect_Result) {
-    r.counts={u32(len(profile.ik)),u32(len(profile.look)),u32(len(profile.limits)),u32(1 if len(profile.grounding.legs)>0 else 0),u32(len(profile.twist)),u32(len(profile.springs)),u32(len(profile.multi_ik)),u32(len(profile.spline_ik)),u32(len(profile.correctives)),u32(len(profile.follow)),u32(len(profile.curve_poses))}
+    r.counts={u32(len(profile.ik)),u32(len(profile.look)),u32(len(profile.limits)),u32(1 if len(profile.grounding.legs)>0 else 0),u32(len(profile.twist)),u32(len(profile.dynamics)),u32(len(profile.multi_ik)),u32(len(profile.spline_ik)),u32(len(profile.correctives)),u32(len(profile.follow)),u32(len(profile.curve_poses)),u32(len(profile.dynamics_colliders))}
     r.table=table
     o,l:=offset,limit
     grounding:=[1]anim.Foot_Grounding{profile.grounding}
@@ -55,7 +56,10 @@ character_modifiers :: proc(call:^api.Call,profile:anim.Pose_Profile,table:Profi
     case .Limit: r.limits=authoring_pages(call,profile.limits,o,l,anim.Rotation_Constraint)
     case .Grounding: r.grounding=authoring_pages(call,grounding[:1 if len(profile.grounding.legs)>0 else 0],o,l,Profile_Grounding_Params)
     case .Twist: r.twist=authoring_pages(call,profile.twist,o,l,Profile_Twist_Params)
-    case .Spring: r.springs=authoring_pages(call,profile.springs,o,l,Profile_Spring_Params)
+    case .Bone_Dynamics:
+        r.bone_dynamics=authoring_pages(call,profile.dynamics,o,l,Profile_Dynamics_Params)
+    case .Dynamics_Collider:
+        r.dynamics_colliders=authoring_pages(call,profile.dynamics_colliders,o,l,anim.Bone_Dynamics_Collider)
     case .Multi_IK: r.multi_ik=authoring_pages(call,profile.multi_ik,o,l,Profile_Multi_Params)
     case .Spline_IK: r.spline_ik=authoring_pages(call,profile.spline_ik,o,l,Profile_Spline_Params)
     case .Corrective: r.correctives=authoring_pages(call,profile.correctives,o,l,anim.Pose_Corrective)
@@ -77,7 +81,7 @@ profile_row :: proc(rows:[]$T,value:T,same:proc(a,b:T) -> bool,remove:bool,capac
 authoring_profile_set :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Profile_Set_Params)
     if !authoring_editable(s,call) {return}
-    fields:=[Profile_Table]string{.IK="ik",.Look="look",.Limit="limit",.Grounding="grounding",.Twist="twist",.Spring="spring",.Multi_IK="multi_ik",.Spline_IK="spline_ik",.Corrective="corrective",.Follow="follow",.Curve_Pose="curve_pose"}
+    fields:=[Profile_Table]string{.IK="ik",.Look="look",.Limit="limit",.Grounding="grounding",.Twist="twist",.Bone_Dynamics="bone_dynamics",.Multi_IK="multi_ik",.Spline_IK="spline_ik",.Corrective="corrective",.Follow="follow",.Curve_Pose="curve_pose",.Dynamics_Collider="dynamics_collider"}
     if p.table>max(Profile_Table) || !(p.remove && p.table==.Grounding) && !authoring_field_present(call,fields[p.table]) {authoring_failure(call,"table","Required","the constraint field selected by table","missing or invalid table","Supply the constraint field selected by table");return}
     file:Authoring_File;defer asset.asset_close(&file.file)
     set,id,ok:=character_target(s,call,base.text_get(p.path[:]),p.animation,&file,clips=false);if !ok {return}
@@ -92,7 +96,16 @@ authoring_profile_set :: proc(s:^editor.Session,call:^api.Call) {
         replaced=true
         if p.remove {profile.grounding={}} else {profile.grounding=profile_grounding_value(call,&p.grounding)}
     case .Twist: profile.twist,replaced=profile_row(profile.twist,profile_twist_value(call,p.twist),proc(a,b:anim.Twist_Constraint) -> bool {return a.name==b.name},p.remove,capacity,call.allocator)
-    case .Spring: profile.springs,replaced=profile_row(profile.springs,profile_spring_value(call,p.spring),proc(a,b:anim.Spring_Constraint) -> bool {return a.name==b.name},p.remove,capacity,call.allocator)
+    case .Bone_Dynamics:
+        value,ok:=profile_dynamics_value(call,&p.bone_dynamics)
+        if !ok {return}
+        profile.dynamics,replaced=profile_row(profile.dynamics,value,
+            proc(a,b:anim.Bone_Dynamics) -> bool {return a.name==b.name},
+            p.remove,capacity,call.allocator)
+    case .Dynamics_Collider:
+        profile.dynamics_colliders,replaced=profile_row(profile.dynamics_colliders,p.dynamics_collider,
+            proc(a,b:anim.Bone_Dynamics_Collider) -> bool {return a.name==b.name},
+            p.remove,anim.DYNAMICS_COLLIDERS,call.allocator)
     case .Multi_IK: profile.multi_ik,replaced=profile_row(profile.multi_ik,profile_multi_value(call,&p.multi_ik),proc(a,b:anim.Multi_IK_Constraint) -> bool {return a.name==b.name},p.remove,capacity,call.allocator)
     case .Spline_IK: profile.spline_ik,replaced=profile_row(profile.spline_ik,profile_spline_value(p.spline_ik),proc(a,b:anim.Spline_IK_Constraint) -> bool {return a.name==b.name},p.remove,capacity,call.allocator)
     case .Corrective: profile.correctives,replaced=profile_row(profile.correctives,p.corrective,proc(a,b:anim.Pose_Corrective) -> bool {return a.name==b.name},p.remove,capacity,call.allocator)

@@ -230,8 +230,8 @@ Device :: struct {
 	buffers:        Pool(Mtl_Buffer),
 	textures:       Pool(Mtl_Texture),
 	samplers:       Pool(^MTL.SamplerState),
-	pipelines:      Pool(Mtl_Pipeline),
-	shaders:        Pool(Mtl_Shader),
+	pipelines:      Grow_Pool(Mtl_Pipeline),
+	shaders:        Grow_Pool(Mtl_Shader),
 	accels:         Pool(Mtl_Accel),
 	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,
@@ -369,8 +369,8 @@ mtl_create_pools :: proc(d: ^Device) -> bool {
 	ok := pool_init(&d.buffers, c.buffers, d.allocator)
 	ok &&= pool_init(&d.textures, c.textures, d.allocator)
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
-	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
-	ok &&= pool_init(&d.shaders, c.pipelines * 2, d.allocator)
+	ok &&= grow_pool_init(&d.pipelines, c.pipelines, d.allocator)
+	ok &&= grow_pool_init(&d.shaders, c.pipelines * 2, d.allocator)
 	ok &&= pool_init(&d.accels, c.accels, d.allocator)
 	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
@@ -631,9 +631,13 @@ device_destroy :: proc(d: ^Device) {
 		mtl_release(a.instance_buffer)
 		delete(a.referenced)
 	}
-	for &p, i in d.pipelines.items {
-		if !d.pipelines.alive[i] {continue}
-		mtl_release_pipeline(d,&p)
+	for c in 0 ..< d.pipelines.chunk_count {
+		chunk := d.pipelines.chunks[c]
+		if chunk == nil {continue}
+		for &p, i in chunk.items {
+			if !chunk.alive[i] {continue}
+			mtl_release_pipeline(d,&p)
+		}
 	}
 	for &t, i in d.textures.items {
 		if !d.textures.alive[i] || t.swapchain {continue}
@@ -674,8 +678,8 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.buffers, d.allocator)
 	pool_destroy(&d.textures, d.allocator)
 	pool_destroy(&d.samplers, d.allocator)
-	pool_destroy(&d.pipelines, d.allocator)
-	pool_destroy(&d.shaders, d.allocator)
+	grow_pool_destroy(&d.pipelines, d.allocator)
+	grow_pool_destroy(&d.shaders, d.allocator)
 	pool_destroy(&d.accels, d.allocator)
 	pool_destroy(&d.heaps, d.allocator)
 	free(d, d.allocator)

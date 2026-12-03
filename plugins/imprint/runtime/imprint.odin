@@ -181,7 +181,8 @@ Gpu_Params :: struct {
 @(private)
 Displaced :: struct {
     entity:core.Entity,
-    source,mesh:erender.Mesh_Handle, // the mesh of the entity, and the copy the pass writes
+    source:erender.Mesh_Handle, // the mesh of the entity
+    pose:erender.Pose_Handle,   // the pose slot the pass writes
     rest_min,rest_max:[3]f32,
     area:f32,          // of its box in the world, level, in square metres: with its vertices, their spacing
     params:Gpu_Params, // what it was last written with, but its places in the vertex pool
@@ -298,9 +299,9 @@ displace :: proc(
     if displaced.valid && (displaced.entity!=e || displaced.source!=source) {displaced_drop(renderer,poses,displaced)}
     fresh:=false
     if !displaced.valid {
-        mesh,created:=erender.deformable_create(renderer,source)
+        pose,created:=erender.posed_acquire_deform(poses,renderer,e,source)
         if !created {return}
-        displaced^={entity=e,source=source,mesh=mesh,rest_min=rest_min,rest_max=rest_max,valid=true}
+        displaced^={entity=e,source=source,pose=pose,rest_min=rest_min,rest_max=rest_max,valid=true}
         fresh=true
     }
     displaced.seen=state.frame
@@ -322,7 +323,7 @@ displace :: proc(
     if fresh || write || params!=displaced.params || made!=displaced.made {
         // The box the surface stays in: that at rest and how far it can leave it along up.
         reach:=linalg.abs(up)*max(ground.depth_max,ground.rise_max)
-        if erender.deformable_update(renderer,displaced.mesh,displaced.rest_min-reach,displaced.rest_max+reach) {
+        if erender.deformable_update(renderer,displaced.pose,displaced.rest_min-reach,displaced.rest_max+reach) {
             displaced.params,displaced.made=params,made
             params.rest=u32(at)
             if state.job_count<len(state.jobs) {
@@ -331,14 +332,12 @@ displace :: proc(
             }
         }
     }
-    if !erender.posed_set(poses,e,{mesh=displaced.mesh}) {displaced_drop(renderer,poses,displaced)}
 }
 
 // Its entity draws its own mesh again, and the copy goes.
 @(private)
 displaced_drop :: proc(renderer:^erender.Renderer,poses:^erender.Posed_Meshes,displaced:^Displaced) {
-    erender.posed_drop(poses,displaced.entity)
-    erender.mesh_remove(renderer,displaced.mesh)
+    erender.posed_release_deform(poses,renderer,displaced.entity,displaced.pose)
     displaced^={}
 }
 
@@ -350,7 +349,7 @@ imprint_record :: proc(pass:^erender.Pass,user:rawptr) {
     erender.pass_pipeline(pass,state.pipeline)
     for &job in state.jobs[:state.job_count] {
         displaced:=&state.displaced[job.rest]
-        written,rest,count,_,known:=erender.pass_deformable(pass,displaced.mesh)
+        written,rest,count,_,known:=erender.pass_deformable(pass,displaced.pose)
         if !known {continue}
         job.rest,job.written,job.count=rest,written,count
         // The vertices of a ground spread over its box about evenly: a grid, as the chunks of a terrain.
@@ -361,10 +360,10 @@ imprint_record :: proc(pass:^erender.Pass,user:rawptr) {
 
 // The copies of a world that goes.
 @(step="release")
-imprint_release :: proc(state:^Imprint_Gpu,renderer:^erender.Renderer) {
+imprint_release :: proc(state:^Imprint_Gpu,renderer:^erender.Renderer,poses:^erender.Posed_Meshes) {
     if state==nil {return}
     for &displaced in state.displaced {
-        if displaced.valid && renderer!=nil {erender.mesh_remove(renderer,displaced.mesh)}
+        if displaced.valid {erender.posed_release_deform(poses,renderer,displaced.entity,displaced.pose)}
         displaced={}
     }
     state.job_count=0

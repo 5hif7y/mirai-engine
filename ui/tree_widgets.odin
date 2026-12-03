@@ -78,9 +78,15 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Button:
         tree_button(ctx,b,node,index,next,slot,node_id,values,copy,item,base_style,style,image_ref,content,selected,disabled)
     case .Checkbox:
-        value:=bound.value.bound && current!=0
+        value:=current!=0 if bound.value.bound else instance.slot[slot].held!=0
         if checkbox(ctx,node_id,&value,disabled,style,node.layout.width,node.layout.height) {
-            bound_write(values,bound.value,1 if value else 0)
+            if bound.value.bound {
+                bound_write(values,bound.value,1 if value else 0)
+                bound_mark_dirty(instance,bound.value)
+            } else {
+                instance.slot[slot].held=1 if value else 0
+            }
+            b.animating=true
             changed(ctx,b,node,index,item,base_style,1 if value else 0,value)
         }
     case .Spacer:
@@ -102,6 +108,8 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         if bound.value.kind==.Int || bound.value.kind==.Uint {value=math.round(value)}
         if moved && value!=current {
             bound_write(values,bound.value,value)
+            bound_mark_dirty(instance,bound.value)
+            b.animating=true
             changed(ctx,b,node,index,item,base_style,value)
         }
         if ctx.active==node_id || ctx.edit.id==node_id {b.animating=true}
@@ -124,16 +132,19 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
                 if bound.value.text {text=value} else {written=bound_option_number(bound.value,value)}
             }
             switch {
-            case bound.value.text:  bound_write_text(values,bound.value,text)
-            case bound.value.bound: bound_write(values,bound.value,written)
+            case bound.value.text:  bound_write_text(values,bound.value,text);bound_mark_dirty(instance,bound.value)
+            case bound.value.bound: bound_write(values,bound.value,written);bound_mark_dirty(instance,bound.value)
             case:                   instance.slot[slot].held=f32(next)
             }
+            b.animating=true
             changed(ctx,b,node,index,item,base_style,written,text=text)
         }
     case .Radio:
         chosen:=bound.value.bound && int(current)==int(node.choice) || !bound.value.bound && selected
         if game_radio(ctx,node_id,chosen,control) && !chosen {
             bound_write(values,bound.value,f64(node.choice))
+            bound_mark_dirty(instance,bound.value)
+            b.animating=true
             changed(ctx,b,node,index,item,base_style,f64(node.choice))
         }
     case .Rich_Text:
@@ -147,7 +158,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         if bound.value.bound && ctx.game.view!=nil {
             if camera:=bound_entity(values,bound.value);camera!={} && size.x>0 && size.y>0 {quad=ctx.game.view(ctx.game.user,camera,size)}
         }
-        image(ctx,{id=node_id,quad=quad,tint=style.fill if style.fill[3]>0 else {255,255,255,255},width=node.layout.width,height=node.layout.height})
+        image(ctx,{id=node_id,quad=quad,tint=style.fill,width=node.layout.width,height=node.layout.height})
     case .Action_Bar:
         tree_action_bar(ctx,instance,node_id,style.text,node.layout)
     case .Particles:
@@ -155,8 +166,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         size:=[2]f32{node.layout.width.value,node.layout.height.value}
         if r,found:=widget_rect(ctx,node_id);found {size={r.w,r.h}}
         if node.particle!={} && ctx.game.particles!=nil && size.x>0 && size.y>0 {quad=ctx.game.particles(ctx.game.user,node_id,node.particle,size)}
-        tint:=style.fill if style.fill[3]>0 else Color{255,255,255,255}
-        image(ctx,{id=node_id,quad=quad,tint=tint if quad!={} else {},width=node.layout.width,height=node.layout.height})
+        image(ctx,{id=node_id,quad=quad,tint=style.fill if quad!={} else {},width=node.layout.width,height=node.layout.height})
     case .Draw:
         data:[]u8
         if bound.value.bound && values!=nil {data=([^]u8)(rawptr(uintptr(values)+uintptr(bound.value.offset)))[:bound.value.size]}
@@ -233,6 +243,8 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
         state.clicked=true
         if bound:=instance.bounds[index].value;bound.bound {
             bound_write(values,bound,f64(node.choice))
+            bound_mark_dirty(instance,bound)
+            b.animating=true
             tree_emit(b,{name=node.name,node=i32(index),kind=.Changed,item=item,value=f64(node.choice)})
         }
     }
@@ -274,6 +286,8 @@ tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,va
         event:=Tree_Event{name=node.name,node=i32(index),kind=.Changed,item=item}
         copy(event.text[:len(event.text)-1],string(buffer[:length]))
         if result.changed {
+            bound_mark_dirty(b.instance,bound)
+            b.animating=true
             tree_emit(b,event)
             tree_sound(ctx,base_style,.Change)
         }
@@ -523,7 +537,7 @@ rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layo
             for image in images {
                 if image.name!=span.image {continue}
                 frame:=image_frame(image,0)
-                paint=image_paint({quad=frame.quad,fit=.Contain,size=frame.size})
+                paint=image_paint({quad=frame.quad,tint=WHITE,fit=.Contain,size=frame.size})
                 if image.size.x>0 && image.size.y>0 {width=high*image.size.x/image.size.y}
                 break
             }

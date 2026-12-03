@@ -3,6 +3,7 @@ package upgrade
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "mirai:asset"
 import "mirai:project"
@@ -33,12 +34,29 @@ Context :: struct {
     types:^asset.Types,
     registry:^asset.Registry, // the assets of the project the file is of; nil for a file on its own
     slots:map[base.Asset_Id]int, // the slots of the meshes asked for (mesh_slots)
+    left:bit_set[Left], // what the steps of a file left out of it; whoever runs them clears it before
+}
+
+// What a step leaves out of a file: what the version it writes has no place for.
+Left :: enum u8 {Spring_Collisions,Pcg_Points}
+
+@(private,rodata)
+LEFT_TEXT:=[Left]string{
+    .Spring_Collisions="the spheres its springs met were placed in the world, where no bone carries them, and are gone",
+    .Pcg_Points="the points placed by hand in a layer it does not have, or that takes none, are gone",
 }
 
 // Every step, those of a kind in the order of their versions.
 steps :: proc() -> []Step {
     @(static,rodata) table:=[?]Step{
         {asset.KIND_SCENE,5,scene_5},
+        {asset.KIND_SCENE,6,scene_6},
+        {asset.KIND_MESH,14,mesh_14},
+        {asset.Fourcc(0x52414843),12,character_12}, // CHAR
+        {asset.Fourcc(0x52414843),13,character_13},
+        {asset.KIND_UI,12,ui_12},
+        {PCG_KIND,2,pcg_2},
+        {PARTICLE_KIND,14,particle_14},
     }
     return table[:]
 }
@@ -109,13 +127,15 @@ bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) ->
 Report :: struct {
     upgraded:[dynamic]Upgraded,
     failures:[dynamic]string, // what a file was not upgraded for, each with its path
+    notes:[dynamic]string,    // what an upgraded file no longer holds (Left), each with its path
 }
 // version: what the steps of its kind left them at; 0 for those only their streams were old in.
 Upgraded :: struct {kind:asset.Fourcc,version:u16,count:int}
 
 report_destroy :: proc(report:^Report) {
     for failure in report.failures {delete(failure,report.failures.allocator)}
-    delete(report.upgraded);delete(report.failures)
+    for note in report.notes {delete(note,report.notes.allocator)}
+    delete(report.upgraded);delete(report.failures);delete(report.notes)
     report^={}
 }
 
@@ -141,12 +161,19 @@ fourcc_name :: proc(kind:asset.Fourcc) -> string {
 // Brings the files of a scanned registry to the versions the build reads,
 // each written whole over itself, and the registry up to date with them.
 // What is held in memory is left to whoever holds it.
-registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator) -> (report:Report) {
-    report.upgraded,report.failures=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator)
+registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plugin_extensions:map[string]bool=nil) -> (report:Report) {
+    report.upgraded,report.failures,report.notes=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator),make([dynamic]string,allocator)
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
     for &found in r.files {
-        if found.state!=.Asset {continue}
+        if found.state!=.Asset {
+            _,native:=asset.kind_of_extension(found.path)
+            if found.state==.Broken || native || filepath.ext(found.path) in plugin_extensions {
+                path:=asset.registry_file_path(r,found.path,context.temp_allocator)
+                append(&report.failures,fmt.aprintf("%s could not be upgraded: unreadable or corrupt asset",path,allocator=allocator))
+            }
+            continue
+        }
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
         _,last,known:=versions(table,found.kind)
         if !known || found.kind_version==last {
@@ -164,12 +191,14 @@ registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator) ->
     written:=make([dynamic]string,context.temp_allocator)
     for found in stale {
         full:=asset.registry_file_path(r,found.path,context.temp_allocator)
+        c.left={}
         kind,version,changed,error:=file(full,&c,table)
         if error!=.None {
             append(&report.failures,failure_text(full,&types,error,allocator))
             continue
         }
         if !changed {continue}
+        for left in c.left {append(&report.notes,fmt.aprintf("%s: %s",full,LEFT_TEXT[left],allocator=allocator))}
         append(&written,found.path)
         counted:=false
         for &u in report.upgraded {
@@ -203,9 +232,16 @@ project_open :: proc(p:^project.Project) -> bool {
         fmt.eprintfln("mirai: the assets of %s could not be read to upgrade them: %s",p.root,asset.error_text(error))
         return false
     }
-    report:=registry(&r,steps())
+    extensions:=make(map[string]bool,context.temp_allocator)
+    for &plugin in p.plugins {
+        for &kind in plugin.manifest.asset_kinds {
+            if extension:=base.text_get(kind.extension[:]);extension!="" {extensions[extension]=true}
+        }
+    }
+    report:=registry(&r,steps(),plugin_extensions=extensions)
     defer report_destroy(&report)
     if text:=report_text(&report,context.temp_allocator);text!="" {fmt.eprintfln("mirai: %s: %s",p.root,text)}
+    for note in report.notes {fmt.eprintfln("mirai: %s",note)}
     for failure in report.failures {fmt.eprintfln("mirai: error: %s",failure)}
     return len(report.failures)==0
 }

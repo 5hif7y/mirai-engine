@@ -2,11 +2,13 @@ package editor
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:slice"
 import "mirai:core"
 import "mirai:editor/api"
 import ecamera "mirai:engine/camera"
 import input "mirai:engine/input"
 import erender "mirai:engine/render"
+import gpu "mirai:render"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
@@ -43,6 +45,8 @@ Api_Play_View :: struct {
     fov_deg:f32 `mirai:"label=Vertical field of a perspective"`,
     projection:string `mirai:"label=Perspective Orthographic or Custom"`,
     size:[2]f32 `mirai:"label=Pixels of what it draws into"`,
+    ev100:f32 `mirai:"label=Exposure (EV100 before compensation) of the focused view"`,
+    view_ev100:[]f32 `mirai:"optional,label=Per-view exposure (EV100 before compensation) for each active window view"`,
     mode:string `mirai:"label=Of the Camera_Follow of the camera: Follow Orbit or Eyes; empty without one"`,
     preset:string `mirai:"label=The preset its setup is when it is one"`,
     blend:Api_Play_View_Blend `mirai:"label=How the view comes into its camera or mode from what it showed before"`,
@@ -132,9 +136,9 @@ handle_text :: proc(e:core.Entity,allocator:=context.temp_allocator) -> string {
 
 // The view of w with where targets show as JSON, which the traces of play.step and play.check keep.
 @(private)
-play_view_json :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=context.temp_allocator) -> (text:string,problem:string) {
+play_view_json :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=context.temp_allocator,renderer:^gpu.Renderer=nil) -> (text:string,problem:string) {
     v:Api_Play_View
-    if v,problem=play_view(w,targets,allocator);problem!="" {return}
+    if v,problem=play_view(w,targets,allocator,renderer);problem!="" {return}
     bytes,encoded:=serial.text_encode(v,.Line,allocator)
     if !encoded {return "","the view could not be written as JSON"}
     return string(bytes),""
@@ -142,7 +146,7 @@ play_view_json :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=co
 
 // The view of w with where targets show; problem when the game has no view.
 @(private)
-play_view :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=context.temp_allocator) -> (v:Api_Play_View,problem:string) {
+play_view :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=context.temp_allocator,renderer:^gpu.Renderer=nil) -> (v:Api_Play_View,problem:string) {
     seen:=core.world_storage_of(w,core.View)
     if seen==nil {return {},"This game has no view: its world does not take core.View"}
     if t:=core.world_storage_of(w,core.Time);t!=nil {v.tick,v.seconds=t.tick,t.seconds}
@@ -185,9 +189,18 @@ play_view :: proc(w:core.World_Ref,targets:[]Play_View_Target,allocator:=context
         }
     }
     v.authority=play_view_authority(w,camera,allocator)
+    slot:=0
+    if state:=core.world_storage_of(w,input.Seats);state!=nil {slot=clamp(state.focus,0,clamp(state.local_count,1,input.LOCAL_CAPACITY)-1)}
+    if renderer!=nil {
+        stats:=gpu.renderer_stats(renderer)
+        if stats.view_ev100_count>0 {
+            v.view_ev100=slice.clone(stats.view_ev100[:stats.view_ev100_count],allocator)
+            v.ev100=stats.view_ev100[slot] if slot<stats.view_ev100_count else stats.ev100
+        } else {
+            v.ev100=stats.ev100
+        }
+    }
     if views:=core.world_storage_of(w,ecamera.Camera_Views);views!=nil {
-        slot:=0
-        if state:=core.world_storage_of(w,input.Seats);state!=nil {slot=clamp(state.focus,0,clamp(state.local_count,1,input.LOCAL_CAPACITY)-1)}
         slotted:=views.slots[slot]
         if slotted.blending && slotted.blend.seconds>0 {
             v.blend.active,v.blend.seconds=true,slotted.blend.seconds
@@ -300,7 +313,7 @@ api_play_view :: proc(s:^Session,call:^api.Call) {
     api.object_values(call.allocator,call.raw,{"points"},values[:])
     targets,problem:=api_view_targets(w,p.points[:],values[0],call.allocator)
     if problem!="" {api.call_fail(call,api.INVALID_PARAMS,problem);return}
-    view,failed:=play_view(w,targets,call.allocator)
+    view,failed:=play_view(w,targets,call.allocator,s.app.renderer)
     if failed!="" {api.call_fail(call,api.SERVER_ERROR,failed);return}
     api.call_result(call,Api_Play_View)^=view
 }

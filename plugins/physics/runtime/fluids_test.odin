@@ -32,6 +32,13 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     testing.expect(t,ok && abs(sample.height-(-3))<1e-5 && sample.density==0)
     sample,_,_=fluid_at({&f.state},{10,-4,0})
     testing.expect(t,abs(sample.height-(-3))<1e-5 && sample.density==1025)
+    query,ready:=query_of(&f.state)
+    if !testing.expect(t,ready && query.fluid!=nil) {return}
+    for point,i in ([3]mm.Vec3{{0,-1,0},{10,-2,0},{0,3,0}}) {
+        fluid,found:=query.fluid(query.user,point)
+        testing.expect(t,found && fluid.density==(1025 if i==0 else 0))
+        if i==0 {testing.expect(t,linalg.length(fluid.current-{0,0,-1})<1e-5)}
+    }
     found:[4]Fluid_Info
     testing.expect_value(t,fluids_in({&f.state},{{9,-1,-1},{11,1,1}},found[:]),2)
     // Their surfaces, and what their volumes hold whatever a dry box takes out.

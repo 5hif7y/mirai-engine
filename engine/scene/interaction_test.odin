@@ -214,3 +214,107 @@ empty_interaction_has_no_events_or_allocations :: proc(t:^testing.T) {
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
     testing.expect(t,len(events.items)==0)
 }
+
+// Spatial providers feed non-entity instances (instance != 0) into the exact
+// same focus/use/hold/sight pipeline as Table(Interactable) entities, with
+// unified priority/distance tie-breaking and zero allocations while held.
+@(test)
+interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
+    Spatial_Fixture :: struct {
+        using base:Interaction_Test,
+        providers:Interaction_Providers,
+        candidates:[]Interaction_Candidate,
+    }
+    query :: proc(w:core.World_Read,actor:core.Entity,body_position:[3]f32,visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+        sf:=cast(^Spatial_Fixture)w.data
+        for c in sf.candidates {visit(user,c)}
+    }
+    tick :: proc(sf:^Spatial_Fixture,step:u64,use:input.Action_State={}) {
+        state:=input.seat_runtime_edit(&sf.w.runtime,sf.seat)
+        state.actions.count=u32(USE)+1
+        state.actions.states[USE]=use
+        test_world_settle(&sf.w)
+        queries:=core.World_Queries{open=proc(w:core.World_Read) -> (core.World_Query,bool) {
+            return {user=w.data,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+                walls:=(cast(^Spatial_Fixture)user).walls
+                return len(walls)>0?core.World_Hit{entity=walls[0],distance=length/2}:{},len(walls)>0
+            }},true
+        }}
+        view:=Interaction_View{
+            aims={core.ref(&sf.w.seat_state),core.ref(&sf.w.runtime),core.read(&sf.w.worlds),nil},
+            parents=core.read(&sf.w.parents),
+            world={data=sf,info=test_world_info(&sf.w),place=.World},
+            queries=core.ref(&queries),
+            providers=core.ref(&sf.providers),
+        }
+        interaction_step(core.read(&sf.w.targets),core.read(&sf.w.actors),&sf.w.states,&sf.w.events,view,{tick=step,dt=DT,playing=true},nil)
+        core.table_settle(&sf.w.states,&sf.w.entities)
+    }
+
+    sf:=new(Spatial_Fixture);defer free(sf)
+    if !interaction_test_init(t,&sf.base) {return}
+    defer test_world_destroy(&sf.w)
+    // Registration deduplicates by query proc pointer.
+    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
+    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
+    testing.expect_value(t,sf.providers.count,u32(1))
+
+    owner:=core.create(&sf.w.entities)
+    wall:=core.create(&sf.w.entities)
+    test_world_settle(&sf.w)
+
+    // 1. Spatial-provider-only scene (zero Interactable entities) focuses and completes hold.
+    inst_a,inst_b:=u64(0x1_80000001),u64(0x1_80000002)
+    item_hold:=INTERACTABLE_DEFAULT
+    item_hold.hold_seconds=0.5
+    cands:=[2]Interaction_Candidate{
+        {entity=owner,instance=inst_a,position={1.0,0,0},item=item_hold},
+        {entity=owner,instance=inst_b,position={1.5,0,0},item=INTERACTABLE_DEFAULT},
+    }
+    sf.candidates=cands[:]
+    // Sight hit on the owning entity itself must NOT self-block the spatial instance.
+    sf.walls=[]core.Entity{owner}
+    tick(sf,0)
+    st,found:=core.get(&sf.w.states,sf.actor)
+    testing.expect(t,found && st.target==owner && st.instance==inst_a,"focuses closer spatial instance")
+    testing.expect(t,len(sf.w.events.items)==1 && sf.w.events.items[0]=={sf.actor,owner,inst_a,.Focused})
+
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    {
+        context.allocator=mem.tracking_allocator(&tracker)
+        tick(sf,1,{down=true,pressed=true})
+        tick(sf,2,{down=true})
+        tick(sf,3,{down=true})
+    }
+    testing.expect_value(t,tracker.total_allocation_count,i64(0))
+    testing.expect_value(t,len(sf.w.events.items),3)
+    testing.expect(t,sf.w.events.items[1]=={sf.actor,owner,inst_a,.Started})
+    testing.expect(t,sf.w.events.items[2]=={sf.actor,owner,inst_a,.Completed})
+
+    // 2. Switching between two spatial instances on the same owner emits Unfocused/Focused.
+    cands[0].position={5.0,0,0} // inst_a leaves reach; inst_b takes focus
+    tick(sf,4)
+    st,_=core.get(&sf.w.states,sf.actor)
+    testing.expect(t,st.target==owner && st.instance==inst_b)
+    testing.expect(t,len(sf.w.events.items)==5 && sf.w.events.items[3]=={sf.actor,owner,inst_a,.Unfocused} && sf.w.events.items[4]=={sf.actor,owner,inst_b,.Focused})
+
+    // 3. Entity target competes by unified distance & priority with spatial instances.
+    door_item:=INTERACTABLE_DEFAULT
+    door_item.sight=false
+    door:=interaction_target_add(&sf.base,{1.2,0,0},door_item)
+    tick(sf,5)
+    st,_=core.get(&sf.w.states,sf.actor)
+    testing.expect(t,st.target==door && st.instance==0,"closer entity beats farther spatial instance")
+
+    // Higher-priority spatial instance beats closer entity; wall hides it when sight=true.
+    cands[1].item.priority=2
+    tick(sf,6)
+    st,_=core.get(&sf.w.states,sf.actor)
+    testing.expect(t,st.target==owner && st.instance==inst_b,"higher priority spatial instance beats closer entity")
+    sf.walls=[]core.Entity{wall}
+    tick(sf,7)
+    st,_=core.get(&sf.w.states,sf.actor)
+    testing.expect(t,st.target==door && st.instance==0,"wall blocks sight of spatial instance, falling back to entity")
+}

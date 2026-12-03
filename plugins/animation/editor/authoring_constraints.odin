@@ -9,7 +9,15 @@ import anim "plugins:animation/runtime"
 
 Profile_Twist_Amount :: struct {value:f32}
 Profile_Twist_Params :: struct {name:[64]u8 `mirai:"text"`,source,root,end:anim.Bone_Ref,axis:mm.Vec3 `mirai:"optional"`,reference:mm.Quat `mirai:"optional"`,amounts:[anim.RIG_CHAIN_BONES]Profile_Twist_Amount `mirai:"optional,trim"`,weight:f32 `mirai:"optional"`,enabled:bool `mirai:"optional"`}
-Profile_Spring_Params :: struct {name:[64]u8 `mirai:"text"`,root,end:anim.Bone_Ref,settings:lib.Spring_Chain `mirai:"optional"`,limits:[anim.RIG_CHAIN_BONES-2]lib.Chain_Limit `mirai:"optional,trim"`,collisions:[anim.RIG_COLLISIONS]lib.Spring_Collision `mirai:"optional,trim"`,weight:f32 `mirai:"optional"`,enabled:bool `mirai:"optional"`}
+Profile_Dynamics_Params :: struct {
+    name:[64]u8 `mirai:"text"`,
+    roots:[anim.DYNAMICS_ROOTS]anim.Bone_Ref `mirai:"optional,trim,label=Roots of the simulated subtrees"`,
+    tips:[anim.DYNAMICS_TIPS]anim.Bone_Ref `mirai:"optional,trim,label=With tips only the paths to them are simulated"`,
+    excluded:[anim.DYNAMICS_EXCLUSIONS]anim.Bone_Ref `mirai:"optional,trim,label=Roots of subtrees to exclude"`,
+    settings:lib.Dynamics_Settings `mirai:"optional"`,
+    weight:f32 `mirai:"optional,min=0,max=1"`,
+    enabled:bool `mirai:"optional"`,
+}
 Profile_Multi_Settings :: struct {root_policy:lib.Multi_IK_Root_Policy `mirai:"optional"`,root_stiffness,max_root_translation,relaxation:f32 `mirai:"optional"`,iterations:int `mirai:"optional"`,tolerance,angular_tolerance:f32 `mirai:"optional"`}
 Profile_Multi_Params :: struct {name:[64]u8 `mirai:"text"`,root:anim.Bone_Ref,joints:[anim.RIG_CHAIN_BONES]anim.Multi_IK_Joint `mirai:"optional,trim"`,effectors:[anim.RIG_EFFECTORS]anim.Multi_IK_Effector `mirai:"trim"`,settings:Profile_Multi_Settings `mirai:"optional"`,weight:f32 `mirai:"optional"`,enabled:bool `mirai:"optional"`}
 Profile_Grounded_Leg :: struct {
@@ -37,7 +45,7 @@ authoring_struct_fields :: proc(out:^$T,source:$S) {
 profile_constraints_defaults :: proc(p:^Profile_Set_Params) {
     authoring_struct_fields(&p.spline_ik,anim.SPLINE_IK_CONSTRAINT_DEFAULT);authoring_struct_fields(&p.follow,anim.FOLLOW_CONSTRAINT_DEFAULT)
     p.corrective=anim.POSE_CORRECTIVE_DEFAULT
-    authoring_struct_fields(&p.twist,anim.TWIST_CONSTRAINT_DEFAULT);authoring_struct_fields(&p.spring,anim.SPRING_CONSTRAINT_DEFAULT);authoring_struct_fields(&p.multi_ik,anim.MULTI_IK_CONSTRAINT_DEFAULT.definition);authoring_struct_fields(&p.multi_ik.settings,lib.MULTI_IK_DEFAULT)
+    authoring_struct_fields(&p.twist,anim.TWIST_CONSTRAINT_DEFAULT);authoring_struct_fields(&p.bone_dynamics,anim.BONE_DYNAMICS_DEFAULT.definition);p.dynamics_collider=anim.BONE_DYNAMICS_COLLIDER_DEFAULT;authoring_struct_fields(&p.multi_ik,anim.MULTI_IK_CONSTRAINT_DEFAULT.definition);authoring_struct_fields(&p.multi_ik.settings,lib.MULTI_IK_DEFAULT)
     for &joint in p.multi_ik.joints {joint=anim.MULTI_IK_JOINT_DEFAULT};for &effector in p.multi_ik.effectors {effector=anim.MULTI_IK_EFFECTOR_DEFAULT}
     authoring_struct_fields(&p.grounding,anim.FOOT_GROUNDING_DEFAULT.definition);for &leg in p.grounding.legs {authoring_struct_fields(&leg,anim.GROUNDED_LEG_DEFAULT)}
 }
@@ -46,7 +54,23 @@ profile_array_count :: proc(call:^api.Call,field,array:string) -> int {text:=api
 @(private)
 profile_twist_value :: proc(call:^api.Call,p:Profile_Twist_Params) -> (value:anim.Twist_Constraint) {authoring_struct_fields(&value,p);value.amount_count=u8(profile_array_count(call,"twist","amounts"));for i in 0..<int(value.amount_count) {value.amounts[i]=p.amounts[i].value};return}
 @(private)
-profile_spring_value :: proc(call:^api.Call,p:Profile_Spring_Params) -> (value:anim.Spring_Constraint) {authoring_struct_fields(&value,p);value.limit_count=u8(profile_array_count(call,"spring","limits"));value.collision_count=u8(profile_array_count(call,"spring","collisions"));return}
+profile_dynamics_value :: proc(call:^api.Call,p:^Profile_Dynamics_Params) -> (
+    value:anim.Bone_Dynamics,ok:bool,
+) {
+    roots:=profile_array_count(call,"bone_dynamics","roots")
+    tips:=profile_array_count(call,"bone_dynamics","tips")
+    excluded:=profile_array_count(call,"bone_dynamics","excluded")
+    if roots>len(p.roots) || tips>len(p.tips) || excluded>len(p.excluded) {
+        authoring_failure(call,"bone_dynamics","Too_Many_Bones","up to 32 roots, 64 tips and 64 exclusions",
+            "too many bones","Reduce the number of authored roots, tips or exclusions")
+        return
+    }
+    authoring_struct_fields(&value.definition,p^)
+    value.roots=p.roots[:roots]
+    value.tips=p.tips[:tips]
+    value.excluded=p.excluded[:excluded]
+    return value,true
+}
 @(private)
 profile_multi_value :: proc(call:^api.Call,p:^Profile_Multi_Params) -> (value:anim.Multi_IK_Constraint) {
     authoring_struct_fields(&value.definition,p^)

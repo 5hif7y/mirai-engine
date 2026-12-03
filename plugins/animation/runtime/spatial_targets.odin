@@ -117,7 +117,7 @@ spatial_same_reference :: proc(a,b:Spatial_Target) -> bool {
 
 // The world transform a target names now. A bone or socket reads the pose
 // its rig sampled in the tick frame (0: this one).
-spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Binding,playback:^Playback,skeletons:^Skeleton_Assets,transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,$C),frame:u64=0) -> (result:mm.Transform,ok:bool) {
+spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Binding,playback:^Playback,transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,$C),frame:u64=0) -> (result:mm.Transform,ok:bool) {
     if binding==nil || !spatial_target_valid(target) {return mm.TRANSFORM_IDENTITY,false}
     switch target.kind {
     case .World,.Entity:
@@ -143,7 +143,7 @@ spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Bind
         binding.socket=mm.TRANSFORM_IDENTITY
         bone:=-1
         if target.kind==.Bone {bone=bone_find(source,target.name)}
-        else {bone,binding.socket=spatial_socket_find(source,skeletons,target.name)}
+        else {bone,binding.socket=spatial_socket_find(source,target.name)}
         if bone<0 || reserve(&binding.path,len(playing_topology(source).parents))!=nil {return mm.TRANSFORM_IDENTITY,false}
         for index:=bone;index>=0;index=int(playing_topology(source).parents[index]) {
             if index>=len(playing_topology(source).parents) || playing_topology(source).parents[index]>=i32(index) {return mm.TRANSFORM_IDENTITY,false}
@@ -164,18 +164,12 @@ spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Bind
     return result,spatial_transform_valid(result)
 }
 
+// The bone a socket of the skeleton of source is on, and its offset from it; -1 without one of
+// that name.
 @(private)
-spatial_socket_find :: proc(source:^Playing,skeletons:^Skeleton_Assets,name:u64) -> (int,mm.Transform) {
-    if skeletons!=nil {
-        for &content in skeletons.contents {
-            if content.id!=source.skeleton {continue}
-            for &socket in content.sockets {
-                if base.name_hash(base.text_get(socket.name[:]))==name {
-                    return bone_resolve(source,{socket.bone}),socket.offset
-                }
-            }
-            break
-        }
+spatial_socket_find :: proc(source:^Playing,name:u64) -> (int,mm.Transform) {
+    if source.shared_topology!=nil {
+        for socket in source.shared_topology.sockets {if socket.name==name {return int(socket.bone),socket.offset}}
     }
     return -1,mm.TRANSFORM_IDENTITY
 }
@@ -220,11 +214,11 @@ follow_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,
         changed:=!binding.target.ready || !spatial_same_reference(binding.target.target,definition)
         kept:=playing_pose(state,.World)[binding.bone]
         if changed && binding.space_ready && config.keep_world {
-            previous,found:=spatial_target_sample(binding.target.target,&binding.target,playback,inputs.skeletons,transforms,parents,inputs.worlds)
+            previous,found:=spatial_target_sample(binding.target.target,&binding.target,playback,transforms,parents,inputs.worlds)
             if !found {rig_problem(inputs.problems,state.entity,.Follow,&config,.Target);valid=false;continue}
             kept=mm.transform_compose(previous,binding.offset)
         }
-        target,ok:=spatial_target_sample(definition,&binding.target,playback,inputs.skeletons,transforms,parents,inputs.worlds)
+        target,ok:=spatial_target_sample(definition,&binding.target,playback,transforms,parents,inputs.worlds)
         if !ok {modifier_request_rejected(runtime,state.entity,.Missing_Target);rig_problem(inputs.problems,state.entity,.Follow,&config,.Target);valid=false;continue}
         if !binding.space_ready || changed {
             binding.offset=mm.TRANSFORM_IDENTITY

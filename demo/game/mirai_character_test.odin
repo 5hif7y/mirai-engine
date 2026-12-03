@@ -31,6 +31,7 @@ mirai_character_walk_binds_and_changes_its_leg_pose :: proc(t:^testing.T) {
     core.add(&transforms,state.entity,core.TRANSFORM_IDENTITY);core.table_settle(&transforms,&entities)
     definition:=anim.Skeleton_Content{id=skeleton_file.blob.header.id,revision=1,bones=skel.bones}
     if !testing.expect(t,anim.skeleton_bind(&playback,&state,&definition,nil,&transforms)) {return}
+    state.world=make([]mm.Transform,state.pose_count,context.temp_allocator)
     local:=anim.playing_pose(&state,.Local)
     world:=anim.playing_pose(&state,.World)
     references:=anim.playing_skeleton(&state).rest

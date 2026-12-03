@@ -34,7 +34,7 @@ import "mirai:std/serial"
 // places in its hierarchy an instance set itself as of that file; updating
 // it from its prefab replaces everything else.
 
-SCENE_VERSION :: 6 // 6: Mesh_Renderer holds one material and Material_Slots those of its slots (cook/upgrade)
+SCENE_VERSION :: 7 // 7: a Joint holds its frame on a (a_anchor, a_rotation) and a NONE is its own entity (cook/upgrade)
 ENTITY_NAME_BYTES :: 64
 OVERRIDE_PATH_BYTES :: 96
 
@@ -611,6 +611,8 @@ scene_adopt :: proc(scene:^Scene,version:u16) -> Error {
     doc.tables[0].columns[COLUMN_NAME].flags+={.Text}
     doc.tables[0].key=COLUMN_ID
     count:=scene_entity_count(scene)
+    // With room for every row: an entity the index had none for would read as a parent that is not there.
+    if reserve(&scene.index,count)!=nil {return .Out_Of_Memory}
     for id,row in scene_ids(scene) {
         if id==0 || id in scene.index {return .Corrupt}
         scene.index[id]=u32(row)

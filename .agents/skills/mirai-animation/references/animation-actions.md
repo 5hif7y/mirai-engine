@@ -45,6 +45,10 @@ The actions of a set are layers, definitions and sections over the `.anim` of th
   positive speed, fades, priority and cancellation, where it starts (`entry`: at its start, at
   the time of the base clip, or at the phase of its markers) and where it ends (`exit`, a share of
   its clip, or `exit_marker`; with sections, its last one).
+- `wrap` says what it does there: `Once` (default) ends it, `Loop` plays the span it is in again
+  from its start (the clip from 0 without sections) and `Hold` keeps its last pose. One that loops
+  or holds (an emote, an idle over the body) plays until a `stop` or an action that takes its
+  slot; a `stop` with `Finish_Section` lets the loop reach its end first.
 - `clock` is `Own` (default: the entity's own time, slowed or sped up with its `core.Own_Pace`)
   or `World`: the action plays at its speed in world time while its entity is dilated, as a clip
   whose play rate makes up for a slow motion (a charge that plays at full speed while its
@@ -61,6 +65,18 @@ The actions of a set are layers, definitions and sections over the `.anim` of th
   another of the same clip, regardless of row order, and empty ends the action. Without sections
   the clip is played to its exit; with them it starts at the first of the action or at the one
   `play` asks for. Files and history: [authoring](animation-authoring.md#files-and-history).
+
+### Suppression and overlay slots
+
+- An action's `suppress_layers` fades with its action weight, `fade_in` and `fade_out`. It can
+  attenuate `Locomotion` (the base pose, curves and root motion), `Layers` (authored clips),
+  `Aim` (authored spaces) and `Look` constraints. It leaves other playing actions and command
+  clips at their own weights. Suppression from concurrent actions combines multiplicatively.
+- `play_overlay(requests, entity, slot, clip)` uses slots 0 through 3 above the authored stack,
+  in slot order. It takes a clip from the entity's library or the `animation` asset given, with
+  optional `mask` (a bone branch or body region) and `additive` (relative to the clip's start).
+  `blend_overlay` changes its weight without restarting its clock, and `stop_overlay` fades it
+  out. The slots share command clip resolution and the stack's blending and rollback.
 
 ## Requests and lifecycle
 

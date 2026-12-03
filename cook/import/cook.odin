@@ -10,10 +10,8 @@ import "mirai:std/jobs"
 
 // What writing a model costs most is built apart from writing it: the
 // levels and clusters of each mesh and the levels of each
-// texture. model_cook builds them ahead, in parallel on the job system of the
-// import, and the writer takes them; what was not built ahead, the writer
-// builds when it gets to it. Either way they are the same bytes. What an
-// import finds already written as it makes it is not built (writer_reuse).
+// texture. Each worker builds and stages one asset at a time. What an import
+// finds already written as it makes it is not built (writer_reuse).
 //
 // The meshes built are kept by what they are made from in the cache
 // MESH_CACHE of the machine store (Import_Options.store, cook/cache), as
@@ -34,10 +32,8 @@ Cook_Failure :: enum u8 {
     Clusters,   // no memory for its clusters, or more than a .mesh holds
 }
 
-// A mesh built for the settings whose mesh_settings_hash is settings. Its
-// memory is its arena.
+// A cooked mesh and the arena holding it.
 Cooked_Mesh :: struct {
-    settings:u64,
     content:u64, // mesh_content_hash of what it was built from
     failure:Cook_Failure,
     geometry:asset.Mesh_Geometry,
@@ -45,11 +41,8 @@ Cooked_Mesh :: struct {
     arena:mem.Dynamic_Arena,
 }
 
-// A texture built for the options whose settings_hash is settings, from an
-// image of size and hash. Its memory is its arena.
+// A cooked texture and the arena holding it.
 Cooked_Texture :: struct {
-    settings:u64,
-    size,hash:u64,
     built:textures.Built,
     error:textures.Error,
     arena:mem.Dynamic_Arena,
@@ -98,7 +91,6 @@ mesh_cache_key :: proc(content:u64,settings:Import_Settings) -> u64 {
 mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Options,cooked:^Cooked_Mesh,parent:mem.Allocator) {
     mem.dynamic_arena_init(&cooked.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
     allocator:=mem.dynamic_arena_allocator(&cooked.arena)
-    cooked.settings=mesh_settings_hash(settings)
     cooked.content=mesh_content_hash(mesh)
     if !asset.vertices_finite({vertices=mesh.vertices,flags=mesh.flags}) {cooked.failure=.Not_Finite;return}
     types:asset.Types
@@ -151,26 +143,22 @@ import_cache :: proc(options:Import_Options) -> cache.Cache {
 
 // Builds the levels of a texture, or reads them from the texture cache, into
 // the arena of cooked. bytes are the encoded image, the texels of made when
-// its width is not 0, or what make makes the texels of; decoded, when given,
-// the RGBA8 pixels of encoded bytes that were decoded already, which an image
-// of more than 8 bits does not build from.
-texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,build:textures.Build_Options,options:Import_Options,cooked:^Cooked_Texture,parent:mem.Allocator,make:Image_Make=nil) {
+// its width is not 0, or what make makes the texels of.
+texture_cook :: proc(bytes:[]u8,hash:u64,made:textures.Source,build:textures.Build_Options,options:Import_Options,cooked:^Cooked_Texture,parent:mem.Allocator,make:Image_Make=nil) {
     mem.dynamic_arena_init(&cooked.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
     allocator:=mem.dynamic_arena_allocator(&cooked.arena)
-    cooked.settings=textures.settings_hash(build)
-    cooked.size,cooked.hash=u64(len(bytes)),base.hash64(bytes)
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
     c:=import_cache(options)
-    key:=textures.cache_key_build(cooked.hash,made,build)
+    key:=textures.cache_key_build(hash,made,build)
     if !options.rebuild {
         if built,cached:=textures.cache_read(c,key,&types,allocator);cached {cooked.built=built;return}
     }
 
     jobs.worker_zone(options.worker,"texture.build")
     source_zone:=jobs.worker_zone_begin(options.worker,"texture.source")
-    source,error:=texture_source(bytes,made,decoded,make,options.worker)
+    source,error:=texture_source(bytes,made,make,options.worker)
     base.profile_end(source_zone)
     if error!=.None {cooked.error=error;return}
     defer textures.source_destroy(&source)
@@ -182,10 +170,7 @@ texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,buil
 }
 
 @(private="file")
-texture_source :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,make:Image_Make,worker:jobs.Worker_Ref) -> (textures.Source,textures.Error) {
-    if decoded.pixels!=nil && (make!=nil || made.width==0 && !textures.source_wide(bytes)) {
-        return textures.rgba8(decoded.pixels,decoded.width,decoded.height),.None
-    }
+texture_source :: proc(bytes:[]u8,made:textures.Source,make:Image_Make,worker:jobs.Worker_Ref) -> (textures.Source,textures.Error) {
     if make!=nil {
         source,ok:=make(bytes,context.temp_allocator,worker)
         return source,.None if ok else .Unsupported
@@ -218,87 +203,4 @@ image_bytes :: proc(image:Imported_Image) -> (bytes:[]u8,made:textures.Source,ok
     }
     if image.made.width>0 {return image.made.texels,image.made,true}
     return image.data,{},true
-}
-
-// Builds ahead the meshes and textures of a model that were not built for
-// the same settings, but those whose file the writer keeps (kept, by row of
-// the meshes and of the images; nil, none), each a job of the job
-// system of options.worker (or one after the other without one). Their
-// arenas take their memory from that system, which any thread can call, or
-// from the allocator of the model. What holds them comes from holder: by
-// default the arena of the model, or the temp allocator.
-model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bool=nil,kept_images:[]bool=nil,holder:=mem.Allocator{}) {
-    settings:=options.settings
-    mesh_settings:=mesh_settings_hash(settings)
-    Item :: struct {mesh,image:int}
-    items:=make([dynamic]Item,context.temp_allocator)
-    for &mesh,i in model.meshes {
-        if i<len(kept_meshes) && kept_meshes[i] || mesh.cooked!=nil && mesh.cooked.settings==mesh_settings {continue}
-        append(&items,Item{i,-1})
-    }
-    for &image,i in model.images {
-        if i<len(kept_images) && kept_images[i] {continue}
-        build:=image_build_options(image,settings)
-        if image.cooked!=nil && image.cooked.settings==textures.settings_hash(build) {continue}
-        // An image file that cannot be read is the writer's to tell.
-        if _,_,ok:=image_bytes(image);!ok {continue}
-        append(&items,Item{-1,i})
-    }
-    if len(items)==0 {return}
-    // The results live in the model, in memory of the caller's thread; each item writes only its own.
-    holder:=holder
-    if holder.procedure==nil {holder=mem.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator}
-    for item in items {
-        if item.mesh>=0 {
-            mesh:=&model.meshes[item.mesh]
-            if mesh.cooked!=nil {cooked_mesh_destroy(mesh.cooked)} else {mesh.cooked=new(Cooked_Mesh,holder)}
-        } else {
-            image:=&model.images[item.image]
-            if image.cooked!=nil {cooked_texture_destroy(image.cooked)} else {image.cooked=new(Cooked_Texture,holder)}
-        }
-    }
-    Cook :: struct {model:^Imported_Model,items:[]Item,settings:Import_Settings,options:Import_Options,parent:mem.Allocator}
-    work:=Cook{model,items[:],settings,options,model.allocator if model.arena!=nil else context.allocator}
-    run :: proc(work:^Cook,first,last:int,worker:int) {
-        options:=work.options
-        options.worker=jobs.worker_ref_at(options.worker,worker)
-        // On a job system, what nothing names an allocator for comes from the one every thread can call.
-        if js:=options.worker.system;js!=nil {context.allocator=js.allocator}
-        for item in work.items[first:last] {
-            if item.mesh>=0 {
-                mesh:=&work.model.meshes[item.mesh]
-                mesh_cook(mesh,work.settings,options,mesh.cooked,work.parent)
-            } else {
-                image:=work.model.images[item.image]
-                bytes,made,_:=image_bytes(image)
-                texture_cook(bytes,made,{},image_build_options(image,work.settings),options,image.cooked,work.parent,image.make)
-            }
-        }
-    }
-    if js:=options.worker.system;js!=nil {
-        work.parent=js.allocator
-        jobs.parallel_for(js,options.worker.worker,len(items),1,run,&work)
-    } else {
-        run(&work,0,len(items),options.worker.worker)
-    }
-}
-
-cooked_mesh_destroy :: proc(cooked:^Cooked_Mesh) {
-    mem.dynamic_arena_destroy(&cooked.arena)
-    cooked^={}
-}
-
-cooked_texture_destroy :: proc(cooked:^Cooked_Texture) {
-    mem.dynamic_arena_destroy(&cooked.arena)
-    cooked^={}
-}
-
-// The meshes and textures built for a model, their memory let go.
-model_cooked_destroy :: proc(model:^Imported_Model) {
-    for &mesh in model.meshes {
-        if mesh.cooked!=nil {cooked_mesh_destroy(mesh.cooked);mesh.cooked=nil}
-    }
-    for &image in model.images {
-        if image.cooked!=nil {cooked_texture_destroy(image.cooked);image.cooked=nil}
-    }
 }

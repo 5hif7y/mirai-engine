@@ -104,10 +104,10 @@ marker_cue_before :: proc(a,b:Marker_Cue_Ready) -> bool {
 // Plays the cue of each marker an entity crossed in the tick, through
 // audio.cue_play by that entity: the row of its .character for that name or,
 // without a .character, its Marker_Cue rows of that marker.
-@(step="fixed",stage="react",loops="game",after="animation_advance")
+@(step="fixed",stage="react",loops="game",after="animation_place")
 animation_cues :: proc(
-    animations:^core.Table(Animation,.Read),events:core.Ref(Animation_Events),playback:core.Ref(Playback),
-    characters:core.Ref(Character_Assets),skeletons:core.Ref(Skeleton_Assets),
+    animations:^core.Table(Animation,.Read),events:core.Ref(Animation_Events),poses:core.Ref(Rig_Poses),
+    characters:core.Ref(Character_Assets),
     cues:^core.Table(Marker_Cue,.Read),index:^Marker_Cues_Ready,
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     worlds:^core.Table(core.World_Transform,.Read),sounds:^audio.Sound_Requests,births:^core.Births,
@@ -123,7 +123,7 @@ animation_cues :: proc(
         if !animated {continue}
         if content:=character_cached(characters,animation.asset);content!=nil {
             for ready,i in content.cues {
-                if ready.marker==event.name {cue_fire(content.set.cues[i],ready,event.entity,"its .character",playback,skeletons,transforms,parents,worlds,sounds,births,problems)}
+                if ready.marker==event.name {cue_fire(content.set.cues[i],ready,event.entity,"its .character",poses,transforms,parents,worlds,sounds,births,problems)}
             }
             continue
         }
@@ -136,19 +136,19 @@ animation_cues :: proc(
         }
         for at in first..<len(rows) {
             if rows[at].animated!=event.entity || rows[at].ready.marker!=event.name {break}
-            if row,has:=core.get(cues,rows[at].row);has {cue_fire(row,rows[at].ready,event.entity,"its Marker_Cue",playback,skeletons,transforms,parents,worlds,sounds,births,problems)}
+            if row,has:=core.get(cues,rows[at].row);has {cue_fire(row,rows[at].ready,event.entity,"its Marker_Cue",poses,transforms,parents,worlds,sounds,births,problems)}
         }
     }
 }
 
 @(private)
 cue_fire :: proc(
-    row:Marker_Cue,ready:Cue_Ready,entity:core.Entity,owner:string,playback:core.Ref(Playback),skeletons:core.Ref(Skeleton_Assets),
+    row:Marker_Cue,ready:Cue_Ready,entity:core.Entity,owner:string,poses:core.Ref(Rig_Poses),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     worlds:^core.Table(core.World_Transform,.Read),sounds:^audio.Sound_Requests,births:^core.Births,problems:^core.Problems,
 ) {
     row:=row
-    pose,placed:=cue_pose(row.anchor,ready.at,entity,playback,skeletons,transforms,parents,worlds)
+    pose,placed:=cue_pose(row.anchor,ready.at,entity,poses,transforms,parents,worlds)
     if !placed {
         core.report(problems,entity,"animation.cue_anchor",
             "the cue of marker '%s' needs the entity placed, or a bone or a socket '%s' of its skeleton; fix %s",
@@ -158,33 +158,13 @@ cue_fire :: proc(
     audio.cue_play(sounds,births,row.cue,ready.channel,pose,entity)
 }
 
+// Where a cue plays: at its entity, or at a bone or a socket of its finished pose of this tick.
 @(private)
 cue_pose :: proc(
-    anchor:Cue_Anchor,at:u64,entity:core.Entity,playback:core.Ref(Playback),skeletons:core.Ref(Skeleton_Assets),
+    anchor:Cue_Anchor,at:u64,entity:core.Entity,poses:core.Ref(Rig_Poses),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     worlds:^core.Table(core.World_Transform,.Read),
 ) -> (mm.Transform,bool) {
     if anchor==.Entity {return constraint_world(transforms,parents,worlds,entity)}
-    rig:=constraint_playing(playback,entity)
-    if rig==nil || rig.seen!=playback.frame || !rig.pose_ready {return {},false}
-    bone:=-1
-    offset:=mm.TRANSFORM_IDENTITY
-    switch anchor {
-    case .Entity:
-    case .Bone: bone=bone_find(rig,at)
-    case .Socket: bone,offset=spatial_socket_find(rig,skeletons.ptr,at)
-    }
-    poses:=playing_pose(rig,.World)
-    if bone<0 || bone>=len(poses) {return {},false}
-    return mm.transform_compose(poses[bone],offset),true
-}
-
-// Where a socket of the skeleton of rig is in the world, by its finished pose of the last tick, or a
-// bone of that name when the skeleton has no such socket: a muzzle flash at the barrel. False for
-// an entity that is no posed rig, or a name its skeleton does not have.
-animation_socket_world :: proc(playback:core.Ref(Playback),skeletons:core.Ref(Skeleton_Assets),rig:core.Entity,name:string) -> (mm.Transform,bool) {
-    if name=="" {return {},false}
-    hash:=base.name_hash(name)
-    if pose,placed:=cue_pose(.Socket,hash,rig,playback,skeletons,nil,nil,nil);placed {return pose,true}
-    return cue_pose(.Bone,hash,rig,playback,skeletons,nil,nil,nil)
+    return rig_point(poses,entity,at,anchor==.Socket)
 }

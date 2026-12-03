@@ -62,13 +62,58 @@ test_sniff :: proc(head:[]u8) -> Sniff {return .Extension}
 TEST_FORMAT :: Format{name="Test",extensions={0=".test"},version=7,space={meters_per_unit=0.01,axes={.Y,.Z,.Negative_X},v_origin=.Bottom},sniff=test_sniff,read=test_read}
 
 @(private="file")
-test_import :: proc(t:^testing.T,format:Format) -> (Imported_Model,Error) {
+test_import :: proc(t:^testing.T,format:Format,options:Import_Options={}) -> (Imported_Model,Error) {
     folder:=base.test_folder(t,"space")
     if folder=="" {return {},{code=.Not_Found}}
     path:=fmt.tprintf("%s/model.test",folder)
     _=os.write_entire_file(path,"anything")
     formats:=[1]Format{format}
-    return import_model(path,formats[:])
+    return import_model(path,formats[:],options)
+}
+
+@(test)
+scale_replaces_format_and_file_units_for_all_spatial_data :: proc(t:^testing.T) {
+    for units in ([2]f32{1,.001}) {
+        for stated in ([2]bool{false,true}) {
+            format:=TEST_FORMAT
+            format.space=ENGINE_SPACE
+            declared:=ENGINE_SPACE
+            declared.meters_per_unit=units
+            if stated {format.data=&declared} else {format.space=declared}
+            for override in ([3]Maybe(f32){nil,.01,2}) {
+                model,error:=test_import(t,format,{scale=override})
+                defer model_destroy(&model)
+                if !testing.expectf(t,error.code==.None,"%s",error.message) {continue}
+                meters:=units
+                if scale,has:=override.?;has {meters=scale}
+                distance:=100*meters
+                testing.expect_value(t,model.space,ENGINE_SPACE)
+                testing.expect(t,near(mesh_triangle(&model.meshes[0],0)[0].position,{distance,0,0}))
+                testing.expect(t,near(model.nodes[0].transform.position,{distance,2*distance,3*distance}))
+                testing.expect(t,near(model.skeletons[0].bones[0].translation,{0,0,distance}))
+                testing.expect_value(t,model.meshes[0].joints[0].inverse_bind[2,3],-distance)
+                keys:=model.animations[0].tracks[0].keys
+                testing.expect(t,near(keys[0].value.xyz,{distance,0,0}))
+                testing.expect(t,near(keys[0].out_slope.xyz,{0,20*meters,0}))
+            }
+        }
+    }
+    for scale in ([4]f32{0,-1,math.inf_f32(1),math.nan_f32()}) {
+        _,error:=test_import(t,TEST_FORMAT,{scale=scale})
+        testing.expect(t,error.code==.Malformed && strings.contains(error.message,"--scale"))
+    }
+}
+
+@(test)
+the_reader_refuses_to_change_basis_after_geometry_starts :: proc(t:^testing.T) {
+    format:=TEST_FORMAT
+    format.read=proc(r:^Reader,bytes:[]u8) -> bool {
+        b:Mesh_Builder
+        builder_init(&b,r)
+        return source_space(r,ENGINE_SPACE)
+    }
+    _,error:=test_import(t,format)
+    testing.expect(t,error.code==.Malformed && strings.contains(error.message,"share a basis"))
 }
 
 @(private="file")

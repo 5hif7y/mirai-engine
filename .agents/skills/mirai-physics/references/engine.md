@@ -33,10 +33,15 @@ follow their entity's transform.
 - `Force_Field`: applies `apply_area` each tick in `force_fields_step` across its `Volume`, one
   request for `force` (N) and one `per_mass` for `acceleration` (m/s^2), with the same direction,
   falloff, range and noise; a value that is not finite is the problem `physics.request_area`.
-- `Joint` & `Joint_State` (`replicated`): entity joining `a` (default parent) and `b` (default
-  world); presets `joint_{fixed,spherical,revolute,prismatic,distance}`. Two static entities keep
-  their joint without an error (each a static body of its own) and it holds once one moves; a
-  joint whose `a` and `b` are one body is `Invalid_Bodies`.
+- `Joint` & `Joint_State` (`replicated`): joins `a` (default the entity of the joint) and `b`
+  (default world) at the frame `a_anchor`/`a_rotation` in the space of `a` (scaled as `a` is); the
+  hierarchy and `Transform` of the entity of the joint play no part, so a joint lives on its body.
+  Its frame on `b` is taken where that frame is when it is made (`Joint_State`) unless `b_frame`.
+  Presets `joint_{fixed,spherical,revolute,prismatic,distance}`. Two static bodies (static
+  colliders, or one jointed to the world) are at rest: no solver joint, no capacity, no error; it
+  is made from the frames it took once one moves. A joint whose `a` and `b` are one body is
+  `Invalid_Bodies`. Scenes before `SCENE_VERSION` 7 move a parent-relative frame into `a_anchor`
+  (`cook/upgrade/scene_6`).
 - A rider of an `input.Mount` (`core.Carried`), and what hangs from it, has no body or compound
   shape until it gets off; a `core.place` on an entity without a made body writes its `Transform`
   (under its parent), where the body is then made.
@@ -168,6 +173,11 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
   replacing gravity/ground; carries animation root motion, and `turn` of the yaw, which faces the
   body instead of its look while it lasts; bad request -> `locomotion.request`). The body's velocity
   is `core.Motion.linear` (`Character_State` has no copy).
+- **Launch:** `launch(requests, e, velocity, mix)` adds a velocity (or with `Override` replaces it)
+  on the next tick in one request: the `Character_Move` gets the change as `launch`, its air drive
+  heads there and `Airborne` keeps the ground from braking it; a walk falls with `jumped` (no
+  coyote jump) and no jump held. Launches of a tick add up. `phys.set_velocity`/`apply_impulse` on
+  a Character are for one without a locomotion: its drive of the next tick would fight them.
 
 ### Own pace
 
@@ -201,7 +211,8 @@ overlaps.
 
 Read-only on `core.Ref(Physics_State)` (returns empty when `!ready`; starting inside returns
 distance 0, zero normal): `raycast`, `raycast_all` (up to `QUERY_HIT_CAPACITY`), `sweep`,
-`sweep_all`, `overlap_{sphere,box,capsule,cylinder}` (`complete` flag), `closest_point`,
+`sweep_all`, `overlap_{sphere,box,capsule,cylinder}` (`complete` flag; an `Overlap_Keep`
+predicate, told whether the body moves, drops entities before they take a result), `closest_point`,
 `body_bounds`, `body_info` (pose, velocities, mass, center and inertia), `collider_raycast`,
 `fluid_at`, `fluids_in`, `fluid_bodies` (presentation only),
 `static_triangles` and `static_changes` (`Static_Cursor` with epoch overflow for navmesh).

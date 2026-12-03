@@ -4,9 +4,13 @@ import "core:fmt"
 import "core:io"
 import "core:os"
 import "core:strings"
-import si "core:sys/info"
+import "core:strconv"
+import "core:sync"
+import "core:thread"
 import "core:time"
 import "mirai:project"
+import "mirai:std/serial"
+import "mirai:std/subprocess"
 
 // The checkouts of one repository share what is costly to download or to
 // build: the dependencies of .deps and the caches under .mirai/cache, kept by
@@ -41,11 +45,15 @@ deps_compiler :: proc(root:string,allocator:=context.allocator) -> (path:string,
 // A lock between processes: who holds it is the only one that runs what it
 // guards, whatever checkout it comes from. The system releases it when its
 // process ends.
+@(private)
+Lock_Mode :: enum {Exclusive,Build,Observer}
+
 Lock :: struct {
     handle:uintptr,
     owner:string, // file that names who holds it
     held:bool,
     next:^Lock,   // what is released with it
+    heartbeat:^Build_Heartbeat,
 }
 
 // Blocks until the lock of path is free and takes it. notice runs once, with
@@ -89,9 +97,16 @@ lock_release :: proc(lock:^Lock) {
         lock.next=nil
     }
     if !lock.held {return}
-    _=os.remove(lock.owner)
+    if pulse:=lock.heartbeat;pulse!=nil {
+        sync.sema_post(&pulse.done)
+        thread.destroy(pulse.worker)
+        free(pulse)
+    }
+    if lock.owner!="" {
+        _=os.remove(lock.owner)
+        delete(lock.owner)
+    }
     lock_close(lock.handle)
-    delete(lock.owner)
     lock^={}
 }
 
@@ -147,11 +162,8 @@ lock_path :: proc(root,name:string,allocator:=context.allocator) -> string {
     return slashes(join(cache_folder(root,"locks",context.temp_allocator),name),allocator)
 }
 
-// The compilations of a machine share a few turns: BUILD_LOCK, the first, and
-// those after it while the memory of another one is free, because together
-// they can run out of it. A generation of shaders has SHADERS_LOCK, which no
-// compilation waits for. Within a checkout or a project they go one at a
-// time: they write the same files. BUILD_NOTE says when one took a turn last
+// Compilations exclude each other only in folders they write. Their shared
+// activity lock lets measurements detect them. BUILD_NOTE names the last build
 // (builds_since). What measures time holds MEASURE_LOCK only while it times,
 // and starts once no compilation runs and no GPU work of another runs
 // (measure_try, gpu_work). While it runs, what would put work on the GPU and
@@ -167,8 +179,8 @@ lock_path :: proc(root,name:string,allocator:=context.allocator) -> string {
 // is idle while it waits for MEASURE_LOCK (measure_try): what holds the
 // measurement never waits for room on the GPU, and no measurement waits for
 // what waits for it.
-BUILD_LOCK :: "build.lock"
-SHADERS_LOCK :: "shaders.lock"
+BUILD_ACTIVITY_LOCK :: "build-activity.lock"
+BUILD_FOLDER_LOCK :: ".mirai/build-turn.lock"
 BUILD_NOTE :: "build.last"
 IMPORT_LOCK :: "import.lock"
 MEASURE_LOCK :: "measure.lock"
@@ -180,14 +192,6 @@ import_lock :: proc(root,scope:string,output:io.Writer) -> (Lock,bool) {
     path:=lock_path(root,IMPORT_LOCK,context.temp_allocator)
     return lock_acquire(path,fmt.tprintf("pid %d, mirai import in %s",os.get_pid(),scope),
         wait_output=output)
-}
-
-// The project still owns the files its build published while it refreshes its packages.
-build_release_turn :: proc(lock:^Lock) {
-    folders:=lock.next
-    lock.next=nil
-    lock_release(lock)
-    lock.next=folders
 }
 
 // Whether this process is part of a measurement: its MEASURE_ENV is set.
@@ -215,134 +219,123 @@ measurement_holds :: proc(root,measurement:string) -> bool {
     return held && strings.has_prefix(holder,fmt.tprintf("pid %s,",measurement))
 }
 
-// The most turns of the compilations of a machine, and the memory free that
-// a turn after the first asks for: what the largest compiler of a build takes.
-BUILD_TURNS :: 4
-BUILD_TURN_MEMORY :: 4<<30
-
-// The file of a turn.
 @(private)
-build_turn_path :: proc(root:string,turn:int,allocator:=context.allocator) -> string {
-    return lock_path(root,turn==0?BUILD_LOCK:fmt.tprintf("build-%d.lock",turn),allocator)
+Build_Heartbeat :: struct {
+    path:string,
+    done:sync.Sema,
+    worker:^thread.Thread,
 }
 
-// The locks a compilation or a generation of shaders holds while it runs.
 @(private)
-build_paths :: proc(root:string) -> []string {
-    paths:=make([]string,BUILD_TURNS+1,context.temp_allocator)
-    for turn in 0..<BUILD_TURNS {paths[turn]=build_turn_path(root,turn,context.temp_allocator)}
-    paths[BUILD_TURNS]=lock_path(root,SHADERS_LOCK,context.temp_allocator)
-    return paths
-}
-
-// How many builds take a turn at once now: one alone without the memory of another.
-build_turns_now :: proc() -> int {
-    return build_turns() if build_memory_free()>=BUILD_TURN_MEMORY else 1
-}
-
-// How many turns this machine has: one per two physical cores, and at least one.
+BUILD_HEARTBEAT_INTERVAL :: 5*time.Second
 @(private)
-build_turns :: proc() -> int {
-    physical,_,counted:=si.cpu_core_count()
-    return clamp(physical/2,1,BUILD_TURNS) if counted else 1
-}
+BUILD_HEARTBEAT_LIMIT :: 2*time.Minute
 
-// The memory a build that starts now can count on; 0 when unknown.
 @(private)
-build_memory_free :: proc() -> i64 {
-    total,free,_,_,known:=si.ram_stats()
-    if !known {return 0}
-    // macOS does not say what is free.
-    return free>0?free:total/2
-}
-
-// Takes the first turn that is free of those there are: one after the first
-// only with the memory of another compilation free. When none is taken,
-// holder is who has the first.
-@(private)
-build_turn_try :: proc(root,what:string,turns:int,memory:i64) -> (lock:Lock,taken:bool,holder:string,failed:bool) {
-    for turn in 0..<turns {
-        if turn>0 && memory<BUILD_TURN_MEMORY {return}
-        written:string
-        lock,taken,written,failed=lock_take(build_turn_path(root,turn,context.temp_allocator),what)
-        if taken || failed {return}
-        if turn==0 {holder=written}
+build_heartbeat :: proc(pulse:^Build_Heartbeat) {
+    for !sync.sema_wait_with_timeout(&pulse.done,BUILD_HEARTBEAT_INTERVAL) {
+        now:=time.now()
+        _=os.change_times(pulse.path,now,now)
+        free_all(context.temp_allocator)
     }
-    return
 }
 
-// Takes what keeps the other compilations out of the files of each folder,
-// one after the other in the order given.
+// A dead owner releases the kernel lock. A living owner with an expired pulse
+// still owns its open file and could resume writing, so its folder fails closed.
 @(private)
-build_folders_acquire :: proc(lock:^Lock,folders:[]string,what:string,notice:proc(holder:string)) {
-    take :: proc(lock:^Lock,folder,what:string,notice:proc(holder:string)) {
-        taken,ok:=lock_acquire(join(folder,".mirai","build-turn.lock"),what,notice)
-        if !ok {return}
-        next:=new(Lock)
+build_owner_stalled :: proc(owner,holder:string,now:time.Time) -> bool {
+    if !strings.has_prefix(holder,"pid ") {return false}
+    comma:=strings.index_byte(holder,',')
+    if comma<5 {return false}
+    pid,valid:=strconv.parse_int(holder[4:comma],10)
+    if !valid || pid<=0 {return false}
+    if !subprocess.process_alive(pid) {return true}
+    modified,error:=os.modification_time_by_path(owner)
+    return error==nil && time.diff(modified,now)>=BUILD_HEARTBEAT_LIMIT
+}
+
+@(private)
+build_folder_acquire :: proc(folder,owner:string,notice:proc(holder:string)) -> (lock:Lock,ok:bool) {
+    path:=join(folder,BUILD_FOLDER_LOCK)
+    owner_path:=fmt.tprintf("%s.owner",path)
+    waited:=time.tick_now()
+    noticed:=false
+    for {
+        // lock_take replaces a dead process's owner record under the same kernel lock.
+        lock,taken,written,failed:=lock_take(path,owner)
+        if failed {return {},false}
+        if taken {
+            pulse,no_memory:=new(Build_Heartbeat)
+            if no_memory!=nil {
+                lock_release(&lock)
+                return {},false
+            }
+            pulse.path=lock.owner
+            pulse.worker=thread.create_and_start_with_poly_data(pulse,build_heartbeat)
+            if pulse.worker==nil {
+                free(pulse)
+                lock_release(&lock)
+                return {},false
+            }
+            lock.heartbeat=pulse
+            return lock,true
+        }
+        if !noticed {
+            if notice!=nil {notice(written)}
+            noticed=true
+        }
+        if time.tick_since(waited)>=time.Second && build_owner_stalled(owner_path,written,time.now()) {
+            fmt.eprintfln("mirai: build in %s has a stale heartbeat (%s)",folder,written)
+            return {},false
+        }
+        time.sleep(250*time.Millisecond)
+    }
+}
+
+// Locks the folders a compilation writes, in order, and publishes its activity.
+// Independent project builds share the activity lock without waiting on each other.
+build_acquire :: proc(root,what:string,folders:[]string,notice:proc(holder:string)=nil) -> (lock:Lock,ok:bool) {
+    defer if !ok {lock_release(&lock)}
+    owner:=fmt.tprintf("pid %d, %s",os.get_pid(),what)
+    for folder,i in folders {
+        repeated:=false
+        for other in folders[:i] {repeated||=project.path_same(folder,other)}
+        if repeated {continue}
+        taken,held:=build_folder_acquire(folder,owner,notice)
+        if !held {return lock,false}
+        next,no_memory:=new(Lock)
+        if no_memory!=nil {
+            lock_release(&taken)
+            return lock,false
+        }
         next^=taken
         next.next=lock.next
         lock.next=next
     }
-    for folder,i in folders {
-        repeated:=false
-        for other in folders[:i] {repeated||=project.path_same(folder,other)}
-        if !repeated {take(lock,folder,what,notice)}
-    }
-}
-
-@(private)
-build_note :: proc(root,what:string) {
-    _=os.write_entire_file(lock_path(root,BUILD_NOTE,context.temp_allocator),transmute([]u8)what)
-}
-
-// Blocks until no other compilation writes the files of the folders it
-// writes and a turn of the checkouts of root is free, takes them and notes
-// that a compilation starts now: BUILD_NOTE holds what, and its modification
-// time is when. folders: the root of the engine when it builds the engine or
-// writes in it, a project alone when it builds against binaries that stand,
-// so the builds of two projects run side by side. notice runs once for each
-// thing it waits for, with who has it.
-build_acquire :: proc(root,what:string,folders:[]string,notice:proc(holder:string)=nil) -> (lock:Lock,ok:bool) {
-    held:Lock
-    build_folders_acquire(&held,folders,what,notice)
-    noticed:=false
+    activity:=lock_path(root,BUILD_ACTIVITY_LOCK,context.temp_allocator)
+    folder:=os.dir(activity)
+    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return lock,false}
     for {
-        turn,taken,holder,failed:=build_turn_try(root,what,build_turns(),build_memory_free())
-        if failed {break}
-        if taken {
-            lock,ok=turn,true
-            build_note(root,what)
-            break
-        }
-        if !noticed && notice!=nil {
-            notice(holder)
-            noticed=true
-        }
-        time.sleep(250*time.Millisecond)
+        handle,taken,failed:=lock_try(activity,.Build)
+        if failed {return lock,false}
+        if taken {lock.handle,lock.held=handle,true;break}
+        time.sleep(10*time.Millisecond)
     }
-    lock.next=held.next
-    return
+    _=serial.file_write_atomic(lock_path(root,BUILD_NOTE,context.temp_allocator),transmute([]u8)owner)
+    return lock,true
 }
 
-// The same for a generation of shaders, which takes no turn of the
-// compilations: only one generation runs at a time.
-shaders_acquire :: proc(root,what:string,notice:proc(holder:string)=nil) -> (lock:Lock,ok:bool) {
-    held:Lock
-    build_folders_acquire(&held,{root},what,notice)
-    lock,ok=lock_acquire(lock_path(root,SHADERS_LOCK,context.temp_allocator),what,notice)
-    if ok {build_note(root,what)}
-    lock.next=held.next
-    return
+// Whether a build holds the shared activity lock now.
+build_active :: proc(root:string) -> bool {
+    path:=lock_path(root,BUILD_ACTIVITY_LOCK,context.temp_allocator)
+    handle,taken,failed:=lock_try(path,.Observer)
+    if taken {lock_close(handle)}
+    return !taken && !failed
 }
 
-// Whether a compilation that takes a turn ran at some moment since since:
-// one holds it now or took it after since. A measurement starts once no
-// compilation runs (measure_try, and the lock_wait of who takes MEASURE_LOCK),
-// so one that took it before since ended before the measurement started.
+// Whether a compilation is active or started since the given time.
 builds_since :: proc(root:string,since:time.Time) -> bool {
-    for path in build_paths(root) {
-        if held,_,_:=lock_holder(path,context.temp_allocator);held {return true}
-    }
+    if build_active(root) {return true}
     info,error:=os.stat(lock_path(root,BUILD_NOTE,context.temp_allocator),context.temp_allocator)
     return error==nil && time.diff(since,info.modification_time)>=0
 }
@@ -442,19 +435,15 @@ measure_try :: proc(root,what:string,wait:=time.Duration(0),part_of:="",notice:p
         tell(&waited,notice,.Measurement,holder)
         lock_wait(measure_path,nil,left)
     }
-    for build_path in build_paths(root) {
-        for {
-            build,taken,builder,failed:=lock_take(build_path,what)
-            lock_release(&build)
-            if taken || failed {break}
-            left:=wait-time.tick_since(start)
-            if left<=0 {
-                lock_release(&lock)
-                return {},false,builder,.Build
-            }
-            tell(&waited,notice,.Build,builder)
-            lock_wait(build_path,nil,left)
+    for build_active(root) {
+        holder="an active build"
+        left:=wait-time.tick_since(start)
+        if left<=0 {
+            lock_release(&lock)
+            return {},false,holder,.Build
         }
+        tell(&waited,notice,.Build,holder)
+        time.sleep(min(left,250*time.Millisecond))
     }
     measurer:=fmt.tprintf("%d",os.get_pid())
     for {

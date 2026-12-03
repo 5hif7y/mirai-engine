@@ -467,45 +467,33 @@ cluster_dag_of_a_closed_mesh_cuts_without_cracks_and_is_deterministic :: proc(t:
 }
 
 @(test)
-cluster_levels_cut_one_whole_level :: proc(t:^testing.T) {
+cluster_level_is_drawn_whole_by_every_view :: proc(t:^testing.T) {
     ball:Mesh_Buffer
     mesh_buffer_init(&ball,context.temp_allocator)
     welded(&ball,proc(out:^Mesh_Buffer) {icosphere_build(out,1,5)})
-    // Three levels in one index buffer, each from level 0.
-    indices:=make([dynamic]u32,context.temp_allocator)
-    ranges:=make([dynamic]Cluster_Range,context.temp_allocator)
-    levels:=make([dynamic]Cluster_Level,context.temp_allocator)
-    destination:=make([]u32,len(ball.indices),context.temp_allocator)
-    target:=len(ball.indices)
-    for k in 0..<3 {
-        result,_:=simplify(destination,ball.indices[:],ball.positions[:],target,max(f32),{.Error_Absolute})
-        append(&levels,Cluster_Level{u32(len(ranges)),1,k==0?0:result.position_error})
-        append(&ranges,Cluster_Range{u32(len(indices)),u32(result.index_count),0})
-        append(&indices,..destination[:result.index_count])
-        target/=4
-    }
     dag:Cluster_Dag
     defer cluster_dag_destroy(&dag)
-    testing.expect_value(t,cluster_levels_build(&dag,ball.positions[:],indices[:],ranges[:],levels[:]),Cluster_Error.None)
-    testing.expect(t,dag.levels==3 && dag.groups==3)
-    per_level:[3]int
-    for c in dag.clusters {per_level[c.level]+=1}
+    ranges:=[]Cluster_Range{{0,u32(len(ball.indices)),0}}
+    testing.expect_value(t,cluster_level_build(&dag,ball.positions[:],ball.indices[:],ranges),Cluster_Error.None)
+    testing.expect(t,dag.levels==1 && dag.groups==1 && len(dag.clusters)>1)
+    triangles:u32
+    for c in dag.clusters {
+        triangles+=c.triangle_count
+        testing.expect(t,c.level==0 && c.own.error==0 && c.parent.error==max(f32),"a cluster of level 0 alone has no error and nothing replaces it")
+    }
+    testing.expect_value(t,int(triangles)*3,len(ball.indices))
     rng:=base.rng_make(5)
-    picked:[3]bool
     for _ in 0..<64 {
         camera:=mm.random_in_sphere(&rng)*f32(2+rng_int(&rng,60))
         threshold:=f32(rng_int(&rng,10))*0.002
-        drawn:[3]int
         for c in dag.clusters {
-            if projected(c.own,camera)<=threshold && projected(c.parent,camera)>threshold {drawn[c.level]+=1}
+            testing.expect(t,projected(c.own,camera)<=threshold && projected(c.parent,camera)>threshold,"a view leaves a cluster of level 0 alone out")
         }
-        whole:=0
-        for n,k in drawn {
-            if n==per_level[k] {whole+=1;picked[k]=true} else if n!=0 {testing.expect(t,false,"a cut draws part of a level");return}
-        }
-        testing.expect_value(t,whole,1)
     }
-    testing.expect(t,picked[0] && picked[2],"near the first level, far the last")
+    // Without ranges there is nothing to build, and one outside the indices is refused.
+    testing.expect_value(t,cluster_level_build(&dag,ball.positions[:],ball.indices[:],nil),Cluster_Error.None)
+    testing.expect_value(t,len(dag.clusters),0)
+    testing.expect_value(t,cluster_level_build(&dag,ball.positions[:],ball.indices[:],{{3,u32(len(ball.indices)),0}}),Cluster_Error.Invalid_Mesh)
 }
 
 // A cloud of cards of two triangles in two octaves of size a quarter of a

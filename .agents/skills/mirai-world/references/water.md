@@ -179,10 +179,13 @@ between it only sends those that moved one step of `WET_LEVELS`.
 
 `water_hearing` (`late`, before `audio_reverb` and `audio_buses`) writes the
 [`Audio_Medium`](../../mirai-gameplay/references/libraries.md#audio) from the fluid where the
-listener is (`audio.listener_position`, `phys.fluid_at`): under the surface of a fluid, outside a
-dry box, the master loses the highs (`UNDER_LOWPASS`), the water reverb sounds (`UNDER_REVERB`) and
-the buses blend to the project's snapshot `UNDER_SNAPSHOT` (`"underwater"`), if its
-`Audio_Settings` has one; above, the air.
+listener is (`audio.listener_position`, `phys.fluid_at`), as the `Water_Acoustics` of the fluid's
+entity say (`WATER_ACOUSTICS_DEFAULT` without one): under the surface of a fluid, outside a dry
+box, the master loses the highs (`lowpass`) and the water reverb sounds (`reverb`), or, when the
+project's `Audio_Settings` has the snapshot `UNDER_SNAPSHOT` (`"underwater"`), that snapshot
+alone shapes the mix (`audio.medium_own`). `Water_Hearing` holds per listener slot whether it is
+under: it goes under `surface_band` below the surface and out `surface_band` above it, and the
+medium's weight fades in over `enter` and out over `exit` (`listener_hear`).
 
 ## Scene
 
@@ -220,7 +223,7 @@ scenes of the demo have them. Station 23 of its physics gallery has an L-shaped 
   between levels; one splash per body that enters fast and none from a still one; the bodies carry
   to the shaders the waves measured from the pass origin; bubbles from one that moves under water
   and none from a still one; wetness rises in the water and dries in `WET_SECONDS`; the medium
-  under the surface (`interaction_test.odin`), one per listener of a split screen; what the water
+  under the surface past its band and its fades (`interaction_test.odin`); what the water
   takes of the light at a depth, per color, along the bent sun and the view
   (`the_water_takes_the_light_on_its_way_down`).
 - The waves in physics: `mirai test plugins/physics/runtime/sim` (`fluid_waves_test.odin`) and

@@ -18,7 +18,7 @@ match_test_rig :: proc(library:^Library) -> (rig:Match_Rig,clips:[3]Match_Clip,o
     body:=body_map_empty();body.up={0,1,0}
     body.bones[.Pelvis],body.bones[.Foot_L],body.bones[.Foot_R],body.bones[.Head]=1,2,3,4
     rig={skeleton={parents[:],names[:],rest[:]},body=body,left_foot=2,right_foot=3,hips=1}
-    if !library_init(library,{max_keys=64,max_tracks=32,max_clips=8,max_markers=8}) {return}
+    if !library_init(library,{max_keys=128,max_tracks=48,max_clips=16,max_markers=8}) {return}
     still:=[2]Keyframe{{time=0,value={.1,-.95,0,0}},{time=1,value={.1,-.95,0,0}}}
     other:=[2]Keyframe{{time=0,value={-.1,-.95,0,0}},{time=1,value={-.1,-.95,0,0}}}
     left:=[4]Keyframe{{time=0,value={.1,-.95,-.375,0}},{time=.5,value={.1,-.95,.375,0}},{time=.75,value={.1,-.8,0,0}},{time=1,value={.1,-.95,-.375,0}}}
@@ -261,7 +261,9 @@ a_mirrored_clip_adds_the_rows_of_its_reflected_pose :: proc(t:^testing.T) {
 // A loop that travels with its body turned away from the rest of its rig in every frame is
 // turned, alone or among others and in place too: made facing another axis, it plays sideways or
 // backward to where the body goes. A strafe and its mirror (they go sideways facing their rest), a
-// pivot (it faces its rest at its start) and an entry are not.
+// pivot (it faces its rest at its start) and an entry are not, nor are the walks of a body that turns
+// to either side as it goes (a 2.5D body: a side walk and its mirror, or one walk to each side); a
+// set made facing another axis (a walk and its mirror turned back, all to one side) still is.
 @(test)
 a_range_whose_body_faces_away_from_its_rest_in_every_frame_is_turned :: proc(t:^testing.T) {
     library:Library;defer library_destroy(&library)
@@ -283,19 +285,24 @@ a_range_whose_body_faces_away_from_its_rest_in_every_frame_is_turned :: proc(t:^
     still:=[2]Keyframe{{time=0,value={.1,-.95,0,0}},{time=1,value={.1,-.95,0,0}}}
     other:=[2]Keyframe{{time=0,value={-.1,-.95,0,0}},{time=1,value={-.1,-.95,0,0}}}
     quarter:=[1]Keyframe{yaw(0,cmath.PI/2)}
+    other_quarter:=[1]Keyframe{yaw(0,-cmath.PI/2)}
     half:=[1]Keyframe{yaw(0,cmath.PI)}
     pivot:=[3]Keyframe{yaw(0,0),yaw(.5,cmath.PI/2),yaw(1,cmath.PI)}
     // At its root: as a 2.5D game turns its body inside the clip.
     Desc :: struct {name:string,turn:[]Keyframe,feet:[2][]Keyframe}
-    descs:=[5]Desc{{"strafe",nil,{across_l[:],across_r[:]}},{"side",quarter[:],{left[:],right[:]}},{"back",half[:],{left[:],right[:]}},{"pivot",pivot[:],{left[:],right[:]}},{"side_idle",quarter[:],{still[:],other[:]}}}
-    made:[5]Clip
+    descs:=[6]Desc{{"strafe",nil,{across_l[:],across_r[:]}},{"side",quarter[:],{left[:],right[:]}},{"back",half[:],{left[:],right[:]}},{"pivot",pivot[:],{left[:],right[:]}},{"side_idle",quarter[:],{still[:],other[:]}},{"other_side",other_quarter[:],{left[:],right[:]}}}
+    made:[6]Clip
     for d,i in descs {
         tracks:=[3]Track_Desc{{target=names[2],property=.Position,keys=d.feet[0]},{target=names[3],property=.Position,keys=d.feet[1]},{target=names[0],property=.Rotation,keys=d.turn}}
         error:Clip_Error
         made[i],error=clip_add(&library,{name=base.name_hash(d.name),loop=.Loop,tracks=tracks[:3 if d.turn!=nil else 2]})
         if !testing.expect_value(t,error,Clip_Error.None) {return}
     }
-    strafe,side,back,pivoting,side_idle:=made[0],made[1],made[2],made[3],made[4]
+    strafe,side,back,pivoting,side_idle,other_side:=made[0],made[1],made[2],made[3],made[4],made[5]
+    // Turned at its hips, which a mirror turns the other way (it keeps the turn of a root).
+    hip_tracks:=[3]Track_Desc{{target=names[2],property=.Position,keys=left[:]},{target=names[3],property=.Position,keys=right[:]},{target=names[1],property=.Rotation,keys=quarter[:]}}
+    hip_side,hip_error:=clip_add(&library,{name=base.name_hash("hip_side"),loop=.Loop,tracks=hip_tracks[:]})
+    if !testing.expect_value(t,hip_error,Clip_Error.None) {return}
     Case :: struct {name:string,set:[]Match_Clip,turned:[]bool}
     cases:=[]Case{
         {"a strafe and its mirror along X",{clips[1],{clips={0=strafe},modes=1<<1},{clips={0=strafe},modes=1<<1,mirror=true}},{false,false,false}},
@@ -303,6 +310,11 @@ a_range_whose_body_faces_away_from_its_rest_in_every_frame_is_turned :: proc(t:^
         {"a single turned clip",{{clips={0=side},modes=1<<1}},{true}},
         {"a turned clip in place told its speed",{clips[0],{clips={0=side_idle},modes=1<<1,speed=2}},{false,true}},
         {"a pivot and a turned entry",{clips[1],{clips={0=pivoting},modes=1<<1},{clips={0=side},modes=1<<0,entry=true}},{false,false,false}},
+        {"a 2.5D side walk and its mirror",{clips[0],{clips={0=hip_side},modes=1<<1},{clips={0=hip_side},modes=1<<1,mirror=true}},{false,false,false}},
+        {"a walk turned at its root and its mirror, which keeps that turn",{clips[0],{clips={0=side},modes=1<<1},{clips={0=side},modes=1<<1,mirror=true}},{false,true,true}},
+        {"a 2.5D walk to each side and a run to one",{clips[0],{clips={0=side},modes=1<<1},{clips={0=other_side},modes=1<<1},{clips={0=side},modes=1<<1,speed=4}},{false,false,false,false}},
+        {"a walk turned back and its mirror",{clips[0],{clips={0=back},modes=1<<1},{clips={0=back},modes=1<<1,mirror=true}},{false,true,true}},
+        {"two walks turned to one side",{{clips={0=side},modes=1<<1},{clips={0=side},modes=1<<1,speed=4}},{true,true}},
     }
     for c in cases {
         db:Match_Database;defer match_database_free(&db)

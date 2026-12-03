@@ -126,11 +126,6 @@ class VerificationTest(unittest.TestCase):
 
 
 class RepositoryRulesTest(unittest.TestCase):
-    def test_every_skill_must_be_a_row_of_the_readme(self):
-        readme = "| a | [x](.agents/skills/mirai-x/SKILL.md) |"
-        self.assertEqual(checker.readme_errors(["mirai-x"], readme), [])
-        self.assertEqual(len(checker.readme_errors(["mirai-x", "mirai-y"], readme)), 1)
-
     def test_a_claude_file_imports_agents_only_when_both_exist(self):
         self.assertEqual(checker.claude_errors(None, True), [])
         self.assertEqual(checker.claude_errors("x", False), [])

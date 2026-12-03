@@ -18,10 +18,12 @@ scale_to_fit :: proc "contextless" (size,reference:[2]f32) -> f32 {
     return max(min(size.x/reference.x,size.y/reference.y),0.01)
 }
 
+WHITE :: Color{255,255,255,255}
+
 Image :: struct {
     id:Id,
     quad:Quad,
-    tint:Color,          // white when transparent
+    tint:Color,          // multiplied into the image; {0,0,0,0} is transparent
     width,height:Size,
     border:[4]f32,       // nine slice when any is set: left, top, right, bottom in layout units
     border_uv:[4]f32,    // the same borders as a fraction of the image
@@ -34,8 +36,7 @@ Image :: struct {
 }
 @(private)
 image_paint :: proc(i:Image) -> Paint {
-    tint:=i.tint if i.tint!={} else Color{255,255,255,255}
-    p:=Paint{kind=.Image,quad=i.quad,fill=tint,fit=i.fit,image_size=i.size,program=i.program}
+    p:=Paint{kind=.Image,quad=i.quad,fill=i.tint,fit=i.fit,image_size=i.size,program=i.program}
     if i.border!={} {p.kind,p.border,p.border_uv=.Nine_Slice,i.border,i.border_uv}
     if l:=i.look;l!=nil {
         p.corners,p.stroke,p.stroke_width,p.program_values=l.radius,l.stroke,l.stroke_width,l.program_values

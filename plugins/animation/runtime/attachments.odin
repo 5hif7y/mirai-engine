@@ -10,6 +10,12 @@ import mm "mirai:std/math"
 // The longest a socket switch (attach) takes, seconds.
 ATTACH_BLEND_MAX :: 0.2
 
+Attachment_Sample :: struct {
+    offset:mm.Transform,
+    bone:i32,
+    valid:bool,
+}
+
 Attachment_Binding :: struct {
     entity:core.Entity,
     skeleton:base.Asset_Id,
@@ -22,6 +28,12 @@ Attachment_Binding :: struct {
     from:mm.Transform,   // where a switch starts: in the world until the first pose after it (from_world), then in the axes of its bone
     blend,blended:f32,   // seconds of the switch and of it gone
     placed_ok,from_world:bool,
+    rest_blend:f32,             // Bone_Attachment.blend
+    follow_span,follow_bone:u64, // base.name_hash of Bone_Attachment.follow_span and its bone; 0: none
+    follow_index:int,            // follow_bone in the pose of the rig; -1: none
+    follow:mm.Transform,         // where it holds through the span, in the axes of follow_bone
+    following:bool,
+    draw_previous,draw_current:Attachment_Sample,
 }
 
 // A socket a game asked a Bone_Attachment to be at instead of its own (attach); serial grows with
@@ -72,6 +84,20 @@ attaches_take :: proc(runtime:^Modifier_Runtime,requests:^Animation_Requests,pro
         a:=&runtime.attached[at]
         a.socket,a.blend,a.serial=asked.socket,asked.blend,runtime.attach_serial
     }
+}
+
+// Whether an action rig plays is inside a span of that name of its clip, from its Span_Begin to its
+// Span_End (a window of the action): what gameplay holds or allows while a swing lasts.
+in_span :: proc(actions:core.Ref(Action_Runtime),rig:core.Entity,name:string) -> bool {
+    return name!="" && span_open(actions.ptr,rig,base.name_hash(name))
+}
+
+@(private)
+span_open :: proc(actions:^Action_Runtime,rig:core.Entity,name:u64) -> bool {
+    state:=action_state(actions,rig)
+    if state==nil || name==0 {return false}
+    for &windows in state.windows {for window in windows {if window==name {return true}}}
+    return false
 }
 
 // Where the attachment of an entity is asked to be, by attach: nil when it rests where its
@@ -149,15 +175,28 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
                 cached.revision==definition.revision && cached.asked==serial {continue}
         }
         binding:=Attachment_Binding{entity=entity,stamp=stamp,revision=definition.revision,
-            skeleton=definition.id,offset=config.offset,index=-1,asked=serial}
+            skeleton=definition.id,offset=config.offset,index=-1,asked=serial,follow_index=-1,
+            rest_blend=clamp(config.blend,0,ATTACH_BLEND_MAX) if config.blend>0 else 0}
+        if config.follow_span[0]!=0 {
+            binding.follow_span=base.name_hash(base.text_get(config.follow_span[:]))
+            binding.follow_bone,_=bone_ref_hash(config.follow_bone)
+        }
         if current>=0 {
             // A switch starts where it was; bound again for another reason, it goes on.
             was:=rig.attachments[current]
             binding.placed,binding.placed_ok=was.placed,was.placed_ok
-            if was.asked==serial {
-                binding.from,binding.from_world,binding.blend,binding.blended=was.from,was.from_world,was.blend,was.blended
-            } else if asked!=nil && asked.blend>0 && was.placed_ok {
+            if binding.skeleton==was.skeleton && binding.revision==was.revision {
+                binding.draw_current=was.draw_current
+            }
+            if binding.follow_span==was.follow_span && binding.follow_bone==was.follow_bone {
+                binding.follow,binding.following=was.follow,was.following
+            }
+            if was.asked!=serial && asked!=nil && asked.blend>0 && was.placed_ok {
                 binding.from,binding.from_world,binding.blend=was.placed,true,asked.blend
+            } else if was.asked==serial && was.stamp!=stamp && binding.rest_blend>0 && was.placed_ok {
+                binding.from,binding.from_world,binding.blend=was.placed,true,binding.rest_blend
+            } else if was.asked==serial {
+                binding.from,binding.from_world,binding.blend,binding.blended=was.from,was.from_world,was.blend,was.blended
             }
         }
         if asked!=nil && asked.socket[0]!=0 {

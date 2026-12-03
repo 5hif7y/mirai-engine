@@ -56,7 +56,7 @@ mesh_build_encodes_any_finite_extent :: proc(t:^testing.T) {
     for c in cases {
         vertices,indices:=reach_grid(c.scale,c.center,c.uv)
         g,dag:Mesh_Geometry
-        testing.expectf(t,mesh_build({vertices=vertices},indices,nil,&g,context.temp_allocator),"%v",c)
+        testing.expectf(t,mesh_build({vertices=vertices},indices,&g,context.temp_allocator),"%v",c)
         if len(g.clusters)>0 {reach_close(t,g,vertices,indices)}
         testing.expectf(t,mesh_build_dag({vertices=vertices},indices,&dag,context.temp_allocator),"dag %v",c)
         if len(dag.clusters)>0 {reach_close(t,dag,vertices,indices)}
@@ -76,7 +76,7 @@ mesh_build_refuses_what_is_not_a_number :: proc(t:^testing.T) {
         case 3: vertices[7].position.z=math.inf_f32(-1)
         }
         g:Mesh_Geometry
-        testing.expect(t,!mesh_build({vertices=vertices,flags={.Has_Uv1}},indices,nil,&g,context.temp_allocator))
+        testing.expect(t,!mesh_build({vertices=vertices,flags={.Has_Uv1}},indices,&g,context.temp_allocator))
         testing.expect(t,!mesh_build_dag({vertices=vertices,flags={.Has_Uv1}},indices,&g,context.temp_allocator))
         free_all(context.temp_allocator)
     }

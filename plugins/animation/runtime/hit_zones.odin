@@ -112,8 +112,8 @@ hit_zones_placed :: proc(poses:^core.Table(Hit_Zone_Pose,$A),rig:core.Entity) ->
 
 // Places the hit zones of every rig that has them on its finished pose of the tick. Nothing runs in
 // a world without zones.
-@(step="fixed",loops="game",stage="react",after="animation_advance")
-animation_hit_zones :: proc(sets:^core.Table(Hit_Zone_Set,.Read),poses:^core.Table(Hit_Zone_Pose),zones:core.Records(Hit_Zones),playback:core.Ref(Playback),problems:^core.Problems) {
+@(step="fixed",loops="game",stage="react",after="animation_place")
+animation_hit_zones :: proc(sets:^core.Table(Hit_Zone_Set,.Read),poses:^core.Table(Hit_Zone_Pose),zones:core.Records(Hit_Zones),rigs:core.Ref(Rig_Poses),problems:^core.Problems) {
     if core.count(sets)==0 && len(poses.entities)==0 {return}
     for e in poses.entities {
         if !core.has(sets,e) {core.remove(poses,e)}
@@ -124,27 +124,27 @@ animation_hit_zones :: proc(sets:^core.Table(Hit_Zone_Set,.Read),poses:^core.Tab
         set:=core.at(sets,row)
         record:=zones_of(zones,set.zones)
         if record==nil && set.zones!={} {core.record_missing(zones.set,set.zones.table,set.zones.row,"Hit_Zones",problems,e)}
-        state:=constraint_playing(playback,e)
+        world,_,tick,ready:=world_slice(rigs,e)
         pose,posed:=core.get(poses,e)
         if !posed {
             pose={}
             for &bone in pose.bones {bone=-1}
         }
         placed:u16
-        if record!=nil && state!=nil && state.pose_ready {
-            world:=playing_pose(state,.World)
-            if !posed || pose.bound!=state.bound || pose.generation!=generation {
-                pose.bound,pose.generation=state.bound,generation
+        if record!=nil && ready && tick!=0 {
+            bound:=rigs.rigs[rig_pose_find(rigs.ptr,e)].bound
+            if !posed || pose.bound!=bound || pose.generation!=generation {
+                pose.bound,pose.generation=bound,generation
                 for &zone,i in record.zones {
                     pose.bones[i]=-1
                     if zone.shape==.None {continue}
                     name:=base.text_get(zone.bone[:])
-                    bone:=bone_find(state,base.name_hash(name)) if name!="" else -1
-                    if bone<0 || bone>=len(world) || bone>int(max(i16)) {
+                    handle,found:=rig_bone(rigs,e,bone_ref(name))
+                    if !found || int(handle.index)>=len(world) || handle.index>i32(max(i16)) {
                         core.report(problems,e,"animation.hit_zone","zone %d of its Hit_Zone_Set names the bone '%s', which its skeleton does not have; name a bone of the skeleton or a part of its body (@head)",i,name)
                         continue
                     }
-                    pose.bones[i]=i16(bone)
+                    pose.bones[i]=i16(handle.index)
                 }
             }
             for &zone,i in record.zones {

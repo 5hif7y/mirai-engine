@@ -19,7 +19,7 @@ import mm "mirai:std/math"
 // space when the file says it (source_space), and returns false after fail.
 Reader :: struct {
     out:mem.Allocator,
-    options:Import_Options, // its settings are those the import applies: those its package keeps when it has one
+    options:Import_Options,
     data:rawptr,          // Format.data: the options of the format
     path:string,          // of the source: absolute, with forward slashes
     directory:string,
@@ -27,6 +27,7 @@ Reader :: struct {
     stem:string,          // what the model is named (its prefab, its clips): the stem of the file unless the format names it otherwise
     space:Source_Space,   // of the source: Format.space unless the reader states another
     basis:Basis,          // of space
+    space_locked:bool,    // a mesh builder has begun reading in this space
     meshes:[dynamic]Imported_Mesh,
     materials:[dynamic]Imported_Material,
     images:[dynamic]Imported_Image,
@@ -111,6 +112,7 @@ material_add :: proc(r:^Reader,name:string,index:int,info:asset.Material_Info,im
 
 // The row of a mesh, named apart from those before it.
 mesh_add :: proc(r:^Reader,mesh:Imported_Mesh) -> int {
+    r.space_locked=true
     named:=mesh
     named.name=unique_name(r,&r.mesh_names,mesh.name,len(r.meshes))
     append(&r.meshes,named)

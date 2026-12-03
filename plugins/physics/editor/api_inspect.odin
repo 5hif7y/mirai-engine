@@ -144,8 +144,7 @@ physics_inspect :: proc(call:^api.Call,w:core.World_Ref,e:core.Entity,name:strin
             j:=table.entities[i]
             st,known:=editor.entity_get(w,j,phys.Joint_State)
             if !known || !st.broken {continue}
-            a:=joint.a
-            if a==core.NONE {a=editor.entity_parent(w,j)}
+            a:=phys.joint_a(j,joint)
             if a!=e && joint.b!=e {continue}
             append(&joints,Physics_Inspect_Joint{joint=j,a=a,b=joint.b,broken=true,break_force=joint.break_force,break_torque=joint.break_torque})
         }

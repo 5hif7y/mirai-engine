@@ -23,7 +23,7 @@ SOURCE_CACHE_CAPACITY :: 256
 SOURCE_DEPENDENCIES :: ANIMATION_SOURCES+1
 // The .anim an entity plays besides its Animation (playing_extras): that of its base clip, one by
 // slot of its stack and the one its base fades from, last.
-SOURCE_EXTRAS :: STACK_SLOTS+2
+SOURCE_EXTRAS :: STACK_CAPACITY+2
 Source_Extras :: [SOURCE_EXTRAS]base.Asset_Id
 // first: the extra a set without animation plays first (source_extras_primary); extras: sorted,
 // each once, the empty ones last, so the slots they play in do not part plans.

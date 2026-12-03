@@ -14,7 +14,7 @@ when #config(MIRAI_BENCH,false) {
 bench_rig_dispatch_and_multi_ik_scaling :: proc(t:^testing.T) {
     problems:core.Problems
     COUNTS :: [?]int{8,64,256}
-    log.infof("rig binding bytes/operation: twist %d, spring %d, Multi IK %d",size_of(Twist_Binding),size_of(Spring_Binding),size_of(Multi_IK_Binding))
+    log.infof("rig binding bytes/operation: twist %d, bone dynamics %d, Multi IK %d",size_of(Twist_Binding),size_of(Dynamics_Binding),size_of(Multi_IK_Binding))
     labels:=[?]string{"no rig operations","two disabled operations per kind","one active Multi IK"}
     for count in COUNTS {
         for label,variant in labels {
@@ -30,7 +30,7 @@ bench_rig_dispatch_and_multi_ik_scaling :: proc(t:^testing.T) {
                 multis:=make([]Multi_IK_Constraint,operations,context.temp_allocator)
                 others:=operations if variant==1 else 0
                 twists:=make([]Twist_Constraint,others,context.temp_allocator)
-                springs:=make([]Spring_Constraint,others,context.temp_allocator)
+                dynamics:=make([]Bone_Dynamics,others,context.temp_allocator)
                 for operation in 0..<operations {
                     multi:=MULTI_IK_CONSTRAINT_DEFAULT
                     multi.root=bone_ref("joint1")
@@ -46,20 +46,20 @@ bench_rig_dispatch_and_multi_ik_scaling :: proc(t:^testing.T) {
                     twist:=TWIST_CONSTRAINT_DEFAULT
                     twist.source,twist.root,twist.end,twist.enabled=bone_ref("joint5"),chain.root,chain.end,false
                     base.text_set(twist.name[:],fmt.tprintf("roll%d",operation))
-                    spring:=SPRING_CONSTRAINT_DEFAULT
-                    spring.root,spring.end,spring.enabled=chain.root,chain.end,false
-                    base.text_set(spring.name[:],fmt.tprintf("tail%d",operation))
+                    dynamics_config:=BONE_DYNAMICS_DEFAULT
+                    dynamics_config.roots,dynamics_config.tips,dynamics_config.enabled={chain.root},{chain.end},false
+                    base.text_set(dynamics_config.name[:],fmt.tprintf("tail%d",operation))
                     twists[operation]=twist
-                    springs[operation]=spring
+                    dynamics[operation]=dynamics_config
                 }
-                test_modifier_profile(&modifiers,&characters,entity,{twist=twists,springs=springs,multi_ik=multis})
+                test_modifier_profile(&modifiers,&characters,entity,{twist=twists,dynamics=dynamics,multi_ik=multis})
             }
                         for &state in states {
                 if !testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,{},mm.TRANSFORM_IDENTITY,1.0/60)) {return}
             }
             state_bytes:=0
             for &rig in modifiers.rigs {
-                state_bytes+=cap(rig.twist_states)*size_of(Twist_Binding)+cap(rig.spring_states)*size_of(Spring_Binding)+cap(rig.multi_states)*size_of(Multi_IK_Binding)
+                state_bytes+=cap(rig.twist_states)*size_of(Twist_Binding)+cap(rig.dynamics_states)*size_of(Dynamics_Binding)+cap(rig.multi_states)*size_of(Multi_IK_Binding)
                 for &binding in rig.multi_states {state_bytes+=cap(binding.backup)*size_of(mm.Transform)}
             }
             log.infof("rig dispatch, %d rigs, %s: %d capacity bytes for solver state and pose scratch",count,label,state_bytes)

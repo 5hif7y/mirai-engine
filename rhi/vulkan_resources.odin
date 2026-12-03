@@ -720,18 +720,19 @@ vk_pipeline_name :: proc(p: ^Vk_Pipeline) -> string {return string(p.name_bytes[
 @(private)
 vk_pipeline_named :: proc(p: ^Vk_Pipeline, name: string) {p.name_length = u8(copy(p.name_bytes[:], name))}
 
-// Holds a pipeline made on any thread; 0 when the pool is full.
+// Holds a pipeline made on any thread, growing the table on demand; 0 with an
+// explicit error when growth fails (out of memory or hard table limit).
 @(private)
 vk_pipeline_add :: proc(d: ^Device, p: ^Vk_Pipeline) -> Pipeline {
 	sync.guard(&d.pipeline_lock)
-	if !device_room(d, &d.pipelines, "pipelines") {vk_release_pipeline(d, p); return 0}
-	return Pipeline(pool_add(&d.pipelines, p^))
-}
-
-@(private)
-vk_pipeline_room :: proc(d: ^Device) -> bool {
-	sync.guard(&d.pipeline_lock)
-	return device_room(d, &d.pipelines, "pipelines")
+	handle := grow_pool_add(&d.pipelines, p^, d.allocator)
+	if handle == 0 {
+		sync.atomic_add(&d.stats.exhausted, 1)
+		set_error(d, "pipeline %s: failed to grow pipeline table past %d entries (out of memory or table limit)", vk_pipeline_name(p), d.pipelines.capacity)
+		vk_release_pipeline(d, p)
+		return 0
+	}
+	return Pipeline(handle)
 }
 
 // A pipeline cache for one pipeline, holding the blob the device keeps for
@@ -794,7 +795,6 @@ vk_specialization :: proc "contextless" (s: ^Vk_Specialization, code: ^Shader_Co
 }
 
 pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipeline {
-	if !vk_pipeline_room(d) {return 0}
 	p := Vk_Pipeline{bind_point = .COMPUTE}
 	vk_pipeline_named(&p, desc.name)
 	if desc.shader == nil || desc.shader.stage != .Compute {set_error(d, "compute pipeline %s needs a compute shader", desc.name); return 0}
@@ -839,7 +839,6 @@ vk_compare :: proc "contextless" (c: Compare) -> vk.CompareOp {
 }
 
 pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pipeline {
-	if !vk_pipeline_room(d) {return 0}
 	p := Vk_Pipeline{bind_point = .GRAPHICS}
 	vk_pipeline_named(&p, desc.name)
 	if desc.vertex == nil || desc.fragment == nil {set_error(d, "graphics pipeline %s needs vertex and fragment shaders", desc.name); return 0}
@@ -930,7 +929,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
-	p, ok := pool_remove(&d.pipelines, base.Handle(pipeline))
+	p, ok := grow_pool_remove(&d.pipelines, base.Handle(pipeline))
 	sync.unlock(&d.pipeline_lock)
 	if !ok {return}
 	for module, i in p.modules {vk_module_release(d, module, p.module_keys[i])}

@@ -18,8 +18,8 @@ engine serves that folder to projects, where the rest of the repository does not
 
 Every documentation file also keeps its lines within LINE_WIDTH (a lone URL and a table row may
 pass) and has no two headings with the same anchor. A file named in backticks (.odin, .slang, .py)
-is tracked, and a test named in a Verification section exists in some *_test.odin. Every skill
-folder is a row of the table of README.md, and a root CLAUDE.md imports AGENTS.md.
+is tracked, and a test named in a Verification section exists in some *_test.odin. A root CLAUDE.md
+imports AGENTS.md.
 
 --fix first rewraps in place the prose that passes LINE_WIDTH (rewrap), then checks.
 
@@ -431,15 +431,6 @@ def verification_name_errors(p: str, text: str, tests: set[str]) -> list[str]:
     return errors
 
 
-def readme_errors(skills: list[str], readme: str) -> list[str]:
-    """Skill folders that the table of README.md does not list."""
-    return [
-        f"README.md: the skill table lacks {name}; add its row"
-        for name in skills
-        if f"{SKILLS}{name}/SKILL.md" not in readme
-    ]
-
-
 def claude_errors(claude: str | None, agents: bool) -> list[str]:
     """A root CLAUDE.md that does not import AGENTS.md leaves Claude Code without its rules."""
     if claude is not None and agents and not re.search(r"^@AGENTS\.md\s*$", claude, re.M):
@@ -515,8 +506,6 @@ def main() -> int:
     for p in markdown:
         if p.startswith(SKILLS) and "/references/" in p:
             errors += section_errors(p, texts[p])
-    skill_names = sorted({p.split("/")[2] for p in skills})
-    errors += readme_errors(skill_names, texts.get("README.md", ""))
     claude = root / "CLAUDE.md"
     errors += claude_errors(
         claude.read_text(encoding="utf-8") if claude.exists() else None, "AGENTS.md" in present

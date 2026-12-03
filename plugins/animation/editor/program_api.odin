@@ -25,8 +25,8 @@ Blend_Write_Params :: struct {
 Blend_Sample_Params :: struct {asset:base.Asset_Id `mirai:"label=The .character"`,space:[32]u8 `mirai:"text"`,position:mm.Vec2 `mirai:"label=Outside the hull it projects to the nearest edge"`}
 Blend_Contribution :: struct {index:u32 `mirai:"label=The sample"`,clip:string,animation:base.Asset_Id,weight:f32}
 Blend_Sample_Result :: struct {samples:[]Blend_Contribution}
-Modifier_Goal_Kind :: enum u8 {IK,Look,Grounding,Spring,Multi_IK,Spline_IK,Follow}
-MODIFIER_GOAL_KINDS :: [Modifier_Goal_Kind]anim.Modifier_Kind{.IK=.IK,.Look=.Look,.Grounding=.Grounding,.Spring=.Spring,.Multi_IK=.Multi_IK,.Spline_IK=.Spline_IK,.Follow=.Follow}
+Modifier_Goal_Kind :: enum u8 {IK,Look,Grounding,Bone_Dynamics,Multi_IK,Spline_IK,Follow}
+MODIFIER_GOAL_KINDS :: [Modifier_Goal_Kind]anim.Modifier_Kind{.IK=.IK,.Look=.Look,.Grounding=.Grounding,.Bone_Dynamics=.Bone_Dynamics,.Multi_IK=.Multi_IK,.Spline_IK=.Spline_IK,.Follow=.Follow}
 @(private)
 program_modifier_goal_kind :: proc(kind:Modifier_Goal_Kind) -> anim.Modifier_Kind {kinds:=MODIFIER_GOAL_KINDS;return kinds[kind]}
 Modifier_Diagnostic_Result :: struct {valid,reached:bool,residual,angular_error:f32,iterations:int,blocked_legs:u16 `mirai:"optional"`}
@@ -293,7 +293,7 @@ program_modifier_goal_value :: proc(s:^editor.Session,call:^api.Call,world:core.
         allowed:bool
         switch field {
         case "target":allowed=targeted
-        case "position":allowed=kind==.Spring
+        case "position":allowed=kind==.Bone_Dynamics
         case "contact","grounded":allowed=supported
         case "effector":allowed=kind==.Multi_IK || kind==.Spline_IK
         }

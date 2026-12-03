@@ -1,6 +1,8 @@
 package rhi_tests
 
+import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
@@ -297,4 +299,51 @@ rhi_messages_reach_the_presenter_the_device_was_given :: proc(t:^testing.T) {
     testing.expect_value(t,messages.errors,1)
     testing.expect(t,rhi.device_error(d)!="")
     testing.expect_value(t,messages.validation,0)
+}
+
+// The pipeline table grows dynamically past its initial capacity, and reports an
+// explicit error when growth cannot allocate instead of failing silently.
+@(test)
+rhi_pipeline_table_grows_dynamically_and_reports_growth_failure :: proc(t:^testing.T) {
+    Toggle :: struct {owner:runtime.Allocator,fail:bool}
+    toggle_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]u8,runtime.Allocator_Error) {
+        s:=cast(^Toggle)data
+        if s.fail && (mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed) {
+            return nil,.Out_Of_Memory
+        }
+        return s.owner.procedure(s.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    toggle:=Toggle{owner=context.allocator}
+    messages:Messages
+    d:=shared_device.create_or_skip(t,{
+        app_name="mirai rhi pipeline grow test",validation=true,upload_bytes_per_frame=1<<20,
+        capacities={pipelines=2},allocator=runtime.Allocator{toggle_proc,&toggle},
+        message_user=&messages,
+        on_message=proc(kind:rhi.Message_Kind,text:string,user:rawptr) {
+            m:=cast(^Messages)user
+            if kind==.Error {m.errors+=1} else if kind==.Validation_Error {m.validation+=1}
+        },
+    })
+    if d==nil {return}
+    defer {toggle.fail=false; rhi.device_destroy(d)}
+    made:[6]rhi.Pipeline
+    for &p,i in made {
+        p=rhi.pipeline_create_compute(d,{shader=rhi.test_shader("fill.comp"),name=fmt.tprintf("grown %d",i)})
+        testing.expectf(t,p!=0,"pipeline %d failed: %s",i,rhi.device_error(d))
+    }
+    testing.expect_value(t,rhi.device_stats(d).pipelines,len(made))
+    testing.expect_value(t,rhi.device_stats(d).exhausted,0)
+
+    // With all 6 slots across 3 chunks full, deny growth allocation and verify explicit diagnostic.
+    toggle.fail=true
+    denied:=rhi.pipeline_create_compute(d,{shader=rhi.test_shader("fill.comp"),name="overflow"})
+    toggle.fail=false
+    testing.expect_value(t,denied,rhi.Pipeline(0))
+    testing.expect_value(t,rhi.device_stats(d).exhausted,1)
+    testing.expect(t,messages.errors>=1,"exhaustion must notify on_message")
+    testing.expectf(t,strings.contains(rhi.device_error(d),"pipeline table"),"explicit error: %s",rhi.device_error(d))
+
+    for p in made {if p!=0 {rhi.pipeline_destroy(d,p)}}
+    testing.expect_value(t,rhi.device_stats(d).pipelines,0)
+    testing.expect_value(t,rhi.device_validation_errors(d),0)
 }

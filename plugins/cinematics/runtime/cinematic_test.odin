@@ -58,6 +58,7 @@ Cinematic_Fixture :: struct {
     characters:anim.Character_Assets,
     skeletons:anim.Skeleton_Assets,
     content_sources:anim.Source_Assets,
+    poses:anim.Rig_Poses,
     timeline,seat,wide,close,hero,gone:core.Entity,
 }
 
@@ -123,7 +124,7 @@ fixture_init :: proc(t:^testing.T,f:^Cinematic_Fixture) -> bool {
 @(private="file")
 fixture_destroy :: proc(f:^Cinematic_Fixture) {
     test_world_destroy(&f.w)
-    anim.character_assets_free(&f.characters);anim.skeleton_assets_free(&f.skeletons);anim.source_assets_free(&f.content_sources)
+    anim.character_assets_free(&f.characters);anim.skeleton_assets_free(&f.skeletons);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
     host.app_content_destroy(&f.app)
 }
 
@@ -136,10 +137,11 @@ fixture_tick :: proc(f:^Cinematic_Fixture,tick:u64,dt:f32,playing:=true,acting:p
     anim.animation_requests_serve(&f.requests,anim.ANIMATION_SETTINGS_DEFAULT,&f.problems,&f.playback,&f.actions,time)
     cam.camera_select(core.ref(&f.entities),core.read(&f.cameras),&f.shown,&f.camera_requests,core.read(&f.activations),core.read(&f.follows),core.read(&f.parents),core.read(&f.seats),core.ref(&f.seat_state),{},&f.problems)
     anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifier_runtime,&f.playback,&f.characters,&f.skeletons,&f.app,&f.problems)
-    anim.animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifier_runtime,&f.playback,&f.characters,&f.skeletons,&f.app,time,{},&f.problems,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil)
+    anim.animation_sample(core.read(&f.animations),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifier_runtime,&f.playback,&f.characters,&f.skeletons,&f.app,time,{},&f.problems,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
     test_world_settle(&f.w)
     anim.animation_fields(test_world_ref(&f.w),core.ref(&f.playback),&f.fields,core.ref(&f.content_sources),&f.app,&f.problems)
-    anim.animation_advance(&f.transforms,core.read(&f.parents),{},&f.requests,&f.modifier_runtime,&f.playback,{},{},time,core.ref(&f.skeletons),&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil)
+    anim.animation_constraints(&f.transforms,core.read(&f.parents),{},&f.requests,&f.modifier_runtime,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
+    anim.animation_place(&f.transforms,core.read(&f.parents),{},&f.modifier_runtime,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     if acting!=nil {acting(f)}
     cinematic_advance(
         core.ref(&f.entities),core.read(&f.cinematics),&f.cinematic_states,

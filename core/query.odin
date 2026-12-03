@@ -13,6 +13,20 @@ World_Hit :: struct {
     support_transform:mm.Transform, // where the support is
 }
 
+World_Fluid :: struct {current:mm.Vec3,density:f32} // m/s and kg/m3 at the point
+
+// An active fluid volume or dry box of the world, for systems that test fluid
+// containment without depending on physics (particles).
+World_Fluid_Region :: struct {
+    entity:Entity,
+    priority:i32,     // higher wins where volumes overlap
+    dry:bool,         // density 0: dry/air box carving out lower-priority fluids
+    plane:bool,       // true: everything under y <= position.y (+Y normal); false: box centered at position
+    position:[3]f32,  // world space: point on plane surface or box center
+    extents:[3]f32,   // box half-extents (m); unused for plane
+    rotation:mm.Quat, // box orientation; identity for plane
+}
+
 World_Query :: struct {
     user:rawptr,
     // The first shape a sphere of radius (a ray at 0) meets going from origin
@@ -20,6 +34,9 @@ World_Query :: struct {
     // collision categories that stop it.
     probe:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:Entity,mask:u32) -> (World_Hit,bool),
     support:proc(user:rawptr,id:u64) -> (mm.Transform,bool), // where a support is now; false once it is gone
+    fluid:proc(user:rawptr,point:mm.Vec3) -> (World_Fluid,bool),
+    // Active fluid volumes/planes and dry boxes; returns total count (writing up to len(out)) and a change stamp.
+    fluids:proc(user:rawptr,out:[]World_Fluid_Region) -> (count:int,stamp:u64),
     solid:proc(user:rawptr,e:Entity) -> bool,                // e has a body
 }
 

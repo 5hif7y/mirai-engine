@@ -397,8 +397,7 @@ hostile_meshes_through_clusters_and_their_dag :: proc(t:^testing.T) {
     counts:[dynamic]u32
     groups:[dynamic]u32
     ranges:[dynamic]Cluster_Range
-    levels:[dynamic]Cluster_Level
-    defer {delete(meshlets);delete(vertices);delete(triangles);delete(counts);delete(groups);delete(ranges);delete(levels)}
+    defer {delete(meshlets);delete(vertices);delete(triangles);delete(counts);delete(groups);delete(ranges)}
     dag:Cluster_Dag
     defer cluster_dag_destroy(&dag)
     for _ in 0..<HOSTILE_ROUNDS {
@@ -440,9 +439,7 @@ hostile_meshes_through_clusters_and_their_dag :: proc(t:^testing.T) {
         if cluster_dag_build(&dag,{positions=mesh.positions,indices=mesh.indices,ranges=ranges[:],attributes=attributes,attribute_weights=weights[:base.hostile_int(&h,3)],vertex_lock=lock})==.None {
             for c in dag.clusters {testing.expect(t,int(c.first_vertex+c.vertex_count)<=len(dag.vertices) && int(c.first_triangle+c.triangle_count)*3<=len(dag.triangles))}
         }
-        clear(&levels)
-        for _ in 0..<base.hostile_int(&h,4) {append(&levels,Cluster_Level{u32(base.hostile_int(&h,len(ranges)+2)),u32(base.hostile_int(&h,3)),base.hostile_f32(&h)})}
-        _=cluster_levels_build(&dag,mesh.positions,mesh.indices,ranges[:],levels[:])
+        _=cluster_level_build(&dag,mesh.positions,mesh.indices,ranges[:])
         free_all(context.temp_allocator)
     }
 }

@@ -78,6 +78,7 @@ selected_clip_root_metadata_drives_extraction_and_in_place_without_a_rebuilt_tab
     test_world_settle(&w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
+    poses:Rig_Poses;defer rig_poses_free(&poses)
     extra:Test_Storages;defer test_storages_free(&extra)
     for stage in 0..<5 {
         switch stage {
@@ -97,7 +98,7 @@ selected_clip_root_metadata_drives_extraction_and_in_place_without_a_rebuilt_tab
         case 4: testing.expect(t,!rooted && lib.fader_fading(state.fader) && playing_pose(state,.Local)[1].position==state.rest[1].position,"a clip fading out under one without root motion keeps its root in place")
         }
         constraints:Modifier_Runtime;defer modifier_runtime_free(&constraints)
-        animation_finish(&w.playback,{problems=&problems},&constraints,&w.transforms,core.read(&w.parents),.25)
+        animation_finish(&w.playback,{inputs={problems=&problems},runtime=&constraints,transforms=&w.transforms,parents=core.read(&w.parents),dt=.25,poses=&poses})
         if stage>=3 {testing.expect(t,playing_pose(state,.Local)[1].position==state.rest[1].position)}
     }
     testing.expect(t,problems.count==0)

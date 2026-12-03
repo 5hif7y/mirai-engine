@@ -185,7 +185,7 @@ the_view_each_slot_draws_is_the_view_its_seat_takes :: proc(t:^testing.T) {
     drive_settle(w)
     input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
     camera_blend(&w.views,core.ref(&w.shown),core.ref(&w.seat_state),core.read(&w.seats),core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.carried),
-        core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),&w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),{dt=1.0/60,alpha=1})
+        core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),&w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),{dt=1.0/60,alpha=1},{},nil)
     first,second:=w.slot_views.views[0],w.slot_views.views[1]
     testing.expectf(t,first.kind==.Apart && abs(mm.angle_wrap(first.yaw+math.PI/2))<1e-4 && abs(first.pitch)<1e-4,"the free orbit: %v",first)
     testing.expectf(t,second.kind==.Body && abs(second.yaw-0.3)<1e-4 && abs(second.pitch)<1e-4,"the eyes: %v",second)
@@ -324,7 +324,7 @@ a_vehicle_shows_its_active_camera_and_the_body_change_blends :: proc(t:^testing.
     blend :: proc(w:^Drive_World) {
         input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
         camera_blend(&w.views,core.ref(&w.shown),core.ref(&w.seat_state),core.read(&w.seats),core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.carried),
-            core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),&w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),{dt=0.1,alpha=1})
+            core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),&w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),{dt=0.1,alpha=1},{},nil)
     }
     core.remove(&w.carried,diver)
     drive_settle(w)

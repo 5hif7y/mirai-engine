@@ -259,8 +259,21 @@ clips_onto_a_skeleton_write_only_the_anim :: proc(t:^testing.T) {
     // A clip of markers alone (its motion was on bones this skeleton lacks) goes on it as well.
     cue:=[1]asset.Animation_Marker_Desc{{time=0.5,name="sndnt#reload"}}
     bend:=[2]asset.Animation_Clip_Desc{{name="bend",tracks=tracks[:]},{name="cue",markers=cue[:]}}
+    rig,rig_error:=write_into(t,&model,folder)
+    defer importer.report_destroy(&rig)
+    if !testing.expectf(t,rig_error.code==.None && len(rig.skeleton_ids)==1,
+                        "%s",rig_error.message) {return}
+    player:=rig.skeleton_ids[0]
     brought:=model.animations;model.animations=bend[:]
-    player:=base.Asset_Id{0x1234,0x5678}
+    for scale in ([2]f32{.01,100}) {
+        bone:=&model.skeletons[0].bones[len(model.skeletons[0].bones)-1]
+        before:=bone.translation
+        bone.translation={scale,scale,scale}
+        refused,basis_error:=write_into(t,&model,folder,{settings={skeleton=player}})
+        bone.translation=before
+        testing.expect(t,basis_error.code==.Malformed && strings.contains(basis_error.message,"rest frames"),basis_error.message)
+        testing.expect_value(t,len(refused.assets),0)
+    }
     report,error:=write_into(t,&model,folder,{settings={skeleton=player}})
     model.animations=brought
     defer importer.report_destroy(&report)

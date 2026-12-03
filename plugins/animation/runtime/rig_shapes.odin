@@ -138,7 +138,7 @@ rig_shapes_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_
         settings:=lib.Spline_Chain{up=config.up,twist=config.twist}
         found:=true
         for &control,i in config.controls {
-            target,ok:=spatial_target_sample(modifier_target(rig,.Spline_IK,slot,&control,i),&binding.targets[i],playback,inputs.skeletons,transforms,parents,inputs.worlds)
+            target,ok:=spatial_target_sample(modifier_target(rig,.Spline_IK,slot,&control,i),&binding.targets[i],playback,transforms,parents,inputs.worlds)
             settings.controls[i]=target.position;found &&=ok
         }
         if !found {modifier_request_rejected(runtime,state.entity,.Missing_Target);rig_problem(inputs.problems,state.entity,.Spline_IK,&config,.Target);valid=false;continue}

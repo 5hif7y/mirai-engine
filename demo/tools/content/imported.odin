@@ -16,7 +16,7 @@ import "mirai:std/base"
 @(private)
 imported_id :: proc(o:^Out,source:string,kind:asset.Fourcc,name:string) -> base.Asset_Id {
     from:=filepath.base(source)
-    w:=os.walker_create(filepath.dir(path(o,source),context.temp_allocator))
+    w:=os.walker_create(filepath.dir(path(o,source)))
     defer os.walker_destroy(&w)
     for info in os.walker_walk(&w) {
         if info.type!=.Regular {continue}

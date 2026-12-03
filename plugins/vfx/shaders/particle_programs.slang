@@ -33,11 +33,22 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     Cluster cluster = mesh_cluster(m, primitive_cluster(triangle));
     if (primitive_triangle(triangle) >= cluster_triangle_count(cluster) || !cluster_resident(m, cluster)) return s;
     uint3 corner = cluster_triangle(m, cluster, primitive_triangle(triangle));
-    Mesh_Point a = cluster_point(m, cluster, corner.x), b = cluster_point(m, cluster, corner.y), c = cluster_point(m, cluster, corner.z);
+    uint posed_word = INVALID, previous_word = INVALID, first_vertex = 0u;
+    if (r.pose_slot != INVALID) {
+        Pose_Slot p = pose_at(r.pose_slot);
+        if (pose_holds(p, cluster)) {
+            posed_word = p.posed_word;
+            previous_word = p.previous_word;
+            first_vertex = p.first_vertex;
+        }
+    }
+    Mesh_Point a = cluster_point_at(m, cluster, corner.x, posed_word, first_vertex);
+    Mesh_Point b = cluster_point_at(m, cluster, corner.y, posed_word, first_vertex);
+    Mesh_Point c = cluster_point_at(m, cluster, corner.z, posed_word, first_vertex);
     float w = 1.0 - barycentric.x - barycentric.y;
     float3 local = a.position * w + b.position * barycentric.x + c.position * barycentric.y;
-    float3 before = cluster_position_previous(m, cluster, corner.x, m.previous_word) * w + cluster_position_previous(m, cluster, corner.y, m.previous_word) * barycentric.x
-        + cluster_position_previous(m, cluster, corner.z, m.previous_word) * barycentric.y;
+    float3 before = cluster_position_previous(m, cluster, corner.x, previous_word, first_vertex) * w + cluster_position_previous(m, cluster, corner.y, previous_word, first_vertex) * barycentric.x
+        + cluster_position_previous(m, cluster, corner.z, previous_word, first_vertex) * barycentric.y;
     float3 normal = a.normal * w + b.normal * barycentric.x + c.normal * barycentric.y;
     s.position = transform_point(r.world, local);
     s.velocity = dt > 0.0 ? (s.position - transform_point(r.previous, before)) / dt : float3(0.0);
@@ -50,18 +61,36 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     return s;
 }
 
-// A point of a surface chosen by area: the triangle whose running area
-// passes a random share of the whole, and a point of it chosen evenly.
+// High half of the product, without requiring GPU 64-bit integers.
+uint particle_surface_mul_high(uint a, uint b) {
+    uint al = a & 0xffffu, ah = a >> 16u;
+    uint bl = b & 0xffffu, bh = b >> 16u;
+    uint middle = ah * bl + ((al * bl) >> 16u);
+    return ah * bh + (middle >> 16u) + (((middle & 0xffffu) + al * bh) >> 16u);
+}
+
+// Choose a triangle by area and a point uniformly within it.
 Mirai_Vfx_Surface particle_surface_sample(Particle_Resource r, inout uint seed, float dt) {
     if (r.kind != PARTICLE_RESOURCE_SURFACE || r.count == 0u) return (Mirai_Vfx_Surface)0;
-    float wanted = random01(seed) * particle_surface_area(r.first + r.count - 1u);
-    uint low = 0u, high = r.count - 1u;
-    while (low < high) {
-        uint middle = (low + high) / 2u;
-        if (particle_surface_area(r.first + middle) <= wanted) low = middle + 1u; else high = middle;
+    uint triangle = 0u;
+    if (r.pose_slot == INVALID) {
+        seed = hash_u32(seed);
+        uint column = particle_surface_mul_high(seed, r.count);
+        uint2 entry = particle_world_bytes.Load2((r.first + 2u * column) * 4u);
+        seed = hash_u32(seed);
+        triangle = seed < entry.x ? column : entry.y;
+    } else {
+        float total = particle_surface_area(r.first + r.count - 1u);
+        if (!(total > 0.0)) return (Mirai_Vfx_Surface)0;
+        float wanted = min(random01(seed) * total, asfloat(asuint(total) - 1u));
+        uint high = r.count - 1u;
+        while (triangle < high) {
+            uint middle = (triangle + high) / 2u;
+            if (particle_surface_area(r.first + middle) <= wanted) triangle = middle + 1u; else high = middle;
+        }
     }
     float along = sqrt(random01(seed)), across = random01(seed);
-    return particle_surface_at(r, low, float2(along * (1.0 - across), along * across), dt);
+    return particle_surface_at(r, triangle, float2(along * (1.0 - across), along * across), dt);
 }
 
 Mirai_Vfx_Surface mirai_vfx_surface_sample(Mirai_Vfx_Context ctx, uint resource, inout uint seed) {
@@ -362,7 +391,7 @@ Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direc
     Instance inst = scene_instance(found.instance);
     float3 a, b, c;
     uint material;
-    mesh_triangle_positions(meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
+    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
     h.inside = dot(transform_normal(inst.world_inv, cross(b - a, c - a)), d) > 0.0;
     return h;
 }
@@ -381,11 +410,11 @@ Mirai_Vfx_Bone mirai_vfx_bone(Mirai_Vfx_Context ctx, uint resource, uint index) 
     bone.parent = INVALID;
     if (r.kind != PARTICLE_RESOURCE_BONES || index >= r.count) return bone;
     uint at = r.mesh + index * PARTICLE_BONE_BYTES;
-    float4 pos_parent = particle_frame_row(at);
-    float4 rot = particle_frame_row(at + 16u);
-    float4 scl = particle_frame_row(at + 32u);
-    float4 vel = particle_frame_row(at + 48u);
-    float4 angular = particle_frame_row(at + 64u);
+    float4 pos_parent = asfloat(particle_world_bytes.Load4(at));
+    float4 rot = asfloat(particle_world_bytes.Load4(at + 16u));
+    float4 scl = asfloat(particle_world_bytes.Load4(at + 32u));
+    float4 vel = asfloat(particle_world_bytes.Load4(at + 48u));
+    float4 angular = asfloat(particle_world_bytes.Load4(at + 64u));
     bone.position = pos_parent.xyz;
     bone.rotation = rot;
     bone.scale = scl.xyz;

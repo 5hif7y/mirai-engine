@@ -98,8 +98,7 @@ joint_requests_apply :: proc(s:^Sync,joints:^core.Table(Joint),states:^core.Tabl
         }
         if error==.None {error=joint_configuration_error(next)}
         if error==.None && request.kind==.Configure {
-            a:=joint_a(s,request.entity,next)
-            body_a:=a==core.NONE?sim.Body_Handle{}:joint_body(s,a)
+            body_a:=joint_body(s,joint_a(request.entity,next))
             body_b:=next.b==core.NONE?sim.Body_Handle{}:joint_body(s,next.b)
             if body_a=={} || next.b!=core.NONE && (body_b=={} || body_a==body_b) {error=.Invalid_Bodies}
         }
@@ -122,7 +121,7 @@ joint_request_problem :: proc(problems:^core.Problems,request:Joint_Request,erro
     case .Invalid_Value:      why,fix="a value is not finite or out of range","send finite values, and positive hertz, damping, forces and torques"
     case .Unsupported_Option: why,fix="a linear axis that shares the limit on a length has a drive of its own","drive that length with the first limited linear axis"
     case .Invalid_Axis:       why,fix="an axis is not valid: a drive on a locked axis, or a lower limit above the upper one","fix the axes"
-    case .Invalid_Bodies:     why,fix="the Joint has no two different bodies to join, or is not made yet","give Joint.a (or the parent of the joint) and Joint.b bodies of their own, and ask for World_Rotation while the world plays"
+    case .Invalid_Bodies:     why,fix="the Joint has no two different bodies to join, or is not made yet","give Joint.a (or the entity of the joint) and Joint.b bodies of their own, and ask for World_Rotation while the world plays"
     case .Capacity:           why,fix="the simulation has no room for the Joint","raise Physics_Settings.joints"
     }
     core.report(problems,request.entity,"physics.joint_request","a %v request of Joint_Requests was refused and the Joint was left as it was: %s; %s",request.kind,why,fix)

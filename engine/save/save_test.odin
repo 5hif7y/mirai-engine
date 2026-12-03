@@ -63,6 +63,7 @@ Save_Test_World :: struct {
     transforms:core.Table(core.Transform),
     parents:core.Table(core.Parent),
     disabled:core.Table(core.Disabled),
+    transients:core.Table(core.Transient),
     remotes:core.Table(core.Remote),
     targets:core.Table(core.Pose_Target),
     references:core.Table(scene.Scene_Reference),
@@ -143,6 +144,44 @@ a_transient_entity_comes_back_from_a_save_without_the_id_it_was_lent :: proc(t:^
         placed,_:=core.get(&w.transforms,e)
         parent,found:=core.get(&w.parents,e)
         testing.expect(t,placed.position==[3]f32{1,2,3} && found && core.has(&w.ids,parent.entity))
+    }
+}
+
+// An entity marked Transient, on or off, with or without an Id, is left out
+// of the slot with everything under it, and is lent no Id; the rest loads back.
+@(test)
+a_transient_marked_entity_and_what_is_under_it_are_left_out_of_a_save :: proc(t:^testing.T) {
+    f:Save_Test
+    if !save_test_init(t,&f) {return}
+    defer save_test_destroy(&f)
+    for &storage in f.info.storages {
+        if storage.type==Capture_Source {storage.procs.save_prepare=nil}
+    }
+    w:=f.w
+    kept,marked,under,off,bare:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    for e,i in ([]core.Entity{kept,marked,under,off,bare}) {
+        if e!=bare {core.add(&w.ids,e,core.Id{base.Entity_Id(5+i)})}
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+    }
+    core.add(&w.parents,under,core.Parent{entity=marked})
+    for e in ([]core.Entity{marked,off,bare}) {core.add(&w.transients,e,{})}
+    core.add(&w.disabled,off,{})
+    core.settle(&f.info,w,nil)
+    ref:=host.app_world_ref(&f.app,w)
+    out:serial.Writer
+    serial.writer_init(&out,0,context.allocator)
+    defer serial.writer_destroy(&out)
+    if !testing.expect_value(t,capture(ref,f.app.assets,f.app.allocator,&out),Error.None) {return}
+    header:=(cast(^Header)raw_data(serial.writer_bytes(&out)))^
+    testing.expect_value(t,header.entities,1)
+    testing.expect_value(t,header.lent,0)
+
+    if !testing.expect_value(t,restore(ref,&f.app,serial.writer_bytes(&out)),Error.None) {return}
+    testing.expect_value(t,core.count(&w.transforms),1)
+    testing.expect_value(t,core.count(&w.transients),0)
+    testing.expect(t,core.entity_of(&w.entities,5)!=core.NONE,"the entity without the mark loads back")
+    for id in ([]base.Entity_Id{6,7,8}) {
+        testing.expectf(t,core.entity_of(&w.entities,id)==core.NONE,"the entity %d is not in the slot",id)
     }
 }
 
@@ -728,6 +767,42 @@ autosaves_follow_play_scenes_and_levels_but_not_the_start :: proc(t:^testing.T) 
     serve(&f,&s)
     if !testing.expect_value(t,len(s.results.queue.items),1) {return}
     testing.expect_value(t,s.results.queue.items[0].error,Error.Unavailable)
+}
+
+// Each Result carries back the tag of the request it answers: when it is
+// written, refused as Busy while WRITES_CAPACITY slots wait, invalid or
+// not found.
+@(test)
+a_result_carries_the_tag_of_its_request_also_when_it_is_refused :: proc(t:^testing.T) {
+    f:Save_Test
+    if !save_test_init(t,&f) {return}
+    defer save_test_destroy(&f)
+    s:Serve
+    if !serve_init(t,&f,&s) {return}
+    defer serve_destroy(&f,&s)
+    save_test_entity(&f,5,{1,2,3})
+    Case :: struct {op:Op,kind:Slot_Kind,slot:string,tag:u64,error:Error}
+    cases:=make([dynamic]Case,context.temp_allocator)
+    for i in 0..<WRITES_CAPACITY {append(&cases,Case{.Save,.Manual,fmt.tprintf("slot %d",i),u64(10+i),.None})}
+    append(&cases,
+        Case{.Save,.Manual,"one too many",20,.Busy},
+        Case{.Save,.Manual,"not/valid",21,.Invalid_Slot},
+        Case{.Load,.Manual,"missing",22,.Not_Found}, // writes what waits first
+        Case{.Save,.Checkpoint,CHECKPOINT,23,.None},
+        Case{.Label,.Manual,"",24,.None},
+    )
+    for c in cases {request(&s.requests,c.op,c.slot,c.kind,tag=c.tag)}
+    serve(&f,&s)
+    testing.expect_value(t,len(s.results.queue.items),len(cases))
+    for c in cases {
+        found:=0
+        for r in s.results.queue.items {
+            if r.tag!=c.tag {continue}
+            found+=1
+            testing.expectf(t,r.op==c.op && r.kind==c.kind && r.error==c.error,"tag %d: %v %v %v, expected %v %v %v",c.tag,r.op,r.kind,r.error,c.op,c.kind,c.error)
+        }
+        testing.expectf(t,found==1,"tag %d: %d results",c.tag,found)
+    }
 }
 
 // With threads a job writes the slot, and its result comes in the frame it is written.

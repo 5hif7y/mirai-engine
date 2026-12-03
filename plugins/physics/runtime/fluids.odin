@@ -104,7 +104,7 @@ Fluid_Waves :: struct {
     depth:f32 `mirai:"min=0,unit=m"`,   // D of eq. 32, the bottom under the still surface; 0 deep water
     tension:f32 `mirai:"min=0,unit=m"`, // L of eq. 33, the scale of surface tension; 0 none
     repeat:f32 `mirai:"min=1,unit=s"`,  // T of eq. 34: the sea repeats after it
-    choppiness:f32 `mirai:"min=-4,max=4"`, // lambda of eq. 44: how far the water moves sideways, sharpening the crests; past folding (Jacobian under 0) the crests break. Under 0: the sign of eq. 44 as printed, which sharpens the troughs (to compare)
+    choppiness:f32 `mirai:"min=-4,max=4"`, // lambda of eq. 44: how far the water moves sideways, sharpening the crests; past folding (Jacobian under 0) the crests break. Under 0: the sign of eq. 44 as printed, which sharpens the troughs (the equation as printed)
     fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973), held to the sea fully developed; amplitude 1 is the sea it raises
     peak_enhancement:f32 `mirai:"min=1,max=10"`, // gamma of JONSWAP: 3.3 its mean
     spreading:Wave_Spreading,                    // JONSWAP and TMA: how the waves spread about the wind

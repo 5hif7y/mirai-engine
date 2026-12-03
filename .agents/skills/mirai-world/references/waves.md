@@ -87,7 +87,7 @@ with its number, is, as the code evaluates it, in [oceanography](oceanography.md
 - Evolution `h~ = h~0 e^(i w t) + conj(h~0(-k)) e^(-i w t)` [T] 43; eight real fields (h, D,
   slopes [T] 37, derivatives of D [T] 44) in four complex transforms. D is `+i k^ h~`, the sign of
   Gerstner [T] 26: [T] 44 prints `-i`, which sharpens troughs, not the crests its text names (a
-  negative `choppiness` gives it, to compare).
+  negative `choppiness` gives the equation as printed).
 - Cascades [E]: four patches (1024, 173, 29.3, 4.96 m), each keeping `|k|` from 6 steps of its own
   patch to 6 of the next finer, power scaled by `(L_0 / L_c)^2` so the density is continuous.
 - GPU: 256^2 per cascade each frame (`water_ocean_*.comp`), maps A and B as halves in a world

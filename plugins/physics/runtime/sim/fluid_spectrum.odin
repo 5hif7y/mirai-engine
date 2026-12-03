@@ -86,7 +86,7 @@ Fluid_Spectrum :: struct {
     repeat:f32,      // s: T of [T] 34, the field repeats after it
     choppiness:f32,  // lambda of the displacement of [T] 44, with the sign of Gerstner [T] 26 (spectrum_packed):
                      // over 0 the crests sharpen; under 0 the displacement of [T] 44 as printed, which sharpens
-                     // the troughs (to compare)
+                     // the troughs (the equation as printed)
     seed:u32,
     fetch:f32,       // m of JONSWAP and TMA: how far the wind has blown over the water ([H] 2.4.3-2.4.4)
     peak_enhancement:f32, // gamma of [H] 2.4.1: 3.3 the mean of JONSWAP ([H] 2.4.5)

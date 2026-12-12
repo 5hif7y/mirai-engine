@@ -124,7 +124,8 @@ wire.host_update(&host, wire.host_time(&host))
   keepalive probe past window). Starts at `CC_START_RATE`, doubles until queue delay exceeds
   `CC_QUEUE_DELAY` + 2 packets, then drops below delivery rate and increases additively (equal
   sharing). Loss cuts rate only with queue or past `CC_OVERRUN_SHARE`; floor `CC_MIN_RATE`.
-- **Close:** `host_disconnect` sends `Disconnect_Reason` (`host.odin`); silence -> `Timeout`,
+- **Close:** `host_destroy` with a reason stops the worker and sends the last notice directly.
+  `host_disconnect` queues `Disconnect_Reason` for the next submission. Silence leads to `Timeout`,
   corrupt authentic packet -> `Protocol_Error`.
 
 ## Channels

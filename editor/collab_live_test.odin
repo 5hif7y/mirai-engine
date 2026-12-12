@@ -221,6 +221,9 @@ a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t
     collab_leave(&guest.s)
     testing.expect_value(t,string(guest.s.toast[:guest.s.toast_length]),"Left the game")
     testing.expect(t,collab_state(&guest.s)==nil)
+    // The closing editor has no next frame to submit a queued disconnect.
+    for _ in 0..<5 {live_step(n)}
+    testing.expect(t,!collab_state(&host.s).peers[1].used)
 }
 
 // The file at the path of the assets as the guest's registry holds it.

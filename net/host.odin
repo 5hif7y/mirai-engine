@@ -422,8 +422,15 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     return .None
 }
 
-host_destroy :: proc(h:^Host) {
+// A final notice cannot wait for a frame. Stop the worker before using its keys and buffers.
+host_destroy :: proc(h:^Host,reason:=Disconnect_Reason.None) {
     worker_stop(h)
+    if reason!=.None {
+        for &p in h.back.peers {
+            if p.state==.Connected {peer_notice(h,&p,reason)}
+        }
+        transport_flush(h)
+    }
     repl_destroy(h)
     for &peer in h.back.peers {peer_release(h,&peer)}
     delete(h.back.peers,h.allocator)

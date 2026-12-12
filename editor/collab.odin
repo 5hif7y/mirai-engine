@@ -50,7 +50,7 @@ import "mirai:ui"
 // travel as chunks of the stores (collab_chunks.odin).
 
 COLLAB_PORT :: 7950 // a host's, unless another is asked; taken, the system gives another
-COLLAB_VERSION :: 13 // of the messages: an editor of another one has another version of the project
+COLLAB_VERSION :: 14 // of the messages: an editor of another one has another version of the project
 COLLAB_PEERS :: 8
 COLLAB_NAME_BYTES :: 32
 COLLAB_SELECTION :: 16
@@ -60,7 +60,6 @@ COLLAB_PRESENCE_SEEN :: 3.0 // seconds
 COLLAB_MESSAGE_BYTES :: 1<<30 // what one message may hold: a peer that sends more is cut off
 COLLAB_HELLO_BYTES :: 256     // a Hello a host keeps while it waits to admit its sender
 COLLAB_HELLO_TIMEOUT :: 10.0
-COLLAB_LEAVE_WAIT :: 8*time.Millisecond // for the pump and the worker to send the goodbye
 COLLAB_PLAYING :: u8(1) // presence: inside a Play or a Simulate of its own
 COLLAB_SERVING :: u8(2) // presence: serves the game of a plugin, whose offer follows
 COLLAB_JOINED :: u8(4)  // presence: a guest that plays the game the host serves
@@ -104,7 +103,7 @@ collab_error_text :: proc(error:Collab_Error) -> string {
 
 @(private)
 Collab_Message :: enum u8 {
-    Hello=1,Welcome,Snapshot,Ready,Edit,Presence,Roster,Reject,
+    Hello=1,Welcome,Snapshot,Ready,Edit,Presence,Roster,
     Play_Scene_Request,Play_Scene,           // the scene of a game of the host on the network (collab_play.odin)
     Agents,                                            // the agents of an editor (collab_agents.odin)
     Ping,                                              // a point of the scene an editor pinged (collab_ping.odin)
@@ -488,19 +487,6 @@ collab_leave :: proc(s:^Session) {
     if st==nil || st.role==.None {return}
     // End the guest's game before releasing the session assets it reads.
     if st.role==.Guest && collab_in_game(s) {play_plugin_stop(s)}
-    if st.phase!=.Ended {
-        bye:=[1]u8{u8(Collab_Message.Reject)}
-        if st.role==.Host {
-            for &peer,i in st.peers {
-                if i!=0 && collab_editor_peer(&peer) {
-                    collab_send(st,peer.connection,CONTROL_CHANNEL,bye[:])
-                }
-            }
-        }
-        collab_disconnect(st,0,.Closed)
-        // The worker sends them before the host goes.
-        time.sleep(COLLAB_LEAVE_WAIT)
-    }
     collab_destroy(s)
 }
 
@@ -524,7 +510,7 @@ collab_destroy :: proc(s:^Session) {
     if st.mapping_on {wire.mapping_close(&st.mapping)}
     // Stop net.Host before freeing st.link (which its authorize callback uses)
     // and before closing UDP (which both net.Host and st.link send through).
-    wire.host_destroy(&st.host)
+    wire.host_destroy(&st.host,.Closed)
     if st.link!=nil {
         if st.link.thread!=nil {collab_link_free(st.link)} else {free(st.link)}
         st.link=nil
@@ -976,15 +962,6 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             peer:=&st.peers[id]
             peer.used,peer.joined=true,true
             peer.name_length=copy(peer.name[:COLLAB_NAME_BYTES-1],name)
-        }
-    case .Reject:
-        if st.role==.Guest {collab_end(st,"the host ended the session");return}
-        // A guest that leaves frees its place now, and what it selected with it.
-        if from>0 && st.peers[from].used {
-            peer:=&st.peers[from]
-            collab_disconnect(st,peer.connection,.Closed)
-            collab_peer_free(peer)
-            collab_roster_send(st)
         }
     case .Play_Scene_Request:
         if st.role!=.Host || from<0 || !st.peers[from].joined {return}

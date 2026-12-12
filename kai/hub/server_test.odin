@@ -279,6 +279,26 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     lacking,le:=remote.files_lacking(&b.s,main)
     testing.expect_value(t,le,kai.Error.None)
     testing.expect_value(t,len(lacking),3)
+    // A previous guest is no lease. Simulate a sweep leaving only the root
+    // of big.bin, with neither its leaves nor the supposedly held revision.
+    guest:=fmt.tprintf("%s/guest",folder)
+    cache,opened:=store.open(fmt.tprintf("%s/guest-cache",folder))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&cache)
+    address:=address_in(&a.s,main,"big.bin")
+    scratch:=make([]u8,store.CHUNK_MAX,context.temp_allocator)
+    node,node_error:=store.chunk_read(&a.s,address,scratch)
+    if !testing.expect_value(t,node_error,store.Error.None) {return}
+    testing.expect_value(t,store.chunk_put(&cache,address,node),store.Error.None)
+    if !testing.expect_value(t,os.make_directory(guest),nil) {return}
+    exported:kai.Tree_Export
+    defer kai.export_free(&exported)
+    result:=remote.export_revision(&b.l,&cache,org,repo,main,guest,nil,&exported,have={main})
+    if !testing.expect_value(t,result,kai.Error.None) {return}
+    downloaded,read:=os.read_entire_file(fmt.tprintf("%s/big.bin",guest),context.temp_allocator)
+    testing.expect(t,read==nil && string(downloaded)==big)
+    text,read_text:=os.read_entire_file(fmt.tprintf("%s/docs/readme.txt",guest),context.temp_allocator)
+    testing.expect(t,read_text==nil && string(text)=="hello again")
     testing.expect_value(t,remote.fetch_files(&b.l,&b.s,org,repo,main),kai.Error.None)
     lacking,_=remote.files_lacking(&b.s,main)
     testing.expect_value(t,len(lacking),0)

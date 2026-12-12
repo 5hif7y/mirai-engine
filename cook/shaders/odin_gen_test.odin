@@ -229,17 +229,37 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     written,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,problem=="" && len(written)==1 && !os.exists(file),"a folder with nothing to bind leaves no file")
 
-    // A Surface program with more values than an entity holds fails, rather than setters that
-    // drop the last ones.
+    // The material holds the whole program. Only the setter that writes all values to one
+    // entity needs them to fit there. A texture has its own capacity.
     fields,said:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
-    for i in 0..=abi.INSTANCE_VALUES_MAX {
-        fmt.sbprintf(&said,"//! parameter v%d {{\"default\":0}}\n",i)
-        fmt.sbprintf(&fields,"float v%d; ",i)
+    counts:=[?]int{abi.INSTANCE_VALUES_MAX,abi.INSTANCE_VALUES_MAX+1,20,24,28}
+    for count in counts {
+        strings.builder_reset(&fields)
+        strings.builder_reset(&said)
+        for i in 0..<count {
+            fmt.sbprintf(&said,"//! parameter v%d {{\"default\":%d}}\n",i,i)
+            fmt.sbprintf(&fields,"float v%d; ",i)
+        }
+        fixture_write(t,project,fmt.tprintf("shaders/many%d.slang",count),fmt.tprintf(
+            "//! mirai surface Many%d\n//! parameter image {{\"kind\":\"texture\"}}\n%s"+
+            "namespace Many%d {{struct Parameters {{%s uint image;}}; "+
+            "Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{return mirai_surface_default(ctx);}}}}\n",
+            count,strings.to_string(said),count,strings.to_string(fields)))
     }
-    fixture_write(t,project,"shaders/many.slang",fmt.tprintf("//! mirai surface Many\n%snamespace Many {{struct Parameters {{%s}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{return mirai_surface_default(ctx);}}}}\n",strings.to_string(said),strings.to_string(fields)))
     _,problem=bindings_generate(options,targets,context.temp_allocator)
-    testing.expectf(t,strings.contains(problem,fmt.tprintf("Many declares %d values and render.Material_Values holds %d",abi.INSTANCE_VALUES_MAX+1,abi.INSTANCE_VALUES_MAX)),"too many values: %s",problem)
-    os.remove(path_join(project,"shaders/many.slang",allocator=context.temp_allocator))
+    if !testing.expect_value(t,problem,"") {return}
+    data,_=os.read_entire_file(file,context.temp_allocator)
+    for count in counts {
+        for i in 0..<count {
+            setter:=fmt.tprintf("many%d_set_v%d :: proc",count,i)
+            testing.expect(t,strings.contains(string(data),setter),setter)
+        }
+        defaults:=fmt.tprintf("v%d=%d.0}",count-1,count-1)
+        testing.expect(t,strings.contains(string(data),defaults),defaults)
+        all:=fmt.tprintf("many%d_set :: proc",count)
+        testing.expect(t,strings.contains(string(data),all)==(count<=abi.INSTANCE_VALUES_MAX),all)
+        os.remove(path_join(project,"shaders",fmt.tprintf("many%d.slang",count),allocator=context.temp_allocator))
+    }
 
     // A Surface program declares more textures than an entity overrides at once: they are of its
     // material, and each has its setter.

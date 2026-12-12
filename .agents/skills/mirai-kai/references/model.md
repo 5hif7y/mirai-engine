@@ -188,8 +188,11 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   record an in-memory `Tree_Export`, seal it before exposing the build and lend it to the next
   export while the first root stays alive. Settled regular files of at least 64 KiB with
   matching path, object, size, time and inode can share blocks on APFS or Linux volumes with
-  reflinks. Executables, changed files and unsupported volumes read from the store. Remove
-  the directory and call `export_free` once all readers finish.
+  reflinks. A link in the source path or a stat change across the clone rules it out.
+  Executables, small or racy files and unsupported volumes read from the store with one
+  shared pair of [read buffers](../../mirai-store/SKILL.md#invariants) per pass. An
+  [export from a server](sync.md#pull) can supply `Export_Fetch` for missing chunks.
+  Remove the directory and call `export_free` once all readers finish.
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
   workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
   editor may hold: it reads that workspace's state without its lock, starts a new change on the

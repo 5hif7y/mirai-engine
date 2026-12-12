@@ -640,9 +640,12 @@ Serves all domains (Surface, PostProcess, Vfx, UI, Sky) by `program` name/path o
 
 [Collaboration](../../mirai-editor/references/collaboration.md): `collab.status` reports `peers`
 (`playing`, `serving`, `reader`), `sessions` of the open repository others host, `host_revision`,
-`role_in_repo`, `kept` (the change a guest's own edits stayed in), `nat_probe_ok`, `fetching`
-incoming changed files, and `offers`/`updates`. `collab.host` and `collab.join` (`host`: a name,
-name@device or hex digits of its key) return immediately.
+`role_in_repo`, `code_hash`, `temporary`, `nat_probe_ok` and `fetching` for incoming changed files.
+`collab.host` and `collab.join` (`host`: a name, name@device or hex digits of its key) return
+immediately. Once Joined, the guest's `join_timing` reports milliseconds spent preparing the
+checkout (including Kai), copying reusable products, building, switching projects and syncing the
+first snapshot (`prepare_ms`, `reuse_ms`, `build_ms`, `switch_ms`, `sync_ms`, `total_ms`). The
+timer starts at Join or when the guest receives the new revision after a successful host build.
 
 ## Project panels
 

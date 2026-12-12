@@ -290,6 +290,12 @@ glow_entity :: proc(values:^render.Material_Values,live:^render.Material_Live) -
     return shaders.glow_set(values,glow) && shaders.glow_set_tint(values,{1,0,0},1) && shaders.glow_set_amount(live,0.2)
 }
 
+river_entity :: proc(values:^render.Material_Values,live:^render.Material_Live) -> bool {
+    river:=shaders.RIVER_DEFAULTS
+    render.material_value_drop(live,shaders.RIVER_TINT,1)
+    return shaders.river_set_tint(values,river.tint) && shaders.river_set_tint(live,{1,0,0},1)
+}
+
 pulse :: proc(pass:^render.Pass,rows:[]shaders.Pulse_Row) -> bool {
     return shaders.pulse_params(pass,{center={1,2,3},radius=4,count=u32(len(rows))}) && shaders.pulse_upload_rows(pass,rows) && shaders.frame_write_wind(pass,{direction={1,0,0},speed=2})
 }
@@ -318,6 +324,14 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     shaders_write(t,root,"shaders","pulse.comp.slang",text=BINDINGS_STAGE)
     shaders_write(t,root,"shaders","wind.slang",text=BINDINGS_WIND)
     shaders_write(t,root,"shaders","glow.slang",text=BINDINGS_GLOW)
+    // A vector past the entity's override capacity still has a typed setter and a default.
+    river:=strings.builder_make(context.temp_allocator)
+    strings.write_string(&river,"//! mirai surface River\n")
+    for i in 0..<abi.INSTANCE_VALUES_MAX {fmt.sbprintf(&river,"//! parameter v%d {{\"default\":0}}\n",i)}
+    strings.write_string(&river,"//! parameter tint {\"default\":[1,0.5,0.25]}\nnamespace River {struct Parameters {")
+    for i in 0..<abi.INSTANCE_VALUES_MAX {fmt.sbprintf(&river,"float v%d; ",i)}
+    strings.write_string(&river,"float3 tint;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n")
+    shaders_write(t,root,"shaders","river.slang",text=strings.to_string(river))
     shaders_write(t,root,"game","game.odin",text=BINDINGS_GAME)
     p,error:=project.open(root,engine)
     defer project.close(&p)

@@ -210,7 +210,10 @@ void render(
   (`pruned`). Per-output `generation.json` uses `<cache>.lock`.
   Paths under the project in its stamp are relative to that project. Moving the generation
   and stamp together preserves reuse when requests, tools, listings, sources and outputs
-  still match. Paths outside the project stay absolute.
+  still match. Paths outside the project stay absolute. The stamp hashes the raw bytes of each
+  published output. Copying to a filesystem with coarser timestamps preserves a hit, and
+  same-size damage invalidates it even if the timestamp was restored. Tool executables must
+  also match their absolute path, size, modification time and content hash.
 - **Declaration-level fingerprint (`cook/shaders/declarations.odin`):** Tool versions/flags,
   binding ABI, `GENERATOR_CONTRACT`, own source, and only reachable declarations from transitive
   includes (`__LINE__`/`__COUNTER__`/raw strings/binary modules take full file; `##` not
@@ -315,9 +318,10 @@ Never hand-edit; never hand-mirror what it declares.
 
 - Surface/PostProcess programs (from `catalog.json`): `<Program>_Parameters`,
   `<PROGRAM>_DEFAULTS`, `<PROGRAM>_<PARAM>` (precomputed `base.name_hash`). Surface only:
-  `<program>_set_<param>` and `<program>_set` over `Material_Values`/`Material_Live`; a texture
-  parameter sets over `Material_Values`. A Surface program with more non-texture parameters than
-  `MATERIAL_VALUES_CAPACITY` (`abi.INSTANCE_VALUES_MAX`) fails the bindings.
+  `<program>_set_<param>` over `Material_Values`/`Material_Live` for every parameter (textures
+  only over `Material_Values`). The material holds the full set of parameters. One entity can
+  override up to `MATERIAL_VALUES_CAPACITY` (`abi.INSTANCE_VALUES_MAX`) non-texture values across
+  slots. Only programs whose non-texture parameters fit that limit also get `<program>_set`.
 - `//! mirai frame <Struct> <name>`: the struct and `frame_write_<name>(pass,value)`.
   `//! mirai shared <Struct>` (not in a stage source): the struct as a buffer lays it out.
 - Each stage (plain variant; `//! per vertex program only`, `per sky program` and
@@ -331,9 +335,12 @@ Never hand-edit; never hand-mirror what it declares.
   out otherwise (misaligned 64-bit, unsized arrays, other strides) fails the generation.
 - It needs no generation: the programs are reflected as a generation does (`programs_generate`,
   with its `extensions_generate`, into a temporary folder, through the shared reflection cache),
-  each stage once with `SLANG_REFLECTION`. `.mirai/shader-cache/bindings/<owner>.digest` (folder
-  sources, engine includes, pinned Slang version) skips it, without running Slang, when nothing
-  changed; `bindings.lock` there, not the generation's lock, so a build never waits on one.
+  each stage once with `SLANG_REFLECTION`. A matching
+  `.mirai/shader-cache/bindings/<owner>.digest` skips reflection without running Slang. It
+  checks the compiler, flags, owner sources, engine includes, shared constants, dependencies
+  (including `programs/<owner>/` includes) and generated Odin bytes or expected absence. Paths
+  in the project are relative to its root. The separate `bindings.lock` lets a build proceed
+  while the shader generation runs.
 - Tests: `cook/shaders/odin_gen_test.odin`; a game compiled against its bindings in
   `cook/build/shaders_test.odin`.
 

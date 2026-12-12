@@ -894,6 +894,10 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             return
         }
         st.phase=.Joined
+        if l:=s.live;l!=nil && l.timing.total_ms==0 {
+            l.timing.sync_ms=live_stage_ms(l)
+            l.timing.total_ms=time.duration_milliseconds(time.tick_diff(l.started,l.stage))
+        }
         reply:serial.Writer
         collab_begin(&reply,.Ready,9)
         serial.write_scalar(&reply,sequence)

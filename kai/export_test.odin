@@ -88,6 +88,24 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
         copy_root:=path_join(folder,"copy")
         if !testing.expect_value(t,os.make_directory(copy_root),nil) {return}
         testing.expect_value(t,tree_export(&empty,one,copy_root,previous=&source),Error.None)
+        // Even an exact stat match cannot vouch for a file exposed too soon.
+        row,_:=stat_find(&source.index,"a-b")
+        row.flags|=STAT_RACY
+        racy:=path_join(folder,"racy")
+        if !testing.expect_value(t,os.make_directory(racy),nil) {return}
+        testing.expect_value(t,tree_export(&empty,one,racy,previous=&source),Error.Missing)
+        row.flags&=~STAT_RACY
+        // The original inode behind a new directory link is no longer a source.
+        nested:=path_join(old,"a")
+        moved:=path_join(folder,"outside")
+        if !testing.expect_value(t,os.rename(nested,moved),nil) {return}
+        if os.symlink(moved,nested)==nil {
+            linked,built:=tree_build(&empty,files[1:2])
+            if !testing.expect_value(t,built,Error.None) {return}
+            testing.expect_value(t,tree_export(&empty,linked,racy,previous=&source),Error.Missing)
+            if !testing.expect_value(t,os.remove(nested),nil) {return}
+        }
+        if !testing.expect_value(t,os.rename(moved,nested),nil) {return}
     }
     local:=path_join(old,"a/file")
     if !testing.expect_value(t,os.write_entire_file(local,transmute([]u8)string("local")),nil) {return}

@@ -320,6 +320,9 @@ guest_cancel_keeps_personal_files_and_revision :: proc(t:^testing.T) {
     c.pending=new(Collab_Link)
     c.pending.prepare=new(Live_Open,runtime.heap_allocator())
     c.pending.prepare.revision=hosted
+    state:=Build_State{}
+    s.build=&state
+    testing.expect_value(t,build_run_start(s,.Build,.Editor,"","",nil,0),"Wait for the live project to finish opening")
     collab_leave(s)
     testing.expect(t,c.pending==nil && collab_state(s)==nil)
     testing.expect(t,vcs.repo_working(&w.repo)==working && working!=hosted)

@@ -234,6 +234,11 @@ inside a publish, before the bookmark moves.
   the server lacks is `Missing`.
 - `fetch_files` given the repository passes the revision on, so the members that hold
   its files bring part of a large download ([members as sources](#members-as-sources)).
+- A temporary project uses `export_revision`. Its previous revision is a hint to
+  `pull_graph`. If a sweep removed part of the graph, Kai asks again without the hint before
+  writing any files. The [export](model.md#workspaces) writes from clones and the local store
+  in one pass. It calls `fetch_objects` once for the files that lacked chunks and retries just
+  those writes. A previous checkout alone gives no guarantee that all its chunks remain.
 - No verb brings the files of a change by themselves: `files_ensure` brings what a change lacks
   on this machine when a switch, a restore or a diff of its contents is about to read it
   (`switch_to`, `kai.switch`, `kai.restore`), with its history first when only the server's refs

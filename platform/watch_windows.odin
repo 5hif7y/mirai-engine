@@ -27,8 +27,8 @@ dir_open :: proc(it:^Dir_Iterator,path:string) -> bool {
     return true
 }
 
-// The name is written to name; an entry whose name does not fit is skipped.
-dir_next :: proc(it:^Dir_Iterator,name:[]u8) -> (entry:Dir_Entry,ok:bool) {
+dir_next :: proc(it:^Dir_Iterator,w:^Watch_Slot) -> (entry:Dir_Entry,ok:bool) {
+    name:=w.held_name[:]
     if it.handle==nil {return}
     for {
         if !it.pending && !win32.FindNextFileW(it.handle,&it.data) {return}

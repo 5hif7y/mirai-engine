@@ -99,8 +99,9 @@ between the members of the project's Kai org).
 
 ## The project
 
-- The host backs up a Kai revision for the active build. The guest downloads the graph and
-  missing objects through Kai, then exports their files into a fresh private directory.
+- The host backs up a Kai revision for the active build. The guest downloads its graph and
+  [exports](../../mirai-kai/references/sync.md#pull) into a fresh private directory, fetching
+  only the chunks it still needs after local copies and reads.
   The temporary directory has no Kai workspace. A lock protects live checkouts while the next
   join removes abandoned directories. The machine store can retain downloaded content.
 - Guest code runs locally with the user's privileges. The host must be trusted. The temporary
@@ -114,14 +115,17 @@ between the members of the project's Kai org).
   During a rebuild the guest tells Kai which revision it already holds. Its active directory
   stays open while Kai [exports](../../mirai-kai/references/model.md#workspaces) the new
   revision. The guest releases the previous directory after unloading its libraries.
-  While reconnecting, guest adapters start shutting down. The fresh project takes only the
-  previous guest's local build products and shader generation through `build_state_copy`.
-  The Build checks the rebased records before reuse. The first join has no previous guest.
-  The personal project, Kai metadata, agent chats and locks stay out of this transfer.
+  While reconnecting, guest adapters start shutting down. The fresh project can reuse local
+  build products and shader generation from the currently open checkout of this repository.
+  This is the personal project on first join and the temporary project on reconnect. It reads
+  generated files only, skips a busy CLI build and checks the rebased records against the
+  host's exported sources. Personal edits, Kai metadata, chats and locks stay out of the copy.
   A headless window keeps the connection choices for Codex and Claude in its API session.
   The next turn starts a new process in the new project. Custom commands stay project-local.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
-  project. See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
+  project. Its guest `join_timing` runs from Join or receipt of a new revision to the first
+  applied snapshot. The host's build and publication precede the reconnect timer.
+  See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
 
 ## What travels
 

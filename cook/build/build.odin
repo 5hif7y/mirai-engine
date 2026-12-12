@@ -427,7 +427,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         append(&made,[2]string{plugin_definition(&lib),lib.linked})
         // Another checkout built it from the same sources: its declarations
         // are the ones just written, and the library is copied.
-        if !desc.force && job.plugin_cache && !lib.project && job_plugin_restore(job,i) {continue}
+        if !desc.force && job.plugin_cache && job_plugin_restore(job,i) {continue}
         if !desc.force {
             record,recorded:=link_record_read(plugin_link_file(&lib),context.temp_allocator)
             job.plugin_relink[i]=recorded && link_record_stands(record,job.plugin_compile_hashes[i])
@@ -822,7 +822,7 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     job.plugin_published[compile.library]=true
     // What links again goes to the shared cache with the library it was
     // compiled as: linking it again takes less than storing it.
-    if job.plugin_cache && !compile.relink && !lib.project {
+    if job.plugin_cache && !compile.relink {
         plugin_cache_store(job.engine_root,lib,job.plugin_hashes[compile.library])
         job.plugin_stored=true
     }

@@ -37,6 +37,10 @@ independent_project_builds_are_visible_to_measurements :: proc(t:^testing.T) {
     first,first_taken:=build_acquire(root,"project A",{join(root,"a")})
     defer lock_release(&first)
     if !testing.expect(t,first_taken) {return}
+    _,during:=build_borrow(join(root,"a"))
+    testing.expect(t,!during,"a copy skips products the compiler is writing")
+    unused,missing:=build_borrow(join(root,"private"))
+    testing.expect(t,missing && !unused.held && !os.exists(join(root,"private")))
     second,second_taken:=build_acquire(root,"project B",{join(root,"b")})
     defer lock_release(&second)
     if !testing.expect(t,second_taken) {return}
@@ -45,6 +49,9 @@ independent_project_builds_are_visible_to_measurements :: proc(t:^testing.T) {
         testing.expect_value(t,why,Measure_Wait.Build)
         lock_release(held)
     }
+    borrowed,available:=build_borrow(join(root,"a"))
+    testing.expect(t,available && borrowed.held && borrowed.owner=="")
+    lock_release(&borrowed)
     measure,started,_,_:=measure_try(root,"measure")
     testing.expect(t,started)
     lock_release(&measure)

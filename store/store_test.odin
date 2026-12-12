@@ -1,5 +1,6 @@
 package store
 
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -56,6 +57,41 @@ test_holds :: proc(s:^Store,root:Hash,data:[]u8) -> bool {
     defer object_close(&o)
     back:=make([]u8,int(object_size(&o)),context.temp_allocator)
     return object_read(&o,0,back)==.None && string(back)==string(data)
+}
+
+@(test)
+a_read_pass_reuses_the_root_and_leaf_buffers :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-read-pass")
+    if folder=="" {return}
+    s,ok:=test_store(t,folder)
+    if !ok {return}
+    defer close(&s)
+    data:=test_bytes(3*CHUNK_MAX+9,23)
+    root,e:=test_put(&s,data)
+    if !testing.expect_value(t,e,Error.None) {return}
+    index:=read_index(&s)
+    if !testing.expect(t,test_holds(&index,root,data)) {return}
+    scratch:=new(Object_Scratch,context.temp_allocator)
+    back:=make([]u8,len(data),context.temp_allocator)
+    track:mem.Tracking_Allocator
+    allocator:=s.state.allocator
+    mem.tracking_allocator_init(&track,allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    s.state.allocator=mem.tracking_allocator(&track)
+    defer s.state.allocator=allocator
+    absent:=Hash{0=47}
+    for key in ([]Hash{root,absent,root}) {
+        o,opened:=object_open(&index,key,scratch)
+        if key==absent {
+            testing.expect_value(t,opened,Error.Missing)
+            continue
+        }
+        if !testing.expect_value(t,opened,Error.None) {return}
+        defer object_close(&o)
+        testing.expect_value(t,object_read(&o,0,back),Error.None)
+        testing.expect(t,string(back)==string(data))
+    }
+    testing.expect_value(t,track.total_allocation_count,i64(0))
 }
 
 @(private)

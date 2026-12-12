@@ -20,13 +20,13 @@ heat :: proc(looks:^core.Table(render.Material_Values),e:core.Entity,amount:f32)
 
 - `color` multiplies the base color of every material of the entity; an alpha below 1 fades it.
   `emission` is light added to them, in nits.
-- `material_value(&values,name,value,slot)` gives one value to the material of a slot of the mesh
-  (0 when omitted): a number, or up to four in braces (`{1,0,0,0}` is red). The name is a
-  parameter of the Surface program of that material, or a value of the standard model:
-  `base_color`, `opacity`, `metallic`, `roughness`, `emission`. `material_value_drop` takes it
-  away, and the one of the material shows again. Slots that show the same material share it.
-- An entity holds up to 16 values. It returns false past that, for a slot the mesh cannot have or
-  for a value that is not finite.
+- `material_value(&values,name,value,slot)` overrides a Surface parameter or standard field
+  (`base_color`, `opacity`, `metallic`, `roughness`, `emission`) with up to four numbers. Slot 0
+  is the default. Slots showing the same material share overrides. `material_value_drop` restores
+  the material value. Invalid slots, nonfinite values and a 17th distinct override return false.
+- A Surface program can declare more than 16 values. Use individual setters from `game/shaders`
+  such as `shaders.river_set_tint(&values,{1,0.5,0.25})`. Only programs with at most 16
+  non-texture parameters also get a setter for the whole struct (`shaders.river_set`).
 - Start from what the entity has or from `render.MATERIAL_VALUES_DEFAULT`, never from `{}`: a
   zero color is black and its zero alpha hides the entity.
 - An entity that already has the component is changed in place:

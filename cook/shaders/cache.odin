@@ -244,23 +244,31 @@ import_module :: proc(line:string) -> (name:string,ok:bool) {
 // An include named through a macro brings every file of the search folders,
 // rather than risk reusing output whose dependency the scan cannot resolve.
 // sources: what the generation has read already; nil reads everything here.
-// literal: only what the literal includes and imports reach, without the
-// folders of a macro include.
+// owners: bindings scan the originals before the generation copies them to
+// include/programs/<owner> for Slang.
 dependencies :: proc(
     source:string,include_dirs:[]string,allocator:=context.allocator,sources:^Sources=nil,
-    literal:=false,
+    owners:[]Extension_Folder=nil,
 ) -> []string {
     Scan :: struct {
         found:[dynamic]string,
         seen:map[string]bool,
         roots:[]string,
         sources:^Sources,
-        literal:bool,
+        owners:[]Extension_Folder,
     }
     // The folder of the including file comes before the search folders.
     resolve :: proc(scan:^Scan,folder,name:string) -> (path:string,ok:bool) {
         candidate:=path_clean(path_join(folder,name,allocator=context.temp_allocator),scan.found.allocator)
         if sources_file(scan.sources,candidate).found {return candidate,true}
+        if relative,generated:=path_relative(name,"programs");generated {
+            for owner in scan.owners {
+                if file,inside:=path_relative(relative,owner.label);inside {
+                    candidate=path_clean(path_join(owner.folder,file,allocator=context.temp_allocator),scan.found.allocator)
+                    if sources_file(scan.sources,candidate).found {return candidate,true}
+                }
+            }
+        }
         for root in scan.roots {
             candidate=path_clean(path_join(root,name,allocator=context.temp_allocator),scan.found.allocator)
             if sources_file(scan.sources,candidate).found {return candidate,true}
@@ -282,7 +290,6 @@ dependencies :: proc(
             if directive,found:=include_directive(line);found {
                 name,literal:=include_target(directive)
                 if !literal {
-                    if scan.literal {continue}
                     for other in sources_below(scan.sources,folder) {visit(scan,other)}
                     for root in scan.roots {for other in sources_below(scan.sources,root) {visit(scan,other)}}
                     continue
@@ -300,7 +307,7 @@ dependencies :: proc(
         }
     }
     local:Sources
-    scan:=Scan{found=make([dynamic]string,allocator),seen=make(map[string]bool,context.temp_allocator),sources=sources,literal=literal}
+    scan:=Scan{found=make([dynamic]string,allocator),seen=make(map[string]bool,context.temp_allocator),sources=sources,owners=owners}
     if scan.sources==nil {
         sources_init(&local,context.temp_allocator)
         scan.sources=&local

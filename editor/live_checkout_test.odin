@@ -116,20 +116,26 @@ live_checkout_builds_the_guest_library_in_its_own_directory :: proc(t:^testing.T
     if !testing.expect_value(t,why,"") {return}
     testing.expect(t,build.target_stamp_of(root,.Editor,context.temp_allocator)!="")
     testing.expect(t,!os.exists(project.path(root,".mirai/kai",allocator=context.temp_allocator)))
-    // A change of logic relinks the same editor objects under the new root.
+    // The personal checkout may be dirty, and have stale links from a move.
+    // A change of host logic relinks the same editor objects under the new root.
     next_lock:workspace.Lock
     next:=live_checkout_new(parent,&next_lock)
     if !testing.expect(t,next!="") {return}
     defer live_checkout_release(next,&next_lock)
-    for name in ([]string{"chat","build/project.lock","build/project.owner"}) {
+    private:=[]string{"chat","build/project.lock","build/project.owner","build/moved.link"}
+    for name in private {
         testing.expect_value(t,os.write_entire_file(project.path(root,".mirai",name,allocator=context.temp_allocator),"private"),nil)
     }
+    moved:=project.path(root,".mirai/build/moved.link",allocator=context.temp_allocator)
+    testing.expect_value(t,os.write_entire_file(moved,"1\n/tmp/another/.mirai/build/o/foo\nlink\n"),nil)
+    write(root,"uncommitted")
     write(next,"2")
-    previous:=Live_Open{root=root}
-    result:=live_checkout_build(next,engine,paths.folder,"",nil,&previous)
+    result:=live_checkout_build(next,engine,paths.folder,"",nil,root)
     defer delete(result)
     if !testing.expect_value(t,result,"") {return}
-    for name in ([]string{"chat","build/project.lock","build/project.owner"}) {
+    personal,_:=os.read_entire_file(project.path(root,"game/game.odin",allocator=context.temp_allocator),context.temp_allocator)
+    testing.expect(t,strings.contains(string(personal),"uncommitted"))
+    for name in private {
         testing.expect(t,!os.exists(project.path(next,".mirai",name,allocator=context.temp_allocator)))
     }
     objects :: proc(root:string) -> string {

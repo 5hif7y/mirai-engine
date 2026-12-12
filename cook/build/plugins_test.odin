@@ -594,6 +594,25 @@ read :: proc() -> i32 {return data.answer()}
         testing.expect_value(t,job.result.plugins_built,c.built)
         testing.expect_value(t,job.result.plugins_relinked,c.relinked)
         testing.expect(t,plugins_current(&p,compiler,true,.Dev))
+        if i==0 {
+            // An independent checkout of the same sources can publish both
+            // libraries without compiling or borrowing this checkout's links.
+            copy:=project.path(folder,"other")
+            for name in ([]string{"project.mirai","game/support/data.odin","editor/main.odin","editor/tool/tool.odin"}) {
+                dest:=project.path(copy,name)
+                testing.expect_value(t,base.make_directory_all(os.dir(dest)),nil)
+                testing.expect_value(t,os.copy_file(dest,project.path(game,name)),nil)
+            }
+            other,opened:=project.open(copy,engine)
+            if !testing.expect_value(t,opened.code,project.Error_Code.None) {return}
+            restored:=plugin_job(&other,compiler)
+            defer virtual.arena_destroy(&restored.arena)
+            desc.project=&other
+            if !testing.expect_value(t,job_plugins_plan(restored,&other,desc),Failure.None) {return}
+            testing.expect_value(t,restored.result.plugins_restored,2)
+            testing.expect_value(t,len(restored.plugin_queue),0)
+            testing.expect(t,plugins_current(&other,compiler,true,.Dev))
+        }
     }
 }
 

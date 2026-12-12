@@ -900,16 +900,23 @@ temp_path :: proc(path:string) -> string {
     return strings.concatenate({path,".",hex_text(id[:],buffer[:]),".kai-tmp"},context.temp_allocator)
 }
 
-// Writes the object at address to path: in place when nothing is there, else
+@(private)
+Write_Buffer :: struct {
+    scratch:store.Object_Scratch,
+    bytes:[READ_BYTES]u8,
+}
+
+// Writes the object to path: in place when nothing is there, else
 // whole through a temporary file and a rename; a folder there goes first. A
 // sibling workspace's file is cloned when its index says it holds the same
 // bytes. A nil index is a fresh export: never replace anything, even on a
-// case-insensitive volume. path's folder is there. buffer: READ_BYTES.
+// case-insensitive volume. path's folder is there.
 @(private)
-file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,path:string,relative:string,executable:bool,buffer:[]u8) -> Error {
+file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,buffer:^Write_Buffer) -> Error {
+    address,executable:=f.address,f.kind==.Executable
     temp:string
     if sibling!=nil {temp=temp_path(path)}
-    if sibling!=nil && sibling_clone(w,sibling,relative,address,executable,temp) {
+    if sibling!=nil && sibling_clone(w,sibling,f.path,address,executable,temp) {
         if file_rename(temp,path) {return .None}
         os.remove(temp)
     }
@@ -918,11 +925,12 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     total:u64
     if address!=empty_address() {
         open:store.Error
-        o,open=store.object_open(w.repo.s,address)
+        o,open=store.object_open(w.repo.s,address,&buffer.scratch)
         if open!=.None {return store_error(open)}
         total=store.object_size(&o)
     }
     defer if address!=empty_address() {store.object_close(&o)}
+    if total!=f.size {return .Corrupt}
     perm:=file_permissions(executable)
     file,e:=os.open(path,{.Write,.Create,.Excl},perm)
     if e==nil {
@@ -940,9 +948,9 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     }
     failed:Error
     for at:=u64(0);at<total; {
-        n:=min(u64(len(buffer)),total-at)
-        if r:=store.object_read(&o,at,buffer[:n]);r!=.None {failed=store_error(r);break}
-        if written,f:=os.write(file,buffer[:n]);f!=nil || written!=int(n) {failed=.Io;break}
+        n:=min(u64(len(buffer.bytes)),total-at)
+        if r:=store.object_read(&o,at,buffer.bytes[:n]);r!=.None {failed=store_error(r);break}
+        if written,f:=os.write(file,buffer.bytes[:n]);f!=nil || written!=int(n) {failed=.Io;break}
         at+=n
     }
     os.close(file)
@@ -956,6 +964,13 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
 Tree_Export :: struct {
     root:string,
     index:Stat_Index,
+}
+
+// Called at most once for objects the export could neither clone nor read
+// locally, including objects with only some chunks here.
+Export_Fetch :: struct {
+    procedure:proc(data:rawptr,addresses:[]store.Hash) -> Error,
+    data:rawptr,
 }
 
 export_free :: proc(out:^Tree_Export) {
@@ -978,6 +993,7 @@ export_seal :: proc(out:^Tree_Export) {
 tree_export :: proc(
     s:^store.Store,tree:store.Hash,root:string,obliterated:[]store.Hash=nil,stop:^bool=nil,
     previous:^Tree_Export=nil,record:^Tree_Export=nil,allocator:=context.allocator,
+    fetch:=Export_Fetch{},
 ) -> (error:Error) {
     if record!=nil && (record.root!="" || record==previous) {return .Invalid_Argument}
     defer if error!=.None && record!=nil {export_free(record)}
@@ -986,8 +1002,9 @@ tree_export :: proc(
     if e!=nil || info.type!=.Directory {return .Invalid_Argument}
     entries,read:=os.read_all_directory_by_path(root,context.temp_allocator)
     if read!=nil || len(entries)!=0 {return .Invalid_Argument}
+    index:=store.read_index(s)
     files:=make([dynamic]File,context.temp_allocator)
-    tree_files(s,tree,&files,context.temp_allocator) or_return
+    tree_files(&index,tree,&files,context.temp_allocator) or_return
     for f in files {
         if !path_valid(f.path) || structural(f.path) || f.kind==.Conflict {return .Invalid_Argument}
         rest:=f.path
@@ -995,7 +1012,7 @@ tree_export :: proc(
         if glob(".kai",first) {return .Invalid_Argument}
         if hash_listed(obliterated,f.address) {return .Missing}
     }
-    w:=Workspace{root=root,repo={s=s}}
+    w:=Workspace{root=root,repo={s=&index}}
     if previous!=nil {w.options.sibling=previous.root}
     // A tree walks a/x before a-b. The stat index is searched by whole path.
     if record!=nil && FILE_CLONE_AVAILABLE {
@@ -1004,8 +1021,9 @@ tree_export :: proc(
         record.index.rows=make([dynamic]Stat_Row,allocator)
         record.index.pool=make([dynamic]u8,allocator)
     }
-    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    buffer,made:=new(Write_Buffer,context.temp_allocator)
     if made!=nil {return .Out_Of_Memory}
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
     for f in files {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
         folder_make(&w,f.path) or_return
@@ -1013,17 +1031,39 @@ tree_export :: proc(
         if pe!=nil {return .Out_Of_Memory}
         // Keep executables on the explicit mode path and limit index memory to large files.
         reusable:=FILE_CLONE_AVAILABLE && f.kind==.File && f.size>=64<<10
-        if !reusable || previous==nil || !sibling_clone(&w,&previous.index,f.path,f.address,false,path) {
-            file_write_object(&w,nil,f.address,path,f.path,f.kind==.Executable,buffer) or_return
-        }
         if reusable && record!=nil {
-            info,e:=os.lstat(path,context.temp_allocator)
-            if e!=nil || info.type!=.Regular || u64(info.size)!=f.size {return .Io}
             index:=&record.index
-            row:=Stat_Row{address=f.address,size=f.size,mtime_ns=time.to_unix_nanoseconds(info.modification_time),
-                inode=file_inode(info),path_at=u32(len(index.pool)),path_len=u16(len(f.path)),flags=STAT_RACY}
+            row:=Stat_Row{address=f.address,size=f.size,path_at=u32(len(index.pool)),
+                path_len=u16(len(f.path)),flags=STAT_RACY}
             if _,pe:=append(&index.pool,f.path);pe!=nil {return .Out_Of_Memory}
             if _,re:=append(&index.rows,row);re!=nil {return .Out_Of_Memory}
+        }
+        if reusable && previous!=nil && sibling_clone(&w,&previous.index,f.path,f.address,false,path) {continue}
+        result:=file_write_object(&w,nil,f,path,buffer)
+        if result==.Missing && fetch.procedure!=nil {
+            files[len(missing)]=f
+            if _,e:=append(&missing,f.address);e!=nil {return .Out_Of_Memory}
+        } else if result!=.None {return result}
+    }
+    if len(missing)>0 {
+        if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        fetch.procedure(fetch.data,missing[:]) or_return
+        for f in files[:len(missing)] {
+            if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+            path,pe:=path_join(root,f.path)
+            if pe!=nil {return .Out_Of_Memory}
+            folder_make(&w,f.path) or_return
+            file_write_object(&w,nil,f,path,buffer) or_return
+        }
+    }
+    if record!=nil {
+        for &row in record.index.rows {
+            if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+            path:=path_join(root,stat_path(&record.index,row))
+            info,e:=os.lstat(path,context.temp_allocator)
+            if e!=nil || info.type!=.Regular || u64(info.size)!=row.size {return .Io}
+            row.mtime_ns=time.to_unix_nanoseconds(info.modification_time)
+            row.inode=file_inode(info)
         }
     }
     return .None
@@ -1047,11 +1087,23 @@ sibling_index :: proc(w:^Workspace,index:^Stat_Index) -> bool {
 sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:store.Hash,executable:bool,temp:string) -> bool {
     row,known:=stat_find(sibling,relative)
     if !known || row.address!=address || row.flags&STAT_RACY!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
+    if root,e:=os.lstat(w.options.sibling,context.temp_allocator);e!=nil || root.type!=.Directory {return false}
+    if at:=strings.last_index_byte(relative,'/');at>=0 {
+        source:=Workspace{root=w.options.sibling}
+        if safe,e:=folders_safe(&source,relative[:at]);e!=.None || !safe {return false}
+    }
     path:=strings.concatenate({w.options.sibling,"/",relative},context.temp_allocator)
-    info,e:=os.lstat(path,context.temp_allocator)
-    if e!=nil || info.type!=.Regular || u64(max(info.size,0))!=row.size || time.to_unix_nanoseconds(info.modification_time)!=row.mtime_ns || file_inode(info)!=row.inode {return false}
-    if (info.mode&os.Permissions_Execute_All!={})!=executable {return false}
-    return base.file_clone(path,temp,file_permissions(executable))
+    unchanged :: proc(path:string,row:^Stat_Row,executable:bool) -> bool {
+        info,e:=os.lstat(path,context.temp_allocator)
+        return e==nil && info.type==.Regular && u64(info.size)==row.size &&
+            time.to_unix_nanoseconds(info.modification_time)==row.mtime_ns &&
+            file_inode(info)==row.inode && (info.mode&os.Permissions_Execute_All!={})==executable
+    }
+    if !unchanged(path,row,executable) || !base.file_clone(path,temp,file_permissions(executable)) {return false}
+    // A writer can finish between the first stat and the copy-on-write snapshot.
+    if unchanged(path,row,executable) {return true}
+    os.remove(temp)
+    return false
 }
 
 // Finishes a switch a cut stopped midway: true when there was one.
@@ -1283,7 +1335,7 @@ Checkout_Job :: struct {
 
 @(private)
 checkout_run :: proc(job:^Checkout_Job,first,last:int,worker:int) {
-    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    buffer,made:=new(Write_Buffer,context.temp_allocator)
     for n in first..<last {
         if sync.atomic_load(&job.failed) {return}
         job.errors[n]=made!=nil?.Out_Of_Memory:checkout_write(job,job.writes[n],buffer)
@@ -1292,11 +1344,13 @@ checkout_run :: proc(job:^Checkout_Job,first,last:int,worker:int) {
 }
 
 @(private)
-checkout_write :: proc(job:^Checkout_Job,k:int,buffer:[]u8) -> Error {
+checkout_write :: proc(job:^Checkout_Job,k:int,buffer:^Write_Buffer) -> Error {
     checkout_cut(job) or_return
     w,d:=job.w,job.changes[k]
     path:=path_join(w.root,d.path)
-    return file_write_object(w,job.sibling,d.after.address,path,d.path,d.after.kind==.Executable,buffer)
+    file:=d.after
+    file.path=d.path
+    return file_write_object(w,job.sibling,file,path,buffer)
 }
 
 // The rows of the files a checkout wrote, from one listing of each of their

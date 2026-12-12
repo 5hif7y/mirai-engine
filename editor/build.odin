@@ -186,6 +186,7 @@ build_run_destroy :: proc(r:^Build_Run) {
 build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folder,test_package:string,names:[]string,seconds:f64) -> string {
     b:=s.build
     if build_busy(b) {return "A build, a check or a run of the tests is running: wait for it"}
+    if c:=collab_of(s);c!=nil && (c.pending!=nil || s.live_next!=nil) {return "Wait for the live project to finish opening"}
     if !s.has_project || s.engine_root=="" {return "It needs a project and the root of the engine: start the editor with --engine or MIRAI_ROOT"}
     // A pull can move the commit of a plugin from git: its checkout follows before the build.
     if action==.Build && install.sync_needed(s.project_root) {

@@ -89,14 +89,6 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
         held[0]=job.previous.revision
         have=held[:]
     }
-    if e:=remote.pull_graph(se,s,org,repo,revision,have);e!=.None {
-        return "",fmt.aprintf("Cannot fetch the host's revision: %s",remote.session_why(se,e))
-    }
-    change,read:=vcs.change_get(s,revision,context.temp_allocator)
-    if read!=.None {return "",strings.clone(vcs.error_text(read))}
-    if e:=remote.fetch_files(se,s,org,repo,revision);e!=.None {
-        return "",fmt.aprintf("Cannot fetch the host's files: %s",remote.session_why(se,e))
-    }
     data,e:=os.user_data_dir(context.temp_allocator)
     if e!=nil || !os.is_absolute_path(data) {return "",strings.clone("Cannot locate this user's data directory")}
     data,_=strings.replace_all(data,"\\","/",context.temp_allocator)
@@ -104,26 +96,36 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
     dir:=live_checkout_new(parent,lock)
     if dir=="" {return "",strings.clone("Cannot create a private folder for the guest project")}
     defer if root=="" {live_checkout_release(dir,lock)}
-    gone:=remote.obliterated(s,org,repo)
-    if err:=vcs.tree_export(s,change.tree,dir,gone,stop,previous,&l.files);err!=.None {
-        return "",fmt.aprintf("Cannot export the host's revision: %s",vcs.error_text(err))
+    if err:=remote.export_revision(se,s,org,repo,revision,dir,stop,&l.files,previous,have);err!=.None {
+        return "",fmt.aprintf("Cannot export the host's revision: %s",remote.session_why(se,err))
     }
-    if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop,job.previous);problem!="" {return "",problem}
+    l.timing.prepare_ms=live_stage_ms(l)
+    if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop,job.build_root,l);problem!="" {return "",problem}
+    l.timing.build_ms=live_stage_ms(l)
     vcs.export_seal(&l.files)
     return dir,""
 }
 
 @(private)
-live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool,previous:^Live_Open=nil) -> string {
+live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool,source:string="",live:^Live_Open=nil) -> string {
     // Git can bring links and local paths that a Kai tree cannot contain.
     if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
     if install.sync_needed(root) {
         return strings.clone("The host's project requires Git plugins outside its Kai revision")
     }
-    if previous!=nil && !build.build_state_copy(previous.root,root,stop) {
-        if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
-        return strings.clone("Cannot copy the previous guest build")
+    // The open project is of the same repository even on first join. Only its
+    // generated products are candidates; the build fingerprints the exported files.
+    if source!="" {
+        turn,available:=workspace.build_borrow(source)
+        defer workspace.lock_release(&turn)
+        if available && !build.build_state_copy(source,root,stop) {
+            if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
+            // Never build from a partial copy.
+            generated:=project.folder_path(root,.Generated,context.temp_allocator)
+            if os.is_dir(generated) && os.remove_all(generated)!=nil {return strings.clone("Cannot clear the incomplete guest build")}
+        }
     }
+    if live!=nil {live.timing.reuse_ms=live_stage_ms(live)}
     r:=build_run_spawn(root,engine,runs,store_root,"","",nil,.Build,.Editor,0)
     if r==nil {return strings.clone("Cannot start the guest project's build")}
     defer build_run_destroy(r)

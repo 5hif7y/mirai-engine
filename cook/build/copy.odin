@@ -21,7 +21,12 @@ build_state_kept :: proc(relative:string) -> bool {
     first,_,_:=strings.partition(relative,"/")
     switch first {
     case "build","gen","plugins",project.SHADERS_BUILT: return true
-    case "shader-cache": return relative==first || relative=="shader-cache/"+shaders.STAMP_FILE
+    case "shader-cache":
+        bindings :: "shader-cache/bindings"
+        if relative==first || relative=="shader-cache/"+shaders.STAMP_FILE || relative==bindings {return true}
+        if !strings.has_prefix(relative,bindings+"/") {return false}
+        name:=relative[len(bindings)+1:]
+        return !strings.contains(name,"/") && strings.has_suffix(name,".digest")
     }
     names:=TARGET_NAMES
     for name,target in names {
@@ -69,6 +74,13 @@ build_state_copy :: proc(source,copy:string,stop:^bool=nil) -> bool {
                     a,_:=strings.replace_all(from,"/",`\\`,context.temp_allocator)
                     b,_:=strings.replace_all(to,"/",`\\`,context.temp_allocator)
                     text,_=strings.replace_all(text,a,b,context.temp_allocator)
+                }
+                // A moved project can still point at another checkout's objects.
+                // Replacing a link record also removes its previous object folder.
+                if strings.has_suffix(entry.name,".link") {
+                    _,_,rest:=strings.partition(text,"\n")
+                    folder,_,_:=strings.partition(rest,"\n")
+                    if !project.path_same(os.dir(strings.trim_space(folder)),objects_root(to,context.temp_allocator)) {continue}
                 }
                 if os.write_entire_file(dest,text)!=nil {return false}
             } else if !base.file_clone(entry.fullpath,dest,entry.mode) && os.copy_file(dest,entry.fullpath)!=nil {return false}

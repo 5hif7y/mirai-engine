@@ -74,7 +74,7 @@ gpu_turn_use :: proc(s:^Session,open:bool) {
 // cancelled the call first.
 @(private)
 gpu_work_begin :: proc(s:^Session,part_of:string,limit:time.Duration) -> (ok:bool,holder:string) {
-    if s.engine_root=="" {return true,""}
+    if s.engine_root=="" || s.app==nil || s.app.device==nil {return true,""}
     start:=time.tick_now()
     told:workspace.Measure_Wait
     for {

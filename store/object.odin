@@ -507,6 +507,11 @@ chunk_locate :: proc(s:^Store,address:Hash,buffer:[]u8,keep_encoded:bool) -> (st
     return nil,{},c,.Missing
 }
 
+// A sequential reader can lend this to object_open until object_close.
+Object_Scratch :: struct {
+    root,chunk:[CHUNK_MAX]u8,
+}
+
 // An object held open to read its bytes, by its root.
 Object :: struct {
     s:^Store,
@@ -515,28 +520,34 @@ Object :: struct {
     root_bytes:[]u8,
     nodes:[2][]u8,
     chunk:[]u8,
+    owned:^Object_Scratch,
     turn:int,
 }
 
-object_open :: proc(s:^Store,address:Hash) -> (o:Object,error:Error) {
+object_open :: proc(s:^Store,address:Hash,scratch:^Object_Scratch=nil) -> (o:Object,error:Error) {
     if s==nil || s.state==nil {return {},.Invalid_Argument}
     o.s,o.address=s,address
     defer if error!=.None {object_close(&o)}
-    for &b in o.nodes {
+    buffer:=scratch
+    if buffer==nil {
         e:runtime.Allocator_Error
-        b,e=make([]u8,CHUNK_MAX,s.state.allocator)
+        buffer,e=new(Object_Scratch,s.state.allocator)
         if e!=nil {return o,.Out_Of_Memory}
+        o.owned=buffer
     }
-    chunk,e:=make([]u8,CHUNK_MAX,s.state.allocator)
-    if e!=nil {return o,.Out_Of_Memory}
-    o.chunk=chunk
-    bytes:=chunk_read(s,address,o.nodes[0]) or_return
-    root,f:=make([]u8,len(bytes),s.state.allocator)
-    if f!=nil {return o,.Out_Of_Memory}
-    copy(root,bytes)
-    o.root_bytes=root
-    o.root=node_parse(root) or_return
-    if o.root.level>0 && len(o.root.groups)>1 {groups_check(&o) or_return}
+    o.chunk=buffer.chunk[:]
+    bytes:=chunk_read(s,address,buffer.root[:]) or_return
+    o.root_bytes=buffer.root[:len(bytes)]
+    if raw_data(bytes)!=raw_data(o.root_bytes) {copy(o.root_bytes,bytes)}
+    o.root=node_parse(o.root_bytes) or_return
+    if o.root.level>0 {
+        for &b in o.nodes {
+            e:runtime.Allocator_Error
+            b,e=make([]u8,CHUNK_MAX,s.state.allocator)
+            if e!=nil {return o,.Out_Of_Memory}
+        }
+        if len(o.root.groups)>1 {groups_check(&o) or_return}
+    }
     return o,.None
 }
 
@@ -585,8 +596,7 @@ groups_check :: proc(o:^Object) -> Error {
 object_close :: proc(o:^Object) {
     if o.s==nil {return}
     for b in o.nodes {delete(b,o.s.state.allocator)}
-    delete(o.chunk,o.s.state.allocator)
-    delete(o.root_bytes,o.s.state.allocator)
+    if o.owned!=nil {free(o.owned,o.s.state.allocator)}
     o^={}
 }
 

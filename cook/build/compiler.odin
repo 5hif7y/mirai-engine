@@ -348,21 +348,33 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         if strings.has_prefix(flag,"-thread-count:") {continue}
         mix(&m,base.name_hash(root_relative(flag,root,project_root)))
     }
+    // A temporary checkout can move from one side of the engine to the
+    // other in lexical order. Order inputs by the names the hash sees.
+    Input :: struct {name,path:string}
+    less :: proc(a,b:Input) -> bool {return a.name<b.name}
+    loaded:=make([dynamic]Input,context.temp_allocator)
+    listed:=make([dynamic]Input,context.temp_allocator)
     folders:=make(map[string]bool,context.temp_allocator)
     compiler_folder:=compiler[:max(strings.last_index_byte(compiler,'/'),0)]
     for source in sources {
         if compiler_folder!="" && len(source)>len(compiler_folder) && source[len(compiler_folder)]=='/' && project.path_same(source[:len(compiler_folder)],compiler_folder) {continue}
         if slash:=strings.last_index_byte(source,'/');slash>0 && strings.has_suffix(source,".odin") {
-            folders[source[:slash]]=true
+            folder:=source[:slash]
+            if folder not_in folders {
+                folders[folder]=true
+                append(&listed,Input{root_relative(folder,root,project_root),folder})
+            }
             continue
         }
         // What a source loads with #load.
-        file_mix(&m,root_relative(source,root,project_root),source,{},&latest,masked,texts,against)
+        append(&loaded,Input{root_relative(source,root,project_root),source})
     }
-    listed,_:=slice.map_keys(folders,context.temp_allocator)
-    slice.sort(listed)
-    for folder in listed {
-        mix(&m,base.name_hash(root_relative(folder,root,project_root)))
+    slice.sort_by(loaded[:],less)
+    for file in loaded {file_mix(&m,file.name,file.path,{},&latest,masked,texts,against)}
+    slice.sort_by(listed[:],less)
+    for entry in listed {
+        folder:=entry.path
+        mix(&m,base.name_hash(entry.name))
         if !os.is_dir(folder) {continue}
         entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
         if error!=nil {continue}

@@ -81,6 +81,7 @@ Api_Collab_Status :: struct {
     code_hash:[64]u8 `mirai:"text,label=Digest of the project sources used for the session"`,
     build_pending:bool `mirai:"label=The host has agent code waiting for an explicit Build"`,
     temporary:bool `mirai:"label=Running in an isolated guest project"`,
+    join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot"`,
     nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
     count:int,
@@ -116,6 +117,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Api_Collab_Status)
     api_collab_sessions_result(s,r)
     r.temporary=live_guest(s)
+    if s.live!=nil {r.join_timing=s.live.timing}
     if c:=collab_of(s);c!=nil {
         if c.pending!=nil {r.role,r.phase=.Guest,.Updating;return}
         if c.state==nil && c.failure[0]!=0 {r.phase,r.reason=.Ended,c.failure;return}

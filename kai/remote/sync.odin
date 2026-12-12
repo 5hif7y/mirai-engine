@@ -292,6 +292,38 @@ fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,re
     return fetch_objects(l,s,org,repo,lacking,revision)
 }
 
+// A disposable export has no workspace keeping the last tree live in the
+// store. Treat have as a graph hint only and fetch what writing actually missed.
+export_revision :: proc(
+    l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,
+    root:string,stop:^bool,record:^kai.Tree_Export,previous:^kai.Tree_Export=nil,
+    have:[]kai.Revision=nil,
+) -> kai.Error {
+    Source :: struct {
+        l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,
+        requested:bool,
+    }
+    source:=Source{l=l,s=s,org=org,repo=repo,revision=revision}
+    fetch:=kai.Export_Fetch{data=&source,procedure=proc(data:rawptr,roots:[]store.Hash) -> kai.Error {
+        from:=(^Source)(data)
+        from.requested=true
+        return fetch_objects(from.l,from.s,from.org,from.repo,roots,from.revision)
+    }}
+    known:=have
+    gone:=obliterated(s,org,repo)
+    for {
+        if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        pull_graph(l,s,org,repo,revision,known) or_return
+        change,e:=kai.change_get(s,revision,context.temp_allocator)
+        if e==.None {
+            e=kai.tree_export(s,change.tree,root,gone,stop,previous,record,fetch=fetch)
+        }
+        // Missing metadata is detected before the first file is written.
+        if e!=.Missing || len(known)==0 || source.requested {return e}
+        known=nil
+    }
+}
+
 // The files removed for good from a repository of org, as its server said
 // last (authority.Refs.obliterated), sorted, in the temp allocator.
 obliterated :: proc(s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id) -> []store.Hash {

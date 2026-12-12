@@ -77,7 +77,7 @@ Collab_Link :: struct {
     s:^store.Store,
     prepare:^Live_Open,
     previous:^Live_Open, // borrowed until this job joins, before the window releases the old project
-    engine,runs:string,
+    engine,runs,build_root:string, // borrowed from the editor that is joining
     org:vcs.Org_Id,
     repo:vcs.Repo_Id,
     host:bool,

@@ -2,6 +2,7 @@ package editor
 
 import "base:runtime"
 import "core:fmt"
+import "core:time"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
@@ -14,6 +15,8 @@ Live_Change :: struct {path:string,before:store.Hash,data:[]u8}
 
 // Owned by the window across project lifetimes. Nothing points into the old App.
 Live_Open :: struct {
+    started,stage:time.Tick,
+    timing:Live_Timing,
     root:string,
     files:vcs.Tree_Export,
     lock:workspace.Lock,
@@ -25,6 +28,19 @@ Live_Open :: struct {
     client:u64,
     at:wire.Address,
     transport:wire.Transport,
+}
+
+// Measured on the guest, from the join request or the host's new-revision notice
+// through applying the first snapshot. The host's build precedes that notice.
+Live_Timing :: struct {
+    prepare_ms,reuse_ms,build_ms,switch_ms,sync_ms,total_ms:f64,
+}
+
+@(private)
+live_stage_ms :: proc(l:^Live_Open) -> f64 {
+    before:=l.stage
+    l.stage=time.tick_now()
+    return time.duration_milliseconds(time.tick_diff(before,l.stage))
 }
 
 live_guest :: proc(s:^Session) -> bool {return s.live!=nil}
@@ -39,6 +55,7 @@ live_dispose :: proc(l:^Live_Open) {
 
 // The original project remains an ordinary editor until its last flush succeeds.
 live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,host:=vcs.Key{},revision:=vcs.Revision{}) -> Collab_Error {
+    started:=time.tick_now()
     c:=collab_of(s)
     if c.pending!=nil || s.live_next!=nil {return .Busy}
     if !live_guest(s) {
@@ -47,6 +64,7 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     }
     l,e:=new(Live_Open,runtime.heap_allocator())
     if e!=nil {return .Working}
+    l.started,l.stage=started,started
     l.link,l.at,l.transport=link,at,transport
     l.host,l.revision=host,revision
     l.client=collab_client(c)
@@ -56,7 +74,7 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     if err!=nil {live_dispose(l);return .Working}
     job.s,job.org,job.repo,job.prepare=&s.store,link.org,link.repo,l
     job.previous=s.live
-    job.engine,job.runs=s.engine_root,engine_folder_here(s)
+    job.engine,job.runs,job.build_root=s.engine_root,engine_folder_here(s),s.project_root
     job.who_length=copy(job.who[:],who)
     if !collab_link_start(job) {
         live_dispose(l)
@@ -97,6 +115,7 @@ live_cancel :: proc(c:^Collab) {
 // The second connection asks only for the pinned host, never a new name lookup.
 live_opened :: proc(s:^Session) {
     l:=s.live
+    l.timing.switch_ms=live_stage_ms(l)
     c:=collab_of(s)
     c.client=l.client
     st,error:=collab_start(s,.Guest,0,base.text_get(l.name[:]),l.link,l.transport)

@@ -2,6 +2,7 @@ package editor
 
 import "core:strings"
 import "mirai:asset"
+import "mirai:std/base"
 import vcs "mirai:kai"
 import wire "mirai:net"
 import "mirai:std/serial"
@@ -59,12 +60,18 @@ collab_file_path :: proc(r:^asset.Registry,path:string,existing:=false) -> bool 
     return true
 }
 
+@(private)
+collab_shared_scene :: proc(s:^Session,path:string,id:base.Asset_Id) -> bool {
+    d:=s.document
+    return d!=nil && (id!={} && id==d.id || strings.equal_fold(path,document_path(d)))
+}
+
 // Writers edit existing assets. Imports and changes to the project's files
 // have their own approval flow. The shared scene travels through the journal.
 @(private)
 collab_file_editable :: proc(s:^Session,r:^asset.Registry,path:string) -> bool {
     file,ok:=asset.registry_find_path(r,path)
-    return ok && file.state==.Asset && file.id!={} && (s.document==nil || file.id!=s.document.id)
+    return ok && file.state==.Asset && file.id!={} && !collab_shared_scene(s,path,file.id)
 }
 
 @(private)
@@ -143,7 +150,19 @@ collab_file_payload :: proc(s:^Session,st:^Collab_State,relative:string) -> (pay
 
 @(private)
 collab_files_send :: proc(s:^Session,st:^Collab_State) {
+    if len(st.files_out)==0 {return}
+    r:=files_registry(s)
+    pending:=0
     for relative in st.files_out {
+        // A large gesture can change many times a second. Publish its final
+        // bytes once, without committing every intermediate image to the store.
+        if r!=nil && s.edits!=nil && s.edits.open {
+            if held,found:=asset.registry_memory_find(r,relative);found && !held.removed && len(held.data)>COLLAB_INLINE_MAX {
+                st.files_out[pending]=relative
+                pending+=1
+                continue
+            }
+        }
         if payload,_,ok:=collab_file_payload(s,st,relative);ok {
             if st.role==.Guest {
                 collab_queue(&st.peers[0],payload)
@@ -155,7 +174,7 @@ collab_files_send :: proc(s:^Session,st:^Collab_State) {
         }
         delete(relative)
     }
-    clear(&st.files_out)
+    resize(&st.files_out,pending)
 }
 
 // A move removes the old id before installing that id at the new path.
@@ -182,8 +201,7 @@ collab_file_sender :: proc(st:^Collab_State,from,origin:int) -> bool {
     if st.phase!=.Joined || origin>=COLLAB_PEERS || origin==int(st.self) {return false}
     if st.role==.Guest {return from==0 && st.peers[0].used}
     if st.role!=.Host || from<=0 || from!=origin {return false}
-    peer:=&st.peers[from]
-    return peer.used && peer.admitted && collab_writes(peer)
+    return collab_writes(&st.peers[from])
 }
 
 @(private)

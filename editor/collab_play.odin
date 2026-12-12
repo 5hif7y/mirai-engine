@@ -2,6 +2,7 @@ package editor
 
 import "core:os"
 import "mirai:asset"
+import vcs "mirai:kai"
 import wire "mirai:net"
 import "mirai:std/serial"
 
@@ -26,13 +27,13 @@ collab_offer :: proc(s:^Session,out:[]u8) -> int {
     return clamp(p.play.offer(s,out),0,len(out))
 }
 
-// A guest: the offer of the game the host serves, and the invitation of the
-// session it joined with. The offer is borrowed until the next update.
-collab_host_offer :: proc(s:^Session) -> (offer:[]u8,invitation:wire.Invitation,ok:bool) {
+// The host's game offer and the session routes in preference order.
+// The offer is borrowed until the next update.
+collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[vcs.SESSION_CANDIDATES]wire.Address,ok:bool) {
     st:=collab_state(s)
     if !collab_host_seen(st) || !st.peers[0].serving {return}
     host:=&st.peers[0]
-    return host.offer[:host.offer_size],st.invitation,true
+    return host.offer[:host.offer_size],st.host_addresses,true
 }
 
 // Even a guest present at Play needs the host's exact scene id and bytes.

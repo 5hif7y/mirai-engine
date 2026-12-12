@@ -52,6 +52,42 @@ manifest_get :: proc(t:^testing.T,root:string) -> project.Manifest {
 }
 
 @(test)
+guest_plugins_come_only_from_matching_installed_commits :: proc(t:^testing.T) {
+    if _,failure:=git("","--version");failure!="" {return}
+    folder:=base.test_folder(t,"installed")
+    local:=project.path(folder,"local",allocator=context.temp_allocator)
+    guest:=project.path(folder,"guest",allocator=context.temp_allocator)
+    repo:=project.path(folder,"hello",allocator=context.temp_allocator)
+    test_project(t,local)
+    added:=add(local,"",test_repository(t,repo,"hello"),"",context.temp_allocator)
+    if !testing.expect(t,added.ok,added.message) {return}
+    m:=manifest_get(t,local)
+    pin:=project.source_find(&m,"hello")
+    exact:=pin^
+    base.text_set(pin.url[:],"../outside")
+    write(t,guest,project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator))
+    testing.expect(t,copy_installed(local,guest)!="")
+    pin^=exact
+    pin.commit[0]=pin.commit[0]=='0'?'1':'0'
+    write(t,guest,project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator))
+    testing.expect(t,copy_installed(local,guest)!="")
+    pin^=exact
+    write(t,guest,project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator))
+    file:="plugins/hello/runtime/plugin.odin"
+    write(t,local,file,"unsaved")
+    testing.expect_value(t,os.remove_all(repo),nil)
+    for root,i in ([2]string{guest,project.path(folder,"rejoin",allocator=context.temp_allocator)}) {
+        write(t,root,project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator))
+        testing.expect_value(t,copy_installed(i==0?local:guest,root),"")
+        testing.expect(t,!sync_needed(root))
+        data,_:=os.read_entire_file(project.path(root,file,allocator=context.temp_allocator),context.temp_allocator)
+        testing.expect_value(t,string(data),"package hello\n")
+    }
+    data,_:=os.read_entire_file(project.path(local,file,allocator=context.temp_allocator),context.temp_allocator)
+    testing.expect_value(t,string(data),"unsaved")
+}
+
+@(test)
 a_plugin_from_git_is_added_updated_synced_and_removed :: proc(t:^testing.T) {
     if _,failure:=git("","--version");failure!="" {return} // no git on this machine
     folder:=base.test_folder(t,"install")

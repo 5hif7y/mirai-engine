@@ -479,18 +479,20 @@ selection_section_locked :: proc(s:^Session,w:core.World_Ref) -> bool {
 }
 
 // Edits the section of reference in its world, or stops with none.
-section_edit_set :: proc(s:^Session,reference:core.Entity) {
+section_edit_set :: proc(s:^Session,reference:core.Entity) -> string {
+    if reference!=core.NONE && !collab_can_open(s) {
+        return "Ask the host to open the section as the shared scene to edit it together"
+    }
     w:=edited_world(s)
     d:=&s.document.sections
     views:=core.world_storage_of(w,scene.Section_Views)
     if d.edit!=core.NONE && d.edit!=reference && views!=nil {scene.section_view(views,d.edit,{},false)}
     if reference!=core.NONE {
         id:=api_entity_id(w,reference)
-        if id==0 {return}
+        if id==0 {return "The section has no persistent ID"}
         if !slice.contains(d.edited[:d.edited_count],id) {
             if d.edited_count==len(d.edited) {
-                notify(s,fmt.tprintf("%d sections were edited in their world since the scene opened: open it again to edit another",SECTIONS_EDITED))
-                return
+                return fmt.tprintf("%d sections were edited in their world since the scene opened: open it again to edit another",SECTIONS_EDITED)
             }
             d.edited[d.edited_count]=id
             d.edited_count+=1
@@ -499,6 +501,7 @@ section_edit_set :: proc(s:^Session,reference:core.Entity) {
         if views!=nil {scene.section_view(views,reference,.Active)}
     }
     d.edit=reference
+    return ""
 }
 
 Section_Write :: enum u8 {Unchanged,Written,Failed}
@@ -640,9 +643,8 @@ api_section_edit :: proc(s:^Session,call:^api.Call) {
         ok:bool
         if e,ok=api_section_reference(call,w,params.entity[:]);!ok {return}
     }
-    section_edit_set(s,e)
-    if section_editing(s)!=e {
-        api.call_failf(call,api.SERVER_ERROR,"%d sections were edited in their world since the scene opened: scene.open it again to edit another",SECTIONS_EDITED)
+    if why:=section_edit_set(s,e);why!="" {
+        api.call_fail(call,api.SERVER_ERROR,why)
         return
     }
     // Editing it turns it on in the view: what is written into it next finds it loaded.

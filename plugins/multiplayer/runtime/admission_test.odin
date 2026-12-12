@@ -49,6 +49,39 @@ a_client_that_cannot_join_is_told_what_to_do :: proc(t:^testing.T) {
     }
 }
 
+@(test)
+the_first_game_datagram_reaches_both_families_of_an_invited_client :: proc(t:^testing.T) {
+    info,described:=net_test_info(t)
+    if !described {return}
+    defer test_info_destroy(&info)
+    world:Net_Test_World
+    net_test_init(&world,&info);defer core.world_destroy(&info,.World,&world)
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
+    defer {host.app_world_scratch_free(&app);delete(app.worlds)}
+    key,made:=wire.invite_key()
+    if !testing.expect(t,made) {return}
+    server:wire.Udp
+    if !testing.expect(t,wire.udp_open(&server,wire.address_any6(0))) {return}
+    defer wire.udp_close(&server)
+    port:=int(server.address.port)
+    s:Net_Session
+    defer session_free(&s)
+    invite_give(&s,{public=key.public,secret=key.secret},
+                {0=wire.address_loopback(port),2=wire.address_loopback6(port)})
+    session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{max_objects=8})
+    if !testing.expect(t,s.host_ready && !s.launched && s.udp.dual && s.status==.Connecting) {return}
+    wire.host_update(&s.host,0)
+    seen:bit_set[wire.Address_Kind]
+    transport:=wire.udp_transport(&server)
+    for _ in 0..<2 {
+        buffer:[wire.PACKET_BYTES]u8
+        batch:=[1]wire.Datagram{{bytes=buffer[:]}}
+        transport.wait(transport.data,1)
+        if transport.receive(transport.data,batch[:])==1 {seen+={batch[0].address.kind}}
+    }
+    testing.expect(t,seen=={.IP4,.IP6})
+}
+
 // The private key of a server's invitation never sits in a storage of the
 // World: what a World is asked to open carries no key, invite_give hands it to
 // the session, and the session zeroes it when it ends.

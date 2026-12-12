@@ -173,12 +173,11 @@ live_built :: proc(s:^Session) {
     }
     st.build_pending=false
     if st.code==hash && st.layout==collab_layout_hash(s.info) {return}
-    w,why:=kai_prepare(s)
-    if w==nil {
-        collab_end(st,fmt.tprintf("The new build could not be shared: %s",why))
+    rev,error:=collab_revision(s)
+    if error!=.None {
+        collab_end(st,fmt.tprintf("The new build could not be shared: %s",collab_error_text(error)))
         return
     }
-    rev:=vcs.repo_working(&w.repo)
     if rev=={} || rev==st.revision {
         collab_end(st,"The new build has no matching Kai revision")
         return

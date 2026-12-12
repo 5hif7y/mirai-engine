@@ -257,6 +257,11 @@ an_entity_of_a_section_reads_only_on_every_path_with_an_error_that_names_the_sec
         testing.expect(t,call.failed && strings.contains(call.error.message,"section Layer") && !strings.contains(call.error.message,"prefab"),call.error.message)
     }
     testing.expect_value(t,entity_local(w,f.c).position,[3]f32{1,0,0})
+    guest:Live_Open
+    s.live=&guest
+    testing.expect(t,strings.contains(section_edit_set(s,f.r),"shared scene"))
+    testing.expect(t,section_editing(s)==core.NONE && s.document.sections.edited_count==0 && section_locked(s,w,f.c))
+    s.live=nil
     // Edited in its world, the section is edited and the rest reads only; what is added goes inside it.
     section_edit_set(s,f.r)
     testing.expect(t,transform_set(s,f.c,{{5,0,0},1,{1,1,1}}))

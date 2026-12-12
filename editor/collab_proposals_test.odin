@@ -9,6 +9,7 @@ import "mirai:editor/history"
 import vcs "mirai:kai"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:ui"
 
 // An editor whose project is at its root with its assets under assets/, in a
 // session state of role: messages go between two of them by hand.
@@ -174,14 +175,17 @@ a_guests_proposals_are_written_only_once_the_host_accepts_them :: proc(t:^testin
     testing.expect_value(t,gs.live.sent[0].state,Live_State.Accepted)
 
     // An import goes through the files of the assets.
-    material:=[]Live_Change{{path="assets/rock.mat",data=transmute([]u8)string("material")}}
+    source:=asset.Import_Info{source_hash=10}
+    bytes,e:=asset.material_bytes(&guest.assets.types,{id={1,2},info=asset.MATERIAL_DEFAULTS,source=&source},context.temp_allocator)
+    if !testing.expect_value(t,e,asset.Error.None) {return}
+    material:=[]Live_Change{{path="assets/rock.mat",data=bytes}}
     testing.expect_value(t,live_submit(&guest.s,.Import,material),"")
     proposal_deliver(guest,host)
     if !testing.expect_value(t,len(hs.live.pending),1) {return}
     testing.expect_value(t,live_review(&host.s,hs.live.pending[0].id,.Accept),"")
     r:=files_registry(&host.s)
     data,present,_:=history.file_contents(r,asset.registry_file_path(r,"rock.mat",context.temp_allocator),context.temp_allocator)
-    testing.expect(t,present && string(data)=="material")
+    testing.expect(t,present && string(data)==string(bytes))
 
     // What the author did not see is never overwritten; a rejection tells them why.
     stale:=[]Live_Change{{path="game/main.odin",before=proposal_hash("old\nsame\n"),data=transmute([]u8)string("mine\n")}}
@@ -236,6 +240,124 @@ a_guests_proposals_are_written_only_once_the_host_accepts_them :: proc(t:^testin
     testing.expect_value(t,string(last.reason[:last.reason_length]),"you only read this repository")
     gs.role_in_repo=.Reader
     testing.expect(t,live_submit(&guest.s,.Code,later)!="")
+}
+
+@(test)
+an_import_is_checked_in_full_before_any_write :: proc(t:^testing.T) {
+    host,guest:=new(Proposal_End),new(Proposal_End)
+    defer {free(host);free(guest)}
+    ok:=proposal_end_init(t,host,"import-host",.Host) && proposal_end_init(t,guest,"import-guest",.Guest)
+    defer {proposal_end_destroy(guest);proposal_end_destroy(host)}
+    if !ok {return}
+    hs:=collab_state(&host.s)
+    types:=&guest.assets.types
+    scene_bytes :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id) -> []u8 {
+        scene:asset.Scene
+        if !testing.expect_value(t,asset.scene_init(&scene,types,id),asset.Error.None) {return nil}
+        defer asset.scene_destroy(&scene)
+        data,e:=asset.scene_bytes(&scene,context.temp_allocator)
+        testing.expect_value(t,e,asset.Error.None)
+        return data
+    }
+    shared:=scene_bytes(t,types,{1,2})
+    other:=scene_bytes(t,types,{3,4})
+    material,e:=asset.material_bytes(types,{id={5,6},info=asset.MATERIAL_DEFAULTS},context.temp_allocator)
+    if !testing.expect_value(t,e,asset.Error.None) {return}
+    corrupt:=slice_clone(other)
+    defer delete(corrupt)
+    corrupt[len(corrupt)-1]~=1
+    host.document.id={1,2}
+    document_name(&host.document,"world.scene",fmt.tprintf("%s/world.scene",host.s.assets_root))
+    proposal_write(host,"assets/world.scene",string(shared))
+    cases:=[]Live_Change{
+        {path="assets/fake.mat",data=transmute([]u8)string("material")},
+        {path="assets/corrupt.scene",data=corrupt},
+        {path="assets/wrong.mat",data=other},
+        {path="assets/copy.mat",data=material},
+        {path="assets/world.scene",before=store.address_of_bytes(shared),data=shared},
+        {path="assets/world.scene",before=store.address_of_bytes(shared),data=other},
+        {path="assets/alias.scene",data=shared},
+    }
+    for c in cases {
+        changes:=[]Live_Change{{path="assets/rock.mat",data=material},c}
+        testing.expect_value(t,live_submit(&guest.s,.Import,changes),"")
+        proposal_deliver(guest,host)
+        if !testing.expect_value(t,len(hs.live.pending),1) {return}
+        id:=hs.live.pending[0].id
+        why:=live_review(&host.s,id,.Accept)
+        testing.expectf(t,strings.contains(why,c.path),"%s: %s",c.path,why)
+        if c.path=="assets/world.scene" || c.path=="assets/alias.scene" {
+            testing.expect(t,strings.contains(why,"editing this scene"),why)
+        }
+        testing.expect_value(t,len(host.assets.registry.memory),0)
+        testing.expect_value(t,len(hs.changed_files),0)
+        testing.expect_value(t,live_review(&host.s,id,.Reject),"")
+    }
+}
+
+@(test)
+the_session_preview_refreshes_on_demand_and_accept_rechecks_every_file :: proc(t:^testing.T) {
+    host,guest:=new(Proposal_End),new(Proposal_End)
+    defer {free(host);free(guest)}
+    ok:=proposal_end_init(t,host,"preview-host",.Host) && proposal_end_init(t,guest,"preview-guest",.Guest)
+    defer {proposal_end_destroy(guest);proposal_end_destroy(host)}
+    if !ok {return}
+    s,hs:=&host.s,collab_state(&host.s)
+    changes:=[]Live_Change{
+        {path="game/a.odin",before=proposal_hash("old\n"),data=transmute([]u8)string("new\n")},
+        {path="game/b.odin",data=transmute([]u8)string("second\n")},
+    }
+    proposal_write(host,changes[0].path,"old\n")
+    testing.expect_value(t,live_submit(&guest.s,.Code,changes),"")
+    proposal_deliver(guest,host)
+    if !testing.expect_value(t,len(hs.live.pending),1) {return}
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    host.gui.ctx,host.gui.begun=&ctx,true
+    run :: proc(t:^testing.T,s:^Session,st:^Collab_State,input:ui.Input) {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,input)
+        if ui.box(ctx,{width=ui.fixed(SESSION_WIDTH-24),height=ui.fixed(400),direction=.Column,gap=6}) {
+            share_proposals_build(s,st)
+        }
+        frame:=ui.frame_end(ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    }
+    click :: proc(t:^testing.T,s:^Session,st:^Collab_State,button:string) {
+        ctx:=s.gui.ctx
+        ui.id_push(ctx,ui.id(ctx,"share_proposal",st.live.pending[0].id))
+        rect,found:=ui.widget_rect(ctx,ui.id(ctx,button))
+        ui.id_pop(ctx)
+        if !testing.expect(t,found && rect.w>0,button) {return}
+        at:=[2]f32{rect.x+rect.w/2,rect.y+rect.h/2}
+        run(t,s,st,{size={800,600},pointer=at,pressed={.Left},down={.Left}})
+        run(t,s,st,{size={800,600},pointer=at,released={.Left}})
+        run(t,s,st,{size={800,600},pointer_absent=true})
+    }
+    run(t,s,hs,{size={800,600},pointer_absent=true})
+    click(t,s,hs,"review")
+    v:=&hs.live.preview
+    testing.expect_value(t,v.diff,"-old\n+new\n")
+    click(t,s,hs,"next")
+    testing.expect_value(t,v.diff,"+second\n")
+    proposal_write(host,changes[0].path,"edited\n")
+    run(t,s,hs,{size={800,600},pointer_absent=true})
+    testing.expect_value(t,v.problem[0],u8(0))
+    click(t,s,hs,"accept")
+    testing.expect(t,strings.contains(base.text_get(v.problem[:]),"game/a.odin"))
+    testing.expect_value(t,len(hs.live.pending),1)
+    proposal_write(host,changes[0].path,"old\n")
+    click(t,s,hs,"review")
+    testing.expect_value(t,v.problem[0],u8(0))
+    click(t,s,hs,"accept")
+    testing.expect_value(t,len(hs.live.pending),0)
+    testing.expect_value(t,v.diff,"")
+    long:=strings.repeat("x",LIVE_DIFF_BYTES+1,context.temp_allocator)
+    cut:=live_diff(nil,transmute([]u8)long,context.temp_allocator)
+    testing.expect(t,len(cut)<=LIVE_DIFF_BYTES && strings.contains(cut,"(cut)"))
+    many:=strings.repeat("\n",(128<<10)+1,context.temp_allocator)
+    testing.expect_value(t,live_diff(nil,transmute([]u8)many,context.temp_allocator),"(too many lines to compare)")
 }
 
 // A proposal cut anywhere or with a forged count is refused whole: nothing

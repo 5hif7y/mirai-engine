@@ -50,8 +50,9 @@ brush_place :: proc(s:^editor.Session,place:mm.Transform,at:[3]f32,kind:shapes.B
     }
     local,usable:=mm.transform_relative(place,solid_world)
     if !usable {return core.NONE,.Invalid}
-    opened:=!s.edits.open
-    if opened && !history.edits_begin(s.edits,s.selection,op==.Union?"Add brush":op==.Subtract?"Cut brush":"Intersect brush") {return core.NONE,.Invalid}
+    label:=op==.Union?"Add brush":op==.Subtract?"Cut brush":"Intersect brush"
+    opened,ready:=editor.edit_open(s,label)
+    if !ready {return core.NONE,.Invalid}
     solid:=target
     if solid==core.NONE {
         solid=editor.entity_create(s,{name="Solid",transform=core.from_math(solid_world)})

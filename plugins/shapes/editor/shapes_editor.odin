@@ -198,7 +198,7 @@ stroke_write :: proc(s:^editor.Session,tool:^Shapes_Tool) -> bool {
     }
     if !stroke_dirty(stroke) {return true}
     if !stroke.opened {
-        if !history.edits_begin(s.edits,s.selection,stroke.edit.cut?"Cut":"Stamp") {
+        if _,ready:=editor.edit_open(s,stroke.edit.cut?"Cut":"Stamp");!ready {
             stroke_free(stroke)
             return false
         }

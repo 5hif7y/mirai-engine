@@ -33,7 +33,7 @@ an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^
     end:=Session{info=s.info,edit_world=&other,edits=&edits,selection=&selection}
     history.edits_reset(&edits,core.world_ref(&other,s.info))
     sent:=new(Collab_State);defer free(sent)
-    sent.role,sent.phase=.Guest,.Joined
+    sent.role,sent.phase,sent.role_in_repo=.Guest,.Joined,.Writer
     collab_tables_build(&end,sent)
     defer collab_tables_free(sent)
     collab_journal_reset(&end,sent)

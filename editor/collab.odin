@@ -82,6 +82,7 @@ Collab_Error :: enum u8 {
     No_Project,  // the editor has no project to share or to join into
     Build,
     Working,     // the working copy could not be recorded
+    Conflicts,
 }
 
 collab_error_text :: proc(error:Collab_Error) -> string {
@@ -96,6 +97,7 @@ collab_error_text :: proc(error:Collab_Error) -> string {
     case .No_Store:  return "the editor has no store, which the files of the session travel through: start it with --store <folder>"
     case .No_Project: return "the editor has no project: open the repository's"
     case .Working:   return "Save your work and finish any pending operation before joining"
+    case .Conflicts: return "Resolve the Kai conflicts before sharing this project"
     case .Build:     return "Build the project before hosting a session"
     }
     return ""
@@ -209,7 +211,7 @@ Collab_State :: struct {
     code:store.Hash,     // content digest of the sources of the loaded build
     probed:bool,         // the server's echo answered this end's UDP
     at:wire.Address,     // a guest: the host there before where the server says (a test's network)
-    invitation:wire.Invitation, // a guest: where the host is
+    host_addresses:[vcs.SESSION_CANDIDATES]wire.Address, // a guest: where the host is
     self:u8,
     peers:[COLLAB_PEERS]Collab_Peer,
     layout:u32,
@@ -304,6 +306,15 @@ collab_hosting :: proc(s:^Session) -> bool {
 collab_can_open :: proc(s:^Session) -> bool {
     st:=collab_state(s)
     return !live_guest(s) && (st==nil || st.role!=.Guest)
+}
+
+COLLAB_READ_ONLY :: "Only writers can edit the shared project."
+
+@(private)
+collab_can_edit :: proc(s:^Session) -> bool {
+    st:=collab_state(s)
+    if st==nil || st.role!=.Guest {return !live_guest(s)}
+    return st.phase==.Joined && st.role_in_repo>=.Writer
 }
 
 collab_summary :: proc(s:^Session) -> string {
@@ -431,6 +442,18 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
     return st,.None
 }
 
+// A guest can only export a tree without conflict entries.
+@(private)
+collab_revision :: proc(s:^Session) -> (revision:vcs.Revision,error:Collab_Error) {
+    w,message:=kai_prepare(s)
+    if w==nil {
+        notify(s,message)
+        return {},.Working
+    }
+    if len(w.state.conflicts)!=0 {return {},.Conflicts}
+    return vcs.repo_working(&w.repo),.None
+}
+
 // Hosts a session of the project's repository at the revision its working
 // copy stands on, which goes up to the org's server first (as a backup: main
 // stays where it is). port: 0 for COLLAB_PORT.
@@ -441,12 +464,8 @@ collab_host :: proc(s:^Session,port:int,name:string,transport:=wire.Transport{})
     if s.build==nil || build_busy(s.build) || s.build.reload || code_changed(s) {return .Build}
     code,ok:=live_code_hash(s.project_root)
     if !ok {return .Build}
-    w,message:=kai_prepare(s)
-    if w==nil {
-        notify(s,message)
-        return .Working
-    }
-    revision:=vcs.repo_working(&w.repo)
+    revision,problem:=collab_revision(s)
+    if problem!=.None {return problem}
     st,error:=collab_start(s,.Host,port>0?port:COLLAB_PORT,name,link,transport)
     if error!=.None {return error}
     st.revision,st.asked,st.code=revision,revision,code
@@ -648,15 +667,24 @@ collab_update :: proc(s:^Session) {
     }
     if live_guest(s) && !collab_active(s) {s.live_return=true;return}
     st:=collab_state(s)
-    if st==nil || st.role==.None || st.phase==.Ended {return}
+    if st==nil || st.role==.None {return}
+    // The worker can still acknowledge edits after a failed host stops polling.
+    // Release the transport once the last command has returned its buffers.
+    defer if st.role==.Host && st.phase==.Ended {
+        base.text_set(collab_of(s).failure[:],st.reason)
+        notify(s,st.reason)
+        collab_destroy(s)
+    }
+    if st.phase==.Ended {return}
     now:=collab_now(st)
     if st.role==.Host {collab_host_poll(s,st,now)} else {collab_guest_poll(s,st,now)}
-    if st.phase==.Ended {return}
+    // While a build is being published, the host has new code and still
+    // advertises the previous revision. Compare Hellos only after both match.
+    if st.phase==.Ended || st.role==.Host && st.phase==.Updating {return}
     for command in wire.host_poll(&st.host) {
         collab_command(s,st,command,now)
         if st.phase==.Ended {return}
     }
-    if st.phase==.Ended || st.role==.Host && st.phase==.Updating {return}
     // The scene of the document was replaced: the host shares the new one.
     if st.epoch!=s.edits.epoch {
         st.epoch=s.edits.epoch
@@ -742,6 +770,7 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
                 }
                 reason=collab_unreachable(st)
             case .Revoked:        reason="your role in the repository was taken away: the host let you go"
+            case .Kicked:         reason="You now have read access. Join again to view the shared scene."
             case .Unauthorized:   reason="the host did not admit this device: it is a member with no role of its own in the repository"
             }
             collab_end(st,reason)
@@ -836,13 +865,22 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
     kind:=Collab_Message(serial.read_u8(&r))
     switch kind {
     case .Hello:
-        if st.role!=.Host || from<0 {return}
+        if st.role!=.Host || from<=0 || from>=COLLAB_PEERS {return}
+        sender:=&st.peers[from]
+        if !sender.admitted || sender.key=={} || sender.role<.Reader || sender.client!=0 {return}
         layout:=serial.read_u32(&r)
         revision:=serial.read_bytes(&r,len(st.revision))
         code:=serial.read_bytes(&r,len(st.code))
         name:=serial.read_string(&r)
         client:=serial.read_u64(&r)
         if r.failed || client==0 {return}
+        if st.revision!={} && string(revision)!=string(st.revision[:]) {
+            // The host advanced between the server introduction and Hello.
+            // The guest must rebuild before it may receive the scene.
+            sender.obsolete=true
+            collab_project_send(sender,st.revision)
+            return
+        }
         if layout!=st.layout || string(revision)!=string(st.revision[:]) || string(code)!=string(st.code[:]) || st.phase!=.Joined {
             collab_disconnect(st,st.peers[from].connection,.Denied_Version)
             return
@@ -852,6 +890,11 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         from:=from
         for &other,i in st.peers {
             if i==0 || i==from || !other.used || other.client!=client {continue}
+            if other.key!=sender.key {
+                sender.obsolete=true
+                collab_disconnect(st,sender.connection,.Unauthorized)
+                return
+            }
             collab_disconnect(st,other.connection,.Replaced)
             collab_peer_free(&other)
             other=st.peers[from]
@@ -869,17 +912,18 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             break
         }
         peer.name_length=copy(peer.name[:COLLAB_NAME_BYTES-1],name)
-        w:serial.Writer
-        collab_begin(&w,.Welcome)
-        serial.write_scalar(&w,u8(from))
-        serial.write_scalar(&w,u8(peer.role))
-        collab_queue(peer,serial.writer_bytes(&w))
+        collab_welcome(peer,from)
         if collab_snapshot_send(s,st,peer) {collab_files_join(s,st,peer)}
     case .Welcome:
         if st.role!=.Guest {return}
         id:=serial.read_u8(&r)
         role:=serial.read_u8(&r)
-        if !r.failed {st.self,st.role_in_repo=id,vcs.Role(min(role,u8(max(vcs.Role))))}
+        if r.failed || id==0 || id>=COLLAB_PEERS || role<u8(vcs.Role.Reader) ||
+           role>u8(max(vcs.Role)) || st.phase==.Joined && id!=st.self {
+            collab_end(st,"The host sent an invalid session identity")
+            return
+        }
+        st.self,st.role_in_repo=id,vcs.Role(role)
     case .Snapshot:
         if st.role!=.Guest {return}
         sequence:=serial.read_u64(&r)
@@ -903,9 +947,12 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         st.peers[from].joined=true
         collab_roster_send(st)
     case .Edit:
-        if st.role==.Host && (from<0 || !collab_writes(&st.peers[from])) {return}
+        if len(data)<6 || data[1]>=COLLAB_PEERS {return}
+        if st.role==.Host {
+            if from<=0 || int(data[1])!=from || !collab_writes(&st.peers[from]) {return}
+        }
         if st.role==.Guest && st.phase!=.Joined {return}
-        own:=st.role==.Guest && len(data)>1 && data[1]==st.self
+        own:=st.role==.Guest && data[1]==st.self
         if own {st.echoed_edits+=1}
         // What this end edited goes before what it applies, so the edits of the others are not taken for its own.
         collab_edits_send(s,st)
@@ -992,7 +1039,18 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
 // Whether a guest of the host writes in the repository: one that reads
 // alone sees the scene and moves in it, and what it edits is dropped.
 @(private)
-collab_writes :: proc(peer:^Collab_Peer) -> bool {return peer.joined && !peer.obsolete && peer.role>=.Writer}
+collab_writes :: proc(peer:^Collab_Peer) -> bool {
+    return peer.used && peer.admitted && peer.joined && !peer.obsolete && peer.role>=.Writer
+}
+
+@(private)
+collab_welcome :: proc(peer:^Collab_Peer,id:int) {
+    w:serial.Writer
+    collab_begin(&w,.Welcome,3)
+    serial.write_scalar(&w,u8(id))
+    serial.write_scalar(&w,u8(peer.role))
+    collab_queue(peer,serial.writer_bytes(&w))
+}
 
 // A guest that stands on the host's revision asks for the scene.
 @(private)
@@ -1186,6 +1244,7 @@ Collab_Before :: struct {
 // off state is not the one the others have.
 @(private)
 collab_edits_send :: proc(s:^Session,st:^Collab_State) {
+    if st.role==.Guest && st.role_in_repo<.Writer {return}
     w:=edited_world(s)
     edits:=s.edits
     if w.data!=edits.world || core.world_table_of(w,core.Id)==nil {return}

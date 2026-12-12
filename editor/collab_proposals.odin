@@ -34,7 +34,7 @@ LIVE_PROPOSALS_EACH :: 4        // of them, from one author
 LIVE_HELD_BYTES :: 256<<20      // the bytes the host holds waiting
 LIVE_SENT :: 16                 // a guest: its last proposals and their answers
 LIVE_REASON_BYTES :: 200
-LIVE_DIFF_BYTES :: 64<<10       // of the diff of one file in collab.proposals
+LIVE_DIFF_BYTES :: 64<<10       // of one file in Session and collab.proposals
 LIVE_DIFF_TEXT :: 4<<20         // larger texts are not compared
 
 Live_State :: enum u8 {Waiting,Accepted,Rejected}
@@ -75,6 +75,7 @@ Live_Sent :: struct {
 @(private)
 Live_Proposals :: struct {
     pending:[dynamic]Live_Proposal,
+    preview:Live_Preview,
     held:int,            // bytes of pending
     ids:int,
     sent:[LIVE_SENT]Live_Sent,
@@ -83,7 +84,16 @@ Live_Proposals :: struct {
 }
 
 @(private)
+Live_Preview :: struct {
+    id,file:int,
+    diff:string,
+    problem:[LIVE_PATH_BYTES+LIVE_REASON_BYTES]u8,
+    scroll:[2]f32,
+}
+
+@(private)
 live_proposals_free :: proc(l:^Live_Proposals) {
+    delete(l.preview.diff)
     for &p in l.pending {live_proposal_free(&p)}
     delete(l.pending)
     l^={}
@@ -154,36 +164,29 @@ live_target :: proc(root,relative:string) -> (here:bool,why:string) {
     return true,""
 }
 
-// What a file of the project holds now, in the temporary allocator: an
-// import as the registry holds it (a change of the session not written yet
-// included), code on disk.
+// The caller owns the current bytes. A registry edit not flushed yet
+// takes precedence over what the disk holds.
 @(private)
-live_current :: proc(s:^Session,kind:Live_Kind,path:string) -> (data:[]u8,here:bool,why:string) {
-    root,relative:=live_place(s,kind,path)
-    if here,why=live_target(root,relative);why!="" {return}
+live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_File) -> (data:[]u8,why:string) {
+    if why=live_path_check(s,kind,f.path);why!="" {return}
+    root,relative:=live_place(s,kind,f.path)
+    path:=fmt.tprintf("%s/%s",root,relative)
+    r:^asset.Registry
     if kind==.Import {
-        r:=files_registry(s)
-        if r==nil {return nil,false,"the editor has no assets"}
-        present,read:bool
-        data,present,read=history.file_contents(r,asset.registry_file_path(r,relative,context.temp_allocator),context.temp_allocator)
-        if present && !read {return nil,true,"it could not be read"}
-        return data,present,""
+        r=files_registry(s)
+        if !collab_file_path(r,relative) {return nil,"invalid project asset path"}
+        path=asset.registry_file_path(r,relative,context.temp_allocator)
+        if path=="" {return nil,"invalid project asset path"}
+    } else if _,why=live_target(root,relative);why!="" {return}
+    here,read:bool
+    data,here,read=history.file_contents(r,path)
+    switch {
+    case !read: why="it could not be read"
+    case f.before=={}: if here {why="it was created since the guest last checked"}
+    case !here: why="it was removed since the guest last checked"
+    case store.address_of_bytes(data)!=f.before: why="it changed since the guest last checked"
     }
-    if !here {return}
-    e:os.Error
-    if data,e=os.read_entire_file(fmt.tprintf("%s/%s",root,relative),context.temp_allocator);e!=nil {return nil,true,"it could not be read"}
     return
-}
-
-// Why a file of a proposal would overwrite what its author did not see.
-@(private)
-live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_File) -> string {
-    data,here,why:=live_current(s,kind,f.path)
-    if why!="" {return why}
-    if f.before=={} {return here?"it was created since":""}
-    if !here {return "it was removed since"}
-    if store.address_of_bytes(data)!=f.before {return "it changed since"}
-    return ""
 }
 
 // ---------------------------------------------------------------- the guest
@@ -365,6 +368,64 @@ live_find :: proc(st:^Collab_State,id:int) -> int {
 
 // ---------------------------------------------------------------- review
 
+// Imports may create assets and update their source, but must preserve
+// existing identities and leave the shared document to the scene journal.
+@(private)
+live_import_check :: proc(s:^Session,f:Live_File,old:[]u8,ids:[]base.Asset_Id) -> (id:base.Asset_Id,why:string) {
+    _,path:=live_place(s,.Import,f.path)
+    r:=files_registry(s)
+    a:asset.Asset
+    if e:=asset.asset_open(&a,f.data);e!=.None {return {},asset.error_text(e)}
+    defer asset.asset_close(&a)
+    h:=a.blob.header
+    if h.id=={} {return {},"missing asset id"}
+    if h.flags-{.Cooked,.Prefab}!={} || .Prefab in h.flags && h.kind!=asset.KIND_SCENE {
+        return {},"invalid asset flags"
+    }
+    if collab_shared_scene(s,path,h.id) {return {},"the session is editing this scene"}
+    if slice.contains(ids,h.id) {return {},"duplicate asset id in this import"}
+    if file,found:=asset.registry_find(r,h.id);found && file.path!=path {
+        return {},"another asset already has this id"
+    }
+    if f.before!={} {
+        previous,e:=asset.header_read(old)
+        if e!=.None || previous.id!=h.id || previous.kind!=h.kind {
+            return {},"an import must keep the asset's id and kind"
+        }
+    }
+    if info,known:=asset.kind_info(h.kind);known {
+        if !strings.has_suffix(path,info.extension) {return {},"wrong asset extension"}
+    } else if plugin:=asset_plugin_kind(s,h.kind);plugin==nil || plugin.extension=="" || !strings.has_suffix(path,plugin.extension) {
+        return {},"unknown asset kind or extension"
+    }
+    types:=&s.app.assets.types
+    if problem:=asset.verify(&a,types,"");problem!="" {return {},problem}
+    source,e:=asset.import_info(&a,types)
+    if e!=.None || (source!=nil)!=(.Cooked in h.flags) {return {},"invalid import metadata"}
+    return h.id,""
+}
+
+@(private)
+live_check :: proc(s:^Session,p:^Live_Proposal,preview:^Live_Preview=nil) -> (problem:string) {
+    ids:[LIVE_CHANGES]base.Asset_Id
+    for f,i in p.files {
+        old,why:=live_stale(s,p.kind,f)
+        defer delete(old)
+        if preview!=nil && i==preview.file && p.kind==.Code {
+            preview.diff=strings.clone(live_diff(old,f.data,context.temp_allocator))
+        }
+        if why!="" {
+            if problem=="" {problem=fmt.tprintf("Stale proposal. %s: %s",f.path,why)}
+            if preview==nil {return}
+        } else if preview==nil && p.kind==.Import {
+            if ids[i],why=live_import_check(s,f,old,ids[:i]);why!="" {
+                return fmt.tprintf("%s: %s",f.path,why)
+            }
+        }
+    }
+    return
+}
+
 // The host accepts or rejects a proposal waiting: "" when done, else why not.
 // Accepting writes every file or, when one fails a check, none; the proposal
 // then stays waiting. reason: what a rejection tells its author.
@@ -384,10 +445,7 @@ live_review :: proc(s:^Session,id:int,answer:Live_Answer,reason:="") -> string {
     if p.kind==.Import {
         if why:=import_busy(s);why!="" {return why}
     }
-    for f in p.files {
-        if why:=live_path_check(s,p.kind,f.path);why!="" {return fmt.tprintf("%s: %s",f.path,why)}
-        if why:=live_stale(s,p.kind,f);why!="" {return fmt.tprintf("%s: %s, which its author did not see: reject it",f.path,why)}
-    }
+    if problem:=live_check(s,p);problem!="" {return problem}
     written:=0
     failed:=""
     for f in p.files {
@@ -428,6 +486,10 @@ live_review :: proc(s:^Session,id:int,answer:Live_Answer,reason:="") -> string {
 @(private)
 live_drop :: proc(st:^Collab_State,at:int) {
     p:=&st.live.pending[at]
+    if st.live.preview.id==p.id {
+        delete(st.live.preview.diff)
+        st.live.preview={}
+    }
     st.live.held-=len(p.message)
     live_proposal_free(p)
     ordered_remove(&st.live.pending,at)
@@ -439,12 +501,18 @@ live_drop :: proc(st:^Collab_State,at:int) {
 live_diff :: proc(old,new:[]u8,allocator:runtime.Allocator) -> string {
     if slice.contains(old,0) || slice.contains(new,0) {return strings.clone("(binary)",allocator)}
     if len(old)>LIVE_DIFF_TEXT || len(new)>LIVE_DIFF_TEXT {return strings.clone("(too large to compare)",allocator)}
-    lines:=make([dynamic]diff.Line,context.temp_allocator)
-    rows:=make([dynamic]diff.Row,context.temp_allocator)
-    if _,e:=diff.lines(string(old),string(new),&lines,context.temp_allocator);e!=.None || diff.rows(lines[:],3,&rows)!=.None {return strings.clone("(could not be compared)",allocator)}
+    if strings.count(string(old),"\n")+strings.count(string(new),"\n")>128<<10 {
+        return strings.clone("(too many lines to compare)",allocator)
+    }
+    lines:[dynamic]diff.Line
+    rows:[dynamic]diff.Row
+    defer delete(lines)
+    defer delete(rows)
+    if _,e:=diff.lines(string(old),string(new),&lines,context.allocator);e!=.None || diff.rows(lines[:],3,&rows)!=.None {return strings.clone("(could not be compared)",allocator)}
     b:=strings.builder_make(allocator)
     for row in rows {
-        if strings.builder_len(b)>=LIVE_DIFF_BYTES {
+        bytes:=int(lines[row.line].end-lines[row.line].start)+2 if row.line>=0 else 32
+        if strings.builder_len(b)+bytes+len("... (cut)\n")>LIVE_DIFF_BYTES {
             strings.write_string(&b,"... (cut)\n")
             break
         }
@@ -527,9 +595,10 @@ api_collab_proposals_result :: proc(s:^Session,call:^api.Call,diff_of:int) {
         for f,j in p.files {
             x:=&o.files[j]
             x.path,x.size,x.new=strings.clone(f.path,a),len(f.data),f.before=={}
-            x.stale=strings.clone(live_stale(s,p.kind,f),a)
+            old,why:=live_stale(s,p.kind,f)
+            defer delete(old)
+            x.stale=strings.clone(why,a)
             if p.id==diff_of {
-                old,_,_:=live_current(s,p.kind,f.path)
                 x.diff=live_diff(old,f.data,a)
             }
         }
@@ -562,6 +631,44 @@ api_collab_review :: proc(s:^Session,call:^api.Call) {
 
 // ---------------------------------------------------------------- the Session popup
 
+// A snapshot on demand. Drawing the popup never reads files or recomputes a diff.
+@(private)
+live_preview :: proc(s:^Session,p:^Live_Proposal,v:^Live_Preview,file:int) {
+    delete(v.diff)
+    v^={id=p.id,file=file}
+    base.text_set(v.problem[:],live_check(s,p,v))
+}
+
+@(private)
+share_preview_build :: proc(s:^Session,p:^Live_Proposal,v:^Live_Preview) {
+    ctx:=s.gui.ctx
+    label:=ui.metric(ctx,"font_label")
+    text:=ui.tone(ctx,"text")
+    height:=ui.metric(ctx,"control")
+    if len(p.files)>1 {
+        ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(height),gap=6,align_y=.Center})
+        if ui.button(ctx,ui.id(ctx,"previous"),{label="Previous",width=-1,height=height,size=label,center=true,disabled=v.file==0}).clicked {
+            live_preview(s,p,v,v.file-1)
+        }
+        ui.label(ctx,fmt.tprintf("%d / %d",v.file+1,len(p.files)),label,text)
+        if ui.button(ctx,ui.id(ctx,"next"),{label="Next",width=-1,height=height,size=label,center=true,disabled=v.file+1==len(p.files)}).clicked {
+            live_preview(s,p,v,v.file+1)
+        }
+        ui.box_end(ctx,{})
+    }
+    f:=p.files[v.file]
+    ui.text(ctx,fmt.tprintf("%s (%s, %d bytes)",f.path,f.before=={}?"new":"changed",len(f.data)),ui.prose(ctx,label,text),ui.GROW)
+    if v.problem[0]!=0 {
+        ui.text(ctx,base.text_get(v.problem[:]),ui.prose(ctx,label,ui.tone(ctx,"danger_soft")),ui.GROW)
+    }
+    if p.kind==.Code {
+        area:=ui.id(ctx,"changes",v.file)
+        ui.scroll_begin(ctx,area,&v.scroll,{height=ui.FIT,max_height=180,axes=.Both})
+        ui.text(ctx,v.diff if v.diff!="" else "(no line changes)",{size=label,font=ui.FONT_MONO,color=text})
+        ui.scroll_end(ctx,area,&v.scroll)
+    }
+}
+
 // The host: each proposal waiting with its files and Accept and Reject. A
 // guest: its last proposals and their answers.
 @(private)
@@ -592,22 +699,39 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
         ui.id_push(ctx,ui.id(ctx,"share_proposal",p.id))
         word:=p.kind==.Code?"code":"an import"
         ui.text(ctx,fmt.tprintf("%s proposes %s (%d %s)",string(p.name[:p.name_length]),word,len(p.files),len(p.files)==1?"file":"files"),ui.prose(ctx,11,ui.tone(ctx,"text")))
-        for f,j in p.files {
-            if j==4 {
-                ui.label(ctx,fmt.tprintf("and %d more",len(p.files)-4),label,muted,0)
-                break
+        v:=&st.live.preview
+        reviewing:=v.id==p.id
+        if reviewing {
+            share_preview_build(s,&p,v)
+        } else {
+            for f,j in p.files {
+                if j==4 {
+                    ui.label(ctx,fmt.tprintf("and %d more",len(p.files)-4),label,muted,0)
+                    break
+                }
+                ui.text(ctx,fmt.tprintf("%s (%s)",f.path,f.before=={}?"new":"changed"),ui.prose(ctx,label,muted))
             }
-            ui.text(ctx,fmt.tprintf("%s (%s)",f.path,f.before=={}?"new":"changed"),ui.prose(ctx,label,muted))
         }
         answer:Maybe(Live_Answer)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=6,align_y=.Center}) {
             height:=ui.metric(ctx,"control")
-            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=live_author(st,&p)<0}).clicked {answer=.Accept}
+            if ui.button(ctx,ui.id(ctx,"review"),{label=reviewing?"Refresh":"Review",variant="field",width=-1,height=height,size=label,center=true}).clicked {
+                live_preview(s,&p,v,v.file if reviewing else 0)
+            }
+            blocked:=live_author(st,&p)<0 || reviewing && v.problem[0]!=0
+            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=label,center=true,disabled=blocked}).clicked {answer=.Accept}
             if ui.button(ctx,ui.id(ctx,"reject"),{label="Reject",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Reject}
         }
         ui.id_pop(ctx)
         if a,ok:=answer.?;ok {
-            if why:=live_review(s,p.id,a);why!="" {notify(s,why)}
+            id:=p.id
+            if why:=live_review(s,id,a);why!="" {
+                if live_find(st,id)>=0 {
+                    live_preview(s,&p,v,v.file if reviewing else 0)
+                    base.text_set(v.problem[:],why)
+                }
+                notify(s,why)
+            }
             break
         }
     }

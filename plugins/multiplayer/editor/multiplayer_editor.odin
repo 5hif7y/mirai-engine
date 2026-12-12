@@ -100,7 +100,8 @@ api_network_result :: proc(s:^editor.Session,call:^api.Call,player:=0) {
         invite:string
         if n.role==.Client {
             r.players,r.online,r.ping_ms=1,0,0
-            invite,_,_,_=host_game(s)
+            game,_,ok,_:=host_game(s)
+            if ok {invite=guest_invite_code(game)}
         } else {invite=net_play_invite(n)}
         base.text_set(r.invite[:],invite)
     }

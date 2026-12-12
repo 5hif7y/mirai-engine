@@ -153,6 +153,7 @@ Net_Session :: struct {
     taken:u32,    // client: the last place asked before a tick began, which its simulation took
     port:int,       // server: of the socket
     invite:wire.Invite_Key, // server: of its invitation, none: anyone joins; client: what the code it brings carries
+    targets:[3]wire.Address, // client: routes supplied with its key by invite_give
     invite_code:string, // server: the code of the invitation, once the router answered
     mapping:wire.Port_Mapping, // server: of the port, when it made its own invitation
     mapping_on:bool,
@@ -212,6 +213,13 @@ settings_resolve :: proc(settings:Net_Settings,tick_dt:f32) -> (d:Net_Settings) 
     return
 }
 
+@(private)
+session_request :: proc(s:^Net_Session,w:core.World_Ref) -> ^Open_Request {
+    r:=core.world_storage_of(w,Session_Request)
+    if r==nil || !r.open.server && r.open.connect[0]==0 && s.targets=={} {return nil}
+    return &r.open
+}
+
 // Opens a server or a client from what the World was asked to open
 // (Session_Request), or else from what the player was launched with, the
 // first time it runs.
@@ -220,8 +228,8 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
     s.opened=true
     s.info=w.info
     s.allocator=app.allocator
-    if request:=core.world_storage_of(w,Session_Request);request!=nil && (request.open.server || request.open.connect[0]!=0) {
-        s.wanted=request.open
+    if request:=session_request(s,w);request!=nil {
+        s.wanted=request^
     } else {
         if !launch_read(s,app) {
             host.app_exit(app,host.PLAYER_USAGE)
@@ -230,8 +238,7 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
         s.launched=true
     }
     wanted:=&s.wanted
-    connect:=base.text_get(wanted.connect[:])
-    if !wanted.server && connect=="" {return}
+    if !wanted.server && wanted.connect[0]==0 && s.targets=={} {return}
     if s.launched {
         // A session keeps the time of the clock, and a client holds the script of the player until it joins.
         host.app_real_time(app)
@@ -300,7 +307,7 @@ session_fail :: proc(s:^Net_Session,allocator:runtime.Allocator,reason:string) {
 session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> (error:Open_Error,refused:wire.Refusal) {
     allocator:=app.allocator
     d:=&s.desc
-    target,also:wire.Address // client: the addresses it asks at once
+    targets:=s.targets
     if s.mode==.Server {
         if !wire.udp_open(&s.udp,wire.address_any6(port)) {return .Transport_Failed,{}}
         s.port=int(s.udp.address.port)
@@ -316,18 +323,25 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
             }
         }
     } else {
-        connect:=base.text_get(s.wanted.connect[:])
-        invitation,refused:=wire.invite_decode(connect)
-        target=invitation.lan
-        if refused==.None {
-            also=invitation.public
-            s.invite=invitation.key
+        if targets=={} {
+            connect:=base.text_get(s.wanted.connect[:])
+            if invitation,refused:=wire.invite_decode(connect);refused==.None {
+                targets[0],targets[1]=invitation.lan,invitation.public
+                s.invite=invitation.key
+            } else {
+                parsed:bool
+                if targets[0],parsed=wire.address_parse(connect);!parsed {return .Transport_Failed,{}}
+                if targets[0].port==0 {targets[0].port=u16(port)}
+            }
         } else {
-            parsed:bool
-            if target,parsed=wire.address_parse(connect);!parsed {return .Transport_Failed,{}}
-            if target.port==0 {target.port=u16(port)}
+            if s.invite.secret==0 || s.wanted.connect[0]!=0 {return .Transport_Failed,{}}
         }
-        bind:=target.kind==.IP6?wire.address_any6(0):wire.address_ip4(0,0,0,0,0)
+        bind:=wire.address_ip4(0,0,0,0,0)
+        for target in targets {
+            if target.kind==.None {continue}
+            if target.port==0 || target.kind!=.IP4 && target.kind!=.IP6 {return .Transport_Failed,{}}
+            if target.kind==.IP6 {bind=wire.address_any6(0)}
+        }
         if !wire.udp_open(&s.udp,bind) {return .Transport_Failed,{}}
     }
     if !protocol_build(s,w) {
@@ -368,7 +382,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     }
     world_seen(s,w)
     if s.mode==.Client {
-        if wire.host_connect(&s.host,target,also)!=.None {
+        if wire.host_connect(&s.host,..targets[:])!=.None {
             session_destroy(s)
             return .Host_Failed,{}
         }
@@ -703,10 +717,11 @@ invite_update :: proc(s:^Net_Session) -> bool {
     return true
 }
 
-// Gives the server that opens next the key of its invitation, made by whoever
-// shows its code: it never goes through a storage of the World, and the session
-// zeroes it when it ends. The session then maps no port on the router.
-invite_give :: proc(s:^Net_Session,key:wire.Invite_Key) {s.invite=key}
+// A server given a key maps no port. A client given its routes connects
+// directly. The key stays outside the World and the session zeroes it on close.
+invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,targets:[3]wire.Address={}) {
+    s.invite,s.targets=key,targets
+}
 
 // The code of the invitation of this server, for the game to show: empty
 // without one (--invite), and while the router is still being asked.

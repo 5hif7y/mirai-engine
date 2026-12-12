@@ -108,11 +108,8 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
 
 @(private)
 live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool,source:string="",live:^Live_Open=nil) -> string {
-    // Git can bring links and local paths that a Kai tree cannot contain.
     if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
-    if install.sync_needed(root) {
-        return strings.clone("The host's project requires Git plugins outside its Kai revision")
-    }
+    if why:=install.copy_installed(source,root);why!="" {return strings.clone(why)}
     // The open project is of the same repository even on first join. Only its
     // generated products are candidates; the build fingerprints the exported files.
     if source!="" {

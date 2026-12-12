@@ -15,6 +15,7 @@ import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
@@ -129,7 +130,27 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
 live_joined :: proc(n:^Live_Net) -> bool {return collab_state(&n.guest.s).phase==.Joined && collab_state(&n.host.s).peers[1].joined}
 
 @(test)
-guest_tries_all_routes_and_keeps_the_play_invitation_ipv4 :: proc(t:^testing.T) {
+host_link_failure_closes_the_guest_connection :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-hub-loss",.Writer)
+    defer live_net_destroy(n)
+    if !ok || !live_until(t,n,"join",live_joined) {return}
+    collab_link_say(collab_state(&host.s).link,.Failed,"Lost the server")
+    live_step(n)
+    testing.expect(t,collab_state(&host.s)==nil)
+    testing.expect_value(t,base.text_get(collab_of(&host.s).failure[:]),"Lost the server")
+    gs:=collab_state(&guest.s)
+    for _ in 0..<100 {
+        if gs.phase==.Ended {break}
+        live_step(n)
+    }
+    testing.expect(t,gs.phase==.Ended && gs.reason=="the host left")
+}
+
+@(test)
+guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     n:=new(Live_Net);defer free(n)
     host,guest:=new(Live_End),new(Live_End)
     defer {free(host);free(guest)}
@@ -138,15 +159,18 @@ guest_tries_all_routes_and_keeps_the_play_invitation_ipv4 :: proc(t:^testing.T) 
     if !ok {return}
     gs:=collab_state(&guest.s)
     lan:=wire.address_ip4(192,168,1,40,39461)
+    public:=wire.address_ip4(8,8,8,8,49123)
+    v6:=wire.address_loopback6(39461)
     gs.at={}
     gs.link.peer.count=3
-    gs.link.peer.candidates={remote.live_candidate(lan),remote.live_candidate(wire.address_loopback(39461)),remote.live_candidate(wire.address_loopback6(39461))}
+    gs.link.peer.candidates={
+        remote.live_candidate(public),remote.live_candidate(lan),remote.live_candidate(v6),
+    }
     // The memory transport cannot reach IP endpoints, so all three are still pending.
     live_step(n)
     live_step(n)
     testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(3))
-    testing.expect_value(t,gs.invitation.lan,lan)
-    testing.expect_value(t,gs.invitation.public,wire.address_loopback(39461))
+    testing.expect(t,gs.host_addresses==[3]wire.Address{public,lan,v6})
 }
 
 @(test)
@@ -259,7 +283,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     method:=api.Method{result_id=Api_Collab_Status}
     api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
     testing.expect(t,meets==2 && dropped>0 && status.port_retried && status.port!=first && status.port==int(l.udp.address.port))
-    testing.expect(t,gs.probed && hs.peers[1].key==guest.key && gs.invitation.lan==wire.address_loopback(hs.port))
+    testing.expect(t,gs.probed && hs.peers[1].key==guest.key && gs.host_addresses[0]==wire.address_loopback(hs.port))
     testing.expect(t,s.live==l && s.live_next==nil && !s.live_return && collab_of(s).pending==nil && l.timing.build_ms==0)
 }
 
@@ -401,8 +425,16 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     testing.expect_value(t,len(hs.served),0)
 
     big:=live_bytes(700<<10,11);defer delete(big)
+    host.s.edits.open=true
+    for _ in 0..<3 {
+        testing.expect_value(t,asset.registry_memory_set(files_registry(&host.s),"big.bin",big),asset.Error.None)
+        collab_file_changed(&host.s,"big.bin")
+        collab_files_send(&host.s,hs)
+        testing.expect(t,len(hs.served)==0 && len(hs.files_out)==1)
+    }
+    host.s.edits.open=false
+    asset.registry_memory_drop(files_registry(&host.s),"big.bin")
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/assets/big.bin",host.root),big)==nil)
-    collab_file_changed(&host.s,"big.bin")
     if !live_until(t,n,"the large file arrives",proc(n:^Live_Net) -> bool {return len(live_guest_file(n,"big.bin"))>0}) {return}
     testing.expect(t,mem.compare(live_guest_file(n,"big.bin"),big)==0,"the large file arrives whole")
     testing.expect(t,len(hs.served)>2,"it went as chunks the host serves")
@@ -427,8 +459,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     for bytes,i in hostile {testing.expectf(t,!collab_chunk_take(&host.s,hs,1,bytes),"hostile %d is refused",i)}
 }
 
-// A guest that only reads the repository sees the scene; what it edits is
-// dropped by the host. Once its role goes, the host lets it go at once.
+// A reader follows the scene and can select and play, without a local fork.
 @(test)
 a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
     n:=new(Live_Net);defer free(n)
@@ -440,11 +471,43 @@ a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
     gs,hs:=collab_state(&guest.s),collab_state(&host.s)
     testing.expect(t,gs.role_in_repo==.Reader && hs.peers[1].role==.Reader,"both ends know it reads")
 
-    made:=entity_create(&guest.s,{name="Crate",named=true})
-    core.world_settle(edited_world(&guest.s))
-    id:=api_entity_id(edited_world(&guest.s),made)
+    made:=entity_create(&host.s,{name="Crate",named=true})
+    prefab_fixture_step(&host.f)
+    id:=api_entity_id(edited_world(&host.s),made)
+    if !live_until(t,n,"the host edit arrives",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.guest.s).received_edits>0
+    }) {return}
+    s:=&guest.s
+    e:=api_entity(edited_world(s),id)
+    if !testing.expect(t,e!=core.NONE) {return}
+    testing.expect(t,entity_create(s,{name="Local",named=true})==core.NONE)
+    testing.expect(t,!entity_rename(s,e,"Local") && !s.edits.open)
+    call:=api.Call{allocator=context.temp_allocator}
+    testing.expect(t,!api_edit_begin(s,&call,"Local") && call.failed)
+    testing.expect_value(t,call.error.message,COLLAB_READ_ONLY)
+    testing.expect_value(t,history_undo(s).error,COLLAB_READ_ONLY)
+    testing.expect_value(t,history_redo(s).error,COLLAB_READ_ONLY)
+    method:=api.Method{params_id=Api_History_Params}
+    params:Api_History_Params
+    base.text_set(params.asset[:],"box.material")
+    for move in ([]Api_Handler{api_undo,api_redo}) {
+        request:=api.Call{allocator=context.temp_allocator,method=&method,params=&params}
+        move(s,&request)
+        testing.expect_value(t,request.error.message,COLLAB_READ_ONLY)
+    }
+    s.app.platform=new(platform.Platform)
+    defer free(s.app.platform)
+    if testing.expect(t,play_start(s)) {
+        testing.expect(t,entity_rename(s,e,"Playing"))
+        testing.expect_value(t,entity_name(shown_world(s),e),"Playing")
+        play_stop(s)
+    }
+    testing.expect_value(t,entity_name(edited_world(s),e),"Crate")
+    history.selection_set(s.selection,{e})
+    collab_queue(&gs.peers[0],{u8(Collab_Message.Edit),gs.self,0,0,0,0})
     for _ in 0..<500 {live_step(n)}
-    testing.expect(t,api_entity(edited_world(&host.s),id)==core.NONE,"the host drops what a reader edits")
+    testing.expect(t,hs.peers[1].selection_count==1 && hs.peers[1].selection[0]==id)
+    testing.expect_value(t,gs.sent_edits,0)
     testing.expect_value(t,hs.received_edits,0)
 
     hs.link.guests[0].role=.None
@@ -454,6 +517,72 @@ a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
         live_step(n)
     }
     testing.expectf(t,gs.phase==.Ended && strings.contains(gs.reason,"taken away"),"the guest is let go: %s",gs.reason)
+}
+
+@(test)
+the_host_binds_edits_to_the_writer_and_rechecks_write_access :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-live-writer",.Reader)
+    defer live_net_destroy(n)
+    if !ok || !live_until(t,n,"the reader joins",live_joined) {return}
+    gs,hs:=collab_state(&guest.s),collab_state(&host.s)
+    hs.link.guests[0].role=.Writer
+    hs.link.roles_moved+=1
+    if !live_until(t,n,"the guest may edit",proc(n:^Live_Net) -> bool {
+        return collab_can_edit(&n.guest.s)
+    }) {return}
+    made:=entity_create(&guest.s,{name="Crate",named=true})
+    prefab_fixture_step(&guest.f)
+    id:=api_entity_id(edited_world(&guest.s),made)
+    collab_edits_send(&guest.s,gs)
+    if !testing.expect_value(t,len(gs.peers[0].out),1) {return}
+    edit:=gs.peers[0].out[0]
+    for author in ([]u8{0,2,0xff}) {
+        edit[1]=author
+        collab_receive(&host.s,hs,1,edit,n.now)
+        testing.expect(t,api_entity(edited_world(&host.s),id)==core.NONE)
+    }
+    testing.expect_value(t,hs.received_edits,0)
+    edit[1]=gs.self
+    if !live_until(t,n,"the writer sees the echo",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.guest.s).echoed_edits==1
+    }) {return}
+    testing.expect(t,api_entity(edited_world(&host.s),id)!=core.NONE)
+    hs.link.guests[0].role=.Reader
+    hs.link.roles_moved+=1
+    for _ in 0..<2000 {
+        if gs.phase==.Ended {break}
+        live_step(n)
+    }
+    testing.expect(t,gs.phase==.Ended && strings.contains(gs.reason,"Join again"))
+    testing.expect(t,!collab_can_edit(&guest.s) && !collab_writes(&hs.peers[1]))
+}
+
+@(test)
+only_the_same_device_may_reclaim_an_editor_slot :: proc(t:^testing.T) {
+    for same in ([]bool{false,true}) {
+        n:=new(Live_Net);defer free(n)
+        host,guest:=new(Live_End),new(Live_End)
+        defer {free(host);free(guest)}
+        ok:=live_net_init(t,n,host,guest,fmt.tprintf("collab-live-slot-%v",same),.Writer)
+        defer live_net_destroy(n)
+        if !ok {return}
+        gs,hs:=collab_state(&guest.s),collab_state(&host.s)
+        original:=&hs.peers[2]
+        original^={used=true,admitted=true,joined=true,role=.Writer,connection=2,
+                   client=collab_client(collab_of(&guest.s)),key=same?guest.key:host.key}
+        for _ in 0..<2000 {
+            if gs.phase==.Ended || gs.phase==.Joined {break}
+            live_step(n)
+        }
+        if same {
+            testing.expect(t,gs.phase==.Joined && gs.self==2 && original.key==guest.key)
+        } else {
+            testing.expect(t,gs.phase==.Ended && original.key==host.key && original.joined)
+        }
+    }
 }
 
 // An aborted preparation has never mounted the host's files or moved the personal change.
@@ -596,6 +725,28 @@ a_guests_claim_binds_its_device_key_to_both_session_keys :: proc(t:^testing.T) {
 
 // Identical row sizes do not imply that two projects run the same game.
 @(test)
+hello_during_publication_gets_the_current_revision_before_any_scene :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"live-advanced",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    gs.revision[0]=1
+    hs.revision[0]=2
+    hs.asked=hs.revision
+    for _ in 0..<100 {live_step(n)}
+    testing.expect(t,gs.phase==.Syncing && hs.phase==.Updating)
+    hs.link.offered=hs.asked
+    for _ in 0..<100 {live_step(n)}
+    testing.expect(t,hs.peers[1].obsolete && !hs.peers[1].joined && gs.phase==.Syncing)
+    // The simulated guest has no live checkout. It receives a Project
+    // message but cannot start a new build.
+    testing.expect(t,hs.peers[1].snapshot==0)
+}
+
+@(test)
 live_hello_refuses_different_logic_or_revision :: proc(t:^testing.T) {
     for mismatch in ([]string{"logic","revision"}) {
         n:=new(Live_Net);defer free(n)
@@ -619,7 +770,7 @@ only_ready_for_the_last_scene_reopens_guest_writes :: proc(t:^testing.T) {
     st:=new(Collab_State);defer free(st)
     st.role,st.phase=.Host,.Joined
     p:=&st.peers[1]
-    p^={client=7,used=true,role=.Writer,snapshot=2}
+    p^={client=7,used=true,admitted=true,role=.Writer,snapshot=2}
     defer collab_peer_free(p)
     for sequence in ([]u64{1,2}) {
         w:serial.Writer

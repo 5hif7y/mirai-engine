@@ -720,6 +720,7 @@ Api_History_Params :: struct {
 api_document_history :: proc(s:^Session,call:^api.Call) -> ^Asset_History {
     name:=base.text_get(api.call_params(call,Api_History_Params).asset[:])
     if name=="" {return nil}
+    if !collab_can_edit(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_READ_ONLY);return nil}
     if _,shown:=api_document_named(s,name);shown>=0 {return &s.asset_documents[shown].history}
     api.call_failf(call,api.INVALID_PARAMS,"asset: %q has no document open: editor.documents lists them; without asset the history is that of the scene",name)
     return nil

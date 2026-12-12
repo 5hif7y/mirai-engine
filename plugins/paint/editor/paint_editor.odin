@@ -307,9 +307,10 @@ stroke_cancel :: proc(s:^editor.Session,tool:^Paint_Tool,world:core.World_Ref) {
 @(private)
 paint_clear :: proc(s:^editor.Session,world:core.World_Ref) {
     if core.world_table_of(world,paint.Painted)==nil {return}
-    history.edits_begin(s.edits,s.selection,"Clear paint")
+    opened,ready:=editor.edit_open(s,"Clear paint")
+    if !ready {return}
     paint_restore(world,s.selection.entities[:])
-    history.edits_end(s.edits)
+    editor.edit_close(s,opened)
 }
 
 // Gives entities back the colors of their mesh: how many were painted.

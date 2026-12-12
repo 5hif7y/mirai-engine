@@ -676,6 +676,7 @@ api_register :: proc(s:^Session,st:^Api_State,m:Api_Method) -> bool {
 // runs: the game keeps its own copy and the user sees the changes when the
 // run stops.
 api_guard :: proc(s:^Session,call:^api.Call) -> bool {
+    if !collab_can_edit(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_READ_ONLY);return false}
     if st:=api_state(s);st!=nil && st.transaction {return true}
     tools_release(s)
     history.edits_cancel(s.edits,edited_world(s))

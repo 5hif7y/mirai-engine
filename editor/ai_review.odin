@@ -220,6 +220,7 @@ ai_review_stays :: proc(s:^Session,task:^Ai_Task,firm:[]base.Entity_Id) -> strin
 // the history cannot give all of the turn back.
 @(private="file")
 ai_review_apply :: proc(s:^Session,task:^Ai_Task,forward:bool,firm:[]base.Entity_Id) -> bool {
+    if !collab_can_edit(s) {notify(s,COLLAB_READ_ONLY);return false}
     w:=edited_world(s)
     label:=forward?"Restore agent task":"Revert agent task"
     sets:=task.review.transactions[:]

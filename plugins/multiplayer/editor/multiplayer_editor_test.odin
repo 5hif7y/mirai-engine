@@ -1,6 +1,7 @@
 package multiplayer_editor
 
 import "base:runtime"
+import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -336,7 +337,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     build.reload=false
     st:=new(type_of(tools.collab.state^));defer free(st)
     tools.collab.state=st
-    st.role,st.phase,st.virtual,st.invitation=.Guest,.Joined,true,invitation
+    st.role,st.phase,st.virtual=.Guest,.Joined,true
     peer:=&st.peers[0]
     defer {
         for message in peer.out {delete(message)}
@@ -350,11 +351,35 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     st.role=.Guest
     peer.offer_size=net_play_offer(s,peer.offer[:])
     net_play_end(s,n,"")
+    public:=wire.address_ip4(8,8,8,8,44444)
+    lan:=wire.address_ip4(192,168,1,2,39461)
+    v6:=wire.address_loopback6(39461)
+    mapped,direct,local,ipv6:=public,public,lan,v6
+    mapped.port=48123
+    direct.port,local.port,ipv6.port=invitation.lan.port,invitation.lan.port,invitation.lan.port
+    Case :: struct {routes,targets:[3]wire.Address,external:u16}
+    for c in ([]Case{
+        {{public,lan,v6},{mapped,local,ipv6},mapped.port},
+        {{lan,public,v6},{local,mapped,ipv6},mapped.port},
+        {{0=public},{0=direct},0},
+        {{0=v6},{0=ipv6},0},
+    }) {
+        st.host_addresses=c.routes
+        endian.put_u16(peer.offer[2:4],.Little,c.external)
+        game,serial,ok,ready:=host_game(s)
+        testing.expect(t,ok && ready && serial==42 && game.key==invitation.key)
+        testing.expect_value(t,game.targets,c.targets)
+        if c.external!=0 {
+            decoded,err:=wire.invite_decode(guest_invite_code(game))
+            testing.expect(t,err==.None && decoded.public==mapped && decoded.lan==local)
+        }
+    }
+    st.host_addresses={0=v6}
     for end in 0..<5 {
         if !testing.expect_value(t,join(s,n),"") {return}
         net_play_poll(s)
         net_play_poll(s)
-        testing.expect(t,len(peer.out)==end+1 && base.text_get(n.connect[:])==code)
+        testing.expect(t,len(peer.out)==end+1 && n.connect.targets[0]==ipv6)
 
         net_play_scene_arrived(s,41,&snapshot)
         testing.expect(t,n.phase==.Waiting && editor.run_find(s,0)==nil)
@@ -371,19 +396,20 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
             testing.expect(t,!edits.open,"entering a snapshot closes the document gesture")
             w:=cast(^Play_World)guest.world
             testing.expect(t,core.entity_of(&w.entities,12)!=core.NONE && w.seats.count==1)
-            testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0 && base.text_get(w.request.open.connect[:])==code)
+            session:=host.app_world_storage(&app,w,multiplayer.Net_Session)
+            testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0)
+            testing.expect(t,session.invite==invitation.key && session.targets==n.connect.targets)
             testing.expect(t,players.players==3 && n.party==Net_Play_Party{online=1,ping=32} && editor.player_processes_alive(s)==0)
             if end==2 {
                 editor.play_stop(s)
             } else {
                 if end==3 {
                     // Open through the same paused-game pump as the manual editor.
-                    w.request.open.connect[0]='!'
+                    session.invite={}
                     logger:=context.logger
                     context.logger=log.nil_logger()
                     net_play_pump(editor.run_ref(s,guest),&app)
                     context.logger=logger
-                    session:=host.app_world_storage(&app,w,multiplayer.Net_Session)
                     testing.expect(t,session.mode==.Client && session.status==.Disconnected && session.reason_text!="")
                 } else {st.phase=.Ended}
                 net_play_poll(s)

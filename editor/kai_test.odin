@@ -153,6 +153,8 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
     both:=[2]vcs.Revision{ours,theirs}
     testing.expect_value(t,kai_stand(s,both[:],"merge"),"")
     testing.expect_value(t,len(w.state.conflicts),1)
+    _,blocked:=collab_revision(s)
+    testing.expect_value(t,blocked,Collab_Error.Conflicts)
     testing.expectf(t,len(v.files)>0 && v.files[0].mark=='C',"the change shows the conflict: %v",v.files)
     x,intensity=kai_lamp(t,types,file)
     testing.expect(t,x==5 && intensity==7,"the conflict is written with ours, and what merged")
@@ -167,6 +169,8 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
     _,resolved,_:=kai_resolve(s,{file="level.scene",fields=true,theirs=picked[:]})
     testing.expect_value(t,resolved,"")
     testing.expect_value(t,len(w.state.conflicts),0)
+    shared,ready:=collab_revision(s)
+    testing.expect(t,ready==.None && shared==vcs.repo_working(&w.repo))
     x,intensity=kai_lamp(t,types,file)
     testing.expect(t,x==9 && intensity==7,"theirs for the move, the light as merged")
     totals,_:=vcs.tree_totals(w.repo.s,s.kai.state.project.workspace.state.tree)

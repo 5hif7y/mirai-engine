@@ -73,7 +73,7 @@ Net_Play :: struct {
     serial:u32,     // of the game: the offer of the host says which one it serves
     port:int,       // of the server
     invite:wire.Invite_Key, // what the code of the invitation of the server carries: its private key is only in the session of the server
-    connect:[wire.INVITE_TEXT_BYTES+1]u8, // guest: invitation used for the requested scene
+    connect:Game_Invitation, // guest: invitation used for the requested scene
     mapping:wire.Port_Mapping, // of the port of the server on the router, while the session is shared
     mapping_on:bool,
     reason:[128]u8, // why the last game ended, when it did not end with Stop
@@ -225,24 +225,43 @@ join :: proc(s:^editor.Session,n:^Net_Play) -> string {
     return ""
 }
 
-// The game the host serves on the network, as a guest reaches it: at the
-// addresses of the invitation of the session, with the port of the server
-// and the one the router of the host mapped for it. Not reachable yet while
-// that router is still asked for the port.
 @(private)
-host_game :: proc(s:^editor.Session) -> (code:string,game:u32,ok,reachable:bool) {
-    offer,invitation,offered:=editor.collab_host_offer(s)
+Game_Invitation :: struct {
+    key:wire.Invite_Key,
+    targets:[3]wire.Address,
+}
+
+// Only a standalone invitation code is limited to two IPv4 addresses.
+@(private)
+guest_invite_code :: proc(game:Game_Invitation) -> string {
+    invite:=wire.Invitation{key=game.key}
+    for target in game.targets {
+        if target.kind!=.IP4 {continue}
+        if wire.address_global(target) {invite.public=target} else {invite.lan=target}
+    }
+    return wire.invite_encode(invite,context.temp_allocator)
+}
+
+// Kai orders routes by proximity. A mapped game port applies to public
+// IPv4 only. Direct routes use the listening port, including IPv6.
+@(private)
+host_game :: proc(s:^editor.Session) -> (invite:Game_Invitation,game:u32,ok,reachable:bool) {
+    offer,addresses,offered:=editor.collab_host_offer(s)
     if !offered || len(offer)<NET_PLAY_OFFER {return}
     port,_:=endian.get_u16(offer[0:2],.Little)
     external,_:=endian.get_u16(offer[2:4],.Little)
     game,_=endian.get_u32(offer[4:8],.Little)
     if game==0 || port==0 {return}
-    invitation.key.secret,_=endian.get_u64(offer[8:16],.Little)
-    copy(invitation.key.public[:],offer[17:NET_PLAY_OFFER])
-    invitation.lan.port,invitation.public.port=port,external
-    if external==0 {invitation.public={}}
-    code=wire.invite_encode(invitation,context.temp_allocator)
-    return code,game,code!="",offer[16]==0
+    invite.key.secret,_=endian.get_u64(offer[8:16],.Little)
+    copy(invite.key.public[:],offer[17:NET_PLAY_OFFER])
+    if !wire.invite_key_valid(invite.key) {return {},game,false,offer[16]==0}
+    invite.targets=addresses
+    for &target in invite.targets {
+        if target.kind!=.IP4 && target.kind!=.IP6 {target={};continue}
+        target.port=port
+        if target.kind==.IP4 && external!=0 && wire.address_global(target) {target.port=external}
+    }
+    return invite,game,invite.targets!={},offer[16]==0
 }
 
 // Missing presence can mean a busy host. Only a changed offer or the end
@@ -293,7 +312,7 @@ net_play_game :: proc(s:^editor.Session) -> u32 {
 @(private)
 net_play_scene_arrived :: proc(s:^editor.Session,game:u32,snapshot:^asset.Asset) {
     n:=net_play_of(s)
-    if n==nil || n.phase!=.Waiting || n.role!=.Client || n.serial!=game || n.connect[0]==0 {return}
+    if n==nil || n.phase!=.Waiting || n.role!=.Client || n.serial!=game || n.connect=={} {return}
     if !host_still_serving(s,n) {
         net_play_end(s,n,"The host ended its game")
         return
@@ -323,7 +342,12 @@ net_play_finished :: proc(s:^editor.Session) {
 net_play_begin :: proc(s:^editor.Session,r:^editor.Run) -> bool {
     n:=net_play_of(s)
     if n==nil || n.phase==.Idle {return true}
-    if n.role==.Client {return client_open(s,r,base.text_get(n.connect[:]),0)}
+    if n.role==.Client {
+        if n.connect=={} || !session_open(s,r,{}) {return false}
+        session:=host.app_world_storage(s.app,r.world,multiplayer.Net_Session)
+        multiplayer.invite_give(session,n.connect.key,n.connect.targets)
+        return true
+    }
     if n.server.handle.pid!=0 {return client_open(s,r,net_play_loopback(n),n.setup.ping,new_player=true)}
     n.invite=serve_invited(s,r,n.port)
     return n.invite!={}
@@ -341,12 +365,12 @@ net_play_poll :: proc(s:^editor.Session) {
             return
         }
         if n.phase==.Waiting {
-            if n.connect[0]!=0 {return}
-            code,game,_,reachable:=host_game(s)
+            if n.connect!={} {return}
+            invite,game,ok,reachable:=host_game(s)
             if reachable {
-                if code=="" || !base.text_set(n.connect[:],code) || !editor.collab_play_scene(s,game) {
+                if !ok || !editor.collab_play_scene(s,game) {
                     net_play_end(s,n,"The host's Play scene could not be requested")
-                }
+                } else {n.connect=invite}
             }
             return
         }
@@ -426,7 +450,7 @@ net_play_label :: proc(s:^editor.Session) -> string {
     case .Waiting:
         if n.server.handle.pid!=0 {return "Starting dedicated server..."}
         if n.role==.Server {return "Serving; opening the network..."}
-        return n.connect[0]==0?"Waiting for the router of the host...":"Waiting for the scene..."
+        return n.connect=={}?"Waiting for the router of the host...":"Waiting for the scene..."
     case .Running:
         if n.role==.Client {return "Playing on the network"}
         if n.server.handle.pid!=0 {return "Playing on dedicated server"}
@@ -524,8 +548,7 @@ serve_invited :: proc(s:^editor.Session,r:^editor.Run,port:int) -> (carried:wire
     return {public=key.public,secret=key.secret}
 }
 
-// Additional loopback clients each need a unique player. A guest uses its
-// profile like any other player joining from its own machine.
+// Additional loopback clients each need a unique player.
 @(private)
 client_open :: proc(s:^editor.Session,r:^editor.Run,code:string,ping:int,new_player:=false) -> bool {
     request:=multiplayer.Open_Request{latency=f64(ping)/2000,new_player=new_player}

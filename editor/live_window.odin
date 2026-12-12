@@ -1,7 +1,10 @@
 package editor
 
 import "core:fmt"
+import "core:strings"
+import "mirai:asset"
 import "mirai:editor/history"
+import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -26,6 +29,7 @@ live_flush :: proc(s:^Session) -> string {
     if s.build!=nil && (build_busy(s.build) || s.build.reload) {return "Wait for Build to finish before joining"}
     if why:=import_busy(s);why!="" {return why}
     if s.app.platform!=nil && platform.dialog_pending(s.app.platform) {return "Close the file dialog before joining"}
+    if plugins_git_busy(s) {return "Wait for the plugin operation to finish before joining"}
     if s.settings_project.unsaved {return "Finish editing project settings before joining"}
     if s.settings_unsaved && !settings_save(s,s.settings_layer) {
         s.settings_unsaved=true
@@ -60,10 +64,45 @@ live_flush_tab :: proc(s:^Session,active:bool) -> string {
     return ""
 }
 
+// A scene file the host flushed along with the sources is also the new base
+// on disk. Do not rely on the file watcher having seen the atomic rename.
+@(private)
+live_scene_refresh :: proc(s:^Session,scene:Live_Shared_Scene) -> bool {
+    r:=files_registry(s)
+    if r==nil {return false}
+    if scene.content==0 {return len(r.memory)==0}
+    relative:=strings.trim_prefix(scene.path,ASSETS_FOLDER+"/")
+    for entry in r.memory {if entry.path!=relative {return false}}
+    if _,e:=asset.registry_memory_drop(r,relative);e!=.None {return false}
+    if !host.assets_refresh(s.app.assets,{relative}) {return false}
+    file,known:=asset.registry_find_path(r,relative)
+    if !known || file.id!=scene.id || file.content_hash!=scene.content {return false}
+    host.app_asset_changed(s.app,relative)
+    host.app_asset_written(s.app,relative)
+    return true
+}
+
 // Commands or API calls in the same frame may have changed the document.
 @(private)
 live_replace :: proc(s:^Session,owner:^Editor_Window) -> bool {
-    if s.live!=nil {return true}
+    if s.live!=nil {
+        next:=s.live_next
+        // A full project switch and a library reload keep the same client id.
+        if previous:=collab_state(s);previous!=nil {next.outbox=previous.live.outbox}
+        if !next.in_place {return true}
+        if library_busy(s) {return false}
+        if engine_stamp_here(s,context.temp_allocator)!=s.engine_stamp ||
+           library_stamp_here(s,context.temp_allocator)!=next.stamp ||
+           !live_scene_refresh(s,next.scene) ||
+           library_take(s,&next.library,next.stamp)!=.Reloaded {return true}
+        s.build.sources=next.sources
+        next.timing.reloaded=true
+        collab_destroy(s)
+        live_dispose(s.live,next)
+        owner.live,s.live,s.live_next=next,next,nil
+        live_opened(s)
+        return false
+    }
     why:=live_flush(s)
     if why=="" {
         data,ok:=documents_snapshot(s,context.allocator)

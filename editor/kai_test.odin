@@ -235,7 +235,7 @@ kai_stand :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> strin
 
 @(private="file")
 kai_call :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
-    call,result=kai_call_new(params,R)
+    call,result=kai_call_new(new(api.Server,context.temp_allocator),params,R)
     // A method that asks the org's server waits for its request, and is called again as the server does.
     for {
         run(s,&call)
@@ -247,11 +247,11 @@ kai_call :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:ty
 
 // A call of a request alone in its body, before its handler runs.
 @(private="file")
-kai_call_new :: proc(params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
+kai_call_new :: proc(server:^api.Server,params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
     method:=new(api.Method,context.temp_allocator)
     method^={params_id=P,result_id=R}
     result=new(R,context.temp_allocator)
-    return {method=method,params=params,result=result,allocator=context.temp_allocator,can_wait=true},result
+    return {server=server,method=method,params=params,result=result,allocator=context.temp_allocator,can_wait=true},result
 }
 
 // Waits for the request that runs and takes it, as the frames do.
@@ -1034,13 +1034,14 @@ editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
     team:=s.kai.team
     x:=Api_Kai_Invite_Params{org="studio",role="reader"}
     y:=Api_Kai_Token_Params{org="studio",scopes={"read"}}
-    first,invited:=kai_call_new(&x,Api_Kai_Invite)
-    second,token:=kai_call_new(&y,Api_Kai_Token)
+    server:=new(api.Server,context.temp_allocator)
+    first,invited:=kai_call_new(server,&x,Api_Kai_Invite)
+    second,token:=kai_call_new(server,&y,Api_Kai_Token)
     api_kai_invite(s,&first)
     testing.expectf(t,first.waits && first.kept!=0 && !first.failed && invited.invite=="" && team.secret_length==0,"kai.invite asks and returns before the server answered: %v %s",first.waits,first.error.message)
     api_kai_token(s,&second)
     testing.expectf(t,second.waits && second.kept==0 && !second.failed,"a call that arrives while a request runs waits its turn: %s",second.error.message)
-    batched,_:=kai_call_new(&x,Api_Kai_Invite)
+    batched,_:=kai_call_new(server,&x,Api_Kai_Invite)
     batched.can_wait=false
     api_kai_invite(s,&batched)
     testing.expectf(t,batched.failed && strings.contains(batched.error.message,"request of its own"),"a call in a batch cannot wait for the server: %s",batched.error.message)
@@ -1056,7 +1057,7 @@ editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
     api_kai_token(s,&second)
     testing.expectf(t,!second.waits && !second.failed && strings.has_prefix(token.token,remote.TOKEN_MARK) && len(token.tokens)==1,"and reads the token its own request made: %v %s",token^,second.error.message)
     // The request of a call whose team closed meanwhile is gone, and the call says so.
-    gone,_:=kai_call_new(&x,Api_Kai_Invite)
+    gone,_:=kai_call_new(server,&x,Api_Kai_Invite)
     gone.kept,gone.retry=first.kept,true
     api_kai_invite(s,&gone)
     testing.expectf(t,gone.failed && !gone.waits,"a call whose request is gone fails: %s",gone.error.message)

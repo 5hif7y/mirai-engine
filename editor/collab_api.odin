@@ -27,12 +27,14 @@ Api_Collab_Transport :: struct {
     packets_invalid:u64 `mirai:"label=Datagrams with a wrong size, checksum or contents"`,
     handshakes_refused:u64 `mirai:"label=Handshakes answered with a denial"`,
     handshakes_dropped:u64 `mirai:"label=Handshakes ignored"`,
+    relay:remote.Relay_Stats `mirai:"label=Bytes of sealed datagrams queued in each direction and dropped locally"`,
 }
 
 Api_Collab_Peer :: struct {
     id:u8,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text"`,
     joined,self:bool,
+    relayed:bool `mirai:"label=This connection currently uses the Kai relay"`,
     reader:bool `mirai:"label=Only reads the repository: what it edits is dropped"`,
     playing:bool `mirai:"label=Inside a Play or Simulate"`,
     serving:bool `mirai:"label=Serving a game on the network"`,
@@ -79,11 +81,12 @@ Api_Collab_Status :: struct {
     host_revision:[64]u8 `mirai:"text,label=Kai revision of the session build"`,
     role_in_repo:vcs.Role `mirai:"label=A guest: its role in the repository; a Reader sees and moves, and edits nothing"`,
     code_hash:[64]u8 `mirai:"text,label=Digest of the project sources used for the session"`,
-    build_pending:bool `mirai:"label=The host has agent code waiting for an explicit Build"`,
+    build_pending:bool `mirai:"label=The host is activating verified code"`,
     temporary:bool `mirai:"label=Running in an isolated guest project"`,
     join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot"`,
     nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
     port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
+    relayed:bool `mirai:"label=At least one local connection is using the Kai relay"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
     count:int,
     fetching:int `mirai:"label=Files other editors changed whose chunks are on their way"`,
@@ -102,11 +105,11 @@ collab_api_register :: proc(s:^Session,st:^Api_State) {
     live_api_register(s,st)
     api_register(s,st,{
         name="collab.host",
-        summary="Hosts a live session of the open project's repository at its working copy, which goes up to the org's server as this device's backup first. Poll collab.status until phase is Joined or Ended.",
+        summary="Hosts a live session of the open project's repository at its working copy, which is backed up first. Only share with trusted writers. Their code can run on this machine after automated checks. Poll collab.status until phase is Joined or Ended.",
         params=type_info_of(Api_Collab_Host_Params),result=type_info_of(Api_Collab_Status),
         run=api_collab_host,
     })
-    api_register(s,st,{name="collab.join",summary="Joins a live session of the open project's repository (sessions of collab.status): builds the host's revision in a temporary project and replaces this editor's project until leaving. Only join a host whose code you trust. Returns at once: poll collab.status until phase is Joined.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
+    api_register(s,st,{name="collab.join",summary="Joins a live session of the open project's repository (sessions of collab.status): builds the host's revision in a temporary project and replaces this editor's project until leaving. Join only if you trust the host and writers to run code on this machine. Returns at once: poll collab.status until phase is Joined.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
     api_register(s,st,{name="collab.leave",summary="Ends the session and returns guests to their own projects.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
     api_register(s,st,{name="collab.invite",summary="Offers the session this editor hosts to a member with a role in its repository (members of collab.status), as a note through the org's server to the member's connected editors: an online member's.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
     api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, only while the project of its org and repository is open; Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
@@ -120,7 +123,8 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     r.temporary=live_guest(s)
     if s.live!=nil {r.join_timing=s.live.timing}
     if c:=collab_of(s);c!=nil {
-        if c.pending!=nil {r.role,r.phase=.Guest,.Updating;return}
+        if c.pending!=nil || s.live_next!=nil {r.role,r.phase=.Guest,.Updating;return}
+        if live_reopening(c) {r.role,r.phase=.Host,.Updating;return}
         if c.state==nil && c.failure[0]!=0 {r.phase,r.reason=.Ended,c.failure;return}
     }
     st:=collab_state(s)
@@ -142,6 +146,9 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     for &peer,i in st.peers {
         if !peer.used || st.role==.Host && !collab_editor_peer(&peer) {continue}
         r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}
+        if collab_peer_relayed(st,&peer) {
+            r.peers[r.count].relayed,r.relayed=true,true
+        }
         if i==int(st.self) {
             r.peers[r.count].playing=run_find(s,0)!=nil
             r.peers[r.count].in_game=collab_in_game(s)
@@ -158,6 +165,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     stats:=wire.host_stats(&st.host)
     r.transport={
         connections=stats.connections,
+        relay=remote.live_relay_stats(&st.lu),
         packets_sent=stats.packets_sent,packets_received=stats.packets_received,
         packets_invalid=stats.packets_invalid,
         handshakes_refused=stats.handshakes_refused,handshakes_dropped=stats.handshakes_dropped,
@@ -346,8 +354,11 @@ share_button :: proc(s:^Session,height:f32) {
     // An editor without its world, as the shell drawn alone, has none.
     invitations:=0
     if c:=collab_of(s);c!=nil {invitations=collab_invites_pending(&c.invites)}
-    requests:=active && st.role==.Host && (len(st.live.pending)>0 || st.build_pending)
-    if requests {tip="Session, review changes"} else if invitations>0 {tip=fmt.tprintf("Session, %d invitations",invitations)} else if active {
+    requests:=false
+    if active && st.role==.Host {
+        for &p in st.live.pending {if p.kind==.Import {requests=true;break}}
+    }
+    if requests {tip="Session, review imports"} else if invitations>0 {tip=fmt.tprintf("Session, %d invitations",invitations)} else if active {
         count:=0
         for &peer in st.peers {
             if peer.used && (st.role!=.Host || collab_editor_peer(&peer)) {count+=1}
@@ -383,7 +394,7 @@ share_build :: proc(s:^Session) {
     popup:=share_popup(g)
     if !ui.popup_is_open(ctx,popup) {return}
     c:=collab_of(s)
-    if c.name_length==0 && s.kai!=nil && s.kai.team!=nil {collab_name_set(c,s.kai.team.team.name)}
+    if c.name_length==0 && s.kai!=nil && s.kai.team!=nil {collab_name_set(s,"")}
     st:=collab_state(s)
     if ui.popup(ctx,popup,{width=SESSION_WIDTH,align_right=true,padding=12,gap=6}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),align_y=.Center}) {
@@ -394,15 +405,17 @@ share_build :: proc(s:^Session) {
         area:=shell_id(g,"share_list")
         ui.scroll_begin(ctx,area,&c.scroll,{height=ui.FIT,max_height=max(100,ctx.size.y-130),gap=6})
         defer ui.scroll_end(ctx,area,&c.scroll)
-        if c.pending==nil && st==nil {
+        reopening:=live_reopening(c)
+        if !reopening && c.pending==nil && st==nil {
             if c.invites.incoming_count>0 || s.kai!=nil && s.kai.team!=nil {
-                ui.text(ctx,"Joining runs the host's code locally. Join only hosts you trust.",ui.prose(ctx,10.5,ui.tone(ctx,"text_muted")))
+                ui.text(ctx,"Share only with trusted writers. Their code runs locally after automatic checks.",ui.prose(ctx,10.5,ui.tone(ctx,"text_muted")))
             }
             share_invites_build(s,c)
         }
         switch {
-        case c.pending!=nil:
-            ui.label(ctx,"Preparing the host's project...",11,ui.tone(ctx,"text_muted"),0)
+        case reopening || c.pending!=nil:
+            message:="Reopening the live session..." if reopening else "Preparing the host's project..."
+            ui.label(ctx,message,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             if ui.button(ctx,shell_id(g,"share_cancel"),{label="Cancel",width=-1,height=ui.metric(ctx,"control")}).clicked {collab_leave(s)}
         case st==nil || st.role==.None:
             if c.failure[0]!=0 {ui.text(ctx,base.text_get(c.failure[:]),ui.prose(ctx,10.5,ui.tone(ctx,"danger_soft")))}
@@ -430,10 +443,6 @@ share_build :: proc(s:^Session) {
                 if share_row(ctx,"Reason") {ui.text(ctx,st.reason,ui.prose(ctx,10.5,ui.tone(ctx,"text")))}
             }
             if st.role==.Guest && st.phase>=.Syncing && st.role_in_repo<.Writer {ui.label(ctx,"You read this repository: you can look, not edit",10.5,ui.tone(ctx,"text_muted"),0)}
-            if st.build_pending && st.phase==.Joined {
-                ui.text(ctx,"Code changed. Build to update everyone.",ui.prose(ctx,11,ui.tone(ctx,"text")))
-                if ui.button(ctx,shell_id(g,"share_build"),{label="Build",variant="accent",width=-1,height=ui.metric(ctx,"control"),size=11,center=true,disabled=build_busy(s.build) || s.build.reload || playing(s)}).clicked {command_run(s,"build")}
-            }
             share_proposals_build(s,st)
             if st.role==.Host && st.phase==.Joined {share_members_build(s,c,st)}
             if st.phase==.Joined {share_caption(ctx,"IN SESSION")}
@@ -444,10 +453,10 @@ share_build :: proc(s:^Session) {
                 if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=9,align_y=.Center}) {
                     name:=string(peer.name[:peer.name_length])
                     presence_initial_badge(ctx,{},collab_color(i),presence_initial(name),false)
-                    if i==int(st.self) {name=fmt.tprintf("%s (you)",name)}
-                    ui.label(ctx,name,12,ui.tone(ctx,"text"),0)
-                    ui.spacer(ctx,-1,1)
-                    ui.label(ctx,i==0?"Host":"Guest",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))
+                    ui.label(ctx,name,12,ui.tone(ctx,"text"),0,fade=true)
+                    role:=i==0?"Host":"Guest"
+                    if i==int(st.self) {role=fmt.tprintf("%s (you)",role)}
+                    ui.label(ctx,role,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))
                 }
             }
             label:=st.role==.Host?"Stop":"Leave"

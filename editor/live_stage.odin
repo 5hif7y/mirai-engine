@@ -4,17 +4,14 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:cook/build"
 import vcs "mirai:kai"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:store"
 
-// A guest of a live session changes the project only through the host
-// (live_submit). What its agents and imports write goes first to a stage: a
-// folder outside the project with a copy of what they may change and what each
-// file of it held, so that only the files whose content differs are proposed
-// when they end. Nothing in a stage is built, scanned, published or loaded, and
-// it is removed once proposed. Deleting and moving are not proposed.
+// Imports stage their target directory. Code tasks index only the source
+// folders in a detached project. Scene edits go straight to the live World.
 
 LIVE_STAGE_FILES :: 1<<14  // files a stage holds at most
 LIVE_STAGE_BYTES :: 256<<20 // maximum source bytes copied into a stage
@@ -26,6 +23,8 @@ Live_Stage :: struct {
     // stand-in for a file of the project the stage does not copy, which keeps
     // its name taken.
     before:map[string]store.Hash,
+    originals:map[string][]u8, // shares path keys with before, only for mergeable files
+    project:bool,
 }
 
 // A new empty stage under parent ("": the folder of the system for temporary files).
@@ -48,6 +47,8 @@ live_stage_open :: proc(stage:^Live_Stage,parent,pattern:string) -> bool {
 live_stage_close :: proc(stage:^Live_Stage) {
     if stage.folder!="" {_=os.remove_all(stage.folder)}
     delete(stage.folder)
+    for _,bytes in stage.originals {delete(bytes)}
+    delete(stage.originals)
     for path in stage.before {delete(path)}
     delete(stage.before)
     stage^={}
@@ -59,29 +60,53 @@ live_stage_path_valid :: proc(path:string) -> bool {
     return vcs.path_valid(path) && path[0]!='.' && !strings.contains(path,"/.")
 }
 
-// What a turn of an agent proposes: Odin sources of the game and editor modules.
-live_stage_code_path :: proc(path:string) -> bool {
-    names:=project.FOLDER_NAMES
-    folder:=path[:max(strings.index_byte(path,'/'),0)]
-    return (folder==names[.Game] || folder==names[.Editor]) && strings.has_suffix(path,".odin")
+@(private)
+live_generated :: proc(path:string) -> bool {
+    return strings.equal_fold(path,"game/shaders/shaders_gen.odin") ||
+        strings.equal_fold(path[max(strings.last_index_byte(path,'/')+1,0):],build.TEST_WORLDS_FILE)
 }
 
-// Copies the code an agent may change (live_stage_code_path) from the project
-// at root into the stage. "" when it was copied.
-live_stage_copy_code :: proc(stage:^Live_Stage,root:string) -> string {
+// The author and receiver agree on which sources can be integrated.
+live_task_path :: proc(path:string) -> bool {
     names:=project.FOLDER_NAMES
-    paths:=make([dynamic]string,context.temp_allocator)
-    for folder in ([]project.Folder{.Game,.Editor}) {
-        if !live_stage_files(root,names[folder],0,&paths) {return "The sources of the project are too many to stage"}
+    folder:=path[:max(strings.index_byte(path,'/'),0)]
+    return (folder==names[.Game] || folder==names[.Editor]) && strings.has_suffix(path,".odin") &&
+        !live_generated(path) && !strings.contains(path,"/testdata/")
+}
+
+@(private)
+live_stage_paths :: proc(stage:^Live_Stage,paths:^[dynamic]string) -> bool {
+    if !stage.project {return live_stage_files(stage.folder,"",0,paths)}
+    names:=project.FOLDER_NAMES
+    // Guard the other inputs of a build as well. A private shader or
+    // manifest edit could make code compile only for its author.
+    for folder in ([]project.Folder{.Game,.Editor,.Shaders}) {
+        if !live_stage_files(stage.folder,names[folder],0,paths) {return false}
     }
-    total:=0
+    if !live_code_paths(stage.folder,names[.Plugins],0,paths) {return false}
+    if info,e:=os.lstat(project.path(stage.folder,project.PROJECT_FILE,allocator=context.temp_allocator),context.temp_allocator);e==nil {
+        if info.type!=.Regular {return false}
+        append(paths,project.PROJECT_FILE)
+    } else if e!=.Not_Exist {return false}
+    return len(paths)<=LIVE_STAGE_FILES
+}
+
+@(private)
+live_stage_index :: proc(stage:^Live_Stage) -> string {
+    stage.project=true
+    paths:=make([dynamic]string,context.temp_allocator)
+    if !live_stage_paths(stage,&paths) {return "The project holds too many files for a task"}
+    reserved:=0
     for path in paths {
-        if !live_stage_code_path(path) {continue}
-        data,error:=os.read_entire_file(project.path(root,path,allocator=context.temp_allocator),context.temp_allocator)
-        if error!=nil {return strings.concatenate({path," could not be read to stage it"},context.temp_allocator)}
-        total+=len(data)
-        if total>LIVE_STAGE_BYTES {return "The sources of the project are too large to stage"}
-        if !live_stage_put(stage,path,data) {return strings.concatenate({path," could not be staged"},context.temp_allocator)}
+        if live_generated(path) || !live_stage_path_valid(path) {continue}
+        data,e:=os.read_entire_file(project.path(stage.folder,path,allocator=context.temp_allocator),context.allocator)
+        if e!=nil {return "A project file could not be read for the task"}
+        key:=strings.clone(path)
+        stage.before[key]=store.address_of_bytes(data)
+        if live_task_path(path) && len(data)<=LIVE_PROPOSAL_BYTES-reserved {
+            stage.originals[key]=data
+            reserved+=len(data)
+        } else {delete(data)}
     }
     return ""
 }
@@ -123,10 +148,11 @@ live_stage_copy_imported :: proc(stage:^Live_Stage,assets,folder,source:string) 
 live_stage_changes :: proc(stage:^Live_Stage,keep:proc(path:string) -> bool,allocator:=context.allocator) -> (changes:[dynamic]Live_Change,skipped,removed:int,problem:string) {
     changes=make([dynamic]Live_Change,allocator)
     paths:=make([dynamic]string,context.temp_allocator)
-    if !live_stage_files(stage.folder,"",0,&paths) {return changes,0,0,"The stage holds too many files to propose"}
+    if !live_stage_paths(stage,&paths) {return changes,0,0,"The stage holds too many files to propose"}
     seen:=make(map[string]bool,context.temp_allocator)
     total:=0
     for path in paths {
+        if stage.project && live_generated(path) {continue}
         seen[path]=true
         full:=project.path(stage.folder,path,allocator=context.temp_allocator)
         data,error:=os.read_entire_file(full,allocator)
@@ -149,7 +175,10 @@ live_stage_changes :: proc(stage:^Live_Stage,keep:proc(path:string) -> bool,allo
             live_stage_changes_free(&changes,allocator)
             return changes,0,0,"The changes are too large to propose"
         }
-        append(&changes,Live_Change{path=strings.clone(path,allocator),before=before,data=data})
+        original:=stage.originals[path]
+        base_data:[]u8
+        if len(original)>0 && len(original)<=LIVE_PROPOSAL_BYTES-total {base_data=slice.clone(original,allocator)}
+        append(&changes,Live_Change{path=strings.clone(path,allocator),before=before,data=data,base_data=base_data})
     }
     for path,before in stage.before {
         if before!={} && path not_in seen {removed+=1}
@@ -158,7 +187,7 @@ live_stage_changes :: proc(stage:^Live_Stage,keep:proc(path:string) -> bool,allo
 }
 
 live_stage_changes_free :: proc(changes:^[dynamic]Live_Change,allocator:=context.allocator) {
-    for change in changes {delete(change.path,allocator);delete(change.data,allocator)}
+    for change in changes {delete(change.path,allocator);delete(change.data,allocator);delete(change.base_data,allocator)}
     delete(changes^)
     changes^=nil
 }

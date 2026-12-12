@@ -37,7 +37,7 @@ a_stage_path_names_a_file_of_the_project_only :: proc(t:^testing.T) {
         {"plugins/x/runtime/a.odin",false},{"gameplay/a.odin",false},{"a.odin",false},
     }
     for c in code {
-        testing.expectf(t,live_stage_code_path(c.path)==c.kept,"%q proposed as code: %v",c.path,c.kept)
+        testing.expectf(t,live_task_path(c.path)==c.kept,"%q proposed as code: %v",c.path,c.kept)
     }
 }
 
@@ -55,24 +55,31 @@ a_code_stage_proposes_what_differs_and_leaves_the_project :: proc(t:^testing.T) 
     stage:Live_Stage
     defer live_stage_close(&stage)
     if !testing.expect(t,live_stage_open(&stage,stages,"turn-*")) {return}
-    testing.expect_value(t,live_stage_copy_code(&stage,root),"")
-    testing.expect_value(t,len(stage.before),3)
-    testing.expect_value(t,stage_test_read(stage.folder,"game/notes.txt"),"<missing>")
-    testing.expect_value(t,stage_test_read(stage.folder,"assets/scene.scene"),"<missing>")
+    for path in ([]string{"game/player.odin","game/same.odin","editor/tool.odin","game/notes.txt","assets/scene.scene"}) {
+        stage_test_write(t,stage.folder,path,stage_test_read(root,path))
+    }
+    testing.expect_value(t,live_stage_index(&stage),"")
+    testing.expect_value(t,len(stage.before),4)
+    testing.expect(t,"assets/scene.scene" not_in stage.before && "assets/scene.scene" not_in stage.originals)
+    stage_test_write(t,stage.folder,"assets/scene.scene","edited live elsewhere")
+    testing.expect(t,"game/notes.txt" in stage.before && "game/notes.txt" not_in stage.originals)
 
     stage_test_write(t,stage.folder,"game/player.odin","package game // after\n")
     stage_test_write(t,stage.folder,"game/jump.odin","package game // new\n")
     stage_test_write(t,stage.folder,"game/readme.md","not proposed")
     stage_test_write(t,stage.folder,"shaders/x.slang","not proposed")
+    stage_test_write(t,stage.folder,"project.mirai","unshared")
+    stage_test_write(t,stage.folder,"plugins/x/feature.odin","unshared")
+    stage_test_write(t,stage.folder,"game/worlds_gen_test.odin","generated")
     stage_test_write(t,stage.folder,".hidden/x.odin","not seen")
     testing.expect(t,os.remove(fmt.tprintf("%s/editor/tool.odin",stage.folder))==nil)
     when ODIN_OS!=.Windows {stage_test_write(t,stage.folder,`game/a\b.odin`,"not proposed")}
 
-    changes,skipped,removed,problem:=live_stage_changes(&stage,live_stage_code_path)
+    changes,skipped,removed,problem:=live_stage_changes(&stage,live_task_path)
     defer live_stage_changes_free(&changes)
     testing.expect_value(t,problem,"")
     testing.expect_value(t,removed,1)
-    testing.expect_value(t,skipped,3 when ODIN_OS!=.Windows else 2)
+    testing.expect_value(t,skipped,5 when ODIN_OS!=.Windows else 4)
     if !testing.expect_value(t,len(changes),2) {return}
     testing.expect_value(t,changes[0].path,"game/jump.odin")
     testing.expect(t,changes[0].before=={},"A new file replaces nothing")
@@ -125,8 +132,7 @@ an_import_stage_keeps_names_and_refuses_what_it_did_not_copy :: proc(t:^testing.
     testing.expect_value(t,stage_test_read(root,"assets/props/rock.mesh"),"another source's mesh")
 }
 
-// A guest's turn writes only in its stage and proposes what it wrote when it
-// ends: its review holds no file, so nothing reverts the project from it.
+// No personal copy is ever used as a substitute for an unready guest.
 @(test)
 a_guest_turn_works_in_a_stage_and_reverts_no_file :: proc(t:^testing.T) {
     root:=base.test_folder(t,"live-stage-turn");if root=="" {return}
@@ -138,22 +144,10 @@ a_guest_turn_works_in_a_stage_and_reverts_no_file :: proc(t:^testing.T) {
     defer ai_review_free(&task.review)
     guest:Live_Open
     s:=Session{ai=m,project_root=root,live=&guest}
-    testing.expect_value(t,ai_code_begin(&s,m,task),"")
-    if !testing.expect(t,task.stage.folder!="" && m.stages!="" && strings.has_prefix(task.stage.folder,m.stages),"The turn has its stage in the agents' folder") {return}
-    testing.expect(t,!strings.has_prefix(task.stage.folder,root),"The stage is outside the project")
-    testing.expect_value(t,ai_task_folder(&s,task),task.stage.folder)
-    stage_test_write(t,task.stage.folder,"game/player.odin","package game // after\n")
-    folder:=strings.clone(task.stage.folder,context.temp_allocator)
-    testing.expect(t,ai_code_end(&s,m,task))
-    testing.expect(t,!os.exists(folder) && task.stage.folder=="","The stage goes when the turn ends")
+    testing.expect(t,ai_code_begin(&s,m,task)!="","The task cannot open while a guest has no verified session")
+    testing.expect(t,task.work==nil)
     testing.expect_value(t,len(task.review.transactions),0)
     testing.expect_value(t,stage_test_read(root,"game/player.odin"),"package game // before\n")
-    noted:=false
-    for i in 0..<task.transcript.count {
-        text,_:=ai_transcript_line(&task.transcript,i)
-        noted||=strings.contains(text,"not proposed to the host")
-    }
-    testing.expect(t,noted,"Without a joined session the transcript says the code was not proposed")
     s.mode=.Edit
     testing.expect_value(t,ai_review_file_revert(&s,m,task,"game/player.odin"),AI_GUEST_FILES)
 }

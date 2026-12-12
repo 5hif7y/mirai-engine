@@ -1,11 +1,131 @@
 package editor
 
+import "base:runtime"
 import "core:os"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor/api"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:store"
+
+@(test)
+a_live_reload_refreshes_only_the_shared_scene_that_the_host_saved :: proc(t:^testing.T) {
+    for imported in ([2]bool{true,false}) {check_shared_scene_reload(t,imported)}
+}
+
+@(private)
+check_shared_scene_reload :: proc(t:^testing.T,imported:bool) {
+    f:=new(Prefab_Fixture);defer free(f)
+    if !prefab_fixture_init(t,f,"hot-scene") {return}
+    defer prefab_fixture_destroy(f)
+    s:=&f.s
+    a:=context.temp_allocator
+    s.project_root,s.assets_root=f.root,project.path(f.root,ASSETS_FOLDER,allocator=a)
+    testing.expect_value(t,os.make_directory(s.assets_root),nil)
+    r:=files_registry(s)
+    asset.registry_destroy(r)
+    asset.registry_init(r,s.assets_root)
+    scene:asset.Scene
+    id:=base.Asset_Id{32,47}
+    if !testing.expect_value(t,asset.scene_init(&scene,&f.assets.types,id),asset.Error.None) {return}
+    defer asset.scene_destroy(&scene)
+    if imported {
+        source:=asset.Import_Info{source_hash=42}
+        base.text_set(source.source[:],"map.glb")
+        if !testing.expect_value(t,asset.import_put(&scene.doc,&f.assets.types,&source),asset.Error.None) {return}
+    }
+    asset.scene_entity_add(&scene,1,0,"Before")
+    before,e:=asset.scene_bytes(&scene,a)
+    if !testing.expect_value(t,e,asset.Error.None) {return}
+    relative:="main.scene"
+    file:=project.path(s.assets_root,relative,allocator=a)
+    testing.expect_value(t,os.write_entire_file(file,before),nil)
+    testing.expect_value(t,asset.registry_refresh(r,{relative}),asset.Error.None)
+    state:=new(Collab_State);defer free(state)
+    if !testing.expect(t,collab_snapshot_load(s,state,before)) {return}
+    testing.expect(t,s.document.id=={} && document_path(s.document)=="")
+    changed:=live_shared_scene(s)
+    defer delete(changed.path,runtime.heap_allocator())
+    if !testing.expect(t,changed.path=="assets/main.scene" && changed.id==id) {return}
+    asset.scene_entity_add(&scene,2,0,"After")
+    after,err:=asset.scene_bytes(&scene,a)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    bad:=changed
+    bad.id={1,2}
+    testing.expect(t,!live_scene_update(&bad,before,after))
+    testing.expect(t,!live_scene_update(&changed,before,after[:5]))
+    db,opened:=store.open(base.test_folder(t,"live-scene-store"))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&db)
+    source,_:=store.put(&db,before)
+    target,_:=store.put(&db,after)
+    edit:=vcs.Diff{path=changed.path,before={address=source,size=u64(len(before))},
+                   after={address=target,size=u64(len(after))}}
+    files,valid:=live_source_files(&db,s.project_root,{edit},&changed)
+    if !testing.expect(t,valid && len(files)==1 && changed.content!=0) {return}
+    testing.expect(t,!live_scene_refresh(s,changed),"An old registry cannot stand for the new scene")
+    testing.expect_value(t,asset.registry_memory_set(r,relative,before),asset.Error.None)
+    testing.expect_value(t,os.write_entire_file(file,files[0].other),nil)
+    testing.expect(t,live_scene_refresh(s,changed))
+    fresh,found:=asset.registry_find(r,id)
+    testing.expect(t,found && fresh.content_hash==changed.content && len(r.memory)==0)
+    testing.expect(t,asset.scene_entity_count(s.document.previous)==1,"Only the snapshot replaces the shared World")
+}
+
+@(test)
+a_live_reload_renews_session_keys_and_retains_the_editor_socket_and_proposals :: proc(t:^testing.T) {
+    f:=new(Prefab_Fixture);defer free(f)
+    if !prefab_fixture_init(t,f,"hot-rejoin") {return}
+    defer prefab_fixture_destroy(f)
+    s:=&f.s
+    s.has_project,s.project_root=true,f.root
+    s.build=new(Build_State);defer free(s.build)
+    s.libraries.allocator=context.allocator
+    // The test image borrows the fixture's metadata, freed with its World.
+    defer {delete(s.libraries);delete(s.library_stamp);delete(f.app.step_ns)}
+    db,e:=store.open(base.test_folder(t,"live-rejoin-store"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    s.store=db
+    defer store.close(&s.store)
+    s.live=new(Live_Open,runtime.heap_allocator())
+    defer {collab_close(s);live_dispose(s.live)}
+    owner:=Editor_Window{live=s.live}
+    old,error:=collab_start(s,.Guest,0,"Ben",{})
+    if !testing.expect_value(t,error,Collab_Error.None) {return}
+    socket,port,key:=s.live.udp.socket,old.port,old.dh.public
+    old.live.sent_count,old.live.sent_ids=1,19
+    old.live.sent[0]={id=19,state=.Accepted}
+    s.live.revision,old.revision={0=1},{0=1}
+    old.phase=.Joined
+    testing.expect(t,!live_waiting(s))
+    collab_end(old,"Updating")
+    testing.expect(t,live_waiting(s) && !play_start(s,true))
+    testing.expect_value(t,play_begin(s,2,1,0,0),LIVE_WAIT_PLAY)
+    testing.expect_value(t,player_launch_start(s,false,"",1,""),LIVE_WAIT_PLAY)
+    next:=new(Live_Open,runtime.heap_allocator())
+    next.in_place,next.client,next.revision,next.sources=true,47,{0=2},55
+    next.library.info=f.info
+    next.library.info.sizes[.Shared]+=1
+    s.live_next=next
+    testing.expect(t,live_replace(s,&owner),"A different Shared layout needs a fresh App")
+    testing.expect(t,next.outbox.sent_count==1 && next.outbox.sent_ids==19 && next.outbox.sent[0].state==.Accepted)
+    testing.expect(t,s.library_generation==0 && s.live==owner.live && s.live_next==next)
+    next.library.info=f.info
+    previous:=f.info.schema^
+    f.assets.types.defaults=&previous.schema
+    if !testing.expect(t,!live_replace(s,&owner)) {return}
+    current:=collab_state(s)
+    if !testing.expect(t,current!=nil && current.phase==.Connecting) {return}
+    testing.expect(t,s.live==next && owner.live==next && s.live_next==nil && next.timing.reloaded)
+    testing.expect(t,s.library_generation==1 && s.build.sources==55 && s.app==&f.app && s.ai==&f.ai)
+    testing.expect(t,f.assets.types.defaults==&f.info.schema.schema)
+    testing.expect(t,s.live.udp.socket==socket && current.port==port && current.dh.public!=key)
+    testing.expect(t,current.revision==next.revision && collab_of(s).client==47 && live_waiting(s))
+    testing.expect(t,current.live.sent_count==1 && current.live.sent_ids==19 && current.live.sent[0].state==.Accepted)
+}
 
 @(test)
 joining_flushes_parked_documents_and_keeps_the_active_tab_on_failure :: proc(t:^testing.T) {

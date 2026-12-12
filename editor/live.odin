@@ -3,15 +3,23 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:time"
+import "mirai:asset"
 import "mirai:cook/workspace"
+import application "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
 
 Live_Kind :: enum u8 {Code,Import}
-Live_Change :: struct {path:string,before:store.Hash,data:[]u8}
+Live_Change :: struct {
+    path:string,
+    before:store.Hash,
+    data:[]u8,
+    base_data:[]u8, // when available, a three-way merge starts from these exact bytes
+}
 
 // Owned by the window across project lifetimes. Nothing points into the old App.
 Live_Open :: struct {
@@ -19,11 +27,21 @@ Live_Open :: struct {
     timing:Live_Timing,
     root:string,
     files:vcs.Tree_Export,
+    outbox:Live_Outbox,
     lock:workspace.Lock,
+    build_turn:workspace.Lock, // Held through the in-place switch.
     link:remote.Link,
     host:vcs.Key,
+    session:wire.Key, // The last host session this guest connected to.
     revision:vcs.Revision,
     code:store.Hash,
+    relayed:bool, // Reuse only the route that already proved necessary for this host.
+    in_place:bool, // The build borrows the previous private checkout until the switch.
+    sources:u64,
+    scene:Live_Shared_Scene,
+    library:application.Project_Library,
+    allocator:runtime.Allocator,
+    stamp:string,
     name:[COLLAB_NAME_BYTES]u8,
     client:u64,
     at:wire.Address,
@@ -35,6 +53,7 @@ Live_Open :: struct {
 // through applying the first snapshot. The host's build precedes that notice.
 Live_Timing :: struct {
     prepare_ms,reuse_ms,build_ms,switch_ms,sync_ms,total_ms:f64,
+    reloaded:bool,
 }
 
 @(private)
@@ -46,10 +65,69 @@ live_stage_ms :: proc(l:^Live_Open) -> f64 {
 
 live_guest :: proc(s:^Session) -> bool {return s.live!=nil}
 
+// A guest has no writable document path. The last snapshot names the scene
+// by id, and the registry maps it to its path in the temporary project.
+@(private)
+live_document :: proc(s:^Session,r:^asset.Registry) -> (id:base.Asset_Id,relative:string) {
+    d:=s.document
+    if d==nil || r==nil {return}
+    id=d.id
+    if id=={} && d.previous!=nil {id=d.previous.doc.id}
+    relative=document_path(d)
+    if file,ok:=asset.registry_find(r,id);id!={} && ok {relative=file.path}
+    return
+}
+
+@(private)
+Live_Shared_Scene :: struct {
+    path:string, // Project relative, including the assets folder.
+    id:base.Asset_Id,
+    content:u64, // The host's saved scene when the revision also changed its file.
+}
+
+@(private)
+live_shared_scene :: proc(s:^Session) -> Live_Shared_Scene {
+    r:=files_registry(s)
+    id,relative:=live_document(s,r)
+    if id=={} || s.document.prefab || live_assets_prefix(s)!=ASSETS_FOLDER ||
+       !collab_file_path(r,relative,existing=true) {return {}}
+    file,ok:=asset.registry_find_path(r,relative)
+    if !ok || file.state!=.Asset || file.id!=id || file.kind!=asset.KIND_SCENE ||
+       file.flags-{.Cooked}!={} || file.owner!={} {return {}}
+    path:=project.path(ASSETS_FOLDER,relative,allocator=runtime.heap_allocator())
+    return {path=path,id=id}
+}
+
+LIVE_WAIT_PLAY :: "Wait for the host's build and scene before starting Play"
+
+@(private)
+live_waiting :: proc(s:^Session) -> bool {
+    if !live_guest(s) {return false}
+    st:=collab_state(s)
+    return st==nil || st.role!=.Guest || st.phase!=.Joined || st.revision!=s.live.revision
+}
+
+@(private)
+live_build_release :: proc(l:^Live_Open) {
+    workspace.lock_release(&l.build_turn)
+    delete(l.stamp,runtime.heap_allocator())
+    delete(l.scene.path,runtime.heap_allocator())
+    l.stamp,l.scene="",{}
+}
+
 live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
     if l==nil {return}
     context.allocator=runtime.heap_allocator()
-    if next!=nil {next.udp=l.udp} else {wire.udp_close(&l.udp)}
+    if l.library.handle!=nil {application.project_library_unload(&l.library,l.allocator)}
+    live_build_release(l)
+    if next!=nil {
+        next.udp=l.udp
+        if next.in_place {
+            next.root,next.files,next.lock=l.root,l.files,l.lock
+            free(l)
+            return
+        }
+    } else {wire.udp_close(&l.udp)}
     vcs.export_free(&l.files)
     if l.root!="" {live_checkout_release(l.root,&l.lock)}
     free(l)
@@ -69,18 +147,27 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     l.started,l.stage=started,started
     l.link,l.at,l.transport=link,at,transport
     l.host,l.revision=host,revision
+    l.allocator=s.libraries.allocator
+    l.in_place=s.live!=nil && s.live.lock.held && s.live.root==s.project_root &&
+        s.live.host==host && s.live.link==link && s.live.revision!={} &&
+        s.build!=nil && !build_busy(s.build) && !s.build.reload && import_busy(s)==""
+    if l.in_place {l.scene=live_shared_scene(s)}
+    if st:=c.state;s.live!=nil && s.live.host==host && st!=nil && st.link!=nil {
+        l.relayed=st.link.need_relay && !st.link.direct
+    }
     l.client=collab_client(c)
-    collab_name_set(c,name)
+    collab_name_set(s,name)
     l.name=c.name
     job,err:=new(Collab_Link)
     if err!=nil {live_dispose(l);return .Working}
     job.s,job.org,job.repo,job.prepare=&s.store,link.org,link.repo,l
     job.previous=s.live
+    if job.previous==nil {job.seed=live_export_source(s)}
     job.engine,job.runs,job.build_root=s.engine_root,engine_folder_here(s),s.project_root
     job.who_length=copy(job.who[:],who)
     if !collab_link_start(job) {
         live_dispose(l)
-        free(job)
+        collab_link_free(job)
         return .Transport
     }
     c.pending=job
@@ -117,6 +204,7 @@ live_cancel :: proc(c:^Collab) {
 // The second connection asks only for the pinned host, never a new name lookup.
 live_opened :: proc(s:^Session) {
     l:=s.live
+    live_build_release(l)
     l.timing.switch_ms=live_stage_ms(l)
     c:=collab_of(s)
     c.client=l.client
@@ -127,6 +215,7 @@ live_opened :: proc(s:^Session) {
         s.live_return=true
         return
     }
+    st.live.outbox,l.outbox=l.outbox,{}
     st.phase,st.self,st.at=.Connecting,0xff,l.at
     st.revision,st.host_key,st.code=l.revision,l.host,l.code
     if !collab_link_begin(s,st,false) {collab_end(st,"The server connection could not start")}
@@ -135,6 +224,16 @@ live_opened :: proc(s:^Session) {
 @(private)
 live_download :: proc(job:^Collab_Link,se:^remote.Session) {
     l:=job.prepare
+    if l.in_place {
+        updated,problem:=live_update_build(se,job)
+        if problem!="" {
+            collab_link_say(job,.Failed,problem)
+            delete(problem)
+            return
+        }
+        if updated {collab_link_say(job,.Found);return}
+        l.in_place=false
+    }
     root,why:=live_checkout(se,job)
     l.root=root
     if why!="" {
@@ -150,15 +249,14 @@ live_download :: proc(job:^Collab_Link,se:^remote.Session) {
 
 @(private)
 live_rejoin :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
-    if !live_guest(s) || st.role!=.Guest || revision=={} || revision==st.revision {return}
+    if !live_guest(s) || st.role!=.Guest || revision==st.revision {return}
     l:=s.live
-    if collab_in_game(s) {play_plugin_stop(s)}
+    runs_stop(s)
+    player_launch_stop(s)
     if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,revision);error!=.None {
         collab_end(st,collab_error_text(error))
         return
     }
-    // Give the outgoing adapters their shutdown interval during the build.
-    ai_workers_stop(s,AI_CODEX,all=true)
     collab_end(st,"The host rebuilt the project. Reconnecting...")
 }
 
@@ -171,7 +269,7 @@ live_built :: proc(s:^Session) {
         collab_end(st,"The sources changed during the build. Build again before sharing.")
         return
     }
-    st.build_pending=false
+    if st.build_pending {live_activation_end(s,st,"")}
     if st.code==hash && st.layout==collab_layout_hash(s.info) {return}
     rev,error:=collab_revision(s)
     if error!=.None {

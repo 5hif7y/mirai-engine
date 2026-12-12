@@ -113,9 +113,14 @@ the_main_chat_is_restored_with_its_transcript_and_never_evicted :: proc(t:^testi
     restored.agents_home=f.ai.agents_home
     other:=f.s
     other.ai=restored
-    ai_initialize(&other)
+    method:=api.Method{name="ai.status",params_id=Ai_Status_Params,result_id=Ai_Status_Result}
+    params:=Ai_Status_Params{id=main.id}
+    result:=new(Ai_Status_Result,context.temp_allocator)
+    call:=api.Call{method=&method,params=&params,result=result,allocator=context.temp_allocator}
+    ai_method_status(&other,&call)
     defer ai_store.close(&restored.store)
     defer for &task in restored.tasks[:restored.task_count] {ai_review_free(&task.review)}
+    testing.expect(t,!call.failed && len(result.tasks)==1 && result.tasks[0].id==main.id)
     testing.expect(t,restored.main==main.id && restored.selected==main.id,"the first frame of a project shows its chat")
     loaded:=ai_task_find(restored,restored.main)
     if !testing.expect(t,loaded!=nil) {return}

@@ -228,13 +228,14 @@ engine/project builds in place.
 - **`library_reload` (`editor/reload.odin`):** runs when idle, compares `core.world_layout_hash`
   (loaded libraries stay until exit):
   - **Same layout:** swaps `Session.info` in place; worlds, history, and Play continue.
-  - **Different layout:** stops networked Play/Watch/collab/previews, confirms open gesture,
+  - **Different layout:** stops networked Play, Watch and previews, confirms open gesture,
     migrates worlds (`host.app_worlds_migrate`, `core.place_migrate`) and histories/records/sections
     (`editor/relayout.odin`); ACP workers keep running.
   - **Restart (`restart`):** only when engine library ABI/storage layout changes or a struct exceeds
     reserve. Stops Play, flushes tabs (`document_flush`), writes `restart-documents.json`, spawns
     `mirai-editor --project ... --documents ...`; deletes snapshot on full restore. Histories and
-    collab reset.
+    pending reviews reset. A host can [reopen its session](collaboration.md#the-project)
+    after a controlled build restart.
 
 ### GPU that stops working
 

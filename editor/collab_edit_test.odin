@@ -1,6 +1,7 @@
 package editor
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -263,6 +264,35 @@ what_another_editor_selected_is_edited_and_stays_outlined :: proc(t:^testing.T) 
     levels[core.entity_index(e)]=HIGHLIGHT_SELECTED
     collab_highlights(s,w,levels)
     testing.expect_value(t,levels[core.entity_index(e)],agent_level(1))
+}
+
+@(test)
+session_messages_are_bounded_by_sender_and_type_before_assembly :: proc(t:^testing.T) {
+    st:=new(Collab_State)
+    defer free(st)
+    st.role=.Host
+    peer:=&st.peers[1]
+    peer^={used=true,joined=true,admitted=true,role=.Reader}
+    for k in ([]Collab_Message{.Proposal,.Edit,.File_Inline,.Snapshot,.Play_Scene}) {
+        testing.expect_value(t,collab_message_limit(st,peer,k),int(COLLAB_CONTROL_BYTES))
+    }
+    peer.role=.Writer
+    testing.expect_value(t,collab_message_limit(st,peer,.Edit),int(COLLAB_EDIT_BYTES))
+    testing.expect_value(t,collab_message_limit(st,peer,.Proposal),int(LIVE_MESSAGE_BYTES))
+    testing.expect_value(t,collab_message_limit(st,peer,.Snapshot),int(COLLAB_CONTROL_BYTES))
+    peer.joined=false
+    testing.expect_value(t,collab_message_limit(st,peer,.Proposal),int(COLLAB_CONTROL_BYTES))
+    // A fragment does not get to upgrade the first byte to a larger kind.
+    st.role=.Guest
+    st.phase=.Joined
+    defer collab_peer_free(peer)
+    _,whole:=collab_incoming(st,peer,{data=[]u8{u8(Collab_Message.Ready)},more=true})
+    testing.expect(t,!whole && len(peer.incoming)==1)
+    large:=make([]u8,COLLAB_CONTROL_BYTES,context.temp_allocator)
+    large[0]=u8(Collab_Message.Snapshot)
+    _,whole=collab_incoming(st,peer,{data=large})
+    defer delete(st.reason,runtime.heap_allocator())
+    testing.expect(t,!whole && st.phase==.Ended && len(peer.incoming)==1)
 }
 
 // A large message crosses a session as one, under loss: the reliable channel

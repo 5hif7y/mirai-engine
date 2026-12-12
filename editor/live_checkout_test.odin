@@ -1,12 +1,15 @@
 package editor
 
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:store"
 
 @(test)
 live_code_hash_names_sources_by_content_and_relative_path :: proc(t:^testing.T) {
@@ -27,17 +30,50 @@ live_code_hash_names_sources_by_content_and_relative_path :: proc(t:^testing.T) 
     for i:=len(files)-1;i>=0;i-=1 {write(t,guest,files[i],"one\r\ntwo")}
     hash,ok:=live_code_hash(host)
     if !testing.expect(t,ok) {return}
-    for path in ([]string{"assets/sky.png",".mirai/gen/world.odin","game/a_test.odin"}) {
+    for path in ([]string{"assets/sky.png",".mirai/gen/world.odin","game/worlds_gen_test.odin"}) {
         write(t,guest,path,"different")
     }
     same,read:=live_code_hash(guest)
     testing.expect(t,read && same==hash)
+    // A test edit does not change a running library, but it changes which
+    // candidate we can safely install. A package runs only once.
+    write(t,guest,"game/a_test.odin","test")
+    write(t,guest,"game/b_test.odin","other test")
+    write(t,guest,"editor/sub/tools_test.odin","editor test")
+    write(t,guest,"game/shaders/worlds_gen_test.odin","generated")
+    packages:=make([dynamic]string)
+    checked_tests,verified:=live_code_hash(guest,packages=&packages)
+    testing.expect(t,verified && checked_tests!=hash)
+    testing.expect(t,len(packages)==2 && packages[0]=="editor/sub" && packages[1]=="game")
+    write(t,guest,"game/b_test.odin","revised")
+    revised,complete:=live_code_hash(guest)
+    testing.expect(t,complete && revised!=checked_tests)
+    for name in ([]string{"game/a_test.odin","game/b_test.odin","editor/sub/tools_test.odin"}) {
+        testing.expect_value(t,os.remove(project.path(guest,name)),nil)
+    }
     for path in files {
         write(t,guest,path,"two\r\none")
         changed,found:=live_code_hash(guest)
         testing.expectf(t,found && changed!=hash,"%s affects the hash",path)
         write(t,guest,path,"one\ntwo")
     }
+    // A mixed proposal adds one file, replaces one and keeps the bytes
+    // under review, even where the digest normalizes line endings.
+    changes:=[?]Live_Change{
+        {path="game/a.odin",data=transmute([]u8)string("new\r\nbody")},
+        {path="game/new.odin",data=transmute([]u8)string("added")},
+        {path="assets/sky.png",data=transmute([]u8)string("other")},
+        {path="game/a_test.odin",data=transmute([]u8)string("test")},
+    }
+    checked,combined:=live_code_hash(host,changes[:])
+    testing.expect_value(t,string(changes[0].data),"new\r\nbody")
+    write(t,guest,"game/a.odin","new\nbody")
+    write(t,guest,"game/new.odin","added")
+    write(t,guest,"game/a_test.odin","test")
+    built,matches:=live_code_hash(guest)
+    testing.expect(t,combined && matches && built==checked && checked!=hash)
+    write(t,guest,"game/a.odin","one\ntwo")
+    testing.expect_value(t,os.remove(project.path(guest,"game/new.odin")),nil)
     source:=project.path(guest,"game/a.odin")
     testing.expect_value(t,os.rename(source,project.path(guest,"game/renamed.odin")),nil)
     renamed,found:=live_code_hash(guest)
@@ -46,6 +82,114 @@ live_code_hash_names_sources_by_content_and_relative_path :: proc(t:^testing.T) 
         _,linked:=live_code_hash(guest)
         testing.expect(t,!linked)
     }
+}
+
+@(test)
+a_failed_incremental_guest_build_restores_the_previous_sources :: proc(t:^testing.T) {
+    parent:=base.test_folder(t,"live-update")
+    if parent=="" {return}
+    a:=context.temp_allocator
+    db,e:=store.open(project.path(parent,"store",allocator=a))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&db)
+    author:=vcs.identity_make()
+    revision :: proc(t:^testing.T,s:^store.Store,author:^vcs.Identity,code,extra:string,
+                    executable:=false,content:="package sample") -> vcs.Revision {
+        files:=make([dynamic]vcs.File,context.temp_allocator)
+        for item in ([3][2]string{{"game/main.odin",code},{extra,content},{"project.mirai",`{"name":"Guest"}`}}) {
+            path,text:=item[0],item[1]
+            address,put:=store.put(s,transmute([]u8)text)
+            if !testing.expect_value(t,put,store.Error.None) {return {}}
+            kind:=vcs.Entry_Kind.Executable if path==extra && executable else vcs.Entry_Kind.File
+            append(&files,vcs.File{path=path,kind=kind,address=address,size=u64(len(text))})
+        }
+        slice.sort_by(files[:],proc(left,right:vcs.File) -> bool {return left.path<right.path})
+        tree,built:=vcs.tree_build(s,files[:])
+        if !testing.expect_value(t,built,vcs.Error.None) {return {}}
+        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
+        rev,written:=vcs.change_put(s,&change,author)
+        testing.expect_value(t,written,vcs.Error.None)
+        return rev
+    }
+    old,next:Live_Open
+    old.root=live_checkout_new(parent,&old.lock)
+    if !testing.expect(t,old.root!="") {return}
+    defer live_checkout_release(old.root,&old.lock)
+    old.revision=revision(t,&db,&author,"package game","game/old.odin")
+    if !testing.expect_value(t,vcs.workspace_detach(&db,old.revision,old.root),vcs.Error.None) {return}
+    old.code,_=live_code_hash(old.root)
+    for path in ([]string{"assets/scenes/a.scene","settings.mirai","shaders/a.slang",
+        "plugins/game/logic.odin","game/.private/helper.odin","game/shaders/shaders_gen.odin",
+        "game/OLD.odin","game/data.txt"}) {
+        other:=revision(t,&db,&author,"broken",path)
+        _,allowed:=live_source_changes(&db,old.revision,other)
+        testing.expectf(t,!allowed,"%s requires a new checkout",path)
+    }
+    script:=revision(t,&db,&author,"broken","game/script.odin",true)
+    _,allowed:=live_source_changes(&db,old.revision,script)
+    testing.expect(t,!allowed)
+    scene:="assets/main.scene"
+    first:=revision(t,&db,&author,"package game",scene)
+    saved:=revision(t,&db,&author,"broken",scene,content="snapshot")
+    for path in ([]string{"","assets/other.scene",scene}) {
+        edits,ok:=live_source_changes(&db,first,saved,path)
+        testing.expect(t,ok==(path==scene) && (!ok || len(edits)==2))
+    }
+    _,moved:=live_source_changes(&db,old.revision,saved,scene)
+    testing.expect(t,!moved,"A newly created scene needs a fresh export")
+    empty,ready:=live_source_files(&db,old.root,{{path="game/empty.odin",after={address=vcs.empty_address()}}})
+    testing.expect(t,ready && len(empty)==1 && empty[0].other_present && len(empty[0].other)==0)
+    next.revision=revision(t,&db,&author,"broken","editor/new.odin")
+    changes,ok:=live_source_changes(&db,old.revision,next.revision)
+    if !testing.expect(t,ok && len(changes)==3) {return}
+    main:=project.path(old.root,"game/main.odin",allocator=a)
+    testing.expect_value(t,os.write_entire_file(main,"package GAME"),nil)
+    _,same:=live_source_files(&db,old.root,changes)
+    testing.expect(t,!same,"A same-size file from outside the base cannot be replaced")
+    testing.expect_value(t,os.write_entire_file(main,"package game"),nil)
+    job:=Collab_Link{previous=&old,prepare=&next,s=&db,engine=parent,runs=parent}
+    path:=project.path(old.root,workspace.BUILD_FOLDER_LOCK,allocator=a)
+    lock,taken,_,_:=workspace.lock_take(path,"other build")
+    if !testing.expect(t,taken) {return}
+    updated,problem:=live_update_sources(&job,changes)
+    workspace.lock_release(&lock)
+    testing.expect(t,!updated && problem=="","A busy build requires a fresh checkout")
+    delete(problem)
+    updated,problem=live_update_sources(&job,changes)
+    defer delete(problem)
+    testing.expect(t,!updated && problem!="")
+    hash,valid:=live_code_hash(old.root)
+    testing.expect(t,valid && hash==old.code && !os.exists(project.path(old.root,"editor/new.odin",allocator=a)))
+    testing.expect(t,os.is_file(project.path(old.root,"game/old.odin",allocator=a)) && old.lock.held)
+    target:=project.path(old.root,"editor",allocator=a)
+    if os.remove(target)==nil && os.symlink(parent,target)==nil {
+        _,ready:=live_source_files(&db,old.root,changes)
+        testing.expect(t,!ready,"Never patch through a link")
+    }
+}
+
+@(test)
+a_fresh_checkout_keeps_the_guest_chat_only_within_the_same_session :: proc(t:^testing.T) {
+    parent:=base.test_folder(t,"live-chat")
+    old,next:Live_Open
+    old.root=live_checkout_new(parent,&old.lock)
+    defer live_checkout_release(old.root,&old.lock)
+    next.root=live_checkout_new(parent,&next.lock)
+    defer live_checkout_release(next.root,&next.lock)
+    if !testing.expect(t,old.root!="" && next.root!="") {return}
+    a:=context.temp_allocator
+    from:=project.path(old.root,".mirai/ai/chat.db",allocator=a)
+    to:=project.path(next.root,".mirai/ai/chat.db",allocator=a)
+    testing.expect_value(t,base.make_directory_all(os.dir(from)),nil)
+    testing.expect_value(t,base.make_directory_all(project.path(next.root,".mirai",allocator=a)),nil)
+    testing.expect_value(t,os.write_entire_file(from,"guest"),nil)
+    old.client,next.client=1,2
+    testing.expect(t,live_checkout_chats(&old,&next) && os.exists(from) && !os.exists(to))
+    next.client=old.client
+    testing.expect(t,live_checkout_chats(&old,&next) && !os.exists(from))
+    data,read:=os.read_entire_file(to,a)
+    testing.expect(t,read==nil && string(data)=="guest")
+    testing.expect(t,live_checkout_chats(&next,nil) && os.exists(to))
 }
 
 @(test)

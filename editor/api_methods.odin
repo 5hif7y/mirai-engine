@@ -1211,6 +1211,7 @@ api_play_result_fill :: proc(s:^Session,result:^Api_Play_Result,r:^Run) {
 
 @(private)
 api_play_start :: proc(s:^Session,call:^api.Call) {
+    if live_waiting(s) {api.call_fail(call,api.SERVER_ERROR,LIVE_WAIT_PLAY);return}
     owner:=ai_task_of_call(s,call)
     // The game of a guest is the host's: neither a game of this document nor one to restart.
     if owner==0 && collab_in_game(s) {
@@ -1341,6 +1342,7 @@ api_build_first_error :: proc(s:^Session) -> string {
 // kept it from starting. players 0, online and ping_ms -1 are those of the
 // Play menu, which the others leave as it is.
 play_begin :: proc(s:^Session,owner,players,online,ping_ms:int) -> string {
+    if live_waiting(s) {return LIVE_WAIT_PLAY}
     plugin:=providers(s)
     if online>0 && (!plugin.plays || plugin.play.start==nil || plugin.play.turn==nil) {
         return "Online players need a plugin that plays games on the network: add multiplayer to the plugins of project.mirai"
@@ -1680,9 +1682,15 @@ Api_Build_Test_Params :: struct {
 }
 
 @(private)
+api_build_root :: proc(s:^Session,call:^api.Call) -> string {
+    if task:=ai_task_named(s.ai,call.client_tag);task!=nil {return ai_task_folder(s,task)}
+    return s.project_root
+}
+
+@(private)
 api_build_check :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Build_Check_Params)
-    if error:=build_run_start(s,.Check,.Editor,"","",nil,f64(params.seconds));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
+    if error:=build_run_start(s,.Check,.Editor,"","",nil,f64(params.seconds),api_build_root(s,call));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
     if !api_run_wait(s,call,f64(params.seconds),"checking") {return}
     api.call_result(call,Api_Build_Check_Result)^=api_probe_of(api_run_result(s.build),call.allocator)
 }
@@ -1693,10 +1701,11 @@ api_build_test :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Build_Test_Params)
     folder:=base.text_get(params.package_folder[:])
     if folder=="" {folder="game"}
-    path:=project.path_absolute(project.path(s.project_root,folder,allocator=context.temp_allocator),context.temp_allocator)
-    inside:=strings.has_prefix(path,s.project_root) && (len(path)==len(s.project_root) || path[len(s.project_root)]=='/')
+    root:=api_build_root(s,call)
+    path:=project.path_absolute(project.path(root,folder,allocator=context.temp_allocator),context.temp_allocator)
+    inside:=strings.has_prefix(path,root) && (len(path)==len(root) || path[len(root)]=='/')
     if !inside || !os.is_dir(path) {
-        api.call_failf(call,api.INVALID_PARAMS,"%s is not a folder of the project: name the folder of a package under %s, as game",folder,s.project_root)
+        api.call_failf(call,api.INVALID_PARAMS,"%s is not a folder of the project: name the folder of a package under %s, as game",folder,root)
         return
     }
     names:=make([dynamic]string,context.temp_allocator)
@@ -1704,7 +1713,7 @@ api_build_test :: proc(s:^Session,call:^api.Call) {
     for name in strings.split_iterator(&rest,",") {
         if trimmed:=strings.trim_space(name);trimmed!="" {append(&names,trimmed)}
     }
-    if error:=build_run_start(s,.Test,.Editor,"",path,names[:],f64(params.seconds));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
+    if error:=build_run_start(s,.Test,.Editor,"",path,names[:],f64(params.seconds),root);error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
     if !api_run_wait(s,call,f64(params.seconds),"testing") {return}
     result:=api_run_result(s.build)
     report:=&result.tests

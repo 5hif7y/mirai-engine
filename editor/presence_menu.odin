@@ -3,7 +3,6 @@ package editor
 import "core:fmt"
 import "core:math"
 import "mirai:core"
-import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:ui"
 
@@ -132,9 +131,13 @@ presence_menu_items :: proc(s:^Session,menu:Presence_Menu) {
         if ui.menu_item(ctx,ui.id(ctx,"follow"),following?"Stop following":"Follow",{icon=.Eye,checked=following,disabled=!posed || s.mode!=.Edit && !following}) {
             if following {s.viewport.follow=0} else {collab_follow_start(s,menu.peer)}
         }
-        // Only the game of the host is joined: its address is the one of the session.
         if menu.peer==0 && st.role==.Guest {
-            if p:=providers(s);p.plays && p.play.host_menu!=nil {p.play.host_menu(s,peer.serving)}
+            if p:=providers(s);p.plays && p.play.host_menu!=nil {
+                if peer.serving && !collab_in_game(s) && collab_peer_relayed(st,peer) {
+                    header(ctx,"Play needs a direct connection")
+                }
+                p.play.host_menu(s,peer.serving)
+            }
         }
     case .Remote_Agent:
         st:=collab_state(s)

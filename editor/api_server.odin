@@ -519,6 +519,7 @@ api_trampoline :: proc(call:^api.Call) {
         }
         // A call of an agent's command belongs to the turn it runs when the call arrives.
         call.client_tag=strings.clone(base.text_get(task.name[:]),call.allocator)
+        if task.work!=nil && live_work_call(entry.session,task,call) {return}
     }
     // An agent outside the editor works in a turn of its own, which it does not name.
     external:=ai_external_turn(entry.session,call.client_name) if task==nil && ai_external_call(call) else nil

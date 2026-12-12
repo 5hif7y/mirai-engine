@@ -474,6 +474,5 @@ api_inspect_tree :: proc(a:^Api_Write,params:^Api_Inspect_Params) {
     serial.write_u8(&tree,']')
     r:=api.call_result(call,Api_Inspect_Result)
     base.text_set(r.path[:],document_path(s.document))
-    r.playing,r.total=s.mode!=.Edit,core.world_entities(w).alive
     r.shown,r.matched,r.tree=len(part),len(part),serial.Json(string(serial.writer_bytes(&tree)))
 }

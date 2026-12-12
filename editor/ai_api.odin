@@ -62,7 +62,7 @@ Ai_Task_Result :: struct {
     review_pending:bool `mirai:"label=Changes to the scene or its settings or files wait for review"`,
     files_changed:bool `mirai:"label=The agent changed files of the project its review could not keep (larger than 1 MB, or past its capacity); ai.revert refuses it"`,
     changed:[]base.Entity_Id `mirai:"label=The entities it changed"`,
-    changed_files:[]string `mirai:"label=Project paths of the files it wrote through the API"`,
+    changed_files:[]string `mirai:"label=Paths edited by the task, including source files submitted for Live checks. See collab.proposals for the outcome"`,
     skipped:int `mirai:"label=Changes that reverting it kept because others changed them later"`,
     undone:bool `mirai:"label=Its changes were reverted"`,
     declined:bool `mirai:"label=The user reverted it; ai.restore takes the changes back for review"`,
@@ -73,7 +73,7 @@ Ai_Task_Result :: struct {
     transcript:[]Ai_Task_Line `mirai:"optional,label=Of a task asked by id: its lines from first"`,
 }
 Ai_Task_Line :: struct {
-    kind:string `mirai:"label=prompt (what it was asked); output (printed by the agent); note (said by the editor); report (a subagent with this id ended a turn) or divider (a new context of the chat began)"`,
+    kind:string `mirai:"label=prompt (the request), output (the agent), note (the editor), report (a subagent id), divider (a new context) or source (a path sent for Live checks)"`,
     text:string,
 }
 
@@ -106,7 +106,7 @@ Ai_Status_Chat :: struct {
 
 Ai_Permission_Result :: struct {ok:bool}
 
-AI_LINE_NAMES :: [ai_store.Line_Kind]string{.Output="output",.Prompt="prompt",.Note="note",.Report="report",.Divider="divider"}
+AI_LINE_NAMES :: [ai_store.Line_Kind]string{.Output="output",.Prompt="prompt",.Note="note",.Report="report",.Divider="divider",.Source="source"}
 
 Api_Ai_History :: struct {
     conversations:[]Api_Ai_Conversation `mirai:"optional,label=Without id: the conversations of the project, the last updated first"`,
@@ -122,7 +122,7 @@ Api_Ai_Conversation :: struct {
 }
 Api_Ai_Message :: struct {
     sequence:int `mirai:"label=What before takes"`,
-    kind:string `mirai:"label=prompt, output, note, report or divider"`,
+    kind:string `mirai:"label=prompt, output, note, report, divider or source"`,
     text,role,event_type,tool:string,
     context_:string `mirai:"name=context,label=JSON as text"`,
 }
@@ -134,7 +134,7 @@ Api_Ai_History_Search_Result :: struct {
     conversation:int `mirai:"label=What ai.history takes as id"`,
     title:string,
     sequence:int `mirai:"label=ai.history with before set to sequence+1 returns the messages up to it"`,
-    kind:string `mirai:"label=prompt, output, note, report or divider. A note is said by the editor, as a step of a turn: Tool: method target"`,
+    kind:string `mirai:"label=prompt, output, note, report, divider or source. A note can describe a tool call"`,
     snippet:string `mirai:"label=Words around the matches, which go between **"`,
     updated_at:int `mirai:"label=Of the conversation, Unix time in milliseconds"`,
 }
@@ -199,6 +199,20 @@ ai_task_result :: proc(s:^Session,task:^Ai_Task,allocator:runtime.Allocator,tran
         changed=task.review.changed_ids[:],changed_files=task.review.changed_files[:],skipped=int(task.review.skipped),
         undone=task.undone,declined=task.declined,needs_build=task.needs_build,finish_called=task.finish_called,lines=t.dropped+t.count,
     }
+    // A source submission belongs to this turn's history, outside its undoable edits.
+    #reverse for line,i in t.lines[:t.count] {
+        if line.kind==.Prompt || line.kind==.Divider {break}
+        if line.kind!=.Source {continue}
+        start:=i
+        for start>0 && t.lines[start-1].kind==.Source {start-=1}
+        paths,err:=make([]string,len(r.changed_files)+i-start+1,allocator)
+        if err==nil {
+            n:=copy(paths,r.changed_files)
+            for j in start..=i {paths[n+j-start],_=ai_transcript_line(t,j)}
+            r.changed_files=paths
+        }
+        break
+    }
     if transcript {
         first:=clamp(from-t.dropped,0,t.count)
         r.first=t.dropped+first
@@ -237,6 +251,7 @@ ai_method_task :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 ai_method_status :: proc(s:^Session,call:^api.Call) {
+    ai_initialize(s)
     m:=s.ai
     params:=api.call_params(call,Ai_Status_Params)
     only:^Ai_Task

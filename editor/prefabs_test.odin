@@ -1648,7 +1648,9 @@ guests_edit_assets_but_only_the_host_changes_the_project_and_scene :: proc(t:^te
         method:=api.method_find(&st.server,c.name)
         if !testing.expect(t,method!=nil,c.name) {continue}
         error,_:=api.method_execute(&st.server,method,c.params,&out)
-        testing.expectf(t,error.code!=0 && strings.contains(error.message,"host"),"%s: %s",c.name,error.message)
+        expected:=strings.contains(error.message,"host")
+        if c.name=="project.set" || c.name=="settings.set" {expected=error.message==COLLAB_FIXED_SETTINGS}
+        testing.expectf(t,error.code!=0 && expected,"%s: %s",c.name,error.message)
     }
     for name in ([]string{"new","open","keep_file","make_scene","make_prefab"}) {
         testing.expect(t,command_state(s,name).disabled,name)
@@ -1760,6 +1762,12 @@ only_the_same_writer_can_finish_an_asset_edit :: proc(t:^testing.T) {
     send(s,st,"rock.mat",changed,origin=2)
     send(s,st,"rock.mat",changed,flag=2)
     send(s,st,"rock.mat",collab_test_material(t,host,{9,9},0.1),inline=true)
+    // The right identity and tables do not vouch for the payload hash.
+    broken:=slice_clone(changed)
+    defer delete(broken)
+    broken[offset_of(asset.Header,content_hash)]~=1
+    send(s,st,"rock.mat",broken,inline=true)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,original))
     peer.role=.Reader
     send(s,st,"rock.mat",changed,true)
     send(s,st,"rock.mat",changed)

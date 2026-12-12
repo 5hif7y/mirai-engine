@@ -10,7 +10,8 @@ between the members of the project's Kai org).
 - A session is one of a **repository of the project's Kai org**: only members with a role of their
   own in it (`org_repo_peer`, `Reader` or more) see and join it, never outsiders, also on a
   `Public` repository. The org's server lists the sessions and introduces the editors; the session
-  itself goes directly between them over UDP (`net`), never through the server.
+  normally runs over direct UDP (`net`). A failed direct handshake can use the bounded
+  [Kai relay](../../mirai-kai/references/sync.md#live-sessions).
 - It is edit collaboration: each editor plays its own copy, or joins the host's networked game
   ([where each one plays](#where-each-one-plays)). It uses only the `net` transport (`mirai:net`),
   which belongs to the engine, not the `multiplayer` plugin's game network: collaborating does not
@@ -27,7 +28,8 @@ between the members of the project's Kai org).
 - Hosting and joining require `Edit`, the store the editor started with (`--store`, else the
   machine's), a project with an assets folder that is a Kai workspace of an org's repository
   (`No_Org`) and no open session (`Busy`). `COLLAB_PEERS` editors fit. Joining replaces the project
-  in the current window. Only join hosts whose code you trust.
+  in the current window. Only share with trusted writers. Their code and tests run locally
+  without a review prompt. A workspace isolates files, not native code.
 - **Hosting** records the working copy and refuses unresolved Kai conflicts before offering a
   revision, including after a build (`collab_revision`). Its thread (`Collab_Link`) backs it up
   as this device's head (`ka.backup`: main does not move), asks the server's echo where its UDP
@@ -63,9 +65,11 @@ between the members of the project's Kai org).
   are disabled. The host checks the sender's role and edit author. A promotion takes effect with
   a new Welcome. On demotion to Reader the writer must rejoin for a fresh snapshot. Revocation
   disconnects the guest.
-- **When the direct connection fails**, the guest says what to do: the host's router may need
-  UPnP, a forwarded UDP port, IPv6 or a VPN; `nat_probe_ok` of `collab.status` says whether the
-  server's echo saw this end's UDP.
+- **When both direct attempts time out**, the introduced guest can request a relay on the
+  existing Kai connection. The host still owns the session. Only this pair's encrypted packets
+  use the relay. Peers keep probing UDP and switch back on an authenticated direct response.
+  A reconnect to the same host can resume this route with new keys. `collab.status` reports
+  `relayed` for the session and each peer, plus counters in `transport.relay`.
 - **Rejoining.** Each editor has an id (`Collab.client`, in the Hello). Only the same device key
   can reclaim that id. An editor that enters again while
   the host holds its previous connection takes its place and its color, and that connection is
@@ -123,22 +127,30 @@ between the members of the project's Kai org).
   without using the host's URL or copying local edits. An editor library is platform specific.
 - Ordinary edits travel over the session. Play uses the loaded project until an explicit host
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
-  loads changed code, it publishes the new revision and asks guests to reconnect. Their new
-  editors fetch the project and receive a fresh snapshot. If the same host publishes again
-  during preparation, guests follow its current revision before connecting. Undo history resets.
-  During a rebuild the guest tells Kai which revision it already holds. Its active directory
-  stays open while Kai [exports](../../mirai-kai/references/model.md#workspaces) the new
-  revision. The guest releases the previous directory after unloading its libraries.
-  While reconnecting, guest adapters start shutting down. The fresh project can reuse local
-  build products and shader generation from the currently open checkout of this repository.
+  loads changed code, it advertises a new backup revision. Guests stop Play, reauthenticate
+  and receive a fresh snapshot. A newer revision during preparation takes precedence.
+  Alongside source changes the guest can accept a saved copy of the same shared scene,
+  including one created by an import, if its identity, flags and ownership still match.
+  A verified build in the private checkout can replace the library in place, retaining the
+  application, socket and active tasks. A changed simulation layout goes through the host's
+  migration checks. Changes to Shared or Editor storage require a new application. A full
+  replacement ends active tasks and resets guest undo. A different asset tree uses a fresh
+  checkout. After closing the database the editor moves the guest's chat folder only between
+  checkouts of the same live client and host. Leaving drops this temporary history.
+  Both paths can reuse verified local build products and shader generation.
   This is the personal project on first join and the temporary project on reconnect. It reads
   generated files only, skips a busy CLI build and checks the rebased records against the
   host's exported sources. Personal edits, Kai metadata, chats and locks stay out of the copy.
   A headless window keeps the connection choices for Codex and Claude in its API session.
-  The next turn starts a new process in the new project. Custom commands stay project-local.
+  Custom commands stay project-local.
+- A controlled host restart announces the interruption and passes `--resume-live` to the new
+  editor. It verifies the project, org, device and code before sharing. Guests that received
+  the notice wait up to 90 seconds for that host's new session. A normal Stop or crash ends
+  the session. Proposals held in the host's memory do not survive a process restart.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. Its guest `join_timing` runs from Join or receipt of a new revision to the first
-  applied snapshot. The host's build and publication precede the reconnect timer.
+  applied snapshot. The host's build and backup precede the reconnect timer. `reloaded` is
+  true only for a successful in-place reload.
   See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
 
 ## What travels
@@ -193,12 +205,11 @@ between the members of the project's Kai org).
   end refreshes them by itself ([overrides](prefabs.md#overrides)).
 - **Pings** (`collab_ping.odin`): [figures](editor.md#pings).
 - **Asset files** (`collab_files.odin`). A writer can edit existing assets, including an
-  imported material or a painted texture. Only the host can add, rename, move or delete project
-  files, switch scenes, change the kind of the shared document, or change project settings and
-  plugins. Guests cannot edit a section in its parent. The host can open the section as the
-  shared scene for everyone to edit. Guests can open asset documents, edit scene entities,
-  set local preferences and
-  [propose imports](#proposals-of-code-and-imports).
+  imported material or a painted texture. Only the host can manage project files, switch scenes
+  or change the kind of the document. Project settings, plugins and panel definitions are fixed
+  until the session ends. Guests can edit entities, open asset documents, set local preferences
+  and [propose imports](#proposals-of-code-and-imports). To let a guest edit a section, the host
+  opens the section as the shared scene.
 - **Transfer.** During an open stroke, files up to `COLLAB_INLINE_MAX` travel directly in
   `File_Inline`. Larger in-memory strokes wait for the gesture to end so that only the final
   image enters the store. For stored files the sender sends the path, address,
@@ -208,9 +219,9 @@ between the members of the project's Kai org).
   `collab.status` counts transfers in progress.
 - **Acceptance.** The host checks the writer's connection, role and target path when a transfer
   starts and again before applying it. A guest cannot remove a file, write through a mount or
-  link, replace the shared scene, or change an asset's identity, owner, flags, type, version or
-  import metadata. Only after applying an edit does the host [credit its author](kai.md#authors)
-  and forward it. Guests keep the changes in their registries in memory until they leave.
+  link, replace the shared scene, send invalid asset data or change its identity, owner, flags,
+  type, version or import metadata. The host [credits the author](kai.md#authors) and forwards
+  the edit after applying it. Guests keep changes in their registries in memory until they leave.
 - **Late arrivals.** After the scene, the host sends the current state of paths changed through
   the editor since the shared revision (`Collab_State.changed_files`), including files already
   flushed to disk. Removals precede additions so a moved asset keeps its id. A new shared build
@@ -245,17 +256,26 @@ Edits:
 
 ## Proposals of code and imports
 
-`collab_proposals.odin`. A guest that writes in the repository offers its host files; nothing is
-written on the host until someone there accepts them. Guest agent turns work in copies of
-the project Odin sources outside the checkout. A guest import runs in a fresh directory and
-offers its generated assets. Imports generating shader programs require the host. Agents cannot
-propose deletions. Host agents and accepted code set `build_pending` and show Build in Session.
-
-- **Sending.** `live_submit(s, kind, changes) -> string` (`""`: on its way, else why not), a guest
-  only, Joined, with `Writer` or more. `Live_Kind` is `Code` (Odin under `game/` or `editor/`)
-  or `Import` (asset files). `Live_Change`: `path` relative to the
-  project's root with `/`; `before` zero for a new file, else `store.address_of_bytes` (BLAKE3)
-  of the bytes it replaces; `data`, read before the call returns. Nothing is deleted.
+- **Live edits.** Scene tools use the current editor and its edit history. Other editors see the
+  results immediately, even when the agent still has code to fix. A failed build does not undo
+  scene edits. Use components from the running build until the new revision is active.
+- **Private code.** Each turn by a host or guest writer gets a detached
+  [workspace](../../mirai-kai/references/model.md#workspaces) pinned to the running revision.
+  The agent edits Odin sources under `game/` and `editor/`. It can add files, but cannot move or
+  delete them. `build.start` compiles privately. Play still uses the shared build. No other
+  editor process is needed. `finish` checks changed code by building and running project test
+  packages. Failures go back to the agent for correction. A completed turn sends only code.
+- **Automatic sync.** The host queues code from all writers, including its own agent. One change
+  at a time is combined with the active sources, built and tested in a detached workspace.
+  Each replacement names its base hash. A changed target needs the original bytes for a
+  three-way merge. Unresolved overlaps fail. The host rechecks the author, paths, file hashes
+  and combined source digest before writing. It waits for Play and outstanding file operations
+  to finish, then builds and loads the result. A failed load restores the previous files unless
+  another writer has since changed them. A successful load advertises a revision to the guests.
+  Publishing to the repository remains a separate host action.
+- **Imports.** Guest imports use a separate folder and contain only assets. The host reviews
+  each import in Session and accepts or rejects it. Imports generating shader programs require
+  the host. Only accepted files enter the project and the live edit stream.
 - **Paths.** Relative, `/` only, no part empty, `.`, `..`, hidden (`.x`), ending in a dot or a
   space, with `\:*?"<>|` or control bytes, or a name Windows reserves (`CON`, `COM1`...); at
   most `LIVE_PATH_BYTES`. Checked by the guest and again by the host (`live_path_check`).
@@ -263,27 +283,12 @@ propose deletions. Host agents and accepted code set `build_pending` and show Bu
   one `Proposal` message on the reliable channel. The host holds up to `LIVE_PROPOSALS` waiting,
   `LIVE_PROPOSALS_EACH` from one author and `LIVE_HELD_BYTES`; past them, and for a Reader or a
   malformed message, it answers `Rejected` with the reason at once.
-- **Review.** The host's Session popup lists PROPOSALS. Review shows each file, a bounded code
-  diff and any stale state. Refresh checks again. Accept is disabled for known stale changes.
-  `collab.proposals` lists them with `stale` per file and, with
-  `id`, each file's diff (3 lines of context, up to `LIVE_DIFF_BYTES`, `(binary)` for bytes);
-  `collab.review` (`id`, `answer`, optional `reason`) answers one. A guest sees its last
-  `LIVE_SENT` and their answers under YOUR PROPOSALS and in `sent`.
-- **Accepting** checks again the author (the same editor and device key, in the session with
-  `Writer` or more), every path, that no folder on the way is a link or a file and that the
-  target is a plain file, and that each file still holds `before` (an import as the registry
-  holds it, code on disk). Imports must pass asset verification, preserve existing identities,
-  and avoid duplicate IDs and the active scene's path or ID. If these checks fail, nothing is
-  written and the proposal keeps waiting. Then code
-  is written to disk atomically and the host is told to build it (`Build compiles them`): it is
-  never built here. An import is written through `file_set`, so the registry reloads it and the
-  other guests receive it as any asset file. The author is recorded as a coauthor
-  ([authors](kai.md#authors)) and told the answer (`Proposal_Answer`). A write that fails midway
-  rejects the proposal saying how many files were written.
-- Tests: `live_paths_refuse_escapes_hidden_parts_and_the_wrong_kind`,
-  `guest_agent_edits_reach_host_review_before_the_build`,
-  `a_guests_proposals_are_written_only_once_the_host_accepts_them` and
-  `a_proposal_cut_or_forged_is_refused_whole` (`collab_proposals_test.odin`).
+- **Status.** Session and `collab.proposals` show the host's queue. Supply `id` for a diff.
+  Code goes from `Unchecked` through `Checking`, `Passed` and `Loading` automatically. The guest
+  sees its last `LIVE_SENT` submissions in `sent` with an outcome or reason. Only `Import` takes
+  `collab.review` with `id`, `answer` (`Accept` or `Reject`) and optional `reason`. A turn's
+  submitted paths persist as `source` lines and appear in `ai.status` under `changed_files`.
+  They describe the submission even if the host rejects it and never grant undo over shared code.
 
 ## Compatibility
 
@@ -312,7 +317,10 @@ online players. The host freezes the starting scene in `.mirai/play/play.scene`.
    cancelled join cannot start Play.
 4. The client tries the session's IPv4 and IPv6 addresses with the game's listening port.
    A router mapping overrides that port only for global IPv4. Standalone invitation codes
-   still carry IPv4 only. Stop, disconnect, failure or the end of the game returns to Edit.
+   still carry IPv4 only. The game uses a separate UDP port. A Kai relay can carry the editor
+   session but the game still needs a direct route to the server. While the session uses the
+   relay, the host's menu warns the guest of this requirement next to **Join game**.
+   Stop, disconnect, failure or the end of the game returns to Edit.
    While joined, a local `play.start` cannot replace or reuse the guest's game. A turn may
    still start its own run.
 
@@ -330,7 +338,7 @@ online players. The host freezes the starting scene in `.mirai/play/play.scene`.
 
 ## Limits
 
-- An editor that restarts for a Build loses the session.
+- A controlled restart can restore the session. Crashes lose pending changes in the host queue.
 - Only the host's networked game is joined, and a game is seen by whoever plays it: the Play of
   another editor is not shown.
 - `collab.status` and the `collab` summary of `engine.status` report role, phase, editors and

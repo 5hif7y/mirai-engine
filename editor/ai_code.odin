@@ -27,13 +27,16 @@ Ai_Code_File :: struct {
     modified:i64,
 }
 
-// What the files of the project held when the turn started; for a guest of a
-// live session, the stage its agent works in instead (ai_code_stage). "" when
-// the turn may start.
+// Live turns run against a frozen copy, including the host's own agents.
 ai_code_begin :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
     ai_code_files_free(&task.code)
-    live_stage_close(&task.stage)
-    if live_guest(s) {return ai_code_stage(s,m,task)}
+    if collab_active(s) || live_guest(s) {
+        w,why:=live_work_create(s,collab_state(s))
+        if why!="" {return why}
+        task.work=w
+        if !live_work_start(w,.Prepare) {return "Cannot start the task workspace"}
+        return ""
+    }
     // Not nil once taken, for a project without files too.
     reserve(&task.code,64)
     ai_code_walk(s,m,s.project_root,"",&task.code,0)
@@ -42,11 +45,24 @@ ai_code_begin :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
 
 // The files the turn changed join its review, and another turn that changed
 // one of them too is named in its transcript. True when all of them could. A
-// guest's turn proposes them to the host instead (ai_code_propose).
+// Live turn proposes them to the host instead.
 ai_code_end :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> (kept:bool) {
     kept=true
-    if task.stage.folder!="" {
-        ai_code_propose(s,task)
+    if w:=task.work;w!=nil {
+        defer {live_work_destroy(w);task.work=nil}
+        if task.state!=.Done || !task.finish_called || w.action!=.Finish || !live_work_poll(w) || w.problem!="" || len(w.changes)==0 {return}
+        st:=collab_state(s)
+        if st==nil || st.role!=w.role || collab_of(s).client!=w.client || st.phase!=.Joined {
+            ai_task_note(s,task,"The session ended before the code could sync")
+            return
+        }
+        if why:=live_submit(s,.Code,w.changes[:]);why!="" {
+            ai_task_note(s,task,"The code could not sync: %s",why)
+        } else {
+            for &change in w.changes {ai_task_line_add(s,task,change.path,.Source)}
+            what:=w.changes[0].path if len(w.changes)==1 else fmt.tprintf("%d source files",len(w.changes))
+            ai_task_line_add(s,task,fmt.tprintf("Checking %s against the current host project",what),.Note)
+        }
         return
     }
     if task.code==nil {return}
@@ -101,67 +117,20 @@ ai_code_files_free :: proc(files:^[dynamic]Ai_Code_File) {
     files^=nil
 }
 
-// Every content kept, when the editor ends, and the stages of a guest's agents.
+// The contents kept and any task workspaces when the editor ends.
 ai_code_free :: proc(m:^Ai) {
     for &task in m.tasks[:m.task_count] {
         ai_code_files_free(&task.code)
-        live_stage_close(&task.stage)
+        live_work_destroy(task.work)
+        task.work=nil
     }
     for key,content in m.code {delete(key);delete(content)}
     delete(m.code)
     m.code=nil
-    if m.stages!="" {_=os.remove_all(m.stages)}
-    delete(m.stages)
-    m.stages=""
 }
 
-// The folder an agent of the turn works in: its stage on a guest, else the project.
 ai_task_folder :: proc(s:^Session,task:^Ai_Task) -> string {
-    return task.stage.folder if task.stage.folder!="" else s.project_root
-}
-
-// A guest's agent writes code only in a stage of its turn, a copy of the Odin
-// sources of the game and editor modules outside the project, so nothing it
-// writes is built or loaded before the host accepts it. The stages of the
-// agents share a folder of this editor, where their processes run.
-@(private="file")
-ai_code_stage :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
-    if m.stages=="" {
-        stages:Live_Stage
-        if !live_stage_open(&stages,"","mirai-agents-*") {return "No folder outside the project could be made for the code of the agent"}
-        m.stages=stages.folder
-    }
-    if !live_stage_open(&task.stage,m.stages,"turn-*") {return "No folder outside the project could be made for the code of the agent"}
-    if problem:=live_stage_copy_code(&task.stage,s.project_root);problem!="" {
-        live_stage_close(&task.stage)
-        return problem
-    }
-    return ""
-}
-
-// The Odin sources a guest's turn changed or added in its stage go to the
-// host as one proposal; what it deleted and what else it wrote are not
-// proposed and are named in its transcript. The stage goes either way.
-@(private="file")
-ai_code_propose :: proc(s:^Session,task:^Ai_Task) {
-    defer live_stage_close(&task.stage)
-    changes,skipped,removed,problem:=live_stage_changes(&task.stage,live_stage_code_path)
-    defer live_stage_changes_free(&changes)
-    switch {
-    case problem!="":
-        ai_task_note(s,task,"The code of this turn was not proposed to the host: %s",problem)
-    case len(changes)==0:
-    case !live_guest(s):
-        ai_task_note(s,task,"The session ended before the turn: the code it wrote was not proposed")
-    case:
-        if why:=live_submit(s,.Code,changes[:]);why!="" {
-            ai_task_note(s,task,"The code of this turn was not proposed to the host: %s",why)
-        } else {
-            ai_task_note(s,task,"Proposed %d files of code to the host, which accepts or declines them",len(changes))
-        }
-    }
-    if removed>0 {ai_task_note(s,task,"%d files the turn deleted or moved stay in the project: a guest does not propose deleting",removed)}
-    if skipped>0 {ai_task_note(s,task,"%d files outside the Odin sources of game/ and editor/ were not proposed",skipped)}
+    return task.work.stage.folder if task.work!=nil else s.project_root
 }
 
 // A file the turn changed, created or removed, as a file of the change set:
@@ -243,7 +212,6 @@ ai_code_walk :: proc(s:^Session,m:^Ai,folder,relative:string,out:^[dynamic]Ai_Co
     }
 }
 
-// What a guest's turn tells its agent about the stage it works in.
-ai_stage_instructions :: proc(s:^Session,task:^Ai_Task) -> string {
-    return fmt.tprintf("This editor is a guest of a live session, and its project belongs to the host. Your working folder %s holds a copy of the Odin sources of game/ and editor/: write game code only there, never in %s. When this turn ends, the Odin files you changed or added there go to the host as a proposal, which the host accepts or declines; deleting or moving files is not proposed. Until it accepts them they are not built, checked, tested or played here: those tools run the project as the host has it.",task.stage.folder,s.project_root)
+ai_stage_instructions :: proc(task:^Ai_Task) -> string {
+    return fmt.tprintf("Earlier messages are history. This turn has fresh private sources in %s. Only edit .odin files under game/ and editor/ there. Do not move or delete files, edit generated files, use Kai, publish or start another editor. Scene and asset tools affect the shared World immediately. Play uses the last synchronized code. build.check, build.test and build.start use your private sources. Call finish when ready. It builds and runs project tests. Fix any failure and try finish again. The host automatically checks the merged code and syncs it on success. New components can be used in the scene after synchronization. The current request follows.",task.work.stage.folder)
 }

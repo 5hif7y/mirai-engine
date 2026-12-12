@@ -325,8 +325,8 @@ api_kai_ask :: proc(s:^Session,call:^api.Call,params:Kai_Request_Params) {
             call.waits=true
             return
         }
-        s.kai.asked+=1
-        ticket=s.kai.asked
+        call.server.ticket+=1
+        ticket=call.server.ticket
     }
     if why:=kai_request_start(s,params,ticket);why!="" {
         api.call_fail(call,api.SERVER_ERROR,why)

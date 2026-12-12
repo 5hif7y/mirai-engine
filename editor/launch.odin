@@ -36,11 +36,15 @@ launch :: proc(args:[]string,frame:proc(s:^Session) -> bool) -> int {
         change:bool
         code,next,change=run(&window,args,&options,frame)
         // run has released the worlds and unloaded all project libraries.
+        if !live_checkout_chats(window.live,next) {
+            base.text_set(window.failure[:],"Could not reopen the session's agent conversations")
+        }
         live_dispose(window.live,next)
         if !change {break}
         window.live=next
         options.project=root if next==nil else next.root
         options.share,options.join,options.scene,options.documents=0,"","",""
+        options.reopen={}
         options.view,options.select,options.gpu_lost,options.built="","","",false
     }
     api_destroy(window.api)
@@ -60,11 +64,18 @@ run :: proc(
     // An open failure of a checkout takes the window back to the local project.
     change=owner.live!=nil
     if change {base.text_set(owner.failure[:],"The live project could not be opened")}
-    path:=project.project_library(options.project,"editor",context.temp_allocator)
-    library,error:=host.project_library_load(path)
-    if error!=.None {
-        fmt.eprintfln("mirai: %s",host.library_error_text(error,path))
-        return EDITOR_USAGE,nil,change
+    library:host.Project_Library
+    if owner.live!=nil && owner.live.library.handle!=nil {
+        // The guest built a different layout. Start fresh on that exact library.
+        library,owner.live.library=owner.live.library,{}
+    } else {
+        path:=project.project_library(options.project,"editor",context.temp_allocator)
+        error:host.Library_Error
+        library,error=host.project_library_load(path)
+        if error!=.None {
+            fmt.eprintfln("mirai: %s",host.library_error_text(error,path))
+            return EDITOR_USAGE,nil,change
+        }
     }
     defer host.project_library_unload(&library)
     // Same-layout reloads replace this view in place. The load keeps its own lists.
@@ -75,8 +86,8 @@ run :: proc(
     context.logger=console_logger(s.console,previous)
     gpu_failure_notify(s)
     if s.live!=nil {live_opened(s)}
-    else if owner.failure[0]!=0 {
-        collab_of(s).failure=owner.failure
+    if owner.failure[0]!=0 {
+        if s.live==nil {collab_of(s).failure=owner.failure}
         notify(s,base.text_get(owner.failure[:]))
     }
     owner.failure={}

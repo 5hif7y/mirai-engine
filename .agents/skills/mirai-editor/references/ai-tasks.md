@@ -50,6 +50,11 @@ mirai agent updates all
 
 ## Chat flow
 
+During [live collaboration](collaboration.md#proposals-of-code-and-imports), each turn has a
+fresh ACP session and a working folder pinned to the active revision. Scene tools edit the shared
+document live. `build.start` checks the agent's private code. `finish` verifies changes before the
+host merges, checks and loads them automatically. Use new components only after the session updates.
+
 1. Send captures up to `AI_ENTITY_CAPACITY` selected authoring IDs and queues a free-viewport
    region capture next frame (omitted without GPU). Composer, selection, region, and chosen agent
    are project-wide; main chat follows latest `conversation.document`, subagents stay bound to

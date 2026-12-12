@@ -597,7 +597,7 @@ panel_writes :: proc(s:^Session,w:core.World_Ref,b:^Panel_Button) -> (writes:[dy
                 append(&writes,Panel_Write{table=table,entity=e,offset=int(field.offset),bytes=bytes[field.offset:][:field.size]})
             }
         case .Setting:
-            if !collab_can_open(s) {return writes,COLLAB_HOST_SETTINGS}
+            if !collab_can_configure(s) {return writes,COLLAB_FIXED_SETTINGS}
             storage,missing:=panel_setting(s,&set.place)
             if missing!="" {return writes,fmt.tprintf("%s: %s",at,missing)}
             info:=&s.info.storages[storage]

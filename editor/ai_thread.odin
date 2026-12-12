@@ -393,6 +393,8 @@ ai_line_measure :: proc(s:^Session,task:^Ai_Task,index,steps:int,open:bool,width
         return gap+AI_STEP_ROW
     case .Divider:
         return gap+AI_DIVIDER_HEIGHT
+    case .Source:
+        return 0
     case .Note:
         if strings.has_prefix(text,AI_REVIEWED_NOTE) {return gap+AI_STEP_ROW}
         note:=ai_note_size(ctx,size)

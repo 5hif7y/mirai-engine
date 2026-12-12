@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import vcs "mirai:kai"
@@ -15,38 +16,23 @@ import "mirai:std/serial"
 import "mirai:store"
 import "mirai:ui"
 
-// Proposals: a guest that writes in the repository offers the host files of
-// code or of an import (live_submit), whole and in one reliable message. The
-// host keeps them until someone accepts or rejects each one (Session popup,
-// collab.review); nothing is written before. Accepting checks again that the
-// author is in the session with write access, every path, that no folder on
-// the way is a link and that each file still holds what the author saw
-// (before), then writes them all: code on disk, which the host builds when it
-// chooses (never here); an import through the files of the assets, so the
-// registry and the other guests take it as any change. The author is told the
-// answer and recorded as a coauthor.
+// Imports wait for the host. Code from any writer, including the host,
+// goes through the same automatic integration queue.
 
 LIVE_CHANGES :: 64              // files in one proposal
 LIVE_PATH_BYTES :: 256
 LIVE_PROPOSAL_BYTES :: 64<<20   // the bytes of the files of one proposal
+LIVE_MESSAGE_BYTES :: LIVE_PROPOSAL_BYTES+LIVE_CHANGES*(LIVE_PATH_BYTES+64)+64
 LIVE_PROPOSALS :: 16            // proposals the host holds waiting
 LIVE_PROPOSALS_EACH :: 4        // of them, from one author
 LIVE_HELD_BYTES :: 256<<20      // the bytes the host holds waiting
 LIVE_SENT :: 16                 // a guest: its last proposals and their answers
 LIVE_REASON_BYTES :: 200
 LIVE_DIFF_BYTES :: 64<<10       // of one file in Session and collab.proposals
-LIVE_DIFF_TEXT :: 4<<20         // larger texts are not compared
 
 Live_State :: enum u8 {Waiting,Accepted,Rejected}
 Live_Answer :: enum u8 {Accept,Reject}
-
-// A file of a proposal the host holds: views into its message.
-@(private)
-Live_File :: struct {
-    path:string,
-    before:store.Hash,
-    data:[]u8,
-}
+Live_Validation :: enum u8 {Unchecked,Checking,Passed,Loading}
 
 @(private)
 Live_Proposal :: struct {
@@ -57,8 +43,14 @@ Live_Proposal :: struct {
     client:u64,
     name:[COLLAB_NAME_BYTES]u8,
     name_length:int,
-    files:[]Live_File,
+    files:[]Live_Change,
     message:[]u8,        // owns the bytes of files
+    local:bool,
+    validation:Live_Validation,
+    work:^Live_Work,
+    checked:store.Hash, // digest of the host sources the candidate was checked against
+    previous:[][]u8, // contents to restore if activating a checked build fails
+    away_until:f64, // wait for the same writer across a host build
 }
 
 @(private)
@@ -78,6 +70,11 @@ Live_Proposals :: struct {
     preview:Live_Preview,
     held:int,            // bytes of pending
     ids:int,
+    using outbox:Live_Outbox,
+}
+
+@(private)
+Live_Outbox :: struct {
     sent:[LIVE_SENT]Live_Sent,
     sent_count:int,
     sent_ids:u32,
@@ -101,6 +98,9 @@ live_proposals_free :: proc(l:^Live_Proposals) {
 
 @(private)
 live_proposal_free :: proc(p:^Live_Proposal) {
+    live_work_destroy(p.work)
+    for data in p.previous {delete(data)}
+    delete(p.previous)
     delete(p.files)
     delete(p.message)
     p^={}
@@ -132,7 +132,7 @@ live_path_check :: proc(s:^Session,kind:Live_Kind,path:string) -> string {
     code:=live_has_suffix(path,".odin",".slang")
     switch kind {
     case .Code:
-        if inside || !live_stage_code_path(path) {return "only Odin sources in game/ or editor/ are accepted"}
+        if !live_task_path(path) {return "only Odin sources under game or editor can sync as code"}
     case .Import:
         if code || !inside {return "an import writes files inside the assets folder, and no code"}
     }
@@ -167,12 +167,12 @@ live_target :: proc(root,relative:string) -> (here:bool,why:string) {
 // The caller owns the current bytes. A registry edit not flushed yet
 // takes precedence over what the disk holds.
 @(private)
-live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_File) -> (data:[]u8,why:string) {
+live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_Change) -> (data:[]u8,why:string) {
     if why=live_path_check(s,kind,f.path);why!="" {return}
     root,relative:=live_place(s,kind,f.path)
     path:=fmt.tprintf("%s/%s",root,relative)
     r:^asset.Registry
-    if kind==.Import {
+    if root==s.assets_root {
         r=files_registry(s)
         if !collab_file_path(r,relative) {return nil,"invalid project asset path"}
         path=asset.registry_file_path(r,relative,context.temp_allocator)
@@ -184,60 +184,73 @@ live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_File) -> (data:[]u8,why:stri
     case !read: why="it could not be read"
     case f.before=={}: if here {why="it was created since the guest last checked"}
     case !here: why="it was removed since the guest last checked"
-    case store.address_of_bytes(data)!=f.before: why="it changed since the guest last checked"
+    case store.address_of_bytes(data)!=f.before: why=LIVE_CHANGED
     }
     return
 }
 
-// ---------------------------------------------------------------- the guest
-
-// Offers files to the host of the session this editor joined: "" when the
-// message is on its way, else why not. The bytes and paths of changes are
-// read before it returns. before: zero for a new file, else
-// store.address_of_bytes of the bytes it replaces.
+// Local code goes through the same decoder, limits and verification.
 live_submit :: proc(s:^Session,kind:Live_Kind,changes:[]Live_Change) -> string {
     st:=collab_state(s)
-    if st==nil || st.role!=.Guest || st.phase!=.Joined {return "this editor is no guest of a session"}
-    if st.role_in_repo<.Writer {return "you only read this repository: the host takes no files from you"}
-    if kind!=.Code && kind!=.Import {return "the kind of the files is unknown"}
-    if len(changes)==0 || len(changes)>LIVE_CHANGES {return fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES)}
-    total:=0
-    for c,i in changes {
-        if why:=live_path_check(s,kind,c.path);why!="" {return fmt.tprintf("%s: %s",c.path,why)}
-        for o in changes[:i] {if strings.equal_fold(o.path,c.path) {return fmt.tprintf("%s is twice in the proposal",c.path)}}
-        if len(c.data)>LIVE_PROPOSAL_BYTES-total {return fmt.tprintf("a proposal holds up to %d MiB",LIVE_PROPOSAL_BYTES>>20)}
-        total+=len(c.data)
+    if st==nil || st.phase!=.Joined {return "there is no live session"}
+    if st.role==.Guest && st.role_in_repo<.Writer {return "you only read this repository: the host takes no files from you"}
+    if st.role!=.Guest && (st.role!=.Host || kind!=.Code) {return "only a guest proposes imports"}
+    id:=st.live.sent_ids+1
+    data,why:=live_encode(s,id,kind,changes)
+    if why!="" {return why}
+    st.live.sent_ids=id
+    if st.role==.Host {
+        defer delete(data)
+        return live_hold(s,st,0,id,data)
     }
     if st.live.sent_count==LIVE_SENT {
         copy(st.live.sent[:],st.live.sent[1:])
         st.live.sent_count-=1
     }
-    st.live.sent_ids+=1
-    capacity:=16
-    for c in changes {capacity+=20+len(c.path)+len(c.before)+len(c.data)}
+    append(&st.peers[0].out,data)
+    st.live.sent[st.live.sent_count]={id=id,kind=kind,files=len(changes)}
+    st.live.sent_count+=1
+    return ""
+}
+
+@(private)
+live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change) -> ([]u8,string) {
+    if kind!=.Code && kind!=.Import {return nil,"the kind of the files is unknown"}
+    if len(changes)==0 || len(changes)>LIVE_CHANGES {return nil,fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES)}
+    total,capacity:=0,16
+    for c,i in changes {
+        if why:=live_path_check(s,kind,c.path);why!="" {return nil,fmt.tprintf("%s: %s",c.path,why)}
+        for o in changes[:i] {if strings.equal_fold(o.path,c.path) {return nil,fmt.tprintf("%s is twice in the proposal",c.path)}}
+        if len(c.data)>LIVE_PROPOSAL_BYTES-total {return nil,fmt.tprintf("a proposal holds up to %d MiB",LIVE_PROPOSAL_BYTES>>20)}
+        total+=len(c.data)
+        capacity+=30+len(c.path)+len(c.before)+len(c.data)
+    }
+    // Optional ancestor bytes let the host merge independent edits. They
+    // never displace the actual changes from a bounded message.
+    left:=LIVE_PROPOSAL_BYTES-total
+    for c in changes {if len(c.base_data)<=left {capacity+=len(c.base_data);left-=len(c.base_data)}}
     bytes,e:=make([]u8,capacity)
-    if e!=nil {return "there is no memory for the proposal"}
+    if e!=nil {return nil,"there is no memory for the proposal"}
     w:serial.Writer
     serial.writer_init_fixed(&w,bytes)
     serial.write_scalar(&w,u8(Collab_Message.Proposal))
-    serial.write_scalar(&w,st.live.sent_ids)
+    serial.write_scalar(&w,id)
     serial.write_scalar(&w,u8(kind))
     serial.write_scalar(&w,u16(len(changes)))
+    left=LIVE_PROPOSAL_BYTES-total
     for c in changes {
         before:=c.before
         serial.write_string(&w,c.path)
         serial.write_bytes(&w,before[:])
         serial.write_varint(&w,u64(len(c.data)))
         serial.write_bytes(&w,c.data)
+        ancestor:=c.base_data if len(c.base_data)<=left else nil
+        left-=len(ancestor)
+        serial.write_varint(&w,u64(len(ancestor)))
+        serial.write_bytes(&w,ancestor)
     }
-    if w.overflow>0 {
-        delete(bytes)
-        return "the proposal could not be written"
-    }
-    append(&st.peers[0].out,bytes[:w.count])
-    st.live.sent[st.live.sent_count]={id=st.live.sent_ids,kind=kind,files=len(changes)}
-    st.live.sent_count+=1
-    return ""
+    if w.overflow>0 {delete(bytes);return nil,"the proposal could not be written"}
+    return bytes[:w.count],""
 }
 
 // ---------------------------------------------------------------- the messages
@@ -255,8 +268,11 @@ live_receive :: proc(s:^Session,st:^Collab_State,from:int,kind:Collab_Message,da
             if x.id!=id || x.state!=.Waiting {continue}
             x.state=state
             x.reason_length=copy(x.reason[:],reason)
-            word:=x.kind==.Code?"code":"import"
-            if state==.Accepted {notify(s,fmt.tprintf("The host accepted your %s",word))} else {notify(s,fmt.tprintf("The host rejected your %s: %s",word,reason))}
+            if x.kind==.Code {
+                notify(s,"The host loaded your code" if state==.Accepted else fmt.tprintf("Code did not sync: %s",reason))
+            } else {
+                notify(s,"The host accepted your import" if state==.Accepted else fmt.tprintf("The host rejected your import: %s",reason))
+            }
         }
         return
     }
@@ -269,11 +285,14 @@ live_receive :: proc(s:^Session,st:^Collab_State,from:int,kind:Collab_Message,da
         live_answer_send(st,from,their,.Rejected,"you only read this repository")
         return
     }
+    if why:=live_hold(s,st,from,their,data);why!="" {live_answer_send(st,from,their,.Rejected,why)}
+}
+
+@(private)
+live_hold :: proc(s:^Session,st:^Collab_State,from:int,their:u32,data:[]u8) -> string {
+    peer:=&st.peers[from]
     p,why:=live_parse(s,data)
-    if why!="" {
-        live_answer_send(st,from,their,.Rejected,why)
-        return
-    }
+    if why!="" {return why}
     each:=0
     for &x in st.live.pending {
         if x.client!=peer.client {continue}
@@ -288,21 +307,25 @@ live_receive :: proc(s:^Session,st:^Collab_State,from:int,kind:Collab_Message,da
     }
     if why!="" {
         live_proposal_free(&p)
-        live_answer_send(st,from,their,.Rejected,why)
-        return
+        return why
     }
+    p.local=from==0
     st.live.ids+=1
     p.id,p.key,p.client=st.live.ids,peer.key,peer.client
+    if p.local {p.key=st.host_key}
     p.name,p.name_length=peer.name,peer.name_length
     append(&st.live.pending,p)
     st.live.held+=len(p.message)
-    notify(s,fmt.tprintf("%s proposes %d %s files: review them in Session",string(peer.name[:peer.name_length]),len(p.files),p.kind==.Code?"code":"imported"))
+    if p.kind==.Import {
+        notify(s,fmt.tprintf("%s proposes %d imported files: review them in Session",string(p.name[:p.name_length]),len(p.files)))
+    }
+    return ""
 }
 
 // A Proposal whole and checked, its files views into its own copy of data.
 @(private)
 live_parse :: proc(s:^Session,data:[]u8) -> (p:Live_Proposal,why:string) {
-    if len(data)>LIVE_PROPOSAL_BYTES+LIVE_CHANGES*(LIVE_PATH_BYTES+64)+64 {return {},"the proposal is too large"}
+    if len(data)>LIVE_MESSAGE_BYTES {return {},"the proposal is too large"}
     p.message=slice_clone(data)
     r:=serial.reader_init(p.message)
     serial.read_u8(&r)
@@ -319,16 +342,19 @@ live_parse :: proc(s:^Session,data:[]u8) -> (p:Live_Proposal,why:string) {
         live_proposal_free(&p)
         return
     }
-    p.files=make([]Live_File,count)
+    p.files=make([]Live_Change,count)
     total:=0
     for &f,i in p.files {
         f.path=serial.read_string(&r)
         copy(f.before[:],serial.read_bytes(&r,len(f.before)))
         size:=serial.read_count(&r,1)
         f.data=serial.read_bytes(&r,size)
-        total+=size
+        ancestor:=serial.read_count(&r,1)
+        f.base_data=serial.read_bytes(&r,ancestor)
+        total+=size+ancestor
         if r.failed {why="the proposal is cut";break}
         if total>LIVE_PROPOSAL_BYTES {why="the proposal is too large";break}
+        if len(f.base_data)>0 && (p.kind!=.Code || store.address_of_bytes(f.base_data)!=f.before) {why="the base of a file is invalid";break}
         if why=live_path_check(s,p.kind,f.path);why!="" {why=fmt.tprintf("%s: %s",f.path,why);break}
         for o in p.files[:i] {if strings.equal_fold(o.path,f.path) {why=fmt.tprintf("%s is twice in the proposal",f.path)}}
         if why!="" {break}
@@ -353,8 +379,9 @@ live_answer_send :: proc(st:^Collab_State,to:int,their:u32,state:Live_State,reas
 // repository: -1 when it left or lost write access.
 @(private)
 live_author :: proc(st:^Collab_State,p:^Live_Proposal) -> int {
+    if p.local && st.role==.Host {return 0}
     for &peer,i in st.peers {
-        if i>0 && peer.used && peer.client==p.client && peer.key==p.key && collab_writes(&peer) {return i}
+        if i>0 && peer.used && peer.joined && !peer.obsolete && peer.client==p.client && peer.key==p.key && collab_writes(&peer) {return i}
     }
     return -1
 }
@@ -371,7 +398,7 @@ live_find :: proc(st:^Collab_State,id:int) -> int {
 // Imports may create assets and update their source, but must preserve
 // existing identities and leave the shared document to the scene journal.
 @(private)
-live_import_check :: proc(s:^Session,f:Live_File,old:[]u8,ids:[]base.Asset_Id) -> (id:base.Asset_Id,why:string) {
+live_asset_check :: proc(s:^Session,f:Live_Change,old:[]u8,ids:[]base.Asset_Id) -> (id:base.Asset_Id,why:string) {
     _,path:=live_place(s,.Import,f.path)
     r:=files_registry(s)
     a:asset.Asset
@@ -406,19 +433,20 @@ live_import_check :: proc(s:^Session,f:Live_File,old:[]u8,ids:[]base.Asset_Id) -
 }
 
 @(private)
-live_check :: proc(s:^Session,p:^Live_Proposal,preview:^Live_Preview=nil) -> (problem:string) {
+live_check :: proc(s:^Session,p:^Live_Proposal,preview:^Live_Preview=nil,before:[][]u8=nil) -> (problem:string) {
     ids:[LIVE_CHANGES]base.Asset_Id
     for f,i in p.files {
         old,why:=live_stale(s,p.kind,f)
-        defer delete(old)
-        if preview!=nil && i==preview.file && p.kind==.Code {
+        if before!=nil {before[i]=old}
+        defer if before==nil {delete(old)}
+        if preview!=nil && i==preview.file {
             preview.diff=strings.clone(live_diff(old,f.data,context.temp_allocator))
         }
         if why!="" {
             if problem=="" {problem=fmt.tprintf("Stale proposal. %s: %s",f.path,why)}
             if preview==nil {return}
         } else if preview==nil && p.kind==.Import {
-            if ids[i],why=live_import_check(s,f,old,ids[:i]);why!="" {
+            if ids[i],why=live_asset_check(s,f,old,ids[:i]);why!="" {
                 return fmt.tprintf("%s: %s",f.path,why)
             }
         }
@@ -426,61 +454,39 @@ live_check :: proc(s:^Session,p:^Live_Proposal,preview:^Live_Preview=nil) -> (pr
     return
 }
 
-// The host accepts or rejects a proposal waiting: "" when done, else why not.
-// Accepting writes every file or, when one fails a check, none; the proposal
-// then stays waiting. reason: what a rejection tells its author.
+// An import is the only manual decision in a session.
 live_review :: proc(s:^Session,id:int,answer:Live_Answer,reason:="") -> string {
     st:=collab_state(s)
     if st==nil || st.role!=.Host || st.phase==.Ended {return "this editor hosts no session"}
     at:=live_find(st,id)
     if at<0 {return fmt.tprintf("no proposal %d waits",id)}
     p:=&st.live.pending[at]
-    author:=live_author(st,p)
+    if p.kind!=.Import {return "Code syncs automatically after verification. Only imports need review."}
     if answer==.Reject {
-        live_answer_send(st,author,p.their,.Rejected,reason!=""?reason:"the host rejected it")
-        live_drop(st,at)
+        live_resolve(s,st,at,reason if reason!="" else "the host rejected it")
         return ""
     }
-    if author<0 {return "its author is no longer in the session with write access: reject it"}
-    if p.kind==.Import {
-        if why:=import_busy(s);why!="" {return why}
-    }
-    if problem:=live_check(s,p);problem!="" {return problem}
-    written:=0
-    failed:=""
-    for f in p.files {
-        root,relative:=live_place(s,p.kind,f.path)
-        if p.kind==.Import {
-            r:=files_registry(s)
-            if r==nil || !file_set(s,asset.registry_file_path(r,relative,context.temp_allocator),f.data) {failed=f.path;break}
-        } else {
-            target:=fmt.tprintf("%s/%s",root,relative)
-            if slash:=strings.last_index_byte(target,'/');slash>0 {
-                folder:=target[:slash]
-                if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {failed=f.path;break}
-            }
-            // A folder made just now on the way is checked again: links are never followed.
-            if _,why:=live_target(root,relative);why!="" || serial.file_write_atomic(target,f.data)!=.None {failed=f.path;break}
-        }
-        written+=1
-    }
-    name:=string(p.name[:p.name_length])
-    if written>0 {kai_coauthor(s,p.key)}
-    if written>0 && p.kind==.Code {st.build_pending=true}
-    if failed!="" {
-        why:=fmt.tprintf("%s could not be written; %d of %d files were",failed,written,len(p.files))
-        live_answer_send(st,author,p.their,.Rejected,why)
-        live_drop(st,at)
-        return why
-    }
-    live_answer_send(st,author,p.their,.Accepted,"")
-    if p.kind==.Code {
-        notify(s,fmt.tprintf("Accepted %d code files from %s: Build compiles them",written,name))
-    } else {
-        notify(s,fmt.tprintf("Accepted %d imported files from %s",written,name))
-    }
-    live_drop(st,at)
+    if answer!=.Accept {return "Unknown review action"}
+    if st.phase!=.Joined {return "Wait for the session to connect"}
+    if why:=import_busy(s);why!="" {return why}
+    if s.build!=nil && (build_busy(s.build) || s.build.reload) {return "Wait for the build to finish"}
+    if playing(s) {return "Stop the game first"}
+    if why:=live_install(s,p);why!="" {return why}
+    live_resolve(s,st,at,"")
     return ""
+}
+
+@(private)
+live_resolve :: proc(s:^Session,st:^Collab_State,at:int,why:string) {
+    p:=&st.live.pending[at]
+    if why=="" && !p.local {kai_coauthor(s,p.key)}
+    live_answer_send(st,live_author(st,p),p.their,.Accepted if why=="" else .Rejected,why)
+    name:=string(p.name[:p.name_length])
+    if p.kind==.Code {
+        if why!="" {notify(s,fmt.tprintf("Code from %s did not sync: %s",name,why))}
+        else {notify(s,fmt.tprintf("Loaded code from %s",name))}
+    } else if why=="" {notify(s,fmt.tprintf("Accepted %d files from %s",len(p.files),name))}
+    live_drop(st,at)
 }
 
 @(private)
@@ -499,8 +505,25 @@ live_drop :: proc(st:^Collab_State,at:int) {
 // LIVE_DIFF_BYTES.
 @(private)
 live_diff :: proc(old,new:[]u8,allocator:runtime.Allocator) -> string {
-    if slice.contains(old,0) || slice.contains(new,0) {return strings.clone("(binary)",allocator)}
-    if len(old)>LIVE_DIFF_TEXT || len(new)>LIVE_DIFF_TEXT {return strings.clone("(too large to compare)",allocator)}
+    if len(old)>ka.DETAIL_BYTES || len(new)>ka.DETAIL_BYTES {return strings.clone("(too large to compare)",allocator)}
+    if slice.contains(old,0) || slice.contains(new,0) {
+        detail:ka.File_Detail
+        if !ka.detail_asset({old,new},&detail,context.temp_allocator) {return strings.clone("(binary)",allocator)}
+        b:=strings.builder_make(allocator)
+        marks:=ka.DETAIL_MARKS
+        for row,i in detail.rows {
+            if strings.builder_len(b)+len(row.name)+len(row.text)+32>LIVE_DIFF_BYTES {
+                detail.cut+=len(detail.rows)-i
+                break
+            }
+            fmt.sbprintf(&b,"%s ",marks[row.kind])
+            if row.name!="" {fmt.sbprintf(&b,"%s  ",row.name)}
+            fmt.sbprintf(&b,"%s\n",row.text)
+        }
+        if detail.cut>0 {fmt.sbprintf(&b,"... (%d more)\n",detail.cut)}
+        if strings.builder_len(b)==0 {return strings.clone("(no changed fields)",allocator)}
+        return strings.to_string(b)
+    }
     if strings.count(string(old),"\n")+strings.count(string(new),"\n")>128<<10 {
         return strings.clone("(too many lines to compare)",allocator)
     }
@@ -536,12 +559,14 @@ Api_Live_File :: struct {
     size:int,
     new:bool `mirai:"label=The file is not there yet"`,
     stale:string `mirai:"label=Why accepting would overwrite what its author did not see; empty: it still holds what they saw"`,
-    diff:string `mirai:"label=With id: its lines with + and -, 3 of context, or (binary)"`,
+    diff:string `mirai:"label=With id: its asset fields, text diff, or (binary)"`,
 }
 
 Api_Live_Proposal :: struct {
     id:int `mirai:"label=What collab.review takes"`,
-    kind:Live_Kind `mirai:"label=Code: game and editor Odin sources, which the host builds when it chooses; Import: files of the assets"`,
+    kind:Live_Kind `mirai:"label=Code syncs automatically. Only imports wait for the host."`,
+    local:bool `mirai:"label=A task by the host's own agent"`,
+    validation:Live_Validation `mirai:"label=For code: progress of the automatic host check and reload"`,
     author:[COLLAB_NAME_BYTES]u8 `mirai:"text"`,
     key:[64]u8 `mirai:"text,label=The author's device key in hex"`,
     author_here:bool `mirai:"label=The author is in the session with write access: it can be accepted"`,
@@ -561,20 +586,20 @@ Api_Collab_Proposals_Params :: struct {
 }
 
 Api_Collab_Proposals :: struct {
-    pending:[]Api_Live_Proposal `mirai:"label=The host: proposals of its guests waiting for an answer, oldest first"`,
+    pending:[]Api_Live_Proposal `mirai:"label=The host: proposals waiting for an answer, oldest first"`,
     sent:[]Api_Live_Sent `mirai:"label=A guest: its last proposals and their answers, oldest first"`,
 }
 
 Api_Collab_Review_Params :: struct {
     id:int `mirai:"min=1,label=A proposal of pending of collab.proposals"`,
-    answer:Live_Answer `mirai:"label=Accept: write its files, if each still holds what its author saw; Reject: drop it and tell its author"`,
+    answer:Live_Answer `mirai:"label=Accept or reject an import"`,
     reason:[LIVE_REASON_BYTES]u8 `mirai:"text,optional,label=What a rejection tells the author"`,
 }
 
 @(private)
 live_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="collab.proposals",summary="Files of code or of an import the guests of the session this editor hosts propose, waiting for review, each with whether it still holds what its author saw; with id, the diff of each file. A guest sees its own and their answers.",params=type_info_of(Api_Collab_Proposals_Params),result=type_info_of(Api_Collab_Proposals),flags={.Read_Only},run=api_collab_proposals})
-    api_register(s,st,{name="collab.review",summary="Accepts or rejects a proposal of collab.proposals. Accepting writes every file only if its author is still in the session with write access and each file holds what they saw; accepted code is not built: the host builds when it chooses.",params=type_info_of(Api_Collab_Review_Params),result=type_info_of(Api_Collab_Proposals),flags={.Destructive},run=api_collab_review})
+    api_register(s,st,{name="collab.proposals",summary="Lists automatic code checks and pending imports for the host, including a diff with id. Guests see their own proposals and answers.",params=type_info_of(Api_Collab_Proposals_Params),result=type_info_of(Api_Collab_Proposals),flags={.Read_Only},run=api_collab_proposals})
+    api_register(s,st,{name="collab.review",summary="The host accepts or rejects an import from a guest. Code syncs automatically after the combined build and project tests pass.",params=type_info_of(Api_Collab_Review_Params),result=type_info_of(Api_Collab_Proposals),flags={.Destructive},run=api_collab_review})
 }
 
 @(private)
@@ -587,6 +612,7 @@ api_collab_proposals_result :: proc(s:^Session,call:^api.Call,diff_of:int) {
     for &p,i in st.live.pending {
         o:=&r.pending[i]
         o.id,o.kind,o.bytes=p.id,p.kind,len(p.message)
+        o.local,o.validation=p.local,p.validation
         base.text_set(o.author[:],string(p.name[:p.name_length]))
         key:=p.key
         vcs.hex_text(key[:],o.key[:])
@@ -661,16 +687,15 @@ share_preview_build :: proc(s:^Session,p:^Live_Proposal,v:^Live_Preview) {
     if v.problem[0]!=0 {
         ui.text(ctx,base.text_get(v.problem[:]),ui.prose(ctx,label,ui.tone(ctx,"danger_soft")),ui.GROW)
     }
-    if p.kind==.Code {
+    if v.diff!="" {
         area:=ui.id(ctx,"changes",v.file)
         ui.scroll_begin(ctx,area,&v.scroll,{height=ui.FIT,max_height=180,axes=.Both})
-        ui.text(ctx,v.diff if v.diff!="" else "(no line changes)",{size=label,font=ui.FONT_MONO,color=text})
+        ui.text(ctx,v.diff,{size=label,font=ui.FONT_MONO,color=text})
         ui.scroll_end(ctx,area,&v.scroll)
     }
 }
 
-// The host: each proposal waiting with its files and Accept and Reject. A
-// guest: its last proposals and their answers.
+// Only imports need action. A guest also sees the outcome of each code sync.
 @(private)
 share_proposals_build :: proc(s:^Session,st:^Collab_State) {
     if st.phase!=.Joined {return}
@@ -680,25 +705,36 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
     label:=ui.metric(ctx,"font_label")
     if st.role==.Guest {
         if st.live.sent_count==0 {return}
-        share_caption(ctx,"YOUR PROPOSALS")
+        share_caption(ctx,"YOUR CHANGES")
         for &x in st.live.sent[:st.live.sent_count] {
             word:=x.kind==.Code?"Code":"Import"
-            text:=fmt.tprintf("%s, %d files: waiting",word,x.files)
+            title:=fmt.tprintf("%s, %d %s",word,x.files,x.files==1?"file":"files")
+            text:=fmt.tprintf("%s, waiting",title)
             switch x.state {
             case .Waiting:
-            case .Accepted: text=fmt.tprintf("%s, %d files: accepted",word,x.files)
-            case .Rejected: text=fmt.tprintf("%s, %d files: rejected, %s",word,x.files,string(x.reason[:x.reason_length]))
+            case .Accepted: text=fmt.tprintf("%s, %s",title,x.kind==.Code?"loaded":"accepted")
+            case .Rejected: text=fmt.tprintf("%s, rejected, %s",title,string(x.reason[:x.reason_length]))
             }
             ui.text(ctx,text,ui.prose(ctx,label,x.state==.Rejected?ui.tone(ctx,"danger_soft"):muted))
         }
         return
     }
     if len(st.live.pending)==0 {return}
-    share_caption(ctx,"PROPOSALS")
+    share_caption(ctx,"INCOMING CHANGES")
     for &p in st.live.pending {
+        name:=string(p.name[:p.name_length])
+        if p.kind==.Code {
+            status:="Waiting to check"
+            #partial switch p.validation {
+            case .Checking: status="Building and testing"
+            case .Passed:   status="Waiting to load"
+            case .Loading:  status="Loading"
+            }
+            ui.text(ctx,fmt.tprintf("%s code from %s",status,name),ui.prose(ctx,label,muted))
+            continue
+        }
         ui.id_push(ctx,ui.id(ctx,"share_proposal",p.id))
-        word:=p.kind==.Code?"code":"an import"
-        ui.text(ctx,fmt.tprintf("%s proposes %s (%d %s)",string(p.name[:p.name_length]),word,len(p.files),len(p.files)==1?"file":"files"),ui.prose(ctx,11,ui.tone(ctx,"text")))
+        ui.text(ctx,fmt.tprintf("%s proposes an import (%d %s)",name,len(p.files),len(p.files)==1?"file":"files"),ui.prose(ctx,11,ui.tone(ctx,"text")))
         v:=&st.live.preview
         reviewing:=v.id==p.id
         if reviewing {
@@ -719,7 +755,9 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
                 live_preview(s,&p,v,v.file if reviewing else 0)
             }
             blocked:=live_author(st,&p)<0 || reviewing && v.problem[0]!=0
-            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=label,center=true,disabled=blocked}).clicked {answer=.Accept}
+            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=label,center=true,disabled=blocked}).clicked {
+                answer=.Accept
+            }
             if ui.button(ctx,ui.id(ctx,"reject"),{label="Reject",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Reject}
         }
         ui.id_pop(ctx)

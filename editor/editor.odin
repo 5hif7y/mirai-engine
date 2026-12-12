@@ -128,6 +128,7 @@ Options :: struct {
     documents:string, // the tabs a restart left (documents_restore)
     gpu_lost:string, // what stopped the GPU of the editor whose restart this is
     built:bool,      // a Build of the editor whose restart this is succeeded: its library is the one loaded
+    reopen:Live_Reopen,
     view:string,     // the camera: "x,y,z,yaw,pitch,distance"
     select:string,   // Ids of the entities selected, in hexadecimal, separated by commas
     frames,width,height:int,
@@ -507,7 +508,12 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         case options.documents!="" && deferred:
             s.start_documents=strings.clone(options.documents)
         case options.documents!="":
-            if why:=documents_restore(s,options.documents);why!="" {log.errorf("The document tabs could not all be opened again: %s",why)}
+            if why:=documents_restore(s,options.documents);why!="" {
+                log.errorf("The document tabs could not all be opened again: %s",why)
+                if options.reopen.device!={} {
+                    live_reopen_failed(s,"The previous documents could not all be restored")
+                }
+            }
         case scene!="" && deferred:
             start_open(s,scene)
         case scene!="":
@@ -537,7 +543,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
 // looks at draws before the scene is read. Without a window, hidden or for a
 // count of frames, whoever drives it finds the scene open once open returns.
 start_deferred :: proc(options:Options) -> bool {
-    return !options.headless && !options.hidden && options.frames==0
+    return !options.headless && !options.hidden && options.frames==0 && options.reopen.device=={}
 }
 
 // The scene of the start opens after the first frame. Nobody can lose
@@ -918,6 +924,7 @@ open_asks :: proc(s:^Session) -> bool {
 // and the run advances only when that agent steps it. True when the owner has
 // its run; the user can only have one at a time.
 play_start :: proc(s:^Session,simulate:=false,owner:int=0,players:=0,snapshot:^asset.Asset=nil) -> bool {
+    if live_waiting(s) {return false}
     asked:=owner==0 && !simulate?s.play_asked:{}
     if owner==0 {s.play_asked={}}
     if run_find(s,owner)!=nil {return owner!=0}
@@ -1195,6 +1202,7 @@ restart :: proc(s:^Session,extra:[]string=nil) -> bool {
     append(&command,exe,"--project",s.project_root,"--documents",file)
     for arg in s.args {append(&command,arg)}
     append(&command,..extra)
+    reopen:=live_reopen_pass(s,extra,&command)
     turn:=gpu_turn_pass(s,&command)
     process,error:=subprocess.detached({command=command[:],stdin=os.stdin,stdout=os.stdout,stderr=os.stderr},turn)
     if error!=nil {
@@ -1204,6 +1212,7 @@ restart :: proc(s:^Session,extra:[]string=nil) -> bool {
     }
     session_record_follow(s,process.pid)
     gpu_turn_handed(s,process.pid)
+    if reopen {collab_destroy(s,.Restart)}
     log.infof("restarting with %s",exe)
     s.quit=true
     return true
@@ -1361,6 +1370,9 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
             if !parsed || handle==0 {return o,false}
             o.gpu_turn=uintptr(handle)
         case "--built":      o.built=true
+        case "--resume-live":
+            text:=value(args,&i) or_return
+            if !live_reopen_read(&o.reopen,text) {return o,false}
         case "--view":       o.view=value(args,&i) or_return
         case "--select":     o.select=value(args,&i) or_return
         case "--frames":     o.frames=number(args,&i) or_return
@@ -1400,6 +1412,10 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         }
     }
     if !o.headless && (o.no_gpu || o.density>0 || o.native_resolution) {return o,false}
+    if o.reopen.device!={} {
+        if !o.built || o.documents=="" || o.join!="" || o.share!=0 || o.gpu_lost!="" {return o,false}
+        o.share=int(o.reopen.port)
+    }
     return o,true
 }
 
@@ -1414,7 +1430,7 @@ options_passed :: proc(args:[]string) -> []string {
         case "--engine","--width","--height","--density","--api-port","--name","--store":
             if i+1<len(args) {append(&kept,args[i],args[i+1])}
             i+=1
-        case "--project","--scene","--documents","--gpu-lost","--gpu-turn","--view","--select","--frames","--capture","--join":
+        case "--project","--scene","--documents","--gpu-lost","--gpu-turn","--view","--select","--frames","--capture","--join","--resume-live":
             i+=1
         }
     }

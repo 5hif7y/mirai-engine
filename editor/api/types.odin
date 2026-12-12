@@ -262,6 +262,7 @@ Server :: struct {
     client_measure:string,
     client_plugins:string, // of the request that runs
     image:string,          // Call.image of the call that ran last; in its scratch
+    ticket:u64, // tickets for all requests waiting on background work
     running:Running,       // the tools/call that holds the server
     instance:Instance,     // which editor this is
     clamped:string,        // what the params read last asked past a maximum, as members of _clamped; in its scratch

@@ -49,11 +49,7 @@ services_open :: proc(s:^Session,options:Options,owner:^Editor_Window) -> (api_o
         }
         api_ok=opened==.None
     }
-    if options.share!=0 {
-        collab_start_asked(s,.Host,max(options.share,0),"",options.name)
-    } else if options.join!="" {
-        collab_start_asked(s,.Guest,0,options.join=="-"?"":options.join,options.name)
-    }
+    collab_start_asked(s,options)
     return
 }
 

@@ -58,34 +58,54 @@ library_reload :: proc(s:^Session) -> Library_Reload {
         if taken {s.library_generation+=1}
         return .Reloaded
     }
-    tool_preview_cancel(s)
-    path:=project.project_library(s.project_root,"editor")
-    s.library_generation+=1
-    if reserve(&s.libraries,len(s.libraries)+1)!=nil {return .Restart}
+    path:=project.project_library(s.project_root,"editor",context.temp_allocator)
     context.allocator=s.libraries.allocator
     library,error:=host.project_library_load(path)
     if error!=.None {
         log.errorf("%s",host.library_error_text(error,path))
         return .Restart
     }
-    project_load:=Reloaded_Project{library=library}
-    if core.world_layout_hash(&library.info)!=core.world_layout_hash(s.info) {
-        if outcome:=library_migrate(s,&library);outcome!=.Reloaded {
-            host.project_library_unload(&library)
-            return outcome
-        }
+    defer host.project_library_unload(&library)
+    return library_take(s,&library,stamp)
+}
+
+// Takes ownership only on success.
+@(private)
+library_take :: proc(s:^Session,library:^host.Project_Library,stamp:string) -> (result:Library_Reload) {
+    context.allocator=s.libraries.allocator
+    different:=core.world_layout_hash(&library.info)!=core.world_layout_hash(s.info)
+    if reserve(&s.libraries,len(s.libraries)+1)!=nil {return .Restart}
+    next_stamp,err:=strings.clone(stamp)
+    if err!=nil {return .Restart}
+    defer if result!=.Reloaded {delete(next_stamp)}
+    resize:=len(s.app.step_ns)!=len(library.info.steps)
+    steps:[]u64
+    if resize {
+        steps,err=make([]u64,len(library.info.steps),s.app.allocator)
+        if err!=nil {return .Restart}
+    }
+    defer if result!=.Reloaded {delete(steps,s.app.allocator)}
+    tool_preview_cancel(s)
+    project_load:=Reloaded_Project{library=library^}
+    if different {
+        if outcome:=library_migrate(s,library);outcome!=.Reloaded {return outcome}
         project_load.layout=s.info
     } else {
         s.info^=library.info
+        if a:=s.app.assets;a!=nil {
+            a.types.defaults=&s.info.schema.schema if s.info.schema!=nil else nil
+        }
     }
-    if len(s.app.step_ns)!=len(s.info.steps) {
+    if resize {
         delete(s.app.step_ns,s.app.allocator)
-        s.app.step_ns=make([]u64,len(s.info.steps),s.app.allocator)
+        s.app.step_ns=steps
     }
+    s.library_generation+=1
     append(&s.libraries,project_load)
+    library^={}
     delete(s.library_stamp)
-    s.library_stamp=strings.clone(stamp)
-    log.infof("code reloaded from %s",path)
+    s.library_stamp=next_stamp
+    log.infof("code reloaded from %s",project.project_library(s.project_root,"editor",context.temp_allocator))
     notify(s,"Code reloaded")
     return .Reloaded
 }
@@ -203,6 +223,13 @@ library_migrate :: proc(s:^Session,library:^host.Project_Library) -> Library_Rel
         return .Restart
     }
     defer core.world_migration_destroy(&m)
+    // A guest still owns the old connection and its private tasks until
+    // the next introduction. Only the simulation can move under them.
+    joining:=live_guest(s) && s.live_next!=nil && s.live_next.in_place
+    if joining && (.Shared in m.places || .Editor in m.places) {
+        free(info)
+        return .Restart
+    }
     if dropped:=library_rows_dropped(s,&m);dropped!="" {
         log.warnf("%s",dropped)
         notify(s,dropped)
@@ -228,7 +255,7 @@ library_migrate :: proc(s:^Session,library:^host.Project_Library) -> Library_Rel
         if r.world!=nil {history_free(s,&r)}
     }
     replay_free(s)
-    if !collab_hosting(s) {collab_leave(s)}
+    if !joining && !collab_hosting(s) {collab_leave(s)}
     history.edits_commit(s.edits,edited_world(s),s.selection)
     for slot in s.app.worlds {
         if slot.data!=nil {core.world_settle(core.world_ref(slot.data,s.info))}

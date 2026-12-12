@@ -486,7 +486,7 @@ import_stage_propose :: proc(s:^Session,job:^Import_Job,name:string) {
         }
         status.ok=true
         for warning in job.report.warnings {append(&s.importer.warnings,strings.clone(warning))}
-        import_say(s,"Proposed %s to the host: %d files of assets, %d warnings",name,len(job.changes),len(job.report.warnings))
+        import_say(s,"Sent %s to the host for approval (%d %s, %d %s)",name,len(job.changes),len(job.changes)==1?"asset":"assets",len(job.report.warnings),len(job.report.warnings)==1?"warning":"warnings")
     }
 }
 

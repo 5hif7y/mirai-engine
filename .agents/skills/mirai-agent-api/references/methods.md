@@ -351,6 +351,8 @@ Entity selectors and transactions: [api.md](api.md#method-conventions).
   `playing:false` if no Play), `storages`/`storage`, `components` (`true` or list),
   `include_runtime:true`, pagination (`offset`, `limit` <= 4096). `root` returns a nested tree
   matching `scene.write` (omits default fields, un-IDed entities and sections).
+  In Edit, counts and pages include only entities with saved IDs. `include_runtime:true` also
+  shows generated entities, such as shape previews. Game queries include runtime entities.
   - Base fields (`Transform`, `Name`, `Id`, `Parent`, `Hidden`, `Disabled`) sit at top level
     (`enabled`, `active`, `off`, `prefab`), not inside `components` (writing them in `components`
     -> `-32602`). Runtime entities use hex handles.
@@ -648,6 +650,15 @@ immediately. Once Joined, the guest's `join_timing` reports milliseconds spent p
 checkout (including Kai), copying reusable products, building, switching projects and syncing the
 first snapshot (`prepare_ms`, `reuse_ms`, `build_ms`, `switch_ms`, `sync_ms`, `total_ms`). The
 timer starts at Join or when the guest receives the new revision after a successful host build.
+`join_timing.reloaded` means the editor kept its application and loaded the new library in place.
+`relayed` and each peer's `relayed` identify connections using the encrypted fallback. Inspect
+`transport.relay` for traffic and drops.
+
+`collab.proposals` lists pending changes on the host and recent submissions on the guest.
+Pass `id` for file differences. `Code` from trusted writers builds, runs project tests and loads
+automatically. Inspect `validation` on the host and `sent` on the guest for progress and errors.
+Only `Import` needs `collab.review` with `id`, `answer=Accept` or `answer=Reject` and optional
+`reason`. Publishing to Kai remains a separate host operation.
 
 ## Project panels
 

@@ -343,8 +343,8 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/9` messages and chunk messages). It imports `std/*`, `store`,
-  `net` (its non-blocking connect alone) and `core:` alone, never `core`, `asset`, `project`,
+  connection over TCP, the `kai/10` messages and chunk messages). It imports `std/*`, `store`,
+  `net` (non-blocking connect and datagram size) and `core:`, never `core`, `asset`, `project`,
   `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
   `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
   `cook/*`, `editor` and the tools do, so a game's code never reaches it.
@@ -355,7 +355,8 @@ Numbered layers; a package only imports lower layers.
 - **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
   by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
-  keeps. It imports `kai`, `kai/authority`, `store` and `core:`.
+  keeps. Its live transport carries sealed `net` datagrams over UDP or, for an unreachable guest,
+  through its Kai watch. It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, and the
   sweep. It imports `kai`, `kai/authority`, `kai/remote`, `store`, `std/base` and `core:`

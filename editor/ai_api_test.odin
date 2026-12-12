@@ -10,6 +10,34 @@ import "mirai:std/serial"
 @(private)
 Ai_Api_Test_Sky :: struct {level:f32}
 
+@(test)
+the_last_live_submission_survives_reopening_without_becoming_an_undo :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"ai-live-files");if root=="" {return}
+    db:ai_store.Store
+    if !testing.expect_value(t,ai_store.open(&db,root),"") {return}
+    defer ai_store.close(&db)
+    c:=ai_store.Conversation{id=1}
+    task:=new(Ai_Task);defer free(task)
+    tr:=&task.transcript
+    ai_transcript_add(tr,"First",.Prompt)
+    ai_transcript_add(tr,"game/old.odin",.Source)
+    ai_transcript_add(tr,"Second",.Prompt)
+    ai_transcript_add(tr,"game/new.odin",.Source)
+    ai_transcript_add(tr,"editor/panel.odin",.Source)
+    ai_transcript_add(tr,"Checking files",.Note)
+    if !testing.expect_value(t,ai_transcript_save(&db,&c,tr),"") {return}
+    tr^={}
+    if !testing.expect_value(t,ai_transcript_load(&db,c.id,tr),"") {return}
+    task.state,task.review_finished=.Done,true
+    s:Session
+    r:=ai_task_result(&s,task,context.temp_allocator,true,0)
+    if !testing.expect_value(t,len(r.changed_files),2) {return}
+    testing.expect(t,r.changed_files[0]=="game/new.odin" && r.changed_files[1]=="editor/panel.odin")
+    testing.expect(t,!r.review_pending && !r.revertible && r.transcript[3].kind=="source")
+    ai_transcript_add(tr,"Third",.Prompt)
+    testing.expect_value(t,len(ai_task_result(&s,task,context.temp_allocator,false,0).changed_files),0)
+}
+
 @(private)
 @(test_world)
 Ai_Api_Test_World :: struct {

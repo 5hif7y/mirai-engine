@@ -36,7 +36,7 @@ Collab_Fetch :: struct {
 
 COLLAB_HOST_FILES :: "Only the host can add, move, rename or delete project files. Ask the host or propose an import."
 COLLAB_HOST_SCENE :: "Only the host can switch scenes. Ask the host or leave the session first."
-COLLAB_HOST_SETTINGS :: "Only the host can change project settings and plugins."
+COLLAB_FIXED_SETTINGS :: "Leave the session to change project settings or plugins."
 
 @(private)
 collab_files_free :: proc(st:^Collab_State) {
@@ -330,6 +330,7 @@ collab_file_put :: proc(s:^Session,st:^Collab_State,origin:int,relative:string,p
            h.kind!=file.kind || h.kind_version!=file.kind_version {return false}
         // A reimport requires approval even if it would keep the same id.
         types:=&s.app.assets.types
+        if asset.verify(&a,types,"")!="" {return false}
         source,e:=asset.import_info(&a,types)
         if e!=.None || (source!=nil)!=(.Cooked in h.flags) {return false}
         if source!=nil {

@@ -295,10 +295,9 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
     case .Accept:
         link,linked:=collab_link(s)
         if why:=collab_invite_fits(&n,link,linked);why!="" {return why}
-        if c.name_length==0 {collab_name_set(c,s.kai.team.team.name)}
         digits:[64]u8
         host:=vcs.hex_text(n.from[:],digits[:])
-        if error:=collab_join(s,host,string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
+        if error:=collab_join(s,host,"",at=at,transport=transport);error!=.None {return collab_error_text(error)}
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
             kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id),0)

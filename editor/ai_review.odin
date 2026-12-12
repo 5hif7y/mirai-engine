@@ -655,7 +655,7 @@ ai_review_file_put_back :: proc(s:^Session,m:^Ai,task:^Ai_Task,path:string) -> s
     return ""
 }
 
-AI_GUEST_FILES :: "A guest changes the files of the project only through the host: what its agents write is proposed when their turn ends"
+AI_GUEST_FILES :: "A guest cannot restore project files. Scene edits are live and verified code syncs through the host."
 
 // Whether a guest of a live session would write files of the project by
 // reverting or restoring a review: a guest's turns hold none (ai_code_propose),

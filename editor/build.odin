@@ -183,7 +183,7 @@ build_run_destroy :: proc(r:^Build_Run) {
 // code or a run of the tests of test_package (names: those asked; none, all),
 // against the libraries this editor loads, and returns at once: build_poll
 // takes what it ended with. "" when it started.
-build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folder,test_package:string,names:[]string,seconds:f64) -> string {
+build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folder,test_package:string,names:[]string,seconds:f64,root:="") -> string {
     b:=s.build
     if build_busy(b) {return "A build, a check or a run of the tests is running: wait for it"}
     if c:=collab_of(s);c!=nil && (c.pending!=nil || s.live_next!=nil) {return "Wait for the live project to finish opening"}
@@ -193,7 +193,9 @@ build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folde
         if _,message:=install.sync(s.project_root,context.temp_allocator);message!="" {notify(s,message)}
     }
     build_run_free(b)
-    r:=build_run_spawn(s.project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,s.kai!=nil && s.kai.state!=nil)
+    project_root:=s.project_root if root=="" || action==.Build else root
+    kai:=project_root==s.project_root && s.kai!=nil && s.kai.state!=nil
+    r:=build_run_spawn(project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,kai)
     if r==nil {return "No thread could be started for it"}
     b.run=r
     if action==.Build {

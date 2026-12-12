@@ -8,6 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:asset"
+import ka "mirai:cook/kai"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -19,6 +20,7 @@ import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
+import "mirai:ui"
 
 // An editor of a live session over a simulated network: its project at its
 // root, its assets under assets/, and a store of its own with its device key.
@@ -63,6 +65,7 @@ live_end_destroy :: proc(e:^Live_End) {
 Live_Net :: struct {
     sim:wire.Sim_Network,
     now:f64,
+    clock:time.Tick, // the relay's rate limit and threads run on wall time
     host,guest:^Live_End,
     frame:mem.Arena,
     frame_bytes:[]u8,
@@ -98,12 +101,15 @@ live_net_destroy :: proc(n:^Live_Net) {
     delete(n.frame_bytes)
 }
 
-// One millisecond of the network: each editor updates its session as a frame
-// does, then its host sends, and the frame's temporary memory goes.
+// Simulate a millisecond per step except while using a real Kai relay.
 @(private="file")
 live_step :: proc(n:^Live_Net) {
     context.temp_allocator=mem.arena_allocator(&n.frame)
-    n.now+=0.001
+    if n.clock=={} {n.now+=0.001} else {
+        now:=time.tick_now()
+        n.now+=time.duration_seconds(time.tick_diff(n.clock,now))
+        n.clock=now
+    }
     wire.sim_network_advance(&n.sim,n.now)
     for e in ([2]^Live_End{n.host,n.guest}) {
         if st:=collab_state(&e.s);st!=nil {
@@ -118,7 +124,7 @@ live_step :: proc(n:^Live_Net) {
 
 @(private="file")
 live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -> bool) -> bool {
-    for _ in 0..<60_000 {
+    for end:=n.now+60;n.now<end; {
         if done(n) {return true}
         if st:=collab_state(&n.guest.s);st!=nil && st.phase==.Ended {return testing.expectf(t,false,"%s: the session ended: %s",what,st.reason)}
         live_step(n)
@@ -128,6 +134,125 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
 
 @(private="file")
 live_joined :: proc(n:^Live_Net) -> bool {return collab_state(&n.guest.s).phase==.Joined && collab_state(&n.host.s).peers[1].joined}
+
+@(test)
+only_an_active_host_passes_a_single_build_restart :: proc(t:^testing.T) {
+    e:=new(Live_End);defer free(e)
+    if !live_end_init(t,e,"live-reopen") {return}
+    defer live_end_destroy(e)
+    s:=&e.s
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",e.root),[]u8{'x'})==nil) {return}
+    build:=Build_State{started_sources=code_fingerprint(e.root)}
+    s.build=&build
+    link:=remote.Link{org={0=1},repo={0=2}}
+    st,err:=collab_start(s,.Host,0,"Ana",link)
+    if !testing.expect_value(t,err,Collab_Error.None) {return}
+    st.phase,st.link.step,st.link.writes,st.host_key=.Joined,.Open,true,e.key
+    args:=make([dynamic]string,context.temp_allocator)
+    append(&args,"--built","--documents","tabs")
+    testing.expect(t,!live_reopen_pass(s,{"--gpu-lost","failure"},&args))
+    st.link.writes=false
+    testing.expect(t,!live_reopen_pass(s,{"--built"},&args))
+    st.link.writes=true
+    build.started_sources+=1
+    testing.expect(t,!live_reopen_pass(s,{"--built"},&args))
+    build.started_sources-=1
+    if !testing.expect(t,live_reopen_pass(s,{"--built"},&args)) {return}
+    o,ok:=options_read(args[:])
+    code,read:=live_code_hash(e.root)
+    testing.expect(t,ok && read && o.share==st.port && base.text_get(o.reopen.name[:])=="Ana")
+    testing.expect(t,!start_deferred(o) && len(options_passed(args[:]))==0)
+    testing.expect(t,live_reopen_matches(o.reopen,link,e.key,code))
+    for i in 0..<4 {
+        r:=o.reopen
+        switch i {
+        case 0: r.device[0]~=1
+        case 1: r.org[0]~=1
+        case 2: r.repo[0]~=1
+        case 3: r.code[0]~=1
+        }
+        testing.expect(t,!live_reopen_matches(r,link,e.key,code))
+    }
+    token:=args[len(args)-1]
+    for invalid in ([][]string{
+        {"--resume-live",token},{"--built","--resume-live",token},
+        {"--built","--documents","tabs","--resume-live",token[:len(token)-1]},
+        {"--built","--documents","tabs","--resume-live",token,"--join","-"},
+        {"--built","--documents","tabs","--resume-live",token,"--gpu-lost","failure"},
+    }) {
+        _,accepted:=options_read(invalid)
+        testing.expect(t,!accepted)
+    }
+    collab_leave(s)
+    testing.expect(t,!live_reopen_pass(s,{"--built"},&args))
+    collab_start_asked(s,o)
+    c:=collab_of(s)
+    testing.expect(t,c.asked.role==.Host && string(c.name[:c.name_length])=="Ana")
+    status:=new(Api_Collab_Status,context.temp_allocator)
+    method:=api.Method{result_id=Api_Collab_Status}
+    api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
+    testing.expect(t,status.role==.Host && status.phase==.Updating)
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx)) {return}
+    defer ui.context_destroy(&ctx)
+    e.gui.ctx,e.gui.begun=&ctx,true
+    ui.popup_open(&ctx,share_popup(&e.gui),{700,10,40,32})
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+        share_build(s)
+        frame:=ui.frame_end(&ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    }
+    cancel,visible:=ui.widget_rect(&ctx,shell_id(&e.gui,"share_cancel"))
+    if !testing.expect(t,visible && cancel.w>0) {return}
+    at:=[2]f32{cancel.x+cancel.w/2,cancel.y+cancel.h/2}
+    for input in ([]ui.Input{
+        {size={800,600},pointer=at,pressed={.Left},down={.Left}},
+        {size={800,600},pointer=at,released={.Left}},
+    }) {
+        ui.frame_begin(&ctx,input)
+        share_build(s)
+        ui.frame_end(&ctx)
+    }
+    collab_update(s)
+    testing.expect(t,c.asked.role==.None && c.state==nil)
+}
+
+@(test)
+live_reopen_waits_for_the_previous_editor_to_release_its_sandbox :: proc(t:^testing.T) {
+    e:=new(Live_End);defer free(e)
+    if !live_end_init(t,e,"live-reopen-lock") {return}
+    defer live_end_destroy(e)
+    s:=&e.s
+    file:=fmt.tprintf("%s/assets/draft.txt",e.root)
+    if !testing.expect(t,os.write_entire_file(file,"original")==nil) {return}
+    old:=new(ka.Project,context.temp_allocator)
+    if !testing.expect_value(t,ka.project_create(old,e.root,&s.store),vcs.Error.None) {return}
+    ka.project_close(old)
+    if !testing.expect_value(t,ka.sandbox_enter(e.root,&s.store),vcs.Error.None) {return}
+    if !testing.expect(t,os.write_entire_file(file,"temporary")==nil) {return}
+    k:Kai
+    authorship:Kai_Authorship
+    s.kai,s.kai_authorship=&k,&authorship
+    defer {kai_close(s);delete(authorship.items);delete(authorship.waiting)}
+    c:=collab_of(s)
+    {
+        if !testing.expect_value(t,ka.project_open(old,e.root,&s.store),vcs.Error.None) {return}
+        defer ka.project_close(old)
+        kai_open(s)
+        collab_start_asked(s,{share=7950,reopen={device=e.key}})
+        collab_asked_poll(s,c)
+        testing.expect(t,k.error==.Locked && k.state==nil && live_reopening(c))
+    }
+    c.asked.tried=time.tick_add(time.tick_now(),-time.Second)
+    collab_asked_poll(s,c)
+    testing.expect(t,k.error==.None && k.state!=nil && ka.sandbox_active(e.root))
+    collab_leave(s)
+    kai_close(s)
+    _,err:=ka.sandbox_leave(e.root,&s.store,false)
+    restored,_:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect(t,err==.None && !ka.sandbox_active(e.root) && string(restored)=="original")
+}
 
 @(test)
 host_link_failure_closes_the_guest_connection :: proc(t:^testing.T) {
@@ -183,16 +308,20 @@ the_guest_keeps_the_socket_but_renews_its_identity_across_builds :: proc(t:^test
         live_dispose(s.live)
     }
     s.live=new(Live_Open,runtime.heap_allocator())
-    first,e:=collab_start(s,.Guest,0,"Ben",{})
+    collab_start_asked(s,{name="Ben"})
+    first,e:=collab_start(s,.Guest,0,"",{})
     if !testing.expect_value(t,e,Collab_Error.None) {return}
+    c:=collab_of(s)
+    testing.expect_value(t,string(c.name[:c.name_length]),"Ben")
     port,key,socket:=first.port,first.dh.public,s.live.udp.socket
     testing.expect(t,port>0 && s.live.udp.open)
     collab_destroy(s)
     next:=new(Live_Open,runtime.heap_allocator())
     live_dispose(s.live,next)
     s.live=next
-    second,err:=collab_start(s,.Guest,0,"Ben",{})
+    second,err:=collab_start(s,.Guest,0,"Anna",{})
     if !testing.expect_value(t,err,Collab_Error.None) {return}
+    testing.expect_value(t,string(c.name[:c.name_length]),"Anna")
     testing.expect(t,second.port==port && next.udp.socket==socket && second.dh.public!=key)
     collab_destroy(s)
     live_dispose(s.live)
@@ -285,6 +414,58 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     testing.expect(t,meets==2 && dropped>0 && status.port_retried && status.port!=first && status.port==int(l.udp.address.port))
     testing.expect(t,gs.probed && hs.peers[1].key==guest.key && gs.host_addresses[0]==wire.address_loopback(hs.port))
     testing.expect(t,s.live==l && s.live_next==nil && !s.live_return && collab_of(s).pending==nil && l.timing.build_ms==0)
+
+    // The old watch can still list the session while the replacement editor starts.
+    if !testing.expect(t,l.session==hs.dh.public) {return}
+    collab_destroy(&host.s,.Restart)
+    c:=collab_of(s)
+    watching:=false
+    for started:=time.tick_now();time.tick_since(started)<3*time.Second && !watching; {
+        collab_update(s)
+        if s.live_return {break}
+        _,e:=remote.event_wait(&se,10*time.Millisecond)
+        if !testing.expect_value(t,e,vcs.Error.None) {return}
+        if c.pending==nil {continue}
+        peers,pe:=remote.presence(&se,org,repo)
+        if !testing.expect_value(t,pe,vcs.Error.None) {return}
+        for p in peers {if p.key==guest.key && p.connections!=0 {watching=true}}
+    }
+    if !testing.expect(t,watching && c.pending!=nil && gs.phase==.Ended) {return}
+    step,_:=collab_link_step(c.pending)
+    testing.expect(t,step==.Working && !collab_can_edit(s))
+    collab_leave(s)
+    collab_update(s)
+    testing.expect(t,s.live_return && c.pending==nil && c.state==nil)
+
+    // A fresh session key, even at the same revision, permits a new introduction.
+    other,ok:=wire.dh_key()
+    if !testing.expect(t,ok) {return}
+    fresh:=remote.Live_Session{host=l.host,repo=repo,revision=l.revision,dh=other.public}
+    stale:=fresh
+    stale.dh=l.session
+    testing.expect(t,!live_reopened({stale},l) && !live_reopened({stale,fresh},l))
+    testing.expect(t,!live_reopened({{host=guest.key,repo=repo,dh=other.public}},l))
+    if !testing.expect_value(t,remote.live_open(&se,org,repo,l.revision,other.public,{lan}),vcs.Error.None) {return}
+    check:remote.Session
+    if !testing.expect_value(t,remote.session_open(&check,server,team.identity),vcs.Error.None) {return}
+    defer remote.session_close(&check)
+    // Like a link thread, the wait owns its scratch space.
+    arena:mem.Arena
+    mem.arena_init(&arena,make([]u8,4<<20,context.temp_allocator))
+    context.temp_allocator=mem.arena_allocator(&arena)
+    next:=Live_Open{host=l.host,started=time.tick_now()}
+    job:=Collab_Link{previous=l,prepare=&next,org=org,repo=repo}
+    list,why:=live_reopen_wait(&job,&check)
+    testing.expectf(t,len(list)==1 && list[0]==fresh && why=="","%s",why)
+    next.started=time.tick_add(time.tick_now(),-LIVE_REOPEN_WAIT)
+    _,why=live_reopen_wait(&job,&check)
+    testing.expect(t,strings.contains(why,"in time"))
+    remote.session_close(&check)
+    if !testing.expect_value(t,remote.member_set(&se,org,{key=guest.key,role=.None,name="ben",device="desk"}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.session_open(&check,server,team.identity),vcs.Error.None) {return}
+    next.started=time.tick_now()
+    _,why=live_reopen_wait(&job,&check)
+    testing.expectf(t,strings.contains(why,"lost access"),"%s",why)
 }
 
 @(test)
@@ -299,6 +480,7 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
         {.Denied_Security,.Connecting,false},{.Denied_Protocol,.Connecting,false},
         {.Protocol_Error,.Connecting,false},{.Revoked,.Connecting,false},
         {.Unauthorized,.Connecting,false},{.Closed,.Connecting,false},
+        {.Restart,.Connecting,false},{.Restart,.Joined,false},
         {.Connect_Timeout,.Syncing,false},{.Connect_Timeout,.Connecting,true},
     }) {
         gs,e:=collab_start(s,.Guest,0,"Ben",{})
@@ -307,6 +489,16 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
         port:=gs.port
         collab_command(s,gs,{kind=.Disconnected,reason=c.reason},0)
         testing.expectf(t,gs.phase==.Ended && gs.port==port && gs.link.thread==nil,"unexpected retry on %v in %v",c.reason,c.phase)
+        collab_destroy(s)
+    }
+    // Kai must introduce exactly the session that supplied the revision.
+    for peer in ([]remote.Live_Peer{{dh={0=2},revision={0=1}},{dh={0=1}},{revision={0=1}}}) {
+        gs,e:=collab_start(s,.Guest,0,"Ben",{})
+        if !testing.expect_value(t,e,Collab_Error.None) {return}
+        s.live.session={0=1}
+        gs.phase,gs.revision,gs.link.step,gs.link.peer=.Connecting,{0=1},.Met,peer
+        collab_guest_poll(s,gs,0)
+        testing.expect(t,gs.phase==.Ended && strings.contains(gs.reason,"session changed") && collab_of(s).pending==nil)
         collab_destroy(s)
     }
     gs,e:=collab_start(s,.Guest,0,"Ben",{})
@@ -412,6 +604,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     hs.link.roles_moved+=1
     if !live_until(t,n,"the guest joins",live_joined) {return}
     testing.expect(t,hs.peers[1].admitted && hs.peers[1].key==guest.key && hs.peers[1].role==.Writer,"the host knows the guest by the device key it proved")
+    testing.expect(t,remote.live_relay_stats(&hs.lu)=={} && remote.live_relay_stats(&collab_state(&guest.s).lu)=={},"a direct session forwards no bytes")
 
     stroke:=live_bytes(8<<10,7);defer delete(stroke)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/assets/stroke.bin",host.root),stroke)==nil)
@@ -457,6 +650,111 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     get:=serial.writer_bytes(&w)
     hostile:=[][]u8{{},{1,0,0,0},get[:len(get)-1],{3,0,0,0,0},{2,1,0,0,0,1,1,0,0xff}}
     for bytes,i in hostile {testing.expectf(t,!collab_chunk_take(&host.s,hs,1,bytes),"hostile %d is refused",i)}
+}
+
+// Only UDP is simulated. Both link threads use the real authenticated Kai
+// server, including backup, watch, membership, and the guest introduction.
+@(test)
+an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"collab-relay") {return}
+    defer hub.server_stop(&sv)
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-relay",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    server:=kai_server_text(&sv)
+    admin,member:remote.Team
+    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.team_close(&admin)
+    if !testing.expect_value(t,remote.team_open(&member,&guest.s.store),vcs.Error.None) {return}
+    defer remote.team_close(&member)
+    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.team_profile_set(&member,"Ben","Desk"),vcs.Error.None)
+    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+    repo:vcs.Repo
+    if !testing.expect_value(t,vcs.repo_create(&repo,&host.s.store,admin.identity,vcs.random_id(vcs.Workspace_Id)),vcs.Error.None) {return}
+    defer vcs.repo_close(&repo)
+    se:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
+    defer remote.session_close(&se)
+    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo.id,name="game",access=.Org}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
+    if !testing.expect_value(t,je,vcs.Error.None) {return}
+
+    // Distinct names keep the snapshot above a reliable channel window
+    // even after the scene's document is compressed.
+    OBJECTS :: 6144
+    seed:=u64(87)
+    for i in 1..=OBJECTS {
+        e:=core.create(&host.world.entities)
+        core.add(&host.world.ids,e,{value=base.Entity_Id(i)})
+        name:core.Name
+        for &b in name.text[:len(name.text)-1] {b=u8(33+base.splitmix_next(&seed)%90)}
+        core.add(&host.world.names,e,name)
+        core.add(&host.world.transforms,e,core.Transform{{f32(i),0,0},1,{1,1,1}})
+    }
+    core.world_settle(edited_world(&host.s))
+    history.edits_reset(&host.edits,edited_world(&host.s))
+    hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    for st in ([2]^Collab_State{hs,gs}) {
+        st.link^={}
+        st.org,st.repo,st.revision=org,repo.id,vcs.repo_working(&repo)
+    }
+    hs.asked=hs.revision
+    gs.host_key,gs.phase=host.key,.Connecting
+    wire.sim_endpoint_conditions(&n.sim,0,{loss=1})
+    wire.sim_endpoint_conditions(&n.sim,1,{loss=1})
+    if !live_until(t,n,"the host opens",proc(n:^Live_Net) -> bool {
+        hs:=collab_state(&n.host.s)
+        return hs==nil || hs.phase==.Joined
+    }) || !testing.expectf(t,collab_state(&host.s)!=nil,"%s",base.text_get(collab_of(&host.s).failure[:])) {return}
+    if !testing.expect(t,collab_link_begin(&guest.s,gs,false)) {return}
+    if !live_until(t,n,"the guest tries UDP",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.guest.s).connect_asked
+    }) {return}
+    for _ in 0..<4500 {live_step(n)}
+    testing.expect(t,!gs.link.need_relay && remote.live_relay_stats(&gs.lu)=={} && remote.live_relay_stats(&hs.lu)=={})
+    n.clock=time.tick_now()
+    if !live_until(t,n,"the sealed session connects through Kai",live_joined) {return}
+    testing.expect_value(t,len(guest.world.ids.values),OBJECTS)
+    method:=api.Method{result_id=Api_Collab_Status}
+    for s in ([2]^Session{&guest.s,&host.s}) {
+        status:=new(Api_Collab_Status,context.temp_allocator)
+        api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
+        testing.expect(t,status.relayed && status.transport.relay.sent>0 && status.transport.relay.received>0)
+        testing.expect(t,status.peers[s==&host.s?1:0].relayed)
+    }
+    testing.expectf(t,remote.live_relay_stats(&gs.lu).received>256<<10,"sealed bytes received: %d",remote.live_relay_stats(&gs.lu).received)
+    testing.expect(t,hs.peers[1].key==guest.key && hs.peers[1].role==.Writer)
+    id:=gs.self
+    // A probe reaches the host. Its response cannot reach the guest.
+    wire.sim_endpoint_conditions(&n.sim,1,{})
+    gs.probe_at=n.now
+    for _ in 0..<200 {live_step(n)}
+    testing.expect(t,!gs.link.direct)
+    e:=api_entity(edited_world(&guest.s),1)
+    if !testing.expect(t,e!=core.NONE && entity_rename(&guest.s,e,"Edited through Kai")) {return}
+    prefab_fixture_step(&guest.f)
+    if !live_until(t,n,"a guest edit goes to the host",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.host.s).received_edits>0
+    }) {return}
+    wire.sim_endpoint_conditions(&n.sim,0,{})
+    gs.probe_at=n.now
+    if !live_until(t,n,"the same connection roams to UDP",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.guest.s).link.direct
+    }) {return}
+    before:=remote.live_relay_stats(&gs.lu)
+    testing.expect(t,!collab_peer_relayed(gs,&gs.peers[0]))
+    n.clock={}
+    for _ in 0..<1000 {live_step(n)}
+    testing.expect(t,gs.phase==.Joined && gs.self==id && hs.peers[id].joined)
+    testing.expect(t,remote.live_relay_stats(&gs.lu).sent==before.sent)
 }
 
 // A reader follows the scene and can select and play, without a local fork.

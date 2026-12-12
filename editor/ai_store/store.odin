@@ -208,6 +208,7 @@ Line_Kind :: enum u8 {
     Note,   // said by the editor: why it did not start, how it ended
     Report, // a turn of a subagent of this chat ended; the text is the id of the subagent
     Divider, // a new context of the chat began; the text says why
+    Source, // the project path of a source submitted by this Live turn
 }
 
 Line :: struct {

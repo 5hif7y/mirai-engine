@@ -28,6 +28,7 @@ Live_Open :: struct {
     client:u64,
     at:wire.Address,
     transport:wire.Transport,
+    udp:wire.Udp, // The guest keeps its bound port across builds, never its session keys.
 }
 
 // Measured on the guest, from the join request or the host's new-revision notice
@@ -45,9 +46,10 @@ live_stage_ms :: proc(l:^Live_Open) -> f64 {
 
 live_guest :: proc(s:^Session) -> bool {return s.live!=nil}
 
-live_dispose :: proc(l:^Live_Open) {
+live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
     if l==nil {return}
     context.allocator=runtime.heap_allocator()
+    if next!=nil {next.udp=l.udp} else {wire.udp_close(&l.udp)}
     vcs.export_free(&l.files)
     if l.root!="" {live_checkout_release(l.root,&l.lock)}
     free(l)

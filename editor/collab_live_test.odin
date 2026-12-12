@@ -125,6 +125,55 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
 @(private="file")
 live_joined :: proc(n:^Live_Net) -> bool {return collab_state(&n.guest.s).phase==.Joined && collab_state(&n.host.s).peers[1].joined}
 
+@(test)
+guest_tries_all_routes_and_keeps_the_play_invitation_ipv4 :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-routes",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    gs:=collab_state(&guest.s)
+    lan:=wire.address_ip4(192,168,1,40,39461)
+    gs.at={}
+    gs.link.peer.count=3
+    gs.link.peer.candidates={remote.live_candidate(lan),remote.live_candidate(wire.address_loopback(39461)),remote.live_candidate(wire.address_loopback6(39461))}
+    // The memory transport cannot reach IP endpoints, so all three are still pending.
+    live_step(n)
+    live_step(n)
+    testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(3))
+    testing.expect_value(t,gs.invitation.lan,lan)
+    testing.expect_value(t,gs.invitation.public,wire.address_loopback(39461))
+}
+
+@(test)
+the_guest_keeps_the_socket_but_renews_its_identity_across_builds :: proc(t:^testing.T) {
+    guest:=new(Live_End);defer free(guest)
+    if !live_end_init(t,guest,"collab-udp") {return}
+    s:=&guest.s
+    defer {
+        live_end_destroy(guest)
+        live_dispose(s.live)
+    }
+    s.live=new(Live_Open,runtime.heap_allocator())
+    first,e:=collab_start(s,.Guest,0,"Ben",{})
+    if !testing.expect_value(t,e,Collab_Error.None) {return}
+    port,key,socket:=first.port,first.dh.public,s.live.udp.socket
+    testing.expect(t,port>0 && s.live.udp.open)
+    collab_destroy(s)
+    next:=new(Live_Open,runtime.heap_allocator())
+    live_dispose(s.live,next)
+    s.live=next
+    second,err:=collab_start(s,.Guest,0,"Ben",{})
+    if !testing.expect_value(t,err,Collab_Error.None) {return}
+    testing.expect(t,second.port==port && next.udp.socket==socket && second.dh.public!=key)
+    collab_destroy(s)
+    live_dispose(s.live)
+    s.live=nil
+    released:wire.Udp
+    if testing.expect(t,wire.udp_open(&released,wire.address_any6(port))) {wire.udp_close(&released)}
+}
+
 // A late guest first sees the current edit. The running game still uses its
 // original snapshot, delivered directly to the guest Play provider.
 @(test)

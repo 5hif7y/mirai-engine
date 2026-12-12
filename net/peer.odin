@@ -69,7 +69,7 @@ MAX_CONNECTIONS :: 1024
 @(private) CHECKSUM_BYTES :: 4
 @(private) ACCEPT_BYTES :: 10   // object capacity, ticks of history and the slot of the connection: the payload of a Response
 @(private) RESPONSE_BYTES :: 1+8+KEY_BYTES+ACCEPT_BYTES+TAG_BYTES+CHECKSUM_BYTES
-@(private) CANDIDATES :: 2      // addresses a client asks at once: those of an invitation
+@(private) CANDIDATES :: 3      // LAN, observed endpoint, and mapped port or IPv6
 @(private) TRANSPORT_VERSION :: 14 // of the layout of the handshake and of the datagrams after it: raised when it changes
 
 Connection_Stats :: struct {

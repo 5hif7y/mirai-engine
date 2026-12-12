@@ -36,7 +36,7 @@ launch :: proc(args:[]string,frame:proc(s:^Session) -> bool) -> int {
         change:bool
         code,next,change=run(&window,args,&options,frame)
         // run has released the worlds and unloaded all project libraries.
-        live_dispose(window.live)
+        live_dispose(window.live,next)
         if !change {break}
         window.live=next
         options.project=root if next==nil else next.root

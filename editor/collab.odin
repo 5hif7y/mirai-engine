@@ -400,11 +400,13 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
         return nil,.No_Random
     }
     st.virtual=transport.send!=nil
-    if !st.virtual && !wire.udp_open(&st.udp,wire.address_any6(role==.Host?port:0)) {
+    udp:=&st.udp
+    if role==.Guest && s.live!=nil {udp=&s.live.udp}
+    if !st.virtual && !udp.open && !wire.udp_open(udp,wire.address_any6(role==.Host?port:0)) {
         free(st)
         return nil,.Transport
     }
-    st.lu.inner=transport if st.virtual else wire.udp_transport(&st.udp)
+    st.lu.inner=transport if st.virtual else wire.udp_transport(udp)
     st.link=new(Collab_Link)
     desc:=wire.Host_Desc{
         mode=.Server if role==.Host else .Client,transport=remote.live_transport(&st.lu,st.lu.inner),
@@ -423,7 +425,7 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
     }
     collab_tables_build(s,st)
     st.epoch=s.edits.epoch
-    st.port=int(st.udp.address.port)
+    st.port=int(udp.address.port)
     st.started=collab_now(st)
     c.state=st
     return st,.None

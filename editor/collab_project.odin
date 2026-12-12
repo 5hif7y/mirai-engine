@@ -527,7 +527,7 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         probed:=link.probed
         sync.mutex_unlock(&link.lock)
         st.probed,st.role_in_repo=probed,peer.role
-        addresses:[2]wire.Address
+        addresses:[vcs.SESSION_CANDIDATES]wire.Address
         n:=0
         if st.at.kind!=.None {
             addresses[0]=st.at
@@ -538,7 +538,12 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
             addresses[n]=remote.live_address(c)
             n+=1
         }
-        st.invitation.lan,st.invitation.public=addresses[0],n>1?addresses[1]:{}
+        // Play invitation codes carry IPv4 only. The session tries all routes.
+        for address in addresses[:n] {
+            if address.kind!=.IP4 {continue}
+            if st.invitation.lan.kind==.None {st.invitation.lan=address}
+            else {st.invitation.public=address;break}
+        }
         claim,signed:=collab_claim(s,peer.dh,st.dh.public)
         if !signed {
             collab_end(st,"the device key of this machine could not be read: join again")

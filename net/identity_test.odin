@@ -97,7 +97,8 @@ net_ik_authorize_and_revoke :: proc(t:^testing.T) {
     seen:[4]Seen
     claim:=transmute([]u8)string(CLAIM)
 
-    testing.expect_value(t,host_connect_identity(first,server_id.public,claim,address_memory(0)),Error.None)
+    // Only the third route in the server's introduction reaches the host.
+    testing.expect_value(t,host_connect_identity(first,server_id.public,claim,address_memory(7),address_memory(6),address_memory(0)),Error.None)
     message_send(first,0,0,transmute([]u8)string("early"))
     steps(&w,30,hosts,seen[:])
     testing.expect(t,seen[0].connected_count==1 && seen[1].connected_count==1)

@@ -79,8 +79,6 @@ lock_release :: proc(lock:^Lock) {
     lock^={}
 }
 
-@(private) FILE_CLONE_AVAILABLE :: false
-
 // What tells a file from another that took its place with the same size and
 // time: nothing here. A folder's listing gives no file index, and one read
 // from the file alone would differ from it in every row.

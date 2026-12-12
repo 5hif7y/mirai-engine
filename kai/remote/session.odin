@@ -18,7 +18,7 @@ import "mirai:store"
 REQUEST_SECONDS :: 60 // a server silent for this long after a request is unreachable
 RECEIVE_SLICE :: 200*time.Millisecond
 EVENTS_HELD :: 16 // events a watching session keeps while a request waits for its answer
-EVENT_BYTES :: 1+size_of(kai.Org_Id)+size_of(kai.Key)+kai.NOTE_MAX // the largest event after its id: a Note
+EVENT_BYTES :: 1+size_of(kai.Org_Id)+size_of(kai.Key)+kai.NOTE_MAX // largest kept event: a Note
 
 // One connection to a server.
 Session :: struct {
@@ -576,6 +576,8 @@ Event :: struct {
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
     guest:Live_Peer,  // of a Session_Meet (collab.odin)
+    dh:[32]u8,        // the authenticated route of a Session_Data
+    packet:[]u8,      // a sealed datagram, in the session's buffer until the next call
     lost:bool,        // with kind None: events came while the session kept EVENTS_HELD, and were let go
 }
 
@@ -612,7 +614,13 @@ watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
 @(private)
 event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
     h:=l.held
-    if h==nil || id!=h.id || len(bytes)>EVENT_BYTES {return false}
+    if h==nil || id!=h.id {return false}
+    // Datagrams can be retransmitted. They never evict membership events.
+    if len(bytes)>0 && bytes[0]==u8(kai.Event_Kind.Session_Data) {
+        event:Event
+        return live_packet_read(&event,bytes)
+    }
+    if len(bytes)>EVENT_BYTES {return false}
     if h.count==EVENTS_HELD {
         h.lost=true
         return true
@@ -640,7 +648,7 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
         kind,body,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,wait)
         if !ok {
             // A wait that ran out is no failure; anything sooner is the connection's end.
-            if time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
+            if !sync.atomic_load(&l.c.closed) && time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
             return {},session_fail(l,.Unreachable)
         }
         if kind!=.Event || len(body)<4 || l.held==nil || u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24!=l.held.id {return {},session_fail(l,.Corrupt)}
@@ -659,6 +667,8 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     case .Session_Meet:
         if !live_meet_parse(rest,&event.guest) {return {},session_fail(l,.Corrupt)}
         event.repo=event.guest.repo
+    case .Session_Data:
+        if !live_packet_read(&event,bytes) {return {},session_fail(l,.Corrupt)}
     case .Presence:
         if len(rest)!=size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)

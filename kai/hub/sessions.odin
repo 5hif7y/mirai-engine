@@ -6,14 +6,15 @@ import "core:sync"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/remote"
 
 // The live sessions of the editor, as the server knows them: in memory alone,
 // each on the slot of the watching connection of its host, so it ends with
 // that connection. The server lists them to who has a role of its own in
 // their repository, and introduces a guest to the host and the host to the
 // guest (Session_Meet) with the addresses each named and the one its UDP came
-// from (echo.odin): the session itself goes from one to the other, never
-// through the server. Presence is the same memory: a member is online in an
+// from (echo.odin). Only an introduced guest can request a relay (relay.odin).
+// Presence is the same memory: a member is online in an
 // org while a connection of its device watches the org, however many do.
 
 ECHO_SECONDS :: 15 // a token of the echo answers for this long
@@ -28,6 +29,8 @@ Live :: struct {
     token:[kai.ECHO_TOKEN]u8, // what its datagrams to the echo carry; zero: none
     token_until:time.Tick,
     echoed:kai.Session_Candidate, // where its last datagram came from; port zero: none
+    route:Route, // a guest's last introduction, on this connection alone
+    up,down:time.Tick, // its relay allowance survives repeated joins on this socket
 }
 
 // Reads the candidates a request names: a count and as many, at most
@@ -103,6 +106,7 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         before:kai.Repo_Id
         if watching {
             before=x.live.repo
+            if before!=repo || x.live.dh!=dh {relay_forget(sv,x)}
             x.live.repo,x.live.revision,x.live.dh,x.live.own=repo,revision,dh,own
         }
         sync.mutex_unlock(&sv.lock)
@@ -115,7 +119,10 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         repo:=x.watch_org==org?x.live.repo:{}
-        if repo!={} {x.live.repo,x.live.dh={},{}}
+        if x.watch_org==org {
+            relay_forget(sv,x)
+            x.live.repo,x.live.dh={},{}
+        }
         sync.mutex_unlock(&sv.lock)
         live_ended(sv,org,repo)
         return answer(se,id)
@@ -125,14 +132,13 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         o,e:=authority.org_read(sv.backing,org)
         if e!=.None {return settle(se,id,e)}
         if _,member:=authority.org_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
-        Listed :: struct #packed {repo:kai.Repo_Id,host:kai.Key,revision:kai.Revision}
-        list:=make([dynamic]Listed,context.temp_allocator)
+        list:=make([dynamic]remote.Live_Session,context.temp_allocator)
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if len(list)==255 {break}
             if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.live.repo=={} || repo!={} && x.live.repo!=repo {continue}
             if !authority.org_repo_peer(&o,x.live.repo,se.key) || authority.org_repo_role(&o,x.live.repo,x.c.peer)<.Writer {continue}
-            append(&list,Listed{x.live.repo,x.c.peer,x.live.revision})
+            append(&list,remote.Live_Session{x.live.repo,x.c.peer,x.live.revision,x.live.dh})
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{u8(len(list))},mem.slice_to_bytes(list[:]))
@@ -167,6 +173,9 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
             kai.write_value(&meet,dh)
             candidates_bytes(&meet,theirs[:count])
             if !event_put(&x,org,.Session_Meet,meet.data[:]) {continue}
+            if guest.watching && guest.watch_org==org && guest.live.repo=={} {
+                guest.live.route={host=&x,dh=dh}
+            }
             ours,n:=candidates_of(&x,near)
             kai.write_value(&out,u8(role))
             kai.write_value(&out,x.live.revision)

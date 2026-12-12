@@ -126,6 +126,7 @@ asset_merge :: proc(data:rawptr,input:^vcs.Driver_Input,out:^[dynamic]u8) -> vcs
     ours,origin,theirs:asset.Document
     if asset.document_read(&ours,input.ours)!=.None {return .Unsupported}
     defer asset.document_destroy(&ours)
+    if out==nil {return .Resolved}
     if asset.document_read(&theirs,input.theirs)!=.None {return .Unsupported}
     defer asset.document_destroy(&theirs)
     base_doc:^asset.Document

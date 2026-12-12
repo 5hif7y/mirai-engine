@@ -112,10 +112,10 @@ file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File
     return .None
 }
 
-// The asset both present sides are: its rows and fields, as asset.document_diff
-// says them. false when a side is not an asset.
-@(private)
+// Describe two in-memory asset versions for both Kai and a live proposal.
+// A nil side represents an addition or removal. No repository is required.
 detail_asset :: proc(sides:[2][]u8,out:^File_Detail,allocator:runtime.Allocator) -> bool {
+    if len(sides[0])>DETAIL_BYTES || len(sides[1])>DETAIL_BYTES {return false}
     docs:[2]asset.Document
     present:[2]bool
     for side,k in sides {

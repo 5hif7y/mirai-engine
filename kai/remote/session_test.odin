@@ -6,8 +6,43 @@ import "core:testing"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:store"
+
+@(test)
+a_full_or_closed_relay_leaves_room_for_direct_peers :: proc(t:^testing.T) {
+    sim:wire.Sim_Network
+    if !testing.expect(t,wire.sim_network_init(&sim,{})) {return}
+    defer wire.sim_network_destroy(&sim)
+    other:=wire.sim_endpoint_transport(&sim,1)
+    lu:Live_Udp
+    tr:=live_transport(&lu,wire.sim_endpoint_transport(&sim,0))
+    r:=new(Relay)
+    defer free(r)
+    lu.relay,r.node=r,wire.address_loopback(7350)
+    through,_:=wire.address_relay(r.node,{0=8})
+    direct:=wire.address_memory(1)
+    for _ in r.incoming.packets {
+        testing.expect(t,packet_put(&r.incoming,through.peer,{1}))
+        testing.expect(t,packet_put(&r.out,through.peer,{2}))
+    }
+    testing.expect(t,!packet_put(&r.incoming,through.peer,{1}))
+    testing.expect_value(t,other.send(other.data,{{wire.address_memory(0),{3}}}),1)
+    bytes:[2][wire.PACKET_BYTES]u8
+    batch:=[2]wire.Datagram{{bytes=bytes[0][:]},{bytes=bytes[1][:]}}
+    testing.expect_value(t,tr.receive(tr.data,batch[:]),2)
+    testing.expect(t,batch[0].address==through && batch[0].bytes[0]==1)
+    testing.expect(t,batch[1].address==direct && batch[1].bytes[0]==3)
+    for _ in 0..<2 {
+        testing.expect_value(t,tr.send(tr.data,{{through,{4}},{direct,{5}}}),1)
+        batch[0].bytes=bytes[0][:]
+        testing.expect_value(t,other.receive(other.data,batch[:1]),1)
+        testing.expect(t,batch[0].bytes[0]==5)
+        lu.relay=nil
+    }
+    testing.expect_value(t,live_relay_stats(&lu).dropped,u64(2))
+}
 
 @(private="file")
 Frame :: struct {kind:kai.Msg,bytes:[]u8} // bytes: all after the kind, the id first
@@ -144,6 +179,10 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"a note with no sender",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Note)},org[:],key[:5])}},.Corrupt},
         {"a note past its bound",watch_call,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},
         {"a meeting cut short",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Meet)},org[:],meet[1:])}},.Corrupt},
+        {"an empty relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:])}},.Corrupt},
+        {"an oversized relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:],make([]u8,kai.SESSION_PACKET+1,context.temp_allocator))}},.Corrupt},
+        {"an empty relay address",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],make([]u8,32,context.temp_allocator),{1})}},.Corrupt},
+        {"a relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:],{1})}},.None},
         {"an answer where an event was waited for",watch_call,{{.Ok,ONE},{.Ok,ONE}},.Corrupt},
         {"an event of another watch while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat({7,0,0,0},{u8(kai.Event_Kind.Org)},org[:])}},.Corrupt},
         {"an event longer than any while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},

@@ -66,6 +66,8 @@ a_scene_merges_by_field_through_the_driver :: proc(t:^testing.T) {
 
     d:=Asset_Driver{types=&types}
     drivers:=[1]vcs.Driver{driver(&d)}
+    testing.expect(t,vcs.drivers_merge_file(drivers[:],"lamp.scene",ours))
+    testing.expect(t,!vcs.drivers_merge_file(drivers[:],"bad.scene",ours[:len(ours)/2]))
     m:=vcs.Merger{s=&s,drivers=drivers[:]}
     root,merge_error:=vcs.tree_merge3(&m,tree_with(t,&s,origin),tree_with(t,&s,ours),tree_with(t,&s,theirs))
     testing.expect_value(t,merge_error,vcs.Error.None)

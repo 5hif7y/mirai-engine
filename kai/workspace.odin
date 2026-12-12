@@ -271,10 +271,16 @@ Snapshot_Report :: struct {
 @(private)
 workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,allocator:runtime.Allocator) -> Error {
     w^={options=options,allocator=allocator}
+    w.options.sibling=""
     trimmed:=strings.trim_right(root,"/\\")
     cloned,e:=strings.clone(trimmed,allocator)
     if e!=nil {return .Out_Of_Memory}
     w.root=cloned
+    if options.sibling!="" {
+        sibling,copy_error:=strings.clone(options.sibling,allocator)
+        if copy_error!=nil {delete(w.root,allocator);w.root="";return .Out_Of_Memory}
+        w.options.sibling=sibling
+    }
     w.state.conflicts=make([dynamic]Materialized,allocator)
     w.state.only=make([dynamic]string,allocator)
     w.index.rows=make([dynamic]Stat_Row,allocator)
@@ -401,6 +407,7 @@ workspace_close :: proc(w:^Workspace) {
     delete(w.left)
     delete(w.obliterated,w.allocator)
     lock_release(&w.lock)
+    delete(w.options.sibling,w.allocator)
     delete(w.root,w.allocator)
     w^={}
 }
@@ -966,6 +973,18 @@ Tree_Export :: struct {
     index:Stat_Index,
 }
 
+// A job may keep the source folder, but the workspace can replace its
+// index on the next snapshot. Freeze only the metadata needed for clones.
+export_source :: proc(root:string,index:^Stat_Index,allocator:=context.allocator) -> (out:Tree_Export) {
+    if root=="" || index==nil || len(index.rows)==0 {return}
+    out.index.rows=make([dynamic]Stat_Row,allocator)
+    out.index.pool=make([dynamic]u8,allocator)
+    if _,e:=append(&out.index.rows,..index.rows[:]);e!=nil {export_free(&out);return}
+    if _,e:=append(&out.index.pool,..index.pool[:]);e!=nil {export_free(&out);return}
+    out.root=root
+    return
+}
+
 // Called at most once for objects the export could neither clone nor read
 // locally, including objects with only some chunks here.
 Export_Fetch :: struct {
@@ -987,6 +1006,56 @@ export_seal :: proc(out:^Tree_Export) {
     }
 }
 
+// Files held outside a revision, for example a document still open in an
+// editor. The caller freezes the bytes before handing them to the exporter.
+Overlay_File :: struct {
+    path:string,
+    data:[]u8,
+    removed:bool,
+}
+
+// A detached workspace is a private directory, not a working change. Its
+// base is the exact revision, even when another workspace rewrites the same
+// change. No operation, bookmark, device head or workspace ref is written.
+// The caller owns the directory (also on error) and may edit it on success.
+workspace_detach :: proc(
+    s:^store.Store,revision:Revision,root:string,overlay:[]Overlay_File=nil,
+    obliterated:[]store.Hash=nil,stop:^bool=nil,previous:^Tree_Export=nil,
+    record:^Tree_Export=nil,fetch:=Export_Fetch{},
+) -> (error:Error) {
+    if s==nil || revision=={} || len(overlay)>0 && record!=nil {return .Invalid_Argument}
+    seen:=make(map[string]bool,context.temp_allocator)
+    for f in overlay {
+        if !export_path(f.path) || f.removed && len(f.data)>0 {return .Invalid_Argument}
+        key:=strings.to_lower(f.path,context.temp_allocator)
+        if key in seen {return .Invalid_Argument}
+        seen[key]=true
+    }
+    index:=store.read_index(s)
+    change:=change_get(&index,revision,context.temp_allocator) or_return
+    tree_export(s,change.tree,root,obliterated,stop,previous,record,fetch=fetch) or_return
+    w:=Workspace{root=root}
+    for f in overlay {
+        if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        path:=path_join(root,f.path)
+        if f.removed {
+            if e:=os.remove(path);e!=nil && e!=.Not_Exist {return .Io}
+            continue
+        }
+        folder_make(&w,f.path) or_return
+        if os.write_entire_file(path,f.data)!=nil {return .Io}
+    }
+    return .None
+}
+
+@(private)
+export_path :: proc(path:string) -> bool {
+    if !path_valid(path) || structural(path) {return false}
+    rest:=path
+    first,_:=strings.split_iterator(&rest,"/")
+    return !glob(".kai",first)
+}
+
 // Writes a complete, conflict-free tree into an empty private directory.
 // No repository, locks or refs are made. The caller owns the directory even
 // on failure and removes it after use.
@@ -1006,16 +1075,13 @@ tree_export :: proc(
     files:=make([dynamic]File,context.temp_allocator)
     tree_files(&index,tree,&files,context.temp_allocator) or_return
     for f in files {
-        if !path_valid(f.path) || structural(f.path) || f.kind==.Conflict {return .Invalid_Argument}
-        rest:=f.path
-        first,_:=strings.split_iterator(&rest,"/")
-        if glob(".kai",first) {return .Invalid_Argument}
+        if !export_path(f.path) || f.kind==.Conflict {return .Invalid_Argument}
         if hash_listed(obliterated,f.address) {return .Missing}
     }
     w:=Workspace{root=root,repo={s=&index}}
     if previous!=nil {w.options.sibling=previous.root}
     // A tree walks a/x before a-b. The stat index is searched by whole path.
-    if record!=nil && FILE_CLONE_AVAILABLE {
+    if record!=nil {
         slice.sort_by(files[:],proc(a,b:File) -> bool {return a.path<b.path})
         record.root=root
         record.index.rows=make([dynamic]Stat_Row,allocator)
@@ -1029,16 +1095,16 @@ tree_export :: proc(
         folder_make(&w,f.path) or_return
         path,pe:=path_join(root,f.path)
         if pe!=nil {return .Out_Of_Memory}
-        // Keep executables on the explicit mode path and limit index memory to large files.
-        reusable:=FILE_CLONE_AVAILABLE && f.kind==.File && f.size>=64<<10
-        if reusable && record!=nil {
+        executable:=f.kind==.Executable
+        if record!=nil {
             index:=&record.index
             row:=Stat_Row{address=f.address,size=f.size,path_at=u32(len(index.pool)),
                 path_len=u16(len(f.path)),flags=STAT_RACY}
+            if executable {row.flags|=STAT_EXECUTABLE}
             if _,pe:=append(&index.pool,f.path);pe!=nil {return .Out_Of_Memory}
             if _,re:=append(&index.rows,row);re!=nil {return .Out_Of_Memory}
         }
-        if reusable && previous!=nil && sibling_clone(&w,&previous.index,f.path,f.address,false,path) {continue}
+        if previous!=nil && sibling_clone(&w,&previous.index,f.path,f.address,executable,path) {continue}
         result:=file_write_object(&w,nil,f,path,buffer)
         if result==.Missing && fetch.procedure!=nil {
             files[len(missing)]=f
@@ -1086,7 +1152,7 @@ sibling_index :: proc(w:^Workspace,index:^Stat_Index) -> bool {
 @(private)
 sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:store.Hash,executable:bool,temp:string) -> bool {
     row,known:=stat_find(sibling,relative)
-    if !known || row.address!=address || row.flags&STAT_RACY!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
+    if !known || row.address!=address || row.flags&(STAT_RACY|STAT_ABSENT)!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
     if root,e:=os.lstat(w.options.sibling,context.temp_allocator);e!=nil || root.type!=.Directory {return false}
     if at:=strings.last_index_byte(relative,'/');at>=0 {
         source:=Workspace{root=w.options.sibling}
@@ -1101,7 +1167,15 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     }
     if !unchanged(path,row,executable) || !base.file_clone(path,temp,file_permissions(executable)) {return false}
     // A writer can finish between the first stat and the copy-on-write snapshot.
-    if unchanged(path,row,executable) {return true}
+    if unchanged(path,row,executable) {
+        // FICLONE copies data only. Keep the original modification time so
+        // a clean clone can immediately seed the next workspace.
+        when ODIN_OS==.Linux {
+            stamp:=time.unix(0,row.mtime_ns)
+            _=os.change_times(temp,stamp,stamp)
+        }
+        return true
+    }
     os.remove(temp)
     return false
 }
@@ -1588,18 +1662,21 @@ workspace_status :: proc(w:^Workspace,allocator:=context.allocator) -> (status:S
 
 // Another workspace of the repository of the workspace at from, made at root,
 // a folder that is not there or is empty: a new change on the parent of from's
-// working copy, its files written (cloned from options.sibling's where the
-// file system clones). from's lock is not taken, so an editor may hold it.
+// working copy. Clone from that workspace by default, or options.sibling
+// when set. The source may be open in an editor.
 // Missing when from is no workspace, Other_Store when its repository is not in
 // s, Invalid_Argument when root holds files.
 workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identity:Identity,options:=Workspace_Options{},allocator:=context.allocator) -> (error:Error) {
-    head,found:=state_head_of(strings.trim_right(from,"/\\"))
+    source:=strings.trim_right(from,"/\\")
+    head,found:=state_head_of(source)
     if !found {return .Missing}
     if os.exists(root) {
         entries,e:=os.read_all_directory_by_path(root,context.temp_allocator)
         if !os.is_dir(root) || e!=nil || len(entries)>0 {return .Invalid_Argument}
     }
-    workspace_init(w,root,options,allocator) or_return
+    opts:=options
+    if opts.sibling=="" {opts.sibling=source}
+    workspace_init(w,root,opts,allocator) or_return
     defer if error!=.None {workspace_close(w)}
     if e:=repo_open(&w.repo,s,head.repo,random_id(Workspace_Id),identity,options.drivers,allocator);e!=.None {return e==.Missing?.Other_Store:e}
     working:=view_workspace(&w.repo.view,head.id)

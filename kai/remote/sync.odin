@@ -314,10 +314,7 @@ export_revision :: proc(
     for {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
         pull_graph(l,s,org,repo,revision,known) or_return
-        change,e:=kai.change_get(s,revision,context.temp_allocator)
-        if e==.None {
-            e=kai.tree_export(s,change.tree,root,gone,stop,previous,record,fetch=fetch)
-        }
+        e:=kai.workspace_detach(s,revision,root,nil,gone,stop,previous,record,fetch)
         // Missing metadata is detected before the first file is written.
         if e!=.Missing || len(known)==0 || source.requested {return e}
         known=nil

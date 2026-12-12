@@ -23,6 +23,7 @@ Live_Session :: struct #packed {
     repo:kai.Repo_Id,
     host:kai.Key,
     revision:kai.Revision,
+    dh:[32]u8,
 }
 
 // One end of a live session as the server introduces it: the host to a guest
@@ -174,6 +175,9 @@ Live_Udp :: struct {
     inner:wire.Transport,
     token:[kai.ECHO_TOKEN]u8, // of the echo asked now; under lock
     echoed:bool,              // the echo answered it; under lock
+    relay:^Relay,             // under lock, absent on direct sessions
+    relayed:Relay_Stats,      // under lock
+    drained:sync.Cond,        // queued notices were handed to TCP
     lock:sync.Mutex,
 }
 
@@ -185,7 +189,15 @@ live_transport :: proc(lu:^Live_Udp,inner:wire.Transport) -> wire.Transport {
 @(private)
 live_send :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
     lu:=(^Live_Udp)(data)
-    return lu.inner.send(lu.inner.data,batch)
+    start,sent:=0,0
+    for d,i in batch {
+        if d.address.kind!=.Relay {continue}
+        if i>start {sent+=lu.inner.send(lu.inner.data,batch[start:i])}
+        if relay_send(lu,d) {sent+=1}
+        start=i+1
+    }
+    if start<len(batch) {sent+=lu.inner.send(lu.inner.data,batch[start:])}
+    return sent
 }
 
 // Takes the echo's answers and the punches of the other end out of what
@@ -193,9 +205,12 @@ live_send :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
 @(private)
 live_receive :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
     lu:=(^Live_Udp)(data)
-    n:=lu.inner.receive(lu.inner.data,batch)
-    kept:=0
-    for k in 0..<n {
+    // A full relay queue must leave room for direct peers on every poll.
+    first:=relay_receive(lu,batch[:(len(batch)+1)/2])
+    n:=0
+    if first<len(batch) {n=lu.inner.receive(lu.inner.data,batch[first:])}
+    kept:=first
+    for k in first..<first+n {
         d:=batch[k]
         if len(d.bytes)==len(LIVE_PUNCH) && string(d.bytes)==LIVE_PUNCH {continue}
         if len(d.bytes)==kai.ECHO_BYTES && string(d.bytes[:5])==kai.ECHO_REPLY {

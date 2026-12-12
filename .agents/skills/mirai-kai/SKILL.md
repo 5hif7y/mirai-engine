@@ -2,7 +2,7 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/9` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/10` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
   `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve` and its sweep),
@@ -30,14 +30,14 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - `kai` (layer 4): records, trees, conflicts, operations, workspaces, the device key and
   profile, what a server said last (`Told`), the Noise connection, the wire (`Msg`, `Refusal`),
   chunk messages and the walks of a history (`Span`, `history_lacking`). It imports `std/*`,
-  `store`, `net` (its non-blocking connect alone) and `core:` alone.
+  `store`, `net` (non-blocking connect and datagram size) and `core:` alone.
 - `kai/authority` (layer 5): the server's documents (org, refs with their holds, uploads) over a
   `Backing` of three procedures (get, put, list), with no I/O, clock or randomness of its own.
   It imports `kai` and `core:` alone.
 - `kai/remote` (layer 6): what a machine asks of a server: one `Session` per connection, the
   upload, the history and the files it brings, the members that bring files (`Peers`), and `Team`,
-  what the machine keeps of its orgs. It imports `kai`,
-  `kai/authority` and `store`.
+  what the machine keeps of its orgs. It also connects live editors. It imports `kai`,
+  `kai/authority`, `net`, `store` and `core:`.
 - `kai/hub` (layer 6): the server and its sweep. It imports `kai`, `kai/authority`, `kai/remote`
   (which never imports it), `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
   `kai/hub` alone so that it links statically for a Linux server.
@@ -84,6 +84,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   [members as sources](references/sync.md#members-as-sources).
 - Locks, watching an org and notes between members: [locks](references/sync.md#locks) and
   [watch](references/sync.md#watch-and-notes).
+- [Live sessions](references/sync.md#live-sessions) cover editor introductions, UDP echo and
+  the fallback relay for a guest that cannot reach the host.
 - The org's build cache (derived data of imports and cooks): [cache](references/sync.md#the-cache).
 - What works and what says why with the server away:
   [server away](references/sync.md#with-the-server-away).

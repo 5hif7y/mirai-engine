@@ -225,6 +225,14 @@ mac_of :: proc(key:^Key,bytes:[]u8) -> (mac:[MAC_BYTES]u8) {
     return
 }
 
+@(private)
+path_mac :: proc(key:^Key,bytes:[]u8) -> [MAC_BYTES]u8 {
+    path:Key
+    defer crypto.zero_explicit(&path,KEY_BYTES)
+    hkdf.expand(.SHA256,key[:],transmute([]u8)string("mirai-net path"),path[:])
+    return mac_of(&path,bytes)
+}
+
 // The pre-shared key of the handshake: the secret of the invitation, for the application.
 @(private)
 invite_psk :: proc(secret:u64,protocol_id:u32) -> (psk:Key) {

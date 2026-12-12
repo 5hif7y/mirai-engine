@@ -24,6 +24,7 @@ Driver_Input :: struct {
 
 Driver :: struct {
     data:rawptr,
+    // With out nil, recognize only input.ours for automatic file locks.
     merge:proc(data:rawptr,input:^Driver_Input,out:^[dynamic]u8) -> Driver_Result,
 }
 
@@ -48,15 +49,11 @@ drivers_merge :: proc(drivers:[]Driver,input:^Driver_Input,out:^[dynamic]u8) -> 
 // path: what none does conflicts whole whenever two sides change it, so it is
 // locked as soon as it is edited.
 drivers_merge_file :: proc(drivers:[]Driver,path:string,bytes:[]u8) -> bool {
-    input:=Driver_Input{path=path,base=bytes,ours=bytes,theirs=bytes,has_base=true}
-    out:=make([dynamic]u8,context.temp_allocator)
+    input:=Driver_Input{path=path,ours=bytes}
     for d in drivers {
-        if d.merge==nil {continue}
-        clear(&out)
-        if d.merge(d.data,&input,&out)!=.Unsupported {return true}
+        if d.merge!=nil && d.merge(d.data,&input,nil)!=.Unsupported {return true}
     }
-    clear(&out)
-    return text_merge(nil,&input,&out)!=.Unsupported
+    return len(bytes)<=diff.MAX_BYTES/3 && !binary(bytes)
 }
 
 // A file is binary when a NUL appears in its first 8000 bytes.

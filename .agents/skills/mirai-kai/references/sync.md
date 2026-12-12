@@ -11,8 +11,8 @@ answered and closes.
 ## The connection
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/9` (`NOISE_PROLOGUE`, raised with each
-  change of the messages, with the banner `KAI0009`). Before the handshake each end sends the eight
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/10` (`NOISE_PROLOGUE`, raised with each
+  change of the messages, with the banner `KAI0010`). Before the handshake each end sends the eight
   bytes of its wire (`WIRE_BANNER`), the dialing end with its first message behind them: an end of
   another wire is told so at once (`Error.Version`, "update Mirai"), and nothing waits on a
   handshake that cannot end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and
@@ -99,6 +99,13 @@ answered and closes.
 | `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Presence` | org, repository | each member with a role of its own there but the asker, and how many of its connections watch the org |
+| `Session_Echo_Token` | org | the token for one UDP endpoint |
+| `Session_Open` | org, repository, revision, public session key, candidates | ok |
+| `Session_Close` | org | ok |
+| `Session_List` | org, repository | repository, host device key, revision and public session key for each visible session |
+| `Session_Join` | org, repository, host device key, guest public session key, candidates | guest role, host revision, public session key and candidates |
+| `Session_Relay` | org | ok on the guest watch that joined |
+| `Session_Data` | org, destination public session key, one sealed datagram | no answer, request id zero |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
 
@@ -393,15 +400,33 @@ holds every chunk and stays the authority; members only add links.
   `SESSION_CANDIDATES-1` addresses; `Session_Close`, the end of the connection, a new watch or a
   host that writes no more ends it, and every watcher that may see it gets `Event(.Sessions)`.
 - `Session_List` and `Session_Join` answer only members with a role of their own in the
-  repository (`org_repo_peer`), never outsiders, also on a `Public` repository. A join tells the
-  host `Event(.Session_Meet)` (the guest's device key, role, key of the session and addresses)
-  and answers the guest the host's; neither carries any of the session's traffic.
+  repository (`org_repo_peer`), never outsiders, also on a `Public` repository. The list includes
+  the public session key so a guest can distinguish a restart at the same revision. A join tells
+  the host `Event(.Session_Meet)` with the guest device key, role, session key and addresses.
+  The guest gets the host revision, session key and addresses.
+- Editors try all direct UDP addresses first, then repeat from a new guest port. A guest whose
+  introduction still has no usable route asks for `Session_Relay` on that same watch. Refusals
+  and authentication failures end the attempt. Other guests keep their direct connections.
+  The hub checks both roles again and binds the route to the two watching slots.
+  Closing the session, replacing its key, losing the required role or ending either watch
+  invalidates the route. Offering a revision on the same host key retains the route.
+- `Session_Data` uses the existing Noise TCP stream. The hub supplies the sending session key
+  and delivers `Event(.Session_Data)` only to the other end of the route. A packet carries the
+  same end-to-end handshake or sealed data as direct UDP. Kai has no transport keys and stores
+  no packet. The [server limits](server.md#limits-and-quotas) bound traffic. The client allocates
+  one sender thread and two queues of 128 datagrams only on demand. Full queues and events
+  that cross another request can drop datagrams. The inner reliable channels retransmit.
+  The guest releases its relay watch after an authenticated
+  [direct path check](../../mirai-networking/references/networking.md#connections) succeeds
+  and fresh data reaches it over UDP.
 - The echo (`kai/hub/echo.odin`): `Session_Echo_Token` gives a member a random token of
   `ECHO_TOKEN` bytes for `ECHO_SECONDS`; the server's UDP port, the TCP port's number (7350),
   answers a probe (`ECHO_PROBE` + token) with `ECHO_REPLY` + token, and records the address it
   came from as a candidate of that connection. Anything else, an unknown or expired token or past
   `ECHO_RATE` per address gets no answer; the reply is never larger than the probe.
-- Tests: `session_visibility_and_join_enforce_per_repo_roles`,
+- Tests: `relay_lives_only_between_the_introduced_guest_and_its_host`,
+  `relay_limits_bound_bursts_and_preserve_watch_control_events`,
+  `session_visibility_and_join_enforce_per_repo_roles`,
   `udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens` and
   `session_requests_and_meetings_refuse_hostile_bytes` (`kai/hub/sessions_test.odin`).
 

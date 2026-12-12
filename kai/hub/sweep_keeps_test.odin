@@ -69,6 +69,31 @@ sweeping_end :: proc(x:^Sweeping) -> Swept {
     return x.swept
 }
 
+@(test)
+a_live_session_keeps_its_revision_after_the_device_moves_its_head :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sweep-live")
+    sv:Server
+    if !rig_start(t,&sv,folder,{sweep_reclaim=true}) {return}
+    defer server_stop(&sv)
+    a:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
+    defer machine_close(&a)
+    org,repo,_:=rig_org(t,&a)
+    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"}})
+    live:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,live,nil),kai.Error.None)
+    testing.expect_value(t,remote.watch(&a.l,org),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&a.l,org,repo,live,{0=3},nil),kai.Error.None)
+    _,e:=remote.head_set(&a.l,org,repo,first)
+    testing.expect_value(t,e,kai.Error.None)
+    later:=time.time_add(time.now(),store.GRACE+time.Minute)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect_value(t,rig_lacking(&sv,org,repo,live),0)
+    testing.expect_value(t,remote.live_close(&a.l,org),kai.Error.None)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect(t,rig_lacking(&sv,org,repo,live)>0)
+}
+
 // A ref that moves after the sweep read the refs of its repository, and
 // before it sweeps the store, keeps all it reaches: the sweep takes nothing
 // of what a ref names by the time it ends, and still all that none does.

@@ -97,6 +97,9 @@ net_ik_authorize_and_revoke :: proc(t:^testing.T) {
     seen:[4]Seen
     claim:=transmute([]u8)string(CLAIM)
 
+    wrong,_:=address_relay(address_loopback(7350),stranger.public)
+    testing.expect_value(t,host_connect_identity(first,server_id.public,claim,wrong),Error.Invalid)
+
     // Only the third route in the server's introduction reaches the host.
     testing.expect_value(t,host_connect_identity(first,server_id.public,claim,address_memory(7),address_memory(6),address_memory(0)),Error.None)
     message_send(first,0,0,transmute([]u8)string("early"))
@@ -234,9 +237,15 @@ identity_initiates_with_a_bad_mac_or_replayed_reach_no_game :: proc(t:^testing.T
     w2:Test_World;test_world_init(&w2,2);defer test_world_destroy(&w2)
     restarted:=test_host(&w2,desc)
     test_step(&w2)
+    // A live relay names its sender by the static key of its introduction.
+    // A valid handshake under a different identity must never take its slot.
+    wrong,_:=address_relay(address_loopback(7350),test_dh(8).public)
+    copy(buffer[:],kept.bytes[:kept.size])
+    packet_receive(restarted,buffer[:kept.size],wrong)
+    for p in restarted.back.peers {testing.expect_value(t,p.state,Peer_State.Free)}
     copy(buffer[:],kept.bytes[:kept.size])
     packet_receive(restarted,buffer[:kept.size],address_memory(1))
-    testing.expect_value(t,restarted.back.secure.exchanges,u64(1))
+    testing.expect_value(t,restarted.back.secure.exchanges,u64(2))
     confirming:=0
     for peer in restarted.back.peers {confirming+=int(peer.state==.Confirming)}
     testing.expect_value(t,confirming,1)

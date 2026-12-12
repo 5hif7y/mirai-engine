@@ -63,6 +63,7 @@ Disconnect_Reason :: enum u8 {
     Denied_Player,        // the client presented no player, or a second one
     Unauthorized,         // the server's authorize refused the identity of the client
     Revoked,              // the server's authorize refused it again (host_authorize) after it was admitted
+    Restart,              // the server is reopening the same session after a build
 }
 
 Host_Desc :: struct {
@@ -169,7 +170,7 @@ Op_Kind :: enum u8 {
     Tick,Connect,Disconnect,Message,
     Object_Create,Object_Retype,Object_State,Object_Destroy,Object_Owner,Object_Priority,Object_Position,Object_Radius,Object_Filter,
     Object_Parent,Authority_Grant,Authority_Request,Authority_Release,View,Event,Input,Object_Visibility,Connection_Visibility,Hold,Clock,
-    Object_Group,Connection_Group,Authorize,
+    Object_Group,Connection_Group,Authorize,Probe,
 }
 @(private)
 Op :: struct {
@@ -268,6 +269,7 @@ Back :: struct {
     secret:[16]u8,
     secure:Host_Secure,
     attempt:Attempt, // client
+    path:struct {address:Address,sent:f64,answered:bool}, // client checking a direct path
     rng:u64,
     tick:u32,
     send_pending:bool,
@@ -596,6 +598,7 @@ connect_push :: proc(h:^Host,request:^Connect_Request,addresses:[]Address) -> Er
     if h.desc.mode!=.Client {return .Invalid}
     for address in addresses {
         if address.kind==.None || slice.contains(request.candidates[:request.count],address) {continue}
+        if address.kind==.Relay && request.identity && address.peer!=request.peer {return .Invalid}
         if request.count==CANDIDATES {return .Invalid}
         request.candidates[request.count]=address
         request.count+=1
@@ -610,6 +613,16 @@ host_authorize :: proc(h:^Host,connection:Connection=0) -> Error {
     if h.desc.mode!=.Server || h.desc.authorize.check==nil {return .Invalid}
     return op_push(h,{kind=.Authorize,handle=u64(connection)})?.None:.Full
 }
+
+// Client: test one direct address of an established relayed connection.
+// Neither a failed probe nor a one-way path changes where data goes.
+host_probe :: proc(h:^Host,connection:Connection,address:Address) -> Error {
+    if h.desc.mode!=.Client || connection==0 ||
+       address.kind!=.Memory && (address.kind!=.IP4 && address.kind!=.IP6 || address.port==0) {return .Invalid}
+    a:=address
+    return op_push(h,{kind=.Probe,handle=u64(connection)},mem.ptr_to_bytes(&a))?.None:.Full
+}
+
 // Closes a connection and tells the other end why. Zero closes every connection.
 host_disconnect :: proc(h:^Host,connection:Connection=0,reason:=Disconnect_Reason.Closed) -> Error {
     return op_push(h,{kind=.Disconnect,a=u8(reason),handle=u64(connection)})?.None:.Full
@@ -846,6 +859,13 @@ op_apply :: proc(h:^Host,frame:^Frame,op:^Op) {
         request:Connect_Request
         mem.copy(&request,raw_data(op_data(frame,op)),size_of(Connect_Request))
         peer_connect(h,&request)
+    case .Probe:
+        p:=peer_from(h,Connection(op.handle))
+        if p==nil || p.state!=.Connected || p.address.kind!=.Relay {return}
+        mem.copy(&b.path.address,raw_data(op_data(frame,op)),size_of(Address))
+        b.path.sent,b.path.answered=b.now,false
+        p.path_serial+=1
+        path_send(h,p,b.path.address)
     case .Disconnect:
         for &peer in b.peers {
             if peer.state==.Free || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}

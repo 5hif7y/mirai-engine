@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0009\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0010\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -74,13 +74,15 @@ Msg :: enum u8 {
     Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
     Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
     // A live session of the editor (kai/hub/sessions.odin): what the server keeps of it lives as
-    // long as the watching connection of its host, and no byte of the session goes through it.
+    // long as the watching connection of its host.
     Session_Echo_Token, // org -> token [16]u8: what this connection sends the server's UDP port (ECHO_PROBE) so it sees where its datagrams come from
     Session_Open,  // org, repo, revision, dh [32]u8, count u8 x (ip [16]u8, port u16): on a connection that watches org, this device hosts a session of repo at revision, as dh; its own candidates
     Session_Close, // org: the session this connection hosts ends
-    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision): the sessions open where this device has a role of its own
+    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision, dh [32]u8): the sessions open where this device has a role of its own
     Session_Join,  // org, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
     Presence,      // org, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch org now (0: offline); for who has a role of its own there
+    Session_Relay, // org: activate the last introduction of this watching guest
+    Session_Data,  // id zero, org, destination dh [32]u8, sealed datagram: no reply
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -106,10 +108,12 @@ Refusal :: enum u8 {
 // Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
 // repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16). Presence: the key of a
 // member whose first connection began to watch the org or whose last one ended, to the watchers
-// that know it (Presence says who is online now).
-Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence}
+// that know it (Presence says who is online now). Session_Data: the sending
+// session's public key and one end-to-end datagram.
+Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence,Session_Data}
 
 SESSION_CANDIDATES :: 3 // addresses of one end of a live session: its network, as the server saw its UDP, another
+SESSION_PACKET :: wire.PACKET_BYTES
 ECHO_TOKEN :: 16
 ECHO_BYTES :: 5+ECHO_TOKEN // a datagram of the echo: its kind, then the token
 ECHO_PROBE :: "KAI8P"      // what a machine sends the server's UDP port
@@ -484,11 +488,13 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
 // that began has SEND_SECONDS to come whole.
 conn_receive :: proc(c:^Conn,buffer:[]u8,stop:^bool=nil,wait:time.Duration=0) -> (kind:Msg,body:[]u8,ok:bool) {
     head:[4]u8
-    if !raw_receive(c.socket,head[:],stop,wait) {return}
+    begun:time.Tick
+    defer if !ok && begun!={} {conn_close(c)}
+    if !raw_receive(c.socket,head[:],&begun,stop,wait) {return}
     length:=int(u32(head[0])|u32(head[1])<<8|u32(head[2])<<16|u32(head[3])<<24)
     if length<1+NOISE_TAG || length>FRAME_MAX+NOISE_TAG || length>len(buffer) {return}
     sealed:=buffer[:length]
-    if !raw_receive(c.socket,sealed,stop,SEND_SECONDS*time.Second) {return}
+    if !raw_receive(c.socket,sealed,&begun,stop,wait) {return}
     plain:=buffer[:length-NOISE_TAG]
     if !cipher_open(&c.receive,sealed,plain) {return}
     if plain[0]==0 || plain[0]>u8(max(Msg)) {return}
@@ -513,18 +519,23 @@ raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
 }
 
 @(private)
-raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,stop:^bool=nil,wait:time.Duration=0) -> bool {
+raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,begun:^time.Tick,stop:^bool,wait:time.Duration) -> bool {
     at:=0
     started:=time.tick_now()
     for at<len(bytes) {
         n,e:=net.recv_tcp(socket,bytes[at:])
         if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
-            if stop!=nil && sync.atomic_load(stop) || wait>0 && time.tick_since(started)>wait {return false}
-            // With neither, the socket's own timeout ends the receive.
-            if stop==nil && wait==0 {return false}
+            if stop!=nil && sync.atomic_load(stop) {return false}
+            if begun^!={} {
+                if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
+            } else if wait>0 ? time.tick_since(started)>wait : stop==nil {return false}
             continue
         }
         if e!=nil || n<=0 {return false}
+        // Even a single byte of the length starts a frame. A watch's short
+        // polling interval applies only while no frame has begun.
+        if begun^=={} {begun^=time.tick_now()}
+        else if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
         at+=n
     }
     return true

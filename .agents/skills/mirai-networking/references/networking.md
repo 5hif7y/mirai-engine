@@ -113,6 +113,12 @@ wire.host_update(&host, wire.host_time(&host))
   Missing OS CSPRNG fails `host_init` (`security`) and `invite_key`. Forward secrecy via `ee`;
   ephemeral `s` stays in RAM. Authentic newer data datagram from a new address roams the connection
   (WireGuard-style).
+- **Direct recovery:** `host_probe` checks one direct candidate on an established relayed client.
+  A `Path` packet authenticates the slot and an increasing serial with a key derived from the
+  current traffic key in each direction. The server answers each serial once. A reply from the
+  candidate within one second lets the client send data there for the rest of that second.
+  Only fresh authenticated data moves the connection. The relay remains available if the check
+  fails. See `a_relayed_connection_proves_the_round_trip_before_roaming`.
 - **Invitations (`net/invite.odin`):** `invite_make` packs LAN (`address_lan`) + mapped IPv4
   endpoints; `invite_encode` outputs unpadded Base64url with version, endpoints, public key,
   secret, and CRC-16 (`invite_decode` -> `host_connect`).

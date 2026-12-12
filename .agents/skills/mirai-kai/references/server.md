@@ -171,6 +171,10 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - A watcher's events wait in an outbox of `OUTBOX_BYTES` (64 KiB) that a thread of its own sends,
   so a watcher that reads nothing holds up no other connection; once its socket and its outbox
   are full it is let go (`a_watcher_that_reads_nothing_holds_up_nobody`).
+- The [live relay](sync.md#live-sessions) accepts up to 32 active routes across the server and
+  eight per host watch. Each direction allows 4 MiB/s with a 128 KiB burst, charging at least
+  512 bytes per datagram. A datagram can occupy only the first half of the watch outbox so
+  membership and other control events still fit. Excess datagrams are dropped.
 - A session reads its role in an org, and in the repository it asks of, again after
   `ROLE_SECONDS` (2), with the scopes of the tokens it uses there, so a member removed, a role
   changed or a token dropped or past its end holds for at most that long. A connection uses at most
@@ -201,6 +205,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org its backing
   lists (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart, and never takes
   what a ref names or reaches by the time it ends, nor what an upload under way sent:
+  - each live session also keeps its advertised revision reachable, even when the host's
+    device head advances during the session. Closing the session releases that root.
   - each repository it lists is swept serialized per repository (`sweep_lock` on `Refs_Gate`, so
     `server_sweep` and `Obliterate` never race on the mark;
     `a_sweep_and_an_obliterate_keep_a_ref_moved_in_between`) in three steps around the gate of its

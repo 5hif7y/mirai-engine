@@ -66,8 +66,6 @@ lock_release :: proc(lock:^Lock) {
     lock^={}
 }
 
-@(private) FILE_CLONE_AVAILABLE :: true
-
 // What tells a file from another that took its place with the same size and
 // time: its inode.
 @(private)

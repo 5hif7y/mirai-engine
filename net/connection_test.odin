@@ -341,6 +341,51 @@ a_final_notice_arrives_twice_and_cannot_close_a_reused_slot :: proc(t:^testing.T
 }
 
 @(test)
+a_relayed_connection_proves_the_round_trip_before_roaming :: proc(t:^testing.T) {
+    w:Test_World;test_world_init(&w,3);defer test_world_destroy(&w)
+    server:=test_host(&w,{mode=.Server,channels=CHANNELS})
+    client:=test_host(&w,{mode=.Client,channels=CHANNELS})
+    on_server,on_client:=test_connect(&w,server,client)
+    if !testing.expect(t,on_server!=0 && on_client!=0) {return}
+    test_step(&w,6)
+    buffer:[PACKET_BYTES]u8
+    for _,_,more:=test_receive_one(server.desc.transport,buffer[:]);more; {
+        _,_,more=test_receive_one(server.desc.transport,buffer[:])
+    }
+    s,c:=peer_from(server,on_server),peer_from(client,on_client)
+    a,_:=address_relay(address_loopback(7350),{1=1})
+    b,_:=address_relay(address_loopback(7350),{1=2})
+    peer_readdress(&server.back,s,a)
+    peer_readdress(&client.back,c,b)
+    testing.expect_value(t,host_probe(client,on_client,a),Error.Invalid)
+    testing.expect_value(t,host_probe(server,on_server,address_memory(1)),Error.Invalid)
+    testing.expect_value(t,host_probe(client,on_client,address_memory(0)),Error.None)
+    host_update(client,w.now)
+    n,from,ok:=test_receive_one(server.desc.transport,buffer[:])
+    if !testing.expectf(t,ok && n==11+MAC_BYTES && buffer[0]==u8(Packet_Type.Path),"path size %d type %d",n,buffer[0]) {return}
+    buffer[n-1]~=1
+    packet_receive(server,buffer[:n],from)
+    testing.expect(t,s.path_serial==0 && server.back.out_count==0)
+    buffer[n-1]~=1
+    packet_receive(server,buffer[:n],from)
+    packet_receive(server,buffer[:n],from)
+    testing.expectf(t,s.address==a && server.back.out_count==1,"count %d serial %d confirmed %v",server.back.out_count,s.path_serial,s.secure.confirmed)
+    transport_flush(server)
+    m,source,received:=test_receive_one(client.desc.transport,buffer[:])
+    if !testing.expect(t,received && m==n) {return}
+    packet_receive(client,buffer[:m],address_memory(2))
+    buffer[m-1]~=1
+    packet_receive(client,buffer[:m],source)
+    testing.expect(t,!client.back.path.answered && c.address==b)
+    buffer[m-1]~=1
+    packet_receive(client,buffer[:m],source)
+    testing.expect(t,client.back.path.answered && c.address==b)
+    test_step(&w,6)
+    testing.expect(t,c.address==address_memory(0) && s.address==address_memory(1))
+    testing.expect(t,peer_from(server,on_server)==s && peer_from(client,on_client)==c)
+}
+
+@(test)
 reliable_messages_arrive_once_in_order_under_loss_reordering_and_duplication :: proc(t:^testing.T) {
     w:Test_World;test_world_init(&w,2,seed=42);defer test_world_destroy(&w)
     server:=test_host(&w,{mode=.Server,channels=CHANNELS})

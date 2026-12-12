@@ -92,7 +92,6 @@ sandbox_read :: proc(root:string) -> (op:store.Hash,ok:bool) {
 project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,why:^string=nil,types:^asset.Types=nil,allocator:=context.allocator) -> vcs.Error {
     identity:=identity_load(s) or_return
     options:=project_prepare(p,root,types)
-    options.sibling=from
     if e:=vcs.workspace_add(&p.workspace,root,s,from,identity,options,allocator);e!=.None {
         project_close(p)
         #partial switch e {

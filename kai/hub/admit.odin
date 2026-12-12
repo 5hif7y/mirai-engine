@@ -114,6 +114,8 @@ event_put :: proc(x:^Slot,org:kai.Org_Id,kind:kai.Event_Kind,parts:..[]u8) -> bo
     if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
     n:=4+1+size_of(kai.Org_Id)
     for p in parts {n+=len(p)}
+    // Loss is normal for the inner transport. Keep room for control events.
+    if kind==.Session_Data && ob.used+2+n>OUTBOX_BYTES/2 {return false}
     if ob.used+2+n>OUTBOX_BYTES {
         x.watching=false
         kai.conn_close(x.c)
@@ -170,6 +172,7 @@ watch_end :: proc(se:^Caller) {
     x:=&sv.slots[se.slot]
     // A watcher let go with a full outbox stopped watching already: it is gone all the same.
     org:=x.watch_org
+    relay_forget(sv,x)
     x.watching,x.outbox=false,nil
     last:=org!={} && watchers_of(sv,org,se.key)==0
     ob.ended=true
@@ -190,12 +193,14 @@ watch_end :: proc(se:^Caller) {
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
     o,e:=authority.org_read(sv.backing,org)
-    if e!=.None {return}
+    if e!=.None && kind!=.Org {return}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
         if x.c==nil || x.watch_org!=org {continue}
+        if kind==.Org && x.live.route.host!=nil && (e!=.None || !relay_allowed(&o,&x)) {x.live.route={}}
+        if e!=.None {continue}
         if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
         if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
         if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
@@ -261,6 +266,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         ended_org,ended:=x.watch_org,x.live.repo
+        relay_forget(sv,x)
         left:=x.watching && ended_org!=org?ended_org:{}
         first:=x.watching && ended_org==org?false:watchers_of(sv,org,se.key)==0
         x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox

@@ -7,6 +7,45 @@ import "mirai:std/base"
 import "mirai:store"
 
 @(test)
+detached_workspaces_freeze_one_revision_even_when_its_change_is_rewritten :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-detach")
+    if folder=="" {return}
+    s,e:=store.open(path_join(folder,"store"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    author:=identity_make()
+    change:=Change{id=random_id(Change_Id),author=author.key}
+    revisions:[2]Revision
+    for text,i in ([]string{"original","rewritten"}) {
+        address,put:=store.put(&s,transmute([]u8)text)
+        if !testing.expect_value(t,put,store.Error.None) {return}
+        tree,built:=tree_build(&s,[]File{{path="game/a.odin",kind=.File,address=address,size=u64(len(text))}})
+        if !testing.expect_value(t,built,Error.None) {return}
+        change.tree=tree
+        revision,written:=change_put(&s,&change,&author)
+        if !testing.expect_value(t,written,Error.None) {return}
+        revisions[i]=revision
+    }
+    a,b,c:=path_join(folder,"a"),path_join(folder,"b"),path_join(folder,"c")
+    for dir in ([]string{a,b,c}) {testing.expect_value(t,os.make_directory(dir),nil)}
+    for bad in ([]string{"../outside",".kai/config",".mirai/kai/state","game//a"}) {
+        testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path=bad}}),Error.Invalid_Argument)
+    }
+    testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path="assets/main",data=transmute([]u8)string("RAM")}}),Error.None)
+    testing.expect_value(t,workspace_detach(&s,revisions[0],b),Error.None)
+    testing.expect_value(t,workspace_detach(&s,revisions[1],c),Error.None)
+    testing.expect_value(t,os.write_entire_file(path_join(a,"game/a.odin"),transmute([]u8)string("local")),nil)
+    for x in ([]struct{root,path,want:string}{{a,"assets/main","RAM"},{a,"game/a.odin","local"},{b,"game/a.odin","original"},{c,"game/a.odin","rewritten"}}) {
+        data,err:=os.read_entire_file(path_join(x.root,x.path),context.temp_allocator)
+        testing.expect_value(t,err,nil)
+        testing.expect_value(t,string(data),x.want)
+        _,linked:=workspace_repo_of(x.root)
+        testing.expect(t,!linked)
+    }
+    testing.expect(t,!os.exists(path_join(b,"assets/main")))
+}
+
+@(test)
 a_tree_exports_once_without_workspace_state_or_links :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-export")
     if folder=="" {return}
@@ -57,14 +96,17 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
     old:=path_join(folder,"old")
     fresh:=path_join(folder,"new")
     for root in ([]string{old,fresh}) {if !testing.expect_value(t,os.make_directory(root),nil) {return}}
-    files:=[3]File{}
+    files:=[4]File{}
     for path,i in ([]string{"a-b","a/file","changed"}) {files[i]={path,.File,address,u64(len(data))}}
+    small,small_put:=store.put(&s,data[:32])
+    if !testing.expect_value(t,small_put,store.Error.None) {return}
+    files[3]={"game/main.odin",.File,small,32}
     tree,built:=tree_build(&s,files[:])
     if !testing.expect_value(t,built,Error.None) {return}
     source:Tree_Export
     defer export_free(&source)
     if !testing.expect_value(t,tree_export(&s,tree,old,record=&source),Error.None) {return}
-    if FILE_CLONE_AVAILABLE {
+    {
         for f in files {
             row,known:=stat_find(&source.index,f.path)
             if !testing.expect(t,known) {return}
@@ -87,7 +129,18 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
         if !testing.expect_value(t,put_tree,Error.None) {return}
         copy_root:=path_join(folder,"copy")
         if !testing.expect_value(t,os.make_directory(copy_root),nil) {return}
-        testing.expect_value(t,tree_export(&empty,one,copy_root,previous=&source),Error.None)
+        both,two:=tree_build(&empty,{files[0],files[3]})
+        if !testing.expect_value(t,two,Error.None) {return}
+        detached:=export_source(old,&source.index)
+        defer export_free(&detached)
+        original,_:=stat_find(&source.index,files[3].path)
+        original.flags|=STAT_ABSENT
+        // A later workspace scan cannot change the clone job's metadata.
+        testing.expect_value(t,tree_export(&empty,both,copy_root,previous=&detached),Error.None)
+        original.flags&=~STAT_ABSENT
+        testing.expect_value(t,os.write_entire_file(path_join(copy_root,files[3].path),data),nil)
+        prior,read:=os.read_entire_file(path_join(old,files[3].path),context.temp_allocator)
+        testing.expect(t,read==nil && len(prior)==32 && prior[0]==7)
         // Even an exact stat match cannot vouch for a file exposed too soon.
         row,_:=stat_find(&source.index,"a-b")
         row.flags|=STAT_RACY
@@ -119,12 +172,12 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
     if !testing.expect_value(t,tree_export(&s,next,fresh,previous=&source),Error.None) {return}
     for f,i in files {
         path:=path_join(fresh,f.path)
-        if FILE_CLONE_AVAILABLE {
+        when ODIN_OS!=.Windows {
             info,e:=os.lstat(path,context.temp_allocator)
             testing.expect(t,e==nil && info.mode&os.Permissions_Execute_All=={})
         }
         bytes,read:=os.read_entire_file(path,context.temp_allocator)
-        testing.expect(t,read==nil && len(bytes)==len(data) && bytes[0]==(i==2?8:7))
+        testing.expect(t,read==nil && u64(len(bytes))==f.size && bytes[0]==(i==2?8:7))
     }
     testing.expect_value(t,os.write_entire_file(path_join(fresh,"a-b"),data),nil)
     prior,read:=os.read_entire_file(path_join(old,"a-b"),context.temp_allocator)

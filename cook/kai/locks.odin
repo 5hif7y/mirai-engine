@@ -230,6 +230,8 @@ unmergeable :: proc(p:^Project,path:string) -> bool {
     info,se:=os.stat(full,context.temp_allocator)
     if se!=nil || info.type!=.Regular {return false}
     if info.size>MERGEABLE_BYTES_MAX {return true}
-    data,re:=os.read_entire_file(full,context.temp_allocator)
-    return re==nil && !vcs.drivers_merge_file(p.drivers[:],path,data)
+    data,re:=os.read_entire_file(full,context.allocator)
+    if re!=nil {return false}
+    defer delete(data)
+    return !vcs.drivers_merge_file(p.drivers[:],path,data)
 }

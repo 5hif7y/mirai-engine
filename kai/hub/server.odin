@@ -590,6 +590,8 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
     case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
     case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
+    case .Session_Relay: return request_relay(se,id,org,r)
+    case .Session_Data: return id==0 && relay_packet(se,org,r)
     case .Presence: return request_presence(se,id,org,r)
     }
     return false

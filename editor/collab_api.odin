@@ -83,6 +83,7 @@ Api_Collab_Status :: struct {
     temporary:bool `mirai:"label=Running in an isolated guest project"`,
     join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot"`,
     nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
+    port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
     count:int,
     fetching:int `mirai:"label=Files other editors changed whose chunks are on their way"`,
@@ -136,11 +137,8 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
         vcs.hex_text(revision[:],r.host_revision[:])
     }
     if st.code!={} {vcs.hex_text(st.code[:],r.code_hash[:])}
-    r.role_in_repo,r.nat_probe_ok=st.role_in_repo,st.probed
-    if st.role==.Host {
-        r.role_in_repo=.Writer
-        if st.link!=nil {r.nat_probe_ok=st.link.probed}
-    }
+    r.role_in_repo,r.nat_probe_ok,r.port_retried=st.role_in_repo,st.probed,st.rebound
+    if st.role==.Host {r.role_in_repo=.Writer}
     for &peer,i in st.peers {
         if !peer.used || st.role==.Host && !collab_editor_peer(&peer) {continue}
         r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}

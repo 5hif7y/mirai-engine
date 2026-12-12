@@ -242,6 +242,7 @@ Collab_State :: struct {
     roles_seen:u64,
     asked:vcs.Revision,
     connect_asked:bool,
+    rebound:bool, // guest: already tried a second source port for this handshake
     build_pending:bool,
     live:Live_Proposals, // files guests propose to the host (collab_proposals.odin)
 }
@@ -734,7 +735,12 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
             case .Denied_Full:    reason="the session is full"
             case .Timeout:        reason="the host stopped answering"
             case .Reliable_Overflow: reason="the connection could not keep up with what the session sends"
-            case .Connect_Timeout: reason=collab_unreachable(st)
+            case .Connect_Timeout:
+                if st.phase==.Connecting && st.connect_asked && !st.rebound && !st.virtual && s.live!=nil {
+                    collab_guest_rebind(s,st)
+                    return
+                }
+                reason=collab_unreachable(st)
             case .Revoked:        reason="your role in the repository was taken away: the host let you go"
             case .Unauthorized:   reason="the host did not admit this device: it is a member with no role of its own in the repository"
             }

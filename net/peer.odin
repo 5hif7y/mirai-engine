@@ -66,6 +66,7 @@ MAX_CONNECTIONS :: 1024
 @(private) ACK_EVERY :: 4 // datagrams with reliable chunks after which a receiver acknowledges without waiting
 @(private) SECTION_RESERVE :: 4 // bits kept free for the terminators of the sections still to come
 @(private) DATA_HEADER :: 5     // bytes: type, sequence and the slot of the connection at the receiver
+@(private) DISCONNECT_BYTES :: DATA_HEADER+1+TAG_BYTES
 @(private) CHECKSUM_BYTES :: 4
 @(private) ACCEPT_BYTES :: 10   // object capacity, ticks of history and the slot of the connection: the payload of a Response
 @(private) RESPONSE_BYTES :: 1+8+KEY_BYTES+ACCEPT_BYTES+TAG_BYTES+CHECKSUM_BYTES
@@ -140,6 +141,7 @@ Peer :: struct {
     index,generation:u32,
     remote:u16, // the slot of the connection at the other end, which its datagrams carry
     address:Address,
+    last_notice:[DISCONNECT_BYTES]u8, // last authenticated close in this slot, including across reuse
     salt:u64, // of the attempt, which the handshake datagrams of both ends carry
     started,last_send,last_receive,next_handshake:f64,
     send_counter,recv_counter:u64, // datagrams sent; sequence of the newest one received
@@ -504,12 +506,13 @@ peer_drop :: proc(h:^Host,p:^Peer,reason:Disconnect_Reason,notify:bool) {
 // are still less than the Initiate.
 @(private)
 peer_notice :: proc(h:^Host,p:^Peer,reason:Disconnect_Reason) {
-    for _ in 0..<2 {
-        w:serial.Bit_Writer
-        data_begin(h,p,&w,.Disconnect,outgoing_slot(h))
-        serial.bit_write(&w,u64(reason),8)
-        transport_send(h,p.address,data_seal(h,p,&w,outgoing_slot(h)))
-    }
+    w:serial.Bit_Writer
+    out:=outgoing_slot(h)
+    data_begin(h,p,&w,.Disconnect,out)
+    serial.bit_write(&w,u64(reason),8)
+    notice:=data_seal(h,p,&w,out)
+    transport_send(h,p.address,notice)
+    transport_send_copy(h,p.address,notice)
 }
 
 @(private)
@@ -832,6 +835,12 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         // The connection of the slot it names; from another address, only if it opens under its key.
         slot:=int(bytes[3])|int(bytes[4])<<8
         p:=slot<len(b.peers)?&b.peers[slot]:nil
+        // data_open decrypts in place. Keep the sealed notice to recognize its other copy.
+        notice:[DISCONNECT_BYTES]u8
+        if type==.Disconnect && len(bytes)==DISCONNECT_BYTES {
+            copy(notice[:],bytes)
+            if p!=nil && from==p.address && notice==p.last_notice {return}
+        }
         if p==nil || p.state!=.Connected && p.state!=.Confirming {b.stats.packets_invalid+=1;return}
         roamed:=p.address!=from
         body,counter,authentic:=data_open(h,p,bytes)
@@ -841,6 +850,7 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
             return
         }
         if roamed {peer_readdress(b,p,from)}
+        if type==.Disconnect {p.last_notice=notice}
         // Only the client that wrote the Initiate has these keys: it receives where it says.
         if !p.secure.confirmed {
             p.secure.confirmed=true
@@ -873,10 +883,14 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
     // An answer to an attempt comes from one of its candidates, with its salt.
     p:^Peer
     candidate:=-1
+    connected:=false
     if !server && (type==.Key || type==.Retry || type==.Response || type==.Denied) {
         attempt:=&b.peers[0]
         candidate=candidate_find(&b.attempt,from)
-        if candidate>=0 && attempt.state==.Connecting && attempt.salt==salt {p=attempt}
+        if candidate>=0 && attempt.salt==salt {
+            if attempt.state==.Connecting {p=attempt}
+            connected=attempt.state==.Connected
+        }
     }
     #partial switch type {
     case .Hello:
@@ -914,6 +928,9 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
     case .Retry:
         stamp:=serial.bit_read(&r,64)
         cookie:=serial.bit_read(&r,64)
+        // The same Initiate on a second route can get a Retry after the first route won.
+        if connected && stamp!=0 && len(bytes)==1+8+8+8+CHECKSUM_BYTES &&
+            (b.secure.invited || b.peers[0].secure.peer!={}) {return}
         if server || r.error || p==nil {b.stats.packets_invalid+=1;return}
         // The same datagram 0, under the server's cookie and a new e, to the address that gave it.
         a:=&b.attempt
@@ -922,11 +939,13 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         if !initiate_seal(h,p) {return}
         transport_send_copy(h,from,a.initiate[:a.initiate_size])
     case .Response:
+        if connected && slice.equal(bytes,b.peers[0].secure.response[:]) {return}
         if server || r.error || p==nil || len(bytes)!=RESPONSE_BYTES || b.attempt.initiate_size==0 || b.attempt.keyed && from!=b.attempt.at {b.stats.packets_invalid+=1;return}
         a:=&b.attempt
         noise:=a.noise
         defer crypto.zero_explicit(&noise,size_of(Noise))
         session:Peer_Secure
+        copy(session.response[:],bytes)
         message:=bytes[9:RESPONSE_BYTES-CHECKSUM_BYTES]
         if !noise_finish(&noise,&a.ephemeral,message,&session,a.identity?&h.desc.identity.private:nil) {
             p.secure.refused=true
@@ -936,7 +955,10 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         session.confirmed=true
         if a.identity {session.peer=a.server}
         p.secure=session
+        // Keep only the routes to recognize late replies to this attempt.
+        candidates,count:=a.candidates,a.candidate_count
         crypto.zero_explicit(a,size_of(Attempt))
+        a.candidates,a.candidate_count=candidates,count
         peer_readdress(b,p,from)
         answer:=message[KEY_BYTES:][:ACCEPT_BYTES]
         objects,history:=endian.unchecked_get_u32le(answer[0:]),endian.unchecked_get_u32le(answer[4:])

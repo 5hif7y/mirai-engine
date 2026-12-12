@@ -132,13 +132,20 @@ collab_link_start :: proc(link:^Collab_Link) -> bool {
 }
 
 @(private)
-collab_link_free :: proc(link:^Collab_Link) {
+collab_link_stop :: proc(link:^Collab_Link) {
     sync.atomic_store(&link.stop,true)
     if link.thread!=nil {
         thread.join(link.thread)
         thread.destroy(link.thread)
+        link.thread=nil
     }
     delete(link.punches)
+    link.punches=nil
+}
+
+@(private)
+collab_link_free :: proc(link:^Collab_Link) {
+    collab_link_stop(link)
     free(link)
 }
 
@@ -221,7 +228,7 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
         }
         event,e:=remote.event_wait(se,COLLAB_LINK_SLICE)
         if e!=.None {
-            collab_link_say(link,.Failed,"the connection to the org's server ended: nobody new joins, and who is in stays")
+            collab_link_say(link,.Failed,"The connection to the org's server was lost. The session ended.")
             return
         }
         #partial switch event.kind {
@@ -465,6 +472,7 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
     }
     sync.mutex_lock(&link.lock)
     moved,writes,offered:=link.roles_moved,link.writes,link.offered
+    st.probed=link.probed
     sync.mutex_unlock(&link.lock)
     if !writes {
         collab_end(st,"this device writes in the repository no more: the session ended")
@@ -505,6 +513,31 @@ collab_project_send :: proc(st:^Collab_State,revision:vcs.Revision) {
     copy(m[1:],r[:])
     for &peer,i in st.peers {
         if i!=0 && peer.used && peer.admitted {collab_queue(&peer,m[:])}
+    }
+}
+
+// Every route used the same source port. Reserve a different one before
+// releasing it, then ask Kai to introduce this build on the new port.
+@(private)
+collab_guest_rebind :: proc(s:^Session,st:^Collab_State) {
+    next:wire.Udp
+    if !wire.udp_open(&next,wire.address_any6(0)) {
+        collab_end(st,collab_error_text(.Transport))
+        return
+    }
+    collab_link_stop(st.link)
+    wire.worker_stop(&st.host)
+    // The transport points at this socket across worker restarts.
+    wire.udp_close(&s.live.udp)
+    s.live.udp=next
+    log.warnf("The host did not answer on UDP port %d. Retrying from %d.",st.port,next.address.port)
+    st.port=int(next.address.port)
+    st.rebound=true
+    st.connect_asked,st.probed=false,false
+    st.invitation={}
+    st.role_in_repo=.None
+    if !wire.worker_start(&st.host) || !collab_link_begin(s,st,false) {
+        collab_end(st,"The guest connection could not restart")
     }
 }
 

@@ -43,7 +43,11 @@ between the members of the project's Kai org).
   builds the project locally. `Connecting` asks the server to introduce that exact device at
   that revision. Both peers send datagrams (`live_punch`). The guest tries all three possible
   endpoints, including IPv6 even when the server saw another address through a tunnel.
-  The guest keeps its bound UDP socket across builds. Each new project starts a fresh
+  If the direct handshake times out after five seconds, the guest tries one new UDP port.
+  It repeats the echo, introduction and signed handshake for the same host device and
+  revision without downloading or rebuilding. A refusal or cancellation ends the attempt.
+  `collab.status` reports the current `port` and whether the guest retried (`port_retried`).
+  The guest keeps the bound socket across builds. Each new project starts a fresh
   authenticated connection and worker after the previous worker stops. Leaving closes the socket.
   Play invitation codes carry only the IPv4 addresses. `Syncing` waits for the host's scene,
   then `Joined` enables editing. Cancel during preparation keeps the personal editor open.

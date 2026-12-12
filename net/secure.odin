@@ -157,7 +157,7 @@ Peer_Secure :: struct {
     refused:bool,   // client: an answer came that the server could not have sent
     confirmed:bool, // server: a datagram under the keys of the connection came from it; a client is from the Response on
     initiator:Key,  // server: e of the Initiate, until confirmed
-    response:[RESPONSE_BYTES]u8, // server: the Response, again for every copy of that Initiate until confirmed
+    response:[RESPONSE_BYTES]u8, // server resends until confirmed, client recognizes duplicates
     send,receive,receive_old:Key,
     send_epoch,receive_epoch:u64,
     peer:Key,       // the identity of the other end of an identity connection; zero for any other

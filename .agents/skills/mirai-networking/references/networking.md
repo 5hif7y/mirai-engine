@@ -90,7 +90,9 @@ wire.host_update(&host, wire.host_time(&host))
   - *Initiate* (`-> psk, e, es`): header prologue + client datagram 0 (`message_send` to conn 0
     after `host_connect`), sent to all candidate addresses until *Response* (`<- e, ee`, sealed
     capacity/history/slot). A client can try up to three distinct addresses. Denials end the
-    attempt only after every candidate denies.
+    attempt only after every candidate denies. A connected client ignores exact copies of the
+    authenticated *Response*. A late *Retry* for an invitation or identity must still match the
+    attempt's salt and a candidate address and pass the checksum and layout checks.
   - Without invite: padded *Hello* -> stateless *Key* (`s`, version, SipHash cookie) -> *Initiate*
     with cookie and zero PSK.
   - **Identity (`host_connect_identity`):** Noise `IK` (`Noise_IK_25519_ChaChaPoly_SHA256`) using
@@ -125,8 +127,10 @@ wire.host_update(&host, wire.host_time(&host))
   `CC_QUEUE_DELAY` + 2 packets, then drops below delivery rate and increases additively (equal
   sharing). Loss cuts rate only with queue or past `CC_OVERRUN_SHARE`; floor `CC_MIN_RATE`.
 - **Close:** `host_destroy` with a reason stops the worker and sends the last notice directly.
-  `host_disconnect` queues `Disconnect_Reason` for the next submission. Silence leads to `Timeout`,
-  corrupt authentic packet -> `Protocol_Error`.
+  `host_disconnect` queues `Disconnect_Reason` for the next submission. Both send two copies of one
+  sealed notice. Each slot remembers its last authenticated notice (22 bytes) across reuse so an
+  exact copy from its address has no effect on the connection or `packets_invalid`. Silence leads
+  to `Timeout`, corrupt authentic packet -> `Protocol_Error`.
 
 ## Channels
 

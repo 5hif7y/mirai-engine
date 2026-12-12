@@ -641,6 +641,8 @@ Serves all domains (Surface, PostProcess, Vfx, UI, Sky) by `program` name/path o
 [Collaboration](../../mirai-editor/references/collaboration.md): `collab.status` reports `peers`
 (`playing`, `serving`, `reader`), `sessions` of the open repository others host, `host_revision`,
 `role_in_repo`, `code_hash`, `temporary`, `nat_probe_ok` and `fetching` for incoming changed files.
+On a guest, `port_retried` records whether the current join or reconnect needed a second UDP
+source port. A new attempt on another port is included in `sync_ms`.
 `collab.host` and `collab.join` (`host`: a name, name@device or hex digits of its key) return
 immediately. Once Joined, the guest's `join_timing` reports milliseconds spent preparing the
 checkout (including Kai), copying reusable products, building, switching projects and syncing the

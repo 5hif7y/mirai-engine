@@ -6,10 +6,13 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:editor/api"
 import "mirai:editor/history"
 import vcs "mirai:kai"
+import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:std/base"
@@ -172,6 +175,124 @@ the_guest_keeps_the_socket_but_renews_its_identity_across_builds :: proc(t:^test
     s.live=nil
     released:wire.Udp
     if testing.expect(t,wire.udp_open(&released,wire.address_any6(port))) {wire.udp_close(&released)}
+}
+
+// A one-way UDP path: the guest receives a punch but the host never sees
+// its Initiates. Only the new port can deliver a handshake to the same host.
+@(test)
+a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"collab-rebind") {return}
+    defer hub.server_stop(&sv)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    if !live_end_init(t,host,"rebind-host") {return}
+    defer live_end_destroy(host)
+    if !live_end_init(t,guest,"rebind-guest") {return}
+    s:=&guest.s
+    defer {live_end_destroy(guest);live_dispose(s.live)}
+    server:=kai_server_text(&sv)
+    admin:remote.Team
+    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.team_close(&admin)
+    se:remote.Session
+    if !testing.expect_value(t,remote.session_open(&se,server,admin.identity),vcs.Error.None) {return}
+    defer remote.session_close(&se)
+    org,repo:=vcs.random_id(vcs.Org_Id),vcs.random_id(vcs.Repo_Id)
+    if !testing.expect_value(t,remote.org_create(&se,org,"studio","ana","pc",{}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,org,.Writer,"ben",3600)
+    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    team:remote.Team
+    if !testing.expect_value(t,remote.team_open(&team,&s.store),vcs.Error.None) {return}
+    defer remote.team_close(&team)
+    testing.expect_value(t,remote.team_profile_set(&team,"ben","desk"),vcs.Error.None)
+    _,je:=remote.team_join(&team,remote.invite_text(server,org,secret))
+    if !testing.expect_value(t,je,vcs.Error.None) {return}
+    link:=remote.Link{org=org,repo=repo}
+    hs,he:=collab_start(&host.s,.Host,0,"Ana",link)
+    if !testing.expect_value(t,he,Collab_Error.None) {return}
+    wire.worker_stop(&hs.host)
+    hs.revision={0=7}
+    hs.link^={dh=hs.dh.public,step=.Open,writes=true}
+    collab_host_ready(&host.s,hs)
+    if !testing.expect_value(t,remote.watch(&se,org),vcs.Error.None) {return}
+    lan:=remote.live_candidate(wire.address_loopback(hs.port))
+    if !testing.expect_value(t,remote.live_open(&se,org,repo,hs.revision,hs.dh.public,{lan}),vcs.Error.None) {return}
+    l:=new(Live_Open,runtime.heap_allocator())
+    now:=time.tick_now()
+    l^={link=link,host=host.key,revision=hs.revision,started=now,stage=now,client=1}
+    s.live=l
+    live_opened(s)
+    gs:=collab_state(s)
+    if !testing.expect(t,gs!=nil) {return}
+    first:=gs.port
+    meets,dropped:=0,0
+    for time.tick_since(now)<15*time.Second && !hs.peers[1].joined && gs.phase!=.Ended {
+        event,e:=remote.event_wait(&se,10*time.Millisecond)
+        if !testing.expect_value(t,e,vcs.Error.None) {return}
+        if event.kind==.Session_Meet {
+            g:=event.guest
+            meets+=1
+            found:=false
+            for c in g.candidates[:g.count] {found||=int(c.port)==gs.port}
+            testing.expect(t,found && g.key==guest.key && g.dh==gs.dh.public)
+            remote.live_punch(&hs.lu,{wire.address_loopback(gs.port)})
+            if meets==2 {
+                hs.link.guests[0]={key=g.key,role=g.role,dh=g.dh}
+                hs.link.guest_count=1
+                if !testing.expect(t,wire.worker_start(&hs.host)) {return}
+            }
+        }
+        if meets<2 {
+            buf:[wire.PACKET_BYTES]u8
+            batch:=[1]wire.Datagram{{bytes=buf[:]}}
+            if hs.lu.inner.receive(hs.lu.inner.data,batch[:])>0 && int(batch[0].address.port)==first && len(batch[0].bytes)>len(remote.LIVE_PUNCH) {
+                dropped+=1
+            }
+        }
+        collab_update(s)
+        collab_update(&host.s)
+    }
+    testing.expectf(t,gs.phase==.Joined && hs.peers[1].joined,"guest %v: %s",gs.phase,gs.reason)
+    status:=new(Api_Collab_Status,context.temp_allocator)
+    method:=api.Method{result_id=Api_Collab_Status}
+    api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
+    testing.expect(t,meets==2 && dropped>0 && status.port_retried && status.port!=first && status.port==int(l.udp.address.port))
+    testing.expect(t,gs.probed && hs.peers[1].key==guest.key && gs.invitation.lan==wire.address_loopback(hs.port))
+    testing.expect(t,s.live==l && s.live_next==nil && !s.live_return && collab_of(s).pending==nil && l.timing.build_ms==0)
+}
+
+@(test)
+a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
+    guest:=new(Live_End);defer free(guest)
+    if !live_end_init(t,guest,"rebind-errors") {return}
+    s:=&guest.s
+    s.live=new(Live_Open,runtime.heap_allocator())
+    defer {live_end_destroy(guest);live_dispose(s.live)}
+    for c in ([]struct{reason:wire.Disconnect_Reason,phase:Collab_Phase,rebound:bool}{
+        {.Denied_Version,.Connecting,false},{.Denied_Full,.Connecting,false},
+        {.Denied_Security,.Connecting,false},{.Denied_Protocol,.Connecting,false},
+        {.Protocol_Error,.Connecting,false},{.Revoked,.Connecting,false},
+        {.Unauthorized,.Connecting,false},{.Closed,.Connecting,false},
+        {.Connect_Timeout,.Syncing,false},{.Connect_Timeout,.Connecting,true},
+    }) {
+        gs,e:=collab_start(s,.Guest,0,"Ben",{})
+        if !testing.expect_value(t,e,Collab_Error.None) {return}
+        gs.phase,gs.connect_asked,gs.rebound=c.phase,true,c.rebound
+        port:=gs.port
+        collab_command(s,gs,{kind=.Disconnected,reason=c.reason},0)
+        testing.expectf(t,gs.phase==.Ended && gs.port==port && gs.link.thread==nil,"unexpected retry on %v in %v",c.reason,c.phase)
+        collab_destroy(s)
+    }
+    gs,e:=collab_start(s,.Guest,0,"Ben",{})
+    if !testing.expect_value(t,e,Collab_Error.None) {return}
+    gs.phase,gs.connect_asked=.Connecting,true
+    collab_command(s,gs,{kind=.Disconnected,reason=.Connect_Timeout},0)
+    testing.expect(t,gs.rebound && gs.link.thread!=nil)
+    collab_leave(s)
+    collab_update(s)
+    testing.expect(t,s.live_return && collab_state(s)==nil && collab_of(s).pending==nil)
 }
 
 // A late guest first sees the current edit. The running game still uses its

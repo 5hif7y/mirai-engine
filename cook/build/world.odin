@@ -3076,7 +3076,13 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
     // What the folders hold, with what was asked and who asks: another build of the generator may write otherwise.
     held :: proc(folders:[]string,starts:[]string,engine_sources:bool) -> u64 {
         hash:=u64(engine_sources)
-        if program,error:=os.stat(os.args[0],context.temp_allocator);error==nil {hash=base.hash_combine(hash,u64(time.to_unix_nanoseconds(program.modification_time)))}
+        // The editor also calls this generator through a shared library,
+        // whose runtime has no command-line arguments.
+        if path,e:=os.get_executable_path(context.temp_allocator);e==nil {
+            if program,err:=os.stat(path,context.temp_allocator);err==nil {
+                hash=base.hash_combine(hash,u64(time.to_unix_nanoseconds(program.modification_time)))
+            }
+        }
         for start in starts {hash=base.hash_combine(hash,base.name_hash(start))}
         for folder in folders {
             entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
@@ -3090,7 +3096,9 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
     }
     if data,error:=os.read_entire_file(stamp,context.temp_allocator);error==nil {
         lines:=strings.split_lines(strings.trim_space(string(data)),context.temp_allocator)
-        if saved,parsed:=strconv.parse_u64_of_base(lines[0],16);parsed && saved==held(lines[1:],starts,engine_sources) {return nil}
+        if len(lines)>0 {
+            if saved,parsed:=strconv.parse_u64_of_base(lines[0],16);parsed && saved==held(lines[1:],starts,engine_sources) {return nil}
+        }
     }
     g:Generator
     g.by_key=make(map[string]^Type)

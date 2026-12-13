@@ -237,6 +237,7 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         f.app.scene=area
         players_frame(f)
         testing.expect(t,window.open && context_shows(window.ctx,"3"),"The idle HUD follows the view")
+        testing.expect_value(t,window.key.rect,window.rect)
         players_frame_end(f)
     }
 }

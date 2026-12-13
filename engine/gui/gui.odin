@@ -617,17 +617,16 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
         keyboard:=!preview && (p==0 || count==1 || args.seat_state.focus==p-1)
         gamepad:=p==0 || count==1?-1:p-1
         family_update(&s.family,args.device.device,gamepads,keyboard,gamepad)
-        rect:=surface_rect(args.app,p,count)
-        input:=surface_input(&s.repeat,args.app,args.settings,args.preferences.scale,gamepads,rect,keyboard,gamepad)
+        s.rect=surface_rect(args.app,p,count)
+        input:=surface_input(&s.repeat,args.app,args.settings,args.preferences.scale,gamepads,s.rect,keyboard,gamepad)
         if world_panels && !preview {surface_aim(args.gui,args.app,&s,p,&input,keyboard)}
         key:=surface_key(args.gui,args.app,p,input,s.family)
-        changed:=rect!=s.rect || surface_changed(args.gui,p)
+        changed:=surface_changed(args.gui,p)
         if surface_skips(&s,p==0 && args.gui.wanted,input,key,args.device.input,changed) && ui.frame_idle(s.ctx,input.dt) {
             s.skipped=true
             args.gui.skipped+=1
             continue
         }
-        s.rect=rect
         s.key=key
         s.input=input
         s.viewed,s.animating=false,false

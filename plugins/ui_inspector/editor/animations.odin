@@ -209,14 +209,19 @@ section_component :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     }
     if picked<0 {return}
     chosen:=rows[picked]
-    if !p.readonly {param_rows(p,a,n,chosen)}
-    if advanced(p) {component_fields_rows(p,n)}
+    if !p.readonly {
+        param_rows(p,a,n,chosen)
+        if control_kind(u,a,n)==.Button {button_value_rows(p,n)}
+    }
+    more:=advanced(p)
+    if more {component_fields_rows(p,n)}
     component:=&r.components[chosen]
-    bind_only(p,"Data",n.data[:],.Data,"What the paths of its widget that start with @ read: a struct or an entity of the game, so one widget shows the health of the player in one place and of an enemy in another")
+    if more || n.data[0]!=0 {bind_only(p,"Data",n.data[:],.Data,"The source that paths starting with @ read")}
     if ui.button(ctx,ui.id(ctx,"open"),{label=fmt.tprintf("Open %s",editor.asset_name_of(a,component.widget,"missing")),variant="ghost",height=ui.metric(ctx,"row")}).clicked {
         editor.asset_document_open(s,component.widget)
     }
     if p.readonly {return}
+    if !more {return}
     open:=!u.overrides_closed
     defer u.overrides_closed=!open
     if !subsection(p,ui.id(ctx,"overrides"),"Overrides",&open) {return}
@@ -276,7 +281,11 @@ param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
         current,_:=author.doc_param_value(&w,u.selected,&param)
         buffer,zero:[TEXT_EDIT]u8
         ui.tree_text_set(buffer[:],current)
-        if !value_row(p,label,Text_Value,&buffer,zero,fmt.tprintf("A parameter of %s: it goes to %s",name,serial.text_field(param.node[:]))) {continue}
+        hint:=fmt.tprintf("A parameter of %s: it goes to %s",name,serial.text_field(param.node[:]))
+        if target,binding,ok:=author.param_binding(linked.nodes,&param);ok {
+            bind_only(p,label,buffer[:],ui.bind_kind(binding,target),hint)
+            if serial.text_field(buffer[:])==current {continue}
+        } else if !value_row(p,label,Text_Value,&buffer,zero,hint) {continue}
         // What the widget has at the node it goes to, with the rows it names copied here.
         node:ui.Tree_Node
         source:=new(author.Records,context.temp_allocator)
@@ -321,7 +330,11 @@ section_parameters :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         for name,j in nodes {if name==node_name {chosen=j}}
         if row(p,"Node","The node it goes to; Root: the root of the widget") {
             if ui.dropdown(ctx,ui.id(ctx,"node"),{list=nodes[:]},&chosen,{width=-1}) {
-                author.records_param_target(r,i,nodes[chosen] if chosen>0 else "",ui.Tree_Param_Field.Text,"")
+                name:=nodes[chosen] if chosen>0 else ""
+                target:=author.records_node_named(r,name)
+                if chosen==0 && len(r.nodes)>0 {target=&r.nodes[0]}
+                field,_:=author.records_param_default(target)
+                author.records_param_target(r,i,name,field,"")
                 changed(u,"Parameter")
             }
         }

@@ -84,6 +84,8 @@ records_params_follow :: proc(a:Assets,records:^Records,widget:base.Asset_Id,cha
         for &c in changes {
             if value,has:=doc_param_value(&w,row,&c.before);has {
                 follow.changed=true
+                // The old slot or override can be cleared or moved by the edit.
+                value=strings.clone(value,context.temp_allocator)
                 records_param_clear(records,row,&c.before,lib.linked.params)
                 if c.after.name!={} {
                     node,source:=node_at(&lib,serial.text_field(c.after.node[:]))
@@ -118,7 +120,8 @@ records_param_clear :: proc(r:^Records,row:int,p:^ui.Tree_Param,all:[]ui.Tree_Pa
     for &other in all {if other.name!=p.name && other.node==p.node && doc_param_group(other.field)==group {keep=true}}
     node:=serial.text_field(p.node[:])
     if node=="" {
-        if !keep {r.nodes[row].component_fields-={group}} else if slot:=doc_param_slot(&r.nodes[row],p.field);slot!=nil {ui.tree_text_set(slot,"")}
+        if !keep {r.nodes[row].component_fields-={group}}
+        if slot:=doc_param_slot(&r.nodes[row],p.field);slot!=nil {ui.tree_text_set(slot,"")}
         return
     }
     for i:=len(r.overrides)-1;i>=0;i-=1 {

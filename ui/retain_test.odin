@@ -1,5 +1,6 @@
 package ui
 
+import "core:mem"
 import "core:testing"
 
 Test_Retain :: struct {
@@ -106,7 +107,15 @@ an_idle_surface_wakes_for_a_widget_deadline_even_after_replay :: proc(t:^testing
     test_frame(&ctx,&input,test_retain_build,&s)
     testing.expect_value(t,ctx.time,f64(0.5))
     testing.expect_value(t,s.built,1)
-    for _ in 0..<120 {testing.expect(t,frame_idle(&ctx,input.dt))}
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        for _ in 0..<120 {testing.expect(t,frame_idle(&ctx,input.dt))}
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
     testing.expect_value(t,ctx.stats.frame,u64(3))
     ctx.font.revision+=1
     test_frame(&ctx,&input,test_retain_build,&s)

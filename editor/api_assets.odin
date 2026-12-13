@@ -220,6 +220,7 @@ api_asset_kind_matches :: proc(s:^Session,filter:string,kind:asset.Fourcc) -> bo
 }
 
 Api_Search_Params :: struct {
+    offset:int `mirai:"optional,label=Resume at next_offset of the previous page"`,
     query:[256]u8 `mirai:"text"`,
     kind:[32]u8 `mirai:"text,optional,label=File extension such as ui"`,
     field:[128]u8 `mirai:"text,optional,label=Exact key such as bind_value"`,
@@ -229,7 +230,7 @@ Api_Search_Params :: struct {
 api_asset_search :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Search_Params)
     if s.app.assets!=nil {host.assets_scan(s.app.assets)}
-    result,why:=author.asset_search(author.assets_of(s.app.assets),base.text_get(p.query[:]),base.text_get(p.kind[:]),base.text_get(p.field[:]))
+    result,why:=author.asset_search(author.assets_of(s.app.assets),base.text_get(p.query[:]),base.text_get(p.kind[:]),base.text_get(p.field[:]),p.offset)
     if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
     api.call_result(call,author.Search_Result)^=result
 }

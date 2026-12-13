@@ -958,6 +958,7 @@ records_override_field :: proc(r:^Records,override:int,field:ui.Node_Field,on:bo
     case .Layout:
         v.layout=n.layout
         if source!=nil {v.layout.tracks=merge_grid(&m,n.layout.tracks)}
+        if source!=nil {v.layout.row_tracks=merge_grid(&m,n.layout.row_tracks)}
     case .Float:      v.float=n.float
     case .Image:      v.image=merge_image(&m,n.image) if source!=nil else n.image
     case .Animations: v.anims=merge_set(&m,n.anims) if source!=nil else n.anims
@@ -1145,6 +1146,7 @@ merge_node :: proc(m:^Merge,n:^ui.Tree_Node) {
     n.anims=merge_set(m,n.anims)
     n.component=merge_component(m,n.component)
     n.layout.tracks=merge_grid(m,n.layout.tracks)
+    n.layout.row_tracks=merge_grid(m,n.layout.row_tracks)
     if n.kind!=.Rich_Text || m.named {return}
     m.named=true
     for &image in m.src.images {
@@ -1165,6 +1167,7 @@ merge_override :: proc(m:^Merge,o:^ui.Tree_Override) {
     v.image=merge_image(m,v.image) if .Image in o.fields else 0
     v.anims=merge_set(m,v.anims) if .Animations in o.fields else 0
     v.layout.tracks=merge_grid(m,v.layout.tracks) if .Layout in o.fields else 0
+    v.layout.row_tracks=merge_grid(m,v.layout.row_tracks) if .Layout in o.fields else 0
     v.component=0
 }
 
@@ -1316,6 +1319,7 @@ collect_mark :: proc(c:^Collect,n:^ui.Tree_Node,fields:ui.Node_Fields) {
     if .Image in fields {mark(c.images,int(n.image)-1)}
     if .Animations in fields {mark(c.sets,int(n.anims)-1)}
     if .Layout in fields {mark(c.grids,int(n.layout.tracks)-1)}
+    if .Layout in fields {mark(c.grids,int(n.layout.row_tracks)-1)}
 }
 
 @(private="file")
@@ -1325,6 +1329,7 @@ collect_move :: proc(c:^Collect,n:^ui.Tree_Node) {
     n.image=u16(at(c.images,int(n.image)-1))
     n.anims=u16(at(c.sets,int(n.anims)-1))
     n.layout.tracks=u16(at(c.grids,int(n.layout.tracks)-1))
+    n.layout.row_tracks=u16(at(c.grids,int(n.layout.row_tracks)-1))
 }
 
 // The rows kept, numbered; the others go.

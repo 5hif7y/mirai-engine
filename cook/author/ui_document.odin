@@ -960,9 +960,11 @@ doc_node_fields_write :: proc(w:^Doc_Write,row:int,n:^ui.Tree_Node,root_params:[
     if int(n.style)<len(r.style_infos) {info=r.style_infos[n.style]}
     d:=defaults.layout
     out:=w.out
-    if at:=int(n.layout.tracks)-1;at>=0 && at<len(r.grid_tracks) {
+    for ref,axis in ([?]u16{n.layout.tracks,n.layout.row_tracks}) {
+        at:=int(ref)-1
+        if at<0 || at>=len(r.grid_tracks) {continue}
         grid:=&r.grid_tracks[at]
-        serial.json_key(out,"grid_tracks")
+        serial.json_key(out,axis==0?"grid_tracks":"row_tracks")
         serial.write_u8(out,'[')
         for size,i in grid.columns[:min(int(grid.count),len(grid.columns))] {
             if i>0 {serial.write_u8(out,',')}
@@ -1795,8 +1797,9 @@ document_node_apply :: proc(args:^Tree_Args,r:^Records,row:int,d:^Document_Node)
     old:=n^
     fresh:=node_default(old.kind)
     fresh.parent,fresh.name,fresh.component=old.parent,old.name,old.component
-    if slice.contains(d.keys[:],"grid_tracks") {fresh.layout.tracks=old.layout.tracks}
-    else if old.layout.tracks!=0 {records_grid_tracks_drop(r,n)}
+    if !slice.contains(d.keys[:],"grid_tracks") {records_grid_tracks_drop(r,n)}
+    if !slice.contains(d.keys[:],"row_tracks") {records_grid_tracks_drop(r,n,true)}
+    fresh.layout.tracks,fresh.layout.row_tracks=n.layout.tracks,n.layout.row_tracks
     n^=fresh
     if d.name!="" && d.name!=serial.text_field(old.name[:]) {
         if !tree_name_free(reading,r,row,d.name) {return false}
@@ -1853,9 +1856,9 @@ doc_node_keys_apply :: proc(args:^Tree_Args,r:^Records,n:^ui.Tree_Node,row:int,d
     reserved:=DOCUMENT_NODE_KEYS
     is_instance:=n.kind==.Component
     slot:=false
-    grid_text:=""
+    grid_text:[2]string
     for key,i in d.keys {
-        if key=="grid_tracks" {grid_text=d.values[i];continue}
+        if key=="grid_tracks" || key=="row_tracks" {grid_text[int(key=="row_tracks")]=d.values[i];continue}
         if key=="slot" {
             on,is_bool:=doc_bool(d.values[i])
             if !is_bool {return doc_failed(reading,"slot must be true or false")}
@@ -1898,21 +1901,28 @@ doc_node_keys_apply :: proc(args:^Tree_Args,r:^Records,n:^ui.Tree_Node,row:int,d
         }
         append(&flat,key)
     }
-    if grid_text!="" {
-        sizes:=doc_items(reading,grid_text,"grid_tracks") or_return
-        if len(sizes)==0 || len(sizes)>ui.GRID_TRACKS {return doc_failed(reading,"grid_tracks needs 1 to %d sizes",ui.GRID_TRACKS)}
-        if .Columns in n.layout_own && int(n.layout.columns)!=len(sizes) {return doc_failed(reading,"columns must match grid_tracks")}
-        if .Direction in n.layout_own && n.layout.direction!=.Grid {return doc_failed(reading,"grid_tracks requires grid direction")}
-        n.layout.direction,n.layout.columns=.Grid,u16(len(sizes))
-        n.layout_own+={.Direction,.Columns}
+    for text,axis in grid_text {
+        if text=="" {continue}
+        rows:=axis==1
+        key:=rows?"row_tracks":"grid_tracks"
+        sizes:=doc_items(reading,text,key) or_return
+        if len(sizes)==0 || len(sizes)>ui.GRID_TRACKS {return doc_failed(reading,"%s needs 1 to %d sizes",key,ui.GRID_TRACKS)}
+        if .Direction in n.layout_own && n.layout.direction!=.Grid {return doc_failed(reading,"%s requires grid direction",key)}
+        n.layout.direction=.Grid
+        n.layout_own+={.Direction}
+        if !rows {
+            if .Columns in n.layout_own && int(n.layout.columns)!=len(sizes) {return doc_failed(reading,"columns must match grid_tracks")}
+            n.layout.columns=u16(len(sizes))
+            n.layout_own+={.Columns}
+        }
         if is_instance {n.component_fields+={.Layout}}
-        at:=records_grid_tracks(r,n)
-        if at<0 {return doc_failed(reading,"no room for grid_tracks")}
+        at:=records_grid_tracks(r,n,rows)
+        if at<0 {return doc_failed(reading,"no room for %s",key)}
         grid:=&r.grid_tracks[at]
         grid^={count=u8(len(sizes))}
         for size,i in sizes {
-            token:=doc_size_read(args,size,"grid_tracks",&grid.columns[i]) or_return
-            if token!="" {return doc_failed(reading,"grid_tracks takes sizes, got '%s'",token)}
+            token:=doc_size_read(args,size,key,&grid.columns[i]) or_return
+            if token!="" {return doc_failed(reading,"%s takes sizes, got '%s'",key,token)}
         }
     }
     // Text, style, image and events by the keys that say them.
@@ -2100,6 +2110,10 @@ document_params_apply :: proc(args:^Tree_Args,r:^Records,text:string) -> bool {
         field:ui.Tree_Param_Field
         is_field:=false
         for f in ui.Tree_Param_Field {if fields[f]==last {field,is_field=f,true}}
+        if !is_field && target==last {
+            field,is_field=records_param_default(records_node_named(r,last))
+            if is_field {node=last}
+        }
         p:ui.Tree_Param
         ui.tree_text_set(p.name[:],param)
         if node!="" {
@@ -2205,6 +2219,7 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
     last:=root+records_subtree(r.nodes[:],root) if root>=0 else len(r.nodes)-1
     b:=strings.builder_make(args.reading.allocator)
     failed:=0
+    path_error:=false
     for &problem in found[:count] {
         if problem.fault!=.Path && problem.fault!=.Template {continue}
         row:=problem.row if problem.row>=0 else problem.use
@@ -2217,6 +2232,7 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
         why:=path_why(info,scope,path,problem.takes) if scoped else "the game does not have it"
         if failed>0 {strings.write_string(&b,"; ")}
         failed+=1
+        path_error||=problem.reason[0]==0
         fmt.sbprintf(&b,"%s '%s': ",doc_place(r,row,root),serial.text_field(n.name[:]))
         inner:=strings.trim_prefix(strings.trim_prefix(serial.text_field(problem.name[:]),serial.text_field(n.name[:])),"/")
         file:=doc_path(a,r.components[n.component-1].widget) if problem.use>=0 && int(n.component)>0 && int(n.component)<=len(r.components) else ""
@@ -2274,6 +2290,7 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
         }
     }
     if failed==0 {return true}
+    if !path_error {reading_failf(args.reading,"%s. Nothing changed.",strings.to_string(b));return false}
     reading_failf(args.reading,"%s. Nothing changed. A path names a component or a storage of the game, then its fields; inside a List it starts at the element. ui.paths lists what a binding of a node takes, and what the code of the game declares is here after the game is built",strings.to_string(b))
     return false
 }

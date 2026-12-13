@@ -301,9 +301,10 @@ tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,va
     bound:=b.instance.bounds[index].text
     buffer:[]u8
     if bound.bound && bound.text && values!=nil {buffer=([^]u8)(rawptr(uintptr(values)+uintptr(bound.offset)))[:bound.size]}
-    length:=len(bound_bytes(values,bound)) if bound.bound && values!=nil else 0
+    length:=len(base.text_get(buffer)) if len(buffer)>0 else 0
     // The text keeps a zero after it.
     room:=buffer[:max(len(buffer)-1,0)]
+    length=min(length,len(room))
     field:=Game_Field{control=control,placeholder=tree_own_text(b,node,index),limit=int(node.limit),multiline=.Multiline in node.flags,password=.Password in node.flags}
     field.disabled||=len(room)==0
     result:=game_field(ctx,node_id,room,&length,field)

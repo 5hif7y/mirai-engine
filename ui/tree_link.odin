@@ -123,6 +123,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
             moved.style+=at.style
             if moved.image!=0 {moved.image+=at.image}
             if moved.anims!=0 {moved.anims+=at.set}
+            if moved.layout.row_tracks!=0 {moved.layout.row_tracks+=at.tracks}
             if moved.layout.tracks!=0 {moved.layout.tracks+=at.tracks}
             moved.text.offset+=at.text
             _,error:=append(&component_nodes,moved);ok&=error==nil

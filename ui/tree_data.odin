@@ -174,7 +174,7 @@ Tree_Data :: struct {
     anim_sets:[]Anim_Set,
     fonts:[]Tree_Font,
     style_infos:[]Tree_Style_Info, // by row of styles; fewer rows: the rest have none
-    grid_tracks:[]Grid_Tracks, // the columns a Grid names by Layout.tracks
+    grid_tracks:[]Grid_Tracks, // the columns and rows named by a Grid
     text:[]u8, // the texts of nodes
     tokens:[]Tree_Token,         // values by name that styles and other files take
     token_uses:[]Tree_Token_Use, // which values of styles name them
@@ -208,10 +208,12 @@ Tree_Resources :: struct {
 
 // Fills a text field of a record, cut at a character boundary when longer.
 tree_text_set :: proc "contextless" (field:[]u8,text:string) {
-    for &b in field {b=0}
+    if len(field)==0 {return}
+    // A resolved path may still refer to the same field.
     count:=min(len(text),len(field)-1)
     for count>0 && count<len(text) && text[count]&0xc0==0x80 {count-=1}
     copy(field,text[:count])
+    for &b in field[count:] {b=0}
 }
 
 @(private)
@@ -336,7 +338,9 @@ tree_problem_text :: proc(nodes:[]Tree_Node,p:Tree_Problem) -> string {
     case .Duplicate_Name:
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
     case .Invalid_Navigation:
-        return fmt.tprintf("node %s: initial names a direct page of an unbound Switcher. A Button in it takes navigate to a page or back, without bind_value. Check '%s%s'",label,serial.text_field(n.initial[:]),serial.text_field(n.navigate[:]))
+        if n.initial[0]!=0 {return fmt.tprintf("node %s: initial '%s' must name a direct child of a Switcher without bind_value",label,serial.text_field(n.initial[:]))}
+        if n.back {return fmt.tprintf("node %s: back requires a Button in a local Switcher without navigate or bind_value",label)}
+        return fmt.tprintf("node %s: navigate '%s' must name a page in the nearest local Switcher and cannot combine with bind_value",label,serial.text_field(n.navigate[:]))
     case .Invalid_Choice:
         return fmt.tprintf("node %s: choice needs a Button or Radio with bind_value and one compatible value",label)
     case .Invalid_Progress_Range:
@@ -385,7 +389,7 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
     for &node in data.nodes {
         fields:=tree_node_texts(&node)
         for field in fields {if len(serial.text_field(field))>=len(field) {return false}}
-        if u64(node.text.offset)+u64(node.text.length)>u64(len(data.text)) || int(node.layout.tracks)>len(data.grid_tracks) {return false}
+        if u64(node.text.offset)+u64(node.text.length)>u64(len(data.text)) || int(max(node.layout.tracks,node.layout.row_tracks))>len(data.grid_tracks) {return false}
         strings+=int(node.text.length)
         // The text and the names it binds: tree_node keeps them in strings.
         for field in ([10][]u8{node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],node.bind_items[:],node.bind_key[:],node.bind_image[:],node.bind_tint[:]}) {strings+=len(serial.text_field(field))}

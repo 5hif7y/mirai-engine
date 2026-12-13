@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -25,33 +26,66 @@ Ui_Path_Entry :: struct {
     storage:bool `mirai:"optional,label=A storage; absent: a component or a field"`,
 }
 
-// The editor and the offline commands query the same reflected game.
-ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,binding,prefix:string) -> (result:Ui_Paths_Result,problem:string) {
+// Resolve a widget input to the native control that consumes the path.
+param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.Node_Kind,binding:ui.Binding,ok:bool) {
+    if param.param[0]!=0 {return}
+    #partial switch param.field {
+    case .Bind_Text: binding=.Text
+    case .Bind_Value: binding=.Value
+    case .Bind_Items: binding=.Items
+    case .Bind_Image: binding=.Image
+    case .Bind_Tint: binding=.Tint
+    case .Bind_Variant: binding=.Variant
+    case: return
+    }
+    for &node,i in nodes {
+        if (param.node[0]==0 && i==0 || param.node[0]!=0 && param.node==node.name) && binding in uf.node_bindings_allowed(node.kind) {
+            return node.kind,binding,true
+        }
+    }
+    return
+}
+
+ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,requested,prefix:string) -> (result:Ui_Paths_Result,problem:string) {
     if info==nil {return {},"build the editor for this project first"}
     r:Records
     if !records_read(assets,id,&r,context.temp_allocator) {return {},"expected a .ui that loads"}
     row:=document_row_of(&r,node)
     if node=="" || row<0 {return {},fmt.tprintf("no node named '%s'",node)}
+    binding:=requested
     k:=r.nodes[row].kind
     if k==.Component && r.nodes[row].component>0 && int(r.nodes[row].component)<=len(r.components) {
         widget:Records
         if records_read(assets,r.components[r.nodes[row].component-1].widget,&widget,context.temp_allocator) && len(widget.nodes)>0 {
             k=widget.nodes[0].kind
+            for &param in widget.params {
+                if serial.text_field(param.name[:])!=requested {continue}
+                if target,b,ok:=param_binding(widget.nodes[:],&param);ok {k,binding=target,fmt.tprintf("%v",b)}
+            }
             // A row widget can pass its data straight to a nested control.
             if binding=="Value" && .Value not_in uf.node_bindings_allowed(k) {
                 for &child in widget.nodes {
                     if serial.text_field(child.bind_value[:])=="@" {k=child.kind;break}
                 }
+                if k==widget.nodes[0].kind {
+                    found:=false
+                    for &param in widget.params {
+                        target,b,ok:=param_binding(widget.nodes[:],&param)
+                        if !ok || b!=.Value {continue}
+                        if found {return {},"multiple value inputs; use the parameter name from ui.describe"}
+                        k,found=target,true
+                    }
+                }
             }
         }
     }
-    kind:=Bind_Kind.Data
+    kind:=ui.Bind_Kind.Data
     if binding!="Data" {
         known:=false
         for b in ui.Binding {
             if fmt.tprintf("%v",b)!=binding {continue}
             if b not_in uf.node_bindings_allowed(k) {return {},fmt.tprintf("%v does not take %s",k,binding)}
-            kind,known=bind_kind(b,k),true
+            kind,known=ui.bind_kind(b,k),true
         }
         if !known {return {},"expected Text, Format, Value, Visible, Selected, Disabled, Items, Key, Image, Tint, Variant or Data"}
     }
@@ -82,29 +116,80 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,bindi
 }
 
 Ui_Property :: struct {name,type:string}
+Ui_Parameter :: struct {name,target:string}
 Ui_Description :: struct {
     kinds:[]string,
+    widgets:[]string `mirai:"optional,label=Project UI paths. Pass a path or a unique widget name to describe it"`,
+    source:string `mirai:"optional,label=Add this file to use"`,
+    root:string `mirai:"optional,label=Native control of the widget"`,
+    params:[]Ui_Parameter `mirai:"optional,label=Parameters and the fields they supply"`,
+    slot:string `mirai:"optional,label=Container receiving children"`,
     children:bool,
     bindings,properties,layout,style:[]Ui_Property,
 }
 
-ui_describe :: proc(name:string) -> (result:Ui_Description,problem:string) {
+ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:string) {
     alloc:=context.temp_allocator
     kinds:=make([dynamic]string,alloc)
     selected:ui.Node_Kind
     for kind in ui.Node_Kind {
+        if kind==.Component {continue}
         label:=fmt.tprintf("%v",kind)
         if name=="" || name==label {append(&kinds,label);selected=kind}
     }
-    if len(kinds)==0 {return {},fmt.tprintf("unknown node kind '%s'",name)}
+    if name=="" {
+        result.kinds=kinds[:]
+        if a.registry!=nil {
+            paths:=make([dynamic]string,alloc)
+            for &file in a.registry.files {
+                if file.state!=.Asset || file.kind!=asset.KIND_UI || asset.registry_outside(file.path) {continue}
+                r:Records
+                if records_read(a,file.id,&r,alloc) && len(r.nodes)>0 && records_subtree(r.nodes[:],0)+1==len(r.nodes) {append(&paths,file.path)}
+            }
+            result.widgets=paths[:]
+        }
+        return
+    }
+    if len(kinds)==0 {
+        if a.registry==nil {return {},fmt.tprintf("unknown node kind '%s'; pass --project to inspect a widget",name)}
+        path:=name
+        if !strings.contains(name,"/") && !strings.has_suffix(name,".ui") {
+            matches:=make([dynamic]string,alloc)
+            for &file in a.registry.files {
+                if file.state==.Asset && file.kind==asset.KIND_UI && !asset.registry_outside(file.path) && doc_use_name(a,file.id,"")==name {append(&matches,file.path)}
+            }
+            if len(matches)>1 {return {},fmt.tprintf("choose a widget path: %s",strings.join(matches[:],", ",alloc))}
+            if len(matches)==1 {path=matches[0]}
+        }
+        id,why:=asset.registry_resolve(a.registry,path,".ui")
+        if why!="" {return {},why}
+        r:Records
+        if !records_read(a,id,&r,alloc) || len(r.nodes)==0 || records_subtree(r.nodes[:],0)+1!=len(r.nodes) {
+            return {},fmt.tprintf("'%s' needs one root to be a widget",name)
+        }
+        result.source=doc_path(a,id)
+        append(&kinds,doc_use_name(a,id,name))
+        selected=r.nodes[0].kind
+        result.root=fmt.tprintf("%v",selected)
+        fields:=DOC_PARAM_FIELDS
+        params:=make([dynamic]Ui_Parameter,alloc)
+        for &p in r.params {
+            target:=serial.text_field(p.param[:])
+            if target=="" {target=fields[p.field]}
+            append(&params,Ui_Parameter{serial.text_field(p.name[:]),path_join(serial.text_field(p.node[:]),target)})
+        }
+        result.params=params[:]
+        if slot:=ui.widget_slot(r.nodes[:]);slot>=0 {
+            result.children=true
+            result.slot=serial.text_field(r.nodes[slot].name[:])
+        }
+    } else {result.children=ui.node_kind_holds(selected)}
     result.kinds=kinds[:]
-    if name=="" {return}
-    result.children=ui.node_kind_holds(selected) || selected==.Component
     bindings,props,layout,style:=make([dynamic]Ui_Property,alloc),make([dynamic]Ui_Property,alloc),make([dynamic]Ui_Property,alloc),make([dynamic]Ui_Property,alloc)
     takes:=BIND_KIND_TAKES
     for b in ui.Binding {
         if b not_in uf.node_bindings_allowed(selected) {continue}
-        append(&bindings,Ui_Property{fmt.tprintf("%v",b),takes[bind_kind(b,selected)]})
+        append(&bindings,Ui_Property{fmt.tprintf("%v",b),takes[ui.bind_kind(b,selected)]})
     }
     allowed:=uf.node_bindings_allowed(selected)
     append(&props,Ui_Property{"name","string"},Ui_Property{"style","style name"},Ui_Property{"look","inline style"},Ui_Property{"events","animation map"})
@@ -153,7 +238,7 @@ ui_describe :: proc(name:string) -> (result:Ui_Description,problem:string) {
         field:=Ui_Property{path_join(k.group,k.name),label}
         if i in ui.LAYOUT_KEYS {append(&layout,field)} else {append(&style,field)}
     }
-    append(&layout,Ui_Property{"grid_tracks","array of column sizes"})
+    append(&layout,Ui_Property{"grid_tracks","array of column sizes"},Ui_Property{"row_tracks","array of row sizes"})
     result.bindings,result.properties,result.layout,result.style=bindings[:],props[:],layout[:],style[:]
     return
 }

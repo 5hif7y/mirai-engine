@@ -1,5 +1,6 @@
 package ui
 
+import "core:mem"
 import "core:slice"
 import "core:testing"
 import "mirai:std/base"
@@ -651,6 +652,12 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         testing.expect(t,slice.equal(s.instance.option_values[:],expected[:]))
     }
     for bad in ([?]Node_Desc{
+        {kind=.Field,bind_text="Test.level"},
+        {kind=.Field,bind_text="Test.enabled"},
+        {kind=.Checkbox,bind_value="Test.level"},
+        {kind=.Selector,bind_value="Test.enabled",text="Off|On|Extra"},
+        {kind=.Slider,bind_value="Test.level",range={0,9,1}},
+        {kind=.Number,bind_value="Test.level",range={0,9,1}},
         {kind=.Button,bind_value="Test.level",choice=2},
         {kind=.Button,bind_value="Test.enabled",choice=1},
         {kind=.Button,bind_value="Test.level",choice_name="Hihg"},
@@ -661,7 +668,8 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         if tree_instance_init(&s.instance,&s.tree,host) {
             tree_instance_destroy(&s.instance)
             testing.expect(t,false,"wrong type or member accepted")
-        } else {testing.expect(t,s.instance.failure.reason[0]!=0)}
+        } else if bad.kind==.Button {testing.expect(t,s.instance.failure.reason[0]!=0)}
+        else {testing.expect_value(t,s.instance.failure.binding,Binding.Text if bad.kind==.Field else Binding.Value)}
     }
 }
 
@@ -688,6 +696,15 @@ local_pages_unwind_cancel_and_only_report_the_active_page :: proc(t:^testing.T) 
     input:=test_input()
     frame :: proc(ctx:^Context,input:^Input,s:^Test_Kinds) {test_frame(ctx,input,test_kinds_build,s)}
     frame(&ctx,&input,&s)
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        for _ in 0..<32 {frame(&ctx,&input,&s)}
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
     ctx.focus,ctx.focus_ring=tree_element_id(&ctx,"open"),true
     for target in ([?]string{"deeper","return"}) {
         input.pad={.Accept}

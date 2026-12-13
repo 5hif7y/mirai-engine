@@ -42,8 +42,6 @@ Layout_Node :: struct {
     clip_floats:bool,   // the roots that float inside it are cut by it
     clip_outer:i32,     // of one that does: the one it is inside that does too; 0: none
     border:u16,
-    row_span:u8,        // rows of a Grid it takes; 0 is 1
-    row_tracks:u16,     // of a Grid: row plus one of row_tracks; 0: none
     transition:i32,     // its row in transitions plus one; 0: it goes straight to where it is laid out
 }
 // Where an element that transitions was and is going. Rectangles from the
@@ -307,7 +305,6 @@ layout_open :: proc(t:^Layout_Tree,e:Element,f:Layout_Float) -> bool {
     n.clip_floats=e.clip.floats
     n.floating=f.to!=.None
     n.border=e.border
-    n.row_span,n.row_tracks=e.row_span,e.row_tracks
     n.transition=0
     t.node_count+=1
     t.aspects||=e.layout.aspect>0
@@ -402,7 +399,7 @@ layout_text_end :: proc(t:^Layout_Tree,font:^Font,e:Element) -> bool {
     n.text=i32(t.text_count)
     n.clip_x,n.clip_y,n.floating,n.clip_floats,n.clip_outer=false,false,false,false,0
     n.border=0
-    n.row_span,n.row_tracks,n.transition=e.row_span,0,0
+    n.layout.row_tracks,n.transition=0,0
     t.text_count+=1
     t.node_count+=1
     layout_id_put(t,e.id,index)
@@ -1707,8 +1704,8 @@ grid_tracks_of :: #force_inline proc "contextless" (t:^Layout_Tree,l:^Layout) ->
 // The tracks of the rows of a Grid, when it names a row of those of the frame that has rows.
 @(private)
 grid_row_tracks_of :: #force_inline proc "contextless" (t:^Layout_Tree,n:^Layout_Node) -> ^Grid_Tracks {
-    if n.row_tracks==0 || int(n.row_tracks)>t.track_count || t.tracks[n.row_tracks-1].count==0 {return nil}
-    return &t.tracks[n.row_tracks-1]
+    if n.layout.row_tracks==0 || int(n.layout.row_tracks)>t.track_count || t.tracks[n.layout.row_tracks-1].count==0 {return nil}
+    return &t.tracks[n.layout.row_tracks-1]
 }
 @(private)
 grid_columns :: #force_inline proc "contextless" (t:^Layout_Tree,l:^Layout) -> int {
@@ -1765,7 +1762,7 @@ grid_cell_next :: proc "contextless" (t:^Layout_Tree,g:^Grid_Cells) -> (cell:Gri
         }
         break
     }
-    rows:=max(int(child.row_span),1)
+    rows:=max(int(child.layout.row_span),1)
     if g.column+span>len(held) {rows=1}
     if rows>1 {
         for c in g.column..<g.column+span {held[c]=u16(rows)}

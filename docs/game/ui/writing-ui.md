@@ -82,6 +82,14 @@ built game lacks and says what the game has there: declare the component or the 
 before binding it. A path that starts with `@` is of a widget and is checked where it is used.
 `ui.check` says what the game lacks in every `.ui`. `ui.capture` draws one alone.
 
+## Migrating an older menu
+
+After building the project, run `mirai ui check --project .`. For numeric enum choices,
+options or comparisons, look up the member in the original game declaration. Replace the
+number with the name in the asset and check again. Ordinals can change when pages move
+into the menu. A slider or number needs an integer or float, a checkbox needs a bool,
+and an editable field needs a writable byte buffer with room for the terminator.
+
 ## Without an editor
 
 Use [the CLI and patch examples](../assets/text-sources.md#small-edits) to read a subtree,

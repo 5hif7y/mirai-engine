@@ -19,10 +19,11 @@ import "mirai:ui"
 // checked against the types of the game, and ui.check says what failed.
 
 // What a binding takes: the kinds of fields its list offers.
-Bind_Kind :: enum u8 {Shown,Number,Asset,Color,Name,Entity,Items,Key,Options,Data,Any}
-
-BIND_KIND_TAKES :: [Bind_Kind]string{
+BIND_KIND_TAKES :: [ui.Bind_Kind]string{
     .Shown  = "a number, a bool, an enum or a text",
+    .Numeric = "an integer or float (use a Selector for an enum)",
+    .Toggle = "a bool",
+    .Buffer = "a writable text buffer of at least two bytes",
     .Number = "a number, a bool or an enum",
     .Asset  = "an Asset_Id",
     .Color  = "a color of 3 or 4 f32 or u8",
@@ -57,39 +58,25 @@ Path_Entry :: struct {
     game:bool,       // a source the game of the project declares
 }
 
-// The kind of field each binding takes.
-bind_kind :: proc(binding:ui.Binding,node:ui.Node_Kind) -> Bind_Kind {
-    switch binding {
-    case .Text,.Format:                 return .Shown
-    case .Value:                        return .Entity if node==.View else .Any if node==.Draw else .Shown if node==.Switcher || node==.Dropdown || node==.Selector else .Number
-    case .Visible,.Selected,.Disabled:  return .Number
-    case .Items:                        return .Options if node==.Selector || node==.Dropdown else .Items
-    case .Key:                          return .Key
-    case .Image:                        return .Asset
-    case .Tint:                         return .Color
-    case .Variant:                      return .Name
-    }
-    return .Shown
-}
-
 // Whether a binding of kind takes a field of type t, as ui.tree_bind does.
-type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
+type_fits :: proc(t:^runtime.Type_Info,kind:ui.Bind_Kind) -> bool {
     if t==nil {return false}
     if kind==.Any {return t.size>0}
     if t.id==base.Asset_Id {return kind==.Asset}
     if t.id==base.Entity {return kind==.Entity || kind==.Data || kind==.Key}
     #partial switch v in runtime.type_info_base(t).variant {
     case ^runtime.Type_Info_Boolean:
-        return kind==.Shown || kind==.Number
+        return kind==.Shown || kind==.Number || kind==.Toggle
     case ^runtime.Type_Info_Integer:
-        return kind==.Shown || kind==.Number || kind==.Key
+        return kind==.Shown || kind==.Number || kind==.Numeric || kind==.Key
     case ^runtime.Type_Info_Float:
-        return (t.size==4 || t.size==8) && (kind==.Shown || kind==.Number)
+        return (t.size==4 || t.size==8) && (kind==.Shown || kind==.Number || kind==.Numeric)
     case ^runtime.Type_Info_Enum:
         return kind==.Shown || kind==.Number || kind==.Name || kind==.Key
     case ^runtime.Type_Info_Array:
         elem:=runtime.type_info_base(v.elem)
-        _,is_uint:=elem.variant.(^runtime.Type_Info_Integer)
+        integer,is_uint:=elem.variant.(^runtime.Type_Info_Integer)
+        is_uint=is_uint && !integer.signed
         _,is_float:=elem.variant.(^runtime.Type_Info_Float)
         if kind==.Items {return v.count>0 && v.elem.size>0}
         if kind==.Options {
@@ -100,7 +87,7 @@ type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
             return is_integer && !letter.signed && text.elem.size==1
         }
         if (v.count==3 || v.count==4) && kind==.Color {return is_float && v.elem.size==4 || is_uint && v.elem.size==1}
-        return is_uint && v.elem.size==1 && (kind==.Shown || kind==.Name || kind==.Key)
+        return is_uint && v.elem.size==1 && (kind==.Shown || kind==.Name || kind==.Key || kind==.Buffer && v.count>=2)
     case ^runtime.Type_Info_Enumerated_Array:
         if kind==.Items {return !v.is_sparse && v.count>0 && v.elem.size>0}
     case ^runtime.Type_Info_Slice:
@@ -122,7 +109,7 @@ type_next :: proc(t:^runtime.Type_Info) -> (next:Path_Scope,navigable:bool) {
 }
 
 // The fields of a struct, those of its using fields among them.
-struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:Bind_Kind) {
+struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:ui.Bind_Kind) {
     v,ok:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct)
     if !ok {return}
     for i in 0..<int(v.field_count) {
@@ -135,7 +122,7 @@ struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:Bind_K
 }
 
 // What a list of paths offers in scope: the game's components first.
-path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:Bind_Kind) -> []Path_Entry {
+path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind) -> []Path_Entry {
     list:=make([dynamic]Path_Entry,context.temp_allocator)
     switch scope.kind {
     case .Sources,.Entity:
@@ -286,7 +273,7 @@ PATH_WHY_NAMES :: 24 // names a reason lists of what the game has
 // Why the game does not take path from scope for a binding of kind: the name
 // it lacks with those it has there, or the type it has that the binding
 // does not take.
-path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:Bind_Kind) -> string {
+path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind_Kind) -> string {
     takes:=BIND_KIND_TAKES
     walk_path:=path
     pred_op:ui.Predicate_Op
@@ -412,7 +399,7 @@ Bind_Problem :: struct {
     name:[ui.TREE_NAME_CAPACITY*2]u8, // of that node; inside a widget, instance/node
     binding:ui.Binding,
     reason:[240]u8,
-    takes:Bind_Kind,      // Path: what that binding takes at that node
+    takes:ui.Bind_Kind,      // Path: what that binding takes at that node
     fault:Bind_Fault,
     path:[ui.TREE_PATH_CAPACITY]u8, // Path: what it binds; Widget, Load and Name: why
 }
@@ -457,7 +444,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             }
             continue
         }
-        problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
+        problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if !failure.template || failure.binding==.Format {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
@@ -544,7 +531,8 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     case .Path:
     }
     if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
-    return fmt.tprintf("%s: node '%s' binds '%s' for its %v, which the game does not have or cannot show there",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]),problem.binding)
+    takes:=BIND_KIND_TAKES
+    return fmt.tprintf("%s: node '%s' cannot bind '%s' for %v; expected %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]),problem.binding,takes[problem.takes])
 }
 
 

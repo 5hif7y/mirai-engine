@@ -10,6 +10,21 @@ wide as the widest child of each column; `gap` separates them and `align_x`/`ali
 child inside its cell. A child with `"span": 2` takes two columns. A `List` with `bind_items`
 inside the grid repeats a slot per element of an array: [hud-panels.md](hud-panels.md#hud).
 
+For a fixed label and a control that fills the remaining width, give the grid two tracks.
+The first child here spans both rows. Further rows fit their contents.
+
+```json
+{"name":"options","kind":"Box","width":"grow","grid_tracks":[120,"grow"],
+ "row_tracks":[32,40],"gap":8,"children":[
+   {"kind":"Text","text":"Audio","row_span":2},
+   {"kind":"Button","text":"Music","width":"grow"},
+   {"kind":"Button","text":"Voice","width":"grow"}]}
+```
+
+Use `"direction":"wrap"` with fixed or minimum child widths to move whole controls onto
+another line when the panel narrows. For a stable column count use `grid_tracks` with
+`"grow"` or percentages. Check both widths with `ui.capture` and its `size` argument.
+
 ## Drag and drop
 
 ```json

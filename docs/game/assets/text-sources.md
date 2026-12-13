@@ -80,12 +80,17 @@ one grammar, with or without an editor.
 
 ```sh
 mirai ui describe Button
+mirai ui describe select_row --project .
+mirai ui paths menu/shell.ui settings_vsync bind Graphics_Settings
 mirai ui paths menu/shell.ui menu_play Value Shell
 mirai ui read menu/shell.ui --node menu_play
 mirai asset search Shell.page --kind ui --field bind_value
 ```
 
-Use `ui.describe` for kinds, allowed bindings and property types. `ui.paths` lists the fields
+With a project, `ui.describe` lists native kinds and widget paths. Pass a path or a unique
+widget name for its root, parameters, slot and allowed bindings. Names are case sensitive.
+`Button` names the native control and `button` names the template widget.
+`ui.paths` lists the fields
 and enum choices of the current game. It includes transient fields such as a HUD's live score
 and omits hidden fields. `Direct` means the UI writes the storage. `Changed` identifies an
 event the game handles. Omit the prefix to list sources first.
@@ -102,9 +107,12 @@ leaves the file untouched. See [the Audio example](../ui/menus-settings.md#add-a
 
 For unequal grid columns, set `"grid_tracks":[120,"grow","25%"]` on the container. Each
 entry is a size. The number of entries sets the column count and the direction becomes grid.
+See [grid rows and spans](../ui/slots-drag.md#a-grid) for `row_tracks`, `span` and `row_span`.
 
 `mirai asset search` also searches non-UI assets. It reads field names, values and paths
-and skips bulk tables. Filter by file extension and exact field name when a query has more
-than 256 matches. Use `asset.search` in the editor. To follow file dependencies by ID, use
+and skips bulk tables. Filter by extension and exact field name. Each page holds up to
+256 matches. While `truncated` is true, repeat the query with `--offset` set to `next_offset`
+(`offset` in `asset.search`). Restart the search if files change between pages.
+To follow file dependencies by ID, use
 `mirai asset deps <file> --users` or `asset.users`. To rename an asset and preserve its ID,
 use `asset.move`. To rename a binding across interfaces, use `ui.path.rename`.

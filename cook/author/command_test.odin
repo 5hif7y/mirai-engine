@@ -820,12 +820,19 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
     defer project_close(&p)
     shell :: "menu/shell.ui"
+    button,why_button:=ui_describe("button",p.assets)
+    testing.expect(t,why_button=="" && button.root=="Button" && button.source=="menu/button.ui",why_button)
+    _,why_row:=ui_write(&p,"menu/option.ui",`{"params":{"label":"caption","bind":"control"},"nodes":[{"kind":"Box","children":[{"kind":"Text","name":"caption"},{"kind":"Selector","name":"control"}]}]}`)
+    if !testing.expect(t,why_row=="",why_row) {return}
+    option,why_option:=ui_describe("option",p.assets)
+    testing.expect(t,why_option=="" && len(option.params)==2 && option.params[0].target=="caption.text" && option.params[1].target=="control.bind_value",why_option)
     added,problem:=ui_write(&p,shell,`[
-        {"node":"Pause","insert":{"kind":"Box","name":"Sound","grid_tracks":[120,"grow"],"children":[
-            {"name":"return","kind":"Button","back":true}]}},
+        {"node":"Pause","insert":{"kind":"Box","name":"Sound","grid_tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
+            {"name":"return","kind":"Button","back":true,"row_span":2}]}},
         {"node":"pause","insert":{"name":"audio","kind":"button","navigate":"Sound","text":"Sound"}},
         {"node":"audio","move":"pause","before":"pause_quit"},
         {"node":"audio","set":{"text":"Audio"}},
+        {"node":"Sound","set":{"padding":8}},
         {"node":"Sound","rename":"Audio"}
     ]`,patch=true)
     if !testing.expect(t,problem=="",problem) {return}
@@ -838,9 +845,14 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     serial.writer_reset(&out)
     testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
     testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"grid_tracks":[120,"grow"]`))
+    for part in ([?]string{`"row_tracks":[32,"grow"]`,`"row_span":2`,`"name":"return"`}) {
+        testing.expectf(t,strings.contains(string(serial.writer_bytes(&out)),part),"%s",string(serial.writer_bytes(&out)))
+    }
     matches,why:=asset_search(p.assets,"Audio","ui","navigate")
     testing.expect(t,why=="",why)
     testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="audio" && !matches.truncated)
+    skipped,skip_error:=asset_search(p.assets,"Audio","ui","navigate",1)
+    testing.expect(t,skip_error=="" && len(skipped.matches)==0 && skipped.next_offset==0)
     before:=slice.clone(file_bytes(&p,shell),context.temp_allocator)
     for patch in ([?]string{
         `[{"node":"audio","set":{"text":"changed"}},{"node":"Audio","remove":true}]`,

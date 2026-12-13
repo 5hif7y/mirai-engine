@@ -36,6 +36,8 @@ tree_layout_patch :: proc "contextless" (node,v:^Tree_Node) {
         node.layout_own=LAYOUT_KEYS
         return
     }
+    if v.layout.tracks!=0 || .Columns in v.layout_own {node.layout.tracks=v.layout.tracks}
+    if v.layout.row_tracks!=0 {node.layout.row_tracks=v.layout.row_tracks}
     for key in v.layout_own&LAYOUT_KEYS {layout_key_copy(&node.layout,&v.layout,key)}
     node.layout_own+=v.layout_own&LAYOUT_KEYS
 }
@@ -198,13 +200,10 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
             root,expanded:=tree_expand_range(e,e.data.component_nodes[component.first:][:component.count],destination_parent,path,next_local,top,component_depth+1,&source,next_variant,depth,inner)
             if !expanded {return -1,false}
             maps[at]=root
-            // What the instance holds goes in the Slot of its template, a node
-            // left without one holds what no node can be.
             if e.output!=nil && at+1<len(nodes) && nodes[at+1].parent==i32(at) {
-                slot:=-1
-                for i in int(root)..<e.count {if .Slot in e.output[i].flags {slot=i}}
+                slot:=widget_slot(e.output[root:e.count])
                 if slot<0 {return -1,false}
-                maps[at]=i32(slot)
+                maps[at]=root+i32(slot)
             }
             continue
         }
@@ -307,4 +306,11 @@ tree_variant_record :: proc(style:u16,variant:string,states:Style_States,patch:S
     rule.patch=patch
     tree_text_set(rule.variant[:],variant)
     return
+}
+
+// A bare Box has only one possible destination for instance children.
+widget_slot :: proc(nodes:[]Tree_Node) -> int {
+    if len(nodes)==1 && nodes[0].kind==.Box {return 0}
+    for i:=len(nodes)-1;i>=0;i-=1 {if .Slot in nodes[i].flags {return i}}
+    return -1
 }

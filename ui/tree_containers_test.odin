@@ -492,9 +492,10 @@ a_tree_gives_its_grids_the_tracks_it_holds :: proc(t:^testing.T) {
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
     s.tree.grid_tracks[0]={count=2,columns={0=fixed(30),1=GROW}}
-    s.tree.grid_track_count=1
-    grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",layout={width=fixed(200),height=FIT,direction=.Grid,tracks=1,gap=10}})
-    tree_node(&s.tree,grid,{kind=.Box,name="label",layout={width=GROW,height=fixed(10)}})
+    s.tree.grid_tracks[1]={count=2,columns={0=fixed(24),1=fixed(40)}}
+    s.tree.grid_track_count=2
+    grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",layout={width=GROW,height=FIT,direction=.Grid,tracks=1,row_tracks=2,gap=10}})
+    tree_node(&s.tree,grid,{kind=.Box,name="label",layout={width=GROW,height=GROW,row_span=2}})
     tree_node(&s.tree,grid,{kind=.Box,name="value",layout={width=GROW,height=fixed(10)}})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     input:=test_input()
@@ -504,8 +505,12 @@ a_tree_gives_its_grids_the_tracks_it_holds :: proc(t:^testing.T) {
         s:=cast(^Test_Containers)user
         tree_build(ctx,&s.tree,&s.instance,{track=true})
     }
-    test_frame(&ctx,&input,build,&s)
-    testing.expect_value(t,test_rect(t,&ctx,tree_element_id(&ctx,"label")).w,f32(30))
-    value:=test_rect(t,&ctx,tree_element_id(&ctx,"value"))
-    testing.expect(t,test_near(value.x,40) && test_near(value.w,160))
+    for width in ([?]f32{200,1280,1920,320}) {
+        input.size.x=width
+        test_frame(&ctx,&input,build,&s)
+        label:=test_rect(t,&ctx,tree_element_id(&ctx,"label"))
+        testing.expect(t,label.w==30 && label.h==74)
+        value:=test_rect(t,&ctx,tree_element_id(&ctx,"value"))
+        testing.expect(t,test_near(value.x,40) && test_near(value.w,width-40))
+    }
 }

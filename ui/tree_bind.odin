@@ -315,25 +315,48 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
     return
 }
 
-// A field a node shows or reads. want: what it must hold; Option, what a
-// Selector or a Dropdown binds: a number, or an enum or text its options name.
+Bind_Kind :: enum u8 {Shown,Number,Numeric,Toggle,Buffer,Asset,Color,Name,Entity,Items,Key,Options,Data,Any}
+
+// The kind of field each binding takes.
+bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
+    switch binding {
+    case .Text: return .Buffer if node==.Field else .Shown
+    case .Format: return .Shown
+    case .Value:
+        #partial switch node {
+        case .View: return .Entity
+        case .Draw: return .Any
+        case .Switcher,.Selector,.Dropdown: return .Shown
+        case .Slider,.Number: return .Numeric
+        case .Checkbox: return .Toggle
+        }
+        return .Number
+    case .Visible,.Selected,.Disabled:  return .Number
+    case .Items:                        return .Options if node==.Selector || node==.Dropdown else .Items
+    case .Key:                          return .Key
+    case .Image:                        return .Asset
+    case .Tint:                         return .Color
+    case .Variant:                      return .Name
+    }
+    return .Shown
+}
+
 @(private)
-Bound_Want :: enum u8 {Shown,Number,Option,Choice,Asset,Color,Name,Entity,Data,Key}
-@(private)
-tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,want:Bound_Want) -> (bound:Bound,ok:bool) {
+tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,want:Bind_Kind) -> (bound:Bound,ok:bool) {
     if path=="" {return {},true}
     schema:=instance.schema
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
     bound={offset=offset,size=t.size,region=region,kind=t.kind,bound=true}
     // What a Draw hands its procedure: the bytes of the field, whatever it holds.
-    if want==.Data {
+    if want==.Any {
         if t.size==0 {return {},false}
         bind_want(instance,region,offset,t.size) or_return
         return bound,true
     }
     #partial switch t.kind {
     case .Bool,.Int,.Uint,.Float,.Enum:
+        if want==.Buffer || want==.Numeric && (t.kind==.Bool || t.kind==.Enum) || want==.Toggle && t.kind!=.Bool {return {},false}
         if t.kind==.Float && t.size!=4 && t.size!=8 {return {},false}
         if want==.Asset || want==.Color || want==.Entity || want==.Key && (t.kind==.Float || t.kind==.Bool) {return {},false}
         if t.kind==.Enum {
@@ -348,7 +371,7 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
         elem:=serial.schema_type(schema,t.elem)
         bound.count,bound.elem=t.count,elem.kind
         switch {
-        case elem.kind==.Uint && elem.size==1 && (want==.Shown || want==.Name || want==.Option || want==.Key):
+        case elem.kind==.Uint && elem.size==1 && (want==.Shown || want==.Name || want==.Key || want==.Buffer && t.count>=2):
             bound.text=true
         case want==.Color && (t.count==3 || t.count==4) && (elem.kind==.Float && elem.size==4 || elem.kind==.Uint && elem.size==1):
         case:
@@ -479,6 +502,7 @@ choice_error :: proc(failure:^Bind_Failure,index:int,b:Bound,word:string) -> boo
     failure^={node=index,binding=.Value}
     message:=fmt.tprintf("invalid choice or option '%s' for %v",word,b.kind)
     if b.kind==.Enum {
+        if _,numeric:=strconv.parse_int(word);numeric {message=fmt.tprintf("%s; use the member name from the original enum",message)}
         names:=make([dynamic]string,context.temp_allocator)
         for c in bound_choices(b) {append(&names,c.name)}
         message=fmt.tprintf("%s, expected one of %s",message,strings.join(names[:],", ",context.temp_allocator))
@@ -508,9 +532,13 @@ choices_plan :: proc(instance:^Tree_Instance,tree:^Widget_Tree,node:^Node,index:
         return true
     }
     if node.kind!=.Selector && node.kind!=.Dropdown {return true}
-    if plan.options.bound {return b.kind!=.Enum || choice_error(&instance.failure,index,b,"bind_items requires an index")}
     spec:=string(tree.strings[node.text_offset:][:node.text_length])
-    if b.kind!=.Enum && strings.index_byte(spec,'=')<0 {return true}
+    if plan.options.bound && (b.kind==.Enum || b.text) {return choice_error(&instance.failure,index,b,"bind_items requires an index")}
+    if plan.options.bound || b.kind!=.Enum && strings.index_byte(spec,'=')<0 {
+        last:=int(plan.options.count)-1 if plan.options.bound else strings.count(spec,"|")
+        if last>0 && !choice_fits(b,f64(last)) {return choice_error(&instance.failure,index,b,fmt.tprintf("option index %d",last))}
+        return true
+    }
     plan.options_first=len(instance.option_values)
     // Translated labels come from a key and follow declaration order.
     inferred:=(spec=="" || .Localized in node.flags) && b.kind==.Enum

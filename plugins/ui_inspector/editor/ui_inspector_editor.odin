@@ -326,6 +326,24 @@ api_flush :: proc(s:^editor.Session) {
     if u:=core.world_storage_of(core.world_ref(s.editor_world,s.info,.Editor),Ui_Inspector);u!=nil {inspector_flush(s,u)}
 }
 
+// Pre-existing problems must be repairable one gesture at a time.
+@(private)
+inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data) -> string {
+    if info==nil {return ""}
+    found:[author.BIND_PROBLEMS]author.Bind_Problem
+    count:=author.bind_check(&u.bind_types,u.allocator,a,info,data,imports,true,found[:])
+    for &issue in found[:count] {
+        if issue.fault!=.Path {continue}
+        issue.asset=u.id
+        known:=false
+        for &old in u.problem[:u.problem_count] {
+            if old==issue {known=true;break}
+        }
+        if !known {return author.bind_problem_text(a,&issue)}
+    }
+    return ""
+}
+
 // Writes the records into the file, tidied (keys in order, no row nothing
 // uses), as a step of the history of d. Records that would not load go back
 // to what the file has. The .ui that instance it follow the nodes renamed.
@@ -347,6 +365,11 @@ inspector_write :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^edit
     if error!=.None {
         why:=author.load_why(author.assets_of(a),data,imports) if imported else author.widget_why(author.assets_of(a),data)
         editor.notify(s,fmt.tprintf("That change leaves an interface that does not load (%s): it was undone",why) if error==.Invalid else fmt.tprintf("The interface could not be written: %v",error))
+        u.read=false
+        return false
+    }
+    if why:=inspector_binding_error(u,author.assets_of(a),s.app.info,data,imports);why!="" {
+        editor.notify(s,why)
         u.read=false
         return false
     }

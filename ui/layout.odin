@@ -69,6 +69,8 @@ Layout :: struct {
     columns:u16,           // of a Grid; 0 is 1
     tracks:u16,            // of a Grid: row plus one of Context.grid_tracks with the width of each column; 0: all the same
     span:u8,               // columns of a Grid it takes; 0 is 1
+    row_span:u8,     // rows of a Grid it takes; 0 is 1
+    row_tracks:u16,  // of a Grid: what grid_tracks_add gave for the heights of its first rows; 0: each as high as its highest child
     self_x,self_y:Self_Align,
     aspect:f32,            // width over height it keeps, the axis that fits giving the other; 0: none
 }
@@ -76,8 +78,6 @@ Layout :: struct {
 Box :: struct {
     id:Id,
     using layout:Layout,
-    row_span:u8,     // rows of a Grid it takes; 0 is 1
-    row_tracks:u16,  // of a Grid: what grid_tracks_add gave for the heights of its first rows; 0: each as high as its highest child
     float:Float,
     contain:bool,    // floating: it stays inside its surface, on the other side of what it hangs from when it does not fit
     inset:[4]f32,    // contained: how far inside its surface it stays (left, top, right, bottom)
@@ -133,7 +133,7 @@ box_scope_end :: proc(ctx:^Context,b:Box) {box_end(ctx,b)}
 box_begin :: proc(ctx:^Context,b:Box) {
     identifier:=b.id
     if b.layer.enabled && identifier==0 {identifier=id(ctx,"composition",ctx.elements+1)}
-    element:=Element{id=identifier,layout=b.layout,row_span=b.row_span,row_tracks=b.row_tracks,float=b.float,contain=b.contain,inset=b.inset,from=b.from}
+    element:=Element{id=identifier,layout=b.layout,float=b.float,contain=b.contain,inset=b.inset,from=b.from}
     if b.float.to!=.None {layer_push(ctx,float_layer(b.float,ctx.layer))}
     paint:Paint
     if b.image.kind!=.Solid {

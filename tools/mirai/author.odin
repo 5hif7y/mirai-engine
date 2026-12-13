@@ -6,7 +6,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind] | paths <asset> <node> <binding> [prefix] | read <asset> [--node N] [--out <file>] | patch <asset> <file> | write <asset> <document> | check [<asset>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset> [--node N] [--out <file>] | patch <asset> <file> | write <asset> <document> | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv> [--project P]"
 SCENE_USAGE :: "scene read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...] [--project P]"
@@ -30,7 +30,7 @@ asset_search :: proc(root:string,args:[]string) -> int {
     rest:=make([dynamic]string,context.temp_allocator)
     append(&rest,"search")
     append(&rest,..args)
-    return author_run(root,"asset","asset search <query> [--kind K] [--field F] [--project P]",rest[:])
+    return author_run(root,"asset","asset search <query> [--kind K] [--field F] [--offset N] [--project P]",rest[:])
 }
 
 cmd_ui :: proc(root:string,args:[]string) -> int {return author_run(root,"ui",UI_USAGE,args)}
@@ -96,7 +96,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         return 2
     }
     for at:=0;at<len(rest);at+=1 {
-        if kind=="asset" && (rest[at]=="--kind" || rest[at]=="--field") || rest[at]=="--out" && kind!="texts" || rest[at]=="--node" && kind=="ui" {at+=1;continue}
+        if kind=="asset" && (rest[at]=="--kind" || rest[at]=="--field" || rest[at]=="--offset") || rest[at]=="--out" && kind!="texts" || rest[at]=="--node" && kind=="ui" {at+=1;continue}
         if !positional(rest[at]) {return argument_unknown(kind,rest[at])}
     }
     owner:=project_of(folder)

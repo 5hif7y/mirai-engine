@@ -173,16 +173,17 @@ records_place_rows :: proc(r:^Records,rows:[]int,parent,before:int,allocator:=co
 // How many nodes of the file and the overrides of its
 // instances name a row of grid_tracks.
 records_grid_tracks_users :: proc(r:^Records,row:int) -> (users:int) {
-    for &n in r.nodes {users+=int(int(n.layout.tracks)==row+1)}
-    for &o in r.overrides {users+=int(.Layout in o.fields && int(o.values.layout.tracks)==row+1)}
+    for &n in r.nodes {users+=int(int(n.layout.tracks)==row+1)+int(int(n.layout.row_tracks)==row+1)}
+    for &o in r.overrides {users+=int(.Layout in o.fields && (int(o.values.layout.tracks)==row+1 || int(o.values.layout.row_tracks)==row+1))}
     return
 }
 
 // The row of grid_tracks a Grid node changes: its own, made the first time
 // with one Grow column for each of its columns, or a copy of the one it
 // shares. -1 when there is no room.
-records_grid_tracks :: proc(r:^Records,node:^ui.Tree_Node) -> int {
-    at:=int(node.layout.tracks)-1
+records_grid_tracks :: proc(r:^Records,node:^ui.Tree_Node,rows:=false) -> int {
+    ref:=&node.layout.row_tracks if rows else &node.layout.tracks
+    at:=int(ref^)-1
     if at>=0 && at<len(r.grid_tracks) && records_grid_tracks_users(r,at)<=1 {return at}
     if len(r.grid_tracks)>=int(max(u16)) {return -1}
     tracks:ui.Grid_Tracks
@@ -192,8 +193,8 @@ records_grid_tracks :: proc(r:^Records,node:^ui.Tree_Node) -> int {
         tracks.count=u8(clamp(int(node.layout.columns),1,ui.GRID_TRACKS))
         for &column in tracks.columns[:tracks.count] {column=ui.GROW}
     }
-    append(&r.grid_tracks,tracks)
-    node.layout.tracks=u16(len(r.grid_tracks))
+    if _,err:=append(&r.grid_tracks,tracks);err!=nil {return -1}
+    ref^=u16(len(r.grid_tracks))
     return len(r.grid_tracks)-1
 }
 
@@ -209,14 +210,15 @@ records_grid_tracks_count :: proc(r:^Records,row,count:int) {
 
 // The node goes back to columns of the same width; the row it named goes
 // when nothing else names it, and the rows after it move up.
-records_grid_tracks_drop :: proc(r:^Records,node:^ui.Tree_Node) {
-    at:=int(node.layout.tracks)-1
-    node.layout.tracks=0
+records_grid_tracks_drop :: proc(r:^Records,node:^ui.Tree_Node,rows:=false) {
+    ref:=&node.layout.row_tracks if rows else &node.layout.tracks
+    at:=int(ref^)-1
+    ref^=0
     if at<0 || at>=len(r.grid_tracks) || records_grid_tracks_users(r,at)>0 {return}
     ordered_remove(&r.grid_tracks,at)
     shift :: proc(tracks:^u16,at:int) {if int(tracks^)>at+1 {tracks^-=1}}
-    for &n in r.nodes {shift(&n.layout.tracks,at)}
-    for &o in r.overrides {shift(&o.values.layout.tracks,at)}
+    for &n in r.nodes {shift(&n.layout.tracks,at);shift(&n.layout.row_tracks,at)}
+    for &o in r.overrides {shift(&o.values.layout.tracks,at);shift(&o.values.layout.row_tracks,at)}
 }
 
 // ---------------------------------------------------------------- animations
@@ -399,8 +401,20 @@ records_param_add :: proc(r:^Records) -> int {
     return at
 }
 
-// Where a parameter goes: a field of a node (node empty: the root), or param
-// of the use at node.
+// Only infer the primary input. An explicit node.field selects any other one.
+records_param_default :: proc(n:^ui.Tree_Node) -> (ui.Tree_Param_Field,bool) {
+    if n==nil {return .Text,false}
+    #partial switch n.kind {
+    case .Text,.Rich_Text,.Button: return .Text,true
+    case .Field: return .Bind_Text,true
+    case .Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
+    case .Image: return .Bind_Image,true
+    case .List: return .Bind_Items,true
+    }
+    return .Text,false
+}
+
+// A field of a node (node empty: the root), or a parameter of the use at node.
 records_param_target :: proc(r:^Records,row:int,node:string,field:ui.Tree_Param_Field,param:string) {
     p:=&r.params[row]
     ui.tree_text_set(p.node[:],node)

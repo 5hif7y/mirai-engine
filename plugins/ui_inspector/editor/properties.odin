@@ -372,7 +372,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         about:="The options, separated by |; the bubble gives them in the other languages. The link takes them from an array of texts or of enums of the game instead"
         if bindable(p,"Options",n.bind_items[:],.Options,about) {text_row(p,n,"Options",about)}
     case .Field:
-        bind_only(p,"Text",n.bind_text[:],.Shown,"What it holds: it writes there what is typed")
+        bind_only(p,"Text",n.bind_text[:],ui.bind_kind(.Text,n.kind),"What it holds: it writes there what is typed")
         text_row(p,n,"Placeholder","What it shows while its value is empty")
     }
     #partial switch n.kind {
@@ -380,13 +380,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         edit(u,"Action",action_row(p,"Action",n.action[:]))
         if n.kind==.Button {
             edit(u,"Hold",value_row(p,"Hold",Seconds_Value,&n.hold,d.hold,"How long the action is held before it clicks; 0 clicks at once"))
-            bind_only(p,"Value",n.bind_value[:],.Number,"Where a click writes what Writes says: the page of a menu or a tab, which shows selected while it holds that")
-            if n.bind_value[0]!=0 {
-                writes_row(p,n)
-            } else {
-                if !n.back {edit(u,"Navigate",value_row(p,"Navigate",Name_Value,&n.navigate,d.navigate,"A page in the nearest local Switcher"))}
-                if n.navigate[0]==0 {edit(u,"Back",value_row(p,"Back",Flag_Value,&n.back,false,"Return to the page and control that opened this page"))}
-            }
+            button_value_rows(p,n)
         }
     case .Progress:
         bind_only(p,"Value",n.bind_value[:],.Number,"The number the bar shows")
@@ -396,7 +390,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
             changed(u,"Range")
         }
     case .Checkbox,.Slider,.Selector,.Dropdown,.Number:
-        bind_only(p,"Value",n.bind_value[:],author.bind_kind(.Value,n.kind),"What it shows, and where it writes what the player chooses")
+        bind_only(p,"Value",n.bind_value[:],ui.bind_kind(.Value,n.kind),"What it shows, and where it writes what the player chooses")
     case .Radio:
         bind_only(p,"Value",n.bind_value[:],.Number,"It is selected while this value is what it writes, and choosing it writes it there")
         writes_row(p,n)
@@ -405,7 +399,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         bind_only(p,"Value",n.bind_value[:],.Any,"The field of the game whose bytes its procedure reads")
     case .Switcher:
         if bindable(p,"Child",n.bind_value[:],.Shown,"An enum or text selects by name, a number by index") {
-            if n.index==0 {edit(u,"Initial",value_row(p,"Initial",Name_Value,&n.initial,d.initial,"First local page by name. Buttons can navigate between pages"))}
+            if n.index==0 {page_picker(p,u.selected,"Initial",n.initial[:])}
             if n.initial[0]==0 {edit(u,"Child",value_row(p,"Child",Count_Value,&n.index,d.index,"Zero selects the first child"))}
         }
     case .Popup:
@@ -551,7 +545,10 @@ layout_rows :: proc(p:^Pane,l:^ui.Layout,d:ui.Layout,own:^ui.Style_Keys,n:^ui.Tr
         about:="Where it goes across the direction of what holds it, in its cell of a grid or in a stack: as what holds it says, or on its own"
         row(p,own,.Self_X,value_row(p,"Align self X",Enum_Value(ui.Self_Align),&l.self_x,d.self_x,about))
         row(p,own,.Self_Y,value_row(p,"Align self Y",Enum_Value(ui.Self_Align),&l.self_y,d.self_y,about))
-        if grid {row(p,own,.Span,value_row(p,"Span",Span_Value,&l.span,d.span,"The columns of the grid it takes; 0 is 1"))}
+        if grid {
+            row(p,own,.Span,value_row(p,"Column span",Span_Value,&l.span,d.span,"How many columns it takes"))
+            row(p,own,.Row_Span,value_row(p,"Row span",Span_Value,&l.row_span,d.row_span,"How many rows it takes"))
+        }
     }
     if holds {
         row(p,own,.Direction,value_row(p,"Direction",Enum_Value(ui.Direction),&l.direction,d.direction,"How it lays out what it holds: in a row, in a column, in a grid of Columns cells, in rows that wrap where the next does not fit, or one over another"))
@@ -571,32 +568,50 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
     l:=&n.layout
     d:=author.node_default(n.kind).layout
     if value_row(p,"Columns",Count_Value,&l.columns,d.columns,"The cells of each row of the grid") {
+        n.layout_own+={.Columns}
         if l.tracks!=0 {
             if at:=author.records_grid_tracks(r,n);at>=0 {author.records_grid_tracks_count(r,at,int(l.columns))}
         }
         changed(u,"Layout")
     }
-    at:=int(l.tracks)-1
-    if at<0 || at>=len(r.grid_tracks) {
-        if shown(p,"Column widths") && add_button(p,"tracks_add","Column widths") {
-            if author.records_grid_tracks(r,n)>=0 {changed(u,"Columns")}
+    for rows in ([?]bool{false,true}) {
+        ctx:=p.s.gui.ctx
+        ui.id_push(ctx,ui.id(ctx,"grid_axis",1+int(rows)))
+        defer ui.id_pop(ctx)
+        axis:=rows?"Rows":"Columns"
+        title:=rows?"Row heights":"Column widths"
+        reset:=rows?"Auto heights":"Same widths"
+        at:=int(l.row_tracks if rows else l.tracks)-1
+        if at<0 || at>=len(r.grid_tracks) {
+            if shown(p,title) && add_button(p,"tracks_add",title) {
+                if author.records_grid_tracks(r,n,rows)>=0 {changed(u,axis)}
+            }
+            continue
         }
-        return
-    }
-    tracks:=r.grid_tracks[at]
-    for i in 0..<int(tracks.count) {
-        ui.id_push(p.s.gui.ctx,ui.id(p.s.gui.ctx,"track",i+1))
-        if size_row(p,fmt.tprintf("Column %d",i+1),&tracks.columns[i],ui.GROW,"The width of the column: Fixed points, Percent of the grid, Fit to its widest cell, or Grow by its weight with the others that grow") {
-            if own:=author.records_grid_tracks(r,n);own>=0 {
-                r.grid_tracks[own].columns[i]=tracks.columns[i]
-                changed(u,"Columns")
+        tracks:=r.grid_tracks[at]
+        if rows {
+            count:=u16(tracks.count)
+            if value_row(p,"Rows",Count_Value,&count,u16(1),"Rows with explicit heights. Further rows fit the content.") {
+                if own:=author.records_grid_tracks(r,n,true);own>=0 {
+                    author.records_grid_tracks_count(r,own,int(count))
+                    changed(u,axis)
+                }
             }
         }
-        ui.id_pop(p.s.gui.ctx)
-    }
-    if shown(p,"Same widths") && add_button(p,"tracks_drop","Same widths") {
-        author.records_grid_tracks_drop(r,n)
-        changed(u,"Columns")
+        for i in 0..<int(tracks.count) {
+            ui.id_push(ctx,ui.id(ctx,"track",i+1))
+            defer ui.id_pop(ctx)
+            if size_row(p,fmt.tprintf("%s %d",rows?"Row":"Column",i+1),&tracks.columns[i],ui.GROW,"Fixed points, Percent, Fit to content or Grow by weight") {
+                if own:=author.records_grid_tracks(r,n,rows);own>=0 {
+                    r.grid_tracks[own].columns[i]=tracks.columns[i]
+                    changed(u,axis)
+                }
+            }
+        }
+        if shown(p,reset) && add_button(p,"tracks_drop",reset) {
+            author.records_grid_tracks_drop(r,n,rows)
+            changed(u,axis)
+        }
     }
 }
 
@@ -1220,6 +1235,60 @@ revert_arrow :: proc(ctx:^ui.Context,name:string,changed:bool) -> bool {
         return false
     }
     return ui.button(ctx,ui.id(ctx,name),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=editor.REVERT_SIDE,height=editor.REVERT_SIDE}).clicked
+}
+
+@(private)
+control_kind :: proc(u:^Ui_Inspector,a:^host.Assets,n:^ui.Tree_Node) -> ui.Node_Kind {
+    if n.kind==.Component && a!=nil {
+        if w:=widget_records(u,a,node_widget(&u.records,n));w!=nil && len(w.nodes)>0 {return w.nodes[0].kind}
+    }
+    return n.kind
+}
+
+@(private)
+button_value_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
+    u:=p.u
+    value,choice,boolean,link,back:=n.bind_value,n.choice_name,n.choice_bool,n.navigate,n.back
+    number:=n.choice
+    bind_only(p,"Value",n.bind_value[:],.Number,"A click writes the chosen value to this field")
+    if n.bind_value[0]!=0 {
+        writes_row(p,n)
+    } else if owner:=ui.page_owner(u.records.nodes[:],u.selected);owner>=0 {
+        if !n.back {page_picker(p,owner,"Navigate",n.navigate[:])}
+        if n.navigate[0]==0 {edit(u,"Back",value_row(p,"Back",Flag_Value,&n.back,false,"Return to the page and control that opened this page"))}
+    } else if n.navigate[0]!=0 || n.back {
+        if !row(p,"Navigation") {return}
+        if ui.button(p.s.gui.ctx,ui.id(p.s.gui.ctx,"unlink"),{label="Clear link",variant="field",width=-1}).clicked {
+            n.navigate,n.back={},false
+            changed(u,"Clear link")
+        }
+    }
+    if n.kind==.Component {
+        if value!=n.bind_value {n.component_fields+={.Bindings}}
+        if choice!=n.choice_name || boolean!=n.choice_bool || number!=n.choice || link!=n.navigate || back!=n.back {n.component_fields+={.Values}}
+    }
+}
+
+@(private)
+page_picker :: proc(p:^Pane,owner:int,label:string,field:[]u8) {
+    if !row(p,label,"A named page of this Switcher") {return}
+    names:=make([dynamic]string,context.temp_allocator)
+    append(&names,"None")
+    current:=serial.text_field(field)
+    selected:=0
+    for &page in p.u.records.nodes {
+        if int(page.parent)!=owner {continue}
+        name:=serial.text_field(page.name[:])
+        if name=="" {continue}
+        if name==current {selected=len(names)}
+        append(&names,name)
+    }
+    if selected==0 && current!="" {selected=len(names);append(&names,current)}
+    ctx:=p.s.gui.ctx
+    if ui.dropdown(ctx,ui.id(ctx,label),{list=names[:]},&selected,{width=-1}) && selected>=0 && selected<len(names) {
+        ui.tree_text_set(field,names[selected] if selected>0 else "")
+        changed(p.u,label)
+    }
 }
 
 // An input action of the game, by its name (a member of an enum @(actions)

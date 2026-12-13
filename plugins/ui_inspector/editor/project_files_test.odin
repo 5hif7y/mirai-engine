@@ -403,6 +403,10 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
     if !testing.expect(t,hud_before!="") {return}
 
     refused:=[?]struct{asset,node,document:string,says:[]string}{
+        {"hud/hud.ui","",paths_hud(`{"name":"input","kind":"Field","bind_text":"Status.hits"}`),
+            {"'input'","bind_text 'Status.hits'","writable text buffer"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"volume","kind":"Slider","bind_value":"Status.message"}`),
+            {"'volume'","bind_value 'Status.message'","integer or float"}},
         {"hud/hud.ui","",paths_hud(`{"name":"health","kind":"Progress","bind_value":"Statuz.health"}`),
             {"nodes[0].children[0] 'health'","bind_value 'Statuz.health'","no component or storage 'Statuz'","Status","Nothing changed","ui.paths"}},
         {"hud/hud.ui","",paths_hud(`{"name":"health","kind":"Progress","bind_value":"Status.helth"}`),
@@ -472,6 +476,15 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
     // Written whole, the file answers for every path it holds.
     stale:author.Records
     if !project_records(t,&p,STALE_ID,&stale) {return}
+    inspector:=Ui_Inspector{allocator=context.allocator,id=STALE_ID}
+    defer author.bind_types_free(&inspector.bind_types)
+    stale_data:=author.records_data(&stale)
+    assets:=author.assets_of(&p.assets)
+    why:=inspector_binding_error(&inspector,assets,&info,stale_data,nil)
+    testing.expect(t,strings.contains(why,"Status.fuel"),why)
+    inspector.problem_count=author.bind_check(&inspector.bind_types,inspector.allocator,assets,&info,stale_data,nil,true,inspector.problem[:])
+    for &issue in inspector.problem[:inspector.problem_count] {issue.asset=STALE_ID}
+    testing.expect_value(t,inspector_binding_error(&inspector,assets,&info,stale_data,nil),"")
     message,written:=write(&s,"hud/stale.ui","",doc_text(&p,&stale))
     testing.expectf(t,!written && strings.contains(message,"'old'") && strings.contains(message,"no field 'fuel'"),"%s",message)
 }

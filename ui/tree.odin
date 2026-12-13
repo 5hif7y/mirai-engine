@@ -508,9 +508,9 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         if format_text!="" && used_default {
             o[.Text]=true
         } else {
-            b.text,o[.Text]=tree_bind_field(instance,scope,text_path,.Shown)
+            b.text,o[.Text]=tree_bind_field(instance,scope,text_path,bind_kind(.Text,node.kind))
         }
-        b.value,o[.Value]=tree_bind_field(instance,scope,name(tree,&node,.Value),tree_value_want(node.kind))
+        b.value,o[.Value]=tree_bind_field(instance,scope,name(tree,&node,.Value),bind_kind(.Value,node.kind))
         if node.kind==.Progress && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
         if b.value.text && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
         b.visible,o[.Visible]=tree_bind_predicate(instance,scope,name(tree,&node,.Visible))
@@ -975,7 +975,12 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         box_begin(ctx,holder)
         ctx.area=0
     }
+    first_leaf:=ctx.layout.node_count
     tree_build_leaf(ctx,b,built,index,next,slot,node_id,values,copy,item,&base_style,style,variant,image_ref,content,selected,disabled,&value if playing else nil)
+    if ctx.layout.node_count>first_leaf {
+        l:=&ctx.layout.nodes[first_leaf].layout
+        l.span,l.row_span=node.layout.span,node.layout.row_span
+    }
     if node.float.to!=.None {box_end(ctx,holder)}
     tree_focus_links(ctx,node,node_id)
     // Only containers hold nodes: what hangs from any other kind is not built.
@@ -996,6 +1001,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_mode,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.mode,image_ref.size
     box.program,box.program_values=tree_program(tree,node.style),style.program_values
     // The rows of the grid tracks of the tree follow those the frame had when it began to build it.
+    if box.row_tracks!=0 {box.row_tracks=u16(b.tracks+int(box.row_tracks)) if b.tracks+int(box.row_tracks)<=b.tracks_end else 0}
     if box.tracks!=0 {box.tracks=u16(b.tracks+int(box.tracks)) if b.tracks+int(box.tracks)<=b.tracks_end else 0}
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
     // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
@@ -1103,19 +1109,6 @@ tree_build_children :: proc(ctx:^Context,b:^Tree_Build,index,next,slot:int,node_
         }
         child=tree_build_node(ctx,b,child,values,copy,item)
     }
-}
-
-// What the bound value of a node of this kind must hold.
-@(private)
-tree_value_want :: proc "contextless" (kind:Node_Kind) -> Bound_Want {
-    #partial switch kind {
-    case .View:              return .Entity
-    case .Switcher:          return .Shown
-    case .Selector,.Dropdown:return .Option
-    case .Button,.Radio:     return .Choice
-    case .Draw:              return .Data
-    }
-    return .Number
 }
 
 // The position of the node a Switcher builds: by name when it binds an enum or

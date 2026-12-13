@@ -2,6 +2,17 @@ package ui
 
 import "mirai:std/serial"
 
+// The inspector offers exactly the destinations a link can reach.
+page_owner :: proc(nodes:[]Tree_Node,row:int) -> int {
+    for at:=row;at>=0 && at<len(nodes); {
+        parent:=int(nodes[at].parent)
+        if parent<0 || parent>=at {break}
+        at=parent
+        if nodes[at].kind==.Switcher && nodes[at].initial[0]!=0 {return at}
+    }
+    return -1
+}
+
 // Page names are scoped to the nearest local Switcher, including through
 // slots. A widget use may contribute a link on its root Button.
 @(private)
@@ -14,12 +25,8 @@ navigation_valid :: proc(nodes:[]Tree_Node,row:int) -> bool {
     } else {
         if n.navigate[0]==0 && !n.back {return true}
         if n.kind!=.Button && n.kind!=.Component || n.bind_value[0]!=0 || n.back && n.navigate[0]!=0 {return false}
-        for {
-            parent:=int(nodes[owner].parent)
-            if parent<0 || parent>=owner {return false}
-            owner=parent
-            if nodes[owner].kind==.Switcher && nodes[owner].initial[0]!=0 {break}
-        }
+        owner=page_owner(nodes,row)
+        if owner<0 {return false}
         if n.back {return true}
         target=serial.text_field(n.navigate[:])
     }

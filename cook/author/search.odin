@@ -8,7 +8,7 @@ import "mirai:asset"
 import "mirai:std/serial"
 
 Search_Match :: struct {asset,node,field,value:string}
-Search_Result :: struct {matches:[]Search_Match,truncated:bool,unreadable:[]string}
+Search_Result :: struct {matches:[]Search_Match,truncated:bool,unreadable:[]string,next_offset:int}
 
 @(private)
 Search :: struct {
@@ -16,15 +16,17 @@ Search :: struct {
     matches:[dynamic]Search_Match,
     allocator:runtime.Allocator,
     full:bool,
+    skip:int,
 }
 
 // Keep only the matching strings. Scratch, including any decoded column,
 // lives for one file. Mesh, image and sound payloads are never expanded.
-asset_search :: proc(a:Assets,query,kind,field:string) -> (result:Search_Result,problem:string) {
+asset_search :: proc(a:Assets,query,kind,field:string,offset:=0) -> (result:Search_Result,problem:string) {
+    if offset<0 {return {},"offset must be nonnegative"}
     if query=="" {return {},"search needs a nonempty query"}
     if a.registry==nil {return {},"no assets folder"}
     keep:=context.temp_allocator
-    s:=Search{query=query,field=field,allocator=keep,matches=make([dynamic]Search_Match,keep)}
+    s:=Search{skip=offset,query=query,field=field,allocator=keep,matches=make([dynamic]Search_Match,keep)}
     bad:=make([dynamic]string,keep)
     suffix:=kind
     if kind!="" && kind[0]!='.' {suffix=fmt.tprintf(".%s",kind)}
@@ -40,7 +42,7 @@ asset_search :: proc(a:Assets,query,kind,field:string) -> (result:Search_Result,
         if !s.full && !search_file(&s,a,&file) {append(&bad,file.path)}
         if s.full {break}
     }
-    return {s.matches[:],s.full,bad[:]},""
+    return {s.matches[:],s.full,bad[:],offset+len(s.matches) if s.full else 0},""
 }
 
 @(private)
@@ -128,6 +130,7 @@ search_walk :: proc(s:^Search,r:^serial.Text_Reader,path,key,owner:string,depth:
 search_value :: proc(s:^Search,node,path,key,value:string) {
     if s.field!="" && s.field!=key {return}
     if !strings.contains(value,s.query) && !strings.contains(key,s.query) {return}
+    if s.skip>0 {s.skip-=1;return}
     if len(s.matches)>=256 {s.full=true;return}
     snippet:=fmt.tprintf("%.508s...",value) if len(value)>512 else value
     append(&s.matches,Search_Match{s.path,strings.clone(node,s.allocator),strings.clone(path,s.allocator),strings.clone(snippet,s.allocator)})

@@ -21,11 +21,11 @@ Style_Key :: enum u8 {
     Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
-    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing,
+    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span,
 }
 Style_Keys :: bit_set[Style_Key;u64]
 
-LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Self_X,.Self_Y,.Aspect}
+LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect}
 
 // What a value is to whoever reads or writes it by its key.
 Style_Key_Kind :: enum u8 {
@@ -105,6 +105,7 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Align_X={name="align_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_x)),size=size_of(Align),type=Align},
     .Align_Y={name="align_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_y)),size=size_of(Align),type=Align},
     .Columns={name="columns",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,columns)),size=size_of(u16)},
+    .Row_Span={name="row_span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,row_span)),size=size_of(u8)},
     .Span={name="span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,span)),size=size_of(u8)},
     .Self_X={name="self_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_x)),size=size_of(Self_Align),type=Self_Align},
     .Self_Y={name="self_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_y)),size=size_of(Self_Align),type=Self_Align},

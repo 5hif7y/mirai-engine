@@ -160,7 +160,7 @@ widget_scope :: proc(u:^Ui_Inspector,a:^host.Assets,info:^core.World_Info) -> au
 // which the caller builds when this returns true; bound, the path in place of
 // it. The icon after it chooses the path.
 @(private,deferred_in_out=bindable_end)
-bindable :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about:="") -> (free:bool) {
+bindable :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") -> (free:bool) {
     path:=serial.text_field(field)
     p.bind_open=false
     if !shown_either(p,label,path) {return false}
@@ -189,7 +189,7 @@ bindable :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about:=""
     return false
 }
 @(private)
-bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about:string,free:bool) {
+bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:string,free:bool) {
     if !p.bind_open {return}
     p.bind_open=false
     ctx:=p.s.gui.ctx
@@ -207,7 +207,7 @@ bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about
 
 // A binding the node has no value of its own for: its row says so until it is bound.
 @(private)
-bind_only :: proc(p:^Pane,label:string,field:[]u8,kind:author.Bind_Kind,about:="") -> (changes:bool) {
+bind_only :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") -> (changes:bool) {
     if bindable(p,label,field,kind,about) {
         if row(p,label,about) {ui.label(p.s.gui.ctx,"Not bound",ui.metric(p.s.gui.ctx,"font_small"),ui.tone(p.s.gui.ctx,"text_faint"))}
     }
@@ -229,7 +229,7 @@ bind_binding :: proc(p:^Pane,field:[]u8) -> ui.Binding {
 bind_popup :: proc(ctx:^ui.Context) -> ui.Id {return ui.id(ctx,"bind_list")}
 
 @(private)
-bind_pick_open :: proc(p:^Pane,ctx:^ui.Context,anchor:ui.Id,kind:author.Bind_Kind) {
+bind_pick_open :: proc(p:^Pane,ctx:^ui.Context,anchor:ui.Id,kind:ui.Bind_Kind) {
     rect,_:=ui.widget_rect(ctx,anchor)
     p.u.pick_length,p.u.pick_scroll=0,0
     ui.popup_open(ctx,bind_popup(ctx),rect)
@@ -241,7 +241,9 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
     u:=p.u
     if n:=selected_node(u);n!=nil && raw_data(field)==raw_data(n.bind_value[:]) {
         n.initial,n.navigate,n.back={},{},false
-        if n.kind==.Button || n.kind==.Radio {
+        kind:=control_kind(u,p.s.app.assets,n)
+        if n.kind==.Component {n.component_fields+={.Bindings,.Values}}
+        if kind==.Button || kind==.Radio {
             info:=p.s.app.info
             data:=widget_scope(u,p.s.app.assets,info) if p.s.app.assets!=nil else author.Path_Scope{}
             scope,rooted:=author.node_scope(info,scope_nodes(u),u.selected,data)
@@ -271,7 +273,7 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
 // start: a click on a source, a struct or an entity goes into it, one on a
 // field the binding takes binds it.
 @(private)
-bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
+bind_pick :: proc(p:^Pane,field:[]u8,kind:ui.Bind_Kind) {
     s,u:=p.s,p.u
     ctx:=s.gui.ctx
     popup:=bind_popup(ctx)
@@ -379,7 +381,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
 // a field of the struct it leads to, depth structs down. An entity leads to
 // every component, so it offers.
 @(private)
-entry_offers :: proc(info:^core.World_Info,e:^author.Path_Entry,kind:author.Bind_Kind,depth:int) -> bool {
+entry_offers :: proc(info:^core.World_Info,e:^author.Path_Entry,kind:ui.Bind_Kind,depth:int) -> bool {
     if e.fits {return true}
     if !e.navigable {return false}
     if e.next.kind==.Entity {return true}
@@ -393,7 +395,7 @@ entry_offers :: proc(info:^core.World_Info,e:^author.Path_Entry,kind:author.Bind
 // The paths under scope a binding of kind takes, depth structs down (not
 // through entities), each after prefix; with a needle, those that have it.
 @(private)
-path_leaves :: proc(info:^core.World_Info,scope:author.Path_Scope,kind:author.Bind_Kind,prefix,needle:string,list:^[dynamic]string,depth:int) {
+path_leaves :: proc(info:^core.World_Info,scope:author.Path_Scope,kind:ui.Bind_Kind,prefix,needle:string,list:^[dynamic]string,depth:int) {
     for &e in author.path_entries(info,scope,kind) {
         if len(list)>=PICK_RESULTS {return}
         if scope.kind==.Entity && e.storage {continue}
@@ -464,7 +466,7 @@ ui_bind_api_default :: proc() -> Ui_Bind_Api {return {provider={register=bind_ap
 Ui_Paths_Params :: struct {
     asset:base.Asset_Id,
     node:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Its name; the paths of a node inside a List start at its element"`,
-    binding:[16]u8 `mirai:"text,label=Text; Value; Visible; Selected; Disabled; Items; Key; Format; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
+    binding:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Widget binding parameter or Text; Value; Visible; Selected; Disabled; Items; Key; Format; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
     prefix:[ui.TREE_PATH_CAPACITY]u8 `mirai:"text,optional,label=The path walked so far. Empty: the sources (the components of the entity the interface is for and the storages); past a struct its fields; past a field of type Entity the components of that entity"`,
 }
 Ui_Rename_Params :: struct {
@@ -473,7 +475,7 @@ Ui_Rename_Params :: struct {
 }
 Ui_Empty_Params :: struct {}
 
-Ui_Describe_Params :: struct {kind:[32]u8 `mirai:"text,optional,label=Node kind or empty for the catalog"`}
+Ui_Describe_Params :: struct {kind:[256]u8 `mirai:"text,optional,label=Node kind, widget name or path, or empty for the catalog"`}
 Ui_Check_Result :: struct {
     problems:[]Ui_Check_Problem `mirai:"label=Each binding the game lacks once and each .ui that does not load; at most 16 by .ui"`,
 }
@@ -500,7 +502,7 @@ bind_api_register :: proc(s:^editor.Session) {
 @(private)
 api_describe :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Ui_Describe_Params)
-    result,why:=author.ui_describe(serial.text_field(p.kind[:]))
+    result,why:=author.ui_describe(serial.text_field(p.kind[:]),author.assets_of(s.app.assets))
     if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
     api.call_result(call,author.Ui_Description)^=result
 }

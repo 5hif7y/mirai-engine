@@ -5,6 +5,7 @@ import "core:io"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/far"
@@ -391,7 +392,15 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     verb:=rest[1]
     if kind==.Ui && verb=="describe" {
         if len(rest)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
-        result,why:=ui_describe(rest[2] if len(rest)>2 else "")
+        name:=rest[2] if len(rest)>2 else ""
+        result,why:=ui_describe(name)
+        if (name=="" || why!="") && len(roots)>0 && os.is_file(project.path(roots[0],project.PROJECT_FILE,allocator=context.temp_allocator)) {
+            catalog:Project
+            if problem:=project_open(&catalog,roots[0],engine,false);problem!="" {fmt.wprintln(errors,problem);return 1}
+            defer project_close(&catalog)
+            result,why=ui_describe(name,catalog.assets)
+            return query_print(result,why,output,errors)
+        }
         return query_print(result,why,output,errors)
     }
     if rest[0]!="asset" && rest[0]!="texts" && rest[0]!="records" && verb!="read" && verb!="write" && verb!="check" && !(kind==.Ui && (verb=="patch" || verb=="paths")) {
@@ -408,18 +417,23 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     }
     defer project_close(&p)
     if rest[0]=="asset" {
-        usage :: "mirai asset search <query> [--kind K] [--field F]"
+        usage :: "mirai asset search <query> [--kind K] [--field F] [--offset N]"
         if verb!="search" || len(rest)<3 {fmt.wprintln(errors,usage);return 2}
         filter,field:string
+        offset:=0
         for at:=3;at<len(rest);at+=2 {
             if at+1>=len(rest) {fmt.wprintln(errors,usage);return 2}
             switch rest[at] {
             case "--kind": filter=rest[at+1]
             case "--field": field=rest[at+1]
+            case "--offset":
+                parsed:bool
+                offset,parsed=strconv.parse_int(rest[at+1],10)
+                if !parsed {fmt.wprintln(errors,usage);return 2}
             case: fmt.wprintln(errors,usage);return 2
             }
         }
-        result,why:=asset_search(p.assets,rest[2],filter,field)
+        result,why:=asset_search(p.assets,rest[2],filter,field,offset)
         return query_print(result,why,output,errors)
     }
     if kind==.Ui && verb=="paths" {

@@ -15,7 +15,7 @@ import uf "mirai:std/ui_format"
 //   parts       the animations a sequence or a parallel plays
 //   anim_sets   the animation a node plays when it is shown, hidden or clicked
 //   fonts       the .font assets the styles name
-//   grid_tracks  the widths of the columns of the grids that name them
+//   grid_tracks  column widths and row heights of grids
 //   tokens       values by name that styles and other files take
 //   token_uses   which values of styles name them
 //   params       the parameters of the widget this file is, and where each goes
@@ -31,7 +31,7 @@ import uf "mirai:std/ui_format"
 // that links both reads and writes the file: runtime.ui_tree_document and
 // runtime.ui_tree_view.
 
-UI_VERSION :: 15
+UI_VERSION :: 16
 
 UI_TABLE_NODES :: "nodes"
 UI_TABLE_STYLES :: "styles"
@@ -55,7 +55,7 @@ UI_TABLE_TEXT :: "text"
 // The fields of the records that refer to other rows, read by name whatever
 // the layout of the file.
 @(private="file") Ui_String_Links :: struct {offset,length:u32}
-@(private="file") Ui_Layout_Links :: struct {tracks:u16}
+@(private="file") Ui_Layout_Links :: struct {tracks,row_tracks:u16}
 @(private="file") Ui_Node_Links :: struct {
     kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
     name:[64]u8 `mirai:"text"`,text:Ui_String_Links,layout:Ui_Layout_Links,flags:u16,
@@ -210,7 +210,7 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
             continue
         }
         if source.component!=0 || int(source.style)>=max(styles,1) || int(source.image)>images || int(source.anims)>sets {return false}
-        if !ui_inside(source.text,text) || int(source.layout.tracks)>grids {return false}
+        if !ui_inside(source.text,text) || int(max(source.layout.tracks,source.layout.row_tracks))>grids {return false}
     }
     return true
 }

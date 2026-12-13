@@ -213,7 +213,14 @@ turn together), the gradient and `letter_spacing`. `tree_settle`
 
 Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no runtime
 virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`). Uses namespace child names (`menu/action`),
-bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`.
+bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`. A single
+empty Box accepts children directly. A parameter can name a control for its primary input.
+Use `ui.describe` to discover widgets and `ui.paths` for their binding parameters.
+Run `mirai ui check` on projects you touch. Convert old numeric enum choices, options and
+predicates using the original game declaration. Never infer ordinals from reordered members.
+
+Grid accepts `grid_tracks`, `row_tracks`, `span` and `row_span` in the document. Both axes
+share the grid track table. The v15 to v16 step defaults missing row settings by field name.
 
 ### World panels
 
@@ -231,4 +238,3 @@ panel when no screen widget captures pointer; `offscreen` panels render to textu
   ([gui](../../mirai-gameplay/references/libraries.md#gui)).
 - Texts rebuild per frame; virtualize long lists with `text_height` / `rows_begin`.
 - `markdown` link text does not nest bold or inline code.
-- `.ui` Grid sets `columns` only (explicit tracks/`row_span` are code-only).

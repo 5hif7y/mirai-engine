@@ -286,6 +286,15 @@ a_parameter_moved_in_a_widget_moves_what_its_uses_give :: proc(t:^testing.T) {
     project_records(t,&p,OUTER_ID,&outer)
     through:=records_params_follow(p.assets,&outer,ROW_ID,params_changes(before,moved))
     testing.expect(t,through.changed || len(through.through)==1)
+    widget:Records
+    project_records(t,&p,SCREEN_FILE_ID,&widget)
+    moved[0]=before[0]
+    moved[2].field=.Bind_Value
+    ui.tree_text_set(moved[2].node[:],"control")
+    transferred:=records_params_follow(p.assets,&widget,ROW_ID,params_changes(before,moved))
+    testing.expect(t,transferred.changed && widget.nodes[second].data[0]==0)
+    path,has:=doc_param_value(&Doc_Write{r=&widget,list=widget.nodes[:]},second,&moved[2])
+    testing.expect(t,has && path=="Game.volume")
     // Gone: what uses gave goes.
     fresh:Records
     project_records(t,&p,SCREEN_FILE_ID,&fresh)

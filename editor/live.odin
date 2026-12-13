@@ -2,6 +2,7 @@ package editor
 
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/workspace"
@@ -41,6 +42,8 @@ Live_Open :: struct {
     kept:bool, // The session went on while this was prepared.
     sources:u64,
     scene:Live_Shared_Scene,
+    asset_changes:[dynamic]string, // relative paths under assets/ changed in an in-place revision update
+    cloned_root:string,            // local project folder pulled on join when absent locally
     library:application.Project_Library,
     world:u64, // Layout of the prepared library, hashed off the frame thread.
     allocator:runtime.Allocator,
@@ -118,7 +121,9 @@ live_build_release :: proc(l:^Live_Open) {
     workspace.lock_release(&l.build_turn)
     delete(l.stamp,runtime.heap_allocator())
     delete(l.scene.path,runtime.heap_allocator())
-    l.stamp,l.scene="",{}
+    for path in l.asset_changes {delete(path,runtime.heap_allocator())}
+    delete(l.asset_changes)
+    l.stamp,l.scene,l.asset_changes="",{},nil
 }
 
 live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
@@ -126,6 +131,8 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
     context.allocator=runtime.heap_allocator()
     if l.library.handle!=nil {application.project_library_unload(&l.library,l.allocator)}
     live_build_release(l)
+    delete(l.cloned_root)
+    l.cloned_root=""
     if next!=nil {
         next.udp=l.udp
         if next.in_place {
@@ -140,7 +147,11 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
 }
 
 // The original project remains an ordinary editor until its last flush succeeds.
-live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,host:=vcs.Key{},revision:=vcs.Revision{},kept:=false) -> Collab_Error {
+live_prepare :: proc(
+    s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,
+    host:=vcs.Key{},revision:=vcs.Revision{},kept:=false,
+    local_root:="",clone_folder:="",same_project:=true,
+) -> Collab_Error {
     started:=time.tick_now()
     c:=collab_of(s)
     if c.pending!=nil || s.live_next!=nil {return .Busy}
@@ -169,8 +180,13 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     if err!=nil {live_dispose(l);return .Working}
     job.s,job.org,job.repo,job.prepare=&s.store,link.org,link.repo,l
     job.previous=s.live
-    if job.previous==nil {job.seed=live_export_source(s)}
-    job.engine,job.runs,job.build_root=s.engine_root,engine_folder_here(s),s.project_root
+    if job.previous==nil && same_project {
+        job.seed=live_export_source(s)
+        if w:=kai_workspace(s);w!=nil {job.local_rev=vcs.repo_working(&w.repo)}
+    }
+    build_root:=local_root if local_root!="" else (s.project_root if same_project else "")
+    job.engine,job.runs,job.build_root=s.engine_root,engine_folder_here(s),build_root
+    if clone_folder!="" {job.clone_folder=strings.clone(clone_folder,runtime.heap_allocator())}
     job.who_length=copy(job.who[:],who)
     if !collab_link_start(job) {
         live_dispose(l)
@@ -191,6 +207,7 @@ live_prepare_poll :: proc(s:^Session,c:^Collab) {
     c.pending=nil
     collab_link_free(job)
     if step==.Found && why=="" {
+        if l.cloned_root!="" {projects_remember_folder(s,l.cloned_root)}
         s.live_next=l
         return
     }
@@ -229,8 +246,16 @@ live_opened :: proc(s:^Session) {
 }
 
 @(private)
-live_download :: proc(job:^Collab_Link,se:^remote.Session) {
+live_download :: proc(job:^Collab_Link,team:^remote.Team,se:^remote.Session) {
     l:=job.prepare
+    if job.clone_folder!="" {
+        if why:=live_clone_local(job,team);why!="" {
+            collab_link_say(job,.Failed,why)
+            delete(why)
+            return
+        }
+        l.cloned_root=strings.clone(job.clone_folder,runtime.heap_allocator())
+    }
     if l.in_place {
         updated,problem:=live_update_build(se,job)
         if problem!="" {

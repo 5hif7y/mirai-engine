@@ -88,6 +88,45 @@ live_scene_refresh :: proc(s:^Session,scene:Live_Shared_Scene,kept:=false) -> bo
     return true
 }
 
+// Updates virtual store backing (when store-backed) or refreshes the shared
+// scene on disk after an in-place guest revision reload. Preserves r.memory
+// overrides when kept is true so ongoing live edits stay intact.
+@(private)
+live_assets_refresh :: proc(s:^Session,next:^Live_Open,kept:=false) -> bool {
+    r:=files_registry(s)
+    if r==nil {return false}
+    if r.store!=nil && len(next.asset_changes)>0 {
+        entries,err:=live_tree_asset_entries(r.store,next.revision,ASSETS_FOLDER,context.temp_allocator)
+        if err!=.None {return false}
+        scene_rel:=strings.trim_prefix(next.scene.path,ASSETS_FOLDER+"/") if next.scene.content!=0 else ""
+        scene_held:=false
+        if next.scene.content!=0 {
+            if kept {
+                _,scene_held=asset.registry_memory_find(r,scene_rel)
+            } else {
+                for entry in r.memory {if entry.path!=scene_rel {return false}}
+                if _,e:=asset.registry_memory_drop(r,scene_rel);e!=.None {return false}
+            }
+        } else if !kept && len(r.memory)>0 {
+            return false
+        }
+        if asset.registry_store_set(r,r.store,entries)!=.None {return false}
+        if next.scene.content!=0 && !scene_held {
+            file,known:=asset.registry_find_path(r,scene_rel)
+            if !known || file.id!=next.scene.id || file.content_hash!=next.scene.content {return false}
+        }
+        for rel in next.asset_changes {
+            if kept {
+                if _,held:=asset.registry_memory_find(r,rel);held {continue}
+            }
+            host.app_asset_changed(s.app,rel)
+        }
+        host.content_refresh(s.app)
+        return true
+    }
+    return live_scene_refresh(s,next.scene,kept)
+}
+
 // Commands or API calls in the same frame may have changed the document.
 @(private)
 live_replace :: proc(s:^Session,owner:^Editor_Window) -> bool {
@@ -105,7 +144,7 @@ live_replace :: proc(s:^Session,owner:^Editor_Window) -> bool {
         kept:=!different && st.kept && st.phase==.Joined && collab_layout_hash(&next.library.info)==st.layout
         if engine_stamp_here(s,context.temp_allocator)!=s.engine_stamp ||
            library_stamp_here(s,context.temp_allocator)!=next.stamp ||
-           !live_scene_refresh(s,next.scene,kept) ||
+           !live_assets_refresh(s,next,kept) ||
            library_take(s,&next.library,next.stamp,different)!=.Reloaded {return true}
         s.build.sources=next.sources
         next.timing.reloaded=true

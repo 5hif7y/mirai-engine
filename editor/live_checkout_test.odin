@@ -1,12 +1,18 @@
 package editor
 
+import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
+import "mirai:host"
 import vcs "mirai:kai"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
@@ -118,12 +124,18 @@ a_failed_incremental_guest_build_restores_the_previous_sources :: proc(t:^testin
     old.revision=revision(t,&db,&author,"package game","game/old.odin")
     if !testing.expect_value(t,vcs.workspace_detach(&db,old.revision,old.root),vcs.Error.None) {return}
     old.code,_=live_code_hash(old.root)
-    for path in ([]string{"assets/scenes/a.scene","settings.mirai","shaders/a.slang",
+    for path in ([]string{"assets/bad.odin","settings.mirai","shaders/a.slang",
         "plugins/game/logic.odin","game/.private/helper.odin","game/shaders/shaders_gen.odin",
         "game/OLD.odin","game/data.txt"}) {
         other:=revision(t,&db,&author,"broken",path)
         _,allowed:=live_source_changes(&db,old.revision,other)
         testing.expectf(t,!allowed,"%s requires a new checkout",path)
+    }
+    // Non-code asset changes under assets/ update virtually in place without a fresh checkout.
+    for path in ([]string{"assets/scenes/a.scene","assets/materials/rock.mat"}) {
+        other:=revision(t,&db,&author,"package game",path)
+        edits,allowed:=live_source_changes(&db,old.revision,other)
+        testing.expectf(t,allowed && len(edits)>=1,"%s updates virtually in place",path)
     }
     script:=revision(t,&db,&author,"broken","game/script.odin",true)
     _,allowed:=live_source_changes(&db,old.revision,script)
@@ -133,10 +145,10 @@ a_failed_incremental_guest_build_restores_the_previous_sources :: proc(t:^testin
     saved:=revision(t,&db,&author,"broken",scene,content="snapshot")
     for path in ([]string{"","assets/other.scene",scene}) {
         edits,ok:=live_source_changes(&db,first,saved,path)
-        testing.expect(t,ok==(path==scene) && (!ok || len(edits)==2))
+        testing.expect(t,ok && len(edits)==2)
     }
     _,moved:=live_source_changes(&db,old.revision,saved,scene)
-    testing.expect(t,!moved,"A newly created scene needs a fresh export")
+    testing.expect(t,!moved,"A newly created shared scene needs a fresh export")
     empty,ready:=live_source_files(&db,old.root,{{path="game/empty.odin",after={address=vcs.empty_address()}}})
     testing.expect(t,ready && len(empty)==1 && empty[0].other_present && len(empty[0].other)==0)
     next.revision=revision(t,&db,&author,"broken","editor/new.odin")
@@ -292,4 +304,206 @@ live_checkout_builds_the_guest_library_in_its_own_directory :: proc(t:^testing.T
     if !testing.expect(t,strings.has_prefix(first,root)) {return}
     testing.expect(t,os.is_dir(first))
     testing.expect_value(t,objects(next),strings.concatenate({next,first[len(root):]},context.temp_allocator))
+}
+
+@(test)
+guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"live-virtual-assets") {return}
+    defer hub.server_stop(&sv)
+    folder:=base.test_folder(t,"live-virtual-checkout")
+    if folder=="" {return}
+    a:=context.temp_allocator
+
+    host_store,hse:=store.open(project.path(folder,"host-store",allocator=a))
+    if !testing.expect_value(t,hse,store.Error.None) {return}
+    defer store.close(&host_store)
+    guest_store,gse:=store.open(project.path(folder,"guest-store",allocator=a))
+    if !testing.expect_value(t,gse,store.Error.None) {return}
+    defer store.close(&guest_store)
+
+    server:=kai_server_text(&sv)
+    admin,member:remote.Team
+    if !testing.expect_value(t,remote.team_open(&admin,&host_store),vcs.Error.None) {return}
+    defer remote.team_close(&admin)
+    if !testing.expect_value(t,remote.team_open(&member,&guest_store),vcs.Error.None) {return}
+    defer remote.team_close(&member)
+    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.team_profile_set(&member,"Ben","Desk"),vcs.Error.None)
+    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+    repo:=vcs.random_id(vcs.Repo_Id)
+    hse_net:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&admin,org,&hse_net),vcs.Error.None) {return}
+    defer remote.session_close(&hse_net)
+    if !testing.expect_value(t,remote.repo_set(&hse_net,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&hse_net,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
+    if !testing.expect_value(t,je,vcs.Error.None) {return}
+
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    mat_id:=base.Asset_Id{90,1}
+    mat_info:=asset.MATERIAL_DEFAULTS
+    mat_info.roughness=0.35
+    mat_bytes,mat_err:=asset.material_bytes(&types,{id=mat_id,info=mat_info},a)
+    if !testing.expect_value(t,mat_err,asset.Error.None) {return}
+    scene_id:=base.Asset_Id{90,2}
+    sc:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&sc,&types,scene_id),asset.Error.None) {return}
+    defer asset.scene_destroy(&sc)
+    asset.scene_entity_add(&sc,1,0,"Tower")
+    scene_bytes,sc_err:=asset.scene_bytes(&sc,a)
+    if !testing.expect_value(t,sc_err,asset.Error.None) {return}
+
+    put_rev :: proc(t:^testing.T,s:^store.Store,author:^vcs.Identity,items:[]struct{path:string,data:[]u8}) -> vcs.Revision {
+        files:=make([dynamic]vcs.File,0,len(items),context.temp_allocator)
+        for item in items {
+            addr,pe:=store.put(s,item.data)
+            if !testing.expect_value(t,pe,store.Error.None) {return {}}
+            append(&files,vcs.File{path=item.path,kind=.File,address=addr,size=u64(len(item.data))})
+        }
+        slice.sort_by(files[:],proc(x,y:vcs.File) -> bool {return x.path<y.path})
+        tree,te:=vcs.tree_build(s,files[:])
+        if !testing.expect_value(t,te,vcs.Error.None) {return {}}
+        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
+        rev,ce:=vcs.change_put(s,&change,author)
+        if !testing.expect_value(t,ce,vcs.Error.None) {return {}}
+        testing.expect_value(t,store.commit(s),store.Error.None)
+        return rev
+    }
+
+    raw_note:=transmute([]u8)string("raw guest note")
+    rev1:=put_rev(t,&host_store,&admin.identity,{
+        {project.PROJECT_FILE,transmute([]u8)string(`{"name":"Guest"}`)},
+        {"game/main.odin",transmute([]u8)string("package game\nvalue :: proc() -> int {return 1}\n")},
+        {"assets/materials/stone.mat",mat_bytes},
+        {"assets/scenes/level.scene",scene_bytes},
+        {"assets/raw/note.bin",raw_note},
+    })
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,org,repo,rev1,nil),vcs.Error.None) {return}
+
+    gse_net:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&member,org,&gse_net),vcs.Error.None) {return}
+    defer remote.session_close(&gse_net)
+
+    lock:workspace.Lock
+    guest_root:=live_checkout_new(project.path(folder,"live",allocator=a),&lock)
+    if !testing.expect(t,guest_root!="") {return}
+    defer live_checkout_release(guest_root,&lock)
+
+    record:vcs.Tree_Export
+    defer vcs.export_free(&record)
+    exclude:=[1]string{ASSETS_FOLDER}
+    if !testing.expect_value(t,remote.export_revision(&gse_net,&guest_store,org,repo,rev1,guest_root,nil,&record,exclude=exclude[:]),vcs.Error.None) {return}
+    if !testing.expect_value(t,live_assets_fetch(&gse_net,&guest_store,org,repo,rev1,ASSETS_FOLDER),vcs.Error.None) {return}
+
+    // Non-asset files exported; zero physical files or folder under assets/.
+    testing.expect(t,os.is_file(project.path(guest_root,project.PROJECT_FILE,allocator=a)))
+    testing.expect(t,os.is_file(project.path(guest_root,"game/main.odin",allocator=a)))
+    testing.expect(t,!os.exists(project.path(guest_root,ASSETS_FOLDER,allocator=a)),"zero assets/ files on disk")
+
+    // Mount virtual store entries into host.Assets and verify reads directly from store.Store.
+    entries,ee:=live_tree_asset_entries(&guest_store,rev1,ASSETS_FOLDER,a)
+    if !testing.expect_value(t,ee,vcs.Error.None) {return}
+    testing.expect_value(t,len(entries),3)
+
+    assets_mgr:host.Assets
+    virtual_root:=project.path(guest_root,ASSETS_FOLDER,allocator=a)
+    if !testing.expect(t,host.assets_init(&assets_mgr,{root=virtual_root,storage=&guest_store,store_entries=entries})) {return}
+    defer host.assets_destroy(&assets_mgr)
+
+    mat_rec,mat_found:=asset.registry_find(&assets_mgr.registry,mat_id)
+    testing.expect(t,mat_found && mat_rec.path=="materials/stone.mat")
+    sc_rec,sc_found:=asset.registry_find(&assets_mgr.registry,scene_id)
+    testing.expect(t,sc_found && sc_rec.path=="scenes/level.scene")
+    loaded_mat:=host.assets_material(&assets_mgr,mat_id)
+    testing.expect(t,loaded_mat!=nil && !loaded_mat.failed && loaded_mat.info.roughness==0.35)
+    raw_read,raw_err:=asset.registry_store_bytes(&assets_mgr.registry,"raw/note.bin",a)
+    testing.expect(t,raw_err==.None && string(raw_read)==string(raw_note))
+    testing.expect(t,!os.exists(virtual_root),"virtual reads never touch disk")
+
+    // In-place update adding a new .odin file AND updating + adding assets updates virtual store
+    // without touching disk under assets/ and preserves r.memory overrides on kept sessions.
+    mat_info.roughness=0.85
+    mat_v2,mat2_err:=asset.material_bytes(&types,{id=mat_id,info=mat_info},a)
+    if !testing.expect_value(t,mat2_err,asset.Error.None) {return}
+    moss_id:=base.Asset_Id{90,3}
+    moss_info:=asset.MATERIAL_DEFAULTS
+    moss_info.roughness=0.6
+    moss_bytes,moss_err:=asset.material_bytes(&types,{id=moss_id,info=moss_info},a)
+    if !testing.expect_value(t,moss_err,asset.Error.None) {return}
+    rev2:=put_rev(t,&host_store,&admin.identity,{
+        {project.PROJECT_FILE,transmute([]u8)string(`{"name":"Guest"}`)},
+        {"game/main.odin",transmute([]u8)string("package game\nvalue :: proc() -> int {return 2}\n")},
+        {"game/added.odin",transmute([]u8)string("package game\nextra :: proc() -> int {return 7}\n")},
+        {"assets/materials/stone.mat",mat_v2},
+        {"assets/materials/moss.mat",moss_bytes},
+        {"assets/scenes/level.scene",scene_bytes},
+        {"assets/raw/note.bin",raw_note},
+    })
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,org,repo,rev2,{rev1}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&gse_net,&guest_store,org,repo,rev2,{rev1}),vcs.Error.None) {return}
+
+    diffs,allowed:=live_source_changes(&guest_store,rev1,rev2,"assets/scenes/level.scene")
+    if !testing.expect(t,allowed && len(diffs)==4) {return}
+
+    // Fetch missing objects for the incremental update and verify virtual refresh.
+    missing:=make([dynamic]store.Hash,a)
+    for d in diffs {if d.after.size>0 {append(&missing,d.after.address)}}
+    if !testing.expect_value(t,remote.fetch_objects(&gse_net,&guest_store,org,repo,missing[:],rev2),vcs.Error.None) {return}
+
+    // Verify live_assets_refresh updates stone.mat + adds moss.mat while keeping an in-memory edit on kept sessions.
+    app_mgr:host.App
+    refresh_assets:host.Assets
+    if !testing.expect(t,host.assets_init(&refresh_assets,{root=virtual_root,storage=&guest_store,store_entries=entries})) {return}
+    defer host.assets_destroy(&refresh_assets)
+    app_mgr={assets=&refresh_assets,allocator=context.allocator}
+    s:=Session{app=&app_mgr,project_root=guest_root,assets_root=virtual_root}
+    r:=&refresh_assets.registry
+    // Load stone.mat before the update to prove live_assets_refresh reloads it in host.Assets.
+    stone_before:=host.assets_material(&refresh_assets,mat_id)
+    testing.expect(t,stone_before!=nil && !stone_before.failed && stone_before.info.roughness==0.35)
+    // Put a live memory override on scenes/level.scene; kept=true must preserve it.
+    testing.expect_value(t,asset.registry_memory_set(r,"scenes/level.scene",scene_bytes),asset.Error.None)
+
+    next:=new(Live_Open,runtime.heap_allocator())
+    defer live_dispose(next)
+    next.revision=rev2
+    next.asset_changes=make([dynamic]string,0,2,runtime.heap_allocator())
+    append(&next.asset_changes,strings.clone("materials/stone.mat",runtime.heap_allocator()))
+    append(&next.asset_changes,strings.clone("materials/moss.mat",runtime.heap_allocator()))
+    if !testing.expect(t,live_assets_refresh(&s,next,kept=true)) {return}
+
+    stone_after:=host.assets_material(&refresh_assets,mat_id)
+    moss_after:=host.assets_material(&refresh_assets,moss_id)
+    testing.expect(t,stone_after!=nil && !stone_after.failed && stone_after.info.roughness==0.85)
+    testing.expect(t,moss_after!=nil && !moss_after.failed && moss_after.info.roughness==0.6)
+    _,kept_mem:=asset.registry_memory_find(r,"scenes/level.scene")
+    testing.expect(t,kept_mem,"kept session preserves r.memory override")
+    testing.expect(t,!os.exists(virtual_root),"in-place asset update writes zero files to assets/")
+
+    // Patch ONLY code diffs (including the newly added game/added.odin) onto the checkout
+    // and verify the build succeeds with zero files created under assets/.
+    code_diffs:=make([dynamic]vcs.Diff,0,len(diffs),a)
+    for d in diffs {
+        if _,is_asset:=live_asset_path(d.path);!is_asset {append(&code_diffs,d)}
+    }
+    patched,ready:=live_source_files(&guest_store,guest_root,code_diffs[:])
+    if !testing.expect(t,ready && len(patched)==2) {return}
+    for pf in patched {
+        testing.expect(t,os.write_entire_file(pf.path,pf.other)==nil)
+    }
+    testing.expect(t,os.is_file(project.path(guest_root,"game/added.odin",allocator=a)))
+    testing.expect(t,!os.exists(virtual_root),"code patch leaves zero files under assets/")
+    engine,_:=os.lookup_env("MIRAI_ROOT",a)
+    paths:=build.engine_paths(engine,build.ENGINE_MODE_HERE,a)
+    if os.is_file(paths.stamp) {
+        stamp:string
+        why:=live_compile(guest_root,engine,paths.folder,guest_store.root,nil,&stamp)
+        defer delete(why)
+        defer delete(stamp,runtime.heap_allocator())
+        testing.expectf(t,why=="" && stamp!="","in-place compile with added .odin failed: %s",why)
+        testing.expect(t,!os.exists(virtual_root),"in-place compile leaves zero files under assets/")
+    }
 }

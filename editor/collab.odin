@@ -534,9 +534,21 @@ collab_host_ready :: proc(s:^Session,st:^Collab_State) {
 collab_join :: proc(s:^Session,host,name:string,at:=wire.Address{},transport:=wire.Transport{}) -> Collab_Error {
     link,linked:=collab_link(s)
     if !linked || len(host)>len(Collab_Link{}.who) {return .No_Org}
+    return collab_join_link(s,link,host,name,same_project=true,at=at,transport=transport)
+}
+
+// Joins a live session of link (same project or another org repository). When
+// clone_folder is non-empty, pulls the repository locally there first, reusing
+// all objects already in s.store.
+collab_join_link :: proc(
+    s:^Session,link:remote.Link,host,name:string,
+    local_root:="",clone_folder:="",same_project:=false,
+    at:=wire.Address{},transport:=wire.Transport{},
+) -> Collab_Error {
+    if link.org=={} || link.repo=={} || len(host)>len(Collab_Link{}.who) {return .No_Org}
     if collab_active(s) || live_guest(s) {return .Busy}
     if collab_state(s)!=nil {collab_destroy(s)}
-    return live_prepare(s,link,host,name,at,transport)
+    return live_prepare(s,link,host,name,at,transport,local_root=local_root,clone_folder=clone_folder,same_project=same_project)
 }
 
 // A guest returns to the personal project after this frame.

@@ -382,3 +382,59 @@ registry_store_handles_hostile_corrupt_missing_and_non_asset_entries :: proc(t:^
         asset_close(&a)
     }
 }
+
+@(test)
+registry_store_reads_flat_kai_asset_and_plain_objects :: proc(t:^testing.T) {
+    s,folder,ok:=store_test_open(t,"registry-store-flat")
+    if !ok {return}
+    defer store.close(&s)
+    types:Types;types_init(&types);defer types_destroy(&types)
+
+    tex_id:=base.Asset_Id{50,1}
+    mat_id:=base.Asset_Id{50,2}
+    info:=MATERIAL_DEFAULTS
+    info.roughness=0.25
+    info.maps.base_color.texture=tex_id
+    mat_bytes,mat_err:=material_bytes(&types,{id=mat_id,info=info},context.temp_allocator)
+    if !testing.expect_value(t,mat_err,Error.None) {return}
+    defer mem.free_bytes(mat_bytes,context.temp_allocator)
+    // Put as flat byte-stream object (empty meta), exactly as Kai snapshots files.
+    mat_addr,put_err:=store.put(&s,mat_bytes)
+    if !testing.expect_value(t,put_err,store.Error.None) {return}
+    plain:=transmute([]u8)string("raw guest payload")
+    plain_addr,plain_err:=store.put(&s,plain)
+    if !testing.expect_value(t,plain_err,store.Error.None) {return}
+    testing.expect_value(t,store.commit(&s),store.Error.None)
+
+    r:Registry
+    testing.expect(t,registry_init(&r,fmt.tprintf("%s/virtual-assets",folder)))
+    defer registry_destroy(&r)
+    entries:=[]Registry_Store_Entry{
+        {path="materials/flat.mat",address=mat_addr,size=u64(len(mat_bytes))},
+        {path="raw/note.bin",address=plain_addr,size=u64(len(plain))},
+    }
+    if !testing.expect_value(t,registry_store_set(&r,&s,entries),Error.None) {return}
+    testing.expect(t,registry_store_owns(&r,"materials/flat.mat"))
+    rec,found:=registry_find(&r,mat_id)
+    if !testing.expect(t,found && rec.state==.Asset && rec.path=="materials/flat.mat") {return}
+    deps:=registry_dependencies(&r,rec)
+    testing.expect(t,len(deps)==1 && deps[0]==tex_id)
+
+    opened:Asset
+    if !testing.expect_value(t,registry_open(&r,"materials/flat.mat",&opened,context.temp_allocator),Error.None) {return}
+    defer asset_close(&opened)
+    testing.expect(t,opened.object!=nil && opened.object.flat)
+    view,verr:=material_view(&opened,&types)
+    testing.expect(t,verr==.None && view.info.roughness==0.25)
+
+    full,rerr:=registry_read(&r,"materials/flat.mat",context.temp_allocator)
+    if testing.expect_value(t,rerr,Error.None) {
+        testing.expect_value(t,string(full),string(mat_bytes))
+        mem.free_bytes(full,context.temp_allocator)
+    }
+    raw_plain,perr:=registry_store_bytes(&r,"raw/note.bin",context.temp_allocator)
+    if testing.expect_value(t,perr,Error.None) {
+        testing.expect_value(t,string(raw_plain),string(plain))
+        delete(raw_plain,context.temp_allocator)
+    }
+}

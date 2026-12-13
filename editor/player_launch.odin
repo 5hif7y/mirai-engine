@@ -168,7 +168,7 @@ player_launch_api_register :: proc(s:^Session,st:^Api_State) {
 api_player_start :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Player_Start_Params)
     scene:=base.text_get(params.scene[:])
-    if scene!="" && s.assets_root!="" && !os.is_file(project.path(s.assets_root,scene,allocator=context.temp_allocator)) {
+    if scene!="" && s.assets_root!="" && !file_exists(s,project.path(s.assets_root,scene,allocator=context.temp_allocator)) {
         api.call_failf(call,api.INVALID_PARAMS,"The scene %s does not exist in %s: name a .scene with a path relative to the assets folder",scene,s.assets_root)
         return
     }

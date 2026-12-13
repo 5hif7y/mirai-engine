@@ -985,7 +985,10 @@ material_rebase :: proc(s:^Session,id:base.Asset_Id) {
     if held,in_memory:=asset.registry_memory_find(&a.registry,record.path);!in_memory || held.removed {return}
     path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
     written:asset.Asset
-    if asset.asset_load(&written,path,context.temp_allocator)!=.None {return}
+    if asset.registry_store_owns(&a.registry,record.path) {
+        addr,in_store:=asset.registry_store_find(&a.registry,record.path)
+        if !in_store || asset.asset_open_object(&written,a.registry.store,addr,context.temp_allocator)!=.None {return}
+    } else if asset.asset_load(&written,path,context.temp_allocator)!=.None {return}
     defer asset.asset_close(&written)
     source,source_error:=asset.material_view(&written,&a.types)
     if source_error!=.None || source.imported==nil {return}

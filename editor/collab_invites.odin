@@ -4,10 +4,15 @@ import "core:crypto"
 import "core:encoding/endian"
 import "core:fmt"
 import "core:mem"
+import "core:os"
+import "core:strings"
+import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:kai/authority"
 import wire "mirai:net"
+import "mirai:project"
+import "mirai:std/base"
 import "mirai:ui"
 
 // Invitations to a session between the members of the project's Kai org. A
@@ -230,6 +235,81 @@ collab_invite_fits :: proc(n:^Collab_Note,link:remote.Link,linked:bool) -> strin
     return fmt.tprintf("This invitation is to %s: open that project, then accept",repo)
 }
 
+// Whether this editor has an open Kai team in n.org and can pull or join n.repo directly.
+collab_invite_can_pull :: proc(s:^Session,n:^Collab_Note) -> bool {
+    if s==nil || s.store.root=="" || s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {return false}
+    _, _, err:=remote.team_org(&s.kai.team.team,n.org)
+    return err==.None
+}
+
+// Searches known local projects (open project, recent projects, and the
+// default projects folder) for a Kai workspace linked to (org, repo).
+collab_local_project_find :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,repo_name:="",location:="") -> (folder:string,found:bool) {
+    if s==nil || t==nil || s.store.root=="" {return}
+    matches :: proc(s:^Session,t:^remote.Team,dir:string,org:vcs.Org_Id,repo:vcs.Repo_Id) -> bool {
+        if dir=="" || !ka.project_exists(dir) {return false}
+        local,_,_,_,ok:=vcs.workspace_working_info(&s.store,dir)
+        if !ok {return false}
+        l,linked:=remote.team_link_of(t,local)
+        return linked && l.org==org && l.repo==repo
+    }
+    if matches(s,t,s.project_root,org,repo) {return s.project_root,true}
+    if s.projects!=nil {
+        for i in 0..<project.recent_count(&s.projects.recent) {
+            path:=base.text_get(s.projects.recent.projects[i].path[:])
+            if matches(s,t,path,org,repo) {return strings.clone(path,context.temp_allocator),true}
+        }
+    }
+    base_dir:=location
+    if base_dir=="" && s.projects!=nil {
+        if s.projects.location_length==0 {projects_location_default(s.projects)}
+        base_dir=strings.trim_space(string(s.projects.location[:s.projects.location_length]))
+    }
+    if base_dir=="" {
+        if home,err:=os.user_home_dir(context.temp_allocator);err==nil {
+            base_dir=project.path(home,"Mirai",allocator=context.temp_allocator)
+        }
+    }
+    if base_dir!="" && repo_name!="" && vcs.repo_name_valid(repo_name) {
+        candidate:=project.path(base_dir,repo_name,allocator=context.temp_allocator)
+        if matches(s,t,candidate,org,repo) {return candidate,true}
+        for n in 2..=64 {
+            alt:=project.path(base_dir,fmt.tprintf("%s-%d",repo_name,n),allocator=context.temp_allocator)
+            if matches(s,t,alt,org,repo) {return alt,true}
+        }
+    }
+    return "",false
+}
+
+// Resolves where (org, repo) lives locally, or where it should be cloned if absent.
+collab_project_join_target :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,repo_name:string,explicit_folder:="") -> (local_root,clone_folder:string) {
+    if explicit_folder!="" {
+        folder:=project.path_absolute(explicit_folder,context.temp_allocator)
+        if ka.project_exists(folder) {
+            if local,_,_,_,ok:=vcs.workspace_working_info(&s.store,folder);ok {
+                if l,linked:=remote.team_link_of(t,local);linked && l.org==org && l.repo==repo {
+                    return folder,""
+                }
+            }
+        }
+        return "",folder
+    }
+    if existing,found:=collab_local_project_find(s,t,org,repo,repo_name);found {return existing,""}
+    if s.projects!=nil && s.projects.location_length==0 {projects_location_default(s.projects)}
+    if picked:=kai_clone_folder(s,org,repo,repo_name);picked!="" {return "",picked}
+    if home,err:=os.user_home_dir(context.temp_allocator);err==nil && repo_name!="" && vcs.repo_name_valid(repo_name) {
+        base_dir:=project.path(home,"Mirai",allocator=context.temp_allocator)
+        candidate:=project.path(base_dir,repo_name,allocator=context.temp_allocator)
+        if !os.exists(candidate) {return "",candidate}
+        for n in 2..=64 {
+            alt:=project.path(base_dir,fmt.tprintf("%s-%d",repo_name,n),allocator=context.temp_allocator)
+            if !os.exists(alt) {return "",alt}
+        }
+        return "",candidate
+    }
+    return "",""
+}
+
 // The request that sends a note to the member key through the server of
 // link's org, off the frames (kai_requests.odin); its bytes are temporary.
 @(private)
@@ -294,10 +374,19 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
     switch answer {
     case .Accept:
         link,linked:=collab_link(s)
-        if why:=collab_invite_fits(&n,link,linked);why!="" {return why}
         digits:[64]u8
         host:=vcs.hex_text(n.from[:],digits[:])
-        if error:=collab_join(s,host,"",at=at,transport=transport);error!=.None {return collab_error_text(error)}
+        if why:=collab_invite_fits(&n,link,linked);why!="" {
+            if !collab_invite_can_pull(s,&n) {return why}
+            repo_name:=string(n.repo_name[:n.repo_name_len])
+            local_root,clone_folder:=collab_project_join_target(s,&s.kai.team.team,n.org,n.repo,repo_name)
+            if local_root=="" && clone_folder=="" {return why}
+            if error:=collab_join_link(s,{org=n.org,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,transport=transport);error!=.None {
+                return collab_error_text(error)
+            }
+        } else if error:=collab_join(s,host,"",at=at,transport=transport);error!=.None {
+            return collab_error_text(error)
+        }
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
             kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id),0)
@@ -332,11 +421,20 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
         ui.text(ctx,text,ui.prose(ctx,11,ui.tone(ctx,"text")))
         link,linked:=collab_link(s)
         elsewhere:=collab_invite_fits(n,link,linked)
-        if elsewhere!="" {ui.text(ctx,elsewhere,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))}
+        can_pull:=elsewhere!="" && collab_invite_can_pull(s,n)
+        if elsewhere!="" {
+            note:=elsewhere
+            if can_pull {
+                repo:=string(n.repo_name[:n.repo_name_len])
+                if repo=="" {repo="this project"}
+                note=fmt.tprintf("Accept pulls %s locally if absent and joins",repo)
+            }
+            ui.text(ctx,note,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
+        }
         answer:Maybe(Collab_Answer)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=6,align_y=.Center}) {
             height:=ui.metric(ctx,"control")
-            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=s.mode!=.Edit || elsewhere!=""}).clicked {answer=.Accept}
+            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=s.mode!=.Edit || (elsewhere!="" && !can_pull)}).clicked {answer=.Accept}
             if ui.button(ctx,ui.id(ctx,"decline"),{label="Decline",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Decline}
             if ui.button(ctx,ui.id(ctx,"ignore"),{label="Ignore",variant="ghost",width=-1,height=height,size=11,center=true}).clicked {answer=.Ignore}
         }

@@ -79,8 +79,10 @@ Collab_Link :: struct {
     s:^store.Store,
     prepare:^Live_Open,
     seed:vcs.Tree_Export, // frozen personal index for a first join
+    local_rev:vcs.Revision, // optional local workspace revision hint for pull_graph
     previous:^Live_Open, // borrowed until this job joins, before the window releases the old project
     engine,runs,build_root:string, // borrowed from the editor that is joining
+    clone_folder:string, // owned (heap): when non-empty, pull the repository locally here before joining
     org:vcs.Org_Id,
     repo:vcs.Repo_Id,
     host:bool,
@@ -153,6 +155,7 @@ collab_link_stop :: proc(link:^Collab_Link) {
 collab_link_free :: proc(link:^Collab_Link) {
     collab_link_stop(link)
     vcs.export_free(&link.seed)
+    delete(link.clone_folder,runtime.heap_allocator())
     free(link)
 }
 
@@ -363,7 +366,7 @@ collab_link_find :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
     // A kept guest builds what its host named. A newer one arrives the same way.
     if !link.prepare.kept {link.prepare.revision=list[found].revision}
     link.prepare.session=list[found].dh
-    live_download(link,se)
+    live_download(link,team,se)
 }
 
 @(private)

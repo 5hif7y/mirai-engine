@@ -237,10 +237,17 @@ file_read :: proc(s:^Session,path:string) -> (data:[]u8,ok:bool) {
 // Changes when what file_read gives changes: the length and a hash of what
 // the registry holds, else the size and time of the file. ok false when it is not there.
 file_stamp :: proc(s:^Session,path:string) -> (stamp:[2]i64,ok:bool) {
-    if relative,held:=history.file_held(files_registry(s),path);held {
-        if held,found:=asset.registry_memory_find(files_registry(s),relative);found {
+    r:=files_registry(s)
+    if relative,held:=history.file_held(r,path);held {
+        if held,found:=asset.registry_memory_find(r,relative);found {
             if held.removed {return}
             return {i64(len(held.data)),i64(base.hash64(held.data,0))},true
+        }
+        if asset.registry_store_owns(r,relative) {
+            if file,found:=asset.registry_find_path(r,relative);found {
+                return {file.size,file.time},true
+            }
+            return
         }
     }
     info,error:=os.stat(path,context.temp_allocator)

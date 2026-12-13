@@ -148,6 +148,8 @@ Options :: struct {
     gpu_turn:uintptr, // the handle of the turn of the GPU the tool gave it (gpu_turn.odin)
 }
 
+@(private) Store_Box :: ^store.Store
+
 // The editor while it runs. The other storages of the editor are reachable
 // from here for code that works on the whole editor: the API, the restart.
 @(storage,shared,free="session_free")
@@ -200,6 +202,7 @@ Session :: struct {
     // meshes in (--store, else the machine's); its root is "" when the
     // machine has none.
     store:store.Store,
+    store_box:Store_Box, // heap-owned store kept alive past host.app_destroy when backing virtual assets
     has_project:bool,    // the folder has a project.mirai
     settings_unsaved:bool, // a setting changed that the file of its layer does not have yet
     settings_layer:project.Settings_Layer, // the one the settings dialog edits
@@ -400,7 +403,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         case .Busy:  return nil,EDITOR_FAILED
         }
     }
-    if !os.is_dir(assets) {_=os.make_directory_all(assets)}
+    if owner.live==nil && !os.is_dir(assets) {_=os.make_directory_all(assets)}
     // Read-only session copies link the assets folder. Resolve it once, as scene_file does.
     assets=project.path_absolute(assets,context.temp_allocator)
 
@@ -415,7 +418,39 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
         // Assets an older engine wrote, as this build reads them, before the editor reads any.
-        if !options.launcher && !options.check_api {_=upgrade.project_open(&p)}
+        if !options.launcher && !options.check_api && owner.live==nil {_=upgrade.project_open(&p)}
+    }
+    // Open the store before host.app_create so virtual guest assets can borrow
+    // a stable ^store.Store that outlives host.app_destroy.
+    store_box:^store.Store
+    defer if store_box!=nil {
+        store.close(store_box)
+        free(store_box)
+    }
+    if !options.check_api && store_root!="" {
+        if opened,error:=store.open(store_root);error==.None {
+            if box,alloc_err:=new(store.Store);alloc_err==nil {
+                box^=opened
+                store_box=box
+            } else {
+                store.close(&opened)
+            }
+        } else {
+            log.warnf("the store at %s does not open (%v): imports build their textures and meshes again each time",store_root,error)
+        }
+    }
+    store_entries:[]asset.Registry_Store_Entry
+    if !options.check_api && owner.live!=nil {
+        if store_box==nil {
+            fmt.eprintln("mirai: the live guest session requires an open store")
+            return nil,EDITOR_FAILED
+        }
+        entries,entries_err:=live_tree_asset_entries(store_box,owner.live.revision,ASSETS_FOLDER,context.temp_allocator)
+        if entries_err!=.None {
+            fmt.eprintfln("mirai: the live guest assets could not be listed from the store (%v)",entries_err)
+            return nil,EDITOR_FAILED
+        }
+        store_entries=entries
     }
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
     windowed:=!options.headless
@@ -430,7 +465,10 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         platform_slot=&owner.platform,window_desc=window,gamepads=true,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
         // Without a window the mixer plays to nowhere, in real time: what play.record mixes is there.
         audio=windowed || !options.no_gpu?.Device:.None,audio_driver=windowed?"":"dummy",
-        assets_root=!options.check_api && os.is_dir(assets)?assets:"",assets_cache=project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator),
+        assets_root=!options.check_api && (owner.live!=nil || os.is_dir(assets))?assets:"",
+        assets_cache=owner.live==nil?project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator):"",
+        assets_store=owner.live!=nil?store_box:nil,
+        assets_store_entries=owner.live!=nil?store_entries:nil,
         animation_cache=project.cache_path(root,project.ANIMATION_CACHE,allocator=context.temp_allocator),
         collision_cache=project.content_cache_path(root,project.COLLISION_CACHE,allocator=context.temp_allocator),
         asset_mounts=mounts[:],shaders_root=root,
@@ -468,8 +506,10 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     s.engine_stamp=engine_stamp_here(s)
     s.library_stamp=library_stamp_here(s)
     s.assets_root=strings.clone(assets)
-    if !options.check_api && store_root!="" {
-        if opened,error:=store.open(store_root);error==.None {s.store=opened} else {log.warnf("the store at %s does not open (%v): imports build their textures and meshes again each time",store_root,error)}
+    if store_box!=nil {
+        s.store_box=store_box
+        s.store=store_box^
+        store_box=nil
     }
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}
@@ -638,6 +678,16 @@ close :: proc(s:^Session,owner:^Editor_Window=nil) -> int {
     libraries:=s.libraries
     s.libraries=nil
     defer libraries_free(libraries)
+    // Virtual store-backed assets hold a borrowed pointer to store_box until app_destroy finishes.
+    store_box:=s.store_box
+    if store_box!=nil {
+        s.store_box=nil
+        s.store={}
+    }
+    defer if store_box!=nil {
+        store.close(store_box)
+        free(store_box)
+    }
     session_destroy(s)
     host.app_world_free(app,edit_world)
     host.app_editor_free(app,editor_world)
@@ -1342,8 +1392,15 @@ session_destroy :: proc(s:^Session) {
     settings_engine_free(s)
     delete(s.settings_machine)
     s.settings_machine=""
-    if s.store.root!="" {store.close(&s.store)}
-    s.store={}
+    if s.store_box!=nil {
+        store.close(s.store_box)
+        free(s.store_box)
+        s.store_box=nil
+        s.store={}
+    } else if s.store.root!="" {
+        store.close(&s.store)
+        s.store={}
+    }
     delete(s.project_root);delete(s.engine_root);delete(s.program);delete(s.engine_stamp);delete(s.library_stamp);delete(s.assets_root);delete(s.capture);delete(s.gpu_lost_before);delete(s.start_documents);delete(s.start_select)
     for arg in s.args {delete(arg)}
     delete(s.args)

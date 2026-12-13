@@ -51,6 +51,14 @@ collab_files_free :: proc(st:^Collab_State) {
 @(private)
 collab_file_path :: proc(r:^asset.Registry,path:string,existing:=false) -> bool {
     if r==nil || r.root=="" || !live_stage_path_valid(path) || content_mounted(r,path) {return false}
+    if asset.registry_store_owns(r,path) {
+        if existing {
+            if held,found:=asset.registry_memory_find(r,path);found {return !held.removed}
+            _,in_store:=asset.registry_store_find(r,path)
+            return in_store
+        }
+        return true
+    }
     here,why:=live_target(r.root,path)
     if why!="" {return false}
     if existing {
@@ -124,11 +132,18 @@ collab_file_payload :: proc(s:^Session,st:^Collab_State,relative:string) -> (pay
     if held,found:=asset.registry_memory_find(r,relative);found {
         data,present=held.data,!held.removed
     } else if present {
-        // The history's undo size limit does not apply to a flushed file.
-        e:serial.File_Error
-        read,e=serial.file_read(asset.registry_file_path(r,relative,context.temp_allocator))
-        if e!=.None && e!=.Not_Found {return}
-        data,present=read,e==.None
+        if asset.registry_store_owns(r,relative) {
+            err:asset.Error
+            read,err=asset.registry_store_bytes(r,relative)
+            if err!=.None && err!=.Not_Found {return}
+            data,present=read,err==.None
+        } else {
+            // The history's undo size limit does not apply to a flushed file.
+            e:serial.File_Error
+            read,e=serial.file_read(asset.registry_file_path(r,relative,context.temp_allocator))
+            if e!=.None && e!=.Not_Found {return}
+            data,present=read,e==.None
+        }
     }
     if st.role==.Guest && (!present || !collab_file_editable(s,r,relative)) {return}
     inline:=present && s.edits!=nil && s.edits.open && len(data)<=COLLAB_INLINE_MAX

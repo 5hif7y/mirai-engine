@@ -716,8 +716,10 @@ content_variant_base :: proc(registry:^asset.Registry,types:^asset.Types,file:^a
         if dependency,found:=asset.registry_find(registry,id);found && asset.registry_prefab(dependency) {nests=true;break}
     }
     if !nests {return {}}
+    raw,read_err:=asset.registry_read(registry,file.path,context.temp_allocator)
+    if read_err!=.None {return {}}
     scene:asset.Scene
-    if asset.scene_load(&scene,types,asset.registry_file_path(registry,file.path,context.temp_allocator),context.temp_allocator)!=.None {return {}}
+    if asset.scene_read(&scene,types,raw,context.temp_allocator)!=.None {return {}}
     base_id,_:=asset.prefab_variant_base(&scene)
     return base_id
 }

@@ -95,6 +95,41 @@ registry_store_find :: proc(r:^Registry,path:string) -> (address:store.Hash,ok:b
     return entry.address,true
 }
 
+// Whether path belongs to the virtual store root (not absolute or in a disk mount).
+registry_store_owns :: proc(r:^Registry,path:string) -> bool {
+    return r!=nil && r.store!=nil && !registry_outside(path) && !registry_in_mount(r,path)
+}
+
+// Reads the raw bytes of a virtual store entry (asset or plain file) into a
+// standard slice owned by allocator (freed with delete). Ignores r.memory.
+registry_store_bytes :: proc(r:^Registry,path:string,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (data:[]u8,error:Error) {
+    address,in_store:=registry_store_find(r,path)
+    if !in_store {return nil,.Not_Found}
+    o,open_err:=store.object_open(r.store,address)
+    if open_err!=.None {return nil,object_error(open_err)}
+    if len(store.object_meta(&o))>0 {
+        store.object_close(&o)
+        raw:=object_file(r.store,address,context.temp_allocator,limit) or_return
+        defer mem.free_bytes(raw,context.temp_allocator)
+        out,alloc_err:=make([]u8,len(raw),allocator)
+        if alloc_err!=nil {return nil,.Out_Of_Memory}
+        copy(out,raw)
+        return out,.None
+    }
+    defer store.object_close(&o)
+    size:=store.object_size(&o)
+    if size>limit {return nil,.Too_Large}
+    out,alloc_err:=make([]u8,int(size),allocator)
+    if alloc_err!=nil {return nil,.Out_Of_Memory}
+    if size>0 {
+        if read_err:=store.object_read(&o,0,out);read_err!=.None {
+            delete(out,allocator)
+            return nil,object_error(read_err)
+        }
+    }
+    return out,.None
+}
+
 @(private)
 registry_store_entry_find :: proc(r:^Registry,path:string) -> (entry:Registry_Store_Entry,ok:bool) {
     if r==nil || r.store==nil {return {},false}
@@ -164,6 +199,9 @@ registry_store_probe :: proc(r:^Registry,entry:Registry_Store_Entry,file:^Regist
     if open_error!=.None {return .Out_Of_Memory if open_error==.Out_Of_Memory else .None}
     defer store.object_close(&o)
     meta:=store.object_meta(&o)
+    if len(meta)==0 {
+        return registry_store_probe_flat(r,&o,file,dependencies)
+    }
     header,header_error:=header_read(meta)
     if header_error==.Not_An_Asset || (header_error==.Truncated && (len(meta)<4 || intrinsics.unaligned_load((^u32)(raw_data(meta)))!=MAGIC)) {
         file.state=.Other
@@ -209,6 +247,78 @@ registry_store_probe :: proc(r:^Registry,entry:Registry_Store_Entry,file:^Regist
             if no_stored!=nil {return .Out_Of_Memory}
             defer delete(stored,r.allocator)
             if read_err:=store.group_read(&o,deps_group,0,stored);read_err!=.None {
+                return .Out_Of_Memory if read_err==.Out_Of_Memory else .None
+            }
+            first:=len(dependencies)
+            if resize(dependencies,first+int(dep_count))!=nil {return .Out_Of_Memory}
+            copy(mem.slice_to_bytes(dependencies[first:]),stored)
+            file.dependency_count=u32(dependencies_unique(dependencies,first))
+        }
+    }
+    file.state=.Asset
+    return .None
+}
+
+// Probes a flat Kai byte-stream store object without reading bulk chunks.
+@(private="file")
+registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_File,dependencies:^[dynamic]base.Asset_Id) -> Error {
+    size:=store.object_size(o)
+    head:[REGISTRY_HEAD]u8
+    n:=int(min(size,u64(len(head))))
+    if n>0 {
+        if e:=store.object_read(o,0,head[:n]);e!=.None {
+            return .Out_Of_Memory if e==.Out_Of_Memory else .None
+        }
+    }
+    header,header_error:=header_read(head[:n])
+    if header_error==.Not_An_Asset || (header_error==.Truncated && (n<4 || intrinsics.unaligned_load((^u32)(raw_data(head[:])))!=MAGIC)) {
+        file.state=.Other
+        if file.size==0 {file.size=i64(min(size,u64(max(i64))))}
+        return .None
+    }
+    if header_error!=.None || header.total_size!=size {return .None}
+    count:=int(header.chunk_count)
+    dir_size:=HEADER_SIZE+count*CHUNK_ENTRY_SIZE
+    if u64(dir_size)>size {return .None}
+    dir_data:=head[:dir_size]
+    if dir_size>n {
+        buf,alloc_err:=make([]u8,dir_size,context.temp_allocator)
+        if alloc_err!=nil {return .Out_Of_Memory}
+        if e:=store.object_read(o,0,buf);e!=.None {
+            return .Out_Of_Memory if e==.Out_Of_Memory else .None
+        }
+        dir_data=buf
+    }
+    blob:=Blob{data=dir_data,header=header}
+    total:=u64(0)
+    has_schema,has_tables:=false,false
+    deps_group:=-1
+    for i in 0..<count {
+        ce:=blob_chunk(&blob,i)
+        if !chunk_entry_check(header,ce) {return .None}
+        total+=ce.uncompressed_size
+        if total>DEFAULT_MEMORY_LIMIT {return .None}
+        switch ce.tag {
+        case TAG_SCHM: has_schema=true
+        case TAG_TDIR: has_tables=true
+        case TAG_DEPS: deps_group=i
+        }
+    }
+    if !has_schema || !has_tables {return .None}
+    file.size=i64(min(header.total_size,u64(max(i64))))
+    file.id,file.owner,file.kind,file.kind_version,file.flags,file.content_hash=
+        header.id,header.owner,header.kind,header.kind_version,header.flags,header.content_hash
+    if deps_group>=0 {
+        ce:=blob_chunk(&blob,deps_group)
+        dep_count:=ce.uncompressed_size/size_of(base.Asset_Id)
+        if ce.uncompressed_size%size_of(base.Asset_Id)!=0 || dep_count>REGISTRY_MAX_DEPENDENCIES || ce.compression!=.None || ce.size!=ce.uncompressed_size {
+            return .None
+        }
+        if dep_count>0 {
+            stored,no_stored:=make([]u8,int(ce.size),r.allocator)
+            if no_stored!=nil {return .Out_Of_Memory}
+            defer delete(stored,r.allocator)
+            if read_err:=store.object_read(o,ce.offset,stored);read_err!=.None {
                 return .Out_Of_Memory if read_err==.Out_Of_Memory else .None
             }
             first:=len(dependencies)

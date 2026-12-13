@@ -2,10 +2,12 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
 
@@ -19,6 +21,9 @@ Api_Collab_Host_Params :: struct {
 Api_Collab_Join_Params :: struct {
     host:[64]u8 `mirai:"text,optional,label=Who hosts the session of the open project's repository: a name, name@device or at least 4 hex digits of its key (sessions of collab.status); empty: the only one"`,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text,optional"`,
+    org:[64]u8 `mirai:"text,optional,label=Org name or id when joining a repository other than the open project"`,
+    repository:[vcs.NAME_MAX]u8 `mirai:"text,optional,label=Repository name or id when joining a project not open yet; pulls it locally if absent"`,
+    folder:[project.RECENT_PATH]u8 `mirai:"text,optional,label=Where to pull the repository if absent locally; empty uses the default projects folder"`,
 }
 
 Api_Collab_Transport :: struct {
@@ -227,7 +232,49 @@ api_collab_host :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_collab_join :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Collab_Join_Params)
-    if error:=collab_join(s,base.text_get(params.host[:]),base.text_get(params.name[:]));error!=.None {
+    host:=base.text_get(params.host[:])
+    name:=base.text_get(params.name[:])
+    org_name:=strings.trim_space(base.text_get(params.org[:]))
+    repo_name:=strings.trim_space(base.text_get(params.repository[:]))
+    folder:=strings.trim_space(base.text_get(params.folder[:]))
+    if org_name!="" || repo_name!="" {
+        if org_name=="" || repo_name=="" {
+            api.call_fail(call,api.INVALID_PARAMS,"give both org and repository when joining another project")
+            return
+        }
+        t,why:=kai_team_of(s)
+        if t==nil {
+            api.call_fail(call,api.SERVER_ERROR,why)
+            return
+        }
+        org,oe:=ka.org_find(t,org_name)
+        if oe!=.None {
+            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(oe))
+            return
+        }
+        repo,re:=ka.repo_find(t,org,repo_name)
+        if re!=.None {
+            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(re))
+            return
+        }
+        link,linked:=collab_link(s)
+        same:=linked && link.org==org && link.repo==repo.id
+        local_root,clone_folder:string
+        if !same {
+            local_root,clone_folder=collab_project_join_target(s,t,org,repo.id,repo.name,folder)
+            if local_root=="" && clone_folder=="" {
+                api.call_fail(call,api.SERVER_ERROR,"choose a folder to pull this repository into")
+                return
+            }
+        }
+        if error:=collab_join_link(s,{org=org,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
+            api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
+            return
+        }
+        api_collab_result(s,call)
+        return
+    }
+    if error:=collab_join(s,host,name);error!=.None {
         api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
         return
     }

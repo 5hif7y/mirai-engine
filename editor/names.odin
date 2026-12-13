@@ -219,7 +219,8 @@ action_documents_rename :: proc(s:^Session,old,name:string) {
         if _,held:=asset.registry_memory_find(r,file.path);!held {
             // The schema is at the front of the file: most name no action.
             front:asset.Asset
-            if asset.asset_load_front(&front,path,context.temp_allocator)!=.None {continue}
+            opened:=asset.registry_open(r,file.path,&front,context.temp_allocator) if asset.registry_store_owns(r,file.path) else asset.asset_load_front(&front,path,context.temp_allocator)
+            if opened!=.None {continue}
             named:=serial.schema_choice_rename(&front.schema,old,name)>0
             asset.asset_close(&front)
             if !named {continue}

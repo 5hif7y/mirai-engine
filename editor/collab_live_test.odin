@@ -10,9 +10,11 @@ import "core:sync"
 import "core:time"
 import "mirai:asset"
 import ka "mirai:cook/kai"
+import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
@@ -1421,4 +1423,270 @@ live_sources_match_the_checkout_without_ignored_files_or_git_plugins :: proc(t:^
     }
     _,accepted:=live_code_hash(root,{{path="game/private/new.odin",data={1}}})
     testing.expect(t,!accepted)
+}
+
+// Guest collab_file_put applies live asset updates and removals into r.memory
+// over a virtual store-backed registry without creating any files under assets/.
+@(test)
+guest_collab_file_put_updates_virtual_store_asset_in_memory_without_disk_writes :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host_end,guest_end:=new(Live_End),new(Live_End)
+    defer {free(host_end);free(guest_end)}
+    ok:=live_net_init(t,n,host_end,guest_end,"collab-virtual-put",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    a:=context.temp_allocator
+
+    mat_id:=base.Asset_Id{95,1}
+    info:=asset.MATERIAL_DEFAULTS
+    info.roughness=0.2
+    initial,e1:=asset.material_bytes(&host_end.assets.types,{id=mat_id,info=info},a)
+    if !testing.expect_value(t,e1,asset.Error.None) {return}
+
+    // Host holds the asset on disk; guest holds it virtually in store.Store with zero assets/ on disk.
+    host_mat:=project.path(host_end.s.assets_root,"materials/crate.mat",allocator=a)
+    testing.expect_value(t,base.make_directory_all(os.dir(host_mat)),nil)
+    testing.expect_value(t,os.write_entire_file(host_mat,initial),nil)
+    testing.expect_value(t,asset.registry_refresh(&host_end.assets.registry,{"materials/crate.mat"}),asset.Error.None)
+
+    testing.expect_value(t,os.remove_all(guest_end.s.assets_root),nil)
+    testing.expect(t,!os.exists(guest_end.s.assets_root))
+    mat_addr,pe:=store.put(&guest_end.s.store,initial)
+    if !testing.expect_value(t,pe,store.Error.None) {return}
+    testing.expect_value(t,store.commit(&guest_end.s.store),store.Error.None)
+    virtual_assets:host.Assets
+    if !testing.expect(t,host.assets_init(&virtual_assets,{root=guest_end.s.assets_root,storage=&guest_end.s.store,store_entries={{path="materials/crate.mat",address=mat_addr,size=u64(len(initial))}}})) {return}
+    defer {
+        guest_end.app.assets=&guest_end.assets
+        host.assets_destroy(&virtual_assets)
+    }
+    guest_end.app.assets=&virtual_assets
+    gr:=&virtual_assets.registry
+
+    loaded_before:=host.assets_material(&virtual_assets,mat_id)
+    testing.expect(t,loaded_before!=nil && !loaded_before.failed && loaded_before.info.roughness==0.2)
+
+    if !live_until(t,n,"virtual guest joins",live_joined) {return}
+
+    // Host updates crate.mat and broadcasts via collab_files_send; guest receives in r.memory only.
+    info.roughness=0.9
+    updated,e2:=asset.material_bytes(&host_end.assets.types,{id=mat_id,info=info},a)
+    if !testing.expect_value(t,e2,asset.Error.None) {return}
+    testing.expect_value(t,os.write_entire_file(host_mat,updated),nil)
+    testing.expect_value(t,asset.registry_refresh(&host_end.assets.registry,{"materials/crate.mat"}),asset.Error.None)
+    collab_file_changed(&host_end.s,"materials/crate.mat")
+
+    if !live_until(t,n,"guest receives updated material in memory",proc(n:^Live_Net) -> bool {
+        held,found:=asset.registry_memory_find(files_registry(&n.guest.s),"materials/crate.mat")
+        return found && !held.removed
+    }) {return}
+
+    testing.expect(t,!os.exists(guest_end.s.assets_root),"collab_file_put never writes to guest assets/ on disk")
+    loaded_after:=host.assets_material(&virtual_assets,mat_id)
+    testing.expect(t,loaded_after!=nil && !loaded_after.failed && loaded_after.info.roughness==0.9)
+
+    // Host removes crate.mat; guest records tombstone in r.memory without touching disk.
+    testing.expect_value(t,os.remove(host_mat),nil)
+    testing.expect_value(t,asset.registry_refresh(&host_end.assets.registry,{"materials/crate.mat"}),asset.Error.None)
+    collab_file_changed(&host_end.s,"materials/crate.mat",removed=true)
+    if !live_until(t,n,"guest receives asset removal in memory",proc(n:^Live_Net) -> bool {
+        held,found:=asset.registry_memory_find(files_registry(&n.guest.s),"materials/crate.mat")
+        return found && held.removed
+    }) {return}
+
+    _,still_found:=asset.registry_find(gr,mat_id)
+    testing.expect(t,!still_found,"removed virtual asset is hidden from registry")
+    testing.expect(t,!os.exists(guest_end.s.assets_root),"removal never touches guest assets/ on disk")
+}
+
+// Guest joining when local project is on a diverged branch or ahead pulls only
+// missing objects into store, leaves its personal workspace byte-for-byte
+// untouched, and runs the host's revision virtually. When the guest lacks the
+// repo locally, cloning pulls it locally (even before main is published) while
+// reusing objects already present in the machine store.
+@(test)
+guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"collab-branch-pull") {return}
+    defer hub.server_stop(&sv)
+    folder:=base.test_folder(t,"collab-branch-pull-work")
+    if folder=="" {return}
+    a:=context.temp_allocator
+
+    host_store,hse:=store.open(project.path(folder,"host-store",allocator=a))
+    if !testing.expect_value(t,hse,store.Error.None) {return}
+    defer store.close(&host_store)
+    server:=kai_server_text(&sv)
+    admin:remote.Team
+    if !testing.expect_value(t,remote.team_open(&admin,&host_store),vcs.Error.None) {return}
+    defer remote.team_close(&admin)
+    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+
+    // Host creates a real Kai project with a large shared asset (64 KiB) and a host-only asset.
+    host_dir:=project.path(folder,"host-proj",allocator=a)
+    testing.expect_value(t,base.make_directory_all(project.path(host_dir,"game",allocator=a)),nil)
+    testing.expect_value(t,base.make_directory_all(project.path(host_dir,"assets/materials",allocator=a)),nil)
+    testing.expect_value(t,os.write_entire_file(project.path(host_dir,project.PROJECT_FILE,allocator=a),`{"name":"Game"}`),nil)
+    testing.expect_value(t,os.write_entire_file(project.path(host_dir,"game/main.odin",allocator=a),"package game\nbase_val :: 1\n"),nil)
+    shared_payload:=live_bytes(64<<10,41);defer delete(shared_payload)
+    testing.expect_value(t,os.write_entire_file(project.path(host_dir,"assets/shared.bin",allocator=a),shared_payload),nil)
+
+    hp:=new(ka.Project,a)
+    if !testing.expect_value(t,ka.project_create(hp,host_dir,&host_store),vcs.Error.None) {return}
+    defer ka.project_close(hp)
+    link,le:=ka.project_join(hp,&admin,org,.Org)
+    if !testing.expect_value(t,le,vcs.Error.None) {return}
+    base_rev,_,pe:=ka.publish(hp,&admin,{closing="base"},nil)
+    if !testing.expect_value(t,pe,vcs.Error.None) {return}
+
+    // Host advances onto a feature branch (backed up as device head, NOT main).
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    host_mat_id:=base.Asset_Id{99,7}
+    host_mat_info:=asset.MATERIAL_DEFAULTS
+    host_mat_info.roughness=0.77
+    host_mat_bytes,me:=asset.material_bytes(&types,{id=host_mat_id,info=host_mat_info},a)
+    if !testing.expect_value(t,me,asset.Error.None) {return}
+    testing.expect_value(t,os.write_entire_file(project.path(host_dir,"game/host.odin",allocator=a),"package game\nhost_only :: 2\n"),nil)
+    testing.expect_value(t,os.write_entire_file(project.path(host_dir,"assets/materials/host.mat",allocator=a),host_mat_bytes),nil)
+    snap,se_err:=ka.snapshot(&hp.workspace)
+    if !testing.expect_value(t,se_err,vcs.Error.None) {return}
+    host_rev:=snap.revision
+    if _,be:=ka.backup(&host_store,&admin,link,host_rev);!testing.expect_value(t,be,vcs.Error.None) {return}
+    _ = base_rev
+
+    Case :: struct {name:string,diverged:bool,ahead:bool}
+    cases:=[]Case{
+        {name="diverged-branch",diverged=true},
+        {name="ahead-of-host",ahead=true},
+    }
+    for c in cases {
+        gstore,ge:=store.open(project.path(folder,fmt.tprintf("%s-store",c.name),allocator=a))
+        if !testing.expect_value(t,ge,store.Error.None) {return}
+        defer store.close(&gstore)
+        gteam:remote.Team
+        if !testing.expect_value(t,remote.team_open(&gteam,&gstore),vcs.Error.None) {return}
+        defer remote.team_close(&gteam)
+        testing.expect_value(t,remote.team_profile_set(&gteam,"Ben",c.name),vcs.Error.None)
+
+        ase:remote.Session
+        if !testing.expect_value(t,remote.team_connect(&admin,org,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,org,.Writer,"Ben",3600)
+        remote.session_close(&ase)
+        if !testing.expect_value(t,ie,vcs.Error.None) {return}
+        _,je:=remote.team_join(&gteam,remote.invite_text(server,org,secret))
+        if !testing.expect_value(t,je,vcs.Error.None) {return}
+
+        local_dir:=project.path(folder,fmt.tprintf("%s-local",c.name),allocator=a)
+        if _,ce:=ka.project_clone_folder(&gstore,&gteam,local_dir,org,link.repo);!testing.expect_value(t,ce,vcs.Error.None) {return}
+        gp:=new(ka.Project,a)
+        if !testing.expect_value(t,ka.project_open(gp,local_dir,&gstore),vcs.Error.None) {return}
+        defer ka.project_close(gp)
+        if c.ahead {
+            // Pull host's branch first, then add an unpushed local commit on top so guest is strictly ahead.
+            gse_pre:remote.Session
+            if !testing.expect_value(t,remote.team_connect(&gteam,org,&gse_pre),vcs.Error.None) {return}
+            testing.expect_value(t,remote.pull_graph(&gse_pre,&gstore,org,link.repo,host_rev,nil),vcs.Error.None)
+            testing.expect_value(t,remote.fetch_files(&gse_pre,&gstore,org,link.repo,host_rev),vcs.Error.None)
+            remote.session_close(&gse_pre)
+            _,sw_err:=ka.switch_to(gp,&gteam,{host_rev},"ahead",nil)
+            if !testing.expect_value(t,sw_err,vcs.Error.None) {return}
+        }
+        personal_code:=fmt.tprintf("package game\npersonal_%s :: 99\n",c.name)
+        personal_file:=project.path(local_dir,"game/personal.odin",allocator=a)
+        testing.expect_value(t,os.write_entire_file(personal_file,personal_code),nil)
+        _,comm_err:=ka.commit(gp,&gteam,"local work",nil,nil)
+        if !testing.expect_value(t,comm_err,vcs.Error.None) {return}
+        local_working:=vcs.repo_working(&gp.workspace.repo)
+
+        // Join host_rev into a disposable live checkout with exclude={"assets"}.
+        gse:remote.Session
+        if !testing.expect_value(t,remote.team_connect(&gteam,org,&gse),vcs.Error.None) {return}
+        defer remote.session_close(&gse)
+        prog:remote.Progress
+        gse.progress=&prog
+        lock:workspace.Lock
+        live_dir:=live_checkout_new(project.path(folder,fmt.tprintf("%s-live",c.name),allocator=a),&lock)
+        if !testing.expect(t,live_dir!="") {return}
+        defer live_checkout_release(live_dir,&lock)
+        record:vcs.Tree_Export
+        defer vcs.export_free(&record)
+        exclude:=[1]string{ASSETS_FOLDER}
+        if !testing.expect_value(t,remote.export_revision(&gse,&gstore,org,link.repo,host_rev,live_dir,nil,&record,have={local_working},exclude=exclude[:]),vcs.Error.None) {return}
+        if !testing.expect_value(t,live_assets_fetch(&gse,&gstore,org,link.repo,host_rev,ASSETS_FOLDER),vcs.Error.None) {return}
+
+        // Verify shared 64 KiB asset was reused from store (not re-downloaded).
+        downloaded:=sync.atomic_load(&prog.bytes)
+        testing.expectf(t,downloaded<i64(len(shared_payload)),"%s reused shared asset (downloaded=%d)",c.name,downloaded)
+        // Verify guest live checkout has host's code, zero assets/ on disk, and virtual assets read cleanly.
+        testing.expect(t,os.is_file(project.path(live_dir,"game/host.odin",allocator=a)))
+        testing.expect(t,!os.exists(project.path(live_dir,"game/personal.odin",allocator=a)))
+        testing.expect(t,!os.exists(project.path(live_dir,ASSETS_FOLDER,allocator=a)))
+        entries,ee:=live_tree_asset_entries(&gstore,host_rev,ASSETS_FOLDER,a)
+        if !testing.expect_value(t,ee,vcs.Error.None) {return}
+        mgr:host.Assets
+        if !testing.expect(t,host.assets_init(&mgr,{root=project.path(live_dir,ASSETS_FOLDER,allocator=a),storage=&gstore,store_entries=entries})) {return}
+        loaded:=host.assets_material(&mgr,host_mat_id)
+        testing.expect(t,loaded!=nil && !loaded.failed && loaded.info.roughness==0.77)
+        host.assets_destroy(&mgr)
+        // Verify personal workspace stayed byte-for-byte untouched on its own revision.
+        kept_bytes,read_err:=os.read_entire_file(personal_file,a)
+        testing.expect(t,read_err==nil && string(kept_bytes)==personal_code)
+        testing.expect_value(t,vcs.repo_working(&gp.workspace.repo),local_working)
+    }
+
+    // Missing local project case: guest has shared_payload already in its store (e.g. from another project),
+    // does NOT have this repo locally, and clones it on join (including an unpublished-main fallback repo!).
+    for unpublished in ([2]bool{false,true}) {
+        tag:="unpublished" if unpublished else "published"
+        target_repo:=link.repo
+        target_rev:=host_rev
+        if unpublished {
+            unpub_dir:=project.path(folder,"unpub-host",allocator=a)
+            testing.expect_value(t,base.make_directory_all(project.path(unpub_dir,"game",allocator=a)),nil)
+            testing.expect_value(t,base.make_directory_all(project.path(unpub_dir,"assets",allocator=a)),nil)
+            testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,project.PROJECT_FILE,allocator=a),`{"name":"Fresh"}`),nil)
+            testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,"game/main.odin",allocator=a),"package game\nfresh :: 1\n"),nil)
+            testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,"assets/shared.bin",allocator=a),shared_payload),nil)
+            up:=new(ka.Project,a)
+            if !testing.expect_value(t,ka.project_create(up,unpub_dir,&host_store),vcs.Error.None) {return}
+            defer ka.project_close(up)
+            ulink,ule:=ka.project_join(up,&admin,org,.Org)
+            if !testing.expect_value(t,ule,vcs.Error.None) {return}
+            target_repo=ulink.repo
+            target_rev=vcs.repo_working(&up.workspace.repo)
+            if _,be:=ka.backup(&host_store,&admin,ulink,target_rev);!testing.expect_value(t,be,vcs.Error.None) {return}
+        }
+        gstore,ge:=store.open(project.path(folder,fmt.tprintf("missing-%s-store",tag),allocator=a))
+        if !testing.expect_value(t,ge,store.Error.None) {return}
+        defer store.close(&gstore)
+        // Pre-seed guest's machine-wide store with shared_payload (simulating another project on the machine).
+        _,seed_err:=store.put(&gstore,shared_payload)
+        if !testing.expect_value(t,seed_err,store.Error.None) {return}
+        testing.expect_value(t,store.commit(&gstore),store.Error.None)
+
+        gteam:remote.Team
+        if !testing.expect_value(t,remote.team_open(&gteam,&gstore),vcs.Error.None) {return}
+        defer remote.team_close(&gteam)
+        testing.expect_value(t,remote.team_profile_set(&gteam,"Ben",tag),vcs.Error.None)
+        ase:remote.Session
+        if !testing.expect_value(t,remote.team_connect(&admin,org,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,org,.Writer,"Ben",3600)
+        remote.session_close(&ase)
+        if !testing.expect_value(t,ie,vcs.Error.None) {return}
+        _,je:=remote.team_join(&gteam,remote.invite_text(server,org,secret))
+        if !testing.expect_value(t,je,vcs.Error.None) {return}
+
+        clone_dir:=project.path(folder,fmt.tprintf("missing-%s-cloned",tag),allocator=a)
+        pulled,ce:=ka.project_clone_folder(&gstore,&gteam,clone_dir,org,target_repo,fallback=target_rev)
+        if !testing.expect_value(t,ce,vcs.Error.None) {return}
+        testing.expectf(t,pulled.bytes<i64(len(shared_payload)),"%s clone reused pre-seeded store object (pulled=%d)",tag,pulled.bytes)
+        testing.expect(t,os.is_file(project.path(clone_dir,project.PROJECT_FILE,allocator=a)))
+        testing.expect(t,os.is_file(project.path(clone_dir,"assets/shared.bin",allocator=a)))
+        // Verify collab_local_project_find locates the newly pulled local project.
+        dummy:=Session{store=gstore}
+        found_dir,found_ok:=collab_local_project_find(&dummy,&gteam,org,target_repo,fmt.tprintf("missing-%s-cloned",tag),folder)
+        testing.expect(t,found_ok && project.path_same(found_dir,clone_dir))
+    }
 }

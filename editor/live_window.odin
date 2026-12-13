@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "mirai:asset"
 import "mirai:editor/history"
 import "mirai:host"
@@ -66,13 +67,19 @@ live_flush_tab :: proc(s:^Session,active:bool) -> string {
 
 // A scene file the host flushed along with the sources is also the new base
 // on disk. Do not rely on the file watcher having seen the atomic rename.
+// kept: the session goes on, so the files it gave this guest stay in memory.
 @(private)
-live_scene_refresh :: proc(s:^Session,scene:Live_Shared_Scene) -> bool {
+live_scene_refresh :: proc(s:^Session,scene:Live_Shared_Scene,kept:=false) -> bool {
     r:=files_registry(s)
     if r==nil {return false}
-    if scene.content==0 {return len(r.memory)==0}
+    if scene.content==0 {return kept || len(r.memory)==0}
     relative:=strings.trim_prefix(scene.path,ASSETS_FOLDER+"/")
-    for entry in r.memory {if entry.path!=relative {return false}}
+    if kept {
+        // What the host flushed since is at least as new as the revision's copy.
+        if _,held:=asset.registry_memory_find(r,relative);held {return true}
+    } else {
+        for entry in r.memory {if entry.path!=relative {return false}}
+    }
     if _,e:=asset.registry_memory_drop(r,relative);e!=.None {return false}
     if !host.assets_refresh(s.app.assets,{relative}) {return false}
     file,known:=asset.registry_find_path(r,relative)
@@ -87,19 +94,31 @@ live_scene_refresh :: proc(s:^Session,scene:Live_Shared_Scene) -> bool {
 live_replace :: proc(s:^Session,owner:^Editor_Window) -> bool {
     if s.live!=nil {
         next:=s.live_next
+        st:=collab_state(s)
         // A full project switch and a library reload keep the same client id.
-        if previous:=collab_state(s);previous!=nil {next.outbox=previous.live.outbox}
-        if !next.in_place {return true}
+        if st!=nil {next.outbox=st.live.outbox}
+        if !next.in_place || st==nil {return true}
         if library_busy(s) {return false}
+        began:=time.tick_now()
+        // The session goes on only over the World layout its operations are of.
+        // Any other library takes the snapshot of a new connection.
+        different:=next.world!=st.world
+        kept:=!different && st.kept && st.phase==.Joined && collab_layout_hash(&next.library.info)==st.layout
         if engine_stamp_here(s,context.temp_allocator)!=s.engine_stamp ||
            library_stamp_here(s,context.temp_allocator)!=next.stamp ||
-           !live_scene_refresh(s,next.scene) ||
-           library_take(s,&next.library,next.stamp)!=.Reloaded {return true}
+           !live_scene_refresh(s,next.scene,kept) ||
+           library_take(s,&next.library,next.stamp,different)!=.Reloaded {return true}
         s.build.sources=next.sources
         next.timing.reloaded=true
+        s.live_next=nil
+        if kept {
+            // The session's transport points at this checkout's socket.
+            live_switched(s,st,next,began)
+            return false
+        }
         collab_destroy(s)
         live_dispose(s.live,next)
-        owner.live,s.live,s.live_next=next,next,nil
+        owner.live,s.live=next,next
         live_opened(s)
         return false
     }

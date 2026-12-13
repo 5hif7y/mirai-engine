@@ -354,7 +354,8 @@ collab_link_find :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
         return
     }
     link.prepare.host=list[found].host
-    link.prepare.revision=list[found].revision
+    // A kept guest builds what its host named. A newer one arrives the same way.
+    if !link.prepare.kept {link.prepare.revision=list[found].revision}
     link.prepare.session=list[found].dh
     live_download(link,se)
 }
@@ -578,13 +579,22 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         }
     }
     if st.phase==.Updating && offered==st.asked {
+        kept:=false
         if offered!=st.revision {
             st.revision=offered
+            st.publish_ms=time.duration_milliseconds(time.tick_since(st.publish_at))
             for &peer,i in st.peers {
-                if i!=0 && peer.used && peer.admitted {collab_project_send(&peer,offered)}
+                if i==0 || !peer.used || !peer.admitted {continue}
+                collab_project_send(&peer,offered,peer.behind)
+                kept|=peer.behind
             }
         }
-        collab_host_ready(s,st)
+        // Kept guests hold this World: what changed while the revision went up still travels.
+        if kept {st.phase=.Joined} else {collab_host_ready(s,st)}
+        if st.built_late {
+            st.built_late=false
+            live_built(s)
+        }
     }
 }
 
@@ -596,13 +606,15 @@ collab_publish :: proc(st:^Collab_State,working:vcs.Revision) {
     sync.mutex_unlock(&st.link.lock)
 }
 
-// Tells a guest which backed-up revision to build.
+// Tells a guest which backed-up revision to build. keep: the World layout is
+// the one it has, so it builds behind this connection and no scene follows.
 @(private)
-collab_project_send :: proc(peer:^Collab_Peer,revision:vcs.Revision) {
-    m:[1+size_of(vcs.Revision)]u8
+collab_project_send :: proc(peer:^Collab_Peer,revision:vcs.Revision,keep:=false) {
+    m:[2+size_of(vcs.Revision)]u8
     m[0]=u8(Collab_Message.Project)
     r:=revision
     copy(m[1:],r[:])
+    m[len(m)-1]=u8(keep)
     collab_queue(peer,m[:])
 }
 

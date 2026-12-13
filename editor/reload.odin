@@ -66,14 +66,14 @@ library_reload :: proc(s:^Session) -> Library_Reload {
         return .Restart
     }
     defer host.project_library_unload(&library)
-    return library_take(s,&library,stamp)
+    different:=core.world_layout_hash(&library.info)!=core.world_layout_hash(s.info)
+    return library_take(s,&library,stamp,different)
 }
 
 // Takes ownership only on success.
 @(private)
-library_take :: proc(s:^Session,library:^host.Project_Library,stamp:string) -> (result:Library_Reload) {
+library_take :: proc(s:^Session,library:^host.Project_Library,stamp:string,different:bool) -> (result:Library_Reload) {
     context.allocator=s.libraries.allocator
-    different:=core.world_layout_hash(&library.info)!=core.world_layout_hash(s.info)
     if reserve(&s.libraries,len(s.libraries)+1)!=nil {return .Restart}
     next_stamp,err:=strings.clone(stamp)
     if err!=nil {return .Restart}

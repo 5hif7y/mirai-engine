@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/workspace"
+import "mirai:core"
 import application "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
@@ -37,9 +38,11 @@ Live_Open :: struct {
     code:store.Hash,
     relayed:bool, // Reuse only the route that already proved necessary for this host.
     in_place:bool, // The build borrows the previous private checkout until the switch.
+    kept:bool, // The session went on while this was prepared.
     sources:u64,
     scene:Live_Shared_Scene,
     library:application.Project_Library,
+    world:u64, // Layout of the prepared library, hashed off the frame thread.
     allocator:runtime.Allocator,
     stamp:string,
     name:[COLLAB_NAME_BYTES]u8,
@@ -50,10 +53,13 @@ Live_Open :: struct {
 }
 
 // Measured on the guest, from the join request or the host's new-revision notice
-// through applying the first snapshot. The host's build precedes that notice.
+// through applying the first snapshot, or through the switch of a session
+// that continued. The host's build precedes that notice.
 Live_Timing :: struct {
     prepare_ms,reuse_ms,build_ms,switch_ms,sync_ms,total_ms:f64,
+    interrupted_ms:f64, // of total_ms, how long this guest could not edit
     reloaded:bool,
+    continued:bool, // the connection and the World stayed: no new session or snapshot
 }
 
 @(private)
@@ -134,7 +140,7 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
 }
 
 // The original project remains an ordinary editor until its last flush succeeds.
-live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,host:=vcs.Key{},revision:=vcs.Revision{}) -> Collab_Error {
+live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,host:=vcs.Key{},revision:=vcs.Revision{},kept:=false) -> Collab_Error {
     started:=time.tick_now()
     c:=collab_of(s)
     if c.pending!=nil || s.live_next!=nil {return .Busy}
@@ -146,7 +152,7 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     if e!=nil {return .Working}
     l.started,l.stage=started,started
     l.link,l.at,l.transport=link,at,transport
-    l.host,l.revision=host,revision
+    l.host,l.revision,l.kept=host,revision,kept
     l.allocator=s.libraries.allocator
     l.in_place=s.live!=nil && s.live.lock.held && s.live.root==s.project_root &&
         s.live.host==host && s.live.link==link && s.live.revision!={} &&
@@ -247,30 +253,79 @@ live_download :: proc(job:^Collab_Link,se:^remote.Session) {
     collab_link_say(job,.Found)
 }
 
+// The host stands on another revision. keep: its World layout is the one
+// this guest has, so the session goes on while the guest builds, and the
+// switch needs no snapshot. The latest revision wins: a build under way for
+// an earlier one is cancelled, which restores the sources it changed.
 @(private)
-live_rejoin :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
+live_rejoin :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision,keep:=false) {
     if !live_guest(s) || st.role!=.Guest || revision==st.revision {return}
     l:=s.live
+    c:=collab_of(s)
     runs_stop(s)
     player_launch_stop(s)
-    if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,revision);error!=.None {
-        collab_end(st,collab_error_text(error))
+    // A build that just ended switches first. Its sources are already in place.
+    if c.pending!=nil {live_prepare_poll(s,c)}
+    live_cancel(c)
+    if s.live_return {return}
+    if keep && st.phase==.Joined {
+        st.revision,st.kept=revision,true
+        live_follow(s,st)
         return
     }
+    // A build waiting for its switch reconnects there and is told this revision.
+    if s.live_next==nil {
+        if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,revision);error!=.None {
+            collab_end(st,collab_error_text(error))
+            return
+        }
+    }
     collab_end(st,"The host rebuilt the project. Reconnecting...")
+}
+
+// A kept guest builds the revision its host named last, behind the session.
+@(private)
+live_follow :: proc(s:^Session,st:^Collab_State) {
+    l:=s.live
+    if !st.kept || st.phase!=.Joined || st.revision==l.revision ||
+       s.live_next!=nil || collab_of(s).pending!=nil {return}
+    if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,st.revision,true);error!=.None {
+        collab_end(st,collab_error_text(error))
+    }
+}
+
+// The library of the host's revision runs on the World this guest has. It
+// says so on the connection it kept, and its edits never stopped.
+@(private)
+live_switched :: proc(s:^Session,st:^Collab_State,next:^Live_Open,began:time.Tick) {
+    l:=s.live
+    l.revision,l.code,l.session=next.revision,next.code,next.session
+    l.started,l.stage,l.timing=next.started,next.stage,next.timing
+    live_dispose(next)
+    st.code=l.code
+    collab_hello_send(s,st,l.revision)
+    t:=&l.timing
+    t.switch_ms=live_stage_ms(l)
+    t.total_ms=time.duration_milliseconds(time.tick_diff(l.started,l.stage))
+    t.interrupted_ms=time.duration_milliseconds(time.tick_diff(began,l.stage))
+    t.continued=true
+    live_follow(s,st)
 }
 
 // Publish a new base only after the host has loaded a successful build.
 live_built :: proc(s:^Session) {
     st:=collab_state(s)
-    if st==nil || st.role!=.Host || st.phase!=.Joined {return}
+    if st==nil || st.role!=.Host {return}
+    // A revision is going up. This build is compared once it is there.
+    if st.phase!=.Joined {st.built_late=st.phase==.Updating;return}
     hash,ok:=live_code_hash(s.project_root)
     if !ok || code_changed(s) {
         collab_end(st,"The sources changed during the build. Build again before sharing.")
         return
     }
     if st.build_pending {live_activation_end(s,st,"")}
-    if st.code==hash && st.layout==collab_layout_hash(s.info) {return}
+    layout,world:=collab_layout_hash(s.info),core.world_layout_hash(s.info)
+    if st.code==hash && st.layout==layout {return}
     rev,error:=collab_revision(s)
     if error!=.None {
         collab_end(st,fmt.tprintf("The new build could not be shared: %s",collab_error_text(error)))
@@ -280,12 +335,23 @@ live_built :: proc(s:^Session) {
         collab_end(st,"The new build has no matching Kai revision")
         return
     }
-    collab_files_free(st)
-    collab_tables_free(st)
-    collab_tables_build(s,st)
-    st.code,st.layout=hash,collab_layout_hash(s.info)
-    st.phase=.Updating
-    st.epoch=s.edits.epoch
-    for &p,i in st.peers {if i!=0 {p.joined,p.obsolete=false,true}}
+    // Guests of an unchanged World keep their connection and build behind
+    // it. What they were told of the journal and the files still stands.
+    kept:=st.layout==layout && st.world==world
+    if kept {
+        for path in st.changed_files {delete(path)}
+        clear(&st.changed_files)
+    } else {
+        collab_files_free(st)
+        collab_tables_free(st)
+        collab_tables_build(s,st)
+        st.epoch=s.edits.epoch
+    }
+    st.code,st.layout,st.world=hash,layout,world
+    st.phase,st.publish_at=.Updating,time.tick_now()
+    for &p,i in st.peers {
+        if i==0 {continue}
+        if kept && p.joined && !p.obsolete {p.behind=true} else {p.joined,p.obsolete,p.behind=false,true,false}
+    }
     collab_publish(st,rev)
 }

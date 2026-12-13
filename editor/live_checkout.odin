@@ -11,6 +11,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
 import "mirai:cook/workspace"
+import "mirai:core"
 import "mirai:editor/history"
 import "mirai:host"
 import vcs "mirai:kai"
@@ -254,6 +255,7 @@ live_update_sources :: proc(job:^Collab_Link,changes:[]vcs.Diff) -> (updated:boo
     library,error:=host.project_library_load(path,l.allocator)
     if error!=.None {return false,strings.clone(host.library_error_text(error,path))}
     l.library=library
+    l.world=core.world_layout_hash(&library.info)
     l.build_turn=turn
     l.timing.build_ms=live_stage_ms(l)
     return true,""

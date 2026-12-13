@@ -641,18 +641,22 @@ Serves all domains (Surface, PostProcess, Vfx, UI, Sky) by `program` name/path o
 ## Collaboration
 
 [Collaboration](../../mirai-editor/references/collaboration.md): `collab.status` reports `peers`
-(`playing`, `serving`, `reader`), `sessions` of the open repository others host, `host_revision`,
-`role_in_repo`, `code_hash`, `temporary`, `nat_probe_ok` and `fetching` for incoming changed files.
-On a guest, `port_retried` records whether the current join or reconnect needed a second UDP
-source port. A new attempt on another port is included in `sync_ms`.
+(`playing`, `serving`, `reader`, `behind`), `sessions` of the open repository others host,
+`host_revision`, `role_in_repo`, `code_hash`, `temporary`, `nat_probe_ok` and `fetching` for
+incoming changed files. On a guest, `port_retried` records whether the current join or reconnect
+needed a second UDP source port. A new attempt on another port is included in `sync_ms`.
 `collab.host` and `collab.join` (`host`: a name, name@device or hex digits of its key) return
 immediately. Once Joined, the guest's `join_timing` reports milliseconds spent preparing the
 checkout (including Kai), copying reusable products, building, switching projects and syncing the
-first snapshot (`prepare_ms`, `reuse_ms`, `build_ms`, `switch_ms`, `sync_ms`, `total_ms`). The
-timer starts at Join or when the guest receives the new revision after a successful host build.
+first snapshot (`prepare_ms`, `reuse_ms`, `build_ms`, `switch_ms`, `sync_ms`, `total_ms`). The timer
+starts at Join or when the guest receives the new revision after a successful host build.
 `join_timing.reloaded` means the editor kept its application and loaded the new library in place.
-`relayed` and each peer's `relayed` identify connections using the encrypted fallback. Inspect
-`transport.relay` for traffic and drops.
+`join_timing.continued` means it also kept its session: no reconnect or snapshot, with
+`interrupted_ms` the part of `total_ms` it could not edit. While a guest builds the host's new
+revision behind the session, `updating` is true and the host lists it as `behind`; the host's
+`publish_ms` is how long its last build held the session's traffic. `relayed` and each peer's
+`relayed` identify connections using the encrypted fallback. Inspect `transport.relay` for traffic
+and drops.
 
 `collab.proposals` lists pending changes on the host and recent submissions on the guest.
 Pass `id` for file differences. `Code` from trusted writers builds, runs project tests and loads

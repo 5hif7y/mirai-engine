@@ -1095,3 +1095,226 @@ presence_between_reliable_fragments_keeps_the_proposal_whole :: proc(t:^testing.
     collab_command(nil,st,{kind=.Message,connection=1,channel=PRESENCE_CHANNEL,data={u8(Collab_Message.Presence)}},0)
     testing.expect_value(t,string(peer.incoming[:]),string(begin))
 }
+
+// A build the guest already made of revision, waiting for a quiet frame.
+@(private="file")
+live_built_next :: proc(e:^Live_End,revision:vcs.Revision,code:store.Hash) -> ^Live_Open {
+    next:=new(Live_Open,runtime.heap_allocator())
+    next.in_place,next.kept,next.revision,next.code=true,true,revision,code
+    next.started=time.tick_now()
+    next.stage=next.started
+    next.library.info=e.info
+    next.world=core.world_layout_hash(&next.library.info)
+    e.s.live_next=next
+    return next
+}
+
+// The host's sources change and its build of them loads: what live_built
+// offers goes up, as its thread would say.
+@(private="file")
+live_host_builds :: proc(t:^testing.T,host:^Live_End,text:string) -> (revision:vcs.Revision,ok:bool) {
+    source:=fmt.tprintf("%s/game/main.odin",host.root)
+    if !testing.expect(t,os.write_entire_file(source,transmute([]u8)text)==nil) {return}
+    kai_touched(&host.s,source)
+    host.s.build.sources=code_fingerprint(host.root)
+    st:=collab_state(&host.s)
+    live_built(&host.s)
+    if !testing.expectf(t,st.phase==.Updating,"the build is offered: %v %s",st.phase,st.reason) {return}
+    st.link.offered=st.asked
+    return st.asked,true
+}
+
+// A host on a Kai workspace of its own and the guest of its session, which
+// runs the host's build of first in a checkout.
+@(private="file")
+Live_Kept :: struct {
+    n:Live_Net,
+    host,guest:Live_End,
+    kai:Kai,
+    authorship:Kai_Authorship,
+    host_build,guest_build:Build_State,
+    owner:Editor_Window,
+    first:vcs.Revision,
+}
+
+@(private="file")
+live_kept_init :: proc(t:^testing.T,k:^Live_Kept,name:string) -> bool {
+    host,guest:=&k.host,&k.guest
+    ok:=live_net_init(t,&k.n,host,guest,name,.Writer)
+    host.s.kai,host.s.kai_authorship,host.s.build=&k.kai,&k.authorship,&k.host_build
+    if !ok {return false}
+    os.make_directory(fmt.tprintf("%s/game",host.root))
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",host.root),[]u8{'x'})==nil) ||
+       !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/game/main.odin",host.root),transmute([]u8)string("package game\n"))==nil) {return false}
+    if !testing.expect_value(t,document_file_give(&host.s,"world.scene"),Document_Error.None) ||
+       !testing.expect_value(t,kai_enable(&host.s),"") {return false}
+    hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    code,read:=live_code_hash(host.root)
+    first,problem:=collab_revision(&host.s)
+    if !testing.expect(t,read && problem==.None && first!={}) {return false}
+    hs.revision,hs.asked,hs.code,hs.link.offered=first,first,code,first
+    gs.revision,gs.code=first,code
+    if !live_until(t,&k.n,"join",live_joined) {return false}
+    g:=&guest.s
+    g.live=new(Live_Open,runtime.heap_allocator())
+    g.live.revision,g.live.code=first,code
+    g.build=&k.guest_build
+    g.libraries.allocator=context.allocator
+    k.owner,k.first={live=g.live},first
+    return true
+}
+
+@(private="file")
+live_kept_destroy :: proc(k:^Live_Kept) {
+    g:=&k.guest.s
+    collab_close(g)
+    live_dispose(g.live)
+    g.live=nil
+    // The test image borrows the fixture's metadata, freed with its World.
+    delete(g.libraries)
+    delete(g.library_stamp)
+    delete(k.guest.app.step_ns)
+    kai_close(&k.host.s)
+    live_net_destroy(&k.n)
+    delete(k.authorship.items)
+    delete(k.authorship.waiting)
+}
+
+// The host loads other logic over the same World. Its guest stays on the
+// connection it has: edits cross both ways while it builds, the switch takes
+// no snapshot, Play waits for the build, and of two builds in a row the
+// guest goes for the last one. Leaving cancels what it was building.
+@(test)
+a_build_of_the_same_world_keeps_the_guest_and_its_edits :: proc(t:^testing.T) {
+    k:=new(Live_Kept);defer free(k)
+    ok:=live_kept_init(t,k,"live-kept")
+    defer live_kept_destroy(k)
+    if !ok {return}
+    n,host,guest,g,owner,first:=&k.n,&k.host,&k.guest,&k.guest.s,&k.owner,k.first
+    hs,gs:=collab_state(&host.s),collab_state(g)
+    here,connection,snapshot,key,epoch:=g.live,hs.peers[1].connection,hs.peers[1].snapshot,gs.dh.public,guest.edits.epoch
+    testing.expect(t,!live_waiting(g))
+
+    second,built:=live_host_builds(t,host,"package game\n// 2\n")
+    if !built {return}
+    testing.expect(t,second!=first && hs.peers[1].behind && hs.peers[1].joined && !hs.peers[1].obsolete)
+    // Both edit while the revision goes up and the guest still runs the old build.
+    made,placed:=entity_create(g,{name="Lamp",named=true}),entity_create(&host.s,{name="Crate 2",named=true})
+    prefab_fixture_step(&guest.f)
+    prefab_fixture_step(&host.f)
+    lamp,crate:=api_entity_id(edited_world(g),made),api_entity_id(edited_world(&host.s),placed)
+    next:=live_built_next(guest,second,hs.code)
+    for _ in 0..<2000 {
+        live_step(n)
+        if gs.revision==second && api_entity(edited_world(&host.s),lamp)!=core.NONE && api_entity(edited_world(g),crate)!=core.NONE {break}
+    }
+    testing.expect(t,hs.phase==.Joined && hs.publish_ms>0 && gs.phase==.Joined && gs.kept && gs.revision==second)
+    testing.expect(t,api_entity(edited_world(&host.s),lamp)!=core.NONE,"the guest's edit travelled while the host published")
+    testing.expect(t,api_entity(edited_world(g),crate)!=core.NONE,"the host's edit travelled to the guest it kept")
+    testing.expect(t,g.live_next==next && collab_of(g).pending==nil && live_waiting(g))
+    testing.expect_value(t,play_begin(g,2,1,0,0),LIVE_WAIT_PLAY)
+    _,_,offered:=collab_host_offer(g)
+    testing.expect(t,!offered && !collab_play_scene(g,1),"the host's game runs a build this guest has not loaded")
+
+    if !testing.expect(t,!live_replace(g,owner)) {return}
+    timing:=g.live.timing
+    testing.expect(t,collab_state(g)==gs && gs.phase==.Joined && gs.dh.public==key && gs.code==hs.code)
+    testing.expect(t,g.live==here && owner.live==here && g.live_next==nil && g.live.revision==second && !live_waiting(g))
+    testing.expect(t,timing.continued && timing.reloaded && timing.total_ms>=timing.interrupted_ms && guest.edits.epoch==epoch)
+    made=entity_create(g,{name="Chair",named=true})
+    prefab_fixture_step(&guest.f)
+    chair:=api_entity_id(edited_world(g),made)
+    for _ in 0..<2000 {
+        live_step(n)
+        if !hs.peers[1].behind && api_entity(edited_world(&host.s),chair)!=core.NONE {break}
+    }
+    testing.expect(t,!hs.peers[1].behind && hs.peers[1].joined && api_entity(edited_world(&host.s),chair)!=core.NONE)
+    testing.expect(t,hs.peers[1].connection==connection && hs.peers[1].snapshot==snapshot,"no new connection or snapshot")
+    status:=new(Api_Collab_Status,context.temp_allocator)
+    method:=api.Method{result_id=Api_Collab_Status}
+    api_collab_result(g,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
+    testing.expect(t,status.phase==.Joined && status.join_timing.continued && !status.updating && status.temporary)
+
+    // The guest has built one revision when the host names the next: it
+    // loads the first on the same connection and builds the last.
+    third,again:=live_host_builds(t,host,"package game\n// 3\n")
+    if !again {return}
+    next=live_built_next(guest,third,hs.code)
+    for _ in 0..<2000 {
+        live_step(n)
+        if gs.revision==third {break}
+    }
+    fourth,last:=live_host_builds(t,host,"package game\n// 4\n")
+    if !last {return}
+    for _ in 0..<2000 {
+        live_step(n)
+        if gs.revision==fourth {break}
+    }
+    testing.expect(t,gs.revision==fourth && gs.phase==.Joined && g.live_next==next && hs.peers[1].behind)
+    if !testing.expect(t,!live_replace(g,owner)) {return}
+    c:=collab_of(g)
+    testing.expect(t,collab_state(g)==gs && gs.phase==.Joined && g.live.revision==third && live_waiting(g))
+    if testing.expect(t,c.pending!=nil,"the last revision is being built") {
+        testing.expect(t,c.pending.prepare.revision==fourth && c.pending.prepare.kept)
+    }
+    collab_leave(g)
+    testing.expect(t,c.pending==nil && g.live_next==nil && collab_state(g)==nil && g.live_return)
+}
+
+// A host whose build lays the World out otherwise keeps no guest: each ends
+// its session and comes back for the scene whole, on the build it makes then.
+@(test)
+a_build_of_another_world_reconnects_the_guest :: proc(t:^testing.T) {
+    k:=new(Live_Kept);defer free(k)
+    ok:=live_kept_init(t,k,"live-other")
+    defer live_kept_destroy(k)
+    if !ok {return}
+    host,g:=&k.host,&k.guest.s
+    hs,gs:=collab_state(&host.s),collab_state(g)
+    // The build the host shared so far laid its storages out otherwise.
+    hs.world+=1
+    second,built:=live_host_builds(t,host,"package game\n// 2\n")
+    if !built {return}
+    testing.expect(t,hs.peers[1].obsolete && !hs.peers[1].joined && !hs.peers[1].behind)
+    for _ in 0..<2000 {
+        live_step(&k.n)
+        if gs.phase==.Ended {break}
+    }
+    c:=collab_of(g)
+    testing.expect(t,gs.phase==.Ended && !gs.kept && live_waiting(g) && !collab_active(g))
+    if testing.expect(t,c.pending!=nil,"the guest prepares the build it joins again with") {
+        testing.expect(t,c.pending.prepare.revision==second && !c.pending.prepare.kept)
+    }
+    collab_leave(g)
+    testing.expect(t,c.pending==nil && collab_state(g)==nil && g.live_return)
+}
+
+// A guest the host kept is current only once its Hello names the host's
+// revision: one of an earlier build stays behind, in the session.
+@(test)
+a_kept_guest_is_current_at_the_hosts_revision_only :: proc(t:^testing.T) {
+    st:=new(Collab_State);defer free(st)
+    st.role,st.phase,st.layout,st.revision,st.code=.Host,.Joined,5,{0=2},{0=7}
+    p:=&st.peers[1]
+    p^={client=7,used=true,admitted=true,joined=true,behind=true,role=.Writer,key={0=1},connection=1}
+    defer collab_peer_free(p)
+    hello :: proc(st:^Collab_State,revision:vcs.Revision,client:u64) {
+        revision:=revision
+        w:serial.Writer
+        collab_begin(&w,.Hello)
+        serial.write_scalar(&w,st.layout)
+        serial.write_bytes(&w,revision[:])
+        serial.write_bytes(&w,st.code[:])
+        serial.write_string(&w,"Ben")
+        serial.write_scalar(&w,client)
+        collab_receive(nil,st,1,serial.writer_bytes(&w),0)
+    }
+    hello(st,{0=1},7)
+    testing.expect(t,p.behind && collab_writes(p),"an earlier build keeps editing and stays behind")
+    hello(st,st.revision,8)
+    testing.expect(t,p.behind,"another editor cannot speak for this one")
+    hello(st,st.revision,7)
+    testing.expect(t,!p.behind && collab_writes(p) && p.snapshot==0 && len(p.out)==0,"no scene follows")
+    hello(st,st.revision,7)
+    testing.expect(t,!p.behind && p.client==7,"a current guest says Hello once")
+}

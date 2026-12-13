@@ -31,7 +31,8 @@ collab_offer :: proc(s:^Session,out:[]u8) -> int {
 // The offer is borrowed until the next update.
 collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[vcs.SESSION_CANDIDATES]wire.Address,ok:bool) {
     st:=collab_state(s)
-    if !collab_host_seen(st) || !st.peers[0].serving {return}
+    // The game runs the host's build: a guest still building it cannot join.
+    if !collab_host_seen(st) || !st.peers[0].serving || live_waiting(s) {return}
     host:=&st.peers[0]
     return host.offer[:host.offer_size],st.host_addresses,true
 }
@@ -40,7 +41,7 @@ collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[vcs.SESSION_CAND
 // The edit stream may already be ahead of the game by the time it joins.
 collab_play_scene :: proc(s:^Session,game:u32) -> bool {
     st:=collab_state(s)
-    if st==nil || st.role!=.Guest || st.phase!=.Joined || game==0 {return false}
+    if st==nil || st.role!=.Guest || st.phase!=.Joined || game==0 || live_waiting(s) {return false}
     w:serial.Writer
     collab_begin(&w,.Play_Scene_Request,8)
     serial.write_scalar(&w,game)

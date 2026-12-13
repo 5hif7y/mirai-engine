@@ -128,9 +128,24 @@ between the members of the project's Kai org).
   without using the host's URL or copying local edits. An editor library is platform specific.
 - Ordinary edits travel over the session. Play uses the loaded project until an explicit host
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
-  loads changed code, it advertises a new backup revision. Guests stop Play, reauthenticate
-  and receive a fresh snapshot. A newer revision during preparation takes precedence.
-  Alongside source changes the guest can accept a saved copy of the same shared scene,
+  loads changed code, it advertises a new backup revision and guests stop Play.
+- **A build of the same World keeps its guests.** When the host's new library lays out every
+  place of the World as the one before (`core.world_layout_hash` and `collab_layout_hash` both
+  unchanged, so nothing migrated), `Project` carries `keep`. Each joined guest stays in the
+  session, `behind` in the roster, with its connection, keys, journal and files. The host holds
+  the session's traffic only while its revision goes up (`publish_ms`); what both ends edit
+  meanwhile travels after. The guest builds that revision behind the session (`updating`).
+  Until it loads, Play, the host's game and new agent code are refused there. At a quiet frame
+  it takes the library in place and says Hello again on the same connection. The host clears
+  `behind` once revision, source digest and layout match: no new session and no snapshot.
+  The last revision named wins: a notice cancels a build under way, which restores the sources
+  it changed, and a build already made loads first.
+- **Any other build reconnects.** A changed layout (`keep` 0), a revision that changes more
+  than code and the shared scene's file, a guest build of another layout or a session that
+  ended meanwhile: the guest reauthenticates with new session keys and receives a fresh
+  snapshot. A newer revision during preparation takes precedence. A guest whose build fails
+  returns to its personal project with the reason.
+- Alongside source changes the guest can accept a saved copy of the same shared scene,
   including one created by an import, if its identity, flags and ownership still match.
   A verified build in the private checkout can replace the library in place, retaining the
   application, socket and active tasks. A changed simulation layout goes through the host's
@@ -152,9 +167,15 @@ between the members of the project's Kai org).
   restart deferred until a waiting API call answers keeps the candidate being loaded.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. Its guest `join_timing` runs from Join or receipt of a new revision to the first
-  applied snapshot. The host's build and backup precede the reconnect timer. `reloaded` is
-  true only for a successful in-place reload.
-  See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
+  applied snapshot, or to the library swap of a session that went on (`continued`).
+  `interrupted_ms` is how long the guest could not edit: the swap alone when continued, the
+  switch and sync when the session lasted until a reconnect, otherwise all of `total_ms`.
+  The host's build and backup precede the timer; the host reports the backup as `publish_ms`.
+  `reloaded` is true only for a successful in-place reload.
+  See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`
+  (`a_build_of_the_same_world_keeps_the_guest_and_its_edits`,
+  `a_build_of_another_world_reconnects_the_guest`,
+  `a_kept_guest_is_current_at_the_hosts_revision_only`).
 
 ## What travels
 
@@ -297,8 +318,10 @@ Edits:
 ## Compatibility
 
 - Both ends require the same `COLLAB_VERSION`. Hello carries the pinned revision, a project
-  source digest and a hash of the names and type layouts of the World tables. A mismatched
-  editor cannot receive the scene or join the host's game. Use matching engine versions.
+  source digest and a hash of the World tables: the name and type layout of each, whether a
+  scene stores it and the fields it saves. A mismatched editor cannot receive the scene or
+  join the host's game. Use matching engine versions. A guest the host kept through a build
+  says Hello again with what it loaded, and a mismatch then disconnects it.
 
 ## When the host changes scene
 
@@ -343,6 +366,10 @@ online players. The host freezes the starting scene in `.mirai/play/play.scene`.
 ## Limits
 
 - A controlled restart can restore the session. Crashes lose pending changes in the host queue.
+- A build keeps its guests only without any World migration: a storage that changes layout
+  reconnects them even when no table did, as does a revision with changed asset files.
+  A reconnect can drop the edits a guest made that the host had not received.
+- Cancelling a guest build waits for its compiler to stop before the frame goes on.
 - Only the host's networked game is joined, and a game is seen by whoever plays it: the Play of
   another editor is not shown.
 - `collab.status` and the `collab` summary of `engine.status` report role, phase, editors and

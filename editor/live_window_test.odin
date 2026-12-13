@@ -75,8 +75,16 @@ check_shared_scene_reload :: proc(t:^testing.T,imported:bool) {
     testing.expect(t,asset.scene_entity_count(s.document.previous)==1,"Only the snapshot replaces the shared World")
 }
 
+// The guest reconnects with the build it made: after the host ended its
+// session, or (kept) in a session the host kept whose operations are of
+// another layout than this build's.
 @(test)
 a_live_reload_renews_session_keys_and_retains_the_editor_socket_and_proposals :: proc(t:^testing.T) {
+    for kept in ([2]bool{false,true}) {check_live_reload(t,kept)}
+}
+
+@(private)
+check_live_reload :: proc(t:^testing.T,kept:bool) {
     f:=new(Prefab_Fixture);defer free(f)
     if !prefab_fixture_init(t,f,"hot-rejoin") {return}
     defer prefab_fixture_destroy(f)
@@ -101,7 +109,9 @@ a_live_reload_renews_session_keys_and_retains_the_editor_socket_and_proposals ::
     s.live.revision,old.revision={0=1},{0=1}
     old.phase=.Joined
     testing.expect(t,!live_waiting(s))
-    collab_end(old,"Updating")
+    if kept {
+        old.revision,old.kept,old.layout={0=2},true,collab_layout_hash(&f.info)+1
+    } else {collab_end(old,"Updating")}
     testing.expect(t,live_waiting(s) && !play_start(s,true))
     testing.expect_value(t,play_begin(s,2,1,0,0),LIVE_WAIT_PLAY)
     testing.expect_value(t,player_launch_start(s,false,"",1,""),LIVE_WAIT_PLAY)
@@ -109,16 +119,18 @@ a_live_reload_renews_session_keys_and_retains_the_editor_socket_and_proposals ::
     next.in_place,next.client,next.revision,next.sources=true,47,{0=2},55
     next.library.info=f.info
     next.library.info.sizes[.Shared]+=1
+    next.world=core.world_layout_hash(&next.library.info)
     s.live_next=next
     testing.expect(t,live_replace(s,&owner),"A different Shared layout needs a fresh App")
     testing.expect(t,next.outbox.sent_count==1 && next.outbox.sent_ids==19 && next.outbox.sent[0].state==.Accepted)
     testing.expect(t,s.library_generation==0 && s.live==owner.live && s.live_next==next)
     next.library.info=f.info
+    next.world=core.world_layout_hash(&next.library.info)
     previous:=f.info.schema^
     f.assets.types.defaults=&previous.schema
     if !testing.expect(t,!live_replace(s,&owner)) {return}
     current:=collab_state(s)
-    if !testing.expect(t,current!=nil && current.phase==.Connecting) {return}
+    if !testing.expect(t,current!=nil && current.phase==.Connecting && !current.kept) {return}
     testing.expect(t,s.live==next && owner.live==next && s.live_next==nil && next.timing.reloaded)
     testing.expect(t,s.library_generation==1 && s.build.sources==55 && s.app==&f.app && s.ai==&f.ai)
     testing.expect(t,f.assets.types.defaults==&f.info.schema.schema)

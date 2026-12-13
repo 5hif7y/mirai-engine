@@ -484,7 +484,7 @@ guest_agent_code_stays_private_until_the_host_verifies_the_combined_sources :: p
     change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
     rev,ce:=vcs.change_put(&guest.s.store,&change,&author)
     if !testing.expect_value(t,ce,vcs.Error.None) {return}
-    collab_state(&guest.s).revision=rev
+    collab_state(&guest.s).revision,checkout.revision=rev,rev
     if !testing.expect_value(t,ai_code_begin(&guest.s,m,task),"") {return}
     work:=task.work
     thread.join(work.thread)

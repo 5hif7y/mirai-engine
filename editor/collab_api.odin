@@ -36,6 +36,7 @@ Api_Collab_Peer :: struct {
     joined,self:bool,
     relayed:bool `mirai:"label=This connection currently uses the Kai relay"`,
     reader:bool `mirai:"label=Only reads the repository: what it edits is dropped"`,
+    behind:bool `mirai:"label=The host: stays in the session on the previous build while it builds the current one"`,
     playing:bool `mirai:"label=Inside a Play or Simulate"`,
     serving:bool `mirai:"label=Serving a game on the network"`,
     in_game:bool `mirai:"label=A guest playing the game the host serves"`,
@@ -83,7 +84,9 @@ Api_Collab_Status :: struct {
     code_hash:[64]u8 `mirai:"text,label=Digest of the project sources used for the session"`,
     build_pending:bool `mirai:"label=The host is activating verified code"`,
     temporary:bool `mirai:"label=Running in an isolated guest project"`,
-    join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot"`,
+    join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot or, when continued, the switch of code on the same connection; interrupted_ms is the part without editing"`,
+    updating:bool `mirai:"label=A guest: it builds the host's new revision behind the session and Play waits for it"`,
+    publish_ms:f64 `mirai:"label=The host: milliseconds its last build held the session's traffic while its revision went up"`,
     nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
     port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
     relayed:bool `mirai:"label=At least one local connection is using the Kai relay"`,
@@ -123,7 +126,8 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     r.temporary=live_guest(s)
     if s.live!=nil {r.join_timing=s.live.timing}
     if c:=collab_of(s);c!=nil {
-        if c.pending!=nil || s.live_next!=nil {r.role,r.phase=.Guest,.Updating;return}
+        // A session its host keeps reports itself while the next build is prepared.
+        if (c.pending!=nil || s.live_next!=nil) && !collab_active(s) {r.role,r.phase=.Guest,.Updating;return}
         if live_reopening(c) {r.role,r.phase=.Host,.Updating;return}
         if c.state==nil && c.failure[0]!=0 {r.phase,r.reason=.Ended,c.failure;return}
     }
@@ -133,7 +137,8 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
         return
     }
     r.role,r.phase=st.role,st.phase
-    r.build_pending=st.build_pending
+    r.build_pending,r.publish_ms=st.build_pending,st.publish_ms
+    r.updating=st.role==.Guest && st.phase==.Joined && live_waiting(s)
     base.text_set(r.reason[:],st.reason)
     r.port=st.port
     if st.revision!={} {
@@ -145,7 +150,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     if st.role==.Host {r.role_in_repo=.Writer}
     for &peer,i in st.peers {
         if !peer.used || st.role==.Host && !collab_editor_peer(&peer) {continue}
-        r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}
+        r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,behind=peer.behind,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}
         if collab_peer_relayed(st,&peer) {
             r.peers[r.count].relayed,r.relayed=true,true
         }

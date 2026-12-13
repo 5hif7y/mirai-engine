@@ -496,7 +496,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if result.plugins_restored>0 {fmt.fprintfln(log,"%s: %d plugin libraries copied from the shared cache.",build.plugins_libraries_folder(p.root),result.plugins_restored)}
         switch result.status {
         case .Running:
-        case .Built:      fmt.fprintfln(log,"%s ready (%.1f s%s).",result.output,result.seconds,result.relinked?", linked again":"")
+        case .Built:      fmt.fprintfln(log,"%s ready (%.1f s%s).",result.output,result.seconds,", linked again" if result.relinked else ", copied from the shared cache" if result.restored else "")
         case .Up_To_Date: fmt.fprintfln(log,"%s unchanged.",result.output)
         case .Failed:
             if result.failure==.Shaders {shaders_failed=true}

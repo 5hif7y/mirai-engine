@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -151,6 +152,19 @@ editor_engine_diagnostics_names_the_entity_of_each_problem :: proc(t:^testing.T)
     testing.expect_value(t,int(clip["count"].(json.Float)),2)
     testing.expect_value(t,int(clip["first"].(json.Float)),2)
     testing.expect_value(t,int(clip["last"].(json.Float)),3)
+}
+
+@(test)
+a_cpu_only_session_does_not_wait_for_the_gpu_to_shut_down :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"cpu-only")
+    if root=="" {return}
+    lock,taken,_,_:=workspace.measure_try(root,"other editor")
+    if !testing.expect(t,taken) {return}
+    defer workspace.lock_release(&lock)
+    app:host.App
+    session:=Session{app=&app,engine_root=root}
+    ready,_:=gpu_work_begin(&session,"",time.Millisecond)
+    testing.expect(t,ready)
 }
 
 @(test)

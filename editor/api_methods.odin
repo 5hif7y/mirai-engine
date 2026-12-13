@@ -275,8 +275,8 @@ Api_Play_Result :: struct {
 
 
 Api_Play_Start_Params :: struct {
-    players:int `mirai:"optional,min=0,max=4,label=Local players sharing the screen; 0: the last chosen (a turn: the scene)"`,
-    online:int `mirai:"optional,min=-1,max=3,label=Players on the network besides them; the run serves the game. A turn gets a run per online player (player 1 and on) that is a client of its run. -1 outside a turn: those the Play menu of the editor has"`,
+    players:int `mirai:"optional,min=0,max=4,label=Local players sharing the screen; 0: those of the Play menu (a turn: the scene). For this game only: the menu keeps its own. With online -1 and a Dedicated server in the menu, all the players of the game, each a client"`,
+    online:int `mirai:"optional,min=-1,max=3,label=Players on the network besides them; the run serves the game (a Listen server), 0: none. A turn gets a run per online player (player 1 and on) that is a client of its run. -1 outside a turn: the server and online players of the Play menu"`,
     ping_ms:int `mirai:"optional,min=-1,max=1000,label=Round trip the online players simulate; -1: that of the Play menu"`,
     simulate:bool `mirai:"optional,label=Simulate the scene instead: the editor camera and no player input; outside a turn and without players or online"`,
     from:Api_Play_From `mirai:"optional,label=Where player 1 gets its first body outside a turn: Scene (the default) at a Spawn_Point or without one at the editor camera; Camera and Point there before any Spawn_Point, standing on what is under it"`,
@@ -720,6 +720,7 @@ Api_History_Params :: struct {
 api_document_history :: proc(s:^Session,call:^api.Call) -> ^Asset_History {
     name:=base.text_get(api.call_params(call,Api_History_Params).asset[:])
     if name=="" {return nil}
+    if why:=collab_edit_error(s);why!="" {api.call_fail(call,api.SERVER_ERROR,why);return nil}
     if _,shown:=api_document_named(s,name);shown>=0 {return &s.asset_documents[shown].history}
     api.call_failf(call,api.INVALID_PARAMS,"asset: %q has no document open: editor.documents lists them; without asset the history is that of the scene",name)
     return nil
@@ -1210,10 +1211,20 @@ api_play_result_fill :: proc(s:^Session,result:^Api_Play_Result,r:^Run) {
 
 @(private)
 api_play_start :: proc(s:^Session,call:^api.Call) {
+    if live_waiting(s) {api.call_fail(call,api.SERVER_ERROR,LIVE_WAIT_PLAY);return}
     owner:=ai_task_of_call(s,call)
+    // The game of a guest is the host's: neither a game of this document nor one to restart.
+    if owner==0 && collab_in_game(s) {
+        api.call_fail(call,api.SERVER_ERROR,"This editor plays the game of the host as a guest: leave it with play.stop first")
+        return
+    }
     running:=run_find(s,owner)
     if running!=nil && running.document==history.edits_scene_state(s.edits) {
         api_play_result(s,call,running)
+        return
+    }
+    if owner==0 && running==nil && play_plugin_active(s) {
+        api.call_fail(call,api.SERVER_ERROR,"A network game is starting; stop it first")
         return
     }
     params:=api.call_params(call,Api_Play_Start_Params)
@@ -1249,7 +1260,7 @@ api_play_start :: proc(s:^Session,call:^api.Call) {
         return
     }
     switch params.from {
-    case .Scene:  s.play_asked={}
+    case .Scene:  if owner==0 {s.play_asked={}}
     case .Camera: s.play_asked=camera_origin(s);s.play_asked.asked=true
     case .Point:  s.play_asked=point_origin(s,params.point)
     }
@@ -1263,7 +1274,7 @@ api_play_start :: proc(s:^Session,call:^api.Call) {
         return
     }
     if error:=play_begin(s,owner,params.players,online,ping);error!="" {
-        s.play_asked={}
+        if owner==0 {s.play_asked={}}
         api.call_fail(call,api.SERVER_ERROR,error)
         return
     }
@@ -1279,7 +1290,7 @@ api_play_after_build :: proc(s:^Session,call:^api.Call,owner:int) {
         // Whoever does not wait sees the build and the game that follows it.
         if api_state(s).left_going {return}
         // Cancelled, the game does not start by itself when the build ends.
-        if api_stop_asked(s) {s.build.play.pending=false;s.play_asked={};return}
+        if api_stop_asked(s) {s.build.play.pending=false;if owner==0 {s.play_asked={}};return}
         api.call_failf(call,api.SERVER_ERROR,"The build still runs after %d s: the game starts when it stands and play.status says so",API_BUILD_SECONDS)
         return
     }
@@ -1290,7 +1301,7 @@ api_play_after_build :: proc(s:^Session,call:^api.Call,owner:int) {
         api_build_fail(s,call,"The code does not build, so the game did not start")
     case base.text_get(s.build.play_error[:])!="":
         api.call_fail(call,api.SERVER_ERROR,base.text_get(s.build.play_error[:]))
-    case run_find(s,owner)==nil:
+    case run_find(s,owner)==nil && !(owner==0 && play_plugin_active(s)):
         api.call_fail(call,api.SERVER_ERROR,"The game could not start; engine.diagnostics says why")
     case:
         api_play_result(s,call,run_find(s,owner))
@@ -1328,21 +1339,22 @@ api_build_first_error :: proc(s:^Session) -> string {
 }
 
 // Starts the run of an owner with its local and online players: "" or what
-// kept it from starting.
+// kept it from starting. players 0, online and ping_ms -1 are those of the
+// Play menu, which the others leave as it is.
 play_begin :: proc(s:^Session,owner,players,online,ping_ms:int) -> string {
+    if live_waiting(s) {return LIVE_WAIT_PLAY}
     plugin:=providers(s)
     if online>0 && (!plugin.plays || plugin.play.start==nil || plugin.play.turn==nil) {
         return "Online players need a plugin that plays games on the network: add multiplayer to the plugins of project.mirai"
     }
     if owner==0 {
-        if players>0 && s.play_players!=nil {s.play_players.players=players}
-        taken,error:=play_plugin_start(s,online,ping_ms)
+        taken,error:=play_plugin_start(s,players,online,ping_ms)
         if error!="" {return error}
         if taken {return ""}
     }
-    if !play_start(s,false,owner) {return "The game could not start"}
-    if owner!=0 {
-        if error:=play_turn_runs(s,owner,players,online,ping_ms);error!="" {
+    if !play_start(s,false,owner,players) {return "The game could not start"}
+    if owner!=0 && online>0 {
+        if error:=plugin.play.turn(s,run_find(s,owner),online,ping_ms);error!="" {
             run_stop(s,owner)
             return error
         }
@@ -1576,6 +1588,7 @@ api_build_result :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 api_build_start :: proc(s:^Session,call:^api.Call) {
+    if live_guest(s) {api.call_fail(call,api.SERVER_ERROR,"Only the host can build the session project");return}
     params:=api.call_params(call,Api_Build_Params)
     target:build.Target
     switch text:=base.text_get(params.target[:]);text {
@@ -1669,9 +1682,15 @@ Api_Build_Test_Params :: struct {
 }
 
 @(private)
+api_build_root :: proc(s:^Session,call:^api.Call) -> string {
+    if task:=ai_task_named(s.ai,call.client_tag);task!=nil {return ai_task_folder(s,task)}
+    return s.project_root
+}
+
+@(private)
 api_build_check :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Build_Check_Params)
-    if error:=build_run_start(s,.Check,.Editor,"","",nil,f64(params.seconds));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
+    if error:=build_run_start(s,.Check,.Editor,"","",nil,f64(params.seconds),api_build_root(s,call));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
     if !api_run_wait(s,call,f64(params.seconds),"checking") {return}
     api.call_result(call,Api_Build_Check_Result)^=api_probe_of(api_run_result(s.build),call.allocator)
 }
@@ -1682,10 +1701,11 @@ api_build_test :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Build_Test_Params)
     folder:=base.text_get(params.package_folder[:])
     if folder=="" {folder="game"}
-    path:=project.path_absolute(project.path(s.project_root,folder,allocator=context.temp_allocator),context.temp_allocator)
-    inside:=strings.has_prefix(path,s.project_root) && (len(path)==len(s.project_root) || path[len(s.project_root)]=='/')
+    root:=api_build_root(s,call)
+    path:=project.path_absolute(project.path(root,folder,allocator=context.temp_allocator),context.temp_allocator)
+    inside:=strings.has_prefix(path,root) && (len(path)==len(root) || path[len(root)]=='/')
     if !inside || !os.is_dir(path) {
-        api.call_failf(call,api.INVALID_PARAMS,"%s is not a folder of the project: name the folder of a package under %s, as game",folder,s.project_root)
+        api.call_failf(call,api.INVALID_PARAMS,"%s is not a folder of the project: name the folder of a package under %s, as game",folder,root)
         return
     }
     names:=make([dynamic]string,context.temp_allocator)
@@ -1693,7 +1713,7 @@ api_build_test :: proc(s:^Session,call:^api.Call) {
     for name in strings.split_iterator(&rest,",") {
         if trimmed:=strings.trim_space(name);trimmed!="" {append(&names,trimmed)}
     }
-    if error:=build_run_start(s,.Test,.Editor,"",path,names[:],f64(params.seconds));error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
+    if error:=build_run_start(s,.Test,.Editor,"",path,names[:],f64(params.seconds),root);error!="" {api.call_fail(call,api.SERVER_ERROR,error);return}
     if !api_run_wait(s,call,f64(params.seconds),"testing") {return}
     result:=api_run_result(s.build)
     report:=&result.tests
@@ -1735,17 +1755,4 @@ api_probe_of :: proc(result:^build.Result,allocator:runtime.Allocator) -> (r:Api
     for d in result.diagnostics {if d.severity==.Error {r.errors+=1}}
     for d,i in shown {r.diagnostics[i]={fmt.tprint(d.severity),d.file,d.line,d.column,d.message}}
     return
-}
-
-// The runs of a turn: its own, with players local ones, and those a plugin
-// adds for online players (multiplayer: a run per online player that joins
-// the game its run serves).
-@(private)
-play_turn_runs :: proc(s:^Session,owner,players,online,ping:int) -> string {
-    r:=run_find(s,owner)
-    if r==nil {return "The game could not start"}
-    run_configure(s,r,players)
-    if online==0 {return ""}
-    p:=providers(s)
-    return p.play.turn(s,owner,players,online,ping)
 }

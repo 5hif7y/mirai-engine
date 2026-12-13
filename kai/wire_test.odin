@@ -286,8 +286,8 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     cases:=[]Case{
         {"an older end that dials",false,string(old[:]),.Version},
         {"an older end that answers",true,string(old[:]),.Version},
-        {"an end of the wire before",true,"KAI0007\n",.Version},
-        {"an end of a wire to come",false,"KAI0009\n",.Version},
+        {"an end of the wire before",true,"KAI0010\n",.Version},
+        {"an end of a wire to come",false,"KAI0012\n",.Version},
         {"an end that says half a banner and leaves",true,"KAI0",.Unreachable},
         {"an end that says nothing and leaves",false,"",.Unreachable},
     }
@@ -329,7 +329,7 @@ two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
         other:=End{socket=socket,remote=remote,initiator=round%2==0}
         run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
             c:^Conn
-            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0009\n")
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0012\n")
             if c!=nil {conn_release(c)}
             net.close(x.socket)
         },context)
@@ -380,6 +380,32 @@ a_handshake_ends_by_its_deadline_however_the_other_end_sends :: proc(t:^testing.
         thread.destroy(run)
         net.close(listener)
     }
+}
+
+@(test)
+a_watch_waits_for_a_split_frame_even_after_the_poll_interval :: proc(t:^testing.T) {
+    listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+    if !testing.expect(t,le==nil) {return}
+    defer net.close(listener)
+    bound,_:=net.bound_endpoint(listener)
+    client,ce:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,bound.port)
+    if !testing.expect(t,ce==nil) {return}
+    defer net.close(client)
+    socket,_,ae:=net.accept_tcp(listener)
+    if !testing.expect(t,ae==nil) {return}
+    defer net.close(socket)
+    net.set_option(socket,.Receive_Timeout,5*time.Millisecond)
+    if !testing.expect(t,raw_send(client,{1})) {return}
+    run:=thread.create_and_start_with_poly_data(&client,proc(c:^net.TCP_Socket) {
+        time.sleep(75*time.Millisecond)
+        raw_send(c^,{2,3,4})
+    })
+    defer {thread.join(run);thread.destroy(run)}
+    header:[4]u8
+    begun:time.Tick
+    c:=Conn{socket=socket}
+    testing.expect(t,raw_receive(&c,header[:],&begun,nil,10*time.Millisecond))
+    testing.expect(t,header==([4]u8{1,2,3,4}))
 }
 
 // Two processes that make a machine's key at once end with the same one.

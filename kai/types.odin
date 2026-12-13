@@ -246,7 +246,6 @@ identity_derive :: proc(identity:^Identity) -> bool {
     return true
 }
 
-@(private)
 sign :: proc(identity:^Identity,message:[]u8) -> (signature:Signature) {
     private:ed25519.Private_Key
     if !ed25519.private_key_set_bytes(&private,identity.seed[:]) {return}
@@ -255,7 +254,6 @@ sign :: proc(identity:^Identity,message:[]u8) -> (signature:Signature) {
     return
 }
 
-@(private)
 signature_valid :: proc(key:Key,message:[]u8,signature:Signature) -> bool {
     public:ed25519.Public_Key
     k,sig:=key,signature

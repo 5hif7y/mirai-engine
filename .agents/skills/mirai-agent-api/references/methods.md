@@ -351,6 +351,8 @@ Entity selectors and transactions: [api.md](api.md#method-conventions).
   `playing:false` if no Play), `storages`/`storage`, `components` (`true` or list),
   `include_runtime:true`, pagination (`offset`, `limit` <= 4096). `root` returns a nested tree
   matching `scene.write` (omits default fields, un-IDed entities and sections).
+  In Edit, counts and pages include only entities with saved IDs. `include_runtime:true` also
+  shows generated entities, such as shape previews. Game queries include runtime entities.
   - Base fields (`Transform`, `Name`, `Id`, `Parent`, `Hidden`, `Disabled`) sit at top level
     (`enabled`, `active`, `off`, `prefab`), not inside `components` (writing them in `components`
     -> `-32602`). Runtime entities use hex handles.
@@ -412,6 +414,13 @@ Play and Simulate run in-process on world copies
 - `play.start`: flushes dirty edits, compiles changed project Odin first (build errors in
   `data.diagnostics`) and clones the world. Re-calling returns the same run unless the document
   changed. `from` (`Camera`/`Point`) fails in a turn or `simulate`. `online` needs `multiplayer`.
+  Outside a turn, `online:-1` uses the Play menu's server and player choices. With Dedicated,
+  explicit `players` overrides the total client count. Overrides last for this game only.
+  While joined to a host's game, leave it with `play.stop` before starting a local game.
+  For Dedicated, `play.network.status` reports `dedicated:true` and `Waiting` until the invitation.
+  Then `run.role` is `Client` and `processes` counts only the extra visible players. Explicit
+  positive `online` starts a listen server. While idle, `play.network.status` reports the
+  menu's local and online player counts.
 - `play.status`: also when nothing plays, `cursor` is what the pointer of the window shows, which
   no capture has: `shape` (`Hidden` while hidden), `image` (the `.tex` it shows; zero: the
   system's) and `relative`.
@@ -476,14 +485,15 @@ Play and Simulate run in-process on world copies
   found what it played.
 - `play.audit` flags `ui.node_collapsed`: a shown content node (text with text, image, button,
   field...) laid out with no width or height; containers, spacers and prompts are exempt.
-- `multiplayer` plugin: `play.join` (outside turns) and `play.network.status`, also inside a
-  turn. Besides the editor's network game (`phase`, `invite`), `run` reads the run of the call
-  (the turn's, or the user's Play), or `player` N, an online client of the turn's game: `role`
-  (`Local` without a network), `links` (`rtt_ms`, `jitter_ms`, `loss`), `rollbacks`,
-  `resimulated` ticks, `recent_resimulations` and the newest 32 `recent_corrections` (`tick`,
-  `entity`, `field`: `Position`/`Rotation`/`Scale`/`Linear`/`Angular` or the component,
-  `magnitude`, `placed`). A client diagnoses prediction; a server shows links only:
-  `mirai rpc --project . play.network.status '{"player":1}' --select run`.
+- `multiplayer` plugin: `play.join` (outside turns) starts a client in the guest editor.
+  Poll `play.network.status` until `run.status` is `Connected` or `phase` returns to `Idle`
+  with a reason. The status method also works inside a turn. Besides the editor's network game
+  (`phase`, `invite`), `run` reads the run of the call (the turn's, or the user's Play), or `player`
+  N, an online client of the turn's game: `role` (`Local` without a network), `links` (`rtt_ms`,
+  `jitter_ms`, `loss`), `rollbacks`, `resimulated` ticks, `recent_resimulations` and the newest 32
+  `recent_corrections` (`tick`, `entity`, `field`: `Position`/`Rotation`/`Scale`/`Linear`/`Angular`
+  or the component, `magnitude`, `placed`). A client diagnoses prediction; a server shows links
+  only: `mirai rpc --project . play.network.status '{"player":1}' --select run`.
 
 ## Simulation
 
@@ -631,10 +641,29 @@ Serves all domains (Surface, PostProcess, Vfx, UI, Sky) by `program` name/path o
 ## Collaboration
 
 [Collaboration](../../mirai-editor/references/collaboration.md): `collab.status` reports `peers`
-(`playing`, `serving`, `reader`), `sessions` of the open repository others host, `host_revision`,
-`role_in_repo`, `kept` (the change a guest's own edits stayed in), `nat_probe_ok`, `fetching`
-incoming changed files, and `offers`/`updates`. `collab.host` and `collab.join` (`host`: a name,
-name@device or hex digits of its key) return immediately.
+(`playing`, `serving`, `reader`, `behind`), `sessions` of the open repository others host,
+`host_revision`, `role_in_repo`, `code_hash`, `temporary`, `nat_probe_ok` and `fetching` for
+incoming changed files. On a guest, `port_retried` records whether the current join or reconnect
+needed a second UDP source port. A new attempt on another port is included in `sync_ms`.
+`collab.host` and `collab.join` (`host`: a name, name@device or hex digits of its key) return
+immediately. Once Joined, the guest's `join_timing` reports milliseconds spent preparing the
+checkout (including Kai), copying reusable products, building, switching projects and syncing the
+first snapshot (`prepare_ms`, `reuse_ms`, `build_ms`, `switch_ms`, `sync_ms`, `total_ms`). The timer
+starts at Join or when the guest receives the new revision after a successful host build.
+`join_timing.reloaded` means the editor kept its application and loaded the new library in place.
+`join_timing.continued` means it also kept its session: no reconnect or snapshot, with
+`interrupted_ms` the part of `total_ms` it could not edit. While a guest builds the host's new
+revision behind the session, `updating` is true and the host lists it as `behind`; the host's
+`publish_ms` is how long its last build held the session's traffic. `relayed` and each peer's
+`relayed` identify connections using the encrypted fallback. Inspect `transport.relay` for traffic
+and drops. `sent_edits` counts locally authored batches. A guest's `received_edits` includes the
+host's echoes of its own batches. Forwarding a batch does not count as authoring one.
+
+`collab.proposals` lists pending changes on the host and recent submissions on the guest.
+Pass `id` for file differences. `Code` from trusted writers builds, runs project tests and loads
+automatically. Inspect `validation` on the host and `sent` on the guest for progress and errors.
+Only `Import` needs `collab.review` with `id`, `answer=Accept` or `answer=Reject` and optional
+`reason`. Publishing to Kai remains a separate host operation.
 
 ## Project panels
 

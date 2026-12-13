@@ -31,7 +31,7 @@ Api_Inspect_Params :: struct {
     name:[128]u8 `mirai:"optional,text,label=Only the entities with this name; * stands for any run of characters"`,
     component:[64]u8 `mirai:"optional,text,label=Only the entities that have this component"`,
     components:serial.Json `mirai:"optional,label=true: the values of every component; a list of names: only those; omitted: id, name, parent, position and the names of the components"`,
-    include_runtime:bool `mirai:"optional,label=Include hidden fields and transient component state for inspection"`,
+    include_runtime:bool `mirai:"optional,label=Include generated entities, hidden fields and transient component state"`,
     offset:int `mirai:"optional,min=0"`,
     limit:int `mirai:"optional,min=0,max=4096,clamp,label=Entities it gives at most; 0 or omitted: a few when no entity or name or component narrows them"`,
     player:int `mirai:"optional,min=0,max=3,label=world Game: the run of that player of a game a turn plays on the network"`,
@@ -55,7 +55,7 @@ Api_File_Result :: struct {
 Api_Inspect_Result :: struct {
     path:[DOCUMENT_PATH_BYTES]u8 `mirai:"text,label=The file of the document; empty before it has one"`,
     playing:bool `mirai:"label=Whether the editor is out of Edit mode; with world Game: true"`,
-    total:int `mirai:"label=Entities alive in the world"`,
+    total:int `mirai:"label=Document entities, or all live entities with world Game or include_runtime"`,
     tick:u64 `mirai:"optional,label=With world Game: the tick of the game it was read at"`,
     offset:int,
     entities:[]Api_Inspect_Entity `mirai:"label=Parents before their children and siblings in their order"`,
@@ -231,6 +231,13 @@ api_scene_inspect :: proc(s:^Session,call:^api.Call) {
     a:Api_Write
     if !api_write_world(s,call,&a,params.world,params.player,false) {return}
     w,play:=a.w,a.run!=nil
+    r:=api.call_result(call,Api_Inspect_Result)
+    r.playing,r.total=play || s.mode!=.Edit,core.world_entities(w).alive
+    // Preview systems can have generated children on only one editor.
+    // The document contains the entities with a persistent identity.
+    ids:=core.world_table_of(w,core.Id)
+    document:=!play && !params.include_runtime && ids!=nil
+    if document {r.total=len(ids.entities)}
     narrowed:=base.text_get(params.entity[:])!="" || base.text_get(params.name[:])!="" || base.text_get(params.component[:])!=""
     if params.limit==0 {params.limit=narrowed || base.text_get(params.root[:])!=""?API_INSPECT_DEFAULT:API_INSPECT_BRIEF}
     if base.text_get(params.root[:])!="" {
@@ -264,18 +271,17 @@ api_scene_inspect :: proc(s:^Session,call:^api.Call) {
         api.call_failf(call,api.INVALID_PARAMS,"storage %q names no storage of the world the API shows; leave it out with storages true to list them all",storages)
         return
     }
-    entities:=core.world_entities(w)
     offset:=only!=core.NONE?0:params.offset
     // Naming a storage asks for it alone, unless the entities are named too.
-    r:=api.call_result(call,Api_Inspect_Result)
     base.text_set(r.path[:],document_path(s.document))
-    r.playing,r.total,r.offset=play || s.mode!=.Edit,entities.alive,offset
+    r.offset=offset
     if t:=core.world_storage_of(w,core.Time);play && t!=nil {r.tick=t.tick}
     only_storages:=storages!="" && !narrowed
     candidates:=[]core.Entity{only} if only!=core.NONE else api_entities_ordered(w)
     if only_storages {candidates=nil}
     shown:=make([dynamic]Api_Inspect_Entity,call.allocator)
     for e in candidates {
+        if document && !core.has(ids,e) {continue}
         if pattern!="" && !api_name_match(pattern,entity_name(w,e)) {continue}
         if component!=nil && core.raw_find(core.world_table_at(w,component),component.info,e)==nil {continue}
         r.matched+=1
@@ -430,7 +436,7 @@ api_scene_open :: proc(s:^Session,call:^api.Call) {
     if api_turn_refused(s,call,"replace the document and its history") {return}
     params:=api.call_params(call,Api_Path_Params)
     if !collab_can_open(s) {
-        api.call_fail(call,api.SERVER_ERROR,"Leave the session before opening another scene (collab.leave)")
+        api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SCENE)
         return
     }
     path:=base.text_get(params.path[:])

@@ -88,12 +88,22 @@ an_agent_outside_the_editor_works_in_a_turn_of_its_own_until_it_ends :: proc(t:^
     }
     read(&method,&entry,"","")
     testing.expect(t,m.task_count==0 && m.next_id==-1,"a call without a turn or a client is of no agent")
+    control:=api.Method{flags={.Read_Only}}
+    for name in ([]string{"collab.status","collab.host","collab.join","collab.answer"}) {
+        control.name=name
+        read(&control,&entry,"","claude-code")
+        if !testing.expectf(t,m.task_count==0,"%s must not start an agent turn that blocks the session",name) {return}
+    }
     read(&method,&entry,"","claude-code")
     if !testing.expect_value(t,m.task_count,1) {return}
     task:=&m.tasks[0]
     defer ai_review_free(&task.review)
     testing.expect(t,ai_task_external(task) && task.state==.Running && base.text_get(task.title[:])=="Claude Code" && task.icon==AI_GLYPH_CLAUDE)
     testing.expect(t,m.next_id==task.id && task.transcript.count>0,"its calls are steps of its turn and its edits are of it")
+    heard:=task.heard
+    read(&control,&entry,"","claude-code")
+    testing.expect(t,task.heard==heard && task.state==.Running,"session controls leave a real turn alone")
+    testing.expect_value(t,collab_host(&s,0,""),Collab_Error.Agents)
     first:=strings.clone(base.text_get(task.name[:]),context.temp_allocator)
     // The hook of a Claude Code the editor runs ends nothing; a second end is the same end.
     testing.expect(t,!end(&s,"9-0","claude-code").ended && task.state==.Running)

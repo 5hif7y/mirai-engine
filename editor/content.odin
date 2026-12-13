@@ -716,8 +716,10 @@ content_variant_base :: proc(registry:^asset.Registry,types:^asset.Types,file:^a
         if dependency,found:=asset.registry_find(registry,id);found && asset.registry_prefab(dependency) {nests=true;break}
     }
     if !nests {return {}}
+    raw,read_err:=asset.registry_read(registry,file.path,context.temp_allocator)
+    if read_err!=.None {return {}}
     scene:asset.Scene
-    if asset.scene_load(&scene,types,asset.registry_file_path(registry,file.path,context.temp_allocator),context.temp_allocator)!=.None {return {}}
+    if asset.scene_read(&scene,types,raw,context.temp_allocator)!=.None {return {}}
     base_id,_:=asset.prefab_variant_base(&scene)
     return base_id
 }
@@ -2501,7 +2503,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
         ui.id_push(ctx,popup)
         defer ui.id_pop(ctx)
         document:=file.kind==asset.KIND_SCENE
-        opens:=document?s.mode==.Edit:s.mode!=.Play && asset_document_opens(s,file.kind)
+        opens:=document?s.mode==.Edit && collab_can_open(s):s.mode!=.Play && asset_document_opens(s,file.kind)
         icon,_:=asset_file_icon(s,file)
         if ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=icon,disabled=!opens}) {
             g.drag,g.placement={},{}
@@ -2558,7 +2560,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
         if ui.menu_item(ctx,ui.id(ctx,"paste"),command_label(s,"asset_paste"),{icon=command_icon(s,"asset_paste"),shortcut=command_shortcut_text(s,"asset_paste"),disabled=off || len(c.clipboard)==0}) {content_paste(s,content_folder_of(file.path))}
         if ui.menu_item(ctx,ui.id(ctx,"duplicate"),command_label(s,"asset_duplicate"),{icon=command_icon(s,"asset_duplicate"),shortcut=command_shortcut_text(s,"asset_duplicate"),disabled=off}) {content_duplicate(s,id)}
         if ui.submenu(ctx,ui.id(ctx,"move"),"Move to",{icon=ui.icon_user(u8(User_Icon.Folder)),disabled=off}) {content_move_items(s,id,"")}
-        if ui.menu_item(ctx,ui.id(ctx,"delete"),command_label(s,"asset_delete"),{icon=command_icon(s,"asset_delete"),shortcut=command_shortcut_text(s,"asset_delete"),danger=true,disabled=s.mode!=.Edit || watching(s)}) {asset_delete_ask(s,id)}
+        if ui.menu_item(ctx,ui.id(ctx,"delete"),command_label(s,"asset_delete"),{icon=command_icon(s,"asset_delete"),shortcut=command_shortcut_text(s,"asset_delete"),danger=true,disabled=off || s.mode!=.Edit}) {asset_delete_ask(s,id)}
     }
     return
 }

@@ -123,6 +123,13 @@ watch_create :: proc(p:^Platform,desc:Watch_Desc) -> (watch:Watch,error:Watch_Er
     for slots<w.file_capacity*2 {slots*=2}
     files,files_error:=make([]Watch_File,slots,p.allocator)
     text,text_error:=make([]u8,desc.path_bytes if desc.path_bytes>0 else w.file_capacity*66,p.allocator)
+    when ODIN_OS==.Darwin {
+        // Space for the directories too, with the map at most half full.
+        capacity:=clamp(w.file_capacity*4,64,8192)
+        if files_error==nil && text_error==nil {
+            w.notify.nodes,files_error=make(type_of(w.notify.nodes),capacity,p.allocator)
+        }
+    }
     if files_error!=nil || text_error!=nil {
         delete(files,p.allocator);delete(text,p.allocator)
         w^={generation=generation}
@@ -143,6 +150,7 @@ watch_destroy :: proc(p:^Platform,watch:Watch) {
 watch_slot_destroy :: proc(p:^Platform,w:^Watch_Slot) {
     for i in 0..<w.depth {dir_close(&w.levels[i].iterator)}
     if w.notified {dir_notify_close(&w.notify)}
+    when ODIN_OS==.Darwin {delete(w.notify.nodes)}
     delete(w.files,p.allocator);delete(w.text,p.allocator)
     w^={generation=w.generation+1}
 }
@@ -174,7 +182,8 @@ watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (
                     w.stats.quiet+=1
                     return count,true
                 }
-            } else {
+            }
+            if !w.notified {
                 // Asked before the walk: what changes during it is told for the next pass.
                 w.notified=dir_notify_open(&w.notify,string(w.path[:w.root_length]),w.recursive)
             }
@@ -197,7 +206,7 @@ watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (
             entry:=w.held_entry
             if !w.held {
                 ok:bool
-                entry,ok=dir_next(&level.iterator,w.held_name[:])
+                entry,ok=dir_next(&level.iterator,w)
                 if !ok {
                     dir_close(&level.iterator)
                     w.depth-=1
@@ -223,6 +232,10 @@ watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (
                 if dir_open(&next.iterator,string(w.path[:w.root_length+relative_length])) {
                     next.relative_length=relative_length
                     w.depth+=1
+                } else if w.notified {
+                    // An incomplete walk cannot establish that the subtree is quiet.
+                    dir_notify_close(&w.notify)
+                    w.notified=false
                 }
                 left-=WATCH_FOLDER_COST
                 continue

@@ -74,6 +74,7 @@ Build_Play :: struct {
 // Starts a build of the editor of the project, or of its game into folder
 // (empty: .mirai/game of the project).
 build_start :: proc(s:^Session,target:=build.Target.Editor,folder:="") -> bool {
+    if live_guest(s) {notify(s,"The host controls the session build");return false}
     if s.build.reload {return false}
     if error:=build_run_start(s,.Build,target,folder,"",nil,0);error!="" {
         notify(s,error)
@@ -109,6 +110,7 @@ Build_Run :: struct {
     opened:bool,               // the project opened
     open_error:string,         // why project.open failed, if !opened
     shaders:^build.Shaders_Job,
+    sparse:bool,
     org_cache:cache.Org_Cache_Open, // what gives a game's cook what the machines of the project's org built (cook/kai.org_cache_open); nil: none
     job:^build.Job,
     stage:Build_Stage,         // atomic
@@ -119,7 +121,7 @@ Build_Run :: struct {
 // nil when the thread could not be started.
 @(private)
 // kai: the project is a Kai workspace, whose org's cache a game's cook asks.
-build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_package:string,names:[]string,action:build.Action,target:build.Target,seconds:f64,kai:=false) -> ^Build_Run {
+build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_package:string,names:[]string,action:build.Action,target:build.Target,seconds:f64,kai:=false,sparse:=false) -> ^Build_Run {
     a:=runtime.heap_allocator()
     r:=new(Build_Run,a)
     r.project_root,r.engine_root,r.runs=strings.clone(project_root,a),strings.clone(engine_root,a),strings.clone(runs,a)
@@ -129,6 +131,7 @@ build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_pac
     for name,i in names {r.names[i]=strings.clone(name,a)}
     r.action,r.target,r.seconds,r.started=action,target,seconds,time.tick_now()
     if kai {r.org_cache=ka.org_cache_open}
+    r.sparse=sparse
     r.thread=thread.create_and_start_with_poly_data(r,build_run)
     if r.thread==nil {
         build_run_destroy(r)
@@ -182,16 +185,19 @@ build_run_destroy :: proc(r:^Build_Run) {
 // code or a run of the tests of test_package (names: those asked; none, all),
 // against the libraries this editor loads, and returns at once: build_poll
 // takes what it ended with. "" when it started.
-build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folder,test_package:string,names:[]string,seconds:f64) -> string {
+build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folder,test_package:string,names:[]string,seconds:f64,root:="") -> string {
     b:=s.build
     if build_busy(b) {return "A build, a check or a run of the tests is running: wait for it"}
+    if c:=collab_of(s);c!=nil && (c.pending!=nil || s.live_next!=nil) {return "Wait for the live project to finish opening"}
     if !s.has_project || s.engine_root=="" {return "It needs a project and the root of the engine: start the editor with --engine or MIRAI_ROOT"}
     // A pull can move the commit of a plugin from git: its checkout follows before the build.
     if action==.Build && install.sync_needed(s.project_root) {
         if _,message:=install.sync(s.project_root,context.temp_allocator);message!="" {notify(s,message)}
     }
     build_run_free(b)
-    r:=build_run_spawn(s.project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,s.kai!=nil && s.kai.state!=nil)
+    project_root:=s.project_root if root=="" || action==.Build else root
+    kai:=project_root==s.project_root && s.kai!=nil && s.kai.state!=nil
+    r:=build_run_spawn(project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,kai,live_guest(s) || project_root!=s.project_root)
     if r==nil {return "No thread could be started for it"}
     b.run=r
     if action==.Build {
@@ -224,7 +230,7 @@ build_run :: proc(r:^Build_Run) {
     // The shaders of the project read neither its library nor those of its
     // plugins: they generate while those compile.
     shaders_wanted:=r.action==.Build && r.target==.Editor
-    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,org_cache=r.org_cache})
+    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,org_cache=r.org_cache,asset_skip=r.sparse})
     if shaders_wanted && r.job.result.status!=.Failed {r.shaders=build.shaders_start(&p)}
     shaders_stop :: proc(r:^Build_Run) {
         if r.shaders==nil {return}
@@ -370,6 +376,7 @@ build_poll :: proc(s:^Session) {
             build_reload(s)
         } else {
             b.sources=b.started_sources
+            live_built(s)
             if !b.play.pending {notify(s,"The project is up to date")}
             build_play_resume(s)
         }
@@ -466,6 +473,7 @@ build_reload :: proc(s:^Session) {
     case .Reloaded:
         b.reload=false
         b.sources=b.started_sources
+        live_built(s)
         api_port_file_refresh(s)
         build_play_resume(s)
     }
@@ -481,7 +489,7 @@ code_changed :: proc(s:^Session) -> bool {
 play_build_first :: proc(s:^Session,play:Build_Play) -> bool {
     b:=s.build
     if b.phase!=.Running && !b.reload {
-        if !code_changed(s) || !build_start(s) {return false}
+        if collab_active(s) || !code_changed(s) || !build_start(s) {return false}
     }
     b.play=play
     b.play.pending=true

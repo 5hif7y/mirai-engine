@@ -245,6 +245,37 @@ sync_needed :: proc(root:string) -> bool {
     return false
 }
 
+// Populate a new guest tree from commits already installed on this machine.
+// Never fetch from a URL in the shared manifest or copy a dirty working tree.
+copy_installed :: proc(local,guest:string) -> string {
+    a:=context.temp_allocator
+    shared,e:=project.manifest_read(project.path(guest,project.PROJECT_FILE,allocator=a))
+    if e.code!=.None {return "Cannot read the shared project manifest"}
+    installed:project.Manifest
+    for &source in shared.sources {
+        name:=base.text_get(source.name[:])
+        if name=="" {continue}
+        missing:=fmt.tprintf("Install the same Git plugins as the host before joining (%s)",name)
+        if local=="" {return missing}
+        if installed.name[0]==0 {
+            installed,e=project.manifest_read(project.path(local,project.PROJECT_FILE,allocator=a))
+            if e.code!=.None {return missing}
+        }
+        pin:=project.source_find(&installed,name)
+        if pin==nil || pin^!=source {return missing}
+        commit:=base.text_get(pin.commit[:])
+        src:=project.path(local,"plugins",name,allocator=a)
+        if head,ok:=head_read(src);!ok || head!=commit {return missing}
+        dst:=project.path(guest,"plugins",name,allocator=a)
+        if os.exists(dst) {return fmt.tprintf("The shared tree already contains the Git plugin %s",name)}
+        if _,why:=git("","init","--quiet","--",dst);why!="" {return why}
+        if _,why:=git(dst,"-c","protocol.allow=never","-c","protocol.file.allow=always","fetch","--quiet","--no-tags","--no-recurse-submodules","--depth=1","--",src,commit);why!="" {return why}
+        if _,why:=git(dst,"checkout","--quiet","--detach",commit);why!="" {return why}
+        if _,why:=plugin_check(dst,name);why!="" {return why}
+    }
+    return ""
+}
+
 // Checks a folder is a plugin: its plugin.mirai, the folders of its parts, no
 // links, a range of the engine that takes this one, and the same of each of
 // its companions. name: the one it must have; empty: any.

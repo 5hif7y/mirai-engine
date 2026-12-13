@@ -87,6 +87,9 @@ Api_State :: struct {
     step_frames:u64, // app.stats.frames when the times of the functions were last read
     manual:bool,       // frames advance only when asked to: engine.step, capture, editor.input
     port:int,
+    port_file:string, // stays in the project that opened the window
+    agents_set:bool, // a headless window keeps built-in connections across project changes
+    agents_connected:[2]bool,
     library_generation:int,
     plugin:string, // of the provider whose methods are being registered; empty for the editor
     step_frame:Api_Step_Frame,      // a frame of a step in place of one of the editor; for tests without a window
@@ -168,49 +171,54 @@ api_open :: proc(s:^Session,port:int,manual:bool,listen:=true) -> (error:Api_Ope
         return .Methods,problem
     }
     api_disk_baseline(s)
-    if listen {api_port_file_write(s,st.port)}
+    if listen && s.has_project {
+        st.port_file=project.path(s.project_root,".mirai",api.PORT_FILE,allocator=st.allocator)
+        api_port_file_refresh(s)
+    }
     return .None,""
 }
 
 api_close :: proc(s:^Session) {
     a:=api_of(s)
     if a==nil || a.state==nil {return}
-    st:=a.state
-    api_port_file_remove(s)
-    api.server_destroy(&st.server)
-    api_schema_free(st)
-    free(st)
+    api_destroy(a.state)
     a.state=nil
 }
 
 @(private)
-api_port_file_path :: proc(s:^Session) -> string {
-    return project.path(s.project_root,".mirai",api.PORT_FILE,allocator=context.temp_allocator)
+api_destroy :: proc(st:^Api_State) {
+    if st==nil {return}
+    if st.port_file!="" {api_port_file_remove(st.port_file)}
+    delete(st.port_file,st.allocator)
+    api.server_destroy(&st.server)
+    api_schema_free(st)
+    free(st,st.allocator)
 }
 
 @(private)
-api_port_file_write :: proc(s:^Session,port:int) {
-    if !s.has_project {return}
-    engine:=engine_folder_here(s)
-    file:=api.Port_File{port,os.get_pid(),s.project_root,engine,s.engine_stamp,s.library_stamp,s.headless,s.app!=nil && s.app.device!=nil?rhi.device_info(s.app.device).name:""}
+api_port_file_refresh :: proc(s:^Session) {
+    st:=api_state(s)
+    if st==nil || st.port_file=="" {return}
+    path:=st.port_file
+    file:api.Port_File
+    if s.live!=nil {
+        // editor.show can take a window while visiting a host.
+        data,error:=os.read_entire_file(path,context.temp_allocator)
+        if error!=nil || serial.text_decode(string(data),&file,context.temp_allocator)!="" ||
+            file.pid!=os.get_pid() || file.manual==s.headless {return}
+        file.manual=s.headless
+    } else {
+        engine:=engine_folder_here(s)
+        file={st.port,os.get_pid(),s.project_root,engine,s.engine_stamp,s.library_stamp,s.headless,s.app!=nil && s.app.device!=nil?rhi.device_info(s.app.device).name:""}
+    }
     data,encoded:=serial.text_encode(file,.Pretty,context.temp_allocator)
     if !encoded {return}
-    path:=api_port_file_path(s)
     _=os.make_directory_all(path[:strings.last_index_byte(path,'/')])
     _=serial.file_write_atomic(path,data)
 }
 
-// The port file again, after a Build replaced the library it names.
 @(private)
-api_port_file_refresh :: proc(s:^Session) {
-    if st:=api_state(s);st!=nil {api_port_file_write(s,st.port)}
-}
-
-// Only the file this process wrote: another editor of the project may have written its own.
-@(private)
-api_port_file_remove :: proc(s:^Session) {
-    if !s.has_project {return}
-    path:=api_port_file_path(s)
+api_port_file_remove :: proc(path:string) {
     data,error:=os.read_entire_file(path,context.temp_allocator)
     if error!=nil {return}
     written:api.Port_File
@@ -511,6 +519,7 @@ api_trampoline :: proc(call:^api.Call) {
         }
         // A call of an agent's command belongs to the turn it runs when the call arrives.
         call.client_tag=strings.clone(base.text_get(task.name[:]),call.allocator)
+        if task.work!=nil && live_work_call(entry.session,task,call) {return}
     }
     // An agent outside the editor works in a turn of its own, which it does not name.
     external:=ai_external_turn(entry.session,call.client_name) if task==nil && ai_external_call(call) else nil
@@ -668,6 +677,7 @@ api_register :: proc(s:^Session,st:^Api_State,m:Api_Method) -> bool {
 // runs: the game keeps its own copy and the user sees the changes when the
 // run stops.
 api_guard :: proc(s:^Session,call:^api.Call) -> bool {
+    if why:=collab_edit_error(s);why!="" {api.call_fail(call,api.SERVER_ERROR,why);return false}
     if st:=api_state(s);st!=nil && st.transaction {return true}
     tools_release(s)
     history.edits_cancel(s.edits,edited_world(s))

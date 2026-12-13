@@ -153,6 +153,8 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
     both:=[2]vcs.Revision{ours,theirs}
     testing.expect_value(t,kai_stand(s,both[:],"merge"),"")
     testing.expect_value(t,len(w.state.conflicts),1)
+    _,blocked:=collab_revision(s)
+    testing.expect_value(t,blocked,Collab_Error.Conflicts)
     testing.expectf(t,len(v.files)>0 && v.files[0].mark=='C',"the change shows the conflict: %v",v.files)
     x,intensity=kai_lamp(t,types,file)
     testing.expect(t,x==5 && intensity==7,"the conflict is written with ours, and what merged")
@@ -167,6 +169,8 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
     _,resolved,_:=kai_resolve(s,{file="level.scene",fields=true,theirs=picked[:]})
     testing.expect_value(t,resolved,"")
     testing.expect_value(t,len(w.state.conflicts),0)
+    shared,ready:=collab_revision(s)
+    testing.expect(t,ready==.None && shared==vcs.repo_working(&w.repo))
     x,intensity=kai_lamp(t,types,file)
     testing.expect(t,x==9 && intensity==7,"theirs for the move, the light as merged")
     totals,_:=vcs.tree_totals(w.repo.s,s.kai.state.project.workspace.state.tree)
@@ -231,7 +235,7 @@ kai_stand :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> strin
 
 @(private="file")
 kai_call :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
-    call,result=kai_call_new(params,R)
+    call,result=kai_call_new(new(api.Server,context.temp_allocator),params,R)
     // A method that asks the org's server waits for its request, and is called again as the server does.
     for {
         run(s,&call)
@@ -243,11 +247,11 @@ kai_call :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:ty
 
 // A call of a request alone in its body, before its handler runs.
 @(private="file")
-kai_call_new :: proc(params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
+kai_call_new :: proc(server:^api.Server,params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
     method:=new(api.Method,context.temp_allocator)
     method^={params_id=P,result_id=R}
     result=new(R,context.temp_allocator)
-    return {method=method,params=params,result=result,allocator=context.temp_allocator,can_wait=true},result
+    return {server=server,method=method,params=params,result=result,allocator=context.temp_allocator,can_wait=true},result
 }
 
 // Waits for the request that runs and takes it, as the frames do.
@@ -751,6 +755,17 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if known && server.watching {break}
         if !testing.expect(t,kai_tick(a,b,started),"the second editor watches the org") {return}
     }
+    // The first editor's watch is told the second went online, and lists it among the repository's members to invite.
+    for {
+        collab_invites_poll(a)
+        inv_a:=&collab_of(a).invites
+        online:=false
+        for m in inv_a.members[:inv_a.member_count] {
+            if m.key==b.kai.team.team.identity.key && m.online {online=true}
+        }
+        if online {break}
+        if !testing.expect(t,kai_tick(a,b,started),"the second editor shows online to the first") {return}
+    }
     testing.expect_value(t,kai_request_start(a,collab_note_params(b.kai.team.team.identity.key,link,.Offer,7),0),"")
     kai_request_wait(a)
     inv:=&collab_of(b).invites
@@ -797,6 +812,10 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if !testing.expectf(t,kai_tick(a,nil,started),"the server shows offline: %v",status.server) {return}
     }
     testing.expectf(t,len(status.locks)==1 && status.locks[0].holder=="bo@laptop" && status.server.why!="","the locks stay as the server said last: %v",status^)
+    presence:[KAI_PRESENCE]remote.Presence
+    n_presence:=kai_watch_presence(&a.kai.team.watch,link,presence[:])
+    testing.expect(t,n_presence>0,"the members stay listed with the server away")
+    for p in presence[:n_presence] {testing.expectf(t,p.connections==0,"with the server away nobody is online: %v",p)}
 }
 
 // The Team view draws what was read, and a frame that changes nothing
@@ -1015,13 +1034,14 @@ editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
     team:=s.kai.team
     x:=Api_Kai_Invite_Params{org="studio",role="reader"}
     y:=Api_Kai_Token_Params{org="studio",scopes={"read"}}
-    first,invited:=kai_call_new(&x,Api_Kai_Invite)
-    second,token:=kai_call_new(&y,Api_Kai_Token)
+    server:=new(api.Server,context.temp_allocator)
+    first,invited:=kai_call_new(server,&x,Api_Kai_Invite)
+    second,token:=kai_call_new(server,&y,Api_Kai_Token)
     api_kai_invite(s,&first)
     testing.expectf(t,first.waits && first.kept!=0 && !first.failed && invited.invite=="" && team.secret_length==0,"kai.invite asks and returns before the server answered: %v %s",first.waits,first.error.message)
     api_kai_token(s,&second)
     testing.expectf(t,second.waits && second.kept==0 && !second.failed,"a call that arrives while a request runs waits its turn: %s",second.error.message)
-    batched,_:=kai_call_new(&x,Api_Kai_Invite)
+    batched,_:=kai_call_new(server,&x,Api_Kai_Invite)
     batched.can_wait=false
     api_kai_invite(s,&batched)
     testing.expectf(t,batched.failed && strings.contains(batched.error.message,"request of its own"),"a call in a batch cannot wait for the server: %s",batched.error.message)
@@ -1037,7 +1057,7 @@ editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
     api_kai_token(s,&second)
     testing.expectf(t,!second.waits && !second.failed && strings.has_prefix(token.token,remote.TOKEN_MARK) && len(token.tokens)==1,"and reads the token its own request made: %v %s",token^,second.error.message)
     // The request of a call whose team closed meanwhile is gone, and the call says so.
-    gone,_:=kai_call_new(&x,Api_Kai_Invite)
+    gone,_:=kai_call_new(server,&x,Api_Kai_Invite)
     gone.kept,gone.retry=first.kept,true
     api_kai_invite(s,&gone)
     testing.expectf(t,gone.failed && !gone.waits,"a call whose request is gone fails: %s",gone.error.message)

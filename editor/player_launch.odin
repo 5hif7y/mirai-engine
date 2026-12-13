@@ -35,6 +35,8 @@ Player_Launch :: struct {
 // the shipped game at once. arguments: more of the player, separated by
 // spaces. Returns why it could not.
 player_launch_start :: proc(s:^Session,shipped:bool,scene:string,players:int,arguments:string) -> string {
+    if live_waiting(s) {return LIVE_WAIT_PLAY}
+    if !shipped && live_guest(s) {return LIVE_PLAYER_REFUSED}
     p:=s.processes
     l:=&p.launch
     if l.process.handle.pid!=0 || l.waiting {return "A game player.start started still runs: player.stop ends it"}
@@ -42,7 +44,7 @@ player_launch_start :: proc(s:^Session,shipped:bool,scene:string,players:int,arg
     if len(arguments)>len(l.arguments) {return fmt.tprintf("The arguments take at most %d bytes",len(l.arguments))}
     if len(scene)>len(l.scene) {return fmt.tprintf("The path of the scene takes at most %d bytes",len(l.scene))}
     if shipped && player_launch_game(s)=="" {return "There is no shipped game: build.start with target game builds it"}
-    if !shipped && code_changed(s) && s.build.phase!=.Running && !build_start(s) {return "The code of the project changed and its build could not start"}
+    if !shipped && !collab_active(s) && code_changed(s) && s.build.phase!=.Running && !build_start(s) {return "The code of the project changed and its build could not start"}
     l^={shipped=shipped,waiting=!shipped && (s.build.phase==.Running || s.build.reload),players=players}
     copy(l.scene[:],scene)
     copy(l.arguments[:],arguments)
@@ -71,10 +73,9 @@ player_launch_poll :: proc(s:^Session) {
         return
     }
     if l.process.handle.pid==0 {return}
-    player_launch_drain(s)
     state,_:=subprocess.wait(&l.process.handle,0)
-    if !state.exited {return}
     player_launch_drain(s)
+    if !state.exited {return}
     subprocess.release(&l.process.handle)
     code:=state.exit_code
     l.ended,l.exit_code=true,code
@@ -132,20 +133,9 @@ player_launch_open :: proc(s:^Session) -> string {
 @(private)
 player_launch_drain :: proc(s:^Session) {
     process:=&s.processes.launch.process
-    buffer:[2048]u8
-    for {
-        count,open:=subprocess.read(&process.handle,.Stdout,buffer[:])
-        for b in buffer[:count] {
-            if b=='\n' || process.length==len(process.line) {
-                if process.length>0 {log.infof("game: %s",strings.trim_right_space(string(process.line[:process.length])))}
-                process.length=0
-                if b=='\n' {continue}
-            }
-            process.line[process.length]=b
-            process.length+=1
-        }
-        if count<len(buffer) || !open {break}
-    }
+    process_output_read(&process.handle,&process.output,nil,proc(user:rawptr,line:string,whole:bool) {
+        if line!="" {log.infof("game: %s",line)}
+    })
 }
 
 // ---------------------------------------------------------------- API
@@ -179,7 +169,7 @@ player_launch_api_register :: proc(s:^Session,st:^Api_State) {
 api_player_start :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Player_Start_Params)
     scene:=base.text_get(params.scene[:])
-    if scene!="" && s.assets_root!="" && !os.is_file(project.path(s.assets_root,scene,allocator=context.temp_allocator)) {
+    if scene!="" && s.assets_root!="" && !file_exists(s,project.path(s.assets_root,scene,allocator=context.temp_allocator)) {
         api.call_failf(call,api.INVALID_PARAMS,"The scene %s does not exist in %s: name a .scene with a path relative to the assets folder",scene,s.assets_root)
         return
     }

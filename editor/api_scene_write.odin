@@ -431,6 +431,7 @@ api_write_target :: proc(a:^Api_Write) -> (target:author.Scene_Target,ok:bool) {
             a:=(^Api_Write)(user)
             d:=a.s.document
             if d.prefab==prefab {return false,""}
+            if !collab_can_open(a.s) {return false,COLLAB_HOST_SCENE}
             if prefab {
                 roots:=0
                 for e in core.world_table_of(a.w,core.Id).entities {roots+=int(entity_parent(a.w,e)==core.NONE)}
@@ -473,6 +474,5 @@ api_inspect_tree :: proc(a:^Api_Write,params:^Api_Inspect_Params) {
     serial.write_u8(&tree,']')
     r:=api.call_result(call,Api_Inspect_Result)
     base.text_set(r.path[:],document_path(s.document))
-    r.playing,r.total=s.mode!=.Edit,core.world_entities(w).alive
     r.shown,r.matched,r.tree=len(part),len(part),serial.Json(string(serial.writer_bytes(&tree)))
 }

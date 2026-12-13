@@ -67,6 +67,9 @@ Rules:
 - Releasing what was not pressed is not a `released`. The first event that brings the pointer
   inside the window adds no delta. Outside the window and without buttons pressed, `mouse_inside`
   is false and the position is `MOUSE_OUTSIDE`; during a drag it keeps its place.
+- Losing focus releases held keys and mouse buttons. Controllers keep their own state.
+  `input_tick_discard_keyboard_mouse` drops only those accumulated edges and deltas when the
+  editor has focus while controllers keep playing.
 - Gamepad axes without a dead zone, with Y positive downward. When a gamepad disconnects its
   buttons are released. Its family comes from the SDL type (an unknown one is `Xbox`) and decides
   how its prompts are drawn.
@@ -191,9 +194,13 @@ Polling the same on the three systems, with a shortcut where the system notifies
   and `Removed` with relative paths and `/` slashes, valid until the next call. If `events` fills
   up, the next one continues: nothing is lost. The budget is counted in listed files, and opening a
   folder or sweeping the table have their cost in that unit.
-- **Quiet folder (Windows).** The watch asks for the change notification under the folder
-  (`FindFirstChangeNotificationW`) before walking, so what changes during a pass triggers the next
-  one; if nothing changed when a pass starts, it ends without listing. Linux and macOS always walk.
+- **Quiet folder.** Windows asks for subtree changes with `FindFirstChangeNotificationW`.
+  macOS uses `kqueue` on directories for name changes and on files for in-place edits. It checks
+  the root identity each pass and reuses registrations by device and inode. A quiet pass lists
+  nothing. Changes during a walk trigger the next pass.
+- macOS reserves up to 4096 event descriptors per watch and leaves half the process limit free
+  for other uses. A link, an unsupported entry or exhausted capacity switches that watch to
+  ordinary walks. Linux always walks.
 - The first pass records what exists without reporting it, except `report_existing`. What does not
   fit in the capacities is not watched and is counted (`untracked`). Links to folders are not
   walked, nor more than `WATCH_DEPTH` levels.

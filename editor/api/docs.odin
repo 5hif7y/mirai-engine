@@ -49,16 +49,17 @@ docs_tool_answer :: proc(root,arguments:string) -> (text:string,ok:bool) {
 }
 
 // The sections of the documentation that say the words of query, best
-// first: those that say more of its words, then those that say them more
-// often, at most DOCS_FOUND, each with what reads it and its first line that
+// first: more words, then headings starting with the query, then frequency.
+// At most DOCS_FOUND, each with what reads it and its first line that
 // says one. text says there is none when not ok.
 docs_search :: proc(root,query:string) -> (text:string,ok:bool) {
     words:=strings.fields(strings.to_lower(query,context.temp_allocator),context.temp_allocator)
     if len(words)==0 {return "give the words to look for",false}
     folder:=project.path(root,DOCS_FOLDER,allocator=context.temp_allocator)
-    Found :: struct {read,title,line:string,words,count:int}
+    Found :: struct {read,title,line:string,words,count:int,starts:bool}
+    phrase:=strings.join(words,"-",context.temp_allocator)
     found:=make([dynamic]Found,context.temp_allocator)
-    look :: proc(found:^[dynamic]Found,words:[]string,body,read_topic,read_page:string) {
+    look :: proc(found:^[dynamic]Found,words:[]string,phrase,body,read_topic,read_page:string) {
         headings:=docs_headings(body)
         for heading,i in headings {
             end:=len(body)
@@ -84,20 +85,26 @@ docs_search :: proc(root,query:string) -> (text:string,ok:bool) {
                 if line!="" {break}
             }
             read:=read_page!="" ? fmt.tprintf("mirai docs %s %s",read_topic,read_page) : heading.level>1 ? fmt.tprintf("mirai docs %s %s",read_topic,heading.slug) : fmt.tprintf("mirai docs %s",read_topic)
-            append(found,Found{read,title,line,said,count})
+            starts:=strings.has_prefix(heading.slug,phrase) &&
+                (len(heading.slug)==len(phrase) || heading.slug[len(phrase)]=='-')
+            append(found,Found{read,title,line,said,count,starts})
         }
     }
     for topic in docs_names(folder) {
         body,_:=docs_read(project.path(folder,fmt.tprintf("%s.md",topic),allocator=context.temp_allocator))
-        look(&found,words,body,topic,"")
+        look(&found,words,phrase,body,topic,"")
         pages:=project.path(folder,topic,allocator=context.temp_allocator)
         for page in docs_names(pages) {
             text,_:=docs_read(project.path(pages,fmt.tprintf("%s.md",page),allocator=context.temp_allocator))
-            look(&found,words,text,topic,page)
+            look(&found,words,phrase,text,topic,page)
         }
     }
     if len(found)==0 {return fmt.tprintf("no section of the documentation says %s; mirai docs lists the topics",query),false}
-    slice.stable_sort_by(found[:],proc(a,b:Found) -> bool {return a.words>b.words || a.words==b.words && a.count>b.count})
+    slice.stable_sort_by(found[:],proc(a,b:Found) -> bool {
+        if a.words!=b.words {return a.words>b.words}
+        if a.starts!=b.starts {return a.starts}
+        return a.count>b.count
+    })
     b:=strings.builder_make(context.temp_allocator)
     for f,i in found[:min(len(found),DOCS_FOUND)] {
         fmt.sbprintf(&b,"%s%s: %s",i>0?"\n":"",f.read,f.title)

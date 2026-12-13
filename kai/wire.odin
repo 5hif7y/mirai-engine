@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0008\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0011\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -74,13 +74,22 @@ Msg :: enum u8 {
     Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
     Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
     // A live session of the editor (kai/hub/sessions.odin): what the server keeps of it lives as
-    // long as the watching connection of its host, and no byte of the session goes through it.
+    // long as the watching connection of its host.
     Session_Echo_Token, // org -> token [16]u8: what this connection sends the server's UDP port (ECHO_PROBE) so it sees where its datagrams come from
     Session_Open,  // org, repo, revision, dh [32]u8, count u8 x (ip [16]u8, port u16): on a connection that watches org, this device hosts a session of repo at revision, as dh; its own candidates
     Session_Close, // org: the session this connection hosts ends
-    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision): the sessions open where this device has a role of its own
+    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision, dh [32]u8): the sessions open where this device has a role of its own
     Session_Join,  // org, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
+    Presence,      // org, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch org now (0: offline); for who has a role of its own there
+    Session_Relay, // org: activate the last introduction of this watching guest
+    Ephemeral_Set,  // org, repo, revision, seconds u32, name
+    Ephemeral_List, // org, repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
+    Ephemeral_Drop, // org, repo, name
+    Session_Data,  // id zero, org, destination dh [32]u8, sealed datagram: no reply
 }
+
+EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown
+EPHEMERAL_SECONDS_MAX :: 7*24*60*60
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
 
@@ -103,10 +112,14 @@ Refusal :: enum u8 {
 }
 
 // Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
-// repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16).
-Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet}
+// repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16). Presence: the key of a
+// member whose first connection began to watch the org or whose last one ended, to the watchers
+// that know it (Presence says who is online now). Session_Data: the sending
+// session's public key and one end-to-end datagram.
+Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence,Session_Data}
 
 SESSION_CANDIDATES :: 3 // addresses of one end of a live session: its network, as the server saw its UDP, another
+SESSION_PACKET :: wire.PACKET_BYTES
 ECHO_TOKEN :: 16
 ECHO_BYTES :: 5+ECHO_TOKEN // a datagram of the echo: its kind, then the token
 ECHO_PROBE :: "KAI8P"      // what a machine sends the server's UDP port
@@ -281,7 +294,8 @@ conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,w
     if !dialed {return nil,.Unreachable}
     remote,_:=net.peer_endpoint(socket)
     left:=within>0?max(within-time.tick_since(began),time.Millisecond):0
-    if c,error=conn_open(socket,remote,identity,expect,true,within=left);error!=.None {net.close(socket)}
+    c,error=conn_open(socket,remote,identity,expect,true,within=left,cancel=cancel)
+    if error!=.None {net.close(socket)}
     return
 }
 
@@ -382,18 +396,26 @@ conn_local :: proc(c:^Conn) -> Ip {
 // is not zero. banner: what this end says its wire is, another only where a
 // test stands for another wire.
 @(private)
-conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,banner:=WIRE_BANNER,within:time.Duration=0) -> (c:^Conn,error:Error) {
+conn_open :: proc(
+    socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,
+    banner:=WIRE_BANNER,within:time.Duration=0,cancel:^bool=nil,
+) -> (c:^Conn,error:Error) {
     socket_tune(socket)
     me:runtime.Allocator_Error
     if c,me=new(Conn);me!=nil {return nil,.Out_Of_Memory}
     c.socket,c.remote,c.allocator=socket,endpoint_plain(remote),context.allocator
     ends:=time.tick_add(time.tick_now(),within>0?within:HANDSHAKE_SECONDS*time.Second)
     // What is left of the handshake's time is how long its next bytes are waited for.
-    receive :: proc(socket:net.TCP_Socket,bytes:[]u8,ends:time.Tick) -> bool {
+    receive :: proc(socket:net.TCP_Socket,bytes:[]u8,ends:time.Tick,cancel:^bool) -> bool {
         for at:=0;at<len(bytes); {
             left:=time.tick_diff(time.tick_now(),ends)
+            if cancel!=nil {
+                if sync.atomic_load(cancel) {return false}
+                left=min(left,100*time.Millisecond)
+            }
             if left<time.Millisecond || net.set_option(socket,.Receive_Timeout,left)!=nil {return false}
             n,e:=net.recv_tcp(socket,bytes[at:])
+            if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {continue}
             if e!=nil || n<=0 {return false}
             at+=n
         }
@@ -420,28 +442,28 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     }
     carried:=wrote && raw_send(socket,first[:n])
     theirs:[len(WIRE_BANNER)]u8
-    said:=receive(socket,theirs[:],ends)
+    said:=receive(socket,theirs[:],ends,cancel)
     if said && string(theirs[:])!=banner {
         // What an initiator sent behind its banner is taken first: a socket
         // closed over bytes it never read may cut what the other end has yet
         // to read, this end's banner.
-        if !initiator {receive(socket,m1[:],ends)}
+        if !initiator {receive(socket,m1[:],ends,cancel)}
         conn_release(c)
         return nil,.Version
     }
     carried&&=said
     if initiator {
-        carried&&=receive(socket,m2[:],ends)
+        carried&&=receive(socket,m2[:],ends,cancel)
         ok=carried && handshake_read_2(&hs,m2[:],m3[:],expect)
         if ok {
             carried=raw_send(socket,m3[:])
             ok=carried
         }
     } else {
-        carried&&=receive(socket,m1[:],ends)
+        carried&&=receive(socket,m1[:],ends,cancel)
         ok=carried && handshake_read_1(&hs,m1[:],m2[:])
         if ok {
-            carried=raw_send(socket,m2[:]) && receive(socket,m3[:],ends)
+            carried=raw_send(socket,m2[:]) && receive(socket,m3[:],ends,cancel)
             ok=carried && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
         }
     }
@@ -479,13 +501,17 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
 // body. On a socket with a receive timeout (conn_patience) the wait ends, with
 // ok false, once stop is set or wait passed with no message begun; a message
 // that began has SEND_SECONDS to come whole.
-conn_receive :: proc(c:^Conn,buffer:[]u8,stop:^bool=nil,wait:time.Duration=0) -> (kind:Msg,body:[]u8,ok:bool) {
+conn_receive :: proc(
+    c:^Conn,buffer:[]u8,stop:^bool=nil,wait:time.Duration=0,deadline:=time.Tick{},
+) -> (kind:Msg,body:[]u8,ok:bool) {
     head:[4]u8
-    if !raw_receive(c.socket,head[:],stop,wait) {return}
+    begun:time.Tick
+    defer if !ok && begun!={} {conn_close(c)}
+    if !raw_receive(c,head[:],&begun,stop,wait,deadline) {return}
     length:=int(u32(head[0])|u32(head[1])<<8|u32(head[2])<<16|u32(head[3])<<24)
     if length<1+NOISE_TAG || length>FRAME_MAX+NOISE_TAG || length>len(buffer) {return}
     sealed:=buffer[:length]
-    if !raw_receive(c.socket,sealed,stop,SEND_SECONDS*time.Second) {return}
+    if !raw_receive(c,sealed,&begun,stop,wait,deadline) {return}
     plain:=buffer[:length-NOISE_TAG]
     if !cipher_open(&c.receive,sealed,plain) {return}
     if plain[0]==0 || plain[0]>u8(max(Msg)) {return}
@@ -510,18 +536,28 @@ raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
 }
 
 @(private)
-raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,stop:^bool=nil,wait:time.Duration=0) -> bool {
+raw_receive :: proc(
+    c:^Conn,bytes:[]u8,begun:^time.Tick,stop:^bool,wait:time.Duration,
+    deadline:=time.Tick{},
+) -> bool {
     at:=0
     started:=time.tick_now()
     for at<len(bytes) {
-        n,e:=net.recv_tcp(socket,bytes[at:])
+        if deadline!={} && time.tick_since(deadline)>=0 {return false}
+        n,e:=net.recv_tcp(c.socket,bytes[at:])
         if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
-            if stop!=nil && sync.atomic_load(stop) || wait>0 && time.tick_since(started)>wait {return false}
-            // With neither, the socket's own timeout ends the receive.
-            if stop==nil && wait==0 {return false}
+            if stop!=nil && sync.atomic_load(stop) {return false}
+            if begun^!={} {
+                if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
+            } else if wait>0 ? time.tick_since(started)>wait : stop==nil {return false}
             continue
         }
-        if e!=nil || n<=0 {return false}
+        // EOF is terminal even when it coincides with the watch poll deadline.
+        if e!=nil || n<=0 {conn_close(c);return false}
+        // Even a single byte of the length starts a frame. A watch's short
+        // polling interval applies only while no frame has begun.
+        if begun^=={} {begun^=time.tick_now()}
+        else if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
         at+=n
     }
     return true

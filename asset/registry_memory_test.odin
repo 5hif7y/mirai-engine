@@ -5,6 +5,7 @@ import "core:os"
 import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 @(private="file")
 material_bytes_of :: proc(t:^testing.T,types:^Types,id,texture:base.Asset_Id,roughness:f32) -> []u8 {
@@ -176,4 +177,34 @@ registry_knows_a_prefab_by_the_kind_its_header_says :: proc(t:^testing.T) {
     testing.expect(t,found && registry_prefab(written))
     lamp.doc.flags-={.Prefab}
     testing.expect(t,!registry_prefab(held(t,&r,&lamp,id)))
+}
+
+// Memory over a virtual store root has no file to go to: writing it is
+// refused and memory keeps it, while what a disk mount holds is written.
+@(test)
+registry_memory_of_a_virtual_store_root_is_never_written :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"registry-memory-virtual")
+    if folder=="" {return}
+    s,opened:=store.open(fmt.tprintf("%s/store",folder),context.temp_allocator)
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&s)
+    plugin:=fmt.tprintf("%s/plugin",folder)
+    testing.expect_value(t,os.make_directory_all(plugin),nil)
+    r:Registry
+    testing.expect(t,registry_init(&r,fmt.tprintf("%s/virtual",folder)))
+    defer registry_destroy(&r)
+    testing.expect(t,registry_mount(&r,plugin,"plugin"))
+    if !testing.expect_value(t,registry_store_set(&r,&s,nil),Error.None) {return}
+    for c in ([]struct{path:string,error:Error,held:bool}{
+        {"notes.txt",.Invalid,true},
+        {"folder/notes.txt",.Invalid,true},
+        {"plugin/notes.txt",.None,false},
+    }) {
+        testing.expect_value(t,registry_memory_set(&r,c.path,transmute([]u8)string("held")),Error.None)
+        testing.expectf(t,registry_memory_write(&r,c.path)==c.error,"%s",c.path)
+        _,held:=registry_memory_find(&r,c.path)
+        testing.expectf(t,held==c.held,"%s held: %v",c.path,held)
+    }
+    testing.expect(t,!os.exists(fmt.tprintf("%s/virtual",folder)),"no folder is made for the virtual root")
+    testing.expect(t,os.is_file(fmt.tprintf("%s/notes.txt",plugin)))
 }

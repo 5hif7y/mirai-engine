@@ -1,11 +1,13 @@
 package shaders
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
 import "mirai:render/abi"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // What the last generation of a cache was made from and what it published:
@@ -15,10 +17,12 @@ import "mirai:std/serial"
 // compiler and leaves the output alone.
 STAMP_FILE :: "generation.json"
 @(private)
-STAMP_VERSION :: 4
+STAMP_VERSION :: 6
 
 @(private)
-Stamp_File :: struct {path:string,size,time:i64}
+Stamp_Tool :: struct {path:string,size,time:i64,hash:[2]u64}
+@(private)
+Stamp_Output :: struct {path:string,hash:[2]u64}
 
 // The file of a stamp: what it says and what it checks.
 @(private)
@@ -26,7 +30,8 @@ Stamp_Record :: struct {
     version:int,
     request:string,
     stamp:Stamp,
-    tools,outputs:[]Stamp_File,
+    tools:[]Stamp_Tool,
+    outputs:[]Stamp_Output,
     listings:[]Stamp_Listing,
     files:[]Stamp_Source,
 }
@@ -43,14 +48,41 @@ Stamp :: struct {
     shipped:bool, // the embedded code is encoded as Options.ship asks
 }
 
-// size<0: no such file.
+// A clone can lose precision in its timestamps. Compare the published bytes,
+// including CRLF in binary artifacts, and release each buffer before the next.
 @(private)
-file_state :: proc(path:string) -> (state:Stamp_File) {
+output_hash :: proc(path:string) -> (hash:[2]u64,ok:bool) {
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    data,err:=os.read_entire_file(path,context.temp_allocator)
+    if err!=nil {return}
+    return base.hash128(data),true
+}
+
+// Keep tool locations and modification times exact even across project copies.
+@(private)
+tool_state :: proc(path:string) -> (state:Stamp_Tool,ok:bool) {
     state.path=path
     info,error:=os.stat(path,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {state.size=-1;return}
+    if error!=nil || info.type!=.Regular {return}
     state.size,state.time=info.size,time.to_unix_nanoseconds(info.modification_time)
+    state.hash,ok=output_hash(path)
     return
+}
+
+// The stamp moves with a project. Engine and external inputs keep their
+// absolute paths. Only project files are resolved under the new checkout.
+@(private)
+stamp_path :: proc(project,path:string) -> string {
+    if project!="" {
+        if relative,inside:=path_relative(path,project);inside {return path_join(".",relative,allocator=context.temp_allocator)}
+    }
+    return path
+}
+
+@(private)
+stamp_resolve :: proc(g:^Generation,path:string) -> string {
+    if strings.has_prefix(path,"./") {return path_join(g.project,path[2:],allocator=context.temp_allocator)}
+    return path
 }
 
 // Identity of what a generation was asked for.
@@ -62,7 +94,7 @@ request_digest :: proc(
     hash:Sha256
     sha_begin(&hash)
     zero:=[1]u8{0}
-    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,g.project,g.output,"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
+    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g.project,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
         sha_text(&hash,text)
         sha_bytes(&hash,zero[:])
     }
@@ -73,7 +105,7 @@ request_digest :: proc(
     for source in sources {
         sha_text(&hash,source.name)
         sha_bytes(&hash,zero[:])
-        sha_text(&hash,path_clean(source.folder,context.temp_allocator))
+        sha_text(&hash,stamp_path(g.project,path_clean(source.folder,context.temp_allocator)))
         sha_bytes(&hash,zero[:])
     }
     sha_text(&hash,fmt.tprint(transmute(u8)every))
@@ -94,22 +126,18 @@ stamp_current :: proc(g:^Generation,request:string,allocator:=context.allocator)
     data,unread:=os.read_entire_file(path_join(g.cache,STAMP_FILE,allocator=context.temp_allocator),context.temp_allocator)
     record:Stamp_Record
     if unread!=nil || serial.text_decode(string(data),&record,context.temp_allocator)!="" || record.version!=STAMP_VERSION || record.request!=request {return}
-    same :: proc(file:Stamp_File) -> bool {
-        state:=file_state(file.path)
-        return state.size>=0 && state.size==file.size && state.time==file.time
-    }
     if len(record.tools)!=len(Tool) || len(record.outputs)==0 {return}
     for path,tool in g.tools {
-        if record.tools[int(tool)].path!=path || !same(record.tools[int(tool)]) {return}
+        if state,found:=tool_state(path);!found || state!=record.tools[int(tool)] {return}
     }
     for file in record.outputs {
-        if !same(file) {return}
+        if hash,found:=output_hash(stamp_resolve(g,file.path));!found || hash!=file.hash {return}
     }
     for listing in record.listings {
-        if listing_read(listing.path,listing.recursive,context.temp_allocator).hash!=listing.hash {return}
+        if listing_read(stamp_resolve(g,listing.path),listing.recursive,context.temp_allocator).hash!=listing.hash {return}
     }
     for file in record.files {
-        bytes,found:=source_bytes(file.path,context.temp_allocator)
+        bytes,found:=source_bytes(stamp_resolve(g,file.path),context.temp_allocator)
         if found!=(file.hash!="") || (found && sha_of(bytes,context.temp_allocator)!=file.hash) {return}
     }
     stamp=record.stamp
@@ -124,22 +152,26 @@ stamp_current :: proc(g:^Generation,request:string,allocator:=context.allocator)
 @(private)
 stamp_write :: proc(g:^Generation,request,excluded:string,outputs:[]string,stamp:Stamp) -> bool {
     record:=Stamp_Record{version=STAMP_VERSION,request=request,stamp=stamp}
-    tools:=make([dynamic]Stamp_File,context.temp_allocator)
-    for path in g.tools {append(&tools,file_state(path))}
-    published:=make([dynamic]Stamp_File,context.temp_allocator)
+    tools:=make([dynamic]Stamp_Tool,context.temp_allocator)
+    for path in g.tools {
+        state,found:=tool_state(path)
+        if !found {return false}
+        append(&tools,state)
+    }
+    published:=make([dynamic]Stamp_Output,context.temp_allocator)
     for path in outputs {
-        state:=file_state(path)
-        if state.size<0 {return false}
-        append(&published,state)
+        hash,found:=output_hash(path)
+        if !found {return false}
+        append(&published,Stamp_Output{stamp_path(g.project,path),hash})
     }
     listings:=make([dynamic]Stamp_Listing,context.temp_allocator)
     for _,listing in g.sources.listings {
         if path_inside(listing.directory,excluded) || listing.directory==excluded {continue}
-        append(&listings,Stamp_Listing{listing.directory,listing.recursive,listing.hash})
+        append(&listings,Stamp_Listing{stamp_path(g.project,listing.directory),listing.recursive,listing.hash})
     }
     files:=make([dynamic]Stamp_Source,context.temp_allocator)
     for path,file in g.sources.files {
-        if !path_inside(path,excluded) {append(&files,Stamp_Source{path,file.hash})}
+        if !path_inside(path,excluded) {append(&files,Stamp_Source{stamp_path(g.project,path),file.hash})}
     }
     slice.sort_by(listings[:],proc(a,b:Stamp_Listing) -> bool {return a.path<b.path if a.path!=b.path else !a.recursive && b.recursive})
     slice.sort_by(files[:],proc(a,b:Stamp_Source) -> bool {return a.path<b.path})

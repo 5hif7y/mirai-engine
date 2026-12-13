@@ -35,7 +35,9 @@ A file of a change opens in the tab where the view's list was (`editor/kai_detai
 what the change did to it as `ka.file_detail` reads it, the same that `kai.diff` gives with
 `file`: a text by its lines with their numbers, the lines it did not touch folded; an asset by the
 rows and fields its driver tells apart, each on its entity; a binary or oversized file by its
-sizes. A detail keeps `ka.DETAIL_ROWS` rows and counts the rest, is read once into its own arena
+sizes. The comparison of two sides in memory is `ka.detail_bytes`, which the review of a live
+proposal (Session, `collab.proposals`) shares with bounds of its own (`LIVE_DIFF_TEXT`). A detail
+keeps `ka.DETAIL_ROWS` rows and counts the rest, is read once into its own arena
 when it opens, and draws only the rows in sight. Bytes not in the store yet say so: a machine holds
 the files of what it stood on, and a Switch or a restore brings those of another change from the
 server.

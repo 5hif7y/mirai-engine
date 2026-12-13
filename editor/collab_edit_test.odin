@@ -1,14 +1,17 @@
 package editor
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import erender "mirai:engine/render"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
@@ -32,7 +35,7 @@ an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^
     end:=Session{info=s.info,edit_world=&other,edits=&edits,selection=&selection}
     history.edits_reset(&edits,core.world_ref(&other,s.info))
     sent:=new(Collab_State);defer free(sent)
-    sent.role,sent.phase=.Guest,.Joined
+    sent.role,sent.phase,sent.role_in_repo=.Guest,.Joined,.Writer
     collab_tables_build(&end,sent)
     defer collab_tables_free(sent)
     collab_journal_reset(&end,sent)
@@ -129,8 +132,66 @@ a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^tes
     if !testing.expect(t,collab_snapshot_send(&f.s,st,&peer)) || !testing.expect_value(t,len(peer.out),1) {return}
     sent:=peer.out[0]
     testing.expect_value(t,Collab_Message(sent[0]),Collab_Message.Snapshot)
-    testing.expect(t,collab_snapshot_load(&f.s,st,sent[1:]))
+    testing.expect(t,collab_snapshot_load(&f.s,st,sent[9:]))
     testing.expect_value(t,world.entities.alive,64)
+}
+
+// A late join reads the game the host started, even when both documents
+// have since changed. Only the guest's Play World sees the snapshot.
+@(test)
+a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testing.T) {
+    f:=new(Play_Test);defer free(f)
+    if !play_test_open(t,f) {return}
+    defer play_test_close(f)
+    s:=&f.s
+    s.project_root=base.test_folder(t,"collab-play")
+    if s.project_root=="" {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=s.project_root,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    f.app.assets=&assets
+    file:=play_copy_file(s,PLAY_SCENE)
+    s.document.id={4,5}
+    if !testing.expect_value(t,document_write(s,file,false),Document_Error.None) {return}
+    s.document.id={7,8}
+    world:=cast(^Play_Test_World)f.data
+    core.edit(&world.transforms,f.original).position.x=22
+    history.selection_set(s.selection,{f.original})
+    cursor:=s.edits.cursor
+    st:=new(Collab_State);defer free(st)
+    st.role,st.phase=.Guest,.Joined
+    p:=providers(s)
+    p.plays=true
+    p.play={
+        game=proc(s:^Session) -> u32 {return 42},
+        joined=proc(s:^Session) -> bool {return true},
+        scene_arrived=proc(s:^Session,game:u32,snapshot:^asset.Asset) {
+            if snapshot==nil {notify(s,"Missing snapshot");return}
+            if game==42 && snapshot.blob.header.id==(base.Asset_Id{4,5}) {play_start(s,players=1,snapshot=snapshot)}
+        },
+    }
+    peer:Collab_Peer
+    defer collab_peer_free(&peer)
+    for game,i in ([4]u32{41,42,42,42}) {
+        if i==2 {testing.expect(t,os.write_entire_file(file,[]u8{1,2,3})==nil)}
+        if i==3 {testing.expect(t,os.remove(file)==nil)}
+        s.toast_length=0
+        collab_play_scene_send(s,&peer,game)
+        if !testing.expect_value(t,len(peer.out),i+1) {return}
+        collab_receive(s,st,0,peer.out[i],0)
+        if i==1 {
+            r:=run_find(s,0)
+            if !testing.expect(t,r!=nil && s.mode==.Play && host.app_world_count(s.app)==2) {return}
+            w:=cast(^Play_Test_World)r.world
+            original:=core.entity_of(&w.entities,1)
+            local,found:=core.get(&w.transforms,original)
+            testing.expect(t,found && local.position.x==1 && w!=world)
+            play_stop(s)
+        } else {testing.expect_value(t,string(s.toast[:s.toast_length]),"Missing snapshot")}
+        testing.expect(t,s.mode==.Edit && !running(s) && host.app_world_count(s.app)==1)
+        testing.expect(t,s.edit_world==f.data && s.document.id==base.Asset_Id{7,8} && s.edits.cursor==cursor)
+        testing.expect(t,history.selection_active(s.selection)==f.original && entity_local(edited_world(s),f.original).position.x==22)
+    }
 }
 
 // Selecting holds nothing: what another editor of the session has selected
@@ -206,6 +267,35 @@ what_another_editor_selected_is_edited_and_stays_outlined :: proc(t:^testing.T) 
     testing.expect_value(t,levels[core.entity_index(e)],agent_level(1))
 }
 
+@(test)
+session_messages_are_bounded_by_sender_and_type_before_assembly :: proc(t:^testing.T) {
+    st:=new(Collab_State)
+    defer free(st)
+    st.role=.Host
+    peer:=&st.peers[1]
+    peer^={used=true,joined=true,admitted=true,role=.Reader}
+    for k in ([]Collab_Message{.Proposal,.Edit,.File_Inline,.Snapshot,.Play_Scene}) {
+        testing.expect_value(t,collab_message_limit(st,peer,k),int(COLLAB_CONTROL_BYTES))
+    }
+    peer.role=.Writer
+    testing.expect_value(t,collab_message_limit(st,peer,.Edit),int(COLLAB_EDIT_BYTES))
+    testing.expect_value(t,collab_message_limit(st,peer,.Proposal),int(LIVE_MESSAGE_BYTES))
+    testing.expect_value(t,collab_message_limit(st,peer,.Snapshot),int(COLLAB_CONTROL_BYTES))
+    peer.joined=false
+    testing.expect_value(t,collab_message_limit(st,peer,.Proposal),int(COLLAB_CONTROL_BYTES))
+    // A fragment does not get to upgrade the first byte to a larger kind.
+    st.role=.Guest
+    st.phase=.Joined
+    defer collab_peer_free(peer)
+    _,whole:=collab_incoming(st,peer,{data=[]u8{u8(Collab_Message.Ready)},more=true})
+    testing.expect(t,!whole && len(peer.incoming)==1)
+    large:=make([]u8,COLLAB_CONTROL_BYTES,context.temp_allocator)
+    large[0]=u8(Collab_Message.Snapshot)
+    _,whole=collab_incoming(st,peer,{data=large})
+    defer delete(st.reason,runtime.heap_allocator())
+    testing.expect(t,!whole && st.phase==.Ended && len(peer.incoming)==1)
+}
+
 // A large message crosses a session as one, under loss: the reliable channel
 // streams it from the queue of its peer and the other end takes it whole from
 // its pieces.
@@ -255,4 +345,57 @@ a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
         if arrived {break}
     }
     testing.expect(t,arrived,"the message arrives")
+}
+
+@(test)
+a_guest_replays_every_row_when_its_undo_crosses_a_host_delete :: proc(t:^testing.T) {
+    for payload in ([2]base.Entity_Id{1,2}) {
+        world:Pick_Test_World
+        if !test_world_init(t,&world) {return}
+        defer test_world_destroy(&world)
+        w:=test_world_ref(&world)
+        edits:history.Edits
+        defer history.edits_free(&edits)
+        selection:history.Selection
+        defer delete(selection.entities)
+        s:=Session{info=w.info,edit_world=&world,edits=&edits,selection=&selection}
+        // The guest has already undone its delete when the host's delete arrives.
+        old:=core.create(&world.entities)
+        id:=core.Id{payload}
+        local:=core.Transform{{3,4,5},1,{1,1,1}}
+        mesh:=erender.Mesh_Renderer{shape=.Cube}
+        core.add(&world.ids,old,{1})
+        core.add(&world.transforms,old,local)
+        core.add(&world.meshes,old,mesh)
+        core.world_settle(w)
+        history.edits_reset(&edits,w)
+        st:=new(Collab_State)
+        defer free(st)
+        st.role,st.sent_edits=.Guest,2
+        collab_tables_build(&s,st)
+        defer collab_tables_free(st)
+        remove,undo:Collab_Ops
+        collab_ops_begin(&remove)
+        collab_ops_begin(&undo)
+        collab_op_write(&remove,&remove.tail,.Remove,base.name_hash("Id"),1,nil)
+        collab_op_write(&undo,&undo.head,.Set,base.name_hash("Id"),1,mem.ptr_to_bytes(&id))
+        collab_op_write(&undo,&undo.body,.Set,base.name_hash("Transform"),1,mem.ptr_to_bytes(&local))
+        collab_op_write(&undo,&undo.body,.Set,base.name_hash("Mesh_Renderer"),1,mem.ptr_to_bytes(&mesh))
+        collab_edit_apply(&s,st,collab_ops_pack(&remove,.Edit,0))
+        st.echoed_edits+=1
+        collab_edit_apply(&s,st,collab_ops_pack(&remove,.Edit,1),true)
+        testing.expect_value(t,world.entities.alive,0)
+        st.echoed_edits+=1
+        collab_edit_apply(&s,st,collab_ops_pack(&undo,.Edit,1),true)
+        testing.expect_value(t,len(st.crossed),0)
+        if payload!=1 {
+            testing.expect_value(t,world.entities.alive,0)
+            continue
+        }
+        made:=core.entity_of(&world.entities,1)
+        if !testing.expect(t,made!=old && made!=core.NONE) {continue}
+        transform,placed:=core.get(&world.transforms,made)
+        renderer,shown:=core.get(&world.meshes,made)
+        testing.expect(t,placed && transform==local && shown && renderer.shape==mesh.shape)
+    }
 }

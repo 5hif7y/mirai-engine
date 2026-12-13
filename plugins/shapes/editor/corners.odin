@@ -140,7 +140,7 @@ corner_drag_move :: proc(s:^editor.Session,drag:^Corner_Drag,to:[2]f32) -> shape
     if corner_at(&c,drag.vertex)==corner_at(&drag.corners,drag.vertex) {return .None}
     w:=editor.editing_world(s)
     if !drag.opened {
-        if !history.edits_begin(s.edits,s.selection,"Move corner") {return .Invalid}
+        if _,ready:=editor.edit_open(s,"Move corner");!ready {return .Invalid}
         drag.opened=true
     }
     if !corners_write(s,w,drag.entity,&c) {return .Invalid}
@@ -167,8 +167,8 @@ corner_edit :: proc(s:^editor.Session,e:core.Entity,op:Corner_Op,index:int,at:[2
     c,found:=corners_of(w,e)
     if !found {return .Invalid}
     if error:=corner_apply(&c,op,index,at);error!=.None {return error}
-    opened:=!s.edits.open
-    if opened && !history.edits_begin(s.edits,s.selection,label) {return .Invalid}
+    opened,ready:=editor.edit_open(s,label)
+    if !ready {return .Invalid}
     written:=corners_write(s,w,e,&c)
     if opened {
         if written {history.edits_end(s.edits)} else {history.edits_cancel(s.edits,w)}

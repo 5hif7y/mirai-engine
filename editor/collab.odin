@@ -44,23 +44,25 @@ import "mirai:ui"
 //
 // A session is one of a repository of the project's Kai org: its members
 // with a role of their own in it see and join it, through the org's server,
-// which introduces each guest to the host (collab_project.odin); the editors
-// then speak directly over UDP. A guest stands its working copy on the
-// revision the host hosts before it enters, and files edited in the session
+// which introduces each guest to the host (collab_project.odin). A guest
+// that cannot reach the host over UDP can send its sealed datagrams through
+// the same server. A guest builds the host's published
+// revision in a separate directory, and files edited in the session
 // travel as chunks of the stores (collab_chunks.odin).
 
 COLLAB_PORT :: 7950 // a host's, unless another is asked; taken, the system gives another
-COLLAB_VERSION :: 11 // of the messages: an editor of another one has another version of the project
+COLLAB_VERSION :: 18 // of the messages: an editor of another one has another version of the project
 COLLAB_PEERS :: 8
 COLLAB_NAME_BYTES :: 32
 COLLAB_SELECTION :: 16
 COLLAB_PRESENCE_INTERVAL :: 1.0/12
 COLLAB_EDIT_INTERVAL :: 1.0/30
 COLLAB_PRESENCE_SEEN :: 3.0 // seconds
-COLLAB_MESSAGE_BYTES :: 1<<30 // what one message may hold: a peer that sends more is cut off
+COLLAB_SCENE_BYTES :: 1<<30   // only the host sends snapshots or a frozen game
+COLLAB_EDIT_BYTES :: 64<<20   // a single editor gesture
+COLLAB_CONTROL_BYTES :: 16<<10 // roster, presence, markers and short requests
 COLLAB_HELLO_BYTES :: 256     // a Hello a host keeps while it waits to admit its sender
 COLLAB_HELLO_TIMEOUT :: 10.0
-COLLAB_LEAVE_WAIT :: 8*time.Millisecond // for the pump and the worker to send the goodbye
 COLLAB_PLAYING :: u8(1) // presence: inside a Play or a Simulate of its own
 COLLAB_SERVING :: u8(2) // presence: serves the game of a plugin, whose offer follows
 COLLAB_JOINED :: u8(4)  // presence: a guest that plays the game the host serves
@@ -74,6 +76,7 @@ Collab_Phase :: enum u8 {Idle,Connecting,Updating,Syncing,Joined,Ended}
 Collab_Error :: enum u8 {
     None,
     Busy,        // a session is open
+    Agents,
     Playing,
     No_Org,      // the project is no repository of a Kai org
     Transport,   // the port could not be opened
@@ -81,13 +84,17 @@ Collab_Error :: enum u8 {
     No_Random,   // the system gives no secure random bytes, which the session is sealed with
     No_Store,    // the editor has no store, where the files of the session travel through
     No_Project,  // the editor has no project to share or to join into
+    Build,
     Working,     // the working copy could not be recorded
+    Conflicts,
+    Reopen,
 }
 
 collab_error_text :: proc(error:Collab_Error) -> string {
     switch error {
     case .None:      return ""
     case .Busy:      return "a session is open; leave it first"
+    case .Agents:    return "Wait for the agents working on this document to finish before hosting or joining"
     case .Playing:   return "a game is playing; stop it first"
     case .No_Org:    return "the project is no repository of a Kai org: publish it to one first (Kai tab)"
     case .Transport: return "the port could not be opened"
@@ -95,20 +102,24 @@ collab_error_text :: proc(error:Collab_Error) -> string {
     case .No_Random: return "this system gives no secure random bytes to seal the session with"
     case .No_Store:  return "the editor has no store, which the files of the session travel through: start it with --store <folder>"
     case .No_Project: return "the editor has no project: open the repository's"
-    case .Working:   return "the working copy could not be recorded: the Kai tab says why"
+    case .Working:   return "Save your work and finish any pending operation before joining"
+    case .Conflicts: return "Resolve the Kai conflicts before sharing this project"
+    case .Build:     return "Build the project before hosting a session"
+    case .Reopen:    return "The device, repository or project code changed during the restart"
     }
     return ""
 }
 
 @(private)
 Collab_Message :: enum u8 {
-    Hello=1,Welcome,Snapshot,Ready,Edit,Presence,Roster,Reject,
-    Play_Mark,Play_Scene_Request,Play_Scene,           // the scene of a game of the host on the network (collab_play.odin)
+    Hello=1,Welcome,Snapshot,Ready,Edit,Presence,Roster,
+    Play_Scene_Request,Play_Scene,           // the scene of a game of the host on the network (collab_play.odin)
     Agents,                                            // the agents of an editor (collab_agents.odin)
     Ping,                                              // a point of the scene an editor pinged (collab_ping.odin)
     File,                                              // an asset file an editor changed, by its address (collab_files.odin)
     Project,                                           // the revision the host stands on now (collab_project.odin)
     File_Inline,                                       // an asset file of an edit still open, with its bytes (collab_files.odin)
+    Proposal,Proposal_Answer,                          // files a guest proposes and the host's answer (collab_proposals.odin)
 }
 
 // Set: the whole row, for whoever has none. Fields: runs of bytes of a row,
@@ -119,6 +130,9 @@ Collab_Op :: enum u8 {Set=1,Remove,Turn,Fields}
 
 @(private)
 Collab_Peer :: struct {
+    snapshot:u64, // sequence on this reliable connection; only its last Ready enables editing
+    obsolete:bool, // connected to the build being replaced
+    behind:bool,   // the host: joined on the previous build of this World layout until its next Hello names the current one
     used,joined:bool,    // used: connected; joined: has the scene
     connection:wire.Connection,
     name:[COLLAB_NAME_BYTES]u8,
@@ -150,7 +164,13 @@ Collab_Peer :: struct {
 
 @(private)
 collab_editor_peer :: proc(peer:^Collab_Peer) -> bool {
-    return peer.used && (peer.joined || peer.client!=0)
+    return peer.used && !peer.obsolete && (peer.joined || peer.client!=0)
+}
+
+@(private)
+collab_peer_relayed :: proc(st:^Collab_State,peer:^Collab_Peer) -> bool {
+    stats,ok:=wire.connection_stats(&st.host,peer.connection)
+    return ok && stats.address.kind==.Relay
 }
 
 // What a component needs to travel: its size, the fields a scene saves of it, the transient bytes that stay local and its Entity fields.
@@ -200,34 +220,36 @@ Collab_State :: struct {
     org:vcs.Org_Id,
     repo:vcs.Repo_Id,
     revision:vcs.Revision, // what the host hosts at, the guest stands on
-    host_key:vcs.Key,    // a guest: its host's device key
+    host_key:vcs.Key,    // the host's Kai device, pinned for this session
     role_in_repo:vcs.Role, // a guest: its own role in the repository
-    kept:vcs.Revision,   // a guest: the change its local edits stayed in when it joined
+    code:store.Hash,     // content digest of the sources of the loaded build
     probed:bool,         // the server's echo answered this end's UDP
     at:wire.Address,     // a guest: the host there before where the server says (a test's network)
-    invitation:wire.Invitation, // a guest: where the host is
+    host_addresses:[vcs.SESSION_CANDIDATES]wire.Address, // a guest: where the host is
     self:u8,
     peers:[COLLAB_PEERS]Collab_Peer,
     layout:u32,
+    world:u64,           // core.world_layout_hash of the loaded build
+    kept:bool,           // a guest: the host keeps this connection while the guest builds revision
+    built_late:bool,     // the host: wait for the previous revision or a settled workspace
+    publish_at:time.Tick, // the host: when its last build began to go up
+    publish_ms:f64,      // and how long that paused the session's traffic
     tables:[]Collab_Table,
     cursor:u64,                         // in the changes of the journal of the document
     told:map[Collab_Key]Collab_Told,    // the rows of edits not in the journal yet, as the others were told them
     told_values:[dynamic]u8,
-    crossed:map[Collab_Key]struct{},    // a guest: the rows other ends wrote while edits of its own were on their way to the host
+    crossed:map[Collab_Row]struct{},    // a guest: the rows other ends wrote while edits of its own were on their way to the host
     by_hash:map[u64]int,
     epoch:u64,            // of the history of the document being shared
     presence_at,edit_at:f64,
     sent_edits,received_edits,sent_ops,received_ops:u64,
-    guest_name:[COLLAB_NAME_BYTES]u8,
-    guest_name_length:int,
     echoed_edits:u64,     // a guest: its Edit messages the host sent back
-    play_serial:u32,      // a guest: the last game of the host it saw the mark of
-    play_copied:bool,     // and its copy of the scene of that game is written
     figures:[COLLAB_PEERS]Presence, // of the others, by their place in peers
     agent_figures:[COLLAB_PEERS][COLLAB_AGENTS]Presence, // of their agents
     agents_key:u64,  // of the agents of this end as last sent
     agents_at:f64,
     files_out:[dynamic]string, // asset files changed here since the last update, by their paths in the registry
+    changed_files:map[string]bool, // the host: touched since the shared revision, true for removals
     applying_file:bool,        // a file of another end is being put: its change is not this end's
     fetches:[dynamic]Collab_Fetch, // files of other ends whose chunks are being fetched
     served:map[store.Hash]struct{}, // the chunks of files this end told of, which it serves
@@ -238,22 +260,23 @@ Collab_State :: struct {
     // The host: what the server said of its guests' roles, and the revisions it offered.
     roles_seen:u64,
     asked:vcs.Revision,
-    offered_at:f64,
-    offers:int,
-    // A guest: it connected, an update asked for, those done, and its own switch running.
     connect_asked:bool,
-    update_due:bool,
-    updates:int,
-    switching:bool,
+    rebound:bool, // guest: already tried a second source port for this handshake
+    probe_at:f64, // guest: next direct check while relayed
+    probe_index:int,
+    build_pending:bool,
+    live:Live_Proposals, // files guests propose to the host (collab_proposals.odin)
 }
 
 @(storage)
 Collab :: struct {
     state:^Collab_State,
+    pending:^Collab_Link,
+    scroll:[2]f32,
+    failure:[256]u8,
     // The fields of the Session popup.
     name:[COLLAB_NAME_BYTES]u8,
     name_length:int,
-    joining:bool,
     error:Collab_Error,
     client:u64,   // who this editor is in every session: one that joins again takes its place back
     pings:[COLLAB_PEERS]Collab_Ping, // the last of each editor, by its place in the session; this one alone is 0
@@ -300,7 +323,26 @@ collab_hosting :: proc(s:^Session) -> bool {
 // A guest cannot open another scene without leaving the session.
 collab_can_open :: proc(s:^Session) -> bool {
     st:=collab_state(s)
-    return st==nil || st.role!=.Guest || st.phase==.Ended
+    return !live_guest(s) && (st==nil || st.role!=.Guest)
+}
+
+// Project structure is fixed for the life of the shared build. Personal
+// editor settings do not change that build.
+@(private)
+collab_can_configure :: proc(s:^Session) -> bool {
+    c:=collab_of(s)
+    return !live_guest(s) && !collab_active(s) && s.live_next==nil && (c==nil || c.pending==nil)
+}
+
+COLLAB_READ_ONLY :: "Only writers can edit the shared project."
+COLLAB_NOT_READY :: "Wait for the live session to connect before editing."
+
+@(private)
+collab_edit_error :: proc(s:^Session) -> string {
+    st:=collab_state(s)
+    if st==nil || st.role!=.Guest {return live_guest(s)?COLLAB_NOT_READY:""}
+    if st.phase!=.Joined {return COLLAB_NOT_READY}
+    return st.role_in_repo<.Writer?COLLAB_READ_ONLY:""
 }
 
 collab_summary :: proc(s:^Session) -> string {
@@ -324,13 +366,19 @@ collab_summary :: proc(s:^Session) -> string {
 
 // ---------------------------------------------------------------- layout
 
+// What two ends agree on to exchange operations: of each World table its
+// name, its layout, whether a scene stores it and the fields it saves.
 @(private)
 collab_layout_hash :: proc(info:^core.World_Info) -> u32 {
     hash:=base.hash_combine(0x6d63,COLLAB_VERSION)
     for t in info.tables {
         if t.place!=.World {continue}
         hash=base.hash_combine(hash,base.name_hash(t.name))
-        hash=base.hash_combine(hash,u64(t.info.size))
+        hash=base.hash_combine(hash,core.type_layout_hash(t.info))
+        hash=base.hash_combine(hash,u64(t.derived))
+        for field in history.saved_fields(info,t.info) {
+            hash=base.hash_combine(base.hash_combine(hash,u64(field[0])),u64(field[1]))
+        }
     }
     return u32(hash)~u32(hash>>32)
 }
@@ -340,7 +388,7 @@ collab_tables_build :: proc(s:^Session,st:^Collab_State) {
     st.tables=make([]Collab_Table,len(s.info.tables))
     st.by_hash=make(map[u64]int)
     st.told=make(map[Collab_Key]Collab_Told)
-    st.crossed=make(map[Collab_Key]struct{})
+    st.crossed=make(map[Collab_Row]struct{})
     for &t,i in s.info.tables {
         if t.place!=.World || i>=len(s.edits.saved) || !s.edits.saved[i] {continue}
         size:=t.info.size
@@ -367,10 +415,14 @@ collab_tables_free :: proc(st:^Collab_State) {
 // ---------------------------------------------------------------- start and end
 
 @(private)
-collab_name_set :: proc(c:^Collab,name:string) {
+collab_name_set :: proc(s:^Session,name:string) {
+    c:=collab_of(s)
     text:=strings.trim_space(name)
+    if text=="" && c.name_length!=0 {return}
+    if text=="" && s.kai!=nil && s.kai.team!=nil {text=strings.trim_space(s.kai.team.team.name)}
     if text=="" {text="Editor"}
-    c.name_length=copy(c.name[:COLLAB_NAME_BYTES-1],text)
+    c.name_length=kai_text_put(c.name[:COLLAB_NAME_BYTES-1],text)
+    c.name[c.name_length]=0
 }
 
 @(private)
@@ -384,22 +436,25 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
     if s.store.root=="" {return nil,.No_Store}
     if s.mode!=.Edit {return nil,.Playing}
     if c.state!=nil {collab_destroy(s)}
-    collab_name_set(c,name)
+    c.failure={}
+    collab_name_set(s,name)
     st=new(Collab_State)
     st.role=role
     st.org,st.repo=link.org,link.repo
-    st.layout=collab_layout_hash(s.info)
+    st.layout,st.world=collab_layout_hash(s.info),core.world_layout_hash(s.info)
     made:bool
     if st.dh,made=wire.dh_key();!made {
         free(st)
         return nil,.No_Random
     }
     st.virtual=transport.send!=nil
-    if !st.virtual && !wire.udp_open(&st.udp,wire.address_any6(role==.Host?port:0)) {
+    udp:=&st.udp
+    if role==.Guest && s.live!=nil {udp=&s.live.udp}
+    if !st.virtual && !udp.open && !wire.udp_open(udp,wire.address_any6(role==.Host?port:0)) {
         free(st)
         return nil,.Transport
     }
-    st.lu.inner=transport if st.virtual else wire.udp_transport(&st.udp)
+    st.lu.inner=transport if st.virtual else wire.udp_transport(udp)
     st.link=new(Collab_Link)
     desc:=wire.Host_Desc{
         mode=.Server if role==.Host else .Client,transport=remote.live_transport(&st.lu,st.lu.inner),
@@ -418,28 +473,47 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
     }
     collab_tables_build(s,st)
     st.epoch=s.edits.epoch
-    st.port=int(st.udp.address.port)
+    st.port=int(udp.address.port)
     st.started=collab_now(st)
     c.state=st
     return st,.None
 }
 
-// Hosts a session of the project's repository at the revision its working
-// copy stands on, which goes up to the org's server first (as a backup: main
-// stays where it is). port: 0 for COLLAB_PORT.
-collab_host :: proc(s:^Session,port:int,name:string,transport:=wire.Transport{}) -> Collab_Error {
-    if collab_active(s) {return .Busy}
-    link,linked:=collab_link(s)
-    if !linked {return .No_Org}
+// A guest can only export a tree without conflict entries.
+@(private)
+collab_revision :: proc(s:^Session) -> (revision:vcs.Revision,error:Collab_Error) {
     w,message:=kai_prepare(s)
     if w==nil {
         notify(s,message)
-        return .Working
+        return {},.Working
     }
-    revision:=vcs.repo_working(&w.repo)
+    if len(w.state.conflicts)!=0 {return {},.Conflicts}
+    return vcs.repo_working(&w.repo),.None
+}
+
+// Hosts a session of the project's repository at the revision its working
+// copy stands on, which goes up to the org's server first (as a backup: main
+// stays where it is). port: 0 for COLLAB_PORT.
+collab_host :: proc(s:^Session,port:int,name:string,transport:=wire.Transport{},reopen:=Live_Reopen{}) -> Collab_Error {
+    if ai_working_count(s)>0 {return .Agents}
+    if collab_active(s) || live_guest(s) || collab_of(s).pending!=nil ||
+       plugins_git_busy(s) || s.settings_project.unsaved || s.settings_unsaved && s.settings_layer==.Project {return .Busy}
+    link,linked:=collab_link(s)
+    if !linked {return .No_Org}
+    if s.build==nil || build_busy(s.build) || s.build.reload || code_changed(s) {return .Build}
+    code,ok:=live_code_hash(s.project_root)
+    if !ok {return .Build}
+    if reopen.device!={} && !live_reopen_matches(reopen,link,s.kai.team.team.identity.key,code) {return .Reopen}
+    revision,problem:=collab_revision(s)
+    if problem!=.None {return problem}
     st,error:=collab_start(s,.Host,port>0?port:COLLAB_PORT,name,link,transport)
     if error!=.None {return error}
-    st.revision,st.asked=revision,revision
+    st.revision,st.asked,st.code=revision,revision,code
+    st.host_key=s.kai.team.team.identity.key
+    if !live_reopen_restore(s,st,reopen.proposals) {
+        collab_destroy(s)
+        return .Reopen
+    }
     st.phase=.Updating
     st.mapping_on=!st.virtual && wire.mapping_start(&st.mapping,u16(st.port))
     return .None
@@ -456,44 +530,41 @@ collab_host_ready :: proc(s:^Session,st:^Collab_State) {
     collab_journal_reset(s,st)
 }
 
-// Joins the session of the project's repository host hosts: its name, its
-// name@device, the first hex digits of its key, or "" for the only one. The
-// working copy stands on the host's revision first, what it had edited kept
-// in its change (Kai's undo takes it back), then the scene is replaced by the
-// host's. at: the host there before where the server says it is (a test's
-// network).
+// Download and build before changing the open project.
 collab_join :: proc(s:^Session,host,name:string,at:=wire.Address{},transport:=wire.Transport{}) -> Collab_Error {
     link,linked:=collab_link(s)
     if !linked || len(host)>len(Collab_Link{}.who) {return .No_Org}
-    st,error:=collab_start(s,.Guest,0,name,link,transport)
-    if error!=.None {return error}
-    st.phase=.Connecting
-    st.self=0xff
-    st.at=at
-    if !collab_link_begin(s,st,false,host) {
-        collab_destroy(s)
-        return .Transport
-    }
-    return .None
+    return collab_join_link(s,link,host,name,same_project=true,at=at,transport=transport)
 }
 
-// Ends the session; the scene stays as it is.
+// Joins a live session of link (same project or another org repository). When
+// clone_folder is non-empty, pulls the repository locally there first, reusing
+// all objects already in s.store.
+collab_join_link :: proc(
+    s:^Session,link:remote.Link,host,name:string,
+    local_root:="",clone_folder:="",same_project:=false,
+    at:=wire.Address{},transport:=wire.Transport{},
+) -> Collab_Error {
+    if link.org=={} || link.repo=={} || len(host)>len(Collab_Link{}.who) {return .No_Org}
+    if collab_active(s) || live_guest(s) {return .Busy}
+    if collab_state(s)!=nil {collab_destroy(s)}
+    return live_prepare(s,link,host,name,at,transport,local_root=local_root,clone_folder=clone_folder,same_project=same_project)
+}
+
+// A guest returns to the personal project after this frame.
 collab_leave :: proc(s:^Session) {
+    live_dispose(s.live_next)
+    s.live_next=nil
+    if c:=collab_of(s);c!=nil {
+        live_cancel(c)
+        c.asked={}
+        c.failure={}
+    }
+    if live_guest(s) {s.live_return=true}
     st:=collab_state(s)
     if st==nil || st.role==.None {return}
-    if st.phase!=.Ended {
-        bye:=[1]u8{u8(Collab_Message.Reject)}
-        if st.role==.Host {
-            for &peer,i in st.peers {
-                if i!=0 && collab_editor_peer(&peer) {
-                    collab_send(st,peer.connection,CONTROL_CHANNEL,bye[:])
-                }
-            }
-        }
-        collab_disconnect(st,0,.Closed)
-        // The worker sends them before the host goes.
-        time.sleep(COLLAB_LEAVE_WAIT)
-    }
+    // End the guest's game before releasing the session assets it reads.
+    if st.role==.Guest && collab_in_game(s) {play_plugin_stop(s)}
     collab_destroy(s)
 }
 
@@ -509,28 +580,28 @@ collab_guest_forget :: proc(s:^Session) {
 }
 
 @(private)
-collab_destroy :: proc(s:^Session) {
+collab_destroy :: proc(s:^Session,reason:=wire.Disconnect_Reason.Closed) {
     c:=collab_of(s)
     st:=c.state
     if st==nil {return}
-    if st.link!=nil {sync.atomic_store(&st.link.stop,true)}
     if st.mapping_on {wire.mapping_close(&st.mapping)}
     // Stop net.Host before freeing st.link (which its authorize callback uses)
     // and before closing UDP (which both net.Host and st.link send through).
-    wire.host_destroy(&st.host)
+    wire.host_destroy(&st.host,reason)
+    remote.live_relay_drain(&st.lu)
     if st.link!=nil {
         if st.link.thread!=nil {collab_link_free(st.link)} else {free(st.link)}
         st.link=nil
     }
     if !st.virtual {wire.udp_close(&st.udp)}
     for &peer in st.peers {collab_peer_free(&peer)}
-    for path in st.files_out {delete(path)}
-    delete(st.files_out)
+    collab_files_free(st)
     for &f in st.fetches {collab_fetch_free(&f)}
     delete(st.fetches)
     delete(st.served)
     delete(st.reason,runtime.heap_allocator())
     collab_tables_free(st)
+    live_proposals_free(&st.live)
     history.journal_reading(s.edits,false)
     for &tab in s.documents {history.journal_reading(&tab.edits,false)}
     guest:=st.role==.Guest
@@ -646,26 +717,45 @@ collab_peer_name :: proc(s:^Session,id:int) -> string {
 // Called every frame between frames, after the editor: network, edits, presence.
 @(private)
 collab_update :: proc(s:^Session) {
+    // Only a session its host keeps goes on while the next build is prepared.
+    if s.live_return || s.live_next!=nil && !collab_active(s) {return}
     collab_invites_poll(s)
-    if c:=collab_of(s);c!=nil {collab_asked_poll(s,c)}
+    if c:=collab_of(s);c!=nil {
+        collab_asked_poll(s,c)
+        if c.pending!=nil {
+            live_prepare_poll(s,c)
+            if !collab_active(s) {return}
+        }
+    }
+    if live_guest(s) && !collab_active(s) {s.live_return=true;return}
     st:=collab_state(s)
-    if st==nil || st.role==.None || st.phase==.Ended {return}
+    if st==nil || st.role==.None {return}
+    // The worker can still acknowledge edits after a failed host stops polling.
+    // Release the transport once the last command has returned its buffers.
+    defer if st.role==.Host && st.phase==.Ended {
+        base.text_set(collab_of(s).failure[:],st.reason)
+        notify(s,st.reason)
+        collab_destroy(s)
+    }
+    if st.phase==.Ended {return}
     now:=collab_now(st)
     if st.role==.Host {collab_host_poll(s,st,now)} else {collab_guest_poll(s,st,now)}
-    if st.phase==.Ended {return}
+    // While a build is being published, the host has new code and still
+    // advertises the previous revision. Compare Hellos only after both match.
+    if st.phase==.Ended || st.role==.Host && st.phase==.Updating {return}
+    if st.role==.Host && st.phase==.Joined {live_validation_poll(s,st)}
+    live_drafts_poll(&st.live)
     for command in wire.host_poll(&st.host) {
         collab_command(s,st,command,now)
         if st.phase==.Ended {return}
     }
-    collab_guest_update(s,st)
-    if st.phase==.Ended || st.role==.Host && st.phase==.Updating {return}
     // The scene of the document was replaced: the host shares the new one.
     if st.epoch!=s.edits.epoch {
         st.epoch=s.edits.epoch
         if st.role==.Host {
             collab_journal_reset(s,st)
             for &peer,i in st.peers {
-                if i!=0 && peer.used && peer.joined {collab_snapshot_send(s,st,&peer)}
+                if i!=0 && collab_editor_peer(&peer) {collab_snapshot_send(s,st,&peer)}
             }
         } else if st.phase==.Joined && !collab_snapshot_loading(st) {
             collab_end(st,"the scene was replaced")
@@ -710,6 +800,10 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
     switch command.kind {
     case .Connected:
         if st.role==.Guest {
+            sync.mutex_lock(&st.link.lock)
+            st.link.direct=!st.link.need_relay
+            sync.cond_signal(&st.link.decision)
+            sync.mutex_unlock(&st.link.lock)
             st.peers[0].used=true
             st.peers[0].connection=command.connection
             collab_hello(s,st)
@@ -733,14 +827,25 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
         if st.role==.Guest {
             reason:="the host left"
             #partial switch command.reason {
-            case .Denied_Version: reason="this editor was built from other code than the host's project, whose files are here now: build the editor (Build) and join again"
+            case .Restart:
+                if live_guest(s) && (st.phase==.Joined || st.phase==.Syncing) &&
+                   command.connection!=0 && command.connection==st.peers[0].connection &&
+                   s.live.host!={} && s.live.host==st.host_key && s.live.session!={} {
+                    live_rejoin(s,st,{})
+                    return
+                }
+            case .Denied_Version: reason="the project revision, code or World layout differs from the host. Join again with the same engine version"
             case .Denied_Full:    reason="the session is full"
             case .Timeout:        reason="the host stopped answering"
             case .Reliable_Overflow: reason="the connection could not keep up with what the session sends"
-            case .Connect_Timeout: reason=collab_unreachable(st)
+            case .Connect_Timeout:
+                if collab_guest_retry(s,st) {return}
+                reason=collab_unreachable(st)
             case .Revoked:        reason="your role in the repository was taken away: the host let you go"
+            case .Kicked:         reason="You now have read access. Join again to view the shared scene."
             case .Unauthorized:   reason="the host did not admit this device: it is a member with no role of its own in the repository"
             }
+            if st.phase==.Joined || st.phase==.Syncing {live_disconnected(s,st)}
             collab_end(st,reason)
             return
         }
@@ -766,6 +871,14 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
             }
         }
         sender:=&st.peers[max(from,0)]
+        if sender.obsolete {return}
+        // Unreliable presence can arrive between two fragments of one reliable message.
+        if int(command.channel)==PRESENCE_CHANNEL {
+            if !command.more && len(command.data)>0 && command.data[0]==u8(Collab_Message.Presence) {
+                collab_receive(s,st,from,command.data,now)
+            }
+            return
+        }
         if int(command.channel)==CHUNK_CHANNEL {
             collab_chunk_message(s,st,from,command)
             return
@@ -773,7 +886,10 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
         message,whole:=collab_incoming(st,sender,command)
         if !whole {return}
         collab_receive(s,st,from,message,now)
-        if st.phase!=.Ended {clear(&sender.incoming)}
+        if st.phase!=.Ended {
+            if cap(sender.incoming)>COLLAB_INLINE_MAX {delete(sender.incoming);sender.incoming=nil}
+            else {clear(&sender.incoming)}
+        }
     case .Object_Created,.Object_Updated,.Object_Destroyed,.Role_Changed,.Event,.Input,.Authority_Requested,.Authority_Changed:
     }
 }
@@ -797,25 +913,41 @@ collab_admit :: proc(s:^Session,st:^Collab_State,from:int,identity:[]u8,authoriz
 // What a guest whose host did not answer can do.
 @(private)
 collab_unreachable :: proc(st:^Collab_State) -> string {
+    if st.link!=nil && st.link.need_relay {return "The host did not answer directly or through the Kai relay. Check that the host is still online and join again."}
     if st.probed {return "the host did not answer at the addresses the org's server knows: its router may not let UDP in. The host can turn on UPnP in its router, forward its UDP port, use IPv6, or both of you a VPN"}
     return "the host did not answer, and the org's server could not see where this editor's UDP comes from: this network may block UDP. Try another network, IPv6 or a VPN"
 }
 
-// A message of a peer, whole: at once, or with its last piece; what it
-// assembled stays in incoming until the caller clears it. A peer that sends
-// more than COLLAB_MESSAGE_BYTES in one message is cut off.
+// Check the first byte of the whole message, including on subsequent pieces.
+@(private)
+collab_message_limit :: proc(st:^Collab_State,peer:^Collab_Peer,kind:Collab_Message) -> int {
+    if st.role==.Host && !collab_writes(peer) {return COLLAB_CONTROL_BYTES}
+    #partial switch kind {
+    case .Snapshot,.Play_Scene: if st.role==.Guest {return COLLAB_SCENE_BYTES}
+    case .Edit: return COLLAB_EDIT_BYTES
+    case .File_Inline: return COLLAB_INLINE_MAX+COLLAB_CONTROL_BYTES
+    case .Proposal: if st.role==.Host {return LIVE_MESSAGE_BYTES}
+    }
+    return COLLAB_CONTROL_BYTES
+}
+
 @(private)
 collab_incoming :: proc(st:^Collab_State,sender:^Collab_Peer,command:wire.Command) -> (message:[]u8,whole:bool) {
-    if len(sender.incoming)==0 && !command.more {return command.data,true}
-    if len(sender.incoming)+len(command.data)>COLLAB_MESSAGE_BYTES {
-        if st.role==.Guest {collab_end(st,"the host sent a message larger than a session carries");return}
-        collab_disconnect(st,command.connection,.Protocol_Error)
-        collab_peer_free(sender)
-        collab_roster_send(st)
-        return
+    if len(command.data)==0 && len(sender.incoming)==0 {return}
+    first:=sender.incoming[0] if len(sender.incoming)>0 else command.data[0]
+    limit:=collab_message_limit(st,sender,Collab_Message(first))
+    if len(command.data)<=limit-len(sender.incoming) {
+        if len(sender.incoming)==0 && !command.more {return command.data,true}
+        if _,e:=append(&sender.incoming,..command.data);e==nil {
+            if st.phase==.Syncing && len(command.data)>0 && collab_snapshot_loading(st) {sender.connected_at=collab_now(st)}
+            return sender.incoming[:],!command.more
+        }
     }
-    append(&sender.incoming,..command.data)
-    return sender.incoming[:],!command.more
+    if st.role==.Guest {collab_end(st,"The session message is too large or could not be received");return}
+    collab_disconnect(st,command.connection,.Protocol_Error)
+    collab_peer_free(sender)
+    collab_roster_send(st)
+    return
 }
 
 @(private)
@@ -825,12 +957,36 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
     kind:=Collab_Message(serial.read_u8(&r))
     switch kind {
     case .Hello:
-        if st.role!=.Host || from<0 {return}
+        if st.role!=.Host || from<=0 || from>=COLLAB_PEERS {return}
+        sender:=&st.peers[from]
+        if !sender.admitted || sender.key=={} || sender.role<.Reader || sender.client!=0 && !sender.behind {return}
         layout:=serial.read_u32(&r)
+        revision:=serial.read_bytes(&r,len(st.revision))
+        code:=serial.read_bytes(&r,len(st.code))
         name:=serial.read_string(&r)
         client:=serial.read_u64(&r)
         if r.failed || client==0 {return}
-        if layout!=st.layout {
+        if sender.behind {
+            // A kept guest loaded a build. An earlier one than this stays behind:
+            // the revision it was told since is on its way.
+            if client!=sender.client || st.phase!=.Joined || string(revision)!=string(st.revision[:]) {return}
+            if layout!=st.layout || string(code)!=string(st.code[:]) {
+                collab_disconnect(st,sender.connection,.Denied_Version)
+                collab_peer_free(sender)
+                collab_roster_send(st)
+                return
+            }
+            sender.behind=false
+            return
+        }
+        if st.revision!={} && string(revision)!=string(st.revision[:]) {
+            // The host advanced between the server introduction and Hello.
+            // The guest must rebuild before it may receive the scene.
+            sender.obsolete=true
+            collab_project_send(sender,st.revision)
+            return
+        }
+        if layout!=st.layout || string(revision)!=string(st.revision[:]) || string(code)!=string(st.code[:]) || st.phase!=.Joined {
             collab_disconnect(st,st.peers[from].connection,.Denied_Version)
             return
         }
@@ -839,6 +995,11 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         from:=from
         for &other,i in st.peers {
             if i==0 || i==from || !other.used || other.client!=client {continue}
+            if other.key!=sender.key {
+                sender.obsolete=true
+                collab_disconnect(st,sender.connection,.Unauthorized)
+                return
+            }
             collab_disconnect(st,other.connection,.Replaced)
             collab_peer_free(&other)
             other=st.peers[from]
@@ -848,35 +1009,59 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         }
         peer:=&st.peers[from]
         peer.client=client
+        inv:=&collab_of(s).invites
+        for &offer,i in inv.invited[:inv.invited_count] {
+            if offer.key!=peer.key {continue}
+            inv.invited_count-=1
+            offer=inv.invited[inv.invited_count]
+            break
+        }
         peer.name_length=copy(peer.name[:COLLAB_NAME_BYTES-1],name)
-        w:serial.Writer
-        collab_begin(&w,.Welcome)
-        serial.write_scalar(&w,u8(from))
-        serial.write_scalar(&w,u8(peer.role))
-        collab_queue(peer,serial.writer_bytes(&w))
+        collab_welcome(peer,from)
         if collab_snapshot_send(s,st,peer) {collab_files_join(s,st,peer)}
     case .Welcome:
         if st.role!=.Guest {return}
         id:=serial.read_u8(&r)
         role:=serial.read_u8(&r)
-        if !r.failed {st.self,st.role_in_repo=id,vcs.Role(min(role,u8(max(vcs.Role))))}
+        if r.failed || id==0 || id>=COLLAB_PEERS || role<u8(vcs.Role.Reader) ||
+           role>u8(max(vcs.Role)) || st.phase==.Joined && id!=st.self {
+            collab_end(st,"The host sent an invalid session identity")
+            return
+        }
+        st.self,st.role_in_repo=id,vcs.Role(role)
     case .Snapshot:
         if st.role!=.Guest {return}
-        if !collab_snapshot_load(s,st,data[1:]) {
+        sequence:=serial.read_u64(&r)
+        if r.failed || !collab_snapshot_load(s,st,data[9:]) {
             collab_end(st,"the scene of the host could not be opened")
             return
         }
         st.phase=.Joined
-        ready:=[1]u8{u8(Collab_Message.Ready)}
-        collab_queue(&st.peers[0],ready[:])
+        if l:=s.live;l!=nil && l.timing.total_ms==0 {
+            t:=&l.timing
+            t.sync_ms=live_stage_ms(l)
+            t.total_ms=time.duration_milliseconds(time.tick_diff(l.started,l.stage))
+            // A session kept through the build ended only at the switch.
+            t.interrupted_ms=l.kept?t.switch_ms+t.sync_ms:t.total_ms
+        }
+        reply:serial.Writer
+        collab_begin(&reply,.Ready,9)
+        serial.write_scalar(&reply,sequence)
+        collab_queue(&st.peers[0],serial.writer_bytes(&reply))
     case .Ready:
         if st.role!=.Host || from<0 || st.peers[from].client==0 {return}
+        sequence:=serial.read_u64(&r)
+        if r.failed || sequence!=st.peers[from].snapshot || st.phase!=.Joined || st.peers[from].obsolete {return}
         st.peers[from].joined=true
+        live_reopen_confirm(st,from)
         collab_roster_send(st)
     case .Edit:
-        if st.role==.Host && (from<0 || !collab_writes(&st.peers[from])) {return}
+        if len(data)<6 || data[1]>=COLLAB_PEERS {return}
+        if st.role==.Host {
+            if from<=0 || int(data[1])!=from || !collab_writes(&st.peers[from]) {return}
+        }
         if st.role==.Guest && st.phase!=.Joined {return}
-        own:=st.role==.Guest && len(data)>1 && data[1]==st.self
+        own:=st.role==.Guest && data[1]==st.self
         if own {st.echoed_edits+=1}
         // What this end edited goes before what it applies, so the edits of the others are not taken for its own.
         collab_edits_send(s,st)
@@ -940,54 +1125,66 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             peer.used,peer.joined=true,true
             peer.name_length=copy(peer.name[:COLLAB_NAME_BYTES-1],name)
         }
-    case .Reject:
-        if st.role==.Guest {collab_end(st,"the host ended the session");return}
-        // A guest that leaves frees its place now, and what it selected with it.
-        if from>0 && st.peers[from].used {
-            peer:=&st.peers[from]
-            collab_disconnect(st,peer.connection,.Closed)
-            collab_peer_free(peer)
-            collab_roster_send(st)
-        }
-    case .Play_Mark:
-        if st.role!=.Guest {return}
-        game:=serial.read_u32(&r)
-        if !r.failed {collab_play_copy(s,st,game)}
     case .Play_Scene_Request:
-        if st.role!=.Host || from<0 {return}
+        if st.role!=.Host || from<0 || !st.peers[from].joined {return}
         game:=serial.read_u32(&r)
-        if !r.failed {collab_play_scene_send(s,st,&st.peers[from],game)}
+        // The game runs the current build: a guest behind it gets the empty reply.
+        if !r.failed {collab_play_scene_send(s,&st.peers[from],st.peers[from].behind?0:game)}
     case .Play_Scene:
-        if st.role==.Guest {collab_play_scene_take(s,st,&r)}
+        if st.role==.Guest && st.phase==.Joined {collab_play_scene_take(s,&r)}
     case .Agents:
         if st.phase==.Joined && (st.role==.Guest || from>=0 && st.peers[from].joined) {collab_agents_receive(st,from,data)}
     case .Ping:
         if st.phase==.Joined && (st.role==.Guest || from>=0 && st.peers[from].joined) {collab_ping_receive(s,st,from,data)}
     case .File,.File_Inline:
-        if st.phase==.Joined && (st.role==.Guest || from>=0 && collab_writes(&st.peers[from])) {collab_file_receive(s,st,from,kind,data,&r)}
+        collab_file_receive(s,st,from,kind,data,&r)
     case .Project:
-        revision:=serial.read_bytes(&r,size_of(vcs.Revision))
-        if st.role==.Guest && !r.failed {collab_update_request(s,st,(^vcs.Revision)(raw_data(revision))^)}
+        revision:vcs.Revision
+        copy(revision[:],serial.read_bytes(&r,len(revision)))
+        keep:=serial.read_u8(&r)==1
+        if st.role==.Guest && !r.failed && revision!={} {live_rejoin(s,st,revision,keep)}
+    case .Proposal,.Proposal_Answer:
+        live_receive(s,st,from,kind,data,&r)
     }
 }
 
 // Whether a guest of the host writes in the repository: one that reads
 // alone sees the scene and moves in it, and what it edits is dropped.
 @(private)
-collab_writes :: proc(peer:^Collab_Peer) -> bool {return peer.joined && peer.role>=.Writer}
+collab_writes :: proc(peer:^Collab_Peer) -> bool {
+    return peer.used && peer.admitted && peer.joined && !peer.obsolete && peer.role>=.Writer
+}
+
+@(private)
+collab_welcome :: proc(peer:^Collab_Peer,id:int) {
+    w:serial.Writer
+    collab_begin(&w,.Welcome,3)
+    serial.write_scalar(&w,u8(id))
+    serial.write_scalar(&w,u8(peer.role))
+    collab_queue(peer,serial.writer_bytes(&w))
+}
 
 // A guest that stands on the host's revision asks for the scene.
 @(private)
 collab_hello :: proc(s:^Session,st:^Collab_State) {
     st.phase=.Syncing
+    collab_hello_send(s,st,st.revision)
+    st.peers[0].connected_at=collab_now(st)
+}
+
+// The build this guest runs: its World layout, the revision and its sources.
+@(private)
+collab_hello_send :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
     c:=collab_of(s)
+    revision:=revision
     w:serial.Writer
     collab_begin(&w,.Hello)
     serial.write_scalar(&w,st.layout)
+    serial.write_bytes(&w,revision[:])
+    serial.write_bytes(&w,st.code[:])
     serial.write_string(&w,string(c.name[:c.name_length]))
     serial.write_scalar(&w,collab_client(c))
     collab_queue(&st.peers[0],serial.writer_bytes(&w))
-    st.peers[0].connected_at=collab_now(st)
 }
 
 @(private)
@@ -1027,7 +1224,10 @@ collab_snapshot_send :: proc(s:^Session,st:^Collab_State,peer:^Collab_Peer) -> b
     bytes,error:=asset.scene_bytes(&cap,context.temp_allocator)
     if error!=.None {collab_snapshot_refused(s,st,peer,error);return false}
     out:serial.Writer
-    collab_begin(&out,.Snapshot,len(bytes)+1)
+    peer.snapshot+=1
+    peer.joined=false
+    collab_begin(&out,.Snapshot,len(bytes)+9)
+    serial.write_scalar(&out,peer.snapshot)
     serial.write_bytes(&out,bytes)
     collab_queue(peer,serial.writer_bytes(&out))
     return true
@@ -1042,15 +1242,22 @@ collab_snapshot_refused :: proc(s:^Session,st:^Collab_State,peer:^Collab_Peer,er
     collab_roster_send(st)
 }
 
+// Both the editable scene and the Play scene arrive as untrusted assets.
+@(private)
+collab_snapshot_open :: proc(s:^Session,source:^asset.Asset,data:[]u8) -> bool {
+    a:=s.app.assets
+    if a==nil || asset.asset_open(source,data)!=.None {return false}
+    view,error:=asset.scene_view(source,&a.types)
+    return error==.None && asset.scene_view_check(view,context.temp_allocator)==.None
+}
+
 // Replaces the World by the scene of the host, all of it or nothing.
 @(private)
 collab_snapshot_load :: proc(s:^Session,st:^Collab_State,data:[]u8) -> bool {
     a:=s.app.assets
     source:asset.Asset
-    if asset.asset_open(&source,data)!=.None {return false}
     defer asset.asset_close(&source)
-    view,view_error:=asset.scene_view(&source,&a.types)
-    if view_error!=.None || asset.scene_view_check(view,context.temp_allocator)!=.None {return false}
+    if !collab_snapshot_open(s,&source,data) {return false}
     runs_stop(s)
     tools_release(s)
     if _,error:=scene.replace(edited_world(s),s.app,&source,&a.types);error!=.None {return false}
@@ -1156,6 +1363,7 @@ Collab_Before :: struct {
 // off state is not the one the others have.
 @(private)
 collab_edits_send :: proc(s:^Session,st:^Collab_State) {
+    if st.role==.Guest && st.role_in_repo<.Writer {return}
     w:=edited_world(s)
     edits:=s.edits
     if w.data!=edits.world || core.world_table_of(w,core.Id)==nil {return}
@@ -1247,17 +1455,6 @@ collab_edits_send :: proc(s:^Session,st:^Collab_State) {
     st.sent_ops+=u64(ops.count)
 }
 
-// Whether this end has edits the others were not told of.
-@(private)
-collab_unsent :: proc(s:^Session,st:^Collab_State) -> bool {
-    edits:=s.edits
-    w:=edited_world(s)
-    return len(st.told)>0 || edits.changes_first+u64(len(edits.changes))!=st.cursor || !history.journal_settled(edits,w)
-}
-
-@(private)
-intrinsic_u16 :: proc(bytes:[]u8) -> u16 {return u16(bytes[0])|u16(bytes[1])<<8}
-
 // What an operation of another end wrote of a row: all of it, a run of its
 // bytes, or whether it is turned off.
 @(private)
@@ -1338,11 +1535,17 @@ collab_edit_apply :: proc(s:^Session,st:^Collab_State,data:[]u8,own:=false) {
             core.world_settle(w)
             created=false
         }
+        if kind==.Set && info.type==core.Id {
+            identity:=core.Id{id}
+            if string(bytes)!=string(mem.ptr_to_bytes(&identity)) {continue}
+        }
         e:=core.entity_of(es,id)
-        if e!=core.NONE {
-            key:=Collab_Key{i32(i),e}
-            if own && key not_in st.crossed {continue}
-            if !own && st.role==.Guest && st.sent_edits!=st.echoed_edits {st.crossed[key]={}}
+        // Destroying an entity crosses every row, even across a new generation.
+        key,whole:=Collab_Row{i32(i),id},Collab_Row{-1,id}
+        if own && key not_in st.crossed && whole not_in st.crossed {continue}
+        if !own && st.role==.Guest && st.sent_edits!=st.echoed_edits {
+            if info.type==core.Id && kind==.Remove {key=whole}
+            st.crossed[key]={}
         }
         switch kind {
         case .Set:

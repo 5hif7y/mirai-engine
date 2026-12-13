@@ -1232,12 +1232,12 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     write(t,root,"b.txt","bX",20*time.Minute)
     sibling_root:=folder_of(&f,"sibling")
     v:Workspace
-    testing.expect_value(t,workspace_add(&v,sibling_root,w.repo.s,root,identity,{sibling=root}),Error.None)
+    testing.expect_value(t,workspace_add(&v,sibling_root,w.repo.s,root,identity),Error.None)
     testing.expect_value(t,workspace_switch(&v,one),Error.None)
     // Where the file system clones, the sibling's file is taken by its row with no read of its
     // bytes; where it does not, the store writes it.
     probe:=strings.concatenate({sibling_root,"/probe"},context.temp_allocator)
-    cloned:=file_clone(a_path,probe)==.None
+    cloned:=base.file_clone(a_path,probe,file_permissions(false))
     os.remove(probe)
     testing.expect_value(t,read(sibling_root,"a.txt"),cloned?"A1":"a1")
     testing.expect_value(t,read(sibling_root,"b.txt"),"b1")
@@ -1651,6 +1651,7 @@ what_no_driver_merges_is_told_apart_and_found_by_path :: proc(t:^testing.T) {
     testing.expect(t,drivers_merge_file(nil,"a.txt",transmute([]u8)string("one\n")),"text merges")
     testing.expect(t,!drivers_merge_file(nil,"a.bin",{0,1,2}),"binary does not")
     knows:=Driver{merge=proc(_:rawptr,input:^Driver_Input,out:^[dynamic]u8) -> Driver_Result {
+        if out!=nil || input.has_base || input.theirs!=nil {return .Unsupported}
         return len(input.ours)>0 && input.ours[0]==0?.Resolved:.Unsupported
     }}
     testing.expect(t,drivers_merge_file({knows},"a.bin",{0,1,2}),"a driver that knows it merges it")

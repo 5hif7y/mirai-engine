@@ -344,8 +344,8 @@ content_animation_build :: proc(load:^Content_Animation_Load,worker:int) {
     defer asset.types_destroy(&types)
     open :: proc(data:rawptr,id:base.Asset_Id,file:^asset.Asset) -> bool {
         for &skeleton in (^Content_Animation_Load)(data).skeletons {
-            if skeleton.id!=id || skeleton.file.file==nil {continue}
-            return asset.asset_open(file,skeleton.file.file,context.temp_allocator)==.None
+            if skeleton.id!=id {continue}
+            return asset.asset_reopen(file,&skeleton.file,context.temp_allocator)==.None
         }
         return false
     }

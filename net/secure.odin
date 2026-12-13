@@ -157,7 +157,7 @@ Peer_Secure :: struct {
     refused:bool,   // client: an answer came that the server could not have sent
     confirmed:bool, // server: a datagram under the keys of the connection came from it; a client is from the Response on
     initiator:Key,  // server: e of the Initiate, until confirmed
-    response:[RESPONSE_BYTES]u8, // server: the Response, again for every copy of that Initiate until confirmed
+    response:[RESPONSE_BYTES]u8, // server resends until confirmed, client recognizes duplicates
     send,receive,receive_old:Key,
     send_epoch,receive_epoch:u64,
     peer:Key,       // the identity of the other end of an identity connection; zero for any other
@@ -223,6 +223,14 @@ mac_of :: proc(key:^Key,bytes:[]u8) -> (mac:[MAC_BYTES]u8) {
     hmac.sum(.SHA256,sum[:],bytes,key[:])
     copy(mac[:],sum[:MAC_BYTES])
     return
+}
+
+@(private)
+path_mac :: proc(key:^Key,bytes:[]u8) -> [MAC_BYTES]u8 {
+    path:Key
+    defer crypto.zero_explicit(&path,KEY_BYTES)
+    hkdf.expand(.SHA256,key[:],transmute([]u8)string("mirai-net path"),path[:])
+    return mac_of(&path,bytes)
 }
 
 // The pre-shared key of the handshake: the secret of the invitation, for the application.

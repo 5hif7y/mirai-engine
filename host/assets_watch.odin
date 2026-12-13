@@ -22,7 +22,7 @@ app_assets_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     if _,no_room:=append(&mounts,..desc.asset_mounts);no_room!=nil {return .Out_Of_Memory,"out of memory for the assets"}
     assets,error:=new(Assets,app.allocator)
     if error!=nil {return .Out_Of_Memory,"out of memory for the assets"}
-    if !assets_init(assets,{root=root,cache=desc.assets_cache,renderer=app.renderer,allocator=app.allocator,mounts=mounts[:]}) {
+    if !assets_init(assets,{root=root,cache=desc.assets_cache,renderer=app.renderer,allocator=app.allocator,mounts=mounts[:],storage=desc.assets_store,store_entries=desc.assets_store_entries}) {
         free(assets,app.allocator)
         return .Assets_Failed,fmt.tprintf("the assets in %s were not listed: their registry does not read",root)
     }
@@ -31,8 +31,10 @@ app_assets_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     assets.load_profile=&app.load_profile
     // A frame never reads a texture for a material: it arrives in jobs (app_textures_stream).
     assets.arrive=app.renderer!=nil && jobs.worker_count(&app.jobs)>1
-    // Without a watch nothing reloads; the application still runs.
-    app.assets_watch.watch,_=platform.watch_create(app.platform,{path=root,recursive=true})
+    // Without a watch nothing reloads; the application still runs. A virtual store root is not watched on disk.
+    if desc.assets_store==nil {
+        app.assets_watch.watch,_=platform.watch_create(app.platform,{path=root,recursive=true})
+    }
     return .None,""
 }
 

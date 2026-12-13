@@ -82,7 +82,46 @@ a_client_goes_on_with_the_candidate_that_accepts :: proc(t:^testing.T) {
     client:=test_host(&w,{mode=.Client})
     testing.expect_value(t,host_connect(client),Error.Invalid)
     testing.expect_value(t,host_connect(client,{}),Error.Invalid)
-    testing.expect_value(t,host_connect(client,address_memory(1),address_memory(2),address_memory(3)),Error.Invalid)
+    testing.expect_value(t,host_connect(client,address_memory(1),address_memory(2),address_memory(3),address_memory(4)),Error.Invalid)
+}
+
+// A second route to the same invited server presents the Initiate from another address.
+@(test)
+a_second_response_and_a_retry_on_another_route_can_arrive_after_connect :: proc(t:^testing.T) {
+    w:Test_World;test_world_init(&w,4);defer test_world_destroy(&w)
+    key:=test_key(7)
+    server:=test_host(&w,{mode=.Server,invite=key})
+    client:=test_host(&w,{mode=.Client,invite=test_invited(key)})
+    route:=sim_endpoint_transport(&w.sim,2)
+    host_connect(client,address_memory(0),address_memory(2))
+    host_update(client,w.now)
+    packet:[PACKET_BYTES]u8
+    size,_,sent:=test_receive_one(route,packet[:])
+    if !testing.expect(t,sent && packet[0]==u8(Packet_Type.Initiate)) {return}
+    test_send_one(route,address_memory(0),packet[:size])
+    host_update(server,w.now)
+    n,_,retried:=test_receive_one(route,packet[:])
+    if !testing.expect(t,retried && packet[0]==u8(Packet_Type.Retry)) {return}
+    response:[PACKET_BYTES]u8
+    m,_,answered:=test_receive_one(client.desc.transport,response[:])
+    if !testing.expect(t,answered && response[0]==u8(Packet_Type.Response)) {return}
+    for _ in 0..<2 {test_send_one(server.desc.transport,address_memory(1),response[:m])}
+    test_send_one(route,address_memory(1),packet[:n])
+    host_update(client,w.now)
+    connected:=host_poll(client)
+    testing.expect(t,len(connected)==1 && connected[0].kind==.Connected)
+    testing.expect_value(t,host_stats(client).packets_invalid,u64(0))
+
+    test_send_one(sim_endpoint_transport(&w.sim,3),address_memory(1),packet[:n])
+    response[9]~=1
+    checksum_write(response[:m],client.back.key)
+    packet[1]~=1
+    checksum_write(packet[:n],client.back.key)
+    test_send_one(server.desc.transport,address_memory(1),response[:m])
+    test_send_one(route,address_memory(1),packet[:n])
+    host_update(client,w.now)
+    testing.expect_value(t,len(host_poll(client)),0)
+    testing.expect_value(t,host_stats(client).packets_invalid,u64(3))
 }
 
 // Without an invitation a server answers a Hello with its key and a cookie of
@@ -239,6 +278,7 @@ disconnects_and_timeouts_reach_both_ends_with_their_reason :: proc(t:^testing.T)
     test_step(&w,4)
     kicked:=host_poll(a)
     testing.expect(t,len(kicked)==1 && kicked[0].kind==.Disconnected && kicked[0].reason==.Kicked)
+    testing.expect_value(t,host_stats(a).packets_invalid,u64(0))
     told:=host_poll(server)
     testing.expect(t,len(told)==1 && told[0].connection==a_on_server && told[0].reason==.Kicked)
     testing.expect(t,listed(server,1) && listed(a,0))
@@ -258,6 +298,91 @@ disconnects_and_timeouts_reach_both_ends_with_their_reason :: proc(t:^testing.T)
     testing.expect(t,silent==b)
     _,again:=test_connect(&w,server,a)
     testing.expect(t,again!=0 && listed(server,1) && listed(a,1))
+}
+
+@(test)
+a_final_notice_arrives_twice_and_cannot_close_a_reused_slot :: proc(t:^testing.T) {
+    w:Test_World;test_world_init(&w,2);defer test_world_destroy(&w)
+    server:=test_host(&w,{mode=.Server,max_connections=1})
+    client:=test_host(&w,{mode=.Client})
+    first,_:=test_connect(&w,server,client)
+    host_update(server,w.now)
+    desc:=client.desc
+    host_destroy(client,.Closed)
+    notice,second:[PACKET_BYTES]u8
+    n,from,ok:=test_receive_one(server.desc.transport,notice[:])
+    m,other,again:=test_receive_one(server.desc.transport,second[:])
+    if !testing.expect(t,ok && again && from==address_memory(1) && from==other &&
+        n==DATA_HEADER+1+TAG_BYTES && n==m && notice[0]==u8(Packet_Type.Disconnect) && notice==second) {return}
+    test_send_one(desc.transport,address_memory(0),notice[:n])
+    test_send_one(desc.transport,address_memory(0),second[:m])
+    host_update(server,w.now)
+    ended:=host_poll(server)
+    testing.expect(t,len(ended)==1 && ended[0].kind==.Disconnected &&
+        ended[0].connection==first && ended[0].reason==.Closed)
+    testing.expect_value(t,host_stats(server).packets_invalid,u64(0))
+
+    desc.seed+=1
+    if !testing.expect_value(t,host_init(client,desc),Error.None) {return}
+    next,_:=test_connect(&w,server,client)
+    testing.expect(t,next!=0 && next!=first)
+    test_send_one(desc.transport,address_memory(0),notice[:n])
+    for at in ([3]int{1,DATA_HEADER,n-1}) {
+        damaged:=notice
+        damaged[at]~=1
+        test_send_one(desc.transport,address_memory(0),damaged[:n])
+    }
+    test_step(&w)
+    testing.expect_value(t,len(host_poll(server)),0)
+    stats,alive:=connection_stats(server,next)
+    testing.expect(t,alive)
+    testing.expect_value(t,host_stats(server).packets_invalid,u64(3))
+    testing.expect_value(t,stats.packets_rejected,u64(3))
+}
+
+@(test)
+a_relayed_connection_proves_the_round_trip_before_roaming :: proc(t:^testing.T) {
+    w:Test_World;test_world_init(&w,3);defer test_world_destroy(&w)
+    server:=test_host(&w,{mode=.Server,channels=CHANNELS})
+    client:=test_host(&w,{mode=.Client,channels=CHANNELS})
+    on_server,on_client:=test_connect(&w,server,client)
+    if !testing.expect(t,on_server!=0 && on_client!=0) {return}
+    test_step(&w,6)
+    buffer:[PACKET_BYTES]u8
+    for _,_,more:=test_receive_one(server.desc.transport,buffer[:]);more; {
+        _,_,more=test_receive_one(server.desc.transport,buffer[:])
+    }
+    s,c:=peer_from(server,on_server),peer_from(client,on_client)
+    a,_:=address_relay(address_loopback(7350),{1=1})
+    b,_:=address_relay(address_loopback(7350),{1=2})
+    peer_readdress(&server.back,s,a)
+    peer_readdress(&client.back,c,b)
+    testing.expect_value(t,host_probe(client,on_client,a),Error.Invalid)
+    testing.expect_value(t,host_probe(server,on_server,address_memory(1)),Error.Invalid)
+    testing.expect_value(t,host_probe(client,on_client,address_memory(0)),Error.None)
+    host_update(client,w.now)
+    n,from,ok:=test_receive_one(server.desc.transport,buffer[:])
+    if !testing.expectf(t,ok && n==11+MAC_BYTES && buffer[0]==u8(Packet_Type.Path),"path size %d type %d",n,buffer[0]) {return}
+    buffer[n-1]~=1
+    packet_receive(server,buffer[:n],from)
+    testing.expect(t,s.path_serial==0 && server.back.out_count==0)
+    buffer[n-1]~=1
+    packet_receive(server,buffer[:n],from)
+    packet_receive(server,buffer[:n],from)
+    testing.expectf(t,s.address==a && server.back.out_count==1,"count %d serial %d confirmed %v",server.back.out_count,s.path_serial,s.secure.confirmed)
+    transport_flush(server)
+    m,source,received:=test_receive_one(client.desc.transport,buffer[:])
+    if !testing.expect(t,received && m==n) {return}
+    packet_receive(client,buffer[:m],address_memory(2))
+    buffer[m-1]~=1
+    packet_receive(client,buffer[:m],source)
+    testing.expect(t,!client.back.path.answered && c.address==b)
+    buffer[m-1]~=1
+    packet_receive(client,buffer[:m],source)
+    testing.expect(t,client.back.path.answered && c.address==b)
+    test_step(&w,6)
+    testing.expect(t,c.address==address_memory(0) && s.address==address_memory(1))
+    testing.expect(t,peer_from(server,on_server)==s && peer_from(client,on_client)==c)
 }
 
 @(test)

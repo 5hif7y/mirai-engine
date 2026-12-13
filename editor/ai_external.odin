@@ -64,10 +64,12 @@ ai_agent_name :: proc(m:^Ai,task:^Ai_Task) -> string {
     return name
 }
 
-// Whether a call of a client outside the editor is part of its turn: not
-// those that read or end the turns themselves.
+// Session controls must not start or prolong a document turn: hosting
+// and joining both require the agents working on that document to finish.
 ai_external_call :: proc(call:^api.Call) -> bool {
-    return call.client_tag=="" && call.client_name!="" && !strings.has_prefix(call.method.name,"ai.") && call.method.name!="finish"
+    if call.client_tag!="" || call.client_name=="" {return false}
+    name:=call.method.name
+    return name!="finish" && !strings.has_prefix(name,"ai.") && !strings.has_prefix(name,"collab.")
 }
 
 // The turn the calls of client belong to in the document of the editor:

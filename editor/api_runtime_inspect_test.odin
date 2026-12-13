@@ -178,6 +178,7 @@ inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^t
     defer {core.world_destroy(&info,.World,&world);core.world_destroy(&info,.World,&running)}
     rig:=filter_entity(&world,1,"Rig")
     core.add(&world.cameras,filter_entity(&world,2,"Main Camera",rig),erender.CAMERA_DEFAULT)
+    filter_entity(&world,0,"Preview",rig)
     filter_entity(&world,3,"Crate 1");filter_entity(&world,4,"Crate 2");filter_entity(&world,5,"crate 3")
     core.settle(&info,&world,nil)
     for i in 0..<300 {filter_entity(&running,0,fmt.tprintf("Body %d",i))}
@@ -241,6 +242,11 @@ inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^t
     testing.expect_value(t,number(result["omitted"]),0)
     _,result,_=inspect(state,&out,"scene.inspect",`{"entity":"0000000000000003","name":"Crate 2"}`)
     testing.expect_value(t,number(result["matched"]),0)
+    _,result,_=inspect(state,&out,"scene.inspect",`{"name":"Preview"}`)
+    testing.expect_value(t,number(result["matched"]),0)
+    _,result,_=inspect(state,&out,"scene.inspect",`{"name":"Preview","include_runtime":true}`)
+    testing.expect_value(t,names(result),"Preview")
+    testing.expect_value(t,number(result["total"]),6)
 
     session.mode=.Play
     session.runs[0]={world=&running}

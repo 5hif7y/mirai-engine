@@ -66,6 +66,8 @@ a_scene_merges_by_field_through_the_driver :: proc(t:^testing.T) {
 
     d:=Asset_Driver{types=&types}
     drivers:=[1]vcs.Driver{driver(&d)}
+    testing.expect(t,vcs.drivers_merge_file(drivers[:],"lamp.scene",ours))
+    testing.expect(t,!vcs.drivers_merge_file(drivers[:],"bad.scene",ours[:len(ours)/2]))
     m:=vcs.Merger{s=&s,drivers=drivers[:]}
     root,merge_error:=vcs.tree_merge3(&m,tree_with(t,&s,origin),tree_with(t,&s,ours),tree_with(t,&s,theirs))
     testing.expect_value(t,merge_error,vcs.Error.None)
@@ -290,4 +292,34 @@ a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit :: proc(t:^tes
     why:string
     resolved,ae:=resolve(w,&types,{whole=.Theirs,all=true},&left,&why)
     testing.expect(t,ae==.None && resolved==1 && len(left)==0 && len(w.state.conflicts)==0,"every file in conflict takes one side")
+}
+
+// One comparison of bytes in memory for Kai and live proposals: the kind each
+// pair is, and a text's rows bounded by the limits each caller gives.
+@(test)
+detail_bytes_tells_the_kind_and_bounds_a_text :: proc(t:^testing.T) {
+    long:=strings.repeat("é",DETAIL_LINE,context.temp_allocator)
+    big:=make([]u8,DETAIL_BYTES+1,context.temp_allocator)
+    Case :: struct {old,new:string,big:bool,text:Detail_Text,error:vcs.Error,kind:Detail_Kind,rows:int,cut:int,first:string}
+    cases:=[]Case{
+        {old="a\nb\n",new="a\nc\n",text=DETAIL_TEXT,kind=.Text,rows=3,first="a"},
+        {new="x\x00y",text=DETAIL_TEXT,kind=.Binary},
+        {old="\xff\xfe",new="text",text=DETAIL_TEXT,kind=.Binary},
+        {big=true,text=DETAIL_TEXT,kind=.Oversized},
+        {new=long,text=DETAIL_TEXT,kind=.Text,rows=1,first=long[:DETAIL_LINE]},
+        {new=long,text={rows=8,line=3,lines=8},kind=.Text,rows=1,first="é"},
+        {new="1\n2\n3\n",text={rows=2,line=8,lines=8},kind=.Text,rows=2,cut=1,first="1"},
+        {new="1\n2\n3\n",text={rows=8,line=8,lines=2},error=.Too_Large},
+        {new="x",text={rows=-1},error=.Invalid_Argument},
+        {new="x",text={rows=1,line=-1},error=.Invalid_Argument},
+    }
+    for c,i in cases {
+        out:File_Detail
+        sides:=[2][]u8{transmute([]u8)c.old,c.big?big:transmute([]u8)c.new}
+        if c.old=="" {sides[0]=nil}
+        testing.expectf(t,detail_bytes(sides,c.text,&out)==c.error,"case %d",i)
+        if c.error!=.None {continue}
+        testing.expectf(t,out.kind==c.kind && len(out.rows)==c.rows && out.cut==c.cut,"case %d: %v %d rows, %d cut",i,out.kind,len(out.rows),out.cut)
+        if c.rows>0 {testing.expectf(t,out.rows[0].text==c.first,"case %d: %q",i,out.rows[0].text)}
+    }
 }

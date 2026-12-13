@@ -18,7 +18,7 @@ import "mirai:store"
 REQUEST_SECONDS :: 60 // a server silent for this long after a request is unreachable
 RECEIVE_SLICE :: 200*time.Millisecond
 EVENTS_HELD :: 16 // events a watching session keeps while a request waits for its answer
-EVENT_BYTES :: 1+size_of(kai.Org_Id)+size_of(kai.Key)+kai.NOTE_MAX // the largest event after its id: a Note
+EVENT_BYTES :: 1+size_of(kai.Org_Id)+size_of(kai.Key)+kai.NOTE_MAX // largest kept event: a Note
 
 // One connection to a server.
 Session :: struct {
@@ -40,6 +40,8 @@ Session :: struct {
     token_org:kai.Org_Id, // the org of the token this session bears (token_use), zero for none
     token:[32]u8,         // its secret, which the connections a download adds bear too
     patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
+    deadline:time.Tick, // one deadline across all calls restoring a watch
+    relay:^Live_Udp, // its sender must stop before the connection is replaced
     held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
 }
@@ -48,6 +50,8 @@ Session :: struct {
 // answer, which event_wait gives first, oldest first.
 @(private)
 Held :: struct {
+    org:kai.Org_Id,
+    live:Announcement,
     id:u32, // of the Watch: each event carries it
     events:[EVENTS_HELD][EVENT_BYTES]u8,
     lengths:[EVENTS_HELD]int,
@@ -102,6 +106,7 @@ session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocat
 
 session_close :: proc(l:^Session) {
     if l.c==nil {return}
+    if l.relay!=nil {live_relay_close(l.relay,l)}
     kai.conn_free(l.c)
     delete(l.buffer,l.allocator)
     delete(l.raw,l.allocator)
@@ -145,7 +150,8 @@ Sink :: struct {
 answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Error) {
     came:=0
     for {
-        kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,l.patience>0?l.patience:REQUEST_SECONDS*time.Second)
+        wait:=l.patience>0?l.patience:REQUEST_SECONDS*time.Second
+        kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,wait,l.deadline)
         if !ok {return nil,session_fail(l,.Unreachable)}
         if len(bytes)<4 {return nil,session_fail(l,.Corrupt)}
         got:=u32(bytes[0])|u32(bytes[1])<<8|u32(bytes[2])<<16|u32(bytes[3])<<24
@@ -572,10 +578,12 @@ Event :: struct {
     kind:kai.Event_Kind,
     org:kai.Org_Id,   // what moved is of this org
     repo:kai.Repo_Id, // of Refs and Sessions
-    from:kai.Key,     // of a Note
+    from:kai.Key,     // of a Note, and the member whose presence moved (Presence)
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
     guest:Live_Peer,  // of a Session_Meet (collab.odin)
+    dh:[32]u8,        // the authenticated route of a Session_Data
+    packet:[]u8,      // a sealed datagram, in the session's buffer until the next call
     lost:bool,        // with kind None: events came while the session kept EVENTS_HELD, and were let go
 }
 
@@ -602,9 +610,11 @@ watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
     if w.failed {return .Out_Of_Memory}
     id:=ask(l,.Watch,w.data[:]) or_return
     // Its events may come before its answer.
-    l.held.id=id
-    _,e:=answer_wait(l,id)
-    return e
+    l.held^={id=id}
+    answer:=answer_wait(l,id) or_return
+    if len(answer)!=0 {return session_fail(l,.Corrupt)}
+    l.held.org=org
+    return .None
 }
 
 // Keeps an event of the watch id that came while a request waited: false when
@@ -612,7 +622,13 @@ watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
 @(private)
 event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
     h:=l.held
-    if h==nil || id!=h.id || len(bytes)>EVENT_BYTES {return false}
+    if h==nil || id!=h.id {return false}
+    // Datagrams can be retransmitted. They never evict membership events.
+    if len(bytes)>0 && bytes[0]==u8(kai.Event_Kind.Session_Data) {
+        event:Event
+        return live_packet_read(&event,bytes)
+    }
+    if len(bytes)>EVENT_BYTES {return false}
     if h.count==EVENTS_HELD {
         h.lost=true
         return true
@@ -625,8 +641,11 @@ event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
 
 // Waits up to wait for the next event of a watching connection, those it
 // kept first: none when nothing came, Unreachable once the connection ended.
-event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Error) {
-    if l.c==nil {return {},.Unreachable}
+// With grace, a dropped watch is restored and lost signals a refresh of state.
+event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
+    event:Event,error:kai.Error,
+) {
+    if l.c==nil || l.cancel!=nil && sync.atomic_load(l.cancel) {return {},.Unreachable}
     bytes:[]u8
     if h:=l.held;h!=nil && h.count>0 {
         bytes=l.buffer[:copy(l.buffer,h.events[h.first][:h.lengths[h.first]])]
@@ -640,8 +659,11 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
         kind,body,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,wait)
         if !ok {
             // A wait that ran out is no failure; anything sooner is the connection's end.
-            if time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
-            return {},session_fail(l,.Unreachable)
+            if !sync.atomic_load(&l.c.closed) && time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
+            session_fail(l,.Unreachable)
+            if grace<=0 || l.held==nil || l.held.org=={} || l.server=="" {return {},.Unreachable}
+            watch_reconnect(l,grace) or_return
+            return {lost=true,org=l.held.org},.None
         }
         if kind!=.Event || len(body)<4 || l.held==nil || u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24!=l.held.id {return {},session_fail(l,.Corrupt)}
         bytes=body[4:]
@@ -659,6 +681,11 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     case .Session_Meet:
         if !live_meet_parse(rest,&event.guest) {return {},session_fail(l,.Corrupt)}
         event.repo=event.guest.repo
+    case .Session_Data:
+        if !live_packet_read(&event,bytes) {return {},session_fail(l,.Corrupt)}
+    case .Presence:
+        if len(rest)!=size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
+        copy(event.from[:],rest)
     case .Note:
         if len(rest)<size_of(kai.Key) || len(rest)>size_of(kai.Key)+kai.NOTE_MAX {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)
@@ -679,4 +706,70 @@ note :: proc(l:^Session,org:kai.Org_Id,to:kai.Key,bytes:[]u8) -> (delivered:int,
     answer:=send(l,.Note,&w) or_return
     if len(answer)!=1 {return 0,session_fail(l,.Corrupt)}
     return int(answer[0]),.None
+}
+
+// Only subscriptions are replayed. The caller refreshes what may have
+// changed during the gap. Authentication and protocol failures are terminal.
+@(private)
+watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
+    address,key,valid:=kai.server_parse(l.server)
+    if !valid {return .Invalid_Argument}
+    org,live,relay:=l.held.org,l.held.live,l.relay
+    if relay!=nil {live_relay_close(relay,l)}
+    started:=time.tick_now()
+    l.deadline=time.tick_add(started,grace)
+    defer {
+        l.deadline={}
+        if error!=.None {
+            l.held.org={}
+            kai.conn_close(l.c)
+            if l.relay!=nil {live_relay_close(l.relay,l)}
+        } else {kai.conn_patience(l.c,RECEIVE_SLICE)}
+    }
+    delay:=25*time.Millisecond
+    for {
+        if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
+        left:=grace-time.tick_since(started)
+        if left<time.Millisecond {return .Unreachable}
+        c,e:=kai.conn_dial(address,l.identity,key,l.cancel,min(left,kai.DIAL_SECONDS*time.Second))
+        if e==.None {
+            kai.conn_free(l.c)
+            l.c,l.next=c,0
+            kai.conn_patience(c,min(left,25*time.Millisecond))
+            e=watch_restore(l,org,&live,relay)
+            if e==.None {
+                if time.tick_since(started)>=grace || l.cancel!=nil && sync.atomic_load(l.cancel) {
+                    return .Unreachable
+                }
+                return .None
+            }
+            kai.conn_close(c)
+            // A guest may arrive before its host has restored the announcement.
+            if e==.Missing && live.host!={} && l.held.org==org {
+                e=.Unreachable
+            } else if l.refusal!=.None && l.refusal!=.Busy {return e}
+        }
+        if e!=.Unreachable {return e}
+        until:=min(grace,time.tick_since(started)+delay)
+        for {
+            if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
+            remaining:=until-time.tick_since(started)
+            if remaining<=0 {break}
+            time.sleep(min(remaining,10*time.Millisecond))
+        }
+        delay=min(2*delay,500*time.Millisecond)
+    }
+}
+
+@(private)
+watch_restore :: proc(l:^Session,org:kai.Org_Id,live:^Announcement,relay:^Live_Udp) -> kai.Error {
+    if l.token_org!={} {_,e:=token_use(l,l.token_org,l.token);e or_return}
+    watch(l,org) or_return
+    if live.repo=={} {return .None}
+    own:=live.own[:live.count]
+    if live.host=={} {return live_open(l,org,live.repo,live.revision,live.dh,own)}
+    peer:=live_join(l,org,live.repo,live.host,live.dh,own) or_return
+    if peer.dh!=live.peer {return .Stale}
+    if relay!=nil {return live_relay_open(relay,l,org)}
+    return .None
 }

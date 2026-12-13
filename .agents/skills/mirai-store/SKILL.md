@@ -112,6 +112,9 @@ the derived data cache that use it decide what a ref means and what is live.
 - A read pass that looks up many refs or objects borrows the store with `read_index`. It reads
   the root once, or uses the index from `open` when the owner just opened it. The borrow shares
   the owner's index, so it sees local writes and must end before the owner closes the store.
+  Sequential reads can lend one `Object_Scratch` to `object_open` until `object_close` for each
+  object. The root and leaf each get `CHUNK_MAX` bytes. Only a tree deeper than the root needs
+  separate child node buffers.
 - A value keeps at most `FILES_MAX` pack files open, closing the one used longest ago (never its
   writer's own), and opens a pack's file again when it reads it; a mapping outlives its file. A
   read of a pack that is not mapped happens with the mutex held, since another thread may close

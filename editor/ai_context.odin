@@ -303,7 +303,7 @@ ai_context_write :: proc(s:^Session,task:^Ai_Task,entities:[]Ai_Entity) -> bool 
         region={rect={task.region.x,task.region.y,task.region.w,task.region.h},window=task.window},
         camera={position=orbit_position(o),target=o.target,yaw=o.yaw,pitch=o.pitch,distance=o.distance,fov_deg=o.fov},
         selection=selection[:],document=document,
-        project={root=s.project_root,name=name},
+        project={root="." if collab_active(s) || live_guest(s) else s.project_root,name=name},
         api={port=port,rpc=fmt.tprintf("http://127.0.0.1:%d/rpc",port),mcp=fmt.tprintf("http://127.0.0.1:%d/mcp",port),client=ai_client_path(s.engine_root)},
         engine=s.engine_root,
     }
@@ -373,16 +373,26 @@ AI_PROMPT_SCHEMAS :: [?]string{"scene.inspect","scene.write","batch","finish"}
 // the same text goes out while the project does not change, so that the prompt
 // cache of the agent holds. A subagent adds what it is.
 @(private)
-ai_prompt_stable :: proc(s:^Session,kind:ai_store.Conversation_Kind) -> string {
+ai_prompt_stable :: proc(s:^Session,kind:ai_store.Conversation_Kind,root:="") -> string {
+    root:=root if root!="" else s.project_root
     b:=strings.builder_make(context.temp_allocator)
     engine:=s.engine_root
-    fmt.sbprintf(&b,"You are the game agent of the Mirai project at %s, working from inside its editor, which is running.\n",s.project_root)
+    fmt.sbprintf(&b,"You are the game agent of the Mirai project at %s, working from inside its editor, which is running.\n",root)
     strings.write_string(&b,"Respond in English. Do not narrate tool use, progress, or collection of automatically supplied context. Do not write assistant chat messages before or after completing the task.\n")
     strings.write_string(&b,"Call the `mirai` MCP tool `finish` exactly once when this request is complete. For questions or explanations, put the final English answer in its optional `response` field. For tasks whose result is visible in the editor, omit `response`. This is the only way to send a response to the user; finish with an empty assistant response afterward.\n")
     strings.write_string(&b,"When `response` names entities of the scene, write each one as [Name](entity:ID) with the id the API gives it: the chat shows it as a pill that selects it. Name an asset you created or changed as [Name](asset:path), with its path under the assets folder (materials/Wet stone.mat): the pill opens its document.\n")
     fmt.sbprint(&b,"When you need the user to decide instead of guessing, finish with a `question` instead of closing the subject; their answer arrives as the next message of this conversation.\n")
     strings.write_string(&b,"- Your work is the game of this project: edit the open scene through the editor API, play it when the user asks to try or test something, and write game code (components, storages and loop functions) in the project folder when the request needs it. Do only what the request asks. The engine is not part of your work: do not read or change its source or its documentation, and do not write outside the project folder.\n")
-    fmt.sbprintf(&b,"- You build the code you write; the user never does. `%s` compiles it, answers when it ends with each error and its file and line, and a build that succeeds loads it into the running editor, new components and storages too, without closing it or ending this turn. `%s` checks the types without building, and `%s` runs the @(test) procedures of a package of the project and answers when they end with each one that failed. `play_start` builds first by itself when an Odin source changed and answers when the game plays. Assets and shaders you change on disk are picked up by the editor at its next call.\n",ai_tool_name("build.start"),ai_tool_name("build.check"),ai_tool_name("build.test"))
+    if root!=s.project_root {
+        fmt.sbprintf(&b,"- In live collaboration, this directory is private scratch. "+
+            "Edit the shared scene and assets only through Mirai. Before reading or editing code "+
+            "call %s and use only its returned folder for this turn. Edit only game/ and editor/ "+
+            "Odin sources. Never move or remove files, use Kai or open another editor. "+
+            "Build tools use private sources. Finish builds and tests them before host integration. "+
+            "Play uses the last synchronized build.\n",ai_tool_name("agent.workspace"))
+    } else {
+        fmt.sbprintf(&b,"- You build the code you write; the user never does. `%s` compiles it, answers when it ends with each error and its file and line, and a build that succeeds loads it into the running editor, new components and storages too, without closing it or ending this turn. `%s` checks the types without building, and `%s` runs the @(test) procedures of a package of the project and answers when they end with each one that failed. `play_start` builds first by itself when an Odin source changed and answers when the game plays. Assets and shaders you change on disk are picked up by the editor at its next call.\n",ai_tool_name("build.start"),ai_tool_name("build.check"),ai_tool_name("build.test"))
+    }
     if decl,plugins:=code_api_folders(s);decl!="" {
         fmt.sbprintf(&b,"- The public API the code of the project compiles against is in %s (the collection `mirai`)",decl)
         if plugins!="" {fmt.sbprintf(&b," and %s (the collection `plugins`)",plugins)}
@@ -394,8 +404,10 @@ ai_prompt_stable :: proc(s:^Session,kind:ai_store.Conversation_Kind) -> string {
     if gameplay:=project.path(engine,".agents/skills/mirai-gameplay/SKILL.md",allocator=context.temp_allocator);engine!="" && os.is_file(gameplay) {
         fmt.sbprintf(&b,"- Only when you write game code, read %s and the references it links; it is the only engine documentation you need. Editing the scene does not need it.\n",gameplay)
     }
-    fmt.sbprintf(&b,"- The memory of this project is yours to keep, versioned with the game, and what it says comes with these instructions, at the end. `%s` keeps a decision of the user, a convention of this game, how one of its systems works or a trap that cost you time, one per `topic` (a slug), with `scope` `project`: each save replaces the whole topic, so write it as the topic is now, not as a log. Without a `topic` it replaces %s, the short index of what each topic holds (at most %d bytes), and `scope` `user` replaces what holds for this user in every project (at most %d bytes). `%s` finds the topics by their words and `%s` gives one; the topics are in %s. Write there only what matters and holds beyond this request: not the details of a task, nothing trivial, nothing the code or the scene already says. What only this chat needs, the work under way and what comes next, goes with `%s`, whose notes replace the ones before and outlive this context. %s holds the procedures you repeat, one SKILL.md per folder with a name and a description.\n",ai_tool_name("memory.save"),project.path(s.project_root,AI_PROJECT_MEMORY,allocator=context.temp_allocator),AI_MEMORY_INDEX_BYTES,AI_MEMORY_USER_BYTES,ai_tool_name("memory.search"),ai_tool_name("memory.read"),ai_memory_topics_folder(s),ai_tool_name("chat.note"),project.path(s.project_root,AI_PROJECT_SKILLS,allocator=context.temp_allocator))
-    strings.write_string(&b,"- The earlier chats of this project are its raw memory: `ai.history.search`, through `call`, finds what was asked, answered or done in them by words, an entity id or an asset path, and `ai.history` with the `id` of a hit's conversation and `before` reads the messages around it.\n")
+    if root==s.project_root {
+        fmt.sbprintf(&b,"- The memory of this project is yours to keep, versioned with the game, and what it says comes with these instructions, at the end. `%s` keeps a decision of the user, a convention of this game, how one of its systems works or a trap that cost you time, one per `topic` (a slug), with `scope` `project`: each save replaces the whole topic, so write it as the topic is now, not as a log. Without a `topic` it replaces %s, the short index of what each topic holds (at most %d bytes), and `scope` `user` replaces what holds for this user in every project (at most %d bytes). `%s` finds the topics by their words and `%s` gives one; the topics are in %s. Write there only what matters and holds beyond this request: not the details of a task, nothing trivial, nothing the code or the scene already says. What only this chat needs, the work under way and what comes next, goes with `%s`, whose notes replace the ones before and outlive this context. %s holds the procedures you repeat, one SKILL.md per folder with a name and a description.\n",ai_tool_name("memory.save"),project.path(s.project_root,AI_PROJECT_MEMORY,allocator=context.temp_allocator),AI_MEMORY_INDEX_BYTES,AI_MEMORY_USER_BYTES,ai_tool_name("memory.search"),ai_tool_name("memory.read"),ai_memory_topics_folder(s),ai_tool_name("chat.note"),project.path(s.project_root,AI_PROJECT_SKILLS,allocator=context.temp_allocator))
+        strings.write_string(&b,"- The earlier chats of this project are its raw memory: `ai.history.search`, through `call`, finds what was asked, answered or done in them by words, an entity id or an asset path, and `ai.history` with the `id` of a hit's conversation and `before` reads the messages around it.\n")
+    }
     strings.write_string(&b,"- The MCP server `mirai` of the editor has one tool per API method, named after it with `_` for `.`; call them directly:")
     for method,i in AI_PROMPT_TOOLS {fmt.sbprintf(&b,"%s `%s`",i==0?"":",",ai_tool_name(method))}
     strings.write_string(&b,".\n")

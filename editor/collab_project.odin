@@ -14,17 +14,17 @@ import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:std/base"
 import "mirai:store"
 
 // A session goes through the org's Kai server of the project: a session is
 // a repository's, the host hosts it at the revision its working copy stands
-// on, and a guest stands its working copy on that revision before it enters.
+// on, and guests build that revision in a disposable project before entering.
 // The server keeps the session as long as the host's watching connection,
 // lists it to the members with a role of their own in the repository,
 // introduces each guest and its host (remote.live_join, Session_Meet) with
-// their keys of the session and where each is reached, and checks nothing
-// else: the session goes from one editor to the other over UDP, never
-// through the server.
+// their keys of the session and where each is reached. Only a guest that
+// exhausted the direct routes asks Kai to carry its sealed datagrams.
 //
 // One thread of the session's own (Collab_Link) speaks with the server: it
 // backs up the host's working change as its device head and opens the
@@ -39,7 +39,7 @@ import "mirai:store"
 // edits of a guest under a key it proved.
 
 COLLAB_PROTOCOL :: 0x4d49434c // of the hosts of sessions: datagrams of any other application are ignored
-COLLAB_CLAIM :: "kai8-collab"
+COLLAB_CLAIM :: vcs.NOISE_PROLOGUE+"-collab"
 CONTROL_CHANNEL :: 0
 PRESENCE_CHANNEL :: 1
 CHUNK_CHANNEL :: 2            // the chunks of the files of the session (collab_chunks.odin)
@@ -47,8 +47,9 @@ COLLAB_GUESTS :: 32           // guests the server introduced to a host in one s
 COLLAB_MAPPING_WAIT :: 3.0    // seconds a host waits for its router to map its port before it opens
 COLLAB_PUNCH_EVERY :: 100*time.Millisecond
 COLLAB_PUNCHES :: 5
-COLLAB_REVISION_EVERY :: 2.0  // seconds between two revisions a host offers during a session
 COLLAB_LINK_SLICE :: 100*time.Millisecond
+COLLAB_LINK_GRACE :: 5*time.Second
+COLLAB_DIRECT_EVERY :: 5.0 // seconds between single-candidate path probes while relayed
 
 @(private)
 COLLAB_CHANNELS :: []wire.Channel_Desc{
@@ -66,7 +67,7 @@ Collab_Guest :: struct {key:vcs.Key,role:vcs.Role,dh:wire.Key}
 @(private)
 Collab_Step :: enum u8 {
     Working, // it asks the server
-    Found,   // a guest: the host's session, whose revision the editor stands on next (link.peer.revision)
+    Found,   // a guest: its disposable build is ready
     Met,     // a guest: the server introduced the host (link.peer)
     Open,    // a host: the session is open on the server at link.revision
     Failed,  // why says why
@@ -76,6 +77,12 @@ Collab_Step :: enum u8 {
 @(private)
 Collab_Link :: struct {
     s:^store.Store,
+    prepare:^Live_Open,
+    seed:vcs.Tree_Export, // frozen personal index for a first join
+    local_rev:vcs.Revision, // optional local workspace revision hint for pull_graph
+    previous:^Live_Open, // borrowed until this job joins, before the window releases the old project
+    engine,runs,build_root:string, // borrowed from the editor that is joining
+    clone_folder:string, // owned (heap): when non-empty, pull the repository locally here before joining
     org:vcs.Org_Id,
     repo:vcs.Repo_Id,
     host:bool,
@@ -93,8 +100,11 @@ Collab_Link :: struct {
     why_length:int,
     probed:bool,         // the server's echo answered this end's UDP
     peer:remote.Live_Peer, // a guest: its host
+    last_attempt:bool,    // keep this introduction until the last direct handshake ends
+    decision:sync.Cond,
+    direct,need_relay:bool,
+    relay:wire.Address,
     host_key:vcs.Key,
-    join_asked:bool,     // a guest: the editor stands on the host's revision, the thread joins
     revision:vcs.Revision, // a host: what the session is open at
     offer:vcs.Revision,  // a host: a revision the editor asks the session to be open at; zero: none
     offered:vcs.Revision, // and the last it backed up and opened at, for the editor to tell the guests
@@ -102,8 +112,6 @@ Collab_Link :: struct {
     guest_count:int,
     roles_moved:u64,     // a host: a guest was introduced, or the roles of its guests were read again
     writes:bool,         // a host: it still writes in the repository
-    punches:[dynamic]wire.Address, // a host: where the guests just introduced are, for a few punches
-    punch_left:int,
 }
 
 @(private)
@@ -131,13 +139,23 @@ collab_link_start :: proc(link:^Collab_Link) -> bool {
 }
 
 @(private)
-collab_link_free :: proc(link:^Collab_Link) {
+collab_link_stop :: proc(link:^Collab_Link) {
     sync.atomic_store(&link.stop,true)
     if link.thread!=nil {
+        sync.mutex_lock(&link.lock)
+        sync.cond_signal(&link.decision)
+        sync.mutex_unlock(&link.lock)
         thread.join(link.thread)
         thread.destroy(link.thread)
+        link.thread=nil
     }
-    delete(link.punches)
+}
+
+@(private)
+collab_link_free :: proc(link:^Collab_Link) {
+    collab_link_stop(link)
+    vcs.export_free(&link.seed)
+    delete(link.clone_folder,runtime.heap_allocator())
     free(link)
 }
 
@@ -151,13 +169,21 @@ collab_link_run :: proc(link:^Collab_Link) {
         return
     }
     defer remote.team_close(&team)
+    if link.host && link.host_key!={} && team.identity.key!=link.host_key {
+        collab_link_say(link,.Failed,"The Kai device changed. Host the session again.")
+        return
+    }
     se:remote.Session
     defer remote.session_close(&se)
     if e:=remote.team_connect(&team,link.org,&se,&link.stop);e!=.None {
         collab_link_say(link,.Failed,fmt.tprintf("the org's server: %s",team.why!=""?team.why:remote.session_why(&se,e)))
         return
     }
-    if link.host {collab_link_host(link,&team,&se)} else {collab_link_guest(link,&team,&se)}
+    switch {
+    case link.host: collab_link_host(link,&team,&se)
+    case link.prepare!=nil: collab_link_find(link,&team,&se)
+    case: collab_link_guest(link,&se)
+    }
 }
 
 // The echo of the server is asked where this end's UDP comes from.
@@ -190,20 +216,25 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
     link.offered=revision
     sync.mutex_unlock(&link.lock)
     collab_link_say(link,.Open)
-    punched:=time.tick_now()
+    defer remote.live_relay_close(link.lu,se)
+    // Introductions can overlap. Each guest keeps its own retry interval.
+    punches:[COLLAB_GUESTS]struct {
+        addresses:[vcs.SESSION_CANDIDATES]wire.Address,
+        left:int,
+        sent:time.Tick,
+    }
     for !sync.atomic_load(&link.stop) {
         free_all(context.temp_allocator)
         sync.mutex_lock(&link.lock)
         offer:=link.offer
         link.offer={}
-        punch:=link.punch_left>0 && time.tick_since(punched)>=COLLAB_PUNCH_EVERY
-        if punch {
-            link.punch_left-=1
-            remote.live_punch(link.lu,link.punches[:])
-            punched=time.tick_now()
-            if link.punch_left==0 {clear(&link.punches)}
-        }
         sync.mutex_unlock(&link.lock)
+        for &p in punches[:link.guest_count] {
+            if p.left==0 || time.tick_since(p.sent)<COLLAB_PUNCH_EVERY {continue}
+            remote.live_punch(link.lu,p.addresses[:])
+            p.left-=1
+            p.sent=time.tick_now()
+        }
         if offer!={} {
             // What the guests switch to comes from the server: the host backs it up first.
             if why:=collab_link_open(link,team,se,offer);why!="" {
@@ -214,12 +245,25 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
             link.offered=offer
             sync.mutex_unlock(&link.lock)
         }
-        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE)
+        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE,grace=COLLAB_LINK_GRACE)
         if e!=.None {
-            collab_link_say(link,.Failed,"the connection to the org's server ended: nobody new joins, and who is in stays")
+            collab_link_say(link,.Failed,"The connection to the org's server was lost. The session ended.")
             return
         }
+        // The restored watch replays the announcement, but may have missed role changes.
+        if event.lost {event.kind=.Org}
         #partial switch event.kind {
+        case .Session_Data:
+            if event.org!=link.org {continue}
+            for g,k in link.guests[:link.guest_count] {
+                if g.dh!=event.dh || g.role<.Reader {continue}
+                if time.tick_since(punches[k].sent)>=10*time.Second {
+                    remote.live_punch(link.lu,punches[k].addresses[:])
+                    punches[k].sent=time.tick_now()
+                }
+                remote.live_relay_deliver(link.lu,se,&event)
+                break
+            }
         case .Session_Meet:
             g:=event.guest
             if g.repo!=link.repo {continue}
@@ -234,16 +278,18 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
             }
             if at>=0 {link.guests[at]={key=g.key,role=g.role,dh=g.dh}}
             link.roles_moved+=1
-            // Datagrams toward the guest open this end's router to what it sends.
-            clear(&link.punches)
-            for c in g.candidates[:g.count] {append(&link.punches,remote.live_address(c))}
-            link.punch_left=COLLAB_PUNCHES
             sync.mutex_unlock(&link.lock)
-            remote.live_punch(link.lu,link.punches[:])
-            punched=time.tick_now()
+            if at<0 {continue}
+            p:=&punches[at]
+            p^={left=COLLAB_PUNCHES,sent=time.tick_now()}
+            for c,i in g.candidates[:g.count] {p.addresses[i]=remote.live_address(c)}
+            remote.live_punch(link.lu,p.addresses[:])
         case .Org:
             o,_,oe:=remote.org_read(se,link.org)
-            if oe!=.None {continue}
+            if oe!=.None {
+                collab_link_say(link,.Failed,remote.session_why(se,oe))
+                return
+            }
             sync.mutex_lock(&link.lock)
             for &x in link.guests[:link.guest_count] {
                 x.role=authority.org_repo_peer(&o,link.repo,x.key)?authority.org_repo_role(&o,link.repo,x.key):.None
@@ -253,7 +299,7 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
             sync.mutex_unlock(&link.lock)
         }
     }
-    remote.live_close(se,link.org)
+    // Closing this watch ends its session after queued notices reach Kai.
 }
 
 // Backs up revision as this device's head and opens the session there: ""
@@ -277,22 +323,32 @@ collab_link_open :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session,
     return ""
 }
 
-// A guest: finds the host's session, waits for the editor to stand on its
-// revision, then joins it.
+// Pin the device key and revision before starting the potentially long local build.
 @(private)
-collab_link_guest :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session) {
-    list,e:=remote.live_list(se,link.org,link.repo)
-    if e!=.None {
-        collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its org with a role in it: ask an admin for one":fmt.tprintf("the org's server: %s",remote.session_why(se,e)))
-        return
+collab_link_find :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session) {
+    list:[]remote.Live_Session
+    if link.prepare.host!={} && link.prepare.revision=={} {
+        why:string
+        list,why=live_reopen_wait(link,se)
+        if why!="" {collab_link_say(link,.Failed,why);return}
+    } else {
+        e:vcs.Error
+        list,e=remote.live_list(se,link.org,link.repo)
+        if e!=.None {
+            collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its org with a role in it: ask an admin for one":fmt.tprintf("the org's server: %s",remote.session_why(se,e)))
+            return
+        }
     }
-    o,_,_:=remote.org_read(se,link.org)
+    o:authority.Org
+    if link.prepare.host=={} {o,_,_=remote.org_read(se,link.org)}
     who:=string(link.who[:link.who_length])
     found:=-1
     matches:=0
     for x,k in list {
-        if x.host==team.identity.key {continue}
-        if !collab_member_named(&o,x.host,who) {continue}
+        if x.host==team.identity.key || x.repo!=link.repo {continue}
+        if link.prepare.host!={} {
+            if x.host!=link.prepare.host {continue}
+        } else if !collab_member_named(&o,x.host,who) {continue}
         found=k
         matches+=1
     }
@@ -302,21 +358,26 @@ collab_link_guest :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session
     case matches>1: collab_link_say(link,.Failed,"several members host a session of this project: name the host, by its name or the first hex digits of its key")
     }
     if matches!=1 {return}
-    sync.mutex_lock(&link.lock)
-    link.host_key=list[found].host
-    link.peer.revision=list[found].revision
-    link.step=.Found
-    sync.mutex_unlock(&link.lock)
-    // The editor stands on the host's revision first: the punches of both ends meet afterwards.
-    for {
-        if sync.atomic_load(&link.stop) {return}
-        sync.mutex_lock(&link.lock)
-        asked:=link.join_asked
-        sync.mutex_unlock(&link.lock)
-        if asked {break}
-        time.sleep(10*time.Millisecond)
+    if list[found].revision=={} || list[found].dh=={} {
+        collab_link_say(link,.Failed,"Kai returned an incomplete live session")
+        return
     }
-    collab_link_probe(link,se)
+    link.prepare.host=list[found].host
+    // A kept guest builds what its host named. A newer one arrives the same way.
+    if !link.prepare.kept {link.prepare.revision=list[found].revision}
+    link.prepare.session=list[found].dh
+    live_download(link,team,se)
+}
+
+@(private)
+collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
+    if link.last_attempt {
+        if e:=remote.watch(se,link.org);e!=.None {
+            collab_link_say(link,.Failed,remote.session_why(se,e))
+            return
+        }
+    }
+    if !link.need_relay {collab_link_probe(link,se)}
     count:=0
     for c in link.own {if c.port!=0 {count+=1}}
     peer,je:=remote.live_join(se,link.org,link.repo,link.host_key,link.dh,link.own[:count])
@@ -326,12 +387,56 @@ collab_link_guest :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session
     }
     sync.mutex_lock(&link.lock)
     link.peer=peer
-    link.step=.Met
+    if !link.need_relay || peer.revision!=link.revision {link.step=.Met}
     sync.mutex_unlock(&link.lock)
+    if peer.revision!=link.revision {return}
     // The host punches toward this end as it connects: this one sends first too.
     addresses:=make([dynamic]wire.Address,context.temp_allocator)
     for c in peer.candidates[:peer.count] {append(&addresses,remote.live_address(c))}
     remote.live_punch(link.lu,addresses[:])
+    if !link.last_attempt {return}
+    sync.mutex_lock(&link.lock)
+    for !link.direct && !link.need_relay && !sync.atomic_load(&link.stop) {
+        sync.cond_wait(&link.decision,&link.lock)
+    }
+    relay:=link.need_relay
+    sync.mutex_unlock(&link.lock)
+    if !relay || sync.atomic_load(&link.stop) {return}
+    if e:=remote.live_relay_open(link.lu,se,link.org);e!=.None {
+        collab_link_say(link,.Failed,fmt.tprintf("The direct connection failed and Kai could not relay it: %s",remote.session_why(se,e)))
+        return
+    }
+    defer remote.live_relay_close(link.lu,se)
+    at,ok:=wire.address_relay(remote.live_echo_address(se),peer.dh)
+    if !ok {collab_link_say(link,.Failed,"The Kai relay address was invalid");return}
+    sync.mutex_lock(&link.lock)
+    link.relay,link.step=at,.Met
+    sync.mutex_unlock(&link.lock)
+    for !sync.atomic_load(&link.stop) {
+        free_all(context.temp_allocator)
+        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE,grace=COLLAB_LINK_GRACE)
+        sync.mutex_lock(&link.lock)
+        direct:=link.direct
+        sync.mutex_unlock(&link.lock)
+        if direct {return}
+        if e!=.None {
+            collab_link_say(link,.Failed,"The connection to the Kai relay was lost. Join again.")
+            return
+        }
+        // A host watch that reopens has a new hub slot. The hub drops
+        // every relay to the old slot, even when this guest stayed online.
+        if event.kind==.Sessions && event.repo==link.repo {
+            next,join:=remote.live_join(se,link.org,link.repo,link.host_key,link.dh,link.own[:count])
+            if join==.Missing || join==.Unreachable {continue}
+            if join!=.None || next.dh!=peer.dh || remote.live_relay_open(link.lu,se,link.org)!=.None {
+                collab_link_say(link,.Failed,"The host's relay could not be restored. Join again.")
+                return
+            }
+        }
+        if event.kind==.Session_Data && event.org==link.org && event.dh==peer.dh {
+            remote.live_relay_deliver(link.lu,se,&event)
+        }
+    }
 }
 
 // Whether the member key is who names: "" anyone, a name, person@device or
@@ -432,12 +537,15 @@ collab_own :: proc(st:^Collab_State) -> (own:[vcs.SESSION_CANDIDATES-1]vcs.Sessi
 
 // Starts the thread of the session.
 @(private)
-collab_link_begin :: proc(s:^Session,st:^Collab_State,host:bool,who:string) -> bool {
+collab_link_begin :: proc(s:^Session,st:^Collab_State,host:bool) -> bool {
     link:=st.link
     link^={s=&s.store,org=st.org,repo=st.repo,host=host,virtual=st.virtual,dh=st.dh.public,lu=&st.lu}
     link.own=collab_own(st)
-    link.who_length=copy(link.who[:],who)
-    if host {link.revision=st.revision}
+    link.revision,link.host_key=st.revision,st.host_key
+    // On a rebuild the previous route is still the best known one. A
+    // fresh introduction and keys are mandatory even when reusing it.
+    link.need_relay=!host && s.live!=nil && s.live.relayed
+    link.last_attempt=st.rebound || st.virtual || link.need_relay
     return collab_link_start(link)
 }
 
@@ -448,7 +556,7 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
     link:=st.link
     if link.thread==nil && link.step==.Working {
         if st.mapping_on && wire.mapping_poll(&st.mapping).phase==.Pending && now-st.started<COLLAB_MAPPING_WAIT {return}
-        if !collab_link_begin(s,st,true,"") {collab_end(st,"no thread could be started to speak with the org's server")}
+        if !collab_link_begin(s,st,true) {collab_end(st,"no thread could be started to speak with the org's server")}
         return
     }
     step,why:=collab_link_step(link)
@@ -457,59 +565,143 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         collab_end(st,why)
         return
     case .Open:
-        if st.phase==.Updating {collab_host_ready(s,st)}
     case:
         return
     }
     sync.mutex_lock(&link.lock)
     moved,writes,offered:=link.roles_moved,link.writes,link.offered
+    st.probed=link.probed
     sync.mutex_unlock(&link.lock)
     if !writes {
         collab_end(st,"this device writes in the repository no more: the session ended")
         return
     }
-    // A guest whose role went is let go at once, one that reads alone writes no more.
+    // Losing write access requires a fresh snapshot. A local edit may still be in flight.
     if moved!=st.roles_seen {
         st.roles_seen=moved
         wire.host_authorize(&st.host)
         for &peer,i in st.peers {
             if i==0 || !peer.used || !peer.admitted {continue}
-            if key,role,found:=collab_guest_of(link,peer.dh[:]);found {peer.key,peer.role=key,role}
+            key,role,found:=collab_guest_of(link,peer.dh[:])
+            if !found {
+                collab_disconnect(st,peer.connection,.Replaced)
+                collab_peer_free(&peer)
+                collab_roster_send(st)
+                continue
+            }
+            if key!=peer.key || role<.Reader || peer.role>=.Writer && role==.Reader {
+                peer.obsolete=true
+                collab_disconnect(st,peer.connection,key==peer.key && role==.Reader?.Kicked:.Revoked)
+                continue
+            }
+            if peer.role==role {continue}
+            peer.role=role
+            if peer.client!=0 {collab_welcome(&peer,i)}
         }
     }
-    // What the host changed on disk reaches the guests through the revision it stands on.
-    if offered!=st.revision {
-        st.revision=offered
-        st.offers+=1
-        collab_project_send(st,offered)
+    if st.phase==.Updating && offered==st.asked {
+        kept:=false
+        if offered!=st.revision {
+            copy(st.live.bases[1:],st.live.bases[:])
+            st.live.bases[0]=st.revision
+            st.revision=offered
+            st.publish_ms=time.duration_milliseconds(time.tick_since(st.publish_at))
+            for &peer,i in st.peers {
+                if i==0 || !peer.used || !peer.admitted {continue}
+                collab_project_send(&peer,offered,peer.behind)
+                kept|=peer.behind
+            }
+        }
+        // Kept guests hold this World: what changed while the revision went up still travels.
+        if kept {st.phase=.Joined} else {collab_host_ready(s,st)}
     }
-    collab_host_offer_poll(s,st,now)
+    if st.phase==.Joined && st.built_late {live_built(s)}
 }
 
-// The host's working copy moved, once its files are quiet: the session is
-// opened at its new revision, which the guests switch to.
 @(private)
-collab_host_offer_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
-    if now-st.offered_at<COLLAB_REVISION_EVERY {return}
-    w:=kai_workspace(s)
-    if w==nil {return}
-    working:=vcs.repo_working(&w.repo)
-    if working=={} || working==st.asked {return}
-    st.asked,st.offered_at=working,now
+collab_publish :: proc(st:^Collab_State,working:vcs.Revision) {
+    st.asked=working
     sync.mutex_lock(&st.link.lock)
     st.link.offer=working
     sync.mutex_unlock(&st.link.lock)
 }
 
-// Tells every guest in the scene the revision the host stands on.
+// Tells a guest which backed-up revision to build. keep: the World layout is
+// the one it has, so it builds behind this connection and no scene follows.
 @(private)
-collab_project_send :: proc(st:^Collab_State,revision:vcs.Revision) {
-    m:[1+size_of(vcs.Revision)]u8
+collab_project_send :: proc(peer:^Collab_Peer,revision:vcs.Revision,keep:=false) {
+    m:[2+size_of(vcs.Revision)]u8
     m[0]=u8(Collab_Message.Project)
     r:=revision
     copy(m[1:],r[:])
-    for &peer,i in st.peers {
-        if i!=0 && peer.used && peer.joined {collab_queue(&peer,m[:])}
+    m[len(m)-1]=u8(keep)
+    collab_queue(peer,m[:])
+}
+
+// Every route used the same source port. Reserve a different one before
+// releasing it, then ask Kai to introduce this build on the new port.
+@(private)
+collab_guest_rebind :: proc(s:^Session,st:^Collab_State) {
+    next:wire.Udp
+    if !wire.udp_open(&next,wire.address_any6(0)) {
+        collab_end(st,collab_error_text(.Transport))
+        return
+    }
+    collab_link_stop(st.link)
+    wire.worker_stop(&st.host)
+    // The transport points at this socket across worker restarts.
+    wire.udp_close(&s.live.udp)
+    s.live.udp=next
+    log.warnf("The host did not answer on UDP port %d. Retrying from %d.",st.port,next.address.port)
+    st.port=int(next.address.port)
+    st.rebound=true
+    st.connect_asked,st.probed=false,false
+    st.host_addresses={}
+    st.role_in_repo=.None
+    if !wire.worker_start(&st.host) || !collab_link_begin(s,st,false) {
+        collab_end(st,"The guest connection could not restart")
+    }
+}
+
+// Called only for silence from every candidate, never a denial or a
+// disconnect after admission. A virtual network has no UDP port to rebind.
+@(private)
+collab_guest_retry :: proc(s:^Session,st:^Collab_State) -> bool {
+    if st.phase!=.Connecting || !st.connect_asked {return false}
+    if !st.rebound && !st.virtual && s.live!=nil && !st.link.need_relay {
+        collab_guest_rebind(s,st)
+        return true
+    }
+    link:=st.link
+    sync.mutex_guard(&link.lock)
+    if !link.last_attempt || link.step!=.Met || link.need_relay || link.direct {return false}
+    link.step,link.need_relay,st.connect_asked=.Working,true,false
+    sync.cond_signal(&link.decision)
+    return true
+}
+
+// Only a confirmed direct datagram moves the connection. Once it did,
+// release the guest watch and its route on the server.
+@(private)
+collab_guest_probe :: proc(st:^Collab_State,now:f64) {
+    link:=st.link
+    if !link.need_relay || link.direct || st.phase!=.Joined {return}
+    connection:=st.peers[0].connection
+    stats,ok:=wire.connection_stats(&st.host,connection)
+    if !ok {return}
+    if stats.address.kind!=.Relay {
+        sync.mutex_guard(&link.lock)
+        link.direct=true
+        return
+    }
+    if now<st.probe_at {return}
+    st.probe_at=now+COLLAB_DIRECT_EVERY
+    for _ in st.host_addresses {
+        a:=st.host_addresses[st.probe_index]
+        st.probe_index=(st.probe_index+1)%len(st.host_addresses)
+        if a.kind==.None {continue}
+        wire.host_probe(&st.host,connection,a)
+        break
     }
 }
 
@@ -524,31 +716,29 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
     case .Failed:
         collab_end(st,why)
     case .Found:
-        if st.phase==.Connecting {
-            sync.mutex_lock(&link.lock)
-            st.revision,st.host_key=link.peer.revision,link.host_key
-            sync.mutex_unlock(&link.lock)
-            if why:=collab_switch(s,st,st.revision);why!="" {
-                collab_end(st,why)
-                return
-            }
-            st.phase=.Updating
-        }
-        if st.phase!=.Updating || !collab_switch_done(s,st) {return}
-        st.phase=.Syncing
-        st.peers[0].connected_at=now
-        sync.mutex_lock(&link.lock)
-        link.join_asked=true
-        sync.mutex_unlock(&link.lock)
     case .Met:
-        if st.connect_asked {return}
+        if st.connect_asked {collab_guest_probe(st,now);return}
         st.connect_asked=true
         sync.mutex_lock(&link.lock)
         peer:=link.peer
         probed:=link.probed
+        relay:=link.relay
         sync.mutex_unlock(&link.lock)
+        if l:=s.live;l!=nil {
+            if peer.revision=={} || peer.dh=={} || l.session!={} && l.session!=peer.dh {
+                collab_end(st,"The host session changed while joining. Join again.")
+                return
+            }
+            l.session=peer.dh
+        }
+        if live_guest(s) && peer.revision!=st.revision {
+            // The same host published again during our build. Never connect
+            // this World to a different revision.
+            live_rejoin(s,st,peer.revision)
+            return
+        }
         st.probed,st.role_in_repo=probed,peer.role
-        addresses:[2]wire.Address
+        addresses:[vcs.SESSION_CANDIDATES]wire.Address
         n:=0
         if st.at.kind!=.None {
             addresses[0]=st.at
@@ -556,10 +746,15 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         }
         for c in peer.candidates[:peer.count] {
             if n==len(addresses) {break}
+            if c.port==0 {continue}
             addresses[n]=remote.live_address(c)
             n+=1
         }
-        st.invitation.lan,st.invitation.public=addresses[0],n>1?addresses[1]:{}
+        st.host_addresses=addresses
+        if relay.kind==.Relay {
+            addresses[0],n=relay,1
+            st.probe_at=now+COLLAB_DIRECT_EVERY
+        } else if n==0 && collab_guest_retry(s,st) {return}
         claim,signed:=collab_claim(s,peer.dh,st.dh.public)
         if !signed {
             collab_end(st,"the device key of this machine could not be read: join again")
@@ -571,70 +766,6 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         }
         st.peers[0].connected_at=now
     }
-}
-
-// A guest: what it edited and did not commit stays in the change it had,
-// which Kai keeps (its undo goes back to it), and its working copy stands on
-// a new change on revision: "" or why not.
-@(private)
-collab_switch :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) -> string {
-    st.switching=true
-    w,message:=kai_prepare(s)
-    if w==nil {
-        st.switching=false
-        return message
-    }
-    working:=vcs.repo_working(&w.repo)
-    if working==revision {
-        st.switching=false
-        return ""
-    }
-    if files,ok:=kai_changed(w,working,context.temp_allocator);ok && len(files)>0 {
-        st.kept=working
-        digits:[64]u8
-        k:=working
-        notify(s,fmt.tprintf("Your local edits stay in change %s: undo in the Kai tab, once out of the session, takes them back",vcs.hex_text(k[:6],digits[:])))
-    }
-    message,_=kai_switch(s,{revision},"")
-    if message!="" {st.switching=false}
-    return message
-}
-
-// Whether the switch of a guest ended: false while its job brings files.
-@(private)
-collab_switch_done :: proc(s:^Session,st:^Collab_State) -> bool {
-    if !st.switching {return true}
-    t:=s.kai.team
-    if t!=nil && kai_job_busy(&t.job) {return false}
-    st.switching=false
-    if t!=nil && t.job.kind==.Switch && t.job.state==.Failed {
-        collab_end(st,fmt.tprintf("the host's revision could not be brought here: %s",string(t.job.why[:t.job.why_length])))
-        return false
-    }
-    return true
-}
-
-// A guest told of a new revision of the host stands on it.
-@(private)
-collab_update_request :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
-    if st.role!=.Guest || st.phase!=.Joined || revision=={} || revision==st.revision {return}
-    st.revision=revision
-    st.update_due=true
-}
-
-// A guest stands its working copy on the host's newest revision, its files
-// from the org's server: what it holds of the session in memory stays.
-@(private)
-collab_guest_update :: proc(s:^Session,st:^Collab_State) {
-    if st.role!=.Guest || st.phase!=.Joined {return}
-    if st.switching && collab_switch_done(s,st) {st.updates+=1}
-    if !st.update_due || st.switching || s.kai==nil || s.kai.team!=nil && kai_job_busy(&s.kai.team.job) {return}
-    st.update_due=false
-    if message:=collab_switch(s,st,st.revision);message!="" {
-        log.warnf("the host's revision was not taken: %s",message)
-        return
-    }
-    if !st.switching {st.updates+=1}
 }
 
 // ---------------------------------------------------------------- asked at the start
@@ -649,19 +780,26 @@ Collab_Asked :: struct {
     port:int,
     host:[64]u8,
     host_length:int,
-    name:[COLLAB_NAME_BYTES]u8,
-    name_length:int,
     since:time.Tick,
+    reopen:Live_Reopen,
+    tried:time.Tick,
 }
 
 @(private)
-collab_start_asked :: proc(s:^Session,role:Collab_Role,port:int,host,name:string) {
+collab_start_asked :: proc(s:^Session,options:Options) {
     c:=collab_of(s)
     if c==nil {return}
-    a:=&c.asked
-    a^={role=role,port=port,since=time.tick_now()}
-    a.host_length=copy(a.host[:],host)
-    a.name_length=copy(a.name[:],name)
+    reopen:=options.reopen
+    if reopen.device!={} {
+        if c.failure[0]!=0 {return}
+        collab_name_set(s,base.text_get(reopen.name[:]))
+    } else if options.name!="" {collab_name_set(s,options.name)}
+    if options.share!=0 {
+        c.asked={role=.Host,port=max(options.share,0),since=time.tick_now(),reopen=reopen}
+    } else if options.join!="" {
+        c.asked={role=.Guest,since=time.tick_now()}
+        if options.join!="-" {c.asked.host_length=copy(c.asked.host[:],options.join)}
+    }
 }
 
 // Each frame: what was asked starts once the project's org is known.
@@ -669,15 +807,26 @@ collab_start_asked :: proc(s:^Session,role:Collab_Role,port:int,host,name:string
 collab_asked_poll :: proc(s:^Session,c:^Collab) {
     a:=&c.asked
     if a.role==.None {return}
+    // The previous editor releases the workspace only after spawning this one.
+    if k:=s.kai;a.reopen.device!={} && k!=nil && k.error==.Locked &&
+       time.tick_since(a.tried)>=250*time.Millisecond {
+        a.tried=time.tick_now()
+        _=kai_attach(s,false)
+    }
     if _,linked:=collab_link(s);!linked {
         if time.duration_seconds(time.tick_since(a.since))<COLLAB_ASKED_WAIT {return}
-        log.errorf("the session could not start: %s",collab_error_text(.No_Org))
-        a.role=.None
+        why:=collab_error_text(.No_Org)
+        if s.kai==nil || s.kai.state==nil {why=kai_missing(s)}
+        if a.reopen.device!={} {live_reopen_failed(s,why)}
+        else {log.errorf("the session could not start: %s",why)}
+        a^={}
         return
     }
-    name:=string(a.name[:a.name_length])
     error:Collab_Error
-    if a.role==.Host {error=collab_host(s,a.port,name)} else {error=collab_join(s,string(a.host[:a.host_length]),name)}
-    if error!=.None {log.errorf("the session could not start: %s",collab_error_text(error))}
-    a.role=.None
+    if a.role==.Host {error=collab_host(s,a.port,"",reopen=a.reopen)} else {error=collab_join(s,string(a.host[:a.host_length]),"")}
+    if error!=.None {
+        if a.reopen.device!={} {live_reopen_failed(s,collab_error_text(error))}
+        else {log.errorf("the session could not start: %s",collab_error_text(error))}
+    }
+    a^={}
 }

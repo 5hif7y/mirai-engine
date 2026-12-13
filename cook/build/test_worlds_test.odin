@@ -57,6 +57,8 @@ Toy_World :: struct {
     testing.expect_value(t,os.write_entire_file(world,valid),nil)
     file:=project.path(toy,TEST_WORLDS_FILE)
     stamp:=project.path(folder,"worlds.stamp")
+    // A stopped generator can leave an empty stamp.
+    testing.expect_value(t,os.write_entire_file(stamp,""),nil)
     errors:=test_worlds_write(engine,"",{toy},true,stamp)
     data,_:=os.read_entire_file(file,context.temp_allocator)
     text:=string(data)

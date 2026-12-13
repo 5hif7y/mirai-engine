@@ -78,6 +78,7 @@ Server :: struct {
     members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
+    threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
     orgs:map[kai.Org_Id]^Org_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
     ended:sync.Cond,        // a slot was freed
@@ -112,6 +113,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
+    if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
     if options.host!="" {
         address=net.parse_address(options.host)
@@ -268,6 +270,8 @@ server_stop :: proc(sv:^Server) {
         }
     }
     sync.mutex_unlock(&sv.lock)
+    // A connection goes on past its slot's end (slot_end) and frees with the server's allocator.
+    for &t in sv.threads {connection_join(&t)}
     server_free(sv)
 }
 
@@ -276,6 +280,7 @@ server_free :: proc(sv:^Server) {
     for _,o in sv.orgs {
         for _,k in o.repos {
             if k.open {store.close(&k.s)}
+            delete(k.proposals)
             kai.graph_destroy(&k.graph)
             free(k,sv.allocator)
         }
@@ -288,6 +293,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.senders)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
+    delete(sv.threads,sv.allocator)
     delete(sv.open.made)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
@@ -340,6 +346,10 @@ server_accept_run :: proc(sv:^Server) {
             if e==nil {net.close(socket)}
             return
         }
+        // The connections that ended are joined, and the one that held this slot before.
+        for &t,k in sv.threads {
+            if t!=nil && (k==slot || thread.is_done(t)) {connection_join(&t)}
+        }
         if e!=nil {continue}
         if slot<0 {
             net.close(socket)
@@ -354,13 +364,21 @@ server_accept_run :: proc(sv:^Server) {
                 defer kai.thread_end()
                 server_connection(job.sv,job.slot,job.socket,job.remote)
                 free(job)
-            },server_context(sv),self_cleanup=true)
+            },server_context(sv))
         }
         if started==nil {
             slot_end(sv,slot,nil)
             free(job)
         }
+        sv.threads[slot]=started
     }
+}
+
+@(private)
+connection_join :: proc(t:^^thread.Thread) {
+    if t^==nil {return}
+    thread.destroy(t^)
+    t^=nil
 }
 
 // Frees a slot and what its connection held: the socket, or the connection
@@ -575,6 +593,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
+         .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
         served:=request_refs(se,kind,id,org,r)
         // A guest that made an org or redeemed an invite is a member from here on.
@@ -590,6 +609,9 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
     case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
     case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
+    case .Session_Relay: return request_relay(se,id,org,r)
+    case .Session_Data: return id==0 && relay_packet(se,org,r)
+    case .Presence: return request_presence(se,id,org,r)
     }
     return false
 }

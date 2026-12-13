@@ -1,5 +1,6 @@
 package hub
 
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:thread"
@@ -67,6 +68,31 @@ sweeping_end :: proc(x:^Sweeping) -> Swept {
     thread.join(x.thread)
     thread.destroy(x.thread)
     return x.swept
+}
+
+@(test)
+a_live_session_keeps_its_revision_after_the_device_moves_its_head :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sweep-live")
+    sv:Server
+    if !rig_start(t,&sv,folder,{sweep_reclaim=true}) {return}
+    defer server_stop(&sv)
+    a:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
+    defer machine_close(&a)
+    org,repo,_:=rig_org(t,&a)
+    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"}})
+    live:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,live,nil),kai.Error.None)
+    testing.expect_value(t,remote.watch(&a.l,org),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&a.l,org,repo,live,{0=3},nil),kai.Error.None)
+    _,e:=remote.head_set(&a.l,org,repo,first)
+    testing.expect_value(t,e,kai.Error.None)
+    later:=time.time_add(time.now(),store.GRACE+time.Minute)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect_value(t,rig_lacking(&sv,org,repo,live),0)
+    testing.expect_value(t,remote.live_close(&a.l,org),kai.Error.None)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect(t,rig_lacking(&sv,org,repo,live)>0)
 }
 
 // A ref that moves after the sweep read the refs of its repository, and
@@ -368,4 +394,69 @@ a_cache_key_set_during_a_sweep_names_a_whole_output :: proc(t:^testing.T) {
     server_stop(&sv)
     stopped=true
     verify_clean(t,folder)
+}
+
+@(test)
+ephemeral_refs_keep_only_live_drafts_without_moving_heads :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sweep-drafts")
+    sv:Server
+    if !rig_start(t,&sv,folder,{sweep_reclaim=true}) {return}
+    defer server_stop(&sv)
+    a,b,c:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"admin") {return}
+    defer machine_close(&a)
+    if !machine_open(t,&b,rig_name(&sv),folder,"writer") {return}
+    defer machine_close(&b)
+    if !machine_open(t,&c,rig_name(&sv),folder,"reader") {return}
+    defer machine_close(&c)
+    org,repo,ok:=rig_org(t,&a)
+    if !ok {return}
+    for m,i in ([]^Machine{&b,&c}) {
+        name:=i==0?"writer":"reader"
+        secret,e:=remote.invite_make(&a.l,org,i==0?.Writer:.Reader,name,3600)
+        if !testing.expect_value(t,e,kai.Error.None) {return}
+        _,join:=remote.invite_redeem(&m.l,org,secret,name,"pc")
+        if !testing.expect_value(t,join,kai.Error.None) {return}
+    }
+    draft:=rig_change(t,&b.s,&b.identity,{{"src/a","one"},{"src/b","two"}})
+    name:="task/one"
+    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,60),kai.Error.Missing)
+    testing.expect_value(t,remote.push(&b.l,&b.s,org,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&c.l,org,repo,name,draft,60),kai.Error.Unauthorized)
+    for label in ([]string{"z",name}) {
+        testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,label,draft,86400),kai.Error.None)
+    }
+    list,e:=remote.ephemeral_list(&c.l,org,repo)
+    testing.expect(t,e==.None && len(list)==2 && list[0].name==name && list[1].name=="z")
+    ref,re:=remote.ephemeral_get(&a.l,org,repo,name)
+    testing.expect(t,re==.None && ref.author==b.identity.key && ref.revision==draft)
+    root:=strings.concatenate({folder,"/sparse"},context.temp_allocator)
+    if !testing.expect_value(t,os.make_directory(root),nil) {return}
+    testing.expect_value(t,remote.export_revision(&c.l,&c.s,org,repo,ref.revision,root,nil,nil,
+        only={"src"},exclude={"src/b"}),kai.Error.None)
+    lacking,missing:=remote.files_lacking(&c.s,draft)
+    testing.expect(t,missing==.None && len(lacking)==1)
+    testing.expect(t,os.is_file(strings.concatenate({root,"/src/a"},context.temp_allocator)))
+    testing.expect(t,!os.exists(strings.concatenate({root,"/src/b"},context.temp_allocator)))
+    testing.expect_value(t,remote.ephemeral_set(&a.l,org,repo,name,draft,60),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&c.l,org,repo,name),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&a.l,org,repo,"z"),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,org,repo,"z"),kai.Error.Missing)
+    refs,_,err:=remote.refs_read(&a.l,org,repo)
+    testing.expect(t,err==.None && len(refs.heads)+len(refs.bookmarks)+len(refs.moves)==0)
+    later:=time.time_add(time.now(),store.GRACE+time.Minute)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect_value(t,rig_lacking(&sv,org,repo,draft),0)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,org,repo,name),kai.Error.None)
+    _,gone:=remote.ephemeral_get(&c.l,org,repo,name)
+    testing.expect_value(t,gone,kai.Error.Missing)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    testing.expect(t,rig_lacking(&sv,org,repo,draft)>0)
+    testing.expect_value(t,remote.push(&b.l,&b.s,org,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,86400),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,60),kai.Error.None)
+    testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
+    _,gone=remote.ephemeral_get(&c.l,org,repo,name)
+    testing.expect_value(t,gone,kai.Error.Missing)
+    testing.expect(t,rig_lacking(&sv,org,repo,draft)>0)
 }

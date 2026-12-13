@@ -186,6 +186,17 @@ IMPORT_LOCK :: "import.lock"
 MEASURE_LOCK :: "measure.lock"
 MEASURE_ENV :: "MIRAI_MEASURE"
 
+// Borrow an existing project's generated files only between CLI builds.
+// Private guest builds have no CLI turn. Never create metadata for them.
+build_borrow :: proc(folder:string) -> (lock:Lock,ok:bool) {
+    path:=join(folder,BUILD_FOLDER_LOCK)
+    info,error:=os.lstat(path,context.temp_allocator)
+    if error==.Not_Exist {return {},true}
+    if error!=nil || info.type!=.Regular {return}
+    handle,taken,_:=lock_try(path)
+    return Lock{held=taken,handle=handle},taken
+}
+
 // Only the process doing the import takes the turn. Its launcher can wait
 // for it without holding the lock, and the OS releases it if the importer dies.
 import_lock :: proc(root,scope:string,output:io.Writer) -> (Lock,bool) {

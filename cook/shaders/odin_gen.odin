@@ -20,8 +20,9 @@ import "mirai:std/jobs"
 //   - of each Surface or PostProcess program it declares, <Program>_Parameters
 //     with <PROGRAM>_DEFAULTS, the base.name_hash of each parameter as
 //     <PROGRAM>_<PARAM>, and for a Surface program the setters
-//     <program>_set_<param> and <program>_set over render.Material_Values and
-//     render.Material_Live (a texture parameter: over Material_Values).
+//     <program>_set_<param> over render.Material_Values and render.Material_Live
+//     (textures only over Material_Values), and <program>_set when all the
+//     non-texture parameters fit on one entity.
 //   - of each `//! mirai frame <Struct> <name>` the struct and
 //     frame_write_<name>, which writes it into the constants of a view.
 //   - of each `//! mirai shared <Struct>` line the struct, as a buffer lays it out.
@@ -41,7 +42,7 @@ BINDINGS_FILE :: "shaders_gen.odin"
 BINDINGS_FOLDER :: "shaders"
 // Of the text written: a change of it writes every file again.
 @(private)
-BINDINGS_VERSION :: "1"
+BINDINGS_VERSION :: "2"
 
 // Where the bindings of the sources of an owner go: those of the project
 // (plugin "") or those of a plugin of Options.sources.
@@ -330,11 +331,11 @@ bindings_text :: proc(b:^Bindings,allocator:=context.allocator) -> string {
             fmt.sbprintf(&t,"    %s:%s,\n",odin_name(parameter.name,context.temp_allocator),odin)
         }
         fmt.sbprintf(&t,"}}\n%s_DEFAULTS :: %s{{",upper,type)
-        first:=true
+        values:=0
         for parameter in program.parameters {
             if parameter.kind==.Texture {continue}
-            fmt.sbprintf(&t,"%s%s=",", " if !first else "",odin_name(parameter.name,context.temp_allocator))
-            first=false
+            fmt.sbprintf(&t,"%s%s=",", " if values>0 else "",odin_name(parameter.name,context.temp_allocator))
+            values+=1
             if parameter.components>1 {strings.write_byte(&t,'{')}
             for i in 0..<int(parameter.components) {
                 if i>0 {strings.write_byte(&t,',')}
@@ -373,6 +374,10 @@ bindings_text :: proc(b:^Bindings,allocator:=context.allocator) -> string {
                 }
             }
             strings.write_string(&t,"},slot)}\n")
+        }
+        if values>abi.INSTANCE_VALUES_MAX {
+            fmt.sbprintf(&t,"// Use %s_set_<param> for individual overrides. An entity holds up to %d of these %d values.\n",snake,abi.INSTANCE_VALUES_MAX,values)
+            continue
         }
         fmt.sbprintf(&t,"%s_set :: proc \"contextless\" (values:^$T,parameters:%s,slot:=0) -> (ok:bool) {{\n    ok=true\n",snake,type)
         for parameter in program.parameters {
@@ -433,23 +438,6 @@ declared_structs :: proc(text,path:string,allocator:=context.allocator) -> (foun
     return list[:],""
 }
 
-// Why the setters of a Surface program could not give all its values to one entity: they go
-// into render.Material_Values and Material_Live, which hold MATERIAL_VALUES_CAPACITY
-// (abi.INSTANCE_VALUES_MAX) parameters that are not textures. "" when they fit. The values of
-// the other domains are those of their material.
-@(private)
-program_capacity :: proc(program:abi.Program) -> string {
-    if program.domain!=.Surface {return ""}
-    values:=0
-    for parameter in program.parameters {
-        if parameter.kind!=.Texture {values+=1}
-    }
-    if values>abi.INSTANCE_VALUES_MAX {
-        return fmt.tprintf("the Surface program %s declares %d values and render.Material_Values holds %d of an entity, so %s_set could not give them all; join parameters into vectors or split the program",program.name,values,abi.INSTANCE_VALUES_MAX,strings.to_lower(program.name,context.temp_allocator))
-    }
-    return ""
-}
-
 // A compilation whose reflection a target reads: a stage, or the program
 // that declares the structs of its frame and shared lines.
 @(private)
@@ -494,6 +482,18 @@ reflections_run :: proc(r:^Reflection_Jobs,workers:int) {
     jobs.system_destroy(&js)
 }
 
+// A target with sources can legitimately emit no package. Only an absent
+// file matches that case. Check emitted bytes even when the inputs match.
+@(private)
+bindings_current :: proc(stamp,file,digest:string) -> bool {
+    kept,unread:=os.read_entire_file(stamp,context.temp_allocator)
+    if unread!=nil {return false}
+    data,error:=os.read_entire_file(file,context.temp_allocator)
+    if error!=nil && error!=.Not_Exist {return false}
+    output:=sha_of(data,context.temp_allocator) if error==nil else "-"
+    return string(kept)==fmt.tprintf("%s %s",digest,output)
+}
+
 // Writes the bindings of each target when what they are made from changed: the sources of its
 // folder, the includes of the engine and the compiler. It reflects them on its own (the programs
 // as a generation does, through the shared reflection cache, and each stage once) without
@@ -517,12 +517,20 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     if !locked {return nil,fmt.aprintf("could not create %s",cache,allocator=allocator)}
     defer workspace.lock_release(&lock)
 
+    slangc:=options.tools[.Slangc]
+    if slangc!="" {slangc=path_clean(slangc,context.temp_allocator)}
+    else {slangc,_=tool_find(root,.Slangc,context.temp_allocator)}
+    compiler,available:=tool_state(slangc)
     files:Sources
     sources_init(&files,context.temp_allocator)
     engine:Sha256
     sha_begin(&engine)
     sha_text(&engine,BINDINGS_VERSION)
     sha_text(&engine,SLANG_VERSION)
+    sha_text(&engine,fmt.tprint(compiler))
+    for flags in ([][]string{SLANG_FLAGS,SLANG_REFLECTION,SPIRV_FLAGS}) {
+        sha_text(&engine,strings.join(flags,"\x00",context.temp_allocator))
+    }
     sha_text(&engine,shared_constants())
     sha_text(&engine,material_schema())
     for folder in ENGINE_INCLUDES {
@@ -531,12 +539,18 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             sha_text(&engine,sources_file(&files,path).hash)
         }
     }
+    // Any owner can include constants/<owner>.slang generated from Odin.
+    owners:=extension_folders(&files,project,options.sources,context.temp_allocator)
+    for owner in owners {
+        text,invalid:=owned_constants(&files,owner)
+        if invalid!="" {return nil,strings.clone(invalid,allocator)}
+        sha_text(&engine,text)
+    }
     engine_digest:=sha_hex(&engine,context.temp_allocator)
 
     search_dirs:=make([dynamic]string,context.temp_allocator)
     for folder in ENGINE_INCLUDES {append(&search_dirs,path_join(root,folder,allocator=context.temp_allocator))}
-    if project!="" {append(&search_dirs,path_join(project,"shaders",allocator=context.temp_allocator))}
-    for source in options.sources {append(&search_dirs,path_clean(source.folder,context.temp_allocator))}
+    for owner in owners {append(&search_dirs,owner.folder)}
 
     Pending :: struct {target:Bindings_Target,folder,file,stamp,digest:string,bindings:Bindings,declared:[]Declared_Struct,sources:[]string}
     pending:=make([dynamic]Pending,context.temp_allocator)
@@ -557,7 +571,10 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         digest:Sha256
         sha_begin(&digest)
         sha_text(&digest,engine_digest)
-        sha_text(&digest,file)
+        for part in ([]string{label,stamp_path(project,folder),stamp_path(project,file)}) {
+            sha_text(&digest,part)
+            sha_text(&digest,"\x00")
+        }
         slang_sources:=make([dynamic]string,context.temp_allocator)
         for path in sources_below(&files,folder) {
             if !strings.has_suffix(path,".slang") {continue}
@@ -574,54 +591,26 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             }
             continue
         }
-        // Shared Odin constants (`//! mirai constant`) and cross-folder includes affect struct layouts.
-        constants_problem:=false
-        if owned_text,owned_err:=owned_constants(&files,Extension_Folder{label,folder});owned_err!="" {
-            constants_problem=true
-        } else {
-            sha_text(&digest,owned_text)
-        }
-        extra_deps:=make([dynamic]string,context.temp_allocator)
+        // Dependencies arrive in source and include order. Sorting absolute paths
+        // would mix project and external includes differently in another checkout.
         seen_deps:=make(map[string]bool,context.temp_allocator)
         for path in slang_sources {
-            for dep in dependencies(path,search_dirs[:],context.temp_allocator,&files,literal=true) {
-                if path_inside(dep,folder) || seen_deps[dep] {continue}
+            for dep in dependencies(path,search_dirs[:],context.temp_allocator,&files,owners=owners) {
+                if seen_deps[dep] || (path_inside(dep,folder) && strings.has_suffix(dep,".slang")) {continue}
                 seen_deps[dep]=true
-                append(&extra_deps,dep)
-            }
-        }
-        slice.sort(extra_deps[:])
-        for dep in extra_deps {
-            sha_text(&digest,dep)
-            sha_text(&digest,sources_file(&files,dep).hash)
-        }
-        for source in options.sources {
-            if source.name==target.plugin {continue}
-            sf:=path_clean(source.folder,context.temp_allocator)
-            reached:=false
-            for dep in extra_deps {if path_inside(dep,sf) {reached=true;break}}
-            if !reached {continue}
-            if owned_text,owned_err:=owned_constants(&files,Extension_Folder{strings.concatenate({"plugins/",source.name},context.temp_allocator),sf});owned_err!="" {
-                constants_problem=true
-            } else {
-                sha_text(&digest,owned_text)
+                sha_text(&digest,stamp_path(project,dep))
+                sha_text(&digest,sources_file(&files,dep).hash)
             }
         }
         own:=sha_hex(&digest,context.temp_allocator)
-        if !constants_problem {
-            if kept,error:=os.read_entire_file(stamp,context.temp_allocator);error==nil && string(kept)==fmt.tprintf("%s %d",own,int(os.is_file(file))) {continue}
-        }
+        if available && bindings_current(stamp,file,own) {continue}
         append(&pending,Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,sources=slang_sources[:]})
     }
     if len(pending)==0 {return out[:],""}
 
     runner:Runner
     defer runner_close(&runner)
-    slangc:=options.tools[.Slangc]
-    if slangc=="" {
-        found:bool
-        if slangc,found=tool_find(root,.Slangc,context.temp_allocator);!found {return out[:],strings.clone("slangc is not installed (`mirai setup slang`)",allocator)}
-    }
+    if slangc=="" {return out[:],strings.clone("slangc is not installed (`mirai setup slang`)",allocator)}
     version,ensured:string
     if slangc,version,ensured=slang_ensure(root,slangc,options.tools,&runner,context.temp_allocator);ensured!="" {return out[:],strings.clone(ensured,allocator)}
     runner_compiler(&runner,context.temp_allocator)
@@ -649,7 +638,6 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         prefix:=strings.concatenate({label,"/"},context.temp_allocator)
         for program in catalog.programs {
             if (program.domain==.Surface || program.domain==.Postprocess) && strings.has_prefix(program.source,prefix) {
-                if invalid:=program_capacity(program);invalid!="" {return out[:],fmt.aprintf("%s: %s",label,invalid,allocator=allocator)}
                 append(&p.bindings.programs,program)
             }
         }
@@ -745,6 +733,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         }
         bound:=len(b.structs)>0 || len(b.programs)>0 || len(b.frames)>0
         for stage in b.stages {bound||=stage.params!="" || len(stage.slots)>0}
+        output:="-"
         if !bound {
             if os.is_file(p.file) {
                 if os.remove(p.file)!=nil {return out[:],fmt.aprintf("could not remove %s",p.file,allocator=allocator)}
@@ -753,13 +742,14 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             }
         } else {
             text:=bindings_text(b,context.temp_allocator)
+            output=sha_of(transmute([]u8)text,context.temp_allocator)
             if kept,error:=os.read_entire_file(p.file,context.temp_allocator);error!=nil || string(kept)!=text {
                 os.make_directory_all(path_parent(p.file))
                 if !write_file_atomic(p.file,transmute([]u8)text) {return out[:],fmt.aprintf("could not write %s",p.file,allocator=allocator)}
                 append(&out,strings.clone(p.file,allocator))
             }
         }
-        if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %d",p.digest,int(os.is_file(p.file)))) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
+        if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %s",p.digest,output)) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
     }
     return out[:],""
 }

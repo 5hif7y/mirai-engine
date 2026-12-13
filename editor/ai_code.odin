@@ -27,18 +27,45 @@ Ai_Code_File :: struct {
     modified:i64,
 }
 
-// What the files of the project held when the turn started.
-ai_code_begin :: proc(s:^Session,m:^Ai,task:^Ai_Task) {
+// A live turn reserves its base. Only agent.workspace exports it.
+ai_code_begin :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
     ai_code_files_free(&task.code)
+    if collab_active(s) || live_guest(s) {
+        w,why:=live_work_create(s,collab_state(s))
+        if why!="" {return why}
+        task.work=w
+        if worker:=ai_task_worker(m,task.id);worker!=nil {w.scratch=worker.scratch.folder}
+        return ""
+    }
     // Not nil once taken, for a project without files too.
     reserve(&task.code,64)
     ai_code_walk(s,m,s.project_root,"",&task.code,0)
+    return ""
 }
 
 // The files the turn changed join its review, and another turn that changed
-// one of them too is named in its transcript. True when all of them could.
+// one of them too is named in its transcript. True when all of them could. A
+// Live turn proposes them to the host instead.
 ai_code_end :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> (kept:bool) {
     kept=true
+    if w:=task.work;w!=nil {
+        defer {live_work_destroy(w);task.work=nil}
+        if task.state!=.Done || !task.finish_called || w.action!=.Finish || !live_work_poll(w) || w.problem!="" || len(w.changes)==0 {return}
+        st:=collab_state(s)
+        if st==nil || st.role!=w.role || st.org!=w.org || st.repo!=w.repo ||
+           collab_of(s).client!=w.client || st.phase!=.Joined {
+            ai_task_note(s,task,"The session ended before the code could sync")
+            return
+        }
+        if why:=live_submit(s,.Code,w.changes[:],w.draft);why!="" {
+            ai_task_note(s,task,"The code could not sync: %s",why)
+        } else {
+            for &change in w.changes {ai_task_line_add(s,task,change.path,.Source)}
+            what:=w.changes[0].path if len(w.changes)==1 else fmt.tprintf("%d source files",len(w.changes))
+            ai_task_line_add(s,task,fmt.tprintf("Checking %s against the current host project",what),.Note)
+        }
+        return
+    }
     if task.code==nil {return}
     now:=make([dynamic]Ai_Code_File,context.temp_allocator)
     ai_code_walk(s,m,s.project_root,"",&now,0)
@@ -91,12 +118,24 @@ ai_code_files_free :: proc(files:^[dynamic]Ai_Code_File) {
     files^=nil
 }
 
-// Every content kept, when the editor ends.
+// The contents kept and any task workspaces when the editor ends.
 ai_code_free :: proc(m:^Ai) {
-    for &task in m.tasks[:m.task_count] {ai_code_files_free(&task.code)}
+    for &task in m.tasks[:m.task_count] {
+        ai_code_files_free(&task.code)
+        live_work_destroy(task.work)
+        task.work=nil
+    }
     for key,content in m.code {delete(key);delete(content)}
     delete(m.code)
     m.code=nil
+}
+
+ai_task_folder :: proc(s:^Session,task:^Ai_Task) -> string {
+    if w:=task.work;w!=nil {
+        if w.ready {return w.stage.folder}
+        return w.scratch
+    }
+    return s.project_root
 }
 
 // A file the turn changed, created or removed, as a file of the change set:

@@ -114,6 +114,8 @@ event_put :: proc(x:^Slot,org:kai.Org_Id,kind:kai.Event_Kind,parts:..[]u8) -> bo
     if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
     n:=4+1+size_of(kai.Org_Id)
     for p in parts {n+=len(p)}
+    // Loss is normal for the inner transport. Keep room for control events.
+    if kind==.Session_Data && ob.used+2+n>OUTBOX_BYTES/2 {return false}
     if ob.used+2+n>OUTBOX_BYTES {
         x.watching=false
         kai.conn_close(x.c)
@@ -148,6 +150,7 @@ outbox_run :: proc(ob:^Outbox) {
         copy(ob.sending[:n],ob.pending[:n])
         ob.used=0
         sync.mutex_unlock(&sv.lock)
+        if n>0 {pause(sv,.Event_Send)}
         for at:=0;at<n; {
             size:=int(ob.sending[at])|int(ob.sending[at+1])<<8
             if !kai.conn_send(ob.c,.Event,ob.sending[at+2:][:size]) {
@@ -168,10 +171,15 @@ watch_end :: proc(se:^Caller) {
     sv:=se.sv
     sync.mutex_lock(&sv.lock)
     x:=&sv.slots[se.slot]
+    // A watcher let go with a full outbox stopped watching already: it is gone all the same.
+    org:=x.watch_org
+    relay_forget(sv,x)
     x.watching,x.outbox=false,nil
+    last:=org!={} && watchers_of(sv,org,se.key)==0
     ob.ended=true
     sync.cond_signal(&ob.ready)
     sync.mutex_unlock(&sv.lock)
+    if last {presence_moved(sv,org,se.key)}
     // A send to a watcher that reads nothing waits no longer.
     kai.conn_close(se.c)
     thread.join(ob.thread)
@@ -186,12 +194,14 @@ watch_end :: proc(se:^Caller) {
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
     o,e:=authority.org_read(sv.backing,org)
-    if e!=.None {return}
+    if e!=.None && kind!=.Org {return}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
         if x.c==nil || x.watch_org!=org {continue}
+        if kind==.Org && x.live.route.host!=nil && (e!=.None || !relay_allowed(&o,&x)) {x.live.route={}}
+        if e!=.None {continue}
         if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
         if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
         if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
@@ -228,11 +238,9 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         bytes:=r.data[r.at:]
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
-        // Between two that may know each other: a member of role None is
-        // shown no other member, so it sends none a note and is sent none.
-        from_role,_:=authority.org_role(&o,se.key)
-        to_role,_:=authority.org_role(&o,to)
-        if from_role<.Reader || to_role<.Reader {return settle(se,id,.Unauthorized)}
+        // Between two that know each other: a member of role None knows
+        // only those it works with in a repository (member_knows).
+        if !member_knows(&o,se.key,to) || !member_knows(&o,to,se.key) {return settle(se,id,.Unauthorized)}
         from:=se.key
         delivered:u8
         sync.mutex_lock(&sv.lock)
@@ -259,11 +267,17 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         ended_org,ended:=x.watch_org,x.live.repo
+        relay_forget(sv,x)
+        left:=x.watching && ended_org!=org?ended_org:{}
+        first:=x.watching && ended_org==org?false:watchers_of(sv,org,se.key)==0
         x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
         // What it held and hosted of the org it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
+        last:=left!={} && watchers_of(sv,left,se.key)==0
         sync.mutex_unlock(&sv.lock)
         live_ended(sv,ended_org,ended)
+        if last {presence_moved(sv,left,se.key)}
+        if first {presence_moved(sv,org,se.key)}
         return answer(se,id)
     }
     return false

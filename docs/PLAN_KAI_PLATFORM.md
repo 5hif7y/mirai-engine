@@ -138,8 +138,9 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   long as the host's watching connection: members with a role of their own in the repository list
   and join it, never outsiders. The server introduces host and guest (`Session_Meet`) with their
   session keys and addresses, its stateless UDP echo (7350/UDP, a token given over TCP) showing
-  each end its own; the session then goes directly between the editors, never relayed. A guest
-  stands its working copy on the host's revision first, its own edits kept in their change.
+  each end its own. Editors connect directly over UDP. Only a guest that exhausts those routes
+  asks Kai to forward its sealed datagrams to and from the host on the two watches. A guest
+  opens the host revision in a temporary project and keeps its personal working copy intact.
 - **Notifications.** A moved bookmark, a lock taken and a note reach an open editor over its one
   connection; without one, a client asks.
 - **Who holds what.** The server knows only that a member's open editor holds the files of a
@@ -307,10 +308,10 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 
 ---
 
-## 4. Protocol (`kai/8`)
+## 4. Protocol (`kai/10`)
 
 - **Connection.** TCP, the Noise NNhfs handshake as today (X25519 and ML-KEM-768, each end signs
-  the handshake hash with its device key), prologue `kai/8`. Each end says its wire before the
+  the handshake hash with its device key), prologue `kai/10`. Each end says its wire before the
   handshake, so an end of another version is told so at once. The client names the server's key
   and refuses another.
 - **Limits before identity.** An accepted connection has a deadline for its handshake and for
@@ -350,7 +351,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
-| `Watch` | org (zero: every org, on a session that proved the operator's secret) | ok, then an `Event` of an org as things happen: refs or holds of a repository moved, the org changed, a note |
+| `Watch` | org (zero: every org, on a session that proved the operator's secret) | ok, then an `Event` of an org as things happen: refs or holds of a repository moved, the org changed, a note or a known member going online or offline |
+| `Presence` | org, repository | Other members with their own role in the repository and how many connections each has watching the org. Requires a role in that repository. |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
 | `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 | `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |

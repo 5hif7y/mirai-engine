@@ -1244,14 +1244,20 @@ project_publish_folder :: proc(s:^store.Store,t:^remote.Team,root:string,types:^
 }
 
 // Pulls a repository of an org into root, a new or empty folder: makes the
-// workspace, brings main and writes its files. The workspace is closed again.
-project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil,only:[]string=nil) -> (pulled:Pulled,error:vcs.Error) {
+// workspace, brings main and writes its files. When main is unpublished and
+// fallback is non-zero, pulls and stands the workspace on fallback instead.
+// Reuses every object already in s. The workspace is closed again.
+project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil,only:[]string=nil,fallback:vcs.Revision={}) -> (pulled:Pulled,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
     if p==nil {return {},.Out_Of_Memory}
     project_clone(p,t,root,s,org,repo,types) or_return
     defer project_close(p)
     if len(only)>0 {only_list(p,t,only) or_return}
-    pulled=pull(p,t,"",nil,progress,cancel) or_return
+    pulled,error=pull(p,t,"",nil,progress,cancel)
+    if error==.Missing && !pulled.offline && fallback!={} {
+        pulled,error=pull_revision(p,t,fallback,progress,cancel)
+    }
+    if error!=.None {return pulled,error}
     if pulled.offline {
         t.why="the org's server does not answer: the repository comes once it does"
         return pulled,.Unreachable
@@ -1259,6 +1265,26 @@ project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.O
     // The manifest came with the files: what the workspace tracks follows it.
     checkouts_read(&p.checkouts,p.workspace.root)
     return
+}
+
+// Brings a specific revision (e.g. a live session's device head before main is
+// published) into a linked workspace, reusing all objects already in t.store.
+@(private)
+pull_revision :: proc(p:^Project,t:^remote.Team,target:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
+    l:=project_of(p,t) or_return
+    gone:=len(remote.obliterated(t.store,l.org,l.repo))
+    defer gone_reclaim(t,l.org,l.repo,gone)
+    se:remote.Session
+    remote.team_connect(t,l.org,&se,cancel) or_return
+    defer remote.session_close(&se)
+    counted:remote.Progress
+    se.progress=progress!=nil?progress:&counted
+    remote.pull_graph(&se,t.store,l.org,l.repo,target,nil) or_return
+    files_merging(p,t,&se,l,target) or_return
+    pulled.chunks,pulled.bytes=sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes)
+    integrated:=integrate(p,t,target,"live",nil) or_return
+    pulled.revision,pulled.conflicts,pulled.up_to_date=integrated.revision,integrated.conflicts,integrated.up_to_date
+    return pulled,.None
 }
 
 @(private)

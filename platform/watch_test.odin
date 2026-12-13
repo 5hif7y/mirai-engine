@@ -200,6 +200,7 @@ watch_does_not_walk_a_folder_nobody_touched :: proc(t:^testing.T) {
         polls+=count
     }
     quiet:=watch_stats(p,watch).quiet-settled.quiet
+    when ODIN_OS==.Darwin {testing.expect(t,quiet==3 && polls==3)}
     testing.expect_value(t,watch_stats(p,watch).passes,u64(6))
     testing.expectf(t,settled.quiet==0 && quiet==0 || quiet==3 && polls==3,"%d quiet passes in %d polls after %d",quiet,polls,settled.quiet)
     lines:[]string
@@ -310,6 +311,95 @@ watch_polls_without_allocating :: proc(t:^testing.T) {
     testing.expect_value(t,count,0)
     testing.expect_value(t,found,0)
     testing.expect_value(t,watch_stats(p,watch).files,21)
+}
+
+@(test)
+watch_finds_replacements_and_moves_during_a_pass :: proc(t:^testing.T) {
+    p:=test_headless(t)
+    defer destroy(p)
+    folder:=base.test_folder(t,"watch-moves")
+    write(t,folder,"sub/deep/a","a")
+    watch,error:=watch_create(p,{path=folder,recursive=true,file_capacity=64})
+    testing.expect_value(t,error,Watch_Error.None)
+    defer watch_destroy(p,watch)
+    lines,_:=pass(t,p,watch)
+    expect_lines(t,lines)
+    write(t,folder,".tmp","replacement")
+    sub:=fmt.tprintf("%s/sub",folder)
+    path:=fmt.tprintf("%s/deep/a",sub)
+    testing.expect(t,os.rename(fmt.tprintf("%s/.tmp",folder),path)==nil)
+    events:[1]Watch_Event
+    n,done:=watch_poll(p,watch,1000,events[:])
+    testing.expect(t,n==1 && !done && events[0]==Watch_Event{.Changed,"sub/deep/a"})
+    // Already visited, but the next pass must still see this write.
+    file,open_error:=os.open(path,{.Write})
+    if !testing.expect(t,open_error==nil) {return}
+    nbytes,write_error:=os.write_at(file,[]u8{42},15)
+    os.close(file)
+    testing.expect(t,nbytes==1 && write_error==nil)
+    lines,_=pass(t,p,watch)
+    expect_lines(t,lines)
+    lines,_=pass(t,p,watch)
+    expect_lines(t,lines,"Changed sub/deep/a")
+    testing.expect(t,os.rename(sub,fmt.tprintf("%s/moved",folder))==nil)
+    lines,_=pass(t,p,watch,1,1)
+    expect_lines(t,lines,"Created moved/deep/a","Removed sub/deep/a")
+    write(t,folder,"moved/deep/a","after move")
+    lines,_=pass(t,p,watch)
+    expect_lines(t,lines,"Changed moved/deep/a")
+}
+
+@(test)
+watch_follows_file_links_but_does_not_enter_folder_links :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {
+        p:=test_headless(t)
+        defer destroy(p)
+        folder:=base.test_folder(t,"watch-links")
+        root:=fmt.tprintf("%s/root",folder)
+        write(t,folder,"root/local","a")
+        write(t,folder,"outside/file","a")
+        target:=fmt.tprintf("%s/outside/file",folder)
+        testing.expect(t,os.symlink(target,fmt.tprintf("%s/link",root))==nil)
+        testing.expect(t,os.symlink(folder,fmt.tprintf("%s/loop",root))==nil)
+        watch,error:=watch_create(p,{path=root,recursive=true,report_existing=true})
+        testing.expect_value(t,error,Watch_Error.None)
+        defer watch_destroy(p,watch)
+        lines,_:=pass(t,p,watch)
+        expect_lines(t,lines,"Created link","Created local")
+        write(t,folder,"outside/file","changed")
+        lines,_=pass(t,p,watch)
+        expect_lines(t,lines,"Changed link")
+        remove(folder,"outside/file")
+        lines,_=pass(t,p,watch)
+        expect_lines(t,lines,"Removed link")
+        write(t,folder,"outside/file","back")
+        lines,_=pass(t,p,watch)
+        expect_lines(t,lines,"Created link")
+    }
+}
+
+@(test)
+watch_walks_when_it_cannot_subscribe_to_the_whole_tree :: proc(t:^testing.T) {
+    when ODIN_OS==.Darwin {
+        p:=test_headless(t)
+        defer destroy(p)
+        folder:=base.test_folder(t,"watch-overflow")
+        for i in 0..<40 {
+            testing.expect(t,os.make_directory(fmt.tprintf("%s/d%d",folder,i))==nil)
+        }
+        watch,error:=watch_create(p,{path=folder,recursive=true,file_capacity=1})
+        testing.expect_value(t,error,Watch_Error.None)
+        defer watch_destroy(p,watch)
+        lines,_:=pass(t,p,watch)
+        expect_lines(t,lines)
+        write(t,folder,"d39/file","created")
+        lines,_=pass(t,p,watch)
+        expect_lines(t,lines,"Created d39/file")
+        write(t,folder,"d39/file","edited")
+        lines,_=pass(t,p,watch)
+        expect_lines(t,lines,"Changed d39/file")
+        testing.expect_value(t,watch_stats(p,watch).quiet,u64(0))
+    }
 }
 
 @(test)

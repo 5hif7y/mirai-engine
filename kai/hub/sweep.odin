@@ -112,7 +112,14 @@ ref_wrote :: proc(se:^Caller,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.
         if _,e:=append(&k.gate.late,target);e!=nil {k.gate.lost=true}
     }
     sync.mutex_unlock(&sv.lock)
-    if se.upload.org==org && se.upload.repo==repo && upload_leave(se) {authority.upload_end(sv.backing,org,repo,se.key)}
+    upload_finish(se,org,repo)
+}
+
+@(private)
+upload_finish :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id) {
+    if se.upload.org==org && se.upload.repo==repo && upload_leave(se) {
+        authority.upload_end(se.sv.backing,org,repo,se.key)
+    }
 }
 
 // Reclaims what nothing names any more in the stores of every org on the
@@ -231,9 +238,25 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,org:kai.Org_Id,at:time.Time,swept:^Swep
     sync.mutex_lock(&sv.lock)
     late,lost:=g.late,g.lost
     g.late,g.lost,g.marking=nil,false,false
+    proposals_expire(m.k,at._nsec)
+    for &p in m.k.proposals {
+        if _,e:=append(&late,p.revision);e!=nil {lost=true}
+    }
+    // A second workspace can move the same device's head while guests
+    // are still joining the revision advertised on its watch connection.
+    hosted:=make([dynamic]kai.Revision,context.temp_allocator)
+    for &x in sv.slots {
+        if x.open && x.watching && x.watch_org==org && x.live.repo==m.repo && x.live.revision!={} {
+            if _,e:=append(&hosted,x.live.revision);e!=nil {lost=true}
+        }
+    }
     sync.mutex_unlock(&sv.lock)
     defer delete(late)
     kai.span_history(&m.k.s,span,late[:])
+    for v in hosted {
+        // An announcement alone cannot pin a missing or arbitrary object.
+        if _,e:=kai.change_get(&m.k.s,v,context.temp_allocator);e==.None {kai.span_history(&m.k.s,span,{v})}
+    }
     // An object that does not read hides what is under it, and a root that
     // was not noted all it reaches: nothing is reclaimed.
     if lost || len(span.missing)>0 {

@@ -263,6 +263,7 @@ Pause_Point :: enum u8 {
     Put_End,     // a Put_End came and what its Puts wrote is not committed
     Ref_Write,   // a head or a bookmark was checked whole and is not written
     Cache_Write, // an output of a cache was checked whole and its key is not set
+    Event_Send,  // a watcher's thread took events of its outbox and has sent none of them
 }
 
 // What a test gives the server it starts (Server_Options.pauses) to stop it

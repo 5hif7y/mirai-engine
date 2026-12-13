@@ -562,7 +562,9 @@ identity_row :: proc(s:^Session,w:core.World_Ref,e:core.Entity) -> (changed:bool
         }
         if s.mode==.Edit && entity_has(w,e,scene.Scene_Reference) {
             editing:=section_editing(s)==e
-            if ui.button(ctx,ui.id(ctx,"section_edit"),{icon=.Edit,tip=editing?"Stop editing the section":"Edit the section here, in its world",icon_size=15,icon_color=editing?SECTION_COLOR:ui.tone(ctx,"text_muted"),variant="ghost",active=editing,width=22,height=ui.metric(ctx,"control")}).clicked {section_edit_set(s,editing?core.NONE:e)}
+            if ui.button(ctx,ui.id(ctx,"section_edit"),{icon=.Edit,tip=editing?"Stop editing the section":"Edit the section here, in its world",icon_size=15,icon_color=editing?SECTION_COLOR:ui.tone(ctx,"text_muted"),variant="ghost",active=editing,width=22,height=ui.metric(ctx,"control")}).clicked {
+                if why:=section_edit_set(s,editing?core.NONE:e);why!="" {notify(s,why)}
+            }
             previewed:=section_previewed(w,e)
             if ui.button(ctx,ui.id(ctx,"section_preview"),{icon=.Sun,tip=previewed?"Back to the environment of the scene":"Preview the environment of this section",icon_size=15,icon_color=previewed?SECTION_COLOR:ui.tone(ctx,"text_muted"),variant="ghost",active=previewed,width=22,height=ui.metric(ctx,"control")}).clicked {section_preview_toggle(s,w,e)}
         }

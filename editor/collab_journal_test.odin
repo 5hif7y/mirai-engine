@@ -26,7 +26,7 @@ Journal_End :: struct {f:Journal_Fixture,st:^Collab_State}
 journal_end_open :: proc(t:^testing.T,end:^Journal_End) -> bool {
     if !journal_init(t,&end.f,12) {return false}
     end.st=new(Collab_State)
-    end.st.role,end.st.phase=.Guest,.Joined
+    end.st.role,end.st.phase,end.st.role_in_repo=.Guest,.Joined,.Writer
     collab_tables_build(&end.f.s,end.st)
     collab_journal_reset(&end.f.s,end.st)
     return true

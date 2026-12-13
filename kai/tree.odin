@@ -269,12 +269,18 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
 // with missing, a folder the store lacks is added to it and what lies under
 // it is left out.
 tree_files :: proc(s:^store.Store,root:store.Hash,out:^[dynamic]File,allocator:=context.allocator,folders:^[dynamic]store.Hash=nil,missing:^[dynamic]store.Hash=nil) -> Error {
-    w:=Files_Walk{s,out,folders,missing,allocator}
+    w:=Files_Walk{s=s,out=out,folders=folders,missing=missing,allocator=allocator}
     return files_walk(&w,root,nil,"",0)
 }
 
 @(private)
-Files_Walk :: struct {s:^store.Store,out:^[dynamic]File,folders,missing:^[dynamic]store.Hash,allocator:runtime.Allocator}
+Files_Walk :: struct {
+    s:^store.Store,
+    out:^[dynamic]File,
+    folders,missing:^[dynamic]store.Hash,
+    allocator:runtime.Allocator,
+    only,exclude:[]string,
+}
 
 @(private)
 files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:string,depth:int) -> Error {
@@ -292,13 +298,14 @@ files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:stri
         path,pe:=path_join(prefix,e.name,w.allocator)
         if pe!=nil {return .Out_Of_Memory}
         if len(path)>PATH_MAX {return .Corrupt}
+        if !only_holds(w.only,path,w.exclude,e.kind==.Folder) {continue}
         if e.kind==.Folder {
             t:=Totals{e.files,e.conflicts,e.size}
             files_walk(w,e.address,&t,path,depth+1) or_return
             continue
         }
         if len(w.out)>=FILES_MAX {return .Corrupt}
-        append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size})
+        if _,err:=append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size});err!=nil {return .Out_Of_Memory}
     }
     return .None
 }

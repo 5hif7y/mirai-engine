@@ -7,7 +7,7 @@ import "core:thread"
 import "core:time"
 import "mirai:kai"
 
-// A server of these tests that answers as its script says: it accepts one
+// A server of these tests that answers as its script says: it accepts each
 // connection, runs the handshake and gives the connection to script.
 @(private)
 Fake :: struct {
@@ -16,29 +16,34 @@ Fake :: struct {
     port:int,
     script:proc(f:^Fake,c:^kai.Conn),
     data:rawptr,
+    connections:int,
     stop:bool, // atomic: the script ends
     thread:^thread.Thread,
 }
 
 @(private)
-fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil) -> bool {
-    f^={identity=kai.identity_make(),script=script,data=data}
+fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil,
+                   connections:=1) -> bool {
+    f^={identity=kai.identity_make(),script=script,data=data,connections=connections}
     listener,e:=net.listen_tcp({net.IP4_Loopback,0})
     if e!=nil {return false}
     bound,_:=net.bound_endpoint(listener)
     f.listener,f.port=listener,bound.port
     f.thread=thread.create_and_start_with_poly_data(f,proc(f:^Fake) {
         defer kai.thread_end()
-        socket,remote,e:=net.accept_tcp(f.listener)
-        if e!=nil {return}
-        c,ce:=kai.conn_accept(socket,remote,f.identity)
-        if ce!=.None {
-            net.close(socket)
-            return
+        for _ in 0..<f.connections {
+            if sync.atomic_load(&f.stop) {return}
+            socket,remote,e:=net.accept_tcp(f.listener)
+            if e!=nil {return}
+            c,ce:=kai.conn_accept(socket,remote,f.identity)
+            if ce!=.None {
+                net.close(socket)
+                return
+            }
+            defer kai.conn_free(c)
+            kai.conn_patience(c,2*time.Millisecond)
+            f.script(f,c)
         }
-        defer kai.conn_free(c)
-        kai.conn_patience(c,2*time.Millisecond)
-        f.script(f,c)
     })
     return f.thread!=nil
 }

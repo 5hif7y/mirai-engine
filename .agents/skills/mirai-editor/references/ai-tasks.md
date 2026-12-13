@@ -38,7 +38,8 @@ ACP adapters.
 - **Auth & models:** Codex/Claude check `codex login status` / `claude auth status --json` and ask
   for `codex login` / `claude auth login` if signed out (`CODEX_PATH`, `CLAUDE_CODE_EXECUTABLE`,
   `ANTHROPIC_API_KEY`, `codex login --with-api-key`). Command agents launch without a shell in
-  project root (`existing:true` or first auth method); removing keeps chats, continuing fails.
+  the project root or private live scratch (`existing:true` or first auth method). Removing a
+  connection keeps chats. Continuing one requires its connection.
   Switching main-chat agent opens a new native session with [handoff](#compaction-and-handoff).
   Model/effort must match adapter options (no substitution); Codex accepts only `AI_CODEX_MODELS`.
 
@@ -49,6 +50,13 @@ mirai agent updates all
 ```
 
 ## Chat flow
+
+During [live collaboration](collaboration.md#proposals-of-code-and-imports), the worker can reuse
+its private scratch folder and native ACP session. A ready session with the same model, effort
+and MCP configuration takes the next prompt directly. The worker keeps its native ID in memory.
+Scene tools edit the shared document live.
+Only `agent.workspace` prepares sources, pinned to the turn's starting revision. `finish` verifies
+changes before the host merges, checks and loads them. Use new components after the session updates.
 
 1. Send captures up to `AI_ENTITY_CAPACITY` selected authoring IDs and queues a free-viewport
    region capture next frame (omitted without GPU). Composer, selection, region, and chosen agent
@@ -201,8 +209,9 @@ Chats outlive native agent contexts.
 - **Search (`editor/ai_store/search.odin`):** quoted phrases (safe for paths/methods), AND default,
   `OR`, BM25, optional prefix. `ai.history.search` searches all chats; empty query returns
   `INVALID_PARAMS`.
-- **Attribution & scope:** MCP HTTP sends `X-Mirai-Ai-Task: <conversation-id>-<sequence>` (without
-  `X-Mirai-Plugins`; non-core tools use `call` + `engine_describe`, see
+- **Attribution & scope:** MCP HTTP sends `X-Mirai-Ai-Task` with `<conversation-id>-<sequence>`, or
+  `agent-<serial>` during live collaboration. The latter resolves to the worker's active turn.
+  Both omit `X-Mirai-Plugins` (non-core tools use `call` + `engine_describe`, see
   [protocol](../../mirai-agent-api/references/api.md#ai-turn-context),
   [MCP](../../mirai-agent-api/references/api.md#mcp-over-http)). Closed turns reject writes;
   post-`finish` is read-only. Subprocesses receive `MIRAI_AI_TASK=agent-<serial>` and
@@ -243,6 +252,8 @@ Chats outlive native agent contexts.
 `editor/ai_external.odin`. External MCP/RPC clients pass `X-Mirai-Client`
 ([protocol](../../mirai-agent-api/references/api.md#ai-turn-context)).
 
+- Session controls (`collab.*`) never start or extend an external turn. Hosting and joining wait
+  for agents already working on the current document.
 - Creates an `Archived` chat (`external:<client>`), no worker, with figure, steps, review, and
   per-author undo. Shares user's Play and Watch; two instances of one client share the turn.
 - Ends via `ai.turn_end` (called by Claude Code `Stop` hook in

@@ -89,7 +89,10 @@ wire.host_update(&host, wire.host_time(&host))
   2 datagrams with 0-RTT data on invite:
   - *Initiate* (`-> psk, e, es`): header prologue + client datagram 0 (`message_send` to conn 0
     after `host_connect`), sent to all candidate addresses until *Response* (`<- e, ee`, sealed
-    capacity/history/slot). Denials end the attempt only after every candidate denies.
+    capacity/history/slot). A client can try up to three distinct addresses. Denials end the
+    attempt only after every candidate denies. A connected client ignores exact copies of the
+    authenticated *Response*. A late *Retry* for an invitation or identity must still match the
+    attempt's salt and a candidate address and pass the checksum and layout checks.
   - Without invite: padded *Hello* -> stateless *Key* (`s`, version, SipHash cookie) -> *Initiate*
     with cookie and zero PSK.
   - **Identity (`host_connect_identity`):** Noise `IK` (`Noise_IK_25519_ChaChaPoly_SHA256`) using
@@ -110,6 +113,12 @@ wire.host_update(&host, wire.host_time(&host))
   Missing OS CSPRNG fails `host_init` (`security`) and `invite_key`. Forward secrecy via `ee`;
   ephemeral `s` stays in RAM. Authentic newer data datagram from a new address roams the connection
   (WireGuard-style).
+- **Direct recovery:** `host_probe` checks one direct candidate on an established relayed client.
+  A `Path` packet authenticates the slot and an increasing serial with a key derived from the
+  current traffic key in each direction. The server answers each serial once. A reply from the
+  candidate within one second lets the client send data there for the rest of that second.
+  Only fresh authenticated data moves the connection. The relay remains available if the check
+  fails. See `a_relayed_connection_proves_the_round_trip_before_roaming`.
 - **Invitations (`net/invite.odin`):** `invite_make` packs LAN (`address_lan`) + mapped IPv4
   endpoints; `invite_encode` outputs unpadded Base64url with version, endpoints, public key,
   secret, and CRC-16 (`invite_decode` -> `host_connect`).
@@ -123,8 +132,11 @@ wire.host_update(&host, wire.host_time(&host))
   keepalive probe past window). Starts at `CC_START_RATE`, doubles until queue delay exceeds
   `CC_QUEUE_DELAY` + 2 packets, then drops below delivery rate and increases additively (equal
   sharing). Loss cuts rate only with queue or past `CC_OVERRUN_SHARE`; floor `CC_MIN_RATE`.
-- **Close:** `host_disconnect` sends `Disconnect_Reason` (`host.odin`); silence -> `Timeout`,
-  corrupt authentic packet -> `Protocol_Error`.
+- **Close:** `host_destroy` with a reason stops the worker and sends the last notice directly.
+  `host_disconnect` queues `Disconnect_Reason` for the next submission. Both send two copies of one
+  sealed notice. Each slot remembers its last authenticated notice (22 bytes) across reuse so an
+  exact copy from its address has no effect on the connection or `packets_invalid`. Silence leads
+  to `Timeout`, corrupt authentic packet -> `Protocol_Error`.
 
 ## Channels
 

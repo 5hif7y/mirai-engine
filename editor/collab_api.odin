@@ -1,11 +1,16 @@
 package editor
 
+import "base:runtime"
 import "core:fmt"
+import "core:os"
+import "core:slice"
 import "core:strings"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
 
@@ -19,6 +24,9 @@ Api_Collab_Host_Params :: struct {
 Api_Collab_Join_Params :: struct {
     host:[64]u8 `mirai:"text,optional,label=Who hosts the session of the open project's repository: a name, name@device or at least 4 hex digits of its key (sessions of collab.status); empty: the only one"`,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text,optional"`,
+    org:[64]u8 `mirai:"text,optional,label=Org name or id when joining a repository other than the open project"`,
+    repository:[vcs.NAME_MAX]u8 `mirai:"text,optional,label=Repository name or id when joining a project not open yet; pulls it locally if absent"`,
+    folder:[project.RECENT_PATH]u8 `mirai:"text,optional,label=Where to pull the repository if absent locally; empty uses the default projects folder"`,
 }
 
 Api_Collab_Transport :: struct {
@@ -27,13 +35,16 @@ Api_Collab_Transport :: struct {
     packets_invalid:u64 `mirai:"label=Datagrams with a wrong size, checksum or contents"`,
     handshakes_refused:u64 `mirai:"label=Handshakes answered with a denial"`,
     handshakes_dropped:u64 `mirai:"label=Handshakes ignored"`,
+    relay:remote.Relay_Stats `mirai:"label=Bytes of sealed datagrams queued in each direction and dropped locally"`,
 }
 
 Api_Collab_Peer :: struct {
     id:u8,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text"`,
     joined,self:bool,
+    relayed:bool `mirai:"label=This connection currently uses the Kai relay"`,
     reader:bool `mirai:"label=Only reads the repository: what it edits is dropped"`,
+    behind:bool `mirai:"label=The host: stays in the session on the previous build while it builds the current one"`,
     playing:bool `mirai:"label=Inside a Play or Simulate"`,
     serving:bool `mirai:"label=Serving a game on the network"`,
     in_game:bool `mirai:"label=A guest playing the game the host serves"`,
@@ -48,6 +59,8 @@ Api_Collab_Session :: struct {
 Api_Collab_Member :: struct {
     key:[64]u8 `mirai:"text,label=Its device key in hex"`,
     name,device:[vcs.NAME_MAX]u8 `mirai:"text,label=As the org record names them"`,
+    online:bool `mirai:"label=Connected to the organization or already in this session"`,
+    joined:bool `mirai:"label=Already in this session"`,
     invited:bool `mirai:"label=Offered this host's session, and not declined"`,
     declined:bool `mirai:"label=Declined this host's session"`,
 }
@@ -71,23 +84,28 @@ COLLAB_SESSIONS :: KAI_SESSIONS
 
 Api_Collab_Status :: struct {
     role:Collab_Role,
-    phase:Collab_Phase `mirai:"label=A guest: Connecting (asking the org's server), Updating (its working copy goes to the host's revision), Syncing (receiving the scene), Joined"`,
+    phase:Collab_Phase `mirai:"label=A guest: Connecting (asking the org's server), Updating (preparing the temporary project), Syncing (receiving the scene), Joined"`,
     port:int,
     reason:[256]u8 `mirai:"text,label=Why the session ended, and what to do"`,
-    host_revision:[64]u8 `mirai:"text,label=The change the session is at: the host's working copy, which a guest stands on"`,
+    host_revision:[64]u8 `mirai:"text,label=Kai revision of the session build"`,
     role_in_repo:vcs.Role `mirai:"label=A guest: its role in the repository; a Reader sees and moves, and edits nothing"`,
-    kept:[64]u8 `mirai:"text,label=A guest: the change its uncommitted edits stayed in when it joined (kai.undo takes them back); empty: there were none"`,
+    code_hash:[64]u8 `mirai:"text,label=Digest of the project sources used for the session"`,
+    build_pending:bool `mirai:"label=The host is activating verified code"`,
+    temporary:bool `mirai:"label=Running in an isolated guest project"`,
+    join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot or, when continued, the switch of code on the same connection; interrupted_ms is the part without editing"`,
+    updating:bool `mirai:"label=A guest: it builds the host's new revision behind the session and Play waits for it"`,
+    publish_ms:f64 `mirai:"label=The host: milliseconds its last build held the session's traffic while its revision went up"`,
     nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
+    port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
+    relayed:bool `mirai:"label=At least one local connection is using the Kai relay"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
     count:int,
     fetching:int `mirai:"label=Files other editors changed whose chunks are on their way"`,
     transport:Api_Collab_Transport `mirai:"label=Datagrams and handshakes of the local session socket"`,
-    offers:int `mirai:"label=The host: new revisions offered during the session"`,
-    updates:int `mirai:"label=A guest: switches of its working copy to a new revision of the host in the session"`,
     sent_edits,received_edits,sent_ops,received_ops:u64,
     sessions:[COLLAB_SESSIONS]Api_Collab_Session `mirai:"label=Live sessions of the open project's repository that others host, which this device may join; the first session_count"`,
     session_count:int,
-    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members with a role in the project's repository but this machine; the first member_count. An invitation reaches those whose editor is connected to the org's server"`,
+    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members with a role of their own in the project's repository, as the org's server lists them, but this machine, online first; the first member_count. An invitation reaches the online ones"`,
     member_count:int,
     invites:[COLLAB_INVITES]Api_Collab_Invite `mirai:"label=Invitations to sessions waiting for an answer, oldest first; the first invite_count. The Session button shows a dot while there is one"`,
     invite_count:int,
@@ -95,16 +113,28 @@ Api_Collab_Status :: struct {
 
 @(private)
 collab_api_register :: proc(s:^Session,st:^Api_State) {
+    live_api_register(s,st)
+    api_register(s,st,{
+        name="collab.propose",flags={.Destructive},
+        summary="Submit edited Odin files from a separate folder based on the live revision.",
+        params=type_info_of(Api_Collab_Propose),result=type_info_of(Api_Collab_Proposals),
+        run=api_collab_propose,
+    })
+    api_register(s,st,{
+        name="agent.workspace",flags={.Core,.Turn},
+        summary="In a live turn, open private sources for code tools. Use the returned folder.",
+        result=type_info_of(Api_Agent_Workspace),run=api_agent_workspace,
+    })
     api_register(s,st,{
         name="collab.host",
-        summary="Hosts a live session of the open project's repository at its working copy, which goes up to the org's server as this device's backup first. Poll collab.status until phase is Joined or Ended.",
+        summary="Hosts a live session of the open project's repository at its working copy, which is backed up first. Only share with trusted writers. Their code can run on this machine after automated checks. Poll collab.status until phase is Joined or Ended.",
         params=type_info_of(Api_Collab_Host_Params),result=type_info_of(Api_Collab_Status),
         run=api_collab_host,
     })
-    api_register(s,st,{name="collab.join",summary="Joins a live session of the open project's repository (sessions of collab.status): the working copy stands on the host's change, its uncommitted edits kept in their own (kept), then the scene is replaced by the host's. Returns at once: poll collab.status until phase is Joined.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
-    api_register(s,st,{name="collab.leave",summary="Ends the session; the scene stays as it is.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
-    api_register(s,st,{name="collab.invite",summary="Offers the session this editor hosts to a member with a role in its repository (members of collab.status), as a note through the org's server to the member's connected editors.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
-    api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
+    api_register(s,st,{name="collab.join",summary="Joins a live session of the open project's repository (sessions of collab.status): builds the host's revision in a temporary project and replaces this editor's project until leaving. Join only if you trust the host and writers to run code on this machine. Returns at once: poll collab.status until phase is Joined.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
+    api_register(s,st,{name="collab.leave",summary="Ends the session and returns guests to their own projects.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
+    api_register(s,st,{name="collab.invite",summary="Offers the session this editor hosts to a member with a role in its repository (members of collab.status), as a note through the org's server to the member's connected editors: an online member's.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
+    api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, only while the project of its org and repository is open; Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
     api_register(s,st,{name="collab.status",summary="The session this editor hosts or joined, who is in it, and the live sessions of the open project's repository it may join.",result=type_info_of(Api_Collab_Status),flags={.Read_Only},run=api_collab_status})
 }
 
@@ -112,30 +142,37 @@ collab_api_register :: proc(s:^Session,st:^Api_State) {
 api_collab_result :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Api_Collab_Status)
     api_collab_sessions_result(s,r)
+    r.temporary=live_guest(s)
+    if s.live!=nil {r.join_timing=s.live.timing}
+    if c:=collab_of(s);c!=nil {
+        // A session its host keeps reports itself while the next build is prepared.
+        if (c.pending!=nil || s.live_next!=nil) && !collab_active(s) {r.role,r.phase=.Guest,.Updating;return}
+        if live_reopening(c) {r.role,r.phase=.Host,.Updating;return}
+        if c.state==nil && c.failure[0]!=0 {r.phase,r.reason=.Ended,c.failure;return}
+    }
     st:=collab_state(s)
     if st==nil {
         api_collab_invites_result(s,r)
         return
     }
     r.role,r.phase=st.role,st.phase
+    r.build_pending,r.publish_ms=st.build_pending,st.publish_ms
+    r.updating=st.role==.Guest && st.phase==.Joined && live_waiting(s)
     base.text_set(r.reason[:],st.reason)
     r.port=st.port
     if st.revision!={} {
         revision:=st.revision
         vcs.hex_text(revision[:],r.host_revision[:])
     }
-    if st.kept!={} {
-        kept:=st.kept
-        vcs.hex_text(kept[:],r.kept[:])
-    }
-    r.role_in_repo,r.nat_probe_ok=st.role_in_repo,st.probed
-    if st.role==.Host {
-        r.role_in_repo=.Writer
-        if st.link!=nil {r.nat_probe_ok=st.link.probed}
-    }
+    if st.code!={} {vcs.hex_text(st.code[:],r.code_hash[:])}
+    r.role_in_repo,r.nat_probe_ok,r.port_retried=st.role_in_repo,st.probed,st.rebound
+    if st.role==.Host {r.role_in_repo=.Writer}
     for &peer,i in st.peers {
         if !peer.used || st.role==.Host && !collab_editor_peer(&peer) {continue}
-        r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}
+        r.peers[r.count]={id=u8(i),joined=peer.joined || i==0,self=i==int(st.self),reader=st.role==.Host && i!=0 && peer.role<.Writer,behind=peer.behind,playing=peer.playing,serving=peer.serving,in_game=peer.in_game}
+        if collab_peer_relayed(st,&peer) {
+            r.peers[r.count].relayed,r.relayed=true,true
+        }
         if i==int(st.self) {
             r.peers[r.count].playing=run_find(s,0)!=nil
             r.peers[r.count].in_game=collab_in_game(s)
@@ -148,11 +185,11 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     }
     r.fetching=len(st.fetches)
     r.sent_edits,r.received_edits,r.sent_ops,r.received_ops=st.sent_edits,st.received_edits,st.sent_ops,st.received_ops
-    r.offers,r.updates=st.offers,st.updates
     api_collab_invites_result(s,r)
     stats:=wire.host_stats(&st.host)
     r.transport={
         connections=stats.connections,
+        relay=remote.live_relay_stats(&st.lu),
         packets_sent=stats.packets_sent,packets_received=stats.packets_received,
         packets_invalid=stats.packets_invalid,
         handshakes_refused=stats.handshakes_refused,handshakes_dropped=stats.handshakes_dropped,
@@ -209,7 +246,49 @@ api_collab_host :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_collab_join :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Collab_Join_Params)
-    if error:=collab_join(s,base.text_get(params.host[:]),base.text_get(params.name[:]));error!=.None {
+    host:=base.text_get(params.host[:])
+    name:=base.text_get(params.name[:])
+    org_name:=strings.trim_space(base.text_get(params.org[:]))
+    repo_name:=strings.trim_space(base.text_get(params.repository[:]))
+    folder:=strings.trim_space(base.text_get(params.folder[:]))
+    if org_name!="" || repo_name!="" {
+        if org_name=="" || repo_name=="" {
+            api.call_fail(call,api.INVALID_PARAMS,"give both org and repository when joining another project")
+            return
+        }
+        t,why:=kai_team_of(s)
+        if t==nil {
+            api.call_fail(call,api.SERVER_ERROR,why)
+            return
+        }
+        org,oe:=ka.org_find(t,org_name)
+        if oe!=.None {
+            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(oe))
+            return
+        }
+        repo,re:=ka.repo_find(t,org,repo_name)
+        if re!=.None {
+            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(re))
+            return
+        }
+        link,linked:=collab_link(s)
+        same:=linked && link.org==org && link.repo==repo.id
+        local_root,clone_folder:string
+        if !same {
+            local_root,clone_folder=collab_project_join_target(s,t,org,repo.id,repo.name,folder)
+            if local_root=="" && clone_folder=="" {
+                api.call_fail(call,api.SERVER_ERROR,"choose a folder to pull this repository into")
+                return
+            }
+        }
+        if error:=collab_join_link(s,{org=org,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
+            api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
+            return
+        }
+        api_collab_result(s,call)
+        return
+    }
+    if error:=collab_join(s,host,name);error!=.None {
         api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
         return
     }
@@ -235,6 +314,8 @@ api_collab_invites_result :: proc(s:^Session,r:^Api_Collab_Status) {
         vcs.hex_text(m.key[:],x.key[:])
         base.text_set(x.name[:],string(m.name[:m.name_len]))
         base.text_set(x.device[:],string(m.device[:m.device_len]))
+        x.joined=collab_member_here(c.state,m.key)
+        x.online=m.online || x.joined
         if o:=collab_invited_of(inv,m.key);o!=nil {x.invited,x.declined=!o.declined,o.declined}
     }
     r.member_count=inv.member_count
@@ -339,7 +420,11 @@ share_button :: proc(s:^Session,height:f32) {
     // An editor without its world, as the shell drawn alone, has none.
     invitations:=0
     if c:=collab_of(s);c!=nil {invitations=collab_invites_pending(&c.invites)}
-    if invitations>0 {tip=fmt.tprintf("Session, %d invitations",invitations)} else if active {
+    requests:=false
+    if active && st.role==.Host {
+        for &p in st.live.pending {if p.kind==.Import {requests=true;break}}
+    }
+    if requests {tip="Session, review imports"} else if invitations>0 {tip=fmt.tprintf("Session, %d invitations",invitations)} else if active {
         count:=0
         for &peer in st.peers {
             if peer.used && (st.role!=.Host || collab_editor_peer(&peer)) {count+=1}
@@ -351,7 +436,7 @@ share_button :: proc(s:^Session,height:f32) {
             anchor,_:=ui.widget_rect(ctx,id)
             ui.popup_open(ctx,share_popup(g),anchor)
         }
-        pending:=invitations>0
+        pending:=invitations>0 || requests
         if active || pending {
             if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=ui.tone(ctx,pending?"accent":"success"),radius=3,float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={-4,4}}}) {}
         }
@@ -375,7 +460,7 @@ share_build :: proc(s:^Session) {
     popup:=share_popup(g)
     if !ui.popup_is_open(ctx,popup) {return}
     c:=collab_of(s)
-    if c.name_length==0 {collab_name_set(c,"Editor")}
+    if c.name_length==0 && s.kai!=nil && s.kai.team!=nil {collab_name_set(s,"")}
     st:=collab_state(s)
     if ui.popup(ctx,popup,{width=SESSION_WIDTH,align_right=true,padding=12,gap=6}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),align_y=.Center}) {
@@ -383,9 +468,23 @@ share_build :: proc(s:^Session) {
             if ui.button(ctx,shell_id(g,"share_close"),{icon=.Cross,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22}).clicked {ui.popup_close(ctx,popup)}
         }
         ui.spacer(ctx,-1,2)
-        share_invites_build(s,c)
+        area:=shell_id(g,"share_list")
+        ui.scroll_begin(ctx,area,&c.scroll,{height=ui.FIT,max_height=max(100,ctx.size.y-130),gap=6})
+        defer ui.scroll_end(ctx,area,&c.scroll)
+        reopening:=live_reopening(c)
+        if !reopening && c.pending==nil && st==nil {
+            if c.invites.incoming_count>0 || s.kai!=nil && s.kai.team!=nil {
+                ui.text(ctx,"Share only with trusted writers. Their code runs locally after automatic checks.",ui.prose(ctx,10.5,ui.tone(ctx,"text_muted")))
+            }
+            share_invites_build(s,c)
+        }
         switch {
+        case reopening || c.pending!=nil:
+            message:="Reopening the live session..." if reopening else "Preparing the host's project..."
+            ui.label(ctx,message,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
+            if ui.button(ctx,shell_id(g,"share_cancel"),{label="Cancel",width=-1,height=ui.metric(ctx,"control")}).clicked {collab_leave(s)}
         case st==nil || st.role==.None:
+            if c.failure[0]!=0 {ui.text(ctx,base.text_get(c.failure[:]),ui.prose(ctx,10.5,ui.tone(ctx,"danger_soft")))}
             if share_row(ctx,"Name") {ui.text_field(ctx,shell_id(g,"share_name"),c.name[:],&c.name_length,{height=24,size=11,live=true,keep_caret=true})}
             share_sessions_build(s,c)
             if c.error!=.None {
@@ -409,19 +508,21 @@ share_build :: proc(s:^Session) {
             case .Ended:
                 if share_row(ctx,"Reason") {ui.text(ctx,st.reason,ui.prose(ctx,10.5,ui.tone(ctx,"text")))}
             }
-            if st.role==.Guest && st.phase==.Joined && st.switching {ui.label(ctx,"Bringing the host's new change...",10.5,ui.tone(ctx,"text_muted"),0)}
             if st.role==.Guest && st.phase>=.Syncing && st.role_in_repo<.Writer {ui.label(ctx,"You read this repository: you can look, not edit",10.5,ui.tone(ctx,"text_muted"),0)}
+            share_proposals_build(s,st)
             if st.role==.Host && st.phase==.Joined {share_members_build(s,c,st)}
+            if st.phase==.Joined {share_caption(ctx,"IN SESSION")}
             // A guest knows who is in the session from the roster, which comes after its Hello.
             for &peer,i in st.peers {
                 if !peer.used || st.role==.Guest && st.phase<.Syncing {continue}
                 if st.role==.Host && !collab_editor_peer(&peer) {continue}
                 if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=9,align_y=.Center}) {
-                    if ui.box(ctx,{width=ui.fixed(9),height=ui.fixed(9),fill=collab_color(i),radius=4.5}) {}
                     name:=string(peer.name[:peer.name_length])
-                    if i==int(st.self) {name=fmt.tprintf("%s (you)",name)}
-                    ui.label(ctx,name,12,ui.tone(ctx,"text"),0)
-                    ui.label(ctx,i==0?"Host":"Guest",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))
+                    presence_initial_badge(ctx,{},collab_color(i),presence_initial(name),false)
+                    ui.label(ctx,name,12,ui.tone(ctx,"text"),0,fade=true)
+                    role:=i==0?"Host":"Guest"
+                    if i==int(st.self) {role=fmt.tprintf("%s (you)",role)}
+                    ui.label(ctx,role,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))
                 }
             }
             label:=st.role==.Host?"Stop":"Leave"
@@ -456,4 +557,73 @@ share_sessions_build :: proc(s:^Session,c:^Collab) {
         ui.id_pop(ctx)
     }
     ui.spacer(ctx,-1,2)
+}
+
+Api_Collab_Propose :: struct {
+    folder:[project.RECENT_PATH]u8 `mirai:"text,label=Absolute workspace directory"`,
+    revision:[64]u8 `mirai:"text,label=Host revision the files were edited from"`,
+    paths:[LIVE_CHANGES][LIVE_PATH_BYTES]u8 `mirai:"text,trim,label=Relative Odin file names"`,
+}
+
+@(private)
+api_collab_propose :: proc(s:^Session,call:^api.Call) {
+    st:=collab_state(s)
+    if st==nil || st.phase!=.Joined || !call.can_wait {
+        api.call_fail(call,api.NOT_NOW,"Submit separately while joined")
+        return
+    }
+    slot:=&st.live.proposing
+    if call.kept==0 {
+        if slot^!=nil {
+            if api.kept_waits(call.server,slot^.ticket) || !live_work_poll(slot^) {
+                api.call_fail(call,api.NOT_NOW,"Another proposal is being sent")
+                return
+            }
+            live_work_destroy(slot^)
+            slot^=nil
+        }
+        params:=api.call_params(call,Api_Collab_Propose)
+        folder:=base.text_get(params.folder[:])
+        rev:vcs.Revision
+        // A recent base the host published still rebases three-way onto its revision (live_hold).
+        if !os.is_absolute_path(folder) || !vcs.hex_parse(base.text_get(params.revision[:]),rev[:]) || rev=={} ||
+           rev!=st.revision && !slice.contains(st.live.bases[:],rev) || params.paths[0][0]==0 {
+            api.call_fail(call,api.INVALID_PARAMS,"Expected a folder, a current or recent host revision and paths")
+            return
+        }
+        w,why:=live_work_create(s,st)
+        if why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+        defer if slot^==nil {live_work_destroy(w)}
+        w.revision=rev
+        context.allocator=runtime.heap_allocator()
+        root,err:=strings.clone(folder)
+        if err!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+        w.folder=root
+        if reserve(&w.changes,LIVE_CHANGES)!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+        for &name in params.paths {
+            path:=base.text_get(name[:])
+            if path=="" {continue}
+            if !live_code_path(path,w.assets) {api.call_fail(call,api.INVALID_PARAMS,"Invalid source");return}
+            copy,alloc:=strings.clone(path)
+            if alloc!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+            append(&w.changes,Live_Change{path=copy})
+        }
+        if !live_work_start(w,.Propose) {api.call_fail(call,api.SERVER_ERROR,"Cannot submit");return}
+        call.server.ticket+=1
+        w.ticket,call.kept=call.server.ticket,call.server.ticket
+        slot^=w
+        call.waits=true
+        return
+    }
+    w:=slot^
+    if w==nil || w.ticket!=call.kept {api.call_fail(call,api.NOT_NOW,"The session ended");return}
+    if !live_work_poll(w) {call.waits=true;return}
+    defer {live_work_destroy(w);slot^=nil}
+    call.server.running.kept=0
+    if w.problem!="" {api.call_fail(call,api.SERVER_ERROR,w.problem);return}
+    if why:=live_submit(s,.Code,w.changes[:],w.draft);why!="" {
+        api.call_fail(call,api.SERVER_ERROR,why)
+        return
+    }
+    api_collab_proposals_result(s,call,0)
 }

@@ -86,6 +86,12 @@ invite_make :: proc(key:Invite_Key,port:int,mapping:^Port_Mapping=nil) -> Invita
     return invitation
 }
 
+// The parts of an invitation key that a client receives.
+invite_key_valid :: proc(key:Invite_Key) -> bool {
+    public:=key.public
+    return key.secret!=0 && public[KEY_BYTES-1]&0x80==0 && key_usable(&public)
+}
+
 // The code of an invitation; empty when an address is neither none nor IPv4
 // with a port, both are none, the secret is zero or the key leaves nothing secret.
 invite_encode :: proc(invitation:Invitation,allocator:=context.allocator) -> string {
@@ -100,8 +106,8 @@ invite_encode :: proc(invitation:Invitation,allocator:=context.allocator) -> str
         copy(record[at:at+4],address.ip[:4])
         endian.unchecked_put_u16be(record[at+4:at+6],address.port)
     }
+    if !invite_key_valid(invitation.key) {return ""}
     public:=invitation.key.public
-    if invitation.key.secret==0 || public[KEY_BYTES-1]&0x80!=0 || !key_usable(&public) {return ""}
     copy(record[INVITE_KEY_AT:INVITE_SECRET_AT],public[:])
     endian.unchecked_put_u64be(record[INVITE_SECRET_AT:INVITE_CHECK_AT],invitation.key.secret)
     check:=hash.crc16_ccitt_0x1021(record[:INVITE_CHECK_AT])
@@ -134,9 +140,7 @@ invite_decode :: proc(text:string) -> (invitation:Invitation,error:Invite_Error)
     key:=&invitation.key
     copy(key.public[:],record[INVITE_KEY_AT:INVITE_SECRET_AT])
     key.secret=endian.unchecked_get_u64be(record[INVITE_SECRET_AT:INVITE_CHECK_AT])
-    if key.secret==0 || key.public[KEY_BYTES-1]&0x80!=0 || !key_usable(&key.public) {
-        return {},.Invalid
-    }
+    if !invite_key_valid(key^) {return {},.Invalid}
     return invitation,.None
 }
 

@@ -29,6 +29,7 @@ Asset_Object :: struct {
     object:store.Object,
     stored:[][]u8, // of each chunk once read whole: a slice of a mapped pack, or memory of the asset
     here:[]bool,
+    flat:bool, // plain byte-stream store object (e.g. Kai file object with empty meta)
 }
 
 // Puts the file of an asset held in data as an object into the batch of s,
@@ -204,9 +205,42 @@ asset_open_object :: proc(a:^Asset,s:^store.Store,address:store.Hash,allocator:=
     a.owned=make([dynamic][]u8,allocator)
     a.hashes=make([dynamic]u64,allocator)
     error:=object_attach(a,s,address)
-    if error==.None {error=asset_parse(a,store.object_meta(&a.object.object),limit,object=true)}
+    if error==.None {
+        meta:=store.object_meta(&a.object.object)
+        if len(meta)>0 {
+            error=asset_parse(a,meta,limit,object=true)
+        } else {
+            a.object.flat=true
+            front:[]u8
+            front,error=object_flat_front(a,limit)
+            if error==.None {error=asset_parse(a,front,limit,object=true)}
+        }
+    }
     if error!=.None {asset_close(a)}
     return error
+}
+
+@(private="file")
+object_flat_front :: proc(a:^Asset,limit:u64) -> (front:[]u8,error:Error) {
+    o:=&a.object.object
+    size:=store.object_size(o)
+    head:[HEADER_SIZE]u8
+    n:=int(min(size,u64(HEADER_SIZE)))
+    if n>0 {
+        if e:=store.object_read(o,0,head[:n]);e!=.None {return nil,object_error(e)}
+    }
+    header:=header_read(head[:n]) or_return
+    if header.total_size>size {return nil,.Truncated}
+    if header.total_size<size {return nil,.Corrupt}
+    dir_size:=HEADER_SIZE+int(header.chunk_count)*CHUNK_ENTRY_SIZE
+    if u64(dir_size)>size {return nil,.Truncated}
+    if u64(dir_size)>limit {return nil,.Too_Large}
+    front=asset_alloc(a,dir_size,16) or_return
+    copy(front[:HEADER_SIZE],head[:])
+    if dir_size>HEADER_SIZE {
+        if e:=store.object_read(o,HEADER_SIZE,front[HEADER_SIZE:]);e!=.None {return nil,object_error(e)}
+    }
+    return front,.None
 }
 
 @(private="file")
@@ -258,22 +292,35 @@ object_check :: proc(a:^Asset,limit:u64) -> Error {
     count:=int(header.chunk_count)
     if len(a.blob.data)!=HEADER_SIZE+count*CHUNK_ENTRY_SIZE {return .Corrupt}
     o:=&a.object.object
-    groups:=store.object_groups(o)
-    if len(groups)!=count {return .Corrupt}
-    total:=u64(0)
-    end:=u64(HEADER_SIZE+count*CHUNK_ENTRY_SIZE)
-    for i in 0..<count {
-        entry:=blob_chunk(&a.blob,i)
-        if !chunk_entry_check(header,entry) || entry.offset<end {return .Corrupt}
-        end=entry.offset+entry.size
-        g:=groups[i]
-        next:=groups[i+1].offset if i+1<count else store.object_size(o)
-        if g.tag!=u32(entry.tag) || g.index!=u32(entry.index) || next<g.offset || next-g.offset!=entry.size {return .Corrupt}
-        total+=entry.uncompressed_size
-        if total>limit {return .Too_Large}
+    if a.object.flat {
+        size:=store.object_size(o)
+        if header.total_size>size {return .Truncated}
+        if header.total_size<size {return .Corrupt}
+        total:=u64(0)
+        for i in 0..<count {
+            entry:=blob_chunk(&a.blob,i)
+            if !chunk_entry_check(header,entry) {return .Corrupt}
+            total+=entry.uncompressed_size
+            if total>limit {return .Too_Large}
+        }
+    } else {
+        groups:=store.object_groups(o)
+        if len(groups)!=count {return .Corrupt}
+        total:=u64(0)
+        end:=u64(HEADER_SIZE+count*CHUNK_ENTRY_SIZE)
+        for i in 0..<count {
+            entry:=blob_chunk(&a.blob,i)
+            if !chunk_entry_check(header,entry) || entry.offset<end {return .Corrupt}
+            end=entry.offset+entry.size
+            g:=groups[i]
+            next:=groups[i+1].offset if i+1<count else store.object_size(o)
+            if g.tag!=u32(entry.tag) || g.index!=u32(entry.index) || next<g.offset || next-g.offset!=entry.size {return .Corrupt}
+            total+=entry.uncompressed_size
+            if total>limit {return .Too_Large}
+        }
+        // The file ends where its last chunk does: its size is what the groups hold.
+        if header.total_size!=end {return .Corrupt}
     }
-    // The file ends where its last chunk does: its size is what the groups hold.
-    if header.total_size!=end {return .Corrupt}
     allocation:mem.Allocator_Error
     if a.object.stored,allocation=make([][]u8,count,a.allocator);allocation!=nil {return .Out_Of_Memory}
     if a.object.here,allocation=make([]bool,count,a.allocator);allocation!=nil {return .Out_Of_Memory}
@@ -319,6 +366,12 @@ asset_stored :: proc(a:^Asset,index:int) -> (stored:[]u8,error:Error) {
     o:=a.object
     if o.here[index] || entry.size==0 {return o.stored[index],.None}
     if o.object.s==nil {return nil,.Invalid}
+    if o.flat {
+        stored=asset_alloc(a,int(entry.size),1<<entry.alignment_log2) or_return
+        if e:=store.object_read(&o.object,entry.offset,stored);e!=.None {return nil,object_error(e)}
+        o.stored[index],o.here[index]=stored,true
+        return stored,.None
+    }
     groups:=store.object_groups(&o.object)
     if groups[index].count==1 {
         bytes,at,chunk_error:=store.group_chunk(&o.object,index,0)
@@ -367,6 +420,10 @@ asset_stored_range :: proc(a:^Asset,index,start,end:int,alignment:=1,temporary:^
     bytes=asset_range_alloc(a,size,alignment,temporary) or_return
     if stored!=nil {
         copy(bytes,stored)
+    } else if a.object.flat {
+        if e:=store.object_read(&a.object.object,entry.offset+u64(start),bytes);e!=.None {
+            return nil,object_error(e)
+        }
     } else if e:=store.group_read(&a.object.object,index,u64(start),bytes);e!=.None {
         return nil,object_error(e)
     }
@@ -424,14 +481,22 @@ asset_stream_range :: proc(a:^Asset,index,start,end:int,alignment:int,temporary:
 
 // The file of the asset of the store at address, as loading it and saving it
 // gives, in memory aligned for its chunks.
-object_file :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator) -> (data:[]u8,error:Error) {
+object_file :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (data:[]u8,error:Error) {
     a:Asset
-    asset_open_object(&a,s,address,context.temp_allocator) or_return
+    asset_open_object(&a,s,address,context.temp_allocator,limit) or_return
     defer asset_close(&a)
     header:=a.blob.header
+    if header.total_size>limit {return nil,.Too_Large}
     allocation:mem.Allocator_Error
     data,allocation=mem.alloc_bytes(int(header.total_size),asset_alignment(header),allocator)
     if allocation!=nil {return nil,.Out_Of_Memory}
+    if a.object.flat {
+        if e:=store.object_read(&a.object.object,0,data);e!=.None {
+            mem.free_bytes(data,allocator)
+            return nil,object_error(e)
+        }
+        return data,.None
+    }
     copy(data,a.blob.data)
     for i in 0..<int(header.chunk_count) {
         entry:=blob_chunk(&a.blob,i)

@@ -11,17 +11,17 @@ answered and closes.
 ## The connection
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/8` (`NOISE_PROLOGUE`, raised with each
-  change of the messages). Before the handshake each end sends the eight bytes of its wire
-  (`WIRE_BANNER`), the dialing end with its first message behind them: an end of another wire is
-  told so at once (`Error.Version`, "update Mirai"), and nothing waits on a handshake that cannot
-  end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and that first message
-  go in one send and the other end's banner is read whatever became of it, so two ends of
-  different wires are each told `Version`, never that the line carries nothing
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/10` (`NOISE_PROLOGUE`, raised with each
+  change of the messages, with the banner `KAI0010`). Before the handshake each end sends the eight
+  bytes of its wire (`WIRE_BANNER`), the dialing end with its first message behind them: an end of
+  another wire is told so at once (`Error.Version`, "update Mirai"), and nothing waits on a
+  handshake that cannot end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and
+  that first message go in one send and the other end's banner is read whatever became of it, so two
+  ends of different wires are each told `Version`, never that the line carries nothing
   (`two_ends_of_different_wires_are_each_told_so`). Banners and handshake together have
-  `HANDSHAKE_SECONDS` (10), however an end spaces its bytes. Then:
-  `-> e, e1`; `<- e, ee, ekem1` with the server's key and its signature of the handshake hash;
-  `->` the machine's key and its signature.
+  `HANDSHAKE_SECONDS` (10), however an end spaces its bytes. Then: `-> e, e1`; `<- e, ee, ekem1`
+  with the server's key and its signature of the handshake hash; `->` the machine's key and its
+  signature.
 - The session keys come from both the X25519 and the ML-KEM secret, so a recording of the stream
   stays closed unless both break. Each end proves its Ed25519 device key by signing the hash at
   that point: a man in the middle holds two hashes and no signature of either side over its own.
@@ -98,6 +98,14 @@ answered and closes.
 | `Org_Policy` | org, policy | ok: who writes the cache (`Cache_Policy`), an admin's |
 | `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
+| `Presence` | org, repository | each member with a role of its own there but the asker, and how many of its connections watch the org |
+| `Session_Echo_Token` | org | the token for one UDP endpoint |
+| `Session_Open` | org, repository, revision, public session key, candidates | ok |
+| `Session_Close` | org | ok |
+| `Session_List` | org, repository | repository, host device key, revision and public session key for each visible session |
+| `Session_Join` | org, repository, host device key, guest public session key, candidates | guest role, host revision, public session key and candidates |
+| `Session_Relay` | org | ok on the guest watch that joined |
+| `Session_Data` | org, destination public session key, one sealed datagram | no answer, request id zero |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
 
@@ -233,6 +241,11 @@ inside a publish, before the bookmark moves.
   the server lacks is `Missing`.
 - `fetch_files` given the repository passes the revision on, so the members that hold
   its files bring part of a large download ([members as sources](#members-as-sources)).
+- A temporary project uses `export_revision`. Its previous revision is a hint to
+  `pull_graph`. If a sweep removed part of the graph, Kai asks again without the hint before
+  writing any files. The [export](model.md#workspaces) writes from clones and the local store
+  in one pass. It calls `fetch_objects` once for the files that lacked chunks and retries just
+  those writes. A previous checkout alone gives no guarantee that all its chunks remain.
 - No verb brings the files of a change by themselves: `files_ensure` brings what a change lacks
   on this machine when a switch, a restore or a diff of its contents is about to read it
   (`switch_to`, `kai.switch`, `kai.restore`), with its history first when only the server's refs
@@ -347,7 +360,8 @@ holds every chunk and stays the authority; members only add links.
   `Event`, with the id of the `Watch`, whenever the refs of a repository it reads move, its
   bookmarks, heads or holds (`Refs` and the repository), the org's members or repositories change
   (`Org`), or a
-  member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
+  member sends it a note (`Note`, who sent it and the bytes), a member it knows goes online or
+  offline (`Presence` and its key), or a member that downloads is
   introduced to it (`Meet`, [members as sources](#members-as-sources)); each names its org.
   `event_wait` waits for the next one up to a time, those that came during a request first; nothing
   comes on a connection
@@ -359,10 +373,24 @@ holds every chunk and stays the authority; members only add links.
   (`editor/kai_watch.odin`) and reads again what an event names on the same connection.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
-  took them. Both must be members of role `Reader` or more: a member of role `None`, who is
-  shown no other member, sends none a note and is sent none. The editor's invitations to a live
-  session ride on notes
+  took them. Each must know the other (`member_knows`, as `Org_Read` shows members): one of role
+  `Reader` or more knows every member, one of role `None` only those it shares a repository with
+  as peers (`org_repo_peer`); between others the note is `Unauthorized`. The editor's invitations
+  to a live session ride on notes
   ([collaboration](../../mirai-editor/references/collaboration.md)).
+- Presence is the server's memory of who watches, never a document: a member is online in an org
+  while at least one connection of its device watches it, however many (two editors of one machine,
+  or a watch opened again while the one before still ends). `Event(.Presence)` with the member's key
+  goes to the watchers that know it when its first watching connection begins and when its last one
+  ends (a `Watch` of another org, the end of the connection, a watcher let go), never for those
+  between. `remote.presence(org, repo)` answers each member with a role of its own in the repository
+  (`org_repo_peer`) but the asker, with how many of its connections watch the org now (0: offline),
+  to who has a role of its own there and no one else; a member removed or a role taken away leaves
+  the list at once, since it is read from the org's document on each request. A client reads it
+  again on each `Presence` or `Org` event and as it watches again after the server was away; with
+  the server away it knows nobody online. Test:
+  `presence_follows_every_connection_of_a_device_and_roles_in_the_repository`
+  (`kai/hub/sessions_test.odin`).
 
 ## Live sessions
 
@@ -372,15 +400,33 @@ holds every chunk and stays the authority; members only add links.
   `SESSION_CANDIDATES-1` addresses; `Session_Close`, the end of the connection, a new watch or a
   host that writes no more ends it, and every watcher that may see it gets `Event(.Sessions)`.
 - `Session_List` and `Session_Join` answer only members with a role of their own in the
-  repository (`org_repo_peer`), never outsiders, also on a `Public` repository. A join tells the
-  host `Event(.Session_Meet)` (the guest's device key, role, key of the session and addresses)
-  and answers the guest the host's; neither carries any of the session's traffic.
+  repository (`org_repo_peer`), never outsiders, also on a `Public` repository. The list includes
+  the public session key so a guest can distinguish a restart at the same revision. A join tells
+  the host `Event(.Session_Meet)` with the guest device key, role, session key and addresses.
+  The guest gets the host revision, session key and addresses.
+- Editors try all direct UDP addresses first, then repeat from a new guest port. A guest whose
+  introduction still has no usable route asks for `Session_Relay` on that same watch. Refusals
+  and authentication failures end the attempt. Other guests keep their direct connections.
+  The hub checks both roles again and binds the route to the two watching slots.
+  Closing the session, replacing its key, losing the required role or ending either watch
+  invalidates the route. Offering a revision on the same host key retains the route.
+- `Session_Data` uses the existing Noise TCP stream. The hub supplies the sending session key
+  and delivers `Event(.Session_Data)` only to the other end of the route. A packet carries the
+  same end-to-end handshake or sealed data as direct UDP. Kai has no transport keys and stores
+  no packet. The [server limits](server.md#limits-and-quotas) bound traffic. The client allocates
+  one sender thread and two queues of 128 datagrams only on demand. Full queues and events
+  that cross another request can drop datagrams. The inner reliable channels retransmit.
+  The guest releases its relay watch after an authenticated
+  [direct path check](../../mirai-networking/references/networking.md#connections) succeeds
+  and fresh data reaches it over UDP.
 - The echo (`kai/hub/echo.odin`): `Session_Echo_Token` gives a member a random token of
   `ECHO_TOKEN` bytes for `ECHO_SECONDS`; the server's UDP port, the TCP port's number (7350),
   answers a probe (`ECHO_PROBE` + token) with `ECHO_REPLY` + token, and records the address it
   came from as a candidate of that connection. Anything else, an unknown or expired token or past
   `ECHO_RATE` per address gets no answer; the reply is never larger than the probe.
-- Tests: `session_visibility_and_join_enforce_per_repo_roles`,
+- Tests: `relay_lives_only_between_the_introduced_guest_and_its_host`,
+  `relay_limits_bound_bursts_and_preserve_watch_control_events`,
+  `session_visibility_and_join_enforce_per_repo_roles`,
   `udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens` and
   `session_requests_and_meetings_refuse_hostile_bytes` (`kai/hub/sessions_test.odin`).
 

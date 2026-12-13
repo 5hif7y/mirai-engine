@@ -6,6 +6,7 @@ import "mirai:editor/history"
 // document opens it on the document whatever the view shows.
 edit_open :: proc(s:^Session,label:string,document:=false) -> (opened,ready:bool) {
     if !document && !s.edits.open && shown_world(s).data!=s.edits.world {return false,true}
+    if why:=collab_edit_error(s);why!="" {notify(s,why);return false,false}
     opened=!s.edits.open
     ready=history.edits_begin(s.edits,document_selection(s),label)
     if ready && !s.edits.cancel_ready {

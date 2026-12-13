@@ -73,7 +73,9 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   is a pure, deterministic procedure of its inputs, so the same terms give the same bytes on
   every machine. The drivers given are asked in order, then the built-in text and binary ones; a
   driver that does not know the file says `Unsupported`, and no driver reads a file past
-  `DRIVER_BYTES_MAX`.
+  `DRIVER_BYTES_MAX`. For automatic locks, `drivers_merge_file` asks each registered
+  driver to recognize only `input.ours` with a nil output. The asset driver reads one
+  document and stops before merging or serializing rows.
 - Text merges by lines with `std/diff`: a histogram diff over lines interned to ids in one table
   sized to the inputs, whose memory is linear in the lines. A range whose lines repeat too often
   to anchor becomes one replace hunk, so a hostile file costs a bounded search. The three-way
@@ -184,6 +186,21 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   `Workspace.left` ([removed for good](org.md#removed-for-good)).
 - What a workspace leaves out of its snapshots is [what is not versioned](#what-is-not-versioned):
   rules in code and the project's list, asked of each entry in one place (`folder_scan`).
+- `tree_export` writes a private, empty directory with no workspace state. A caller may
+  record an in-memory `Tree_Export`, seal it before exposing the build and lend it to the next
+  export while the first root stays alive. Detached exports and sibling checkouts use
+  `sibling_clone` for settled files with matching path, object, size, time, inode and execute
+  permission. A link in the path or a stat change across the clone rules it out. On supporting
+  volumes the new file shares blocks until written. Other volumes use independent copies.
+  Without a matching file or a successful clone, Kai reads from the store with one
+  shared pair of [read buffers](../../mirai-store/SKILL.md#invariants) per pass. An
+  [export from a server](sync.md#pull) can supply `Export_Fetch` for missing chunks.
+  Remove the directory and call `export_free` once all readers finish.
+- A detached workspace (`workspace_detach`) exports one immutable revision into a private,
+  empty directory. Frozen files or removals can overlay the export. It creates no repository
+  link, mutable working change, head or bookmark. Subsequent operations in the source workspace
+  cannot rewrite the base of a running task. Its owner removes the directory after use. A source
+  index can be borrowed from a sealed export or captured from the workspace for file cloning.
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
   workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
   editor may hold: it reads that workspace's state without its lock, starts a new change on the

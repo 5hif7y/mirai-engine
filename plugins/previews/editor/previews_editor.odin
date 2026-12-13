@@ -6,7 +6,6 @@ import "core:mem"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
-import "mirai:editor/history"
 import eanim "plugins:animation/runtime"
 import "mirai:host"
 import "mirai:ui"
@@ -78,8 +77,10 @@ previews_drop :: proc(s:^editor.Session) {
     drop,ok:=editor.asset_drop_take(s,asset.KIND_ANIMATION)
     if !ok || editor.playing(s) {return}
     t:=core.world_table_of(editor.edited_world(s),eanim.Animation)
-    if t==nil || !history.edits_begin(s.edits,s.selection,"Play animation") {return}
-    defer history.edits_end(s.edits)
+    if t==nil {return}
+    opened,ready:=editor.edit_open(s,"Play animation")
+    if !ready {return}
+    defer editor.edit_close(s,opened)
     // An added component is there at the end of the function: it goes whole.
     if animation:=core.edit(t,drop.entity);animation!=nil {
         animation.asset,animation.clip=drop.id,drop.part

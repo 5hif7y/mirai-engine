@@ -23,6 +23,7 @@ Live_Session :: struct #packed {
     repo:kai.Repo_Id,
     host:kai.Key,
     revision:kai.Revision,
+    dh:[32]u8,
 }
 
 // One end of a live session as the server introduces it: the host to a guest
@@ -53,6 +54,17 @@ candidates_write :: proc(w:^kai.Writer,own:[]kai.Session_Candidate) {
     kai.write_bytes(w,mem.slice_to_bytes(own[:n]))
 }
 
+// The last successful introduction or host announcement on a watch.
+@(private)
+Announcement :: struct {
+    repo:kai.Repo_Id,
+    revision:kai.Revision,
+    host:kai.Key, // zero for a host announcement
+    dh,peer:[32]u8,
+    own:[kai.SESSION_CANDIDATES-1]kai.Session_Candidate,
+    count:int,
+}
+
 // Hosts a session of repo at revision on l, which watches org: it lives as
 // long as l. own: where this machine says it is reached (its network first).
 live_open :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,dh:[32]u8,own:[]kai.Session_Candidate) -> kai.Error {
@@ -61,14 +73,21 @@ live_open :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revisi
     kai.write_value(&w,revision)
     kai.write_value(&w,dh)
     candidates_write(&w,own)
-    _,e:=send(l,.Session_Open,&w)
-    return e
+    answer:=send(l,.Session_Open,&w) or_return
+    if len(answer)!=0 {return session_fail(l,.Corrupt)}
+    if h:=l.held;h!=nil && h.org==org {
+        h.live={repo=repo,revision=revision,dh=dh}
+        h.live.count=copy(h.live.own[:],own)
+    }
+    return .None
 }
 
 live_close :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
     w:=body_make(org)
-    _,e:=send(l,.Session_Close,&w)
-    return e
+    answer:=send(l,.Session_Close,&w) or_return
+    if len(answer)!=0 {return session_fail(l,.Corrupt)}
+    if h:=l.held;h!=nil && h.org==org {h.live={}}
+    return .None
 }
 
 // The sessions open in repo (zero: in every repository of org this device has
@@ -81,6 +100,29 @@ live_list :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.
     out,me:=make([]Live_Session,int(answer[0]),allocator)
     if me!=nil {return nil,.Out_Of_Memory}
     copy(mem.slice_to_bytes(out),answer[1:])
+    return out,.None
+}
+
+// A member with a role of its own in a repository, as Presence says it.
+Presence :: struct #packed {
+    key:kai.Key,
+    connections:u8, // of its device that watch the org now; 0: offline
+}
+
+// The members with a role of their own in repo but this device, and how many
+// connections of each watch org now, in allocator: Unauthorized when this
+// device has no role of its own there. A watching session is told when one
+// goes online or offline (Event Presence) and reads this again.
+presence :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Presence,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    answer:=send(l,.Presence,&w) or_return
+    if len(answer)<2 {return nil,session_fail(l,.Corrupt)}
+    count:=int(answer[0])|int(answer[1])<<8
+    if len(answer)!=2+count*size_of(Presence) {return nil,session_fail(l,.Corrupt)}
+    out,me:=make([]Presence,count,allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    copy(mem.slice_to_bytes(out),answer[2:])
     return out,.None
 }
 
@@ -99,6 +141,10 @@ live_join :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,host:kai.Key,dh:[32
     p.dh=kai.read_value(&r,[32]u8)
     if role>u8(max(kai.Role)) || !live_candidates_read(&r,&p) {return {},session_fail(l,.Corrupt)}
     p.repo,p.role=repo,kai.Role(role)
+    if h:=l.held;h!=nil && h.org==org && (h.live.repo=={} || h.live.host!={}) {
+        h.live={repo=repo,host=host,dh=dh,peer=p.dh}
+        h.live.count=copy(h.live.own[:],own)
+    }
     return p,.None
 }
 
@@ -151,6 +197,9 @@ Live_Udp :: struct {
     inner:wire.Transport,
     token:[kai.ECHO_TOKEN]u8, // of the echo asked now; under lock
     echoed:bool,              // the echo answered it; under lock
+    relay:^Relay,             // under lock, absent on direct sessions
+    relayed:Relay_Stats,      // under lock
+    drained:sync.Cond,        // queued notices were handed to TCP
     lock:sync.Mutex,
 }
 
@@ -162,7 +211,15 @@ live_transport :: proc(lu:^Live_Udp,inner:wire.Transport) -> wire.Transport {
 @(private)
 live_send :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
     lu:=(^Live_Udp)(data)
-    return lu.inner.send(lu.inner.data,batch)
+    start,sent:=0,0
+    for d,i in batch {
+        if d.address.kind!=.Relay {continue}
+        if i>start {sent+=lu.inner.send(lu.inner.data,batch[start:i])}
+        if relay_send(lu,d) {sent+=1}
+        start=i+1
+    }
+    if start<len(batch) {sent+=lu.inner.send(lu.inner.data,batch[start:])}
+    return sent
 }
 
 // Takes the echo's answers and the punches of the other end out of what
@@ -170,9 +227,12 @@ live_send :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
 @(private)
 live_receive :: proc(data:rawptr,batch:[]wire.Datagram) -> int {
     lu:=(^Live_Udp)(data)
-    n:=lu.inner.receive(lu.inner.data,batch)
-    kept:=0
-    for k in 0..<n {
+    // A full relay queue must leave room for direct peers on every poll.
+    first:=relay_receive(lu,batch[:(len(batch)+1)/2])
+    n:=0
+    if first<len(batch) {n=lu.inner.receive(lu.inner.data,batch[first:])}
+    kept:=first
+    for k in first..<first+n {
         d:=batch[k]
         if len(d.bytes)==len(LIVE_PUNCH) && string(d.bytes)==LIVE_PUNCH {continue}
         if len(d.bytes)==kai.ECHO_BYTES && string(d.bytes[:5])==kai.ECHO_REPLY {

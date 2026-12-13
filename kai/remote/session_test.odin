@@ -6,8 +6,43 @@ import "core:testing"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:store"
+
+@(test)
+a_full_or_closed_relay_leaves_room_for_direct_peers :: proc(t:^testing.T) {
+    sim:wire.Sim_Network
+    if !testing.expect(t,wire.sim_network_init(&sim,{})) {return}
+    defer wire.sim_network_destroy(&sim)
+    other:=wire.sim_endpoint_transport(&sim,1)
+    lu:Live_Udp
+    tr:=live_transport(&lu,wire.sim_endpoint_transport(&sim,0))
+    r:=new(Relay)
+    defer free(r)
+    lu.relay,r.node=r,wire.address_loopback(7350)
+    through,_:=wire.address_relay(r.node,{0=8})
+    direct:=wire.address_memory(1)
+    for _ in r.incoming.packets {
+        testing.expect(t,packet_put(&r.incoming,through.peer,{1}))
+        testing.expect(t,packet_put(&r.out,through.peer,{2}))
+    }
+    testing.expect(t,!packet_put(&r.incoming,through.peer,{1}))
+    testing.expect_value(t,other.send(other.data,{{wire.address_memory(0),{3}}}),1)
+    bytes:[2][wire.PACKET_BYTES]u8
+    batch:=[2]wire.Datagram{{bytes=bytes[0][:]},{bytes=bytes[1][:]}}
+    testing.expect_value(t,tr.receive(tr.data,batch[:]),2)
+    testing.expect(t,batch[0].address==through && batch[0].bytes[0]==1)
+    testing.expect(t,batch[1].address==direct && batch[1].bytes[0]==3)
+    for _ in 0..<2 {
+        testing.expect_value(t,tr.send(tr.data,{{through,{4}},{direct,{5}}}),1)
+        batch[0].bytes=bytes[0][:]
+        testing.expect_value(t,other.receive(other.data,batch[:1]),1)
+        testing.expect(t,batch[0].bytes[0]==5)
+        lu.relay=nil
+    }
+    testing.expect_value(t,live_relay_stats(&lu).dropped,u64(2))
+}
 
 @(private="file")
 Frame :: struct {kind:kai.Msg,bytes:[]u8} // bytes: all after the kind, the id first
@@ -133,6 +168,15 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
         {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
         {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
+        {"truncated proposal",proc(l:^Session) -> kai.Error {
+            _,e:=ephemeral_list(l,ORG,REPO);return e
+        },{{.Ok,cat(ONE,{1,0},sized("draft"),address[:])}},.Corrupt},
+        {"too many proposals",proc(l:^Session) -> kai.Error {
+            _,e:=ephemeral_list(l,ORG,REPO);return e
+        },{{.Ok,cat(ONE,{255,255})}},.Corrupt},
+        {"extra proposal drop data",proc(l:^Session) -> kai.Error {
+            return ephemeral_drop(l,ORG,REPO,"draft")
+        },{{.Ok,cat(ONE,{1})}},.Corrupt},
         // What a watching session is told.
         {"an event with no id",watch_call,{{.Ok,ONE},{.Event,{1,0}}},.Corrupt},
         {"an event of another watch",watch_call,{{.Ok,ONE},{.Event,cat(TWO,{u8(kai.Event_Kind.Org)},org[:])}},.Corrupt},
@@ -144,6 +188,10 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"a note with no sender",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Note)},org[:],key[:5])}},.Corrupt},
         {"a note past its bound",watch_call,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},
         {"a meeting cut short",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Meet)},org[:],meet[1:])}},.Corrupt},
+        {"an empty relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:])}},.Corrupt},
+        {"an oversized relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:],make([]u8,kai.SESSION_PACKET+1,context.temp_allocator))}},.Corrupt},
+        {"an empty relay address",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],make([]u8,32,context.temp_allocator),{1})}},.Corrupt},
+        {"a relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},org[:],key[:],{1})}},.None},
         {"an answer where an event was waited for",watch_call,{{.Ok,ONE},{.Ok,ONE}},.Corrupt},
         {"an event of another watch while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat({7,0,0,0},{u8(kai.Event_Kind.Org)},org[:])}},.Corrupt},
         {"an event longer than any while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},
@@ -175,5 +223,88 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
             session_close(&l)
         }
         fake_stop(&f)
+    }
+}
+
+@(test)
+ephemeral_requests_refuse_invalid_names_revisions_and_lifetimes :: proc(t:^testing.T) {
+    l:Session
+    for name in ([]string{"","bad name","bad\x00",string(make([]u8,256,context.temp_allocator))}) {
+        testing.expect_value(t,ephemeral_set(&l,ORG,REPO,name,{0=1},60),kai.Error.Invalid_Argument)
+        testing.expect_value(t,ephemeral_drop(&l,ORG,REPO,name),kai.Error.Invalid_Argument)
+        _,e:=ephemeral_get(&l,ORG,REPO,name)
+        testing.expect_value(t,e,kai.Error.Invalid_Argument)
+    }
+    for ttl in ([]u32{0,kai.EPHEMERAL_SECONDS_MAX+1}) {
+        testing.expect_value(t,ephemeral_set(&l,ORG,REPO,"a",{0=1},ttl),kai.Error.Invalid_Argument)
+    }
+    testing.expect_value(t,ephemeral_set(&l,ORG,REPO,"a",{},60),kai.Error.Invalid_Argument)
+}
+
+@(test)
+a_dropped_watch_reauthenticates_and_restores_its_host_within_grace :: proc(t:^testing.T) {
+    Mode :: enum {Recover,Expire,Revoke,Stop}
+    State :: struct {mode:Mode,attempt:int,peer:kai.Key,announcement:[]u8,cancel:bool}
+    script :: proc(f:^Fake,c:^kai.Conn) {
+        x:=(^State)(f.data)
+        x.attempt+=1
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        kind,id,body,ok:=fake_receive(f,c,buffer)
+        org:=ORG
+        if !ok || kind!=.Watch || string(body)!=string(org[:]) || c.peer!=x.peer {return}
+        if x.attempt>1 {
+            switch x.mode {
+            case .Recover: if x.attempt==2 {return}
+            case .Revoke: fake_send(c,.Fail,id,{u8(kai.Refusal.Unauthorized)});return
+            case .Stop: sync.atomic_store(&x.cancel,true);return
+            case .Expire:
+                for !sync.atomic_load(&f.stop) {fake_receive(f,c,buffer,10*time.Millisecond)}
+                return
+            }
+        }
+        if !fake_send(c,.Ok,id) {return}
+        open,req,data,read:=fake_receive(f,c,buffer)
+        if !read || open!=.Session_Open {return}
+        if x.attempt==1 {
+            x.announcement=data
+            fake_send(c,.Ok,req)
+            return
+        }
+        if string(data)!=string(x.announcement) {return}
+        fake_send(c,.Event,id,{u8(kai.Event_Kind.Org)},org[:])
+        fake_send(c,.Ok,req)
+    }
+    for mode in Mode {
+        identity:=kai.identity_make()
+        state:=State{mode=mode,peer=identity.key}
+        f:Fake
+        if !testing.expect(t,fake_start(&f,script,&state,mode==.Recover?3:2)) {return}
+        defer fake_stop(&f)
+        l:Session
+        opened:=session_open(&l,fake_name(&f),identity,&state.cancel)
+        if !testing.expect_value(t,opened,kai.Error.None) {return}
+        defer session_close(&l)
+        if !testing.expect_value(t,watch(&l,ORG),kai.Error.None) {return}
+        own:=[1]kai.Session_Candidate{{port=8123}}
+        announced:=live_open(&l,ORG,REPO,{0=1},{1=2},own[:])
+        if !testing.expect_value(t,announced,kai.Error.None) {return}
+        own[0].port=0
+        start:=time.tick_now()
+        grace:=mode==.Expire?150*time.Millisecond:3*time.Second
+        event,e:=event_wait(&l,time.Second,grace)
+        elapsed:=time.tick_since(start)
+        testing.expect(t,elapsed<time.Second)
+        switch mode {
+        case .Recover:
+            testing.expect(t,e==.None && event.lost && event.org==ORG)
+            next,read:=event_wait(&l,time.Second)
+            testing.expect(t,read==.None && next.kind==.Org && next.org==ORG)
+        case .Expire:
+            testing.expect(t,e==.Unreachable && elapsed>=grace-time.Millisecond)
+        case .Revoke:
+            testing.expect(t,e==.Unauthorized)
+        case .Stop:
+            testing.expect(t,e==.Unreachable && sync.atomic_load(&state.cancel))
+        }
     }
 }

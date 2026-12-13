@@ -602,10 +602,15 @@ projects_when :: proc(opened:i64,now:time.Time,region:^datetime.TZ_Region) -> st
 // A project the editor opened goes first in the list of the machine.
 // Temporary session copies under .mirai/tmp/ are skipped.
 projects_remember :: proc(s:^Session) {
-    if projects_is_temporary(s.project_root) || !machine_kept(s) {return}
+    projects_remember_folder(s,s.project_root)
+}
+
+@(private)
+projects_remember_folder :: proc(s:^Session,folder:string) {
+    if folder=="" || projects_is_temporary(folder) || !machine_kept(s) {return}
     recent:project.Recent_Projects
     if project.recent_read(s.engine_root,&recent).code!=.None {return}
-    project.recent_add(&recent,s.project_root,time.to_unix_nanoseconds(time.now()))
+    project.recent_add(&recent,folder,time.to_unix_nanoseconds(time.now()))
     if error:=project.recent_write(s.engine_root,&recent);error.code!=.None {log.warnf("%s could not be written",project.recent_file(s.engine_root,context.temp_allocator))}
 }
 

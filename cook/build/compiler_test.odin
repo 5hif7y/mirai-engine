@@ -61,15 +61,18 @@ build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts ::
     }
     testing.expect_value(t,hashes[1],hashes[0])
     testing.expect_value(t,linked[1],linked[0])
-    // A project in the checkout and its copy under its own generated folder build the same.
-    copies:[2]u64
-    for folder,i in ([2]string{project.path(roots[0],"demo",allocator=context.temp_allocator),project.path(roots[0],"demo",".mirai","tmp","copy",allocator=context.temp_allocator)}) {
+    // The same game sorts after core in the checkout and before it under a guest root.
+    source:=project.path(roots[0],"core","core.odin",allocator=context.temp_allocator)
+    copies:[3]u64
+    for name,i in ([3]string{"demo","demo/.mirai/tmp/copy","a-guest"}) {
+        folder:=project.path(roots[0],name,allocator=context.temp_allocator)
         file:=project.path(folder,"game","game.odin",allocator=context.temp_allocator)
         if !testing.expect(t,base.make_directory_all(os.dir(file))==nil && os.write_entire_file(file,"package game")==nil) {return}
-        copies[i],_=fingerprint(roots[0],"odin",{fmt.tprintf("-collection:project=%s",folder)},{file},project_folder=folder)
+        inputs:=[4]string{file,source,project.path(folder,"data",allocator=context.temp_allocator),project.path(roots[0],"constants",allocator=context.temp_allocator)}
+        if i==2 {inputs[2],inputs[3]=inputs[3],inputs[2]}
+        copies[i],_=fingerprint(roots[0],"odin",{fmt.tprintf("-collection:project=%s",folder)},inputs[:],project_folder=folder)
+        testing.expect_value(t,copies[i],copies[0])
     }
-    testing.expect_value(t,copies[1],copies[0])
-    source:=project.path(roots[0],"core","core.odin",allocator=context.temp_allocator)
     threaded,_:=fingerprint(roots[0],"odin",{"-o:speed",fmt.tprintf("-collection:mirai=%s",roots[0]),"-thread-count:2"},{source})
     testing.expect_value(t,threaded,hashes[0])
     if !testing.expect(t,os.write_entire_file(source,"package core\nvalue :: 1")==nil) {return}

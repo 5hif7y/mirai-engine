@@ -25,6 +25,7 @@ History_Move :: struct {
 }
 
 history_undo :: proc(s:^Session) -> (move:History_Move) {
+    if why:=collab_edit_error(s);why!="" {return {error=why}}
     edits,w,selection:=s.edits,edited_world(s),document_selection(s)
     if edits.preview && w.data==edits.world {
         move.done=history.undo(edits,w,selection)
@@ -48,6 +49,7 @@ history_undo :: proc(s:^Session) -> (move:History_Move) {
 }
 
 history_redo :: proc(s:^Session) -> (move:History_Move) {
+    if why:=collab_edit_error(s);why!="" {return {error=why}}
     edits,w,selection:=s.edits,edited_world(s),document_selection(s)
     if edits.preview && w.data==edits.world {
         move.done=history.redo(edits,w,selection)

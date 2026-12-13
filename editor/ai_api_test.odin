@@ -1,7 +1,11 @@
 package editor
 
+import "core:os"
+import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:core"
+import "mirai:editor/acp"
 import "mirai:editor/ai_store"
 import "mirai:editor/api"
 import "mirai:std/base"
@@ -9,6 +13,34 @@ import "mirai:std/serial"
 
 @(private)
 Ai_Api_Test_Sky :: struct {level:f32}
+
+@(test)
+the_last_live_submission_survives_reopening_without_becoming_an_undo :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"ai-live-files");if root=="" {return}
+    db:ai_store.Store
+    if !testing.expect_value(t,ai_store.open(&db,root),"") {return}
+    defer ai_store.close(&db)
+    c:=ai_store.Conversation{id=1}
+    task:=new(Ai_Task);defer free(task)
+    tr:=&task.transcript
+    ai_transcript_add(tr,"First",.Prompt)
+    ai_transcript_add(tr,"game/old.odin",.Source)
+    ai_transcript_add(tr,"Second",.Prompt)
+    ai_transcript_add(tr,"game/new.odin",.Source)
+    ai_transcript_add(tr,"editor/panel.odin",.Source)
+    ai_transcript_add(tr,"Checking files",.Note)
+    if !testing.expect_value(t,ai_transcript_save(&db,&c,tr),"") {return}
+    tr^={}
+    if !testing.expect_value(t,ai_transcript_load(&db,c.id,tr),"") {return}
+    task.state,task.review_finished=.Done,true
+    s:Session
+    r:=ai_task_result(&s,task,context.temp_allocator,true,0)
+    if !testing.expect_value(t,len(r.changed_files),2) {return}
+    testing.expect(t,r.changed_files[0]=="game/new.odin" && r.changed_files[1]=="editor/panel.odin")
+    testing.expect(t,!r.review_pending && !r.revertible && r.transcript[3].kind=="source")
+    ai_transcript_add(tr,"Third",.Prompt)
+    testing.expect_value(t,len(ai_task_result(&s,task,context.temp_allocator,false,0).changed_files),0)
+}
 
 @(private)
 @(test_world)
@@ -75,4 +107,64 @@ ai_methods_write_the_results_they_declare :: proc(t:^testing.T) {
         items,listed:=api.json_elements(api.json_member(text,request.key))
         testing.expectf(t,listed && len(items)>0,"%s answers %s",request.method,text)
     }
+}
+
+@(test)
+live_scene_turn_keeps_its_private_worker_and_native_context_without_export :: proc(t:^testing.T) {
+    f:=new(Prefab_Fixture)
+    defer free(f)
+    if !prefab_fixture_init(t,f,"live-agent-scratch") {return}
+    defer prefab_fixture_destroy(f)
+    s,m:=&f.s,&f.ai
+    s.project_root=f.root
+    st:=new(Collab_State)
+    defer free(st)
+    collab_of(s).state=st
+    defer collab_of(s).state=nil
+    st.phase,st.role,st.revision=.Joined,.Host,{0=1}
+    m.task_count=1
+    task,worker:=&m.tasks[0],&m.workers[0]
+    defer ai_code_free(m)
+    if !testing.expect(t,live_stage_open(&worker.scratch,"","live-scene-*")) {return}
+    defer live_stage_close(&worker.scratch)
+    c:=&worker.client
+    if !testing.expect_value(t,acp.create(c),acp.Error.None) {return}
+    defer acp.destroy(c)
+    task.id,task.state,task.started=7,.Running,time.tick_now()
+    worker.task,worker.last_task,worker.provider,worker.agent=7,7,AI_CODEX,5
+    c.process.pid,c.phase,c.resume_session,c.http_mcp=123,.Ready,true,true
+    defer c.process.pid=0
+    base.text_set(c.session[:],"live-session")
+    base.text_set(c.cwd[:],worker.scratch.folder)
+    base.text_set(task.stable_native[:],"live-session")
+    task.live_native=true
+    conv:=&task.conversation
+    ai_store.conversation_set_text(conv.native_session[:],&conv.native_session_len,"live-session")
+    if !testing.expect_value(t,ai_code_begin(s,m,task),"") {return}
+    testing.expect(t,ai_task_folder(s,task)==worker.scratch.folder && ai_task_folder(s,task)!=f.root)
+    for name in ([]string{"scene.inspect","scene.write","finish"}) {
+        method:=api.Method{name=name}
+        call:=api.Call{method=&method,allocator=context.temp_allocator}
+        testing.expect(t,!live_work_call(s,task,&call) && !call.failed)
+    }
+    testing.expect(t,task.work.thread==nil && task.work.stage.folder=="" && !task.work.lock.held)
+    task.finish_called=true
+    ai_task_end(s,m,task,0)
+    testing.expect(t,c.phase==.Ready && c.process.pid==123 && task.work==nil)
+    if !testing.expect(t,ai_worker_take(s,task,AI_CODEX)==worker) {return}
+    worker.task=task.id
+    if !testing.expect_value(t,ai_code_begin(s,m,task),"") {return}
+    ai_open_task_session(s,worker,task)
+    testing.expect(t,base.text_get(c.wanted_session[:])=="live-session" &&
+        base.text_get(task.stable_native[:])=="live-session" && c.phase==.Opening)
+    testing.expect(t,strings.contains(base.text_get(c.mcp[:]),"agent-5") && ai_task_named(m,"agent-5")==task)
+    c.resume_session,c.phase=false,.Ready
+    base.text_set(task.name[:],"7-2")
+    if !testing.expect_value(t,os.make_directory_all(ai_task_path(s,task,"")),nil) {return}
+    testing.expect_value(t,os.write_entire_file(ai_task_path(s,task,AI_FILE_PROMPT),"turn"),nil)
+    testing.expect_value(t,os.write_entire_file(ai_task_path(s,task,AI_FILE_MESSAGE),"inspect"),nil)
+    ai_open_task_session(s,worker,task)
+    testing.expect(t,c.phase==.Prompting && acp.session_id(c)=="live-session")
+    prompt,e:=os.read_entire_file(ai_task_path(s,task,AI_FILE_PROMPT),context.temp_allocator)
+    testing.expect(t,e==nil && strings.has_prefix(string(prompt),"turn"))
 }

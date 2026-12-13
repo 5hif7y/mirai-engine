@@ -53,6 +53,14 @@ file_contents :: proc(r:^asset.Registry,path:string,allocator:=context.allocator
             copy(bytes,held.data)
             return bytes,true,true
         }
+        if asset.registry_store_owns(r,relative) {
+            bytes,err:=asset.registry_store_bytes(r,relative,allocator,EDITS_FILE_BYTES)
+            #partial switch err {
+            case .None:      return bytes,true,true
+            case .Not_Found: return nil,false,true
+            }
+            return nil,false,false
+        }
     }
     return file_disk(path,allocator)
 }
@@ -77,7 +85,12 @@ file_holds :: proc(r:^asset.Registry,path:string,present:bool,expected:[]u8) -> 
 // to it, which forgets it when it is what the disk holds.
 file_put :: proc(r:^asset.Registry,path:string,present:bool,bytes:[]u8) -> bool {
     if relative,kept:=file_held(r,path);kept {
-        if file_on_disk(path,present,bytes) {
+        if asset.registry_store_owns(r,relative) {
+            if file_in_store(r,relative,present,bytes) {
+                asset.registry_memory_drop(r,relative)
+                return true
+            }
+        } else if file_on_disk(path,present,bytes) {
             asset.registry_memory_drop(r,relative)
             return true
         }
@@ -87,6 +100,16 @@ file_put :: proc(r:^asset.Registry,path:string,present:bool,bytes:[]u8) -> bool 
     if !present {return os.remove(path)==nil || !os.exists(path)}
     if os.make_directory_all(project_folder(path))!=nil && !os.is_dir(project_folder(path)) {return false}
     return serial.file_write_atomic(path,bytes)==.None
+}
+
+// Whether the virtual store backing holds one side of a file: its bytes, or absent.
+@(private)
+file_in_store :: proc(r:^asset.Registry,relative:string,present:bool,bytes:[]u8) -> bool {
+    _,in_store:=asset.registry_store_find(r,relative)
+    if !in_store {return !present}
+    if !present {return false}
+    stored,err:=asset.registry_store_bytes(r,relative,context.temp_allocator,EDITS_FILE_BYTES)
+    return err==.None && string(stored)==string(bytes)
 }
 
 // The folder of a file; "." for one without.

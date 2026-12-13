@@ -276,6 +276,7 @@ server_free :: proc(sv:^Server) {
     for _,o in sv.orgs {
         for _,k in o.repos {
             if k.open {store.close(&k.s)}
+            delete(k.proposals)
             kai.graph_destroy(&k.graph)
             free(k,sv.allocator)
         }
@@ -575,6 +576,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
+         .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
         served:=request_refs(se,kind,id,org,r)
         // A guest that made an org or redeemed an invite is a member from here on.

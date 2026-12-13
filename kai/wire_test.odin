@@ -286,8 +286,8 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     cases:=[]Case{
         {"an older end that dials",false,string(old[:]),.Version},
         {"an older end that answers",true,string(old[:]),.Version},
-        {"an end of the wire before",true,"KAI0009\n",.Version},
-        {"an end of a wire to come",false,"KAI0011\n",.Version},
+        {"an end of the wire before",true,"KAI0010\n",.Version},
+        {"an end of a wire to come",false,"KAI0012\n",.Version},
         {"an end that says half a banner and leaves",true,"KAI0",.Unreachable},
         {"an end that says nothing and leaves",false,"",.Unreachable},
     }
@@ -329,7 +329,7 @@ two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
         other:=End{socket=socket,remote=remote,initiator=round%2==0}
         run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
             c:^Conn
-            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0011\n")
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0012\n")
             if c!=nil {conn_release(c)}
             net.close(x.socket)
         },context)
@@ -403,7 +403,8 @@ a_watch_waits_for_a_split_frame_even_after_the_poll_interval :: proc(t:^testing.
     defer {thread.join(run);thread.destroy(run)}
     header:[4]u8
     begun:time.Tick
-    testing.expect(t,raw_receive(socket,header[:],&begun,nil,10*time.Millisecond))
+    c:=Conn{socket=socket}
+    testing.expect(t,raw_receive(&c,header[:],&begun,nil,10*time.Millisecond))
     testing.expect(t,header==([4]u8{1,2,3,4}))
 }
 

@@ -54,6 +54,17 @@ candidates_write :: proc(w:^kai.Writer,own:[]kai.Session_Candidate) {
     kai.write_bytes(w,mem.slice_to_bytes(own[:n]))
 }
 
+// The last successful introduction or host announcement on a watch.
+@(private)
+Announcement :: struct {
+    repo:kai.Repo_Id,
+    revision:kai.Revision,
+    host:kai.Key, // zero for a host announcement
+    dh,peer:[32]u8,
+    own:[kai.SESSION_CANDIDATES-1]kai.Session_Candidate,
+    count:int,
+}
+
 // Hosts a session of repo at revision on l, which watches org: it lives as
 // long as l. own: where this machine says it is reached (its network first).
 live_open :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,dh:[32]u8,own:[]kai.Session_Candidate) -> kai.Error {
@@ -62,14 +73,21 @@ live_open :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revisi
     kai.write_value(&w,revision)
     kai.write_value(&w,dh)
     candidates_write(&w,own)
-    _,e:=send(l,.Session_Open,&w)
-    return e
+    answer:=send(l,.Session_Open,&w) or_return
+    if len(answer)!=0 {return session_fail(l,.Corrupt)}
+    if h:=l.held;h!=nil && h.org==org {
+        h.live={repo=repo,revision=revision,dh=dh}
+        h.live.count=copy(h.live.own[:],own)
+    }
+    return .None
 }
 
 live_close :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
     w:=body_make(org)
-    _,e:=send(l,.Session_Close,&w)
-    return e
+    answer:=send(l,.Session_Close,&w) or_return
+    if len(answer)!=0 {return session_fail(l,.Corrupt)}
+    if h:=l.held;h!=nil && h.org==org {h.live={}}
+    return .None
 }
 
 // The sessions open in repo (zero: in every repository of org this device has
@@ -123,6 +141,10 @@ live_join :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,host:kai.Key,dh:[32
     p.dh=kai.read_value(&r,[32]u8)
     if role>u8(max(kai.Role)) || !live_candidates_read(&r,&p) {return {},session_fail(l,.Corrupt)}
     p.repo,p.role=repo,kai.Role(role)
+    if h:=l.held;h!=nil && h.org==org && (h.live.repo=={} || h.live.host!={}) {
+        h.live={repo=repo,host=host,dh=dh,peer=p.dh}
+        h.live.count=copy(h.live.own[:],own)
+    }
     return p,.None
 }
 

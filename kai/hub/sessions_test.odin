@@ -486,3 +486,36 @@ session_requests_and_meetings_refuse_hostile_bytes :: proc(t:^testing.T) {
         remote.session_close(&d.l)
     }
 }
+
+@(test)
+a_reconnected_guest_rejoins_before_resuming_relay_traffic :: proc(t:^testing.T) {
+    x:=new(Live_Org)
+    defer free(x)
+    ok:=live_org(t,x,"kai-watch-resume")
+    defer live_org_close(x)
+    if !ok {return}
+    host,guest:=&x.ana.l,&x.cai.l
+    org,repo:=x.org,x.repo
+    for s in ([]^remote.Session{host,guest}) {
+        if !testing.expect_value(t,remote.watch(s,org),kai.Error.None) {return}
+    }
+    hh,gh:=[32]u8{0=1},[32]u8{0=2}
+    if !testing.expect_value(t,remote.live_open(host,org,repo,{0=1},hh,nil),kai.Error.None) {return}
+    _,e:=remote.live_join(guest,org,repo,x.ana.identity.key,gh,nil)
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    lu:remote.Live_Udp
+    defer remote.live_relay_close(&lu,guest)
+    if !testing.expect_value(t,remote.live_relay_open(&lu,guest,org),kai.Error.None) {return}
+    kai.conn_close(guest.c)
+    for {
+        event,err:=remote.event_wait(guest,time.Second,3*time.Second)
+        if !testing.expect_value(t,err,kai.Error.None) {return}
+        if event.lost {break}
+        if !testing.expect(t,event.kind!=.None) {return}
+    }
+    tr:=remote.live_transport(&lu,{})
+    target,_:=wire.address_relay(remote.live_echo_address(guest),hh)
+    testing.expect_value(t,tr.send(tr.data,{{target,{42}}}),1)
+    received,seen:=live_event(host,.Session_Data)
+    testing.expect(t,seen && received.dh==gh && len(received.packet)==1 && received.packet[0]==42)
+}

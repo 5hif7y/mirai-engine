@@ -47,7 +47,7 @@ live_packet_read :: proc(e:^Event,bytes:[]u8) -> bool {
 // before freeing the connection.
 @(private)
 relay_start :: proc(lu:^Live_Udp,l:^Session,org:kai.Org_Id) -> kai.Error {
-    if l.c==nil || l.held==nil {return .Invalid_Argument}
+    if l.c==nil || l.held==nil || l.relay!=nil && l.relay!=lu {return .Invalid_Argument}
     if r:=lu.relay;r!=nil {
         if r.c!=l.c || r.org!=org {return .Invalid_Argument}
         return .None
@@ -58,7 +58,7 @@ relay_start :: proc(lu:^Live_Udp,l:^Session,org:kai.Org_Id) -> kai.Error {
     r.writer=thread.create_and_start_with_poly_data(r,relay_write)
     if r.writer==nil {free(r,l.allocator);return .Out_Of_Memory}
     sync.mutex_guard(&lu.lock)
-    lu.relay=r
+    lu.relay,l.relay=r,lu
     return .None
 }
 
@@ -74,7 +74,7 @@ live_relay_close :: proc(lu:^Live_Udp,l:^Session) {
     sync.mutex_lock(&lu.lock)
     r:=lu.relay
     if r==nil || r.c!=l.c {sync.mutex_unlock(&lu.lock);return}
-    lu.relay=nil
+    lu.relay,l.relay=nil,nil
     sync.cond_signal(&lu.drained)
     r.ended=true
     sync.cond_signal(&r.ready)

@@ -29,6 +29,7 @@ Kept :: struct {
     opening:bool,    // one request opens it, outside the server's lock: the others wait for it
     users:int,       // requests that hold it now
     gate:Refs_Gate,
+    proposals:[dynamic]Proposal, // under sv.lock, discarded with this repository
     closing:bool,    // the repository is being removed: nothing takes it
     of:^Org_Stores,  // the org whose repository repo it is; nil: a cache
     repo:kai.Repo_Id,
@@ -183,6 +184,7 @@ kept_of :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> ^Kept {
 kept_idle :: proc(sv:^Server,k:^Kept) {
     if k.of==nil || k.open || k.closing || k.users>0 {return}
     delete_key(&k.of.repos,k.repo)
+    delete(k.proposals)
     kai.graph_destroy(&k.graph)
     free(k,sv.allocator)
 }

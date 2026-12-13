@@ -168,6 +168,15 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
         {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
         {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,ORG,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
+        {"truncated proposal",proc(l:^Session) -> kai.Error {
+            _,e:=ephemeral_list(l,ORG,REPO);return e
+        },{{.Ok,cat(ONE,{1,0},sized("draft"),address[:])}},.Corrupt},
+        {"too many proposals",proc(l:^Session) -> kai.Error {
+            _,e:=ephemeral_list(l,ORG,REPO);return e
+        },{{.Ok,cat(ONE,{255,255})}},.Corrupt},
+        {"extra proposal drop data",proc(l:^Session) -> kai.Error {
+            return ephemeral_drop(l,ORG,REPO,"draft")
+        },{{.Ok,cat(ONE,{1})}},.Corrupt},
         // What a watching session is told.
         {"an event with no id",watch_call,{{.Ok,ONE},{.Event,{1,0}}},.Corrupt},
         {"an event of another watch",watch_call,{{.Ok,ONE},{.Event,cat(TWO,{u8(kai.Event_Kind.Org)},org[:])}},.Corrupt},
@@ -214,5 +223,88 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
             session_close(&l)
         }
         fake_stop(&f)
+    }
+}
+
+@(test)
+ephemeral_requests_refuse_invalid_names_revisions_and_lifetimes :: proc(t:^testing.T) {
+    l:Session
+    for name in ([]string{"","bad name","bad\x00",string(make([]u8,256,context.temp_allocator))}) {
+        testing.expect_value(t,ephemeral_set(&l,ORG,REPO,name,{0=1},60),kai.Error.Invalid_Argument)
+        testing.expect_value(t,ephemeral_drop(&l,ORG,REPO,name),kai.Error.Invalid_Argument)
+        _,e:=ephemeral_get(&l,ORG,REPO,name)
+        testing.expect_value(t,e,kai.Error.Invalid_Argument)
+    }
+    for ttl in ([]u32{0,kai.EPHEMERAL_SECONDS_MAX+1}) {
+        testing.expect_value(t,ephemeral_set(&l,ORG,REPO,"a",{0=1},ttl),kai.Error.Invalid_Argument)
+    }
+    testing.expect_value(t,ephemeral_set(&l,ORG,REPO,"a",{},60),kai.Error.Invalid_Argument)
+}
+
+@(test)
+a_dropped_watch_reauthenticates_and_restores_its_host_within_grace :: proc(t:^testing.T) {
+    Mode :: enum {Recover,Expire,Revoke,Stop}
+    State :: struct {mode:Mode,attempt:int,peer:kai.Key,announcement:[]u8,cancel:bool}
+    script :: proc(f:^Fake,c:^kai.Conn) {
+        x:=(^State)(f.data)
+        x.attempt+=1
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        kind,id,body,ok:=fake_receive(f,c,buffer)
+        org:=ORG
+        if !ok || kind!=.Watch || string(body)!=string(org[:]) || c.peer!=x.peer {return}
+        if x.attempt>1 {
+            switch x.mode {
+            case .Recover: if x.attempt==2 {return}
+            case .Revoke: fake_send(c,.Fail,id,{u8(kai.Refusal.Unauthorized)});return
+            case .Stop: sync.atomic_store(&x.cancel,true);return
+            case .Expire:
+                for !sync.atomic_load(&f.stop) {fake_receive(f,c,buffer,10*time.Millisecond)}
+                return
+            }
+        }
+        if !fake_send(c,.Ok,id) {return}
+        open,req,data,read:=fake_receive(f,c,buffer)
+        if !read || open!=.Session_Open {return}
+        if x.attempt==1 {
+            x.announcement=data
+            fake_send(c,.Ok,req)
+            return
+        }
+        if string(data)!=string(x.announcement) {return}
+        fake_send(c,.Event,id,{u8(kai.Event_Kind.Org)},org[:])
+        fake_send(c,.Ok,req)
+    }
+    for mode in Mode {
+        identity:=kai.identity_make()
+        state:=State{mode=mode,peer=identity.key}
+        f:Fake
+        if !testing.expect(t,fake_start(&f,script,&state,mode==.Recover?3:2)) {return}
+        defer fake_stop(&f)
+        l:Session
+        opened:=session_open(&l,fake_name(&f),identity,&state.cancel)
+        if !testing.expect_value(t,opened,kai.Error.None) {return}
+        defer session_close(&l)
+        if !testing.expect_value(t,watch(&l,ORG),kai.Error.None) {return}
+        own:=[1]kai.Session_Candidate{{port=8123}}
+        announced:=live_open(&l,ORG,REPO,{0=1},{1=2},own[:])
+        if !testing.expect_value(t,announced,kai.Error.None) {return}
+        own[0].port=0
+        start:=time.tick_now()
+        grace:=mode==.Expire?150*time.Millisecond:3*time.Second
+        event,e:=event_wait(&l,time.Second,grace)
+        elapsed:=time.tick_since(start)
+        testing.expect(t,elapsed<time.Second)
+        switch mode {
+        case .Recover:
+            testing.expect(t,e==.None && event.lost && event.org==ORG)
+            next,read:=event_wait(&l,time.Second)
+            testing.expect(t,read==.None && next.kind==.Org && next.org==ORG)
+        case .Expire:
+            testing.expect(t,e==.Unreachable && elapsed>=grace-time.Millisecond)
+        case .Revoke:
+            testing.expect(t,e==.Unauthorized)
+        case .Stop:
+            testing.expect(t,e==.Unreachable && sync.atomic_load(&state.cancel))
+        }
     }
 }

@@ -1,5 +1,6 @@
 package kai
 
+import "core:fmt"
 import "core:os"
 import "core:testing"
 import "core:time"
@@ -138,6 +139,13 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
         // A later workspace scan cannot change the clone job's metadata.
         testing.expect_value(t,tree_export(&empty,both,copy_root,previous=&detached),Error.None)
         original.flags&=~STAT_ABSENT
+        sparse:=path_join(folder,"sparse")
+        if !testing.expect_value(t,os.make_directory(sparse),nil) {return}
+        seed:Tree_Export
+        defer export_free(&seed)
+        testing.expect_value(t,tree_export(&empty,both,sparse,previous=&detached,record=&seed,
+            only={"game"}),Error.None)
+        testing.expect(t,len(seed.index.rows)==1 && !os.exists(path_join(sparse,"a-b")))
         testing.expect_value(t,os.write_entire_file(path_join(copy_root,files[3].path),data),nil)
         prior,read:=os.read_entire_file(path_join(old,files[3].path),context.temp_allocator)
         testing.expect(t,read==nil && len(prior)==32 && prior[0]==7)
@@ -184,4 +192,102 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
     testing.expect(t,read==nil && len(prior)==len(data) && prior[0]==7)
     untouched,err:=os.read_entire_file(local,context.temp_allocator)
     testing.expect(t,err==nil && string(untouched)=="local")
+}
+
+@(test)
+sparse_exports_filter_payloads_and_overlays_before_writing :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sparse-export")
+    s,e:=store.open(path_join(folder,"store"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    data:=transmute([]u8)string("yes")
+    address,put:=store.put(&s,data)
+    if !testing.expect_value(t,put,store.Error.None) {return}
+    paths:=[]string{IGNORE_FILE,"src/a","src/b","src2/a"}
+    files:=[4]File{}
+    for path,i in paths {files[i]={path,.File,address,3}}
+    tree,built:=tree_build(&s,files[:])
+    if !testing.expect_value(t,built,Error.None) {return}
+    author:=identity_make()
+    change:=Change{id=random_id(Change_Id),tree=tree,author=author.key}
+    revision,written:=change_put(&s,&change,&author)
+    if !testing.expect_value(t,written,Error.None) {return}
+    for x,i in ([]struct{only,exclude:[]string,want:[5]bool}{
+        {nil,nil,{true,true,true,true,true}},
+        {{"src/a"},nil,{true,true,false,false,false}},
+        {nil,{"src"},{true,false,false,true,false}},
+        {{"src"},{"src/b"},{true,true,false,false,true}},
+        {{"src"},{"src",IGNORE_FILE},{}},
+    }) {
+        root:=path_join(folder,fmt.tprintf("out%d",i))
+        if !testing.expect_value(t,os.make_directory(root),nil) {return}
+        overlay:=[]Overlay_File{{path="src/c",data=data}}
+        testing.expect_value(t,workspace_detach(&s,revision,root,overlay,only=x.only,
+            exclude=x.exclude),Error.None)
+        for path,k in paths {testing.expect_value(t,os.is_file(path_join(root,path)),x.want[k])}
+        testing.expect_value(t,os.is_file(path_join(root,"src/c")),x.want[4])
+    }
+    root:=path_join(folder,"bad")
+    if !testing.expect_value(t,os.make_directory(root),nil) {return}
+    for bad in ([]string{"","../x","/root","a//b",".git/config",".kai/state","a\\b","a/CON"}) {
+        testing.expect_value(t,tree_export(&s,tree,root,only={bad}),Error.Invalid_Argument)
+        testing.expect_value(t,tree_export(&s,tree,root,exclude={bad}),Error.Invalid_Argument)
+    }
+}
+
+@(test)
+parallel_exports_fetch_only_selected_misses_once_in_order :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-parallel-export")
+    s,e:=store.open(path_join(folder,"store"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    N :: PARALLEL_MIN+7
+    Source :: struct {s:^store.Store,calls:int,stop:^bool}
+    source:=Source{s=&s}
+    fetch:=Export_Fetch{data=&source,procedure=proc(data:rawptr,addresses:[]store.Hash) -> Error {
+        x:=(^Source)(data)
+        x.calls+=1
+        if len(addresses)!=N {return .Corrupt}
+        if x.stop!=nil {x.stop^=true;return .None}
+        for a,i in addresses {
+            h,e:=store.put(x.s,{u8(i)})
+            if e!=.None || h!=a {return .Corrupt}
+        }
+        return .None
+    }}
+    origin,opened:=store.open(path_join(folder,"origin"))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&origin)
+    files:=[N+1]File{}
+    for &f,i in files {
+        object,put:=store.put(&origin,{u8(i)})
+        if !testing.expect_value(t,put,store.Error.None) {return}
+        f={fmt.tprintf("dir/%03d",i),.File,object,1}
+    }
+    tree,built:=tree_build(&s,files[:])
+    if !testing.expect_value(t,built,Error.None) {return}
+    for cancel,i in ([]bool{true,false}) {
+        root:=path_join(folder,fmt.tprintf("out%d",i))
+        if !testing.expect_value(t,os.make_directory(root),nil) {return}
+        record:Tree_Export
+        defer export_free(&record)
+        stop:=false
+        source.stop=cancel?&stop:nil
+        result:=tree_export(&s,tree,root,stop=&stop,record=&record,fetch=fetch,
+            only={"dir"},exclude={files[N].path})
+        testing.expect_value(t,source.calls,i+1)
+        if cancel {
+            testing.expect(t,result==.Unreachable && record.root=="")
+            continue
+        }
+        if !testing.expect_value(t,result,Error.None) {return}
+        testing.expect_value(t,len(record.index.rows),N)
+        testing.expect(t,!os.exists(path_join(root,files[N].path)))
+        for f,j in files[:N] {
+            row,ok:=stat_find(&record.index,f.path)
+            bytes,read:=os.read_entire_file(path_join(root,f.path),context.temp_allocator)
+            testing.expect(t,ok && row.address==f.address)
+            testing.expect(t,read==nil && len(bytes)==1 && bytes[0]==u8(j))
+        }
+    }
 }

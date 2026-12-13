@@ -297,7 +297,7 @@ fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,re
 export_revision :: proc(
     l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,
     root:string,stop:^bool,record:^kai.Tree_Export,previous:^kai.Tree_Export=nil,
-    have:[]kai.Revision=nil,
+    have:[]kai.Revision=nil,only:[]string=nil,exclude:[]string=nil,
 ) -> kai.Error {
     Source :: struct {
         l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,
@@ -314,7 +314,7 @@ export_revision :: proc(
     for {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
         pull_graph(l,s,org,repo,revision,known) or_return
-        e:=kai.workspace_detach(s,revision,root,nil,gone,stop,previous,record,fetch)
+        e:=kai.workspace_detach(s,revision,root,nil,gone,stop,previous,record,fetch,only,exclude)
         // Missing metadata is detected before the first file is written.
         if e!=.Missing || len(known)==0 || source.requested {return e}
         known=nil

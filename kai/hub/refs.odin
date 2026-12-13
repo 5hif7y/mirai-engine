@@ -382,16 +382,38 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if e==.None && dropped>0 {server_event(sv,org,.Refs,repo)}
         n:=u16le(dropped)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
-    case .Head_Set,.Bookmark_Move:
+    case .Ephemeral_List,.Ephemeral_Drop:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        name:=kai.read_sized(r)
+        if !whole(r) {return false}
+        if repo=={} || (kind==.Ephemeral_Drop || name!="") && !kai.bookmark_name_valid(name) {
+            return settle(se,id,.Invalid_Argument)
+        }
+        k,refused:=repo_hold(se,id,org,repo)
+        if k==nil {return refused}
+        defer store_done(sv,k)
+        body,e:=proposal_apply(se,k,org,kind,name)
+        return settle(se,id,e,body)
+    case .Head_Set,.Bookmark_Move,.Ephemeral_Set:
         repo:=kai.read_value(r,kai.Repo_Id)
         expect,target:kai.Revision
         name:string
+        seconds:u32
         why:u8
         if kind==.Bookmark_Move {expect=kai.read_value(r,kai.Revision)}
         target=kai.read_value(r,kai.Revision)
         if kind==.Bookmark_Move {
             why=kai.read_value(r,u8)
             name=kai.read_sized(r)
+        }
+        if kind==.Ephemeral_Set {
+            seconds=u32(kai.read_value(r,u32le))
+            name=kai.read_sized(r)
+            if !whole(r) {return false}
+            if repo=={} || target=={} || !kai.bookmark_name_valid(name) ||
+               seconds==0 || seconds>kai.EPHEMERAL_SECONDS_MAX {
+                return settle(se,id,.Invalid_Argument)
+            }
         }
         if !whole(r) || target=={} || why>u8(max(authority.Move_Why)) {return false}
         reverts:=authority.Move_Why(why)==.Revert
@@ -415,12 +437,21 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if ge!=.None {return settle(se,id,ge)}
         lacking,le:=kai.history_lacking(s,known[:],target,gone)
         if le==.Unauthorized {return refuse(se,id,.Unauthorized,"a change of that history is not signed by its author: the server keeps none")}
+        if le!=.None {return settle(se,id,.Io)}
+        if kind==.Ephemeral_Set && lacking>0 {return settle(se,id,.Missing)}
         if store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")}
         out:struct #packed {lacking:u32le,held:kai.Revision}
         out.lacking=u32le(lacking)
         if lacking==0 {
             // What an admin removed for good no ref names again.
-            if object,_:=kai.tree_names(s,target,gone);object!={} {return refuse(se,id,.Gone,GONE_WHY)}
+            object,read:=kai.tree_names(s,target,gone)
+            if read!=.None {return settle(se,id,.Io)}
+            if object!={} {return refuse(se,id,.Gone,GONE_WHY)}
+            if kind==.Ephemeral_Set {
+                _,err:=proposal_apply(se,k,org,kind,name,target,seconds)
+                if err==.None {upload_finish(se,org,repo)}
+                return settle(se,id,err)
+            }
             pause(sv,.Ref_Write)
             if kind==.Head_Set {
                 e=authority.head_set(b,org,repo,se.key,target,now)
@@ -539,4 +570,79 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         return answer(se,id,{u8(found)},mem.slice_to_bytes(sources[:found]))
     }
     return false
+}
+
+// Names belong to the repository, independent of the request buffer and connection.
+@(private)
+Proposal :: struct {
+    name:[kai.BOOKMARK_NAME_MAX]u8,
+    length:int,
+    revision:kai.Revision,
+    author:kai.Key,
+    expires:i64,
+}
+
+// Under sv.lock. The sweep uses its own clock for all roots.
+@(private)
+proposals_expire :: proc(k:^Kept,now:i64) {
+    #reverse for &p,i in k.proposals {
+        if p.expires<=now {ordered_remove(&k.proposals,i)}
+    }
+}
+
+// A set also holds the shared gate from the history check. The sweep takes
+// the current proposals under the exclusive gate just before reclaiming.
+@(private)
+proposal_apply :: proc(se:^Caller,k:^Kept,org:kai.Org_Id,kind:kai.Msg,name:string,
+                       revision:=kai.Revision{},seconds:u32=0) -> (
+    body:[]u8,error:authority.Error,
+) {
+    sv:=se.sv
+    o:=authority.org_read(sv.backing,org) or_return
+    role:=authority.org_repo_role(&o,k.repo,se.key)
+    if !authority.org_repo_peer(&o,k.repo,se.key) || kind==.Ephemeral_Set && role<.Writer {
+        return nil,.Unauthorized
+    }
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    now:=time.now()._nsec
+    proposals_expire(k,now)
+    at:=0
+    for at<len(k.proposals) {
+        p:=&k.proposals[at]
+        if string(p.name[:p.length])>=name {break}
+        at+=1
+    }
+    found:=at<len(k.proposals) && string(k.proposals[at].name[:k.proposals[at].length])==name
+    if kind==.Ephemeral_List {
+        list:=k.proposals[:]
+        if name!="" {list=list[at:][:int(found)]}
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u16le(len(list)))
+        for &p in list {
+            kai.write_sized(&w,string(p.name[:p.length]))
+            kai.write_value(&w,p.revision)
+            kai.write_value(&w,p.author)
+            kai.write_value(&w,i64le(p.expires))
+        }
+        if w.failed {return nil,.Out_Of_Memory}
+        return w.data[:],.None
+    }
+    if kind==.Ephemeral_Drop {
+        if !found {return nil,.Missing}
+        if k.proposals[at].author!=se.key && role!=.Admin {return nil,.Unauthorized}
+        ordered_remove(&k.proposals,at)
+        return nil,.None
+    }
+    if found {
+        if k.proposals[at].author!=se.key {return nil,.Unauthorized}
+    } else {
+        if len(k.proposals)>=kai.EPHEMERAL_MAX {return nil,.Busy}
+        if k.proposals==nil {k.proposals=make([dynamic]Proposal,sv.allocator)}
+        if ok,_:=inject_at(&k.proposals,at,Proposal{});!ok {return nil,.Out_Of_Memory}
+    }
+    p:=&k.proposals[at]
+    p.length=copy(p.name[:],name)
+    p.author,p.revision,p.expires=se.key,revision,now+i64(seconds)*i64(time.Second)
+    return nil,.None
 }

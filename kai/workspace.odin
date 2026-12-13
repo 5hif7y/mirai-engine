@@ -223,10 +223,13 @@ state_decode :: proc(bytes:[]u8,st:^Workspace_State,allocator:=context.allocator
 }
 
 // Whether a workspace whose list is only writes the file at path.
-only_holds :: proc(only:[]string,path:string) -> bool {
+only_holds :: proc(only:[]string,path:string,exclude:[]string=nil,folder:=false) -> bool {
+    for p in exclude {
+        if path_under(path,p) {return false}
+    }
     if len(only)==0 || path==IGNORE_FILE {return true}
     for p in only {
-        if path_under(path,p) {return true}
+        if path_under(path,p) || folder && path_under(p,path) {return true}
     }
     return false
 }
@@ -832,11 +835,15 @@ hash_files :: proc(w:^Workspace,files:[]^Found) {
 // workspace's worker when it has one, else of a system of its own from
 // PARALLEL_MIN files, else on the calling thread.
 @(private)
-files_parallel :: proc(w:^Workspace,count:int,procedure:proc(data:^$T,first,last:int,worker:int),data:^T) {
+files_parallel :: proc(
+    w:^Workspace,count:int,procedure:proc(data:^$T,first,last:int,worker:int),data:^T,
+    threads:=jobs.THREADS_AUTO,
+) {
     if count<=0 {return}
     on:=w.options.worker
     own:jobs.Job_System
-    if on.system==nil && count>=PARALLEL_MIN && jobs.system_init(&own,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
+    if on.system==nil && count>=PARALLEL_MIN &&
+       jobs.system_init(&own,{threads=threads,allocator=runtime.heap_allocator()}) {
         on={system=&own,worker=jobs.OWNER}
     }
     defer if on.system==&own {jobs.system_destroy(&own)}
@@ -1021,9 +1028,10 @@ Overlay_File :: struct {
 workspace_detach :: proc(
     s:^store.Store,revision:Revision,root:string,overlay:[]Overlay_File=nil,
     obliterated:[]store.Hash=nil,stop:^bool=nil,previous:^Tree_Export=nil,
-    record:^Tree_Export=nil,fetch:=Export_Fetch{},
+    record:^Tree_Export=nil,fetch:=Export_Fetch{},only:[]string=nil,exclude:[]string=nil,
 ) -> (error:Error) {
     if s==nil || revision=={} || len(overlay)>0 && record!=nil {return .Invalid_Argument}
+    if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
     seen:=make(map[string]bool,context.temp_allocator)
     for f in overlay {
         if !export_path(f.path) || f.removed && len(f.data)>0 {return .Invalid_Argument}
@@ -1033,10 +1041,12 @@ workspace_detach :: proc(
     }
     index:=store.read_index(s)
     change:=change_get(&index,revision,context.temp_allocator) or_return
-    tree_export(s,change.tree,root,obliterated,stop,previous,record,fetch=fetch) or_return
+    tree_export(s,change.tree,root,obliterated,stop,previous,record,
+                fetch=fetch,only=only,exclude=exclude) or_return
     w:=Workspace{root=root}
     for f in overlay {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        if !only_holds(only,f.path,exclude) {continue}
         path:=path_join(root,f.path)
         if f.removed {
             if e:=os.remove(path);e!=nil && e!=.Not_Exist {return .Io}
@@ -1056,24 +1066,30 @@ export_path :: proc(path:string) -> bool {
     return !glob(".kai",first)
 }
 
-// Writes a complete, conflict-free tree into an empty private directory.
+// Writes selected files into an empty private directory. Exclusions take
+// precedence, including an explicit exclusion of .kaiignore.
 // No repository, locks or refs are made. The caller owns the directory even
 // on failure and removes it after use.
 tree_export :: proc(
     s:^store.Store,tree:store.Hash,root:string,obliterated:[]store.Hash=nil,stop:^bool=nil,
     previous:^Tree_Export=nil,record:^Tree_Export=nil,allocator:=context.allocator,
-    fetch:=Export_Fetch{},
+    fetch:=Export_Fetch{},only:[]string=nil,exclude:[]string=nil,
 ) -> (error:Error) {
     if record!=nil && (record.root!="" || record==previous) {return .Invalid_Argument}
     defer if error!=.None && record!=nil {export_free(record)}
     if s==nil || root=="" || tree=={} {return .Invalid_Argument}
+    for list in ([][]string{only,exclude}) {
+        for path in list {if !export_path(path) {return .Invalid_Argument}}
+    }
+    if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
     info,e:=os.lstat(root,context.temp_allocator)
     if e!=nil || info.type!=.Directory {return .Invalid_Argument}
     entries,read:=os.read_all_directory_by_path(root,context.temp_allocator)
     if read!=nil || len(entries)!=0 {return .Invalid_Argument}
     index:=store.read_index(s)
     files:=make([dynamic]File,context.temp_allocator)
-    tree_files(&index,tree,&files,context.temp_allocator) or_return
+    walk:=Files_Walk{s=&index,out=&files,allocator=context.temp_allocator,only=only,exclude=exclude}
+    files_walk(&walk,tree,nil,"",0) or_return
     for f in files {
         if !export_path(f.path) || f.kind==.Conflict {return .Invalid_Argument}
         if hash_listed(obliterated,f.address) {return .Missing}
@@ -1087,40 +1103,50 @@ tree_export :: proc(
         record.index.rows=make([dynamic]Stat_Row,allocator)
         record.index.pool=make([dynamic]u8,allocator)
     }
-    buffer,made:=new(Write_Buffer,context.temp_allocator)
-    if made!=nil {return .Out_Of_Memory}
-    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    folder:=""
     for f in files {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
-        folder_make(&w,f.path) or_return
-        path,pe:=path_join(root,f.path)
-        if pe!=nil {return .Out_Of_Memory}
-        executable:=f.kind==.Executable
+        if at:=strings.last_index_byte(f.path,'/');at>=0 && f.path[:at]!=folder {
+            folder_make(&w,f.path) or_return
+            folder=f.path[:at]
+        }
         if record!=nil {
             index:=&record.index
             row:=Stat_Row{address=f.address,size=f.size,path_at=u32(len(index.pool)),
                 path_len=u16(len(f.path)),flags=STAT_RACY}
-            if executable {row.flags|=STAT_EXECUTABLE}
+            if f.kind==.Executable {row.flags|=STAT_EXECUTABLE}
             if _,pe:=append(&index.pool,f.path);pe!=nil {return .Out_Of_Memory}
             if _,re:=append(&index.rows,row);re!=nil {return .Out_Of_Memory}
         }
-        if previous!=nil && sibling_clone(&w,&previous.index,f.path,f.address,executable,path) {continue}
-        result:=file_write_object(&w,nil,f,path,buffer)
+    }
+    errors,ee:=make([]Error,len(files),context.temp_allocator)
+    if ee!=nil {return .Out_Of_Memory}
+    if len(files)==0 {return .None}
+    // Each worker reuses 1.5 MiB of scratch across both passes.
+    threads:=0
+    if len(files)>=PARALLEL_MIN {threads=clamp(os.get_processor_core_count()-1,0,7)}
+    buffers,be:=make([]Write_Buffer,threads+1,context.temp_allocator)
+    if be!=nil {return .Out_Of_Memory}
+    job:=Export_Job{&w,files[:],previous,stop,errors,buffers}
+    files_parallel(&w,len(files),export_run,&job,threads)
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    for result,i in errors {
         if result==.Missing && fetch.procedure!=nil {
-            files[len(missing)]=f
-            if _,e:=append(&missing,f.address);e!=nil {return .Out_Of_Memory}
-        } else if result!=.None {return result}
+            files[len(missing)]=files[i]
+            if _,e:=append(&missing,files[i].address);e!=nil {return .Out_Of_Memory}
+        } else {result or_return}
     }
     if len(missing)>0 {
         if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
         fetch.procedure(fetch.data,missing[:]) or_return
+        job.previous=nil
+        // The fetch callback ran outside Kai. Recheck the destination folders.
         for f in files[:len(missing)] {
             if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
-            path,pe:=path_join(root,f.path)
-            if pe!=nil {return .Out_Of_Memory}
             folder_make(&w,f.path) or_return
-            file_write_object(&w,nil,f,path,buffer) or_return
         }
+        files_parallel(&w,len(missing),export_run,&job,threads)
+        for result in errors[:len(missing)] {result or_return}
     }
     if record!=nil {
         for &row in record.index.rows {
@@ -1133,6 +1159,30 @@ tree_export :: proc(
         }
     }
     return .None
+}
+
+@(private)
+Export_Job :: struct {
+    w:^Workspace,
+    files:[]File,
+    previous:^Tree_Export,
+    stop:^bool,
+    errors:[]Error,
+    buffers:[]Write_Buffer,
+}
+
+@(private)
+export_run :: proc(job:^Export_Job,first,last,worker:int) {
+    buffer:=&job.buffers[worker]
+    for i in first..<last {
+        if job.stop!=nil && sync.atomic_load(job.stop) {job.errors[i]=.Unreachable;return}
+        f:=job.files[i]
+        path,e:=path_join(job.w.root,f.path)
+        if e!=nil {job.errors[i]=.Out_Of_Memory;return}
+        if job.previous!=nil && sibling_clone(job.w,&job.previous.index,f.path,f.address,
+                                             f.kind==.Executable,path) {continue}
+        job.errors[i]=file_write_object(job.w,nil,f,path,buffer)
+    }
 }
 
 // The stat index the sibling workspace last saved, when it is one of this repository.

@@ -656,7 +656,8 @@ starts at Join or when the guest receives the new revision after a successful ho
 revision behind the session, `updating` is true and the host lists it as `behind`; the host's
 `publish_ms` is how long its last build held the session's traffic. `relayed` and each peer's
 `relayed` identify connections using the encrypted fallback. Inspect `transport.relay` for traffic
-and drops.
+and drops. `sent_edits` counts locally authored batches. A guest's `received_edits` includes the
+host's echoes of its own batches. Forwarding a batch does not count as authoring one.
 
 `collab.proposals` lists pending changes on the host and recent submissions on the guest.
 Pass `id` for file differences. `Code` from trusted writers builds, runs project tests and loads

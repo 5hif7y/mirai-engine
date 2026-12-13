@@ -146,6 +146,7 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     if c.pending!=nil || s.live_next!=nil {return .Busy}
     if !live_guest(s) {
         if s.mode!=.Edit {return .Playing}
+        if ai_working_count(s)>0 {return .Agents}
         if why:=live_flush(s);why!="" {notify(s,why);return .Working}
     }
     l,e:=new(Live_Open,runtime.heap_allocator())

@@ -248,6 +248,8 @@ Chats outlive native agent contexts.
 `editor/ai_external.odin`. External MCP/RPC clients pass `X-Mirai-Client`
 ([protocol](../../mirai-agent-api/references/api.md#ai-turn-context)).
 
+- Session controls (`collab.*`) never start or extend an external turn. Hosting and joining wait
+  for agents already working on the current document.
 - Creates an `Archived` chat (`external:<client>`), no worker, with figure, steps, review, and
   per-author undo. Shares user's Play and Watch; two instances of one client share the turn.
 - Ends via `ai.turn_end` (called by Claude Code `Stop` hook in

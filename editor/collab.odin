@@ -76,6 +76,7 @@ Collab_Phase :: enum u8 {Idle,Connecting,Updating,Syncing,Joined,Ended}
 Collab_Error :: enum u8 {
     None,
     Busy,        // a session is open
+    Agents,
     Playing,
     No_Org,      // the project is no repository of a Kai org
     Transport,   // the port could not be opened
@@ -93,6 +94,7 @@ collab_error_text :: proc(error:Collab_Error) -> string {
     switch error {
     case .None:      return ""
     case .Busy:      return "a session is open; leave it first"
+    case .Agents:    return "Wait for the agents working on this document to finish before hosting or joining"
     case .Playing:   return "a game is playing; stop it first"
     case .No_Org:    return "the project is no repository of a Kai org: publish it to one first (Kai tab)"
     case .Transport: return "the port could not be opened"
@@ -493,7 +495,8 @@ collab_revision :: proc(s:^Session) -> (revision:vcs.Revision,error:Collab_Error
 // copy stands on, which goes up to the org's server first (as a backup: main
 // stays where it is). port: 0 for COLLAB_PORT.
 collab_host :: proc(s:^Session,port:int,name:string,transport:=wire.Transport{},reopen:=Live_Reopen{}) -> Collab_Error {
-    if collab_active(s) || live_guest(s) || collab_of(s).pending!=nil || ai_working_count(s)>0 ||
+    if ai_working_count(s)>0 {return .Agents}
+    if collab_active(s) || live_guest(s) || collab_of(s).pending!=nil ||
        plugins_git_busy(s) || s.settings_project.unsaved || s.settings_unsaved && s.settings_layer==.Project {return .Busy}
     link,linked:=collab_link(s)
     if !linked {return .No_Org}

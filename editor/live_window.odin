@@ -26,7 +26,6 @@ live_flush :: proc(s:^Session) -> string {
     if s.live!=nil {return "Leave the current session before joining"}
     if playing(s) {return "Stop Play before joining"}
     if st:=api_state(s);st!=nil && st.transaction {return "Finish the edit transaction before joining"}
-    if ai_working_count(s)>0 {return "Wait for the agents to finish before joining"}
     if s.build!=nil && (build_busy(s.build) || s.build.reload) {return "Wait for Build to finish before joining"}
     if why:=import_busy(s);why!="" {return why}
     if s.app.platform!=nil && platform.dialog_pending(s.app.platform) {return "Close the file dialog before joining"}
@@ -122,7 +121,8 @@ live_replace :: proc(s:^Session,owner:^Editor_Window) -> bool {
         live_opened(s)
         return false
     }
-    why:=live_flush(s)
+    // An agent may have started while the host project was being prepared.
+    why:=ai_working_count(s)>0?collab_error_text(.Agents):live_flush(s)
     if why=="" {
         data,ok:=documents_snapshot(s,context.allocator)
         if ok {owner.tabs=data;return true}

@@ -429,6 +429,11 @@ udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens :: proc(t:^testing.
     thread.join(th)
     thread.destroy(th)
     testing.expect(t,echoed,"the session's transport hears the echo")
+    // A peer sees the punch from the very port the session uses for the echo and handshake.
+    remote.live_punch(&lu,{wire.address_from_endpoint(bound)})
+    punch:[64]u8
+    size,source,err:=net.recv_udp(socket,punch[:])
+    testing.expect(t,err==nil && string(punch[:size])==remote.LIVE_PUNCH && wire.address_from_endpoint(source)==udp.address)
     testing.expect_value(t,sync.atomic_load(&reader.other),0)
 }
 

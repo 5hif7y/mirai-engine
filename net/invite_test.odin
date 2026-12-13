@@ -661,6 +661,9 @@ the_address_on_the_network_is_the_routed_one :: proc(t:^testing.T) {
     key:=test_key(7)
     invitation:=invite_make(key,27500)
     testing.expect(t,invitation.lan==lan && invitation.public.kind==.None && invitation.key==test_invited(key))
+    mapping:=Port_Mapping{status={phase=.Mapped,method=.PCP,external=address_ip4(8,8,8,8,37500)}}
+    invitation=invite_make(key,27500,&mapping)
+    testing.expect(t,invitation.lan==lan && invitation.public==mapping.status.external)
 }
 
 // An Initiate the server opened and then refused for want of room is never

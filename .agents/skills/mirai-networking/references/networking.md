@@ -89,12 +89,14 @@ wire.host_update(&host, wire.host_time(&host))
   2 datagrams with 0-RTT data on invite:
   - *Initiate* (`-> psk, e, es`): header prologue + client datagram 0 (`message_send` to conn 0
     after `host_connect`), sent to all candidate addresses until *Response* (`<- e, ee`, sealed
-    capacity/history/slot). A client can try up to three distinct addresses. Denials end the
+    capacity/history/slot). Denials end the
     attempt only after every candidate denies. A connected client ignores exact copies of the
     authenticated *Response*. A late *Retry* for an invitation or identity must still match the
     attempt's salt and a candidate address and pass the checksum and layout checks.
   - Without invite: padded *Hello* -> stateless *Key* (`s`, version, SipHash cookie) -> *Initiate*
     with cookie and zero PSK.
+  - A client can try four distinct addresses in parallel. A live session can supply local,
+    observed and mapped endpoints alongside a manual address. An invite code carries at most two.
   - **Identity (`host_connect_identity`):** Noise `IK` (`Noise_IK_25519_ChaChaPoly_SHA256`) using
     `Host_Desc.identity` (`Dh_Key`), keyed MAC (`BLAKE3("kai-1/mac" || server identity)`), and
     `Host_Desc.authorize` (`Refuse` / `Pending` / `Accept`) run only after client confirmation;

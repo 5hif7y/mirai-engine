@@ -46,8 +46,8 @@ between the members of the project's Kai org).
   Returning opens the local files from disk without the previous undo history.
 - `Updating` finds the host by device key, downloads its revision into a private directory and
   builds the project locally. `Connecting` asks the server to introduce that exact device at
-  that revision. Both peers send datagrams (`live_punch`). The guest tries all three possible
-  endpoints, including IPv6 even when the server saw another address through a tunnel.
+  that revision. Both peers send datagrams (`live_punch`). The guest tries any manual address
+  alongside all three session endpoints, including IPv6 through a separate route.
   If the direct handshake times out after five seconds, the guest tries one new UDP port.
   It repeats the echo, introduction and signed handshake for the same host device and
   revision without downloading or rebuilding. A refusal or cancellation ends the attempt.

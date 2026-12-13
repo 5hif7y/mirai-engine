@@ -290,7 +290,7 @@ holds every chunk and stays the authority; members only add links.
   gives each end the other's device key, address and port (`meet_place`: the address and port
   the server sees, or the private address and the port the member named when both come from
   one address); a `Holds` serves every meeting while its connection watches.
-- Both ends connect to each other at once (a TCP simultaneous open, `conn_meet`), each binding
+- Both ends punch a hole with TCP simultaneous open (`conn_meet`), each binding
   the port its connection to the server leaves from and dialing the other's until they meet or
   `MEET_SECONDS` pass, so nothing listens on a member's machine. Every Kai connection binds its
   port before it dials so that another socket may bind it too (`socket_share`: `SO_REUSEADDR`,

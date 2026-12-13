@@ -7,7 +7,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-Port_Mapping_Method :: enum u8 {None, Direct, PCP, NAT_PMP, UPnP}
+Port_Mapping_Method :: enum u8 {None, Direct, PCP, NAT_PMP}
 Port_Mapping_Phase :: enum u8 {Pending, Mapped, Unavailable, Closed}
 Port_Mapping_Status :: struct {
     phase:Port_Mapping_Phase,
@@ -22,7 +22,6 @@ Port_Protocol :: enum u8 {UDP,TCP}
 // The protocol numbers PCP names (IANA) and the opcodes of NAT-PMP.
 @(private) PCP_PROTOCOL :: [Port_Protocol]u8{.UDP=17,.TCP=6}
 @(private) NATPMP_OPCODE :: [Port_Protocol]u8{.UDP=1,.TCP=2}
-@(private) UPNP_PROTOCOL :: [Port_Protocol]string{.UDP="UDP",.TCP="TCP"}
 
 Port_Mapping :: struct {
     worker:^thread.Thread,
@@ -33,13 +32,12 @@ Port_Mapping :: struct {
     port:u16,
     protocol:Port_Protocol,
     gateway:Address,
-    discovery_port:u16,
 }
 
 // gateway is optional; a literal override also lets a local router fixture exercise the protocols.
-mapping_start :: proc(m:^Port_Mapping,port:u16,allocator:=context.allocator,gateway:=Address{},discovery_port:u16=1900,protocol:=Port_Protocol.UDP) -> bool {
-    if m.worker!=nil || port==0 {return false}
-    m^={allocator=allocator,port=port,protocol=protocol,gateway=gateway,discovery_port=discovery_port,status={phase=.Pending}}
+mapping_start :: proc(m:^Port_Mapping,port:u16,allocator:=context.allocator,gateway:=Address{},protocol:=Port_Protocol.UDP) -> bool {
+    if m.worker!=nil || port==0 || (protocol!=.UDP && protocol!=.TCP) {return false}
+    m^={allocator=allocator,port=port,protocol=protocol,gateway=gateway,status={phase=.Pending}}
     context.allocator=allocator
     m.worker=thread.create(proc(t:^thread.Thread) {portmap_worker((^Port_Mapping)(t.data))})
     if m.worker==nil {m.status.phase=.Unavailable;return false}
@@ -71,7 +69,6 @@ Portmap_Lease :: struct {
     external:Address,
     seconds:u32,
     nonce:[12]u8,
-    upnp:Portmap_UPnP,
 }
 
 @(private)
@@ -107,18 +104,13 @@ portmap_worker :: proc(m:^Port_Mapping) {
         return
     }
     local.port=0
-    udp,ssdp:Udp
+    udp:Udp
     if !udp_open(&udp,local) {portmap_publish(m,{phase=.Unavailable});return}
     defer udp_close(&udp)
-    // SSDP asks from the start on a socket of its own: the router's answer
-    // waits there while PCP and NAT-PMP are tried.
-    if udp_open(&ssdp,local) {portmap_upnp_discover(m,&ssdp,gateway)}
-    defer udp_close(&ssdp)
     lease:Portmap_Lease
     crypto.rand_bytes(lease.nonce[:])
     if !portmap_stopped(m) && portmap_pcp(m,&udp,gateway,local,&lease,3600) {lease.method=.PCP}
     if lease.method==.None && !portmap_stopped(m) && portmap_natpmp(m,&udp,gateway,&lease,3600) {lease.method=.NAT_PMP}
-    if lease.method==.None && ssdp.open && !portmap_stopped(m) && portmap_upnp_acquire(m,&ssdp,gateway,local,&lease) {lease.method=.UPnP}
     if lease.method==.None {
         portmap_publish(m,{phase=portmap_stopped(m)?.Closed:.Unavailable})
         return
@@ -132,7 +124,6 @@ portmap_worker :: proc(m:^Port_Mapping) {
     clock:=time.tick_now()
     expires:=f64(lease.seconds)
     renew:=expires/2
-    if lease.seconds==0 {renew=1800;expires=1e30}
     for !portmap_stopped(m) {
         now:=portmap_seconds(clock)
         if now>=renew {
@@ -140,7 +131,6 @@ portmap_worker :: proc(m:^Port_Mapping) {
             #partial switch lease.method {
             case .PCP: ok=portmap_pcp(m,&udp,gateway,local,&lease,3600)
             case .NAT_PMP: ok=portmap_natpmp(m,&udp,gateway,&lease,3600)
-            case .UPnP: ok=portmap_upnp_renew(m,local,&lease)
             case: break
             }
             now=portmap_seconds(clock)
@@ -150,7 +140,6 @@ portmap_worker :: proc(m:^Port_Mapping) {
             } else if ok {
                 expires=now+f64(lease.seconds)
                 renew=now+f64(lease.seconds)/2
-                if lease.seconds==0 {renew=now+1800;expires=1e30}
                 portmap_publish(m,{phase=.Mapped,method=lease.method,external=lease.external,lease_seconds=lease.seconds})
             } else if now>=expires {
                 portmap_publish(m,{phase=.Unavailable})
@@ -172,7 +161,6 @@ portmap_release :: proc(m:^Port_Mapping,u:^Udp,gateway,local:Address,lease:^Port
     case .NAT_PMP:
         bytes:=portmap_natpmp_request(m.port,lease.external.port,0,m.protocol)
         for _ in 0..<3 {udp_send(u,gateway,bytes[:]);time.sleep(20*time.Millisecond)}
-    case .UPnP: portmap_upnp_release(m,local,lease)
     case: break
     }
 }

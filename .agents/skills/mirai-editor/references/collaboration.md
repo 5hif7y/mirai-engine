@@ -235,16 +235,7 @@ between the members of the project's Kai org).
   glyph, name and what the turn changed while awaiting review (up to `COLLAB_AGENT_IDS`). Each
   editor sends its own on changing and every so often while it has any, so whoever enters later
   sees them, and the host forwards them. The others draw the figure and outline what changed; the
-  chat stays with whoever launched it. In the AI panel, Layers > Shared chat lets writers
-  explicitly share an editable plain-text excerpt of a turn, conversation or task summary
-  (up to 4095 bytes). Only one excerpt per peer is visible to this session, including late
-  arrivals. Unshare removes the displayed copy. It never becomes automatic agent context.
-- **Game design** (AI panel > Layers) stores up to 16 movable idea cards in `design.mirai`
-  in the project root. Select a card, edit or drag, then Save. Link selection records the
-  entity ID. Ask AI inserts the idea into a private draft. The host saves each card after
-  checking writer access and its previous contents. Guest changes arrive through the reliable
-  channel, and guests keep cards in memory. A different edit of that card requires refreshing
-  the selection.
+  chat stays with whoever launched it.
 - **Prefab instances** have no channel of their own: they are rows of their entities and travel
   as edits, and the prefab an operation wrote travels as the asset file it is. Between
   the two an editor may hold instances of a file it does not have yet: they read as stale and no

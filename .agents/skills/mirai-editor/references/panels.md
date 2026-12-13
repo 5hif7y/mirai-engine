@@ -84,7 +84,7 @@ The Mirai and T3 tabs keep separate drafts and share the composer and expanded v
   the transcript capacity. Sending passes text through standard input. A busy thread queues it.
   Local images travel as paths, so the agent needs access to the same files. The editor refreshes
   the selected conversation after a change and keeps the draft when the send is unconfirmed.
-  T3 messages stay out of Mirai history. Sharing an excerpt requires a preview and explicit Share.
+  T3 messages stay out of Mirai history.
 - **Context** works in both tabs. Use the target for a click or a selection rectangle in the scene.
   Escape cancels. Use **Add to chat** on the viewport, hierarchy or Content Browser. Use the plus
   for a frozen viewport capture, an image or a command. Paste PNG images directly in the draft.
@@ -93,7 +93,7 @@ The Mirai and T3 tabs keep separate drafts and share the composer and expanded v
 - **Top bar avatars** (`watch_bar_build`): main agent (always) + working/waiting/reviewable
   subagents with badges (`!` permission, `?` question, or change count); click inspects, right-click
   opens menu.
-- **Panel header:** Layers (Game design and Shared chat), clock (chat search + finished subagents
+- **Panel header:** Clock (chat search + finished subagents
   list), expand (full-width thread with right-side units column, hiding Details/docks/pins), and
   gear (**Agents** model/effort, **Memory** file editor, Connections, Show agents in scene).
 - **Empty & active thread:** centered composer drops on first message (`AI_COMPOSER_DROP`). Status

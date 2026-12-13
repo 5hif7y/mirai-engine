@@ -287,12 +287,9 @@ ai_source_tabs :: proc(s:^Session) {
     c:=&m.t3
     for remote in ([]bool{false,true}) {
         active:=c.active==remote
-        color:=ui.tone(ctx,"text_muted")
-        if active {color=T3_BLUE if remote else ui.tone(ctx,"accent")}
-        look:=ui.Node_Style{text={size=ui.metric(ctx,"font_small"),font=ui.FONT_SEMIBOLD,color=color},radius=6}
-        if active {look.fill=ui.color_alpha(color,28)}
         button:=ui.Button{label=remote?"T3":"Mirai",width=remote?40:68,height=24,
-            center=true,look=&look,disabled=m.pending || c.operation==.Send}
+            variant="tab",active=active,size=ui.metric(ctx,"font_small"),center=true,
+            disabled=m.pending || c.operation==.Send}
         if !remote {button.icon=ui.icon_user(u8(User_Icon.Mirai_Shape));button.icon_size=14}
         if ui.button(ctx,shell_id(s.gui,remote?"source_t3":"source_mirai"),button).clicked {
             ai_source_set(s,remote)

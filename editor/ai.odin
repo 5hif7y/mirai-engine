@@ -212,7 +212,6 @@ Ai :: struct {
     list_scroll:[2]f32,
     stick:bool,
     chat_expanded:bool, // the chat takes the whole area below the bars
-    board:Ai_Board,
     agents_open:bool,   // the status line is unfolded into the list of the units
     report_open:int,    // the subagent whose report card lists its changes; 0: none
     report_scroll:[2]f32,

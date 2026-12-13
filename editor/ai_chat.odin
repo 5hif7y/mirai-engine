@@ -373,7 +373,6 @@ ai_chat_model_picker :: proc(s:^Session,busy:bool) {
 // The clock and the expansion of the chat, in the bar of the panel beside its settings.
 @(private)
 ai_chat_bar_buttons :: proc(s:^Session) {
-    ai_board_button(s)
     g:=s.gui;ctx:=g.ctx;m:=s.ai
     popup:=shell_id(g,"ai_history_menu")
     history:=shell_id(g,"ai_history")
@@ -669,8 +668,10 @@ ai_chat_shortcut :: proc(ctx:^ui.Context,id:ui.Id,key,label:string) -> bool {
     it:=ui.button_begin(ctx,id,{layout=&layout,holds=true})
     defer ui.button_end(ctx)
     size:=ui.metric(ctx,"font_small")
-    if ui.box(ctx,{width=ui.fixed(18),height=ui.fixed(18),align_x=.Center,align_y=.Center,stroke=ui.tone(ctx,"well_stroke_hover"),stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
-        ui.label(ctx,key,size,ui.tone(ctx,"text_body"))
+    side:=size+10
+    if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),padding={0,0,0,2},
+        stroke=ui.tone(ctx,"well_stroke_hover"),stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
+        ui.text(ctx,key,{size=size,color=ui.tone(ctx,"text_body"),align_x=.Center,align_y=.Center},ui.GROW,ui.GROW)
     }
     ui.label(ctx,label,size,ui.tone(ctx,it.hot?"text":"text_muted"))
     return it.clicked
@@ -678,7 +679,7 @@ ai_chat_shortcut :: proc(ctx:^ui.Context,id:ui.Id,key,label:string) -> bool {
 
 @(private) AI_THREAD_MARGIN :: f32(8) // of the thread from the sides of the panel, beyond its padding
 @(private) AI_COMPOSER_DROP :: 0.22  // seconds the composer takes from the middle down on the first message
-@(private) AI_EMPTY_MARK :: f32(54) // side of the mark over it
+@(private) AI_EMPTY_MARK :: f32(88) // side of the mark over it
 
 // The rows of chips the context of the next message takes at width: the
 // selection, the values of a material, the reference images, the assets and

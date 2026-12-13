@@ -51,7 +51,7 @@ import "mirai:ui"
 // travel as chunks of the stores (collab_chunks.odin).
 
 COLLAB_PORT :: 7950 // a host's, unless another is asked; taken, the system gives another
-COLLAB_VERSION :: 19 // of the messages: an editor of another one has another version of the project
+COLLAB_VERSION :: 18 // of the messages: an editor of another one has another version of the project
 COLLAB_PEERS :: 8
 COLLAB_NAME_BYTES :: 32
 COLLAB_SELECTION :: 16
@@ -120,7 +120,6 @@ Collab_Message :: enum u8 {
     Project,                                           // the revision the host stands on now (collab_project.odin)
     File_Inline,                                       // an asset file of an edit still open, with its bytes (collab_files.odin)
     Proposal,Proposal_Answer,                          // files a guest proposes and the host's answer (collab_proposals.odin)
-    Excerpt,Design,
 }
 
 // Set: the whole row, for whoever has none. Fields: runs of bytes of a row,
@@ -155,7 +154,6 @@ Collab_Peer :: struct {
     selection:[COLLAB_SELECTION]base.Entity_Id,
     selection_count:int,
     agents:Collab_Agents,
-    excerpt:Chat_Excerpt,
     incoming:[dynamic]u8, // a message it sends, as its pieces arrive (wire.Command.more)
     out:[dynamic][]u8,   // reliable messages not sent yet
     head:int,
@@ -1057,7 +1055,6 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         st.peers[from].joined=true
         live_reopen_confirm(st,from)
         collab_roster_send(st)
-        design_sync(s,st,from)
     case .Edit:
         if len(data)<6 || data[1]>=COLLAB_PEERS {return}
         if st.role==.Host {
@@ -1128,7 +1125,6 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             peer.used,peer.joined=true,true
             peer.name_length=copy(peer.name[:COLLAB_NAME_BYTES-1],name)
         }
-        for &peer in st.peers {if !peer.used {peer.excerpt={}}}
     case .Play_Scene_Request:
         if st.role!=.Host || from<0 || !st.peers[from].joined {return}
         game:=serial.read_u32(&r)
@@ -1147,8 +1143,6 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         copy(revision[:],serial.read_bytes(&r,len(revision)))
         keep:=serial.read_u8(&r)==1
         if st.role==.Guest && !r.failed && revision!={} {live_rejoin(s,st,revision,keep)}
-    case .Excerpt: chat_share_receive(st,from,&r)
-    case .Design: design_receive(s,st,from,&r)
     case .Proposal,.Proposal_Answer:
         live_receive(s,st,from,kind,data,&r)
     }

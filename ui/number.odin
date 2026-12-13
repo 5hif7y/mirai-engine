@@ -182,7 +182,7 @@ number_field :: proc(ctx:^Context,id:Id,value:^f64,field:Number_Field={}) -> (re
     layout:=Layout{width=width,height=fixed(height),gap=4 if field.icon!=.None else 6,align_y=.Center}
     if !field.stepper {
         layout.padding=field_padding(&f,pad,field.strip[3]>0)
-        if field.unit=="°" && field.strip[3]>0 {layout.gap=1}
+        if field.unit=="°" && field.strip[3]>0 {layout.gap,layout.padding=0,{9,0,2,0}}
         if element_open(ctx,{id=id,layout=layout,custom=paint}) {field_content(ctx,id,f)}
         element_close(ctx)
         return

@@ -774,7 +774,7 @@ transform_rows :: proc(s:^Session,w:core.World_Ref) {
         // The row takes the right click that its fields leave.
         if ui.box(ctx,{id=row,width=ui.GROW,height=ui.FIT}) {
             value_menu_row(s,row,{kind=.Transform_Field,transform=field},labels[field])
-            if kit.property(ctx,labels[field],label_width=ui.metric(ctx,"transform_label_width")) {
+            if kit.property(ctx,labels[field]) {
                 values:=[3]f64{f64(shown[field].x),f64(shown[field].y),f64(shown[field].z)}
                 id:=ui.id(ctx,"transform",int(field)+1)
                 edits:=kit.vector_field(ctx,id,values[:],{number={decimals=decimals[field],speed=speeds[field],unit=field==.Rotation?"°":""},mixed_axes={mixed[field][0],mixed[field][1],mixed[field][2],false}})

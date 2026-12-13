@@ -125,17 +125,17 @@ color_field :: proc(ctx:^ui.Context,id:ui.Id,rgb:^[3]f32,open:bool=false) -> (re
 
 // The label of a row in the column of labels, the same width in every row
 // so the controls after it line up; one too long ends in an ellipsis.
-column_label :: proc(ctx:^ui.Context,content:string,color:ui.Color={},width:f32=0) {
-    ui.text(ctx,content,{size=ui.metric(ctx,"font_small"),color=color if color!={} else ui.tone(ctx,"text_label"),align_y=.Center,ellipsis=true},ui.fixed(width if width>0 else ui.metric(ctx,"label_width")),ui.fixed(ui.metric(ctx,"font_small")+6))
+column_label :: proc(ctx:^ui.Context,content:string,color:ui.Color={}) {
+    ui.text(ctx,content,{size=ui.metric(ctx,"font_small"),color=color if color!={} else ui.tone(ctx,"text_label"),align_y=.Center,ellipsis=true},ui.fixed(ui.metric(ctx,"label_width")),ui.fixed(ui.metric(ctx,"font_small")+6))
 }
 
 // A row with a label in the column of labels and controls after it.
 @(deferred_in=property_end)
-property :: proc(ctx:^ui.Context,text:string,height:f32=0,label_width:f32=0) -> bool {
+property :: proc(ctx:^ui.Context,text:string,height:f32=0) -> bool {
     ui.element_open(ctx,{layout={width=ui.GROW,height=ui.fixed(height if height>0 else ui.metric(ctx,"row")),gap=4,align_y=.Center}})
-    column_label(ctx,text,width=label_width)
+    column_label(ctx,text)
     return true
 }
 
 @(private)
-property_end :: proc(ctx:^ui.Context,text:string,height,label_width:f32) {ui.element_close(ctx)}
+property_end :: proc(ctx:^ui.Context,text:string,height:f32) {ui.element_close(ctx)}

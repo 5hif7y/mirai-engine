@@ -53,24 +53,26 @@ rotation_keeps_its_units_in_place_and_scrolls_only_the_edited_value :: proc(t:^t
     size:=ui.metric(&ctx,"font_small")
     // The standard Inspector row includes a 16-unit reset button.
     ui.frame_begin(&ctx,input)
-    if ui.box(&ctx,{width=ui.fixed(282),height=ui.FIT}) {
-        if property(&ctx,"Rotation",label_width=ui.metric(&ctx,"transform_label_width")) {
+    if ui.box(&ctx,{width=ui.fixed(280),height=ui.FIT}) {
+        if property(&ctx,"Rotation") {
             vector_field(&ctx,axes,values[:],{number={unit="°",decimals=1}})
             ui.spacer(&ctx,16,16)
         }
     }
     ui.frame_end(&ctx)
+    testing.expect_value(t,test_rect(t,&ctx,first).x,ui.metric(&ctx,"label_width")+4)
     for axis in 1..=3 {
         id:=ui.id_derive(&ctx,axes,"axis",axis)
         area:=test_rect(t,&ctx,ui.id_derive(&ctx,id,"text"))
-        testing.expect(t,area.w>=ui.text_width(&ctx.font,"-100.8",size))
+        needed:=ui.text_width(&ctx.font,"-100.8",size)
+        testing.expectf(t,area.w>=needed,"axis %d has %v units for %v",axis,area.w,needed)
     }
     areas:[3]ui.Rect
     for frame in 0..<4 {
         if frame==1 {ui.edit_request(&ctx,first)}
         if frame==3 {test_key(&input,.End)}
         ui.frame_begin(&ctx,input)
-        if ui.box(&ctx,{width=ui.fixed(170),height=ui.FIT,gap=4}) {
+        if ui.box(&ctx,{width=ui.fixed(156),height=ui.FIT,gap=4}) {
             vector_field(&ctx,axes,values[:],{number={unit="°",decimals=1}})
         }
         ui.frame_end(&ctx)
@@ -81,7 +83,7 @@ rotation_keeps_its_units_in_place_and_scrolls_only_the_edited_value :: proc(t:^t
             id:=ui.id_derive(&ctx,axes,"axis",axis+1)
             rect:=test_rect(t,&ctx,ui.id_derive(&ctx,id,"text"))
             if frame==0 {area=rect}
-            testing.expect(t,rect==area && rect.x-test_rect(t,&ctx,id).x==11)
+            testing.expect(t,rect==area && rect.x-test_rect(t,&ctx,id).x==9)
         }
         if frame==0 {
             paint:=test_paint(&ctx,"-100.8")

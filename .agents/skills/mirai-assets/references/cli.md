@@ -12,9 +12,9 @@ subcommands with their usage.
 
 ## Subcommands
 
-- `search <query> [--kind ui] [--field bind_value] [--project P]` and `asset.search` find a
-  case-sensitive substring in paths, keys and values. Results include the file, node if named,
-  field and value. The command skips bulk tables and reports unreadable files and truncation
+- `search <query> [--kind ui] [--field bind_value] [--offset N] [--project P]` and `asset.search`
+  find a case-sensitive substring in paths, keys and values. Results include the file, node if
+  named, field and value. The command skips bulk tables and reports unreadable files and truncation
   after 256 hits. For exact file dependencies use `deps --users` or `asset.users`.
 
 - `info` says whether the hash matches (`ok` or `MISMATCH`); `ls` reads only headers and appends

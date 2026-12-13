@@ -86,8 +86,9 @@ And a screen that uses it:
 ```
 
 - In `params`, a node name picks its main input. Here `label` sets text and `control` binds
-  the selection. A field name means the root field. Use `node.field` to disambiguate or
-  `node.parameter` to forward a nested widget parameter. Reading returns the full target.
+  the selection. A field name means the root field. When a child has the same name, use `.field`
+  for the root or `node.field` for the child. Use `node.parameter` to forward a nested widget
+  parameter. Reading returns the full target.
 - A lone Box accepts children. Otherwise put `"slot":true` on the last container whose
   subtree ends the file. `data` sets the source for paths like `@hp`. Other paths stay absolute.
 - In the editor, Make widget exposes named texts and bindings as parameters. Edit them on

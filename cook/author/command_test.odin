@@ -148,7 +148,7 @@ a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t
     wrong,_:=strings.replace_all(document,`"Status.message"`,`"Status.mesage"`,context.temp_allocator)
     _,problem:=ui_write(&p,"hud/hud.ui",wrong)
     testing.expect(t,strings.contains(problem,"bind_text 'Status.mesage': Game_Status has no field 'mesage'; it has health, hits, message"),problem)
-    testing.expect(t,strings.contains(problem,"Nothing changed. A path names a component or a storage of the game"),problem)
+    testing.expect(t,strings.contains(problem,"Nothing changed. Use ui.paths"),problem)
     testing.expect(t,slice.equal(file_bytes(&p,"hud/hud.ui"),before),"a refused document leaves the file as it was")
 }
 
@@ -822,6 +822,8 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     shell :: "menu/shell.ui"
     button,why_button:=ui_describe("button",p.assets)
     testing.expect(t,why_button=="" && button.root=="Button" && button.source=="menu/button.ui",why_button)
+    _,ambiguous:=ui_write(&p,"menu/option.ui",`{"params":{"caption":"text"},"nodes":[{"kind":"Box","children":[{"kind":"Text","name":"text"}]}]}`)
+    testing.expect(t,strings.contains(ambiguous,"ambiguous") && strings.contains(ambiguous,"text.text"),ambiguous)
     _,why_row:=ui_write(&p,"menu/option.ui",`{"params":{"label":"caption","bind":"control"},"nodes":[{"kind":"Box","children":[{"kind":"Text","name":"caption"},{"kind":"Selector","name":"control"}]}]}`)
     if !testing.expect(t,why_row=="",why_row) {return}
     option,why_option:=ui_describe("option",p.assets)

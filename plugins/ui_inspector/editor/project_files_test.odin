@@ -485,6 +485,15 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
     inspector.problem_count=author.bind_check(&inspector.bind_types,inspector.allocator,assets,&info,stale_data,nil,true,inspector.problem[:])
     for &issue in inspector.problem[:inspector.problem_count] {issue.asset=STALE_ID}
     testing.expect_value(t,inspector_binding_error(&inspector,assets,&info,stale_data,nil),"")
+    inspector.problem[0].row+=1
+    inspector.problem[0].node+=1
+    testing.expect_value(t,inspector_binding_error(&inspector,assets,&info,stale_data,nil),"")
+    rename:Node_Rename
+    ui.tree_text_set(rename.from[:],"prior")
+    ui.tree_text_set(rename.to[:],"old")
+    ui.tree_text_set(inspector.problem[0].name[:],"prior")
+    testing.expect(t,inspector_binding_error(&inspector,assets,&info,stale_data,nil)!="")
+    testing.expect_value(t,inspector_binding_error(&inspector,assets,&info,stale_data,nil,{rename}),"")
     message,written:=write(&s,"hud/stale.ui","",doc_text(&p,&stale))
     testing.expectf(t,!written && strings.contains(message,"'old'") && strings.contains(message,"no field 'fuel'"),"%s",message)
 }

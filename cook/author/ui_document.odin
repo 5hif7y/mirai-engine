@@ -408,7 +408,10 @@ document_write :: proc(out:^serial.Writer,types:^asset.Types,r:^Records,root:int
                 node,param:=serial.text_field(p.node[:]),serial.text_field(p.param[:])
                 switch {
                 case param!="": serial.text_write_string(out,fmt.tprintf("%s.%s",node,param))
-                case node=="":  serial.text_write_string(out,fields[p.field])
+                case node=="":
+                    key_name:=fields[p.field]
+                    if doc_param_collision(r,key_name) {key_name=fmt.tprintf(".%s",key_name)}
+                    serial.text_write_string(out,key_name)
                 case:           serial.text_write_string(out,fmt.tprintf("%s.%s",node,fields[p.field]))
                 }
             }
@@ -2092,9 +2095,17 @@ doc_widget_node :: proc(args:^Tree_Args,widget:base.Asset_Id,path:string) -> (fo
     return
 }
 
+@(private)
+doc_param_collision :: proc(r:^Records,key:string) -> bool {
+    n:=records_node_named(r,key)
+    _,ok:=records_param_default(n)
+    return ok && n!=&r.nodes[0]
+}
+
 // The parameters the widget of this file takes, as the document declares
 // them; what the keys of a node name goes by another: each says where it
 // goes, a field of a node or, past a use, a parameter of its widget.
+@(private)
 document_params_apply :: proc(args:^Tree_Args,r:^Records,text:string) -> bool {
     reading:=args.reading
     keys,values:=tree_object(reading,text,"params") or_return
@@ -2110,6 +2121,10 @@ document_params_apply :: proc(args:^Tree_Args,r:^Records,text:string) -> bool {
         field:ui.Tree_Param_Field
         is_field:=false
         for f in ui.Tree_Param_Field {if fields[f]==last {field,is_field=f,true}}
+        if is_field && target==last && doc_param_collision(r,last) {
+            child_field,_:=records_param_default(records_node_named(r,last))
+            return doc_failed(reading,"%s: ambiguous '%s'. Use .%s for the root or %s.%s for the child",place,last,last,last,fields[child_field])
+        }
         if !is_field && target==last {
             field,is_field=records_param_default(records_node_named(r,last))
             if is_field {node=last}
@@ -2291,6 +2306,6 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
     }
     if failed==0 {return true}
     if !path_error {reading_failf(args.reading,"%s. Nothing changed.",strings.to_string(b));return false}
-    reading_failf(args.reading,"%s. Nothing changed. A path names a component or a storage of the game, then its fields; inside a List it starts at the element. ui.paths lists what a binding of a node takes, and what the code of the game declares is here after the game is built",strings.to_string(b))
+    reading_failf(args.reading,"%s. Nothing changed. Use ui.paths to find compatible bindings.",strings.to_string(b))
     return false
 }

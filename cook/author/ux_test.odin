@@ -133,6 +133,9 @@ a_grid_has_columns_of_its_own_until_they_are_the_same_again :: proc(t:^testing.T
     testing.expect_value(t,len(r.grid_tracks),1)
     testing.expect_value(t,r.nodes[0].layout.tracks,u16(0))
     testing.expect_value(t,r.nodes[2].layout.tracks,u16(1))
+    row:=records_grid_tracks(&r,&r.nodes[0],true)
+    testing.expect_value(t,r.grid_tracks[row].count,u8(1))
+    testing.expect_value(t,r.grid_tracks[row].columns[0],ui.FIT)
     testing.expect(t,ux_loads(&r))
 }
 

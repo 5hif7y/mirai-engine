@@ -126,7 +126,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
                 min=lo,max=hi,has_min=hi>lo,has_max=hi>lo,step=step,stepper=true,look=style,disabled=disabled}).changed
         }
         if bound.value.kind==.Int || bound.value.kind==.Uint {value=math.round(value)}
-        if moved && value!=current {
+        if moved && value!=current && (!bound.value.bound || choice_fits(bound.value,value)) {
             bound_write(values,bound.value,value)
             bound_mark_dirty(instance,bound.value)
             b.animating=true

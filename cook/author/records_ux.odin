@@ -189,6 +189,9 @@ records_grid_tracks :: proc(r:^Records,node:^ui.Tree_Node,rows:=false) -> int {
     tracks:ui.Grid_Tracks
     if at>=0 && at<len(r.grid_tracks) {
         tracks=r.grid_tracks[at]
+    } else if rows {
+        tracks.count=1
+        tracks.columns[0]=ui.FIT
     } else {
         tracks.count=u8(clamp(int(node.layout.columns),1,ui.GRID_TRACKS))
         for &column in tracks.columns[:tracks.count] {column=ui.GROW}

@@ -328,16 +328,39 @@ api_flush :: proc(s:^editor.Session) {
 
 // Pre-existing problems must be repairable one gesture at a time.
 @(private)
-inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data) -> string {
+inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,renames:[]Node_Rename=nil) -> string {
     if info==nil {return ""}
     found:[author.BIND_PROBLEMS]author.Bind_Problem
     count:=author.bind_check(&u.bind_types,u.allocator,a,info,data,imports,true,found[:])
+    previous:=u.problem[:u.problem_count]
+    // The display limit can hide the next failure until the user repairs one.
+    if len(previous)==len(u.problem) {
+        saved:author.Records
+        if author.records_read(a,u.id,&saved,context.temp_allocator) {
+            before:=author.records_data(&saved)
+            deps,ok:=author.tree_imports(a,before)
+            for {
+                more,err:=make([]author.Bind_Problem,len(previous)*2,context.temp_allocator)
+                if err!=nil {return "Could not check the previous bindings"}
+                n:=author.bind_check(&u.bind_types,u.allocator,a,info,before,deps,ok,more)
+                previous=more[:n]
+                if n<len(more) {break}
+            }
+        }
+    }
     for &issue in found[:count] {
         if issue.fault!=.Path {continue}
         issue.asset=u.id
         known:=false
-        for &old in u.problem[:u.problem_count] {
-            if old==issue {known=true;break}
+        for &old in previous {
+            if old.fault!=issue.fault || old.binding!=issue.binding || old.path!=issue.path ||
+               old.takes!=issue.takes || old.reason!=issue.reason {continue}
+            name,sep,inner:=strings.partition(serial.text_field(old.name[:]),"/")
+            for &rename in renames {
+                if name==serial.text_field(rename.from[:]) {name=serial.text_field(rename.to[:])}
+            }
+            if sep!="" {name=fmt.tprintf("%s/%s",name,inner)}
+            if name==serial.text_field(issue.name[:]) {known=true;break}
         }
         if !known {return author.bind_problem_text(a,&issue)}
     }
@@ -368,7 +391,7 @@ inspector_write :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^edit
         u.read=false
         return false
     }
-    if why:=inspector_binding_error(u,author.assets_of(a),s.app.info,data,imports);why!="" {
+    if why:=inspector_binding_error(u,author.assets_of(a),s.app.info,data,imports,renames[:count]);why!="" {
         editor.notify(s,why)
         u.read=false
         return false

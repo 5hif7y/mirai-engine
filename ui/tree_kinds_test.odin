@@ -621,7 +621,7 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
 @(test)
 choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^testing.T) {
     Level :: enum u8 {Low=2,High=241}
-    Options :: struct {level:Level,enabled:bool}
+    Options :: struct {level:Level,enabled:bool,small:u8,signed_value:i8}
     s:Test_Kinds
     serial.schema_init(&s.schema)
     defer serial.schema_destroy(&s.schema)
@@ -656,6 +656,9 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         {kind=.Field,bind_text="Test.enabled"},
         {kind=.Checkbox,bind_value="Test.level"},
         {kind=.Selector,bind_value="Test.enabled",text="Off|On|Extra"},
+        {kind=.Slider,bind_value="Test.small",range={0,1000,1}},
+        {kind=.Number,bind_value="Test.signed_value",range={-129,127,1}},
+        {kind=.Number,bind_value="Test.signed_value",range={0,200,1}},
         {kind=.Slider,bind_value="Test.level",range={0,9,1}},
         {kind=.Number,bind_value="Test.level",range={0,9,1}},
         {kind=.Button,bind_value="Test.level",choice=2},

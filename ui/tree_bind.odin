@@ -531,6 +531,16 @@ choices_plan :: proc(instance:^Tree_Instance,tree:^Widget_Tree,node:^Node,index:
         }
         return true
     }
+    if node.kind==.Slider || node.kind==.Number {
+        for limit in node.range[:2] {
+            if !choice_fits(b,f64(limit)) {
+                instance.failure={node=index,binding=.Value}
+                tree_text_set(instance.failure.reason[:],fmt.tprintf("range endpoint %v does not fit %v (%d bits)",limit,b.kind,b.size*8))
+                return false
+            }
+        }
+        return true
+    }
     if node.kind!=.Selector && node.kind!=.Dropdown {return true}
     spec:=string(tree.strings[node.text_offset:][:node.text_length])
     if plan.options.bound && (b.kind==.Enum || b.text) {return choice_error(&instance.failure,index,b,"bind_items requires an index")}

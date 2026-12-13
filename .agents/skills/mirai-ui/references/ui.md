@@ -185,7 +185,7 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
 and `animating`.
 - **Controls & `Draw`:** storage bindings commit via `Bind_Host.commits`; component bindings wait
-  for tick events. `Draw` invokes `Context.draw_user` with raw bound bytes (`Bound_Want.Data`).
+  for tick events. `Draw` invokes `Context.draw_user` with raw bound bytes (`Bind_Kind.Data`).
 - **Containers:** `Scroll`, virtualized `List` (`bind_key` preserves per-item focus/hover/
   `layout_transition` slots across reorders), container `Button` (`choice` -> `selected` for tabs +
   `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).

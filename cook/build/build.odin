@@ -101,6 +101,7 @@ Result :: struct {
     plugins_restored:int,     // of those, the ones copied from the cache
     plugins_relinked:int,     // of those, the ones whose objects were linked again (relink.odin)
     relinked:bool,            // the output was linked again from the objects of its last compile
+    restored:bool,            // the output was copied from the shared cache, where another folder with the same sources left it (target_cache.odin)
     tests:Test_Report,        // Test
     bindings:[]string,        // the Odin bindings of the Slang sources written again before the compile (shader_bindings_write)
     bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
@@ -600,9 +601,11 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
 job_project_start :: proc(job:^Job) -> ^Job {
     if job.action!=.Build {return job_probe_start(job)}
     if !job.force {
+        masked:u64
+        listed:bool
         if saved,built,stamped:=stamp_read(job.stamp_file);stamped {
-            if sources,listed:=dependencies_read(job.sources_file,context.temp_allocator);listed {
-                masked:u64
+            sources:[]string
+            if sources,listed=dependencies_read(job.sources_file,context.temp_allocator);listed {
                 current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
                 present:=current==saved && os.is_file(job.published)
                 // The game built for another folder is the same executable.
@@ -619,18 +622,35 @@ job_project_start :: proc(job:^Job) -> ^Job {
                     job.project_stands=false
                     return job_target_done(job,.Up_To_Date)
                 }
-                // The objects still match the declarations the generated world uses.
-                if job.target!=.Game && !job.compiled {
-                    if record,ok:=link_record_read(job.link_file,virtual.arena_allocator(&job.arena));ok && link_record_stands(record,masked) {
-                        a:=virtual.arena_allocator(&job.arena)
-                        compile:=Compile{library=-1,staged=link_staged(record.folder,a),folder=record.folder,relink=true,streams=job.stream_files}
-                        _=os.remove(compile.staged)
-                        command:=link_command_args(link_command_rename(record.command,job_link_names(job),context.temp_allocator),context.temp_allocator)
-                        job.started=time.now()
-                        job_spawn(job,compile,command)
-                        return job
-                    }
-                }
+            }
+        }
+        // Another folder built it from the same sources: the library is
+        // copied, once the plugin libraries it links stand.
+        if entry,found:=target_cache_find(job);found {
+            if len(job.compiles)>0 {
+                job.project_stands=true
+                return job
+            }
+            if target_cache_take(job,entry) {
+                job.project_stands=false
+                job.result.restored=true
+                job.compiled_status=.Built
+                job.started=time.now()
+                job_files_remove(job)
+                return job_target_done(job,.Built)
+            }
+        }
+        job.project_stands=false
+        // The objects still match the declarations the generated world uses.
+        if listed && job.target!=.Game && !job.compiled {
+            if record,ok:=link_record_read(job.link_file,virtual.arena_allocator(&job.arena));ok && link_record_stands(record,masked) {
+                a:=virtual.arena_allocator(&job.arena)
+                compile:=Compile{library=-1,staged=link_staged(record.folder,a),folder=record.folder,relink=true,streams=job.stream_files}
+                _=os.remove(compile.staged)
+                command:=link_command_args(link_command_rename(record.command,job_link_names(job),context.temp_allocator),context.temp_allocator)
+                job.started=time.now()
+                job_spawn(job,compile,command)
+                return job
             }
         }
     }
@@ -821,8 +841,10 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     job_plugin_stamp(job,compile.library)
     job.plugin_published[compile.library]=true
     // What links again goes to the shared cache with the library it was
-    // compiled as: linking it again takes less than storing it.
-    if job.plugin_cache && !compile.relink {
+    // compiled as: linking it again takes less than storing it. Not a
+    // library of the project: a folder that took the one before from the
+    // cache has no objects to link, and would compile it.
+    if job.plugin_cache && (!compile.relink || lib.project) {
         plugin_cache_store(job.engine_root,lib,job.plugin_hashes[compile.library])
         job.plugin_stored=true
     }
@@ -1107,6 +1129,8 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
             link_record_remove(job.link_file)
         }
     }
+    // What another folder with these sources takes instead of building.
+    if hash,_,read:=stamp_read(job.stamp_file);stamped && read {target_cache_store(job,hash,sources)}
     job.compiled_status=.Built
     job_files_remove(job)
     objects_sweep(job.root,link_records(job.root))

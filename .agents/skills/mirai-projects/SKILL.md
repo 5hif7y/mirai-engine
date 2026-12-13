@@ -179,7 +179,9 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
 - Fingerprint and shared cache: `mirai build engine` twice (the second says "unchanged"
   without waiting for a turn), a change in the body of a procedure (rebuilds only the library of
   its package) and in a worktree from `mirai worktree new` (reports "copied from the shared
-  cache").
+  cache"). A copy of a built project in another folder builds nothing: `mirai build editor`
+  reports its plugin libraries and its library "copied from the shared cache"
+  (`target_cache_test.odin` of `cook/build`).
 - Defines: `a_define_the_engine_reads_builds_what_reads_it_with_one_layout` of `cook/build`; by
   hand, a project with a define the engine reads builds only the libraries that read it and
   those that name what it changed, in `<mode>-<hash>`, and building it again compiles nothing.

@@ -167,7 +167,9 @@ otherwise); the project library holds only the generated world.
   The project editor depends on the game library when its packages import game code.
   A blank import counts. Unreadable sources keep the dependency.
 - **Shared cache:** `<main>/.mirai/cache/plugins/` (`PLUGIN_CACHE_ENTRIES` LRU) shares engine
-  plugin libs across projects/worktrees when `build.debug` is false. Each library isolates Odin's
+  plugin libs across projects/worktrees when `build.debug` is false, and
+  `<main>/.mirai/cache/targets/` the project library across folders with the same sources
+  ([fingerprint](build.md#fingerprint)). Each library isolates Odin's
   per-thread cleaner array (`-unexported_symbol` on macOS, `-Bsymbolic` on Linux; Windows uses
   `SetDllDirectoryW`).
 

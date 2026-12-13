@@ -232,12 +232,15 @@ diagnostics_parse :: proc(output:string,allocator:runtime.Allocator) -> (diagnos
     return list[:],strings.clone(strings.trim_space(outside),allocator)
 }
 
+// What the compiler exports of a build: the sources it read and the files they loaded.
+@(private)
+Dependencies :: struct {source_files,load_files:[]string}
+
 // The sources a build read, as the compiler exported them.
 dependencies_read :: proc(file:string,allocator:runtime.Allocator) -> (sources:[]string,ok:bool) {
-    Export :: struct {source_files,load_files:[]string}
     data,error:=os.read_entire_file(file,context.temp_allocator)
     if error!=nil {return nil,false}
-    export:Export
+    export:Dependencies
     if json.unmarshal(data,&export,allocator=context.temp_allocator)!=nil {return nil,false}
     list:=make([dynamic]string,0,len(export.source_files)+len(export.load_files),allocator)
     for group in ([2][]string{export.source_files,export.load_files}) {

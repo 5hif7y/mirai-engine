@@ -51,7 +51,7 @@ worktree):
 
 - `deps_folder(root)`: `<root>/.deps`, else main checkout's `.deps`.
 - `cache_folder(root, name)`: `<main>/.mirai/cache/<name>` (FreeType keyed by `<library>.key`,
-  engine/plugin libraries, shader stages). New worktrees copy nothing.
+  engine/plugin/project libraries, shader stages). New worktrees copy nothing.
 
 ### Turns between processes
 
@@ -126,7 +126,27 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 - The shared plugin cache includes the project's game, editor and plugin libraries. A checkout
   rebuilds declarations from its own sources before taking a matching local binary. It keys on
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
-  info on platforms other than Windows keeps its libraries within the project.
+  info on platforms other than Windows keeps its libraries within the project. A relinked
+  library is stored only when it is the project's: a folder that took the previous one from the
+  cache has no objects to link.
+- **Project library cache** (`cook/build/target_cache.odin`): every stamped build of the `Editor`
+  library, compiled or relinked, stores it in
+  `<main>/.mirai/cache/targets/<target>-<key>-<fingerprint>/` (`TARGET_CACHE_ENTRIES` LRU, 9 MB
+  each for the game template in dev). The key hashes compiler, flags and the names of the linked
+  plugin libraries. The entry lists the sources its compile read as `<project>/...`, `<root>/...`
+  or a path under `.deps`, the compiler's folder or `ODIN_ROOT`. A folder whose own files under
+  those names give the entry's fingerprint copies the library before any relink, with its own
+  source list and stamp (`Result.restored`, "copied from the shared cache"). Its own link record
+  and objects stay for a later relink.
+  - Location independence: the generated world names sources relative to the project or the
+    engine, so a project has one fingerprint in every folder and a `build_state_copy` of a built
+    project is unchanged.
+  - Integrity: the library is checked by size and hash and the list by hash. A damaged entry is
+    removed and the target builds.
+  - Not cached: `Game`, builds with `-debug`, and builds that read a source outside those
+    folders. Test executables compile and run in every folder. Entries never leave the machine.
+  - Measured (game template, dev, Linux): a second folder with the same change copies in 0.5 s
+    where it compiled in 2.3 s or relinked in 0.8 s.
 - An editor relink keeps the full fingerprint for currency. For object reuse it follows the
   project declarations that the generated editor and World name, including dependencies.
   An unused constant in an existing file can change without recompiling the editor. A new

@@ -159,16 +159,8 @@ frame :: proc() -> support.Value {
             text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
             if !testing.expect(t,os.write_entire_file(project.path(folder,source),text)==nil) {return}
         }
-        job:=plugin_job(&p,compiler)
+        job:=target_job(&p,compiler,fmt.tprintf("editor-test-%d",at))
         defer job_destroy(job)
-        job.prefix=fmt.tprintf("editor-test-%d",at)
-        job.published=target_output(&p,.Editor,"",context.temp_allocator)
-        job.flags=target_flags(&p,.Editor,nil,context.temp_allocator,true)
-        job.masked=plugins_folder(p.root,plugins_mode(&p,true))
-        job.stamp_file=project.path(job.work,"editor.stamp")
-        job.sources_file=project.path(job.work,"editor.sources.json")
-        job.sources_staged=project.path(job.work,fmt.tprintf("%s.sources.json",job.prefix))
-        job.link_file=project.path(job.work,"editor.link")
         failure:=job_plugins_plan(job,&p,desc)
         if !testing.expectf(t,failure==.None,"%v: %s",failure,job.result.text) {return}
         job_schedule(job)

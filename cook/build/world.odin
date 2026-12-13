@@ -2816,7 +2816,8 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
         if (value.pkg.editor || value.type.pkg.editor) && !editor || value.action!=nil {continue}
         for other in g.named_values[vi+1:] {
             if other.type!=value.type || (other.pkg.editor || other.type.pkg.editor) && !editor {continue}
-            fmt.sbprintf(w,"#assert(%s.%s!=%s.%s,%q)\n",value.pkg.alias,value.ident,other.pkg.alias,other.ident,fmt.tprintf("%s and %s have one value of %s: give one of them another",value.where_,other.where_,value.type.name))
+            // By the paths the names carry, not those of this folder: the same project generates the same text in any folder.
+            fmt.sbprintf(w,"#assert(%s.%s!=%s.%s,%q)\n",value.pkg.alias,value.ident,other.pkg.alias,other.ident,fmt.tprintf("%s(%d) and %s(%d) have one value of %s: give one of them another",value.file,value.line,other.file,other.line,value.type.name))
         }
     }
     fmt.sbprint(w,"\n")

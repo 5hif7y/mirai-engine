@@ -54,7 +54,9 @@ MODE_SWIM :: core.Mode(16)
             `named_types[0]={typeid_of(p_core.Mode),"Mode","mirai:core","MODE_",min(min(i64(1)<<uint(min(8*size_of(p_core.Mode),63)),i64(8*size_of(p_core.Mode_Mask))),i64(8*size_of(p_game.Moves))),false}`,
             `name_bits[0]={typeid_of(p_core.Mode_Mask),typeid_of(p_core.Mode)}`,
             `name_bits[1]={typeid_of(p_game.Moves),typeid_of(p_core.Mode)}`,
+            `#assert(p_core.MODE_FALLING!=p_game.MODE_SWIM,"core/data.odin(5) and game/game.odin(3) have one value of Mode: give one of them another")`,
         }) {testing.expectf(t,strings.contains(text,line),"%s is not in\n%s",line,text)}
+        testing.expect(t,!strings.contains(text,folder),"the world of a project is the same text in any folder")
         testing.expect(t,!strings.contains(text,"LIMIT"),"a constant of another type has no name")
         testing.expect(t,strings.contains(text,"info.named_types,info.names,info.name_bits,info.actions=named_types,names,name_bits,actions"))
     }

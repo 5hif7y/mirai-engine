@@ -583,6 +583,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"light tree")
     settled:=scene_lights_settle(r)
     base.profile_end(zone)
+    // A refit or a tracer switch can grow the instance tree without changing instance count.
+    zone=render_zone_begin(r,"instance tree")
+    tlas_settle(&r.scene)
+    base.profile_end(zone)
     zone=render_zone_begin(r,"scene capacity")
     settled=settled && ensure_scene_capacity(r)
     base.profile_end(zone)

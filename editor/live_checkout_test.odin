@@ -8,6 +8,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:cook/build"
+import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:host"
 import vcs "mirai:kai"
@@ -341,6 +342,29 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
     _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
+
+    // Detached checkouts have no workspace link on disk. The authenticated
+    // session supplies it, and the member verifies the host's signed output.
+    link:=remote.Link{org=org,repo=repo}
+    if _,e:=remote.team_org_refresh(&admin,&hse_net,org,server);!testing.expect_value(t,e,vcs.Error.None) {return}
+    sender,recipient:ka.Target_Cache
+    if !testing.expect(t,ka.target_open(&sender,&host_store,link)) {return}
+    if !testing.expect(t,ka.target_open(&recipient,&guest_store,link)) {
+        ka.target_close(&sender)
+        return
+    }
+    defer ka.target_close(&recipient)
+    sample:=transmute([]u8)string("library and linker archive")
+    key:=store.address_of_bytes(sample)
+    testing.expect(t,ka.target_take(&recipient,key,1024)==nil)
+    ka.target_give(&sender,key,sample)
+    ka.target_close(&sender)
+    testing.expect(t,ka.target_take(&recipient,key,1)==nil)
+    received:=ka.target_take(&recipient,key,1024)
+    defer delete(received)
+    testing.expect(t,slice.equal(received,sample),"authenticated writer's archive")
+    key[0]~=1
+    testing.expect(t,ka.target_take(&recipient,key,1024)==nil)
 
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     mat_id:=base.Asset_Id{90,1}

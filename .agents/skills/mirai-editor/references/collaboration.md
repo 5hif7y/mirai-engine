@@ -119,14 +119,20 @@ between the members of the project's Kai org).
 
 - The host backs up a Kai revision for the active build. The guest downloads its graph and
   [exports](../../mirai-kai/references/sync.md#pull) into a fresh private directory, fetching
-  only the chunks it still needs after local copies and reads.
+  only the chunks it still needs after local copies and reads. The registry mounts assets
+  directly from the machine store. The guest checkout has no physical assets directory.
   The temporary directory has no Kai workspace. A lock protects live checkouts while the next
   join removes abandoned directories. The machine store can retain downloaded content.
 - Guest code runs locally with the user's privileges. The host must be trusted. The temporary
   project isolates files from the personal project. It does not sandbox native code.
-  The guest compiles for its own platform. Git plugins require the same installed source and
+  The guest needs a library for its platform. Git plugins require the same installed source and
   commit locally. `install.copy_installed` checks out that commit from the local repository
   without using the host's URL or copying local edits. An editor library is platform specific.
+- A local project library cache miss can fetch a signed library and its linker objects from
+  the org's Kai cache. The build checks the repository writer's signature, platform, architecture,
+  engine stamp, compiler, flags, source fingerprint and file hashes. A hit restores the local
+  cache, library and rebased link record. An unavailable or invalid entry leaves the local build
+  in charge. See [project library cache](../../mirai-projects/references/build.md#fingerprint).
 - Ordinary edits travel over the session. Play uses the loaded project until an explicit host
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
   loads changed code, it advertises a new backup revision and guests stop Play. The host waits
@@ -290,30 +296,43 @@ Edits:
 - **Live edits.** Scene tools use the current editor and its edit history. Other editors see the
   results immediately, even when the agent still has code to fix. A failed build does not undo
   scene edits. Use components from the running build until the new revision is active.
-- **Private code.** Each turn by a host or guest writer gets a detached
-  [workspace](../../mirai-kai/references/model.md#workspaces) pinned to the running revision.
-  The agent edits Odin sources under `game/` and `editor/`. It can add files, but cannot move or
-  delete them. `build.start` compiles privately. Play still uses the shared build. No other
-  editor process is needed. `finish` checks changed code by building and running project test
-  packages. Failures go back to the agent for correction. A completed turn sends only code.
+- **Private code.** The ACP worker starts in private scratch and can resume the same conversation
+  there across turns within the live session. Scene and query turns export nothing. The turn-only
+  `agent.workspace` tool (`agent_workspace` over MCP) opens a detached source folder under
+  scratch, pinned to the turn's starting revision. Use its returned `folder` for file tools.
+  `build.start`, `build.check` and `build.test` use those sources. `finish` builds and runs
+  project test packages when code changed. Failures go back to the agent for correction.
+  The editor removes the detached folder when the turn ends. Both these checkouts and host
+  validation folders under `Mirai/tasks` exclude assets. Use trusted agent programs only.
+  A working directory cannot confine an arbitrary executable.
+- **External IDEs.** A host or guest writer can edit a separate folder based on
+  `collab.status.host_revision`. Call `collab.propose` with `folder` (absolute), `revision`
+  (that 64-digit hex base) and `paths` (for example, `["game/main.odin","editor/tools.odin"]`).
+  Only the named files are submitted. Refresh the folder first if the active base changed.
+  Writers can edit or add regular Odin sources under `game/` and `editor/`. Generated files,
+  links, moves and deletions are excluded.
+- **Transport.** Agents and IDE writers sign a Kai change with one parent, push its objects and
+  set `live/<revision>` for one hour. The reliable proposal carries only the base, revision and
+  ref. The host accepts the current base and the last 16 published bases for turns in flight.
+  It checks the ref, signer and parent, diffs the trees, checks paths and limits,
+  then fetches the changed files. The author drops the ref on resolution. Expiry covers lost
+  replies and failed cleanup. An import still carries its validated asset data for host review.
 - **Automatic sync.** The host queues code from all writers, including its own agent. One change
   at a time is combined with the active sources, built and tested in a detached workspace.
-  Each replacement names its base hash. A changed target needs the original bytes for a
-  three-way merge. Unresolved overlaps fail. The host rechecks the author, paths, file hashes
-  and combined source digest before writing. It waits for Play and outstanding file operations
-  to finish, then builds and loads the result. A failed load restores the previous files unless
-  another writer has since changed them. A successful load advertises a revision to the guests.
-  Publishing to the repository remains a separate host action.
+  A changed target uses the original Kai object for a three-way merge. Unresolved overlaps fail. The
+  host rechecks the author, paths, file hashes and combined source digest before writing. It waits
+  for Play and outstanding file operations to finish, then builds and loads the result. A failed
+  load restores the previous files unless another writer has since changed them. A successful load
+  advertises a revision to the guests. Publishing to the repository remains a separate host action.
 - **Imports.** Guest imports use a separate folder and contain only assets. The host reviews
   each import in Session and accepts or rejects it. Imports generating shader programs require
   the host. Only accepted files enter the project and the live edit stream.
 - **Paths.** Relative, `/` only, no part empty, `.`, `..`, hidden (`.x`), ending in a dot or a
   space, with `\:*?"<>|` or control bytes, or a name Windows reserves (`CON`, `COM1`...); at
   most `LIVE_PATH_BYTES`. Checked by the guest and again by the host (`live_path_check`).
-- **Limits.** `LIVE_CHANGES` files and `LIVE_PROPOSAL_BYTES` per proposal, which travels whole as
-  one `Proposal` message on the reliable channel. The host holds up to `LIVE_PROPOSALS` waiting,
-  `LIVE_PROPOSALS_EACH` from one author and `LIVE_HELD_BYTES`; past them, and for a Reader or a
-  malformed message, it answers `Rejected` with the reason at once.
+- **Limits.** `LIVE_CHANGES` files and `LIVE_PROPOSAL_BYTES` per proposal. The host holds up to
+  `LIVE_PROPOSALS` waiting, `LIVE_PROPOSALS_EACH` from one author and `LIVE_HELD_BYTES`; past them,
+  and for a Reader or a malformed message, it answers `Rejected` with the reason at once.
 - **Status.** Session and `collab.proposals` show the host's queue. Supply `id` for a diff.
   Code goes from `Unchecked` through `Checking`, `Passed` and `Loading` automatically. The guest
   sees its last `LIVE_SENT` submissions in `sent` with an outcome (`Waiting`, `Accepted`,

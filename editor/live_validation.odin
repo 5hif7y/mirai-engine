@@ -12,36 +12,59 @@ import "mirai:store"
 
 LIVE_CHANGED :: "it changed since the task started"
 
-// A conflict never writes markers to the host. Replace the proposal only
-// when every file merged. Both the compiler and the installer use these bytes.
+@(private)
+live_bytes :: proc(p:^Live_Proposal) -> int {
+    n:=len(p.message)
+    for f in p.code {n+=len(f.path)+len(f.data)}
+    return n
+}
+
+@(private)
+live_take_diff :: proc(st:^Collab_State,p:^Live_Proposal,w:^Live_Work) -> bool {
+    held:=st.live.held
+    for f in w.changes {held+=len(f.path)+len(f.data)}
+    if held>LIVE_HELD_BYTES || len(w.changes)==0 {return false}
+    st.live.held=held
+    p.code,w.changes=w.changes,nil
+    p.files=p.code[:]
+    return true
+}
+
+// A conflict never writes markers to the host. Keep the signed envelope for
+// restart and merge only the candidate bytes, using the original Kai object.
 @(private)
 live_rebase :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
-    changes:=slice.clone(p.files,context.temp_allocator)
-    merged:=false
+    if len(p.files)==0 {return "Missing proposal sources"}
+    changes,err:=slice.clone(p.files,context.temp_allocator)
+    if err!=nil {return "Out of memory"}
+    a:=runtime.heap_allocator()
+    held,total:=st.live.held,0
+    defer for f,i in changes {if f.before!=p.files[i].before {delete(f.data,a)}}
     for &f in changes {
         old,why:=live_stale(s,.Code,f)
         defer delete(old)
-        if why=="" {continue}
-        if why!=LIVE_CHANGED || len(f.base_data)==0 {return fmt.tprintf("%s: %s",f.path,why)}
-        input:=vcs.Driver_Input{path=f.path,has_base=true,base=f.base_data,ours=old,theirs=f.data}
-        out:=make([dynamic]u8,context.temp_allocator)
-        if vcs.drivers_merge(nil,&input,&out)!=.Resolved {
-            return fmt.tprintf("Conflicting edits in %s. The host project is unchanged.",f.path)
+        if why!="" {
+            if why!=LIVE_CHANGED {return fmt.tprintf("%s: %s",f.path,why)}
+            ancestor,e:=vcs.file_bytes(&s.store,f.ancestor,context.temp_allocator,LIVE_PROPOSAL_BYTES)
+            if e!=.None {return "The original source is missing"}
+            input:=vcs.Driver_Input{path=f.path,has_base=true,base=ancestor,ours=old,theirs=f.data}
+            out:=make([dynamic]u8,context.temp_allocator)
+            if vcs.drivers_merge(nil,&input,&out)!=.Resolved {
+                return fmt.tprintf("Conflicting edits in %s. The host project is unchanged.",f.path)
+            }
+            held+=len(out)-len(f.data)
+            data,alloc:=slice.clone(out[:],a)
+            if alloc!=nil {return "Out of memory"}
+            f.before,f.data=store.address_of_bytes(old),data
         }
-        f.before,f.base_data,f.data=store.address_of_bytes(old),slice.clone(old,context.temp_allocator),out[:]
-        merged=true
+        total+=len(f.data)
+        if total>LIVE_PROPOSAL_BYTES {return "The combined proposal is too large"}
     }
-    if !merged {return ""}
-    bytes,why:=live_encode(s,p.their,p.kind,changes)
-    if why!="" {return why}
-    defer delete(bytes)
-    if len(bytes)-len(p.message)>LIVE_HELD_BYTES-st.live.held {return "The combined proposal is too large"}
-    next,problem:=live_parse(s,bytes)
-    if problem!="" {return problem}
-    st.live.held+=len(next.message)-len(p.message)
-    delete(p.message)
-    delete(p.files)
-    p.message,p.files=next.message,next.files
+    if held>LIVE_HELD_BYTES {return "The host holds too many proposal bytes"}
+    for f,i in changes {
+        if f.before!=p.files[i].before {delete(p.files[i].data,a);p.files[i]=f}
+    }
+    st.live.held=held
     return ""
 }
 
@@ -70,7 +93,13 @@ live_validation_poll :: proc(s:^Session,st:^Collab_State) {
         p.away_until=0
         if p.work!=nil {
             if p.work.problem!="" {live_resolve(s,st,i,p.work.problem);return}
-            p.checked,p.validation=p.work.checked,.Passed
+            if p.work.action==.Fetch {
+                if !live_take_diff(st,&p,p.work) {
+                    live_resolve(s,st,i,"Cannot hold the proposed sources")
+                    return
+                }
+                p.validation=.Unchecked
+            } else {p.checked,p.validation=p.work.checked,.Passed}
             live_work_destroy(p.work)
             p.work=nil
         }
@@ -87,14 +116,25 @@ live_validation_poll :: proc(s:^Session,st:^Collab_State) {
 
 @(private)
 live_validate :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
-    if why:=live_rebase(s,st,p);why!="" {return why}
-    if why:=live_check(s,p);why!="" {return why}
     w,why:=live_work_create(s,st)
     if why!="" {return why}
     defer if p.work==nil {live_work_destroy(w)}
+    if len(p.files)==0 {
+        w.draft,w.author=p.draft,p.key
+        if !live_work_start(w,.Fetch) {return "Cannot start fetching the proposal"}
+        p.work,p.validation=w,.Checking
+        return ""
+    }
+    if why:=live_rebase(s,st,p);why!="" {return why}
+    if why:=live_check(s,p);why!="" {return why}
     context.allocator=runtime.heap_allocator()
+    if reserve(&w.overlay,len(p.files))!=nil {return "Out of memory"}
     for f in p.files {
-        append(&w.overlay,vcs.Overlay_File{path=strings.clone(f.path),data=slice.clone(f.data)})
+        path,err:=strings.clone(f.path)
+        if err!=nil {return "Out of memory"}
+        data,alloc:=slice.clone(f.data)
+        if alloc!=nil {delete(path);return "Out of memory"}
+        append(&w.overlay,vcs.Overlay_File{path=path,data=data})
     }
     if !live_work_start(w,.Validate) {return "Cannot start the project check"}
     p.work,p.validation=w,.Checking
@@ -107,7 +147,9 @@ live_validate :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
 live_install :: proc(s:^Session,p:^Live_Proposal) -> string {
     st:=collab_state(s)
     if live_author(st,p)<0 {return "its author is no longer in the session with write access"}
-    before:=make([][]u8,len(p.files))
+    if len(p.files)==0 {return "Missing proposal sources"}
+    before,alloc:=make([][]u8,len(p.files))
+    if alloc!=nil {return "Out of memory"}
     defer if p.previous==nil {
         for data in before {delete(data)}
         delete(before)

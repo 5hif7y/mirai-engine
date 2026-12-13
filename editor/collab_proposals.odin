@@ -22,6 +22,7 @@ LIVE_CHANGES :: 64              // files in one proposal
 LIVE_PATH_BYTES :: 256
 LIVE_PROPOSAL_BYTES :: 64<<20   // the bytes of the files of one proposal
 LIVE_MESSAGE_BYTES :: LIVE_PROPOSAL_BYTES+LIVE_CHANGES*(LIVE_PATH_BYTES+64)+64
+LIVE_DRAFT_BYTES :: 6+2*size_of(vcs.Revision)+1+len("live/")+64
 LIVE_PROPOSALS :: 16            // proposals the host holds waiting
 LIVE_PROPOSALS_EACH :: 4        // of them, from one author
 LIVE_HELD_BYTES :: 256<<20      // the bytes the host holds waiting
@@ -46,7 +47,9 @@ Live_Proposal :: struct {
     name:[COLLAB_NAME_BYTES]u8,
     name_length:int,
     files:[]Live_Change,
-    message:[]u8,        // owns the bytes of files
+    message:[]u8,        // owns the bytes of an import or the fixed code envelope
+    draft:Live_Draft,
+    code:[dynamic]Live_Change, // owns the verified code diff
     local:bool,
     validation:Live_Validation,
     work:^Live_Work,
@@ -58,6 +61,7 @@ Live_Proposal :: struct {
 @(private)
 Live_Sent :: struct {
     id:u32,
+    revision:vcs.Revision,
     kind:Live_Kind,
     files:int,
     state:Live_State,
@@ -69,6 +73,9 @@ Live_Sent :: struct {
 @(private)
 Live_Proposals :: struct {
     pending:[dynamic]Live_Proposal,
+    proposing:^Live_Work,
+    bases:[LIVE_SENT]vcs.Revision, // published bases of turns still in flight
+    dropping:[LIVE_SENT]^Live_Work,
     accepted:[dynamic]Live_Saved_Proposal,
     preview:Live_Preview,
     held:int,            // bytes of pending
@@ -93,6 +100,8 @@ Live_Preview :: struct {
 
 @(private)
 live_proposals_free :: proc(l:^Live_Proposals) {
+    live_work_destroy(l.proposing)
+    for w in l.dropping {live_work_destroy(w)}
     delete(l.preview.diff)
     for &p in l.pending {live_proposal_free(&p)}
     delete(l.pending)
@@ -105,7 +114,8 @@ live_proposal_free :: proc(p:^Live_Proposal) {
     live_work_destroy(p.work)
     for data in p.previous {delete(data)}
     delete(p.previous)
-    delete(p.files)
+    if p.kind==.Code {live_stage_changes_free(&p.code,runtime.heap_allocator())}
+    else {delete(p.files)}
     delete(p.message)
     p^={}
 }
@@ -136,7 +146,7 @@ live_path_check :: proc(s:^Session,kind:Live_Kind,path:string) -> string {
     code:=live_has_suffix(path,".odin",".slang")
     switch kind {
     case .Code:
-        if !live_task_path(path) {return "only Odin sources under game or editor can sync as code"}
+        if !live_code_path(path,prefix) {return "only Odin sources under game or editor can sync as code"}
     case .Import:
         if code || !inside {return "an import writes files inside the assets folder, and no code"}
     }
@@ -158,12 +168,14 @@ live_target :: proc(root,relative:string) -> (here:bool,why:string) {
     for i in 1..<len(relative) {
         if relative[i]!='/' {continue}
         info,e:=os.lstat(fmt.tprintf("%s/%s",root,relative[:i]),context.temp_allocator)
-        if e!=nil {return false,""}
+        if e==.Not_Exist {return false,""}
+        if e!=nil {return false,"cannot inspect the source path"}
         if info.type==.Symlink {return false,"a folder on its way is a link"}
         if info.type!=.Directory {return false,"a folder on its way is a file"}
     }
     info,e:=os.lstat(fmt.tprintf("%s/%s",root,relative),context.temp_allocator)
-    if e!=nil {return false,""}
+    if e==.Not_Exist {return false,""}
+    if e!=nil {return false,"cannot inspect the source path"}
     if info.type!=.Regular {return true,"it is a link or a folder"}
     return true,""
 }
@@ -194,33 +206,55 @@ live_stale :: proc(s:^Session,kind:Live_Kind,f:Live_Change) -> (data:[]u8,why:st
 }
 
 // Local code goes through the same decoder, limits and verification.
-live_submit :: proc(s:^Session,kind:Live_Kind,changes:[]Live_Change) -> string {
+live_submit :: proc(s:^Session,kind:Live_Kind,changes:[]Live_Change,draft:=Live_Draft{}) -> string {
     st:=collab_state(s)
     if st==nil || st.phase!=.Joined {return "there is no live session"}
     if st.role==.Guest && st.role_in_repo<.Writer {return "you only read this repository: the host takes no files from you"}
     if st.role!=.Guest && (st.role!=.Host || kind!=.Code) {return "only a guest proposes imports"}
     id:=st.live.sent_ids+1
-    data,why:=live_encode(s,id,kind,changes)
+    data,why:=live_encode(s,id,kind,changes,draft)
     if why!="" {return why}
     st.live.sent_ids=id
     if st.role==.Host {
         defer delete(data)
-        return live_hold(s,st,0,id,data)
+        why=live_hold(s,st,0,id,data)
+        if why!="" {live_draft_drop(s,st,draft.revision)}
+        return why
     }
     if st.live.sent_count==LIVE_SENT {
         copy(st.live.sent[:],st.live.sent[1:])
         st.live.sent_count-=1
     }
-    append(&st.peers[0].out,data)
-    st.live.sent[st.live.sent_count]={id=id,kind=kind,files=len(changes)}
+    if _,err:=append(&st.peers[0].out,data);err!=nil {
+        delete(data)
+        live_draft_drop(s,st,draft.revision)
+        return "Out of memory"
+    }
+    st.live.sent[st.live.sent_count]={id=id,kind=kind,files=len(changes),revision=draft.revision}
     st.live.sent_count+=1
     return ""
 }
 
 @(private)
-live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change) -> ([]u8,string) {
+live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change,draft:Live_Draft) -> ([]u8,string) {
     if kind!=.Code && kind!=.Import {return nil,"the kind of the files is unknown"}
     if len(changes)==0 || len(changes)>LIVE_CHANGES {return nil,fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES)}
+    if kind==.Code {
+        if draft.parent=={} || draft.revision=={} {return nil,"Missing Kai revision"}
+        draft:=draft
+        bytes,e:=make([]u8,LIVE_DRAFT_BYTES)
+        if e!=nil {return nil,"Out of memory"}
+        w:serial.Writer
+        serial.writer_init_fixed(&w,bytes)
+        serial.write_scalar(&w,u8(Collab_Message.Proposal))
+        serial.write_scalar(&w,id)
+        serial.write_scalar(&w,u8(kind))
+        serial.write_bytes(&w,draft.parent[:])
+        serial.write_bytes(&w,draft.revision[:])
+        serial.write_string(&w,live_ref(draft.revision))
+        if w.overflow>0 {delete(bytes);return nil,"Cannot encode the draft"}
+        return bytes[:w.count],""
+    }
     total,capacity:=0,16
     for c,i in changes {
         if why:=live_path_check(s,kind,c.path);why!="" {return nil,fmt.tprintf("%s: %s",c.path,why)}
@@ -229,10 +263,6 @@ live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change) -> (
         total+=len(c.data)
         capacity+=30+len(c.path)+len(c.before)+len(c.data)
     }
-    // Optional ancestor bytes let the host merge independent edits. They
-    // never displace the actual changes from a bounded message.
-    left:=LIVE_PROPOSAL_BYTES-total
-    for c in changes {if len(c.base_data)<=left {capacity+=len(c.base_data);left-=len(c.base_data)}}
     bytes,e:=make([]u8,capacity)
     if e!=nil {return nil,"there is no memory for the proposal"}
     w:serial.Writer
@@ -241,17 +271,12 @@ live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change) -> (
     serial.write_scalar(&w,id)
     serial.write_scalar(&w,u8(kind))
     serial.write_scalar(&w,u16(len(changes)))
-    left=LIVE_PROPOSAL_BYTES-total
     for c in changes {
         before:=c.before
         serial.write_string(&w,c.path)
         serial.write_bytes(&w,before[:])
         serial.write_varint(&w,u64(len(c.data)))
         serial.write_bytes(&w,c.data)
-        ancestor:=c.base_data if len(c.base_data)<=left else nil
-        left-=len(ancestor)
-        serial.write_varint(&w,u64(len(ancestor)))
-        serial.write_bytes(&w,ancestor)
     }
     if w.overflow>0 {delete(bytes);return nil,"the proposal could not be written"}
     return bytes[:w.count],""
@@ -285,6 +310,7 @@ live_receive :: proc(s:^Session,st:^Collab_State,from:int,kind:Collab_Message,da
         for &x in st.live.sent[:st.live.sent_count] {
             if x.id!=id || x.state!=.Waiting {continue}
             x.state=state
+            live_draft_drop(s,st,x.revision)
             x.reason_length=copy(x.reason[:],reason)
             if x.kind==.Code {
                 notify(s,"The host loaded your code" if state==.Accepted else fmt.tprintf("Code did not sync: %s",reason))
@@ -315,10 +341,14 @@ live_hold :: proc(s:^Session,st:^Collab_State,from:int,their:u32,data:[]u8) -> s
     for &x in st.live.pending {
         if x.client!=peer.client {continue}
         each+=1
-        if x.their==their {why="it is waiting already"}
+        if x.their==their || p.kind==.Code && x.draft.revision==p.draft.revision {
+            why="it is waiting already"
+        }
     }
     switch {
     case why!="":
+    case p.kind==.Code && p.draft.parent!=st.revision && !slice.contains(st.live.bases[:],p.draft.parent):
+        why="The base revision is outside this session"
     case len(st.live.pending)>=LIVE_PROPOSALS: why="the host has too many proposals waiting"
     case each>=LIVE_PROPOSALS_EACH:            why=fmt.tprintf("you have %d proposals waiting already",each)
     case len(p.message)>LIVE_HELD_BYTES-st.live.held: why="the host holds too many bytes of proposals"
@@ -332,7 +362,10 @@ live_hold :: proc(s:^Session,st:^Collab_State,from:int,their:u32,data:[]u8) -> s
     p.id,p.key,p.client=st.live.ids,peer.key,peer.client
     if p.local {p.key=st.host_key}
     p.name,p.name_length=peer.name,peer.name_length
-    append(&st.live.pending,p)
+    if _,e:=append(&st.live.pending,p);e!=nil {
+        live_proposal_free(&p)
+        return "Out of memory"
+    }
     st.live.held+=len(p.message)
     if p.kind==.Import {
         notify(s,fmt.tprintf("%s proposes %d imported files: review them in Session",string(p.name[:p.name_length]),len(p.files)))
@@ -344,13 +377,29 @@ live_hold :: proc(s:^Session,st:^Collab_State,from:int,their:u32,data:[]u8) -> s
 @(private)
 live_parse :: proc(s:^Session,data:[]u8) -> (p:Live_Proposal,why:string) {
     if len(data)>LIVE_MESSAGE_BYTES {return {},"the proposal is too large"}
-    p.message=slice_clone(data)
+    if len(data)<6 || data[0]!=u8(Collab_Message.Proposal) ||
+       data[5]==u8(Live_Kind.Code) && len(data)!=LIVE_DRAFT_BYTES {return {},"Invalid proposal"}
+    message,err:=slice.clone(data)
+    if err!=nil {return {},"Out of memory"}
+    p.message=message
     r:=serial.reader_init(p.message)
     serial.read_u8(&r)
     p.their=serial.read_u32(&r)
     kind:=serial.read_u8(&r)
-    count:=int(serial.read_u16(&r))
     p.kind=Live_Kind(kind)
+    if p.kind==.Code {
+        d:=&p.draft
+        copy(d.parent[:],serial.read_bytes(&r,len(d.parent)))
+        copy(d.revision[:],serial.read_bytes(&r,len(d.revision)))
+        name:=serial.read_string(&r)
+        if r.failed || serial.reader_remaining(&r)!=0 || d.parent=={} || d.revision=={} ||
+           name!=live_ref(d.revision) || p.their==0 {
+            live_proposal_free(&p)
+            return {},"Invalid code proposal"
+        }
+        return
+    }
+    count:=int(serial.read_u16(&r))
     switch {
     case r.failed:                             why="the proposal is cut"
     case kind>u8(max(Live_Kind)):              why="the kind of the files is unknown"
@@ -360,19 +409,17 @@ live_parse :: proc(s:^Session,data:[]u8) -> (p:Live_Proposal,why:string) {
         live_proposal_free(&p)
         return
     }
-    p.files=make([]Live_Change,count)
+    p.files,err=make([]Live_Change,count)
+    if err!=nil {live_proposal_free(&p);return {},"Out of memory"}
     total:=0
     for &f,i in p.files {
         f.path=serial.read_string(&r)
         copy(f.before[:],serial.read_bytes(&r,len(f.before)))
         size:=serial.read_count(&r,1)
         f.data=serial.read_bytes(&r,size)
-        ancestor:=serial.read_count(&r,1)
-        f.base_data=serial.read_bytes(&r,ancestor)
-        total+=size+ancestor
+        total+=size
         if r.failed {why="the proposal is cut";break}
         if total>LIVE_PROPOSAL_BYTES {why="the proposal is too large";break}
-        if len(f.base_data)>0 && (p.kind!=.Code || store.address_of_bytes(f.base_data)!=f.before) {why="the base of a file is invalid";break}
         if why=live_path_check(s,p.kind,f.path);why!="" {why=fmt.tprintf("%s: %s",f.path,why);break}
         for o in p.files[:i] {if strings.equal_fold(o.path,f.path) {why=fmt.tprintf("%s is twice in the proposal",f.path)}}
         if why!="" {break}
@@ -494,6 +541,7 @@ live_review :: proc(s:^Session,id:int,answer:Live_Answer,reason:="") -> string {
 @(private)
 live_resolve :: proc(s:^Session,st:^Collab_State,at:int,why:string) {
     p:=&st.live.pending[at]
+    if p.local {live_draft_drop(s,st,p.draft.revision)}
     if why=="" && p.kind==.Import && !p.local {kai_coauthor(s,p.key)}
     live_answer_send(st,live_author(st,p),p.their,.Accepted if why=="" else .Rejected,why)
     name:=string(p.name[:p.name_length])
@@ -511,7 +559,7 @@ live_drop :: proc(st:^Collab_State,at:int) {
         delete(st.live.preview.diff)
         st.live.preview={}
     }
-    st.live.held-=len(p.message)
+    st.live.held-=live_bytes(p)
     live_proposal_free(p)
     ordered_remove(&st.live.pending,at)
 }
@@ -614,7 +662,7 @@ api_collab_proposals_result :: proc(s:^Session,call:^api.Call,diff_of:int) {
     r.pending=make([]Api_Live_Proposal,len(st.live.pending),a)
     for &p,i in st.live.pending {
         o:=&r.pending[i]
-        o.id,o.kind,o.bytes=p.id,p.kind,len(p.message)
+        o.id,o.kind,o.bytes=p.id,p.kind,live_bytes(&p)
         o.local,o.validation=p.local,p.validation
         base.text_set(o.author[:],string(p.name[:p.name_length]))
         key:=p.key

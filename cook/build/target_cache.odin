@@ -11,13 +11,14 @@ import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // The library of a project is what its generated world compiles to against
 // the declarations of the engine and of its plugin libraries, so the same
 // project in another folder (a copy, a checkout, the workspace of a live
 // session) builds the same library. The cache every checkout of the
 // repository shares keeps it by what it was built from, and only the first
-// folder compiles it. An entry never leaves the machine.
+// folder compiles it. A live build may also share a signed entry.
 //
 // What a compile reads is known once it ends, so an entry is found in two
 // steps. Its name carries what is known before (target_cache_key) and the
@@ -31,7 +32,7 @@ TARGET_CACHE :: "targets"
 // Counts in the key of every entry: a change of what an entry holds leaves
 // the ones written before unread until the cache drops them.
 @(private)
-TARGET_CACHE_VERSION :: 2
+TARGET_CACHE_VERSION :: 3
 
 // How many libraries of projects the shared cache keeps, the last used
 // first, including the objects of the target.
@@ -117,7 +118,7 @@ path_under :: proc(path,folder:string) -> bool {
 // nothing through the folder above another.
 @(private)
 target_source_plain :: proc(path:string) -> bool {
-    if strings.contains_any(path,"\n\r") {return false}
+    if strings.contains_any(path,"\n\r\x00\\") {return false}
     rest:=path
     for part in strings.split_iterator(&rest,"/") {
         if part==".." {return false}
@@ -135,8 +136,8 @@ target_source_name :: proc(source:string,roots:Target_Roots) -> (name:string,ok:
     for folder,i in roots.folders {
         if path_under(source,folder) {return strings.concatenate({roots.names[i],source[len(folder):]},context.temp_allocator),true}
     }
-    for folder in roots.shared {
-        if path_under(source,folder) {return source,true}
+    for folder,i in roots.shared {
+        if path_under(source,folder) {return fmt.tprintf("<shared%d>%s",i,source[len(folder):]),true}
     }
     return "",false
 }
@@ -149,8 +150,11 @@ target_source_path :: proc(name:string,roots:Target_Roots) -> (path:string,ok:bo
     for prefix,i in roots.names {
         if path_under(name,prefix) {return strings.concatenate({roots.folders[i],name[len(prefix):]},context.temp_allocator),true}
     }
-    for folder in roots.shared {
-        if path_under(name,folder) {return name,true}
+    for folder,i in roots.shared {
+        prefix:=fmt.tprintf("<shared%d>",i)
+        if folder!="" && path_under(name,prefix) {
+            return strings.concatenate({folder,name[len(prefix):]},context.temp_allocator),true
+        }
     }
     return "",false
 }
@@ -164,9 +168,18 @@ target_entry_read :: proc(folder:string,roots:Target_Roots) -> (entry:Target_Ent
     entry.folder=folder
     entry.hash=strconv.parse_u64_of_base(name[strings.last_index_byte(name,'-')+1:],16) or_return
     data,error:=os.read_entire_file(project.path(folder,TARGET_CACHE_SOURCES,allocator=context.temp_allocator),context.temp_allocator)
-    header,_,listed:=strings.partition(string(data),"\n")
+    if error!=nil || !target_entry_decode(&entry,roots,string(data)) {
+        remove_later({folder})
+        return entry,false
+    }
+    return entry,true
+}
+
+@(private)
+target_entry_decode :: proc(entry:^Target_Entry,roots:Target_Roots,text:string) -> bool {
+    header,_,listed:=strings.partition(text,"\n")
     fields:=strings.fields(header,context.temp_allocator)
-    whole:=error==nil && len(fields)==4
+    whole:=len(fields)==4
     listed_hash:u64
     if whole {
         hashed,sized,checked,linked:bool
@@ -176,16 +189,15 @@ target_entry_read :: proc(folder:string,roots:Target_Roots) -> (entry:Target_Ent
         entry.link_hash,linked=strconv.parse_u64_of_base(fields[3],16)
         whole=hashed && sized && checked && linked && listed_hash==base.hash64(transmute([]u8)listed)
     }
-    if !whole {
-        remove_later({folder})
-        return entry,false
-    }
+    if !whole || entry.library_size<=0 {return false}
     sources:=make([dynamic]string,context.temp_allocator)
     for line in strings.split_lines_iterator(&listed) {
-        append(&sources,target_source_path(line,roots) or_return)
+        path,ok:=target_source_path(line,roots)
+        if !ok {return false}
+        if _,err:=append(&sources,path);err!=nil {return false}
     }
     entry.sources=sources[:]
-    return entry,len(sources)>0
+    return len(sources)>0
 }
 
 // The entry of the shared cache built from what this folder has: among those
@@ -194,8 +206,7 @@ target_entry_read :: proc(folder:string,roots:Target_Roots) -> (entry:Target_Ent
 @(private)
 target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
     if !target_cached(job) {return}
-    listed,error:=os.read_all_directory_by_path(target_cache_folder(job),context.temp_allocator)
-    if error!=nil {return}
+    listed,_:=os.read_all_directory_by_path(target_cache_folder(job),context.temp_allocator)
     prefix:=target_cache_prefix(job)
     Candidate :: struct {folder:string,used:time.Time}
     candidates:=make([dynamic]Candidate,context.temp_allocator)
@@ -211,7 +222,7 @@ target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
         entry=target_entry_read(candidate.folder,roots) or_continue
         if current,_:=fingerprint(job.engine_root,job.compiler,job.flags,entry.sources,project_folder=job.root);current==entry.hash {return entry,true}
     }
-    return {},false
+    return target_remote_find(job)
 }
 
 // A command names the object folder as well as files of the project and
@@ -362,12 +373,87 @@ target_cache_store :: proc(job:^Job,hash:u64,sources:[]string) {
     listed:=strings.to_string(names)
     list:=fmt.tprintf("%016x %d %016x %016x\n%s",base.hash64(library),len(library),
         base.hash64(transmute([]u8)listed),base.hash64(data),listed)
-    if error!=nil ||
-       os.write_entire_file(project.path(staging,os.base(job.published),allocator=context.temp_allocator),library,os.Permissions_Default)!=nil ||
-       os.write_entire_file(project.path(staging,"objects",allocator=context.temp_allocator),data)!=nil ||
-       os.write_entire_file(project.path(staging,TARGET_CACHE_SOURCES,allocator=context.temp_allocator),list)!=nil {
+    if error!=nil || !target_entry_write(staging,job,list,library,data) {
         _=os.remove_all(staging)
         return
     }
     cache_entry_commit(entry,staging,TARGET_CACHE_ENTRIES)
+    if job.targets.give==nil || !cache_entry_complete(entry) {return}
+    key,ok:=target_remote_key(job)
+    if !ok {return}
+    total:=len(list)+len(library)+len(data)+96
+    if total>TARGET_REMOTE_BYTES {return}
+    w:serial.Writer
+    serial.writer_init(&w,total)
+    defer serial.writer_destroy(&w)
+    serial.write_bytes(&w,key[:])
+    serial.write_u64(&w,hash)
+    serial.write_string(&w,list)
+    serial.write_string(&w,string(library))
+    serial.write_string(&w,string(data))
+    if w.overflow==0 {job.targets.give(job.targets.user,key,serial.writer_bytes(&w))}
+}
+
+@(private)
+target_entry_write :: proc(folder:string,job:^Job,list:string,library,objects:[]u8) -> bool {
+    a:=context.temp_allocator
+    return os.write_entire_file(project.path(folder,os.base(job.published),allocator=a),library)==nil &&
+        os.write_entire_file(project.path(folder,"objects",allocator=a),objects)==nil &&
+        os.write_entire_file(project.path(folder,TARGET_CACHE_SOURCES,allocator=a),list)==nil
+}
+
+// take returns caller-owned bytes from an authenticated writer or nil.
+Target_Source :: struct {
+    user:rawptr,
+    code:store.Hash,
+    take:proc(user:rawptr,key:store.Hash,limit:int) -> []u8,
+    give:proc(user:rawptr,key:store.Hash,bytes:[]u8),
+}
+
+@(private)
+TARGET_REMOTE_BYTES :: 512<<20
+
+@(private)
+target_remote_key :: proc(job:^Job) -> (store.Hash,bool) {
+    if job.targets.code=={} || job.target!=.Editor || job.engine_folder=="" {return {},false}
+    stamp:=engine_stamp_of(job.engine_folder,context.temp_allocator)
+    if stamp=="" {return {},false}
+    hex:[64]u8
+    text:=fmt.tprintf("%v/%v/%s/%s/%s",ODIN_OS,ODIN_ARCH,target_cache_prefix(job),
+                      store.hex(job.targets.code,&hex),stamp)
+    return store.address_of_bytes(transmute([]u8)text),true
+}
+
+// Verify the dependency list against this checkout before admitting an entry
+// to the local cache. The local reader then installs and rebases the objects.
+@(private)
+target_remote_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
+    if job.targets.take==nil {return}
+    key,ok:=target_remote_key(job)
+    if !ok {return}
+    bytes:=job.targets.take(job.targets.user,key,TARGET_REMOTE_BYTES)
+    defer delete(bytes)
+    if len(bytes)==0 || len(bytes)>TARGET_REMOTE_BYTES {return}
+    r:=serial.reader_init(bytes)
+    if !slice.equal(serial.read_bytes(&r,len(key)),key[:]) {return}
+    entry.hash=serial.read_u64(&r)
+    list:=serial.read_string(&r)
+    library:=transmute([]u8)serial.read_string(&r)
+    objects:=transmute([]u8)serial.read_string(&r)
+    if r.failed || serial.reader_remaining(&r)!=0 || len(list)>8<<20 ||
+       !target_entry_decode(&entry,target_roots(job),list) || len(library)!=entry.library_size ||
+       base.hash64(library)!=entry.library_hash || base.hash64(objects)!=entry.link_hash {return}
+    hash,_:=fingerprint(job.engine_root,job.compiler,job.flags,entry.sources,project_folder=job.root)
+    if hash!=entry.hash {return}
+    name:=fmt.tprintf("%s%016x",target_cache_prefix(job),hash)
+    entry.folder=project.path(target_cache_folder(job),name,allocator=context.temp_allocator)
+    staging,fresh:=cache_entry_begin(entry.folder)
+    if fresh {
+        if !target_entry_write(staging,job,list,library,objects) {
+            _=os.remove_all(staging)
+            return
+        }
+        cache_entry_commit(entry.folder,staging,TARGET_CACHE_ENTRIES)
+    }
+    return entry,cache_entry_complete(entry.folder)
 }

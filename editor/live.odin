@@ -18,9 +18,9 @@ import "mirai:store"
 Live_Kind :: enum u8 {Code,Import}
 Live_Change :: struct {
     path:string,
-    before:store.Hash,
+    before:store.Hash, // digest of the bytes on disk
+    ancestor:store.Hash, // Kai object containing the original source
     data:[]u8,
-    base_data:[]u8, // when available, a three-way merge starts from these exact bytes
 }
 
 // Owned by the window across project lifetimes. Nothing points into the old App.

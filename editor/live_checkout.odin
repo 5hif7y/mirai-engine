@@ -334,7 +334,7 @@ live_update_sources :: proc(job:^Collab_Link,changes:[]vcs.Diff) -> (updated:boo
     }
     l.timing.reuse_ms=live_stage_ms(l)
     l.sources=code_fingerprint(root)
-    if why:=live_compile(root,job.engine,job.runs,s.root,&job.stop,&l.stamp);why!="" {return false,why}
+    if why:=live_compile(root,job.engine,job.runs,s.root,&job.stop,&l.stamp,link=l.link);why!="" {return false,why}
     code,valid:=live_code_hash(root)
     if !valid || l.sources!=code_fingerprint(root) {return}
     l.code=code
@@ -444,14 +444,16 @@ live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool,source
     if !taken {return strings.clone("Cannot reserve the guest build folder")}
     defer workspace.lock_release(&turn)
     if live!=nil {live.timing.reuse_ms=live_stage_ms(live)}
-    return live_compile(root,engine,runs,store_root,stop)
+    link:=remote.Link{}
+    if live!=nil {link=live.link}
+    return live_compile(root,engine,runs,store_root,stop,link=link)
 }
 
 @(private)
-live_compile :: proc(root,engine,runs,store_root:string,stop:^bool,stamp:^string=nil,test_package:="") -> string {
+live_compile :: proc(root,engine,runs,store_root:string,stop:^bool,stamp:^string=nil,test_package:="",link:=remote.Link{}) -> string {
     if stop!=nil && sync.atomic_load(stop) {return strings.clone("Project build cancelled")}
     action:=build.Action.Test if test_package!="" else build.Action.Build
-    r:=build_run_spawn(root,engine,runs,store_root,"",test_package,nil,action,.Editor,120 if action==.Test else 0)
+    r:=build_run_spawn(root,engine,runs,store_root,"",test_package,nil,action,.Editor,120 if action==.Test else 0,link=link,sparse=true)
     if r==nil {return strings.clone("Cannot start the project build")}
     defer build_run_destroy(r)
     for !build_run_poll(r) {

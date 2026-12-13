@@ -3,10 +3,10 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "mirai:cook/install"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import vcs "mirai:kai"
@@ -20,14 +20,18 @@ import "mirai:store"
 @(private)
 Live_Work :: struct {
     storage:^store.Store,
-    source,engine,runs:string,
-    previous:vcs.Tree_Export,
+    source,engine,runs,scratch,assets:string,
+    ready:bool,
+    org:vcs.Org_Id,
+    repo:vcs.Repo_Id,
+    draft:Live_Draft,
+    author:vcs.Key,
+    folder:string,
     revision:vcs.Revision,
     checked:store.Hash,
     client:u64,
     role:Collab_Role,
     overlay:[dynamic]vcs.Overlay_File,
-    gone:[]store.Hash,
     lock:workspace.Lock,
     stage:Live_Stage,
     changes:[dynamic]Live_Change,
@@ -39,7 +43,7 @@ Live_Work :: struct {
 }
 
 @(private)
-Live_Work_Action :: enum {Prepare,Build,Finish,Validate}
+Live_Work_Action :: enum {Prepare,Build,Finish,Validate,Fetch,Propose,Drop}
 
 @(private)
 live_work_create :: proc(s:^Session,st:^Collab_State) -> (w:^Live_Work,why:string) {
@@ -54,12 +58,12 @@ live_work_create :: proc(s:^Session,st:^Collab_State) -> (w:^Live_Work,why:strin
     w=new(Live_Work)
     if w==nil {return nil,"Cannot allocate the task workspace"}
     w.storage,w.source,w.engine=&s.store,s.project_root,s.engine_root
-    w.previous=live_export_source(s)
-    w.runs=strings.clone(engine_folder_here(s))
+    w.assets=live_assets_prefix(s)
+    w.org,w.repo=st.org,st.repo
+    runs,err:=strings.clone(engine_folder_here(s))
+    if err!=nil {free(w);return nil,"Cannot allocate the build path"}
+    w.runs=runs
     w.revision,w.client,w.role=revision,collab_of(s).client,st.role
-    if link,ok:=collab_link(s);ok {
-        w.gone=slice.clone(remote.obliterated(w.storage,link.org,link.repo))
-    }
     return w,""
 }
 
@@ -94,10 +98,9 @@ live_work_destroy :: proc(w:^Live_Work) {
         thread.join(w.thread)
         thread.destroy(w.thread)
     }
-    vcs.export_free(&w.previous)
     for f in w.overlay {delete(f.path);delete(f.data)}
     delete(w.overlay)
-    delete(w.gone)
+    delete(w.folder)
     delete(w.runs)
     delete(w.problem)
     live_stage_changes_free(&w.changes)
@@ -112,24 +115,44 @@ live_work_run :: proc(w:^Live_Work) {
     defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
     defer sync.atomic_store(&w.done,true)
     switch w.action {
+    case .Fetch: w.problem=strings.clone(live_draft_read(w))
+    case .Propose: w.problem=strings.clone(live_workspace_read(w))
+    case .Drop:
+        team:remote.Team
+        if remote.team_open(&team,w.storage)!=.None {return}
+        defer remote.team_close(&team)
+        se:remote.Session
+        if remote.team_connect(&team,w.org,&se,&w.stop)!=.None {return}
+        defer remote.session_close(&se)
+        _=remote.ephemeral_drop(&se,w.org,w.repo,live_ref(w.draft.revision))
     case .Prepare,.Validate:
         data,err:=os.user_data_dir(context.temp_allocator)
         if err!=nil || !os.is_absolute_path(data) {w.problem=strings.clone("Cannot locate the task folder");return}
         data,_=strings.replace_all(data,"\\","/",context.temp_allocator)
-        root:=live_checkout_new(project.path(data,"Mirai/tasks",allocator=context.temp_allocator),&w.lock)
+        parent:=project.path(data,"Mirai/tasks",allocator=context.temp_allocator)
+        if w.scratch!="" {parent=w.scratch}
+        root:=live_checkout_new(parent,&w.lock)
         if root=="" {w.problem=strings.clone("Cannot create a private task folder");return}
         w.stage.folder=root
-        defer vcs.export_free(&w.previous)
-        if e:=vcs.workspace_detach(w.storage,w.revision,root,w.overlay[:],w.gone,&w.stop,&w.previous);e!=.None {
+        gone:=remote.obliterated(w.storage,w.org,w.repo)
+        names:=project.FOLDER_NAMES
+        only:=[]string{project.PROJECT_FILE,names[.Game],names[.Editor],names[.Shaders],names[.Plugins]}
+        exclude:=[]string{names[.Assets],w.assets}
+        if w.assets=="" || w.assets==names[.Assets] {exclude=exclude[:1]}
+        if e:=vcs.workspace_detach(w.storage,w.revision,root,w.overlay[:],gone,&w.stop,
+                                  only=only,exclude=exclude);e!=.None {
             w.problem=fmt.aprintf("Cannot detach the task's revision (%v)",e)
             return
         }
-        if w.problem=live_build_seed(w.source,root,&w.stop);w.problem!="" {return}
+        if why:=install.copy_installed(w.source,root);why!="" {
+            w.problem=strings.clone(why)
+            return
+        }
         if w.action==.Validate {
             w.problem=live_work_verify(w)
         } else if why:=live_stage_index(&w.stage);why!="" {w.problem=strings.clone(why)}
     case .Build:
-        w.problem=live_compile(w.stage.folder,w.engine,w.runs,w.storage.root,&w.stop)
+        w.problem=live_compile(w.stage.folder,w.engine,w.runs,w.storage.root,&w.stop,link={org=w.org,repo=w.repo})
     case .Finish:
         live_stage_changes_free(&w.changes)
         skipped,removed:int
@@ -141,7 +164,11 @@ live_work_run :: proc(w:^Live_Work) {
             return
         }
         if len(w.changes)>LIVE_CHANGES {w.problem=fmt.aprintf("A task can propose up to %d files",LIVE_CHANGES);return}
-        if len(w.changes)>0 {w.problem=live_work_verify(w)}
+        if len(w.changes)>0 {
+            if w.problem=live_work_verify(w);w.problem=="" {
+                w.problem=strings.clone(live_draft_make(w))
+            }
+        }
     }
 }
 
@@ -152,7 +179,7 @@ live_work_verify :: proc(w:^Live_Work) -> string {
     packages:=make([dynamic]string,context.temp_allocator)
     before,ok:=live_code_hash(root,packages=&packages)
     if !ok {return strings.clone("Cannot read the project sources")}
-    if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop);why!="" {return why}
+    if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop,link={org=w.org,repo=w.repo});why!="" {return why}
     for folder in packages {
         path:=project.path(root,folder,allocator=context.temp_allocator)
         if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop,test_package=path);why!="" {return why}
@@ -169,17 +196,18 @@ live_work_verify :: proc(w:^Live_Work) -> string {
 @(private)
 live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
     name:=call.method.name
-    if strings.has_prefix(name,"agent.") || name=="chat.note" || name=="memory.search" || name=="memory.read" {return false}
+    if strings.has_prefix(name,"agent.") && name!="agent.workspace" || name=="chat.note" || name=="memory.search" || name=="memory.read" {return false}
     if strings.has_prefix(name,"kai.") || strings.has_prefix(name,"collab.") && name!="collab.status" ||
         strings.has_prefix(name,"ai.") || name=="engine.shutdown" || name=="editor.show" ||
-        name=="scene.open" || name=="asset.delete" || name=="asset.move" || name=="asset.detach" ||
+        name=="memory.save" || name=="scene.open" || name=="asset.delete" || name=="asset.move" || name=="asset.detach" ||
         name=="material.program.edit" || name=="panel.save" || name=="panel.delete" || name=="panel.restore" {
         api.call_fail(call,api.NOT_NOW,"This operation is unavailable in a live task")
         return true
     }
     w:=task.work
     c:=collab_of(s)
-    if c==nil || c.client!=w.client || c.state==nil || c.state.role!=w.role || s.live_return {
+    if c==nil || c.client!=w.client || c.state==nil || c.state.role!=w.role ||
+       c.state.org!=w.org || c.state.repo!=w.repo || s.live_return {
         api.call_fail(call,api.NOT_NOW,"The live session ended before this task finished")
         return true
     }
@@ -193,9 +221,21 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
     }
     action:Live_Work_Action
     switch name {
+    case "agent.workspace":
+        if w.ready {
+            api.call_result(call,Api_Agent_Workspace).folder=strings.clone(w.stage.folder,call.allocator)
+            return true
+        }
+        action=.Prepare
     case "finish":
+        if !w.ready && w.ticket==0 {return false}
         action=.Finish
+    case "build.check","build.test":
+        if w.ready {return false}
+        api.call_fail(call,api.NOT_NOW,"Call agent.workspace before checking private sources")
+        return true
     case "build.start":
+        if !w.ready {api.call_fail(call,api.NOT_NOW,"Call agent.workspace first");return true}
         p:=api.call_params(call,Api_Build_Params)
         if target:=base.text_get(p.target[:]);target!="" && target!="editor" || p.out[0]!=0 {
             api.call_fail(call,api.INVALID_PARAMS,"A live task builds only its private editor project")
@@ -212,6 +252,10 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
     if call.kept==0 {
         if w.ticket!=0 && api.kept_waits(call.server,w.ticket) || !live_work_poll(w) {
             call.waits=true
+            return true
+        }
+        if action==.Prepare && w.stage.folder!="" || action==.Finish && !w.ready {
+            api.call_fail(call,api.SERVER_ERROR,"Start a new turn to retry preparation")
             return true
         }
         if !live_work_start(w,action) {
@@ -231,10 +275,22 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
         api.call_fail(call,api.SERVER_ERROR,w.problem)
         return true
     }
+    if action==.Prepare {
+        w.ready=true
+        api.call_result(call,Api_Agent_Workspace).folder=strings.clone(w.stage.folder,call.allocator)
+        return true
+    }
     if action==.Finish {return false}
     result:=api.call_result(call,Api_Build_Result)
     result.phase=.Built
     base.text_set(result.target[:],"editor")
     base.text_set(result.message[:],"Private build only. Finish to synchronize checked code.")
     return true
+}
+
+Api_Agent_Workspace :: struct {folder:string}
+
+@(private)
+api_agent_workspace :: proc(s:^Session,call:^api.Call) {
+    api.call_fail(call,api.NOT_NOW,"Only an agent in a live turn can open a private workspace")
 }

@@ -1,6 +1,8 @@
 package editor
 
+import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
@@ -111,6 +113,17 @@ Api_Collab_Status :: struct {
 @(private)
 collab_api_register :: proc(s:^Session,st:^Api_State) {
     live_api_register(s,st)
+    api_register(s,st,{
+        name="collab.propose",flags={.Destructive},
+        summary="Submit edited Odin files from a separate folder based on the live revision.",
+        params=type_info_of(Api_Collab_Propose),result=type_info_of(Api_Collab_Proposals),
+        run=api_collab_propose,
+    })
+    api_register(s,st,{
+        name="agent.workspace",flags={.Core,.Turn},
+        summary="In a live turn, open private sources for code tools. Use the returned folder.",
+        result=type_info_of(Api_Agent_Workspace),run=api_agent_workspace,
+    })
     api_register(s,st,{
         name="collab.host",
         summary="Hosts a live session of the open project's repository at its working copy, which is backed up first. Only share with trusted writers. Their code can run on this machine after automated checks. Poll collab.status until phase is Joined or Ended.",
@@ -543,4 +556,71 @@ share_sessions_build :: proc(s:^Session,c:^Collab) {
         ui.id_pop(ctx)
     }
     ui.spacer(ctx,-1,2)
+}
+
+Api_Collab_Propose :: struct {
+    folder:[project.RECENT_PATH]u8 `mirai:"text,label=Absolute workspace directory"`,
+    revision:[64]u8 `mirai:"text,label=Host revision the files were edited from"`,
+    paths:[LIVE_CHANGES][LIVE_PATH_BYTES]u8 `mirai:"text,trim,label=Relative Odin file names"`,
+}
+
+@(private)
+api_collab_propose :: proc(s:^Session,call:^api.Call) {
+    st:=collab_state(s)
+    if st==nil || st.phase!=.Joined || !call.can_wait {
+        api.call_fail(call,api.NOT_NOW,"Submit separately while joined")
+        return
+    }
+    slot:=&st.live.proposing
+    if call.kept==0 {
+        if slot^!=nil {
+            if api.kept_waits(call.server,slot^.ticket) || !live_work_poll(slot^) {
+                api.call_fail(call,api.NOT_NOW,"Another proposal is being sent")
+                return
+            }
+            live_work_destroy(slot^)
+            slot^=nil
+        }
+        params:=api.call_params(call,Api_Collab_Propose)
+        folder:=base.text_get(params.folder[:])
+        rev:vcs.Revision
+        if !os.is_absolute_path(folder) || !vcs.hex_parse(base.text_get(params.revision[:]),rev[:]) ||
+           rev!=st.revision || params.paths[0][0]==0 {
+            api.call_fail(call,api.INVALID_PARAMS,"Expected a folder, current host revision and paths")
+            return
+        }
+        w,why:=live_work_create(s,st)
+        if why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+        defer if slot^==nil {live_work_destroy(w)}
+        context.allocator=runtime.heap_allocator()
+        root,err:=strings.clone(folder)
+        if err!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+        w.folder=root
+        if reserve(&w.changes,LIVE_CHANGES)!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+        for &name in params.paths {
+            path:=base.text_get(name[:])
+            if path=="" {continue}
+            if !live_code_path(path,w.assets) {api.call_fail(call,api.INVALID_PARAMS,"Invalid source");return}
+            copy,alloc:=strings.clone(path)
+            if alloc!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}
+            append(&w.changes,Live_Change{path=copy})
+        }
+        if !live_work_start(w,.Propose) {api.call_fail(call,api.SERVER_ERROR,"Cannot submit");return}
+        call.server.ticket+=1
+        w.ticket,call.kept=call.server.ticket,call.server.ticket
+        slot^=w
+        call.waits=true
+        return
+    }
+    w:=slot^
+    if w==nil || w.ticket!=call.kept {api.call_fail(call,api.NOT_NOW,"The session ended");return}
+    if !live_work_poll(w) {call.waits=true;return}
+    defer {live_work_destroy(w);slot^=nil}
+    call.server.running.kept=0
+    if w.problem!="" {api.call_fail(call,api.SERVER_ERROR,w.problem);return}
+    if why:=live_submit(s,.Code,w.changes[:],w.draft);why!="" {
+        api.call_fail(call,api.SERVER_ERROR,why)
+        return
+    }
+    api_collab_proposals_result(s,call,0)
 }

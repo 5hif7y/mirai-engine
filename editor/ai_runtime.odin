@@ -30,6 +30,8 @@ AI_CANCEL_SECONDS :: f64(3)
 Ai_Model_Option :: struct {name,value:[128]u8}
 Ai_Worker :: struct {
     client:acp.Client,
+    scratch:Live_Stage, // private working directory for this live conversation
+    scope:[32]u8, // public session key
     created:bool,
     provider:Ai_Provider,
     task,last_task:int,
@@ -187,6 +189,11 @@ ai_task_current :: proc(s:^Session,task:^Ai_Task) -> bool {
 ai_task_persist :: proc(s:^Session,task:^Ai_Task) {
     if !task.dirty || task.conversation.id==0 || s.ai.store.folder=="" {return}
     task.conversation.updated_at=time.to_unix_nanoseconds(time.now())/1_000_000
+    // A live native context belongs to the worker's sandbox. A reopened chat
+    // can keep the transcript but cannot resume that sandbox by its id.
+    saved:=task.conversation.native_session_len
+    if task.live_native {task.conversation.native_session_len=0}
+    defer task.conversation.native_session_len=saved
     if message:=ai_transcript_save(&s.ai.store,&task.conversation,&task.transcript,task.dirty_sequence);message!="" {
         notify(s,message);return
     }
@@ -333,7 +340,7 @@ ai_tool_call_current :: proc(m:^Ai,task:^Ai_Task) -> (kind,title:string,ok:bool)
     return
 }
 
-// A live task's worker starts in its own workspace and is closed after the turn.
+// A running process may only be reused inside its original sandbox.
 ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider,root:="") -> string {
     m:=s.ai;c:=&worker.client;connection:=&m.connections[provider]
     if !connection.installed {return connection.agent==.Command?"The command of the agent was not found":"Download the agent from AI connections first"}
@@ -341,8 +348,13 @@ ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider,root:=
     // to the host project or to the guest's active checkout.
     probe:=root=="" && (collab_active(s) || live_guest(s))
     root:=root if root!="" else s.project_root
+    if probe {
+        if c.process.pid==0 && !live_stage_open(&worker.scratch,"","mirai-probe-*") {return "Cannot create a private agent folder"}
+        root=worker.scratch.folder
+        if root=="" {return "Close the previous agent before connecting"}
+    }
     if c.process.pid!=0 {
-        if worker.provider==provider && root==s.project_root && c.phase!=.Failed && c.phase!=.Stopping {return ""}
+        if worker.provider==provider && root==base.text_get(c.cwd[:]) && c.phase!=.Failed && c.phase!=.Stopping {return ""}
         if c.phase!=.Stopping {acp.stop(c)}
         return "The previous agent is closing; retry shortly"
     }
@@ -408,12 +420,34 @@ ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider,root:=
 // the editor, as with Codex (ai_permission_policy). Everything else asks the user.
 ai_open_task_session :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     m:=s.ai
-    meta:=m.connections[worker.provider].agent==.Claude?AI_CLAUDE_SESSION_META:""
-    server:=fmt.tprintf(`[{{"type":"http","name":"mirai","url":"http://127.0.0.1:%d/mcp","headers":[{{"name":"X-Mirai-Ai-Task","value":"%s"}}]}]`,api_port(s),base.text_get(task.name[:]))
+    tag:=base.text_get(task.name[:])
+    if task.work!=nil {tag=fmt.tprintf("%s%d",AI_AGENT_TAG,worker.agent)}
+    meta:=""
+    if m.connections[worker.provider].agent==.Claude {
+        meta=task.work==nil?AI_CLAUDE_SESSION_META:AI_CLAUDE_LIVE_META
+    }
+    server:=fmt.tprintf(`[{{"type":"http","name":"mirai","url":"http://127.0.0.1:%d/mcp","headers":[{{"name":"X-Mirai-Ai-Task","value":"%s"}}]}]`,api_port(s),tag)
     title:=m.connections[worker.provider].agent==.Codex?string(task.conversation.title[:task.conversation.title_len]):""
     // A provider session can remember its working directory and sandbox.
-    session_id:=string(task.conversation.native_session[:task.conversation.native_session_len]) if task.work==nil else ""
-    if error:=acp.open_session(&worker.client,{cwd=ai_task_folder(s,task),session_id=session_id,mcp_servers_json=server,model=string(task.conversation.model[:task.conversation.model_len]),effort=string(task.conversation.effort[:task.conversation.effort_len]),title=title,meta=meta});error!=.None {
+    if task.live_native && task.work==nil {ai_context_drop(task);task.live_native=false}
+    c,conv:=&worker.client,&task.conversation
+    model,effort:=string(conv.model[:conv.model_len]),string(conv.effort[:conv.effort_len])
+    session_id:=string(conv.native_session[:conv.native_session_len])
+    if task.work!=nil {
+        if !task.live_native || session_id!=acp.session_id(c) || base.text_get(c.cwd[:])!=task.work.scratch {
+            session_id=""
+        }
+        // The process tag routes MCP to the current turn. An unchanged live
+        // session can prompt again even on adapters without session/resume.
+        if session_id!="" && c.phase==.Ready && base.text_get(c.mcp[:])==server &&
+           base.text_get(c.wanted_model[:])==model && base.text_get(c.wanted_effort[:])==effort {
+            ai_send_task_prompt(s,worker,task)
+            return
+        }
+        if !c.load_session && !c.resume_session {session_id=""}
+    }
+    if error:=acp.open_session(c,{cwd=ai_task_folder(s,task),session_id=session_id,
+        mcp_servers_json=server,model=model,effort=effort,title=title,meta=meta});error!=.None {
         ai_task_fail(task,"The ACP session could not be opened: %v",error);ai_task_end(s,m,task,1)
     }
 }
@@ -422,6 +456,7 @@ ai_send_task_prompt :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     worker.call_count=0
     native:=acp.session_id(&worker.client)
     c:=&task.conversation
+    task.live_native=task.work!=nil
     new_context:=string(c.native_session[:c.native_session_len])!=native
     ai_store.conversation_set_text(c.native_session[:],&c.native_session_len,native)
     turn,error:=os.read_entire_file(ai_task_path(s,task,AI_FILE_PROMPT),context.temp_allocator)
@@ -445,7 +480,6 @@ ai_send_task_prompt :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     content:=make([dynamic]acp.Content,context.temp_allocator)
     if send_stable {append(&content,acp.Content{kind=.Text,text=stable})}
     append(&content,acp.Content{kind=.Text,text=delta})
-    if task.work!=nil {append(&content,acp.Content{kind=.Text,text=ai_stage_instructions(task)})}
     if len(message)>0 {append(&content,acp.Content{kind=.Text,text=string(message)})}
     if task.references>0 && !worker.client.image {ai_task_fail(task,"This agent does not take images: send the message without its references");ai_task_end(s,s.ai,task,1);return}
     if problem,ok:=ai_references_content(s,task,&content);!ok {ai_task_fail(task,problem);ai_task_end(s,s.ai,task,1);return}
@@ -756,15 +790,20 @@ ai_worker_take :: proc(s:^Session,task:^Ai_Task,provider:Ai_Provider) -> ^Ai_Wor
     m:=s.ai
     if task.conversation.kind==.Agent && ai_subagent_workers(m)>=AI_WORKER_CAPACITY-1 {return nil}
     isolated:=collab_active(s) || live_guest(s)
+    st:=collab_state(s)
     for &worker in m.workers {
-        if worker.task==0 && worker.last_task==task.id && worker.provider==provider && (worker.client.process.pid==0 || !isolated && worker.client.phase==.Ready) {return &worker}
+        if worker.task!=0 || worker.last_task!=task.id || worker.provider!=provider {continue}
+        if worker.client.process.pid==0 {return &worker}
+        if worker.client.phase!=.Ready {continue}
+        if !isolated && worker.scratch.folder=="" {return &worker}
+        if isolated && st!=nil && worker.scratch.folder!="" && worker.scope==st.dh.public {return &worker}
     }
     for &worker in m.workers {
         if worker.task==0 && worker.client.process.pid==0 {return &worker}
     }
     for &worker in m.workers {
         if worker.task!=0 || worker.client.phase!=.Ready {continue}
-        if worker.provider==provider && !isolated {return &worker}
+        if worker.provider==provider && !isolated && worker.scratch.folder=="" {return &worker}
         acp.stop(&worker.client)
     }
     return nil
@@ -782,10 +821,20 @@ ai_task_start :: proc(s:^Session,m:^Ai,task:^Ai_Task) {
     task.plan_count=0
     worker.task,worker.last_task,worker.provider=task.id,task.id,provider
     worker.cancel_deadline=0
+    if worker.client.process.pid==0 {
+        live_stage_close(&worker.scratch)
+        if st:=collab_state(s);st!=nil && (collab_active(s) || live_guest(s)) {
+            if !live_stage_open(&worker.scratch,"","mirai-agent-*") {
+                ai_task_fail(task,"Cannot create a private agent folder")
+                ai_task_end(s,m,task,1)
+                return
+            }
+            worker.scope=st.dh.public
+        }
+    }
     if problem:=ai_code_begin(s,m,task);problem!="" {ai_task_fail(task,"%s",problem);ai_task_end(s,m,task,1);return}
     m.scene_serial+=1
-    if task.work!=nil {ai_task_dirty(task);ai_task_persist(s,task);return}
-    task.sources,task.shaders=code_fingerprint(s.project_root),shaders_fingerprint(s.project_root)
+    if task.work==nil {task.sources,task.shaders=code_fingerprint(s.project_root),shaders_fingerprint(s.project_root)}
     ai_task_launch(s,m,task,worker)
 }
 
@@ -802,7 +851,6 @@ ai_task_end :: proc(s:^Session,m:^Ai,task:^Ai_Task,exit_code:int) {
     ai_run_release(s,task)
     if worker:=ai_task_worker(m,task.id);worker!=nil {
         index:=int((uintptr(worker)-uintptr(&m.workers[0]))/size_of(Ai_Worker))
-        if task.work!=nil && worker.client.process.pid!=0 {acp.stop(&worker.client)}
         if exit_code!=0 {
             #partial switch worker.client.phase {
             case .Initialized,.Opening,.Configuring,.Failed:acp.stop(&worker.client)
@@ -834,18 +882,6 @@ ai_task_end :: proc(s:^Session,m:^Ai,task:^Ai_Task,exit_code:int) {
 ai_task_poll :: proc(s:^Session,m:^Ai) {
     now:=platform.clock_seconds()
     for &worker in m.workers {
-        if worker.task!=0 && worker.client.process.pid==0 {
-            if task:=ai_task_find(m,worker.task);task!=nil && task.work!=nil && task.work.action==.Prepare && task.work.thread!=nil {
-                w:=task.work
-                if !live_work_poll(w) {continue}
-                if w.problem!="" {
-                    ai_task_fail(task,"%s",w.problem)
-                    ai_task_end(s,m,task,1)
-                    continue
-                }
-                ai_task_launch(s,m,task,&worker)
-            }
-        }
         if !worker.created {continue}
         callback:=Ai_Callback{session=s,worker=&worker}
         acp.poll(&worker.client,ai_acp_event,&callback)
@@ -951,6 +987,7 @@ ai_destroy :: proc(s:^Session) {
     for &worker in m.workers {if worker.created {acp.destroy(&worker.client);worker.created=false};worker.task=0}
     for &task in m.tasks[:m.task_count] {ai_review_free(&task.review);ai_steers_free(&task)}
     ai_code_free(m)
+    for &worker in m.workers {live_stage_close(&worker.scratch)}
     delete(m.marks);m.marks=nil
     delete(m.asset_marks);m.asset_marks=nil
     ai_store.close(&m.store)

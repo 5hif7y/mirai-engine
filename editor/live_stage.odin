@@ -23,7 +23,6 @@ Live_Stage :: struct {
     // stand-in for a file of the project the stage does not copy, which keeps
     // its name taken.
     before:map[string]store.Hash,
-    originals:map[string][]u8, // shares path keys with before, only for mergeable files
     project:bool,
 }
 
@@ -47,8 +46,6 @@ live_stage_open :: proc(stage:^Live_Stage,parent,pattern:string) -> bool {
 live_stage_close :: proc(stage:^Live_Stage) {
     if stage.folder!="" {_=os.remove_all(stage.folder)}
     delete(stage.folder)
-    for _,bytes in stage.originals {delete(bytes)}
-    delete(stage.originals)
     for path in stage.before {delete(path)}
     delete(stage.before)
     stage^={}
@@ -96,17 +93,13 @@ live_stage_index :: proc(stage:^Live_Stage) -> string {
     stage.project=true
     paths:=make([dynamic]string,context.temp_allocator)
     if !live_stage_paths(stage,&paths) {return "The project holds too many files for a task"}
-    reserved:=0
     for path in paths {
         if live_generated(path) || !live_stage_path_valid(path) {continue}
         data,e:=os.read_entire_file(project.path(stage.folder,path,allocator=context.temp_allocator),context.allocator)
         if e!=nil {return "A project file could not be read for the task"}
         key:=strings.clone(path)
         stage.before[key]=store.address_of_bytes(data)
-        if live_task_path(path) && len(data)<=LIVE_PROPOSAL_BYTES-reserved {
-            stage.originals[key]=data
-            reserved+=len(data)
-        } else {delete(data)}
+        delete(data)
     }
     return ""
 }
@@ -175,10 +168,7 @@ live_stage_changes :: proc(stage:^Live_Stage,keep:proc(path:string) -> bool,allo
             live_stage_changes_free(&changes,allocator)
             return changes,0,0,"The changes are too large to propose"
         }
-        original:=stage.originals[path]
-        base_data:[]u8
-        if len(original)>0 && len(original)<=LIVE_PROPOSAL_BYTES-total {base_data=slice.clone(original,allocator)}
-        append(&changes,Live_Change{path=strings.clone(path,allocator),before=before,data=data,base_data=base_data})
+        append(&changes,Live_Change{path=strings.clone(path,allocator),before=before,data=data})
     }
     for path,before in stage.before {
         if before!={} && path not_in seen {removed+=1}
@@ -187,7 +177,7 @@ live_stage_changes :: proc(stage:^Live_Stage,keep:proc(path:string) -> bool,allo
 }
 
 live_stage_changes_free :: proc(changes:^[dynamic]Live_Change,allocator:=context.allocator) {
-    for change in changes {delete(change.path,allocator);delete(change.data,allocator);delete(change.base_data,allocator)}
+    for change in changes {delete(change.path,allocator);delete(change.data,allocator)}
     delete(changes^)
     changes^=nil
 }

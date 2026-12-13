@@ -68,9 +68,9 @@ a_code_stage_proposes_what_differs_and_leaves_the_project :: proc(t:^testing.T) 
     }
     testing.expect_value(t,live_stage_index(&stage),"")
     testing.expect_value(t,len(stage.before),4)
-    testing.expect(t,"assets/scene.scene" not_in stage.before && "assets/scene.scene" not_in stage.originals)
+    testing.expect(t,"assets/scene.scene" not_in stage.before)
     stage_test_write(t,stage.folder,"assets/scene.scene","edited live elsewhere")
-    testing.expect(t,"game/notes.txt" in stage.before && "game/notes.txt" not_in stage.originals)
+    testing.expect(t,"game/notes.txt" in stage.before)
 
     stage_test_write(t,stage.folder,"game/player.odin","package game // after\n")
     stage_test_write(t,stage.folder,"game/jump.odin","package game // new\n")

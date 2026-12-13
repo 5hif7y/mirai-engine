@@ -3,10 +3,15 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:thread"
+import "core:slice"
 import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/build"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
+import "mirai:project"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -59,8 +64,67 @@ proposal_end_destroy :: proc(e:^Proposal_End) {
         free(st)
         collab_of(&e.s).state=nil
     }
+    store.close(&e.s.store)
     delete(e.s.assets_root)
     prefab_fixture_destroy(&e.f)
+}
+
+// Local fixtures open the same object store. Each writer signs as its own device.
+@(private="file")
+proposal_base :: proc(t:^testing.T,host,guest:^Proposal_End,path:="",text:="",test:="") {
+    db:=&host.s.store
+    if db.root=="" {
+        e:store.Error
+        db^,e=store.open(fmt.tprintf("%s/store",host.root))
+        if !testing.expect_value(t,e,store.Error.None) {return}
+    }
+    files:=make([dynamic]vcs.File,context.temp_allocator)
+    if test!="" {proposal_write(host,"game/source_test.odin",test)}
+    for item in ([][2]string{{"assets/a.bin","private"},{"project.mirai",`{"name":"TaskTest"}`},{path,text},{test==""?"":"game/source_test.odin",test}}) {
+        if item[0]=="" {continue}
+        addr,e:=store.put(db,transmute([]u8)item[1])
+        if !testing.expect_value(t,e,store.Error.None) {return}
+        append(&files,vcs.File{path=item[0],kind=.File,address=addr,size=u64(len(item[1]))})
+    }
+    slice.sort_by(files[:],proc(a,b:vcs.File)->bool{return a.path<b.path})
+    tree,te:=vcs.tree_build(db,files[:])
+    if !testing.expect_value(t,te,vcs.Error.None) {return}
+    identity,_:=vcs.machine_identity(db)
+    change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=identity.key}
+    rev,e:=vcs.change_put(db,&change,&identity)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
+    testing.expect_value(t,store.commit(db),store.Error.None)
+    hs:=collab_state(&host.s)
+    hs.host_key,hs.revision=identity.key,rev
+    if guest!=nil {
+        guest.s.store,_=store.open(db.root)
+        collab_state(&guest.s).revision=rev
+        hs.peers[1].key=identity.key
+    }
+}
+
+@(private="file")
+proposal_load :: proc(s:^Session) {
+    st:=collab_state(s)
+    for &p in st.live.pending {
+        if p.kind!=.Code || len(p.files)>0 {continue}
+        w:=Live_Work{storage=&s.store,draft=p.draft,author=p.key}
+        context.allocator=runtime.heap_allocator()
+        defer live_stage_changes_free(&w.changes)
+        if live_draft_read(&w)=="" {_=live_take_diff(st,&p,&w)}
+    }
+}
+
+@(private="file")
+proposal_submit :: proc(s:^Session,kind:Live_Kind,changes:[]Live_Change) -> string {
+    if kind==.Import {return live_submit(s,kind,changes)}
+    st:=collab_state(s)
+    w:=Live_Work{storage=&s.store,revision=st.revision}
+    w.changes=slice.clone_to_dynamic(changes,context.temp_allocator)
+    if why:=live_draft_make(&w);why!="" {return why}
+    if why:=live_submit(s,kind,changes,w.draft);why!="" {return why}
+    if st.role==.Host {proposal_load(s)}
+    return ""
 }
 
 // What one end queued for the other is received there, as the session's
@@ -75,6 +139,7 @@ proposal_deliver :: proc(from,to:^Proposal_End) -> int {
         delete(message)
         count+=1
     }
+    if b.role==.Host && b.org=={} {proposal_load(&to.s)}
     clear(&peer.out)
     peer.head=0
     return count
@@ -153,7 +218,7 @@ live_paths_refuse_escapes_hidden_parts_and_the_wrong_kind :: proc(t:^testing.T) 
     }
 }
 
-// Code and imports share a wire format, but have separate activation rules.
+// Code travels by revision. Imports carry their files for review.
 @(test)
 only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
     host,guest:=new(Proposal_End),new(Proposal_End)
@@ -163,22 +228,23 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
     if !ok {return}
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     proposal_write(host,"game/main.odin","old\nsame\n")
+    proposal_base(t,host,guest,"game/main.odin","old\nsame\n")
 
     code:=[]Live_Change{
         {path="game/main.odin",before=proposal_hash("old\nsame\n"),data=transmute([]u8)string("new\nsame\n")},
         {path="game/extra.odin",data=transmute([]u8)string("extra\n")},
     }
-    testing.expect_value(t,live_submit(&guest.s,.Code,code),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,code),"")
     testing.expect_value(t,proposal_deliver(guest,host),1)
     if !testing.expect_value(t,len(hs.live.pending),1) {return}
     p:=&hs.live.pending[0]
     testing.expect_value(t,p.kind,Live_Kind.Code)
-    testing.expect_value(t,p.key,vcs.Key{0=9})
+    testing.expect_value(t,p.key,hs.peers[1].key)
     text,_:=proposal_disk(host,"game/main.odin")
     testing.expect_value(t,text,"old\nsame\n")
     _,here:=proposal_disk(host,"game/extra.odin")
     testing.expect(t,!here,"nothing is written before the combined check")
-    testing.expect_value(t,live_diff(transmute([]u8)string("old\nsame\n"),p.files[0].data,context.temp_allocator),"-old\n+new\n same\n")
+    testing.expect_value(t,live_diff(transmute([]u8)string("old\nsame\n"),p.files[1].data,context.temp_allocator),"-old\n+new\n same\n")
     testing.expect(t,strings.contains(live_review(&host.s,p.id,.Accept),"automatically"))
     testing.expect(t,strings.contains(live_install(&host.s,p),"verification"))
     proposal_checked(t,host,p)
@@ -212,7 +278,7 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
 
     // What the author did not see is never overwritten; a rejection tells them why.
     stale:=[]Live_Change{{path="game/main.odin",before=proposal_hash("old\nsame\n"),data=transmute([]u8)string("mine\n")}}
-    testing.expect_value(t,live_submit(&guest.s,.Code,stale),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,stale),"")
     proposal_deliver(guest,host)
     if !testing.expect_value(t,len(hs.live.pending),1) {return}
     testing.expect(t,strings.contains(live_install(&host.s,&hs.live.pending[0]),"changed since"))
@@ -227,7 +293,7 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
 
     // A new file must not be there yet.
     taken:=[]Live_Change{{path="game/extra.odin",data=transmute([]u8)string("again\n")}}
-    testing.expect_value(t,live_submit(&guest.s,.Code,taken),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,taken),"")
     proposal_deliver(guest,host)
     testing.expect(t,strings.contains(live_install(&host.s,&hs.live.pending[0]),"created since"))
     live_resolve(&host.s,hs,0,"conflict")
@@ -236,7 +302,7 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
     outside:=base.test_folder(t,"proposals-outside")
     if os.symlink(outside,fmt.tprintf("%s/game/link",host.root))==nil {
         linked:=[]Live_Change{{path="game/link/evil.odin",data=transmute([]u8)string("evil\n")}}
-        testing.expect_value(t,live_submit(&guest.s,.Code,linked),"")
+        testing.expect_value(t,proposal_submit(&guest.s,.Code,linked),"")
         proposal_deliver(guest,host)
         testing.expect(t,strings.contains(live_install(&host.s,&hs.live.pending[0]),"link"))
         testing.expect(t,!os.exists(fmt.tprintf("%s/evil.odin",outside)))
@@ -244,9 +310,9 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
     }
 
     // An author that left cannot be accepted; one that only reads proposes nothing.
-    testing.expect_value(t,live_submit(&guest.s,.Code,taken[:0]),fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES))
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,taken[:0]),fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES))
     later:=[]Live_Change{{path="game/later.odin",data=transmute([]u8)string("later\n")}}
-    testing.expect_value(t,live_submit(&guest.s,.Code,later),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,later),"")
     proposal_deliver(guest,host)
     hs.peers[1].client=78
     testing.expect(t,strings.contains(live_install(&host.s,&hs.live.pending[0]),"no longer in the session"))
@@ -254,14 +320,14 @@ only_verified_code_and_approved_imports_reach_the_host :: proc(t:^testing.T) {
     live_resolve(&host.s,hs,0,"conflict")
     proposal_deliver(host,guest)
     hs.peers[1].role=.Reader
-    testing.expect_value(t,live_submit(&guest.s,.Code,later),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,later),"")
     proposal_deliver(guest,host)
     testing.expect_value(t,len(hs.live.pending),0)
     proposal_deliver(host,guest)
     last=&gs.live.sent[gs.live.sent_count-1]
     testing.expect_value(t,string(last.reason[:last.reason_length]),"you only read this repository")
     gs.role_in_repo=.Reader
-    testing.expect(t,live_submit(&guest.s,.Code,later)!="")
+    testing.expect(t,proposal_submit(&guest.s,.Code,later)!="")
 }
 
 @(test)
@@ -418,11 +484,12 @@ a_proposal_cut_or_forged_is_refused_whole :: proc(t:^testing.T) {
     defer {proposal_end_destroy(guest);proposal_end_destroy(host)}
     if !ok {return}
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    proposal_base(t,host,guest)
     changes:=[]Live_Change{
         {path="game/a.odin",data=transmute([]u8)string("a\n")},
         {path="game/b.odin",data=transmute([]u8)string("b\n")},
     }
-    testing.expect_value(t,live_submit(&guest.s,.Code,changes),"")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,changes),"")
     message:=slice_clone(gs.peers[0].out[0])
     defer delete(message)
     for cut in 0..<len(message) {
@@ -431,10 +498,11 @@ a_proposal_cut_or_forged_is_refused_whole :: proc(t:^testing.T) {
     }
     forged:=slice_clone(message)
     defer delete(forged)
-    forged[6]=0xff // the count of files
+    testing.expect(t,len(message)<160)
+    forged[len(forged)-1]~=1 // mismatched ref
     collab_receive(&host.s,hs,1,forged,0)
     testing.expect_value(t,len(hs.live.pending),0)
-    forged[6]=2
+    forged[len(forged)-1]~=1
     forged[5]=9 // the kind
     collab_receive(&host.s,hs,1,forged,0)
     testing.expect_value(t,len(hs.live.pending),0)
@@ -442,7 +510,7 @@ a_proposal_cut_or_forged_is_refused_whole :: proc(t:^testing.T) {
     testing.expect_value(t,len(hs.live.pending),1)
     collab_receive(&host.s,hs,1,message,0)
     testing.expect_value(t,len(hs.live.pending),1)
-    testing.expect_value(t,live_submit(&guest.s,.Code,[]Live_Change{changes[0],changes[0]}),"game/a.odin is twice in the proposal")
+    testing.expect_value(t,proposal_submit(&guest.s,.Code,[]Live_Change{changes[0],changes[0]}),"game/a.odin is twice in the proposal")
 }
 
 @(test)
@@ -453,7 +521,6 @@ guest_agent_code_stays_private_until_the_host_verifies_the_combined_sources :: p
     defer {proposal_end_destroy(guest);proposal_end_destroy(host)}
     if !ok {return}
     m:=new(Ai);defer free(m)
-    defer if guest.s.store.root!="" {store.close(&guest.s.store)}
     defer ai_code_free(m)
     m.task_count=1
     task:=&m.tasks[0];task.id=1
@@ -466,36 +533,24 @@ guest_agent_code_stays_private_until_the_host_verifies_the_combined_sources :: p
     after:="package game\nSPEED :: 4\n"
     proposal_write(host,path,before)
     proposal_write(guest,path,before)
-    db,e:=store.open(fmt.tprintf("%s/test-store",guest.root))
-    if !testing.expect_value(t,e,store.Error.None) {return}
-    guest.s.store=db
-    document_name(guest.s.document,"main.scene","")
-    guest.s.document.id={1,2}
-    files:[2]vcs.File
-    for name,i in ([2]string{path,"project.mirai"}) {
-        data,read:=proposal_disk(guest,name)
-        if !testing.expect(t,read) {return}
-        addr,err:=store.put(&guest.s.store,transmute([]u8)data)
-        if !testing.expect_value(t,err,store.Error.None) {return}
-        files[i]={path=name,kind=.File,address=addr,size=u64(len(data))}
-    }
-    tree,te:=vcs.tree_build(&guest.s.store,files[:])
-    if !testing.expect_value(t,te,vcs.Error.None) {return}
-    author:=vcs.identity_make()
-    change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
-    rev,ce:=vcs.change_put(&guest.s.store,&change,&author)
-    if !testing.expect_value(t,ce,vcs.Error.None) {return}
+    proposal_base(t,host,guest,path,before)
+    rev:=collab_state(&guest.s).revision
     collab_state(&guest.s).revision,checkout.revision=rev,rev
     if !testing.expect_value(t,ai_code_begin(&guest.s,m,task),"") {return}
     work:=task.work
+    testing.expect(t,work.stage.folder=="" && work.thread==nil && !work.ready)
+    if !testing.expect(t,live_work_start(work,.Prepare)) {return}
     thread.join(work.thread)
     thread.destroy(work.thread)
     work.thread=nil
+    work.ready=true
+    testing.expect(t,!os.exists(fmt.tprintf("%s/assets",work.stage.folder)))
     if !testing.expect_value(t,work.problem,"") {return}
     if !testing.expect(t,work.stage.folder!=guest.root && work.revision==rev) {return}
     file:=fmt.tprintf("%s/%s",ai_task_folder(&guest.s,task),path)
     if !testing.expect(t,os.write_entire_file(file,transmute([]u8)after)==nil) {return}
     work.changes,_,_,_=live_stage_changes(&work.stage,live_task_path,runtime.heap_allocator())
+    if !testing.expect_value(t,live_draft_make(work),"") {return}
     work.action,task.finish_called,task.state=.Finish,true,.Done
     testing.expect(t,ai_code_end(&guest.s,m,task))
     result:=ai_task_result(&guest.s,task,context.temp_allocator,false,0)
@@ -526,16 +581,17 @@ a_hosts_agent_cannot_bypass_the_combined_build_or_overwrite_a_later_change :: pr
     theirs:="package game\n\na :: 10\nb :: 2\nc :: 3\n"
     ours:="package game\n\na :: 1\nb :: 2\nc :: 30\n"
     both:="package game\n\na :: 10\nb :: 2\nc :: 30\n"
+    proposal_base(t,host,nil,path,first)
     proposal_write(host,path,ours)
-    change:=Live_Change{path=path,before=proposal_hash(first),base_data=transmute([]u8)first,data=transmute([]u8)theirs}
-    if !testing.expect_value(t,live_submit(s,.Code,{change}),"") {return}
+    change:=Live_Change{path=path,before=proposal_hash(first),data=transmute([]u8)theirs}
+    if !testing.expect_value(t,proposal_submit(s,.Code,{change}),"") {return}
     p:=&st.live.pending[0]
     testing.expect(t,p.local && live_author(st,p)==0 && !st.build_pending)
     testing.expect(t,strings.contains(live_check(s,p),"Stale"))
     if !testing.expect_value(t,live_rebase(s,st,p),"") {return}
     testing.expect_value(t,string(p.files[0].data),both)
     testing.expect_value(t,p.files[0].before,proposal_hash(ours))
-    testing.expect(t,st.live.held==len(p.message))
+    testing.expect(t,st.live.held==live_bytes(p))
     testing.expect_value(t,live_check(s,p),"")
     testing.expect(t,strings.contains(live_install(s,p),"verification"))
     proposal_checked(t,host,p)
@@ -552,15 +608,15 @@ a_hosts_agent_cannot_bypass_the_combined_build_or_overwrite_a_later_change :: pr
     live_activation_end(s,st,"")
     testing.expect(t,st.live.held==0 && !st.build_pending)
     proposal_write(host,path,"package game\n\na :: 99\nb :: 2\nc :: 3\n")
-    if !testing.expect_value(t,live_submit(s,.Code,{change}),"") {return}
+    if !testing.expect_value(t,proposal_submit(s,.Code,{change}),"") {return}
     p=&st.live.pending[0]
     testing.expect(t,strings.contains(live_rebase(s,st,p),"Conflicting"))
     testing.expect_value(t,string(p.files[0].data),theirs)
     text,_=proposal_disk(host,path)
     testing.expect(t,strings.contains(text,"a :: 99"))
     live_resolve(s,st,0,"conflict")
-    change.base_data=transmute([]u8)ours
-    testing.expect(t,strings.contains(live_submit(s,.Code,{change}),"base"))
+    change.before=proposal_hash(ours)
+    testing.expect(t,strings.contains(proposal_submit(s,.Code,{change}),"base"))
     testing.expect_value(t,len(st.live.pending),0)
 }
 
@@ -573,7 +629,7 @@ a_task_finishes_only_in_its_own_live_session :: proc(t:^testing.T) {
     s,c:=&guest.s,collab_of(&guest.s)
     c.client=88
     task:=&guest.ai.tasks[0]
-    w:=Live_Work{client=88,role=.Guest}
+    w:=Live_Work{client=88,role=.Guest,ready=true}
     task.work=&w
     defer {task.work=nil}
     method:=api.Method{name="finish"}
@@ -597,7 +653,7 @@ a_task_finishes_only_in_its_own_live_session :: proc(t:^testing.T) {
     call.waits=false
     testing.expect(t,live_work_call(s,task,&call) && !call.waits && call.failed)
     c.client=88
-    for name in ([]string{"collab.review","kai.publish","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","material.program.edit"}) {
+    for name in ([]string{"collab.review","collab.propose","memory.save","kai.publish","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","material.program.edit"}) {
         method.name=name
         call.failed=false
         testing.expect(t,live_work_call(s,task,&call) && call.failed,name)
@@ -613,13 +669,14 @@ failed_activation_restores_only_the_code_it_installed :: proc(t:^testing.T) {
     s,st:=&host.s,collab_state(&host.s)
     old:="package game\nA :: 1"
     candidate:="package game\nA :: 2"
+    proposal_base(t,host,nil,"game/main.odin",old)
     proposal_write(host,"game/main.odin",old)
     changes:=[]Live_Change{
         {path="game/main.odin",before=proposal_hash(old),data=transmute([]u8)candidate},
         {path="game/extra.odin",data=transmute([]u8)string("package game")},
         {path="game/extra_test.odin",data=transmute([]u8)string("package game")},
     }
-    if !testing.expect_value(t,live_submit(s,.Code,changes),"") {return}
+    if !testing.expect_value(t,proposal_submit(s,.Code,changes),"") {return}
     p:=&st.live.pending[0]
     proposal_checked(t,host,p)
     if !testing.expect_value(t,live_install(s,p),"") {return}
@@ -675,8 +732,9 @@ a_verified_change_survives_a_restart_held_by_the_api :: proc(t:^testing.T) {
     old:="package game\nA :: 1"
     candidate:="package game\nA :: 2"
     path:="game/main.odin"
+    proposal_base(t,host,nil,path,old)
     proposal_write(host,path,old)
-    if !testing.expect_value(t,live_submit(s,.Code,{{path=path,before=proposal_hash(old),data=transmute([]u8)candidate}}),"") {return}
+    if !testing.expect_value(t,proposal_submit(s,.Code,{{path=path,before=proposal_hash(old),data=transmute([]u8)candidate}}),"") {return}
     p:=&st.live.pending[0]
     proposal_checked(t,host,p)
     if !testing.expect_value(t,live_install(s,p),"") {return}
@@ -732,6 +790,7 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
     db,e:=store.open(base.test_folder(t,"resume-store"))
     if !testing.expect_value(t,e,store.Error.None) {return}
     s.store=db
+    proposal_base(t,host,guest)
     k:Kai
     authorship:Kai_Authorship
     s.kai,s.kai_authorship=&k,&authorship
@@ -743,15 +802,27 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
     }
     if !testing.expect_value(t,kai_enable(s),"") {return}
     hs.host_key=k.key
-    hs.org,hs.repo,hs.port={0=1},{0=2},7950
+    hs.port=7950
+    writer:=vcs.identity_make()
+    hs.peers[1].key=writer.key
     link:=Collab_Link{step=.Open,writes=true}
     hs.link=&link
     for path,i in ([]string{"game/main.odin","assets/rock.mesh","editor/tools.odin","game/local.odin"}) {
         sender:=s if i==3 else &guest.s
         change:=Live_Change{path=path,data=transmute([]u8)string("candidate")}
-        if !testing.expect_value(t,live_submit(sender,i==1?.Import:.Code,{change}),"") {return}
+        if sender!=s && i!=1 {
+            // Two devices sharing one physical test store need separate signing keys.
+            w:=Live_Work{storage=&s.store,revision=hs.revision}
+            w.changes=slice.clone_to_dynamic([]Live_Change{change},context.temp_allocator)
+            if !testing.expect_value(t,live_draft_make(&w),"") {return}
+            c,_:=vcs.change_get(&s.store,w.draft.revision,context.temp_allocator)
+            c.author=writer.key
+            w.draft.revision,_=vcs.change_put(&s.store,&c,&writer)
+            if !testing.expect_value(t,live_submit(sender,.Code,{change},w.draft),"") {return}
+        } else if !testing.expect_value(t,proposal_submit(sender,i==1?.Import:.Code,{change}),"") {return}
         if sender!=s {testing.expect_value(t,proposal_deliver(guest,host),1)}
     }
+    hs.org,hs.repo={0=1},{0=2}
     if !testing.expect_value(t,len(hs.live.pending),4) {return}
     proposal_checked(t,host,&hs.live.pending[0])
     if !testing.expect_value(t,live_install(s,&hs.live.pending[0]),"") {return}
@@ -770,17 +841,18 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
     live_proposals_free(&hs.live)
     if !testing.expect(t,live_reopen_restore(s,hs,r.proposals)) {return}
     if !testing.expect_value(t,len(hs.live.pending),3) {return}
+    proposal_load(s)
     held:=0
     for &p,i in hs.live.pending {
         testing.expect(t,p.id==i+2 && p.local==(i==2) && p.validation==.Unchecked &&
             p.kind==(i==0?.Import:.Code) && string(p.files[0].data)=="candidate")
-        held+=len(p.message)
+        held+=live_bytes(&p)
     }
     testing.expect(t,hs.live.held==held && hs.live.ids==4 && hs.live.sent_ids==1)
     peer^={used=true,joined=true,admitted=true,client=77,key={0=8},role=.Writer}
     live_reopen_confirm(hs,1)
     testing.expect_value(t,proposal_deliver(host,guest),0)
-    peer.key,peer.joined={0=9},false
+    peer.key,peer.joined=hs.live.pending[1].key,false
     ready:serial.Writer
     collab_begin(&ready,.Ready)
     serial.write_u64(&ready,peer.snapshot)
@@ -789,4 +861,154 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
     testing.expect_value(t,proposal_deliver(host,guest),2)
     testing.expect(t,gs.live.sent[0].state==.Accepted && gs.live.sent[1].state==.Waiting &&
         gs.live.sent[2].state==.Waiting && live_author(hs,&hs.live.pending[1])==1)
+}
+
+@(test)
+live_writers_send_private_code_through_the_hub :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    engine,_:=os.lookup_env("MIRAI_ROOT",a)
+    paths:=build.engine_paths(engine,build.ENGINE_MODE_HERE,a)
+    if !os.is_file(paths.stamp) {return}
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"live-proposals") {return}
+    defer hub.server_stop(&sv)
+    host,guest:=new(Proposal_End),new(Proposal_End)
+    defer {free(host);free(guest)}
+    if !proposal_end_init(t,host,"draft-host",.Host) {return}
+    defer proposal_end_destroy(host)
+    if !proposal_end_init(t,guest,"draft-guest",.Guest) {return}
+    defer proposal_end_destroy(guest)
+    hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    host.s.program,guest.s.program=paths.editor_program,paths.editor_program
+    path:="game/main.odin"
+    original:="package game\n\na :: 1\nb :: 2\nc :: 3\n"
+    ours:="package game\n\na :: 1\nb :: 2\nc :: 30\n"
+    proposal_base(t,host,nil,path,original,`package game
+import "core:testing"
+@(test)
+merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
+`)
+    guest.s.store,_=store.open(base.test_folder(t,"live-proposal-writer"))
+    admin,writer:remote.Team
+    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.team_close(&admin)
+    if !testing.expect_value(t,remote.team_open(&writer,&guest.s.store),vcs.Error.None) {return}
+    defer remote.team_close(&writer)
+    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.team_profile_set(&writer,"Ben","Desk"),vcs.Error.None)
+    server:=kai_server_text(&sv)
+    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+    repo:=vcs.random_id(vcs.Repo_Id)
+    se,ge:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
+    defer remote.session_close(&se)
+    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    _,je:=remote.team_join(&writer,remote.invite_text(server,org,secret))
+    if !testing.expect_value(t,je,vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.team_connect(&writer,org,&ge),vcs.Error.None) {return}
+    defer remote.session_close(&ge)
+    rev:=hs.revision
+    if !testing.expect_value(t,remote.push_head(&se,&host.s.store,org,repo,rev,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&ge,&guest.s.store,org,repo,rev,nil),vcs.Error.None) {return}
+    parent,_:=vcs.change_get(&host.s.store,rev,a)
+    files:=make([dynamic]vcs.File,a)
+    testing.expect_value(t,vcs.tree_files(&host.s.store,parent.tree,&files,a),vcs.Error.None)
+    for f in files {
+        if strings.has_prefix(f.path,"assets/") {continue}
+        if !testing.expect_value(t,remote.fetch_objects(&ge,&guest.s.store,org,repo,{f.address},rev),vcs.Error.None) {return}
+    }
+    hs.org,gs.org,hs.repo,gs.repo,gs.revision=org,org,repo,repo,rev
+    hs.peers[1].key=writer.identity.key
+    join :: proc(w:^Live_Work) {
+        thread.join(w.thread)
+        thread.destroy(w.thread)
+        w.thread=nil
+    }
+    state:=new(Api_State)
+    defer free(state)
+    if !testing.expect_value(t,api.server_init(&state.server,{port=0,max_methods=32,max_connections=1,
+        max_request=64<<10,max_response=256<<10,scratch=512<<10}),api.Init_Error.None) {return}
+    defer api.server_destroy(&state.server)
+    collab_api_register(&guest.s,state)
+    if !testing.expectf(t,state.refused==0,"%s",state.refusal) {return}
+    for value,i in ([]int{10,20}) {
+        proposal_write(host,path,ours)
+        theirs:=fmt.tprintf("package game\n\na :: %d\nb :: 2\nc :: 3\n",value)
+        if i==0 {
+            task:=&guest.ai.tasks[0]
+            guest.ai.task_count=1
+            worker:=&guest.ai.workers[0]
+            task.id,worker.task=1,1
+            if !testing.expect(t,live_stage_open(&worker.scratch,"","live-writer-*")) {return}
+            defer live_stage_close(&worker.scratch)
+            defer ai_code_free(&guest.ai)
+            if !testing.expect_value(t,ai_code_begin(&guest.s,&guest.ai,task),"") {return}
+            w:=task.work
+            method:=api.method_find(&state.server,"agent.workspace")
+            result:Api_Agent_Workspace
+            call:=api.Call{server=&state.server,method=method,result=&result,allocator=a,can_wait=true}
+            if !testing.expect(t,live_work_call(&guest.s,task,&call) && call.waits) {return}
+            join(w)
+            if !testing.expect_value(t,w.problem,"") {return}
+            if !testing.expect(t,live_work_call(&guest.s,task,&call) && result.folder!="") {return}
+            testing.expect(t,strings.has_prefix(result.folder,worker.scratch.folder))
+            testing.expect(t,!os.exists(project.path(result.folder,"assets",allocator=a)))
+            testing.expect_value(t,os.write_entire_file(project.path(result.folder,path,allocator=a),theirs),nil)
+            if !testing.expect(t,live_work_start(w,.Finish)) {return}
+            join(w)
+            if !testing.expect_value(t,w.problem,"") {return}
+            task.state,task.finish_called=.Done,true
+            testing.expect(t,ai_code_end(&guest.s,&guest.ai,task))
+        } else {
+            proposal_write(guest,path,theirs)
+            params:Api_Collab_Propose
+            base.text_set(params.folder[:],guest.root)
+            vcs.hex_text(rev[:],params.revision[:])
+            base.text_set(params.paths[0][:],path)
+            method:=api.method_find(&state.server,"collab.propose")
+            result:Api_Collab_Proposals
+            call:=api.Call{server=&state.server,method=method,params=&params,result=&result,allocator=a,can_wait=true}
+            api_collab_propose(&guest.s,&call)
+            if !testing.expectf(t,call.waits,"%s",call.error.message) {return}
+            join(gs.live.proposing)
+            api_collab_propose(&guest.s,&call)
+            if !testing.expectf(t,!call.failed,"%s",call.error.message) {return}
+        }
+        if !testing.expect_value(t,proposal_deliver(guest,host),1) {return}
+        if !testing.expect_value(t,len(hs.live.pending),1) {return}
+        p:=&hs.live.pending[0]
+        ref:=live_ref(p.draft.revision)
+        draft,err:=remote.ephemeral_get(&se,org,repo,ref)
+        if !testing.expect(t,err==.None && draft.author==writer.identity.key && len(p.message)==LIVE_DRAFT_BYTES) {return}
+        invalid:=slice.clone(p.message,a)
+        invalid[len(invalid)-1]~=1
+        _,why:=live_parse(&host.s,invalid)
+        testing.expect(t,why!="")
+        testing.expect(t,live_hold(&host.s,hs,1,p.their,invalid[:len(invalid)-1])!="")
+        wrong:=Live_Work{storage=&host.s.store,org=org,repo=repo,draft=p.draft,author=admin.identity.key}
+        testing.expect_value(t,live_draft_read(&wrong),"Invalid Kai draft")
+        if !testing.expect_value(t,live_validate(&host.s,hs,p),"") {return}
+        join(p.work)
+        if !testing.expect_value(t,p.work.problem,"") {return}
+        if !testing.expect(t,live_take_diff(hs,p,p.work)) {return}
+        live_work_destroy(p.work)
+        p.work=nil
+        if !testing.expect_value(t,live_validate(&host.s,hs,p),"") {return}
+        join(p.work)
+        if !testing.expect_value(t,p.work.problem,"") {return}
+        testing.expect(t,!os.exists(project.path(p.work.stage.folder,"assets",allocator=a)))
+        p.checked,p.validation=p.work.checked,.Passed
+        if !testing.expect_value(t,live_install(&host.s,p),"") {return}
+        text,_:=proposal_disk(host,path)
+        testing.expect_value(t,text,fmt.tprintf("package game\n\na :: %d\nb :: 2\nc :: 30\n",value))
+        live_activation_end(&host.s,hs,"")
+        testing.expect_value(t,proposal_deliver(host,guest),1)
+        for w in gs.live.dropping {if w!=nil {join(w)}}
+        live_drafts_poll(&gs.live)
+        _,gone:=remote.ephemeral_get(&se,org,repo,ref)
+        testing.expect_value(t,gone,vcs.Error.Missing)
+    }
 }

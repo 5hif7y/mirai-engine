@@ -383,7 +383,16 @@ ai_prompt_stable :: proc(s:^Session,kind:ai_store.Conversation_Kind,root:="") ->
     strings.write_string(&b,"When `response` names entities of the scene, write each one as [Name](entity:ID) with the id the API gives it: the chat shows it as a pill that selects it. Name an asset you created or changed as [Name](asset:path), with its path under the assets folder (materials/Wet stone.mat): the pill opens its document.\n")
     fmt.sbprint(&b,"When you need the user to decide instead of guessing, finish with a `question` instead of closing the subject; their answer arrives as the next message of this conversation.\n")
     strings.write_string(&b,"- Your work is the game of this project: edit the open scene through the editor API, play it when the user asks to try or test something, and write game code (components, storages and loop functions) in the project folder when the request needs it. Do only what the request asks. The engine is not part of your work: do not read or change its source or its documentation, and do not write outside the project folder.\n")
-    fmt.sbprintf(&b,"- You build the code you write; the user never does. `%s` compiles it, answers when it ends with each error and its file and line, and a build that succeeds loads it into the running editor, new components and storages too, without closing it or ending this turn. `%s` checks the types without building, and `%s` runs the @(test) procedures of a package of the project and answers when they end with each one that failed. `play_start` builds first by itself when an Odin source changed and answers when the game plays. Assets and shaders you change on disk are picked up by the editor at its next call.\n",ai_tool_name("build.start"),ai_tool_name("build.check"),ai_tool_name("build.test"))
+    if root!=s.project_root {
+        fmt.sbprintf(&b,"- In live collaboration, this directory is private scratch. "+
+            "Edit the shared scene and assets only through Mirai. Before reading or editing code "+
+            "call %s and use only its returned folder for this turn. Edit only game/ and editor/ "+
+            "Odin sources. Never move or remove files, use Kai or open another editor. "+
+            "Build tools use private sources. Finish builds and tests them before host integration. "+
+            "Play uses the last synchronized build.\n",ai_tool_name("agent.workspace"))
+    } else {
+        fmt.sbprintf(&b,"- You build the code you write; the user never does. `%s` compiles it, answers when it ends with each error and its file and line, and a build that succeeds loads it into the running editor, new components and storages too, without closing it or ending this turn. `%s` checks the types without building, and `%s` runs the @(test) procedures of a package of the project and answers when they end with each one that failed. `play_start` builds first by itself when an Odin source changed and answers when the game plays. Assets and shaders you change on disk are picked up by the editor at its next call.\n",ai_tool_name("build.start"),ai_tool_name("build.check"),ai_tool_name("build.test"))
+    }
     if decl,plugins:=code_api_folders(s);decl!="" {
         fmt.sbprintf(&b,"- The public API the code of the project compiles against is in %s (the collection `mirai`)",decl)
         if plugins!="" {fmt.sbprintf(&b," and %s (the collection `plugins`)",plugins)}

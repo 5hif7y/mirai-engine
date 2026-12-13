@@ -129,6 +129,7 @@ Ai_Task :: struct {
     steer_count:int,
     compact:Ai_Compact,      // the /compact the editor sent is running; the state of the chat goes back to compact_state
     compact_state:Ai_Task_State,
+    live_native:bool, // the native id belongs to a private live worker
     stable_native:[256]u8,   // the native session that has the stable instructions
     notes_native:[256]u8,    // the native session that was asked to save its notes
 }

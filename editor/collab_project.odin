@@ -602,6 +602,8 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
     if st.phase==.Updating && offered==st.asked {
         kept:=false
         if offered!=st.revision {
+            copy(st.live.bases[1:],st.live.bases[:])
+            st.live.bases[0]=st.revision
             st.revision=offered
             st.publish_ms=time.duration_milliseconds(time.tick_since(st.publish_at))
             for &peer,i in st.peers {

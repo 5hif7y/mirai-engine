@@ -27,14 +27,14 @@ Ai_Code_File :: struct {
     modified:i64,
 }
 
-// Live turns run against a frozen copy, including the host's own agents.
+// A live turn reserves its base. Only agent.workspace exports it.
 ai_code_begin :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
     ai_code_files_free(&task.code)
     if collab_active(s) || live_guest(s) {
         w,why:=live_work_create(s,collab_state(s))
         if why!="" {return why}
         task.work=w
-        if !live_work_start(w,.Prepare) {return "Cannot start the task workspace"}
+        if worker:=ai_task_worker(m,task.id);worker!=nil {w.scratch=worker.scratch.folder}
         return ""
     }
     // Not nil once taken, for a project without files too.
@@ -52,11 +52,12 @@ ai_code_end :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> (kept:bool) {
         defer {live_work_destroy(w);task.work=nil}
         if task.state!=.Done || !task.finish_called || w.action!=.Finish || !live_work_poll(w) || w.problem!="" || len(w.changes)==0 {return}
         st:=collab_state(s)
-        if st==nil || st.role!=w.role || collab_of(s).client!=w.client || st.phase!=.Joined {
+        if st==nil || st.role!=w.role || st.org!=w.org || st.repo!=w.repo ||
+           collab_of(s).client!=w.client || st.phase!=.Joined {
             ai_task_note(s,task,"The session ended before the code could sync")
             return
         }
-        if why:=live_submit(s,.Code,w.changes[:]);why!="" {
+        if why:=live_submit(s,.Code,w.changes[:],w.draft);why!="" {
             ai_task_note(s,task,"The code could not sync: %s",why)
         } else {
             for &change in w.changes {ai_task_line_add(s,task,change.path,.Source)}
@@ -130,7 +131,11 @@ ai_code_free :: proc(m:^Ai) {
 }
 
 ai_task_folder :: proc(s:^Session,task:^Ai_Task) -> string {
-    return task.work.stage.folder if task.work!=nil else s.project_root
+    if w:=task.work;w!=nil {
+        if w.ready {return w.stage.folder}
+        return w.scratch
+    }
+    return s.project_root
 }
 
 // A file the turn changed, created or removed, as a file of the change set:
@@ -210,8 +215,4 @@ ai_code_walk :: proc(s:^Session,m:^Ai,folder,relative:string,out:^[dynamic]Ai_Co
         }
         append(out,file)
     }
-}
-
-ai_stage_instructions :: proc(task:^Ai_Task) -> string {
-    return fmt.tprintf("Earlier messages are history. This turn has fresh private sources in %s. Only edit .odin files under game/ and editor/ there. Do not move or delete files, edit generated files, use Kai, publish or start another editor. Scene and asset tools affect the shared World immediately. Play uses the last synchronized code. build.check, build.test and build.start use your private sources. Call finish when ready. It builds and runs project tests. Fix any failure and try finish again. The host automatically checks the merged code and syncs it on success. New components can be used in the scene after synchronization. The current request follows.",task.work.stage.folder)
 }

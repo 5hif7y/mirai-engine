@@ -51,7 +51,7 @@ import "mirai:ui"
 // travel as chunks of the stores (collab_chunks.odin).
 
 COLLAB_PORT :: 7950 // a host's, unless another is asked; taken, the system gives another
-COLLAB_VERSION :: 17 // of the messages: an editor of another one has another version of the project
+COLLAB_VERSION :: 18 // of the messages: an editor of another one has another version of the project
 COLLAB_PEERS :: 8
 COLLAB_NAME_BYTES :: 32
 COLLAB_SELECTION :: 16
@@ -744,6 +744,7 @@ collab_update :: proc(s:^Session) {
     // advertises the previous revision. Compare Hellos only after both match.
     if st.phase==.Ended || st.role==.Host && st.phase==.Updating {return}
     if st.role==.Host && st.phase==.Joined {live_validation_poll(s,st)}
+    live_drafts_poll(&st.live)
     for command in wire.host_poll(&st.host) {
         collab_command(s,st,command,now)
         if st.phase==.Ended {return}

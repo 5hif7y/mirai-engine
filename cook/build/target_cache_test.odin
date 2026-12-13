@@ -7,6 +7,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:store"
 
 // A job that builds the library of the editor of a fixture project.
 @(private)
@@ -67,6 +68,7 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
     }
     defer for &p in projects {project.close(&p)}
     if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
+    testing.expect_value(t,os.write_entire_file(engine_paths(engine,.Dev).stamp,"engine A"),nil)
     cache:=project.path(engine,".mirai","cache",TARGET_CACHE)
 
     Damage :: enum {None,Library,List,Objects}
@@ -94,6 +96,23 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         {0,2,3,true,.Objects,.Built,false,false},
         {1,2,3,true,.None,.Built,true,false},
     }
+    // Stand in for an authenticated backing. Deliberately return the bytes even
+    // for a different key so the build must check the platform and stamp itself.
+    Backing :: struct {key:store.Hash,bytes:[]u8,hits:int}
+    backing:Backing
+    shared:=Target_Source{
+        user=&backing,code={0=1},
+        give=proc(user:rawptr,key:store.Hash,bytes:[]u8) {
+            b:=(^Backing)(user)
+            b.key,b.bytes=key,slice.clone(bytes)
+        },
+        take=proc(user:rawptr,key:store.Hash,limit:int) -> []u8 {
+            b:=(^Backing)(user)
+            if len(b.bytes)==0 || len(b.bytes)>limit {return nil}
+            b.hits+=1
+            return slice.clone(b.bytes)
+        },
+    }
     published:[2]string
     built_from:[2][2]int
     for c,at in cases {
@@ -119,8 +138,31 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         }
         failure:=job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev,asset_skip=true})
         if !testing.expectf(t,failure==.None,"step %d: %v: %s",at,failure,job.result.text) {return}
+        if at<2 {
+            job.targets=shared
+            paths:=engine_paths(engine,.Dev)
+            job.engine_folder=paths.folder
+            testing.expect_value(t,os.write_entire_file(paths.stamp,"engine A"),nil)
+            if at==1 {
+                if !testing.expect(t,len(backing.bytes)>100 && backing.key!={}) {return}
+                current,_:=target_remote_key(job)
+                testing.expectf(t,current==backing.key,"wanted %v got %v",current,backing.key)
+                if !testing.expect_value(t,os.remove_all(cache),nil) {return}
+                for index in ([]int{0,32,len(backing.bytes)-1}) {
+                    backing.bytes[index]~=1
+                    _,found:=target_cache_find(job)
+                    testing.expect(t,!found,"wrong platform, fingerprint or damaged objects")
+                    backing.bytes[index]~=1
+                }
+                testing.expect_value(t,os.write_entire_file(paths.stamp,"engine B"),nil)
+                _,found:=target_cache_find(job)
+                testing.expect(t,!found,"wrong engine stamp")
+                testing.expect_value(t,os.write_entire_file(paths.stamp,"engine A"),nil)
+            }
+        }
         job_schedule(job)
         result:=job_wait(job)
+        if at==1 {testing.expect(t,backing.hits>=5 && result.restored)}
         if !testing.expectf(t,result.status!=.Failed,"step %d: %v: %v %s",at,result.failure,result.diagnostics,result.text) {return}
         testing.expectf(t,result.status==c.status && result.restored==c.restored && result.relinked==c.relinked,
             "step %d: %v, restored %v, relinked %v",at,result.status,result.restored,result.relinked)
@@ -204,8 +246,8 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
 }
 
 // An entry names its sources by the folder they are under, the longer first,
-// so that another folder reads its own; what the machine shares keeps its
-// path, and a source elsewhere or one that reaches above a folder has no name.
+// so another folder reads its own. Shared paths resolve under local roots.
+// Sources elsewhere or reaching above a folder have no name.
 @(test)
 the_sources_of_an_entry_are_named_by_the_folder_they_are_under :: proc(t:^testing.T) {
     Case :: struct {
@@ -218,8 +260,8 @@ the_sources_of_an_entry_are_named_by_the_folder_they_are_under :: proc(t:^testin
         for c in ([]Case{
             {strings.concatenate({demo,"/game/game.odin"},context.temp_allocator),"<project>/game/game.odin"},
             {"/work/engine/core/data.odin","<root>/core/data.odin"},
-            {"/deps/odin/core/os/os.odin","/deps/odin/core/os/os.odin"},
-            {"/tools/odin/base/runtime/core.odin","/tools/odin/base/runtime/core.odin"},
+            {"/deps/odin/core/os/os.odin","<shared0>/odin/core/os/os.odin"},
+            {"/tools/odin/base/runtime/core.odin","<shared1>/base/runtime/core.odin"},
             {"/work/shared/library.odin",""},
             {"/work/engineer/core/data.odin",""},
             {strings.concatenate({demo,"/../other/game.odin"},context.temp_allocator),""},

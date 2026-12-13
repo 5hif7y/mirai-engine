@@ -292,5 +292,11 @@ Api_Agent_Workspace :: struct {folder:string}
 
 @(private)
 api_agent_workspace :: proc(s:^Session,call:^api.Call) {
+    if !collab_active(s) && !live_guest(s) && s.project_root!="" && call.client_tag!="" && s.ai!=nil {
+        if task:=ai_task_named(s.ai,call.client_tag);task!=nil && task.work==nil {
+            api.call_result(call,Api_Agent_Workspace).folder=strings.clone(s.project_root,call.allocator)
+            return
+        }
+    }
     api.call_fail(call,api.NOT_NOW,"Only an agent in a live turn can open a private workspace")
 }

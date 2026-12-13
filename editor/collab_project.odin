@@ -738,14 +738,14 @@ collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
             return
         }
         st.probed,st.role_in_repo=probed,peer.role
-        addresses:[vcs.SESSION_CANDIDATES]wire.Address
+        #assert(wire.CANDIDATES>=1+vcs.SESSION_CANDIDATES)
+        addresses:[wire.CANDIDATES]wire.Address
         n:=0
         if st.at.kind!=.None {
             addresses[0]=st.at
             n=1
         }
         for c in peer.candidates[:peer.count] {
-            if n==len(addresses) {break}
             if c.port==0 {continue}
             addresses[n]=remote.live_address(c)
             n+=1

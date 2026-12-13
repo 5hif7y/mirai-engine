@@ -225,7 +225,7 @@ Collab_State :: struct {
     code:store.Hash,     // content digest of the sources of the loaded build
     probed:bool,         // the server's echo answered this end's UDP
     at:wire.Address,     // a guest: the host there before where the server says (a test's network)
-    host_addresses:[vcs.SESSION_CANDIDATES]wire.Address, // a guest: where the host is
+    host_addresses:[wire.CANDIDATES]wire.Address, // a guest: where the host is
     self:u8,
     peers:[COLLAB_PEERS]Collab_Peer,
     layout:u32,
@@ -914,7 +914,7 @@ collab_admit :: proc(s:^Session,st:^Collab_State,from:int,identity:[]u8,authoriz
 @(private)
 collab_unreachable :: proc(st:^Collab_State) -> string {
     if st.link!=nil && st.link.need_relay {return "The host did not answer directly or through the Kai relay. Check that the host is still online and join again."}
-    if st.probed {return "the host did not answer at the addresses the org's server knows: its router may not let UDP in. The host can turn on UPnP in its router, forward its UDP port, use IPv6, or both of you a VPN"}
+    if st.probed {return "the host did not answer at the addresses the org's server knows: its router may not let UDP in. Try a network with PCP or NAT-PMP, IPv6, or a shared LAN"}
     return "the host did not answer, and the org's server could not see where this editor's UDP comes from: this network may block UDP. Try another network, IPv6 or a VPN"
 }
 

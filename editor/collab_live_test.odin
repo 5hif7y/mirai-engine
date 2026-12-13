@@ -290,16 +290,16 @@ guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     lan:=wire.address_ip4(192,168,1,40,39461)
     public:=wire.address_ip4(8,8,8,8,49123)
     v6:=wire.address_loopback6(39461)
-    gs.at={}
+    gs.at=wire.address_loopback(39461)
     gs.link.peer.count=3
     gs.link.peer.candidates={
         remote.live_candidate(public),remote.live_candidate(lan),remote.live_candidate(v6),
     }
-    // The memory transport cannot reach IP endpoints, so all three are still pending.
+    // The memory transport cannot reach IP endpoints, so all four are still pending.
     live_step(n)
     live_step(n)
-    testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(3))
-    testing.expect(t,gs.host_addresses==[3]wire.Address{public,lan,v6})
+    testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(4))
+    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{gs.at,public,lan,v6})
 }
 
 @(test)

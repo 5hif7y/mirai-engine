@@ -301,13 +301,22 @@ Highlight light_highlight(Light light, float3 position, float3 mirror, float alp
     return h;
 }
 
-// How far a shadow ray goes towards a point of a light `far` away: short of
-// the box around its sphere, so that a lamp that holds it casts no shadow of
-// it and the ray does not look among the triangles of the lamp; short of the
-// plane of a rectangle, so that the surface that shows it casts none.
+// How far a shadow ray that leaves `origin` along `direction` goes towards a
+// point of a light `far` away from it: short of the box around its sphere, so
+// that a lamp that holds it casts no shadow of it and the ray does not look
+// among the triangles of the lamp; short of the plane of a rectangle by
+// LIGHT_RECT_CLEARANCE across it, however the ray leans, so that the surface
+// that shows it casts none. Measured along the ray, that clearance let a ray
+// that grazes the plane, or one whose origin stands off its surface towards
+// the light, end inside the mesh that shows the rectangle.
 static const float LIGHT_CLEARANCE = 1.75;
-float light_reach(Light light, float far) {
-    if (light_is_rect(light)) return max(far - 0.02, 0.0);
+static const float LIGHT_RECT_CLEARANCE = 0.02; // metres
+float light_reach(Light light, float3 origin, float3 direction, float far) {
+    if (light_is_rect(light)) {
+        float room = dot(origin - light.position_range.xyz, light.direction_cone.xyz) - LIGHT_RECT_CLEARANCE;
+        float approach = -dot(direction, light.direction_cone.xyz);
+        return room > 0.0 && approach > 0.0 ? min(room / approach, far) : 0.0;
+    }
     return max(far - LIGHT_CLEARANCE * light.size.x - 0.02, 0.0);
 }
 
@@ -1231,21 +1240,22 @@ bool lights_moved_near(float3 position) {
     return false;
 }
 
-// Where the shadow ray of node `at` of a cut goes from a point: to the light
-// of a leaf, or of a group to the light in the middle of its share; to the
-// point of a rectangle or a capsule the point aims at, else to its center.
-// Gives that light, the direction and how far the ray goes.
-uint cut_ray(uint at, float3 position, float3 normal, uint share, out float3 direction, out float reach) {
+// Where the shadow ray of node `at` of a cut goes from `origin`, where it
+// leaves a point: to the light of a leaf, or of a group to the light in the
+// middle of its share; to the point of a rectangle or a capsule the point
+// aims at, else to its center. Gives that light, the direction and how far
+// the ray goes.
+uint cut_ray(uint at, float3 origin, float3 normal, uint share, out float3 direction, out float reach) {
     Light_Node node = light_nodes[at];
     if ((node.flags & LIGHT_NODE_LEAF) == 0u) {
         float chance;
-        node = light_nodes[node_light(at, 0.5, position, normal, chance, share)];
+        node = light_nodes[node_light(at, 0.5, origin, normal, chance, share)];
     }
     Light aimed = lights[node.child];
-    float3 toward = light_is_rect(aimed) || light_is_capsule(aimed) ? light_aim(aimed, position, normal) : aimed.position_range.xyz - position;
+    float3 toward = light_is_rect(aimed) || light_is_capsule(aimed) ? light_aim(aimed, origin, normal) : aimed.position_range.xyz - origin;
     float distance = length(toward);
     direction = toward / max(distance, 1e-6);
-    reach = light_reach(aimed, distance);
+    reach = light_reach(aimed, origin, direction, distance);
     return node.child;
 }
 
@@ -1269,7 +1279,7 @@ bool lights_changed(float3 position, float3 normal, float bias, uint budget, uin
     for (uint i = 0u; i < count; i++) {
         float3 direction;
         float reach;
-        cut_ray(light_cut_nodes[i], position, normal, share, direction, reach);
+        cut_ray(light_cut_nodes[i], origin, normal, share, direction, reach);
         if (occluder_changed(origin, direction, reach, INVALID, FLT_MAX)) return true;
     }
     return false;
@@ -1360,16 +1370,16 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
                 radiance = light_radiance(l, s, direction, distance) * shared;
                 if (luminance(radiance) <= light_cutoff()) continue;
                 if (SHADOW_RAYS || changes) {
-                    float3 toward = light_is_rect(l) || light_is_capsule(l) ? light_aim(l, rest, s.normal) : l.position_range.xyz - rest;
+                    float3 toward = light_is_rect(l) || light_is_capsule(l) ? light_aim(l, origin, s.normal) : l.position_range.xyz - origin;
                     float far = length(toward);
                     direction = toward / max(far, 1e-6);
-                    reach = light_reach(l, far);
+                    reach = light_reach(l, origin, direction, far);
                 }
             } else {
                 float doubt;
                 radiance = group_radiance(node, s, doubt) * node_share(node, share);
                 if (luminance(radiance) <= light_cutoff()) continue;
-                aimed = cut_ray(entry, rest, s.normal, share, direction, reach);
+                aimed = cut_ray(entry, origin, s.normal, share, direction, reach);
             }
 #ifndef MIRAI_NO_SHADOW_RAYS
             if (changes) changed = changed || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);

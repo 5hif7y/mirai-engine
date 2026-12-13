@@ -329,7 +329,10 @@ cut_touches :: proc "contextless" (w:^World,index:i32,shape:^Shape,box:Aabb) -> 
     return false
 }
 
-// Drops the points of the manifolds that a twin or a cut takes away, and the manifolds left empty.
+// Drops the points of the manifolds that a twin or a cut takes away, and the manifolds left empty. A
+// point is taken away where its place on the surface of either shape is where that shape is not: the
+// two places are a separation apart, so a shape asked with the place on the other would be found in
+// front of its own hole.
 @(private)
 manifolds_cut :: proc "contextless" (w:^World,contact:^Contact,a,b:^Shape,xf_a:Transform,locals:^[1+EXTRA_MANIFOLDS]Local_Manifold,count:int) -> int #no_bounds_check {
     kept:=0
@@ -338,8 +341,8 @@ manifolds_cut :: proc "contextless" (w:^World,contact:^Contact,a,b:^Shape,xf_a:T
         points:i32
         for i in 0..<int(local.count) {
             lp:=local.points[i]
-            p:=xf_point(xf_a,lp.point+local.normal*(0.5*lp.separation))
-            if point_cut(w,contact.shape_a,a,p) || point_cut(w,contact.shape_b,b,p) {continue}
+            half:=local.normal*(0.5*lp.separation)
+            if point_cut(w,contact.shape_a,a,xf_point(xf_a,lp.point-half)) || point_cut(w,contact.shape_b,b,xf_point(xf_a,lp.point+half)) {continue}
             local.points[points]=lp
             points+=1
         }

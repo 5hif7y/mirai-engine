@@ -3440,17 +3440,23 @@ render_mesh_added_under_hardware_tracing_gets_its_software_tree_when_software_re
 	late, added := mesh_add(r, vertices[:], indices[:])
 	testing.expect(t, added)
 	testing.expect(t, r.scene.meshes[f.cube].rays[0].bvh_node_count == 0 && r.scene.meshes[late].rays[0].bvh_node_count == 0 && len(r.scene.blas_nodes) == 0, "rays traced by hardware keep no software tree")
-	instances := []Instance_Desc{
-		{object_id = 1, mesh = f.cube, transform = trs({0, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
-		{object_id = 2, mesh = late, transform = trs({0, -0.1, 0}, {8, 0.2, 8}), tint = {1, 1, 1}},
+	// The first software frame needs more nodes and references than the initial buffers.
+	instances: [160]Instance_Desc
+	for &inst, i in instances {
+		inst = {object_id = u64(i + 1), mesh = f.cube if i == 0 else late,
+				transform = trs({f32(i % 16), 0.5, f32(i / 16)}, {1, 1, 1}), tint = {1, 1, 1}}
 	}
-	scene_given(r, instances, nil, sun, {})
+	scene_given(r, instances[:], nil, sun, {})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	settings := r.settings
 	settings.trace_mode = .Software
 	testing.expect(t, renderer_apply_settings(r, settings))
 	testing.expect(t, !r.hardware_rt)
-	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	for _ in 0 ..< 3 {
+		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		testing.expect(t, r.scene.tlas_node_capacity >= len(r.scene.tlas_nodes))
+		testing.expect(t, r.scene.tlas_ref_capacity >= len(r.scene.tlas_refs))
+	}
 	rhi.device_wait_idle(f.device)
 	s := &r.scene
 	for mesh in ([2]Mesh_Handle{f.cube, late}) {

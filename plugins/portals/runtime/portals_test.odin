@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
+import erender "mirai:engine/render"
 import phys "plugins:physics/runtime"
 import mm "mirai:std/math"
 
@@ -269,9 +270,8 @@ lab_travel :: proc(lab:^Lab,traveler:core.Entity,openings:[]Opening,before:[3]f3
     for opening in openings {
         if _,crossed:=crosses(opening.entrance,false,before,pose.position);!crossed {continue}
         through:=through_of(opening.entrance,opening.exit)
-        core.place({&lab.transforms,core.read(&lab.parents),&lab.places,&lab.jumps},traveler,mm.transform_point(through,pose.position),through.rotation*pose.rotation)
+        core.place({&lab.transforms,core.read(&lab.parents),&lab.places,&lab.jumps},traveler,mm.transform_point(through,pose.position),through.rotation*pose.rotation,turn=through.rotation)
         phys.physics_places(&lab.places,&lab.requests,core.ref(&lab.state),core.read(&lab.rigids),core.read(&lab.characters))
-        phys.set_velocity(&lab.requests,traveler,mm.quat_rotate(through.rotation,body.linear))
         lab_settle(lab)
         return
     }
@@ -425,4 +425,123 @@ a_body_halfway_through_an_opening_steps_again_the_same_from_a_snapshot :: proc(t
     testing.expect(t,test_world_copy(&lab.w,&snapshot))
     run(&lab,cube,openings[:],again[:])
     testing.expect(t,once==again)
+}
+
+@(test)
+the_view_keeps_frontal_close_portals_visible_without_cropping_oblique_views :: proc(t:^testing.T) {
+    // Opening at z = -5.45 facing +Z, 3.3 x 4.6 m.
+    corners:=[4][3]f32{
+        {-1.65,0,-5.45},{1.65,0,-5.45},{-1.65,4.6,-5.45},{1.65,4.6,-5.45},
+    }
+    gate:=Gate{
+        entrance={{0,2.3,-5.45},1,{3.3,4.6,1}},
+        plane={0,0,1,5.45},
+        corners=corners,
+    }
+    Case :: struct {
+        name:string,
+        pos,fwd:[3]f32,
+        expect_visible,expect_full_rect:bool,
+    }
+    cases:=[]Case{
+        {"frontal 0m on plane",{0,1.6,-5.45},{0,0,-1},true,true},
+        {"frontal 0m beside",{3.0,1.6,-5.45},{0,0,-1},false,true},
+        {"frontal 10um",{0,1.6,-5.45+0.00001},{0,0,-1},true,true},
+        {"frontal 500um",{0,1.6,-5.45+0.0005},{0,0,-1},true,true},
+        {"frontal 500um away",{0,1.6,-5.45+0.0005},{0,0,1},false,true},
+        {"oblique beside 5mm",{2.5,1.6,-5.45+0.005},linalg.normalize([3]f32{-2.5,0,-0.015}),true,false},
+        {"oblique straddling 5mm",{1.0,1.6,-5.45+0.005},linalg.normalize([3]f32{-1.0,0,-0.01}),true,true},
+        {"frontal 2m",{0,1.6,-3.45},{0,0,-1},true,false},
+    }
+    proj:=mm.perspective(70*mm.RAD_PER_DEG,800.0/450.0,0.05,200)
+    for c in cases {
+        pass:=erender.Pass{
+            width=800,height=450,
+            eye={c.pos.x,c.pos.y,c.pos.z,1},
+            camera={position=c.pos,forward=c.fwd,up={0,1,0},fov_y=70,near=0.05,far=200},
+            view_projection=proj*mm.look_at({},c.fwd,{0,1,0}),
+        }
+        rect,visible:=erender.pass_quad_rect(&pass,gate.corners)
+        testing.expectf(t,visible==c.expect_visible,"%s: visible=%v want %v",c.name,visible,c.expect_visible)
+        if c.expect_visible {
+            full:=rect==[4]i32{}
+            testing.expectf(t,full==c.expect_full_rect,"%s: rect=%v want full=%v",c.name,rect,c.expect_full_rect)
+        }
+    }
+}
+
+@(test)
+gate_lights_rank_rect_by_area_keep_overlapping_ceiling_rects_and_honor_shadowless :: proc(t:^testing.T) {
+    entrance:=mm.Transform{{0,2.3,0},1,{3.3,4.6,1}}
+    exit:=mm.Transform{{50,2.3,0},mm.quat_axis_angle({0,1,0},math.PI),{3.3,4.6,1}}
+    exits,throughs:=[1]mm.Transform{exit},[1]mm.Transform{through_of(entrance,exit)}
+    sizes:=[1][2]f32{{3.3,4.6}}
+
+    // Ceiling panel facing -Y at y=5.99 directly in front of exit: nearest opening corner has y=4.6 (below),
+    // while a ceiling rect slightly lower or grazing still reaches the bottom corners of the opening.
+    state:Portals_Gpu
+    state.count=1
+    state.gates[0]={entrance=entrance,exit=exit}
+    g:=Gate_Lights{state=&state,exits=exits[:],throughs=throughs[:],sizes=sizes[:],shadows=true}
+    ceil_rect:=erender.Light_Desc{
+        position={50,4.5,-2},color={1,1,1},intensity=400,range=20,
+        direction={0,-1,0},axis={1,0,0},size={3.1,1.6},shadowless=false,
+    }
+    small_point:=erender.Light_Desc{
+        position={50,2.3,-2},color={1,1,1},intensity=500,range=20,shadowless=true,
+    }
+    gate_lights_add(&g,small_point,.Point)
+    gate_lights_add(&g,ceil_rect,.Rect)
+    testing.expect_value(t,state.constants.light_count,2)
+    // Area-weighted rect (400 * 3.1 * 1.6 = 1984) outranks point (500) even at slightly greater distance.
+    testing.expect_value(t,state.constants.lights[0].direction_cone.w,erender.LIGHT_RECT)
+    testing.expect_value(t,state.constants.lights[0].extra.z,f32(0))
+    testing.expect_value(t,state.constants.lights[1].direction_cone.w,erender.LIGHT_POINT)
+    testing.expect_value(t,state.constants.lights[1].extra.z,f32(1))
+
+    // Global shadows off forces extra.z = 1 even for shadow-casting lights.
+    state2:Portals_Gpu
+    state2.count=1
+    state2.gates[0]={entrance=entrance,exit=exit}
+    g2:=Gate_Lights{state=&state2,exits=exits[:],throughs=throughs[:],sizes=sizes[:],shadows=false}
+    gate_lights_add(&g2,ceil_rect,.Rect)
+    testing.expect_value(t,state2.constants.light_count,1)
+    testing.expect_value(t,state2.constants.lights[0].extra.z,f32(1))
+}
+
+@(test)
+portals_view_carries_an_eye_that_lands_exact_on_the_plane_during_a_crossing :: proc(t:^testing.T) {
+    w:Lab_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    portals_tbl:core.Table(Portal)
+    travelers_tbl:core.Table(Traveler)
+    crossings:Portal_Crossings
+    defer {
+        core.table_destroy(&portals_tbl)
+        core.table_destroy(&travelers_tbl)
+    }
+    core.table_init(&portals_tbl,"Portal",context.allocator)
+    core.table_init(&travelers_tbl,"Traveler",context.allocator)
+
+    a:=core.create(&w.entities)
+    b:=core.create(&w.entities)
+    player:=core.create(&w.entities)
+    core.add(&portals_tbl,a,Portal{exit=b})
+    core.add(&portals_tbl,b,Portal{exit=a})
+    core.add(&w.worlds,a,core.World_Transform{transform={{0,2,0},1,{3,4,1}},previous={{0,2,0},1,{3,4,1}}})
+    core.add(&w.worlds,b,core.World_Transform{transform={{50,2,0},mm.quat_axis_angle({0,1,0},math.PI),{3,4,1}},previous={{50,2,0},mm.quat_axis_angle({0,1,0},math.PI),{3,4,1}}})
+    core.add(&travelers_tbl,player,Traveler{point={0,1.6,0}})
+    core.add(&w.worlds,player,core.World_Transform{
+        previous={{0,0,0.05},1,{1,1,1}},
+        transform={{0,0,-0.05},1,{1,1,1}},
+    })
+    core.table_settle(&portals_tbl,&w.entities)
+    core.table_settle(&travelers_tbl,&w.entities)
+    core.table_settle(&w.worlds,&w.entities)
+
+    last:=PORTAL_VIEW_DEFAULT
+    view:=core.View{position={0,1.6,0},rotation=1} // exact z == 0 on entrance plane
+    portals_view(core.read(&portals_tbl),core.read(&travelers_tbl),core.read(&w.worlds),core.ref(&crossings),&last,&view,{},{dt=1.0/60})
+    testing.expectf(t,near(view.position,{50,1.6,0}),"eye on plane z=0 should carry to exit (50,1.6,0), got %v",view.position)
 }

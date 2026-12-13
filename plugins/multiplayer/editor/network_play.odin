@@ -229,7 +229,7 @@ join :: proc(s:^editor.Session,n:^Net_Play) -> string {
 @(private)
 Game_Invitation :: struct {
     key:wire.Invite_Key,
-    targets:[3]wire.Address,
+    targets:[wire.CANDIDATES]wire.Address,
 }
 
 // Only a standalone invitation code is limited to two IPv4 addresses.

@@ -103,6 +103,99 @@ gi_reference_gives_the_light_of_a_white_furnace :: proc(t: ^testing.T) {
 	}
 }
 
+// The right half sees a blue furnace 100 m away. Only reflected light is
+// shown, including a polished metal panel near the center of that half.
+@(test)
+gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.taa = false
+	settings.probe_grid, settings.probe_cascades = 12, 2
+	settings.probe_budget, settings.probe_rays = 512, 96
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := gi_cube(r)
+	if !testing.expect(t, added) {return}
+	wall, metal := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	wall.base_color = {0.4, 0.4, 0.4}
+	metal.base_color, metal.metallic, metal.roughness = {1, 1, 1}, 1, 0.1
+	if !testing.expect(t, materials_set(r, {wall, metal}), r.error) {return}
+	instances: [13]Instance_Desc
+	for glow, i in ([2]Vec3{{1, 0, 0}, {0, 0, 1}}) {
+		at := Vec3{100 * f32(i), 0, 0}
+		for span, j in gi_room_walls(at - {3.5, 0.5, 3.5}, at + {3.5, 4.5, 3.5}, 0.2) {
+			k := 6 * i + j
+			instances[k] = {object_id = u64(k + 1), mesh = cube, transform = span,
+			                tint = {1, 1, 1}, emission = glow, material = 1}
+		}
+	}
+	instances[12] = {object_id = 13, mesh = cube, material = 2, tint = {1, 1, 1},
+	                 transform = gi_span({100.4, 1.4, -1.4}, {101.2, 2.6, -1.3})}
+	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
+	camera := Camera{position = {0, 2, 1}, forward = {0, 0, -1}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
+	mask :: proc(s: ^Stage_Pass, user: rawptr) {
+		x := f32((^int)(user)^)
+		move := linalg.matrix4_translate(Vec3{x, 0, 0})
+		if pass_nested_add(s, {to_world = move, previous = move}) == 0 {return}
+		pipeline := pass_stage_pipeline(s, {stage = .Mask, shader = "gi_mask", name = "GI test mask"})
+		if pipeline == 0 || !pass_mask_begin(s) {return}
+		pass_pipeline(s, pipeline)
+		pass_scissor(s, {32, 0, 32, 48})
+		pass_draw(s, 3)
+		pass_scissor(s, {})
+		pass_end(s)
+	}
+	// Diffuse on either side and the metal panel in the remote room.
+	sample :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, distance, frames: int) -> (values: [3]Vec3) {
+		r := f.renderer
+		shift := distance
+		for _ in 0 ..< frames {
+			if distance > 0 {testing.expect(t, frame_pass(r, .Mask, mask, rawptr(&shift)))}
+			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), r.error) {return}
+			free_all(context.temp_allocator)
+		}
+		image := make([]f16, 64 * 48 * 4)
+		defer delete(image)
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image))) {return}
+		depth: [48][64]f32
+		testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth[:])))
+		testing.expect(t, depth[24][12] > 0)
+		testing.expect_value(t, depth[24][48] < 0, distance > 0)
+		if distance == 100 {testing.expect(t, abs(depth[24][48] + 2.3) < 0.01)}
+		for x, i in ([3]int{12, 59, 48}) {
+			for y in 22 ..< 26 {for u in x - 2 ..< x + 2 {
+				for k in 0 ..< 3 {values[i][k] += f32(image[(y * 64 + u) * 4 + k]) / 16}
+			}}
+		}
+		return
+	}
+	alone := sample(t, &f, camera, 0, 192)
+	atlas := r.ddgi.irradiance
+	count := r.ddgi.total
+	sample(t, &f, camera, 1, 1)
+	testing.expect_value(t, r.ddgi.irradiance, atlas)
+	open := sample(t, &f, camera, 100, 1)
+	testing.expect_value(t, r.ddgi.total, 2 * count)
+	both := sample(t, &f, camera, 100, 240)
+	for v in ([2]Vec3{open[0], both[0]}) {
+		testing.expectf(t, alone[0].x > 0.2 && linalg.length(v - alone[0]) < 0.03,
+		                "origin %v, with distant view %v", alone[0], v)
+	}
+	camera.position.x = 100
+	arrival := sample(t, &f, camera, 0, 1)
+	testing.expect_value(t, r.ddgi.total, count)
+	settled := sample(t, &f, camera, 0, 48)
+	for i in 1 ..= 2 {
+		v := both[i]
+		testing.expectf(t, v.z > 0.2 && v.x < 0.01 && linalg.length(v - arrival[i]) < v.z * 0.03 &&
+		                linalg.length(v - settled[i]) < v.z * 0.05,
+		                "patch %d nested %v, first frame %v, settled %v", i, v, arrival[i], settled[i])
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // The mean of the indirect light of the view in nits, over what it sees, the
 // frame `frames` frames after the last one drawn.
 @(private = "file")

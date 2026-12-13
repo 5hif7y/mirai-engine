@@ -15,6 +15,7 @@ import "mirai:editor/history"
 import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:platform"
+import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -759,6 +760,32 @@ probe_frame :: proc(s:^Session) -> bool {
     play_input_update(s)
     game_frame(s)
     return true
+}
+
+@(test)
+a_paused_step_consumes_camera_motion_only_after_showing_the_game :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    renderer:=new(gpu.Renderer)
+    defer {f.app.renderer=nil;free(renderer)}
+    frame :: proc(s:^Session) -> bool {
+        probe_frame(s)
+        world:=cast(^Probe_World)run_find(s,0).world
+        world.view.carried=linalg.matrix4_translate_f32({100,0,0})
+        if s.app.renderer!=nil {s.app.stats.frames_drawn+=1;s.app.ui_only=false}
+        return true
+    }
+    for draw in ([2]bool{false,true}) {
+        f.app.renderer=draw?renderer:nil
+        timeline:=[]Api_Step_Input{{ticks=1,draw=draw}}
+        run:=Api_Step_Run{timeline=timeline}
+        ran,_,problem:=api_step_run(&f.s,&run,frame)
+        testing.expect_value(t,problem,"")
+        testing.expect_value(t,ran,1)
+        world:=cast(^Probe_World)run_find(&f.s,0).world
+        testing.expect_value(t,world.view.carried=={},draw)
+    }
 }
 
 // What the game of a run took in each tick and the tick of each sample.

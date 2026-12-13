@@ -46,7 +46,8 @@ a_teleport_is_a_jump_by_what_takes_the_body_from_where_it_was :: proc(t:^testing
     testing.expect_value(t,f.state.stats.teleports,u64(2))
 }
 
-// A place at rest stops the body it puts; one that is not keeps its velocity.
+// A place at rest stops the body it puts; one that is not keeps its velocity,
+// turned as the place turns the way it was going.
 @(test)
 a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
     f:Physics_Test
@@ -55,13 +56,17 @@ a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
     box:=physics_test_box(&f,{1,2,3},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
     physics_test_step(&f,0)
     body:=link_find(&f.state,box).body
-    cases:=[]struct{at_rest:bool,velocity:[3]f32}{{false,{5,0,0}},{true,{}}}
+    quarter:=mm.quat_axis_angle({0,1,0},math.PI/2)
+    cases:=[]struct{at_rest:bool,turn:mm.Quat,velocity,spin:[3]f32}{
+        {false,0,{5,0,0},{0,0,2}},{true,0,{},{}},{false,quarter,{0,0,-5},{2,0,0}},{true,quarter,{},{}},
+    }
     for c,i in cases {
-        set_velocity(&f.requests,box,{5,0,0})
+        set_velocity(&f.requests,box,{5,0,0},{0,0,2})
         physics_test_step(&f,0)
-        physics_test_place(&f,box,{f32(i),2,0},at_rest=c.at_rest)
+        physics_test_place(&f,box,{f32(i),2,0},at_rest=c.at_rest,turn=c.turn)
         physics_test_step(&f,0)
-        testing.expect_value(t,sim.body_linear_velocity(&f.state.world,body),c.velocity)
+        testing.expectf(t,linalg.length(sim.body_linear_velocity(&f.state.world,body)-c.velocity)<1e-4,"case %v goes at %v",i,sim.body_linear_velocity(&f.state.world,body))
+        testing.expectf(t,linalg.length(sim.body_angular_velocity(&f.state.world,body)-c.spin)<1e-4,"case %v spins at %v",i,sim.body_angular_velocity(&f.state.world,body))
         testing.expect(t,linalg.length(physics_test_pose(&f,box).position-[3]f32{f32(i),2,0})<1e-4)
     }
 }
@@ -138,6 +143,6 @@ values_that_are_not_finite_leave_a_body_where_it_was_with_a_problem :: proc(t:^t
 }
 
 @(private)
-physics_test_place :: proc(f:^Physics_Test,e:core.Entity,position:[3]f32,rotation:mm.Quat=1,at_rest:=false) {
-    core.place({&f.transforms,core.read(&f.parents),&f.body_places,nil},e,position,rotation,at_rest=at_rest)
+physics_test_place :: proc(f:^Physics_Test,e:core.Entity,position:[3]f32,rotation:mm.Quat=1,at_rest:=false,turn:mm.Quat=0) {
+    core.place({&f.transforms,core.read(&f.parents),&f.body_places,nil},e,position,rotation,at_rest=at_rest,turn=turn)
 }

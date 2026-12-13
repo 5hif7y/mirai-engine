@@ -121,6 +121,7 @@ Locomotion_State :: struct {
     acceleration_scale:f32 `mirai:"transient,readonly"`,
     suspended:bool `mirai:"transient,readonly"`,
     placed,placed_at_rest:bool `mirai:"transient,local,hidden"`,
+    placed_turn:mm.Quat `mirai:"transient,local,hidden"`, // how the place of this tick turns the velocity it reads; 0: it does not
     crouched:bool `mirai:"transient,readonly,hidden"`,    // it asks for the crouch_height of its Walk
     crouch_held:bool `mirai:"transient,readonly,hidden"`, // the crouch button was down in the last tick
     crouch_on:bool `mirai:"transient,readonly,hidden"`,   // it asks to crouch: crouch held, or toggled on with crouch_toggle
@@ -373,6 +374,13 @@ locomotion_step :: proc(
                 c^={mode=mode,speed_scale=c.speed_scale,jump_scale=c.jump_scale,acceleration_scale=c.acceleration_scale,suspended=c.suspended,gravity=c.gravity,told=c.told}
             }
             c.placed,c.placed_at_rest,c.ready=true,placed.at_rest || c.placed_at_rest,true
+            // What it carries in the axes of the world goes the way the place turned it.
+            if turn:=placed.turn;turn!=0 && !placed.at_rest {
+                c.placed_turn=turn*(c.placed_turn if c.placed_turn!=0 else mm.QUAT_IDENTITY)
+                c.added,c.driven,c.desired=mm.quat_rotate(turn,c.added),mm.quat_rotate(turn,c.driven),mm.quat_rotate(turn,c.desired)
+                c.launch.velocity=mm.quat_rotate(turn,c.launch.velocity)
+                for &layered in c.moves[:min(c.move_count,LAYERED_MOVE_CAPACITY)] {layered.velocity=mm.quat_rotate(turn,layered.velocity)}
+            }
             c.yaw=phys.look_yaw_of(frame,rotation)
             if core.owned(remotes,e) {
                 if seat:=core.edit(inputs,e);seat!=nil {seat.look_yaw=c.yaw}
@@ -395,9 +403,11 @@ locomotion_step :: proc(
         motion,_:=core.get(motions,e)
         if c.placed {ground={}}
         if c.placed_at_rest {motion={}}
+        // The velocity it reads is of before the place: the physics turns its body after this step.
+        if c.placed_turn!=0 {motion.linear,motion.angular=mm.quat_rotate(c.placed_turn,motion.linear),mm.quat_rotate(c.placed_turn,motion.angular)}
         asked,asked_any:=core.get(inputs,e)
         if c.placed || !asked_any {asked.look_yaw=c.yaw}
-        c.placed,c.placed_at_rest=false,false
+        c.placed,c.placed_at_rest,c.placed_turn=false,false,0
         next:phys.Character_Move
         pace:=core.pace_of(clock,paces,e)
         walk:Maybe(Walk)

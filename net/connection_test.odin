@@ -82,7 +82,7 @@ a_client_goes_on_with_the_candidate_that_accepts :: proc(t:^testing.T) {
     client:=test_host(&w,{mode=.Client})
     testing.expect_value(t,host_connect(client),Error.Invalid)
     testing.expect_value(t,host_connect(client,{}),Error.Invalid)
-    testing.expect_value(t,host_connect(client,address_memory(1),address_memory(2),address_memory(3),address_memory(4)),Error.Invalid)
+    testing.expect_value(t,host_connect(client,address_memory(1),address_memory(2),address_memory(3),address_memory(4),address_memory(5)),Error.Invalid)
 }
 
 // A second route to the same invited server presents the Initiate from another address.

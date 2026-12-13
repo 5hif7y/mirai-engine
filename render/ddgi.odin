@@ -5,8 +5,8 @@ import "core:math/linalg"
 import "mirai:rhi"
 import "mirai:render/abi"
 
-// The probe volume: cascades of probes centered on the focus of the camera of
-// the first view (Camera.focus), each twice as far apart as the one before (Settings.probe_spacing the
+// The probe volume: cascades around the primary focus and, on demand,
+// a distant view, each twice as far apart as the one before (Settings.probe_spacing the
 // first), probe_grid of them along x and z and half that along y. A cell of
 // the world keeps its probe while the cascades scroll. Each frame traces at
 // most probe_budget probes (ddgi_select.comp): those a new cell took that a
@@ -82,32 +82,43 @@ Probe_Slot :: struct {
 PROBE_CHANGES_FRAME :: abi.PROBE_CHANGES_MAX / 4
 
 Ddgi_Clear :: enum u8 {None, Light, All}
+Ddgi_Atlas :: struct {
+	total:              u32,
+	per_row:            u32,    // probes per row of the atlases
+	probes:             rhi.Buffer,
+	buckets:            rhi.Buffer,
+	irradiance:         rhi.Texture,
+	kept:               rhi.Texture, // the irradiance of each probe after its last trace, which the filter reads its neighbors from
+	distance:           rhi.Texture,
+}
 
 Ddgi_State :: struct {
+	using atlas:        Ddgi_Atlas,
+	levels:             u32, // cascades per focus
+	primary:            u32, // set nearest the primary camera
+	centers:            [2]Vec3,
+	other:              Vec3, // requested center of a distant view this frame
+	requested:          bool,
+	prev_center:        Vec3, // set 0 before ddgi_place, for warm handoff when stepping backwards into a distant view
+	prev_corners:       [VOLUME_CASCADES_MAX]Vec4,
+	prev_cells:         [VOLUME_CASCADES_MAX][4]i32,
+	has_prev:           bool,
 	counts:             [3]u32, // probes of a cascade along each axis
 	cascades:           u32,
 	spacing:            f32,    // of the first cascade
-	total:              u32,
-	per_row:            u32,    // probes per row of the atlases
 	rays_per_probe:     u32,
 	budget:             u32,
-	corners:            [VOLUME_CASCADES_MAX]Vec4, // of this frame: the place of the lowest probe of each cascade, relative to the origin, w its spacing
-	cells:              [VOLUME_CASCADES_MAX][4]i32, // and its cell of the world
-	center:             Vec3,   // of this frame: where the cascades centre, relative to the origin, off their corners by up to half a cell
+	corners:            [2 * VOLUME_CASCADES_MAX]Vec4, // of this frame: the place of the lowest probe of each cascade, relative to the origin, w its spacing
+	cells:              [2 * VOLUME_CASCADES_MAX][4]i32, // and its cell of the world
 	moved:              bool,   // a cascade took other cells this frame
 	// The update, plus one, in which what rays meet last changed everywhere
 	// and the one in which the lights did: what a probe keeps of its rays
 	// from before is traced or lit again (probe_hits.slang).
 	seen_everywhere:    u32,
 	lit_everywhere:     u32,
-	probes:             rhi.Buffer,
-	buckets:            rhi.Buffer,
 	histogram:          rhi.Buffer,
 	chosen:             rhi.Buffer, // count, then slots
 	dispatch:           rhi.Buffer,
-	irradiance:         rhi.Texture,
-	kept:               rhi.Texture, // the irradiance of each probe after its last trace, which the filter reads its neighbors from
-	distance:           rhi.Texture,
 	rays:               rhi.Texture,
 	needs_clear:        Ddgi_Clear,
 	valid:              bool,
@@ -117,9 +128,37 @@ Ddgi_State :: struct {
 ddgi_release :: proc(r: ^Renderer) {
 	g := &r.ddgi
 	d := r.device
-	for b in ([]rhi.Buffer{g.probes, g.buckets, g.histogram, g.chosen, g.dispatch}) {if b != 0 {rhi.buffer_destroy(d, b)}}
-	for t in ([]rhi.Texture{g.irradiance, g.kept, g.distance, g.rays}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for b in ([]rhi.Buffer{g.histogram, g.chosen, g.dispatch}) {if b != 0 {rhi.buffer_destroy(d, b)}}
+	if g.rays != 0 {rhi.texture_destroy(d, g.rays)}
+	ddgi_atlas_release(d, &g.atlas)
 	g^ = {}
+}
+
+@(private)
+ddgi_atlas_release :: proc(d: ^rhi.Device, g: ^Ddgi_Atlas) {
+	for b in ([]rhi.Buffer{g.probes, g.buckets}) {if b != 0 {rhi.buffer_destroy(d, b)}}
+	for t in ([]rhi.Texture{g.irradiance, g.kept, g.distance}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	g^ = {}
+}
+
+@(private)
+ddgi_rows :: proc "contextless" (g: ^Ddgi_Atlas) -> u32 {return (g.total + g.per_row - 1) / g.per_row}
+
+@(private)
+ddgi_atlas_make :: proc(r: ^Renderer, g: ^Ddgi_Atlas, total: u32) -> bool {
+	d := r.device
+	g.total, g.per_row = total, u32(math.ceil(math.sqrt(f32(total))))
+	rows := ddgi_rows(g)
+	g.probes = rhi.buffer_create(d, {size = u64(g.total) * size_of(Gpu_Probe), usage = {.Storage}, name = "probes"})
+	g.buckets = rhi.buffer_create(d, {size = u64(g.total) * 4, usage = {.Storage}, name = "probe buckets"})
+	// Under the tiles of the irradiance, those of the light around the narrow lobes, in the same rows and columns.
+	g.irradiance = rhi.texture_create(d, {width = g.per_row * max(IRRADIANCE_TILE, abi.PROBE_GLOSS_TILE), height = rows * (IRRADIANCE_TILE + abi.PROBE_GLOSS_TILE), format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe irradiance"})
+	g.kept = rhi.texture_create(d, {width = g.per_row * IRRADIANCE_TILE, height = rows * IRRADIANCE_TILE, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe irradiance kept"})
+	g.distance = rhi.texture_create(d, {width = g.per_row * DISTANCE_TILE, height = rows * DISTANCE_TILE, format = .RG16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe distance"})
+	if g.probes != 0 && g.buckets != 0 && g.irradiance != 0 && g.kept != 0 && g.distance != 0 {return true}
+	set_error(r, "probe atlas: %s", rhi.device_error(d))
+	ddgi_atlas_release(d, g)
+	return false
 }
 
 // Creates the volume the settings ask for, once: a frame that already has it
@@ -131,31 +170,24 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 	if g.valid {return true}
 	grid := clamp(settings.probe_grid / 2 * 2, 4, PROBE_GRID_MAX)
 	g.counts = {grid, grid / 2, grid}
-	g.cascades = clamp(settings.probe_cascades, 1, VOLUME_CASCADES_MAX)
+	g.levels = clamp(settings.probe_cascades, 1, VOLUME_CASCADES_MAX)
+	g.cascades = g.levels
 	g.spacing = max(settings.probe_spacing, 0.1)
-	g.total = g.counts[0] * g.counts[1] * g.counts[2] * g.cascades
-	g.per_row = u32(math.ceil(math.sqrt(f32(g.total))))
-	rows := (g.total + g.per_row - 1) / g.per_row
+	if !ddgi_atlas_make(r, &g.atlas, g.counts[0] * g.counts[1] * g.counts[2] * g.levels) {return false}
 	g.rays_per_probe = clamp(settings.probe_rays / 32 * 32, 32, 256)
 	g.budget = clamp(settings.probe_budget, 1, g.total)
 	room := g.budget
 	d := r.device
-	g.probes = rhi.buffer_create(d, {size = u64(g.total) * size_of(Gpu_Probe), usage = {.Storage}, name = "probes"})
-	g.buckets = rhi.buffer_create(d, {size = u64(g.total) * 4, usage = {.Storage}, name = "probe buckets"})
 	g.histogram = rhi.buffer_create(d, {size = PROBE_HISTOGRAM_WORDS * 4, usage = {.Storage}, name = "probe histogram"})
 	// After the count and the probes: whether each traced a ray, then the rays the update traced, the hits it lit
 	// and the rays whose walk of the trees it cut short (TRACE_STEPS_MAX of trace.slang).
 	g.chosen = rhi.buffer_create(d, {size = u64(1 + 2 * room + 3) * 4, usage = {.Storage}, name = "chosen probes"})
 	g.dispatch = rhi.buffer_create(d, {size = PROBE_DISPATCH_WORDS * 4, usage = {.Storage, .Indirect}, name = "probe dispatch"})
-	// Under the tiles of the irradiance, those of the light around the narrow lobes, in the same rows and columns.
-	g.irradiance = rhi.texture_create(d, {width = g.per_row * max(IRRADIANCE_TILE, abi.PROBE_GLOSS_TILE), height = rows * (IRRADIANCE_TILE + abi.PROBE_GLOSS_TILE), format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe irradiance"})
-	g.kept = rhi.texture_create(d, {width = g.per_row * IRRADIANCE_TILE, height = rows * IRRADIANCE_TILE, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe irradiance kept"})
-	g.distance = rhi.texture_create(d, {width = g.per_row * DISTANCE_TILE, height = rows * DISTANCE_TILE, format = .RG16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "probe distance"})
 	g.rays = rhi.texture_create(d, {width = g.rays_per_probe, height = room, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "probe rays"})
 	// No probe holds light: every slot stands for a cell it was not traced for.
 	initial := make([]Gpu_Probe, g.total, context.temp_allocator)
 	for &p in initial {p.cell = {min(i32), min(i32), min(i32), 0}}
-	ok := g.probes != 0 && g.buckets != 0 && g.histogram != 0 && g.chosen != 0 && g.dispatch != 0 && g.irradiance != 0 && g.kept != 0 && g.distance != 0 && g.rays != 0
+	ok := g.histogram != 0 && g.chosen != 0 && g.dispatch != 0 && g.rays != 0
 	if !ok || !rhi.buffer_upload(d, g.probes, 0, slice_bytes(initial)) || !probe_hits_ensure(r) {
 		set_error(r, "probe volume: %s", rhi.device_error(d))
 		ddgi_release(r)
@@ -298,28 +330,138 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	return
 }
 
-// The cascades of this frame around center, one spacing of the first cascade
-// below it: an eye sees mostly what is under it, and with probe_grid 16 (8
-// probes high) the floor 2.5 m under it fell to the next cascade, whose probes
-// see past the walls. Each corner on the grid of the world, which keeps the
-// slots of its cells wherever the origin is, and its place relative to the
-// origin. center: relative to the origin.
+// Bounds of the coarsest cascade of each focus.
 @(private)
-ddgi_place :: proc(r: ^Renderer, center: Vec3) {
+ddgi_bounds :: proc "contextless" (g: ^Ddgi_State, set: u32) -> (low, high: Vec3) {
+	corner := g.corners[(set + 1) * g.levels - 1]
+	low = corner.xyz
+	high = low + Vec3{f32(g.counts[0]), f32(g.counts[1]), f32(g.counts[2])} * corner.w
+	return
+}
+
+// Only the first distant view needs another set. Views sharing the inner
+// two cascades already see local light from the primary set.
+@(private)
+ddgi_request :: proc(g: ^Ddgi_State, focus: Vec3) {
+	if g.requested {return}
+	center := focus - Vec3{0, g.spacing, 0}
+	delta := center - g.centers[g.primary]
+	spacing := g.spacing * (2 if g.levels > 1 else 1)
+	for n, i in g.counts {
+		if abs(delta[i]) > f32(n / 2) * spacing {
+			g.other, g.requested = center, true
+			return
+		}
+	}
+}
+
+// The grids stay in their physical slots when the eye moves between them.
+// A world cell therefore keeps its light, distance and ray history.
+@(private)
+ddgi_place :: proc(r: ^Renderer, focus: Vec3, views: []Frame_View) {
 	g := &r.ddgi
-	center := center - {0, g.spacing, 0}
-	g.center = center
-	g.moved = false
-	for c in 0 ..< g.cascades {
-		spacing := f64(g.spacing) * f64(u32(1) << c)
+	center := focus - Vec3{0, g.spacing, 0}
+	if g.cascades > g.levels {
+		g.primary = 1 if linalg.length2(center - g.centers[1]) < linalg.length2(center - g.centers[0]) else 0
+		g.has_prev = false
+	} else if g.needs_clear != .All {
+		g.prev_center = g.centers[0]
+		copy(g.prev_corners[:g.levels], g.corners[:g.levels])
+		copy(g.prev_cells[:g.levels], g.cells[:g.levels])
+		g.has_prev = true
+	} else {
+		g.has_prev = false
+	}
+	g.requested, g.moved = false, false
+	ddgi_grid(r, g.primary, center)
+	for view in views {
+		if !view.disabled {ddgi_request(g, camera_focus(view.camera))}
+	}
+}
+
+// One fine spacing below the focus to hold the floor under the eye. Each
+// corner stays on the world grid through a change of rendering origin.
+@(private)
+ddgi_grid :: proc(r: ^Renderer, set: u32, center: Vec3) {
+	g := &r.ddgi
+	g.centers[set] = center
+	for level in 0 ..< g.levels {
+		c := set * g.levels + level
+		spacing := f64(g.spacing) * f64(u32(1) << level)
 		cell: [4]i32
+		// One byte per wrapped axis and the level, shared by reads and updates.
+		cell.w = i32(level) << 24
 		for axis in 0 ..< 3 {
 			cell[axis] = i32(math.round((f64(center[axis]) + f64(r.origin[axis])) / spacing)) - i32(g.counts[axis] / 2)
+			cell.w |= (cell[axis] %% i32(g.counts[axis])) << (8 * u32(axis))
 		}
 		corner := origin_cell(cell.xyz, spacing, r.origin)
 		g.moved ||= g.cells[c] != cell
 		g.corners[c], g.cells[c] = {corner.x, corner.y, corner.z, f32(spacing)}, cell
 	}
+}
+
+// Only a change in the number of foci replaces the atlas. Keep the trace
+// budget, scratch and hit cache bounded by those of one view.
+@(private)
+ddgi_resize :: proc(p: ^Pass) -> bool {
+	r, cmd := p.r, p.cmd
+	g := &r.ddgi
+	count := g.counts[0] * g.counts[1] * g.counts[2] * g.levels
+	next: Ddgi_Atlas
+	if !ddgi_atlas_make(r, &next, 2 * count if g.requested else count) {return false}
+	keep_secondary := g.requested && g.cascades == g.levels && g.has_prev && linalg.length2(g.other - g.prev_center) < linalg.length2(g.centers[0] - g.prev_center)
+	first := u32(0) if keep_secondary else g.primary * count
+	dst_first := count if keep_secondary else u32(0)
+	bytes := u64(count) * size_of(Gpu_Probe)
+	if g.requested {
+		if g.needs_clear != .All {clear_textures(cmd, next.irradiance, next.kept, next.distance)}
+		rhi.cmd_fill_buffer(cmd, next.probes, 0 if keep_secondary else bytes, bytes, 0)
+	}
+	rhi.cmd_copy_buffer(cmd, g.probes, u64(first) * size_of(Gpu_Probe), next.probes, u64(dst_first) * size_of(Gpu_Probe), bytes)
+	if g.needs_clear != .All {
+		Transfer :: struct {first, count, old_width, new_width, old_gloss, new_gloss, tile, dst_first: u32}
+		params := Transfer{first, count, g.per_row, next.per_row, ddgi_rows(&g.atlas) * IRRADIANCE_TILE, ddgi_rows(&next) * IRRADIANCE_TILE, IRRADIANCE_TILE, dst_first}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Transfer])
+		set_params(cmd, &params)
+		for texture, i in ([6]rhi.Texture{g.irradiance, g.kept, g.distance, next.irradiance, next.kept, next.distance}) {
+			rhi.cmd_bind_texture(cmd, SLOT_PASS0 + u32(i), texture)
+		}
+		rhi.cmd_dispatch(cmd, groups(next.per_row * DISTANCE_TILE, 8), groups(groups(count, next.per_row) * DISTANCE_TILE, 8))
+	}
+	if keep_secondary {
+		g.centers[1] = g.prev_center
+		copy(g.corners[g.levels:2 * g.levels], g.prev_corners[:g.levels])
+		copy(g.cells[g.levels:2 * g.levels], g.prev_cells[:g.levels])
+		r.probe_hits.clear = true
+	} else if g.primary != 0 {
+		g.centers[0] = g.centers[1]
+		copy(g.corners[:g.levels], g.corners[g.levels:2 * g.levels])
+		copy(g.cells[:g.levels], g.cells[g.levels:2 * g.levels])
+		g.primary = 0
+		// Kept hits are addressed by absolute slot, unlike the transferred tiles.
+		r.probe_hits.clear = true
+	}
+	ddgi_atlas_release(r.device, &g.atlas)
+	g.atlas = next
+	g.cascades = 2 * g.levels if g.requested else g.levels
+	bind_scene_table(p)
+	return true
+}
+
+@(private)
+ddgi_focus_views :: proc(p: ^Pass) -> bool {
+	r := p.r
+	g := &r.ddgi
+	for &view in p.nested[:p.nested_count] {
+		ddgi_request(g, point_carried(view.to_world, camera_focus(p.camera)))
+	}
+	if !g.requested && g.cascades == g.levels {return true}
+	if g.requested != (g.cascades > g.levels) && !ddgi_resize(p) {return false}
+	if g.requested {ddgi_grid(r, 1 - g.primary, g.other)}
+	ddgi_frame_constants(r, &p.frame)
+	ddgi_frame_constants(r, (^Gpu_Frame)(p.constants.ptr))
+	return true
 }
 
 @(private)
@@ -328,9 +470,15 @@ ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame) {
 	if !g.valid {return}
 	f.volume_cascades = g.corners
 	f.volume_cells = g.cells
-	f.volume_center = {g.center.x, g.center.y, g.center.z, 0}
-	f.volume_counts = {g.counts[0], g.counts[1], g.counts[2], g.cascades}
-	f.volume_atlas = {g.per_row, IRRADIANCE_TILE, DISTANCE_TILE, 1}
+	f.volume_center.xyz = g.centers[0]
+	f.volume_split, f.volume_second = {}, {}
+	if g.cascades > g.levels {
+		f.volume_second.xyz, f.volume_second.w = g.centers[1], 1
+		n := g.centers[1] - g.centers[0]
+		f.volume_split = {n.x, n.y, n.z, -linalg.dot(n, (g.centers[0] + g.centers[1]) * 0.5)}
+	}
+	f.volume_counts = {g.counts[0], g.counts[1], g.counts[2], g.levels}
+	f.volume_atlas = {g.per_row, IRRADIANCE_TILE, DISTANCE_TILE, ddgi_rows(&g.atlas) * IRRADIANCE_TILE}
 }
 
 // The probes of the frame: marked by the changes the scene lists and the

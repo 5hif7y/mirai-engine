@@ -23,8 +23,8 @@ bool nested_face_crossing(float4 pixel, float4 plane, out float3 crossing) {
     float3 ray = view_ray(uv);
     float height = dot(plane.xyz, origin) + plane.w;
     float approach = dot(plane.xyz, ray);
-    crossing = origin + ray * (-height / approach);
-    return height > 0.0 && approach < 0.0;
+    crossing = origin + ray * (max(height, 0.0) / -approach);
+    return height >= -1e-5 && approach < 0.0;
 }
 
 // The pixel of a face at crossing, given to the nested view index.

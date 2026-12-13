@@ -161,7 +161,9 @@ portals_render :: proc(
     if state.count==0 {return}
 
     // The lights in front of the exit of each portal, near enough to reach its opening, as they are seen from in front of the portal.
-    gates:=Gate_Lights{state=state,exits=exits[:state.count],throughs=throughs[:state.count],sizes=sizes[:state.count]}
+    // The shadows of the graphics: with them off, the lights behind a gate cast none either.
+    sun_shadows,local_shadows:=renderer.settings.sun_shadows,renderer.settings.local_shadows
+    gates:=Gate_Lights{state=state,exits=exits[:state.count],throughs=throughs[:state.count],sizes=sizes[:state.count],shadows=local_shadows}
     if sun:=erender.sunlight(renderer);sun.enabled && sun.illuminance>0 {
         sun_radius:=erender.sun_radius(renderer)
         to_sun:=sun.direction
@@ -170,7 +172,7 @@ portals_render :: proc(
             facing:=linalg.dot(mm.quat_rotate(exits[gate].rotation,[3]f32{0,0,1}),to_sun)
             if facing<=0.02 || state.gates[gate].mirror {continue}
             seen:=mm.quat_rotate(conj(throughs[gate].rotation),to_sun)
-            light_keep(state,&gates.weights,power*facing*1e3,{position_range={seen.x,seen.y,seen.z,0},color_intensity={sun.color.r,sun.color.g,sun.color.b,sun.illuminance},direction_cone={0,0,0,erender.LIGHT_POINT},axis={0,0,0,erender.light_shares(sun.indirect,sun.scattering)},extra={sun_radius,f32(gate),0,0}})
+            light_keep(state,&gates.weights,power*facing*1e3,{position_range={seen.x,seen.y,seen.z,0},color_intensity={sun.color.r,sun.color.g,sun.color.b,sun.illuminance},direction_cone={0,0,0,erender.LIGHT_POINT},axis={0,0,0,erender.light_shares(sun.indirect,sun.scattering)},extra={sun_radius,f32(gate),!sun.shadowless && sun_shadows?0:1,0}})
         }
     }
     for row in 0..<core.count(points) {
@@ -253,6 +255,7 @@ Gate_Lights :: struct {
     exits,throughs:[]mm.Transform,
     sizes:[][2]f32,
     weights:[PORTAL_LIGHT_CAPACITY]f32,
+    shadows:bool, // the local lights of the frame cast shadows
 }
 
 @(private)
@@ -263,6 +266,7 @@ Gate_Light_Kind :: enum u8 {Point,Spot,Rect}
 gate_lights_add :: proc(g:^Gate_Lights,light:erender.Light_Desc,kind:Gate_Light_Kind) {
     if light.intensity<=0 {return}
     power:=light.intensity*luma(light.color)
+    if kind==.Rect {power*=light.size.x*light.size.y}
     for gate in 0..<len(g.exits) {
         // A mirror brings no lights: what it would cast of them is a caustic, which no glossy surface casts either.
         if g.state.gates[gate].mirror {continue}
@@ -272,14 +276,18 @@ gate_lights_add :: proc(g:^Gate_Lights,light:erender.Light_Desc,kind:Gate_Light_
         nearest:=[3]f32{clamp(local.x,-0.5*g.sizes[gate].x,0.5*g.sizes[gate].x),clamp(local.y,-0.5*g.sizes[gate].y,0.5*g.sizes[gate].y),0}
         distance:=linalg.length(local-nearest)
         if distance>=light.range {continue}
-        // A rectangle lights one side: the opening has to be on it.
-        if kind==.Rect && linalg.dot(light.direction,exit.position+mm.quat_rotate(exit.rotation,nearest)-light.position)<=0 {continue}
+        // A rectangle lights one side: at least one corner of the opening has to be on it.
+        if kind==.Rect {
+            local_dir:=mm.quat_rotate(conj(exit.rotation),light.direction)
+            far_corner:=[3]f32{local_dir.x>=0?0.5*g.sizes[gate].x:-0.5*g.sizes[gate].x,local_dir.y>=0?0.5*g.sizes[gate].y:-0.5*g.sizes[gate].y,0}
+            if linalg.dot(light.direction,exit.position+mm.quat_rotate(exit.rotation,far_corner)-light.position)<=0 {continue}
+        }
         back:=conj(through.rotation)
         seen:=mm.quat_rotate(back,light.position-through.position)
         direction,axis:=mm.quat_rotate(back,light.direction),mm.quat_rotate(back,light.axis)
         cone:=[4]f32{0,0,0,erender.LIGHT_POINT}
         size:=[4]f32{light.radius,0.5*light.length,0,0}
-        extra:=[4]f32{light.radius+0.5*light.length,f32(gate),0,0}
+        extra:=[4]f32{light.radius+0.5*light.length,f32(gate),light.shadowless || !g.shadows?1:0,0}
         switch kind {
         case .Point:
         case .Spot:

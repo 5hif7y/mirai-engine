@@ -153,7 +153,7 @@ Net_Session :: struct {
     taken:u32,    // client: the last place asked before a tick began, which its simulation took
     port:int,       // server: of the socket
     invite:wire.Invite_Key, // server: of its invitation, none: anyone joins; client: what the code it brings carries
-    targets:[3]wire.Address, // client: routes supplied with its key by invite_give
+    targets:[wire.CANDIDATES]wire.Address, // client: routes supplied with its key by invite_give
     invite_code:string, // server: the code of the invitation, once the router answered
     mapping:wire.Port_Mapping, // server: of the port, when it made its own invitation
     mapping_on:bool,
@@ -719,7 +719,7 @@ invite_update :: proc(s:^Net_Session) -> bool {
 
 // A server given a key maps no port. A client given its routes connects
 // directly. The key stays outside the World and the session zeroes it on close.
-invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,targets:[3]wire.Address={}) {
+invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,targets:[wire.CANDIDATES]wire.Address={}) {
     s.invite,s.targets=key,targets
 }
 

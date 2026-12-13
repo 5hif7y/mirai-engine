@@ -52,8 +52,8 @@ SHADOW_SUN_MARGIN :: f32(4)
 // The cosine of the half angle of the widest spot that takes one map along
 // its cone instead of the faces of the cube around it.
 SHADOW_SPOT_COS_MIN :: f32(0.5)
-SHADOW_LIGHT_SHARE :: f32(0.02)
-SHADOW_LIGHT_KEEP :: f32(0.01)
+// The same pose must choose the same shadow technique in either direction.
+SHADOW_LIGHT_SHARE :: f32(0.01)
 // The size of the tiles of a light, a step of abi.SHADOW_TILE_STEPS, follows
 // how many pixels of the view its sphere spans, by the texels of a tile for
 // each (Settings.shadow_tile_pixels), and changes only once that passes the
@@ -127,7 +127,7 @@ Shadow_Atlas :: struct {
 // How much of the view a light lights: the share of the screen its sphere
 // covers, 0 outside the frustum.
 @(private)
-shadow_light_share :: proc(light: Gpu_Light, eye, forward: Vec3, tan_y, aspect: f32, frustum: [6]Vec4) -> f32 {
+shadow_light_share :: proc(light: Gpu_Light, eye: Vec3, tan_y, aspect: f32, frustum: [6]Vec4) -> f32 {
 	c, range := light.position_range.xyz, light.position_range.w
 	for plane in frustum {if linalg.dot(plane.xyz, c) + plane.w < -range {return 0}}
 	d := linalg.length(c - eye)
@@ -372,23 +372,37 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 	s := &r.scene
 	camera := p.camera
 	eye := p.frame.camera_position.xyz
-	forward := linalg.normalize(camera.forward)
 	aspect := f32(t.width) / f32(max(t.height, 1))
 	tan_y := math.tan(math.to_radians(camera.fov_y) * 0.5)
+	pixels := f32(t.width) * f32(t.height)
+	// Each light owns one set of tiles even when several views see it.
+	views: [NESTED_VIEW_CAPACITY]struct {eye: Vec3, frustum: [6]Vec4, share: f32}
+	for &nested, i in p.nested[:p.nested_count] {
+		rect := nested.rect
+		views[i].eye = point_carried(nested.to_world, eye)
+		views[i].frustum = nested_frustum(p.frame.frustum, &nested)
+		views[i].share = f32(rect.z) * f32(rect.w) / pixels if rect != {} else 1
+	}
 	chosen: [SHADOW_LIGHTS]int
 	shares: [SHADOW_LIGHTS]f32
 	picked := 0
-	held :: proc(a: ^Shadow_Atlas, light: int) -> bool {
-		for l in a.lights {if int(l.light) - 1 == light {return true}}
-		return false
-	}
 	for light, i in s.lights {
 		// Without the shadows of the local lights (Settings.local_shadows) none is chosen, and those chosen give their cells back.
 		if camera.projection == .Orthographic || !r.settings.local_shadows {break}
 		// A light turned off, with no place or without shadows casts none.
 		if s.light_shadowless[i] || !light_placed(light) || !(light.color_intensity.w > 0) || !(max(light.color_intensity.x, light.color_intensity.y, light.color_intensity.z) > 0) {continue}
-		share := shadow_light_share(light, eye, forward, tan_y, aspect, p.frame.frustum)
-		if share < (SHADOW_LIGHT_KEEP if held(a, i) else SHADOW_LIGHT_SHARE) {continue}
+		// A wide area light casts 2D penumbrae that a single-point shadow map
+		// from its center distorts (over-darkened core and large skip radius);
+		// let direct_samples.comp trace its shape instead.
+		SHADOW_LIGHT_RADIUS_MAX :: f32(0.25)
+		extent := linalg.length(light.size.yz) if light.direction_cone.w == GPU_LIGHT_RECT else max(light.size.x, 0.01) + light.size.y
+		if extent > SHADOW_LIGHT_RADIUS_MAX {continue}
+		share := shadow_light_share(light, eye, tan_y, aspect, p.frame.frustum)
+		for &v in views[:p.nested_count] {
+			if v.share <= share {continue}
+			share = max(share, min(v.share, shadow_light_share(light, v.eye, tan_y, aspect, v.frustum)))
+		}
+		if share < SHADOW_LIGHT_SHARE {continue}
 		at := picked
 		for at > 0 && shares[at - 1] < share {at -= 1}
 		if at >= SHADOW_LIGHTS {continue}
@@ -408,7 +422,7 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 	// The cell of the eye the tiles leave out the batches past their cull
 	// distance from: where it changed, the tiles of the lights about as far
 	// from it as a cull distance hold instances that came or went.
-	if a.tables != s.batch.tables {
+	if !a.culled || a.tables != s.batch.tables {
 		a.tables, a.cull_near, a.cull_far = s.batch.tables, max(f32), 0
 		for index in s.batch.drawn {
 			desc := &s.batch.records[index].desc
@@ -422,7 +436,6 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 	before := shadow_cull_eye(a.cull, r.origin)
 	a.cull, a.culled = cell, true
 	plan.cull = shadow_cull_eye(cell, r.origin)
-	pixels := f32(t.width) * f32(t.height)
 	for k in 0 ..< picked {
 		light := s.lights[chosen[k]]
 		block := -1

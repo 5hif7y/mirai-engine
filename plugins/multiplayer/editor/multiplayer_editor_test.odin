@@ -367,10 +367,10 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     mapped,direct,local,ipv6:=public,public,lan,v6
     mapped.port=48123
     direct.port,local.port,ipv6.port=invitation.lan.port,invitation.lan.port,invitation.lan.port
-    Case :: struct {routes,targets:[3]wire.Address,external:u16}
+    Case :: struct {routes,targets:[wire.CANDIDATES]wire.Address,external:u16}
     for c in ([]Case{
-        {{public,lan,v6},{mapped,local,ipv6},mapped.port},
-        {{lan,public,v6},{local,mapped,ipv6},mapped.port},
+        {{public,lan,{},v6},{mapped,local,{},ipv6},mapped.port},
+        {{lan,public,v6,{}},{local,mapped,ipv6,{}},mapped.port},
         {{0=public},{0=direct},0},
         {{0=v6},{0=ipv6},0},
     }) {

@@ -146,6 +146,48 @@ area_lights_give_what_their_points_give :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
+// The view from above without the tiles of the lights, which an orthographic
+// view draws none of: every light takes samples.
+@(private)
+area_sampled_camera :: proc(f: ^Area_Fixture) -> Camera {
+	camera := f.camera
+	camera.projection, camera.height = .Orthographic, 5.6
+	return camera
+}
+
+// The surface that shows a rectangle, its face within the clearance before
+// the plane of the light, casts no shadow of it however a ray leans: the
+// floor far to its sides, whose rays graze the plane, is lit as with that
+// face behind the plane. With the tiles of the light and with samples alone.
+@(test)
+the_surface_that_shows_a_rectangle_casts_no_shadow_of_it :: proc(t: ^testing.T) {
+	f: Area_Fixture
+	if !area_init(t, &f) {return}
+	defer fixture_destroy(&f)
+	light := Light_Desc{position = {0, 1.2, 0}, color = {1, 1, 1}, intensity = 3 * math.PI / 2, range = 20, direction = {0, -1, 0}, axis = {1, 0, 0}, size = {2, 1}, indirect = 1, scattering = 1}
+	// The panel, its lower face `before` metres under the plane of the light.
+	panel :: proc(f: ^Area_Fixture, before: f32) -> Instance_Desc {
+		m := Mat4(1)
+		m[0, 0], m[1, 1], m[2, 2], m[1, 3] = 2.2, 0.1, 1.2, 1.2 - before + 0.05
+		return {object_id = 2, mesh = f.cube, transform = m, tint = {1, 1, 1}}
+	}
+	above := f.camera
+	cases := [?]struct {name: string, camera: Camera}{{"with tiles", above}, {"with samples", area_sampled_camera(&f)}}
+	for c in cases {
+		f.camera = c.camera
+		area_scene(&f, []Light_Desc{light}, []Instance_Desc{panel(&f, -0.02)})
+		behind := slice.clone(area_direct(t, &f, 4, false), context.temp_allocator)
+		area_scene(&f, []Light_Desc{light}, []Instance_Desc{panel(&f, 0.012)})
+		before := area_direct(t, &f, 4, false)
+		area_dump(&f, before, fmt.tprintf("panel before %s", c.name))
+		area_dump(&f, behind, fmt.tprintf("panel behind %s", c.name))
+		worst, lit, mean, at := area_compare(&f, before, behind, 0.01)
+		testing.expectf(t, lit > 10, "%s: %d pixels of the grid are lit", c.name, lit)
+		testing.expectf(t, worst < 0.04 && mean < 0.015, "%s: the panel takes up to %.1f%% (at %v) and %.1f%% on average of the light of its rectangle", c.name, worst * 100, at, mean * 100)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
 // A rectangle lights the side it faces alone; small and far it gives what a
 // point light of its intensity gives.
 @(test)

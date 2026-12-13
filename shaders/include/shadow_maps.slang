@@ -152,7 +152,7 @@ float3 shadow_place(Shadow_Map m, float3 position, float3 swayed) {
 }
 
 // Where a point at position with normal n reads map m of a light, towards
-// the light along `toward` (shadow_map_seen of direct_maps.comp): its texel,
+// the light along `toward` (shadow_map_seen): its texel,
 // the depth along the map of its surface and how that goes over the texels
 // around it by its plane. grow: how many of its texels each texel-based
 // constant takes (Sun_Pick.grow; 1 for the tile of a light). False where the
@@ -279,6 +279,14 @@ bool sun_pick(float3 position, out Sun_Pick pick) {
     return true;
 }
 
+// Whether the sun shadow maps cover a point: the sun levels cull casters
+// against the primary camera's frustum (shadow_unseen_by_view), so a nested
+// view (portal or mirror) cannot rely on them and traces the sun in
+// direct_samples.comp instead, leaving primary pixels on the maps at zero cost.
+bool sun_map_covers(bool nested) {
+    return !nested && sun_levels() != 0u;
+}
+
 // The half width of the square around the eye, across the light, within
 // which no point takes level m of the sun or reads a texel of it: the points
 // there take the finer levels, up to where they blend into this one
@@ -366,6 +374,51 @@ bool shadow_blocker(Shadow_Map m, int2 texel, out float b) {
     }
     b = shadow_map_distance(m, view_shadow_atlas.Load(int3(int2(m.rect.xy) + texel, 0)).r);
     return true;
+}
+
+// Tap i of count over an ellipse of radii texels around a point, its first
+// radius along axis: a spiral of even density, turned by spin.
+float2 shadow_tap(uint i, uint count, float spin, float2 radii, float2 axis) {
+    float a = float(i) * 2.39996323 + spin;
+    float2 disc = float2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / float(count)) * radii;
+    return axis * disc.x + float2(-axis.y, axis.x) * disc.y;
+}
+
+// How the taps of a point are turned: a fixed pattern of the screen whose
+// neighbours differ most, so that the spread over a penumbra evens them out.
+float shadow_spin(int2 p) {
+    return 2.0 * PI * frac(52.9829189 * frac(0.06711056 * float(p.x) + 0.00583715 * float(p.y)));
+}
+
+// What map m of a light says of a point: the share of the taps of its disc
+// (shadow_map_taps) that see past what the map holds, the same for the sun
+// and for a local light. A point stretched on its surface (ground seen at a
+// grazing angle far away) takes them over its ellipse, which the jitter of
+// the view does not move as it moves a hard border. spread: where the taps
+// disagree, at the border of a shadow, the width in metres direct_spread.comp
+// evens them out over, that of the disc across.
+float shadow_map_seen(Shadow_Map m, Shadow_Taps t, float spin, out float spread) {
+    spread = 0.0;
+    uint taps = 0u, lit = 0u;
+    for (uint i = 0u; i < SHADOW_TAPS; i++) {
+        float2 off = shadow_tap(i, SHADOW_TAPS, spin, t.radii, t.axis);
+        // A tap past the square tells nothing.
+        float b;
+        if (!shadow_blocker(m, int2(floor(t.texel + off)), b)) continue;
+        taps++;
+        if (!shadow_blocks(t, b, off)) lit++;
+    }
+    if (taps == 0u || lit == taps) return 1.0;
+    spread = 2.0 * t.soft;
+    return float(lit) / float(taps);
+}
+// Both individually listed lights and alias-table draws use the same penumbra.
+float shadow_local_seen(Shadow_Map m, float3 toward, float3 position, float3 normal,
+                        float radius, float across, float3 swayed, float spin, out float spread) {
+    Shadow_Taps t;
+    spread = 0.0;
+    if (!shadow_map_taps(m, toward, position, normal, radius, across, 1.0, t, swayed)) return 1.0;
+    return shadow_map_seen(m, t, spin, spread);
 }
 
 // Whether the center of the light sees a point past what the 2x2 texels

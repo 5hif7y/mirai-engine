@@ -26,7 +26,7 @@ only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
 	}) {
 		r := new(Renderer)
 		defer free(r)
-		r.ddgi = {valid = true, total = 12288, budget = 256, needs_clear = c.before}
+		r.ddgi = {valid = true, atlas = {total = 12288}, budget = 256, needs_clear = c.before}
 		r.scene.light_scale, r.scene.lights_scale = 1, 1
 		env := Environment{sky = {1, 1, 1}}
 		scene_set_environment(r, {}, env)

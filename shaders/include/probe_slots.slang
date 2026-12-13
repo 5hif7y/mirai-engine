@@ -18,7 +18,7 @@
 
 // The two slots, of `slots`, a probe may hold.
 uint2 probe_slots_of(uint index, uint slots) {
-    if (slots >= probe_cascade_size() * probe_cascades()) return uint2(index, index);
+    if (index < slots && slots >= probe_cascade_size() * probe_cascades()) return uint2(index, index);
     return uint2(hash_u32(index), hash_u32(index ^ 0x9E3779B9u)) % max(slots, 1u);
 }
 // The one it holds; INVALID: none.

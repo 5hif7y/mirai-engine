@@ -1789,14 +1789,11 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 	if p.external_read {return true}
 	if p.first_instance < 0 {return false}
 	s := &r.scene
-	has_ddgi := r.settings.gi_enabled && r.ddgi.valid && r.ddgi.cascades > 0
-	ddgi_min, ddgi_max: Vec3
-	if has_ddgi {
-		last := r.ddgi.cascades - 1
-		corner := r.ddgi.corners[last].xyz
-		spacing := r.ddgi.corners[last].w
-		ddgi_min = corner
-		ddgi_max = corner + Vec3{f32(r.ddgi.counts[0]), f32(r.ddgi.counts[1]), f32(r.ddgi.counts[2])} * spacing
+	foci: u32
+	ddgi_min, ddgi_max: [2]Vec3
+	if r.settings.gi_enabled && r.ddgi.valid {
+		foci = r.ddgi.cascades / r.ddgi.levels
+		for i in 0 ..< foci {ddgi_min[i], ddgi_max[i] = ddgi_bounds(&r.ddgi, i)}
 	}
 	sun_reach := r.settings.sun_distance if (s.sun.enabled && r.settings.sun_shadows && !s.sun.shadowless && r.settings.sun_distance > 0) else f32(0)
 
@@ -1807,8 +1804,10 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 		// Portals/mirrors add nested views during the Mask stage and can observe arbitrary world locations.
 		if r.frame_layout.nested || len(cams) == 0 {return true}
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
-		if has_ddgi && low.x <= ddgi_max.x && high.x >= ddgi_min.x && low.y <= ddgi_max.y && high.y >= ddgi_min.y && low.z <= ddgi_max.z && high.z >= ddgi_min.z {
-			return true
+		for i in 0 ..< foci {
+			a, b := ddgi_min[i], ddgi_max[i]
+			if low.x <= b.x && high.x >= a.x && low.y <= b.y && high.y >= a.y &&
+			   low.z <= b.z && high.z >= a.z {return true}
 		}
 		radius := 0.5 * linalg.length(high - low)
 		casts_sun := sun_reach > 0 && inst.meta.x & INSTANCE_UNSHADOWED == 0

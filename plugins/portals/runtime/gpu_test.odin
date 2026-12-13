@@ -2,6 +2,7 @@ package portals
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:testing"
 import "mirai:host"
@@ -253,5 +254,145 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	}
 	if !testing.expectf(t, len(mirrored) > 50 && len(direct) > 50, "the floor is seen in the mirror (%d pixels) and directly (%d)", len(mirrored), len(direct)) {return}
 	testing.expectf(t, abs(mean(mirrored[:]) - mean(direct[:])) <= 0.05 * mean(direct[:]), "the floor in the mirror is lit as the floor seen directly: %.4f, %.4f", mean(mirrored[:]), mean(direct[:]))
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// The gate of a portal as portals_render makes it.
+@(private = "file")
+portal_gate :: proc(entrance, exit: mm.Transform) -> Gate {
+	opening := mm.Transform{entrance.position, entrance.rotation, {entrance.scale.x, entrance.scale.y, 1}}
+	normal, exit_normal := mm.quat_rotate(entrance.rotation, [3]f32{0, 0, 1}), mm.quat_rotate(exit.rotation, [3]f32{0, 0, 1})
+	gate := Gate{
+		entrance = opening, exit = exit, through = gate_through(entrance, exit, false),
+		plane = {normal.x, normal.y, normal.z, -linalg.dot(normal, entrance.position)},
+		exit_plane = {exit_normal.x, exit_normal.y, exit_normal.z, -linalg.dot(exit_normal, exit.position)},
+	}
+	gate.previous = gate.through
+	for &corner, i in gate.corners {
+		corner = entrance.position + mm.quat_rotate(entrance.rotation, [3]f32{(i & 1 != 0 ? 0.5 : -0.5) * entrance.scale.x, (i & 2 != 0 ? 0.5 : -0.5) * entrance.scale.y, 0})
+	}
+	return gate
+}
+
+// Two floors fifty metres apart, a portal standing on the first whose exit
+// stands on the second, and a rectangle of light before the exit that shines
+// through it: the frames of the view of `camera`, and the mean over them of
+// the direct light of each pixel and the depth of the last (below 0: seen
+// through the portal). pole: a pole stands before the portal, in the way of
+// the light.
+@(private = "file")
+portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int, pole, shadowless: bool) -> (light: []f32, depths: []f32, ok: bool) {
+	r := &f.renderer
+	entrance := mm.Transform{{0, 1, -2}, 1, {2, 2, 1}}
+	exit := mm.Transform{{50, 1, -2}, mm.quat_axis_angle({0, 1, 0}, math.PI), {2, 2, 1}}
+	lamp := gpu.Light_Desc{position = {50, 1.2, -5}, color = {1, 1, 1}, intensity = 40 * math.PI, range = 30, direction = {0, 0, 1}, axis = {1, 0, 0}, size = {2, 1.6}, indirect = 1, scattering = 1, shadowless = shadowless}
+	instances := [3]gpu.Instance_Desc {
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {12, 0.2, 12}), tint = {0.8, 0.8, 0.8}},
+		{object_id = 2, mesh = f.cube, transform = trs({50, -0.1, 0}, {12, 0.2, 12}), tint = {0.8, 0.8, 0.8}},
+		{object_id = 3, mesh = f.cube, transform = trs({0, 0.6, -1}, {0.15, 1.2, 0.15}), tint = {0.8, 0.8, 0.8}},
+	}
+	gpu.scene_set_environment(r, {}, {sky = {0, 0, 0}})
+	gpu.scene_update(r, 0, instances[:pole ? 3 : 2], true)
+	if !testing.expect(t, gpu.scene_light_update(r, 0, lamp), r.error) {return}
+	state := new(Portals_Gpu)
+	defer free(state)
+	state.gates[0] = portal_gate(entrance, exit)
+	state.count = 1
+	state.constants.count = 1
+	exits, throughs := [1]mm.Transform{exit}, [1]mm.Transform{through_of(entrance, exit)}
+	sizes := [1][2]f32{{2, 2}}
+	behind := Gate_Lights{state = state, exits = exits[:], throughs = throughs[:], sizes = sizes[:], shadows = true}
+	gate_lights_add(&behind, lamp, .Rect)
+	if !testing.expect_value(t, state.constants.light_count, 1) {return}
+	targets := &r.targets
+	count := int(targets.width * targets.height)
+	light = make([]f32, count, context.temp_allocator)
+	depths = make([]f32, count, context.temp_allocator)
+	texels := make([]f16, count * 4, context.temp_allocator)
+	for _ in 0 ..< frames {
+		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
+		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
+		testing.expect(t, gpu.frame_pass(r, .Mask, portals_record, state))
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
+		rhi.device_wait_idle(f.device)
+		if !testing.expect(t, rhi.texture_read(f.device, targets.direct, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
+		for &sum, i in light {sum += (0.2126 * f32(texels[i * 4]) + 0.7152 * f32(texels[i * 4 + 1]) + 0.0722 * f32(texels[i * 4 + 2])) / f32(frames)}
+	}
+	return light, depths, testing.expect(t, rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
+}
+
+// A rectangle of light behind a portal casts through it the penumbra it
+// casts on its own side: a pole before the portal hides from the floor behind
+// it the part of the light it covers, three eighths, not all of it as a ray
+// to the center of the light alone says; and a light that casts no shadows
+// casts none through the portal either.
+@(test)
+a_light_behind_a_portal_casts_its_penumbra_and_none_without_shadows :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	camera := gpu.Camera{position = {0, 2.5, 3.5}, forward = {0, -2.5, -3.8}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	// The mean of the 3x3 pixels around a point of the floor.
+	around :: proc(light: []f32, camera: gpu.Camera, at: [3]f32) -> (mean: f32) {
+		forward := linalg.normalize(camera.forward)
+		right := linalg.normalize(linalg.cross(forward, camera.up))
+		to := at - camera.position
+		span := linalg.dot(to, forward) * math.tan(0.5 * camera.fov_y * math.RAD_PER_DEG)
+		x := int((linalg.dot(to, right) / (span * f32(WIDTH) / f32(HEIGHT)) * 0.5 + 0.5) * WIDTH)
+		y := int((0.5 - linalg.dot(to, linalg.cross(right, forward)) / span * 0.5) * HEIGHT)
+		for dy in -1 ..= 1 {for dx in -1 ..= 1 {mean += light[(y + dy) * WIDTH + x + dx] / 9}}
+		return
+	}
+	behind, beside := [3]f32{0, 0, 0}, [3]f32{0.8, 0, 0}
+	open, _, lit := portal_lit(t, f, camera, 32, false, false)
+	if !lit {return}
+	whole := [2]f32{around(open, camera, behind), around(open, camera, beside)}
+	if !testing.expectf(t, whole[0] > 0 && whole[1] > 0, "the light behind the portal lights the floor before it: %v", whole) {return}
+	cases := [?]struct {name: string, shadowless: bool, low, high: f32}{
+		{"a light with shadows", false, 0.45, 0.8},
+		{"a light without shadows", true, 0.97, 1.03},
+	}
+	for c in cases {
+		shadowed, _, drawn := portal_lit(t, f, camera, 48, true, c.shadowless)
+		if !drawn {return}
+		part := [2]f32{around(shadowed, camera, behind) / whole[0], around(shadowed, camera, beside) / whole[1]}
+		testing.expectf(t, part[0] > c.low && part[0] < c.high, "%s: behind the pole the floor keeps %.2f of its light, not between %.2f and %.2f", c.name, part[0], c.low, c.high)
+		testing.expectf(t, abs(part[1] - 1) < 0.05, "%s: beside the shadow of the pole the floor keeps %.2f of its light", c.name, part[1])
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// An eye that stands against the opening of a portal (down to 10 microns) or
+// looks obliquely from beside its wall still looks through it, while an eye
+// looking away sees none of it.
+@(test)
+an_eye_against_an_opening_looks_through_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	Case :: struct {
+		name:    string,
+		pos, fwd: [3]f32,
+		min_px, max_px: int,
+	}
+	total := WIDTH * HEIGHT
+	cases := []Case{
+		{"frontal 0m on plane", {0, 1, -2}, {0, 0, -1}, total / 4, total},
+		{"frontal 10um", {0, 1, -2 + 0.00001}, {0, 0, -1}, total / 4, total},
+		{"frontal 500um", {0, 1, -2 + 0.0005}, {0, 0, -1}, total / 4, total},
+		{"frontal 30cm", {0, 1, -2 + 0.3}, {0, 0, -1}, total / 4, total},
+		{"frontal 500um away", {0, 1, -2 + 0.0005}, {0, 0, 1}, 0, 0},
+		{"oblique straddling 5mm", {0.5, 1, -2 + 0.005}, linalg.normalize([3]f32{-1.0, 0, -0.01}), total / 6, total},
+	}
+	for c in cases {
+		camera := gpu.Camera{position = c.pos, forward = c.fwd, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+		_, depths, drawn := portal_lit(t, f, camera, 3, false, false)
+		if !drawn {return}
+		through := 0
+		for depth in depths {if depth < 0 {through += 1}}
+		testing.expectf(t, through >= c.min_px && through <= c.max_px, "%s: %d of %d pixels show behind the portal (want %d..%d)", c.name, through, len(depths), c.min_px, c.max_px)
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

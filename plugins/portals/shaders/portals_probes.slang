@@ -33,8 +33,14 @@ float portal_probe_gate(float3 position, float3 direction, out float3 beyond, ou
         float3 center = -(gate.to_local[0].w * x + gate.to_local[1].w * y + gate.to_local[2].w * normal);
         // No more than the opening, at the distance of its nearest point, would give.
         float2 outside = max(abs(portal_point(gate, position)) - 0.5, float2(0.0)) * float2(length(x), length(y));
+        // Probe rays transport light through the gate. The extra sample across the
+        // plane is only useful where the local probe cell can overlap the opening.
+        float spacing = max(frame.volume_cascades[0].w, 1.0e-5);
+        float distance2 = height * height + dot(outside, outside);
+        float weight = 1.0 - smoothstep(0.25, 3.0, distance2 / (spacing * spacing));
+        if (weight <= 0.0) continue;
         float area = length(x) * length(y);
-        if (area <= (PORTAL_PROBE_SHARE_MIN * PI) * (height * height + dot(outside, outside))) continue;
+        if (area <= (PORTAL_PROBE_SHARE_MIN * PI) * distance2) continue;
         float angle;
         if (gate.shape.x > 0.5) {
             float3 corners[8];
@@ -48,7 +54,7 @@ float portal_probe_gate(float3 position, float3 direction, out float3 beyond, ou
             float3 corners[4] = {center - half_x - half_y - position, center + half_x - half_y - position, center + half_x + half_y - position, center - half_x + half_y - position};
             angle = polygon_projected_angle(corners, direction);
         }
-        float share = saturate(angle / PI);
+        float share = saturate(angle / PI) * weight;
         if (share <= best) continue;
         best = share;
         beyond = transform_point(gate.through, position - normal * height);

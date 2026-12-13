@@ -2,7 +2,6 @@ package editor
 
 import "core:os"
 import "mirai:asset"
-import vcs "mirai:kai"
 import wire "mirai:net"
 import "mirai:std/serial"
 
@@ -29,7 +28,7 @@ collab_offer :: proc(s:^Session,out:[]u8) -> int {
 
 // The host's game offer and the session routes in preference order.
 // The offer is borrowed until the next update.
-collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[vcs.SESSION_CANDIDATES]wire.Address,ok:bool) {
+collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[wire.CANDIDATES]wire.Address,ok:bool) {
     st:=collab_state(s)
     // The game runs the host's build: a guest still building it cannot join.
     if !collab_host_seen(st) || !st.peers[0].serving || live_waiting(s) {return}

@@ -46,7 +46,7 @@ neither the data world nor physics. A replicated object is an opaque game id plu
 - Kai's sync, which is its own TCP connection to an org's server with a post-quantum Noise
   handshake → [Kai sync](../mirai-kai/references/sync.md#the-connection)
 - Opening a host's UDP or TCP port (`mapping_start` with a `Port_Protocol`, `mapping_poll`,
-  `mapping_stop`, `mapping_close`; PCP, NAT-PMP, UPnP) →
+  `mapping_stop`, `mapping_close`; PCP, NAT-PMP) →
   [API and lifecycle](references/port-mapping.md#api-and-lifecycle),
   [protocols](references/port-mapping.md#protocols) and
   [scope and limits](references/port-mapping.md#scope-and-limits)

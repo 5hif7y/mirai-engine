@@ -49,7 +49,9 @@ nesting_report :: proc(s:^Surface,problems:^core.Problems) {
 Surface_Key :: struct {
     size:[2]f32,
     scale,density:f32,
-    font:[2]f32,        // height and density of the atlas its glyphs were placed in
+    rect,safe:[4]f32,
+    font,texts:u32,
+    assets,language:u64,
     view:ui.World_View, // of its world panels
     ray:ui.World_Ray,   // that reaches them
     plan:u64,           // what it builds, in order, and how
@@ -177,7 +179,12 @@ family_update :: proc "contextless" (family:^ui.Prompt_Family,device:core.Device
 // What the frame of context p is built for.
 @(private)
 surface_key :: proc(gui:^Gui,app:^host.App,p:int,input:ui.Input,family:ui.Prompt_Family) -> Surface_Key {
-    key:=Surface_Key{size=input.size,scale=input.scale,density=app.density,font={f32(app.ui_font.height),app.ui_font.density},family=family,prompts=gui.prompts}
+    key:=Surface_Key{
+        size=input.size,scale=input.scale,density=app.density,rect=gui.surfaces[p].rect,safe=input.safe,
+        font=app.ui_font.revision,family=family,prompts=gui.prompts,language=base.name_hash(ui_language(core.ref(&gui.preferences))),
+    }
+    if app.assets!=nil {key.assets=app.assets.revision}
+    if texts:=host.app_texts(app);texts!=nil {key.texts=texts.generation}
     world:=false
     plan:u64
     for &entry in gui.plan {

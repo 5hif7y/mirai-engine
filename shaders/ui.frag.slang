@@ -56,21 +56,6 @@ float4 material_preview(uint index, float2 coord) {
     return float4(studio_display(radiance), coverage);
 }
 
-// The alpha that, blended in display space as the UI blends, gives what the
-// coverage of a glyph gives blended in linear light over the opposite
-// luminance: the correction of Skia, without its added contrast. The UI does
-// not know what is under the text; with it light text on a dark panel keeps
-// its weight. ui.TEXT_GAMMA holds the same gamma for the tests.
-static const float TEXT_GAMMA = 2.2;
-float glyph_alpha(float coverage, float3 color) {
-    float luminance = dot(pow(saturate(color), TEXT_GAMMA), float3(0.2126, 0.7152, 0.0722));
-    float src = pow(luminance, 1.0 / TEXT_GAMMA);
-    float dst = 1.0 - src;
-    if (abs(src - dst) < 1.0 / 256.0) return coverage;
-    float blended = pow(luminance * coverage + pow(dst, TEXT_GAMMA) * (1.0 - coverage), 1.0 / TEXT_GAMMA);
-    return saturate((blended - dst) / (src - dst));
-}
-
 // A node colored by a ui program, cut to its rounded corners. With an image
 // (stroke.y: its texture plus one, fill2: its part), the color of the node is
 // the image tinted by fill.
@@ -138,7 +123,7 @@ Stage_Output main(Stage_Input input) {
         output.out_color = index < params.shape_count ? ui_program_color(input.in_uv, ui_shapes[params.shape_base + index]) * input.in_color : float4(0.0);
     } else if (input.in_material == 1u) {
         float coverage = font_atlas.SampleLevel(linear_sampler, input.in_uv, 0.0).r;
-        output.out_color = float4(input.in_color.rgb, input.in_color.a * glyph_alpha(coverage, input.in_color.rgb));
+        output.out_color = float4(input.in_color.rgb, input.in_color.a * coverage);
     } else if (input.in_material == 2u) {
         // A preview is shown smaller than it is stored: four taps cover the pixel.
         float2 dx = ddx(input.in_uv) * 0.25;

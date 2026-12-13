@@ -1172,7 +1172,7 @@ projects_content :: proc(s:^Session,popup:bool) {
         search:=ui.id(ctx,"projects_search")
         named_add(g,search)
         if ui.box(ctx,{width=ui.fixed(160),height=ui.fixed(30)}) {
-            ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,size=ui.metric(ctx,"font")})
+            ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,text={size=ui.metric(ctx,"font")}})
         }
         if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
@@ -1275,9 +1275,10 @@ error_banner :: proc(ctx:^ui.Context,id:ui.Id,text:[]u8,length:^int,copied:^f64,
     size:=ui.metric(ctx,"font_small")
     width:=f32(360)
     if rect,found:=ui.widget_rect(ctx,id);found {width=rect.w}
-    height:=ui.text_height(ctx,message,{size=size,wrap=.Words},max(width-16,1))+10
+    style:=ui.Text_Style{size=size,color=ui.tone(ctx,"text_body"),wrap=.Words}
+    height:=ui.text_height(ctx,message,style,max(width-16,1),fit=false)+10
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=2,align_y=.Start,padding={2,3,4,3},fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=6}) {
-        ui.text_field(ctx,id,text,length,{read_only=true,multiline=true,bare=true,height=height,size=size,color=ui.tone(ctx,"text_body")})
+        ui.text_field(ctx,id,text,length,{read_only=true,multiline=true,bare=true,height=height,text=style})
         shown:=copied^>0 && ctx.time-copied^<ERROR_COPIED_SHOWN
         if ui.icon_button(ctx,ui.id_derive(ctx,id,"copy"),shown?.Check:.Copy,22,"ghost",shown?"Copied":"Copy error").clicked && ctx.clipboard_set!=nil {
             ctx.clipboard_set(ctx.clipboard_user,message)
@@ -1491,10 +1492,10 @@ projects_new_build :: proc(s:^Session) {
     if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=14}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=10}) {
             if kit.property(ctx,"Name",30) {
-                ui.text_field(ctx,ui.id(ctx,"new_project_name"),p.name[:],&p.name_length,{live=true,height=30,size=ui.metric(ctx,"font")})
+                ui.text_field(ctx,ui.id(ctx,"new_project_name"),p.name[:],&p.name_length,{live=true,height=30,text={size=ui.metric(ctx,"font")}})
             }
             if kit.property(ctx,"Location",30) {
-                ui.text_field(ctx,ui.id(ctx,"new_project_location"),p.location[:],&p.location_length,{live=true,height=30,size=ui.metric(ctx,"font")})
+                ui.text_field(ctx,ui.id(ctx,"new_project_location"),p.location[:],&p.location_length,{live=true,height=30,text={size=ui.metric(ctx,"font")}})
                 if ui.button(ctx,ui.id(ctx,"new_project_browse"),{label="Browse",icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",height=30}).clicked {
                     location:=string(p.location[:p.location_length])
                     if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION,location=os.is_dir(location)?location:""}) {notify(s,"A file dialog is already open")}

@@ -149,7 +149,7 @@ App_Stats :: struct {
     editor_ms:f32,   // the loop of the editor
     render_ms:f32,   // render.renderer_frame, with its waits for the GPU
     frame_ms:f32,
-    fps:f32,         // images shown per second over the last half second: two a frame that generated one
+    fps:f32,         // fresh images/s over the last half second, including generated images, excluding recomposition
     fps_frames:int,
     fps_seconds:f64,
     // What the allocator of the application gave in the last frame, from

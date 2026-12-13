@@ -293,7 +293,7 @@ material_parameter_field :: proc(s:^Session,w:^Material_Document,parameter:^gpu.
     if count==1 {
         results[0]=kit.slider_field(ctx,ui.id(ctx,"parameter",index+1),&axes[0],field)
     } else {
-        results=number_fields(ctx,ui.id(ctx,"parameter",index+1),axes[:count],{number=field,channels=parameter.color})
+        results=kit.vector_field(ctx,ui.id(ctx,"parameter",index+1),axes[:count],{labels=true,number=field,channels=parameter.color}).axes
     }
     for r,axis in results[:count] {
         if r=={} {continue}
@@ -340,7 +340,7 @@ material_document_standard :: proc(s:^Session,w:^Material_Document,info:asset.Ma
         if count==1 {
             results[0]=kit.slider_field(ctx,id,&axes[0],row.field)
         } else {
-            results=number_fields(ctx,id,axes[:count],{number=row.field,channels=true})
+            results=kit.vector_field(ctx,id,axes[:count],{labels=true,number=row.field,channels=true}).axes
         }
         key:=base.hash_combine(base.hash_combine(w.material[0],w.material[1]),base.name_hash(row.label))
         for r,axis in results[:count] {

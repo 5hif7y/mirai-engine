@@ -24,6 +24,9 @@ Protocol and errors: [api.md](api.md).
   Status reports `cpu`, per-pass `gpu_timings` and `commands`, plugin `counters` two frames behind,
   viewport `ev100`, `geometry` and `assets`. Wait for stand-ins to clear with
   `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`.
+  - `frame` counts editor iterations. `frames_drawn` counts successful GPU submissions for the
+    editor, including `views_reused` that compose screen UI over an unchanged viewport. Compare
+    deltas around `editor.input` in Edit. `engine.step` and captures explicitly request draws.
   - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
     `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`static`,
     `skinned`, `terrain`, `foliage`, `impostors` (crowns; impostor cards draw in foliage's own

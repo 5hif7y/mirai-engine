@@ -370,14 +370,14 @@ ai_chat_task_actions :: proc(s:^Session,task:^Ai_Task,width:f32) {
     if ai_task_reviewable(task) && count>0 {
         buffer:[64]u8
         card:=ui.id(ctx,"review_card")
-        if ui.box(ctx,{id=card,width=ui.GROW,height=ui.fixed(ai_review_card_height(count,m.review_open)),direction=.Column,gap=2,padding=ui.padding_all(4),fill=ui.tone(ctx,"popup"),stroke=ui.tone(ctx,"divider"),stroke_width=1,radius=ui.metric(ctx,"radius_popup")}) {
+        if ui.box(ctx,{id=card,width=ui.GROW,height=ui.fixed(ai_review_card_height(count,m.review_open)),direction=.Column,gap=2,padding=ui.padding_all(4)}) {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_ACTION_ROW),gap=3,align_y=.Center}) {
                 fold:=ui.id(ctx,"review_header")
                 it:=ui.interact(ctx,fold)
                 label:=count==1?"1 change":fmt.bprintf(buffer[:],"%d changes",count)
                 if ui.box(ctx,{id=fold,width=ui.FIT,height=ui.fixed(24),gap=6,padding={6,0,6,0},align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},radius=ui.metric(ctx,"radius_control")}) {
                     ui.icon(ctx,m.review_open?.Chevron_Down:.Chevron_Right,ui.tone(ctx,"text_faint"),9)
-                    ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+                    ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_body"))
                 }
                 if it.clicked {m.review_open=!m.review_open}
                 ui.spacer(ctx)
@@ -385,7 +385,7 @@ ai_chat_task_actions :: proc(s:^Session,task:^Ai_Task,width:f32) {
                     ai_review_revert_all(s,task)
                     return
                 }
-                if ui.button(ctx,ui.id(ctx,"finish"),{label="Accept all",variant="accent",height=22,size=ui.metric(ctx,"font_small"),padding=10}).clicked {
+                if ui.button(ctx,ui.id(ctx,"finish"),{label="Accept all",icon=.Check,icon_size=11,variant="send",height=24,size=ui.metric(ctx,"font_small"),padding=10}).clicked {
                     ai_task_finish(s,m,task)
                     return
                 }

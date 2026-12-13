@@ -73,7 +73,7 @@ Paint :: struct {
     icon:Icon,
     icon_color:Color,
     icon_size:f32,
-    fade:bool,               // of a text: a line wider than its rectangle fades out at its end
+    fade:f32,                // width of the fade at the end of an overflowing line
     hidden:bool,             // it keeps its place in the layout and draws nothing (Context.invisible)
     quad,quad2:Quad,         // preview or image; quad2: the track of a progress bar
     strip:Color,             // axis color of a number field
@@ -142,7 +142,8 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
     case .Box:
         if p.quad2.kind==.Solid {paint_background(ctx,r,p)} else {paint_image(ctx,r,p,p.quad2)}
     case .Field:
-        draw_rounded_corners(ctx,r,p.corners,p.fill)
+        paint_shadow(ctx,r,p,p.corners)
+        draw_shape(ctx,r,{fill=p.fill,fill2=p.fill2,gradient=p.gradient,radii=p.corners})
         if p.strip[3]>0 {draw_rounded(ctx,{r.x+3,r.y+4,3,max(r.h-8,2)},1.5,p.strip)}
         if p.stroke[3]>0 {draw_shape(ctx,r,{stroke=p.stroke,stroke_width=p.stroke_width if p.stroke_width>0 else 1,radii=p.corners})}
     case .Caret:

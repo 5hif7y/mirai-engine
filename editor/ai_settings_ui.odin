@@ -72,7 +72,7 @@ ai_model_field :: proc(ctx:^ui.Context,id:ui.Id,agent:Ai_Agent,known:bool,label,
     it:=ui.interact(ctx,id,{.Focusable})
     if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=7,padding={8,0,8,0},align_y=.Center,fill=ui.tone(ctx,"well"),stroke=open?ui.tone(ctx,"accent"):(it.hot?ui.tone(ctx,"well_stroke_hover"):ui.tone(ctx,"well_stroke")),stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
         if known {ui.icon(ctx,ai_connection_mark(agent),ui.tone(ctx,"text_muted"),13)}
-        ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0)
+        ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0,spacing=ui.metric(ctx,"model_spacing"))
         if effort!="" {ui.label(ctx,effort,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
     }
     if it.clicked && !open {

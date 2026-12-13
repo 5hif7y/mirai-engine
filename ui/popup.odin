@@ -17,7 +17,7 @@ Popup_Entry :: struct {
     layer:i16,
     cursor:int,   // row the keyboard is on; -1: none
     keys:bool,    // Up, Down and Enter in its search move over its rows and take one (row)
-    rows_last:int,// rows it had last frame
+    choices:int,  // enabled choices in the search, excluding titles and disabled rows
     take:bool,    // Enter took the row of the cursor this frame
     moved:bool,   // the keys moved the cursor: its row comes into sight
     scroll:f32,
@@ -152,9 +152,8 @@ popup_enter :: proc(ctx:^Context,entry:^Popup_Entry) {
     p.depth+=1
 }
 @(private)
-popup_leave :: proc(ctx:^Context,entry:^Popup_Entry) {
+popup_leave :: proc(ctx:^Context) {
     ctx.popup.depth-=1
-    if entry!=nil {entry.rows_last=ctx.popup.rows[ctx.popup.depth]}
     clips_resume(ctx)
 }
 
@@ -186,27 +185,28 @@ popup_begin :: proc(ctx:^Context,id:Id,desc:Popup={}) -> bool {
         float=float,from=from,contain=true,inset={metric(ctx,"margin"),top,metric(ctx,"margin"),metric(ctx,"margin")},fill=tone(ctx,"popup"),stroke=tone(ctx,"border"),radius=metric(ctx,"radius_popup"),shadow=true,block=true}
     if s:=desc.style;s!=nil {
         b.fill,b.stroke,b.stroke_width,b.radius,b.corners=s.fill,s.stroke,s.stroke_width,0,s.radius
+        b.fill2,b.gradient=s.fill2,style_gradient(s)
         b.shadow,b.shadow_color,b.shadow_blur,b.shadow_offset=s.shadow,s.shadow_color,s.shadow_blur,s.shadow_offset
     }
     box_begin(ctx,b)
-    entry.filter_changed=false
+    entry.filter_changed,entry.keys,entry.take=false,desc.search!="" && !desc.own_keys,false
     if desc.search!="" {
         search:=id_derive(ctx,id,"search")
         if !entry.filter_focused {edit_request(ctx,search);entry.filter_focused=true}
         // Typing in the search, the keys go over the rows: Enter takes the one
         // of the cursor, the first one until they move. Read before the
         // search, which ends its edit with Enter.
-        entry.keys,entry.take=!desc.own_keys,false
         if entry.keys {
             if entry.cursor<0 {entry.cursor=0}
             in_:=&ctx.input
-            if ctx.edit.id==search && entry.rows_last>0 {
+            if ctx.edit.id==search && entry.choices>0 {
                 step:=0
                 if .Down in in_.keys_repeated {step=1}
                 if .Up in in_.keys_repeated {step=-1}
-                if step!=0 {entry.cursor,entry.moved=clamp(entry.cursor+step,0,entry.rows_last-1),true}
+                if step!=0 {entry.cursor,entry.moved=clamp(entry.cursor+step,0,entry.choices-1),true}
                 entry.take=.Enter in in_.keys_pressed
             }
+            entry.choices=0
         }
         if text_field(ctx,search,entry.filter[:],&entry.filter_length,{placeholder=desc.search,live=true,height=metric(ctx,"row")}).changed {
             entry.scroll,entry.cursor,entry.filter_changed=0,0 if entry.keys else -1,true
@@ -231,8 +231,18 @@ popup_search_release :: proc(ctx:^Context,id:Id) {
     if ctx.edit.id==id_derive(ctx,id,"search") {ctx.edit={}}
 }
 
+// A control disabled with its list open also gives up the keys of its search.
+@(private)
+control_popup_open :: proc(ctx:^Context,id:Id,disabled:bool) -> bool {
+    if !popup_is_open(ctx,id) {return false}
+    if !disabled && ctx.disabled_depth==0 {return true}
+    popup_search_release(ctx,id)
+    popup_close(ctx,id)
+    return false
+}
+
 popup_end :: proc(ctx:^Context,id:Id) {
-    popup_leave(ctx,popup_find(ctx,id))
+    popup_leave(ctx)
     box_end(ctx,{id=id,float={to=.Surface}})
 }
 // Builds the popup id while it is open: `if popup(ctx,id,{...}) {rows}`.
@@ -252,7 +262,7 @@ popup_scope_end :: proc(ctx:^Context,id:Id,desc:Popup,open:bool) {
 menu :: proc(ctx:^Context,id:Id,title:string,height:f32=26,look:Button={}) -> bool {
     p:=&ctx.popup
     list:=id_derive(ctx,id,"menu")
-    open:=popup_is_open(ctx,list)
+    open:=control_popup_open(ctx,list,look.disabled)
     title_button:=look
     title_button.label,title_button.variant,title_button.active,title_button.height=title,"",open,height
     it:=button(ctx,id,title_button)
@@ -261,7 +271,7 @@ menu :: proc(ctx:^Context,id:Id,title:string,height:f32=26,look:Button={}) -> bo
     if it.clicked && !open {
         popup_open(ctx,list,anchor)
         p.stack[p.count-1].menu=true
-    } else if !open && p.count==1 && p.stack[0].menu && it.hot && p.depth==0 {
+    } else if !open && p.count==1 && p.stack[0].menu && it.hot && p.depth==0 && !look.disabled && ctx.disabled_depth==0 {
         p.stack[0]={id=list,anchor=anchor,opener=id,layer=p.stack[0].layer,cursor=-1,opened=ctx.stats.frame,menu=true}
     }
     return popup_begin(ctx,list,{min_width=MENU_WIDTH})
@@ -287,7 +297,7 @@ Menu_Button :: struct {
 @(deferred_in_out=menu_button_scope_end)
 menu_button :: proc(ctx:^Context,id:Id,text:string,b:Menu_Button={}) -> bool {
     list:=id_derive(ctx,id,"menu")
-    open:=popup_is_open(ctx,list)
+    open:=control_popup_open(ctx,list,b.disabled)
     if button(ctx,id,{label=text,icon=.Chevron_Down,icon_after=true,icon_size=11,icon_color=tone(ctx,"text_muted"),variant="ghost",width=b.width,height=b.height if b.height>0 else metric(ctx,"row"),size=b.size if b.size>0 else metric(ctx,"font_small"),active=open,disabled=b.disabled,padding=6}).clicked && !open {
         anchor,_:=widget_rect(ctx,id)
         popup_open(ctx,list,anchor)
@@ -312,9 +322,11 @@ MENU_TOGGLE :: f32(14) // the side of the box of a toggle
 
 // What an item of a menu shows besides its text.
 Menu_Item :: struct {
+    letter_spacing:f32, // em, on the label
     icon:Icon,        // in the column of icons
     icon_color:Color, // text_muted when transparent
     shortcut:string,
+    shortcut_size:f32, // zero uses the compact menu caption
     checked:bool,     // a check at its right end
     toggle:bool,      // a setting turned on and off: a box at its right end, holding the check when checked
     disabled:bool,    // shown faded; it does nothing
@@ -338,7 +350,7 @@ menu_item :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item={}) -> bool {
 @(deferred_in_out=submenu_scope_end)
 submenu :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item={}) -> bool {
     list:=id_derive(ctx,id,"submenu")
-    open:=popup_is_open(ctx,list)
+    open:=control_popup_open(ctx,list,item.disabled)
     it:=menu_row(ctx,id,text,item,open,true)
     if item.chosen!=nil && it.clicked {
         item.chosen^=true
@@ -360,7 +372,7 @@ submenu_scope_end :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item,open:boo
 }
 
 // The title of a group of items, over a rule unless it opens the menu.
-menu_header :: proc(ctx:^Context,text:string) {
+menu_header :: proc(ctx:^Context,title:string,style:Text_Style={}) {
     p:=&ctx.popup
     first:=p.depth==0 || p.rows[p.depth-1]==0
     if box(ctx,{width=GROW,height=FIT,direction=.Column}) {
@@ -368,7 +380,8 @@ menu_header :: proc(ctx:^Context,text:string) {
             if box(ctx,{width=GROW,height=fixed(1),fill=tone(ctx,"border")}) {}
         }
         if box(ctx,{width=GROW,height=FIT,padding={6,6,6,2}}) {
-            label(ctx,text,MENU_HEADER_FONT,tone(ctx,"text_faint"),0)
+            if style.size>0 {text(ctx,title,style,GROW,fixed(style.size+6))}
+            else {label(ctx,title,MENU_HEADER_FONT,tone(ctx,"text_faint"),0)}
         }
     }
     menu_row_count(ctx)
@@ -386,8 +399,7 @@ MENU_HEADER_FONT :: f32(10)
 @(private)
 menu_row :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item,open,arrow:bool) -> (it:Interaction) {
     disabled:=item.disabled || ctx.disabled_depth>0
-    it=interact(ctx,id,{.Focusable} if !disabled else {.Passive})
-    if disabled {it={}} else {popup_row_keys(ctx,id,&it)}
+    it=popup_row(ctx,id,disabled)
     // Pointing at an item closes the submenu another item of this menu opened.
     if it.hot && !arrow {menu_submenus_close(ctx)}
     text_color,muted:=tone(ctx,"danger_soft") if item.danger else tone(ctx,"text"),tone(ctx,"text_muted")
@@ -399,7 +411,8 @@ menu_row :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item,open,arrow:bool) 
     fill:=color_hover(ctx) if it.hot || open else Color{}
     size:=metric(ctx,"font")
     shortcut:=f32(0)
-    if item.shortcut!="" {shortcut=text_width(&ctx.font,item.shortcut,MENU_HEADER_FONT)+1}
+    shortcut_size:=item.shortcut_size if item.shortcut_size>0 else MENU_HEADER_FONT
+    if item.shortcut!="" {shortcut=text_width(&ctx.font,item.shortcut,shortcut_size)+1}
     // The column of icons is there when an item of the menu has one: the text of all of them lines up.
     column:=item.icon!=.None
     if p:=&ctx.popup;p.depth>0 {
@@ -407,10 +420,11 @@ menu_row :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item,open,arrow:bool) 
         column||=entry.icons
         if item.icon!=.None {entry.icons_next=true}
     }
-    if box(ctx,{id=id,width=grow((MENU_ICON+7 if column else 0)+text_width(&ctx.font,text,size)+shortcut+57),height=fixed(metric(ctx,"control")),padding={6,0,6,0},gap=7,align_y=.Center,fill=fill,radius=metric(ctx,"radius_control")}) {
+    width:=text_width(&ctx.font,text,size,spacing=item.letter_spacing)
+    if box(ctx,{id=id,width=grow((MENU_ICON+7 if column else 0)+width+shortcut+57),height=fixed(metric(ctx,"control")),padding={6,0,6,0},gap=7,align_y=.Center,fill=fill,radius=metric(ctx,"radius_control")}) {
         if column {element_leaf(ctx,{layout={width=fixed(MENU_ICON),height=fixed(MENU_ICON)},custom=paint_add(ctx,{kind=.Icon,icon=item.icon,icon_color=icon_color,icon_size=MENU_ICON}) if item.icon!=.None else nil})}
-        label(ctx,text,size,text_color,0)
-        if item.shortcut!="" {label(ctx,item.shortcut,MENU_HEADER_FONT,muted,shortcut)}
+        label(ctx,text,size,text_color,0,spacing=item.letter_spacing)
+        if item.shortcut!="" {label(ctx,item.shortcut,shortcut_size,muted,shortcut)}
         if item.toggle {
             stroke:=tone(ctx,"accent") if item.checked else tone(ctx,"well_stroke_hover") if it.hot else tone(ctx,"well_stroke")
             if disabled {stroke=color_faded(stroke)}
@@ -420,33 +434,32 @@ menu_row :: proc(ctx:^Context,id:Id,text:string,item:Menu_Item,open,arrow:bool) 
         } else if item.checked {icon(ctx,.Check,check,13)}
         if arrow {icon(ctx,.Chevron_Right,muted,12)}
     }
-    menu_row_count(ctx)
     return
 }
 
 // A row of the open popup that its builder draws as a box with id, as an
 // item of a menu: the keys of its search move over it and Enter takes it.
-popup_row :: proc(ctx:^Context,id:Id) -> (it:Interaction) {
-    it=interact(ctx,id,{.Focusable})
-    popup_row_keys(ctx,id,&it)
+popup_row :: proc(ctx:^Context,id:Id,disabled:=false) -> (it:Interaction) {
+    it=interact(ctx,id,{.Disabled,.Passive} if disabled else {.Focusable})
+    if !disabled && ctx.disabled_depth==0 && popup_row_keys(ctx,id,&it) {it.hot=true}
     menu_row_count(ctx)
     return
 }
 
 // With a search, the keys move over the rows of a popup as over a list.
 @(private)
-popup_row_keys :: proc(ctx:^Context,id:Id,it:^Interaction) {
+popup_row_keys :: proc(ctx:^Context,id:Id,it:^Interaction) -> bool {
     p:=&ctx.popup
-    if p.depth==0 {return}
+    if p.depth==0 {return false}
     entry:=&p.stack[p.building[p.depth-1]]
-    if !entry.keys {return}
-    index:=p.rows[p.depth-1]
+    if !entry.keys {return false}
+    index:=entry.choices
+    entry.choices+=1
     if it.hot && ctx.pointer_moved {entry.cursor=index}
-    if index==entry.cursor {
-        it.hot=true
-        if entry.take {it.clicked,entry.take=true,false}
-        if entry.moved {ctx.reveal_next,entry.moved=id,false}
-    }
+    if index!=entry.cursor {return false}
+    if entry.take {it.clicked,entry.take=true,false}
+    if entry.moved {ctx.reveal_next,entry.moved=id,false}
+    return true
 }
 
 @(private)
@@ -494,7 +507,7 @@ Dropdown :: struct {
 dropdown :: proc(ctx:^Context,id:Id,options:Options,selected:^int,d:Dropdown={},created:^string=nil) -> (changed:bool) {
     look:=d.look
     list:=id_derive(ctx,id,"list")
-    open:=popup_is_open(ctx,list)
+    open:=control_popup_open(ctx,list,d.disabled)
     chosen:=option(options,selected^) if selected^>=0 && selected^<options_count(options) else d.empty
     row_height:=d.row_height if d.row_height>0 else metric(ctx,"row")
     padding,pad:=f32(4),f32(0) // of the list, and of the text of a row of a look
@@ -608,7 +621,7 @@ dropdown_button :: proc(ctx:^Context,id:Id,shown:string,d:Dropdown) -> (clicked:
     line=l
     style:=look.text
     style.align_y=.Center
-    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center,padding={em*GAME_PAD,0,0,0}},custom=paint_add(ctx,game_background(look))}) {
+    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center,padding={em*GAME_PAD,0,0,0}},custom=paint_add(ctx,control_background(look))}) {
         text(ctx,shown,style,GROW,GROW)
         element_leaf(ctx,{layout={width=fixed(line),height=GROW},custom=paint_add(ctx,{kind=.Arrow,fill=look.mark,size=em*GAME_ARROW,value=3})})
     }

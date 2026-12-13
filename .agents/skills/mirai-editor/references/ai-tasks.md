@@ -71,13 +71,16 @@ changes before the host merges, checks and loads them. Use new components after 
    `AI_IDLE_SECONDS`. On a Ready client, previous sessions close before opening/recovering another;
    close errors block the next session ([cycle](../../../../editor/acp/README.md#cycle)). Up to
    `AI_TASK_CAPACITY` conversations stay in memory; finished non-pending ones evict (never main).
-4. **End of turn:** agent must call `finish` once (exempt: system delivery turns and `/compact`).
-   `finish_called` keeps turn `running` until ACP completes; ACP completion without `finish` fails
-   the turn. Only `finish.response` renders in Markdown with pills `[Name](entity:ID)`,
-   `[Name](asset:path)`, and play button `[What to try](play:path)` (`ai_play_scene`,
-   `Ai.play_after`). No prompt timeout: silent note after `AI_SILENT_SECONDS`; stderr tail
-   (`Ai_Task.said`) appends to errors; `_meta.codex.error` logs notes. Empty `finish` closes
-   silently; `question` persists with review until next turn or confirm.
+4. **Activity and end of turn:** Public ACP message chunks preview briefly above the working
+   indicator, up to 768 bytes between tools. Thought chunks never enter it. The last three API
+   calls show while busy. On completion the steps fold and the preview disappears. The agent must
+   call `finish` once (exempt: system delivery turns and `/compact`). `finish_called` keeps turn
+   `running` until ACP completes; ACP completion without `finish` fails the turn. Only
+   `finish.response` renders in Markdown with pills `[Name](entity:ID)`, `[Name](asset:path)`, and
+   play button `[What to try](play:path)` (`ai_play_scene`, `Ai.play_after`). No prompt timeout:
+   silent note after `AI_SILENT_SECONDS`; stderr tail (`Ai_Task.said`) appends to errors;
+   `_meta.codex.error` logs notes. Empty `finish` closes silently; `question` persists with review
+   until next turn or confirm.
 5. **Permissions (`ai_permissions.odin`):** `mirai` tools auto-allow. Codex (`ai_permission_policy`)
    rejects outside-sandbox/project actions. Claude sets `_meta.claudeCode.options.allowedTools`
    (`mcp__mirai`) and `_meta.claudeCode.options.settings` (`AI_CLAUDE_SESSION_META`: `ask` on

@@ -93,6 +93,8 @@ Ai_Task :: struct {
     conversation:ai_store.Conversation,
     dirty_sequence:int,
     dirty:bool,
+    progress:[768]u8, // public narration since the last tool, never stored
+    progress_length:int,
     stream_open:bool,
     finish_called:bool,
     system_turn:bool, // the editor started this turn: it may end without finish, having nothing to say
@@ -203,6 +205,7 @@ Ai :: struct {
     list_scroll:[2]f32,
     stick:bool,
     chat_expanded:bool, // the chat takes the whole area below the bars
+    board:Ai_Board,
     agents_open:bool,   // the status line is unfolded into the list of the units
     report_open:int,    // the subagent whose report card lists its changes; 0: none
     report_scroll:[2]f32,

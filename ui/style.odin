@@ -217,6 +217,8 @@ context_sheet_set :: proc(ctx:^Context,data:Tree_Data) -> bool {
     ctx.sheet=tree
     ctx.sheet_names=names
     ctx.sheet_tokens=tokens
+    for &r in ctx.retained {r.valid=false}
+    redraw_at(ctx,ctx.time)
     return true
 }
 

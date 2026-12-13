@@ -4,6 +4,31 @@ import "core:math"
 import "core:testing"
 import "mirai:ui"
 
+@(test)
+menu_captions_and_shortcuts_fit_at_editor_densities :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer ui.context_destroy(&ctx)
+    for density in ([?]f32{1,1.25,1.5,2}) {
+        testing.expect(t,ui.context_set_density(&ctx,density))
+        ui.frame_begin(&ctx,test_input())
+        size:=ui.metric(&ctx,"font_caption")
+        if ui.box(&ctx,{width=ui.fixed(222),height=ui.FIT,direction=.Column}) {
+            ui.menu_header(&ctx,"Panels",caption_style(&ctx))
+            ui.menu_item(&ctx,ui.id(&ctx,"commit"),"Commit",{shortcut="Ctrl+Shift+S",shortcut_size=size})
+        }
+        output:=ui.frame_end(&ctx)
+        testing.expect(t,!output.overflow && ctx.stats.layout_errors==0)
+        header,shortcut:=test_paint(&ctx,"Panels"),test_paint(&ctx,"Ctrl+Shift+S")
+        testing.expect(t,header!=nil && header.style.letter_spacing>0 && header.style.font==ui.FONT_SEMIBOLD)
+        testing.expect(t,shortcut!=nil && shortcut.style.size==size)
+        for &leaf in ctx.layout.texts[:ctx.layout.text_count] {
+            testing.expect(t,leaf.shown==1 && !ctx.layout.lines[leaf.lines_first].cut)
+            testing.expect(t,ctx.layout.lines[leaf.lines_first].width<=ctx.layout.nodes[leaf.node].box.w)
+        }
+    }
+}
+
 Test_Buttons :: struct {
     clicks:[4]int,
     last:[4]ui.Interaction,
@@ -329,7 +354,11 @@ filled_buttons_draw_their_text_in_the_tone_on_their_fill :: proc(t:^testing.T) {
     for c in ([]Case{{"accent","accent","on_accent"},{"danger","danger_fill","on_danger"}}) {
         look:=ui.sheet_look(&ctx,"button",c.variant,{})
         testing.expectf(t,look.fill==ui.tone(&ctx,c.fill) && look.text.color==ui.tone(&ctx,c.text),"%s: %v on %v",c.variant,look.text.color,look.fill)
-        a,b:=relative(look.text.color),relative(look.fill)
-        testing.expectf(t,(max(a,b)+0.05)/(min(a,b)+0.05)>=4.5,"%s: its text reads on its fill",c.variant)
+        for states in ([]ui.Style_States{{},{.Hovered},{.Hovered,.Pressed}}) {
+            shown:=ui.sheet_look(&ctx,"button",c.variant,states)
+            a,b:=relative(shown.text.color),relative(shown.fill)
+            testing.expectf(t,(max(a,b)+0.05)/(min(a,b)+0.05)>=4.5,"%s: its text reads on its fill %v",c.variant,states)
+            if .Pressed in states {testing.expect(t,shown.stroke==ui.tone(&ctx,"focus") && shown.stroke[3]>0)}
+        }
     }
 }

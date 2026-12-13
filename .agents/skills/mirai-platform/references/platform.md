@@ -36,6 +36,10 @@ with `sleep_precise` what is left of the budget (`1/limit`), and also:
 
 - without a presented image, or with the window minimized or hidden, at least `IDLE_FRAME_NS`: the
   loop attends to events without spinning;
+- in a focused window, `frame_end` with `on_demand` and no presentation waits up to that idle
+  budget. An SDL event wakes it early and stays queued for `frame_begin`. The `window.exposed`
+  edge asks for a new presentation on expose, show or restore. Headless on-demand frames use
+  normal pacing even when no image was submitted;
 - without focus and with a background limit (`set_background`), at least `1/limit`: asked for by
   whoever does not need to run behind other windows (the editor outside Play), not a game; work
   the screen does not show runs on threads of its own, never at the loop's pace;

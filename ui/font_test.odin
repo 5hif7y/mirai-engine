@@ -51,7 +51,7 @@ font_rasterizes_embedded_inter_into_a_bordered_atlas :: proc(t:^testing.T) {
 
 @(test)
 font_sizes_are_em_and_faces_have_the_exact_size_of_the_density :: proc(t:^testing.T) {
-    for density in ([3]f32{1,1.75,2}) {
+    for density in ([?]f32{1,1.25,1.5,1.75,2}) {
         font:Font
         testing.expect(t,font_init(&font,nil,nil,density))
         defer font_destroy(&font)
@@ -133,7 +133,7 @@ font_kerning_comes_from_gpos :: proc(t:^testing.T) {
     // Inter Regular: the pairs of the class and of the glyph subtables of
     // its kern lookups, in units of 2048 per em.
     Pair :: struct {left,right:rune,units:f32}
-    for pair in ([?]Pair{{'A','V',-140},{'T','o',-160},{'T','y',-128},{'L','T',-197},{'r','.',-128},{'7','.',-256},{'Y','o',-157},{'W','A',-116}}) {
+    for pair in ([?]Pair{{'A','V',-140},{'T','o',-160},{'T','y',-128},{'L','T',-197},{'r','.',-128},{'7','.',-256},{'6','.',-69},{'.','1',-177},{'Y','o',-157},{'W','A',-116}}) {
         a,b:=font_index(&font,0,pair.left),font_index(&font,0,pair.right)
         kern:=font_kern(&font,0,a,b,2048)
         testing.expectf(t,kern==pair.units,"%c%c kerns %v units, not %v",pair.left,pair.right,kern,pair.units)
@@ -158,6 +158,8 @@ font_weights_are_faces_of_their_own :: proc(t:^testing.T) {
         return total
     }
     regular,medium,semibold:=ink(&font,FONT_REGULAR,11,'H'),ink(&font,FONT_MEDIUM,11,'H'),ink(&font,FONT_SEMIBOLD,11,'H')
+    book:=ink(&font,FONT_BOOK,14,'H')
+    testing.expect(t,book>0 && book<ink(&font,FONT_REGULAR,14,'H'),"Book stays lighter than Regular at the same size")
     testing.expectf(t,regular<medium && medium<semibold,"Heavier weights cover more: %d, %d, %d",regular,medium,semibold)
     testing.expect(t,text_width(&font,"Transform",11,FONT_SEMIBOLD)>text_width(&font,"Transform",11,FONT_REGULAR),"SemiBold has its own advances")
 }

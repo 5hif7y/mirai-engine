@@ -65,7 +65,7 @@ markdown_builds_each_case_at_each_width :: proc(t:^testing.T) {
     for text in texts {
         for width,i in widths {
             cases[count]={text,width,{resolve=test_markdown_resolve}};count+=1
-            cases[count]={text,width,{size=13 if i%2==0 else 9}};count+=1
+            cases[count]={text,width,{text={size=13 if i%2==0 else 9}}};count+=1
         }
     }
     s:=Test_Cases{cases[:count]}
@@ -112,6 +112,31 @@ test_markdown_paint :: proc(ctx:^Context,text:string) -> ^Paint {
     for &p in test_text_pieces(ctx) {if strings.trim_right(p.text," ")==text {return &p}}
     for &p in ctx.paints[:ctx.paint_count] {if strings.trim_right(p.text," ")==text {return &p}}
     return nil
+}
+
+@(test)
+markdown_and_prose_share_their_style_at_the_available_width :: proc(t:^testing.T) {
+    ctx:Context
+    owner:Font
+    if !test_markdown_context(t,&ctx,&owner) {return}
+    defer {context_destroy(&ctx);font_destroy(&owner)}
+    style:=prose(&ctx,14,tone(&ctx,"text_body"),FONT_BOOK)
+    style.letter_spacing,style.line_height=0.12,2
+    word:="WithoutAnySpaces"
+    for width in ([]f32{42,83,400}) {
+        h:=text_height(&ctx,word,style,width,fit=false)
+        testing.expect_value(t,test_markdown_height(&ctx,word,width,{text=style}),h)
+        testing.expect_value(t,text_height(&ctx,word,style,width),f32(28))
+        if width<100 {testing.expect(t,h>28)}
+    }
+    test_markdown_height(&ctx,"Book **bold**",400,{text=style})
+    for token,i in ([]string{"Book","bold"}) {
+        p:=test_markdown_paint(&ctx,token)
+        if !testing.expect(t,p!=nil) {continue}
+        testing.expect_value(t,p.style.font,u8(FONT_BOOK if i==0 else FONT_SEMIBOLD))
+        testing.expect_value(t,p.style.letter_spacing,style.letter_spacing)
+        testing.expect_value(t,p.style.color,style.color)
+    }
 }
 
 @(test)

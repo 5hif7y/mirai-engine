@@ -614,6 +614,11 @@ start_run :: proc(s:^Session) {
 // shown, the draw, and what has to happen between frames. False once the
 // editor ends.
 advance :: proc(s:^Session) -> bool {
+    return editor_frame(s,!s.headless && s.frames==0)
+}
+
+@(private)
+editor_frame :: proc(s:^Session,interactive:bool) -> bool {
     app:=s.app
     context.allocator=app.allocator
     if api_idle(s) {return !s.quit}
@@ -650,7 +655,7 @@ advance :: proc(s:^Session) -> bool {
     shown:=shown_world(s).data
     host.app_editor_frame(app,shown,s.editor_world,shown!=s.edit_world)
     if simulating(s) {host.app_views_set(app,nil,nil,0)}
-    host.app_frame_end(app)
+    host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
     between_frames(s)
     gpu_failure_react(s)
     services_poll(s)
@@ -1127,6 +1132,7 @@ document_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
 // and has no run of its own keeps it instead: the agent goes on playing that
 // copy while the editor is back in Edit.
 play_stop :: proc(s:^Session,force:=false) {
+    if s.panels!=nil {clear(&s.panels.tweaks)}
     r:=run_find(s,0)
     if r==nil {return}
     // A live session belongs to its owner and ends with the World, even

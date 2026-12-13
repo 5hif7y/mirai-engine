@@ -64,16 +64,6 @@ thumbnail_provider :: proc(s:^Session,kind:asset.Fourcc) -> (provider:Thumbnail_
     return
 }
 
-// The kinds of asset of the plugins that the browser lists: those a plugin
-// opens as documents or declares in its plugin.mirai.
-@(private)
-content_plugin_kinds :: proc(s:^Session,allocator:=context.temp_allocator) -> []asset.Fourcc {
-    kinds:=make([dynamic]asset.Fourcc,allocator)
-    append(&kinds,..asset_document_kinds(s,allocator))
-    for each in asset_plugin_kinds(s) {append(&kinds,each.kind)}
-    return kinds[:]
-}
-
 @(private)
 thumbnail_providers :: proc(s:^Session) -> []Thumbnail_Provider {
     p:=s.thumbnails

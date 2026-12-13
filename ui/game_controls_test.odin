@@ -39,6 +39,8 @@ game_controls_take_every_color_corner_and_size_from_their_style :: proc(t:^testi
     testing.expect(t,test_context_init(&ctx,TEST_FONT))
     defer context_destroy(&ctx)
     s:=Test_Controls{style=TEST_CONTROL_STYLE,volume=0.5}
+    s.style.shadow,s.style.shadow_color,s.style.shadow_blur=true,WHITE,3
+    s.style.fill2,s.style.text.letter_spacing={30,40,50,255},0.25
     input:=test_input()
     test_frame(&ctx,&input,test_controls_build,&s)
     test_frame(&ctx,&input,test_controls_build,&s)
@@ -56,6 +58,10 @@ game_controls_take_every_color_corner_and_size_from_their_style :: proc(t:^testi
     testing.expect(t,check!=nil && check.fill==style.fill && check.stroke==style.stroke && check.corners==style.radius && check.stroke_width==2)
     testing.expect(t,field!=nil && field.fill==style.fill && field.corners==style.radius && test_paint(&ctx,"Name").style.color==color_alpha(style.text.color,style.text.color[3]/2),"its placeholder is its text at half")
     testing.expect_value(t,arrows,5) // two of the selector, two of the number and the one of the dropdown
+    for name in ([]string{"quality","pick","count","name","on"}) {
+        p:=test_element_paint(&ctx,id(&ctx,name))
+        testing.expectf(t,p!=nil && p.fill2==style.fill2 && p.shadow && p.shadow_blur==3 && p.shadow_color==WHITE,"%s takes the same gradient and shadow",name)
+    }
     // Without a size, a control is a line of its text and its room tall, ten of its sizes wide; a checkbox is a line square.
     line:=10*TEXT_LINE
     testing.expect(t,test_rect_snapped(test_rect(t,&ctx,id(&ctx,"volume")),{8,8,100,line+10}))
@@ -80,6 +86,7 @@ game_controls_step_type_and_choose_by_pointer_and_keys :: proc(t:^testing.T) {
     defer context_destroy(&ctx)
     ctx.release_activates=true
     s:=Test_Controls{style=TEST_CONTROL_STYLE}
+    s.style.text.letter_spacing=0.2
     input:=test_input()
     build:=test_controls_build
     test_frame(&ctx,&input,build,&s)
@@ -104,6 +111,8 @@ game_controls_step_type_and_choose_by_pointer_and_keys :: proc(t:^testing.T) {
     // A click on its text types it: what is typed snaps to the step and stays in the range.
     test_click(&ctx,&input,build,&s,count)
     testing.expect_value(t,ctx.edit.id,count)
+    testing.expect_value(t,ctx.edit.spacing,s.style.text.letter_spacing)
+    testing.expect_value(t,test_paint(&ctx,"0").style.letter_spacing,s.style.text.letter_spacing)
     test_type(&input,"7")
     test_frame(&ctx,&input,build,&s)
     test_key(&input,.Enter)

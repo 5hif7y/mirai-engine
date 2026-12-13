@@ -810,3 +810,28 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     }
     testing.expect(t,found_echo,"sibling bind_format text refreshed after two-way commit")
 }
+
+@(test)
+an_idle_screen_follows_its_player_fonts_assets_and_language :: proc(t:^testing.T) {
+    gui:Gui
+    app:host.App
+    assets:host.Assets
+    app.assets=&assets
+    app.texts.loaded=true
+    input:=ui.Input{size={1280,720}}
+    before:=surface_key(&gui,&app,0,input,.Keyboard)
+    testing.expect_value(t,surface_key(&gui,&app,0,input,.Keyboard),before)
+    for i in 0..<6 {
+        switch i {
+        case 0: gui.surfaces[0].rect.x=5
+        case 1: input.safe.y=10
+        case 2: app.ui_font.revision+=1
+        case 3: assets.revision+=1
+        case 4: gui.preferences.language[0]='a'
+        case 5: app.texts.set.generation+=1
+        }
+        after:=surface_key(&gui,&app,0,input,.Keyboard)
+        testing.expect(t,before!=after)
+        before=after
+    }
+}

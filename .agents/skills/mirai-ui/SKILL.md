@@ -23,7 +23,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
     without being built).
   - Drawing: `draw.odin` (shapes, geometry, scissor and clip), `composition.odin` (isolated
     layers), `paint.odin` (what each element draws), `font.odin` and `font_kerning.odin` (with
-    `third_party/freetype`; the coverage correction is in `shaders/ui.frag.slang`).
+    `third_party/freetype`; `shaders/ui.frag.slang` uses atlas coverage as alpha).
   - Widgets: `interact.odin` (hot, active, focus, navigation), `widgets.odin`, `text_edit.odin`,
     `number.odin`, `popup.odin`, `scroll.odin`, `color.odin`, `icons.odin`, `markdown.odin`
     (Markdown text, like an agent's replies); styles, variants and the sheet in `style.odin`.

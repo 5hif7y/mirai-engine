@@ -13,6 +13,22 @@ import "mirai:host"
 import "mirai:std/base"
 import "mirai:ui"
 
+@(test)
+content_tooltips_follow_the_weight_of_the_visible_name :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx)) {return}
+    defer ui.context_destroy(&ctx)
+    ui.frame_begin(&ctx,{size={640,480},pointer_absent=true})
+    name:="Wilderness"
+    size:=ui.metric(&ctx,"font_small")
+    normal:=ui.text_width(&ctx.font,name,size)
+    selected:=ui.text_width(&ctx.font,name,size,ui.FONT_MEDIUM)
+    cell:=2+(normal+selected)*0.5
+    testing.expect(t,!content_name_cut(&ctx,name,cell,false,1))
+    testing.expect(t,content_name_cut(&ctx,name,cell,true,1))
+    ui.frame_end(&ctx)
+}
+
 @(private)
 CONTENT_TEST_PLUGIN_KIND :: asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24)
 @(private)
@@ -112,10 +128,11 @@ content_test_hash :: proc(path:string) -> u64 {return base.hash64(transmute([]u8
 
 // The lines of a frame of the browser: what it reads of the registry, then them.
 @(private)
-content_test_lines :: proc(c:^Content,registry:^asset.Registry,width:f32=CONTENT_TEST_WIDTH,opened:[]asset.Fourcc=nil,scene_kinds:[]asset.Fourcc=nil) -> []Content_Line {
-    content_registry_read(c,registry,opened)
+content_test_lines :: proc(c:^Content,registry:^asset.Registry,width:f32=CONTENT_TEST_WIDTH,plugins:^Providers=nil) -> []Content_Line {
+    content_registry_read(c,registry)
     if c.restore {content_navigation_restore(c,registry)}
-    return content_lines(c,registry,width,opened,scene_kinds)
+    empty:Providers
+    return content_lines(c,registry,width,plugins if plugins!=nil else &empty)
 }
 
 // The rows of the virtual folders on top of Folders while nothing is marked.
@@ -123,8 +140,8 @@ content_test_lines :: proc(c:^Content,registry:^asset.Registry,width:f32=CONTENT
 CONTENT_TEST_MARKS :: "[Recent] [Favorites] [Current scene] "
 
 @(private)
-content_test_show :: proc(c:^Content,registry:^asset.Registry,opened:[]asset.Fourcc=nil,scene_kinds:[]asset.Fourcc=nil) -> string {
-    return content_test_names(c,registry,content_test_lines(c,registry,CONTENT_TEST_WIDTH,opened,scene_kinds))
+content_test_show :: proc(c:^Content,registry:^asset.Registry,plugins:^Providers=nil) -> string {
+    return content_test_names(c,registry,content_test_lines(c,registry,CONTENT_TEST_WIDTH,plugins))
 }
 
 // Folders: a tree of rows that enters no folder. A folder unfolds in place
@@ -186,15 +203,15 @@ content_tabs_show_chips_of_the_folders_over_what_the_chosen_one_holds :: proc(t:
     defer core.value_free(&c,type_info_of(Content))
     c.view.arrangement=.Tabs
     testing.expect_value(t,content_test_show(&c,&registry),"barrel,crate,torch,wall big,gate,one,rock")
-    testing.expect(t,len(c.tabs)==2 && c.tabs[0].path=="Castle" && c.tabs[1].row==0)
+    testing.expect(t,len(c.tabs)==6 && c.tabs[0].name=="All" && c.tabs[3].virtual==.Scene && c.tabs[4].path=="Castle" && c.tabs[5].row==0)
     content_enter(&c,.None,"Castle",reset=true)
     testing.expect_value(t,content_test_show(&c,&registry),"barrel,crate,torch,wall big,gate")
     rows:=make([dynamic]int,context.temp_allocator)
-    for tab in c.tabs {append(&rows,tab.row)}
+    for tab in c.tabs[4:] {append(&rows,tab.row)}
     testing.expect(t,slice.equal(rows[:],[]int{0,0,1,1}),"the folders of the one chosen in a row of their own")
     content_enter(&c,.None,"Castle/Props",reset=true)
     testing.expect_value(t,content_test_show(&c,&registry),"barrel,crate,torch,wall")
-    testing.expect_value(t,len(c.tabs),4)
+    testing.expect_value(t,len(c.tabs),8)
 }
 
 // Cards: folders are cells among the assets; subfolders first, Recent open at
@@ -303,17 +320,23 @@ content_hides_what_a_scene_makes_of_itself_and_colors_every_plugin_kind_alike ::
     defer content_test_registry_free(&registry)
     c:=CONTENT_DEFAULT
     defer core.value_free(&c,type_info_of(Content))
-    kinds:=[]asset.Fourcc{CONTENT_TEST_PLUGIN_KIND}
+    plugins:=Providers{library=1,kind_count=1,kinds={0={kind=CONTENT_TEST_PLUGIN_KIND}}}
     c.view.arrangement=.Cards
     content_enter(&c,.None,"Animations")
-    testing.expect_value(t,content_test_show(&c,&registry,kinds),"run,walk")
-    testing.expect_value(t,content_test_show(&c,&registry,kinds,kinds),"walk")
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"run,walk")
+    plugins.kinds[0].kind=asset.KIND_MATERIAL
+    plugins.library+=1
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"walk")
+    plugins.kinds[0].kind=CONTENT_TEST_PLUGIN_KIND
+    plugins.kinds[0].scene_data=true
+    plugins.library+=1
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"walk")
     c.category=.Plugin
     c.revision+=1
-    testing.expect_value(t,content_test_show(&c,&registry,kinds,kinds),"run")
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"run")
     c.category=.None
     c.filter_length=copy(c.filter[:],"run")
-    testing.expect_value(t,content_test_show(&c,&registry,kinds,kinds),"run")
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"run")
     c.filter_length=0
     session:Session
     session.providers.library=session.library_generation+1
@@ -330,11 +353,11 @@ content_filters_keep_the_folders_of_what_they_take :: proc(t:^testing.T) {
     defer content_test_registry_free(&registry)
     c:=CONTENT_DEFAULT
     defer core.value_free(&c,type_info_of(Content))
-    kinds:=[]asset.Fourcc{CONTENT_TEST_PLUGIN_KIND}
+    plugins:=Providers{library=1,kind_count=1,kinds={0={kind=CONTENT_TEST_PLUGIN_KIND}}}
     c.category=.Mesh
     testing.expect_value(t,content_test_show(&c,&registry),"[Meshes] .[nested] ..sphere .box")
     c.category=.Plugin
-    testing.expect_value(t,content_test_show(&c,&registry,kinds),"[Animations] .run")
+    testing.expect_value(t,content_test_show(&c,&registry,&plugins),"[Animations] .run")
     c.category=.None
     ui_category,_:=content_category(asset.KIND_UI)
     testing.expect_value(t,ui_category,Content_Category.Ui)
@@ -1210,7 +1233,7 @@ content_navigation_falls_to_what_the_registry_still_has :: proc(t:^testing.T) {
     n.category=.Mesh
     c.view.arrangement=.Cards
     content_navigation_set(&c,&n)
-    content_registry_read(&c,&registry,{CONTENT_TEST_PLUGIN_KIND})
+    content_registry_read(&c,&registry)
     content_navigation_restore(&c,&registry)
     testing.expect_value(t,string(c.place[:c.place_length]),"Meshes")
     testing.expect_value(t,string(c.at.folder[:c.at.length]),"Meshes/nested")
@@ -1230,7 +1253,7 @@ content_navigation_falls_to_what_the_registry_still_has :: proc(t:^testing.T) {
     content_navigation_set(&c,&n)
     testing.expect(t,c.restore)
     registry.revision+=1
-    content_registry_read(&c,&registry,{CONTENT_TEST_PLUGIN_KIND})
+    content_registry_read(&c,&registry)
     testing.expect(t,c.restore && c.at.virtual==.Favorites)
     content_navigation_restore(&c,&registry)
     testing.expect_value(t,c.at.virtual,Content_Virtual.Favorites)

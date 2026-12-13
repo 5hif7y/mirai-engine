@@ -44,9 +44,9 @@ asset_create_kinds :: proc(s:^Session) -> []asset.Fourcc {
     kinds:=make([dynamic]asset.Fourcc,context.temp_allocator)
     append(&kinds,ASSET_CREATE_FOLDER,asset.KIND_SCENE,ASSET_CREATE_PREFAB,asset.KIND_MATERIAL,asset.KIND_SOUND_SET,asset.KIND_STRINGS,asset.KIND_RECORDS,asset.KIND_FONT)
     if s.info==nil {return kinds[:]}
-    found:[PROVIDER_CAPACITY]Asset_Document_Provider
-    for &provider in found[:provided_all(s,found[:])] {
-        for i in 0..<clamp(provider.count,0,len(provider.kinds)) {
+    p:=providers(s)
+    for &provider in p.documents[:p.document_count] {
+        for i in 0..<provider.count {
             kind:=provider.kinds[i]
             _,known:=asset.kind_info(kind)
             known||=asset_plugin_kind(s,kind)!=nil
@@ -210,9 +210,9 @@ asset_create :: proc(s:^Session,kind:asset.Fourcc,path:string,id:base.Asset_Id) 
     made:[]u8
     if asset_create_plugin(kind) {
         if !slice.contains(asset_create_kinds(s),kind) {return fmt.tprintf("No plugin of the project creates %s",asset_create_kind_name(s,kind))}
-        found:[PROVIDER_CAPACITY]Asset_Document_Provider
-        for &provider in found[:provided_all(s,found[:])] {
-            for i in 0..<clamp(provider.count,0,len(provider.kinds)) {
+        p:=providers(s)
+        for &provider in p.documents[:p.document_count] {
+            for i in 0..<provider.count {
                 if provider.kinds[i]==kind && i in provider.creates && provider.create!=nil {made=provider.create(s,kind,id)}
             }
         }

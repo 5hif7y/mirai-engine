@@ -151,6 +151,7 @@ Context :: struct {
     pointer:[2]f32,     // in the units of the surface being built
     screen_pointer:[2]f32,
     time:f64,           // seconds added up from Input.dt
+    redraw:f64,         // next deadline on this context's clock
     in_frame:bool,
 
     widgets,previous:[]Widget,
@@ -558,6 +559,25 @@ dropped_total :: proc "contextless" (s:^Stats) -> u32 {
     return s.dropped_elements+s.dropped_widgets+s.dropped_paints+s.dropped_vertices+s.dropped_commands+s.dropped_text+s.dropped_scopes+s.dropped_panels+s.dropped_clips+s.layout_errors+s.dropped_shapes+s.dropped_layers+s.dropped_tree+s.dropped_tracks+s.dropped_nesting+s.dropped_transitions
 }
 
+// Earliest time on this context's clock at which a widget needs another
+// frame. A retained widget keeps its deadline across replays.
+redraw_at :: proc "contextless" (ctx:^Context,when_due:f64) {
+    ctx.redraw=min(ctx.redraw,when_due)
+    if ctx.retaining!=0 {
+        r:=&ctx.retained[ctx.retaining-1]
+        r.redraw=min(r.redraw,when_due)
+    }
+}
+
+// Called only when input, data and surface are unchanged. On success time
+// advances without opening a frame. Otherwise frame_begin takes this dt.
+frame_idle :: proc "contextless" (ctx:^Context,dt:f32) -> bool {
+    next:=ctx.time+f64(dt)
+    if ctx.in_frame || ctx.stats.frame==0 || ctx.focus_pending || ctx.reveal_next!=0 || next>=ctx.redraw {return false}
+    ctx.time=next
+    return true
+}
+
 // Begun inside a frame that was not ended, it starts over and that frame is lost.
 frame_begin :: proc(ctx:^Context,input:Input) {
     if ctx.in_frame {ctx.stats.layout_errors+=1}
@@ -575,6 +595,7 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     ctx.pointer_moved=input.pointer!=ctx.last_pointer
     ctx.last_pointer=input.pointer
     ctx.time+=f64(input.dt)
+    ctx.redraw=max(f64)
     ctx.stats.frame+=1
     ctx.dropped_before=dropped_total(&ctx.stats)
 

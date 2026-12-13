@@ -3,6 +3,123 @@ package mirai_render
 import "core:testing"
 import "mirai:render/abi"
 
+@(test)
+the_settled_editor_view_is_kept_only_while_its_inputs_stay_still :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    r.view_count,r.views[0].has_previous=1,true
+    f:=Frame_Desc{on_demand=true,views={{rect={40,80,900,620}}},ui={{vertices={{material=1}}}}}
+    for _ in 0..<32 {_=frame_work(r,f)}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.ui[0].vertices[0].position.x+=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    r.font_pending={width=16,height=16}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+    r.font_pending={}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.ui[0].vertices[0].material=UI_MATERIAL_THUMBNAIL
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    for material in ([]u32{UI_MATERIAL_PREVIEW_BIT,UI_MATERIAL_IMAGE_BIT,UI_MATERIAL_PROGRAM_BIT}) {
+        f.ui[0].vertices[0].material=material
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+        f.ui[0].vertices[0].material=1
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Compose)
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    }
+    r.settings.gi_enabled=true
+    r.ddgi.valid,r.ddgi.budget=true,256
+    r.gi_warm_spread=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    r.gi_warm_spread=0
+    r.stats.probes_traced=256
+    for _ in 0..<20 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
+    r.stats.probes_traced=0
+    r.stats.exposure_settling=true
+    for _ in 0..<20 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
+    r.stats.exposure_settling=false
+    for _ in 0..<32 {_=frame_work(r,f)}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    settled:=r.demand
+    for change in ([]proc(r:^Renderer,f:^Frame_Desc){
+        proc(r:^Renderer,f:^Frame_Desc) {f.views[0].camera.position.x+=1},
+        proc(r:^Renderer,f:^Frame_Desc) {f.views[0].rect.z-=8},
+        proc(r:^Renderer,f:^Frame_Desc) {f.on_demand=false},
+        proc(r:^Renderer,f:^Frame_Desc) {f.offscreen=true},
+        proc(r:^Renderer,f:^Frame_Desc) {f.ui_only=true},
+        proc(r:^Renderer,f:^Frame_Desc) {r.scene.touched_count=1},
+        proc(r:^Renderer,f:^Frame_Desc) {r.scene.lights_changed=true},
+        proc(r:^Renderer,f:^Frame_Desc) {r.scene.materials_dirty=true},
+        proc(r:^Renderer,f:^Frame_Desc) {r.scene.programmed_rows=1},
+        proc(r:^Renderer,f:^Frame_Desc) {r.pass_count=1},
+        proc(r:^Renderer,f:^Frame_Desc) {r.views[0].has_previous=false},
+    }) {
+        r.demand=settled
+        r.scene.touched_count,r.scene.lights_changed,r.scene.materials_dirty,r.scene.programmed_rows=0,false,false,0
+        r.pass_count=0
+        changed:=f
+        views:=[1]Frame_View{f.views[0]}
+        changed.views=views[:]
+        change(r,&changed)
+        testing.expect_value(t,frame_work(r,changed),Frame_Work.Draw)
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    }
+}
+
+@(test)
+a_document_skips_an_unchanged_screen_but_not_the_transition_to_it :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    f:=Frame_Desc{on_demand=true,ui_only=true,ui={{vertices={{material=UI_MATERIAL_THUMBNAIL}}}}}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.ui[0].vertices[0].position.x+=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.on_demand=false
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    f.on_demand=true
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    f.ui_only=false
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    f.ui_only=true
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    for _ in 0..<2 {
+        f.ui[0].vertices[0].material=UI_MATERIAL_IMAGE_BIT
+        testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    }
+}
+
+@(test)
+world_indicators_follow_their_shapes_even_when_the_screen_renumbers_them :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    r.view_count,r.views[0].has_previous=1,true
+    f:=Frame_Desc{on_demand=true,views={{rect={40,80,900,620}}}}
+    f.panels={{vertices={{material=UI_MATERIAL_SHAPE_BIT}},shapes={{},{}}}}
+    for _ in 0..<32 {_=frame_work(r,f)}
+    panel:=&f.panels[0]
+    panel.vertices[0].material=UI_MATERIAL_SHAPE_BIT|1
+    panel.shapes[0].fill.x=1 // a screen shape now occupies the former index
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    panel.shapes[1].stroke.x=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    for _ in 0..<32 {_=frame_work(r,f)}
+    panel.origin.x+=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    for material in ([]u32{UI_MATERIAL_SHAPE_BIT|2,UI_MATERIAL_IMAGE_BIT,UI_MATERIAL_PROGRAM_BIT}) {
+        panel.vertices[0].material=material
+        for _ in 0..<20 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
+    }
+    panel.vertices[0].material=1
+    for _ in 0..<32 {_=frame_work(r,f)}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    r.font_pending={width=16,height=16}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+}
+
 // A reset of the history leaves none in any view: the main one, those of a
 // frame with several and those drawn into a texture.
 @(test)

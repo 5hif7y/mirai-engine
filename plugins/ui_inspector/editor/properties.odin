@@ -214,7 +214,7 @@ properties_head :: proc(s:^editor.Session,u:^Ui_Inspector) {
         ui.icon(ctx,node_icon(n),ui.tone(ctx,"text_muted"),15)
         length:=len(serial.text_field(n.name[:]))
         from:=n.name
-        if ui.text_field(ctx,ui.id(ctx,"node_name"),n.name[:len(n.name)-1],&length,{height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_heading"),inline=true,font=ui.FONT_SEMIBOLD}).changed {
+        if ui.text_field(ctx,ui.id(ctx,"node_name"),n.name[:len(n.name)-1],&length,{height=ui.metric(ctx,"control"),inline=true,text={size=ui.metric(ctx,"font_heading"),font=ui.FONT_SEMIBOLD}}).changed {
             for &b in n.name[length:] {b=0}
             node_renamed(u,serial.text_field(from[:]))
         }

@@ -347,14 +347,14 @@ documents_build :: proc(s:^Session) {
                 fill:=active?ui.tone(ctx,"panel"):ui.tone(ctx,"bar_bottom")
                 if hot {fill=active?ui.color_shade(fill,1.15):ui.tone(ctx,"field_hover")}
                 text_color:=active || hot?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
-                appearance:=ui.Node_Style{text={size=ui.metric(ctx,"font"),color=text_color}}
+                appearance:=ui.Node_Style{text={size=ui.metric(ctx,"font"),color=text_color,ellipsis=true}}
                 // The whole height of the bar takes its clicks, up to the edge of the window.
                 if ui.box(ctx,{id=surface_id,width=ui.fixed(width),height=ui.fixed(ui.metric(ctx,"bar_height")),align_y=.Center}) {
                     if ui.box(ctx,{id=shell_id(g,"document_look",index+1),track=true,width=ui.fixed(width),height=ui.fixed(active?ui.metric(ctx,"bar_height"):ui.metric(ctx,"control")),gap=1,padding={2,0,2,0},align_y=.Center,fill=fill,radius=4}) {
                         if active {
                             if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(4),fill=fill,float={to=.Parent,anchor=.Bottom_Left,pivot=.Bottom_Left,layer=ui.LAYER_BAR}}) {}
                         }
-                        if ui.button(ctx,tab_id,{label=label,icon=tab.icon,width=-1,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font"),icon_size=12,look=&appearance}).clicked || surface.clicked {
+                        if ui.button(ctx,tab_id,{label=label,icon=tab.icon,padding=5,width=-1,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font"),icon_size=12,look=&appearance}).clicked || surface.clicked {
                             switch {
                             case tab.asset>=0: asset_document_request(s,tab.asset)
                             case:              s.document_request=index;s.requests+={.Document_Switch}

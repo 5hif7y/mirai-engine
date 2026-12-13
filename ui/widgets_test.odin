@@ -4,6 +4,41 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 
+@(test)
+button_variants_follow_navigation_and_the_held_pointer :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    info:=Tree_Style_Info{}
+    copy(info.name[:],"button")
+    rules:[5]Tree_Style_Variant
+    for state,i in ([5]Style_State{.Selected,.Hovered,.Focused,.Pressed,.Disabled}) {
+        rules[i]=tree_variant_record(0,"action",{state},{fields={.Fill},values={fill={u8(i+1),0,0,255}}})
+    }
+    testing.expect(t,context_sheet_set(&ctx,{styles={{}},style_infos={info},variants=rules[:]}))
+    build :: proc(ctx:^Context,user:rawptr) {
+        button(ctx,id(ctx,"target"),{variant="action",width=80,height=30,active=true,disabled=user!=nil})
+    }
+    input:=test_input()
+    target:=id(&ctx,"target")
+    frame :: proc(t:^testing.T,ctx:^Context,input:^Input,build:Test_Build,target:Id,expected:u8,disabled:=false,loc:=#caller_location) {
+        test_frame(ctx,input,build,ctx if disabled else nil)
+        p:=test_element_paint(ctx,target)
+        testing.expectf(t,p!=nil && p.fill.r==expected,"state %v",expected,loc=loc)
+    }
+    frame(t,&ctx,&input,build,target,1)
+    ctx.focus,ctx.focus_ring=target,true
+    frame(t,&ctx,&input,build,target,3)
+    test_point(&input,test_rect(t,&ctx,target))
+    test_press(&input)
+    frame(t,&ctx,&input,build,target,4)
+    frame(t,&ctx,&input,build,target,4)
+    test_release(&input)
+    frame(t,&ctx,&input,build,target,2)
+    frame(t,&ctx,&input,build,target,5,true)
+    testing.expect(t,ctx.focus==0 && ctx.active==0)
+}
+
 // The running text of the editor with lines line sizes apart; PARAGRAPH_LINE when 0.
 test_prose :: proc(ctx:^Context,line:f32) -> Text_Style {
     style:=prose(ctx)
@@ -136,7 +171,7 @@ text_breaks_into_the_same_lines_wherever_it_is_shown :: proc(t:^testing.T) {
         if panel(ctx,id(ctx,"panel"),{width=fixed(700),height=FIT,offset={0,0}}) {
             for c,i in s.shown[:s.count] {
                 rich_text(ctx,id(ctx,"rich",i+1),c.text,{size=s.size},{width=fixed(c.width)})
-                if box(ctx,{id=id(ctx,"marked",i+1),width=fixed(c.width),height=FIT,track=true}) {markdown(ctx,id(ctx,"markdown",i+1),c.text,c.width,{size=s.size})}
+                if box(ctx,{id=id(ctx,"marked",i+1),width=fixed(c.width),height=FIT,track=true}) {markdown(ctx,id(ctx,"markdown",i+1),c.text,c.width,{text={size=s.size}})}
             }
         }
     }

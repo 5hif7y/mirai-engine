@@ -33,24 +33,34 @@ Vector_Field :: struct {
     using number:ui.Number_Field, // what every axis shares; the strip comes from the axis
     channels:bool,   // R, G, B, A with the channel colors instead of X, Y, Z, W
     mixed_axes:[4]bool,
+    labels:bool, // add axis letters beside the strips
 }
 
-// One number field per value, to be placed in a row. axis: the one the result
-// is about, or -1 when nothing happened.
-vector_field :: proc(ctx:^ui.Context,id:ui.Id,values:[]f64,field:Vector_Field={}) -> (result:ui.Number_Result,axis:int) {
-    axis=-1
+Vector_Result :: struct {
+    axes:[4]ui.Number_Result, // Tab can end one edit and start the next in the same frame
+    changed:bool,
+}
+
+vector_field :: proc(ctx:^ui.Context,id:ui.Id,values:[]f64,field:Vector_Field={}) -> (result:Vector_Result) {
+    names:=CHANNEL_NAMES if field.channels else AXIS_NAMES
     count:=min(len(values),4)
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
+    // The extra precision of an edit must not move the units of adjacent axes.
+    columns:=count>1 && field.number.unit!="" && field.number.width=={}
+    if columns {ui.element_open(ctx,{layout={width=ui.GROW,height=ui.FIT,direction=.Grid,columns=u16(count),gap=4}})}
+    defer if columns {ui.element_close(ctx)}
     for i in 0..<count {
         one:=field.number
+        if field.labels {one.label=names[i]}
         one.strip=ui.tone(ctx,CHANNEL_TOKENS[i]) if field.channels else ui.tone(ctx,AXIS_TOKENS[i])
         one.mixed=field.mixed_axes[i] || field.number.mixed
         r:=ui.number_field(ctx,ui.id(ctx,"axis",i+1),&values[i],one)
         // Tab moves to the next component of the same property.
         if r.tab>0 && i+1<count {ui.edit_request(ctx,ui.id(ctx,"axis",i+2))}
         if r.tab<0 && i>0 {ui.edit_request(ctx,ui.id(ctx,"axis",i))}
-        if r!={} && (axis<0 || r.changed || r.began || r.ended) {result,axis=r,i}
+        result.axes[i]=r
+        result.changed|=r.changed
     }
     return
 }

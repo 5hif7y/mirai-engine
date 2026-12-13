@@ -275,6 +275,7 @@ the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses 
     // A rejecting child Drop inside an accepting parent Drop emits only Drop_Refused (no double drop).
     outer:=tree_node(&s.tree,root,{kind=.Box,name="outer_drop",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(40),height=fixed(40)}})
     tree_node(&s.tree,outer,{kind=.Box,name="inner_wall",style=plain,flags={.Drop},accepts="stone",layout={width=fixed(40),height=fixed(40)}})
+    tree_instance_destroy(&s.instance)
     testing.expect(t,test_shop_instance(&s))
     test_frame(&ctx,&input,test_shop_build,&s)
     clear(&by_pointer)
@@ -438,6 +439,8 @@ a_state_turns_its_node_and_the_transition_carries_the_turn :: proc(t:^testing.T)
     ctx:Context
     test_shop_context(t,&ctx)
     defer context_destroy(&ctx)
+    focus:=Color{0,200,255,255}
+    test_tone_set(&ctx,"focus",focus)
     input:=test_input()
     test_frame(&ctx,&input,test_shop_build,&s)
     r:=test_rect(t,&ctx,tree_element_id(&ctx,"badge"))
@@ -445,17 +448,24 @@ a_state_turns_its_node_and_the_transition_carries_the_turn :: proc(t:^testing.T)
     test_frame(&ctx,&input,test_shop_build,&s)
     frame:=test_frame(&ctx,&input,test_shop_build,&s)
     // The box of the vertices of each shape: a 60 by 20 box turned a quarter is 20 by 60 around the same center.
-    turned:=0
+    fill,shadow,ring:=0,0,0
     v:=frame.vertices
     for i:=0;i+6<=len(v);i+=6 {
         if quad_kind(v[i].quad)!=.Shape {continue}
         lo,hi:=[2]f32{max(f32),max(f32)},[2]f32{min(f32),min(f32)}
         for k in 0..<6 {lo={min(lo.x,v[i+k].position.x),min(lo.y,v[i+k].position.y)};hi={max(hi.x,v[i+k].position.x),max(hi.y,v[i+k].position.y)}}
         shape:=frame.shapes[quad_data(v[i].quad)]
-        center:=rect_center(r)+(shape.bounds.xy+shape.bounds.zw*0.5-rect_center(r))
-        if hi.y-lo.y>hi.x-lo.x && test_near((lo.x+hi.x)*0.5,center.x,0.5) && test_near((lo.y+hi.y)*0.5,center.y,0.5) {turned+=1}
+        center:=rect_center(r)
+        if hi.y-lo.y<=hi.x-lo.x || !test_near((lo.x+hi.x)*0.5,center.x,0.5) || !test_near((lo.y+hi.y)*0.5,center.y,0.5) {continue}
+        switch {
+        case shape.params.y==SHAPE_SHADOW && shape.fill==shape_color({0,0,0,255}): shadow+=1
+        case shape.fill==shape_color({200,0,0,255}): fill+=1
+        case shape.stroke==shape_color(focus) && shape.bounds=={r.x-2,r.y-2,r.w+4,r.h+4}: ring+=1
+        }
     }
-    testing.expectf(t,turned==2,"the fill and the shadow of the hovered node are turned, %d are",turned)
+    testing.expect_value(t,fill,1)
+    testing.expect_value(t,shadow,1)
+    testing.expect_value(t,ring,1)
 }
 
 // The layout transition of a style carries the rectangle of its node to a new layout: from where

@@ -6,6 +6,7 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:cook/records"
+import "mirai:editor/kit"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -337,7 +338,7 @@ records_name_field :: proc(s:^Session,r:^Records_Document,row:int,id:ui.Id,heigh
     ctx:=s.gui.ctx
     buffer:[asset.RECORDS_NAME]u8
     length:=copy(buffer[:asset.RECORDS_NAME-1],records.row_name(&r.edit,row))
-    result:=ui.text_field(ctx,id,buffer[:asset.RECORDS_NAME-1],&length,{height=height,size=ui.metric(ctx,"font_small")})
+    result:=ui.text_field(ctx,id,buffer[:asset.RECORDS_NAME-1],&length,{height=height,text={size=ui.metric(ctx,"font_small")}})
     if !result.changed {return}
     if problem:=records.row_rename(&r.edit,row,string(buffer[:length]));problem!="" {notify(s,problem)} else {r.changed=true}
 }
@@ -387,7 +388,7 @@ records_cell :: proc(s:^Session,r:^Records_Document,app:^host.App,row:int,c:^ass
         case .String,.Text:
             text:=value[:len(value)-1]
             length:=base.text_len(text)
-            result:=ui.text_field(ctx,id,text,&length,{height=height,size=ui.metric(ctx,"font_small")})
+            result:=ui.text_field(ctx,id,text,&length,{height=height,text={size=ui.metric(ctx,"font_small")}})
             if result.changed || result.committed {
                 mem.zero_slice(text[length:])
                 return true
@@ -531,9 +532,7 @@ records_details :: proc(s:^Session,r:^Records_Document) {
 records_row_panel :: proc(s:^Session,r:^Records_Document,row:int) {
     ctx:=s.gui.ctx
     e:=&r.edit
-    row_begin(ctx,"Name")
-    records_name_field(s,r,row,ui.id(ctx,"row_name"),ui.metric(ctx,"row"))
-    row_end(ctx)
+    if kit.property(ctx,"Name") {records_name_field(s,r,row,ui.id(ctx,"row_name"),ui.metric(ctx,"row"))}
     records_rule(ctx)
     h:=Held_Values{key=KEY_RECORDS_ROW~e.ids[row],value=raw_data(records.row_bytes(e,row)),defaults=raw_data(e.defaults),width=RECORDS_DETAILS_WIDTH-24}
     for &c,at in e.columns {
@@ -553,34 +552,34 @@ records_rule :: proc(ctx:^ui.Context) {
 // click elsewhere); changed: it was, and text is what it says.
 @(private="file")
 records_text_row :: proc(ctx:^ui.Context,id:ui.Id,label,value:string,capacity:int) -> (text:string,changed:bool) {
-    row_begin(ctx,label)
-    buffer:=make([]u8,capacity,context.temp_allocator)
-    length:=copy(buffer[:capacity-1],value)
-    result:=ui.text_field(ctx,id,buffer[:capacity-1],&length,{height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_small")})
-    row_end(ctx)
-    if result.changed {return strings.trim_space(string(buffer[:length])),true}
+    if kit.property(ctx,label) {
+        buffer:=make([]u8,capacity,context.temp_allocator)
+        length:=copy(buffer[:capacity-1],value)
+        result:=ui.text_field(ctx,id,buffer[:capacity-1],&length,{height=ui.metric(ctx,"row"),text={size=ui.metric(ctx,"font_small")}})
+        if result.changed {return strings.trim_space(string(buffer[:length])),true}
+    }
     return value,false
 }
 
 @(private="file")
-records_number_row :: proc(ctx:^ui.Context,id:ui.Id,label:string,value:^f64,desc:ui.Number_Field) -> bool {
-    row_begin(ctx,label)
-    field:=desc
-    field.height=ui.metric(ctx,"row")
-    result:=ui.number_field(ctx,id,value,field)
-    row_end(ctx)
-    return result.changed
+records_number_row :: proc(ctx:^ui.Context,id:ui.Id,label:string,value:^f64,desc:ui.Number_Field) -> (changed:bool) {
+    if kit.property(ctx,label) {
+        field:=desc
+        field.height=ui.metric(ctx,"row")
+        changed=ui.number_field(ctx,id,value,field).changed
+    }
+    return
 }
 
 // A bound of a number column: whether it has one, and its value.
 @(private="file")
 records_bound_row :: proc(ctx:^ui.Context,id:ui.Id,label:string,has:^bool,value:^f64) -> (changed:bool) {
-    row_begin(ctx,label)
-    changed=ui.checkbox(ctx,ui.id_derive(ctx,id,"has"),has)
-    if !has^ {ui.disabled_begin(ctx)}
-    changed|=ui.number_field(ctx,id,value,{height=ui.metric(ctx,"row"),speed=0.05}).changed
-    if !has^ {ui.disabled_end(ctx)}
-    row_end(ctx)
+    if kit.property(ctx,label) {
+        changed=ui.checkbox(ctx,ui.id_derive(ctx,id,"has"),has)
+        if !has^ {ui.disabled_begin(ctx)}
+        changed|=ui.number_field(ctx,id,value,{height=ui.metric(ctx,"row"),speed=0.05}).changed
+        if !has^ {ui.disabled_end(ctx)}
+    }
     return
 }
 
@@ -601,22 +600,22 @@ records_column_panel :: proc(s:^Session,r:^Records_Document,at:int) {
         base.text_set(c.name[:],text)
         changed=true
     }
-    row_begin(ctx,"Kind")
-    labels:=RECORDS_KIND_LABELS
-    kinds:=make([]string,len(asset.Records_Kind),context.temp_allocator)
-    for kind in asset.Records_Kind {kinds[int(kind)]=labels[kind]}
-    kind:=int(c.kind)
-    if ui.dropdown(ctx,ui.id(ctx,"column_kind"),{list=kinds},&kind,{width=-1,height=ui.metric(ctx,"row")}) && kind>=0 && asset.Records_Kind(kind)!=c.kind {
-        records.kind_set(e,&c,asset.Records_Kind(kind))
-        // A column of a type of the code starts with the first its package declares.
-        if c.kind==.Type && s.app.info!=nil {
-            for &code in s.app.info.record_codes {
-                if code.folder==e.folder {base.text_set(c.type[:],code.name);break}
+    if kit.property(ctx,"Kind") {
+        labels:=RECORDS_KIND_LABELS
+        kinds:=make([]string,len(asset.Records_Kind),context.temp_allocator)
+        for kind in asset.Records_Kind {kinds[int(kind)]=labels[kind]}
+        kind:=int(c.kind)
+        if ui.dropdown(ctx,ui.id(ctx,"column_kind"),{list=kinds},&kind,{width=-1,height=ui.metric(ctx,"row")}) && kind>=0 && asset.Records_Kind(kind)!=c.kind {
+            records.kind_set(e,&c,asset.Records_Kind(kind))
+            // A column of a type of the code starts with the first its package declares.
+            if c.kind==.Type && s.app.info!=nil {
+                for &code in s.app.info.record_codes {
+                    if code.folder==e.folder {base.text_set(c.type[:],code.name);break}
+                }
             }
+            changed=true
         }
-        changed=true
     }
-    row_end(ctx)
     #partial switch c.kind {
     case .Int,.Float:
         changed|=records_bound_row(ctx,ui.id(ctx,"column_min"),"Min",&c.has_min,&c.min)
@@ -655,13 +654,13 @@ records_column_panel :: proc(s:^Session,r:^Records_Document,at:int) {
         for name,i in names {
             if name==serial.text_field(c.type[:]) {selected=i}
         }
-        row_begin(ctx,"Table of")
-        if ui.dropdown(ctx,ui.id(ctx,"column_record"),{list=names},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=serial.text_field(c.type[:])}) && selected>=0 {
-            c.type={}
-            base.text_set(c.type[:],names[selected])
-            changed=true
+        if kit.property(ctx,"Table of") {
+            if ui.dropdown(ctx,ui.id(ctx,"column_record"),{list=names},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=serial.text_field(c.type[:])}) && selected>=0 {
+                c.type={}
+                base.text_set(c.type[:],names[selected])
+                changed=true
+            }
         }
-        row_end(ctx)
     case .Type:
         names:=make([dynamic]string,context.temp_allocator)
         selected:=-1
@@ -672,13 +671,13 @@ records_column_panel :: proc(s:^Session,r:^Records_Document,at:int) {
                 append(&names,code.name)
             }
         }
-        row_begin(ctx,"Type")
-        if ui.dropdown(ctx,ui.id(ctx,"column_code"),{list=names[:]},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=serial.text_field(c.type[:])}) && selected>=0 {
-            c.type={}
-            base.text_set(c.type[:],names[selected])
-            changed=true
+        if kit.property(ctx,"Type") {
+            if ui.dropdown(ctx,ui.id(ctx,"column_code"),{list=names[:]},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=serial.text_field(c.type[:])}) && selected>=0 {
+                c.type={}
+                base.text_set(c.type[:],names[selected])
+                changed=true
+            }
         }
-        row_end(ctx)
     }
     count:=f64(c.count)
     if records_number_row(ctx,ui.id(ctx,"column_count"),"Array length",&count,{integer=true,has_min=true,min=0,has_max=true,max=asset.RECORDS_COUNT,speed=0.05}) {

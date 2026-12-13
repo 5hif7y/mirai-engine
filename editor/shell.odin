@@ -3,6 +3,7 @@ package editor
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:path/filepath"
 import "core:strings"
 import "mirai:asset"
@@ -288,7 +289,8 @@ tool_panel_inner :: proc(g:^Editor_Ui) -> f32 {return g.tool_width-2*PANEL_PADDI
 // True while a tool of a plugin or a panel of the project takes the place of
 // Details.
 tool_panel_shown :: proc(s:^Session) -> bool {
-    if playing(s) || scene_covered(s) || tool_on(s,AI_ANNOTATE_TOOL) {return false}
+    if scene_covered(s) || tool_on(s,AI_ANNOTATE_TOOL) {return false}
+    if playing(s) {return panel_shown(s.panels)!=nil && panel_can_preview(s)}
     return s.viewport.plugin_tool!=0 || panel_shown(s.panels)!=nil
 }
 
@@ -696,7 +698,9 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         details=false
     }
     if !s.viewport.pick.active {
-        rail_build(s,shown_tab,bars)
+        rail:=Rail{bars,library_tabs(s),shown_tab,play_panel_shown(s) if play else l.left_open,
+                   play,s.mode==.Play,s.profiles.recording!=0}
+        if ui.retained(ctx,shell_id(g,"rail"),base.hash64(mem.ptr_to_bytes(&rail))) {rail_build(s,rail)}
         g.rects.left={0,bars,RAIL_WIDTH,ctx.size.y-bars}
     }
     if (!play && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
@@ -822,39 +826,44 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
     window_outline(s)
 }
 
+@(private)
+Rail :: struct #packed {
+    top:f32,
+    tabs:Library_Tabs,
+    tab:Library_Tab,
+    open,play,running,recording:bool,
+}
+
 // The tabs of the left panel, at its side, whether it is open or not: a click
 // on the one shown folds it and on another shows that one. Over a game, the
 // Profiler, and in its pause the chat too.
 @(private)
-rail_build :: proc(s:^Session,shown_tab:Library_Tab,bars:f32) {
+rail_build :: proc(s:^Session,rail:Rail) {
     g:=s.gui
     ctx:=g.ctx
-    l:=&g.layout
-    play:=play_shown(s)
-    tabs:=library_tabs(s)
+    bars:=rail.top
     icons:=[Library_Tab]ui.Icon{.Editor=.Cube,.Content=ui.icon_user(u8(User_Icon.Folder)),.Hierarchy=ui.icon_user(u8(User_Icon.List)),.World=.Layers,.Ai=.Sparkle,.Kai=ui.icon_user(u8(User_Icon.Branch)),.Profiler=ui.icon_user(u8(User_Icon.Profiler))}
     tips:=LIBRARY_TAB_NAMES
     if ui.box(ctx,{id=shell_id(g,"rail"),width=ui.fixed(RAIL_WIDTH),height=ui.fixed(max(ctx.size.y-bars,1)),padding={0,8,0,8},gap=4,direction=.Column,align_x=.Center,float={to=.Surface,offset={0,bars},layer=ui.LAYER_BAR},fill=ui.tone(ctx,"bar_top"),block=true}) {
         for tab in ([]Library_Tab{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler}) {
-            if tab not_in tabs {continue}
-            shown:=l.left_open && shown_tab==tab
-            if play {shown=play_panel_shown(s) && shown_tab==tab}
+            if tab not_in rail.tabs {continue}
+            shown:=rail.open && rail.tab==tab
             color:=shown?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
             // While the game plays the Profiler alone opens; in its pause, the chat too.
-            disabled:=play && tab!=.Profiler && (tab!=.Ai || s.mode==.Play)
+            disabled:=rail.play && tab!=.Profiler && (tab!=.Ai || rail.running)
             clicked:bool
             if ui.box(ctx,{width=ui.fixed(RAIL_BUTTON),height=ui.fixed(RAIL_BUTTON)}) {
                 clicked=ui.button(ctx,shell_id(g,"library_tab",int(tab)+1),{icon=icons[tab],tip=tips[tab],variant="toggle",active=shown,icon_color=color,width=RAIL_BUTTON,height=RAIL_BUTTON,icon_size=17,disabled=disabled}).clicked
                 // A recording shows on its tab while it runs, whatever the panel shows.
-                if tab==.Profiler && s.profiles.recording!=0 {
+                if tab==.Profiler && rail.recording {
                     if ui.box(ctx,{width=ui.fixed(RAIL_DOT),height=ui.fixed(RAIL_DOT),fill=ui.tone(ctx,"danger"),radius=RAIL_DOT/2,float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={-3,3}}}) {}
                 }
             }
             if !clicked {continue}
             switch {
-            case play && tab==.Profiler: play_profiler_set(s,!shown)
-            case play:  play_chat_set(s,!s.play_chat_open)
-            case shown: l.left_open=false
+            case rail.play && tab==.Profiler: play_profiler_set(s,!shown)
+            case rail.play: play_chat_set(s,!s.play_chat_open)
+            case shown: g.layout.left_open=false
             case:       library_select(s,tab)
             }
         }
@@ -1139,13 +1148,25 @@ command_button :: proc(s:^Session,name:string,b:ui.Button,index:int=0) -> bool {
     return false
 }
 
+// A command shown for a local target, such as the card under a context
+// menu. The caller acts on that target, which can differ from keyboard focus.
+@(private)
+command_choice :: proc(s:^Session,id:ui.Id,name:string,item:ui.Menu_Item={},shortcut:=true) -> bool {
+    b:=command_binding(s,name)
+    if b==nil {return false}
+    item:=item
+    item.icon=b.icon
+    if shortcut {item.shortcut=shortcut_text(b.shortcut);item.shortcut_size=ui.metric(s.gui.ctx,"font_caption")}
+    return ui.menu_item(s.gui.ctx,id,b.label,item)
+}
+
 // The entry of a menu for an entry of the commands: it runs it. label: in place of its own.
 command_menu_item :: proc(s:^Session,id:ui.Id,name:string,label:="") -> bool {
     b:=command_binding(s,name)
     if b==nil {return false}
     state:=binding_state(s,b)
     text:=label!=""?label:binding_label(b,state)
-    if ui.menu_item(s.gui.ctx,id,text,{icon=b.icon,shortcut=shortcut_text(b.shortcut),checked=state.checked,disabled=state.disabled}) {return command_run(s,name)}
+    if ui.menu_item(s.gui.ctx,id,text,{icon=b.icon,shortcut=shortcut_text(b.shortcut),shortcut_size=ui.metric(s.gui.ctx,"font_caption"),checked=state.checked,disabled=state.disabled}) {return command_run(s,name)}
     return false
 }
 
@@ -1184,6 +1205,7 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
         }
         // The tools go at the left, after the document: Move, Rotate and Scale,
         // the snaps and the axes, the camera, and the tools of the plugins.
+        if s.mode==.Play && panel_can_preview(s) {tools_menu_build(s)}
         if s.mode!=.Play && s.mode!=.Watch && !scene_covered(s) {
             divider_vertical(ctx)
             if ui.box(ctx,{width=ui.FIT,height=ui.GROW,gap=4,align_y=.Center}) {
@@ -1312,11 +1334,11 @@ tools_menu_build :: proc(s:^Session) {
         header:=false
         for &b in command_bindings(s) {
             if b.menu!=.Tools || !tools {continue}
-            if !header {ui.menu_header(ctx,"Plugin tools");header=true}
+            if !header {ui.menu_header(ctx,"Plugin tools",kit.caption_style(ctx));header=true}
             command_menu_item(s,command_widget(g,b.name),b.name)
         }
         if panels!=nil && len(panels.list)>0 {
-            ui.menu_header(ctx,"Panels")
+            ui.menu_header(ctx,"Panels",kit.caption_style(ctx))
             for &p,i in panels.list {
                 if ui.menu_item(ctx,ui.id(ctx,"panel",i+1),base.text_get(p.title[:]),{icon=.Layers,checked=p.open}) {panel_show(s,panels,i,!p.open)}
             }
@@ -1329,7 +1351,7 @@ tools_menu_build :: proc(s:^Session) {
 menu_choices :: proc(s:^Session,id:ui.Id,title:string,labels:[]string,current:int,disabled:=false) -> (chosen:int) {
     ctx:=s.gui.ctx
     chosen=-1
-    ui.menu_header(ctx,title)
+    ui.menu_header(ctx,title,kit.caption_style(ctx))
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={6,0,6,4}}) {
@@ -1481,7 +1503,7 @@ play_controls :: proc(s:^Session) {
             // Choosing a mode also runs it.
             for k in Run_Kind {
                 run:=RUN_COMMANDS[k]
-                if ui.menu_item(ctx,shell_id(g,"run_kind",int(k)+1),command_label(s,run),{icon=command_icon(s,run),shortcut=command_shortcut_text(s,run),checked=kind^==k}) {
+                if command_choice(s,shell_id(g,"run_kind",int(k)+1),run,{checked=kind^==k}) {
                     kind^=k
                     command_run(s,run)
                 }

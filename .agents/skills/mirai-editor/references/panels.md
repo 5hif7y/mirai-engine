@@ -23,6 +23,8 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   per document type (prefab omits World; asset doc keeps Content/AI/Kai + optional Hierarchy and
   has no Profiler). The right edge drags the panel between `LEFT_WIDTH` 320 and 440 pt
   (`Layout.left_width`, 0 = default); `left_width_snap` holds the default within `LEFT_SNAP`.
+  `Rail` keys the retained buttons by available tabs, selection, mode, recording and top edge.
+  Pointer and keyboard interaction, scale and window size are checked by `ui.retained`.
   In Play the panel minimizes and overlays the game when shown: AI opens only when paused, the
   Profiler stays open if it was at Play start and its rail button works throughout
   (`play_panel_shown`).
@@ -79,9 +81,9 @@ for the project; parallel subagents appear around it.
 - **Top bar avatars** (`watch_bar_build`): main agent (always) + working/waiting/reviewable
   subagents with badges (`!` permission, `?` question, or change count); click inspects, right-click
   opens menu.
-- **Panel header:** clock (chat search + finished subagents list), expand (full-width thread with
-  right-side units column, hiding Details/docks/pins), and gear (**Agents** model/effort, **Memory**
-  file editor, Connections, Show agents in scene).
+- **Panel header:** Layers (Game design and Shared chat), clock (chat search + finished subagents
+  list), expand (full-width thread with right-side units column, hiding Details/docks/pins), and
+  gear (**Agents** model/effort, **Memory** file editor, Connections, Show agents in scene).
 - **Empty & active thread:** centered composer drops on first message (`AI_COMPOSER_DROP`). Status
   line appears only while units work/wait for review. Finished subagents post a report card
   (**N changes**, **Reply** chip, revert/accept); clicking title opens isolated subagent view.
@@ -89,12 +91,21 @@ for the project; parallel subagents appear around it.
   steps, and `entity:`/`asset:` clickable pills; answers render Markdown (`ui.markdown`). Below:
   live plan, active tool, inline permissions (no modal), `finish` options + `Other...`, and folded
   review bar (**Revert all** / **Accept all** / Build; Enter on empty composer accepts; Retry is
-  API-only). Only visible lines are built/measured (`ai_transcript_touch`).
-- **Composer:** Enter sends (steers mid-turn; dashed outline until delivered), Shift+Enter newline;
-  selection chips (removable, pinnable), viewport capture on send, quiet model/effort picker,
-  context-usage popup with **Compact now**, and **Annotate** tool (numbered viewport pins stored in
-  DB, never scene). Details/asset docs show provenance row; Content Browser marks unreviewed assets
-  with the agent's color dot.
+  API-only). `ai_thread_view` groups tool notes and records elapsed time when the transcript or
+  completion state changes. Expanding a turn preserves the measured Markdown of its answer.
+  Rows in view are drawn. Changed Markdown and live reports can be measured offscreen.
+- **Composer:** Inter Book at 14, dark well, one model and reasoning picker. Without a configured
+  agent, **Connect agent** opens Connections directly. The draft, user
+  messages and Markdown replies share `ai_chat_style` with spacing in em from `chat_spacing`.
+  The draft starts at two lines and scrolls at its limit. The plus opens
+  attachments and context. Type `@` to find a scene entity by name and insert its stable ID, or
+  start with `/` to insert a command. Its recipe is added on send. `/playtest` asks the agent to
+  run and observe Play. `/guided` asks for a Play link and a question after each step.
+  Neither command sends the draft until Enter. Enter sends (steers mid-turn; dashed outline until
+  delivered), Shift+Enter newline; selection chips (removable, pinnable), viewport capture on send,
+  quiet model/effort picker, context-usage popup with **Compact now**, and **Annotate** tool
+  (numbered viewport pins stored in DB, never scene). Details/asset docs show provenance row;
+  Content Browser marks unreviewed assets with the agent's color dot.
 
 ## Viewport
 
@@ -184,7 +195,9 @@ initial (`--headless` skips recent list).
 
 ## Content browser
 
-`content.odin` shows the project + plugin registry.
+`content.odin` shows the project + plugin registry. Asset kinds and document providers come
+from the active library generation. The browser rebuilds its rows when that generation changes,
+even if the new catalog has the same number of kinds.
 
 - **Search & filters:** case-insensitive word search across name, path and clip names (flat scored
   results; typing while a card has focus searches without triggering shortcuts). Viewport-selection
@@ -301,9 +314,17 @@ JSON, excluded from shipped game; up to 12 buttons, 32 rows). Targets address co
 (`entity` or `where` query, default first match) or project settings (dotted paths, no
 hidden/transient). Buttons apply up to 12 target values atomically in one undo step ("Panel:
 Button"); buttons touching the same target must set the exact same field set (`panel.save` enforces
-this). Open from Tools (replaces Details, closes on Escape/selection change). **Restore** reverts
-in-memory `Project_Panels.kept` values in reverse order. API: `panel.*`
+this). Open from Tools (replaces Details, closes on Escape/selection change). **Restore** appears
+in the header when the panel has kept values. It reverts in-memory `Project_Panels.kept` values
+in reverse order. API: `panel.*`
 ([methods](../../mirai-agent-api/references/methods.md#project-panels)).
+
+In local Play, release game input to interact with Tools. Adjustments through panel controls
+preview in the running world. **Keep in scene** commits all pending panel adjustments in one
+undo step. Stop drops unkept adjustments. The saved values come from the controls, not later
+simulation ticks. A concurrent change to a target prevents the whole commit. Use saved entities
+and component fields up to 64 bytes, without entity references. Project settings and mixed presets
+remain Edit-only. Networked Play and Watch do not offer preview.
 
 ## Preferences
 

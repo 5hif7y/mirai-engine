@@ -151,6 +151,12 @@ inspect_write :: proc(c:^Inspect,offset:int,bytes:[]u8) {
         c.changed=true
         return
     }
+    if c.panel!=nil && playing(c.s) {
+        writes:=make([]Panel_Write,len(c.entities),context.temp_allocator)
+        for e,i in c.entities {writes[i]={entity=e,table=c.t,offset=offset,bytes=bytes}}
+        if why:=panel_preview(c.s,c.w,writes);why!="" {notify(c.s,why)}
+        return
+    }
     if c.panel!=nil {panel_keep_row(c,offset,len(bytes))}
     if c.storage>0 {
         setting_write(c.s,c.storage-1,offset,bytes)
@@ -310,7 +316,7 @@ section_band :: proc(s:^Session,id:ui.Id,title:string,open:bool,icon:ui.Icon=.No
     {
         if on!=nil {ui.checkbox(ctx,ui.id_derive(ctx,id,"on"),on)}
         if icon!=.None {ui.icon(ctx,icon,ui.tone(ctx,"text_muted"),14)}
-        ui.label(ctx,title,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
+        ui.label(ctx,title,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
         for button,i in buttons {
             if ui.button(ctx,ui.id_derive(ctx,id,"button",i),{icon=button.icon,icon_color=ui.tone(ctx,"text_muted"),icon_size=13,variant="ghost",width=22,height=22,active=button.on,disabled=button.disabled}).clicked && pressed!=nil {pressed^=i}
         }
@@ -555,7 +561,7 @@ identity_row :: proc(s:^Session,w:core.World_Ref,e:core.Entity) -> (changed:bool
         field:=ui.id(ctx,"name")
         if ins.rename {ui.edit_request(ctx,field);ins.rename=false}
         if ctx.edit.id!=field {ins.name_length=copy(ins.name[:len(ins.name)-1],entity_name(w,e))}
-        named:=ui.text_field(ctx,field,ins.name[:len(ins.name)-1],&ins.name_length,{height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_heading"),inline=true,font=ui.FONT_SEMIBOLD,color=linked && link.root?PREFAB_TEXT:entity_has(w,e,scene.Scene_Reference)?SECTION_TEXT:ui.tone(ctx,"text")})
+        named:=ui.text_field(ctx,field,ins.name[:len(ins.name)-1],&ins.name_length,{height=ui.metric(ctx,"control"),inline=true,text={size=ui.metric(ctx,"font_heading"),font=ui.FONT_SEMIBOLD,color=linked && link.root?PREFAB_TEXT:entity_has(w,e,scene.Scene_Reference)?SECTION_TEXT:ui.tone(ctx,"text")}})
         if named.changed && !entity_rename(s,e,string(ins.name[:ins.name_length])) {notify(s,"An entity needs a name")}
         if s.mode==.Edit && s.app.assets!=nil && !linked && len(s.selection.entities)==1 {
             changed|=command_button(s,"prefab_create",{icon=.Prefab,icon_size=14,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=25,height=ui.metric(ctx,"control")},1)
@@ -648,12 +654,12 @@ hierarchy_section :: proc(s:^Session,w:core.World_Ref,e:core.Entity,width:f32) {
     row:=ui.Box{width=ui.GROW,height=ui.fixed(HIERARCHY_TILE),gap=5,align_y=.Center}
     selected,release:=core.NONE,core.NONE
     if ui.box(ctx,row) {
-        ui.label(ctx,"Parent",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))
+        kit.column_label(ctx,"Parent")
         if parent:=entity_parent(w,e);parent!=core.NONE {
             clicked,unlink:=hierarchy_square(s,w,parent,0,editable)
             if clicked {selected=parent}
             if unlink {release=e}
-            ui.label(ctx,entity_name(w,parent),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0)
+            ui.label(ctx,entity_name(w,parent),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
         } else if ui.button(ctx,ui.id(ctx,"parent_pick"),plus).clicked {
             s.gui.placement={}
             s.viewport.pick={active=true,kind=.Parent,owner=e}
@@ -665,7 +671,7 @@ hierarchy_section :: proc(s:^Session,w:core.World_Ref,e:core.Entity,width:f32) {
     plus.disabled=false
     for start:=0;start<count+1;start+=columns {
         if ui.box(ctx,row) {
-            if start==0 {ui.label(ctx,"Children",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))} else {ui.spacer(ctx,ui.metric(ctx,"label_width"),1)}
+            if start==0 {kit.column_label(ctx,"Children")} else {ui.spacer(ctx,ui.metric(ctx,"label_width"),1)}
             for cell in start..<min(start+columns,count+1) {
                 if cell==count {
                     if ui.button(ctx,ui.id(ctx,"child_pick"),plus).clicked {
@@ -768,33 +774,35 @@ transform_rows :: proc(s:^Session,w:core.World_Ref) {
         // The row takes the right click that its fields leave.
         if ui.box(ctx,{id=row,width=ui.GROW,height=ui.FIT}) {
             value_menu_row(s,row,{kind=.Transform_Field,transform=field},labels[field])
-            if kit.property(ctx,labels[field]) {
+            if kit.property(ctx,labels[field],label_width=ui.metric(ctx,"transform_label_width")) {
                 values:=[3]f64{f64(shown[field].x),f64(shown[field].y),f64(shown[field].z)}
                 id:=ui.id(ctx,"transform",int(field)+1)
-                r,axis:=kit.vector_field(ctx,id,values[:],{number={decimals=decimals[field],speed=speeds[field],unit=field==.Rotation?"°":""},mixed_axes={mixed[field][0],mixed[field][1],mixed[field][2],false}})
+                edits:=kit.vector_field(ctx,id,values[:],{number={decimals=decimals[field],speed=speeds[field],unit=field==.Rotation?"°":""},mixed_axes={mixed[field][0],mixed[field][1],mixed[field][2],false}})
                 field_reset_button(&c,offsets[field],field==.Rotation?16:12)
-                if axis<0 {continue}
-                key:=u64(id)<<8|u64(axis)
-                gesture_follow(s,key,r,labels[field])
-                if r.changed {
-                    value:=f32(values[axis])
-                    for e in s.selection.entities {
-                        if !entity_alive(w,e) {continue}
-                        t:=entity_local(w,e)
-                        switch field {
-                        case .Position: t.position[axis]=value
-                        case .Scale:    t.scale[axis]=scale_limit(value)
-                        case .Rotation:
-                            own:=mm.euler_closest(mm.quat_to_euler(t.rotation),angles)
-                            own[axis]=value*mm.RAD_PER_DEG
-                            if e==active {ins.euler=own}
-                            t.rotation=mm.quat_from_euler(own)
-                            if e==active {ins.euler_rotation=t.rotation}
+                for r,axis in edits.axes {
+                    if r=={} {continue}
+                    key:=u64(id)<<8|u64(axis)
+                    gesture_follow(s,key,r,labels[field])
+                    if r.changed {
+                        value:=f32(values[axis])
+                        for e in s.selection.entities {
+                            if !entity_alive(w,e) {continue}
+                            t:=entity_local(w,e)
+                            switch field {
+                            case .Position: t.position[axis]=value
+                            case .Scale:    t.scale[axis]=scale_limit(value)
+                            case .Rotation:
+                                own:=mm.euler_closest(mm.quat_to_euler(t.rotation),angles)
+                                own[axis]=value*mm.RAD_PER_DEG
+                                if e==active {ins.euler=own}
+                                t.rotation=mm.quat_from_euler(own)
+                                if e==active {ins.euler_rotation=t.rotation}
+                            }
+                            transform_set(s,e,t)
                         }
-                        transform_set(s,e,t)
                     }
+                    if r.ended {gesture_end(s,key)}
                 }
-                if r.ended {gesture_end(s,key)}
             }
         }
     }
@@ -872,7 +880,7 @@ geometry_row :: proc(c:^Inspect) {
         if other.mesh!=mesh.mesh || mesh.mesh=={} && other.shape!=mesh.shape {mixed=true;break}
     }
     if ui.box(s.gui.ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
-        ui.label(s.gui.ctx,"Mesh",ui.metric(s.gui.ctx,"font_small"),ui.tone(s.gui.ctx,"text_label"),ui.metric(s.gui.ctx,"label_width"))
+        kit.column_label(s.gui.ctx,"Mesh")
         if geometry_choice(s,ui.id(s.gui.ctx,"geometry"),&mesh,mixed) {geometry_set(s,c.t,c.entities,mesh.shape,mesh.mesh)}
         field_reset_button(c,0,int(offset_of(erender.Mesh_Renderer,material)))
     }
@@ -909,11 +917,11 @@ skeleton_row :: proc(c:^Inspect) {
     shown:=asset_name(asset_path(s,loaded.skeleton))
     if shown=="" {shown="Missing"}
     icon,color:=asset_icon(s,asset.KIND_SKELETON)
-    row_begin(ctx,"Skeleton")
-    ui.disabled_begin(ctx)
-    ui.button(ctx,ui.id(ctx,"skeleton"),{label=shown,icon=icon,icon_color=color,variant="field",width=-1,size=ui.metric(ctx,"font_small")})
-    ui.disabled_end(ctx)
-    row_end(ctx)
+    if kit.property(ctx,"Skeleton") {
+        ui.disabled_begin(ctx)
+        ui.button(ctx,ui.id(ctx,"skeleton"),{label=shown,icon=icon,icon_color=color,variant="field",width=-1,size=ui.metric(ctx,"font_small")})
+        ui.disabled_end(ctx)
+    }
 }
 
 // The Mesh_Renderer geometry selector, also used by tools that own their value.
@@ -1212,13 +1220,13 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
     case .Asset:
         asset_row(c,shown,field_asset_kinds(s,field),int(offset),key)
     case .Bool:
-        row_begin(ctx,shown)
-        value:=(cast(^bool)p)^
-        if kit.toggle_switch(ctx,ui.id(ctx,"bool",int(offset)+1),&value) {
-            stored:=value
-            inspect_write(c,int(offset),mem.ptr_to_bytes(&stored))
+        if kit.property(ctx,shown) {
+            value:=(cast(^bool)p)^
+            if kit.toggle_switch(ctx,ui.id(ctx,"bool",int(offset)+1),&value) {
+                stored:=value
+                inspect_write(c,int(offset),mem.ptr_to_bytes(&stored))
+            }
         }
-        row_end(ctx)
     case .Int,.Uint,.Float,.Entity_Id:
         if inspector_number_extension(c,type.id,shown,offset,key) {return}
         if type.kind!=.Int && type.kind!=.Float && size==8 && .Hex in field.hints {
@@ -1226,50 +1234,52 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
             return
         }
         // The unit goes inside the box, after the value.
-        row_begin(ctx,label)
-        number_cell(c,field,type,ui.id(ctx,"number",int(offset)+1),key,label,offset,"",{})
-        row_end(ctx)
+        if kit.property(ctx,label) {number_cell(c,field,type,ui.id(ctx,"number",int(offset)+1),key,label,offset,"",{})}
     case .Enum:
-        row_begin(ctx,shown)
-        choices:=c.schema.choices[type.first:][:type.count]
-        selected:=choice_at(p,size,choices)
-        write :: proc(c:^Inspect,type:serial.Type,offset:uintptr,value:i64) {
-            value:=value
-            inspect_write(c,int(offset),mem.ptr_to_bytes(&value)[:type.size])
-        }
-        // A few short names are a segmented control; more, a list. icons: the
-        // name of a ui.Icon for each value, which its segment shows instead.
-        icons:[ENUM_SEGMENTS]ui.Icon
-        iconed:=false
-        if names:=field.icons;names!="" && len(choices)<=ENUM_SEGMENTS {
-            iconed=true
-            words:=strings.fields(names,context.temp_allocator)
-            for at in 0..<len(choices) {
-                icon,known:=reflect.enum_from_name(ui.Icon,words[at] if at<len(words) else "")
-                icons[at]=icon if known else .None
-                iconed&=known
-            }
-        }
-        need:=f32(0)
-        for choice in choices {need+=ui.text_width(&ctx.font,readable(choice.name),ui.metric(ctx,"font_small"))+16}
-        if iconed {
-            if kit.segments(ctx,ui.GROW,ui.metric(ctx,"row")) {
-                for choice,at in choices {
-                    if ui.button(ctx,ui.id(ctx,"enum_choice",int(offset)*8+at+1),{icon=icons[at],icon_size=16,tip=readable(choice.name),variant="tab",active=at==selected,width=-1,height=ui.metric(ctx,"row")-4,center=true,padding=2}).clicked && at!=selected {write(c,type,offset,choice.value)}
+        if kit.property(ctx,shown) {
+            choices:=c.schema.choices[type.first:][:type.count]
+            selected:=choice_at(p,size,choices)
+            size:=ui.metric(ctx,"font_small")
+            height:=ui.metric(ctx,"row")
+            room:=c.width-ui.metric(ctx,"label_width")-REVERT_SIDE-16
+            short:[ENUM_SEGMENTS]string
+            icons:[ENUM_SEGMENTS]ui.Icon
+            segments:=len(choices)<=ENUM_SEGMENTS
+            labels:=short[:min(len(choices),len(short))]
+            if !segments {labels=make([]string,len(choices),context.temp_allocator)}
+            for choice,at in choices {labels[at]=readable(choice.name)}
+            iconed:=segments && field.icons!=""
+            if iconed {
+                words:=strings.fields(field.icons,context.temp_allocator)
+                for _,at in choices {
+                    if at>=len(words) {iconed=false;break}
+                    icon,known:=reflect.enum_from_name(ui.Icon,words[at])
+                    if !known {iconed=false;break}
+                    icons[at]=icon
                 }
             }
-        } else if len(choices)<=ENUM_SEGMENTS && need<=c.width-ui.metric(ctx,"label_width")-REVERT_SIDE-16 {
-            if kit.segments(ctx,ui.GROW,ui.metric(ctx,"row")) {
-                for choice,at in choices {
-                    if ui.button(ctx,ui.id(ctx,"enum_choice",int(offset)*8+at+1),{label=readable(choice.name),variant="tab",active=at==selected,width=-1,height=ui.metric(ctx,"row")-4,size=ui.metric(ctx,"font_small"),center=true,padding=2}).clicked && at!=selected {write(c,type,offset,choice.value)}
+            if segments {
+                // Every segment gets the same width, even when only one name is long.
+                need,widest:=f32(0),f32(0)
+                for label in labels {
+                    width:=f32(16) if iconed else ui.text_width(&ctx.font,label,size)
+                    widest=max(widest,width)
+                    need+=width+16
                 }
+                segments=(widest+2)*f32(len(choices))<=room && (iconed || need<=room)
             }
-        } else {
-            names:=make([]string,len(choices),context.temp_allocator)
-            for choice,at in choices {names[at]=choice.name}
-            if ui.dropdown(ctx,ui.id(ctx,"enum",int(offset)+1),{list=names},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true}) {write(c,type,offset,choices[selected].value)}
+            if segments {
+                if kit.segments(ctx,ui.GROW,height) {
+                    for choice,at in choices {
+                        button:=ui.Button{variant="tab",active=at==selected,width=-1,height=height-4,size=size,center=true}
+                        if iconed {button.icon,button.tip=icons[at],labels[at]} else {button.label=labels[at]}
+                        if ui.button(ctx,ui.id(ctx,"enum_choice",int(offset)*8+at+1),button).clicked && at!=selected {inspect_choice(c,type,offset,choice.value)}
+                    }
+                }
+            } else {
+                if ui.dropdown(ctx,ui.id(ctx,"enum",int(offset)+1),{list=labels},&selected,{width=-1,height=height,searchable=true}) {inspect_choice(c,type,offset,choices[selected].value)}
+            }
         }
-        row_end(ctx)
     case .Bit_Set:
         buffer:[16]u8
         if size>len(buffer) {readonly_row(ctx,shown,"bit set");return}
@@ -1282,17 +1292,18 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
             // Three angles in degrees.
             degrees:=mm.quat_to_euler((cast(^mm.Quat)p)^)*mm.DEG_PER_RAD
             values:=[3]f64{f64(degrees.x),f64(degrees.y),f64(degrees.z)}
-            row_begin(ctx,shown)
-            r,axis:=kit.vector_field(ctx,ui.id(ctx,"rotation",int(offset)+1),values[:],{number={decimals=1,speed=0.5,unit="°"}})
-            if axis>=0 {
-                if inspect_stepped(c) {gesture_follow(s,key+u64(axis),r,readable(c.name))}
-                if r.changed {
-                    rotation:=mm.quat_from_euler({f32(values[0]),f32(values[1]),f32(values[2])}*mm.RAD_PER_DEG)
-                    inspect_write(c,int(offset),mem.ptr_to_bytes(&rotation))
+            if kit.property(ctx,shown) {
+                edits:=kit.vector_field(ctx,ui.id(ctx,"rotation",int(offset)+1),values[:],{number={decimals=1,speed=0.5,unit="°"}})
+                for r,axis in edits.axes {
+                    if r=={} {continue}
+                    if inspect_stepped(c) {gesture_follow(s,key+u64(axis),r,readable(c.name))}
+                    if r.changed {
+                        rotation:=mm.quat_from_euler({f32(values[0]),f32(values[1]),f32(values[2])}*mm.RAD_PER_DEG)
+                        inspect_write(c,int(offset),mem.ptr_to_bytes(&rotation))
+                    }
+                    if r.ended && inspect_stepped(c) {gesture_end(s,key+u64(axis))}
                 }
-                if r.ended && inspect_stepped(c) {gesture_end(s,key+u64(axis))}
             }
-            row_end(ctx)
             return
         }
         if inspector_array_extension(c,type.id,field.name,shown,offset) {return}
@@ -1369,9 +1380,15 @@ record_row :: proc(c:^Inspect,label:string,record,offset:int) {
     buffer:[size_of(base.Asset_Id)+size_of(core.Record_Id)]u8
     if offset+len(buffer)>c.size {return}
     mem.copy(&buffer[0],&c.value[offset],len(buffer))
-    row_begin(ctx,label)
-    if record_choice(c.s,ui.id(ctx,"record",offset+1),record,cast(^core.Record_Id)&buffer[size_of(base.Asset_Id)],cast(^base.Asset_Id)&buffer[0],ui.GROW) {inspect_write(c,offset,buffer[:])}
-    row_end(ctx)
+    if kit.property(ctx,label) {
+        if record_choice(c.s,ui.id(ctx,"record",offset+1),record,cast(^core.Record_Id)&buffer[size_of(base.Asset_Id)],cast(^base.Asset_Id)&buffer[0],ui.GROW) {inspect_write(c,offset,buffer[:])}
+    }
+}
+
+@(private)
+inspect_choice :: proc(c:^Inspect,info:serial.Type,offset:uintptr,value:i64) {
+    value:=value
+    inspect_write(c,int(offset),mem.ptr_to_bytes(&value)[:info.size])
 }
 
 // A value of a type @(names): its name in a list of them. Typing a name that
@@ -1399,41 +1416,37 @@ named_row :: proc(c:^Inspect,info:serial.Type,label:string,offset:uintptr,key:u6
         options[i]=readable(entry.name)
         if entry.value==current {selected=i}
     }
-    write :: proc(c:^Inspect,info:serial.Type,offset:uintptr,value:i64) {
-        value:=value
-        inspect_write(c,int(offset),mem.ptr_to_bytes(&value)[:info.size])
-    }
-    row_begin(ctx,label)
-    if ins.naming==key && selected>=0 {
-        field:=ui.id(ctx,"value_name",int(offset)+1)
-        if ins.naming_request {
-            ins.value_name_length=copy(ins.value_name[:],names[selected].name)
-            ui.edit_request(ctx,field)
-            ins.naming_request=false
-        }
-        r:=ui.text_field(ctx,field,ins.value_name[:],&ins.value_name_length,{height=ui.metric(ctx,"row")})
-        if r.committed {
-            if error:=names_rename(s,c.w.info,info.id,names[selected].name,string(ins.value_name[:ins.value_name_length]));error!=.None {
-                notify(s,names_error_text(error,type.name,string(ins.value_name[:ins.value_name_length])))
+    if kit.property(ctx,label) {
+        if ins.naming==key && selected>=0 {
+            field:=ui.id(ctx,"value_name",int(offset)+1)
+            if ins.naming_request {
+                ins.value_name_length=copy(ins.value_name[:],names[selected].name)
+                ui.edit_request(ctx,field)
+                ins.naming_request=false
+            }
+            r:=ui.text_field(ctx,field,ins.value_name[:],&ins.value_name_length,{height=ui.metric(ctx,"row")})
+            if r.committed {
+                if error:=names_rename(s,c.w.info,info.id,names[selected].name,string(ins.value_name[:ins.value_name_length]));error!=.None {
+                    notify(s,names_error_text(error,type.name,string(ins.value_name[:ins.value_name_length])))
+                }
+            }
+            if r.committed || r.cancelled || (!r.editing && !r.began && ctx.edit.id!=field) {ins.naming=0}
+        } else {
+            created:string
+            if ui.dropdown(ctx,ui.id(ctx,"named",int(offset)+1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=fmt.tprintf("%d",current)},&created) {
+                inspect_choice(c,info,offset,names[selected].value)
+            }
+            if created!="" {
+                if value,error:=names_create(s,c.w.info,info.id,created);error==.None {
+                    inspect_choice(c,info,offset,value)
+                } else {notify(s,names_error_text(error,type.name,created))}
+            }
+            // An input action is renamed in code; names.rename then follows it.
+            if selected>=0 && names[selected].project && info.id!=input.Action &&ui.button(ctx,ui.id(ctx,"rename_value",int(offset)+1),{icon=.Edit,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked {
+                ins.naming,ins.naming_request=key,true
             }
         }
-        if r.committed || r.cancelled || (!r.editing && !r.began && ctx.edit.id!=field) {ins.naming=0}
-    } else {
-        created:string
-        if ui.dropdown(ctx,ui.id(ctx,"named",int(offset)+1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=fmt.tprintf("%d",current)},&created) {
-            write(c,info,offset,names[selected].value)
-        }
-        if created!="" {
-            if value,error:=names_create(s,c.w.info,info.id,created);error==.None {
-                write(c,info,offset,value)
-            } else {notify(s,names_error_text(error,type.name,created))}
-        }
-        // An input action is renamed in code; names.rename then follows it.
-        if selected>=0 && names[selected].project && info.id!=input.Action &&ui.button(ctx,ui.id(ctx,"rename_value",int(offset)+1),{icon=.Edit,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked {
-            ins.naming,ins.naming_request=key,true
-        }
     }
-    row_end(ctx)
 }
 
 // A mask whose bits are the values of a type @(names): a box for each of them.
@@ -1481,7 +1494,7 @@ bit_set_field :: proc(ctx:^ui.Context,id:ui.Id,label:string,bits:[]u8,members:[]
         group,count:=bit_set_axis_group(members,first)
         if count==0 {count=1}
         ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center})
-        if group!="" {ui.label(ctx,readable(group),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))}
+        if group!="" {kit.column_label(ctx,readable(group))}
         for at in first..<first+count {
             bit:=int(members[at].value)
             if bit<0 || bit>=len(bits)*8 {continue}
@@ -1585,18 +1598,9 @@ fold_band_begin :: proc(s:^Session) {
 }
 fold_band_end :: proc(s:^Session) {ui.box_end(s.gui.ctx,{});ui.box_end(s.gui.ctx,{})}
 
-// A row with its label in the column of labels.
-row_begin :: proc(ctx:^ui.Context,label:string) {
-    ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center})
-    kit.column_label(ctx,label)
-}
-row_end :: proc(ctx:^ui.Context) {ui.box_end(ctx,{})}
-
 @(private)
 readonly_row :: proc(ctx:^ui.Context,label,value:string) {
-    row_begin(ctx,label)
-    ui.label(ctx,value,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)
-    row_end(ctx)
+    if kit.property(ctx,label) {ui.label(ctx,value,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)}
 }
 
 // The value of a number, a bool or an id as a float.
@@ -1720,13 +1724,13 @@ vector_row :: proc(c:^Inspect,field:serial.Field,array:serial.Type,label:string,
         return
     }
     elem:=c.schema.types[array.elem]
-    row_begin(ctx,label)
-    for at in 0..<int(array.count) {
-        letter:=names[at]
-        if at<len(words) {letter=words[at]} else if lettered && words==nil && at<len(axes) {letter=axes[at:at+1]}
-        number_cell(c,field,elem,ui.id(ctx,"axis",int(offset)*8+at+1),key+u64(at)*2,label,offset+uintptr(at*int(elem.size)),letter,lettered?{}:ui.tone(ctx,kit.AXIS_TOKENS[at]))
+    if kit.property(ctx,label) {
+        for at in 0..<int(array.count) {
+            letter:=names[at]
+            if at<len(words) {letter=words[at]} else if lettered && words==nil && at<len(axes) {letter=axes[at:at+1]}
+            number_cell(c,field,elem,ui.id(ctx,"axis",int(offset)*8+at+1),key+u64(at)*2,label,offset+uintptr(at*int(elem.size)),letter,lettered?{}:ui.tone(ctx,kit.AXIS_TOKENS[at]))
+        }
     }
-    row_end(ctx)
 }
 
 // The four values of the sides or the corners of a box, each with its arrow;
@@ -1752,9 +1756,9 @@ box_row :: proc(c:^Inspect,field:serial.Field,array:serial.Type,label:string,off
     if !open {return}
     if fold_band(s) {
         for at in 0..<4 {
-            row_begin(ctx,names[at])
-            number_cell(c,field,elem,ui.id(ctx,"side",int(offset)*8+at+1),key+u64(at)*2,label,offset+uintptr(at*int(elem.size)),"",{},ui.icon_user(u8(icons[at])))
-            row_end(ctx)
+            if kit.property(ctx,names[at]) {
+                number_cell(c,field,elem,ui.id(ctx,"side",int(offset)*8+at+1),key+u64(at)*2,label,offset+uintptr(at*int(elem.size)),"",{},ui.icon_user(u8(icons[at])))
+            }
         }
     }
 }
@@ -1771,26 +1775,26 @@ record_rows :: proc(c:^Inspect,type:serial.Type,label:string,offset:uintptr,key:
     for at in 0..<count {
         if !mem.check_zero(array[at*elem_size:][:elem_size]) {used=at+1}
     }
-    row_begin(ctx,label)
-    for field in fields {ui.label(ctx,readable(field.name),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)}
-    ui.spacer(ctx,ui.metric(ctx,"row"))
-    row_end(ctx)
+    if kit.property(ctx,label) {
+        for field in fields {ui.label(ctx,readable(field.name),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)}
+        ui.spacer(ctx,ui.metric(ctx,"row"))
+    }
     for at in 0..<min(used+1,count) {
         at_offset:=offset+uintptr(at*elem_size)
-        row_begin(ctx,"")
-        for field,i in fields {
-            cell:=at*len(fields)+i
-            number_cell(c,field,c.schema.types[field.type],ui.id(ctx,"record",int(offset)*64+cell+1),key+u64(cell)*2,label,at_offset+uintptr(field.offset),"",{})
+        if kit.property(ctx,"") {
+            for field,i in fields {
+                cell:=at*len(fields)+i
+                number_cell(c,field,c.schema.types[field.type],ui.id(ctx,"record",int(offset)*64+cell+1),key+u64(cell)*2,label,at_offset+uintptr(field.offset),"",{})
+            }
+            if at>=used {
+                ui.spacer(ctx,ui.metric(ctx,"row"))
+            } else if ui.button(ctx,ui.id(ctx,"record_remove",int(offset)*64+at+1),{icon=.Cross,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked {
+                next:=make([]u8,len(array),context.temp_allocator)
+                copy(next,array[:at*elem_size])
+                copy(next[at*elem_size:],array[(at+1)*elem_size:])
+                inspect_write(c,int(offset),next)
+            }
         }
-        if at>=used {
-            ui.spacer(ctx,ui.metric(ctx,"row"))
-        } else if ui.button(ctx,ui.id(ctx,"record_remove",int(offset)*64+at+1),{icon=.Cross,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked {
-            next:=make([]u8,len(array),context.temp_allocator)
-            copy(next,array[:at*elem_size])
-            copy(next[at*elem_size:],array[(at+1)*elem_size:])
-            inspect_write(c,int(offset),next)
-        }
-        row_end(ctx)
     }
 }
 
@@ -1826,28 +1830,28 @@ keys_rows :: proc(c:^Inspect,type:serial.Type_Index,count:int,label:string,offse
         ui.spacer(ctx)
         field_reset_button(c,int(offset),int(c.schema.types[type].size))
     }
-    row_begin(ctx,"")
-    for field in fields {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),align_y=.Center}) {ui.label(ctx,readable(field.name),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)}
-    }
-    ui.spacer(ctx,REVERT_SIDE,1)
-    row_end(ctx)
-    for at in 0..<count {
-        row_begin(ctx,"")
-        for field,i in fields {
-            element:=c.schema.types[c.schema.types[field.type].elem]
-            at_offset:=offset+uintptr(int(field.offset)+at*int(element.size))
-            cell:=at*len(fields)+i
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center}) {
-                if element.kind==.Array {
-                    color_cell(c,label,field.name,at_offset,int(element.count),key+u64(cell)*2)
-                } else {
-                    number_cell(c,field,element,ui.id(ctx,"key",int(offset)*64+cell+1),key+u64(cell)*2,label,at_offset,"",{})
-                }
-            }
+    if kit.property(ctx,"") {
+        for field in fields {
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),align_y=.Center}) {ui.label(ctx,readable(field.name),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0)}
         }
         ui.spacer(ctx,REVERT_SIDE,1)
-        row_end(ctx)
+    }
+    for at in 0..<count {
+        if kit.property(ctx,"") {
+            for field,i in fields {
+                element:=c.schema.types[c.schema.types[field.type].elem]
+                at_offset:=offset+uintptr(int(field.offset)+at*int(element.size))
+                cell:=at*len(fields)+i
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center}) {
+                    if element.kind==.Array {
+                        color_cell(c,label,field.name,at_offset,int(element.count),key+u64(cell)*2)
+                    } else {
+                        number_cell(c,field,element,ui.id(ctx,"key",int(offset)*64+cell+1),key+u64(cell)*2,label,at_offset,"",{})
+                    }
+                }
+            }
+            ui.spacer(ctx,REVERT_SIDE,1)
+        }
     }
 }
 
@@ -1889,13 +1893,13 @@ data_row :: proc(c:^Inspect,label:string,offset:uintptr,count:int) {
         selected=len(names)
         append(&names,fmt.tprintf("%s (missing)",current))
     }
-    row_begin(ctx,label)
-    if ui.dropdown(ctx,ui.id(ctx,"data",int(offset)+1),{list=names[:]},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true}) && !(missing && selected==len(names)-1) {
-        buffer:=make([]u8,count,context.temp_allocator)
-        if selected>0 {copy(buffer[:max(count-1,0)],names[selected])}
-        inspect_write(c,int(offset),buffer)
+    if kit.property(ctx,label) {
+        if ui.dropdown(ctx,ui.id(ctx,"data",int(offset)+1),{list=names[:]},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true}) && !(missing && selected==len(names)-1) {
+            buffer:=make([]u8,count,context.temp_allocator)
+            if selected>0 {copy(buffer[:max(count-1,0)],names[selected])}
+            inspect_write(c,int(offset),buffer)
+        }
     }
-    row_end(ctx)
 }
 
 @(private)
@@ -1904,12 +1908,12 @@ text_row :: proc(c:^Inspect,label:string,offset:uintptr,count:int,key:u64) {
     buffer:=make([]u8,count,context.temp_allocator)
     copy(buffer,c.value[offset:][:count])
     length:=len(base.text_get(buffer))
-    row_begin(ctx,label)
-    if ui.text_field(ctx,ui.id(ctx,"text",int(offset)+1),buffer[:max(count-1,0)],&length).changed {
-        for &b in buffer[length:] {b=0}
-        inspect_write(c,int(offset),buffer)
+    if kit.property(ctx,label) {
+        if ui.text_field(ctx,ui.id(ctx,"text",int(offset)+1),buffer[:max(count-1,0)],&length).changed {
+            for &b in buffer[length:] {b=0}
+            inspect_write(c,int(offset),buffer)
+        }
     }
-    row_end(ctx)
 }
 
 @(private)
@@ -1921,12 +1925,12 @@ hex_row :: proc(c:^Inspect,label:string,offset:uintptr) {
     for i in 0..<16 {buffer[i+2]=digits[(value>>u32((15-i)*4))&15]}
     length:=len(buffer)
     ctx:=c.s.gui.ctx
-    row_begin(ctx,label)
-    if ui.text_field(ctx,ui.id(ctx,"hex",int(offset)+1),buffer[:],&length).changed {
-        parsed,ok:=serial.text_parse_hex(string(buffer[:length]))
-        if ok {inspect_write(c,int(offset),mem.ptr_to_bytes(&parsed))}
+    if kit.property(ctx,label) {
+        if ui.text_field(ctx,ui.id(ctx,"hex",int(offset)+1),buffer[:],&length).changed {
+            parsed,ok:=serial.text_parse_hex(string(buffer[:length]))
+            if ok {inspect_write(c,int(offset),mem.ptr_to_bytes(&parsed))}
+        }
     }
-    row_end(ctx)
 }
 
 // A color as its swatch: a click opens the picker. Linear values, shown as they are displayed.
@@ -1950,9 +1954,9 @@ color_row :: proc(c:^Inspect,label,name:string,offset:uintptr,channels:int,key:u
     names:=[4]string{"R","G","B","A"}
     if fold_band(s) {
         for at in 0..<channels {
-            row_begin(ctx,names[at])
-            number_cell(c,{has_min=true,has_max=bounded || at==3,max=1},CHANNEL,ui.id(ctx,"channel",int(offset)*4+at+1),key+u64(at+1)*2,label,offset+uintptr(at*4),"",ui.tone(ctx,kit.CHANNEL_TOKENS[at]))
-            row_end(ctx)
+            if kit.property(ctx,names[at]) {
+                number_cell(c,{has_min=true,has_max=bounded || at==3,max=1},CHANNEL,ui.id(ctx,"channel",int(offset)*4+at+1),key+u64(at+1)*2,label,offset+uintptr(at*4),"",ui.tone(ctx,kit.CHANNEL_TOKENS[at]))
+            }
         }
     }
 }
@@ -2021,7 +2025,7 @@ picker_build :: proc(s:^Session,w:core.World_Ref) {
         changed=kit.color_picker(ctx,ui.id_derive(ctx,popup,"picker"),&p.state).changed
         if p.emission {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center}) {
-                ui.label(ctx,"Intensity",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),ui.metric(ctx,"label_width"))
+                kit.column_label(ctx,"Intensity")
                 changed|=ui.number_field(ctx,ui.id_derive(ctx,popup,"intensity"),&p.intensity,{decimals=2,speed=0.02,has_min=true,has_max=true,max=1e5}).changed
             }
         }
@@ -2059,36 +2063,36 @@ entity_row :: proc(c:^Inspect,label:string,offset:int,key:u64) {
     ctx:=g.ctx
     w:=c.w
     referred:=(cast(^core.Entity)&c.value[offset])^
-    row_begin(ctx,label)
-    waiting:=s.viewport.pick.active && s.viewport.pick.table==c.index && s.viewport.pick.offset==offset
-    if entity_alive(w,referred) {
-        icon,color:=entity_icon(s,w,referred)
-        id:=ui.id(ctx,"entity",offset+1)
-        it:=ui.button(ctx,id,{label=entity_label(w,referred),icon=icon,icon_color=color,variant="field",width=-1,size=ui.metric(ctx,"font_small")})
-        if rect,found:=ui.widget_rect(ctx,id);found && g.drag.kind==.Entity && drag_dropped(g,rect) {inspect_entity_set(c,offset,g.drag.entity)}
-        if ui.button(ctx,ui.id(ctx,"entity_clear",offset+1),{icon=.Cross,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked || it.right {
-            inspect_entity_set(c,offset,core.NONE)
-        } else if it.clicked {
-            history.selection_set(s.selection,{referred})
-            outliner_reveal(s.outliner,w,referred)
-        }
-    } else {
-        id:=ui.id(ctx,"entity_pick",offset+1)
-        // An entity of a section that is not loaded: what the field names stays until it loads.
-        pending:=base.Entity_Id(0)
-        if len(c.entities)>0 {pending=scene.unresolved_target(core.world_storage_of(w,scene.Unresolved_References),c.entities[len(c.entities)-1],base.name_hash(c.t.name),u32(offset))}
-        if pending!=0 {
-            if ui.button(ctx,id,{label=fmt.tprintf("In a section not loaded (%016x)",u64(pending)),icon=.Link,icon_color=SECTION_COLOR,variant="field",width=-1,size=ui.metric(ctx,"font_small"),active=waiting}).clicked {
+    if kit.property(ctx,label) {
+        waiting:=s.viewport.pick.active && s.viewport.pick.table==c.index && s.viewport.pick.offset==offset
+        if entity_alive(w,referred) {
+            icon,color:=entity_icon(s,w,referred)
+            id:=ui.id(ctx,"entity",offset+1)
+            it:=ui.button(ctx,id,{label=entity_label(w,referred),icon=icon,icon_color=color,variant="field",width=-1,size=ui.metric(ctx,"font_small")})
+            if rect,found:=ui.widget_rect(ctx,id);found && g.drag.kind==.Entity && drag_dropped(g,rect) {inspect_entity_set(c,offset,g.drag.entity)}
+            if ui.button(ctx,ui.id(ctx,"entity_clear",offset+1),{icon=.Cross,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked || it.right {
+                inspect_entity_set(c,offset,core.NONE)
+            } else if it.clicked {
+                history.selection_set(s.selection,{referred})
+                outliner_reveal(s.outliner,w,referred)
+            }
+        } else {
+            id:=ui.id(ctx,"entity_pick",offset+1)
+            // An entity of a section that is not loaded: what the field names stays until it loads.
+            pending:=base.Entity_Id(0)
+            if len(c.entities)>0 {pending=scene.unresolved_target(core.world_storage_of(w,scene.Unresolved_References),c.entities[len(c.entities)-1],base.name_hash(c.t.name),u32(offset))}
+            if pending!=0 {
+                if ui.button(ctx,id,{label=fmt.tprintf("In a section not loaded (%016x)",u64(pending)),icon=.Link,icon_color=SECTION_COLOR,variant="field",width=-1,size=ui.metric(ctx,"font_small"),active=waiting}).clicked {
+                    g.placement={}
+                    s.viewport.pick=waiting?{}:{active=true,table=c.index,offset=offset}
+                }
+            } else if ui.button(ctx,id,{icon=.Plus,variant="field",width=-1,height=ui.metric(ctx,"row"),active=waiting}).clicked {
                 g.placement={}
                 s.viewport.pick=waiting?{}:{active=true,table=c.index,offset=offset}
             }
-        } else if ui.button(ctx,id,{icon=.Plus,variant="field",width=-1,height=ui.metric(ctx,"row"),active=waiting}).clicked {
-            g.placement={}
-            s.viewport.pick=waiting?{}:{active=true,table=c.index,offset=offset}
+            if rect,found:=ui.widget_rect(ctx,id);found && g.drag.kind==.Entity && drag_dropped(g,rect) {inspect_entity_set(c,offset,g.drag.entity)}
         }
-        if rect,found:=ui.widget_rect(ctx,id);found && g.drag.kind==.Entity && drag_dropped(g,rect) {inspect_entity_set(c,offset,g.drag.entity)}
     }
-    row_end(ctx)
 }
 
 @(private)

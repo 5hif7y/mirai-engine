@@ -10,15 +10,13 @@ Test_Retain :: struct {
 }
 test_retain_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Retain)user
-    retained:=id(ctx,"retained")
-    if retained_begin(ctx,retained,s.key) {
+    if retained(ctx,id(ctx,"retained"),s.key) {
         s.built+=1
         float:=Float{to=.Surface,offset={10,10},layer=3} if s.floating else {}
         if box(ctx,{id=id(ctx,"panel"),width=fixed(200),height=fixed(100),float=float,fill={20,30,40,255},radius=8,direction=.Column,gap=4,padding=padding_all(8)}) {
             button(ctx,id(ctx,"ok"),{label="OK",width=80,height=24})
             progress(ctx,{id=id(ctx,"bar"),value=0.5,width=fixed(120),height=fixed(8),fill={200,80,40,255},track={40,40,40,255},radius=4})
         }
-        retained_end(ctx,retained)
     }
     if box(ctx,{width=fixed(50),height=fixed(20),fill={1,2,3,255}}) {}
 }
@@ -80,5 +78,40 @@ what_lays_out_in_the_flow_of_the_surface_is_never_kept :: proc(t:^testing.T) {
     input:=test_input()
     input.pointer_absent=true
     for _ in 0..<3 {test_frame(&ctx,&input,test_retain_build,&s)}
+    testing.expect_value(t,s.built,3)
+}
+
+@(test)
+an_idle_surface_wakes_for_a_widget_deadline_even_after_replay :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.pointer_absent=true
+    input.dt=0.125
+    s:=Test_Retain{key=1,floating=true}
+    deadline:=id(&ctx,"retained")
+    testing.expect(t,!frame_idle(&ctx,input.dt))
+    frame_begin(&ctx,input)
+    if retained(&ctx,deadline,1) {
+        if box(&ctx,{width=fixed(20),height=fixed(8),float={to=.Surface},fill={10,10,10,255}}) {}
+        redraw_at(&ctx,0.5)
+        redraw_at(&ctx,0.75)
+    }
+    frame_end(&ctx)
+    test_frame(&ctx,&input,test_retain_build,&s)
+    testing.expect_value(t,s.built,0)
+    testing.expect(t,frame_idle(&ctx,input.dt))
+    testing.expect(t,!frame_idle(&ctx,input.dt))
+    test_frame(&ctx,&input,test_retain_build,&s)
+    testing.expect_value(t,ctx.time,f64(0.5))
+    testing.expect_value(t,s.built,1)
+    for _ in 0..<120 {testing.expect(t,frame_idle(&ctx,input.dt))}
+    testing.expect_value(t,ctx.stats.frame,u64(3))
+    ctx.font.revision+=1
+    test_frame(&ctx,&input,test_retain_build,&s)
+    testing.expect_value(t,s.built,2)
+    input.safe.x=40
+    test_frame(&ctx,&input,test_retain_build,&s)
     testing.expect_value(t,s.built,3)
 }

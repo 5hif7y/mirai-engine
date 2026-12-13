@@ -275,7 +275,9 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
 - **Settings & caching:** `UI_Settings` (`reference`, `source` lang, `prompts`, `prompt_images`)
   and `UI_Preferences` (`language`, `scale`). `Game_Source` tracks last input device family, prompt
   textures, camera views, `Particles` nodes and sounds. Unchanged static contexts skip rebuild
-  (`Gui.skipped`) and keep unchanged screens (`Gui.kept`). Problems: `gui.{asset,bind,action,
+  (`Gui.skipped`) and keep unchanged screens (`Gui.kept`). A widget deadline, player rectangle,
+  safe area, font revision, language, translations or assets can wake an idle surface.
+  Problems: `gui.{asset,bind,action,
   screens,widgets,mesh,events,draw,play,request,draws,nesting}`.
 
 ## `save`

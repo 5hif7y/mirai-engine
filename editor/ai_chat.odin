@@ -12,12 +12,12 @@ import "mirai:editor/history"
 import "mirai:std/base"
 import "mirai:ui"
 
-AI_MESSAGE_GAP :: f32(16)
+AI_MESSAGE_GAP :: f32(18)
 // The look of the composer and of the chips of its context, as the design has them.
 AI_CHIP_HEIGHT :: f32(24)
 AI_CHIP_ROOM :: f32(50) // of a chip besides its name: padding, icon, gaps, the x and the border
 AI_EFFORTS :: [3]string{"low","medium","high"}
-AI_EFFORT_NAMES :: [3]string{"Low","Medium","High"}
+AI_EFFORT_NAMES :: [3]string{"Low","Med","High"}
 
 @(private)
 ai_chat_toggle :: proc(m:^Ai) {m.chat_open=!m.chat_open;m.focus=m.chat_open}
@@ -111,6 +111,11 @@ ai_chat_provider :: proc(m:^Ai) -> (provider:Ai_Provider,connected:bool) {
     found:bool
     provider,found=ai_provider_find(m,base.text_get(m.agent[:]))
     if found {return provider,m.connections[provider].configured}
+    return ai_first_provider(m)
+}
+
+@(private)
+ai_first_provider :: proc(m:^Ai) -> (Ai_Provider,bool) {
     for &connection,candidate in ai_connections(m) {if connection.configured {return Ai_Provider(candidate),true}}
     return AI_CODEX,false
 }
@@ -260,7 +265,7 @@ ai_models_items :: proc(s:^Session,needle:string,current:Ai_Provider,chosen:stri
         for value,at in values[:count] {
             name:=ai_model_name(m,provider,value)
             if !base.contains_fold(group,needle) && !base.contains_fold(name,needle) && !base.contains_fold(value,needle) {continue}
-            if ui.menu_item(ctx,ui.id(ctx,"model",at+1),name,{checked=current==provider && chosen==value}) {taken,model,picked=provider,value,true}
+            if ui.menu_item(ctx,ui.id(ctx,"model",at+1),name,{checked=current==provider && chosen==value,letter_spacing=ui.metric(ctx,"model_spacing")}) {taken,model,picked=provider,value,true}
         }
     }
     if !any_model {ui.menu_header(ctx,needle!=""?"No models match":"No connected agents")}
@@ -275,7 +280,7 @@ ai_segments :: proc(ctx:^ui.Context,id:ui.Id,names:[]string,chosen:int,disabled:
     if ui.box(ctx,{width=ui.GROW,height=height,gap=2,padding=ui.padding_all(2),fill=ui.tone(ctx,"well"),radius=ui.metric(ctx,"radius_popup")}) {
         for name,index in names {
             item:=ui.id_derive(ctx,id,"segment",index+1)
-            it:=ui.interact(ctx,item,{.Passive} if disabled else {})
+            it:=ui.interact(ctx,item,{.Passive} if disabled else {.Focusable})
             on:=index==chosen
             fill:=ui.tone(ctx,"toggle_on") if on else (ui.tone(ctx,"field_hover") if it.hot && !disabled else ui.Color{})
             if ui.box(ctx,{id=item,width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center,fill=fill,stroke=on?ui.tone(ctx,"toggle_on_stroke"):{},stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
@@ -302,14 +307,14 @@ ai_effort_name :: proc(effort:string) -> string {
     return index>=0?names[index]:""
 }
 
-// Low, Medium and High as one segmented row; the one of the chat lit.
+// Low, Med and High as one segmented row; the one of the chat lit.
 @(private)
 ai_chat_effort_build :: proc(s:^Session,disabled:bool) {
     m:=s.ai;ctx:=s.gui.ctx
     provider,_:=ai_chat_provider(m)
     _,effort:=ai_chat_model(m)
     values,names:=AI_EFFORTS,AI_EFFORT_NAMES
-    ui.menu_header(ctx,"Effort")
+    ui.menu_header(ctx,"Reasoning")
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),padding={4,2,4,2},align_y=.Center}) {
         if picked:=ai_segments(ctx,ui.id(ctx,"effort"),names[:],ai_effort_index(effort),disabled);picked>=0 {ai_chat_choose(s,provider,"",values[picked])}
     }
@@ -319,7 +324,7 @@ ai_chat_effort_build :: proc(s:^Session,disabled:bool) {
 @(private)
 ai_chat_models_menu :: proc(s:^Session,list:ui.Id,side:ui.Popup_Side) {
     m:=s.ai;ctx:=s.gui.ctx
-    if ui.popup(ctx,list,{side=side,width=210,search="Search models"}) {
+    if ui.popup(ctx,list,{side=side,align_right=side==.Above,width=210,search="Search models"}) {
         current,connected:=ai_chat_provider(m)
         chosen,_:=ai_chat_model(m)
         needle,_:=ui.popup_search(ctx,list)
@@ -336,23 +341,27 @@ ai_chat_models_menu :: proc(s:^Session,list:ui.Id,side:ui.Popup_Side) {
 ai_chat_model_picker :: proc(s:^Session,busy:bool) {
     m:=s.ai;ctx:=s.gui.ctx
     provider,connected:=ai_chat_provider(m)
-    model,effort:=ai_chat_model(m)
     id:=ui.id(ctx,"agent")
-    list:=ui.id_derive(ctx,id,"menu")
-    open:=ui.popup_is_open(ctx,list)
-    it:=ui.interact(ctx,id,{.Passive} if busy else {})
-    label:=ai_model_name(m,provider,model) if connected else "Select model"
-    // The effort belongs to a model: without one there is none to show.
-    effort_label:=fmt.tprintf("%s effort",ai_effort_name(effort)) if connected && ai_effort_name(effort)!="" else ""
-    color:=open || it.hot && !busy?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
-    if ui.box(ctx,{id=id,width=ui.FIT,height=ui.fixed(24),gap=6,align_y=.Center}) {
-        if connected {ui.icon(ctx,ai_connection_mark(m.connections[provider].agent),color,13)}
-        ui.label(ctx,ai_chat_menu_label(ctx,label,120,ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),color)
-        if effort_label!="" {
-            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,padding={4,0,0,0}}) {ui.label(ctx,effort_label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))}
+    size:=ui.metric(ctx,"font_small")
+    if !connected {
+        if _,available:=ai_first_provider(m);!available {
+            if ui.button(ctx,id,{label="Connect agent",size=size,padding=5,height=28,disabled=busy}).clicked {ai_connections_open(s)}
+            return
         }
     }
-    if it.clicked && !busy && !open {
+    model,effort:=ai_chat_model(m)
+    list:=ui.id_derive(ctx,id,"menu")
+    open:=ui.popup_is_open(ctx,list)
+    label:=ai_model_name(m,provider,model) if connected else "Select model"
+    effort_label:=ai_effort_name(effort) if connected else ""
+    layout:=ui.Layout{width=ui.FIT,height=ui.fixed(28),padding={5,0,5,0},gap=6,align_y=.Center}
+    it:=ui.button_begin(ctx,id,{layout=&layout,holds=true,disabled=busy,active=open})
+    color:=open || it.hot && !busy?ui.tone(ctx,"text"):ui.tone(ctx,"text_body")
+    ui.text(ctx,label,{size=size,color=color,letter_spacing=ui.metric(ctx,"model_spacing"),ellipsis=true,align_y=.Center},ui.fit(max=120),ui.GROW)
+    if effort_label!="" {ui.label(ctx,effort_label,size,ui.tone(ctx,"text_muted"))}
+    ui.icon(ctx,.Chevron_Down,ui.tone(ctx,"text_faint"),10)
+    ui.button_end(ctx)
+    if it.clicked && !open {
         anchor,_:=ui.widget_rect(ctx,id)
         ui.popup_open(ctx,list,anchor)
     }
@@ -363,6 +372,7 @@ ai_chat_model_picker :: proc(s:^Session,busy:bool) {
 // The clock and the expansion of the chat, in the bar of the panel beside its settings.
 @(private)
 ai_chat_bar_buttons :: proc(s:^Session) {
+    ai_board_button(s)
     g:=s.gui;ctx:=g.ctx;m:=s.ai
     popup:=shell_id(g,"ai_history_menu")
     history:=shell_id(g,"ai_history")
@@ -530,49 +540,63 @@ ai_chat_menu_label :: proc(ctx:^ui.Context,text:string,width:f32,size:f32=0) -> 
     return ui.text_commit(ctx,string(bytes[:used]))
 }
 
-AI_COMPOSER_HEIGHT :: f32(84) // the composer without chips: its text, its row of buttons and its padding
-AI_PROMPT_HEIGHT :: f32(42)   // the field of the message, of AI_COMPOSER_HEIGHT, while two lines hold it
-AI_PROMPT_MAX :: f32(168)     // the most it grows to with what is written: past it, it scrolls
-
-// The height of the field of the message in a composer width wide: it grows
-// with the lines of what is written, as the text wraps.
-ai_prompt_height :: proc(s:^Session,width,size:f32) -> f32 {
-    m:=s.ai
-    text:=string(m.prompt[:m.prompt_length])
-    if text=="" {return AI_PROMPT_HEIGHT}
-    return clamp(ui.text_height(s.gui.ctx,text,ui.prose(s.gui.ctx,size),max(width-AI_PROMPT_ROOM,1))+6,AI_PROMPT_HEIGHT,AI_PROMPT_MAX)
+@(private)
+ai_chat_style :: proc(ctx:^ui.Context,size:f32,color:string) -> ui.Text_Style {
+    style:=ui.prose(ctx,size,ui.tone(ctx,color),ui.FONT_BOOK)
+    style.letter_spacing=ui.metric(ctx,"chat_spacing")
+    return style
 }
-@(private) AI_PROMPT_ROOM :: f32(22) // of a composer, what its field does not take of its width
 
-// The chat in width by height. size: of its text; nonzero, the chat is expanded
-// and the right column says what its status line would.
-ai_chat_content_build :: proc(s:^Session,width,height:f32,size:f32=0) {
+AI_COMPOSER_PAD :: f32(9)
+AI_COMPOSER_GAP :: f32(5)
+AI_COMPOSER_TOOLS :: f32(30)
+AI_CHAT_GAP :: f32(6)
+AI_PROMPT_MAX :: f32(168) // the most the field grows to before it scrolls
+
+// Keep two lines available before the draft grows with its text.
+@(private)
+ai_prompt_field :: proc(s:^Session,width,size:f32) -> ui.Text_Field {
+    ctx,m:=s.gui.ctx,s.ai
+    style:=ai_chat_style(ctx,size,"chat_copy")
+    pad:=f32(4)
+    height:=2*style.size*style.line_height
+    if m.prompt_length>0 {
+        text:=string(m.prompt[:m.prompt_length])
+        height=max(height,ui.text_height(ctx,text,style,max(width-2*pad,1),fit=false))
+    }
+    return {text=style,live=true,keep_caret=true,placeholder="Message...",placeholder_color=ui.tone(ctx,"chat_hint"),
+        padding=pad,height=min(height+2*pad,AI_PROMPT_MAX),bare=true,multiline=true}
+}
+
+// In the expanded chat the right column takes the place of the status line.
+ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
     m:=s.ai
     ctx:=s.gui.ctx
-    expanded:=size>0
-    size:=expanded?size:ui.metric(ctx,"font_small")
+    size:=ui.metric(ctx,"chat_size")
     id:=shell_id(s.gui,"ai_chat")
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
     if rect,found:=ui.widget_rect(ctx,id);found {m.chat_rect=rect}
-    if ui.box(ctx,{id=id,width=ui.fixed(width),height=ui.fixed(max(height,140)),direction=.Column,gap=6,track=true}) {
+    if ui.box(ctx,{id=id,width=ui.fixed(width),height=ui.fixed(max(height,140)),direction=.Column,gap=AI_CHAT_GAP,track=true}) {
         task:=ai_task_find(m,m.selected)
         inspected:=task!=nil && ai_task_inspected(task)
         agents_height:=AI_INSPECT_HEAD if inspected else (0 if expanded else ai_chat_agents_height(s,width,height))
         if inspected {ai_chat_inspect_build(s,task,width)}
         else if !expanded {ai_chat_agents_build(s,width,height)}
-        all_context_rows:=ai_composer_context_rows(s,width)
-        context_rows:=min(all_context_rows,min(4,max(int((height-258-agents_height)/(AI_CHIP_HEIGHT+5)),0)))
-        context_height:=f32(context_rows)*(AI_CHIP_HEIGHT+5)
+        inner:=width-2*AI_COMPOSER_PAD
+        prompt:=ai_prompt_field(s,inner,size)
+        all_context_rows:=ai_composer_context_rows(s,inner)
+        context_rows:=min(all_context_rows,min(4,max(int((height-258-agents_height)/(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)),0)))
+        context_height:=f32(context_rows)*(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)
         if all_context_rows>context_rows {context_height+=18}
         current:=task!=nil && ai_task_current(s,task)
         // Under the thread, over the composer: the review of the session.
         under:=f32(0)
         if current {
-            if part:=ai_chat_task_actions_height(s,task);part>0 {under=part+6}
+            if part:=ai_chat_task_actions_height(s,task);part>0 {under=part+AI_CHAT_GAP}
         }
-        composer:=AI_COMPOSER_HEIGHT-AI_PROMPT_HEIGHT+ai_prompt_height(s,width,size)
-        transcript_height:=max(height-composer-6-agents_height-(6 if agents_height>0 else 0)-context_height-under,8)
+        composer:=prompt.height+2*AI_COMPOSER_PAD+AI_COMPOSER_GAP+AI_COMPOSER_TOOLS
+        transcript_height:=max(height-composer-AI_CHAT_GAP-agents_height-(AI_CHAT_GAP if agents_height>0 else 0)-context_height-under,8)
         switch {
         case task!=nil:
             // The first message takes the composer from the middle down to its place.
@@ -580,26 +604,26 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,size:f32=0) {
             if m.composer_drop_at>0 {
                 t:=clamp(f32((ctx.time-m.composer_drop_at)/AI_COMPOSER_DROP),0,1)
                 if t>=1 {m.composer_drop_at=0} else {
+                    ui.redraw_at(ctx,ctx.time)
                     rest:=m.chat_rect.y+height-composer-context_height
                     rise=clamp((rest-m.composer_drop_from)*(1-t)*(1-t)*(1-t),0,max(transcript_height-8,0))
                 }
             }
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(transcript_height-rise),padding={AI_THREAD_MARGIN,0,0,0}}) {
-                ai_transcript_draw(s,m,task,transcript_height-rise,width-2*AI_THREAD_MARGIN,expanded?size:0)
+                ai_transcript_draw(s,m,task,transcript_height-rise,width-2*AI_THREAD_MARGIN,size)
             }
             if current {ai_chat_task_actions(s,task,width)}
-            ai_composer_build(s,width,context_rows,ui.tone(ctx,"well"),ui.tone(ctx,"well_stroke"),size)
-            if rise>0 {if ui.box(ctx,{width=ui.GROW,height=ui.fixed(rise)}) {}}
+            ai_composer_build(s,inner,context_rows,prompt)
             m.composer_empty_y=0
         case agents_height==0:
-            m.composer_empty_y=m.chat_rect.y+ai_chat_empty_top(transcript_height)
-            ai_chat_empty_build(s,width,transcript_height,context_rows)
+            ai_chat_empty_build(s,inner,transcript_height,context_rows,prompt)
         case:
             m.composer_empty_y=0
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(transcript_height)}) {}
-            ai_composer_build(s,width,context_rows,ui.tone(ctx,"well"),ui.tone(ctx,"well_stroke"),size)
+            ai_composer_build(s,inner,context_rows,prompt)
         }
     }
+    ai_quick_menu(s)
     // An asset dropped on the chat goes with the next message, and an entity
     // joins the selection, which goes too.
     g:=s.gui
@@ -618,35 +642,47 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,size:f32=0) {
     }
 }
 
-// Before the first message, with no agent at work: the composer in the
-// middle of the panel, a little above its center, under the mark in gray.
+// The draft keeps its place when there is not enough room for the mark and shortcuts.
 @(private)
-ai_chat_empty_build :: proc(s:^Session,width,room:f32,context_rows:int) {
+ai_chat_empty_build :: proc(s:^Session,width,room:f32,context_rows:int,prompt:ui.Text_Field) {
     ctx:=s.gui.ctx
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ai_chat_empty_top(room)-AI_EMPTY_MARK-AI_EMPTY_GAP,0))}) {}
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_EMPTY_MARK),align_x=.Center,align_y=.Center}) {
-        ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai_Shape)),ui.tone(ctx,"well_stroke"),AI_EMPTY_MARK)
+    top:=max(room*0.5-AI_CHAT_GAP,0)
+    s.ai.composer_empty_y=s.ai.chat_rect.y+top+AI_CHAT_GAP
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(top),align_x=.Center,align_y=.End,padding={0,0,0,14}}) {
+        if top>=AI_EMPTY_MARK+14 {ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai_Shape)),ui.tone(ctx,"well_stroke"),AI_EMPTY_MARK)}
     }
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_EMPTY_GAP)}) {}
-    ai_composer_build(s,width,context_rows,ui.tone(ctx,"popup"),ui.tone(ctx,"well_stroke"),ui.metric(ctx,"font"))
+    ai_composer_build(s,width,context_rows,prompt)
+    if room-top<36+2*AI_CHAT_GAP {return}
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),align_x=.Center,align_y=.Center,gap=14}) {
+        if ai_chat_shortcut(ctx,ui.id(ctx,"mention"),"@","Context") {ai_quick_open(ctx,false)}
+        if ai_chat_shortcut(ctx,ui.id(ctx,"commands"),"/","Commands") {ai_quick_open(ctx,true)}
+    }
 }
-@(private) AI_EMPTY_RISE :: f32(20) // what the composer of an empty chat stands above the middle
+
+@(private)
+ai_chat_shortcut :: proc(ctx:^ui.Context,id:ui.Id,key,label:string) -> bool {
+    layout:=ui.Layout{width=ui.FIT,height=ui.fixed(26),padding={6,0,6,0},gap=6,align_y=.Center}
+    it:=ui.button_begin(ctx,id,{layout=&layout,holds=true})
+    defer ui.button_end(ctx)
+    size:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{width=ui.fixed(18),height=ui.fixed(18),align_x=.Center,align_y=.Center,stroke=ui.tone(ctx,"well_stroke_hover"),stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
+        ui.label(ctx,key,size,ui.tone(ctx,"text_body"))
+    }
+    ui.label(ctx,label,size,ui.tone(ctx,it.hot?"text":"text_muted"))
+    return it.clicked
+}
+
 @(private) AI_THREAD_MARGIN :: f32(8) // of the thread from the sides of the panel, beyond its padding
 @(private) AI_COMPOSER_DROP :: 0.22  // seconds the composer takes from the middle down on the first message
-
-// Where the composer of an empty chat starts, from the top of the chat.
-@(private)
-ai_chat_empty_top :: proc(room:f32) -> f32 {return max(room*0.5-AI_EMPTY_RISE,AI_EMPTY_MARK+AI_EMPTY_GAP)}
-@(private) AI_EMPTY_MARK :: f32(88) // side of the mark over it
-@(private) AI_EMPTY_GAP :: f32(20)
+@(private) AI_EMPTY_MARK :: f32(54) // side of the mark over it
 
 // The rows of chips the context of the next message takes at width: the
 // selection, the values of a material, the reference images, the assets and
 // the ticks of the Play.
 @(private)
 ai_composer_context_rows :: proc(s:^Session,width:f32) -> int {
-    rows:=ai_selection_context_rows(s,width-16)+ai_material_chip_rows(s,width-22)
-    rows+=ai_reference_rows(s,width-22)+ai_attachment_rows(s,width-22)+ai_annotation_group_rows(s,width-22)+ai_pin_rows(s,width-22)
+    rows:=ai_selection_context_rows(s,width)+ai_material_chip_rows(s,width)
+    rows+=ai_reference_rows(s,width)+ai_attachment_rows(s,width)+ai_annotation_group_rows(s,width)+ai_pin_rows(s,width)
     return rows+ai_range_rows(s.ai)+ai_about_rows(s.ai)
 }
 
@@ -654,36 +690,40 @@ ai_composer_context_rows :: proc(s:^Session,width:f32) -> int {
 // chips of what it takes; under it, the model and its effort, an image to
 // attach, the context window used, and send or stop.
 @(private)
-ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,fill,stroke:ui.Color,size:f32=0) {
+ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_Field) {
     m:=s.ai
     ctx:=s.gui.ctx
-    size:=size>0?size:ui.metric(ctx,"font_small")
     field:=ui.id(ctx,"prompt")
     shown:=ai_task_find(m,m.selected)
     subagent:=shown!=nil && ai_task_subagent(shown)
-    placeholder:="Message..."
-    if subagent {placeholder=ui.text_store(ctx,fmt.tprintf("Message %s...",ai_chat_menu_label(ctx,ai_chat_title(base.text_get(shown.title[:])),max(width-90,1),size)))}
-    if ui.box(ctx,{id=ui.id(ctx,"composer"),width=ui.GROW,height=ui.FIT,direction=.Column,padding={9,7,9,6},gap=5,fill=fill,stroke=ctx.edit.id==field?ui.tone(ctx,"accent"):stroke,radius=ui.metric(ctx,"radius_popup"),track=true}) {
-        pin_rows:=min(ai_pin_rows(s,width-22),context_rows)
-        ai_pins_build(s,width-22,pin_rows)
+    prompt:=prompt
+    if subagent {prompt.placeholder=ui.text_store(ctx,fmt.tprintf("Message %s...",ai_chat_menu_label(ctx,ai_chat_title(base.text_get(shown.title[:])),max(width-72,1),prompt.text.size)))}
+    if ui.box(ctx,{id=ui.id(ctx,"composer"),width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(AI_COMPOSER_PAD),gap=AI_COMPOSER_GAP,fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,ctx.edit.id==field?"chat_focus":"well_stroke"),stroke_width=1,radius=ui.metric(ctx,"chat_corner"),track=true}) {
+        pin_rows:=min(ai_pin_rows(s,width),context_rows)
+        ai_pins_build(s,width,pin_rows)
         about_rows:=min(ai_about_rows(m),context_rows-pin_rows)
-        ai_about_build(s,width-22,about_rows)
+        ai_about_build(s,width,about_rows)
         context_rows:=context_rows-pin_rows-about_rows
-        entity_rows:=min(ai_selection_context_rows(s,width-16),context_rows)
-        ai_selection_context_build(s,width-22,entity_rows)
-        material_rows:=min(ai_material_chip_rows(s,width-22),context_rows-entity_rows)
-        ai_material_chips_build(s,width-22,material_rows)
-        reference_rows:=min(ai_reference_rows(s,width-22),context_rows-entity_rows-material_rows)
-        ai_references_build(s,width-22,reference_rows)
+        entity_rows:=min(ai_selection_context_rows(s,width),context_rows)
+        ai_selection_context_build(s,width,entity_rows)
+        material_rows:=min(ai_material_chip_rows(s,width),context_rows-entity_rows)
+        ai_material_chips_build(s,width,material_rows)
+        reference_rows:=min(ai_reference_rows(s,width),context_rows-entity_rows-material_rows)
+        ai_references_build(s,width,reference_rows)
         left:=context_rows-entity_rows-material_rows-reference_rows
-        attachment_rows:=min(ai_attachment_rows(s,width-22),left)
-        ai_attachments_build(s,width-22,attachment_rows)
+        attachment_rows:=min(ai_attachment_rows(s,width),left)
+        ai_attachments_build(s,width,attachment_rows)
         left-=attachment_rows
-        group_rows:=min(ai_annotation_group_rows(s,width-22),left)
-        ai_annotation_groups_build(s,width-22,group_rows)
-        ai_range_build(s,width-22,left-group_rows)
+        group_rows:=min(ai_annotation_group_rows(s,width),left)
+        ai_annotation_groups_build(s,width,group_rows)
+        ai_range_build(s,width,left-group_rows)
         if m.focus {ui.edit_request(ctx,field);m.focus=false}
-        result:=ui.text_field(ctx,field,m.prompt[:AI_MESSAGE_BYTES-1],&m.prompt_length,{live=true,keep_caret=true,placeholder=placeholder,height=ai_prompt_height(s,width,size),size=size,bare=true,multiline=true})
+        result:=ui.text_field(ctx,field,m.prompt[:AI_MESSAGE_BYTES-1],&m.prompt_length,prompt)
+        if result.changed && result.editing && ctx.edit.cursor==m.prompt_length {
+            if trigger:=ai_quick_trigger(string(m.prompt[:m.prompt_length]));trigger!=0 {
+                ai_quick_open(ctx,trigger=='/')
+            }
+        }
         // Enter sends, Shift+Enter adds a line, and Enter with nothing
         // written keeps the result of the turn that waits for review.
         if result.committed && .Enter in ctx.input.keys_pressed {
@@ -692,22 +732,24 @@ ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,fill,stroke:ui.C
                 ai_task_finish(s,m,task)
             }
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=2,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_COMPOSER_TOOLS),gap=3,align_y=.Center}) {
             busy:=ai_task_busy(m,m.selected)
             _,connected:=ai_chat_provider(m)
-            if !subagent {ai_chat_model_picker(s,busy)}
+            if !subagent {
+                ai_annotate_button(s)
+                if ui.button(ctx,ui.id(ctx,"attach"),{icon=.Plus,icon_color=ui.tone(ctx,"text_muted"),icon_size=14,width=24,height=24}).clicked {ai_quick_open(ctx,false)}
+            }
             ui.spacer(ctx)
             if !subagent {
                 ai_context_window_build(s,width)
-                ai_annotate_button(s)
-                if ui.button(ctx,ui.id(ctx,"attach"),{icon=.Texture,icon_color=ui.tone(ctx,"text_muted"),icon_size=14,variant="ghost",width=24,height=24,disabled=m.reference_count>=AI_REFERENCES}).clicked {ai_reference_ask(s)}
+                ai_chat_model_picker(s,busy)
             }
             // While the agent works the button stops it; something written is sent instead.
             if busy && m.prompt_length==0 {
-                if ui.button(ctx,ui.id(ctx,"stop"),{icon=.Stop,icon_size=11,variant="accent",width=24,height=24}).clicked {
+                if ui.button(ctx,ui.id(ctx,"stop"),{icon=.Stop,icon_size=11,variant="send",width=AI_COMPOSER_TOOLS,height=AI_COMPOSER_TOOLS}).clicked {
                     if task:=ai_task_find(m,m.selected);task!=nil {ai_task_cancel(s,m,task)}
                 }
-            } else if ui.button(ctx,ui.id(ctx,"send"),{icon=ui.icon_user(u8(User_Icon.Up)),icon_size=15,variant="accent",width=24,height=24,disabled=m.pending || m.prompt_length==0 || !connected || m.login || m.installer.pid!=0 || !s.has_project}).clicked {ai_chat_send(s)}
+            } else if ui.button(ctx,ui.id(ctx,"send"),{icon=ui.icon_user(u8(User_Icon.Up)),icon_size=17,variant="send",width=AI_COMPOSER_TOOLS,height=AI_COMPOSER_TOOLS,disabled=m.pending || m.prompt_length==0 || !connected || m.login || m.installer.pid!=0 || !s.has_project}).clicked {ai_chat_send(s)}
         }
     }
 }
@@ -897,31 +939,99 @@ ai_material_chips_build :: proc(s:^Session,width:f32,rows:int) {
     }
 }
 
-// The text of a message with a line break inside each word longer than a
-// line of width at size, so that it wraps instead of overflowing; in the
-// temporary allocator when it breaks one.
+// Commands remain short in the draft and history. Only the agent receives the recipe.
 @(private)
-ai_chat_paragraph_text :: proc(ctx:^ui.Context,text:string,width,size:f32) -> string {
-    if text=="" {return " "}
-    buffer:[]u8
-    used:=0
-    word:=f32(0)
-    for rune,index in text {
-        end:=index+1
-        for end<len(text) && (u8(text[end])&0xc0)==0x80 {end+=1}
-        if rune==' ' || rune=='\t' || rune=='\n' {word=0}
-        else {
-            step:=ui.text_width(&ctx.font,text[index:end],size)
-            if word>0 && word+step>width {
-                if buffer==nil {
-                    buffer=make([]u8,2*len(text),context.temp_allocator)
-                    used=copy(buffer,text[:index])
-                }
-                buffer[used]='\n';used+=1;word=0
-            }
-            word+=step
-        }
-        if buffer!=nil {used+=copy(buffer[used:],text[index:end])}
+AI_QUICK :: [?]struct {command,label,text:string} {
+    {"/playtest","Automatic","Playtest the current scene yourself. Use your own local Play, exercise the main interaction with inputs, observe the result and run play.audit. If available, use play.qa.start before acting, play.observe and play.qa.report. Report what you actually tested, any blockers and reproduction steps. Stop only the run you started."},
+    {"/guided","Play together","Guide me through a playtest of the current scene. Offer a Play link and one concrete check at a time. Ask me what happened using finish with choices, then inspect the run before the next check."},
+    {"/tweak","Create controls","Create a project panel with labeled controls."},
+    {"/inspect","Diagnose","Inspect the current scene and explain what is happening without changing it."},
+    {"/design","Game design","Help me work through this game design idea without implementing it yet."},
+}
+
+@(private)
+ai_command_message :: proc(message:string) -> string {
+    if message=="" || message[0]!='/' {return message}
+    for item in AI_QUICK {
+        if !strings.has_prefix(message,item.command) {continue}
+        rest:=message[len(item.command):]
+        if rest=="" || rest[0]==' ' || rest[0]=='\n' {return fmt.tprintf("%s\n\n%s",item.text,message)}
     }
-    return buffer==nil?text:string(buffer[:used])
+    return message
+}
+
+@(private)
+ai_quick_trigger :: proc(text:string) -> u8 {
+    n:=len(text)
+    if text=="/" {return '/'}
+    if n>0 && text[n-1]=='@' && (n==1 || text[n-2]==' ' || text[n-2]=='\n') {return '@'}
+    return 0
+}
+
+@(private)
+ai_quick_open :: proc(ctx:^ui.Context,commands:bool) {
+    anchor,_:=ui.widget_rect(ctx,ui.id(ctx,"composer"))
+    ui.popup_open(ctx,ui.id(ctx,commands?"command_list":"context_list"),anchor)
+}
+
+@(private)
+ai_quick_insert :: proc(s:^Session,text:string) {
+    m:=s.ai
+    at:=m.prompt_length
+    if ai_quick_trigger(string(m.prompt[:at]))!=0 {at-=1}
+    if at>0 && text!="" && m.prompt[at-1]!=' ' && m.prompt[at-1]!='\n' {
+        if at+len(text)+1>=AI_MESSAGE_BYTES {notify(s,"The message is full");return}
+        m.prompt[at]=' ';at+=1
+    }
+    if at+len(text)>=AI_MESSAGE_BYTES {notify(s,"The message is full");return}
+    m.prompt_length=at+copy(m.prompt[at:],text)
+    s.gui.ctx.edit={}
+    m.focus=true
+}
+
+@(private)
+ai_quick_menu :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    commands:=ui.id(ctx,"command_list")
+    if ui.popup(ctx,commands,{side=.Above,width=232,search="Search commands"}) {
+        needle,_:=ui.popup_search(ctx,commands)
+        for item,i in AI_QUICK {
+            if !base.contains_fold(item.label,needle) && !base.contains_fold(item.command,needle) {continue}
+            if ui.menu_item(ctx,ui.id(ctx,"quick",i+1),item.command,{shortcut=item.label}) {
+                ai_quick_insert(s,fmt.tprintf("%s ",item.command))
+            }
+        }
+    }
+    list:=ui.id(ctx,"context_list")
+    if ui.popup(ctx,list,{side=.Above,width=244,search="Find an entity"}) {
+        needle,_:=ui.popup_search(ctx,list)
+        if needle=="" {
+            if ui.menu_item(ctx,ui.id(ctx,"image"),"Attach image...",{icon=.Texture,disabled=s.ai.reference_count>=AI_REFERENCES}) {
+                ai_quick_insert(s,"")
+                ai_reference_ask(s)
+            }
+            if s.document!=nil && ui.menu_item(ctx,ui.id(ctx,"scene"),"Current scene",{icon=.Scene}) {
+                ai_quick_insert(s,fmt.tprintf("@%s ",document_path(s.document)))
+            }
+        }
+        if s.edit_world==nil {return}
+        w:=shown_world(s)
+        count:=0
+        if names:=core.world_table_read(core.world_read(w),core.Name);names!=nil {
+            for e in names.entities {
+                name:=entity_name(w,e)
+                if name=="" || !base.contains_fold(name,needle) {continue}
+                ref:=ai_entity_id_text(w,entity_author(w,e))
+                if ref=="" {continue}
+                count+=1
+                label:=ai_chat_menu_label(ctx,name,152,ui.metric(ctx,"font_small"))
+                if ui.menu_item(ctx,ui.id(ctx,"entity",int(e)+1),label,{shortcut=ref[max(0,len(ref)-5):]}) {
+                    ai_quick_insert(s,fmt.tprintf("@%s (%s) ",name,ref))
+                    break
+                }
+                if count==7 {break}
+            }
+        }
+        if count==0 {ui.menu_header(ctx,"No matching entities")}
+    }
 }

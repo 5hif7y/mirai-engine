@@ -258,26 +258,23 @@ asset_document_icon :: proc(s:^Session,d:^Asset_Document) -> ui.Icon {
 // Whether a kind of asset opens as a document: the materials, or a kind a
 // provider declares.
 asset_document_opens :: proc(s:^Session,kind:asset.Fourcc) -> bool {
-    return kind==asset.KIND_MATERIAL || slice.contains(asset_document_kinds(s),kind)
+    return kind==asset.KIND_MATERIAL || asset_document_declared(providers(s),kind)
 }
 
-// The kinds the plugins open as documents (Asset_Document_Provider).
-asset_document_kinds :: proc(s:^Session,allocator:=context.temp_allocator) -> []asset.Fourcc {
-    kinds:=make([dynamic]asset.Fourcc,allocator)
-    if s.info==nil {return kinds[:]}
-    found:[PROVIDER_CAPACITY]Asset_Document_Provider
-    for &provider in found[:provided_all(s,found[:])] {
-        append(&kinds,..provider.kinds[:clamp(provider.count,0,len(provider.kinds))])
+@(private)
+asset_document_declared :: proc(p:^Providers,kind:asset.Fourcc) -> bool {
+    for &provider in p.documents[:p.document_count] {
+        if slice.contains(provider.kinds[:provider.count],kind) {return true}
     }
-    return kinds[:]
+    return false
 }
 
 // Whether the documents of a kind show a hierarchy their plugin builds.
 asset_document_hierarchy :: proc(s:^Session,kind:asset.Fourcc) -> bool {
     if s.info==nil {return false}
-    found:[PROVIDER_CAPACITY]Asset_Document_Provider
-    for &provider in found[:provided_all(s,found[:])] {
-        for i in 0..<clamp(provider.count,0,len(provider.kinds)) {
+    p:=providers(s)
+    for &provider in p.documents[:p.document_count] {
+        for i in 0..<provider.count {
             if provider.kinds[i]==kind && i in provider.hierarchy {return true}
         }
     }
@@ -289,18 +286,18 @@ asset_document_hierarchy :: proc(s:^Session,kind:asset.Fourcc) -> bool {
 asset_document_between :: proc(s:^Session) {
     d:=asset_document_active(s)
     if d==nil || s.info==nil {return}
-    found:[PROVIDER_CAPACITY]Asset_Document_Provider
-    for &provider in found[:provided_all(s,found[:])] {
-        if provider.between!=nil && slice.contains(provider.kinds[:clamp(provider.count,0,len(provider.kinds))],d.kind) {provider.between(s,d)}
+    p:=providers(s)
+    for &provider in p.documents[:p.document_count] {
+        if provider.between!=nil && slice.contains(provider.kinds[:provider.count],d.kind) {provider.between(s,d)}
     }
 }
 
 // Whether the documents of a kind draw no world: no graphics apply to them.
 asset_document_flat :: proc(s:^Session,kind:asset.Fourcc) -> bool {
     if s.info==nil {return false}
-    found:[PROVIDER_CAPACITY]Asset_Document_Provider
-    for &provider in found[:provided_all(s,found[:])] {
-        for i in 0..<clamp(provider.count,0,len(provider.kinds)) {
+    p:=providers(s)
+    for &provider in p.documents[:p.document_count] {
+        for i in 0..<provider.count {
             if provider.kinds[i]==kind && i in provider.flat {return true}
         }
     }

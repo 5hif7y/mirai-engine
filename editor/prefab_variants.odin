@@ -50,7 +50,7 @@ variant_prompt_build :: proc(s:^Session) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=6,align_y=.Center}) {
             field:=ui.id_derive(ctx,popup,"name")
             if p.focus {ui.edit_request(ctx,field);p.focus=false}
-            r:=ui.text_field(ctx,field,p.name[:len(p.name)-1],&p.length,{height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small")})
+            r:=ui.text_field(ctx,field,p.name[:len(p.name)-1],&p.length,{height=ui.metric(ctx,"control"),text={size=ui.metric(ctx,"font_small")}})
             if r.cancelled {ui.popup_close(ctx,popup)}
             create=r.committed && .Enter in ctx.input.keys_pressed
             empty:=strings.trim_space(string(p.name[:p.length]))==""
@@ -82,7 +82,7 @@ prefab_variants_build :: proc(s:^Session) {
     a:=s.app.assets
     current:=s.document.id
     if a==nil || s.content==nil {return}
-    content_registry_read(s.content,&a.registry,content_plugin_kinds(s),&a.types)
+    content_registry_read(s.content,&a.registry,&a.types)
     chain:=prefab_variant_chain_kept(s,current)
     top:=len(chain)>0?chain[len(chain)-1]:current
     label:="Prefab"

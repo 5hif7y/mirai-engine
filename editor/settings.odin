@@ -568,8 +568,18 @@ settings_panels_card :: proc(s:^Session) {
 settings_defaults :: proc(s:^Session,info:^core.Storage_Info,defaults:^[INSPECTOR_COMPONENT_BYTES]u8) -> [^]u8 {
     if engine:=setting_engine_value(s,info.name);s.settings_layer==.Project && engine!=nil {return cast([^]u8)engine}
     if info.info.size>len(defaults) {return nil}
-    if info.for_device!=nil && s.app.device!=nil {info.for_device(&defaults[0],rhi.device_info(s.app.device))} else if info.default!=nil {info.default(&defaults[0])}
+    if info.for_device!=nil && s.app!=nil && s.app.device!=nil {info.for_device(&defaults[0],rhi.device_info(s.app.device))} else if info.default!=nil {info.default(&defaults[0])}
     return raw_data(defaults[:])
+}
+
+// The dialog and project panels edit the same layer and revert to the same defaults.
+@(private)
+setting_inspect :: proc(s:^Session,w:core.World_Ref,storage:int,defaults:^[INSPECTOR_COMPONENT_BYTES]u8) -> Inspect {
+    info:=&s.info.storages[storage]
+    c:=Inspect{s=s,w=w,index=SETTING_INDEX+storage,storage=storage+1,name=info.name,type=info.type,value=cast([^]u8)setting_data(s,storage),size=info.info.size}
+    if defaults!=nil {c.defaults=settings_defaults(s,info,defaults)}
+    inspect_schema(&c,info.info)
+    return c
 }
 
 // Whether a field of the layer the dialog edits differs from the layers under it.
@@ -636,7 +646,7 @@ settings_modal :: proc(s:^Session) {
                     search:=shell_id(g,"settings_search")
                     if ui.box(ctx,{width=ui.fixed(220),height=ui.fixed(ui.metric(ctx,"control")),padding={9,0,4,0},gap=6,align_y=.Center,fill=ui.tone(ctx,"well"),stroke=ctx.edit.id==search?ui.tone(ctx,"accent"):ui.tone(ctx,"well_stroke"),radius=ui.metric(ctx,"radius_control")}) {
                         ui.icon(ctx,ui.icon_user(u8(User_Icon.Search)),ui.tone(ctx,"text_muted"),13)
-                        if ui.text_field(ctx,search,d.search[:],&d.search_length,{placeholder="Search settings",live=true,keep_caret=true,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font"),bare=true}).changed {d.scroll,d.glide_at=0,0}
+                        if ui.text_field(ctx,search,d.search[:],&d.search_length,{placeholder="Search settings",live=true,keep_caret=true,height=ui.metric(ctx,"control"),text={size=ui.metric(ctx,"font")},bare=true}).changed {d.scroll,d.glide_at=0,0}
                         if d.search_length>0 && ui.button(ctx,shell_id(g,"settings_search_clear"),{icon=.Cross,icon_size=10,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=20,height=20}).clicked {d.search_length,d.scroll,d.glide_at=0,0,0}
                     }
                     if ui.button(ctx,shell_id(g,"settings_close"),{icon=.Cross,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=25,height=ui.metric(ctx,"control")}).clicked {closed=true}
@@ -676,7 +686,7 @@ settings_nav :: proc(s:^Session,categories:[]Settings_Category,shown:int,needle:
             if ui.box(ctx,{width=ui.fixed(28),height=ui.fixed(28),fill=ui.tone(ctx,"accent"),radius=ui.metric(ctx,"radius_popup"),align_x=.Center,align_y=.Center}) {ui.icon(ctx,ui.icon_user(u8(User_Icon.Gear)),ui.tone(ctx,"on_accent"),15)}
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
                 ui.label(ctx,"Settings",ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-                ui.label(ctx,project_name(s),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0)
+                ui.label(ctx,project_name(s),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
             }
             if ui.button(ctx,shell_id(g,"settings_unfold"),{icon=ui.icon_user(u8(any_open?User_Icon.Collapse:User_Icon.Expand)),icon_size=13,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=25,height=ui.metric(ctx,"control"),disabled=!foldable || needle!=""}).clicked {
                 for c in categories {
@@ -693,7 +703,7 @@ settings_nav :: proc(s:^Session,categories:[]Settings_Category,shown:int,needle:
                 if c.group!=group {
                     group=c.group
                     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={9,i==0?2:SETTINGS_GROUP_SPACE,0,4}}) {
-                        ui.label(ctx,strings.to_upper(group,context.temp_allocator),ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+                        ui.text(ctx,strings.to_upper(group,context.temp_allocator),kit.caption_style(ctx),ui.GROW,ui.fixed(ui.metric(ctx,"font_caption")+6))
                     }
                 }
                 open:=unfolded(d,c,needle)
@@ -703,7 +713,7 @@ settings_nav :: proc(s:^Session,categories:[]Settings_Category,shown:int,needle:
                 id:=shell_id(g,"settings_category",i+1)
                 it:=ui.interact(ctx,id,{.Focusable})
                 if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(row),padding={9,0,2,0},align_y=.Center,fill=current?ui.tone(ctx,"accent_soft"):it.hot?ui.tone(ctx,"field_hover"):ui.Color{},radius=ui.metric(ctx,"radius_control")}) {
-                    ui.label(ctx,c.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=current?ui.FONT_SEMIBOLD:ui.FONT_REGULAR)
+                    ui.label(ctx,c.name,ui.metric(ctx,"font"),ui.tone(ctx,"text" if current || it.hot else "text_body"),0,font=current?ui.FONT_MEDIUM:ui.FONT_REGULAR,fade=true)
                     if len(c.sections)>1 {
                         side:=row-4
                         if ui.button(ctx,shell_id(g,"settings_fold",i+1),{icon=open?.Chevron_Down:.Chevron_Right,icon_size=11,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=side,height=side,center=true,disabled=needle!=""}).clicked {
@@ -719,7 +729,7 @@ settings_nav :: proc(s:^Session,categories:[]Settings_Category,shown:int,needle:
                         sub:=shell_id(g,"settings_section",(i+1)*64+k)
                         on:=ui.interact(ctx,sub,{.Focusable})
                         if ui.box(ctx,{id=sub,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),padding={9+SETTINGS_SECTION_INDENT,0,4,0},align_y=.Center,fill=on.hot?ui.tone(ctx,"field_hover"):ui.Color{},radius=ui.metric(ctx,"radius_control")}) {
-                            ui.label(ctx,settings_section_title(s,c,k),ui.metric(ctx,"font_small"),on.hot?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted"),-1)
+                            ui.label(ctx,settings_section_title(s,c,k),ui.metric(ctx,"font_small"),on.hot?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted"),0,fade=true)
                         }
                         if on.clicked {
                             if d.current!=c.storage {d.current,d.scroll=c.storage,0}
@@ -830,11 +840,11 @@ settings_cards :: proc(s:^Session,category:Settings_Category,needle:string,heigh
                 // The ids of the rows are those of their setting: two of a category do not share them.
                 ui.id_push(ctx,ui.id(ctx,info.name))
                 defer ui.id_pop(ctx)
-                c:=Inspect{s=s,w=w,index=SETTING_INDEX+storage,storage=storage+1,name=info.name,type=info.type,value=cast([^]u8)setting_data(s,storage),size=info.info.size,width=settings_fields_width(ctx),sections=true,section=title,ruled=true}
-                if !every && !base.contains_fold(title,needle) {c.needle=needle}
                 defaults:[INSPECTOR_COMPONENT_BYTES]u8
-                c.defaults=settings_defaults(s,info,&defaults)
-                if !inspect_schema(&c,info.info) {continue}
+                c:=setting_inspect(s,w,storage,&defaults)
+                if c.schema==nil {continue}
+                c.width,c.sections,c.section,c.ruled=settings_fields_width(ctx),true,title,true
+                if !every && !base.contains_fold(title,needle) {c.needle=needle}
                 fields_rows(&c,c.of,0,0,"")
                 // The fields tagged advanced go last, under a fold that starts closed.
                 if plain,advanced:=settings_section_fields(s,info.info,title,c.needle);advanced {

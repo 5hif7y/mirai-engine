@@ -400,32 +400,32 @@ asset_label_of :: proc(s:^Session,id:base.Asset_Id,none:string) -> string {
 @(private)
 appearance_swatch :: proc(s:^Session,label:string,index:int,linear:[3]f32,p:Material_Color) {
     ctx:=s.gui.ctx
-    row_begin(ctx,label)
-    id:=ui.id(ctx,"color",index)
-    if kit.color_swatch(ctx,id,swatch_color(linear),s.materials.color.key==p.key).clicked && s.materials.color.key!=p.key {
-        rect,_:=ui.widget_rect(ctx,id)
-        material_picker_open(s,p,linear,rect)
+    if kit.property(ctx,label) {
+        id:=ui.id(ctx,"color",index)
+        if kit.color_swatch(ctx,id,swatch_color(linear),s.materials.color.key==p.key).clicked && s.materials.color.key!=p.key {
+            rect,_:=ui.widget_rect(ctx,id)
+            material_picker_open(s,p,linear,rect)
+        }
+        material_reset_button(s,p)
     }
-    material_reset_button(s,p)
-    row_end(ctx)
 }
 
 @(private)
 override_number_row :: proc(s:^Session,a:^Appearance,label:string,value:Material_Value,shown:f32,low:f64=0,high:f64=1,degrees:=false) {
     ctx:=s.gui.ctx
     name:=material_value_name(value)
-    row_begin(ctx,label)
-    scale:=f64(mm.DEG_PER_RAD) if degrees else 1
-    number:=f64(shown)*scale
-    field:=ui.Number_Field{decimals=3,speed=0.005,has_min=true,has_max=true,min=low*scale,max=high*scale,height=24}
-    if degrees {field.decimals,field.speed=1,0.2}
-    r:=kit.slider_field(ctx,ui.id(ctx,"value",int(value)+1),&number,field)
-    key:=value_key(a.entity,a.slot,name)
-    gesture_follow(s,key,r,"Material")
-    if r.changed {override_store(s,a.entity,a.slot,name,{f32(number/scale),0,0,0})}
-    if r.ended {gesture_end(s,key)}
-    material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
-    row_end(ctx)
+    if kit.property(ctx,label) {
+        scale:=f64(mm.DEG_PER_RAD) if degrees else 1
+        number:=f64(shown)*scale
+        field:=ui.Number_Field{decimals=3,speed=0.005,has_min=true,has_max=true,min=low*scale,max=high*scale,height=24}
+        if degrees {field.decimals,field.speed=1,0.2}
+        r:=kit.slider_field(ctx,ui.id(ctx,"value",int(value)+1),&number,field)
+        key:=value_key(a.entity,a.slot,name)
+        gesture_follow(s,key,r,"Material")
+        if r.changed {override_store(s,a.entity,a.slot,name,{f32(number/scale),0,0,0})}
+        if r.ended {gesture_end(s,key)}
+        material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
+    }
 }
 
 // A value of the entity that is one of a few choices (alpha mode, unlit,
@@ -434,14 +434,14 @@ override_number_row :: proc(s:^Session,a:^Appearance,label:string,value:Material
 choice_row :: proc(s:^Session,a:^Appearance,label:string,value:Material_Value,names:[]string,current:int) {
     ctx:=s.gui.ctx
     name:=material_value_name(value)
-    row_begin(ctx,label)
-    for choice,i in names {
-        if ui.button(ctx,ui.id(ctx,label,i+1),{label=choice,size=ui.metric(ctx,"font_small"),variant="tab",width=-1,center=true,active=current==i}).clicked && current!=i {
-            override_store(s,a.entity,a.slot,name,{f32(i),0,0,0})
+    if kit.property(ctx,label) {
+        for choice,i in names {
+            if ui.button(ctx,ui.id(ctx,label,i+1),{label=choice,size=ui.metric(ctx,"font_small"),variant="tab",width=-1,center=true,active=current==i}).clicked && current!=i {
+                override_store(s,a.entity,a.slot,name,{f32(i),0,0,0})
+            }
         }
+        material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
     }
-    material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
-    row_end(ctx)
 }
 
 @(private)
@@ -510,20 +510,20 @@ program_rows :: proc(c:^Inspect,a:^Appearance) {
         current:=[4]f32{f32(numbers[0]),f32(numbers[1]),f32(numbers[2]),f32(numbers[3])}
         switch {
         case parameter.kind==.Bool:
-            row_begin(ctx,label)
-            letters:=[4]string{"X","Y","Z","W"}
-            for axis in 0..<count {
-                on:=numbers[axis]!=0
-                text:=on?"On":"Off"
-                if count>1 {text=fmt.tprintf("%s %s",letters[axis],text)}
-                if ui.button(ctx,ui.id(ctx,"toggle",index*4+axis+1),{label=text,variant="tab",size=ui.metric(ctx,"font_small"),width=-1,center=true,active=on}).clicked {
-                    next:=current
-                    next[axis]=on?0:1
-                    override_store(s,a.entity,a.slot,name,next)
+            if kit.property(ctx,label) {
+                letters:=[4]string{"X","Y","Z","W"}
+                for axis in 0..<count {
+                    on:=numbers[axis]!=0
+                    text:=on?"On":"Off"
+                    if count>1 {text=fmt.tprintf("%s %s",letters[axis],text)}
+                    if ui.button(ctx,ui.id(ctx,"toggle",index*4+axis+1),{label=text,variant="tab",size=ui.metric(ctx,"font_small"),width=-1,center=true,active=on}).clicked {
+                        next:=current
+                        next[axis]=on?0:1
+                        override_store(s,a.entity,a.slot,name,next)
+                    }
                 }
+                material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
             }
-            material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
-            row_end(ctx)
         case parameter.color && count>=3:
             appearance_swatch(s,label,100+index,current.xyz,{key=value_key(a.entity,a.slot,name),entity=a.entity,slot=a.slot,name=name,alpha=current.w})
         case:
@@ -532,50 +532,29 @@ program_rows :: proc(c:^Inspect,a:^Appearance) {
                 field.has_min,field.has_max,field.min,field.max=true,true,parameter.min,parameter.max
                 if !field.integer {field.speed=max((parameter.max-parameter.min)/200,1e-4)}
             }
-            row_begin(ctx,label)
-            results:[4]ui.Number_Result
-            axes:=[4]f64{numbers[0],numbers[1],numbers[2],numbers[3]}
-            if count==1 {
-                results[0]=kit.slider_field(ctx,ui.id(ctx,"parameter",index+1),&axes[0],field)
-            } else {
-                results=number_fields(ctx,ui.id(ctx,"parameter",index+1),axes[:count],{number=field})
-            }
-            for r,axis in results[:count] {
-                if r=={} {continue}
-                key:=value_key(a.entity,a.slot,name,axis)
-                gesture_follow(s,key,r,label)
-                if r.changed {
-                    next:=current
-                    next[axis]=f32(axes[axis])
-                    override_store(s,a.entity,a.slot,name,next)
+            if kit.property(ctx,label) {
+                results:[4]ui.Number_Result
+                axes:=[4]f64{numbers[0],numbers[1],numbers[2],numbers[3]}
+                if count==1 {
+                    results[0]=kit.slider_field(ctx,ui.id(ctx,"parameter",index+1),&axes[0],field)
+                } else {
+                    results=kit.vector_field(ctx,ui.id(ctx,"parameter",index+1),axes[:count],{labels=true,number=field}).axes
                 }
-                if r.ended {gesture_end(s,key)}
+                for r,axis in results[:count] {
+                    if r=={} {continue}
+                    key:=value_key(a.entity,a.slot,name,axis)
+                    gesture_follow(s,key,r,label)
+                    if r.changed {
+                        next:=current
+                        next[axis]=f32(axes[axis])
+                        override_store(s,a.entity,a.slot,name,next)
+                    }
+                    if r.ended {gesture_end(s,key)}
+                }
+                material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
             }
-            material_reset_button(s,{entity=a.entity,slot=a.slot,name=name})
-            row_end(ctx)
         }
     }
-}
-
-// One number field per value, as kit.vector_field builds them, keeping what
-// every axis did: Tab ends the edit of one and begins that of the next in the
-// same frame, and both have to be heard.
-@(private)
-number_fields :: proc(ctx:^ui.Context,id:ui.Id,values:[]f64,field:kit.Vector_Field={}) -> (results:[4]ui.Number_Result) {
-    names:=field.channels?kit.CHANNEL_NAMES:kit.AXIS_NAMES
-    count:=min(len(values),4)
-    ui.id_push(ctx,id)
-    defer ui.id_pop(ctx)
-    for i in 0..<count {
-        one:=field.number
-        one.label=names[i]
-        one.strip=field.channels?ui.tone(ctx,kit.CHANNEL_TOKENS[i]):ui.tone(ctx,kit.AXIS_TOKENS[i])
-        one.mixed=field.mixed_axes[i] || field.number.mixed
-        results[i]=ui.number_field(ctx,ui.id(ctx,"axis",i+1),&values[i],one)
-        if results[i].tab>0 && i+1<count {ui.edit_request(ctx,ui.id(ctx,"axis",i+2))}
-        if results[i].tab<0 && i>0 {ui.edit_request(ctx,ui.id(ctx,"axis",i))}
-    }
-    return
 }
 
 // The color and the light of the entity, which tint every slot of its mesh and add to its emission.

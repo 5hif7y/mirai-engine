@@ -241,6 +241,7 @@ UI_MATERIAL_THUMBNAIL :: u32(2)
 
 Stats :: struct {
 	frame:             u64,
+	views_reused:      u64, // submitted frames that composed the UI over a kept view
 	backend:           rhi.Backend,
 	device_name:       string,
 	device_type:       rhi.Device_Type,
@@ -563,6 +564,7 @@ Frame_Desc :: struct {
 	// Only the screen UI over black: what covers the scene (the editor while
 	// its viewport shows the players of a game on the network) saves drawing it.
 	ui_only: bool,
+	on_demand: bool, // the previous presentation may stand while the view and screen UI are still
 	// The refresh of the display the frame is shown on, Hz: the time a frame
 	// paces the work that waits by; 0: 60.
 	refresh_hz: f32,
@@ -648,6 +650,7 @@ view_camera_cut :: proc(v:^View_State) {
 }
 
 Renderer :: struct {
+	demand:          Frame_Demand,
 	transfers:       ^Transfer_Report, // only during a recording
 	device:          ^rhi.Device,
 	allocator:       runtime.Allocator,
@@ -1906,6 +1909,7 @@ renderer_set_font :: proc(r: ^Renderer, pixels: []u8, width, height: int, change
 	}
 	if r.font != 0 {rhi.texture_destroy(d, r.font)}
 	r.font, r.font_size = texture, {width, height}
+	r.demand = {} // the atlas also supplies glyphs of world panels
 	return true
 }
 
@@ -1947,6 +1951,7 @@ renderer_set_thumbnails :: proc(r: ^Renderer, pixels: []u8, width, height: int, 
 		set_error(r, "asset previews: %s", rhi.device_error(d))
 		return false
 	}
+	r.demand.ui_valid = false
 	return true
 }
 
@@ -2474,6 +2479,7 @@ renderer_resize :: proc(r: ^Renderer, requested_width, requested_height: u32, ui
 	scale := clamp(ui_scale, 0.5, 4)
 	density := clamp(pixel_density, 0.5, 4) if pixel_density>0 else f32(1)
 	if width == r.window_width && height == r.window_height && scale == r.ui_scale && density == r.pixel_density {return}
+	r.demand = {}
 	r.window_width = width
 	r.window_height = height
 	r.ui_scale = scale

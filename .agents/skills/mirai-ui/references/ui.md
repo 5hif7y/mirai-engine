@@ -19,9 +19,15 @@ draw vertices/scissors use points; `widget_rect` returns layout units.
   `pointer_consumed`, `keyboard_consumed` and `overflow` (`ctx.stats`). `Input` holds printable
   ASCII text and `host.ui_stick` axes. Contexts are single-surface, not thread-safe.
 
+When data, size and input are unchanged, call `frame_idle(ctx, dt)` before `frame_begin`.
+True advances the UI clock and reuses the previous frame. False leaves the clock for
+`frame_begin` to advance. A widget can call `redraw_at(ctx, deadline)` in seconds on
+`ctx.time`. The earliest request wins, including those of retained subtrees. Blinking carets
+and delayed tooltips use deadlines. Animation, new input or data still requires a frame.
+
 ### Retained subtrees
 
-`retained_begin(ctx, id, key)` replays cached draw/hit data for floating subtrees while `key` is
+`if retained(ctx, id, key) { ... }` caches drawing and hit data for floating subtrees while `key` is
 unchanged and no pointer/focus/key/popup/edit/drag reaches them (ineligible if in flow, layered,
 transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 
@@ -50,10 +56,15 @@ Modified Odin port of Clay v0.14 (`layout_tree.odin`), resolved in `frame_end`:
 
 Single layout leaf (`text.odin`) shared by `label`, `text` (`prose`), `rich_text`, `markdown`,
 tooltips and controls: `text_begin` -> `text_span`/`text_link`/`text_box`/`text_space` ->
-`text_end`. `FIT` width requests single line; wrapped text breaks down to widest word; `text_height`
-measures off-screen rows identically without building them. `Text_Style.letter_spacing` (em,
+`text_end`. `FIT` asks for one line and keeps at least the widest word. For `GROW` or fixed
+widths, pass `fit=false` to `text_height` or `text_end_height` to measure breaks inside long
+words. `Markdown_Style.text` and `Text_Field.text` use the same `Text_Style` as `text`.
+Paragraphs use the prose line height by default. A multiline field uses its line height for
+layout, scrolling and picking the caret row. Fields align to the start and scroll without an
+ellipsis so every character stays reachable. `Text_Style.letter_spacing` (em,
 `letter_spacing` in `.ui`) is added after every character as in CSS, so a run measures the sum of
-its parts; measure, wrap, ellipsis, caret hits and glyphs all take it.
+its parts; measure, wrap, ellipsis, caret hits and glyphs all take it. `label` takes `spacing` in
+the same units. `Menu_Item.letter_spacing` applies to its label and the width it requests.
 
 ## Draw list
 
@@ -89,12 +100,12 @@ overflow). Floats escape parent composition.
 FreeType R8 atlas per `(font, em_size * density)` (1:1 device pixels). On demand, `font_face_ask`
 rounds to half a layout unit and `font_faces_add` installs requested faces between frames.
 `font_ask` requests missing glyphs, `font_update` grows the atlas only between frames and
-`font.revision` signals re-upload. Embedded Inter 4.1, its italics and JetBrains Mono are the
-defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`, then
-`?`. Uses light auto-hinter,
-subpixel horizontal phases for small sizes, GPOS kerning (`font_kerning.odin`, no ligatures),
-linear-contrast alpha compensation (`ui.frag`), CSS line-box leading (`TEXT_LINE`, `text_leading`),
-and unified `layout_walk` word breaking (`text_edit_lines` for carets).
+`font.revision` signals re-upload. Embedded Inter 4.1, Book (360), italics and JetBrains Mono are
+the defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`,
+then `?`. Uses light auto-hinter, subpixel horizontal phases for small sizes, GPOS kerning
+(`font_kerning.odin`, no ligatures), CSS line-box leading (`TEXT_LINE`, `text_leading`) and
+`layout_walk` word breaking (`text_edit_lines` for carets). Glyph alpha is the R8 coverage
+times text opacity on both light and dark backgrounds.
 
 ## Interaction
 
@@ -110,7 +121,9 @@ focus). `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
   for plugin icons; one icon per concept everywhere).
 - `markdown`: streaming zero-alloc parser (headings, lists, quotes, fenced code with copy button,
   inline bold/code/links/pills via `Markdown_Style.resolve`, lazy row heights via `rows_begin`).
-- `button` (`ghost`/`well`/`toggle`/`field`/`accent`; disabled draws at 40% opacity). Editor-only
+- `button` (`ghost`/`well`/`toggle`/`field`/`accent`; disabled draws at 40% opacity). A sheet
+  resolves the variant with `widget_states`: selected, hover, navigation focus, pointer held
+  and disabled. A disabled button retains its selection and takes no press or focus. Editor-only
   controls live in `editor/kit` (`kit.column_label` enforces `label_width`).
   `disabled_begin`/`_end` disables subtrees and cancels active edits.
 
@@ -121,16 +134,30 @@ Escape discards; `multiline` draws visible lines only; `password` masks display;
 selects and copies but no key changes the text; single active `ctx.edit` (`TEXT_EDIT_CAPACITY`)
 with per-edit undo/redo (`Primary+Z`/`Y`/`Shift+Z`) and word nav.
 
+An editor field can set `placeholder_color` for its surface. The default is `text_faint`.
+Text and number fields take text metrics and decoration from their resolved look, including
+letter spacing for caret placement. Their gradient, stroke, corners and shadow come from the
+same look as those of a button.
+
 ### Number fields
 
 `number_field` (click types, drag scrubs, Escape reverts, `began`/`ended` delimit undo), `slider`,
-`slider_field` (finite range), `vector_field` (axis color strips), `stepper` (snaps to `step`).
+`slider_field` (finite range), `stepper` (snaps to `step`). `kit.vector_field` and
+`kit.color_field` report `changed` for the whole value and `axes` for individual edits.
+Tab ends one edit and can begin another in the same frame. A fully selected number shows the
+sign first. Moving the caret scrolls to it. Units stay at the right of each field. A value
+that does not fit fades over the last third of an em before the unit at rest and scrolls
+without fading during editing. Transform uses a narrower label column for its three axes.
 
 ### Popups and scroll
 
 - `panel` (floating or `docked`), nested `popup.odin` (up to `POPUP_DEPTH`, auto-flipping via
   `float`, optional `Popup.search`, `dropdown` cursor navigation without stealing focus,
   `menu_button`, `TOOLTIP_DELAY` tooltips, click-outside dismissal, `modal`).
+- Give `menu_header` a sized `Text_Style` for a section label. `Menu_Item.shortcut_size` controls
+  both the space reserved for the shortcut and its text size.
+- Up, Down and Enter in a popup search use only enabled choices across `row`, `popup_row`
+  and menu items. Disabling an open picker closes its list and releases its search.
 - `scroll.odin`: caller-owned offset, virtualized `list_begin`/`rows_begin`, innermost-scrollable
   wheel routing (horizontal fallback, Ctrl/Cmd+wheel `zoom`), focus auto-scroll, `Scroll.bar`.
 

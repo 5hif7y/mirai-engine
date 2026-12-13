@@ -622,7 +622,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
         if world_panels && !preview {surface_aim(args.gui,args.app,&s,p,&input,keyboard)}
         key:=surface_key(args.gui,args.app,p,input,s.family)
         changed:=rect!=s.rect || surface_changed(args.gui,p)
-        if surface_skips(&s,p==0 && args.gui.wanted,input,key,args.device.input,changed) {
+        if surface_skips(&s,p==0 && args.gui.wanted,input,key,args.device.input,changed) && ui.frame_idle(s.ctx,input.dt) {
             s.skipped=true
             args.gui.skipped+=1
             continue
@@ -696,15 +696,15 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
             retained:=ui.id(ctx,"retained")
             retain:=screen_retains(gui,ctx,instance,&entry)
             if instance.changed {instance.revision+=1}
-            if retain && !ui.retained_begin(ctx,retained,screen_key(app.assets,ctx,instance,&entry,layer,s.rect)~gui.prompts) {
-                instance_kept(instance,&entry)
-                gui.kept+=1
-            } else {
+            key:=screen_key(app.assets,ctx,instance,&entry,layer,s.rect)~gui.prompts if retain else 0
+            if ui.retained(ctx,retained,key,retain) {
                 ui.box_begin(ctx,root)
                 // What floats on the screen or its safe area floats on the part of its player.
                 screen_build(world,gui,app,ctx,&s,instance,&entry,problems,root.id,{s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
                 ui.box_end(ctx,root)
-                if retain {ui.retained_end(ctx,retained)}
+            } else {
+                instance_kept(instance,&entry)
+                gui.kept+=1
             }
             ui.id_pop(ctx)
         }

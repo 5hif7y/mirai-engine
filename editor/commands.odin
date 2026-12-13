@@ -572,7 +572,7 @@ commands_register :: proc(s:^Session,st:^Api_State) {
         {name="kai_snapshot",method="kai.status",label="Snapshot",icon=.Check,shortcut=key(.S,{.Primary}),menu=.File,group=1,modes=edit,state=state_kai},
         {name="kai_commit",method="kai.commit",label="Commit",icon=user(.Branch),shortcut=key(.S,{.Primary,.Shift}),menu=.File,group=1,modes=edit,state=state_kai},
         {name="kai_undo",method="kai.undo",label="Undo operation",icon=.Revert,menu=.File,group=1,modes=edit,state=state_kai},
-        {name="kai_redo",method="kai.redo",label="Redo operation",menu=.File,group=1,modes=edit,state=state_kai},
+        {name="kai_redo",method="kai.redo",label="Redo operation",icon=user(.Redo),menu=.File,group=1,modes=edit,state=state_kai},
         {name="make_prefab",method="scene.write",params=`{"kind":"Prefab","entities":[]}`,label="Make prefab",icon=.Prefab,menu=.File,group=1,modes=edit,scene=true},
         {name="make_scene",method="scene.write",params=`{"kind":"Scene","entities":[]}`,label="Make scene",icon=user(.Scene),menu=.File,group=1,modes=edit,scene=true},
         {name="import",view=import_ask,label="Import...",icon=.Import,menu=.File,group=2,modes=edit},

@@ -429,8 +429,7 @@ parameter_row :: proc(s:^editor.Session,p:^Effect_Document,declared:^erender.Pro
             if count==1 {
                 changed=kit.slider_field(ctx,ui.id(ctx,"number"),&value[0],field).changed
             } else {
-                result,_:=kit.vector_field(ctx,ui.id(ctx,"numbers"),value[:count],{number=field})
-                changed=result.changed
+                changed=kit.vector_field(ctx,ui.id(ctx,"numbers"),value[:count],{number=field}).changed
             }
         }
         // As the file has it: its value, or the default without one.

@@ -196,7 +196,8 @@ headers.
 ## Fonts and assets
 
 - **Inter 4.1** (SIL OFL 1.1; © The Inter Project Authors), <https://rsms.me/inter>: Regular,
-  Medium and SemiBold and their italics. Game, with `assets/fonts/Inter-LICENSE.txt`.
+  Medium, SemiBold, their italics and Book (weight 360, optical size 14, instantiated from
+  InterVariable with fontTools). Game, with `assets/fonts/Inter-LICENSE.txt`.
 - **JetBrains Mono 2.304** (SIL OFL 1.1; © The JetBrains Mono Project Authors),
   <https://www.jetbrains.com/lp/mono>. Game, with `assets/fonts/JetBrainsMono-LICENSE.txt`.
 - **CIPIC HRTF Database**, the set `cipic_124` as Steam Audio ships it (free to reproduce and

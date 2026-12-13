@@ -176,7 +176,7 @@ the_navigation_of_the_browser_is_kept_in_the_project :: proc(t:^testing.T) {
     // and nothing is written again.
     registry:=content_test_registry()
     defer content_test_registry_free(&registry)
-    content_registry_read(&f.c,&registry,{CONTENT_TEST_PLUGIN_KIND})
+    content_registry_read(&f.c,&registry)
     content_navigation_restore(&f.c,&registry)
     expect_kept(t,&f.c)
     testing.expect(t,!f.c.restore)

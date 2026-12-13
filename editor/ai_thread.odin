@@ -19,7 +19,7 @@ AI_ENTITY_MARK :: "](entity:" // the agent names an entity as [Name](entity:ID)
 AI_ASSET_MARK :: "](asset:"   // and an asset as [Name](asset:path under the assets folder)
 AI_ASSET_PATH_BYTES :: 256
 AI_ENTITY_TEXT :: ui.Color{217,204,245,255}
-AI_BUBBLE_ROOM :: f32(40) // what a message of the user leaves free at its left
+AI_BUBBLE_PAD :: [2]f32{13,9}
 AI_PARAGRAPH_GAP :: f32(8) // between the paragraphs of one message
 AI_STEP_HEAD :: f32(24)
 AI_STEP_ROW :: f32(22)
@@ -244,7 +244,7 @@ ai_play_follow :: proc(s:^Session) {
 // The style answers are drawn with: their links through ai_markdown_resolve.
 @(private)
 ai_markdown_style :: proc(s:^Session,size:f32) -> ui.Markdown_Style {
-    return {size=size,color=ui.tone(s.gui.ctx,"text_body"),resolve=ai_markdown_resolve,data=s}
+    return {text=ai_chat_style(s.gui.ctx,size,"chat_reply"),resolve=ai_markdown_resolve,data=s}
 }
 
 // What a click on a link of an answer does: select the entity, or open the
@@ -275,34 +275,51 @@ ai_transcript_last_answer :: proc(t:^Ai_Transcript) -> string {
     return ""
 }
 
-// The chat shows of each turn what was asked and the last message of the
-// agent; the calls of a turn that ended fold under its first one, which
-// steps counts; while a turn runs, one line with what it does now instead.
+// Only changes to the transcript or completion of the turn change its groups.
+// Negative counts show recent steps live. Positive counts fold them into a row.
 @(private)
-ai_transcript_shown :: proc(task:^Ai_Task,shown:[]bool,steps:[]int=nil) -> (doing:string) {
+ai_thread_view :: proc(task:^Ai_Task) -> (view:^Ai_Thread_View,doing:string) {
     t:=&task.transcript
+    view=&t.view
+    finished:=ai_task_finished(task)
+    if !view.valid || view.finished!=finished {
+        view^={valid=true,finished=finished}
+        ai_thread_group(t,view)
+        ai_reports_live(t,view.live[:t.count])
+    }
+    if !finished {
+        if view.activity!=0 {doing,_=ai_transcript_line(t,view.activity-1)}
+        if doing=="" {doing="Thinking"}
+    }
+    return
+}
+
+@(private)
+ai_thread_group :: proc(t:^Ai_Transcript,view:^Ai_Thread_View) {
+    shown,steps:=view.shown[:t.count],view.steps[:t.count]
     start:=0
     for start<t.count {
         end:=start+1
         for end<t.count && t.lines[end].kind!=.Prompt {end+=1}
-        running:=end==t.count && !ai_task_finished(task)
+        running:=end==t.count && !view.finished
         last,first_call,calls:=-1,-1,0
+        elapsed:=f32(-1)
         for index in start..<end {
             text,kind:=ai_transcript_line(t,index)
             hidden:=ai_transcript_hidden(text,kind)
             shown[index]=kind==.Prompt || kind==.Report || kind==.Divider || kind==.Note && !hidden
+            if hidden && !running {elapsed=max(elapsed,ai_call_seconds(text))}
             if hidden && !ai_call_finish(text) {
                 calls+=1
                 if first_call<0 {first_call=index}
             }
             if kind==.Output && strings.trim_space(text)!="" {last=index}
-            if running && kind!=.Prompt {
-                if hidden {doing=text} else if kind==.Output && strings.trim_space(text)!="" {doing=text}
-            }
+            if running && (hidden || kind==.Output && last==index) {view.activity=index+1}
         }
-        if !running && first_call>=0 && steps!=nil {
+        if first_call>=0 {
             shown[first_call]=true
-            steps[first_call]=calls
+            steps[first_call]=i32(running?-calls:calls)
+            view.elapsed[first_call]=elapsed
         }
         if !running && last>=0 {
             first:=last
@@ -316,8 +333,6 @@ ai_transcript_shown :: proc(task:^Ai_Task,shown:[]bool,steps:[]int=nil) -> (doin
         }
         start=end
     }
-    if !ai_task_finished(task) && doing=="" {doing="Thinking"}
-    return
 }
 
 // The API calls of a turn, saved as notes: they fold under its steps.
@@ -330,12 +345,12 @@ ai_transcript_hidden :: proc(text:string,kind:ai_store.Line_Kind) -> bool {
 // steps of a turn and its answer close to it.
 @(private)
 ai_message_gap :: proc(t:^Ai_Transcript,index:int,step:bool) -> f32 {
-    if index==0 {return 0}
+    if index==0 {return AI_MESSAGE_GAP}
     kind,previous:=t.lines[index].kind,t.lines[index-1].kind
     if kind==.Prompt {return AI_MESSAGE_GAP}
-    if step {return 4}
+    if step {return 10}
     text,_:=ai_transcript_line(t,index-1)
-    if ai_transcript_hidden(text,previous) {return 4}
+    if ai_transcript_hidden(text,previous) {return AI_PARAGRAPH_GAP}
     return AI_PARAGRAPH_GAP if previous==kind else AI_MESSAGE_GAP
 }
 
@@ -365,11 +380,11 @@ ai_message_text :: proc(t:^Ai_Transcript,index:int,shown:[]bool,held_first:int=-
     return strings.to_string(b)
 }
 
-// The width the text of a message of the user takes, and the bubble around it.
+// Short prompts hug their text. A full bubble still leaves the left edge clear.
 @(private)
-ai_bubble_room :: proc(ctx:^ui.Context,text:string,width,size:f32) -> (room,bubble:f32) {
-    room=min(ui.text_width(&ctx.font,text,size)+1,width-AI_BUBBLE_ROOM-20)
-    return room,room+20
+ai_bubble_room :: proc(ctx:^ui.Context,text:string,width:f32,style:ui.Text_Style) -> f32 {
+    natural:=ui.text_width(&ctx.font,text,style.size,int(style.font),style.letter_spacing)+1
+    return min(natural,max(width*0.94-2*AI_BUBBLE_PAD.x,1))
 }
 
 // Notes go a point smaller than the messages they are among.
@@ -381,13 +396,15 @@ ai_line_measure :: proc(s:^Session,task:^Ai_Task,index,steps:int,open:bool,width
     ctx:=s.gui.ctx
     t:=&task.transcript
     text,kind:=ai_transcript_line(t,index)
-    gap:=ai_message_gap(t,index,steps>0)
+    gap:=ai_message_gap(t,index,steps!=0)
+    if steps<0 {return gap+f32(min(3,-steps))*AI_STEP_ROW}
     if steps>0 {return gap+AI_STEP_HEAD+(f32(steps)*AI_STEP_ROW if open else 0)}
     switch kind {
     case .Prompt:
         message:=ai_message_text(t,index,shown,held_first)
-        room,_:=ai_bubble_room(ctx,message,width,size)
-        return gap+ui.text_height(ctx,ai_chat_paragraph_text(ctx,message,room,size),ui.prose(ctx,size),room)+10
+        style:=ai_chat_style(ctx,size,"chat_request")
+        room:=ai_bubble_room(ctx,message,width,style)
+        return gap+ui.text_height(ctx,message,style,room,fit=false)+2*AI_BUBBLE_PAD.y
     case .Output:
     case .Report:
         return gap+AI_STEP_ROW
@@ -398,7 +415,7 @@ ai_line_measure :: proc(s:^Session,task:^Ai_Task,index,steps:int,open:bool,width
     case .Note:
         if strings.has_prefix(text,AI_REVIEWED_NOTE) {return gap+AI_STEP_ROW}
         note:=ai_note_size(ctx,size)
-        return gap+ui.text_height(ctx,ai_chat_paragraph_text(ctx,text,width,note),ui.prose(ctx,note),width)
+        return gap+ui.text_height(ctx,text,ui.prose(ctx,note),width,fit=false)
     }
     return gap
 }
@@ -413,22 +430,16 @@ ai_elapsed :: proc(seconds:f32) -> string {
     return fmt.tprintf("%dh %02dm",total/3600,(total%3600)/60)
 }
 
-// How long the turn of a line worked: the latest time since its start that
-// its notes give (+1.2 s), up to its next message.
+// A tool note records time since the start of the turn before its own duration.
 @(private)
-ai_turn_seconds :: proc(t:^Ai_Transcript,index:int) -> (seconds:f32,ok:bool) {
-    for line in index..<t.count {
-        text,kind:=ai_transcript_line(t,line)
-        if kind==.Prompt {break}
-        if kind!=.Note {continue}
-        at:=strings.index(text," · +")
-        if at<0 {continue}
-        rest:=text[at+len(" · +"):]
-        if space:=strings.index(rest," s");space>0 {
-            if value,parsed:=strconv.parse_f32(rest[:space]);parsed {seconds,ok=max(seconds,value),true}
-        }
+ai_call_seconds :: proc(text:string) -> f32 {
+    at:=strings.index(text," · +")
+    if at<0 {return -1}
+    rest:=text[at+len(" · +"):]
+    if space:=strings.index(rest," s");space>0 {
+        if value,parsed:=strconv.parse_f32(rest[:space]);parsed {return value}
     }
-    return
+    return -1
 }
 
 // The kinds of tool the agent itself reports over ACP, as its steps keep
@@ -485,11 +496,8 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
         for &h in t.heights[:t.count] {h=-abs(h)}
         t.built={}
     }
-    shown:[AI_TRANSCRIPT_LINES]bool
-    steps:[AI_TRANSCRIPT_LINES]int
-    live:[AI_TRANSCRIPT_LINES]bool
-    doing:=ai_transcript_shown(task,shown[:t.count],steps[:t.count])
-    ai_reports_live(t,live[:t.count])
+    view,doing:=ai_thread_view(task)
+    shown,steps,live:=view.shown[:t.count],view.steps[:t.count],view.live[:t.count]
     declined:=task.declined?ai_transcript_declined(t):-1
     // A line that goes on a message is drawn by its first line: it takes no row.
     // Markdown and a live report are as high as the row they were built in the
@@ -506,9 +514,9 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
             else if t.heights[index]==0 {t.heights[index]=-AI_STEP_ROW}
             continue
         }
-        if t.heights[index]>0 {continue}
+        if t.heights[index]>0 && steps[index]==0 {continue}
         open:=m.steps_task==task.id && m.steps_line==t.dropped+index
-        t.heights[index]=ai_line_measure(s,task,index,steps[index],open,width,size,shown[:t.count],held_first)
+        t.heights[index]=ai_line_measure(s,task,index,int(steps[index]),open,width,size,shown[:t.count],held_first)
         if index==declined {t.heights[index]+=AI_DECLINED_HEIGHT}
     }
     if m.scroll_to>0 {
@@ -524,15 +532,22 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
     if m.stick {m.scroll=max(f32)}
     // Under the last message: the plan of the turn, what the agent does now,
     // the permission it asks and the choices of its question, answered there.
-    Extra :: enum u8 {Plan,Doing,Permission,Question}
-    extras:[4]Extra
-    extra_heights:[4]f32
+    Extra :: enum u8 {Plan,Progress,Doing,Permission,Question}
+    extras:[5]Extra
+    extra_heights:[5]f32
     extra_count:=0
     if task.plan_count>0 {extras[extra_count],extra_heights[extra_count]=.Plan,f32(task.plan_count)*AI_STEP_ROW+8;extra_count+=1}
+    progress:=strings.trim_space(string(task.progress[:task.progress_length]))
+    narration:=ui.prose(ctx,ai_note_size(ctx,size),ui.tone(ctx,"text_muted"))
+    if doing!="" && progress!="" {
+        extras[extra_count],extra_heights[extra_count]=.Progress,ui.text_height(ctx,progress,narration,width,fit=false)+6
+        extra_count+=1
+    }
     if doing!="" {extras[extra_count],extra_heights[extra_count]=.Doing,AI_DOING_HEIGHT;extra_count+=1}
     if h:=ai_permission_height(ctx,m,task,width);h>0 {extras[extra_count],extra_heights[extra_count]=.Permission,h+8;extra_count+=1}
     if h:=ai_chat_question_height(ctx,task,width);h>0 {extras[extra_count],extra_heights[extra_count]=.Question,h+8;extra_count+=1}
-    rows:=make([]f32,t.count+extra_count,context.temp_allocator)
+    storage:[AI_TRANSCRIPT_LINES+len(extras)]f32
+    rows:=storage[:t.count+extra_count]
     for h,index in t.heights[:t.count] {rows[index]=abs(h)}
     copy(rows[t.count:],extra_heights[:extra_count])
     note:=ai_note_size(ctx,size)
@@ -542,6 +557,8 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
             switch extras[index-t.count] {
             case .Plan:
                 if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Column,padding={0,8,0,0}}) {ai_plan_build(ctx,task,width)}
+            case .Progress:
+                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),padding={0,6,0,0}}) {ui.text(ctx,progress,narration,ui.GROW)}
             case .Doing:
                 if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(AI_DOING_HEIGHT),gap=7,align_y=.Center,padding={0,4,0,0}}) {
                     pulse_dot(ctx,ai_agent_color(task),true)
@@ -549,12 +566,11 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
                     ui.label(ctx,working,note,ui.tone(ctx,"text_muted"))
                     // What it does now: the tool of the agent under way, or its last step or words.
                     method,target:="",""
-                    if kind,title,ok:=ai_tool_call_current(m,task);ok {method,target=kind,title} else if call,ok:=ai_call_parse(doing);ok {method,target=call.method,call.target} else if doing!="Thinking" {target=doing}
+                    if kind,title,ok:=ai_tool_call_current(m,task);ok {method,target=kind,title} else if view.activity>0 && t.lines[view.activity-1].kind==.Output {target=doing}
                     if method!="" && !ai_step_of_agent(method) {target=target!=""?fmt.tprintf("%s %s",method,target):method}
                     if target!="" {
                         ui.icon(ctx,ai_step_icon(method),ui.tone(ctx,"text_faint"),12)
-                        room:=width-ui.text_width(&ctx.font,working,note)-50
-                        ui.label(ctx,ai_chat_menu_label(ctx,target,max(room,1),note),note,ui.tone(ctx,"text_faint"),0)
+                        ui.text(ctx,target,{size=note,color=ui.tone(ctx,"text_faint"),ellipsis=true,align_y=.Center},ui.GROW,ui.GROW)
                     }
                 }
             case .Permission:
@@ -566,24 +582,27 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
         }
         if rows[index]==0 {continue}
         text,kind:=ai_transcript_line(t,index)
-        gap:=ai_message_gap(t,index,steps[index]>0)
+        gap:=ai_message_gap(t,index,steps[index]!=0)
         if measured[index] {
             ai_line_row(s,task,index,width,size,gap,shown[:t.count])
             continue
         }
         ui.box_begin(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Column,padding={0,gap,0,0}})
         switch {
-        case steps[index]>0:
-            ai_steps_build(s,m,task,index,steps[index],width,note)
+        case steps[index]!=0:
+            ai_steps_build(ctx,m,task,index,note)
         case kind==.Prompt:
             // What the user asked, in a box on the right.
             message:=ai_message_text(t,index,shown[:t.count],held_first)
-            room,bubble:=ai_bubble_room(ctx,message,width,size)
             held:=held_first>=0 && index>=held_first
+            style:=ai_chat_style(ctx,size,held?"text_body":"chat_request")
+            pad:=AI_BUBBLE_PAD
+            bubble:=ai_bubble_room(ctx,message,width,style)+2*pad.x
+            corner:=ui.metric(ctx,"chat_corner")
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW}) {
                 ui.spacer(ctx)
-                if ui.box(ctx,{width=ui.fixed(bubble),height=ui.GROW,direction=.Column,padding={10,5,10,5},fill=held?{}:ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_popup")}) {
-                    ui.text(ctx,ai_chat_paragraph_text(ctx,message,room,size),ui.prose(ctx,size,held?ui.tone(ctx,"text_body"):ui.tone(ctx,"text")))
+                if ui.box(ctx,{width=ui.fixed(bubble),height=ui.GROW,direction=.Column,padding={pad.x,pad.y,pad.x,pad.y},fill=held?{}:ui.tone(ctx,"field"),corners={corner,corner,4,corner}}) {
+                    ui.text(ctx,message,style,ui.GROW)
                     if held {
                         if ui.box(ctx,{width=ui.fixed(bubble),height=ui.fixed(rows[index]-gap),float={to=.Parent}}) {
                             ui.canvas(ctx,ui.id(ctx,"held",index),ui.GROW,ui.GROW,{name=u64(User_Icon.Dashed_Box),fill=ui.tone(ctx,"well_stroke_hover")},{.Passive})
@@ -607,7 +626,7 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
                 ui.label(ctx,text,note,ui.tone(ctx,"text_faint"),0)
             }
         case:
-            ui.text(ctx,ai_chat_paragraph_text(ctx,text,width,note),ui.prose(ctx,note,task.state==.Failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint")))
+            ui.text(ctx,text,ui.prose(ctx,note,task.state==.Failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint")),ui.GROW)
         }
         // The changes the user reverted: one click takes them back for review.
         if index==declined && ui.button(ctx,ui.id(ctx,"declined",task.id),{label="Restore",icon=.Revert,icon_color=ai_agent_color(task),icon_size=12,variant="field",height=AI_DECLINED_HEIGHT-6,size=ui.metric(ctx,"font_small")}).clicked {
@@ -668,45 +687,45 @@ ai_plan_build :: proc(ctx:^ui.Context,task:^Ai_Task,width:f32) {
     }
 }
 
-// The steps of a turn that ended, folded under how long it worked and how
-// many they were; unfolded, one per row with its icon and what it worked on.
+// During the turn keep its latest steps visible. Completed turns expand on click.
 @(private)
-ai_steps_build :: proc(s:^Session,m:^Ai,task:^Ai_Task,index,count:int,width,size:f32) {
-    ctx:=s.gui.ctx
+ai_steps_build :: proc(ctx:^ui.Context,m:^Ai,task:^Ai_Task,index:int,size:f32) {
     t:=&task.transcript
-    open:=m.steps_task==task.id && m.steps_line==t.dropped+index
-    id:=ui.id(ctx,"steps",t.dropped+index)
-    it:=ui.interact(ctx,id)
-    steps:=count==1?"1 step":fmt.tprintf("%d steps",count)
-    label:=steps
-    if seconds,known:=ai_turn_seconds(t,index);known {label=fmt.tprintf("Worked for %s · %s",ai_elapsed(seconds),steps)}
-    head:=ui.text_width(&ctx.font,label,size)+24
-    if ui.box(ctx,{id=id,width=ui.fixed(head),height=ui.fixed(AI_STEP_HEAD),gap=6,padding={5,0,5,0},align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},radius=ui.metric(ctx,"radius_control")}) {
-        ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,it.hot?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text_faint"),9)
-        ui.label(ctx,label,size,it.hot?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text_faint"))
+    count:=int(t.view.steps[index])
+    skip:=max(0,-count-3)
+    if count>0 {
+        open:=m.steps_task==task.id && m.steps_line==t.dropped+index
+        id:=ui.id(ctx,"steps",t.dropped+index)
+        steps:=count==1?"1 step":fmt.tprintf("%d steps",count)
+        label:=steps
+        if seconds:=t.view.elapsed[index];seconds>=0 {label=fmt.tprintf("Worked for %s · %s",ai_elapsed(seconds),steps)}
+        it:=ui.button_begin(ctx,id,{height=AI_STEP_HEAD,padding=5,holds=true})
+        color:=ui.tone(ctx,"text_muted" if it.hot || ctx.focus==id else "text_faint")
+        ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,color,10)
+        ui.label(ctx,label,size,color)
+        ui.button_end(ctx)
+        if it.clicked {
+            if open {m.steps_task,m.steps_line=0,0} else {m.steps_task,m.steps_line=task.id,t.dropped+index}
+        }
+        if !open {return}
     }
-    if it.clicked {
-        // One turn shows its steps at a time: the one that folds is measured again.
-        if previous:=ai_task_find(m,m.steps_task);previous!=nil {previous.transcript.heights_width=0}
-        if open {m.steps_task,m.steps_line=0,0} else {m.steps_task,m.steps_line=task.id,t.dropped+index}
-        t.heights_width=0
-    }
-    if !open {return}
     for line in index..<t.count {
         text,kind:=ai_transcript_line(t,line)
         if kind==.Prompt {break}
+        if kind!=.Note {continue}
         call,ok:=ai_call_parse(text)
         if !ok || call.method=="finish" {continue}
+        if skip>0 {skip-=1;continue}
         agent:=ai_step_of_agent(call.method)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_STEP_ROW),gap=6,padding={16,0,0,0},align_y=.Center}) {
             ui.icon(ctx,ai_step_icon(call.method),call.failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint"),12)
-            room:=width-40
             if !agent {
-                ui.label(ctx,call.method,size,call.failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_muted"))
-                room-=ui.text_width(&ctx.font,call.method,size)+6
+                ui.text(ctx,call.method,{size=size,color=call.failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_muted"),align_y=.Center,ellipsis=true},ui.FIT,ui.GROW)
             }
             detail:=call.failed && !agent?call.failure:call.target
-            if detail!="" {ui.label(ctx,ai_chat_menu_label(ctx,detail,max(room,1),size),size,call.failed && agent?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint"),0)}
+            if detail!="" {
+                ui.text(ctx,detail,{size=size,color=call.failed && agent?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint"),align_y=.Center,ellipsis=true},ui.GROW,ui.GROW)
+            }
         }
     }
 }
@@ -727,7 +746,7 @@ ai_permission_height :: proc(ctx:^ui.Context,m:^Ai,task:^Ai_Task,width:f32) -> f
     index:=ai_permission_of(m,task)
     if index<0 {return 0}
     p:=&m.permissions[index]
-    title:=ui.text_height(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),{},ui.FONT_SEMIBOLD),width-18-20)
+    title:=ui.text_height(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),{},ui.FONT_SEMIBOLD),width-18-20,fit=false)
     return 18+max(title,16)+8+f32(ai_permission_rows(ctx,p,width-18))*(AI_PERMISSION_BUTTON+5)-5
 }
 
@@ -761,7 +780,7 @@ ai_permission_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
     if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(ai_permission_height(ctx,m,task,width)),direction=.Column,gap=8,padding=ui.padding_all(9),fill=ui.color_alpha(color,13),stroke=ui.color_alpha(color,102),stroke_width=1,radius=ui.metric(ctx,"radius_popup")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=7}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Shield)),color,13)
-            ui.text(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),ui.FONT_SEMIBOLD))
+            ui.text(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),ui.FONT_SEMIBOLD),ui.GROW)
         }
         used:=f32(0);open:=false
         room:=width-18

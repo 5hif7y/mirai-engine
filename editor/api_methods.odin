@@ -85,6 +85,8 @@ Api_Cpu :: struct {
 
 Api_Status :: struct {
     frame:u64,
+    frames_drawn:u64 `mirai:"label=Editor frames submitted to the GPU"`,
+    views_reused:u64 `mirai:"label=Of the submitted frames, those drawing the UI over the last viewport"`,
     mode:Mode,
     entities:int,
     selected:int,
@@ -522,7 +524,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
 
 // Advances frames from inside a method, as a plugin's method that waits for
 // what the GPU brings back does. A manual editor gives each the same dt.
-api_frames :: proc(s:^Session,count:int,dt:f32) -> int {
+api_frames :: proc(s:^Session,count:int,dt:f32,interactive:=false) -> int {
     st:=api_state(s)
     p:=s.app.platform
     saved:=p.fixed_dt
@@ -534,7 +536,7 @@ api_frames :: proc(s:^Session,count:int,dt:f32) -> int {
     for _ in 0..<count {
         done+=1
         start:=time.tick_now()
-        running:=advance(s)
+        running:=editor_frame(s,interactive)
         profile_sample(s,start)
         if !running {break}
     }
@@ -585,6 +587,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
     app:=s.app
     status_value:=status(s)
     r.frame,r.mode=s.frame,s.mode
+    r.frames_drawn=app.stats.frames_drawn
     r.entities,r.selected=status_value.entities,status_value.selected
     r.headless,r.manual,r.gpu_enabled,r.has_project=s.headless,st.manual,app.renderer!=nil,s.has_project
     base.text_set(r.document[:],status_value.document)
@@ -601,6 +604,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
     }
     if renderer:=app.renderer;renderer!=nil {
         stats:=gpu.renderer_stats(renderer)
+        r.views_reused=stats.views_reused
         r.render_width,r.render_height=int(stats.render_width),int(stats.render_height)
         r.instances,r.visible_instances,r.lights=int(stats.instances),int(stats.visible_instances),int(stats.lights)
         r.light_sets=int(stats.light_sets)
@@ -950,7 +954,7 @@ api_editor_input :: proc(s:^Session,call:^api.Call) {
         }
         if step.wheel!={} {platform.input_inject(p,platform.Mouse_Wheel_Event{delta=step.wheel})}
         if step.text_length>0 {platform.input_inject_text(p,string(step.text[:step.text_length]))}
-        if api_frames(s,1,step.dt>0?step.dt:dt)==0 || s.quit {break}
+        if api_frames(s,1,step.dt>0?step.dt:dt,interactive=true)==0 || s.quit {break}
     }
     api.call_result(call,Api_Editor_Inspect)^=api_editor_inspect_value(s,call.allocator)
 }

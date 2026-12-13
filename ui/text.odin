@@ -33,6 +33,13 @@ Text_Open :: struct {
     style:Text_Style,
 }
 
+@(private)
+text_line_size :: proc(size,height:f32) -> f32 {
+    line:=size*(height if height>0 else TEXT_LINE)
+    if whole:=math.round(line);abs(line-whole)<1e-3 && whole>0 {return whole}
+    return line
+}
+
 // Starts a text of a style: the spans put until text_end are what it says.
 // line: the box of its lines when the style does not say it. measure: nothing
 // is built; end it with text_end_height. False when the frame has no room for
@@ -51,12 +58,7 @@ text_begin :: proc(ctx:^Context,style:Text_Style,line:f32=0,measure:=false) -> b
         }
         layout_start(ctx)
     }
-    box:=line
-    if box<=0 {
-        // In whole units when it is one within a thousandth.
-        box=style.size*(style.line_height if style.line_height>0 else TEXT_LINE)
-        if whole:=math.round(box);abs(box-whole)<1e-3 {box=whole}
-    }
+    box:=line if line>0 else text_line_size(style.size,style.line_height)
     desc:=Layout_Text_Desc{size=style.size,line=box,wrap=style.wrap,ellipsis=style.ellipsis,align_x=style.align_x,align_y=style.align_y}
     if !layout_text_begin(t,desc) {
         ctx.stats.dropped_elements+=1
@@ -136,9 +138,9 @@ text_box :: proc(ctx:^Context,width,height:f32,paint:Paint,id:Id=0,gap:f32=0) {
 }
 
 // Ends the text begun as an element of layout. reveal: the part of its
-// characters drawn, 0 to 1, each where the whole text puts it. fade: a line
-// wider than the element fades out at its end.
-text_end :: proc(ctx:^Context,layout:Layout={},id:Id=0,reveal:f32=1,fade:=false) {
+// characters drawn, 0 to 1, each where the whole text puts it. fade: width
+// in layout units over which a line wider than the element fades at its end.
+text_end :: proc(ctx:^Context,layout:Layout={},id:Id=0,reveal:f32=1,fade:f32=0) {
     o:=&ctx.text_open
     if !o.open {return}
     o.open=false
@@ -169,16 +171,19 @@ text_end :: proc(ctx:^Context,layout:Layout={},id:Id=0,reveal:f32=1,fade:=false)
     }
     ctx.elements+=1
 }
-// Ends a text begun to measure: the height its lines take in an element of
-// width, which is no narrower than its widest word.
-text_end_height :: proc(ctx:^Context,width:f32) -> f32 {
+// FIT keeps the widest word. A constrained width can break inside it.
+text_end_height :: proc(ctx:^Context,width:f32,fit:=true) -> f32 {
     o:=&ctx.text_open
     if !o.open {return 0}
     o.open=false
     t:=&ctx.layout
     text:=&t.texts[t.text_count]
-    _,least:=layout_text_ask(t,&ctx.font,text)
-    height:=layout_text_wrap(t,&ctx.font,text,max(width,least),false)
+    room:=width if width>0 else 0
+    if fit {
+        _,least:=layout_text_ask(t,&ctx.font,text)
+        room=max(room,least)
+    }
+    height:=layout_text_wrap(t,&ctx.font,text,room,false)
     t.span_count=int(text.spans_first)
     return context_whole(ctx,height)
 }
@@ -195,12 +200,11 @@ text :: proc(ctx:^Context,content:string,style:Text_Style,width:Size=FIT,height:
     text_end(ctx,{width=width,height=height},id,reveal)
 }
 
-// Height of content as text lays it out in width, without building it: the
-// same measure and the same breaks.
-text_height :: proc(ctx:^Context,content:string,style:Text_Style,width:f32) -> f32 {
+// Height at the available width. Set fit=false for a GROW or fixed text.
+text_height :: proc(ctx:^Context,content:string,style:Text_Style,width:f32,fit:=true) -> f32 {
     if !text_begin(ctx,style,measure=true) {return 0}
     text_span(ctx,content)
-    return text_end_height(ctx,width)
+    return text_end_height(ctx,width,fit)
 }
 
 // The style of the running text of the editor: wrapped, its lines
@@ -277,8 +281,8 @@ text_draw_line :: proc(ctx:^Context,n:^Layout_Node,index:i32) {
     d:=&ctx.draw
     fade:=d.fade
     if clipped {
-        if p.fade && wide {
-            d.fade={r.x+r.w-TEXT_FADE,r.x+r.w}
+        if p.fade>0 && wide {
+            d.fade={r.x+r.w-p.fade,r.x+r.w}
             clip_push(ctx,r)
         } else {
             margin:=p.style.outline+max(abs(p.style.shadow.x),abs(p.style.shadow.y))+(p.style.size*TEXT_ITALIC if .Italic in p.decoration else 0)

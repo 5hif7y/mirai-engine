@@ -29,7 +29,7 @@ Gamepad_Button_Event :: struct {gamepad:u8,button:Gamepad_Button,down:bool}
 Gamepad_Axis_Event :: struct {gamepad:u8,axis:Gamepad_Axis,value:f32}
 Window_Event_Kind :: enum u8 {
     Resized,Close_Requested,Focus_Gained,Focus_Lost,Mouse_Entered,Mouse_Left,
-    Minimized,Maximized,Restored,Fullscreen_Entered,Fullscreen_Left,Shown,Hidden,
+    Minimized,Maximized,Restored,Fullscreen_Entered,Fullscreen_Left,Shown,Hidden,Exposed,
 }
 // size and pixel_size belong to Resized; a zero pixel_size is the size times the density.
 Window_Event :: struct {kind:Window_Event_Kind,size,pixel_size:[2]i32}
@@ -60,6 +60,7 @@ Window_Frame :: struct {
     pixel_density:f32, // device pixels per native window coordinate
     focused,minimized,maximized,fullscreen,visible:bool,
     resized,focus_gained,focus_lost,close_requested:bool, // true for the frame in which it happened
+    exposed:bool, // the window system asks for a new presentation
 }
 
 // The input of one drawn frame. pressed, released, repeated, clicks, deltas,
@@ -209,6 +210,7 @@ input_frame_reset :: proc(p:^Platform) {
     f.events_dropped,f.text_dropped=0,0
     for &g in f.gamepads {g.pressed={};g.released={}}
     f.window.resized=false;f.window.focus_gained=false;f.window.focus_lost=false;f.window.close_requested=false
+    f.window.exposed=false
     s.event_count=0
     s.drop_active=1-s.drop_active
     injected:=&s.drops[1-s.drop_active];injected.used=0;injected.count=0
@@ -301,10 +303,11 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
         case .Mouse_Left:if f.mouse_down=={} {f.mouse_inside=false;f.mouse_position=MOUSE_OUTSIDE}
         case .Minimized:w.minimized=true
         case .Maximized:w.maximized=true;w.minimized=false
-        case .Restored:w.minimized=false;w.maximized=false
+        case .Restored:w.minimized=false;w.maximized=false;w.exposed=true
         case .Fullscreen_Entered:w.fullscreen=true
         case .Fullscreen_Left:w.fullscreen=false
-        case .Shown:w.visible=true
+        case .Shown:w.visible=true;w.exposed=true
+        case .Exposed:w.exposed=true
         case .Hidden:w.visible=false
         }
     case Drop_Event:

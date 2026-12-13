@@ -153,10 +153,11 @@ skin_look :: proc(ctx:^Context,id:Id,skin:Skin,disabled:bool=false) -> (look:Nod
 // resolved for: pressed from the press it is about to take. Focused is the
 // focus of navigation, with its ring: a click that gives the focus is not it.
 widget_states :: proc(ctx:^Context,id:Id,selected:=false,disabled:=false) -> Style_States {
-    if id==0 {return style_states({},selected,disabled || ctx.disabled_depth>0)}
+    disabled:=disabled || ctx.disabled_depth>0
+    if disabled || id==0 {return style_states({},selected,disabled)}
     hot:=ctx.hot==id
     active:=ctx.active==id || hot && ctx.active==0 && .Left in ctx.input.pressed && !ctx.press_used
-    return style_states({hot=hot,focused=ctx.focus==id && ctx.focus_ring,active=active},selected,disabled || ctx.disabled_depth>0)
+    return style_states({hot=hot,focused=ctx.focus==id && ctx.focus_ring,active=active},selected,false)
 }
 
 // Squares of two colors, side units wide, over width by height: what shows
@@ -191,7 +192,7 @@ control_em :: proc(ctx:^Context,style:^Node_Style) -> f32 {
 @(private)
 control_size :: proc(ctx:^Context,width,height:Size,style:^Node_Style,sizes:f32) -> (w,h:Size,line:f32) {
     em:=control_em(ctx,style)
-    line=em*TEXT_LINE+2*em*GAME_PAD
+    line=text_line_size(em,style.text.line_height)+2*em*GAME_PAD
     w=width if width!={} else fixed(em*sizes)
     h=height if height!={} else fixed(line)
     return
@@ -210,11 +211,6 @@ control_step :: proc(ctx:^Context,focused:bool) -> (step:int) {
     if .Left in in_.keys_repeated || .Left in in_.pad {step-=1}
     if .Right in in_.keys_repeated || .Right in in_.pad {step+=1}
     return
-}
-@(private)
-game_background :: proc(style:^Node_Style) -> Paint {
-    return {kind=.Rect,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,stroke_width=style.stroke_width,corners=style.radius,
-        shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset}
 }
 // An arrow of a control: as wide as the control is tall, it steps the control when clicked.
 @(private)
@@ -267,7 +263,7 @@ game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Con
     em:=control_em(ctx,style)
     text_style:=style.text
     text_style.align_x,text_style.align_y=.Center,.Center
-    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center},custom=paint_add(ctx,game_background(style))}) {
+    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center},custom=paint_add(ctx,control_background(style))}) {
         if control_arrow(ctx,id_derive(ctx,id,"previous"),0,side,em,style.mark,disabled) {next-=1}
         shown:=option(options,current^) if count>0 && current^>=0 else ""
         text(ctx,shown,text_style,GROW,GROW)

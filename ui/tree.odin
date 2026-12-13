@@ -349,7 +349,7 @@ Slot :: struct {
     page:i32,           // 1 + the node a Switcher built
     page_focused:bool,  // the focus was on a widget of that node
     held:f32,           // seconds its action or the pointer has held a Button
-    tip:f32,            // seconds the pointer or the focus has been in it: what its Tooltip waits
+    tip:f64,            // deadline on the context clock while hovered or focused
     played:Anim_Player, // what tree_play started
     clicked:bool,       // a Button clicked in the last build: what its set plays as clicked
     pressing:bool,      // the pointer went down on it and is still down
@@ -1428,7 +1428,7 @@ tree_build_popup :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:i
     events:=b.count
     for child:=index+1;child<next; {child=tree_build_node(ctx,b,child,values,copy,item)}
     box_end(ctx,box^)
-    popup_leave(ctx,entry)
+    popup_leave(ctx)
     if menu {
         for e in b.desc.events[events:b.count] {
             if e.kind==.Clicked && e.node>i32(index) && e.node<i32(next) {popup_close(ctx,node_id);break}
@@ -1489,9 +1489,11 @@ tree_tooltip_shown :: proc(ctx:^Context,b:^Tree_Build,container:Id,slot:int,dela
         if focused,has:=widget_rect(ctx,ctx.focus);has && rect_contains(r,{focused.x+focused.w*0.5,focused.y+focused.h*0.5}) {over=true}
     }
     state:=&b.instance.slot[slot]
-    if over {state.tip+=ctx.input.dt} else {state.tip=0}
-    if over && state.tip<wait {b.animating=true}
-    return over && state.tip>=wait
+    if !over {state.tip=0;return false}
+    if state.tip==0 {state.tip=ctx.time+f64(wait)}
+    if ctx.time>=state.tip {return true}
+    redraw_at(ctx,state.tip)
+    return false
 }
 
 // The id the node called name gets where its tree is built: for widget_rect,

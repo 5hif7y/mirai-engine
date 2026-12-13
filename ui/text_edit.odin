@@ -53,7 +53,7 @@ Text_Edit :: struct {
     drag:Edit_Drag,
     caret_started:f64,
     font:u8,            // of the text: what the caret and the lines are measured with; the field sets it each frame
-    spacing:f32,        // its letter spacing in em, set with font
+    spacing,line_height:f32, // em, set with font
     steps:[TEXT_EDIT_STEPS]Edit_Step,
     history:[TEXT_EDIT_HISTORY]u8,
     done:int,           // steps undo can take back
@@ -140,7 +140,7 @@ Edit_Lines :: struct {
 @(private)
 text_edit_lines :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> (it:Edit_Lines) {
     it.text=text_edit_value(e)
-    if !text_begin(ctx,{font=e.font,size=size,letter_spacing=e.spacing,wrap=.Words if e.multiline && e.wrap>0 else .None},measure=true) {return}
+    if !text_begin(ctx,{font=e.font,size=size,letter_spacing=e.spacing,line_height=e.line_height,wrap=.Words if e.multiline && e.wrap>0 else .None},measure=true) {return}
     text_span(ctx,it.text)
     ctx.text_open.open=false
     t:=&ctx.layout
@@ -402,9 +402,11 @@ text_edit_keys :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> bool {
 // Keeps the caret in sight: sideways in one line, and by lines when the text
 // wraps inside height units.
 text_edit_reveal :: proc(ctx:^Context,e:^Text_Edit,size,room,height:f32) {
+    // The sign matters more than the last decimal while the entire value is selected.
+    if e.filter==.Number && e.anchor==0 && e.cursor==e.length {e.scroll=0;return}
     if e.multiline {
         row,_,_,count:=text_edit_line_of(ctx,e,size,e.cursor)
-        line:=size*TEXT_LINE
+        line:=text_line_size(size,e.line_height)
         scroll_reveal(&e.scroll_y,f32(row)*line,f32(row+1)*line,max(height,line))
         e.scroll_y=clamp(e.scroll_y,0,max(f32(count)*line-height,0))
         e.scroll=0
@@ -422,7 +424,7 @@ text_edit_reveal :: proc(ctx:^Context,e:^Text_Edit,size,room,height:f32) {
 text_edit_index_at :: proc(ctx:^Context,e:^Text_Edit,size:f32,a:Rect,cell:bool=false) -> int {
     x:=ctx.pointer.x-a.x+e.scroll
     if !e.multiline {return text_index_at(&ctx.font,text_edit_value(e),size,x,cell,int(e.font),e.spacing)}
-    row:=max(int((ctx.pointer.y-a.y+e.scroll_y)/(size*TEXT_LINE)),0)
+    row:=max(int((ctx.pointer.y-a.y+e.scroll_y)/text_line_size(size,e.line_height)),0)
     start,end:=text_edit_line_at(ctx,e,size,row)
     return start+text_index_at(&ctx.font,text_edit_value(e)[start:end],size,x,cell,int(e.font),e.spacing)
 }
@@ -455,8 +457,9 @@ Edit_Event :: enum u8 {None,Changed,Commit,Cancel}
 
 // Starts editing a field, whose element takes the focus.
 @(private)
-field_edit_begin :: proc(ctx:^Context,id:Id,initial:string,filter:Text_Filter,capacity:int,select_all:bool,multiline:bool=false) {
+field_edit_begin :: proc(ctx:^Context,id:Id,style:Text_Style,initial:string,filter:Text_Filter,capacity:int,select_all:bool,multiline:bool=false) {
     text_edit_begin(&ctx.edit,id,initial,filter,capacity,select_all,multiline)
+    ctx.edit.font,ctx.edit.spacing,ctx.edit.line_height=style.font,style.letter_spacing,style.line_height
     ctx.edit.frame=ctx.stats.frame
     ctx.edit.caret_started=ctx.time
     ctx.focus=id
@@ -469,11 +472,12 @@ edit_request :: proc(ctx:^Context,id:Id) {ctx.edit_request=id;ctx.edit_request_f
 // One frame of the field being edited: the pointer on it, the keys and the
 // caret kept in sight. tab: 1 or -1 when Tab or Shift+Tab ended the edit.
 @(private)
-field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,size:f32,words:=true,font:u8=0,spacing:f32=0) -> (event:Edit_Event,tab:int) {
+field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,style:Text_Style,words:=true) -> (event:Edit_Event,tab:int) {
     e:=&ctx.edit
+    size:=style.size
     cursor,anchor:=e.cursor,e.anchor
     e.frame=ctx.stats.frame
-    e.font,e.spacing=font,spacing
+    e.font,e.spacing,e.line_height=style.font,style.letter_spacing,style.line_height
     area,_:=widget_rect(ctx,field_area(ctx,id))
     e.wrap=area.w
     in_:=&ctx.input
@@ -503,7 +507,12 @@ field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,size:f32,words:=true
 // The well of a field: an outline that lightens under the pointer, and the
 // accent while it is edited, which keeps the fill.
 @(private)
-field_paint :: proc(ctx:^Context,id:Id,it:Interaction,held,disabled:bool,strip:Color) -> ^Paint {
+field_paint :: proc(ctx:^Context,id:Id,it:Interaction,held,disabled:bool,strip:Color,look:^Node_Style) -> ^Paint {
+    if look!=nil {
+        back:=control_background(look,.Field)
+        back.strip=strip
+        return paint_add(ctx,back)
+    }
     radius:=metric(ctx,"radius_control")
     stroke:=tone(ctx,"well_stroke_hover") if it.hot && !disabled else tone(ctx,"well_stroke")
     if ctx.edit.id==id && id!=0 {stroke=tone(ctx,"accent")}
@@ -521,10 +530,19 @@ Field_Look :: struct {
     icon:Icon,
     multiline:bool,
 }
-// The look of a field of the theme.
+// A field with its own look takes the mark for the selection or its text
+// at a quarter, and its text at half for the placeholder.
 @(private)
-field_look :: proc(ctx:^Context,text:string,size:f32,font:u8,disabled:bool,spacing:f32=0) -> Field_Look {
-    return {text=text,style={font=font,size=size,letter_spacing=spacing,color=tone(ctx,"text_faint") if disabled else tone(ctx,"text")},faint=tone(ctx,"text_faint"),selection=tone(ctx,"text_select")}
+field_look :: proc(ctx:^Context,own:Text_Style,disabled:bool,look:^Node_Style) -> Field_Look {
+    style:=look.text if look!=nil else own
+    if look!=nil {
+        if style.size<=0 {style.size=own.size if own.size>0 else CONTROL_EM}
+        c:=style.color
+        return {style=style,faint=color_alpha(c,c[3]/2),selection=look.mark if look.mark[3]>0 else color_alpha(c,c[3]/4)}
+    }
+    if style.size<=0 {style.size=metric(ctx,"font_small")}
+    if disabled || style.color[3]==0 {style.color=tone(ctx,"text_faint") if disabled else tone(ctx,"text")}
+    return {style=style,faint=tone(ctx,"text_faint"),selection=tone(ctx,"text_select")}
 }
 // The room between the sides of a field and what it shows: that of the
 // editor when pad is 0; the unit keeps the right end.
@@ -546,6 +564,7 @@ field_content :: proc(ctx:^Context,id:Id,f:Field_Look) {
     } else if f.label!="" {text(ctx,f.label,{font=FONT_MEDIUM,size=metric(ctx,"font_axis"),color=tone(ctx,"text"),align_y=.Center},FIT,GROW)}
     area:=field_area(ctx,id)
     style:=f.style
+    style.align_x,style.ellipsis=.Start,false
     style.align_y=.Start if f.multiline else .Center
     style.wrap=.Words if f.multiline else .None
     // While it is edited, the text moves inside its clip to keep the caret in sight.
@@ -560,12 +579,15 @@ field_content :: proc(ctx:^Context,id:Id,f:Field_Look) {
         if hi>lo {text_span(ctx,f.text[lo:hi],{back=f.selection})}
         // The caret stays in the line while it blinks off, so what follows it does not move.
         if editing && hi<=lo {
-            shown:=int(max(ctx.time-e.caret_started,0)*2)%2==0
+            blink:=int(max(ctx.time-e.caret_started,0)*2)
+            shown:=blink%2==0
+            redraw_at(ctx,e.caret_started+f64(blink+1)*0.5)
             text_box(ctx,0,0,{kind=.Caret,fill=style.color if shown else {}})
         }
         text_span(ctx,f.text[hi if hi>lo else caret:])
         if f.text=="" && f.placeholder!="" {text_span(ctx,f.placeholder,{font=style.font,size=style.size,color=f.faint})}
-        if editing {text_end(ctx,{width=GROW if f.multiline else FIT})} else {text_end(ctx,{width=GROW,height=GROW},area)}
+        if editing {text_end(ctx,{width=GROW if f.multiline else FIT})}
+        else {text_end(ctx,{width=GROW,height=GROW},area,fade=style.size/3 if f.unit!="" else 0)}
     }
     if editing {box_end(ctx,scroller)}
     if f.unit!="" {text(ctx,f.unit,{size=FIELD_UNIT,color=tone(ctx,"text_faint") if f.style.color==tone(ctx,"text_faint") else tone(ctx,"text_muted"),align_y=.Center},FIT,GROW)}
@@ -574,7 +596,7 @@ field_content :: proc(ctx:^Context,id:Id,f:Field_Look) {
 Text_Field :: struct {
     width:Size,          // GROW when unset
     height:f32,          // the row of the theme when 0
-    size:f32,            // text size; font_small when 0
+    text:Text_Style,     // font_small when its size is 0
     placeholder:string,
     filter:Text_Filter,
     label:string,        // short text inside the field, before its value
@@ -586,12 +608,11 @@ Text_Field :: struct {
     rows:int,            // multiline: lines the field shows when it has no height
     keep_caret:bool,     // focusing places the caret at the end instead of selecting all
     disabled:bool,
-    color:Color,
+    placeholder_color:Color, // defaults to text_faint
     bare:bool,           // the text alone, without the box of a field
     inline:bool,         // the text on its panel: the outline shows under the pointer, and the field while it is typed
     password:bool,
     read_only:bool,      // its text is selected and copied, never typed
-    font:u8,
     // A field of a game: its fill, stroke, corners and text are those of the
     // style, its selection the mark (or its text at a quarter) and its
     // placeholder its text at half; the first click places the caret.
@@ -616,20 +637,15 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
     e:=&ctx.edit
     look:=field.style
     if field.disabled && e.id==id && id!=0 {e^={};result.cancelled=true}
-    size:=field.size if field.size>0 else metric(ctx,"font_small")
-    font:=field.font
-    spacing:f32
-    if look!=nil {
-        if look.text.size>0 {size=look.text.size}
-        font,spacing=look.text.font,look.text.letter_spacing
-    }
+    f:=field_look(ctx,field.text,field.disabled,look)
+    size:=f.style.size
     capacity:=min(len(buffer),TEXT_EDIT_CAPACITY)
     if field.limit>0 {capacity=min(capacity,field.limit)}
     it:=interact(ctx,id,{.Focusable}+({.Disabled} if field.disabled else {})+({.Adjusts} if field.adjusts else {}))
     if it.hot && !field.disabled {ctx.cursor=.Text}
     if e.id==id && id!=0 {
         e.newline=field.enter_inserts
-        event,tab:=field_edit_update(ctx,id,it,size,font=font,spacing=spacing)
+        event,tab:=field_edit_update(ctx,id,it,f.style)
         switch event {
         case .None:
         case .Changed:
@@ -648,8 +664,8 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
             e^={}
         }
     } else if !field.disabled && id!=0 && (it.pressed || ctx.activate==id || ctx.edit_request==id) {
-        field_edit_begin(ctx,id,string(buffer[:length^]),field.filter,capacity,!field.keep_caret && look==nil,field.multiline)
-        e.font,e.spacing,e.read_only=font,spacing,field.read_only
+        field_edit_begin(ctx,id,f.style,string(buffer[:length^]),field.filter,capacity,!field.keep_caret && look==nil,field.multiline)
+        e.read_only=field.read_only
         // The press that starts a field of a game places its caret.
         if look!=nil && it.pressed {
             if area,found:=widget_rect(ctx,field_area(ctx,id));found {text_edit_press(ctx,e,size,area)}
@@ -657,26 +673,25 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
         result.began=true
     }
     result.editing=e.id==id && id!=0
-    f:=field_look(ctx,text_edit_value(e) if result.editing else string(buffer[:length^]),size,font,field.disabled,spacing)
+    f.text=text_edit_value(e) if result.editing else string(buffer[:length^])
     f.placeholder,f.label,f.icon,f.multiline=field.placeholder,field.label,field.icon,field.multiline
     if field.password {
         masked:=text_reserve(ctx,len(f.text))
         for &c in masked {c='*'}
         f.text=text_commit(ctx,string(masked))
     }
-    if !field.disabled && field.color[3]>0 {f.style.color=field.color}
-    paint:=field_paint(ctx,id,it,false,field.disabled,field.strip)
-    if paint!=nil {
+    if !field.disabled && field.placeholder_color[3]>0 {f.faint=field.placeholder_color}
+    paint:=field_paint(ctx,id,it,false,field.disabled,field.strip,look)
+    if paint!=nil && look==nil {
         if field.bare {paint.fill={};paint.stroke={}}
         if field.inline && !result.editing {paint.fill={};paint.stroke=tone(ctx,"border") if it.hot && !field.disabled else {}}
-        if look!=nil {field_paint_look(paint,&f,look)}
     }
     height:=field.height
     if height<=0 {
-        line:=size*TEXT_LINE
-        if look!=nil {
-            height=f32(max(field.rows,1))*line+2*field.padding if field.multiline else line+2*field.padding
-        } else {height=f32(max(field.rows,1))*line+10 if field.multiline else metric(ctx,"row")}
+        line:=text_line_size(size,f.style.line_height)
+        if field.multiline {
+            height=f32(max(field.rows,1))*line+2*(field.padding if field.padding>0 else 5)
+        } else {height=line+2*field.padding if look!=nil else metric(ctx,"row")}
     }
     if element_open(ctx,{id=id,layout={width=(field.width if field.width!={} else GROW),height=fixed(height),padding=field_padding(&f,field.padding,field.strip[3]>0),gap=4 if field.icon!=.None else 6,align_y=.Center},custom=paint}) {field_content(ctx,id,f)}
     element_close(ctx)

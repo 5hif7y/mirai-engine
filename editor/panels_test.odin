@@ -9,6 +9,7 @@ import "mirai:editor/history"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:ui"
 
 @(private) Panel_Test_Exposure :: struct {compensation:f32 `mirai:"unit=EV"`,auto:bool}
 @(private) Panel_Test_Look :: struct {sky:[3]f32 `mirai:"color"`,tint:[3]f32 `mirai:"color"`,group:i32,exposure:Panel_Test_Exposure,secret:f32 `mirai:"hidden"`}
@@ -143,6 +144,12 @@ panel_buttons_set_their_fields_as_one_step :: proc(t:^testing.T) {
         says:=panel_check(s,p)
         testing.expectf(t,strings.contains(says,c.says),"%s: %q",c.row,says)
     }
+    pending,_:=panel_test_parse(t,`{"title":"A","rows":[{"component":"Look","field":"tint","where":{"group":7}}]}`)
+    testing.expect_value(t,panel_check(s,pending),"")
+    empty,field,issue:=panel_inspect(s,w,&pending.rows[0].place)
+    testing.expect(t,issue=="" && empty.value==nil && len(empty.entities)==0 && field.field.name=="tint")
+    base.text_set(pending.rows[0].field[:],"secret")
+    testing.expect(t,strings.contains(panel_check(s,pending),`Look has no field "secret"`))
     sets:=[?]struct{set,says:string}{
         {`{"component": "Looks", "field": "tint", "value": 1}`,`buttons[0].sets[0]: Looks is not a component`},
         {`{"component": "Look", "field": "tints", "value": 1}`,`buttons[0].sets[0]: Look has no field "tints"`},
@@ -266,6 +273,25 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
     w:=edited_world(s)
     p,_:=panel_test_parse(t,PANEL_TEST_TEXT)
     base.text_set(p.id[:],"lab")
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    gui:=Editor_Ui{ctx=&ctx,tool_width=312}
+    s.gui=&gui
+    s.inspector=new(Inspector,context.temp_allocator)
+    defer {
+        for entry in s.inspector.defaults {delete(entry.bytes)}
+        delete(s.inspector.defaults)
+    }
+    has_restore :: proc(s:^Session,p:^Project_Panel) -> bool {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,{size={800,600},pointer_absent=true})
+        panel_build(s,p)
+        ui.frame_end(ctx)
+        for &paint in ctx.paints[:ctx.paint_count] {if paint.text=="Restore" {return true}}
+        return false
+    }
+    testing.expect(t,!has_restore(s,p))
     _,problem:=panel_press(s,p,0)
     testing.expect_value(t,problem,"")
     history.edits_flush(&f.edits,w,&f.selection)
@@ -281,6 +307,7 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
     }
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{1,0,0})
     testing.expect(t,panel_kept_count(&f.panels,p)>0)
+    testing.expect(t,has_restore(s,p))
 
     restored,message:=panel_restore(s,p)
     testing.expect_value(t,message,"")
@@ -295,6 +322,7 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{0,1,0})
     testing.expect_value(t,f.world.quality.level,i32(1))
     testing.expect_value(t,panel_kept_count(&f.panels,p),0)
+    testing.expect(t,!has_restore(s,p))
     testing.expect(t,history.undo(&f.edits,w,&f.selection))
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{1,0,0})
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,f.entities[1])).exposure.compensation,f32(2))
@@ -303,3 +331,35 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
 // Kept: the tint of 0x10, 0x30 and 0x40, the level, the compensation of 0x20
 // and the sky of the four.
 @(private="file") panel_test_kept :: 3+1+1+4
+
+@(test)
+panel_play_keeps_only_explicit_adjustments_in_one_undo_step :: proc(t:^testing.T) {
+    doc,game:Panel_Test_Fixture
+    if !panel_test_init(t,&doc) {return}
+    defer panel_test_free(&doc)
+    if !panel_test_init(t,&game) {return}
+    defer panel_test_free(&game)
+    s:=&doc.session
+    p,_:=panel_test_parse(t,PANEL_TEST_TEXT)
+    s.runs[0]={world=&game.world,id=1}
+    s.mode=.Paused
+    _,why:=panel_press(s,p,0)
+    testing.expect(t,why!="","a mixed settings preset must not leak into Edit")
+    changed,message:=panel_press(s,p,1)
+    if !testing.expect_value(t,message,"") {return}
+    testing.expect_value(t,changed,4)
+    local:=core.edit(&game.world.looks,game.entities[1])
+    testing.expect_value(t,local.exposure.compensation,f32(2))
+    local.exposure.compensation=9
+    target:=core.edit(&doc.world.looks,doc.entities[1])
+    testing.expect_value(t,target.exposure.compensation,f32(0))
+    target.exposure.compensation=3
+    testing.expect(t,panel_apply_preview(s)!="")
+    target.exposure.compensation=0
+    testing.expect_value(t,panel_apply_preview(s),"")
+    testing.expect_value(t,target.exposure.compensation,f32(2))
+    history.edits_flush(s.edits,edited_world(s),&s.edit_selection)
+    testing.expect(t,history.undo(s.edits,edited_world(s),&s.edit_selection))
+    testing.expect_value(t,core.at(&doc.world.looks,core.row_of(&doc.world.looks,doc.entities[1])).exposure.compensation,f32(0))
+    delete(s.edit_selection.entities)
+}

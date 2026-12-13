@@ -515,9 +515,124 @@ present_blit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: rhi.Texture, 
 	rhi.cmd_end_render_pass(cmd)
 }
 
+// A single viewport has its own LDR target when it covers part of the
+// window. While the scene is still the screen UI can be composed over it.
+@(private)
+Kept_View :: struct {
+    camera:Camera,
+    rect:[4]i32,
+    settings:Settings,
+    sun:Sun_Desc,
+    environment:Environment,
+    exposure:Exposure,
+    display:Display_Transform,
+    indirect:f32,
+    highlight,outlines:Highlight_Style,
+    debug,pipelines:u64,
+}
+
+@(private)
+Frame_Demand :: struct {
+    view:Kept_View,
+    ui:u64,
+    ui_valid:bool,
+    still:int,
+}
+
+@(private)
+Frame_Work :: enum {Draw,Compose,Idle}
+
+// Give the histories time to settle after a change, including feedback
+// still in flight. Anything that can draw independently keeps its frames.
+@(private)
+frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
+    d,s:=&r.demand,&r.scene
+    previous,valid:=d.still,d.ui_valid
+    d.still,d.ui_valid=0,false
+    if !f.on_demand || f.offscreen || f.output!=0 || f.camera_cut || f.detail.on ||
+       len(f.ui_textures)+len(f.texture_writes)+len(f.effect_views)+len(f.probes)>0 ||
+       r.world_switched || r.has_backdrop || r.preview_count>0 || r.main_pipeline!=0 ||
+       r.pass_count>0 || r.dynamic_lights.asked>0 || r.solid_top_count>0 || r.eye_taken!={} ||
+       geometry_uploads_left(s) || r.textures.residency.pending>0 ||
+       renderer_pipelines_pending(r)>0 {return .Draw}
+    if f.ui_only {
+        for view in f.views {if view.texture!=0 {return .Draw}}
+        return .Idle if screen_unchanged(r,f.ui,valid && previous==0) else .Draw
+    }
+    if len(f.views)!=1 || r.view_count!=1 || !r.views[0].has_previous || r.textures.residency.added ||
+       s.instances_dirty || s.touched_count>0 || s.materials_dirty || len(s.material_ranges)>0 ||
+       s.lights_changed || s.geometry_dirty || s.batch.changed || len(s.batch.rows)>0 ||
+       len(s.pose_active)>0 || s.programmed_rows>0 || s.pages.requested>0 ||
+       renderer_gi_settling(r) || renderer_exposure_settling(r) {
+        return .Draw
+    }
+    v:=f.views[0]
+    if v.camera_cut || v.disabled || v.texture!=0 || v.pipeline!=0 || v.inspection!={} ||
+       v.carried!={} || postprocess_list(r,v.camera).count>0 {return .Draw}
+    key:=Kept_View{camera=v.camera,rect=v.rect,settings=r.settings,sun=s.sun,environment=s.environment,
+        exposure=s.exposure,display=s.display,indirect=s.indirect,highlight=r.highlight,
+        outlines=r.outlines,pipelines=renderer_pipelines_made(r)}
+    for lines in f.debug {
+        if lines.count<0 || lines.count>len(lines.vertices) {return .Draw}
+        flags:=u64(lines.triangles)*2+u64(lines.depth_test)
+        key.debug=base.hash64(mem.slice_to_bytes(lines.vertices[:lines.count]),key.debug~flags)
+    }
+    // The discs of lights and cameras share a shape table with the screen.
+    // A change there can renumber a shape without changing the disc.
+    for &panel in f.panels {
+        flags:=u64(panel.view)*4+u64(panel.billboard)*2+u64(panel.depth_test)
+        axes:=[3]Vec3{panel.origin,panel.right,panel.down}
+        key.debug=base.hash64(mem.ptr_to_bytes(&axes),key.debug~flags)
+        key.debug=base.hash64(mem.ptr_to_bytes(&panel.pivot),key.debug)
+        for source in panel.vertices {
+            vertex:=source
+            if vertex.material==1 && r.font_pending.width>0 {return .Draw}
+            if vertex.material>1 {
+                index:=int(vertex.material~UI_MATERIAL_SHAPE_BIT)
+                if index>=len(panel.shapes) || panel.shapes[index].params.y>2.5 {return .Draw}
+                key.debug=base.hash64(mem.ptr_to_bytes(&panel.shapes[index]),key.debug)
+                vertex.material=UI_MATERIAL_SHAPE_BIT
+            }
+            key.debug=base.hash64(mem.ptr_to_bytes(&vertex),key.debug)
+        }
+    }
+    if d.view!=key {d.view=key;previous=0}
+    SETTLE :: 16
+    d.still=min(previous+1,SETTLE)
+    if d.still<SETTLE {return .Draw}
+    return .Idle if screen_unchanged(r,f.ui,valid && previous==SETTLE) else .Compose
+}
+
+@(private)
+screen_unchanged :: proc(r:^Renderer,layers:[]Ui_Layer,valid:bool) -> bool {
+    d:=&r.demand
+    // The draw lists include focus, animation, plugin output and streaming
+    // text. A texture or a UI program can also change behind the same list.
+    ui:=u64(0)
+    for layer in layers {
+        ui=base.hash64(mem.slice_to_bytes(layer.vertices),ui)
+        ui=base.hash64(mem.slice_to_bytes(layer.shapes),ui)
+        ui=base.hash64(mem.slice_to_bytes(layer.effects),ui)
+        ui=base.hash64(mem.slice_to_bytes(layer.draws),ui)
+    }
+    if valid && d.ui==ui {
+        d.ui_valid=true
+        return r.font_pending.width==0
+    }
+    d.ui=ui
+    for layer in layers {
+        for &vertex in layer.vertices {
+            if vertex.material>UI_MATERIAL_THUMBNAIL && vertex.material&UI_MATERIAL_SHAPE_BIT==0 {return false}
+        }
+        for &shape in layer.shapes {if shape.params.y>2.5 {return false}}
+    }
+    d.ui_valid=true
+    return false
+}
+
 // Records and submits one frame. Must be called outside any immediate
-// transaction. Returns false when the frame was skipped (minimized window,
-// swapchain recreation) or failed; r.error says which.
+// transaction. False on an unchanged on-demand frame or when submission
+// was skipped or failed; r.error holds any problem.
 renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // A renderer of UI alone has no pipelines of the scene to draw one with.
     if r.ui_only && !frame.ui_only {
@@ -548,6 +663,11 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.antialiasing_offered_count=r.antialiasing_count
         r.antialiasing_count=0
     }
+    work:=frame_work(r,frame)
+    if work==.Idle {return false}
+    // Only a successful submission leaves a view to compose over.
+    still,valid:=r.demand.still,r.demand.ui_valid
+    r.demand.still,r.demand.ui_valid=0,false
     r.previous_time,r.time=r.time,frame.time
     // After another world the time may jump by what loading it took: the
     // frame keeps the pace of the one before.
@@ -566,6 +686,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     }
     zone=render_zone_begin(r,"poses")
     frame,framed:=origin_frame(r,frame)
+    if work==.Compose {frame.ui_only=true}
     if framed {
         displaced_prepare(r)
         skins_bounds(r)
@@ -729,7 +850,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
             previews_pass(r,cmd,slot)
         }
         rhi.cmd_timestamp(cmd,"ui")
-        compose_views(r,cmd,{ui=frame.ui},slot,&ui_written)
+        compose_views(r,cmd,{ui=frame.ui,views=frame.views if work==.Compose else nil},slot,&ui_written)
         base.profile_end(zone)
     } else if recorded_ok && !alone && r.view_count==0 {
         r.stats.view_ev100_count=0
@@ -815,6 +936,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	// A queue with no room drains. A failed request has nothing for a readback to wait for.
 	if r.error != "" && r.pipeline_thread != nil && r.pipeline_thread.unqueued == r.frame {return false}
 	if ok && recorded_ok && renderer_pipelines_pending(r) > 0 {r.pipeline_thread.late_frames += 1}
+	if ok && recorded_ok {
+		r.demand.still,r.demand.ui_valid=still,valid
+		if work==.Compose {r.stats.views_reused+=1}
+	}
 	return ok && recorded_ok
 }
 

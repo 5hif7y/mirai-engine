@@ -77,9 +77,10 @@ finish_writes_only_the_final_answer_and_waits_for_acp_completion :: proc(t:^test
     m.tasks[1].id=2;m.tasks[1].state=.Queued
     base.text_set(task.name[:],"1-0");base.text_set(m.tasks[1].name[:],"2-0")
     ai_transcript_add(&task.transcript,"Move the cube",.Prompt)
-    chatter,_:=json.parse_string(`{"sessionId":"current-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"This chatter must stay hidden"}}}`,allocator=context.temp_allocator)
+    chatter,_:=json.parse_string(`{"sessionId":"current-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking the scene"}}}`,allocator=context.temp_allocator)
     ai_acp_event(&callback,acp.Event{kind=.Update,value=chatter})
     testing.expect_value(t,task.transcript.count,1)
+    testing.expect_value(t,string(task.progress[:task.progress_length]),"Checking the scene")
     params:=Api_Ai_Finish_Params{}
     method:=api.Method{params_id=Api_Ai_Finish_Params,result_id=Api_Ai_Finish_Result}
     result:Api_Ai_Finish_Result

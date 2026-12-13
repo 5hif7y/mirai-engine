@@ -9,7 +9,6 @@ import "core:strings"
 import "mirai:core"
 import "mirai:editor/history"
 import "mirai:project"
-import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:editor/kit"
@@ -87,6 +86,7 @@ Project_Panels :: struct {
     root:u64,                    // the hash of the project folder they were read from, plus one
     kept:[dynamic]Panel_Kept,    // what the panels changed was, until Restore, in the order they changed it
     kept_bytes:[dynamic]u8,
+    tweaks:[dynamic]Panel_Tweak,
     selection:core.Entity,       // selected when the open panel was shown: another selection closes it
 }
 
@@ -105,6 +105,7 @@ panels_free :: proc(panels:^Project_Panels) {
     delete(panels.list)
     delete(panels.kept)
     delete(panels.kept_bytes)
+    delete(panels.tweaks)
     panels^={}
 }
 
@@ -520,42 +521,29 @@ panel_entities :: proc(s:^Session,w:core.World_Ref,table:^core.Table_Info,t:^Pan
     return
 }
 
-// What a row shows this frame, ready for field_row, or why it shows nothing:
-// the value of the first of its entities, written to all of them.
+// Resolve the field even without matching entities: it can be saved now and
+// edited when a match appears. The first value represents all the matches.
 @(private)
-panel_inspect :: proc(s:^Session,w:core.World_Ref,t:^Panel_Target,defaults:[]u8) -> (c:Inspect,field:Panel_Field,problem:string) {
-    target:=base.text_get(t.target[:])
-    path:=base.text_get(t.field[:])
+panel_inspect :: proc(s:^Session,w:core.World_Ref,t:^Panel_Target,defaults:^[INSPECTOR_COMPONENT_BYTES]u8=nil) -> (c:Inspect,field:Panel_Field,problem:string) {
     switch t.kind {
-    case .Heading:
+    case .Heading: return
     case .Component:
         table:^core.Table_Info
         table,problem=panel_component(s,t)
         if problem!="" {return}
-        if _,problem=panel_field_of(w,table.info,target,path);problem!="" {return}
-        entities,missing:=panel_entities(s,w,table,t)
-        if missing!="" {return {},{},missing}
-        if len(entities)==0 {return {},{},fmt.tprintf("No entity has %s",target)}
-        raw:=core.world_table_at(w,table)
-        at:=0
-        for &other,i in w.info.tables {if &other==table {at=i;break}}
-        c={s=s,w=w,t=table,index=at,table=raw,entities=entities[:],name=table.name,type=table.type,value=cast([^]u8)core.raw_find(raw,table.info,entities[0]),size=table.info.size}
-        inspect_schema(&c,table.info)
+        c=inspect_component(s,w,table.type,nil)
     case .Setting:
         storage:int
         storage,problem=panel_setting(s,t)
         if problem!="" {return}
-        info:=&s.info.storages[storage]
-        c={s=s,w=w,index=SETTING_INDEX+storage,storage=storage+1,name=info.name,type=info.type,value=cast([^]u8)setting_data(s,storage),size=info.info.size}
-        inspect_schema(&c,info.info)
-        if engine:=setting_engine_value(s,info.name);s.settings_layer==.Project && engine!=nil {
-            c.defaults=cast([^]u8)engine
-        } else if info.info.size<=len(defaults) {
-            if info.for_device!=nil && s.app!=nil && s.app.device!=nil {info.for_device(&defaults[0],rhi.device_info(s.app.device))} else if info.default!=nil {info.default(&defaults[0])}
-            c.defaults=raw_data(defaults)
-        }
+        c=setting_inspect(s,w,storage,defaults)
     }
-    if t.kind!=.Heading {field,problem=panel_field_find(c.schema,c.of,target,path)}
+    field,problem=panel_field_find(c.schema,c.of,base.text_get(t.target[:]),base.text_get(t.field[:]))
+    if problem!="" || t.kind!=.Component {return}
+    entities,missing:=panel_entities(s,w,c.t,t)
+    if missing!="" {return {},{},missing}
+    c.entities=entities[:]
+    if len(entities)>0 {c.value=cast([^]u8)core.raw_find(c.table,c.t.info,entities[0])}
     return
 }
 
@@ -619,9 +607,13 @@ panel_writes :: proc(s:^Session,w:core.World_Ref,b:^Panel_Button) -> (writes:[dy
 panel_press :: proc(s:^Session,p:^Project_Panel,button:int) -> (changed:int,problem:string) {
     if button<0 || button>=p.button_count {return 0,"no such button"}
     b:=&p.buttons[button]
-    w:=edited_world(s)
+    w:=editing_world(s)
     writes,message:=panel_writes(s,w,b)
     if message!="" {return 0,message}
+    if playing(s) && !s.edits.open {
+        if problem=panel_preview(s,w,writes[:]);problem!="" {return 0,problem}
+        return len(writes),""
+    }
     if s.panels!=nil {
         for &write in writes {
             if write.table==nil {
@@ -735,17 +727,8 @@ panel_restore :: proc(s:^Session,p:^Project_Panel) -> (restored:int,problem:stri
 @(private)
 panel_check :: proc(s:^Session,p:^Project_Panel) -> string {
     w:=edited_world(s)
-    defaults:=make([]u8,INSPECTOR_COMPONENT_BYTES,context.temp_allocator)
     for &row,i in p.rows[:p.row_count] {
-        if row.kind==.Heading {continue}
-        if row.kind==.Component {
-            table,missing:=panel_component(s,&row.place)
-            if missing!="" {return fmt.tprintf("rows[%d]: %s",i,missing)}
-            if _,problem:=panel_field_of(w,table.info,table.name,base.text_get(row.field[:]));problem!="" {return fmt.tprintf("rows[%d]: %s",i,problem)}
-        }
-        if _,_,problem:=panel_inspect(s,w,&row.place,defaults);problem!="" && !strings.has_prefix(problem,"No entity has") {
-            return fmt.tprintf("rows[%d]: %s",i,problem)
-        }
+        if _,_,problem:=panel_inspect(s,w,&row.place);problem!="" {return fmt.tprintf("rows[%d]: %s",i,problem)}
     }
     for &b,i in p.buttons[:p.button_count] {
         for &set,j in b.sets[:b.set_count] {
@@ -837,9 +820,9 @@ panel_delete :: proc(s:^Session,panels:^Project_Panels,at:int) -> bool {
 
 @(step="ui",after="editor_panels")
 panels_build :: proc(s:^Session,g:^Editor_Ui,panels:^Project_Panels) {
-    if !g.begun || playing(s) {return}
+    if !g.begun || playing(s) && !panel_can_preview(s) {return}
     panels_sync(s,panels)
-    if panel_shown(panels)!=nil && history.selection_active(s.selection)!=panels.selection {panel_show(s,panels,-1,false)}
+    if panel_shown(panels)!=nil && history.selection_active(document_selection(s))!=panels.selection {panel_show(s,panels,-1,false)}
     if s.viewport.pick.active || scene_covered(s) {return}
     removed:=-1
     for &p,i in panels.list {
@@ -864,9 +847,21 @@ panel_build :: proc(s:^Session,p:^Project_Panel) -> (deleted:bool) {
         ui.id_push(ctx,id)
         defer ui.id_pop(ctx)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),align_y=.Center,gap=2}) {
-            ui.label(ctx,base.text_get(p.title[:]),ui.metric(ctx,"font"),ui.tone(ctx,"text"),width-24,font=ui.FONT_SEMIBOLD)
-            ui.spacer(ctx)
-            deleted=ui.button(ctx,ui.id(ctx,"delete"),{disabled=!collab_can_open(s),icon=ui.icon_user(u8(User_Icon.Trash)),icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22,icon_size=12}).clicked
+            ui.label(ctx,base.text_get(p.title[:]),ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+            if !playing(s) && panel_kept_count(s.panels,p)>0 {
+                if ui.button(ctx,ui.id(ctx,"restore"),{label="Restore",icon=.Revert,icon_size=12,size=ui.metric(ctx,"font_label"),height=22,padding=5}).clicked {
+                    if _,problem:=panel_restore(s,p);problem!="" {notify(s,problem)}
+                }
+            }
+            if playing(s) {
+                if ui.button(ctx,ui.id(ctx,"close"),{icon=.Cross,width=22,height=22,icon_size=12}).clicked {p.open=false}
+            } else {deleted=ui.button(ctx,ui.id(ctx,"delete"),{disabled=!collab_can_open(s),icon=ui.icon_user(u8(User_Icon.Trash)),icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22,icon_size=12}).clicked}
+        }
+        if playing(s) {
+            count:=len(s.panels.tweaks)
+            if ui.button(ctx,ui.id(ctx,"keep"),{label=count==0?"Preview only until Stop":fmt.tprintf("Keep in scene (%d)",count),variant="send",width=-1,center=true,disabled=count==0}).clicked {
+                if message:=panel_apply_preview(s);message!="" {notify(s,message)} else {notify(s,"Panel changes kept in the scene")}
+            }
         }
         for first:=0;first<p.button_count;first+=2 {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
@@ -879,12 +874,11 @@ panel_build :: proc(s:^Session,p:^Project_Panel) -> (deleted:bool) {
                 }
             }
         }
-        if ui.button(ctx,ui.id(ctx,"restore"),{label="Restore",icon=.Revert,variant="ghost",width=-1,center=true,disabled=panel_kept_count(s.panels,p)==0}).clicked {
-            if _,problem:=panel_restore(s,p);problem!="" {notify(s,problem)}
-        }
-        w:=edited_world(s)
+        w:=shown_world(s)
         if p.row_count>0 || p.button_count>0 {
-            if ui.scroll_area(ctx,ui.id(ctx,"rows"),&p.scroll,{width=ui.GROW,height=ui.FIT,max_height=max(height-24-(ui.metric(ctx,"row")+6)*f32((p.button_count+1)/2+1)-12,80),direction=.Column,gap=3}) {
+            button_rows:=(p.button_count+1)/2+int(playing(s))
+            room:=height-24-float.gap-(ui.metric(ctx,"row")+float.gap)*f32(button_rows)
+            if ui.scroll_area(ctx,ui.id(ctx,"rows"),&p.scroll,{width=ui.GROW,height=ui.FIT,max_height=max(room,80),direction=.Column,gap=3}) {
                 for &row,i in p.rows[:p.row_count] {
                     ui.id_push(ctx,ui.id(ctx,"row",i+1))
                     defer ui.id_pop(ctx)
@@ -904,11 +898,25 @@ panel_build :: proc(s:^Session,p:^Project_Panel) -> (deleted:bool) {
 // The row of a field of its entities or a setting, or why there is none; its
 // label says when the entities differ.
 @(private)
-panel_target_row :: proc(s:^Session,w:core.World_Ref,p:^Project_Panel,t:^Panel_Target,label:string,width:f32) {
+panel_target_row :: proc(s:^Session,w:core.World_Ref,p:^Project_Panel,t:^Panel_Target,label:string,width:f32,attribute:=false) {
+    ctx:=s.gui.ctx
     defaults:[INSPECTOR_COMPONENT_BYTES]u8
-    c,field,problem:=panel_inspect(s,w,t,defaults[:])
+    c:Inspect
+    field:Panel_Field
+    problem:string
+    if playing(s) && t.kind==.Setting {problem="Edit only"} else {c,field,problem=panel_inspect(s,w,t,&defaults)}
+    if attribute {
+        caption:=base.text_get(t.target[:])
+        if match:=base.text_get(t.match[:]);match!="" {
+            if problem=="" {
+                caption=fmt.tprintf(len(c.entities)==1?"%s, %d entity":"%s, %d entities",caption,len(c.entities))
+            } else {caption=fmt.tprintf("%s where %s",caption,strings.trim_space(strings.trim(match,"{} ")))}
+        }
+        ui.label(ctx,caption,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
+    }
+    if problem=="" && t.kind==.Component && len(c.entities)==0 {problem="No matching entities"}
     if problem!="" {
-        readonly_row(s.gui.ctx,label!=""?label:readable(base.text_get(t.field[:])),problem)
+        readonly_row(ctx,label!=""?label:readable(base.text_get(t.field[:])),problem)
         return
     }
     c.width=width
@@ -932,30 +940,17 @@ panel_target_row :: proc(s:^Session,w:core.World_Ref,p:^Project_Panel,t:^Panel_T
 panel_attributes :: proc(s:^Session,w:core.World_Ref,p:^Project_Panel,width:f32) {
     ctx:=s.gui.ctx
     if !kit.collapsible(ctx,ui.id(ctx,"attributes"),"Attributes",&p.attributes).open {return}
-    shown:=make([dynamic]^Panel_Target,context.temp_allocator)
+    shown:[PANEL_BUTTONS*PANEL_SETS]^Panel_Target
+    count:=0
     for &b in p.buttons[:p.button_count] {
         next: for &set in b.sets[:b.set_count] {
-            for other in shown {
-                if other.kind==set.kind && other.entity==set.entity && base.text_compare(other.target[:],set.target[:])==0 && base.text_compare(other.field[:],set.field[:])==0 && base.text_compare(other.match[:],set.match[:])==0 {continue next}
-            }
-            append(&shown,&set.place)
+            for other in shown[:count] {if other^==set.place {continue next}}
+            shown[count]=&set.place
+            count+=1
+            ui.id_push(ctx,ui.id(ctx,"attribute",count))
+            panel_target_row(s,w,p,&set.place,"",width,attribute=true)
+            ui.id_pop(ctx)
         }
-    }
-    for t,i in shown {
-        ui.id_push(ctx,ui.id(ctx,"attribute",i+1))
-        defer ui.id_pop(ctx)
-        target:=base.text_get(t.target[:])
-        match:=base.text_get(t.match[:])
-        caption:=target
-        if match!="" {caption=fmt.tprintf("%s where %s",target,strings.trim_space(strings.trim(match,"{} ")))}
-        if match=="{}" {caption=fmt.tprintf("%s, every entity",target)}
-        if match!="" {
-            if table,missing:=panel_component(s,t);missing=="" {
-                if entities,problem:=panel_entities(s,w,table,t);problem=="" {caption=fmt.tprintf(len(entities)==1?"%s, %d entity":"%s, %d entities",caption,len(entities))}
-            }
-        }
-        ui.label(ctx,caption,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),width)
-        panel_target_row(s,w,p,t,"",width)
     }
 }
 
@@ -967,11 +962,84 @@ panel_show :: proc(s:^Session,panels:^Project_Panels,at:int,on:bool) {
     for &p,i in panels.list {p.open=on && i==at}
     if !on || at<0 {return}
     if s.viewport.plugin_tool!=0 {tool_leave(s)}
-    panels.selection=history.selection_active(s.selection)
+    panels.selection=history.selection_active(document_selection(s))
 }
 
 panel_shown :: proc(panels:^Project_Panels) -> ^Project_Panel {
     if panels==nil {return nil}
     for &p in panels.list {if p.open {return &p}}
     return nil
+}
+
+// Only the value the person entered travels back. A later simulation tick
+// may have already changed the same field in the running game.
+@(private)
+Panel_Tweak :: struct {
+    id:base.Entity_Id,
+    table:^core.Table_Info,
+    offset,size:int,
+    before,after:[64]u8,
+}
+
+@(private)
+panel_can_preview :: proc(s:^Session) -> bool {
+    return !watching(s) && run_find(s,0)!=nil && !play_plugin_active(s) && !s.edits.open
+}
+
+@(private)
+panel_preview :: proc(s:^Session,w:core.World_Ref,writes:[]Panel_Write) -> string {
+    if !panel_can_preview(s) || w.data==s.edit_world {return "Use local Play to preview values"}
+    doc:=edited_world(s)
+    changes:=make([]Panel_Tweak,len(writes),context.temp_allocator)
+    for write,i in writes {
+        if write.table==nil {return "Change project settings in Edit"}
+        c:=&changes[i]
+        c.id,c.table,c.offset,c.size=api_entity_id(w,write.entity),write.table,write.offset,len(write.bytes)
+        if c.size>len(c.after) || c.offset<0 || c.size==0 || c.offset+c.size>c.table.info.size || len(entity_offsets(c.table.info))>0 {
+            return "Choose a small value on a component without entity references"
+        }
+        e:=api_entity(doc,c.id)
+        if c.id==0 || e==core.NONE {return "Choose an entity saved in the scene"}
+        ptr:=core.raw_find(core.world_table_at(doc,c.table),c.table.info,e)
+        if ptr==nil {return "This component is only in the running game"}
+        copy(c.before[:],([^]u8)(ptr)[c.offset:][:c.size])
+        copy(c.after[:],write.bytes)
+    }
+    tweaks:=&s.panels.tweaks
+    if reserve(tweaks,len(tweaks^)+len(changes))!=nil {return "No memory for previews"}
+    for &c,i in changes {
+        one:=[1]core.Entity{writes[i].entity}
+        if !field_write(s,c.table,one[:],c.offset,c.after[:c.size]) {return "This field cannot be edited in Play"}
+        found:=false
+        for &old in tweaks^ {
+            if old.id==c.id && old.table==c.table && old.offset==c.offset && old.size==c.size {
+                old.after=c.after
+                found=true
+                break
+            }
+        }
+        if !found {append(tweaks,c)}
+    }
+    return ""
+}
+
+@(private)
+panel_apply_preview :: proc(s:^Session) -> string {
+    if !panel_can_preview(s) {return "Finish the current edit first"}
+    doc:=edited_world(s)
+    for &c in s.panels.tweaks {
+        e:=api_entity(doc,c.id)
+        if e==core.NONE || section_of(doc,e)!=core.NONE {return "A target disappeared or is locked"}
+        ptr:=core.raw_find(core.world_table_at(doc,c.table),c.table.info,e)
+        if ptr==nil || string(([^]u8)(ptr)[c.offset:][:c.size])!=string(c.before[:c.size]) {return "A scene value changed since the preview"}
+    }
+    opened,ok:=edit_open(s,"Keep Play adjustments",document=true)
+    if !ok {return "The scene is not editable"}
+    defer edit_close(s,opened)
+    for &c in s.panels.tweaks {
+        one:=[1]core.Entity{api_entity(doc,c.id)}
+        field_write(s,c.table,one[:],c.offset,c.after[:c.size])
+    }
+    clear(&s.panels.tweaks)
+    return ""
 }

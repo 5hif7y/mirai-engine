@@ -65,11 +65,12 @@ color_picker :: proc(ctx:^ui.Context,id:ui.Id,p:^Color_Picker,width:f32=216) -> 
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center}) {
         values:=[3]f64{f64(channels.r),f64(channels.g),f64(channels.b)}
-        r,axis:=vector_field(ctx,ui.id(ctx,"channels"),values[:],{number={integer=true,typed_only=true,min=0,max=255,has_min=true,has_max=true},channels=true})
-        if r.began {result.began=true}
-        if r.ended {result.ended=true}
-        // Typing a channel keeps the other two.
-        if r.changed && axis>=0 {color_picker_set(p,{f32(values[0])/255,f32(values[1])/255,f32(values[2])/255})}
+        channels_edit:=vector_field(ctx,ui.id(ctx,"channels"),values[:],{number={integer=true,typed_only=true,min=0,max=255,has_min=true,has_max=true},channels=true})
+        for edit in channels_edit.axes {
+            result.began|=edit.began
+            result.ended|=edit.ended
+        }
+        if channels_edit.changed {color_picker_set(p,{f32(values[0])/255,f32(values[1])/255,f32(values[2])/255})}
     }
     result.changed=p.hsv!=before
     return

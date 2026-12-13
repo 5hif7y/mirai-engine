@@ -101,10 +101,10 @@ Test_Text :: struct {
 test_text_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Text)user
     if panel(ctx,id(ctx,"panel"),{width=fixed(120),height=FIT,gap=4}) {
-        s.result=text_field(ctx,id(ctx,"name"),s.name[:],&s.name_length,{size=10})
-        s.filter_result=text_field(ctx,id(ctx,"filter"),s.filter[:],&s.filter_length,{size=10,live=true,keep_caret=true,placeholder="Find"})
-        s.code_result=text_field(ctx,id(ctx,"code"),s.code[:],&s.code_length,{size=10,filter=.Hex})
-        s.note_result=text_field(ctx,id(ctx,"note"),s.note[:],&s.note_length,{size=10,multiline=true,enter_inserts=true,rows=3})
+        s.result=text_field(ctx,id(ctx,"name"),s.name[:],&s.name_length,{text={size=10}})
+        s.filter_result=text_field(ctx,id(ctx,"filter"),s.filter[:],&s.filter_length,{text={size=10},live=true,keep_caret=true,placeholder="Find"})
+        s.code_result=text_field(ctx,id(ctx,"code"),s.code[:],&s.code_length,{text={size=10},filter=.Hex})
+        s.note_result=text_field(ctx,id(ctx,"note"),s.note[:],&s.note_length,{text={size=10},multiline=true,enter_inserts=true,rows=3})
     }
 }
 test_text_frame :: proc(ctx:^Context,input:^Input,s:^Test_Text) {test_frame(ctx,input,test_text_build,s)}
@@ -532,6 +532,34 @@ a_multiline_edit_holds_a_long_message_and_moves_through_all_its_lines :: proc(t:
     for _ in 0..<300 {text_edit_line_move(&ctx,&e,10,1,false)}
     row,_,_,_=text_edit_line_of(&ctx,&e,10,e.cursor)
     testing.expect_value(t,row,300)
+}
+
+@(test)
+multiline_fields_use_their_text_style_for_clicks_and_scroll :: proc(t:^testing.T) {
+    Field :: struct {value:[32]u8,length:int,style:Text_Style}
+    build :: proc(ctx:^Context,user:rawptr) {
+        s:=cast(^Field)user
+        text_field(ctx,id(ctx,"draft"),s.value[:],&s.length,{text=s.style,width=fixed(150),multiline=true,rows=2,padding=4,keep_caret=true})
+    }
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    s:=Field{style={size=10,line_height=2,letter_spacing=0.5,align_x=.Center,ellipsis=true}}
+    s.length=copy(s.value[:],"abc\ndef\nghi")
+    input:=test_input()
+    field:=id(&ctx,"draft")
+    edit_request(&ctx,field)
+    test_frame(&ctx,&input,build,&s)
+    test_frame(&ctx,&input,build,&s)
+    area:=test_rect(t,&ctx,field_area(&ctx,field))
+    leaf:=&ctx.layout.texts[0]
+    testing.expect(t,leaf.align_x==.Start && !leaf.ellipsis,"The field shows the editable lines from the same origin as the caret")
+    testing.expect_value(t,area.h,f32(40))
+    testing.expect_value(t,ctx.edit.scroll_y,f32(20))
+    for row in 0..<2 {
+        ctx.pointer={area.x+22,area.y+16+20*f32(row)}
+        testing.expect_value(t,text_edit_index_at(&ctx,&ctx.edit,10,area),6+4*row)
+    }
 }
 
 // A field whose look spaces its letters puts the caret where the spaced

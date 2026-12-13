@@ -417,7 +417,7 @@ outliner_menu :: proc(s:^Session,w:core.World_Ref) {
             history.selection_set(s.selection,{child})
             outliner_reveal(o,w,child)
         }
-        if ui.menu_item(ctx,ui.id(ctx,"menu_rename"),command_label(s,"rename"),{shortcut=command_shortcut_text(s,"rename")}) {outliner_rename(o,e)}
+        if ui.menu_item(ctx,ui.id(ctx,"menu_rename"),command_label(s,"rename"),{shortcut=command_shortcut_text(s,"rename"),shortcut_size=ui.metric(ctx,"font_caption")}) {outliner_rename(o,e)}
         command_menu_item(s,ui.id(ctx,"menu_duplicate"),"duplicate")
         if ui.menu_item(ctx,ui.id(ctx,"menu_root"),"Move to root",{disabled=entity_parent(w,e)==core.NONE}) {
             tool_preview_cancel(s)
@@ -543,7 +543,7 @@ create_card :: proc(s:^Session,id:ui.Id,card:Card,carried:bool,view:Content_View
         asset_frame(s,cell,card.color,edge,stroke,{},card.icon,card.color,0)
         names:=content_shows_names(view)
         if names {content_name(ctx,card.label,carried,cell)}
-        if it.hot && (!names || content_name_cut(ctx,card.label,cell)) {ui.tooltip(ctx,card.label)}
+        if it.hot && (!names || content_name_cut(ctx,card.label,cell,carried)) {ui.tooltip(ctx,card.label)}
     }
     return
 }

@@ -74,6 +74,7 @@ api_ai_finish :: proc(s:^Session,call:^api.Call) {
     }
     task.question=kind
     task.options_length=copy(task.options[:],options)
+    task.progress_length=0
     task.finish_called=true
     task.stream_open=false
     ai_stream_add(s,task,response)

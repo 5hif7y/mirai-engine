@@ -345,19 +345,19 @@ post_process_row :: proc(s:^Session,index:int,layer:erender.Post_Process_Layer) 
 post_process_fade_row :: proc(s:^Session,sel:Post_Process_Selection,index:int,
 	layer:erender.Post_Process_Layer) {
 	ctx:=s.gui.ctx
-	row_begin(ctx,"Fade")
-	value:=f64(layer.fade)
-	r:=kit.slider_field(ctx,ui.id(ctx,"post_fade",index+1),&value,
-		{decimals=2,speed=0.005,min=0,max=1,has_min=true,has_max=true,height=22})
-	key:=value_key(sel.entity,index,base.name_hash("Post_Process_Layer.fade"))
-	gesture_follow(s,key,r,"Fade")
-	if r.changed {
-		fade:=f32(value)
-		post_process_write_field(s,sel,index,offset_of(erender.Post_Process_Layer,fade),
-			mem.ptr_to_bytes(&fade))
+	if kit.property(ctx,"Fade") {
+		value:=f64(layer.fade)
+		r:=kit.slider_field(ctx,ui.id(ctx,"post_fade",index+1),&value,
+			{decimals=2,speed=0.005,min=0,max=1,has_min=true,has_max=true,height=22})
+		key:=value_key(sel.entity,index,base.name_hash("Post_Process_Layer.fade"))
+		gesture_follow(s,key,r,"Fade")
+		if r.changed {
+			fade:=f32(value)
+			post_process_write_field(s,sel,index,offset_of(erender.Post_Process_Layer,fade),
+				mem.ptr_to_bytes(&fade))
+		}
+		if r.ended {gesture_end(s,key)}
 	}
-	if r.ended {gesture_end(s,key)}
-	row_end(ctx)
 }
 
 post_process_group :: proc(s:^Session,after:bool) {

@@ -233,6 +233,8 @@ Providers :: struct {
     component_count:int,
     declared:[PROVIDER_CAPACITY]project.Asset_Kind, // of the manifests: what kinds names
     kinds:[PROVIDER_CAPACITY]Asset_Kind,
+    documents:[PROVIDER_CAPACITY]Asset_Document_Provider,
+    document_count:int,
     kind_count:int,
     clicks:[PROVIDER_CAPACITY]Asset_Click_Provider,
     click_count:int,
@@ -259,6 +261,8 @@ providers :: proc(s:^Session) -> ^Providers {
     p.inspector_count=provided_all(s,p.inspectors[:])
     p.component_count=provided_all(s,p.components[:])
     p.menu_count=provided_all(s,p.menus[:])
+    p.document_count=provided_all(s,p.documents[:])
+    for &d in p.documents[:p.document_count] {d.count=clamp(d.count,0,len(d.kinds))}
     p.run_count=provided_all(s,p.runs[:])
     p.click_count=provided_all(s,p.clicks[:])
     p.follow_count=provided_all(s,p.follows[:])
@@ -334,7 +338,12 @@ asset_plugin_kinds :: proc(s:^Session) -> []Asset_Kind {
 
 // What a plugin declares of a kind of asset; nil for a kind of the engine or of none.
 asset_plugin_kind :: proc(s:^Session,kind:asset.Fourcc) -> ^Asset_Kind {
-    for &each in asset_plugin_kinds(s) {if each.kind==kind {return &each}}
+    return asset_declared(providers(s),kind)
+}
+
+@(private)
+asset_declared :: proc(p:^Providers,kind:asset.Fourcc) -> ^Asset_Kind {
+    for &each in p.kinds[:p.kind_count] {if each.kind==kind {return &each}}
     return nil
 }
 

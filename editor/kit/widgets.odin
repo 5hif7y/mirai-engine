@@ -26,10 +26,15 @@ toggle_switch :: proc(ctx:^ui.Context,id:ui.Id,value:^bool,disabled:bool=false) 
     return
 }
 
+caption_style :: proc(ctx:^ui.Context) -> ui.Text_Style {
+    return {size=ui.metric(ctx,"font_caption"),font=ui.FONT_SEMIBOLD,color=ui.tone(ctx,"text_caption"),
+        letter_spacing=ui.metric(ctx,"caption_spacing"),align_y=.Center,ellipsis=true}
+}
+
 // A title followed by a rule, with an optional remark at its right end.
 section :: proc(ctx:^ui.Context,title:string,note:string="",note_width:f32=0) {
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=8,align_y=.End}) {
-        ui.label(ctx,title,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"))
+        ui.text(ctx,title,{size=ui.metric(ctx,"font_label"),font=ui.FONT_MEDIUM,color=ui.tone(ctx,"text_label"),ellipsis=true,align_y=.Center},ui.FIT,ui.fixed(ui.metric(ctx,"font_label")+6))
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(9),align_y=.Center}) {ui.divider(ctx)}
         if note!="" {ui.label(ctx,note,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),min(ui.text_width(&ctx.font,note,ui.metric(ctx,"font_label"))+1,note_width if note_width>0 else max(f32)))}
     }
@@ -108,29 +113,29 @@ color_swatch :: proc(ctx:^ui.Context,id:ui.Id,rgb:[3]f32,open:bool=false,width:f
 
 // A color as a swatch followed by its channels. rgb: display space, 0 to 1.
 // Returns what happened to the channels and what the pointer did to the swatch.
-color_field :: proc(ctx:^ui.Context,id:ui.Id,rgb:^[3]f32,open:bool=false) -> (result:ui.Number_Result,swatch:ui.Interaction) {
+color_field :: proc(ctx:^ui.Context,id:ui.Id,rgb:^[3]f32,open:bool=false) -> (result:Vector_Result,swatch:ui.Interaction) {
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
     swatch=color_swatch(ctx,ui.id(ctx,"swatch"),rgb^,open,ui.metric(ctx,"row"))
     values:=[3]f64{f64(rgb.r),f64(rgb.g),f64(rgb.b)}
-    result,_=vector_field(ctx,ui.id(ctx,"channels"),values[:],{number={decimals=2,speed=0.004,min=0,max=1,has_min=true,has_max=true},channels=true})
+    result=vector_field(ctx,ui.id(ctx,"channels"),values[:],{number={decimals=2,speed=0.004,min=0,max=1,has_min=true,has_max=true},channels=true})
     if result.changed {rgb^={f32(values[0]),f32(values[1]),f32(values[2])}}
     return
 }
 
 // The label of a row in the column of labels, the same width in every row
 // so the controls after it line up; one too long ends in an ellipsis.
-column_label :: proc(ctx:^ui.Context,content:string,color:ui.Color={}) {
-    ui.text(ctx,content,{size=ui.metric(ctx,"font_small"),color=color if color!={} else ui.tone(ctx,"text_label"),align_y=.Center,ellipsis=true},ui.fixed(ui.metric(ctx,"label_width")),ui.fixed(ui.metric(ctx,"font_small")+6))
+column_label :: proc(ctx:^ui.Context,content:string,color:ui.Color={},width:f32=0) {
+    ui.text(ctx,content,{size=ui.metric(ctx,"font_small"),color=color if color!={} else ui.tone(ctx,"text_label"),align_y=.Center,ellipsis=true},ui.fixed(width if width>0 else ui.metric(ctx,"label_width")),ui.fixed(ui.metric(ctx,"font_small")+6))
 }
 
 // A row with a label in the column of labels and controls after it.
 @(deferred_in=property_end)
-property :: proc(ctx:^ui.Context,text:string,height:f32=0) -> bool {
+property :: proc(ctx:^ui.Context,text:string,height:f32=0,label_width:f32=0) -> bool {
     ui.element_open(ctx,{layout={width=ui.GROW,height=ui.fixed(height if height>0 else ui.metric(ctx,"row")),gap=4,align_y=.Center}})
-    column_label(ctx,text)
+    column_label(ctx,text,width=label_width)
     return true
 }
 
 @(private)
-property_end :: proc(ctx:^ui.Context,text:string,height:f32) {ui.element_close(ctx)}
+property_end :: proc(ctx:^ui.Context,text:string,height,label_width:f32) {ui.element_close(ctx)}

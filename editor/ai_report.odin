@@ -399,7 +399,7 @@ ai_chat_expanded_build :: proc(s:^Session,width,height:f32) {
                 ai_chat_settings_button(s)
             }
             room:=height-2*8-PANEL_HEADER-8
-            ai_chat_content_build(s,min(AI_EXPANDED_CHAT,width-AI_EXPANDED_SIDE-1-2*8),room,ui.metric(ctx,"font"))
+            ai_chat_content_build(s,min(AI_EXPANDED_CHAT,width-AI_EXPANDED_SIDE-1-2*8),room,expanded=true)
         }
         if ui.box(ctx,{width=ui.fixed(1),height=ui.GROW,fill=ui.tone(ctx,"divider")}) {}
         ai_chat_side_build(s,height)

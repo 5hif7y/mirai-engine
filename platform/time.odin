@@ -109,9 +109,9 @@ frame_budget_ns :: proc "contextless" (pacing:Frame_Pacing,background:u32,shown,
 // nothing was drawn, so the loop idles instead of spinning. The first frame
 // that presents puts the window on the screen. images: those the frame shows,
 // two when it generated one: the limit and vsync count the images.
-frame_end :: proc(p:^Platform,presented:=true,images:=u32(1)) {
+frame_end :: proc(p:^Platform,presented:=true,images:=u32(1),on_demand:=false) {
     if p.window.veil>0 {window_veil_frame(&p.window,presented)}
-    shown,focused:=presented,true
+    shown,focused:=presented || p.headless && on_demand,true
     if !p.headless {
         w:=&p.input.frame.window
         shown=presented && w.visible && !w.minimized
@@ -121,7 +121,12 @@ frame_end :: proc(p:^Platform,presented:=true,images:=u32(1)) {
     now:=clock_ns()
     target:=pacing_target_ns(p.clock.pace_target,now,budget)
     if target>now {
-        sleep_precise(target-now)
+        if on_demand && !presented && !p.headless && focused {
+            // Leave the event in SDL for the next frame_begin. An early
+            // wake must not postpone the next presentation by the idle budget.
+            _=sdl.WaitEventTimeout(nil,i32((target-now+999_999)/1_000_000))
+            target=clock_ns()
+        } else {sleep_precise(target-now)}
         p.stats.paced_ns+=target-now
     }
     p.clock.pace_target=target

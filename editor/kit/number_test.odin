@@ -24,15 +24,15 @@ Test_Numbers :: struct {
     vector:[3]f64,
     count:f64,
     field:ui.Number_Field,
-    result,vector_result,count_result:ui.Number_Result,
-    axis:int,
+    result,count_result:ui.Number_Result,
+    vector_result:Vector_Result,
     began,ended,changed:int,
 }
 test_numbers_build :: proc(ctx:^ui.Context,user:rawptr) {
     s:=cast(^Test_Numbers)user
     if ui.panel(ctx,ui.id(ctx,"panel"),{width=ui.fixed(300),height=ui.FIT,gap=4}) {
         s.result=ui.number_field(ctx,ui.id(ctx,"value"),&s.value,s.field)
-        if property(ctx,"Position") {s.vector_result,s.axis=vector_field(ctx,ui.id(ctx,"vector"),s.vector[:],{number={speed=0.02}})}
+        if property(ctx,"Position") {s.vector_result=vector_field(ctx,ui.id(ctx,"vector"),s.vector[:],{number={speed=0.02}})}
         s.count_result=ui.number_field(ctx,ui.id(ctx,"count"),&s.count,{integer=true,speed=0.1,min=0,max=8,has_min=true,has_max=true})
     }
     if s.result.began {s.began+=1}
@@ -40,6 +40,60 @@ test_numbers_build :: proc(ctx:^ui.Context,user:rawptr) {
     if s.result.changed {s.changed+=1}
 }
 test_numbers_frame :: proc(ctx:^ui.Context,input:^ui.Input,s:^Test_Numbers) {test_frame(ctx,input,test_numbers_build,s)}
+
+@(test)
+rotation_keeps_its_units_in_place_and_scrolls_only_the_edited_value :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_context_init(&ctx,TEST_FONT))
+    defer ui.context_destroy(&ctx)
+    input:=test_input()
+    values:=[3]f64{-100.78587,40.3,-47.9}
+    axes:=ui.id(&ctx,"angles")
+    first:=ui.id_derive(&ctx,axes,"axis",1)
+    size:=ui.metric(&ctx,"font_small")
+    // The standard Inspector row includes a 16-unit reset button.
+    ui.frame_begin(&ctx,input)
+    if ui.box(&ctx,{width=ui.fixed(282),height=ui.FIT}) {
+        if property(&ctx,"Rotation",label_width=ui.metric(&ctx,"transform_label_width")) {
+            vector_field(&ctx,axes,values[:],{number={unit="°",decimals=1}})
+            ui.spacer(&ctx,16,16)
+        }
+    }
+    ui.frame_end(&ctx)
+    for axis in 1..=3 {
+        id:=ui.id_derive(&ctx,axes,"axis",axis)
+        area:=test_rect(t,&ctx,ui.id_derive(&ctx,id,"text"))
+        testing.expect(t,area.w>=ui.text_width(&ctx.font,"-100.8",size))
+    }
+    areas:[3]ui.Rect
+    for frame in 0..<4 {
+        if frame==1 {ui.edit_request(&ctx,first)}
+        if frame==3 {test_key(&input,.End)}
+        ui.frame_begin(&ctx,input)
+        if ui.box(&ctx,{width=ui.fixed(170),height=ui.FIT,gap=4}) {
+            vector_field(&ctx,axes,values[:],{number={unit="°",decimals=1}})
+        }
+        ui.frame_end(&ctx)
+        degrees:=0
+        for &paint in ctx.paints[:ctx.paint_count] {if paint.text=="°" {degrees+=1}}
+        testing.expect_value(t,degrees,3)
+        for &area,axis in areas {
+            id:=ui.id_derive(&ctx,axes,"axis",axis+1)
+            rect:=test_rect(t,&ctx,ui.id_derive(&ctx,id,"text"))
+            if frame==0 {area=rect}
+            testing.expect(t,rect==area && rect.x-test_rect(t,&ctx,id).x==11)
+        }
+        if frame==0 {
+            paint:=test_paint(&ctx,"-100.8")
+            testing.expect(t,paint!=nil && paint.fade>0 && paint.fade<ui.text_width(&ctx.font,"0",size) && !paint.style.ellipsis)
+            testing.expect(t,areas[0].w<ui.text_width(&ctx.font,"-100.8",size))
+            testing.expect(t,areas[1].w>=ui.text_width(&ctx.font,"40.3",size))
+        } else {
+            testing.expect_value(t,ui.text_edit_value(&ctx.edit),"-100.78587")
+            testing.expect_value(t,ctx.edit.scroll>0,frame==3)
+        }
+    }
+}
 
 @(test)
 a_click_on_a_number_types_it_and_enter_applies_it :: proc(t:^testing.T) {
@@ -310,12 +364,13 @@ a_vector_is_a_row_of_fields_and_tab_moves_along_its_axes :: proc(t:^testing.T) {
     test_numbers_frame(&ctx,&input,&s)
     test_press(&input);test_release(&input)
     test_numbers_frame(&ctx,&input,&s)
-    testing.expect(t,s.vector_result.editing && s.vector_result.began && s.axis==0)
+    testing.expect(t,s.vector_result.axes[0].editing && s.vector_result.axes[0].began)
     test_type(&input,"7")
     test_numbers_frame(&ctx,&input,&s)
     test_key(&input,.Tab)
     test_numbers_frame(&ctx,&input,&s)
     testing.expect_value(t,s.vector,[3]f64{7,2,3})
+    testing.expect(t,s.vector_result.changed && s.vector_result.axes[0].changed && s.vector_result.axes[0].ended && s.vector_result.axes[1].began,"Tab reports the confirmed edit before moving to the next axis")
     testing.expect_value(t,ctx.edit.id,ui.id_derive(&ctx,ui.id(&ctx,"vector"),"axis",2))
     testing.expect_value(t,ui.text_edit_value(&ctx.edit),"2")
     test_type(&input,"8")
@@ -338,7 +393,7 @@ a_vector_is_a_row_of_fields_and_tab_moves_along_its_axes :: proc(t:^testing.T) {
     test_numbers_frame(&ctx,&input,&s)
     input.pointer.x+=50
     test_numbers_frame(&ctx,&input,&s)
-    testing.expect(t,s.vector_result.scrubbing && s.axis==2)
+    testing.expect(t,s.vector_result.axes[2].scrubbing)
     testing.expect_value(t,s.vector,[3]f64{7,8,10})
 }
 
@@ -358,7 +413,7 @@ a_color_is_a_swatch_and_its_channels :: proc(t:^testing.T) {
     ctx:ui.Context
     testing.expect(t,test_context_init(&ctx,TEST_SMALL))
     defer ui.context_destroy(&ctx)
-    State :: struct {rgb:[3]f32,result:ui.Number_Result,swatch:ui.Interaction}
+    State :: struct {rgb:[3]f32,result:Vector_Result,swatch:ui.Interaction}
     s:=State{rgb={0.08,0.65,0.5}}
     build :: proc(ctx:^ui.Context,user:rawptr) {
         s:=cast(^State)user

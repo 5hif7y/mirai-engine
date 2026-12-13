@@ -88,6 +88,11 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
         testing.expect_value(t,left.h,size.y-(ui.metric(&ctx,"bar_height")+DOCUMENT_TOOLBAR_HEIGHT))
         rail,rail_shown:=ui.widget_rect(&ctx,shell_id(&g,"rail"))
         testing.expect(t,rail_shown && rail.x==0 && rail.y==left.y && rail.w==RAIL_WIDTH && rail.h==left.h)
+        kept:=false
+        for &w in ctx.widgets[:ctx.widget_count] {
+            if w.id==shell_id(&g,"library_tab",int(Library_Tab.Editor)+1) {kept=.Kept in w.flags}
+        }
+        testing.expect(t,kept,"A stationary rail replays its buttons at the current window size")
         toolbar,toolbar_shown:=ui.widget_rect(&ctx,shell_id(&g,"document_toolbar"))
         testing.expect(t,toolbar_shown && toolbar.y==ui.metric(&ctx,"bar_height") && toolbar.h==DOCUMENT_TOOLBAR_HEIGHT && toolbar.w==size.x)
         _,document_shown:=ui.widget_rect(&ctx,shell_id(&g,"document_tab",1))

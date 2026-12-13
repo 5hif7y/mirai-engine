@@ -39,6 +39,14 @@ a_stage_path_names_a_file_of_the_project_only :: proc(t:^testing.T) {
     for c in code {
         testing.expectf(t,live_task_path(c.path)==c.kept,"%q proposed as code: %v",c.path,c.kept)
     }
+    root:=base.test_folder(t,"live-stage-link");if root=="" {return}
+    stage_test_write(t,root,"outside/file.odin","package game\n")
+    if os.symlink(fmt.tprintf("%s/outside",root),fmt.tprintf("%s/game",root))==nil {
+        paths:=make([dynamic]string,context.temp_allocator)
+        for walk in Live_Walk {
+            testing.expect(t,!live_walk(root,"game",walk,&paths) && len(paths)==0)
+        }
+    }
 }
 
 // What an agent writes in its stage is proposed by content: the files it

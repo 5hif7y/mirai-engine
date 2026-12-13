@@ -20,6 +20,11 @@ DETAIL_BYTES :: 1<<22  // bytes of a side past which a file is oversized
 DETAIL_LINE :: 512     // bytes of a row's text
 DETAIL_CONTEXT :: 3    // lines kept around what changed
 
+// How much of a text a detail keeps: its rows, the bytes of each row and the
+// lines of both sides past which it is not compared (Too_Large).
+Detail_Text :: struct {rows,line,lines:int}
+DETAIL_TEXT :: Detail_Text{rows=DETAIL_ROWS,line=DETAIL_LINE,lines=max(int)}
+
 Detail_Kind :: enum u8 {Text,Asset,Binary,Oversized}
 
 Detail_Row_Kind :: enum u8 {
@@ -82,6 +87,17 @@ file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File
         }
     }
     if missing {return .Missing}
+    return detail_bytes(sides,DETAIL_TEXT,out,allocator)
+}
+
+// What new is to old, both in memory, into the kind and rows of out: a nil
+// side is an addition or removal. Too_Large past text.lines lines.
+detail_bytes :: proc(sides:[2][]u8,text:Detail_Text,out:^File_Detail,allocator:=context.temp_allocator) -> vcs.Error {
+    if out==nil || text.line<0 || text.rows<0 || text.lines<0 {return .Invalid_Argument}
+    if len(sides[0])>DETAIL_BYTES || len(sides[1])>DETAIL_BYTES {
+        out.kind=.Oversized
+        return .None
+    }
     if detail_asset(sides,out,allocator) {return .None}
     for side in sides {
         if !utf8.valid_string(string(side)) || strings.index_byte(string(side),0)>=0 {
@@ -90,13 +106,14 @@ file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File
         }
     }
     old,new:=string(sides[0]),string(sides[1])
+    if len(old)+len(new)>text.lines && strings.count(old,"\n")+strings.count(new,"\n")>text.lines {return .Too_Large}
     lines:=make([dynamic]lines_diff.Line,context.temp_allocator)
     stats,e:=lines_diff.lines(old,new,&lines,context.temp_allocator)
     if e!=.None {return e==.Too_Large?.Too_Large:.Out_Of_Memory}
     rows:=make([dynamic]lines_diff.Row,context.temp_allocator)
     if lines_diff.rows(lines[:],DETAIL_CONTEXT,&rows)!=.None {return .Out_Of_Memory}
-    out.added,out.removed=stats.added,stats.removed
-    kept:=min(len(rows),DETAIL_ROWS)
+    out.kind,out.added,out.removed=.Text,stats.added,stats.removed
+    kept:=min(len(rows),text.rows)
     out.rows=make([]Detail_Row,kept,allocator)
     out.cut=len(rows)-kept
     for row,i in rows[:kept] {
@@ -106,16 +123,14 @@ file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File
         }
         l:=lines[row.line]
         kinds:=[lines_diff.Op]Detail_Row_Kind{.Same=.Kept,.Add=.Added,.Remove=.Removed}
-        text:=l.op==.Remove?old:new
-        out.rows[i]={kind=kinds[l.op],old=l.old,new=l.new,text=detail_line(text[l.start:l.end],allocator)}
+        side:=l.op==.Remove?old:new
+        out.rows[i]={kind=kinds[l.op],old=l.old,new=l.new,text=detail_line(side[l.start:l.end],text.line,allocator)}
     }
     return .None
 }
 
-// Describe two in-memory asset versions for both Kai and a live proposal.
-// A nil side represents an addition or removal. No repository is required.
+@(private="file")
 detail_asset :: proc(sides:[2][]u8,out:^File_Detail,allocator:runtime.Allocator) -> bool {
-    if len(sides[0])>DETAIL_BYTES || len(sides[1])>DETAIL_BYTES {return false}
     docs:[2]asset.Document
     present:[2]bool
     for side,k in sides {
@@ -157,7 +172,7 @@ detail_asset :: proc(sides:[2][]u8,out:^File_Detail,allocator:runtime.Allocator)
             out.changed+=1
         }
         if i>=kept {continue}
-        row:=Detail_Row{kind=kind,text=detail_line(line[2:],allocator)}
+        row:=Detail_Row{kind=kind,text=detail_line(line[2:],DETAIL_LINE,allocator)}
         if at:=strings.index(line,"[@0x");at>=0 && at+20<=len(line) {
             if key,ok:=strconv.parse_u64_of_base(line[at+4:at+20],16);ok {
                 row.key=key
@@ -171,10 +186,10 @@ detail_asset :: proc(sides:[2][]u8,out:^File_Detail,allocator:runtime.Allocator)
     return true
 }
 
-// A line cut to DETAIL_LINE bytes between characters, in allocator.
+// A line cut to limit bytes between characters, in allocator.
 @(private)
-detail_line :: proc(text:string,allocator:runtime.Allocator) -> string {
-    cut:=min(len(text),DETAIL_LINE)
+detail_line :: proc(text:string,limit:int,allocator:runtime.Allocator) -> string {
+    cut:=min(len(text),limit)
     for cut>0 && cut<len(text) && text[cut]&0xC0==0x80 {cut-=1}
     return strings.clone(text[:cut],allocator)
 }

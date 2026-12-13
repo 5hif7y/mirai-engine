@@ -11,7 +11,6 @@ import "mirai:editor/api"
 import "mirai:editor/history"
 import vcs "mirai:kai"
 import "mirai:std/base"
-import "mirai:std/diff"
 import "mirai:std/serial"
 import "mirai:store"
 import "mirai:ui"
@@ -29,6 +28,8 @@ LIVE_HELD_BYTES :: 256<<20      // the bytes the host holds waiting
 LIVE_SENT :: 16                 // a guest: its last proposals and their answers
 LIVE_REASON_BYTES :: 200
 LIVE_DIFF_BYTES :: 64<<10       // of one file in Session and collab.proposals
+// A marked line needs at least two bytes.
+LIVE_DIFF_TEXT :: ka.Detail_Text{rows=LIVE_DIFF_BYTES/2,line=LIVE_DIFF_BYTES,lines=128<<10}
 
 // Unknown is local. The host may have applied a change before disconnecting.
 Live_State :: enum u8 {Waiting,Accepted,Rejected,Unknown}
@@ -440,10 +441,7 @@ live_asset_check :: proc(s:^Session,f:Live_Change,old:[]u8,ids:[]base.Asset_Id) 
     } else if plugin:=asset_plugin_kind(s,h.kind);plugin==nil || plugin.extension=="" || !strings.has_suffix(path,plugin.extension) {
         return {},"unknown asset kind or extension"
     }
-    types:=&s.app.assets.types
-    if problem:=asset.verify(&a,types,"");problem!="" {return {},problem}
-    source,e:=asset.import_info(&a,types)
-    if e!=.None || (source!=nil)!=(.Cooked in h.flags) {return {},"invalid import metadata"}
+    if _,why:=collab_asset_verify(s,&a);why!="" {return {},why}
     return h.id,""
 }
 
@@ -516,16 +514,20 @@ live_drop :: proc(st:^Collab_State,at:int) {
     ordered_remove(&st.live.pending,at)
 }
 
-// The lines a file of a proposal changes, with 3 of context; up to
-// LIVE_DIFF_BYTES.
 @(private)
 live_diff :: proc(old,new:[]u8,allocator:runtime.Allocator) -> string {
-    if len(old)>ka.DETAIL_BYTES || len(new)>ka.DETAIL_BYTES {return strings.clone("(too large to compare)",allocator)}
-    if slice.contains(old,0) || slice.contains(new,0) {
-        detail:ka.File_Detail
-        if !ka.detail_asset({old,new},&detail,context.temp_allocator) {return strings.clone("(binary)",allocator)}
-        b:=strings.builder_make(allocator)
-        marks:=ka.DETAIL_MARKS
+    detail:ka.File_Detail
+    #partial switch ka.detail_bytes({old,new},LIVE_DIFF_TEXT,&detail) {
+    case .None:
+    case .Too_Large: return strings.clone("(too many lines to compare)",allocator)
+    case: return strings.clone("(could not be compared)",allocator)
+    }
+    b:=strings.builder_make(allocator)
+    marks:=ka.DETAIL_MARKS
+    switch detail.kind {
+    case .Oversized: return strings.clone("(too large to compare)",allocator)
+    case .Binary: return strings.clone("(binary)",allocator)
+    case .Asset:
         for row,i in detail.rows {
             if strings.builder_len(b)+len(row.name)+len(row.text)+32>LIVE_DIFF_BYTES {
                 detail.cut+=len(detail.rows)-i
@@ -536,33 +538,17 @@ live_diff :: proc(old,new:[]u8,allocator:runtime.Allocator) -> string {
             fmt.sbprintf(&b,"%s\n",row.text)
         }
         if detail.cut>0 {fmt.sbprintf(&b,"... (%d more)\n",detail.cut)}
-        if strings.builder_len(b)==0 {return strings.clone("(no changed fields)",allocator)}
-        return strings.to_string(b)
-    }
-    if strings.count(string(old),"\n")+strings.count(string(new),"\n")>128<<10 {
-        return strings.clone("(too many lines to compare)",allocator)
-    }
-    lines:[dynamic]diff.Line
-    rows:[dynamic]diff.Row
-    defer delete(lines)
-    defer delete(rows)
-    if _,e:=diff.lines(string(old),string(new),&lines,context.allocator);e!=.None || diff.rows(lines[:],3,&rows)!=.None {return strings.clone("(could not be compared)",allocator)}
-    b:=strings.builder_make(allocator)
-    for row in rows {
-        bytes:=int(lines[row.line].end-lines[row.line].start)+2 if row.line>=0 else 32
-        if strings.builder_len(b)+bytes+len("... (cut)\n")>LIVE_DIFF_BYTES {
-            strings.write_string(&b,"... (cut)\n")
-            break
+        if strings.builder_len(b)==0 {strings.write_string(&b,"(no changed fields)")}
+    case .Text:
+        for row in detail.rows {
+            bytes:=len(row.text)+2 if row.kind!=.Fold else 32
+            if strings.builder_len(b)+bytes+len("... (cut)\n")>LIVE_DIFF_BYTES {
+                strings.write_string(&b,"... (cut)\n")
+                break
+            }
+            if row.kind==.Fold {fmt.sbprintf(&b,"@@ %d lines @@\n",row.skipped)}
+            else {fmt.sbprintf(&b,"%s%s\n",marks[row.kind],row.text)}
         }
-        if row.line<0 {
-            fmt.sbprintf(&b,"@@ %d lines @@\n",row.skipped)
-            continue
-        }
-        l:=lines[row.line]
-        text:=l.op==.Remove?string(old):string(new)
-        strings.write_byte(&b,l.op==.Add?'+':l.op==.Remove?'-':' ')
-        strings.write_string(&b,text[l.start:l.end])
-        strings.write_byte(&b,'\n')
     }
     return strings.to_string(b)
 }

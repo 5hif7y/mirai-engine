@@ -378,7 +378,7 @@ live_code_hash :: proc(root:string,changes:[]Live_Change=nil,packages:^[dynamic]
     if _,e:=append(&paths,project.PROJECT_FILE);e!=nil {return}
     names:=project.FOLDER_NAMES
     for folder in ([]project.Folder{.Game,.Editor,.Plugins,.Shaders}) {
-        if !live_code_paths(root,names[folder],0,&paths) {return}
+        if !live_walk(root,names[folder],.Code,&paths) {return}
     }
     // Compare the exact candidate built in a private workspace with the
     // host plus the proposed files, without first replacing host sources.
@@ -428,28 +428,4 @@ live_code_hash :: proc(root:string,changes:[]Live_Change=nil,packages:^[dynamic]
         blake3.update(&h,digest[:])
     }
     return store.Hash(blake3.final(&h)),true
-}
-
-@(private)
-live_code_paths :: proc(root,relative:string,depth:int,paths:^[dynamic]string) -> bool {
-    if depth>vcs.DEPTH_MAX {return false}
-    full:=project.path(root,relative,allocator=context.temp_allocator)
-    info,read:=os.lstat(full,context.temp_allocator)
-    if read==.Not_Exist && depth==0 {return true}
-    if read!=nil || info.type!=.Directory {return false}
-    entries,e:=os.read_all_directory_by_path(full,context.temp_allocator)
-    if e!=nil {return false}
-    for entry in entries {
-        name:=entry.name
-        if strings.has_prefix(name,".") || name=="testdata" || name==build.TEST_WORLDS_FILE {continue}
-        if entry.type==.Symlink {return false}
-        path:=project.path(relative,name,allocator=context.temp_allocator)
-        if entry.type==.Directory {
-            if !live_code_paths(root,path,depth+1,paths) {return false}
-        } else if name==project.PLUGIN_FILE || strings.has_suffix(name,".slang") ||
-                  strings.has_suffix(name,".odin") {
-            if _,err:=append(paths,path);err!=nil {return false}
-        }
-    }
-    return true
 }

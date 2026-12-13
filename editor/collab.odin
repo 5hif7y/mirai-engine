@@ -235,8 +235,6 @@ Collab_State :: struct {
     epoch:u64,            // of the history of the document being shared
     presence_at,edit_at:f64,
     sent_edits,received_edits,sent_ops,received_ops:u64,
-    guest_name:[COLLAB_NAME_BYTES]u8,
-    guest_name_length:int,
     echoed_edits:u64,     // a guest: its Edit messages the host sent back
     figures:[COLLAB_PEERS]Presence, // of the others, by their place in peers
     agent_figures:[COLLAB_PEERS][COLLAB_AGENTS]Presence, // of their agents
@@ -271,7 +269,6 @@ Collab :: struct {
     // The fields of the Session popup.
     name:[COLLAB_NAME_BYTES]u8,
     name_length:int,
-    joining:bool,
     error:Collab_Error,
     client:u64,   // who this editor is in every session: one that joins again takes its place back
     pings:[COLLAB_PEERS]Collab_Ping, // the last of each editor, by its place in the session; this one alone is 0
@@ -1395,9 +1392,6 @@ collab_edits_send :: proc(s:^Session,st:^Collab_State) {
     st.sent_edits+=1
     st.sent_ops+=u64(ops.count)
 }
-
-@(private)
-intrinsic_u16 :: proc(bytes:[]u8) -> u16 {return u16(bytes[0])|u16(bytes[1])<<8}
 
 // What an operation of another end wrote of a row: all of it, a run of its
 // bytes, or whether it is turned off.

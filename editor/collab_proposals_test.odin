@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import vcs "mirai:kai"
@@ -280,6 +281,8 @@ proposal_review_names_changed_entities_without_exposing_unreadable_binary_data :
     testing.expectf(t,strings.contains(added,"+ New Lamp"),"%s",added)
     testing.expectf(t,strings.contains(removed,"- New Lamp"),"%s",removed)
     testing.expect_value(t,live_diff(nil,[]u8{0,1,2},a),"(binary)")
+    testing.expect_value(t,live_diff(nil,[]u8{0xff,'\n'},a),"(binary)")
+    testing.expect_value(t,live_diff(nil,make([]u8,ka.DETAIL_BYTES+1,a),a),"(too large to compare)")
 }
 
 @(test)
@@ -527,12 +530,12 @@ a_hosts_agent_cannot_bypass_the_combined_build_or_overwrite_a_later_change :: pr
     if !testing.expect_value(t,live_submit(s,.Code,{change}),"") {return}
     p:=&st.live.pending[0]
     testing.expect(t,p.local && live_author(st,p)==0 && !st.build_pending)
-    live_preview(s,p,&st.live.preview,0)
-    testing.expect(t,st.live.preview.problem[0]!=0)
+    testing.expect(t,strings.contains(live_check(s,p),"Stale"))
     if !testing.expect_value(t,live_rebase(s,st,p),"") {return}
     testing.expect_value(t,string(p.files[0].data),both)
     testing.expect_value(t,p.files[0].before,proposal_hash(ours))
-    testing.expect(t,st.live.held==len(p.message) && st.live.preview.problem[0]==0)
+    testing.expect(t,st.live.held==len(p.message))
+    testing.expect_value(t,live_check(s,p),"")
     testing.expect(t,strings.contains(live_install(s,p),"verification"))
     proposal_checked(t,host,p)
     proposal_write(host,"game/other.odin","package game\n")

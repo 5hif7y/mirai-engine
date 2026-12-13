@@ -42,7 +42,6 @@ live_rebase :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
     delete(p.message)
     delete(p.files)
     p.message,p.files=next.message,next.files
-    if st.live.preview.id==p.id {live_preview(s,p,&st.live.preview,st.live.preview.file)}
     return ""
 }
 

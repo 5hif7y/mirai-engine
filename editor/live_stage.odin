@@ -76,14 +76,14 @@ live_task_path :: proc(path:string) -> bool {
 
 @(private)
 live_stage_paths :: proc(stage:^Live_Stage,paths:^[dynamic]string) -> bool {
-    if !stage.project {return live_stage_files(stage.folder,"",0,paths)}
+    if !stage.project {return live_walk(stage.folder,"",.Stage,paths)}
     names:=project.FOLDER_NAMES
     // Guard the other inputs of a build as well. A private shader or
     // manifest edit could make code compile only for its author.
     for folder in ([]project.Folder{.Game,.Editor,.Shaders}) {
-        if !live_stage_files(stage.folder,names[folder],0,paths) {return false}
+        if !live_walk(stage.folder,names[folder],.Stage,paths) {return false}
     }
-    if !live_code_paths(stage.folder,names[.Plugins],0,paths) {return false}
+    if !live_walk(stage.folder,names[.Plugins],.Code,paths) {return false}
     if info,e:=os.lstat(project.path(stage.folder,project.PROJECT_FILE,allocator=context.temp_allocator),context.temp_allocator);e==nil {
         if info.type!=.Regular {return false}
         append(paths,project.PROJECT_FILE)
@@ -117,7 +117,7 @@ live_stage_index :: proc(stage:^Live_Stage) -> string {
 // in it, and every other file is an empty stand-in that keeps its name taken.
 live_stage_copy_imported :: proc(stage:^Live_Stage,assets,folder,source:string) -> string {
     paths:=make([dynamic]string,context.temp_allocator)
-    if !live_stage_files(assets,folder,0,&paths) {return "The folder holds too many files to import into it"}
+    if !live_walk(assets,folder,.Stage,&paths) {return "The folder holds too many files to import into it"}
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     names:=project.FOLDER_NAMES
@@ -205,26 +205,39 @@ live_stage_put :: proc(stage:^Live_Stage,path:string,data:[]u8,stand_in:=false) 
     return true
 }
 
-// The regular files under relative of root, as paths relative to root with
-// forward slashes, in order: names that start with a dot and links are
-// left out. False past LIVE_STAGE_FILES files or LIVE_STAGE_DEPTH folders.
-@(private="file")
-live_stage_files :: proc(root,relative:string,depth:int,paths:^[dynamic]string) -> bool {
-    if depth>LIVE_STAGE_DEPTH {return false}
+// Staging skips links. A build could follow them beyond what its hash reads.
+@(private)
+Live_Walk :: enum u8 {Stage,Code}
+
+@(private)
+live_walk :: proc(root,relative:string,walk:Live_Walk,paths:^[dynamic]string,depth:=0) -> bool {
+    code:=walk==.Code
+    if depth>(code?vcs.DEPTH_MAX:LIVE_STAGE_DEPTH) {return false}
     full:=project.path(root,relative,allocator=context.temp_allocator)
+    if depth==0 {
+        info,e:=os.lstat(full,context.temp_allocator)
+        if e==.Not_Exist {return true}
+        if e!=nil || info.type!=.Directory {return false}
+    }
     entries,error:=os.read_all_directory_by_path(full,context.temp_allocator)
-    if error!=nil {return depth==0 && !os.exists(full)}
-    slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+    if error!=nil {return false}
+    if !code {slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})}
     for entry in entries {
-        if entry.name=="" || entry.name[0]=='.' {continue}
-        path:=project.path(relative,entry.name,allocator=context.temp_allocator)
-        #partial switch entry.type {
-        case .Directory:
-            if !live_stage_files(root,path,depth+1,paths) {return false}
-        case .Regular:
-            if len(paths)>=LIVE_STAGE_FILES {return false}
-            append(paths,path)
+        name:=entry.name
+        if name=="" || name[0]=='.' || code && (name=="testdata" || name==build.TEST_WORLDS_FILE) {continue}
+        path:=project.path(relative,name,allocator=context.temp_allocator)
+        if entry.type==.Directory {
+            if !live_walk(root,path,walk,paths,depth+1) {return false}
+            continue
         }
+        if code {
+            if entry.type!=.Regular {return false}
+            if name!=project.PLUGIN_FILE && !strings.has_suffix(name,".slang") && !strings.has_suffix(name,".odin") {continue}
+        } else {
+            if entry.type!=.Regular {continue}
+            if len(paths)>=LIVE_STAGE_FILES {return false}
+        }
+        if _,e:=append(paths,path);e!=nil {return false}
     }
     return true
 }

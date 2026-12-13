@@ -313,6 +313,18 @@ collab_file_apply :: proc(s:^Session,st:^Collab_State,origin:int,relative:string
     return true
 }
 
+// Imported assets carry a source exactly when cooked.
+@(private)
+collab_asset_verify :: proc(s:^Session,a:^asset.Asset) -> (source:^asset.Import_Info,why:string) {
+    types:=&s.app.assets.types
+    if problem:=asset.verify(a,types,"");problem!="" {return nil,problem}
+    e:asset.Error
+    if source,e=asset.import_info(a,types);e!=.None || (source!=nil)!=(.Cooked in a.blob.header.flags) {
+        return nil,"invalid import metadata"
+    }
+    return
+}
+
 // Validate again after a fetch: the host may have moved or replaced the
 // file in the meantime. Only a successful write earns credit or travels.
 @(private)
@@ -328,16 +340,14 @@ collab_file_put :: proc(s:^Session,st:^Collab_State,origin:int,relative:string,p
         h:=a.blob.header
         if h.id!=file.id || h.owner!=file.owner || h.flags!=file.flags ||
            h.kind!=file.kind || h.kind_version!=file.kind_version {return false}
+        source,why:=collab_asset_verify(s,&a)
+        if why!="" {return false}
         // A reimport requires approval even if it would keep the same id.
-        types:=&s.app.assets.types
-        if asset.verify(&a,types,"")!="" {return false}
-        source,e:=asset.import_info(&a,types)
-        if e!=.None || (source!=nil)!=(.Cooked in h.flags) {return false}
         if source!=nil {
             previous:asset.Asset
             if !asset_read(s,relative,&previous,context.allocator) {return false}
             defer asset.asset_close(&previous)
-            old,error:=asset.import_info(&previous,types)
+            old,error:=asset.import_info(&previous,&s.app.assets.types)
             if error!=.None || old==nil || old^!=source^ {return false}
         }
     }

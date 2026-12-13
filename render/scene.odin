@@ -3419,10 +3419,7 @@ touched_settle :: proc(s: ^Scene_State) {
 @(private)
 upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
-	zone := render_zone_begin(r, "instance tree")
-	tlas_settle(s)
-	base.profile_end(zone)
-	zone = render_zone_begin(r, "poses")
+	zone := render_zone_begin(r, "poses")
 	posed := poses_record(r, cmd, frame)
 	base.profile_end(zone)
 	if !posed {return false}

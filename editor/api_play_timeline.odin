@@ -378,7 +378,10 @@ api_step_run :: proc(s:^Session,run:^Api_Step_Run,frame:Api_Step_Frame) -> (ran:
         run_tell_ticked(s,target)
         if step.draw {
             shown:=s.app.stats.frames_drawn!=drawn && !s.app.ui_only && shown_world(s).data==target.world
-            if !shown {
+            if shown {
+                // A paused redraw reuses the same view. This frame already carried its history.
+                if view:=core.world_storage_of(run_ref(s,target),core.View);view!=nil {view.carried={}}
+            } else {
                 s.view_cut=true
                 if !host.app_draw_world(s.app,target.world) {
                     return ran,false,fmt.tprintf("The game could not be drawn after %d ticks: %s",

@@ -546,6 +546,11 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
 @(private="file") UI_Gradient_14 :: enum u8 {Linear,Radial}
 @(private="file") UI_Style_14 :: struct {fill,fill2:[4]u8,gradient:UI_Gradient_14,gradient_angle,stroke_width:f32}
 
+@(private="file") UI_Key_13 :: enum u8 {Fill,Gradient=48}
+@(private="file") UI_Key_14 :: enum u8 {Fill,Gradient=48,Gradient_Angle=56}
+@(private="file") UI_Info_13 :: struct {sets:bit_set[UI_Key_13;u64]}
+@(private="file") UI_Info_14 :: struct {sets:bit_set[UI_Key_14;u64]}
+
 @(private="file")
 ui_13_doc_bytes :: proc(t:^testing.T,types:^asset.Types,styles:[]UI_Style_13) -> []u8 {
     doc:asset.Document
@@ -556,6 +561,12 @@ ui_13_doc_bytes :: proc(t:^testing.T,types:^asset.Types,styles:[]UI_Style_13) ->
     _,e1:=asset.document_put(&doc,types,asset.UI_TABLE_NODES,nodes[:])
     testing.expect_value(t,e1,asset.Error.None)
     if len(styles)>0 {_,e2:=asset.document_put(&doc,types,asset.UI_TABLE_STYLES,styles);testing.expect_value(t,e2,asset.Error.None)}
+    if len(styles)>0 {
+        infos:=make([]UI_Info_13,len(styles),context.temp_allocator)
+        for &info,i in infos {if i==0 {info.sets={.Fill}} else {info.sets={.Gradient}}}
+        _,e3:=asset.document_put(&doc,types,asset.UI_TABLE_STYLE_INFOS,infos)
+        testing.expect_value(t,e3,asset.Error.None)
+    }
     raw,err:=asset.document_bytes(&doc)
     testing.expect_value(t,err,asset.Error.None)
     return raw
@@ -587,6 +598,13 @@ ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
         if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
         testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
         if len(tc.want)==0 {continue}
+        infos,ie:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLE_INFOS,"",UI_Info_14)
+        if testing.expect(t,ie==.None && len(infos)==len(tc.want)) {
+            for info,i in infos {
+                want:=UI_Info_14{sets={.Fill}} if i==0 else UI_Info_14{sets={.Gradient,.Gradient_Angle}}
+                testing.expect_value(t,info,want)
+            }
+        }
         styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_14)
         if !testing.expectf(t,se==.None && len(styles)==len(tc.want),"%s: %v, %d styles",tc.name,se,len(styles)) {continue}
         for want,i in tc.want {testing.expectf(t,styles[i]==want,"%s: style %d is %v, not %v",tc.name,i,styles[i],want)}

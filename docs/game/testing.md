@@ -52,8 +52,8 @@ runs the step and checks them; `mirai test game` (or `mirai test` inside the pro
   pressed) and `exits` (each time a button asked to quit; the run goes on).
 - Drive them as a player in a scenario with `tap_keys` (`Enter`, `Down`, `Escape`), then check
   the storage the menu writes: `tests/scenarios/shell.mirai` does it.
-- `play.ui` is the live tree: each screen, its nodes and where they are in the window;
-  `play.observe` lists the pressable `buttons` with their `rect`.
+- `play.ui` reports node rectangles from the last draw. After an offscreen capture, draw a window
+  frame before using them for clicks. `play.observe` lists pressable `buttons` with their `rect`.
 - A screen that does not show: `engine.diagnostics` problems `gui.bind` and `gui.asset`.
 
 ## Pitfalls that fail silently

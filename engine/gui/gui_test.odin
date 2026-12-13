@@ -441,6 +441,22 @@ the_reference_scales_the_interfaces_with_the_scale_of_the_player :: proc(t:^test
     testing.expect_value(t,surface_scale({1920,1080},{reference={1280,720}},1),f32(1.5))
     testing.expect_value(t,surface_scale({960,540},{reference={1280,720}},2),f32(1.5))
     testing.expect_value(t,surface_scale({1920,1080},{},0),f32(1))
+    app:=new(host.App)
+    defer free(app)
+    app.density,app.drawable=1,{960,540}
+    app.ui_input={size={960,540},pointer={420,352}}
+    settings:=UI_Settings{reference={1920,1080}}
+    repeat:Pad_Repeat
+    for area in ([2][4]i32{{44,84,916,456},{}}) {
+        app.scene=area
+        for p in 0..=1 {
+            rect:=surface_rect(app,p,1)
+            input:=surface_input(&repeat,app,settings,1,nil,rect,true,-1)
+            testing.expect_value(t,input.scale,f32(456.0/1080.0) if area.w>0 else f32(0.5))
+            testing.expect_value(t,input.size,app.ui_input.size)
+            testing.expect_value(t,input.pointer,app.ui_input.pointer)
+        }
+    }
 }
 
 @(test)

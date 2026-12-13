@@ -27,6 +27,9 @@ Interaction_World :: struct {
 Interaction_Test :: struct {
     w:Interaction_World,
     actor,seat:core.Entity,
+    providers:Interaction_Providers,
+    candidates:[]Interaction_Candidate,
+    sight_end:[3]f32,
     walls:[]core.Entity, // what the fake probe hits, in order along any ray
 }
 
@@ -60,7 +63,9 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
     test_world_settle(&f.w)
     queries:=core.World_Queries{open=proc(w:core.World_Read) -> (core.World_Query,bool) {
         return {user=w.data,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
-            walls:=(cast(^Interaction_Test)user).walls
+            f:=cast(^Interaction_Test)user
+            f.sight_end=origin+direction*length
+            walls:=f.walls
             return len(walls)>0?core.World_Hit{entity=walls[0],distance=length/2}:{},len(walls)>0
         }},true
     }}
@@ -69,6 +74,7 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
         parents=core.read(&f.w.parents),
         world={data=f,info=test_world_info(&f.w),place=.World},
         queries=core.ref(&queries),
+        providers=core.ref(&f.providers),
     }
     interaction_step(core.read(&f.w.targets),core.read(&f.w.actors),&f.w.states,&f.w.events,view,{tick=tick,dt=DT,playing=true},nil)
     core.table_settle(&f.w.states,&f.w.entities)
@@ -215,44 +221,38 @@ empty_interaction_has_no_events_or_allocations :: proc(t:^testing.T) {
     testing.expect(t,len(events.items)==0)
 }
 
-// Spatial providers feed non-entity instances (instance != 0) into the exact
-// same focus/use/hold/sight pipeline as Table(Interactable) entities, with
-// unified priority/distance tie-breaking and zero allocations while held.
+@(test)
+interaction_uses_the_transformed_point_for_reach_look_and_sight :: proc(t:^testing.T) {
+    f:=new(Interaction_Test)
+    defer free(f)
+    if !interaction_test_init(t,f) {return}
+    defer test_world_destroy(&f.w)
+    item:=INTERACTABLE_DEFAULT
+    item.mode,item.offset=.Look,{1,0,0}
+    target:=interaction_target_add(f,{3,0,-1},item)
+    test_world_settle(&f.w)
+    pose:=core.edit(&f.w.worlds,target)
+    pose.rotation,pose.scale=quaternion(x=0,y=1,z=0,w=0),{3,1,2}
+    interaction_tick(f,1)
+    state,found:=core.get(&f.w.states,f.actor)
+    testing.expect(t,found && state.target==target)
+    testing.expect_value(t,f.sight_end,[3]f32{0,0,-1})
+    f.walls=[]core.Entity{core.create(&f.w.entities)}
+    interaction_tick(f,2)
+    state,_=core.get(&f.w.states,f.actor)
+    testing.expect(t,state.target==core.NONE)
+}
+
 @(test)
 interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
-    Spatial_Fixture :: struct {
-        using base:Interaction_Test,
-        providers:Interaction_Providers,
-        candidates:[]Interaction_Candidate,
+    query :: proc(
+        w:core.World_Read,actor:core.Entity,reach_origin:[3]f32,
+        visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr,
+    ) {
+        for c in (cast(^Interaction_Test)w.data).candidates {visit(user,c)}
     }
-    query :: proc(w:core.World_Read,actor:core.Entity,body_position:[3]f32,visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
-        sf:=cast(^Spatial_Fixture)w.data
-        for c in sf.candidates {visit(user,c)}
-    }
-    tick :: proc(sf:^Spatial_Fixture,step:u64,use:input.Action_State={}) {
-        state:=input.seat_runtime_edit(&sf.w.runtime,sf.seat)
-        state.actions.count=u32(USE)+1
-        state.actions.states[USE]=use
-        test_world_settle(&sf.w)
-        queries:=core.World_Queries{open=proc(w:core.World_Read) -> (core.World_Query,bool) {
-            return {user=w.data,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
-                walls:=(cast(^Spatial_Fixture)user).walls
-                return len(walls)>0?core.World_Hit{entity=walls[0],distance=length/2}:{},len(walls)>0
-            }},true
-        }}
-        view:=Interaction_View{
-            aims={core.ref(&sf.w.seat_state),core.ref(&sf.w.runtime),core.read(&sf.w.worlds),nil},
-            parents=core.read(&sf.w.parents),
-            world={data=sf,info=test_world_info(&sf.w),place=.World},
-            queries=core.ref(&queries),
-            providers=core.ref(&sf.providers),
-        }
-        interaction_step(core.read(&sf.w.targets),core.read(&sf.w.actors),&sf.w.states,&sf.w.events,view,{tick=step,dt=DT,playing=true},nil)
-        core.table_settle(&sf.w.states,&sf.w.entities)
-    }
-
-    sf:=new(Spatial_Fixture);defer free(sf)
-    if !interaction_test_init(t,&sf.base) {return}
+    sf:=new(Interaction_Test);defer free(sf)
+    if !interaction_test_init(t,sf) {return}
     defer test_world_destroy(&sf.w)
     // Registration deduplicates by query proc pointer.
     testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
@@ -274,7 +274,7 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     sf.candidates=cands[:]
     // Sight hit on the owning entity itself must NOT self-block the spatial instance.
     sf.walls=[]core.Entity{owner}
-    tick(sf,0)
+    interaction_tick(sf,0)
     st,found:=core.get(&sf.w.states,sf.actor)
     testing.expect(t,found && st.target==owner && st.instance==inst_a,"focuses closer spatial instance")
     testing.expect(t,len(sf.w.events.items)==1 && sf.w.events.items[0]=={sf.actor,owner,inst_a,.Focused})
@@ -284,9 +284,9 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     defer mem.tracking_allocator_destroy(&tracker)
     {
         context.allocator=mem.tracking_allocator(&tracker)
-        tick(sf,1,{down=true,pressed=true})
-        tick(sf,2,{down=true})
-        tick(sf,3,{down=true})
+        interaction_tick(sf,1,{down=true,pressed=true})
+        interaction_tick(sf,2,{down=true})
+        interaction_tick(sf,3,{down=true})
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
     testing.expect_value(t,len(sf.w.events.items),3)
@@ -295,7 +295,7 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
 
     // 2. Switching between two spatial instances on the same owner emits Unfocused/Focused.
     cands[0].position={5.0,0,0} // inst_a leaves reach; inst_b takes focus
-    tick(sf,4)
+    interaction_tick(sf,4)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==owner && st.instance==inst_b)
     testing.expect(t,len(sf.w.events.items)==5 && sf.w.events.items[3]=={sf.actor,owner,inst_a,.Unfocused} && sf.w.events.items[4]=={sf.actor,owner,inst_b,.Focused})
@@ -303,20 +303,33 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     // 3. Entity target competes by unified distance & priority with spatial instances.
     door_item:=INTERACTABLE_DEFAULT
     door_item.sight=false
-    door:=interaction_target_add(&sf.base,{1.2,0,0},door_item)
-    tick(sf,5)
+    door:=interaction_target_add(sf,{1.2,0,0},door_item)
+    interaction_tick(sf,5)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==door && st.instance==0,"closer entity beats farther spatial instance")
 
     // Higher-priority spatial instance beats closer entity; wall hides it when sight=true.
     cands[1].item.priority=2
-    tick(sf,6)
+    interaction_tick(sf,6)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==owner && st.instance==inst_b,"higher priority spatial instance beats closer entity")
     sf.walls=[]core.Entity{wall}
-    tick(sf,7)
+    interaction_tick(sf,7)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==door && st.instance==0,"wall blocks sight of spatial instance, falling back to entity")
+
+    // Providers supply final world points for entities too. Neither self nor NONE may win.
+    sf.walls=nil
+    item:=INTERACTABLE_DEFAULT
+    item.offset={10,0,0}
+    for invalid,i in ([2]core.Entity{sf.actor,core.NONE}) {
+        cands[0]={entity=owner,position={0,0,-1},item=item}
+        cands[1]={entity=invalid,position={0,0,-0.5},item=item}
+        interaction_tick(sf,u64(8+i))
+        st,_=core.get(&sf.w.states,sf.actor)
+        testing.expect(t,st.target==owner && st.instance==0)
+        testing.expect_value(t,sf.sight_end,[3]f32{0,0,-1})
+    }
 }
 
 @(test)

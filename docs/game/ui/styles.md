@@ -81,8 +81,8 @@ And a screen that uses it:
 
 ```json
 {"use": ["menu/theme.ui", "menu/select_row.ui"],
- "nodes": [{"name": "sun", "kind": "select_row", "label": "Sun shadows",
-            "options": "Off|On", "bind": "Graphics_Settings.sun_shadows"}]}
+ "nodes": [{"name": "shadows", "kind": "select_row", "label": "Shadows",
+            "options": "Off|Low|Medium|High|Ultra", "bind": "Graphics_Settings.shadows"}]}
 ```
 
 - `params` says where each goes: `node.field` (`text`, `style`, `bind_text`, `bind_value`,

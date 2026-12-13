@@ -3,7 +3,6 @@ package playtest_editor
 import "base:runtime"
 import "core:fmt"
 import "core:math/linalg"
-import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
@@ -15,7 +14,6 @@ import egui "mirai:engine/gui"
 import input "mirai:engine/input"
 import erender "mirai:engine/render"
 import "mirai:host"
-import "mirai:project"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
@@ -38,7 +36,6 @@ AUDIT_FLAGS :: 64
 @(private) AUDIT_DIELECTRIC :: f32(0.05)  // metallic under which a material is not a metal
 @(private) AUDIT_COSTS :: 3               // costliest parts a frame over budget names
 @(private) AUDIT_STATUS_ANSWER :: 256*1024
-@(private) AUDIT_CAPTURE_ANSWER :: 4096   // bytes of what capture answers when it writes a file
 // A frame is crushed when this share of it is under img.BLACK_LUMA (0.02
 // linear, about 38 of 255 shown): a night scene keeps more than a tenth of it
 // above that in its lights, its sky and the ground they light.
@@ -50,15 +47,14 @@ AUDIT_FLAGS :: 64
 @(private) AUDIT_CLIPPED_LUMA :: f32(0.8) // linear luminance of the median pixel of a clipped frame
 @(private) AUDIT_FRAME_SIZE :: 256        // pixels of the width of the frame the audit measures
 @(private) AUDIT_FRAME_FILE :: ".mirai/captures/audit-frame.png"
-@(private) AUDIT_LEFT_OUT_FILE :: ".mirai/captures/audit-left-out.png"
 // Pixels of the frame of AUDIT_FRAME_SIZE an effect changes under which nobody
 // sees it: a spot of 4 by 4. A pixel changes when a channel moves by more than
 // AUDIT_PIXEL_STEP of 255: past the noise of dithering and the shift of the
 // whole frame (up to 9) when an effect leaves what the exposure meters.
-// Judged only of an effect whose reach covers AUDIT_SHOWN_PIXELS or more: far
+// Judged only of an effect whose particles cover AUDIT_SHOWN_PIXELS or more: far
 // away, a few pixels are all an effect should take.
 @(private) AUDIT_UNSEEN_PIXELS :: 16
-@(private) AUDIT_SHOWN_PIXELS :: f32(4*AUDIT_UNSEEN_PIXELS)
+@(private) AUDIT_SHOWN_PIXELS :: 4*AUDIT_UNSEEN_PIXELS
 @(private) AUDIT_PIXEL_STEP :: 16
 @(private) AUDIT_EFFECTS :: 8             // effects in view the audit measures, each with two frames more
 // A mesh drawn evenly more than this many times larger than its size is in
@@ -582,7 +578,9 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
         if r,_=editor.api_play_run(s,call,p.player);r==nil {api.call_failf(call,api.SERVER_ERROR,"The game ended during the %d ticks of the audit",p.ticks);return}
     }
     status:=audit_status(call)
-    frame,measured:=audit_frame_measure(s,call,p.player,AUDIT_FRAME_FILE)
+    frame,measured:=editor.api_audit_frame(s,call,r,AUDIT_FRAME_SIZE,AUDIT_FRAME_FILE)
+    if call.failed {return}
+    defer if measured {delete(frame.pixels,s.app.allocator)}
     a:=Audit{s=s,w=editor.run_ref(s,r),allocator=call.allocator}
     a.flags=make([dynamic]Audit_Flag,call.allocator)
     a.summary.textures_pending=status.textures.pending
@@ -617,7 +615,7 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
                 fix="world exposure in the docs: a light or emission thousands of times too strong, a manual exposure far too high, or an Auto max_ev100 under the light of the scene (about 15 in direct sun)"})
         }
         audit_window_exposure(&a,r,blown)
-        audit_effects(&a,call,p.player)
+        audit_effects(&a,call,r,frame)
     }
     api.call_result(call,Api_Audit)^=audit_finish(&a)
 }
@@ -627,19 +625,6 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
 @(private)
 audit_exposure :: proc "contextless" (stats:img.Image_Stats) -> (dark,blown:bool) {
     return stats.black_percent>=AUDIT_CRUSHED_PERCENT,stats.saturated_percent>=AUDIT_CLIPPED_PERCENT && stats.p50>=AUDIT_CLIPPED_LUMA
-}
-
-// The frame of the game as capture draws it, written to file and read back;
-// false without a GPU or when it could not be drawn or read.
-@(private)
-audit_frame_measure :: proc(s:^editor.Session,call:^api.Call,player:int,file:string) -> (frame:img.Image,measured:bool) {
-    if s.app==nil || s.app.renderer==nil || s.project_root=="" {return}
-    buffer:[AUDIT_CAPTURE_ANSWER]u8
-    params:=fmt.tprintf(`{{"of":"Game","player":%d,"width":%d,"path":"%s"}}`,player,AUDIT_FRAME_SIZE,file)
-    if _,_,called:=editor.api_scenario_call(call.server,"capture",params,buffer[:]);!called {return}
-    error:img.Error
-    frame,error=img.image_load(project.path(s.project_root,file,allocator=context.temp_allocator),context.temp_allocator)
-    return frame,error==.None
 }
 
 // The first frames of Play in the window: a capture meters its view at once,
@@ -668,78 +653,87 @@ audit_window_exposure :: proc(a:^Audit,r:^editor.Run,captured_blown:bool) {
 // settles (shadows, indirect light). An effect too dim for the exposure, drawn
 // behind the scene or with a program that draws nothing shows nothing.
 @(private)
-audit_effects :: proc(a:^Audit,call:^api.Call,player:int) {
+audit_effects :: proc(a:^Audit,call:^api.Call,r:^editor.Run,first:img.Image) {
     found:[editor.PROVIDER_CAPACITY]editor.Audit_Provider
     providers:=found[:editor.provided_all(a.s,found[:])]
-    view:=core.world_storage_of(a.w,core.View)
-    if view==nil {return}
-    for provider in providers {
-        if provider.shown==nil || provider.leave_out==nil {continue}
-        shown:=make([dynamic]editor.Audit_Shown,context.temp_allocator)
-        provider.shown(a.s,a.w,&shown,context.temp_allocator)
-        for &item in shown {
+    views:[]editor.Audit_View
+    shown:=make([dynamic]editor.Audit_Shown,call.allocator)
+    ends:[editor.PROVIDER_CAPACITY+1]int
+    for provider,i in providers {
+        if provider.shown!=nil && provider.leave_out!=nil {
+            if views==nil {
+                ok:bool
+                views,ok=editor.audit_views(a.s.app,a.w,first.width,first.height)
+                if !ok {api.call_fail(call,api.SERVER_ERROR,"Could not read the game depth for the audit");return}
+            }
+            if !provider.shown(a.s,a.w,views,&shown) {
+                api.call_fail(call,api.SERVER_ERROR,"Could not read the effects of the captured frame")
+                return
+            }
+        }
+        ends[i+1]=len(shown)
+    }
+    for provider,i in providers {
+        for &item in shown[ends[i]:ends[i+1]] {
             if a.summary.effects_measured>=AUDIT_EFFECTS {return}
-            covered:=audit_covered(view^,item.at,item.reach)
-            if !audit_unseen(0,covered) {continue}
+            covered:=item.covered
+            if covered<AUDIT_SHOWN_PIXELS {continue}
             provider.leave_out(a.s,a.w,item.entity)
-            without,left:=audit_frame_measure(a.s,call,player,AUDIT_LEFT_OUT_FILE)
+            without,left:=editor.api_audit_frame(a.s,call,r,AUDIT_FRAME_SIZE)
             provider.leave_out(a.s,a.w,core.NONE)
-            frame,measured:=audit_frame_measure(a.s,call,player,AUDIT_LEFT_OUT_FILE)
-            if !left || !measured {continue}
+            if !left {return}
+            defer delete(without.pixels,a.s.app.allocator)
+            frame,measured:=editor.api_audit_frame(a.s,call,r,AUDIT_FRAME_SIZE)
+            if !measured {return}
+            defer delete(frame.pixels,a.s.app.allocator)
             a.summary.effects_measured+=1
             diff,error:=img.image_diff(frame,without,{},AUDIT_PIXEL_STEP,allocator=context.temp_allocator)
             if error!=.None {continue}
             pixels:=int(diff.over_threshold_percent*f64(diff.pixels)/100+0.5)
             if !audit_unseen(pixels,covered) {continue}
             audit_add(a,{severity=.Error,area=.Render,code="render.effect_unseen",entity=audit_entity(a,item.entity),
-                message=fmt.aprintf("Its effect %s has particles alive in view that should cover about %.0f pixels, and changes %d pixels of the frame (%s): the player does not see it",item.what,covered,pixels,AUDIT_FRAME_FILE,allocator=a.allocator),
-                fix="particle.instance.inspect says why: too dim for the exposure of the scene (raise its emission or make it Relative), hidden behind what is in front, or a program that draws nothing"})
+                message=fmt.aprintf("Effect %s covers about %d pixels. Removing it changed %d pixels above threshold across the frame (%s).",item.what,covered,pixels,AUDIT_FRAME_FILE,allocator=a.allocator),
+                fix="Use particle.instance.inspect to check active layers, occlusion and the draw program. Compare distortion against a contrasting edge in the background."})
         }
     }
-    os.remove(project.path(a.s.project_root,AUDIT_LEFT_OUT_FILE,allocator=context.temp_allocator))
 }
 
 // Whether an effect that should cover covered pixels of the frame the audit
 // measures and changed pixels of it shows nothing.
 @(private)
-audit_unseen :: proc "contextless" (pixels:int,covered:f32) -> bool {return covered>=AUDIT_SHOWN_PIXELS && pixels<AUDIT_UNSEEN_PIXELS}
-
-// The pixels of the frame the audit measures a disc of radius reach at point
-// covers, through the camera of a view; 0 when the point is behind it or out
-// of the image.
-@(private)
-audit_covered :: proc "contextless" (view:core.View,point:[3]f32,reach:f32) -> f32 {
-    pixel,_,ahead:=core.view_project(view,point)
-    size:=[2]f32{max(view.size.x,1),max(view.size.y,1)}
-    if !ahead || pixel.x<0 || pixel.y<0 || pixel.x>size.x || pixel.y>size.y {return 0}
-    edge,_,edge_ahead:=core.view_project(view,point+mm.quat_rotate(view.rotation,{reach,0,0}))
-    if !edge_ahead {return 0}
-    radius:=linalg.length(edge-pixel)*AUDIT_FRAME_SIZE/size.x
-    return 3.14159265*radius*radius
-}
+audit_unseen :: proc "contextless" (pixels,covered:int) -> bool {return covered>=AUDIT_SHOWN_PIXELS && pixels<AUDIT_UNSEEN_PIXELS}
 
 // A rig as the ticks of the audit saw it.
 @(private)
 Audit_Rig :: struct {
-    entity:core.Entity,
+    entity,reference:core.Entity,
+    placement:mm.Transform,
     bones:[][3]f32,    // m, of the last tick watched, in the space of the entity
+    sampled:[][3]f32,  // m, sampled clip pose of the last tick watched, before modifiers
     names:[]string,
+    source:u64,
+    time:f32,
+    continuous:bool,   // true on the last tick when clip playback advanced without a cut or wrap
     playing:bool,      // in the last tick watched
-    extent:f32,        // m, the farthest a bone was from the entity
+    extent:f32,        // m, the farthest a bone was from its reference frame
     played:int,        // ticks it played from one to the next with the same bones
     moved:f32,         // m, the most a bone moved in one of those
-    jump:f32,          // m, the most a bone moved in one tick
+    jump:f32,          // m, the worst unexpected bone move in one tick
+    jump_authored:f32, // m, authored clip move on that tick (0 if cut/wrap/unknown)
     jump_bone,jump_tick:int,
 }
 
-// The most a bone moved between two poses of the same bones, and which;
-// bone -1 when they are not of the same bones.
+@(private) AUDIT_CLIP_STEP_MAX :: f32(0.15) // s, max monotonic clip advance counted as continuous playback
+
+// Judge jumps in the carrier's frame. For a frozen clip the socket moving
+// does not count: the rig has to change its own pose.
 @(private)
-audit_bones_moved :: proc(before,after:[][3]f32) -> (most:f32,bone:int) {
-    if len(before)!=len(after) || len(before)==0 {return 0,-1}
-    bone=0
+audit_bones_moved :: proc(before,after:[][3]f32,from,to:mm.Transform) -> (most:f32,bone:int,local:f32) {
+    if len(before)!=len(after) || len(before)==0 {return 0,-1,0}
     for at,i in before {
-        if moved:=linalg.length(after[i]-at);moved>most {most,bone=moved,i}
+        move:=mm.transform_point(to,after[i])-mm.transform_point(from,at)
+        if moved:=linalg.length(move);moved>most {most,bone=moved,i}
+        local=max(local,linalg.length(after[i]-at))
     }
     return
 }
@@ -750,9 +744,11 @@ audit_bones_moved :: proc(before,after:[][3]f32) -> (most:f32,bone:int) {
 audit_rig_frozen :: proc "contextless" (played:int,moved:f32) -> bool {return played>=AUDIT_FROZEN_TICKS && moved<=AUDIT_STILL}
 
 // Whether a bone that moved jump in one tick, in a rig that reaches extent
-// from its entity, jumped: a head that leaves its neck, a pop of the skin.
+// from its reference frame, jumped beyond its continuous authored motion.
 @(private)
-audit_bone_snap :: proc "contextless" (jump,extent:f32) -> bool {return jump>max(AUDIT_SNAP_SHARE*extent,AUDIT_SNAP_LEAST)}
+audit_bone_snap :: proc "contextless" (jump,extent:f32,authored:f32=0) -> bool {
+    return jump>max(AUDIT_SNAP_SHARE*extent,AUDIT_SNAP_LEAST) && jump>authored*1.25+AUDIT_SNAP_LEAST
+}
 
 // Takes the poses of the rigs of a run after a tick into rigs, through the plugins that pose them.
 @(private)
@@ -763,38 +759,72 @@ audit_rigs_watch :: proc(s:^editor.Session,r:^editor.Run,tick:int,rigs:^[dynamic
     for provider in found[:editor.provided_all(s,found[:])] {
         if provider.poses!=nil {provider.poses(s,w,&poses,context.temp_allocator)}
     }
-    for &pose in poses {
-        rig:^Audit_Rig
-        for &known in rigs {
-            if known.entity==pose.entity {rig=&known;break}
+    // First determine each rig's clip continuity before checking attached children against carriers.
+    rig_index := proc(rigs:[]Audit_Rig,entity:core.Entity) -> int {
+        for &known,i in rigs {if known.entity==entity {return i}}
+        return -1
+    }
+    step_continuous:=make([]bool,len(poses),context.temp_allocator)
+    for &pose,pi in poses {
+        if idx:=rig_index(rigs[:],pose.entity);idx>=0 {
+            rig:=&rigs[idx]
+            dt_clip:=pose.time-rig.time
+            step_continuous[pi]=rig.reference==pose.reference && rig.source==pose.source && !pose.cut && dt_clip>=0 && dt_clip<=AUDIT_CLIP_STEP_MAX
         }
-        if rig==nil {
+    }
+    for &pose,pi in poses {
+        idx:=rig_index(rigs[:],pose.entity)
+        if idx<0 {
             append(rigs,Audit_Rig{entity=pose.entity,jump_bone=-1})
-            rig=&rigs[len(rigs)-1]
+            idx=len(rigs)-1
         }
-        most,bone:=audit_bones_moved(rig.bones,pose.bones)
+        rig:=&rigs[idx]
+        most,bone,local:=audit_bones_moved(rig.bones,pose.bones,rig.placement,pose.placement)
         if bone<0 {
             rig.bones=slice.clone(pose.bones,allocator)
+            rig.sampled=slice.clone(pose.sampled,allocator)
             rig.names=make([]string,len(pose.names),allocator)
             for name,i in pose.names {rig.names[i]=strings.clone(name,allocator)}
         } else {
-            if rig.playing && pose.playing {rig.played+=1;rig.moved=max(rig.moved,most)}
-            if most>rig.jump {rig.jump,rig.jump_bone,rig.jump_tick=most,bone,tick}
+            if rig.playing && pose.playing {rig.played+=1;rig.moved=max(rig.moved,local)}
+            if rig.reference==pose.reference {
+                cont:=step_continuous[pi]
+                if cont && pose.reference!=pose.entity {
+                    carrier_cont:=false
+                    for &other,oi in poses {
+                        if other.entity==pose.reference {carrier_cont=step_continuous[oi];break}
+                    }
+                    cont=carrier_cont
+                }
+                authored:f32
+                if cont && len(rig.sampled)==len(pose.sampled) && bone<len(pose.sampled) {
+                    authored=linalg.length(mm.transform_point(pose.placement,pose.sampled[bone])-mm.transform_point(rig.placement,rig.sampled[bone]))
+                }
+                if excess:=most-authored*1.25;excess>rig.jump-rig.jump_authored*1.25 || (rig.jump_bone<0 && most>rig.jump) {
+                    rig.jump,rig.jump_authored,rig.jump_bone,rig.jump_tick=most,authored,bone,tick
+                }
+            }
             copy(rig.bones,pose.bones)
+            if len(rig.sampled)==len(pose.sampled) {
+                copy(rig.sampled,pose.sampled)
+            } else {
+                rig.sampled=slice.clone(pose.sampled,allocator)
+            }
         }
-        rig.playing=pose.playing
-        for at in pose.bones {rig.extent=max(rig.extent,linalg.length(at))}
+        rig.playing,rig.reference,rig.placement=pose.playing,pose.reference,pose.placement
+        rig.source,rig.time,rig.continuous=pose.source,pose.time,step_continuous[pi]
+        for at in pose.bones {rig.extent=max(rig.extent,linalg.length(mm.transform_point(pose.placement,at)))}
     }
 }
 
 @(private)
 audit_rigs :: proc(a:^Audit,rigs:[]Audit_Rig) {
     for &rig in rigs {
-        if audit_bone_snap(rig.jump,rig.extent) {
+        if audit_bone_snap(rig.jump,rig.extent,rig.jump_authored) {
             name:=rig.jump_bone<len(rig.names) && rig.names[rig.jump_bone]!=""?rig.names[rig.jump_bone]:fmt.tprintf("%d",rig.jump_bone)
             audit_add(a,{severity=.Error,area=.Animation,code="animation.bone_snap",entity=audit_entity(a,rig.entity),
-                message=fmt.aprintf("Its bone %s jumped %.2f m in tick %d of the audit, in a rig %.2f m across from its entity: it pops off where it was",name,rig.jump,rig.jump_tick,rig.extent,allocator=a.allocator),
-                fix="animation.history over that tick says what changed it: a clip that loops with its root motion not taken out, a cut between actions with no blend, or a pose request far from the rig"})
+                message=fmt.aprintf("Bone %s moved %.2f m relative to the carrier in tick %d of the audit. The rig extends %.2f m from its origin.",name,rig.jump,rig.jump_tick,rig.extent,allocator=a.allocator),
+                fix="Compare animation.history and animation.inspect with the source motion. Check for a loop with root motion, an unblended cut or a sudden change of socket."})
         }
         if audit_rig_frozen(rig.played,rig.moved) {
             audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),

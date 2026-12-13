@@ -284,10 +284,34 @@ pipeline_store_replaces_a_file_it_cannot_read :: proc(t: ^testing.T) {
 	}
 }
 
-// The file is written once what a run compiled since the last write took
-// longer than that write, so a process that ends without destroying its device
-// loses little compiling; each write takes in what
-// another process wrote meanwhile, and one it cannot read is replaced.
+@(test)
+pipeline_store_batches_small_additions_but_checkpoints_expensive_compiles :: proc(t: ^testing.T) {
+	s: Pipeline_Store
+	pipeline_store_init(&s, TEST_DEVICE)
+	defer pipeline_store_destroy(&s)
+	// A fast rename into the OS cache still rewrites a 240 MiB file. Four small
+	// compiles at four seconds each cross the recovery threshold (15 s) once.
+	s.stamp[1], s.save_cost = 240 << 20, time.Millisecond
+	for key in 1 ..= 4 {
+		blob := test_blob(u64(key), 1024, nil, context.temp_allocator)
+		due := pipeline_store_put(&s, u64(key), blob, 4 * time.Second)
+		testing.expect_value(t, due, key == 4)
+	}
+	// With enough new bytes, the ordinary write cost determines when to save.
+	s.stamp[1], s.unsaved = 40 << 10, 0
+	blob := test_blob(5, 1024, nil, context.temp_allocator)
+	testing.expect(t, pipeline_store_put(&s, 5, blob, 9 * time.Millisecond))
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	if !testing.expect(t, pipeline_store_save(&s, path)) {return}
+	files := len(s.files)
+	testing.expect(t, pipeline_store_flush(&s, path) && len(s.files) == files, "a completed checkpoint covers the batch")
+	pipeline_store_put(&s, 6, test_blob(6, 512, nil, context.temp_allocator), time.Nanosecond)
+	testing.expect(t, pipeline_store_flush(&s, path) && s.owned == 0, "flush even a partial batch on exit")
+}
+
+// Each write takes in what another process wrote meanwhile and replaces an unreadable file.
 @(test)
 pipeline_store_is_written_as_its_compiling_adds_up_with_what_others_wrote :: proc(t: ^testing.T) {
 	folder := base.test_folder(t, "pipeline-store")

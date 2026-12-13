@@ -2994,6 +2994,10 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 	flux := sky_flux(s.sun, s.environment, s.lights_scale) + s.light_flux
 	if abs(flux - s.flux_seen) > GI_BLACKOUT_SHARE * max(flux, s.flux_seen) {
 		scene_relit(s)
+		// The distance field and the geometry of cached hits still stand.
+		if r.ddgi.valid && r.ddgi.needs_clear == .None && flux < GI_BLACKOUT_RETAIN * s.flux_seen {
+			r.ddgi.needs_clear = .Light
+		}
 		r.gi_warm_spread = max(r.gi_warm_spread, ddgi_warm_frames(&r.ddgi, GI_BLACKOUT_UPDATES))
 	}
 	s.flux_seen = flux

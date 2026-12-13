@@ -345,15 +345,14 @@ model_import :: proc(path:string,formats:[]importer.Format,options:importer.Impo
 // Writes a model read from path as model_import does: its assets and the
 // prefab of its hierarchy; only its clips with Import_Settings.skeleton.
 model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.Import_Options,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
+    if len(model.nodes)>0 && options.settings.skeleton=={} && options.world==nil {
+        return {},importer.error_make(.Write,"the prefab of %s needs the game types from the project's editor library: %s",path,author.BUILD_FIX)
+    }
     if report,error=importer.import_write(model,options,allocator);error.code!=.None {return}
-    if len(model.nodes)==0 || report.settings.skeleton!={} || report.prefab_path=="" {return report,{}}
+    if report.prefab_path=="" {return report,{}}
     name:=filepath.stem(path)
     source:=importer.source_path(path)
     id,target:=report.prefab,report.prefab_path
-    if options.world==nil {
-        importer.report_destroy(&report)
-        return {},importer.error_make(.Write,"the prefab %s is written in the types of the game, which the library of the project's editor has: %s",target,author.BUILD_FIX)
-    }
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
@@ -362,8 +361,9 @@ model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.
     built,prefab_error:=model_prefab(model,&report,&types,options.world,id,name,target,&report.prefab_info,allocator)
     base.profile_end(prefab_zone)
     if prefab_error!=.None {
+        error=importer.error_make(.Write,"the prefab %s could not be written: %v",target,prefab_error)
         importer.report_destroy(&report)
-        return {},importer.error_make(.Write,"the prefab %s could not be written: %v",target,prefab_error)
+        return {},error
     }
     size:int
     if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {size=int(info.size)}

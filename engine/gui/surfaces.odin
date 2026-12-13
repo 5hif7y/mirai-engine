@@ -102,7 +102,7 @@ surface_rect :: proc(app:^host.App,p,count:int) -> [4]f32 {
 // only for the player that has the keyboard, the navigation of the gamepads
 // of its player (-1: all) and the scale of the settings.
 @(private)
-surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scale:f32,gamepads:[]core.Gamepad,rect:[4]f32,keyboard:bool,gamepad:int,window:bool) -> (input:ui.Input) {
+surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scale:f32,gamepads:[]core.Gamepad,rect:[4]f32,keyboard:bool,gamepad:int) -> (input:ui.Input) {
     input=app.ui_input
     if app.platform!=nil && platform.window_relative_mouse(app.platform) {input.pointer_absent=true}
     if !keyboard {
@@ -112,7 +112,7 @@ surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scal
     }
     input.pad=pad_input(repeat,gamepads,gamepad,input.dt)
     input.scroll,input.aim=pad_sticks(gamepads,gamepad)
-    input.scale=surface_scale(window?input.size:rect.zw,settings,scale)
+    input.scale=surface_scale(rect.zw,settings,scale)
     return
 }
 

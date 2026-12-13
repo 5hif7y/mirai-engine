@@ -278,3 +278,94 @@ a_hull_floods_through_its_open_ports_under_the_fluid_drains_once_closed_and_a_sa
     modular_test_tick(&f,10)
     testing.expectf(t,modular_test_fill(&f,air)==0,"negative flood/drain keeps fill in [0,1] and asymmetric mate stays detached: %v",modular_test_fill(&f,air))
 }
+
+// A closed square of rooms auto-links its closing face on join, explicit link
+// connects already-joined modules without moving them, and an Outline enclosure
+// floods and drains like a box.
+@(test)
+loops_auto_link_explicit_link_connects_without_moving_and_outline_enclosures_flood :: proc(t:^testing.T) {
+    f:Modular_Test
+    if !modular_test_init(t,&f) {return}
+    defer modular_test_destroy(&f)
+    sea:=modular_test_entity(&f,{0,10,0})
+    core.add(&f.fluids,sea,phys.Fluid{density=1025})
+    core.add(&f.volumes,sea,volume.plane())
+
+    // Build a 2x2 square of 4x4 rooms: each room has two ports at 90 degrees (+X and +Z).
+    Corner :: struct {module,air,p0,p1:core.Entity}
+    make_corner :: proc(f:^Modular_Test,pos:[3]f32) -> (c:Corner) {
+        r:=modular_test_room(f,pos)
+        c.module,c.air,c.p0=r.module,r.air,r.side
+        c.p1=modular_test_port(f,r.module,{0,0,2},{0,0,1})
+        return
+    }
+    c0:=make_corner(&f,{0,0,0})
+    c1:=make_corner(&f,{20,0,0})
+    c2:=make_corner(&f,{40,0,0})
+    c3:=make_corner(&f,{60,0,0})
+    modular_test_tick(&f)
+
+    // Chain c1 onto c0 (+X -> -X), c2 onto c1, c3 onto c2: c3's other port lands face-to-face on c0.p1.
+    join(&f.asked,c1.p1,c0.p0)
+    modular_test_tick(&f)
+    join(&f.asked,c2.p1,c1.p0)
+    modular_test_tick(&f)
+    join(&f.asked,c3.p1,c2.p0)
+    modular_test_tick(&f)
+    testing.expect_value(t,f.host.problems.count,0)
+
+    p0_close,_:=core.get(&f.ports,c0.p1)
+    p3_close,_:=core.get(&f.ports,c3.p0)
+    testing.expect(t,p0_close.mate==c3.p0 && p3_close.mate==c0.p1,"closing the 2x2 square auto-linked the fourth seam")
+
+    // Separate the closing seam and seal c0.p0 so c0 is an isolated hull; an open ceiling hatch on c3
+    // floods c3 alone, and explicit link reconnects c3 to c0 without moving anything so c0 floods too.
+    before:=modular_test_world(&f,c3.module).position
+    hatch:=modular_test_port(&f,c3.module,{0,1,0},{0,1,0},Port{sealed=false})
+    separate(&f.asked,c0.p1)
+    seal(&f.asked,c0.p0,true)
+    modular_test_tick(&f,30)
+    testing.expect(t,modular_test_fill(&f,c3.air)>0 && modular_test_fill(&f,c0.air)==0,"isolated by separate+seal, c3 floods while c0 stays dry")
+    link(&f.asked,c3.p0,c0.p1)
+    modular_test_tick(&f,30)
+    testing.expect_value(t,f.host.problems.count,0)
+    testing.expect(t,linalg.length(modular_test_world(&f,c3.module).position-before)<1e-4,"link moves neither module")
+    testing.expect(t,modular_test_fill(&f,c0.air)>0 && modular_test_breach(&f,c0.air)==hatch,"explicit link reconnected the hull across the fourth seam")
+    seal(&f.asked,hatch,true)
+    modular_test_tick(&f,150)
+    testing.expect(t,modular_test_fill(&f,c0.air)==0 && modular_test_fill(&f,c3.air)==0,"hatch closed, the linked loop drains dry")
+
+    // Invalid link cases report exact problem codes.
+    core.problems_clear(&f.host.problems)
+    link(&f.asked,c3.p0,c0.p1)
+    modular_test_tick(&f)
+    testing.expect(t,core.problem_find(&f.host.problems,c3.p0,"modular.joined")!=nil)
+    core.problems_clear(&f.host.problems)
+    bad_kind:=modular_test_port(&f,c0.module,{0,-1,0},{0,-1,0},Port{kind=2,sealed=true})
+    free_other:=modular_test_port(&f,c1.module,{0,-1,0},{0,-1,0},Port{kind=3,sealed=true})
+    link(&f.asked,bad_kind,free_other)
+    modular_test_tick(&f)
+    testing.expect(t,core.problem_find(&f.host.problems,bad_kind,"modular.kind")!=nil)
+    core.problems_clear(&f.host.problems)
+
+    // Outline enclosure (octagonal multipurpose room) floods through an open port and drains once sealed.
+    oct_mod:=modular_test_entity(&f,{0,0,-20})
+    core.add(&f.modules,oct_mod,Module{})
+    oct_air:=modular_test_entity(&f,{},parent=oct_mod)
+    core.add(&f.volumes,oct_air,volume.outline(2))
+    spline:=volume.Spline{count=4}
+    spline.points[0]={position={-2,0,-2}}
+    spline.points[1]={position={2,0,-2}}
+    spline.points[2]={position={2,0,2}}
+    spline.points[3]={position={-2,0,2}}
+    core.add(&f.splines,oct_air,spline)
+    core.add(&f.fluids,oct_air,phys.Fluid{priority=1})
+    core.add(&f.enclosures,oct_air,Enclosure{flood=1,drain=1})
+    oct_port:=modular_test_port(&f,oct_mod,{2,0,0},{1,0,0})
+    modular_test_tick(&f,120)
+    testing.expect_value(t,f.host.problems.count,0)
+    testing.expectf(t,modular_test_fill(&f,oct_air)==0.5 && modular_test_breach(&f,oct_air)==oct_port,"outline enclosure flooded to its open port: %v",modular_test_fill(&f,oct_air))
+    seal(&f.asked,oct_port,true)
+    modular_test_tick(&f,90)
+    testing.expectf(t,modular_test_fill(&f,oct_air)==0 && modular_test_breach(&f,oct_air)==core.NONE,"sealed outline enclosure drained: %v",modular_test_fill(&f,oct_air))
+}

@@ -12,6 +12,9 @@ import "core:math/linalg"
 
 // The share of the light of the scene whose change is a blackout.
 GI_BLACKOUT_SHARE :: f32(0.5)
+// Below a quarter of the previous flux, tracing against the old irradiance
+// recycles more light than the warm updates can remove.
+GI_BLACKOUT_RETAIN :: f32(0.25)
 // The warm updates of a blackout.
 GI_BLACKOUT_UPDATES :: 16
 // The area around the eye the sun and the sky are weighed over against the local lights, square metres.

@@ -1,6 +1,12 @@
 package editor
 
+import "core:fmt"
+import "core:os"
 import "core:testing"
+import "core:time"
+import "mirai:cook/workspace"
+import "mirai:host"
+import "mirai:std/base"
 
 // A headless editor draws its UI at the density asked for, which a restart keeps; a window takes the one of its display.
 @(test)
@@ -60,4 +66,22 @@ the_turn_of_the_gpu_is_a_handle_and_a_restart_passes_its_own :: proc(t:^testing.
     _,ok=options_read({"--gpu-turn","many"})
     testing.expect(t,!ok)
     testing.expect_value(t,len(options_passed({"--headless","--gpu-turn","1234"})),1)
+}
+
+@(test)
+a_cpu_session_runs_during_a_measurement_but_cannot_start_another :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"gpu-turn")
+    if root=="" {return}
+    other:=fmt.tprintf("pid %d, measurement",os.get_pid()+1)
+    lock,held:=workspace.lock_acquire(workspace.lock_path(root,workspace.MEASURE_LOCK,context.temp_allocator),other)
+    testing.expect(t,held)
+    if !held {return}
+    defer workspace.lock_release(&lock)
+    app:host.App
+    s:=Session{app=&app,engine_root=root,headless=true}
+    ok,holder:=gpu_work_begin(&s,"",time.Millisecond)
+    testing.expect(t,ok && holder=="",holder)
+    measure,taken,by,why:=workspace.measure_try(root,"profile.capture")
+    defer workspace.lock_release(&measure)
+    testing.expect(t,!taken && why==.Measurement && by==other,by)
 }

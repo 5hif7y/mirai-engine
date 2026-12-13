@@ -140,6 +140,8 @@ opens. `cook/upgrade` holds it all.
   `SCENE_VERSION`. A step is frozen: it declares the layouts of its two versions itself, with the
   defaults a field had then, and reads the old one by field names
   (`scene_5`: `Mesh_Renderer.materials[8]` to `material` + `Material_Slots`).
+  An additive field such as `Interactable.offset` needs no step or version bump. Name migration
+  keeps the other fields and supplies zero for the missing offset, preserving the pivot.
   `asset.scene_from_document` adopts a scene of the version a step reads.
 - **Opening a project runs them.** `upgrade.project_open` scans the assets of the project, of
   its plugins and the recipes of both; each file older than the build goes through the steps from

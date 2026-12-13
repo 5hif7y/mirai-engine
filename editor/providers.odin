@@ -164,9 +164,15 @@ Rig_Provider :: struct {
 
 Rig_Pose :: struct {
     entity:core.Entity,
+    reference:core.Entity, // the rig carrying this one, or itself
+    placement:mm.Transform, // entity space to the rigid frame of reference, in metres
     playing:bool,    // it plays what should move it: a clip of some length or a .character, at a speed, not ended
     bones:[][3]f32,  // m, where each bone is in the space of the entity, which moves none of them
+    sampled:[][3]f32, // m, pose sampled from clips/layers before modifiers; empty if unavailable
     names:[]string,  // of each bone, "" when unknown
+    source:u64,      // identity of active clip(s) and attachment socket
+    time:f32,        // s, primary clip clock
+    cut:bool,        // true when an unblended cut or clip wrap happened on this tick
 }
 
 // What the plugins that draw or place things in a game say is wrong with them
@@ -176,9 +182,8 @@ Rig_Pose :: struct {
 Audit_Provider :: struct {
     // Appends what is wrong in w, in allocator; without a GPU too.
     audit:proc(s:^Session,w:core.World_Ref,out:^[dynamic]Audit_Finding,allocator:runtime.Allocator),
-    // Appends what of w should show in the frames drawn now (an emitter with
-    // particles alive), with where it is, in allocator.
-    shown:proc(s:^Session,w:core.World_Ref,out:^[dynamic]Audit_Shown,allocator:runtime.Allocator),
+    // Appends the effects and their expected pixels in the captured views.
+    shown:proc(s:^Session,w:core.World_Ref,views:[]Audit_View,out:^[dynamic]Audit_Shown) -> bool,
     // The frames drawn next leave out what e draws, NONE none of it: the audit
     // counts the pixels e drew by the difference. What it keeps lives with the
     // renderer, never in the simulated world.
@@ -198,8 +203,7 @@ Audit_Finding :: struct {
 
 Audit_Shown :: struct {
     entity:core.Entity,
-    at:[3]f32,       // m, where it is in the world
-    reach:f32,       // m, about how far from there what it draws goes
+    covered:int,     // union of the visible footprints in the audit image
     what:string,     // what it draws, as the message names it (an effect asset)
 }
 

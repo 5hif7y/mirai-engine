@@ -3,7 +3,6 @@ package playtest_editor
 import "core:testing"
 import "mirai:asset"
 import img "mirai:cook/image"
-import "mirai:core"
 import mm "mirai:std/math"
 
 // What the audit flags is a trap and not what a game means: a black that no
@@ -67,33 +66,48 @@ the_audit_tells_a_trap_from_what_a_game_means :: proc(t:^testing.T) {
         {rest,headless,1.6,10,true,false,"a head that drops to the feet in one tick"},
         {rest,rest[:3],1.6,10,false,false,"another skeleton"},
     }) {
-        most,bone:=audit_bones_moved(c.before,c.after)
+        most,bone,local:=audit_bones_moved(c.before,c.after,mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY)
         snap:=bone>=0 && audit_bone_snap(most,c.extent)
-        frozen:=bone>=0 && audit_rig_frozen(c.played,most)
+        frozen:=bone>=0 && audit_rig_frozen(c.played,local)
         testing.expectf(t,snap==c.snap && frozen==c.frozen,"%s: snap %v frozen %v (%.3f m, bone %d)",c.what,snap,frozen,most,bone)
     }
-    _,headless_bone:=audit_bones_moved(rest,headless)
+    _,headless_bone,_:=audit_bones_moved(rest,headless,mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY)
     testing.expect_value(t,headless_bone,2)
 }
 
-// An effect in view that changes a spot of pixels or more is seen; one off
-// the image, behind the camera or so far that it should cover a few pixels is
-// not judged; one in view that changes a few pixels is unseen.
+@(test)
+a_socket_turn_is_distinct_from_a_bone_jumping_or_a_clip_freezing :: proc(t:^testing.T) {
+    before:=[][3]f32{{0,0,0},{1,0,0}}
+    after:=[][3]f32{{0,0,0},{0,0,1}}
+    hand:=mm.Transform{position={0,1.4,0},rotation=1,scale=1}
+    turned:=hand
+    turned.rotation=mm.quat_axis_angle({0,1,0},mm.PI/2)
+    jump,_,local:=audit_bones_moved(before,after,hand,turned)
+    testing.expect(t,jump<1e-5 && local>1)
+    shifted:=hand
+    shifted.position.x+=0.8
+    jump,_,local=audit_bones_moved(before,before,hand,shifted)
+    testing.expect(t,audit_bone_snap(jump,1) && audit_rig_frozen(10,local))
+}
+
+@(test)
+authored_fast_motion_is_allowed_while_unauthored_jumps_still_flag :: proc(t:^testing.T) {
+    Case :: struct {jump,extent,authored:f32,snap:bool,what:string}
+    for c in ([]Case{
+        {2.03,2.05,2.02,false,"fast authored dash swing matching source clip"},
+        {1.50,2.05,0.02,true,"modifier or IK pop far beyond sampled motion"},
+        {1.50,2.05,0.00,true,"unblended cut or loop wrap with zero continuous authored budget"},
+        {0.40,1.00,0.00,false,"normal step under snap share"},
+    }) {
+        testing.expectf(t,audit_bone_snap(c.jump,c.extent,c.authored)==c.snap,"%s: got %v",c.what,!c.snap)
+    }
+}
+
 @(test)
 an_effect_in_view_that_changes_no_pixel_is_unseen :: proc(t:^testing.T) {
-    view:=core.View{position={0,0,0},rotation=1,fov=1,near=0.1,far=100,size={256,144}}
-    Effect_Case :: struct {at:[3]f32,reach:f32,pixels:int,unseen:bool,what:string}
-    for c in ([]Effect_Case{
-        {{0,0,-5},1,0,true,"ahead, drawing nothing"},
-        {{1,0.5,-5},1,AUDIT_UNSEEN_PIXELS-1,true,"ahead to the side, drawing a few pixels"},
-        {{0,0,-5},1,AUDIT_UNSEEN_PIXELS,false,"ahead, drawing a spot"},
-        {{0,0,-80},0.3,0,false,"so far that it should take a few pixels"},
-        {{0,0,5},1,0,false,"behind the camera"},
-        {{40,0,-5},1,0,false,"far to the right"},
-        {{0,9,-5},1,0,false,"far above"},
-    }) {
-        unseen:=audit_unseen(c.pixels,audit_covered(view,c.at,c.reach))
-        testing.expectf(t,unseen==c.unseen,"%s: unseen %v",c.what,unseen)
+    Case :: struct {covered,pixels:int,unseen:bool}
+    for c in ([]Case{{0,0,false},{35,2,false},{63,0,false},{64,0,true},{64,15,true},{64,16,false}}) {
+        testing.expect_value(t,audit_unseen(c.pixels,c.covered),c.unseen)
     }
 }
 
@@ -113,7 +127,15 @@ a_mesh_drawn_far_from_its_size_is_flagged :: proc(t:^testing.T) {
         testing.expectf(t,audit_scale_far(c.scale)==c.far,"%s: far %v",c.what,!c.far)
     }
     Kin_Case :: struct {ratio:f32,odd:bool,what:string}
-    for c in ([]Kin_Case{{12,true,"a fish twelve times its school"},{0.05,true,"one twenty times smaller"},{4,false,"a fish four times its school"}}) {
+    for c in ([]Kin_Case{
+        {12,true,"a fish twelve times its school"},
+        {0.05,true,"one twenty times smaller"},
+        {4,false,"a fish four times its school"},
+        {0.49999997/5,false,"a half-scale instance among five-scale peers after matrix decomposition"},
+        {10.000001,false,"the upper boundary rounded outward"},
+        {0.09999,true,"smaller than the rounding margin"},
+        {10.001,true,"larger than the rounding margin"},
+    }) {
         _,odd:=mm.scale_beyond({c.ratio,c.ratio,c.ratio},AUDIT_SCALE_KIN)
         testing.expectf(t,odd==c.odd,"%s: odd %v",c.what,!c.odd)
     }

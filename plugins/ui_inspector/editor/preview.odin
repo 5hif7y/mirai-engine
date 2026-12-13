@@ -360,8 +360,7 @@ samples_shown :: proc(p:^Preview) {
         if listed || i>=len(instance.bounds) {continue}
         b:=&instance.bounds[i]
         #partial switch n.kind {
-        case .Progress:              sample_write(values,b.value,0.5)
-        case .Slider,.Number:        sample_write(values,b.value,f64(n.range[0]+n.range[1])*0.5)
+        case .Progress,.Slider,.Number: sample_write(values,b.value,(f64(n.range.x)+f64(n.range.y))*0.5)
         case .Checkbox,.Popup:       sample_write(values,b.value,1)
         case .Selector,.Dropdown,.Switcher,.Radio: sample_write(values,b.value,0)
         }

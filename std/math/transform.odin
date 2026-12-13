@@ -1,5 +1,6 @@
 package mirai_math
 
+import "core:math"
 import "core:math/linalg"
 
 // Position, rotation and signed scale of something relative to its parent.
@@ -19,8 +20,10 @@ TRANSFORM_IDENTITY :: Transform{{0,0,0},1,{1,1,1}}
 // hundred times its size).
 scale_beyond :: proc "contextless" (s:Vec3,limit:f32) -> (far:f32,beyond:bool) {
     largest,smallest:=max(abs(s.x),abs(s.y),abs(s.z)),min(abs(s.x),abs(s.y),abs(s.z))
-    if largest>limit {return largest,true}
-    if smallest<1/limit {return smallest,true}
+    // Extracting two basis lengths and dividing them can round a boundary ratio outward.
+    margin :: 4*math.F32_EPSILON
+    if largest>limit*(1+margin) {return largest,true}
+    if smallest<(1-margin)/limit {return smallest,true}
     return 1,false
 }
 

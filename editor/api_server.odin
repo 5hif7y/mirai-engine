@@ -587,7 +587,7 @@ api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
     // A call a frame of another one runs is drawn in that one's turn.
     if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} && !api_step_draws(call) {return true}
     ok,holder:=gpu_work_begin(s,call.measure,0)
-    if !ok {api.call_failf(call,api.CANCELLED,"The call waited for a measurement to finish (%s) and was cancelled first: it draws, and frames drawn now would be timed with it. mirai locks says who measures; call it again when it ends",holder)}
+    if !ok {api.call_failf(call,api.CANCELLED,"The call was cancelled while waiting for the GPU turn held by %s. Check mirai locks before retrying",holder)}
     return ok
 }
 

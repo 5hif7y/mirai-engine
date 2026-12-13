@@ -205,6 +205,11 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
 
 ## Play: take out, promote, mark
 
+A prefab root's `scene.Interactable` or a `foliage_interactable_set` layer override gives each
+plant an interaction point. The index transforms its local `offset` once per rebuild and includes
+points outside the pivot cell. Pass an event's `target` and `instance` to `foliage_interaction_find`
+to recover the original plant and its world transform.
+
 Taking out and promoting are the graph's world rows (`pcg.Pcg_Suppressed`): one mechanism for the
 editor and Play, replicated, saved and rolled back. Marks (burnt, wet) are `Foliage_Marked` pages
 (`MARKED_PAGE`, `replicated="object"`) keyed by the entity `Id`; `Foliage_Requests` overflow reports

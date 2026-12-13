@@ -384,6 +384,8 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
             app_destroy(app)
             return nil,error,cause
         }
+    } else {
+        app_resize(app,platform.input_frame(app.platform).window)
     }
     if desc.audio!=.None {
         audio_error:audio.Error

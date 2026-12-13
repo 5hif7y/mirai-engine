@@ -46,5 +46,34 @@ bench_animation_resident_sampling :: proc(t:^testing.T) {
         best=min(best,time.tick_since(start))
     }
     log.infof("animation resident %d tracks %d keys, %d stream bytes: %d bytes, %.2f ns/track (check %v)",TRACKS,library.key_count,library.stream_bytes,library_resident_bytes(&library),f64(time.duration_nanoseconds(best))/(REPEATS*TRACKS),sink)
+    when #config(ANIM_COMPACT_BENCH,false) {
+        bulk,split:=segment_database_build(&library,3)
+        if !testing.expect_value(t,split,Compress_Error.None) {return}
+        defer delete(bulk)
+        db:=library.database
+        head,total:=segment_database_bytes(&library)
+        valid:=true
+        original:=sink
+        best,sink=max(time.Duration),0
+        for _ in 0..<5 {
+            start:=time.tick_now()
+            values:[TRACKS]math.Vec4
+            for repeat in 0..<REPEATS {
+                position:=f32(repeat%113)/112*2
+                id:=segment_at(&library,clip,position)
+                for slot in 0..<3 {
+                    tier:=Segment_Tier(slot+1)
+                    if segment_slot(db,id,tier)>=0 {continue}
+                    offset,n:=segment_page(db,id,tier)
+                    valid &&=segment_load(db,id,tier,slot,bulk[offset:][:n])
+                }
+                valid &&=clip_sample(&library,clip,position,values[:])
+                for value in values {sink+=value.x}
+            }
+            best=min(best,time.tick_since(start))
+        }
+        testing.expect(t,valid && sink==original)
+        log.infof("animation paged %d head / %d total, %d allocated, %.2f ns/track with loads",head,total,library_resident_bytes(&library),f64(time.duration_nanoseconds(best))/(REPEATS*TRACKS))
+    }
 }
 }

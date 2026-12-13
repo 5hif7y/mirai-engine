@@ -19,11 +19,11 @@ Protocol and errors: [api.md](api.md).
     `last` against a saved `serial` after advancing to verify a fix. Opening a document or starting
     Play clears its problems. Validation classification:
     [rhi](../../mirai-rendering/references/rhi.md#device).
-- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings` with the `commands` each
-  pass recorded, GPU plugin `counters` (2 frames behind, e.g. `vfx.particles`), viewport `ev100`,
-  top-16 loop `functions`, `geometry` pool and page stats, `assets` counts, and `pending`
-  (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
-  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+- `engine.status` and `engine.diagnostics` take no GPU turn. Each `engine.status` starts a new
+  timing interval for the top 16 loop `functions`. Session probes leave that interval intact.
+  Status reports `cpu`, per-pass `gpu_timings` and `commands`, plugin `counters` two frames behind,
+  viewport `ev100`, `geometry` and `assets`. Wait for stand-ins to clear with
+  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`.
   - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
     `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`static`,
     `skinned`, `terrain`, `foliage`, `impostors` (crowns; impostor cards draw in foliage's own
@@ -475,8 +475,10 @@ Play and Simulate run in-process on world copies
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).
-- `play.player`, `play.ui` (window-point `rect`s; omits `World_Widget`), `play.audio` (shared
-  editor mixer), `play.scenario.run` ([scenarios](../../../../docs/game/testing/scenario.md)).
+- `play.ui` returns `rect`s from the last draw and omits `World_Widget`. After an offscreen
+  capture, draw a window frame before using those coordinates for clicks.
+- `play.player`, `play.audio` (shared editor mixer), `play.scenario.run`
+  ([scenarios](../../../../docs/game/testing/scenario.md)).
 - `play.audio`: per voice `state` (`Playing`, `Virtual_Budget`, `Virtual_Silent`, `Fading`,
   `Unloaded`), `effective_gain` (the gain voices are ranked by), `distance`, `transmission`;
   `listeners` (at most 4); `one_shots`, the newest of the `audio.play` ring of fixed ticks

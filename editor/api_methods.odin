@@ -463,7 +463,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     play_step_default:=Api_Play_Step_Params{focus=-1,trace={every=1},drive={within=API_DRIVE_WITHIN}}
     build_default:=Api_Build_Params{seconds=API_BUILD_SECONDS}
     pause_default:=Api_Pause_Params{paused=true}
-    api_register(s,st,{name="engine.status",summary="The state of the editor and of its renderer, and what the last frame cost by part of the main thread and by pass of the GPU.",result=type_info_of(Api_Status),flags={.Read_Only,.As_User},run=api_status})
+    api_register(s,st,{name="engine.status",summary="The state of the editor and of its renderer, and what the last frame cost by part of the main thread and by pass of the GPU.",result=type_info_of(Api_Status),flags={.Read_Only},run=api_status})
     api_register(s,st,{name="engine.step",summary="Advances whole frames of editor, game and render with a fixed dt. Manual execution only (headless).",params=type_info_of(Api_Step_Params),result=type_info_of(Api_Step_Result),defaults=&step_default,flags={.As_User},run=api_step})
     api_register(s,st,{name="editor.show",summary="Gives a headless editor a window on the screen of the user, with real-time frames and the editor preferences, as opening the editor on its project does. Calls go on; engine.step and editor.input end with manual execution.",result=type_info_of(Api_Show_Result),flags={.As_User},run=api_show})
     api_register(s,st,{name="engine.shutdown",summary="Stops Play and quits the editor after answering.",result=type_info_of(Api_Shutdown_Result),flags={.Destructive,.As_User},run=api_shutdown})

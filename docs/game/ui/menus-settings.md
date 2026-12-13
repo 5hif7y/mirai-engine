@@ -67,7 +67,7 @@ fields; the engine brings the window and the renderer to them at once:
 ```odin
 render.graphics_preset_apply(graphics,.Medium) // ^render.Graphics_Settings: the fields of a preset
 graphics.resolution=720         // the lines drawn; antialiasing scales them to the window
-graphics.sun_shadows=false      // no ray goes to the sun
+graphics.shadows=.Off           // disable sun and local light shadows
 graphics.frame_limit,graphics.vsync=60,true // 0: no limit
 display.mode=.Fullscreen        // ^render.Display_Settings; .Project as authored
 ```

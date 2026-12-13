@@ -25,6 +25,16 @@ compressions by it.
   the runtime does: Mirai keeps the error between samples within the precision, which ACL does not
   measure. `Compress_Stats.error` and `curve_error` are the worst measured.
 
+The optional `bases` slice of `library_compress` has one handle per clip. Zero keeps a clip
+independent. A variant names an earlier independent clip with matching targets, properties and
+slots in the same order. Both play at the same time in seconds, holding at the ends. The local
+delta subtracts positions, divides scales and multiplies rotations by the inverse base on the
+left. The search and the final shell measurement reconstruct against the **decoded** base.
+Singular scales and transforms that miss the budget keep absolute keys. Curves stay absolute.
+All readers return the reconstructed pose. On the 121-key variant in `compress_test.odin`, the
+stream takes 417 bytes versus 1,656 independent, with worst shell error 0.00009243. A variant
+also pays for sampling its base.
+
 ## Sampling
 
 - A clip is sampled from 0 to its duration at the interval most of its keys share
@@ -52,6 +62,27 @@ compressions by it.
   stream of one segment has no segment ranges.
 - `stream_check` validates a stream against the tracks of its clip; `clip_add` takes streams
   (`Clip_Desc.stream`) only through it, and `asset.animation_check` through it too.
+
+For optional streaming, finish cooking and joining first. Call `segment_database_build` on the
+prepared library with a cache slot count and the highest tier to keep. It repacks the existing
+bits once, at load. The library owns the directory, compact heads and cache. Store the returned
+bulk separately, then free it with the library allocator. A library without segments needs no
+database. Loop variants share pages.
+
+- The head retains all metadata, ranges, keys, constants and both endpoints of each segment.
+  Bulk pages, in tier order, add every fourth interior sample (`Quarter`), the remaining even
+  samples (`Half`) and then the odd samples (`Full`). `Endpoints` discards all bulk.
+- For both the playing clip and its `clip_base`, find the segment with `segment_at` and the
+  current slot with `segment_slot`. A missing page has slot -1. Read the nonempty byte range
+  from `segment_page` and pass it to `segment_load` with a zero-based slot. It checks the size
+  and hash before replacing the old page. Change slots or call `segment_evict` between sampling
+  jobs. Lookup and eviction are constant time. Loading copies only the requested page.
+- Readers interpolate the closest available samples on each side. Both endpoints stay fixed
+  across tiers. Only full residency guarantees the configured precision. Cold error depends on
+  motion between survivors. In the 32-track test, worst position error is 0.09059, 0.00560,
+  0.00144 and 0.000095 or less as packed storage rises from 3,896 to 6,157, 9,031 and 14,776
+  bytes. `segment_database_bytes` reports resident and total payload. `library_resident_bytes`
+  includes the index and reserved slots, excluding caller-owned bulk.
 
 ## Bit rates
 

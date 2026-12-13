@@ -112,7 +112,7 @@ animation_retarget :: proc(view:Animation_View,types:^Types,open:Skeleton_Open,d
     for clip,c in view.clips {
         own:=view.tracks[clip.first_track:][:clip.track_count]
         made:=clip
-        made.first_track,made.stream,made.stream_bytes=u32(len(tracks)),0,0
+        made.first_track,made.stream,made.stream_bytes,made.base_clip=u32(len(tracks)),0,0,0
         at:=retargeted[c]
         if at<0 {
             for track,i in own {

@@ -202,18 +202,13 @@ texture_bc_upload :: proc(r: ^Renderer, texture: rhi.Texture, format: asset.Text
 	alignment := max(rhi.device_info(r.device).storage_alignment, 16)
 	total: u64
 	for pass in 0..<2 {
-		buffer: rhi.Buffer
 		cmd: ^rhi.Command_List
-		base: [^]u8
+		staging: rhi.Transient
 		if pass == 1 {
-			buffer = rhi.buffer_create(r.device, {size = total, usage = {.Storage},
-				memory = .Upload, name = "BC texture load staging"})
-			if buffer == 0 {return false}
-			base = ([^]u8)(rhi.buffer_mapped(r.device, buffer))
-			if base != nil {cmd = rhi.immediate_begin(r.device)}
+			cmd, staging = rhi.immediate_upload_begin(r.device, total)
+			if cmd == nil {return false}
 		}
-		defer if buffer != 0 {rhi.buffer_destroy(r.device, buffer)}
-		if pass == 1 && cmd == nil {return false}
+		base := cast([^]u8)staging.ptr
 		at: u64
 		for level, i in levels {
 			w, h := max(width >> uint(i), 1), max(height >> uint(i), 1)
@@ -226,7 +221,7 @@ texture_bc_upload :: proc(r: ^Renderer, texture: rhi.Texture, format: asset.Text
 				if pass == 1 {
 					texture_bc_batch(&layout, &mips[i], level, columns, row, n, stride,
 						base[at:][:size])
-					texture_bc_copy(r, cmd, {buffer = buffer, offset = at, size = u64(size)},
+					texture_bc_copy(r, cmd, {buffer = staging.buffer, offset = at, size = u64(size)},
 						texture, u32(i), w, h, u32(row), u32(n), layout.modes > 0)
 				}
 				at += u64(size)

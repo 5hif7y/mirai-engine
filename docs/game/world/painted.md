@@ -28,8 +28,11 @@ A Surface program sets `s.stylized=true`, `s.stylized_softness` and `s.stylized_
 A Sky program (`//! mirai sky`) draws the image of the whole sky once, when its material,
 parameters or sun change: a few milliseconds, not something to do every frame.
 
-- A change of mood (a spell darkens the sky): give `Sky.from` the look it leaves and drive
-  `Sky.fade` from 1 to 0. Each look is drawn once and the frames blend them.
+- For a day cycle, have one game step write `^render.Environment_Scale` from the clock.
+  `scale^ = {active=true, sun=0.5, sky={0.3,0.4,0.6}}` halves direct light and tints both
+  skies in a blend. The atmosphere follows the sun. A separate background stays unchanged.
+  Use `scale^ = {}` to restore the authored levels. Only the clock needs saving.
+- To blend between authored skies use `render.activate` with a duration.
 - Clouds that drift: turn the entity of the `Sky` slowly; turning it draws nothing again.
 - A painted backdrop that does not light the world: `use_background` with a `background_image`.
 

@@ -149,8 +149,9 @@ _ = res; _ = err
 - `cluster_dag_build`: up to `CLUSTER_MAX_TRIANGLES` (128) / `CLUSTER_MAX_VERTICES` (256), groups
   of `CLUSTER_GROUP_SIZE` simplified to half with locked group borders -> `Permissive` -> relaxed
   `Protect` if still above `CLUSTER_SIMPLIFY_STUCK` (attribute error capped by
-  `CLUSTER_ERROR_EDGE_LIMIT` × longest edge, position error uncapped); still stuck becomes a root
-  whose places stay locked above. No sloppy fallback. A level of one cluster of more than
+  `CLUSTER_ERROR_EDGE_LIMIT` × longest edge). Position error covers the distance of each source
+  vertex to the retained bounds, including small disconnected ends. A stuck group becomes a root
+  whose places stay locked above. A level of one cluster of more than
   `CLUSTER_ROOT_TRIANGLES` (32) is simplified too, so a mesh of one cluster (grass clump, small
   prop) gets coarser levels and every root is that small.
 - **Cut contract:** draw cluster where `own` projects within threshold and `parent` does not (`own`

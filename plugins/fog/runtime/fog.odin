@@ -331,7 +331,8 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     for v in state.volumes[:state.count] {stops||=v.medium.a>0}
     if !stops {return}
     state.time=f64(app.time)
-    if direction,on:=render.sun_direction(app.renderer);on {state.sun=direction} else {state.sun={}}
+    sun:=render.sunlight(app.renderer)
+    state.sun=sun.direction if sun.enabled && sun.illuminance>0 else {}
     // 0 while the shaders in use have no fog: a generation made without the plugin.
     state.pipelines={
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_far",name="fog far"}),

@@ -1927,7 +1927,7 @@ Assets_Prepared :: struct {
     source:Assets_Source,
     kind:Assets_Kind,
     file:asset.Asset,
-    opened:bool,
+    opened:bool, // counts as a load even when the job already closed the file
     renderer:bool, // read for a renderer (Assets_Limits.renderer)
     problem:Assets_Problem,
     detail:asset.Error,
@@ -1984,6 +1984,8 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
         ahead,_:=render.mesh_ahead_make(g,max(len(prepared.mesh.slots),1),limits.software_rays,prepared.source.allocator,prepared.source.allocator)
         prepared.ahead=ahead
     case .Texture:
+        // Without an upload, only the copied Texture_Info has to outlive this job.
+        defer if !limits.renderer {asset.asset_close(&prepared.file)}
         view,view_error:=asset.texture_open(&prepared.file,types)
         from,first,last:=0,0,len(view.mips)
         if view_error==.None && limits.renderer {

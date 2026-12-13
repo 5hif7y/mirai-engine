@@ -1,6 +1,7 @@
 package render
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -171,6 +172,13 @@ a_sky_material_gives_its_program_and_reports_one_that_draws_no_sky :: proc(t:^te
         testing.expect(t,given.sky_from_program==given.sky_program && given.sky_from_weight==0.25,"what it changes from is drawn by its program too")
         testing.expect_value(t,problems.count,0)
 
+        f.world.light_scale={active=true,sun=1,sky={0.5,0.25,0}}
+        frame(f,&problems)
+        dimmed:=f.renderer.scene.environment
+        testing.expect(t,dimmed.sky==[3]f32{1000,500,0} && dimmed.sky_from==[3]f32{5,2.5,0})
+        testing.expect(t,dimmed.sky_program==given.sky_program && dimmed.sky_from_program==given.sky_from_program)
+        testing.expect_value(t,dimmed.sky_from_weight,given.sky_from_weight)
+
         Case :: struct {name:string,sky:Sky,sunlit:bool,says:string}
         cases:=[]Case{
             {"a PostProcess program",{luminance={1,1,1},material={7,1}},false,"not a Sky program"},
@@ -189,4 +197,45 @@ a_sky_material_gives_its_program_and_reports_one_that_draws_no_sky :: proc(t:^te
         }
     }
     testing.expectf(t,len(track.allocation_map)==0,"%d allocations are left after the fixture is gone",len(track.allocation_map))
+}
+
+@(test)
+environment_scale_applies_once_and_leaves_authored_light_intact :: proc(t:^testing.T) {
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    context.allocator=mem.tracking_allocator(&track)
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    w:=&f.world
+    e:=core.create(&w.entities)
+    sun:=Sun{color=1,illuminance=400,shadows=true}
+    sky:=Sky{luminance={32,16,8},background={1,2,3},use_background=true}
+    core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.suns,e,sun)
+    core.add(&w.skies,e,sky)
+    Case :: struct {scale:Environment_Scale,preview:Environment_Preview,lux:f32,nits:[3]f32}
+    dusk:=Environment_Scale{active=true,sun=0.25,sky={0.25,0.5,1}}
+    for c in ([]Case{
+        {{},{},400,{32,16,8}},
+        {dusk,{},100,{8,8,8}},
+        {dusk,{sky=e},100,{32,16,8}},
+        {dusk,{sun=e},400,{8,8,8}},
+        {{active=true},{},0,{}},
+        {{active=true,sun=math.nan_f32(),sky={-1,math.inf_f32(1),0.25}},{},0,{0,0,2}},
+        {{},{},400,{32,16,8}},
+    }) {
+        w.light_scale,w.preview=c.scale,c.preview
+        sync_frame(f)
+        actual:=sunlight(&f.renderer)
+        testing.expect(t,actual.enabled && actual.illuminance==c.lux && actual.shadowless==(c.lux==0))
+        testing.expect_value(t,f.renderer.scene.environment.sky,c.nits)
+        testing.expect_value(t,f.renderer.scene.environment.background,sky.background)
+        allocations:=track.total_allocation_count
+        sync_frame(f)
+        testing.expect_value(t,track.total_allocation_count,allocations)
+        testing.expect(t,!f.renderer.scene.changes.all)
+        testing.expect(t,core.at(&w.suns,0).illuminance==400 && core.at(&w.skies,0).luminance==sky.luminance)
+    }
 }

@@ -61,6 +61,7 @@ import "mirai:ui"
 @(private) Part_Value :: struct {value:[4]f32 `mirai:"min=0,max=1,axes=XYWH"`}
 @(private) Border_Uv_Value :: struct {value:[4]f32 `mirai:"min=0,max=0.5,axes=LTRB"`}
 @(private) Range_Value :: struct {value:[3]f32 `mirai:"axes=Min Max Step"`}
+@(private) Progress_Range :: struct {value:[2]f32 `mirai:"axes=Min Max"`}
 @(private) Program_Value :: struct {value:[4]f32 `mirai:"axes=ABCD"`}
 
 // What the rows are built with: the session, for the rows of Details, the
@@ -382,7 +383,12 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
             if serial.text_field(n.bind_value[:])!="" {edit(u,"Writes",value_row(p,"Writes",Count_Value,&n.choice,d.choice,"What a click writes in its value"))}
         }
     case .Progress:
-        bind_only(p,"Value",n.bind_value[:],.Number,"A number from 0 to 1: how full it is")
+        bind_only(p,"Value",n.bind_value[:],.Number,"The number the bar shows")
+        limits:=[2]f32{n.range.x,n.range.y} if n.range!={} else [2]f32{0,1}
+        if value_row(p,"Range",Progress_Range,&limits,[2]f32{0,1},"Values at empty and full") {
+            n.range={limits.x,limits.y,0}
+            changed(u,"Range")
+        }
     case .Checkbox,.Slider,.Selector,.Dropdown,.Number:
         bind_only(p,"Value",n.bind_value[:],.Number,"What it shows, and where it writes what the player chooses")
     case .Radio:

@@ -165,6 +165,35 @@ a_new_light_scale_keeps_the_indirect_light :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// With a finite budget most neighbors hold old light for several frames.
+// The night after a cut from daylight must match the same view at startup.
+@(test)
+an_abrupt_night_keeps_the_probe_volume_but_loses_the_daylight :: proc(t: ^testing.T) {
+	f: Gi_Fixture
+	defer gi_fixture_destroy(&f)
+	if !gi_indirect_fixture(t, &f) {return}
+	r := f.r
+	settings := r.settings
+	settings.probe_budget, settings.probe_rays = 256, 96
+	if !testing.expect(t, renderer_apply_settings(r, settings)) {return}
+	gi_restart(r)
+	gi_setup(&f, .Exterior)
+	night := Environment{sky = f.environment.sky / 65536}
+	scene_set_environment(r, {}, night)
+	_ = gi_mean_after(t, &f, 1)
+	frames := int(ddgi_warm_frames(&r.ddgi, GI_BLACKOUT_UPDATES))
+	cold := gi_mean_after(t, &f, frames)
+	volume, distance := r.ddgi.probes, r.ddgi.distance
+	scene_set_environment(r, f.sun, f.environment)
+	day := gi_mean_after(t, &f, frames)
+	scene_set_environment(r, {}, night)
+	after := gi_mean_after(t, &f, frames)
+	testing.expectf(t, cold > 0 && day > 1000 * cold, "day %.5g, night %.5g", day, cold)
+	testing.expectf(t, abs(after - cold) < 0.25 * cold, "overnight %.5g nits, cold %.5g", after, cold)
+	testing.expect(t, r.ddgi.probes == volume && r.ddgi.distance == distance)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // The share of the light of the sun and of each light the probes gather
 // multiplies what they add to the indirect light, bounces and all, and leaves
 // what the sky and the glow of the lamp add; the indirect light of the world

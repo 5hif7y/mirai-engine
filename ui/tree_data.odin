@@ -252,6 +252,7 @@ tree_rows_named :: proc(rows:[]$T) -> bool {
 Tree_Problem_Kind :: enum u8 {
     None,
     Duplicate_Name,
+    Invalid_Progress_Range,
     Unsupported_Binding,
     Selected_Without_Value,
     Key_Without_Items,
@@ -285,6 +286,7 @@ tree_node_bindings :: proc "contextless" (n:^Tree_Node) -> (present:Bindings) {
 // non-empty node names and binding compatibility per Node_Kind.
 tree_validate :: proc(nodes:[]Tree_Node) -> (problem:Tree_Problem,ok:bool) {
     for &n,i in nodes {
+        if n.kind==.Progress && !progress_range_valid(n.range) {return {kind=.Invalid_Progress_Range,node=i},false}
         name:=serial.text_field(n.name[:])
         if name!="" {
             for &earlier,j in nodes[:i] {
@@ -320,6 +322,8 @@ tree_problem_text :: proc(nodes:[]Tree_Node,p:Tree_Problem) -> string {
         return ""
     case .Duplicate_Name:
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
+    case .Invalid_Progress_Range:
+        return fmt.tprintf("Progress %s needs a range [min, max, 0] with min below max or no range for 0 to 1",label)
     case .Unsupported_Binding:
         if n.kind==.Field && p.binding==.Value {
             return fmt.tprintf("node %s (Field): bind_value is not used by Field; bind its editable text with bind_text",label)

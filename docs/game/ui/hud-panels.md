@@ -1,57 +1,54 @@
 # HUD and world panels
 
-A HUD shows data the game already keeps: its `.ui` binds paths to a component and the screen
-re-reads them each frame. The game never pushes text into widgets; it writes the component.
-The template does this with `Status` (`message`, `hits`) shown by `hud.ui` and by `sign.ui`.
+A HUD reads data the game already keeps. Store numbers in game units and let the `.ui`
+format text, control visibility and scale [bars and gauges](bars-images.md).
 
 ## HUD
 
 ```odin
-// game: a component per thing the HUD shows
 @(component)
 Status :: struct {message:[48]u8 `mirai:"text"`, hits:i32, health:f32}
-// any step: write the field; the screen follows
-base.text_set(status.message[:],"Hit the wall")
-status.hits+=1
 ```
 
-The nodes of `hud.ui` bind by path; the entity of the screen carries `Status`:
+In `hud.ui`, these nodes read `Status` from the screen entity.
 
 ```json
 {"name": "panel", "kind": "Box", "style": "chip",
  "float": {"to": "Safe", "anchor": "Top_Left", "pivot": "Top_Left", "offset": [16, 16]},
  "children": [
-   {"name": "message", "kind": "Text", "style": "chip_value", "bind_text": "Status.message"},
-   {"name": "hits", "kind": "Text", "style": "chip_label", "bind_text": "Status.hits"},
-   {"name": "health", "kind": "Progress", "style": "bar", "bind_value": "Status.health"}]}
+   {"name": "message", "kind": "Text", "style": "chip_value",
+    "bind_text": "Status.message", "bind_visible": "Status.message != \"\""},
+   {"name": "hits", "kind": "Text", "style": "chip_label", "bind_format": "Hits {Status.hits}"},
+   {"name": "health", "kind": "Progress", "style": "bar",
+    "bind_value": "Status.health", "range": [0,100,0]}]}
 ```
 
-Write it with [ui.write](writing-ui.md). In the scene, the screen and its data on one entity:
+Use `bind_format` for numbers and units. `{Player.depth:0} m` rounds to whole meters,
+`{Audio.master:%0}` shows 0.75 as 75%, and `{Status.hits:one=Hit|other=Hits}` chooses
+the label. Use `bind_text` for an existing string.
+
+Write the [UI document](writing-ui.md) and put the screen and its data on one entity.
 
 ```json
 {"method":"scene.write","params":{"entities":[{"name":"Hud","components":{
  "UI_Screen":{"asset":"hud/hud.ui"},"Status":{"message":"Hit the wall"}}}]}}
 ```
 
-- A path starts at a component of the entity of the screen (`UI_Screen.entity` names another
-  one) or at a storage of the world, then follows fields: `Hotbar.slots.2.count`. A field of
-  type `Entity` leads to the component the next name gives: `Hero.target.Health.value`.
-- Hang a box from the window with `"float": {"to": "Safe", "anchor": "Top_Left", "pivot":
-  "Top_Left", "offset": [16, 16]}`: `Safe` keeps it clear of notches. `Surface` is the whole
-  window. A floating node of `"width": "grow"` (or a percent) takes the size of what it hangs
-  from, the window or its safe area, whatever box holds it: a full-screen fade or a bar.
-- Repeat a node per element of an array with a `List` and `bind_items`. When items come, go or
-  change order (an inventory, a leaderboard, a kill feed), give it `bind_key`, a field of the
-  element that tells its items apart (an id, an `Entity`, a name): the focus, the states and a
-  `layout_transition` then follow each item to its new row. An array of entities needs none.
-- Several local players: a `UI_Screen` on a seat, or on the body a seat drives, shows in the view
-  of that player; on any other entity, on the whole window (`player` `n` names a part).
+- Start at a world storage or a component on the screen entity. Set `UI_Screen.entity`
+  to follow another entity. Paths can index arrays (`Hotbar.slots.2.count`) or follow an
+  entity reference (`Hero.target.Health.value`).
+- Float against `Safe` to avoid notches or `Surface` to use the full window. Floating nodes
+  size `grow` and percentage widths against that area.
+- Use a `List` with `bind_items` to repeat a node. If items can move, set `bind_key` to an
+  ID or other unique field so focus, state and transitions follow each item. Arrays of
+  entities already have a key.
+- A screen on a seat or its body appears only in that player's view. Other screens cover the
+  full window unless `player` selects a particular view.
 
 ## Custom drawing
 
-A minimap, a graph or a radar is a `Draw` node: a leaf the layout places and a style colors,
-whose pixels a procedure of the game draws. The node names it in `draw` and binds in
-`bind_value` the field the procedure reads, of any type:
+A `Draw` node reserves space for a custom widget such as a minimap. Set `draw` to the name
+of the drawing procedure and `bind_value` to the data it needs.
 
 ```json
 {"name": "map", "kind": "Draw", "draw": "minimap", "style": "map",

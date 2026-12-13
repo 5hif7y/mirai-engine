@@ -163,3 +163,15 @@ a_vertex_that_is_not_a_number_fails_its_model_with_a_message :: proc(t:^testing.
     testing.expectf(t,strings.contains(error.message,"not a number") && strings.contains(error.message,model.meshes[0].name),"%q",error.message)
     for file in files_of(fmt.tprintf("%s/assets",out)) {testing.expectf(t,strings.has_suffix(file,".obj"),"a failed import leaves no file: %s",file)}
 }
+
+@(test)
+a_model_without_the_game_schema_leaves_no_parts :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"no-project-schema")
+    if assets=="" {return}
+    path:=write_text(root,"triangle.obj","o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    report,problem:=project_import(root,path,nil,{})
+    defer importer.report_destroy(&report)
+    testing.expect_value(t,problem.code,importer.Error_Code.Write)
+    testing.expectf(t,strings.contains(problem.message,"triangle.obj"),"%q",problem.message)
+    testing.expect_value(t,len(files_of(assets)),0)
+}

@@ -37,7 +37,8 @@ inside the grid repeats a slot per element of an array: [hud-panels.md](hud-pane
 
 All three give the same events, so the step that reads them is one.
 
-- Mouse: press on the `Draggable`, move and let go over the `Drop`.
+- With a mouse, press on the `Draggable`, move and let go over the `Drop`. A draggable `Button`
+  reports `Clicked` when released over itself without starting a drag.
 - Keys and gamepad, on a screen that takes input (`Menu`, `Modal`): every `Drop` is a stop of the
   focus. Accept (Enter, Space, South) on a `Drop` takes the `Draggable` it holds, the arrows or the
   d-pad carry it and Accept lets it go where the focus is; Escape or East puts it back. A

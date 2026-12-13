@@ -84,8 +84,7 @@ app_textures_stream :: proc(app:^App) {
             st.next=slot
             if !first && time.duration_seconds(time.tick_since(start))>=share.seconds {break}
             id:=read.prepared.source.id
-            mesh:=arrival && read.prepared.kind==.Mesh
-            cost:=assets_prepared_cost(&read.prepared,over_frames=mesh)
+            cost:=assets_prepared_cost(&read.prepared,over_frames=arrival)
             if !(first && share.alone) && taken+cost>share.bytes {
                 if first {assets_load_alone(a,st.load)}
                 break
@@ -94,8 +93,9 @@ app_textures_stream :: proc(app:^App) {
                 if !texture_read_take(app,read) {continue}
             } else {
                 if assets_arriving(a,id) {
-                    // A mesh waits for room in the uploads of the renderer; what follows it goes.
-                    if !app_assets_take(app,&read.prepared,over_frames=mesh) {continue}
+                    // Only a mesh can split here. An arriving texture has just its tail.
+                    mesh:=read.prepared.kind==.Mesh
+                    if !app_assets_take(app,&read.prepared,over_frames=true) {continue}
                     if assets_loaded(a,id) && mesh {assets_structure_changed(a,id)}
                     // Its file changed after the job read it: it is read again.
                     if assets_arriving(a,id) && append(&a.arrivals,id)!=1 {

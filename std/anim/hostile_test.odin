@@ -457,3 +457,65 @@ hostile_streams_through_the_decoder :: proc(t:^testing.T) {
         lib.clips[0].stream,lib.clips[0].stream_bytes=0,u32(lib.stream_bytes)
     }
 }
+
+@(test)
+database_rejects_corrupt_pages_and_rolls_back_a_failed_split :: proc(t:^testing.T) {
+    keys:[48]Keyframe
+    for &k,i in keys {k={time=f32(i)/30,value={f32(i*i)*.015,1,2,0}}}
+    failure:=Compress_Allocation_Failure{owner=context.allocator,remaining=1000}
+    lib:Library
+    testing.expect(t,library_init(&lib,{max_clips=2,max_tracks=2,max_keys=96,allocator={compress_failure_allocator,&failure}}))
+    defer library_destroy(&lib)
+    for _ in 0..<2 {clip_add(&lib,{tracks={{target=1,property=.Position,keys=keys[:]}}})}
+    for &refs in ([][2]Clip{{0,2},{1,0},{0,max(Clip)}}) {
+        _,err:=library_compress(&lib,bases=refs[:])
+        testing.expect(t,err==.Invalid && !lib.prepared)
+    }
+    lib.tracks[1].target=2
+    _,wrong:=library_compress(&lib,bases={0,1})
+    testing.expect(t,wrong==.Invalid && !lib.prepared)
+    lib.tracks[1].target=1
+    _,compressed:=library_compress(&lib,bases={0,1})
+    if !testing.expect_value(t,compressed,Compress_Error.None) {return}
+    saved:=raw_data(lib.streams)
+    h:=stream_load(Stream_Header,lib.streams,0)
+    for at in ([]int{int(offset_of(Stream_Header,order)),int(h.table)+int(offset_of(Stream_Segment,samples)),int(h.table)+int(offset_of(Stream_Segment,stride))}) {
+        word:=stream_load(u32,lib.streams,at)
+        database_store(lib.streams,at,max(u32))
+        _,err:=segment_database_build(&lib,1)
+        testing.expect(t,err==.Invalid && lib.database==nil)
+        database_store(lib.streams,at,word)
+    }
+    for n in 0..<int(h.bytes) {
+        _,ok:=stream_check(lib.streams[:n],lib.tracks[:1],0)
+        testing.expect(t,!ok)
+    }
+    for budget in 0..<10 {
+        failure.remaining=budget
+        bulk,err:=segment_database_build(&lib,1)
+        if err!=.None {
+            testing.expect(t,err==.Out_Of_Memory && lib.database==nil && raw_data(lib.streams)==saved)
+            continue
+        }
+        defer delete(bulk,lib.allocator)
+        db:=lib.database
+        offset,n:=segment_page(db,0,.Full)
+        if !testing.expect(t,n>0) {return}
+        page:=bulk[offset:][:n]
+        testing.expect(t,segment_load(db,0,.Full,0,page))
+        for id in ([]int{-1,len(db.segments),max(int)}) {
+            testing.expect(t,!segment_load(db,id,.Full,0,page) && !segment_evict(db,id))
+        }
+        testing.expect(t,!segment_load(db,0,.Endpoints,0,page) && !segment_load(db,0,Segment_Tier(255),0,page))
+        testing.expect(t,!segment_load(db,0,.Full,0,page[:n-1]))
+        page[n-1]=page[n-1]~1
+        testing.expect(t,!segment_load(db,0,.Full,0,page) && db.loaded_bytes==n)
+        testing.expect(t,segment_evict(db,0) && db.loaded_bytes==0)
+        for time in ([]f32{-1,0,max(f32),transmute(f32)u32(0x7fc00000)}) {
+            values:[1]math.Vec4
+            testing.expect(t,clip_sample(&lib,2,time,values[:]) && anim_finite(values[0].x))
+        }
+        return
+    }
+    testing.expect(t,false)
+}

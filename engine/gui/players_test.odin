@@ -231,4 +231,12 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         testing.expectf(t,f.app.cursor.game_hidden==c.want,"blocked %v, mouse off %v: the game hides the cursor %v",c.blocked,c.mouse_off,f.app.cursor.game_hidden)
     }
     f.app.game_input_blocked,f.app.game_mouse_off=false,false
+
+    // The editor view moves, captures the full drawable and returns without a window resize.
+    for area in ([][4]i32{{44,84,700,300},{24,64,700,300},{},{24,64,700,300}}) {
+        f.app.scene=area
+        players_frame(f)
+        testing.expect(t,window.open && context_shows(window.ctx,"3"),"The idle HUD follows the view")
+        players_frame_end(f)
+    }
 }

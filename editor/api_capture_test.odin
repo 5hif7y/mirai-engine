@@ -157,3 +157,18 @@ capture_debug_draws_the_overlays_it_names_and_refuses_a_name_none_has :: proc(t:
     testing.expect(t,!known && call.failed && call.error.code==api.INVALID_PARAMS,call.error.message)
     testing.expectf(t,strings.contains(call.error.message,`"skeleton"`) && strings.contains(call.error.message,"bounds, trajectory, marks"),"%s",call.error.message)
 }
+
+@(test)
+audit_depth_keeps_the_furthest_opaque_sample_or_sky :: proc(t:^testing.T) {
+    Case :: struct {width,height:int,source,expected:[]f32}
+    for c in ([]Case{
+        {4,2,{2,-4,3,3,1,2,0,1},{4,max(f32)}},
+        {3,1,{1,-5,2},{5,5}},
+        {1,2,{-3,1},{3,3}},
+        {2,1,{0,-7},{max(f32),7}},
+    }) {
+        grid:=Audit_View{width=2,height=1,depth=make([]f32,2,context.temp_allocator)}
+        audit_depth(grid,c.source,c.width,c.height)
+        for d,i in c.expected {testing.expect_value(t,grid.depth[i],d)}
+    }
+}

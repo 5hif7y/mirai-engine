@@ -4,6 +4,7 @@ import "base:runtime"
 import cmath "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "core:log"
 import math "mirai:std/math"
 
 // The farthest a shell point of a chain of bones moves between the exact keys and the library,
@@ -304,4 +305,165 @@ compressed_random_curves_stay_within_precision_between_samples :: proc(t:^testin
         }
         library_destroy(&lib)
     }
+}
+
+@(test)
+deltas_follow_the_decoded_base_and_keep_absolute_curves :: proc(t:^testing.T) {
+    N :: 121
+    keys:[2][4][N]Keyframe
+    for k in 0..<N {
+        time:=f32(k)/60
+        s,c:=cmath.sincos(time*3)
+        q:=math.quat_axis_angle({0,1,0},s*.8)
+        for side in 0..<2 {
+            d:=f32(side)
+            keys[side][0][k]={time=time,value={s+.125*d,c*.2,0,0}}
+            keys[side][1][k]={time=time,value=quat_vec4(q*math.quat_axis_angle({1,0,0},d*.25))}
+            keys[side][2][k]={time=time,value={(1+s*.15)*(1+.25*d),1,1,0}}
+            keys[side][3][k]={time=time,value={c*d,0,0,0}}
+        }
+    }
+    bytes:[2]int
+    for delta,i in ([2]bool{false,true}) {
+        lib:=make_library(t,keys=8*N,tracks=8,clips=2,markers=0);defer library_destroy(&lib)
+        for side in 0..<2 {
+            tracks:[4]Track_Desc
+            for &track,j in tracks {track={property=Property(j),target=1,keys=keys[side][j][:]}}
+            clip_add(&lib,{tracks=tracks[:]})
+        }
+        refs:=[2]Clip{0,1}
+        stats,err:=library_compress(&lib,bases=refs[:] if delta else nil)
+        if !testing.expect_value(t,err,Compress_Error.None) {return}
+        bytes[i]=int(lib.clips[1].stream_bytes)
+        if !delta {continue}
+        tracks:=clip_tracks(&lib,2)
+        testing.expect(t,tracks[0].base_clip==1 && tracks[1].base_clip==1 && tracks[2].base_clip==1 && tracks[3].base_clip==0)
+        worst:f32
+        valid:=true
+        saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
+        for j in 0..=480 {
+            time:=f32(j)/240
+            values,exact:[4]math.Vec4
+            valid &&=clip_sample(&lib,2,time,values[:])
+            for track,k in tracks {
+                exact[k]=track_evaluate(keys[1][k][:],track.property,time)
+                valid &&=values[k]==clip_evaluate(&lib,track,time)
+            }
+            expected:=math.Transform{exact[0].xyz,vec4_quat(exact[1]),exact[2].xyz}
+            actual:=math.Transform{values[0].xyz,vec4_quat(values[1]),values[2].xyz}
+            worst=max(worst,compress_points(expected,actual,COMPRESS_DEFAULT.shell))
+            valid &&=abs(values[3].x-exact[3].x)<=COMPRESS_DEFAULT.float_precision
+        }
+        context=saved
+        log.infof("variant %d -> %d stream bytes, worst shell %.8f",bytes[0],bytes[1],worst)
+        testing.expectf(t,valid && worst<=COMPRESS_DEFAULT.precision && stats.error<=COMPRESS_DEFAULT.precision,"%v, %v, %v",valid,worst,stats)
+        testing.expect(t,bytes[1]*2<bytes[0])
+    }
+}
+
+@(test)
+segment_tiers_interpolate_survivors_and_restore_the_original_bits :: proc(t:^testing.T) {
+    N :: 120
+    TRACKS :: 32
+    keys:[TRACKS][N]Keyframe
+    tracks:[TRACKS]Track_Desc
+    for &track,i in tracks {
+        track={target=u64(i+1),property=Property(i%5),keys=keys[i][:]}
+        for &key,k in keys[i] {
+            key.time=f32(k)/60
+            s,c:=cmath.sincos(key.time*3+f32(i))
+            #partial switch track.property {
+            case .Rotation:key.value=quat_vec4(math.quat_axis_angle({0,1,0},s))
+            case .Scale:key.value={1+s*.1,1+c*.1,1,0}
+            case .Float:key.value={s,0,0,0}
+            case .Vector:key.value={s,c,s*.5,c*.2}
+            case .Position:key.value={s,c,s*.5,0}
+            }
+        }
+    }
+    sizes:[Segment_Tier]int
+    errors:[Segment_Tier]f32
+    for tier in Segment_Tier {
+        lib:=make_library(t,keys=N*TRACKS,tracks=TRACKS,clips=2,markers=0);defer library_destroy(&lib)
+        clip_add(&lib,{tracks=tracks[:]})
+        lib.clips[1]=lib.clips[0];lib.clip_count=2
+        stats,err:=library_compress(&lib)
+        if !testing.expect_value(t,err,Compress_Error.None) {return}
+        original:=lib.stream_bytes
+        samples:[N*2][TRACKS]math.Vec4
+        for &sample,j in samples {testing.expect(t,clip_sample(&lib,1,f32(j)/120,sample[:]))}
+        bulk,build:=segment_database_build(&lib,int(tier),tier)
+        if !testing.expect_value(t,build,Compress_Error.None) {return}
+        defer delete(bulk)
+        head,total:=segment_database_bytes(&lib)
+        sizes[tier]=total
+        testing.expect(t,head*2<original && total==head+len(bulk) && library_resident_bytes(&lib)<stats.resident_bytes)
+        valid:=true
+        db:=lib.database
+        saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
+        last:=-1
+        for sample,j in samples {
+            time:=f32(j)/120
+            id:=segment_at(&lib,2,time)
+            if last!=id {
+                for slot in 0..<int(tier) {
+                    level:=Segment_Tier(slot+1)
+                    offset,size:=segment_page(db,id,level)
+                    valid &&=size>0 && segment_load(db,id,level,slot,bulk[offset:][:size])
+                }
+                last=id
+            }
+            values:[TRACKS]math.Vec4
+            valid &&=clip_sample(&lib,2,time,values[:])
+            for v,k in values {
+                if tier==.Full {valid &&=v==sample[k]}
+                if k<5 {valid &&=v==clip_evaluate(&lib,lib.tracks[k],time)}
+            }
+            before:=track_evaluate(keys[0][:],.Position,time)
+            errors[tier]=max(errors[tier],linalg.length(before.xyz-values[0].xyz))
+        }
+        for slot in 0..<int(tier) {valid &&=segment_evict(db,slot)}
+        context=saved
+        resident,_:=segment_database_bytes(&lib)
+        testing.expectf(t,valid && resident==head,"tier %v, %v",tier,errors)
+        log.infof("%v: stream %d, head %d, bulk %d, total %d, allocated %d -> %d, worst position %.8f",tier,original,head,len(bulk),total,stats.resident_bytes,library_resident_bytes(&lib),errors[tier])
+    }
+    testing.expect(t,sizes[.Endpoints]<sizes[.Quarter] && sizes[.Quarter]<sizes[.Half] && sizes[.Half]<sizes[.Full])
+    testing.expect(t,errors[.Endpoints]<.14 && errors[.Quarter]<.01 && errors[.Half]<.002 && errors[.Full]<=COMPRESS_DEFAULT.precision)
+}
+
+@(test)
+animated_deltas_measure_the_scaled_skeleton_and_keep_singular_scale_keys :: proc(t:^testing.T) {
+    N :: 61
+    keys:[2][3][N]Keyframe
+    lib:=make_library(t,keys=N*6,tracks=6,clips=2,markers=0);defer library_destroy(&lib)
+    for side in 0..<2 {
+        for k in 0..<N {
+            time:=f32(k)/30
+            s,c:=cmath.sincos(time*3)
+            d:=f32(side)*c
+            keys[side][0][k]={time=time,value={s+d*.05,.04*d,c,0}}
+            keys[side][1][k]={time=time,value=quat_vec4(math.quat_axis_angle({0,1,0},s+.1*d))}
+            keys[side][2][k]={time=time,value={time+f32(side),1,1,0}}
+        }
+        tracks:[3]Track_Desc
+        for &track,i in tracks {track={target=2,property=Property(i),keys=keys[side][i][:]}}
+        clip_add(&lib,{tracks=tracks[:]})
+    }
+    skeleton:=Skeleton{parents={-1,0},names={1,2},rest={{{},1,{3,3,3}},math.TRANSFORM_IDENTITY}}
+    stats,err:=library_compress(&lib,skeletons={skeleton,skeleton},bases={0,1})
+    if !testing.expect_value(t,err,Compress_Error.None) {return}
+    tracks:=clip_tracks(&lib,2)
+    testing.expect(t,tracks[0].base_clip==1 && tracks[2].base_clip==0)
+    worst:f32
+    for j in 0..=240 {
+        time:=f32(j)/120
+        actual,expected:[3]math.Vec4
+        testing.expect(t,clip_sample(&lib,2,time,actual[:]))
+        for track,i in tracks {expected[i]=track_evaluate(keys[1][i][:],track.property,time)}
+        a:=math.transform_compose(skeleton.rest[0],{actual[0].xyz,vec4_quat(actual[1]),actual[2].xyz})
+        b:=math.transform_compose(skeleton.rest[0],{expected[0].xyz,vec4_quat(expected[1]),expected[2].xyz})
+        worst=max(worst,compress_points(b,a,COMPRESS_DEFAULT.shell))
+    }
+    testing.expectf(t,worst<=COMPRESS_DEFAULT.precision && stats.error<=COMPRESS_DEFAULT.precision,"%v measured, %v",worst,stats)
 }

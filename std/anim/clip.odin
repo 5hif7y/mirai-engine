@@ -31,6 +31,7 @@ Clip_Desc :: struct {
     tracks:[]Track_Desc,
     markers:[]Marker,
     stream:[]u8,
+    base_clip:Clip, // base of a cooked delta stream
 }
 
 Track :: struct {
@@ -39,10 +40,12 @@ Track :: struct {
     property:Property,
     slot:u8,
     encoding:Key_Encoding,
+    base_clip:Clip, // zero for absolute values
 }
 Clip_Data :: struct {
     name:u64,
     loop:Loop,
+    deltas:bool, // the pose reader needs a base pass
     duration:f32,
     first_track,track_count:u32,
     first_marker,marker_count:u32,
@@ -63,6 +66,7 @@ Library :: struct {
     named_clips:int,
     markers:[]Marker,
     key_count,track_count,clip_count,marker_count,stream_bytes:int,
+    database:^Segment_Database,
     prepared:bool,
     allocator:runtime.Allocator,
 }
@@ -73,9 +77,11 @@ Library_Desc :: struct {
 }
 
 library_init :: proc(lib:^Library,desc:Library_Desc) -> bool {
+    if lib==nil {return false}
     allocator:=desc.allocator if desc.allocator.procedure!=nil else context.allocator
     lib^={allocator=allocator}
     if desc.max_keys<=0 || desc.max_tracks<=0 || desc.max_clips<=0 || desc.max_markers<0 || desc.max_stream_bytes<0 {return false}
+    if max(desc.max_keys,desc.max_tracks,desc.max_clips,desc.max_markers,desc.max_stream_bytes)>int(max(u32)) {return false}
     e1,e2,e3,e4,e5,e6:runtime.Allocator_Error
     lib.keys,e1=make([]Keyframe,desc.max_keys,allocator)
     lib.tracks,e2=make([]Track,desc.max_tracks,allocator)
@@ -88,6 +94,7 @@ library_init :: proc(lib:^Library,desc:Library_Desc) -> bool {
 }
 library_destroy :: proc(lib:^Library) {
     if lib.allocator.procedure==nil {lib^={};return}
+    database_destroy(lib.database,lib.allocator)
     delete(lib.keys,lib.allocator);delete(lib.tracks,lib.allocator);delete(lib.clips,lib.allocator);delete(lib.markers,lib.allocator)
     delete(lib.streams,lib.allocator);delete(lib.clip_names,lib.allocator)
     lib^={}
@@ -119,13 +126,11 @@ clip_add :: proc(lib:^Library,desc:Clip_Desc) -> (Clip,Clip_Error) {
             sampled+=1
         } else if track.encoding!=.Raw {return 0,.Invalid}
     }
+    if desc.base_clip!=0 && (sampled==0 || !base_matches(lib,desc.base_clip,desc.tracks)) {return 0,.Invalid}
     if sampled>0 && len(desc.stream)==0 {return 0,.Invalid}
     if len(desc.stream)>0 {
         if len(desc.stream)>int(max(u32))-STREAM_PADDING {return 0,.Invalid}
-        padded,error:=make([]u8,len(desc.stream)+STREAM_PADDING,context.temp_allocator)
-        if error!=nil {return 0,.Full}
-        copy(padded,desc.stream)
-        bytes,ok:=stream_check(padded,desc.tracks)
+        bytes,ok:=stream_check(desc.stream,desc.tracks,0)
         if !ok || bytes!=len(desc.stream) {return 0,.Invalid}
     }
     if lib.stream_bytes<0 || lib.stream_bytes>max(len(lib.streams)-STREAM_PADDING,0) || lib.clip_count>=len(lib.clips) || lib.track_count+len(desc.tracks)>len(lib.tracks) || lib.key_count+keys>len(lib.keys) || lib.marker_count+len(desc.markers)>len(lib.markers) || len(desc.stream)>0 && lib.stream_bytes+len(desc.stream)>len(lib.streams)-STREAM_PADDING {
@@ -140,7 +145,10 @@ clip_add :: proc(lib:^Library,desc:Clip_Desc) -> (Clip,Clip_Error) {
     }
     for track,i in desc.tracks {
         if track.encoding==.Sampled {
-            lib.tracks[lib.track_count]={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=data.stream,count=u32(i)}
+            kind,_:=stream_code(desc.stream,i)
+            ref:=desc.base_clip if kind!=.Keys && track.property<=.Scale else 0
+            data.deltas ||= ref!=0
+            lib.tracks[lib.track_count]={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=data.stream,count=u32(i),base_clip=ref}
             lib.track_count+=1
             continue
         }
@@ -162,7 +170,7 @@ clip_add :: proc(lib:^Library,desc:Clip_Desc) -> (Clip,Clip_Error) {
     return handle,.None
 }
 
-clip_valid :: #force_inline proc "contextless" (lib:^Library,clip:Clip) -> bool {return clip!=0 && int(clip)<=lib.clip_count}
+clip_valid :: #force_inline proc "contextless" (lib:^Library,clip:Clip) -> bool {return lib!=nil && clip!=0 && int(clip)<=lib.clip_count && int(clip)<=len(lib.clips)}
 @(private)
 clip_name_lower :: proc "contextless" (lib:^Library,name:u64) -> int {
     first,end:=0,lib.named_clips
@@ -207,6 +215,7 @@ clip_duration :: proc "contextless" (lib:^Library,clip:Clip) -> f32 {return clip
 clip_tracks :: proc "contextless" (lib:^Library,clip:Clip) -> []Track {
     if !clip_valid(lib,clip) {return nil}
     data:=lib.clips[clip-1]
+    if int(data.first_track)+int(data.track_count)>min(lib.track_count,len(lib.tracks)) {return nil}
     return lib.tracks[data.first_track:][:data.track_count]
 }
 clip_markers :: proc "contextless" (lib:^Library,clip:Clip) -> []Marker {
@@ -222,8 +231,10 @@ track_keys :: #force_inline proc "contextless" (lib:^Library,track:Track) -> []K
 
 // The value of one track of a clip at a time inside the clip.
 clip_evaluate :: #force_inline proc "contextless" (lib:^Library,track:Track,time:f32) -> math.Vec4 {
+    if lib==nil {return {}}
     if track.encoding==.Raw {return track_evaluate(track_keys(lib,track),track.property,time)}
-    return stream_evaluate(lib,track,time)
+    value:=stream_evaluate(lib,track,time)
+    return track_absolute(lib,track,time,value) if track.base_clip!=0 else value
 }
 
 clip_curve :: proc "contextless" (lib:^Library,player:Player,target:u64,slot:u8,default_value:f32=0) -> f32 {

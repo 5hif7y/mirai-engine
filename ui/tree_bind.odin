@@ -99,7 +99,7 @@ Bind_Region :: struct {
 // or under it), what it must move to change what is shown; 0: any change
 // shows; -1: the bar of a Progress, exact until its pixels are known.
 @(private)
-Bind_Range :: struct {region:i32,src,dst,size:u32,step:f32,floor:bool}
+Bind_Range :: struct {region:i32,src,dst,size:u32,step,start:f32,floor:bool}
 
 // Where the paths of a node start.
 @(private)
@@ -603,7 +603,8 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
             last:=&wanted[merged-1]
             if last.region==range.region && range.src<=last.src+last.size {
                 same:=last.src==range.src && last.size==range.size
-                if same && (last.step!=range.step || last.floor!=range.floor) {last.step,last.floor=0,false}
+                // Two bars reading a field can have different scales and widths.
+                if same && (last.step<0 || last.step!=range.step || last.floor!=range.floor) {last.step,last.floor=0,false}
                 if same {continue}
                 // A field shown by its steps is a range of its own.
                 if (last.step!=0 || range.step!=0) && range.src==last.src+last.size {wanted[merged]=range;merged+=1;continue}
@@ -849,7 +850,8 @@ ranges_copy :: proc(instance:^Tree_Instance,region:i32,dst:[^]u8,src:rawptr,chan
 range_same_step :: proc "contextless" (range:Bind_Range,a,b:f32) -> bool {
     if a-a!=0 || b-b!=0 {return false} // NaN or infinite: always shown anew
     half:=f64(0) if range.floor else 0.5
-    return math.floor(f64(a)/f64(range.step)+half)==math.floor(f64(b)/f64(range.step)+half)
+    start:=f64(range.start)
+    return math.floor((f64(a)-start)/f64(range.step)+half)==math.floor((f64(b)-start)/f64(range.step)+half)
 }
 
 // True when bytes held something, now zero.

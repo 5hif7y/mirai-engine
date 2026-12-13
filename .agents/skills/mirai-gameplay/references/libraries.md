@@ -258,8 +258,10 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
 - **`World_Widget`:** `preview` renders in Edit; `Overlay` draws per-player billboard/screen panel;
   `Mesh` renders into `Material_Live` texture (`material_screen`) while visible and raycasts mesh
   UVs (`render.mesh_ray`, respects `depth_test`); `Interactive` takes focus/nav when aimed.
-- **Bindings, events & requests:** copies bound storage/component fields when row stamps move
-  (storage controls commit directly; component edits wait for tick events). `UI_Events` delivers
+- Bind HUD nodes to game data. Use `bind_format`, `bind_visible` and `Progress.range` for
+  display. See [HUD and world panels](../../../../docs/game/ui/hud-panels.md).
+- Component bindings use row stamps. Storage bindings check values each frame. Storage controls
+  commit directly and component edits wait for tick events. `UI_Events` delivers
   frame events (`Clicked`, `Changed`, `Submitted`, `Dragged`, `Dropped`, `Finished`, `Back`, `Menu`)
   once via `gui_events_deliver` (or `gui_events_frame` when paused; rollback ring
   `DELIVERED_CAPACITY`). `UI_Requests` queues `gui.play_animation` and `gui.focus`.

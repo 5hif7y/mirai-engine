@@ -43,7 +43,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int passing = (traced & CHOSEN_PASSING) != 0u ? PROBE_PASSING | int(waits) * PROBE_WAIT : 0;
     if ((traced & CHOSEN_TRACED) == 0u) {
         probes[probe].frames.x = params.frame_number;
-        probes[probe].cell.w = (held.cell.w & ~(PROBE_PASSING | PROBE_WAITS)) | passing;
+        int flags = held.cell.w & ~(PROBE_PASSING | PROBE_WAITS);
+        // Relighting cached hits also restores a discarded irradiance tile.
+        if ((flags & PROBE_BURIED) == 0) flags |= PROBE_VALID;
+        probes[probe].cell.w = flags | passing;
         return;
     }
     uint cascade;

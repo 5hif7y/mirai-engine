@@ -263,7 +263,8 @@ textures.
     convex pieces (`asset.mesh_pieces_put`, `Cook_Desc.collision_cache`).
   - *Compression & check:* Respects `build.compression` (`document_repack` `SHIP`, skips RDO if
     `"none"`), writes `.index` (`asset.REGISTRY_INDEX`), verifies ID/type/hash on readback, removes
-    stale outputs, and skips unchanged files via `Cook_Desc.keys` (`COOK_KEYS_VERSION`).
+    stale outputs, and skips unchanged files via `Cook_Desc.keys` (`COOK_KEYS_VERSION`). Keys cover
+    each asset and its dependencies, including header versions, flags, IDs and owners.
 
 ## Exclusion guarantee
 

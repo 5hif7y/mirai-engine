@@ -130,7 +130,9 @@ if view, err := asset.material_view(&a, &types); err == .None {
 
 - Track `target` is textual (escaped nominal paths for glTF, names for authored). Looping is not
   stored. `Animation_Clip.root` holds root options; `Animation_Clip.skeleton` supplies rest pose
-  for compression.
+  for compression. The optional `bases` of `animation_compress` selects earlier clips on the same
+  skeleton for local deltas. A cooked clip stores its one-based `base_clip` (zero for absolute).
+  Cook before splitting a prepared library into a segment database and bulk.
 - `animation_document` validates `ANIMATION_MAX_*`, names, key order, finiteness. `Cubic_Spline`
   uses explicit tangents (Hermite); `Cubic` uses squad for rotations.
 - `animation_clips_add` populates `anim.Library` atomically (returns 0 on fail; `base.name_hash`,

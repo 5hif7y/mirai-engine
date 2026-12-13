@@ -43,7 +43,7 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fail(allocator,"%s could not be made",staging)}
     defer os.remove_all(staging)
-    if _,failure:=git("","clone","--quiet",url,staging);failure!="" {return fail(allocator,"%s could not be cloned: %s",url,failure)}
+    if _,failure:=git(root,"clone","--quiet","--",url,staging);failure!="" {return fail(allocator,"%s could not be cloned: %s",url,failure)}
     if ref:=strings.trim_space(ref);ref!="" {
         if _,failure:=git(staging,"checkout","--quiet","--detach",ref);failure!="" {return fail(allocator,"%s has no %s: %s",url,ref,failure)}
     }
@@ -367,7 +367,7 @@ checkout_ensure :: proc(root:string,source:^project.Source) -> string {
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fmt.tprintf("%s could not be made",staging)}
     defer os.remove_all(staging)
-    if _,failure:=git("","clone","--quiet","--no-checkout",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
+    if _,failure:=git(root,"clone","--quiet","--no-checkout","--",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
     if _,failure:=git(staging,"checkout","--quiet","--detach",commit);failure!="" {return fmt.tprintf("%s has no commit %s: %s",url,commit,failure)}
     if error:=os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator));error!=nil && error!=.Exist {return "The plugins folder of the project could not be made"}
     if error:=os.rename(staging,folder);error!=nil {return fmt.tprintf("%s could not be moved to %s: %v",staging,folder,error)}
@@ -409,7 +409,7 @@ checkout_adopt :: proc(root:string,source:^project.Source) -> string {
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fmt.tprintf("%s could not be made",staging)}
     defer os.remove_all(staging)
-    if _,failure:=git("","clone","--quiet","--no-checkout",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
+    if _,failure:=git(root,"clone","--quiet","--no-checkout","--",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
     if _,failure:=git(staging,"update-ref","--no-deref","HEAD",strings.concatenate({commit,"^{commit}"},context.temp_allocator));failure!="" {return fmt.tprintf("%s has no commit %s: %s",url,commit,failure)}
     if _,failure:=git(staging,"read-tree","HEAD");failure!="" {return fmt.tprintf("%s could not be read at %s: %s",url,commit[:12],failure)}
     history:=project.path(staging,".git",allocator=context.temp_allocator)
@@ -457,8 +457,8 @@ staging_folder :: proc(root:string) -> (folder:string,ok:bool) {
     if error:=os.make_directory_all(parent);error!=nil && error!=.Exist {return parent,false}
     made,error:=os.make_directory_temp(parent,"clone-*",context.temp_allocator)
     if error!=nil {return parent,false}
-    // git clones into a folder that does not exist or is empty.
-    return made,true
+    // Git resolves local sources from the project even when the caller opened it by a relative path.
+    return project.path_absolute(made,context.temp_allocator),true
 }
 
 // The commit a checkout is at, read from its .git without running git.

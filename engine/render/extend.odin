@@ -275,6 +275,11 @@ buffer_release :: proc(renderer:^Renderer,world:core.World_Id,name:string) -> bo
     return renderer!=nil && gpu.buffer_release(renderer,world_key(world),name)
 }
 
+// Reads a buffer of the last frame synchronously, between frames.
+buffer_read :: proc(renderer:^Renderer,world:core.World_Id,desc:Buffer_Desc,offset:u64,out:[]u8) -> bool {
+    return gpu.extension_buffer_read(renderer,world_key(world),desc,offset,out)
+}
+
 // What a readback of the plugin in a world (pass_readback) brought back
 // last, and the frame it is of; none until a frame that copied it is done.
 // Valid until the next frame.
@@ -394,11 +399,10 @@ sun_radius :: proc(renderer:^Renderer) -> f32 {
     return max(renderer.settings.sun_radius,gpu.SUN_RADIUS)
 }
 
-// Toward the sun that lights the frame, unit, and whether one shines: what a plugin bends or weighs once a
-// frame for its shaders (the shafts of the fog under water).
-sun_direction :: proc(renderer:^Renderer) -> (direction:[3]f32,on:bool) {
-    if renderer==nil || !renderer.scene.sun.enabled {return}
-    return renderer.scene.sun.direction,true
+// The sun of the frame after selection, previews, height fade and game lighting.
+sunlight :: proc(renderer:^Renderer) -> gpu.Sun_Desc {
+    if renderer==nil {return {}}
+    return renderer.scene.sun
 }
 
 // The mesh an instance of the renderer shows and where it draws it, a

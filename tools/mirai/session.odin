@@ -173,7 +173,7 @@ session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_r
     file,alive=session_find(folder)
     reused=alive && session_answers(file.port)
     if reused && !session_reusable(root,folder,mode,file,command) {return file,reused,1}
-    if reused {
+    if reused && file.device!="" {
         workspace.measurement_wait(root,notice=proc(holder:string) {
             fmt.eprintfln("mirai: waiting for a measurement to finish before drawing in the session (%s)",holder)
         })
@@ -218,7 +218,8 @@ session_call :: proc(command:string,port:int,method:string,params:any,timeout_ms
 }
 
 session_answers :: proc(port:int) -> bool {
-    _,_,called:=api.rpc_call(port,"engine.status","{}",1,5000,context.temp_allocator)
+    // Probing the registry leaves the step timings for the next actual engine.status call.
+    _,_,called:=api.rpc_call(port,"engine.describe",`{"prefix":"engine.status"}`,1,5000,context.temp_allocator)
     return called
 }
 
@@ -396,16 +397,20 @@ session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_arg
     // of pipelines the editor compiled rose: a cold driver takes minutes.
     since:=time.tick_now()
     compiled,compiling:=-1,0
+    api_seen:=false
     said:Maybe(time.Tick)
     for time.duration_seconds(time.tick_since(since))<f64(timeout) {
-        if made,total,found:=session_compiling(session_log_end(log));found && made!=compiled {
-            since,compiled,compiling=time.tick_now(),made,total
-            if at,was:=said.?;!was || time.tick_since(at)>=SESSION_PROGRESS_SAY {
-                fmt.eprintfln("mirai session: the editor compiles shaders %d/%d; it is waited for while the count rises",made,total)
-                said=time.tick_now()
+        found,alive:=session_find(folder)
+        api_seen||=alive
+        if !api_seen {
+            if made,total,seen:=session_compiling(session_log_end(log));seen && made!=compiled {
+                since,compiled,compiling=time.tick_now(),made,total
+                if at,was:=said.?;!was || time.tick_since(at)>=SESSION_PROGRESS_SAY {
+                    fmt.eprintfln("mirai session: the editor compiles shaders %d/%d; it is waited for while the count rises",made,total)
+                    said=time.tick_now()
+                }
             }
-        }
-        if found,alive:=session_find(folder);alive && session_answers(found.port) {
+        } else if alive && session_answers(found.port) {
             card,known:=workspace.gpu_card(root)
             preferred,_:=os.lookup_env("MIRAI_GPU",context.temp_allocator)
             if problem:=workspace.gpu_off_card(card,known,found.device,preferred);problem!="" {
@@ -424,7 +429,7 @@ session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_arg
     }
     // Left open, it would run out of reach, holding the binaries of the engine.
     subprocess.process_kill(process.pid)
-    if compiled>=0 {
+    if !api_seen && compiled>=0 {
         fmt.eprintfln("mirai session: the editor compiled no shader for %d s at %d/%d and was closed (pid %d); one alone takes minutes on some drivers: pass --timeout S with more seconds. Most of what it compiled is kept for the next start; its log:",timeout,compiled,compiling,process.pid)
     } else {
         fmt.eprintfln("mirai session: the API did not answer in %d s and the editor was closed (pid %d); its log:",timeout,process.pid)

@@ -75,6 +75,13 @@ mtl_create_buffer :: proc(d: ^Device, desc: Buffer_Desc) -> Buffer {
 
 buffer_create :: proc(d: ^Device, desc: Buffer_Desc) -> Buffer {return mtl_create_buffer(d, desc)}
 
+@(private)
+immediate_staging_take :: proc(d: ^Device, size: u64) -> Buffer {
+	d.immediate_staging = mtl_create_buffer(d, {size = size, usage = {.Storage},
+		memory = .Staging, name = "upload staging"})
+	return d.immediate_staging
+}
+
 buffer_destroy :: proc(d: ^Device, buffer: Buffer) {
 	b, ok := pool_remove(&d.buffers, base.Handle(buffer))
 	if !ok {return}
@@ -746,31 +753,6 @@ buffer_upload :: proc(d: ^Device, buffer: Buffer, offset: u64, data: []u8) -> bo
 	return mtl_immediate_end(d, cmd, false)
 }
 
-// Writes a region of a mip (texture_region_resolve) of every layer, whose
-// texels data holds in rows bytes_per_row apart, layer after layer.
-texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: u32, mip: u32 = 0, region := Texture_Region{}) -> bool {
-	t := pool_get(&d.textures, base.Handle(texture))
-	if t == nil || t.swapchain {set_error(d, "texture_upload needs a valid texture"); return false}
-	if t.desc.depth > 1 {set_error(d, "texture_upload: a 3D texture is written by shaders"); return false}
-	if mip >= t.desc.mip_levels {set_error(d, "texture_upload mip %d out of range", mip); return false}
-	area, inside := texture_region_resolve(t.desc, mip, region)
-	if !inside {set_error(d, "texture_upload: the region %v is not inside mip %d or cuts its blocks", region, mip); return false}
-	row, rows := format_rows(t.desc.format, area.width, area.height)
-	rows *= u64(max(t.desc.layers, 1))
-	if u64(bytes_per_row) < row || u64(len(data)) < u64(bytes_per_row) * (rows - 1) + row {set_error(d, "texture_upload data too small"); return false}
-	staging := mtl_create_buffer(d, {size = row * rows, memory = .Staging, name = "texture staging"})
-	if staging == 0 {return false}
-	defer mtl_release_buffer_now(d, staging)
-	dst := cast([^]u8)buffer_mapped(d, staging)
-	for y in 0 ..< rows {
-		mem.copy(&dst[y * row], &data[y * u64(bytes_per_row)], int(row))
-	}
-	cmd := immediate_begin(d)
-	if cmd == nil {return false}
-	cmd_copy_buffer_to_texture(cmd, staging, 0, texture, mip, area)
-	return mtl_immediate_end(d, cmd, false)
-}
-
 // The levels of a texture from its mip 0, tightly packed, in one transaction:
 // one staging buffer and one submission for all of them. A load of thousands
 // of textures would otherwise wait for the GPU once per level of each.
@@ -779,21 +761,10 @@ texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> b
 	if t == nil {return false}
 	total := texture_upload_size(d, t.desc, levels)
 	if total == 0 {return false}
-	staging := mtl_create_buffer(d, {size = total, memory = .Staging, name = "texture staging"})
-	if staging == 0 {return false}
-	defer mtl_release_buffer_now(d, staging)
-	dst := cast([^]u8)buffer_mapped(d, staging)
-	cmd := immediate_begin(d)
+	cmd, staging := immediate_upload_begin(d, total)
 	if cmd == nil {return false}
-	at: u64
-	for level, mip in levels {
-		at = align_up(at, 16)
-		size := texture_level_bytes(t.desc, u32(mip))
-		mem.copy(&dst[at], raw_data(level), int(size))
-		cmd_copy_buffer_to_texture(cmd, staging, at, texture, u32(mip))
-		at += size
-	}
-	return mtl_immediate_end(d, cmd, false)
+	texture_stage_levels(cmd, texture, t.desc, staging, levels)
+	return immediate_end(d, cmd, false)
 }
 
 // Blocking readback of a whole buffer range into out. The copy is queued after

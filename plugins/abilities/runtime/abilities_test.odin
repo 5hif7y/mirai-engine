@@ -175,7 +175,7 @@ fixture_make :: proc(t:^testing.T,f:^Fixture) -> bool {
     inp.input_seat_index(core.ref(&f.entities),core.read(&f.seats),&f.seat_state,&f.problems)
     inp.seat_runtime_edit(&f.seat_runtime,f.seat)
     f.time={tick=1,dt=1.0/RATE,playing=true}
-    ability_rows(tables_of(f),&f.checks,&f.problems)
+    ability_rows(tables_of(f),&f.checks,&f.problems,f.time)
     test_world_settle(&f.w)
     ability_room(&f.events,16*EVENT_CAPACITY,&f.problems)
     _=reserve(&f.sounds.items,audio.SOUND_REQUESTS)
@@ -268,6 +268,37 @@ logged :: proc(f:^Fixture,kind:Ability_Event_Kind,e:core.Entity,ability:int) -> 
 
 @(private="file")
 seconds :: proc(s:f32) -> int {return int(math.round(s*RATE))}
+
+@(test)
+attributes_are_readable_after_preparation_on_spawn_and_restore :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_make(t,f) {return}
+    defer fixture_destroy(f)
+    f.time.tick=100
+    cases:=[?]struct{saved:bool,base,rate,want:f32}{{false,0,0,90},{true,45,0,45},{true,45,6,51},{true,148,6,150},{true,0,0,0}}
+    entities:[len(cases)]core.Entity
+    for c,i in cases {
+        e:=core.create(&f.entities)
+        entities[i]=e
+        user:Ability_User
+        user.attributes[0]={attribute=HEALTH,base=90,max=150}
+        core.add(&f.users,e,user)
+        if c.saved {
+            state:=Ability_State{since=f.time.tick-RATE}
+            state.bases[0],state.rates[0]=c.base,c.rate
+            core.add(&f.states,e,state)
+        }
+    }
+    test_world_settle(&f.w)
+    ability_rows(tables_of(f),&f.checks,&f.problems,f.time)
+    test_world_settle(&f.w)
+    for c,i in cases {
+        user,_:=core.view(&f.users,entities[i])
+        local,_:=core.view(&f.locals,entities[i])
+        value,ok:=ability_value(user.ptr,local.ptr,HEALTH)
+        testing.expectf(t,ok && value==c.want,"case %v: health %v, want %v",i,value,c.want)
+    }
+}
 
 // Pressing starts the opener, whose hitbox hits the dummy once with damage and knockback; letting
 // go inside its cancel window starts the follow-up, which interrupts it and stuns the dummy, whose
@@ -1167,7 +1198,7 @@ hitbox_applies_per_target_class_effects_by_tags :: proc(t:^testing.T) {
         }
     }
     test_world_settle(&f.w)
-    ability_rows(tables_of(f),&f.checks,&f.problems)
+    ability_rows(tables_of(f),&f.checks,&f.problems,f.time)
     test_world_settle(&f.w)
 
     ability_use(&f.requests,f.player,ref(SLASH_1))

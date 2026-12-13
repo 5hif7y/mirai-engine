@@ -556,6 +556,23 @@ move_wish :: proc "contextless" (move_input:input.Move_Input,frame:mm.Quat,top:f
     return mm.quat_rotate(frame,wish)
 }
 
+// In flight and underwater only the forward part of a view move pitches
+// with the camera. Rise stays on the vertical even as the body catches up
+// to a turn. The two can add or cancel, so bound the sum.
+@(private)
+move_aim :: proc "contextless" (given:input.Move_Input,frame:mm.Quat,up,facing:[3]f32,top:f32) -> [3]f32 {
+    body:=frame*mm.quat_axis_angle({0,1,0},given.look_yaw)
+    if given.world_velocity || given.look_pitch==0 {return mm.quat_rotate(body,move_share(given,top))}
+    if given.frame==.Body {
+        return mm.quat_rotate(body*mm.quat_axis_angle({1,0,0},given.look_pitch),move_share(given,top))
+    }
+    aim:=given
+    aim.move=mm.quat_rotate(body,given.move)
+    s,c:=cmath.sincos(given.look_pitch)
+    aim.move+=linalg.dot(aim.move,facing)*((c-1)*facing+s*up)
+    return move_share(aim,top)
+}
+
 // The move of an input as a share of the top speed of a mode, at most 1 long.
 move_share :: proc "contextless" (move_input:input.Move_Input,top:f32) -> [3]f32 {
     m:=move_input.move
@@ -607,8 +624,6 @@ move_forward :: proc "contextless" (move_input:input.Move_Input) -> f32 {
 locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe(Walk),fly:Fly,swim:Maybe(Swim),ground:phys.Character_State,frame:mm.Quat,move_input:input.Move_Input,jump,sprint,crouch:input.Action,velocity,gravity:[3]f32,dt:f32,pace:f32=1,scale:f32=1,jump_scale:f32=1,acceleration_scale:f32=1) -> (move:phys.Character_Drive) {
     up:=mm.quat_rotate(frame,{0,1,0})
     across :: proc "contextless" (v,up:[3]f32) -> [3]f32 {return v-up*linalg.dot(v,up)}
-    look:=frame*mm.quat_axis_angle({0,1,0},move_input.look_yaw)
-    if !move_input.world_velocity {look*=mm.quat_axis_angle({1,0,0},move_input.look_pitch)}
     walk,walks:=walking.?
     walk.max_speed*=scale
     walk.sprint_speed*=scale
@@ -642,7 +657,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         swim.acceleration*=acceleration_scale
         current:=ground.fluid_velocity
         relative:=v-current
-        aim:=mm.quat_rotate(look,move_share(move_input,swim.speed))
+        aim:=move_aim(move_input,frame,up,loco.facing,swim.speed)
         // On the surface, or under it, only in a fluid its state says it is in: that of a character just
         // made or placed says none yet, and a float then would pull it up from the deep.
         wet:=.In_Fluid in ground.fluid
@@ -676,7 +691,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         loco.jumped,loco.coyote,loco.crouched=false,0,false
         speed:=fly.speed*scale
         fly_accel:=fly.acceleration*acceleration_scale
-        aim:=mm.quat_rotate(look,move_share(move_input,speed))
+        aim:=move_aim(move_input,frame,up,loco.facing,speed)
         move.air={mm.approach_point(v,aim*speed,fly_accel*dt),traction}
         move.flags={.Airborne,.Drive_Vertical,.No_Gravity}
         loco.desired,loco.acceleration,loco.braking=aim*speed,fly_accel,fly_accel

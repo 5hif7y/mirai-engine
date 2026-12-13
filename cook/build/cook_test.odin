@@ -125,6 +125,33 @@ names :: proc(report:^Cook_Report) -> (kept,dropped:string) {
 }
 
 @(test)
+a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"cook-header")
+    if folder=="" {return}
+    assets:=fmt.tprintf("%s/assets",folder)
+    os.make_directory_all(assets)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),asset.KIND_SCENE,MAIN,WOOD)
+    material_write(t,&types,fmt.tprintf("%s/other.mat",assets),SPARE,{},{})
+    mat:asset.Document
+    if !testing.expect_value(t,asset.material_document(&mat,&types,{id=WOOD,info=asset.MATERIAL_DEFAULTS}),asset.Error.None) {return}
+    defer asset.document_destroy(&mat)
+    config:=Cook_Desc{assets=assets,output=fmt.tprintf("%s/out",folder),code_ids={SPARE},
+                      keys=fmt.tprintf("%s/keys",folder),quick=true,allocator=context.temp_allocator}
+    for reused,i in ([3]int{0,1,3}) {
+        mat.kind_version=asset.MATERIAL_VERSION-u16(i==0)
+        testing.expect_value(t,asset.document_save(&mat,fmt.tprintf("%s/wood.mat",assets)),asset.Error.None)
+        report:=cook_assets(config)
+        if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}
+        testing.expect_value(t,len(report.files),3)
+        testing.expect_value(t,report.reused,reused)
+        for file in report.files {
+            testing.expectf(t,file.reused==(i==2 || i==1 && file.id==SPARE),"pass %d: %s",i,file.path)
+        }
+    }
+}
+
+@(test)
 a_cook_that_cannot_be_what_was_asked_says_why :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     folder:=base.test_folder(t,"cook-errors")

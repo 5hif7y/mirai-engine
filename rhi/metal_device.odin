@@ -239,6 +239,7 @@ Device :: struct {
 	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,
 	immediate_pool: ^NS.AutoreleasePool,
+	immediate_staging: Buffer,
 	scratch:        Buffer,
 	tlas_translator: Pipeline, // tlas_translator_set
 	accel_arena:    Arena,                  // where acceleration structures live
@@ -710,6 +711,7 @@ device_own :: proc(d: ^Device) -> (buffers, textures, pipelines: int) {
 	for f in d.frames {buffers += int(f.upload != 0) + f.oversized_count}
 	if d.scratch != 0 {buffers += 1}
 	if d.compact_sizes != 0 {buffers += 1}
+	if d.immediate_staging != 0 {buffers += 1}
 	if d.table_default != 0 {textures += 1}
 	if d.tlas_translator != 0 {pipelines += 1}
 	return
@@ -1131,6 +1133,10 @@ mtl_immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait: bool) -> bool {
 	}
 	if cmd.cmd != nil {mtl_release(cmd.cmd)}
 	cmd.cmd = nil
+	if d.immediate_staging != 0 {
+		mtl_release_buffer_now(d, d.immediate_staging)
+		d.immediate_staging = 0
+	}
 	if d.immediate_pool != nil {NS.AutoreleasePool_drain(d.immediate_pool)}
 	d.immediate_pool = nil
 	return ok

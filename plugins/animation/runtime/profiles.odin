@@ -323,7 +323,8 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
 }
 
 @(step="fixed",loops="game editor",stage="simulate")
-animation_sample :: proc(animations:^core.Table(Animation,.Read),progress:^core.Table(Animation_Progress,.Read),
+animation_sample :: proc(animations:^core.Table(Animation,.Read),attachments:^core.Table(Bone_Attachment,.Read),
+    progress:^core.Table(Animation_Progress,.Read),
     played:^core.Table(Animation_Played),transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
     names:^core.Table(core.Name,.Read),targets:^core.Table(Animation_Target,.Read),
@@ -335,8 +336,16 @@ animation_sample :: proc(animations:^core.Table(Animation,.Read),progress:^core.
     budget:Animation_Budget_Config,sources:core.Ref(scene.Simulation_Sources),fields:core.Ref(Field_Playback),
     zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),drivers:^core.Table(Camera_Bone_Driver,.Read)) {
     if !playback.prepared {playback.frame+=1;return}
-    modifier_take(runtime,characters,requests,problems,0)
+    // The rig is prepared before physics. A socket requested since then must
+    // already carry the prop on the first sample of its new clip.
+    serial:=runtime.attach_serial
     attaches_take(runtime,requests,problems)
+    if serial!=runtime.attach_serial {
+        playback.prepared=modifier_prepare(runtime,animations,attachments,characters,skeletons,playback,
+            app.assets,app.allocator,problems)
+        if !playback.prepared {playback.frame+=1;return}
+    }
+    modifier_take(runtime,characters,requests,problems,0)
     lod_decide(playback,runtime,fields.ptr,zone_sets,reads,drivers,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
     animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress)
 }

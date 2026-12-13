@@ -54,6 +54,7 @@ steps :: proc() -> []Step {
         {asset.KIND_SCENE,6,scene_6},
         {asset.KIND_SCENE,7,scene_7},
         {asset.KIND_MESH,14,mesh_14},
+        {asset.KIND_ANIMATION,6,animation_6},
         {asset.Fourcc(0x52414843),12,character_12}, // CHAR
         {asset.Fourcc(0x52414843),13,character_13},
         {asset.Fourcc(0x52414843),14,character_14},

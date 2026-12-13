@@ -81,6 +81,8 @@ Probe_Slot :: struct {
 // Changes of one frame the list takes: with more, it changed everywhere.
 PROBE_CHANGES_FRAME :: abi.PROBE_CHANGES_MAX / 4
 
+Ddgi_Clear :: enum u8 {None, Light, All}
+
 Ddgi_State :: struct {
 	counts:             [3]u32, // probes of a cascade along each axis
 	cascades:           u32,
@@ -107,7 +109,7 @@ Ddgi_State :: struct {
 	kept:               rhi.Texture, // the irradiance of each probe after its last trace, which the filter reads its neighbors from
 	distance:           rhi.Texture,
 	rays:               rhi.Texture,
-	needs_clear:        bool,
+	needs_clear:        Ddgi_Clear,
 	valid:              bool,
 }
 
@@ -159,7 +161,7 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 		ddgi_release(r)
 		return false
 	}
-	g.needs_clear = true
+	g.needs_clear = .All
 	g.valid = true
 	return true
 }
@@ -178,7 +180,7 @@ ddgi_warm_frames :: proc "contextless" (g: ^Ddgi_State, updates: u32) -> u32 {
 renderer_gi_settling :: proc "contextless" (r: ^Renderer) -> bool {
 	if r == nil || !r.settings.gi_enabled {return false}
 	g := &r.ddgi
-	if !g.valid || g.needs_clear || r.gi_warm || r.gi_warm_spread > 0 || g.moved {return true}
+	if !g.valid || g.needs_clear != .None || r.gi_warm || r.gi_warm_spread > 0 || g.moved {return true}
 	return r.stats.probes_traced >= max(g.budget / 2, 1)
 }
 
@@ -342,10 +344,9 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	g := &r.ddgi
 	h := &r.probe_hits
 	settings := &r.settings
-	if g.needs_clear {
-		clear_textures(cmd, g.irradiance, g.kept, g.distance)
-		g.needs_clear = false
-	}
+	reset_light := g.needs_clear == .Light
+	if g.needs_clear == .All {clear_textures(cmd, g.irradiance, g.kept, g.distance)}
+	g.needs_clear = .None
 	frame_number := u32(r.light_frame)
 	// Frames a change keeps the probes it reaches traced: until the bounces
 	// their rays read from the volume around have settled.
@@ -360,7 +361,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	{
 		stamp := frame_number + 1
 		// The sun that turned gives every caster another shadow.
-		if changes.all || r.frame_occluders.sun {g.lit_everywhere = stamp}
+		if changes.all || r.frame_occluders.sun || reset_light {g.lit_everywhere = stamp}
 		if changes.all && changes.seen {
 			g.seen_everywhere = stamp
 		} else {
@@ -394,8 +395,8 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	}
 	rhi.cmd_timestamp(cmd, "ddgi select")
 	rhi.cmd_fill_buffer(cmd, g.histogram, 0, PROBE_HISTOGRAM_WORDS * 4, 0)
-	Select :: struct {mode, budget, frame_number, rays_per_probe, total, awake, whole, room, slots, seen_everywhere, lit_everywhere, moving: u32}
-	select := Select{budget = budget, frame_number = frame_number, rays_per_probe = g.rays_per_probe, total = g.total, awake = awake, whole = 1 if warm else 0, room = room, slots = h.count, seen_everywhere = g.seen_everywhere, lit_everywhere = g.lit_everywhere, moving = 1 if g.moved else 0}
+	Select :: struct {mode, budget, frame_number, rays_per_probe, total, reset_light, whole, room, slots, seen_everywhere, lit_everywhere, moving: u32}
+	select := Select{budget = budget, frame_number = frame_number, rays_per_probe = g.rays_per_probe, total = g.total, reset_light = u32(reset_light), whole = 1 if warm else 0, room = room, slots = h.count, seen_everywhere = g.seen_everywhere, lit_everywhere = g.lit_everywhere, moving = 1 if g.moved else 0}
 	for mode in u32(0) ..< 4 {
 		select.mode = mode
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Select])

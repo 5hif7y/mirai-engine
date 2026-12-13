@@ -8,6 +8,29 @@ import render "mirai:render"
 import "mirai:ui"
 
 @(test)
+a_virtual_window_has_a_drawable_before_the_first_ui_frame_without_a_gpu :: proc(t:^testing.T) {
+    cases:=[?]struct{window:platform.Window_Desc,pixels:[2]i32,density:f32}{
+        {{},platform.WINDOW_SIZE_DEFAULT,1},
+        {{size={960,540},density=1.5},{1440,810},1.5},
+    }
+    for c in cases {
+        app,error,cause:=app_create({window_desc=c.window,fixed_dt=1.0/60,threads=1})
+        if !testing.expect(t,error==.None,cause) {continue}
+        defer app_destroy(app)
+        testing.expect(t,app.renderer==nil && app.device==nil)
+        testing.expect_value(t,app.drawable,c.pixels)
+        testing.expect_value(t,app.density,c.density)
+        if !testing.expect(t,app_frame_begin(app)) {continue}
+        defer app_frame_end(app)
+        testing.expect_value(t,app.ui_input.size,[2]f32{f32(c.pixels.x),f32(c.pixels.y)}/c.density)
+        testing.expect_value(t,app.drawable,c.pixels)
+        app_resize(app,{pixel_size={800,600},density=1,pixel_density=1})
+        testing.expect_value(t,app.drawable,[2]i32{800,600})
+        testing.expect_value(t,app.density,f32(1))
+    }
+}
+
+@(test)
 world_panel_pointer_uses_the_focused_split_view :: proc(t:^testing.T) {
     input:=ui.Input{size={1280,720},pointer={960,360}}
     camera:=render.Camera{position={3,0,4},forward={0,0,-4},up={0,1,0},fov_y=60,near=0.1,far=100}

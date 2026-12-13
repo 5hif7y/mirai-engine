@@ -834,7 +834,7 @@ histories_rescale :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, texture)
 		rhi.cmd_dispatch(cmd, groups(desc.width, 8), groups(desc.height, 8))
 	}
-	if r.ddgi.valid {
+	if r.ddgi.valid && r.ddgi.needs_clear == .None {
 		set_params(cmd, &params)
 		scale(r, cmd, r.ddgi.irradiance);scale(r, cmd, r.ddgi.kept)
 		// What the probes keep of the light of their hits is in the units before: they take it again.

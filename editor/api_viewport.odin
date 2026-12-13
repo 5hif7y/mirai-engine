@@ -173,25 +173,9 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         debug_ok:bool
         debug,debug_ok=build_debug(s,call,run_ref(s,r),&overlays)
         if !debug_ok {return}
-        frames:=p.frames>0?p.frames:API_CAPTURE_SETTLE
-        for {
-            drawn:bool
-            pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
-            if !drawn {api.call_failf(call,api.SERVER_ERROR,"The game could not be drawn: %s",host.app_draw_problem(s.app));return}
-            // What those frames found being made: drawn again once it is, its own frames
-            // streaming what arrives, without stepping the game.
-            ok,changed:=api_view_wait(s,call,p.dt,started,window_frames=false)
-            if ok && !changed {break}
-            delete(pixels,s.app.allocator)
-            if !ok {return}
-            frames,wait=API_CAPTURE_SETTLE,API_CAPTURE_TEXTURES_WAIT
-        }
-        if size:=api_capture_size({i32(width),i32(height)},p.width,p.height);int(size.x)!=width || int(size.y)!=height {
-            scaled,made:=api_pixels_scale(pixels,width,height,size,s.app.allocator)
-            delete(pixels,s.app.allocator)
-            if !made {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be made: out of memory",size.x,size.y);return}
-            pixels,width,height=scaled,int(size.x),int(size.y)
-        }
+        frame,drawn:=api_game_image(s,call,r,started,p.frames,p.width,p.height,debug)
+        if !drawn {return}
+        pixels,width,height=frame.pixels,frame.width,frame.height
     } else {
         drawn:=s.app.stats.frames_drawn
         if p.seconds>=0 {s.app.seconds=p.seconds}
@@ -233,6 +217,53 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         pixels,width,height=cropped.pixels,cropped.width,cropped.height
     }
     api_capture_answer(s,call,path,pixels,width,height,given=="",seen)
+}
+
+// The settled game image before PNG compression can pump window frames and
+// replace the depth and the extension buffers that belong to it.
+@(private)
+api_game_image :: proc(s:^Session,call:^api.Call,r:^Run,started:time.Tick,count,w,h:int,debug:[]gpu.Debug_Lines) -> (frame:img.Image,ok:bool) {
+    pixels:[]u8
+    width,height:int
+    frames:=count>0?count:API_CAPTURE_SETTLE
+    wait:=count==0?API_CAPTURE_TEXTURES_WAIT:time.Duration(0)
+    for {
+        drawn:bool
+        pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
+        if !drawn {api.call_failf(call,api.SERVER_ERROR,"The game could not be drawn: %s",host.app_draw_problem(s.app));return}
+        // What those frames found being made: drawn again once it is, its own frames
+        // streaming what arrives, without stepping the game.
+        ok,changed:=api_view_wait(s,call,HEADLESS_DT,started,window_frames=false)
+        if ok && !changed {break}
+        delete(pixels,s.app.allocator)
+        if !ok {return}
+        frames,wait=API_CAPTURE_SETTLE,API_CAPTURE_TEXTURES_WAIT
+    }
+    if size:=api_capture_size({i32(width),i32(height)},w,h);int(size.x)!=width || int(size.y)!=height {
+        scaled,made:=api_pixels_scale(pixels,width,height,size,s.app.allocator)
+        delete(pixels,s.app.allocator)
+        if !made {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be made: out of memory",size.x,size.y);return}
+        pixels,width,height=scaled,int(size.x),int(size.y)
+    }
+    return {pixels=pixels,width=width,height=height},true
+}
+
+// The frame the audit compares, in the application allocator. Only its first
+// image is kept on disk. No window frame separates this image from its depth.
+api_audit_frame :: proc(s:^Session,call:^api.Call,r:^Run,width:int,file:="") -> (frame:img.Image,ok:bool) {
+    if s.app==nil || s.app.renderer==nil || s.project_root=="" || r==nil || width<=0 {return}
+    started:=time.tick_now()
+    if ready,_:=api_view_wait(s,call,HEADLESS_DT,started,window_frames=false);!ready {return}
+    frame=api_game_image(s,call,r,started,0,width,0,nil) or_return
+    if file!="" {
+        path,writable:=api_output_file(s,call,file,context.temp_allocator)
+        if !writable || img.image_write(path,frame)!=.None {
+            delete(frame.pixels,s.app.allocator)
+            if writable {api.call_failf(call,api.SERVER_ERROR,"Could not write %s",file)}
+            return {},false
+        }
+    }
+    return frame,true
 }
 
 // The storage of the lines debug draws over an image, in the allocator of

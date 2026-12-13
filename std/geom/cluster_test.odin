@@ -582,6 +582,38 @@ cluster_dag_prunes_a_cloud_of_islands_by_group :: proc(t:^testing.T) {
     testing.expect(t,bytes_equal(again.clusters[:],dag.clusters[:]) && bytes_equal(again.vertices[:],dag.vertices[:]) && bytes_equal(again.made[:],dag.made[:]),"the same cloud gives the same DAG")
 }
 
+// The two materials cover the front and back of four small, distant patches.
+// A short edge can collapse a whole patch far outside the remaining geometry.
+@(test)
+a_cut_keeps_distant_ends_of_a_thin_group_until_they_fit_its_error :: proc(t:^testing.T) {
+    positions:=make([dynamic]Vec3,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    corners:=[?]Vec3{{0,0,0},{1,0,0},{0,0.5,0},{1,0.5,0}}
+    for side in 0..<2 {
+        for p in corners {
+            v:=u32(len(positions))
+            append(&positions,p,p+{0.01,0,0},p+{0,0.01,0},p+{0.01,0.01,0})
+            if side==0 {append(&indices,v,v+1,v+3,v,v+3,v+2)}
+            else {append(&indices,v,v+3,v+1,v,v+2,v+3)}
+        }
+    }
+    dag:Cluster_Dag
+    defer cluster_dag_destroy(&dag)
+    source:=Cluster_Source{positions=positions[:],indices=indices[:],ranges={{0,24,0},{24,24,1}}}
+    testing.expect_value(t,cluster_dag_build(&dag,source),Cluster_Error.None)
+    near:=cut(&dag,{0,0,3},0.01)
+    for corner in corners {
+        found:=false
+        for i in near {
+            d:=positions[i]-corner
+            if d.x*d.x+d.y*d.y<=0.03*0.03 {found=true;break}
+        }
+        testing.expectf(t,found,"the cut at 3 m lost the end at %v",corner)
+    }
+    far:=cut(&dag,{0,0,200},0.01)
+    testing.expect(t,len(far)>0 && len(far)<len(near),"the distant cut still simplifies")
+}
+
 // A group of tiny disjoint triangles that would lose every one keeps the
 // largest, and its error covers the area the others had.
 @(test)

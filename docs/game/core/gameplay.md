@@ -32,9 +32,11 @@ body that uses it is a `scene.Interactor` that names the action of the game that
 (`action:"use"`). The engine reads that action from the seat that drives the body, on every end,
 with no call from the game.
 
+- Set `Interactable.offset` in local meters to aim at a point such as a door handle. It defaults
+  to the pivot. Reach, distance, the Look cone and sight use that point after scale and rotation.
 - **Focus:** of the targets within `reach`, the highest `priority`, then the nearest,
-  then the lowest entity. `Look` mode keeps it inside a cone of `look_angle` around where the
-  player aims (`inp.aim`), or where the body faces without a player. `sight` needs a clear line
+  then the lowest entity and instance key. `Look` keeps it in a cone of `look_angle` around the
+  player's aim (`inp.aim`), or where the body faces without a player. `sight` needs a clear line
   from the eye: what physics says is in the way hides it (without physics nothing does).
 - **Origin:** `Interactor.origin` defaults to `Aim` (reach and distance from the body, cone and
   sight from the camera). Choose `Body` or `Camera` to use that origin for all four checks. Without
@@ -52,6 +54,10 @@ with no call from the game.
   0 to 1 for a bar.
 - **Prompt:** the HUD is the game's. Show what the focused target offers from its own components
   (a name, a price) and the binding of the action; the engine keeps no prompt text.
+
+Plugins register a query with `scene.interaction_provider_register`. Supply the final world point
+in `Interaction_Candidate.position`, including any offset. Use `instance=0` for an entity or a
+stable nonzero key for an instance. Events and state carry both `target` and `instance`.
 
 The `templates/game` wall is an example: hold `E` at it to shatter it (`game_shatter`), and the HUD
 says so (`game_prompt`).

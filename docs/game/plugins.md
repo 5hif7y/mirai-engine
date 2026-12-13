@@ -16,6 +16,7 @@ use one for a reusable feature with its own data and editor tools, otherwise `ga
   [editor-part.md](plugins/editor-part.md).
 - Bridge between two plugins, tool for making the game, engine range: [recipe 2](#2-manifest-flags).
 - From git or the catalog: `mirai plugin add <url|name>`, `list`, `catalog`, `update`, `remove`.
+  Relative paths such as `./vendor/demo.bundle` start at the folder of `project.mirai`.
 - What a plugin gives, of the engine or of the project, on or off: [recipe
   3](#3-what-a-plugin-gives).
 - Replicated data: [networking](networking.md). Assets:

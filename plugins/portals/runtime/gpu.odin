@@ -97,7 +97,7 @@ gate_through :: proc "contextless" (entrance,exit:mm.Transform,mirror:bool) -> m
 @(step="render",loops="game editor",after="render_sync")
 portals_render :: proc(
     state:^Portals_Gpu,portals:^core.Table(Portal,.Read),worlds:^core.Table(core.World_Transform,.Read),
-    suns:^core.Table(erender.Sun,.Read),points:^core.Table(erender.Point_Light,.Read),spots:^core.Table(erender.Spot_Light,.Read),rects:^core.Table(erender.Rect_Light,.Read),
+    points:^core.Table(erender.Point_Light,.Read),spots:^core.Table(erender.Spot_Light,.Read),rects:^core.Table(erender.Rect_Light,.Read),
     layers:^core.Table(erender.Layers,.Read),highlights:^core.Table(erender.Highlight,.Read),outlines:^core.Table(erender.Outline,.Read),
     hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),assets:^host.Assets,renderer:^erender.Renderer,extras:^host.Frame_Extras,frame:core.Frame_Time,
 ) {
@@ -162,13 +162,9 @@ portals_render :: proc(
 
     // The lights in front of the exit of each portal, near enough to reach its opening, as they are seen from in front of the portal.
     gates:=Gate_Lights{state=state,exits=exits[:state.count],throughs=throughs[:state.count],sizes=sizes[:state.count]}
-    sun_radius:=erender.sun_radius(renderer)
-    for row in 0..<core.count(suns) {
-        e:=core.entity_at(suns,row)
-        sun:=core.at(suns,row)
-        world,placed:=core.get(worlds,e)
-        if !placed || sun.illuminance<=0 || erender.is_hidden(hidden,parents,e) {continue}
-        to_sun:=mm.quat_rotate(world.rotation,[3]f32{0,0,1})
+    if sun:=erender.sunlight(renderer);sun.enabled && sun.illuminance>0 {
+        sun_radius:=erender.sun_radius(renderer)
+        to_sun:=sun.direction
         power:=sun.illuminance*luma(sun.color)
         for gate in 0..<state.count {
             facing:=linalg.dot(mm.quat_rotate(exits[gate].rotation,[3]f32{0,0,1}),to_sun)

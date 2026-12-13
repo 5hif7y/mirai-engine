@@ -433,7 +433,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     defer workspace.lock_release(&measure)
     if st:=api_state(s);p.advance && st!=nil && st.manual && !st.person {
         if ok,holder:=gpu_work_begin(s,call.measure,max(wait,time.Nanosecond));!ok {
-            api.call_failf(call,api.SERVER_ERROR,"Another measurement runs (%s) and did not end within wait (%d s); mirai locks says who holds its turn, and the call can be made again when it ends",holder,p.wait)
+            api.call_failf(call,api.SERVER_ERROR,"The GPU turn held by %s was still busy after %d s. Check mirai locks before retrying",holder,p.wait)
             return
         }
     }

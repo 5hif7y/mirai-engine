@@ -18,6 +18,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   resets the GPU (`MIRAI_GPU_WATCHDOG_MS`) → [watchdog](references/rhi.md#gpu-watchdog), and
   what the application and the editor do →
   [host](../mirai-core/references/host.md#gpu-that-stops-working)
+- Pipeline persistence and startup checkpoints → [pipeline cache](references/rhi.md#pipeline-cache)
 - Shader generation (`cook/shaders/`, `mirai shaders`, `mirai setup slang`) →
   [shaders](references/shaders.md#shader-toolchain)
 - GPU block compression during a texture cook →

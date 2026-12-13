@@ -82,7 +82,7 @@ a_project_follows_the_editor_its_port_file_names :: proc(t:^testing.T) {
     }
     write(t,file,7951)
     first:=connection_editor(connection)
-    testing.expect_value(t,first,Connection_Editor{7951,os.get_pid()})
+    testing.expect_value(t,first,Connection_Editor{port=7951,pid=os.get_pid()})
     write(t,file,7952)
     moved:=connection_editor(connection)
     testing.expect_value(t,moved.port,7952)
@@ -90,7 +90,7 @@ a_project_follows_the_editor_its_port_file_names :: proc(t:^testing.T) {
     testing.expect(t,!mcp_list_stale(false,{},first),"nothing to change before the client asks for a list")
     testing.expect(t,mcp_list_stale(true,{},first),"the editor started")
     testing.expect(t,mcp_list_stale(true,first,moved),"the editor changed port")
-    testing.expect(t,mcp_list_stale(true,first,{7951,first.pid+1}),"another process on the same port")
+    testing.expect(t,mcp_list_stale(true,first,{port=7951,pid=first.pid+1}),"another process on the same port")
     testing.expect(t,!mcp_list_stale(true,first,first),"told once")
     testing.expect(t,!mcp_list_stale(true,first,{}),"an editor that closed changes no list until another one opens")
 

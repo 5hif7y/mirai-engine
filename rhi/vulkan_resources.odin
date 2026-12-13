@@ -187,27 +187,26 @@ vk_release_buffer_now :: proc(d: ^Device, buffer: Buffer) {
 // The buffer the upload of the open transaction copies from, in the memory
 // of the host: that of its slot, which immediate_begin freed and which stays
 // for its next uploads grown to the largest so far, or for more than
-// VK_STAGING_KEPT_BYTES one for this upload alone, which the slot releases
-// when it is freed again. The GPU reads it after the transaction ends: it is
-// the slot's until its fence signals.
+// VK_STAGING_KEPT_BYTES one for this upload alone. The GPU reads it after
+// submission, so the slot keeps it through its fence.
 VK_STAGING_FIRST_BYTES :: u64(256) << 10
 VK_STAGING_KEPT_BYTES :: u64(1) << 20
 
 @(private)
-vk_staging_take :: proc(d: ^Device, size: u64) -> (staging: Buffer, bytes: [^]u8) {
+immediate_staging_take :: proc(d: ^Device, size: u64) -> Buffer {
 	at := d.immediate_at
 	if size > VK_STAGING_KEPT_BYTES {
-		staging = vk_create_buffer(d, {size = size, memory = .Staging, name = "upload staging"}, zero = false)
+		staging := vk_create_buffer(d, {size = size, usage = {.Storage}, memory = .Staging, name = "upload staging"}, zero = false)
 		d.staging_once[at] = staging
-		return staging, cast([^]u8)buffer_mapped(d, staging)
+		return staging
 	}
 	if d.staging[at] == 0 || buffer_size(d, d.staging[at]) < size {
 		if d.staging[at] != 0 {vk_release_buffer_now(d, d.staging[at])}
 		grown := VK_STAGING_FIRST_BYTES
 		for grown < size {grown *= 2}
-		d.staging[at] = vk_create_buffer(d, {size = grown, memory = .Staging, name = "upload staging"}, zero = false)
+		d.staging[at] = vk_create_buffer(d, {size = grown, usage = {.Storage}, memory = .Staging, name = "upload staging"}, zero = false)
 	}
-	return d.staging[at], cast([^]u8)buffer_mapped(d, d.staging[at])
+	return d.staging[at]
 }
 
 buffer_destroy :: proc(d: ^Device, buffer: Buffer) {
@@ -978,40 +977,11 @@ buffer_upload :: proc(d: ^Device, buffer: Buffer, offset: u64, data: []u8) -> bo
 	// An upload that writes all of it leaves nothing to zero.
 	whole := b.fresh && offset == 0 && u64(len(data)) == b.size
 	b.fresh &&= !whole
-	cmd := immediate_begin(d)
+	cmd, staging := immediate_upload_begin(d, u64(len(data)))
 	if cmd == nil {b.fresh ||= whole; return false}
-	staging, bytes := vk_staging_take(d, u64(len(data)))
-	if staging == 0 {b.fresh ||= whole; vk_immediate_end(d, cmd, false); return false}
-	mem.copy(bytes, raw_data(data), len(data))
-	cmd_copy_buffer(cmd, staging, 0, buffer, offset, u64(len(data)))
-	return vk_immediate_end(d, cmd, false)
-}
-
-// Writes a region of a mip (texture_region_resolve) of every layer, whose
-// texels data holds in rows bytes_per_row apart, layer after layer.
-texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: u32, mip: u32 = 0, region := Texture_Region{}) -> bool {
-	t := pool_get(&d.textures, base.Handle(texture))
-	if t == nil {return false}
-	if t.desc.depth > 1 {set_error(d, "texture_upload: a 3D texture is written by shaders"); return false}
-	if mip >= t.desc.mip_levels {set_error(d, "texture_upload: mip %d out of range", mip); return false}
-	area, inside := texture_region_resolve(t.desc, mip, region)
-	if !inside {set_error(d, "texture_upload: the region %v is not inside mip %d or cuts its blocks", region, mip); return false}
-	row, rows := format_rows(t.desc.format, area.width, area.height)
-	rows *= u64(max(t.desc.layers, 1))
-	if u64(bytes_per_row) < row || u64(len(data)) < u64(bytes_per_row) * (rows - 1) + row {
-		set_error(d, "texture_upload: %d bytes do not cover %d layers of %dx%d", len(data), max(t.desc.layers, 1), area.width, area.height)
-		return false
-	}
-	cmd := immediate_begin(d)
-	if cmd == nil {return false}
-	staging, dst := vk_staging_take(d, row * rows)
-	if staging == 0 {vk_immediate_end(d, cmd, false); return false}
-	for y in 0 ..< rows {
-		mem.copy(&dst[y * row], &data[y * u64(bytes_per_row)], int(row))
-	}
-	cmd_copy_buffer_to_texture(cmd, staging, 0, texture, mip, area)
-	if .Sampled in t.desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
-	return vk_immediate_end(d, cmd, false)
+	mem.copy(staging.ptr, raw_data(data), len(data))
+	cmd_copy_buffer(cmd, staging.buffer, 0, buffer, offset, u64(len(data)))
+	return immediate_end(d, cmd, false)
 }
 
 // Consecutive small textures share the initial staging area. Never grow
@@ -1023,29 +993,20 @@ texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> b
 	if total == 0 {return false}
 	cmd := &d.immediate
 	at := align_up(d.texture_batch.bytes, 16)
-	staging: Buffer
-	dst: [^]u8
+	staging: Transient
 	if d.texture_batch.count != 0 && at + total <= VK_STAGING_FIRST_BYTES {
 		if !d.immediate_open || d.failure != .None {return false}
-		staging = d.staging[d.immediate_at]
-		dst = cast([^]u8)buffer_mapped(d, staging)
+		buffer := d.staging[d.immediate_at]
+		dst := cast([^]u8)buffer_mapped(d, buffer)
+		staging = {ptr = &dst[at], buffer = buffer, offset = at, size = total}
 	} else {
-		if immediate_begin(d) == nil {return false}
-		staging, dst = vk_staging_take(d, total)
-		if staging == 0 {vk_immediate_end(d, cmd, false); return false}
-		at = 0
+		cmd, staging = immediate_upload_begin(d, total)
+		if cmd == nil {return false}
 	}
-	for level, mip in levels {
-		at = align_up(at, 16)
-		size := texture_level_bytes(t.desc, u32(mip))
-		mem.copy(&dst[at], raw_data(level), int(size))
-		cmd_copy_buffer_to_texture(cmd, staging, at, texture, u32(mip))
-		at += size
-	}
-	if .Sampled in t.desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
-	d.texture_batch.bytes = at
+	texture_stage_levels(cmd, texture, t.desc, staging, levels)
+	d.texture_batch.bytes = staging.offset + total
 	d.texture_batch.count += 1
-	if at >= VK_STAGING_FIRST_BYTES || d.texture_batch.count == 32 || t.shared != 0 {
+	if d.texture_batch.bytes >= VK_STAGING_FIRST_BYTES || d.texture_batch.count == 32 || t.shared != 0 {
 		return vk_submit_textures(d)
 	}
 	return true

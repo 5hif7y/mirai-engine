@@ -585,11 +585,22 @@ textures_lookup :: proc(work:^Cook_Work) {
 
 // Raise it when the cook writes a file otherwise from the same inputs: every key changes.
 @(private="file")
-COOK_KEYS_VERSION :: 4
+COOK_KEYS_VERSION :: 5
 
 // What an earlier cook wrote of a file: the key of what it was made of, and the output as it left it.
 @(private="file")
 Cook_Key :: struct {key:u64,bytes,time:i64,compressed,resolved:bool}
+
+// The content hash starts after the header. An upgrade can change only
+// the version, and authoring can change ownership without touching a chunk.
+@(private="file")
+cook_asset_key :: proc(key:u64,file:^asset.Registry_File) -> u64 {
+    format:=u64(file.kind) | u64(file.kind_version)<<32 | u64(asset.VERSION)<<48
+    h:=base.hash_combine(base.hash_combine(key,format),u64(transmute(u32)file.flags))
+    h=base.hash_combine(base.hash_combine(h,file.id[0]),file.id[1])
+    h=base.hash_combine(base.hash_combine(h,file.owner[0]),file.owner[1])
+    return base.hash_combine(h,file.content_hash)
+}
 
 // What a file of the output is made of: how the cook writes it, the file and, for an asset,
 // every asset it needs, by content.
@@ -599,12 +610,12 @@ cook_key :: proc(work:^Cook_Work,at:int,closure:^[dynamic]u32,far:=false) -> u64
     key:=base.hash_combine(COOK_KEYS_VERSION,u64(work.desc.quick)|u64(work.textures)<<1|u64(work.drawn[at])<<8|u64(work.shown[at])<<9|u64(far)<<10|u64(work.pieces[at])<<11)
     key=base.hash_combine(key,u64(asset.stream_format(cook_profile(work.desc),work.desc.codecs)))
     if file.state!=.Asset {return base.hash_combine(base.hash_combine(key,u64(file.size)),u64(file.time))}
-    key=base.hash_combine(key,file.content_hash)
+    key=cook_asset_key(key,file)
     if file.kind==asset.KIND_TEXTURE && work.textures==.Blocks {
         key=base.hash_combine(key,textures.BUILD_VERSION)
     }
     asset.registry_closure(work.registry,file.id,closure)
-    for needed in closure^ {key=base.hash_combine(key,work.files[needed].content_hash)}
+    for needed in closure^ {key=cook_asset_key(key,&work.files[needed])}
     return key
 }
 
@@ -1042,7 +1053,7 @@ retargets_cook :: proc(work:^Cook_Work,reached,left:[]bool,declared:[][2]base.As
         skeleton,_:=asset.registry_find(registry,pair.skeleton)
         if skeleton==nil {continue}
         keys[at]=cook_key(work,int(registry.by_id[pair.animation]),&closure)
-        keys[at]=base.hash_combine(base.hash_combine(keys[at],skeleton.content_hash),asset.ANIMATION_RETARGET_VERSION)
+        keys[at]=base.hash_combine(cook_asset_key(keys[at],skeleton),asset.ANIMATION_RETARGET_VERSION)
         path:=path_of(registry,pair)
         if old,kept:=output_kept(work,path,keys[at]);kept {rw.entries[at]={path=strings.clone(path,work.allocator),id=asset.animation_retarget_id(pair.animation,pair.skeleton),kind=asset.KIND_ANIMATION,bytes=old.bytes,reused=true}}
     }

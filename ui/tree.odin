@@ -124,7 +124,7 @@ Node :: struct {
     action:u64,       // name_hash of the input action a Button takes or a Prompt shows
     action_name:Name_Ref, // that name, in strings
     hold:f32,         // seconds the action or the pointer holds a Button before it clicks
-    range:[3]f32,     // of a Slider or a Number: least, most and step (0: any)
+    range:[3]f32,     // least, most and input step. Progress uses the first two and defaults to 0..1.
     nav:[4]u64,       // names of the nodes the focus goes to up, right, down and left
     order:i16,        // where Tab reaches it among the others; 0: in the order of the tree
 }
@@ -290,12 +290,21 @@ tree_action_name :: proc(tree:^Widget_Tree,node:^Node) -> string {
     return string(tree.strings[ref.offset:][:ref.length])
 }
 
+@(private)
+progress_range_valid :: proc "contextless" (r:[3]f32) -> bool {
+    return r=={} || r.x<r.y && r.z==0 && tree_finite(r.x,r.y)
+}
+
 // Adds a node inside parent (-1: at the root). Nodes go in pre-order: parent
 // is the node added last or one of the containers that hold it. Returns its
 // index, or -1 when the tree is full or the order is broken.
 tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     desc:=desc
     if desc.kind==.Component {return -1}
+    if desc.kind==.Progress {
+        if !progress_range_valid(desc.range) {return -1}
+        if desc.range=={} {desc.range.y=1}
+    }
     count:=i32(tree.node_count)
     if parent<-1 || parent>=count {return -1}
     if int(count)>=len(tree.nodes) || tree.string_length+tree_node_strings(&desc)>len(tree.strings) {return -1}

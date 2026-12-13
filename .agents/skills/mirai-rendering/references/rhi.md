@@ -82,10 +82,13 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
   collection, table updates, deletions and recording setup. Readbacks follow it.
 - `MAX_FRAMES_IN_FLIGHT` (2) with per-frame upload ring; oversized `frame_alloc` allocates a
   per-frame buffer (capped at `max_storage_range`, `MAX_FRAME_OVERSIZED`).
+- `immediate_upload_begin` reserves one mapped storage buffer for a load between frames.
+  Finish writing before `immediate_end`. The device keeps the bytes alive through submission.
 - Between frames: `buffer_upload`, `texture_upload`, `texture_upload_levels` and
   `immediate_end(wait = false)` submit without waiting for completion. Vulkan waits on reuse of
   a busy slot. Its 32 slots retain up to 32 MiB of staging in total. Uploads over 1 MiB use
-  one-shot staging until slot reuse. Other immediates, BLAS builds and readbacks block.
+  one-shot staging reclaimed when the fence completes, including on the next frame or idle wait.
+  Other immediates, BLAS builds and readbacks block.
 - Vulkan packs consecutive `texture_upload_levels` calls into the first 256 KiB of a slot,
   up to 32 textures. The source can go on return. The table accepts the texture immediately.
   The batch submits before the next immediate list, frame or idle wait, or on reaching either
@@ -205,8 +208,10 @@ pipe := rhi.pipeline_create_compute(dev, {
 
 - Vulkan (`rhi/pipeline_store.odin`): per-pipeline `VkPipelineCache` content-chunked blobs at
   `Device_Desc.pipeline_cache_path` (or memory-only), keyed by code+constants+state, validated
-  against device/driver/UUID, atomically renamed after `PIPELINE_STORE_SAVE_SHARE`x write cost and
-  on destroy, merging concurrent writers and cleaning stale staging (`serial.file_remove_stale`).
+  against device/driver/UUID. Saves merge concurrent writers and replace the file atomically.
+  Startup saves after compiling new pipelines. Cancel, quit during compilation and device teardown
+  also save. Crash checkpoints wait for 8× the rewrite cost in compile time, or 64× when new
+  chunks total less than 1/8 of the file. Cost is at least the file size divided by 1 GiB/s.
   A write keeps the entries used last (by time, across processes) up to `PIPELINE_STORE_BYTES`; a
   larger file is read and cut, never discarded. The file starts with its index: a device reads
   the header and index alone (entries by key in a hash map) and each pipeline reads its chunks

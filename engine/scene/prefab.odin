@@ -135,10 +135,7 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
         for warmed:=false;;warmed=true {
             if member {loaded=prefab_loaded(a,prefab,documents=true)} else {form,entities,loaded,error=prefab_form(forms,w,a,prefab)}
             if loaded || !all || warmed {break}
-            if job,begun:=assets_warm_begin(app,{prefab},member);begun==.None {
-                load_step(job,true)
-                load_free(job)
-            }
+            warm_now(app,{prefab},member)
         }
         if !loaded {
             warmed:=false

@@ -518,6 +518,73 @@ hovering_shows_a_tooltip_and_dragging_drops_on_a_target :: proc(t:^testing.T) {
 }
 
 @(test)
+draggable_buttons_click_once_or_move_the_list_item :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    root:=tree_node(&s.tree,-1,{kind=.Box,name="inventory",layout={direction=.Column}})
+    list:=tree_node(&s.tree,root,{kind=.List,name="bag",count=2,layout={direction=.Row,gap=10}})
+    tree_node(&s.tree,list,{kind=.Button,name="cell",flags={.Draggable,.Drop},layout={width=fixed(30),height=fixed(30)}})
+    pocket:=tree_node(&s.tree,root,{kind=.Box,name="pocket",flags={.Drop}})
+    tree_node(&s.tree,pocket,{kind=.Button,name="item",flags={.Draggable},layout={width=fixed(30),height=fixed(30)}})
+    testing.expect(t,test_game_instance(&s))
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    test_frame(&ctx,&input,test_game_build,&s)
+    from:=test_rect(t,&ctx,test_item_id(&ctx,1,"cell"))
+    to:=test_rect(t,&ctx,test_item_id(&ctx,0,"cell"))
+    check :: proc(t:^testing.T,s:^Test_Game,clicked:=false,dragged:=false,dropped:=false) {
+        click,c:=test_game_events(s,.Clicked,"cell")
+        drag,a:=test_game_events(s,.Dragged,"cell")
+        drop,d:=test_game_events(s,.Dropped,"cell")
+        testing.expect(t,c==int(clicked) && (!clicked || click.item==1))
+        testing.expect(t,a==int(dragged) && (!dragged || drag.item==1))
+        testing.expect(t,d==int(dropped) && (!dropped || drop.item==0 && drop.from_item==1))
+    }
+    Gesture :: enum {Click,Drop,Quick_Drop,Return,Cancel}
+    for release in ([2]bool{true,false}) {
+        ctx.release_activates=release
+        for mode in Gesture {
+            test_point(&input,from)
+            test_frame(&ctx,&input,test_game_build,&s)
+            test_press(&input)
+            test_frame(&ctx,&input,test_game_build,&s)
+            check(t,&s)
+            if mode!=.Click {
+                test_point(&input,to)
+                if mode==.Quick_Drop {test_release(&input)}
+                test_frame(&ctx,&input,test_game_build,&s)
+                check(t,&s,dragged=true)
+                if mode==.Cancel {test_key(&input,.Escape)}
+                if mode==.Cancel || mode==.Return {test_point(&input,from)}
+            }
+            if mode!=.Quick_Drop {test_release(&input)}
+            test_frame(&ctx,&input,test_game_build,&s)
+            check(t,&s,clicked=mode==.Click,dropped=mode==.Drop || mode==.Quick_Drop)
+            testing.expect(t,ctx.active==0 && ctx.drag.id==0)
+        }
+    }
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    check(t,&s,dragged=true)
+    testing.expect(t,ctx.drag.carried)
+    test_key(&input,.Left)
+    test_frame(&ctx,&input,test_game_build,&s)
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    check(t,&s,dropped=true)
+    // A mouse click can focus the child instead of its surrounding Drop.
+    focus_set(&ctx,tree_element_id(&ctx,"item"))
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    _,dragged:=test_game_events(&s,.Dragged,"item")
+    _,clicked:=test_game_events(&s,.Clicked,"item")
+    testing.expect(t,dragged==1 && clicked==0 && ctx.drag.carried)
+}
+
+@(test)
 a_played_animation_reports_its_end :: proc(t:^testing.T) {
     s:Test_Game
     test_game_init(t,&s)
@@ -813,6 +880,48 @@ a_commit_writes_the_field_of_a_storage_the_host_lets_write :: proc(t:^testing.T)
     host.commits=nil
     testing.expect(t,!tree_commit_event(&s.instance,{node=node[0],kind=.Changed,value=0.75},host))
     testing.expect_value(t,s.values.volume,f32(0.5))
+}
+
+@(test)
+progress_maps_game_units_and_rechecks_skipped_values_after_resize :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    style,_:=tree_style(&s.tree,{fill={255,255,255,255}})
+    index:=tree_node(&s.tree,-1,{kind=.Progress,name="bar",style=style,range={-10,190,0},
+        bind_value="Test.ratio",layout={width=fixed(100),height=fixed(10)}})
+    if !testing.expect(t,index>=0 && test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input(1200,600)
+    s.host.stamp=1
+    s.values.ratio=40
+    fill :: proc(ctx:^Context) -> f32 {
+        for &p in ctx.paints[:ctx.paint_count] {if p.kind==.Progress {return p.value}}
+        return -1
+    }
+    for _ in 0..<2 {test_frame(&ctx,&input,test_game_build,&s)}
+    testing.expect_value(t,fill(&ctx),f32(0.25))
+    s.values.ratio=40.6
+    s.host.stamp+=1
+    changed,_:=tree_values_refresh(&s.instance,&s.host.host,0)
+    testing.expect(t,!changed,"0.6 units move a 100 px fill by less than half a pixel")
+    s.tree.nodes[index].layout.width=fixed(1000)
+    for _ in 0..<3 {test_frame(&ctx,&input,test_game_build,&s)}
+    testing.expect(t,test_near(fill(&ctx),0.253,0.00001),"the same data now moves the fill three pixels")
+    for c in ([]struct{value,fill:f32}{{-11,0},{190,1},{200,1}}) {
+        s.values.ratio=c.value
+        s.host.stamp+=1
+        test_frame(&ctx,&input,test_game_build,&s)
+        testing.expect_value(t,fill(&ctx),c.fill)
+    }
+    for invalid in ([][3]f32{{1,1,0},{1,0,0},{0,1,0.5},{0,0h7fc00000,0}}) {
+        nodes:=[1]Tree_Node{{kind=.Progress,range=invalid}}
+        problem,valid:=tree_validate(nodes[:])
+        testing.expect(t,!valid && problem.kind==.Invalid_Progress_Range)
+        testing.expect(t,tree_node(&s.tree,-1,{kind=.Progress,range=invalid})<0)
+    }
 }
 
 // A bound value changes its interface only when what it shows changes: a

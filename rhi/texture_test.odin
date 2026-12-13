@@ -133,4 +133,8 @@ texture_staging_validates_each_level_before_recording :: proc(t: ^testing.T) {
 	}
 	desc.layers, desc.depth = 1, 2
 	testing.expect_value(t, texture_upload_size(d, desc, {data[:]}), u64(0))
+	for size in ([3]u64{0, u64(max(int)), max(u64)}) {
+		cmd, staging := immediate_upload_begin(d, size)
+		testing.expect(t, cmd == nil && staging.ptr == nil && staging.buffer == 0)
+	}
 }

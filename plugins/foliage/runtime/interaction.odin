@@ -25,12 +25,11 @@ Foliage_Layer_Interactable :: struct {
 }
 
 Interaction_Entry :: struct {
-    key:u64,                 // deterministic non-zero key emitted as Interaction_State/Event.instance
+    candidate:scene.Interaction_Candidate,
     id:u64,                  // pcg.Placed.id within its cell
     layer:u32,
     asset:base.Asset_Id,
     transform:mm.Transform,  // in the world
-    item:scene.Interactable,
 }
 
 Interaction_Cell :: struct {
@@ -47,9 +46,9 @@ Interaction_Owner :: struct {
     count:int,
     overrides_revision:u64,
     transform:mm.Transform,
-    inverse:mm.Transform,
+    inverse:mm.Mat4,
     cell_size:f32,
-    max_reach:f32,
+    extent:[2]f32, // maximum reach plus displacement in the graph's XZ plane
     cells:[dynamic]Interaction_Cell, // sorted by coord_before
     entries:[dynamic]Interaction_Entry,
 }
@@ -122,7 +121,7 @@ foliage_interaction_find :: proc(fi:core.Ref(Foliage_Interactions),target:core.E
         if owner.entity!=target {continue}
         for cell in owner.cells {
             for entry in owner.entries[cell.first:][:cell.count] {
-                if entry.key!=instance {continue}
+                if entry.candidate.instance!=instance {continue}
                 return Foliage_Found{
                     plant={target,cell.coord,entry.id},
                     layer=entry.layer,
@@ -162,40 +161,28 @@ owner_cell_lower :: proc "contextless" (cells:[]Interaction_Cell,coord:[2]i32) -
 foliage_interaction_query :: proc(
     w:core.World_Read,
     actor:core.Entity,
-    body_position:[3]f32,
+    reach_origin:[3]f32,
     visit:proc(user:rawptr,candidate:scene.Interaction_Candidate),
     user:rawptr,
 ) {
     fi:=core.world_storage_read_of(w,Foliage_Interactions).ptr
     if fi==nil || len(fi.owners)==0 {return}
     for &owner in fi.owners {
-        if len(owner.cells)==0 || !(owner.max_reach>0) || !(owner.cell_size>0) {continue}
-        low,high:=body_position-owner.max_reach,body_position+owner.max_reach
-        local_low,local_high:=[3]f32{max(f32),max(f32),max(f32)},[3]f32{min(f32),min(f32),min(f32)}
-        for corner in 0..<8 {
-            p:=mm.transform_point(owner.inverse,{corner&1!=0?high.x:low.x,corner&2!=0?high.y:low.y,corner&4!=0?high.z:low.z})
-            local_low,local_high=linalg.min(local_low,p),linalg.max(local_high,p)
-        }
-        reach:=pcg.POSITION_MAX
-        if !(local_high.x>=-reach && local_low.x<=reach && local_high.z>=-reach && local_low.z<=reach) {continue}
-        first,_:=pcg.cell_of(owner.cell_size,{max(local_low.x,-reach),max(local_low.z,-reach)})
-        last,_:=pcg.cell_of(owner.cell_size,{min(local_high.x,reach),min(local_high.z,reach)})
-        for z in first.y..=last.y {
-            at:=owner_cell_lower(owner.cells[:],{first.x,z})
-            for at<len(owner.cells) {
-                cell:=owner.cells[at]
-                if cell.coord.y!=z || cell.coord.x>last.x {break}
-                for entry in owner.entries[cell.first:][:cell.count] {
-                    if linalg.length2(entry.transform.position-body_position)>entry.item.reach*entry.item.reach {continue}
-                    visit(user,scene.Interaction_Candidate{
-                        entity=owner.entity,
-                        instance=entry.key,
-                        position=entry.transform.position,
-                        item=entry.item,
-                    })
-                }
-                at+=1
+        if len(owner.cells)==0 || !(owner.cell_size>0) {continue}
+        center:=mm.mat4_point(owner.inverse,reach_origin).xz
+        first,last,ok:=cell_window(owner.cell_size,center-owner.extent,center+owner.extent)
+        if !ok {continue}
+        at:=owner_cell_lower(owner.cells[:],first)
+        for at<len(owner.cells) {
+            cell:=owner.cells[at]
+            if cell.coord.y>last.y {break}
+            if cell.coord.x<first.x || cell.coord.x>last.x {
+                z:=cell.coord.y+(cell.coord.x>last.x?1:0)
+                at=owner_cell_lower(owner.cells[:],{first.x,z})
+                continue
             }
+            for &entry in owner.entries[cell.first:][:cell.count] {visit(user,entry.candidate)}
+            at+=1
         }
     }
 }
@@ -261,10 +248,11 @@ foliage_interactions_update :: proc(
         owner.cell_size=entry.source.info.cell_size
         clear(&owner.cells)
         clear(&owner.entries)
-        owner.max_reach=0
-        inverse,invertible:=mm.transform_inverse(frame)
+        owner.extent={}
+        inverse,invertible:=mm.transform_inverse_matrix(frame)
         if !invertible {continue}
         owner.inverse=inverse
+        scale:=linalg.abs(frame.scale.xz)
         s:=&entry.source
         rules:=make([]Layer_Rule,len(s.layers),context.temp_allocator)
         any_layer:=false
@@ -281,10 +269,7 @@ foliage_interactions_update :: proc(
                     }
                 }
             }
-            if rule.active {
-                any_layer=true
-                owner.max_reach=max(owner.max_reach,rule.item.reach)
-            }
+            any_layer||=rule.active
             rules[i]=rule
         }
         if !any_layer {continue}
@@ -295,14 +280,18 @@ foliage_interactions_update :: proc(
                 rule:Layer_Rule
                 for r in rules {if r.id==p.layer {rule=r;break}}
                 if !rule.active {continue}
-                tr:=mm.Transform{mm.transform_point(frame,p.position),frame.rotation*p.rotation,p.scale*frame.scale}
+                tr:=found_of(e,cell.coord,p,frame).transform
+                point:=mm.transform_point(tr,rule.item.offset)
+                // Cells index the plant's pivot, even when its target is in another cell.
+                delta:=mm.mat4_point(inverse,point).xz-p.position.xz
+                if !(abs(delta.x)<=max(f32) && abs(delta.y)<=max(f32)) {continue}
+                owner.extent=linalg.max(owner.extent,linalg.abs(delta)+rule.item.reach/scale)
                 append(&owner.entries,Interaction_Entry{
-                    key=foliage_interaction_key(cell.coord,p.id),
+                    candidate={e,foliage_interaction_key(cell.coord,p.id),point,rule.item},
                     id=p.id,
                     layer=p.layer,
                     asset=p.asset,
                     transform=tr,
-                    item=rule.item,
                 })
             }
             if u32(len(owner.entries))>first {

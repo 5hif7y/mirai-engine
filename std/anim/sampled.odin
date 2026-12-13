@@ -136,7 +136,7 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
     bytes=int(h.bytes)
     if bytes<STREAM_HEADER || bytes>len(data)-padding || h.count==0 || h.count>STREAM_MAX_COUNT || !anim_finite(h.duration) || h.duration<0 || int(h.tracks)!=len(tracks) || stream_constants(h)>bytes {return}
     if h.count==1 {
-        if h.segments!=0 || h.animated!=0 {return}
+        if h.segments!=0 || h.animated!=0 || h.rate!=0 {return}
     } else {
         span:=h.rate*h.duration
         if !(h.duration>0) || !anim_finite(h.rate) || !(span>f32(h.count)-2) || span>f32(h.count-1)+1e-3 || h.animated==0 || h.segments==0 || h.segments>h.count {return}
@@ -156,6 +156,8 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
     }
     if constants!=int(h.constants) || keyed!=int(h.keyed) || blocks[0]+blocks[1]+blocks[2]!=int(h.animated) || blocks[0]!=int(h.rotations) || blocks[1]!=int(h.threes) {return}
     if int(h.keys)!=stream_constants(h)+4*constant_floats || int(h.order)<int(h.keys) || int(h.ranges)!=int(h.order)+2*int(h.animated) || int(h.table)!=int(h.ranges)+8*animated_floats {return}
+    end:=int(h.table)+int(h.segments)*size_of(Stream_Segment)
+    if end>bytes {return}
     // The keys held in the stream: counts, times in order and finite values that fill their section.
     {
         at:=int(h.keys)
@@ -180,8 +182,6 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
         }
         if at!=int(h.order) {return}
     }
-    end:=int(h.table)+int(h.segments)*size_of(Stream_Segment)
-    if end>bytes {return}
     // The order: every Animated track once, in its block, each block in the clip's order.
     previous,block:=-1,0
     for o in 0..<int(h.animated) {
@@ -228,6 +228,24 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
         }
         size:=(int(next-segment.start)*stride+7)/8
         if int(segment.samples)!=ranges || int(segment.stride)!=stride || size>bytes-ranges {return}
+        if next-segment.start>SEGMENT_MAX {return}
+        // Raw components bypass the finite range table.
+        bit:=ranges*8
+        for o in 0..<int(h.animated) {
+            _,components:=stream_code(data,stream_ordered(data,h,o))
+            bits:=int(data[end+o])
+            if bits==STREAM_RAW {
+                for k in 0..<int(next-segment.start) {
+                    for c in 0..<components {
+                        pos:=bit+k*stride+32*c
+                        word:=stream_load(u32,data,pos>>3)
+                        if shift:=uint(pos&7);shift!=0 {word=word>>shift|u32(data[(pos>>3)+4])<<(32-shift)}
+                        if !anim_finite(transmute(f32)word) {return}
+                    }
+                }
+            }
+            bit+=bits*components
+        }
         end=ranges+size
     }
     if end!=bytes {return}
@@ -365,22 +383,56 @@ stream_position :: #force_inline proc "contextless" (h:Stream_Header,time:f32) -
 // Where one side of an interpolation reads its segment: its bit rates, the next range bytes and
 // the bit of the next component of its sample.
 @(private)
-Stream_Cursor :: struct {bits,ranges,offset:int,ranged:bool}
+Stream_Cursor :: struct {payload:[]u8,bits,ranges,offset:int,ranged:bool}
 
 @(private)
-stream_cursor :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample:int) -> (c:Stream_Cursor,ok:bool) {
+stream_segment :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample:int) -> Stream_Segment {
     low,high:=0,int(h.segments)-1
     for low<high {
         middle:=(low+high+1)>>1
         if int(stream_load(u32,data,int(h.table)+middle*size_of(Stream_Segment)))<=sample {low=middle} else {high=middle-1}
     }
-    segment:=stream_load(Stream_Segment,data,int(h.table)+low*size_of(Stream_Segment))
+    return stream_load(Stream_Segment,data,int(h.table)+low*size_of(Stream_Segment))
+}
+
+@(private)
+stream_cursor :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample,step:int,db:^Segment_Database) -> (c:Stream_Cursor,index:int,ok:bool) {
+    segment:=stream_segment(data,h,sample)
     if int(segment.bits)>int(h.bytes)-int(h.animated) || int(segment.start)>sample {return}
     c.bits=int(segment.bits)
     c.ranges=c.bits+int(h.animated)
-    c.offset=int(segment.samples)*8+(sample-int(segment.start))*int(segment.stride)
     c.ranged=h.segments>1
-    return c,true
+    c.payload=data
+    k:=sample-int(segment.start)
+    if db==nil {
+        c.offset=int(segment.samples)*8+k*int(segment.stride)
+        return c,sample,true
+    }
+    return database_cursor(db,c,segment,k,step)
+}
+
+@(private)
+database_cursor :: proc "contextless" (db:^Segment_Database,cursor:Stream_Cursor,segment:Stream_Segment,local,step:int) -> (c:Stream_Cursor,index:int,ok:bool) {
+    c=cursor
+    k:=local
+    if int(segment.samples)>=len(db.segments) {return}
+    entry:=&db.segments[segment.samples]
+    for k>=0 && k<entry.count {
+        tier:=sample_tier(k,entry.count-1)
+        if tier==.Endpoints {
+            c.offset=entry.samples*8+int(k!=0)*int(segment.stride)
+            return c,int(segment.start)+k,true
+        }
+        page:=entry.pages[int(tier)-1]
+        if page.slot>0 && page.slot<=len(db.slots) {
+            c.payload=db.cache[(page.slot-1)*db.slot_bytes:][:db.slot_bytes]
+            rank:=k/4-1 if tier==.Quarter else k/4 if tier==.Half else k/2
+            c.offset=rank*int(segment.stride)
+            return c,int(segment.start)+k,true
+        }
+        k+=step
+    }
+    return
 }
 
 // The next Animated track's components at one side of the interpolation, moving past them.
@@ -390,7 +442,7 @@ stream_unpack :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a,
     if at<0 || at>=len(data) {return}
     bits:=int(data[at])
     if bits==STREAM_RAW {
-        for i in 0..<components {value[i]=transmute(f32)u32(stream_word(data,c.offset+32*i))}
+        for i in 0..<components {value[i]=transmute(f32)u32(stream_word(c.payload,c.offset+32*i))}
         c.offset+=32*components
         return value,true
     }
@@ -405,10 +457,10 @@ stream_unpack :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a,
     if bits>0 {
         mask:=u64(1)<<uint(bits)-1
         if bits*components<=57 {
-            word:=stream_word(data,c.offset)
+            word:=stream_word(c.payload,c.offset)
             for i in 0..<components {q[i]=u32(word&mask);word>>=uint(bits)}
         } else {
-            for i in 0..<components {q[i]=u32(stream_word(data,c.offset+bits*i)&mask)}
+            for i in 0..<components {q[i]=u32(stream_word(c.payload,c.offset+bits*i)&mask)}
         }
         c.offset+=bits*components
     }
@@ -421,7 +473,7 @@ stream_unpack3 :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a
     if at<0 || at>=len(data) {return}
     bits:=uint(data[at])
     if bits==STREAM_RAW {
-        v={transmute(f32)u32(stream_word(data,c.offset)),transmute(f32)u32(stream_word(data,c.offset+32)),transmute(f32)u32(stream_word(data,c.offset+64))}
+        v={transmute(f32)u32(stream_word(c.payload,c.offset)),transmute(f32)u32(stream_word(c.payload,c.offset+32)),transmute(f32)u32(stream_word(c.payload,c.offset+64))}
         c.offset+=96
         return v,true
     }
@@ -440,10 +492,10 @@ stream_unpack3 :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a
         mask:=u64(1)<<bits-1
         qx,qy,qz:u64
         if bits*3<=57 {
-            word:=stream_word(data,c.offset)
+            word:=stream_word(c.payload,c.offset)
             qx,qy,qz=word&mask,(word>>bits)&mask,(word>>(2*bits))&mask
         } else {
-            qx,qy,qz=stream_word(data,c.offset)&mask,stream_word(data,c.offset+int(bits))&mask,stream_word(data,c.offset+2*int(bits))&mask
+            qx,qy,qz=stream_word(c.payload,c.offset)&mask,stream_word(c.payload,c.offset+int(bits))&mask,stream_word(c.payload,c.offset+2*int(bits))&mask
         }
         c.offset+=3*int(bits)
         i:=stream_inverse[bits]
@@ -475,9 +527,9 @@ Clip_Reader :: struct {
     terms:Stream_Terms,
     tracks:[]Track, // the clip's
     keys:[]Keyframe, // the library's
-    streams:[]u8,    // the library's, for a track another clip's stream holds
+    library:^Library,
     next:int,        // the next track of the clip or, once animated, the next place of the order
-    animated:bool,
+    animated,deltas:bool,
     constant_at,range_at,keyed_at:int,
     count,at:int,    // what chunk holds and the next of it to give
     chunk:[STREAM_CHUNK]math.Vec4,
@@ -488,9 +540,9 @@ STREAM_CHUNK :: 32
 
 // Starts a reader on a stream without clearing its chunk, which it fills before reading it.
 @(private)
-stream_reader :: proc "contextless" (r:^Clip_Reader,data:[]u8,time:f32) {
+stream_reader :: proc "contextless" (r:^Clip_Reader,data:[]u8,time:f32,lib:^Library) {
     r.data,r.h,r.a,r.b,r.amount,r.time,r.terms={},{},{},{},0,time,{}
-    r.tracks,r.keys,r.streams,r.next,r.animated,r.constant_at,r.range_at,r.keyed_at,r.count,r.at,r.failed=nil,nil,nil,0,false,0,0,0,0,0,false
+    r.tracks,r.keys,r.library,r.next,r.animated,r.constant_at,r.range_at,r.keyed_at,r.count,r.at,r.failed=nil,nil,lib,0,false,0,0,0,0,0,false
     if data==nil {return}
     if len(data)<STREAM_HEADER {r.failed=true;return}
     h:=stream_load(Stream_Header,data,0)
@@ -502,11 +554,18 @@ stream_reader :: proc "contextless" (r:^Clip_Reader,data:[]u8,time:f32) {
         if h.segments==0 || h.count<2 {r.failed=true;return}
         index:int
         index,r.amount=stream_position(h,time)
-        r.terms=stream_terms(r.amount)
         ok_a,ok_b:bool
-        r.a,ok_a=stream_cursor(data,h,index)
-        r.b,ok_b=stream_cursor(data,h,index+1)
+        left,right:int
+        r.a,left,ok_a=stream_cursor(data,h,index,-1,lib.database)
+        r.b,right,ok_b=stream_cursor(data,h,index+1,1,lib.database)
         r.failed=!ok_a || !ok_b
+        if !r.failed && right-left>1 {
+            end:=min(f32(right),h.duration*h.rate)
+            position:=time*h.rate
+            if !(position>0) {position=0}
+            r.amount=clamp((position-f32(left))/(end-f32(left)),0,1)
+        }
+        r.terms=stream_terms(r.amount)
     }
 }
 
@@ -520,25 +579,25 @@ clip_stream :: #force_inline proc "contextless" (lib:^Library,clip:Clip_Data) ->
 // Starts a reader of every track of a clip at a time. A reader is declared without zeroing
 // (`r:Clip_Reader=---`): this sets what it reads.
 clip_reader :: proc "contextless" (r:^Clip_Reader,lib:^Library,clip:Clip,time:f32) {
-    stream_reader(r,nil,time)
+    stream_reader(r,nil,time,lib)
     if !clip_valid(lib,clip) || lib.key_count<0 || lib.key_count>len(lib.keys) {r.failed=true;return}
     data:=lib.clips[clip-1]
-    if int(data.first_track)>lib.track_count || int(data.track_count)>lib.track_count-int(data.first_track) {r.failed=true;return}
-    tracks:=lib.tracks[data.first_track:][:data.track_count]
+    tracks:=clip_tracks(lib,clip)
+    if len(tracks)!=int(data.track_count) {r.failed=true;return}
     if data.stream_bytes>0 {
         stream:=clip_stream(lib,data)
         if stream==nil {r.failed=true;return}
-        stream_reader(r,stream,time)
+        stream_reader(r,stream,time,lib)
         if int(r.h.tracks)!=len(tracks) {r.failed=true}
     }
-    r.tracks,r.keys=tracks,lib.keys[:lib.key_count]
-    if lib.stream_bytes>=0 && lib.stream_bytes<=len(lib.streams) {r.streams=lib.streams}
+    r.tracks,r.keys,r.deltas=tracks,lib.keys[:lib.key_count],data.deltas
 }
 // The next track of the clip: its place in the clip and its value, as clip_evaluate gives it.
 // ok is false once every track was given, or when the stream does not match the clip.
 clip_reader_next :: #force_inline proc "contextless" (r:^Clip_Reader) -> (track:int,value:math.Vec4,ok:bool) #no_bounds_check {
     if r.at>=r.count {
         if r.failed || !stream_fill(r) {return -1,{},false}
+        if r.deltas {stream_apply_deltas(r)}
     }
     at:=r.at
     if at<0 || at>=STREAM_CHUNK {r.failed=true;return -1,{},false}
@@ -546,13 +605,20 @@ clip_reader_next :: #force_inline proc "contextless" (r:^Clip_Reader) -> (track:
     return r.slots[at],r.chunk[at],true
 }
 
+@(private)
+stream_apply_deltas :: proc "contextless" (r:^Clip_Reader) {
+    for &value,k in r.chunk[:r.count] {
+        track:=r.tracks[r.slots[k]]
+        if track.base_clip!=0 {value=track_absolute(r.library,track,r.time,value)}
+    }
+}
+
 // The value of a track that is no Animated one of the reader's stream: its keys, or the stream of
 // another clip that holds it.
 @(private)
 stream_held :: proc "contextless" (r:^Clip_Reader,track:Track) -> math.Vec4 {
     if track.encoding==.Sampled {
-        lib:=Library{streams=r.streams,stream_bytes=max(len(r.streams)-STREAM_PADDING,0)}
-        return stream_evaluate(&lib,track,r.time)
+        return clip_evaluate(r.library,track,r.time)
     }
     keys:[]Keyframe
     if int(track.first)<=len(r.keys) && int(track.count)<=len(r.keys)-int(track.first) {keys=r.keys[track.first:][:track.count]}
@@ -724,7 +790,7 @@ stream_evaluate :: proc "contextless" (lib:^Library,track:Track,time:f32) -> mat
     case .Animated:
     }
     r:Clip_Reader=---
-    stream_reader(&r,data,time)
+    stream_reader(&r,data,time,lib)
     if r.failed {return {}}
     // Past the Animated tracks before it in the order: their widths and bit rates.
     o:=0

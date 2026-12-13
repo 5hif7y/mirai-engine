@@ -8,8 +8,10 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/upgrade"
 import "mirai:core"
 import erender "mirai:engine/render"
+import escene "mirai:engine/scene"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -317,6 +319,36 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")
     testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"label":"Hits"`),string(serial.writer_bytes(&out)))
+}
+
+// An added component field with a zero default migrates by name, without a scene version step.
+@(test)
+an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
+    Before :: struct {
+        reach:f32,
+        mode:enum u8 {Proximity,Look},
+        look_angle,hold_seconds:f32,
+        priority:i16,
+        sight,enabled,exclusive:bool,
+    }
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    s:asset.Scene;asset.scene_init(&s,&types,{0x8a,1});defer asset.scene_destroy(&s)
+    asset.scene_entity_add(&s,1,0,"Lever")
+    old:=Before{4,.Look,15,0.5,3,false,true,true}
+    testing.expect_value(t,asset.scene_set(&s,1,"Interactable",&old),asset.Error.None)
+    data,err:=asset.scene_bytes(&s);defer delete(data)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    c:=upgrade.Context{types=&types}
+    out,changed,error:=upgrade.bytes(data,&c,upgrade.steps());defer delete(out)
+    testing.expect(t,error==.None && !changed)
+    loaded:asset.Scene
+    if !testing.expect_value(t,asset.scene_read(&loaded,&types,data),asset.Error.None) {return}
+    defer asset.scene_destroy(&loaded)
+    start:=escene.INTERACTABLE_DEFAULT
+    item,ok:=asset.scene_get(&loaded,1,"Interactable",escene.Interactable,&start)
+    testing.expect(t,ok && item==escene.Interactable{
+        reach=4,mode=.Look,look_angle=15,hold_seconds=0.5,priority=3,enabled=true,exclusive=true,
+    })
 }
 
 // A document of many entities, each with a component, writes them all: what

@@ -48,7 +48,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             b.animating=true // this frame built it without its focus: the next shows it
         }
     }
-    if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)}
+    if .Draggable in node.flags && node.kind!=.Button {tree_drag_source(ctx,b,node,index,node_id,item)}
     defer if .Draggable in node.flags {tree_drag_ghost(ctx,b,node,index,node_id,values,slot-int(instance.slots[index]),item)}
     changed :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,item:i32,style:^Node_Style,value:f64,on:=false,text:="") {
         event:=Tree_Event{name=node.name,node=i32(index),kind=.Changed,item=item,value=value,on=on}
@@ -68,11 +68,31 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         image(ctx,{id=node_id,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,mode=image_ref.mode,size=image_ref.size,
             look=style,program=tree_program(tree,node.style)})
     case .Progress:
-        // The bar redraws when its fill moves a pixel.
+        low:=f64(node.range.x)
+        span:=f64(node.range.y)-low
+        // Quantize dirty checks in source units along the path the fill follows.
         if r:=bound_range(b.instance,bound.value);r!=nil && r.step!=0 {
-            if rect,laid:=widget_rect(ctx,node_id);laid && rect.w*ctx.scale>=1 {r.step,r.floor=1/(rect.w*ctx.scale),false}
+            if rect,laid:=widget_rect(ctx,node_id);laid {
+                length:=rect.w
+                #partial switch style.fill_mode {
+                case .Down,.Up: length=rect.h
+                case .Radial:
+                    sweep:=abs(style.arc.y) if style.arc.y!=0 else 1
+                    length=math.PI*min(rect.w,rect.h)*sweep
+                }
+                if pixels:=length*ctx.scale;pixels>=1 {
+                    step:=f32(min(span/f64(pixels),f64(max(f32))))
+                    if step!=r.step {
+                        // A value skipped at the previous resolution may now move the fill.
+                        region:=&b.instance.regions[r.region]
+                        for region.kind==.Array {region=&b.instance.regions[region.parent]}
+                        region.stamp=0
+                        r.step,r.start=step,node.range.x
+                    }
+                }
+            }
         }
-        progress(ctx,{id=node_id,value=f32(shown),width=node.layout.width,height=node.layout.height,
+        progress(ctx,{id=node_id,value=f32(clamp((shown-low)/span,0,1)),width=node.layout.width,height=node.layout.height,
             fill=style.fill,track=style.track,stroke=style.stroke,corners=style.radius,quad=image_ref.quad,border=image_ref.border,border_uv=image_ref.border_uv,
             fill_mode=style.fill_mode,arc=style.arc,stroke_width=style.stroke_width,program=tree_program(tree,node.style),program_values=style.program_values})
     case .Button:
@@ -209,6 +229,7 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
     state:=&instance.slot[slot]
     program:=tree_program(b.tree,node.style)
     it:=button_begin(ctx,node_id,{label=content,look=style,layout=&node.layout,image=image_ref,program=program,block=true,holds=next>index+1,disabled=disabled})
+    if .Draggable in node.flags && !disabled {tree_drag_source(ctx,b,node,index,node_id,item,&it)}
     tree_build_children(ctx,b,index,next,slot,node_id,values,copy_at,item)
     button_end(ctx)
     takes:=node.action!=0 && !b.desc.passive && !disabled
@@ -347,14 +368,25 @@ DRAG_DISTANCE :: f32(6) // layout units the pointer moves with the button down b
 // the keys and the gamepad navigate, Accept on the Drop that holds it, or on
 // it when none does, has the focus carry it until Accept comes again.
 @(private)
-tree_drag_source :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32) {
+tree_drag_source :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32,button:^Interaction=nil) {
     if b.desc.passive {return}
     stop:=b.drop==0 || .Drop in node.flags
-    it:=interact(ctx,node_id,{.Focusable} if stop && ctx.navigation else {})
+    it:Interaction
+    if button!=nil {
+        // The button owns the press until a drag takes it. Accept carries the item.
+        it=button^
+        button.clicked=it.released && it.hot && ctx.drag.id==0
+    } else {
+        it=interact(ctx,node_id,{.Focusable} if stop && ctx.navigation else {})
+    }
     if ctx.drag.id!=0 {return}
-    carried:=ctx.activate!=0 && ctx.activate==(node_id if stop else b.drop)
+    carried:=ctx.activate!=0 && (ctx.activate==node_id || !stop && ctx.activate==b.drop)
     d:=ctx.pointer-ctx.press
     if !carried && (!it.active || d.x*d.x+d.y*d.y<DRAG_DISTANCE*DRAG_DISTANCE) {return}
+    if button!=nil {
+        button.clicked,button.active=false,false
+        if ctx.active==node_id {ctx.active=0}
+    }
     r,_:=widget_rect(ctx,node_id)
     ctx.drag={id=node_id,name=node.name,tag=node.tag,item=item,owner=ctx.owner,node=i32(index),offset={r.w,r.h}*0.5 if carried else ctx.press-{r.x,r.y},rect=r,carried=carried}
     tree_emit(b,{name=node.name,node=i32(index),kind=.Dragged,item=item})

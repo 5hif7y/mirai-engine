@@ -270,6 +270,7 @@ source_join :: proc(cache:^Source_Assets,set:^Source_Set,primary:base.Asset_Id,s
     count,marker_names,streams,morphs,fields:=0,0,0,0,0
     found:=false
     for source,i in sources {
+        if source.lib.database!=nil {return .Invalid} // Split the joined library once, after relocation.
         if source.id=={} || source.clip_count<0 || source.clip_count>len(source.names) || source.clip_count>len(source.roots) || len(source.skeletons)>0 && source.clip_count>len(source.skeletons) || source.lib.key_count<0 || source.lib.key_count>len(source.lib.keys) || source.lib.track_count<0 || source.lib.track_count>len(source.lib.tracks) || source.lib.marker_count<0 || source.lib.marker_count>len(source.lib.markers) || source.lib.stream_bytes<0 || source.lib.stream_bytes>0 && source.lib.stream_bytes+lib.STREAM_PADDING>len(source.lib.streams) || source.clip_count>source.lib.clip_count || source.clip_count>len(source.lib.clips) {return .Invalid}
         for previous in sources[:i] {if previous.id==source.id {return .Invalid}}
         found ||= source.id==primary
@@ -303,6 +304,10 @@ source_join :: proc(cache:^Source_Assets,set:^Source_Set,primary:base.Asset_Id,s
         for track,j in source.lib.tracks[:source.lib.track_count] {
             track:=track
             track.first+=u32(stream_at if track.encoding==.Sampled else key_at)
+            if track.base_clip!=0 {
+                if int(track.base_clip)>source.clip_count {return .Invalid}
+                track.base_clip+=lib.Clip(clip_at)
+            }
             joined.lib.tracks[track_at+j]=track
         }
         for marker,j in source.lib.markers[:source.lib.marker_count] {

@@ -239,8 +239,9 @@ Use `--input <script>` to replay the same input. Compare runs of the same kind a
 
 ## Common commands
 
-Omit `[project]` for cwd (`demo` for demo). Use `./mirai` in bash; absolute `mirai.cmd` in
-PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#common-commands)).
+Use `./mirai` at the engine root or its absolute path from another folder. Pass the project
+explicitly when working across projects. Builds default to
+[dev](../../../../AGENTS.md#common-commands).
 
 | Operation | Command |
 | --- | --- |
@@ -253,15 +254,16 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 | Docs without editor | `mirai ui\|scene read\|write\|check ... [--project P]`, `mirai records create\|read\|write\|check ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
+| Gameplay | `mirai play test [project] [scenario...]` or `mirai play audit [project] --ticks 60` |
 | Run tests | `mirai test [<pkg>] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--quiet] [-flag...]` |
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
-| RPC / Capture | `mirai rpc <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
+| RPC / Capture | `mirai rpc --project P <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
 | Locks / Measure | `mirai measure -- <cmd>` / `mirai locks` / `mirai doctor [project]` / `mirai setup path\|rg` / `mirai package engine --out dir` |
 
 ```sh
 ./mirai session start demo
-./mirai rpc scene.inspect --select entity
+./mirai rpc --project demo scene.inspect --select entity
 ./mirai capture demo --out bin/view.png --camera Main
 ./mirai session stop demo
 ./mirai check core && ./mirai test core --no-gpu

@@ -143,6 +143,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     if !initialized {
         return .Renderer_Failed,fmt.tprintf("renderer: %s",renderer.error)
     }
+    rhi.device_pipelines_keep(device)
     render.renderer_resize(renderer,u32(app.drawable.x),u32(app.drawable.y),app.density,app.pixel_density)
     app.camera=CAMERA_DEFAULT
     return .None,""
@@ -629,15 +630,17 @@ input_devices_take :: proc "contextless" (target:^core.Input,from:core.Input) {
     target.mouse_position,target.device=from.mouse_position,from.device
 }
 
-// The drawable follows the window; a new density is told to the UI contexts by whoever owns them.
+// UI layout also uses the drawable of a virtual window without a renderer.
 @(private)
 app_resize :: proc(app:^App,window:platform.Window_Frame) {
-    if app.renderer==nil || window.pixel_size.x<=0 || window.pixel_size.y<=0 {return}
+    if window.pixel_size.x<=0 || window.pixel_size.y<=0 {return}
     if window.pixel_size==app.drawable && window.density==app.density && window.pixel_density==app.pixel_density {return}
     app.drawable,app.density=window.pixel_size,window.density
     app.pixel_density=window.pixel_density
     if app.ui_font.ready {ui.font_set_density(&app.ui_font,window.density)}
-    render.renderer_resize(app.renderer,u32(window.pixel_size.x),u32(window.pixel_size.y),window.density,window.pixel_density)
+    if app.renderer!=nil {
+        render.renderer_resize(app.renderer,u32(window.pixel_size.x),u32(window.pixel_size.y),window.density,window.pixel_density)
+    }
 }
 
 @(private)

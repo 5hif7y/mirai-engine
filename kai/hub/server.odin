@@ -78,6 +78,7 @@ Server :: struct {
     members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
+    threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
     orgs:map[kai.Org_Id]^Org_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
     ended:sync.Cond,        // a slot was freed
@@ -112,6 +113,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
+    if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
     if options.host!="" {
         address=net.parse_address(options.host)
@@ -268,6 +270,8 @@ server_stop :: proc(sv:^Server) {
         }
     }
     sync.mutex_unlock(&sv.lock)
+    // A connection goes on past its slot's end (slot_end) and frees with the server's allocator.
+    for &t in sv.threads {connection_join(&t)}
     server_free(sv)
 }
 
@@ -289,6 +293,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.senders)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
+    delete(sv.threads,sv.allocator)
     delete(sv.open.made)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
@@ -341,6 +346,10 @@ server_accept_run :: proc(sv:^Server) {
             if e==nil {net.close(socket)}
             return
         }
+        // The connections that ended are joined, and the one that held this slot before.
+        for &t,k in sv.threads {
+            if t!=nil && (k==slot || thread.is_done(t)) {connection_join(&t)}
+        }
         if e!=nil {continue}
         if slot<0 {
             net.close(socket)
@@ -355,13 +364,21 @@ server_accept_run :: proc(sv:^Server) {
                 defer kai.thread_end()
                 server_connection(job.sv,job.slot,job.socket,job.remote)
                 free(job)
-            },server_context(sv),self_cleanup=true)
+            },server_context(sv))
         }
         if started==nil {
             slot_end(sv,slot,nil)
             free(job)
         }
+        sv.threads[slot]=started
     }
+}
+
+@(private)
+connection_join :: proc(t:^^thread.Thread) {
+    if t^==nil {return}
+    thread.destroy(t^)
+    t^=nil
 }
 
 // Frees a slot and what its connection held: the socket, or the connection

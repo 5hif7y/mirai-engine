@@ -150,6 +150,7 @@ outbox_run :: proc(ob:^Outbox) {
         copy(ob.sending[:n],ob.pending[:n])
         ob.used=0
         sync.mutex_unlock(&sv.lock)
+        if n>0 {pause(sv,.Event_Send)}
         for at:=0;at<n; {
             size:=int(ob.sending[at])|int(ob.sending[at+1])<<8
             if !kai.conn_send(ob.c,.Event,ob.sending[at+2:][:size]) {

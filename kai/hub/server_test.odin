@@ -1296,8 +1296,9 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
 @(test)
 a_watcher_that_reads_nothing_holds_up_nobody :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-stall")
+    pauses:Pauses
     sv:Server
-    if !test_start(t,&sv,folder,{open=true}) {return}
+    if !test_start(t,&sv,folder,{open=true,pauses=&pauses}) {return}
     defer server_stop(&sv)
     a,b:Device
     if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
@@ -1312,16 +1313,14 @@ a_watcher_that_reads_nothing_holds_up_nobody :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&stalled,test_server(&sv),b.identity),kai.Error.None) {return}
     defer remote.session_close(&stalled)
     testing.expect_value(t,remote.watch(&stalled,org),kai.Error.None)
-    // Its end on the server sends nothing while the test holds its send:
-    // a peer whose window stays full, on any OS.
-    c:^kai.Conn
+    held:=false
     sync.mutex_lock(&sv.lock)
-    for x in sv.slots {
-        if x.watching && x.c!=nil && x.c.peer==b.identity.key {c=x.c}
-    }
+    for x in sv.slots {held||=x.watching && x.c!=nil && x.c.peer==b.identity.key}
     sync.mutex_unlock(&sv.lock)
-    if !testing.expect(t,c!=nil,"the server holds the watcher") {return}
-    sync.mutex_lock(&c.send_lock)
+    if !testing.expect(t,held,"the server holds the watcher") {return}
+    // Its thread on the server sends nothing while the point holds it: a
+    // peer whose window stays full, on any OS.
+    pause_arm(&pauses,.Event_Send)
     let_go:=false
     note:=transmute([]u8)noise_text(kai.NOTE_MAX,1)
     for _ in 0..<2*OUTBOX_BYTES/kai.NOTE_MAX {
@@ -1333,7 +1332,8 @@ a_watcher_that_reads_nothing_holds_up_nobody :: proc(t:^testing.T) {
         }
     }
     _,_,e:=remote.org_read(&b.l,org)
-    sync.mutex_unlock(&c.send_lock)
+    testing.expect(t,pause_reached(&pauses,.Event_Send),"the watcher's thread holds what it took")
+    pause_release(&pauses,.Event_Send)
     testing.expect(t,let_go,"the watcher that reads nothing is let go")
     testing.expect_value(t,e,kai.Error.None)
 }

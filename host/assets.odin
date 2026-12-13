@@ -12,6 +12,7 @@ import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import mm "mirai:std/math"
+import "mirai:store"
 
 // The assets the worlds use, by id. An asset is loaded the first time
 // something asks for it, as a transaction between frames, or read by a job
@@ -47,6 +48,8 @@ Assets_Desc :: struct {
     capacity:int,              // the most assets of each kind loaded at once, and derived material rows: the tables grow to it as they load. 0: ASSETS_DEFAULT_CAPACITY
     error_capacity:int,        // 0: ASSETS_DEFAULT_ERRORS
     mounts:[]asset.Registry_Mount, // folders seen beside root under a prefix: the assets of active plugins
+    storage:^store.Store,          // optional borrowed store backing root virtually instead of disk
+    store_entries:[]asset.Registry_Store_Entry, // virtual root entries when storage != nil
 }
 
 Assets_Kind :: enum u8 {Mesh,Texture,Material,Scene,Shape,Document}
@@ -318,12 +321,16 @@ assets_init :: proc(a:^Assets,desc:Assets_Desc) -> bool {
     ok=ok && cap(a.material_descs)==capacity*2 && cap(a.row_marks)==capacity*2 && cap(a.row_hashes)==capacity*2 && cap(a.free_rows)==start && cap(a.free_meshes)==start && cap(a.rows_dirty)==ASSETS_ROWS_DIRTY
     ok=ok && cap(a.free_textures)==start && cap(a.free_materials)==start && cap(a.free_scenes)==start
     if ok {
-        index,no_index:=strings.concatenate({desc.root,"/",asset.REGISTRY_INDEX},allocator)
-        ok=no_index==nil
-        a.indexed=ok && asset.registry_load(&a.registry,index)==.None
-        delete(index,allocator)
+        if desc.storage!=nil {
+            ok=asset.registry_store_set(&a.registry,desc.storage,desc.store_entries)==.None
+        } else {
+            index,no_index:=strings.concatenate({desc.root,"/",asset.REGISTRY_INDEX},allocator)
+            ok=no_index==nil
+            a.indexed=ok && asset.registry_load(&a.registry,index)==.None
+            delete(index,allocator)
+        }
     }
-    if !ok || (!a.indexed && asset.registry_scan(&a.registry)!=.None) {
+    if !ok || (desc.storage==nil && !a.indexed && asset.registry_scan(&a.registry)!=.None) {
         assets_destroy(a)
         return false
     }
@@ -467,9 +474,9 @@ assets_open :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,file:^asset.Asse
 @(private="file")
 assets_problem_of :: proc "contextless" (detail:asset.Error) -> (problem:Assets_Problem,ok:bool) {
     #partial switch detail {
-    case .None:      return {},true
-    case .Not_Found: return .Missing,false
-    case .IO:        return .Unreadable,false
+    case .None:          return {},true
+    case .Not_Found:     return .Missing,false
+    case .IO,.Not_Here:  return .Unreadable,false
     }
     return .Corrupt,false
 }
@@ -481,6 +488,13 @@ assets_file :: proc(a:^Assets,id:base.Asset_Id,kind:asset.Fourcc,file:^asset.Ass
     if !found {return .Not_Found}
     if record.kind!=kind {return .Invalid}
     limit:=assets_byte_limit(a,record.path)
+    if _,in_memory:=asset.registry_memory_find(&a.registry,record.path);!in_memory {
+        if address,in_store:=asset.registry_store_find(&a.registry,record.path);in_store {
+            assets_file_open_object(file,a.registry.store,address,id,kind,a.allocator,limit) or_return
+            a.stats.loads+=1
+            return .None
+        }
+    }
     data:=asset.registry_read(&a.registry,record.path,a.allocator,limit) or_return
     assets_file_take(file,data,id,kind,a.allocator,limit) or_return
     a.stats.loads+=1
@@ -509,8 +523,20 @@ assets_file_take :: proc(file:^asset.Asset,data:[]u8,id:base.Asset_Id,kind:asset
     return .None
 }
 
+// Opens an asset directly from the store by parts, verifying its id and kind.
+// Any thread: store.Store guards its own state internally.
+@(private="file")
+assets_file_open_object :: proc(file:^asset.Asset,storage:^store.Store,address:store.Hash,id:base.Asset_Id,kind:asset.Fourcc,allocator:mem.Allocator,limit:u64,decoder:^asset.Decoder=nil) -> asset.Error {
+    asset.asset_open_object(file,storage,address,allocator,limit,decoder) or_return
+    if file.blob.header.id!=id || file.blob.header.kind!=kind {
+        asset.asset_close(file)
+        return .Hash
+    }
+    return .None
+}
+
 // Where a job reads the file of an asset: a copy of what the registry holds
-// in memory, or its path on disk.
+// in memory, an object in the store, or its path on disk.
 // Its kind and content hash are those of the record when it was found.
 Assets_Source :: struct {
     id:base.Asset_Id,
@@ -518,6 +544,8 @@ Assets_Source :: struct {
     hash:u64,
     path:string,
     data:[]u8,
+    storage:^store.Store, // borrowed, when read by parts from the store
+    address:store.Hash,
     allocator:mem.Allocator, // of path and data: one any thread can use
     limit:u64,               // the most its file may take; 0: asset.DEFAULT_MEMORY_LIMIT
 }
@@ -533,6 +561,8 @@ assets_source :: proc(a:^Assets,id:base.Asset_Id,allocator:mem.Allocator) -> (so
         data,error:=asset.asset_bytes_clone(held.data,allocator)
         if error!=.None {return {},false}
         source.data=data
+    } else if address,in_store:=asset.registry_store_find(&a.registry,record.path);in_store {
+        source.storage,source.address=a.registry.store,address
     } else {
         source.path=asset.registry_file_path(&a.registry,record.path,allocator)
         if source.path=="" {return {},false}
@@ -540,11 +570,15 @@ assets_source :: proc(a:^Assets,id:base.Asset_Id,allocator:mem.Allocator) -> (so
     return source,true
 }
 
-// Opens the file of a source as assets_file does, taking its bytes. Any thread.
+// Opens the file of a source as assets_file does, taking its bytes or opening
+// its store object by parts. Any thread.
 assets_source_open :: proc(source:^Assets_Source,file:^asset.Asset,decoder:^asset.Decoder=nil) -> asset.Error {
     data:=source.data
     source.data=nil
     limit:=source.limit!=0?source.limit:asset.DEFAULT_MEMORY_LIMIT
+    if data==nil && source.storage!=nil {
+        return assets_file_open_object(file,source.storage,source.address,source.id,source.kind,source.allocator,limit,decoder)
+    }
     if data==nil {data=asset.asset_file_read(source.path,source.allocator,limit) or_return}
     return assets_file_take(file,data,source.id,source.kind,source.allocator,limit,decoder)
 }

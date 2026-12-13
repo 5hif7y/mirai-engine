@@ -7,6 +7,7 @@ import "core:strings"
 import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // Files of the folder whose content is held in memory and not on disk: what
 // an editor changed in a step that has not ended, or what a tool reads
@@ -54,11 +55,23 @@ registry_memory_drop :: proc(r:^Registry,path:string) -> (dropped:bool,error:Err
     }
     previous:=registry_path_id(r,path)
     registry_file_remove(r,path)
-    full:=registry_file_path(r,path,context.temp_allocator)
-    if info,stat_error:=os.stat(full,context.temp_allocator);stat_error==nil && info.type==.Regular {
-        file:=Registry_File{size=info.size,time=time.time_to_unix_nano(info.modification_time),first_dependency=u32(len(r.dependencies))}
-        error=registry_probe(r,full,&file,&r.dependencies)
-        if added:=registry_file_add(r,file,path);added!=.None {error=added}
+    if entry,in_store:=registry_store_entry_find(r,path);in_store {
+        scratch,no_scratch:=new(store.Object_Scratch,r.allocator)
+        if no_scratch!=nil {
+            error=.Out_Of_Memory
+        } else {
+            defer free(scratch,r.allocator)
+            file:=Registry_File{first_dependency=u32(len(r.dependencies))}
+            error=registry_store_probe(r,entry,&file,&r.dependencies,scratch)
+            if added:=registry_file_add(r,file,path);added!=.None {error=added}
+        }
+    } else if r.store==nil || registry_in_mount(r,path) {
+        full:=registry_file_path(r,path,context.temp_allocator)
+        if info,stat_error:=os.stat(full,context.temp_allocator);stat_error==nil && info.type==.Regular {
+            file:=Registry_File{size=info.size,time=time.time_to_unix_nano(info.modification_time),first_dependency=u32(len(r.dependencies))}
+            error=registry_probe(r,full,&file,&r.dependencies)
+            if added:=registry_file_add(r,file,path);added!=.None {error=added}
+        }
     }
     r.revision+=1
     if indexed:=registry_index(r);indexed!=.None {error=indexed}
@@ -140,6 +153,12 @@ registry_read :: proc(r:^Registry,path:string,allocator:=context.allocator,limit
         if held.removed {return nil,.Not_Found}
         if u64(len(held.data))>limit {return nil,.Too_Large}
         return asset_bytes_clone(held.data,allocator)
+    }
+    if address,in_store:=registry_store_find(r,path);in_store {
+        return object_file(r.store,address,allocator,limit)
+    }
+    if r.store!=nil && !registry_outside(path) && !registry_in_mount(r,path) {
+        return nil,.Not_Found
     }
     full:=registry_file_path(r,path,context.temp_allocator)
     if full=="" {return nil,.Out_Of_Memory}

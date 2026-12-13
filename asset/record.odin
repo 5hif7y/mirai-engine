@@ -126,6 +126,18 @@ asset_take :: proc(a:^Asset,data:[]u8,allocator:=context.allocator,limit:=u64(DE
     return .None
 }
 
+// Opens another handle to the same source an open Asset reads from (its in-memory
+// bytes or its store object), for another thread or a temporary view.
+asset_reopen :: proc(dst:^Asset,src:^Asset,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT),decoder:^Decoder=nil) -> Error {
+    if dst==nil || src==nil {return .Invalid}
+    if src.object!=nil && src.object.object.s!=nil {
+        return asset_open_object(dst,src.object.object.s,src.object.object.address,allocator,limit,decoder)
+    }
+    if src.file!=nil {return asset_open(dst,src.file,allocator,limit,decoder)}
+    if src.blob.data!=nil {return asset_open(dst,src.blob.data,allocator,limit,decoder)}
+    return .Not_Found
+}
+
 // The bytes of the file of an asset, aligned for its chunks: the alignment
 // its header says, read with the rest in one open.
 asset_file_read :: proc(path:string,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (data:[]u8,error:Error) {

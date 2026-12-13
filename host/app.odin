@@ -17,6 +17,7 @@ import "mirai:rhi"
 import "mirai:ui"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import "mirai:store"
 
 // The application: the platform, the job system, the GPU device and the
 // renderer when asked for, the mixer, the assets and the worlds of the
@@ -84,6 +85,8 @@ App_Desc :: struct {
     on_pipelines_cancel:proc(user:rawptr),
     on_pipelines_cancel_user:rawptr,
     asset_mounts:[]asset.Registry_Mount, // besides those of the plugins of the project root, which the application mounts
+    assets_store:^store.Store,           // optional borrowed store backing assets_root virtually instead of disk
+    assets_store_entries:[]asset.Registry_Store_Entry, // virtual root entries when assets_store != nil
 }
 
 // What the player was asked for at launch: libraries read it (the first
@@ -395,7 +398,7 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
             }
         }
     }
-    if desc.assets_root!="" {
+    if desc.assets_root!="" || desc.assets_store!=nil {
         if error,cause=app_assets_create(app,desc);error!=.None {
             app_destroy(app)
             return nil,error,cause

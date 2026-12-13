@@ -11,6 +11,7 @@ import "core:strings"
 import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // The assets of a project folder: which file holds which id, of what kind,
 // and what it depends on. A scan reads the first bytes of every file, never
@@ -83,6 +84,14 @@ Registry_Stats :: struct {
 // A guest is a folder the program did not ship (registry_mount_guest).
 Registry_Mount :: struct {folder,prefix:string,guest:bool}
 
+// A file under the registry root backed by an object in a content-addressed
+// store instead of a physical file on disk (registry_store_set).
+Registry_Store_Entry :: struct {
+    path:string, // relative to the root, with forward slashes
+    address:store.Hash,
+    size:u64,    // 0: taken from the stored object
+}
+
 // Whether lists of what a project has show a file: those under a mount whose
 // prefix starts with a dot are the program's own, found by their path.
 registry_listed :: proc "contextless" (file:^Registry_File) -> bool {return len(file.path)==0 || file.path[0]!='.'}
@@ -91,6 +100,8 @@ Registry :: struct {
     root:string,
     cache:string, // "" for none
     mounts:[dynamic]Registry_Mount,
+    store:^store.Store, // borrowed: when non-nil, root is backed virtually by store_entries instead of disk
+    store_entries:map[string]Registry_Store_Entry, // owned relative paths under root -> store object
     files:[dynamic]Registry_File, // every file, sorted by path
     folders:[dynamic]string,      // every folder the last scan saw, also without files, with a '/' at its end, sorted
     dependencies:[dynamic]base.Asset_Id,
@@ -147,6 +158,7 @@ registry_init :: proc(r:^Registry,root:string,cache:="",allocator:=context.alloc
     r.duplicates=make([dynamic]Registry_Duplicate,allocator)
     r.reassigned=make([dynamic]Registry_Reassigned,allocator)
     r.mounts=make([dynamic]Registry_Mount,allocator)
+    r.store_entries=make(map[string]Registry_Store_Entry,allocator)
     r.memory=make([dynamic]Registry_Memory,allocator)
     r.removed=make([dynamic]base.Asset_Id,allocator)
     r.refused=make([dynamic]string,allocator)
@@ -187,7 +199,10 @@ registry_mount_guest :: proc(r:^Registry,folder,prefix:string) -> (refused:int,e
     for file in r.files {
         if registry_under(file.path,prefix) {return 0,.Invalid}
     }
-    if os.exists(strings.concatenate({r.root,"/",prefix},context.temp_allocator)) {return 0,.Invalid}
+    for path in r.store_entries {
+        if registry_under(path,prefix) {return 0,.Invalid}
+    }
+    if r.store==nil && r.root!="" && os.exists(strings.concatenate({r.root,"/",prefix},context.temp_allocator)) {return 0,.Invalid}
     if !os.is_directory(folder) {return 0,.Not_Found}
     if !registry_mount_add(r,folder,prefix,true) {return 0,.Out_Of_Memory}
     r.revision+=1
@@ -197,8 +212,8 @@ registry_mount_guest :: proc(r:^Registry,folder,prefix:string) -> (refused:int,e
         return
     }
     error=registry_index(r)
-    slice.sort(r.folders[:])
-    if r.cache!="" {registry_cache_write(r)}
+    registry_folders_sort(r)
+    if r.cache!="" && r.store==nil {registry_cache_write(r)}
     for path in r.refused {
         if registry_under(path,prefix) {refused+=1}
     }
@@ -241,7 +256,7 @@ registry_unmount :: proc(r:^Registry,prefix:string) -> Error {
     delete(r.mounts[at].folder,r.allocator);delete(r.mounts[at].prefix,r.allocator)
     ordered_remove(&r.mounts,at)
     indexed:=registry_index(r)
-    if r.cache!="" {registry_cache_write(r)}
+    if r.cache!="" && r.store==nil {registry_cache_write(r)}
     for id in gone {registry_note_removed(r,id)}
     return indexed
 }
@@ -250,6 +265,15 @@ registry_unmount :: proc(r:^Registry,prefix:string) -> Error {
 registry_guest :: proc(r:^Registry,path:string) -> bool {
     for mount in r.mounts {
         if mount.guest && registry_under(path,mount.prefix) {return true}
+    }
+    return false
+}
+
+// Whether a path of the registry falls under any mounted folder.
+@(private)
+registry_in_mount :: proc(r:^Registry,path:string) -> bool {
+    for mount in r.mounts {
+        if registry_under(path,mount.prefix) {return true}
     }
     return false
 }
@@ -321,6 +345,8 @@ registry_destroy :: proc(r:^Registry) {
     delete(r.dependents);delete(r.dependent_files)
     for mount in r.mounts {delete(mount.folder,r.allocator);delete(mount.prefix,r.allocator)}
     delete(r.mounts)
+    for path in r.store_entries {delete(path,r.allocator)}
+    delete(r.store_entries)
     for &held in r.memory {registry_memory_free(r,&held)}
     delete(r.memory)
     delete(r.removed)
@@ -457,20 +483,24 @@ registry_scan :: proc(r:^Registry) -> Error {
     for folder in r.folders {delete(folder,allocator)}
     delete(r.folders)
     r.folders=make([dynamic]string,allocator)
-    if len(previous)==0 && r.cache!="" {registry_cache_read(r.cache,&previous,&previous_dependencies,allocator)}
+    if len(previous)==0 && r.cache!="" && r.store==nil {registry_cache_read(r.cache,&previous,&previous_dependencies,allocator)}
     for file,at in previous {known[file.path]=u32(at)}
     r.stats={}
     registry_refused_clear(r,"")
 
-    if !os.is_directory(r.root) {return .Not_Found}
-    if error:=registry_walk(r,{folder=r.root},known,previous[:],previous_dependencies[:]);error!=.None {return error}
+    if r.store!=nil {
+        if error:=registry_store_populate(r);error!=.None {return error}
+    } else {
+        if !os.is_directory(r.root) {return .Not_Found}
+        if error:=registry_walk(r,{folder=r.root},known,previous[:],previous_dependencies[:]);error!=.None {return error}
+    }
     for mount in r.mounts {
         if !os.is_directory(mount.folder) {continue}
         if error:=registry_walk(r,mount,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     }
     indexed:=registry_index(r)
-    slice.sort(r.folders[:])
-    if r.cache!="" && (r.stats.opened>0 || len(previous)!=len(r.files)) {registry_cache_write(r)}
+    registry_folders_sort(r)
+    if r.cache!="" && r.store==nil && (r.stats.opened>0 || len(previous)!=len(r.files)) {registry_cache_write(r)}
     // The copies given an id in memory are what their files are now; resolving gives it again.
     for at:=len(r.reassigned)-1;at>=0;at-=1 {registry_reassigned_forget(r,r.reassigned[at].path)}
     if len(r.memory)>0 {
@@ -553,7 +583,7 @@ registry_walk :: proc(r:^Registry,folder:Registry_Mount,known:map[string]u32,pre
 }
 
 // The ids at the end of dependencies from first, sorted and each once: how many are left.
-@(private="file")
+@(private)
 dependencies_unique :: proc(dependencies:^[dynamic]base.Asset_Id,first:int) -> int {
     listed:=dependencies[first:]
     slice.sort_by(listed,proc(a,b:base.Asset_Id) -> bool {return a[0]<b[0] || a[0]==b[0] && a[1]<b[1]})
@@ -614,7 +644,7 @@ registry_duplicates_resolve :: proc(r:^Registry) {
         }
     }
     for pair in pairs {
-        data,error:=asset_file_read(registry_file_path(r,pair.copy,context.temp_allocator),r.allocator)
+        data,error:=registry_read(r,pair.copy,r.allocator)
         if error!=.None {continue}
         doc:Document
         error=document_read(&doc,data,r.allocator)
@@ -699,7 +729,7 @@ registry_copy_id :: proc(r:^Registry,id:base.Asset_Id,path:string) -> base.Asset
 // time did not change is not opened. A path held in memory keeps what memory
 // says, and names a scan leaves out are ignored.
 registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
-    if !os.is_directory(r.root) {return .Not_Found}
+    if r.store==nil && !os.is_directory(r.root) {return .Not_Found}
     changed,exhausted:=false,false
     r.stats.opened,r.stats.reused=0,0
     gone:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -707,6 +737,8 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
     own,no_room:=make([]string,len(paths),context.temp_allocator)
     if no_room!=nil {return .Out_Of_Memory}
     for path,at in paths {own[at]=strings.clone(path,context.temp_allocator)}
+    scratch:^store.Object_Scratch
+    defer if scratch!=nil {free(scratch,r.allocator)}
     for path in own {
         if path=="" || registry_outside(path) || registry_skipped(path) {continue}
         // A file a guest mount refused comes in again: the index refuses it again if its id is taken.
@@ -715,10 +747,49 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
         }
         forgot:=registry_reassigned_forget(r,path)
         if _,held:=registry_memory_find(r,path);held {continue}
+        at,known:=r.by_path[path]
+        if r.store!=nil && !registry_in_mount(r,path) {
+            entry,in_store:=r.store_entries[path]
+            if !in_store {
+                if !known {continue}
+                if !changed {r.revision+=1;changed=true}
+                if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
+                delete_key(&r.by_path,path)
+                delete(r.files[at].path,r.allocator)
+                r.files[at]={}
+                r.stats.files-=1
+                continue
+            }
+            if scratch==nil {
+                no_scratch:mem.Allocator_Error
+                if scratch,no_scratch=new(store.Object_Scratch,r.allocator);no_scratch!=nil {exhausted=true;continue}
+            }
+            file:=Registry_File{first_dependency=u32(len(r.dependencies))}
+            if registry_store_probe(r,entry,&file,&r.dependencies,scratch)!=.None {exhausted=true}
+            if known && !forgot && r.files[at].state==file.state && r.files[at].size==file.size &&
+                r.files[at].time==file.time && r.files[at].id==file.id &&
+                r.files[at].content_hash==file.content_hash &&
+                r.files[at].dependency_count==file.dependency_count {
+                base.truncate(&r.dependencies,int(file.first_dependency))
+                r.stats.reused+=1
+                continue
+            }
+            if !changed {r.revision+=1;changed=true}
+            r.stats.opened+=1
+            if known {
+                if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
+                file.path=r.files[at].path
+                r.files[at]=file
+            } else {
+                if registry_file_add(r,file,path)!=.None {exhausted=true;continue}
+                r.by_path[r.files[len(r.files)-1].path]=u32(len(r.files)-1)
+                r.stats.files+=1
+            }
+            continue
+        }
         full:=registry_file_path(r,path,context.temp_allocator)
         info,stat_error:=os.stat(full,context.temp_allocator)
         present:=stat_error==nil && info.type==.Regular
-        at,known:=r.by_path[path]
         if !present {
             if !known {continue}
             if !changed {r.revision+=1;changed=true}
@@ -758,7 +829,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
     }
     base.truncate(&r.files,kept)
     indexed:=registry_index(r)
-    if r.cache!="" {registry_cache_write(r)}
+    if r.cache!="" && r.store==nil {registry_cache_write(r)}
     if r.resolve_duplicates {registry_duplicates_resolve(r)}
     for id in gone {registry_note_removed(r,id)}
     return .Out_Of_Memory if exhausted else indexed

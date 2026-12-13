@@ -424,11 +424,12 @@ asset_stream_range :: proc(a:^Asset,index,start,end:int,alignment:int,temporary:
 
 // The file of the asset of the store at address, as loading it and saving it
 // gives, in memory aligned for its chunks.
-object_file :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator) -> (data:[]u8,error:Error) {
+object_file :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (data:[]u8,error:Error) {
     a:Asset
-    asset_open_object(&a,s,address,context.temp_allocator) or_return
+    asset_open_object(&a,s,address,context.temp_allocator,limit) or_return
     defer asset_close(&a)
     header:=a.blob.header
+    if header.total_size>limit {return nil,.Too_Large}
     allocation:mem.Allocator_Error
     data,allocation=mem.alloc_bytes(int(header.total_size),asset_alignment(header),allocator)
     if allocation!=nil {return nil,.Out_Of_Memory}

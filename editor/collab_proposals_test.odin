@@ -10,6 +10,7 @@ import "mirai:asset"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import vcs "mirai:kai"
+import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:store"
 import "mirai:ui"
@@ -649,4 +650,67 @@ only_personal_settings_vary_during_collaboration :: proc(t:^testing.T) {
     c.pending=&Collab_Link{}
     testing.expect(t,!collab_can_configure(s))
     c.pending=nil
+}
+
+// A Build's restart that a waiting API call holds back keeps the installed
+// candidate. Once nothing asks for a restart, the failed load restores it.
+@(test)
+a_verified_change_survives_a_restart_held_by_the_api :: proc(t:^testing.T) {
+    host:=new(Proposal_End)
+    defer free(host)
+    if !proposal_end_init(t,host,"deferred-restart",.Host) {return}
+    defer proposal_end_destroy(host)
+    s,st:=&host.s,collab_state(&host.s)
+    state:=new(Api_State)
+    defer free(state)
+    host.api.state=state
+    defer host.api.state=nil
+    build:=Build_State{phase=.Built}
+    s.build=&build
+    defer s.build=nil
+    old:="package game\nA :: 1"
+    candidate:="package game\nA :: 2"
+    path:="game/main.odin"
+    proposal_write(host,path,old)
+    if !testing.expect_value(t,live_submit(s,.Code,{{path=path,before=proposal_hash(old),data=transmute([]u8)candidate}}),"") {return}
+    p:=&st.live.pending[0]
+    proposal_checked(t,host,p)
+    if !testing.expect_value(t,live_install(s,p),"") {return}
+    testing.expect(t,st.build_pending && p.validation==.Loading)
+    state.waiting,state.restart=1,true
+    testing.expect(t,.Restart not_in s.requests)
+    live_validation_poll(s,st)
+    text,read:=proposal_disk(host,path)
+    testing.expectf(t,read && text==candidate && st.build_pending && len(st.live.pending)==1,
+        "held restart: file %q, build_pending %v, pending %d",text,st.build_pending,len(st.live.pending))
+    state.waiting,state.restart=0,false
+    live_validation_poll(s,st)
+    text,read=proposal_disk(host,path)
+    testing.expectf(t,read && text==old && !st.build_pending && len(st.live.pending)==0,
+        "no restart: file %q, build_pending %v, pending %d",text,st.build_pending,len(st.live.pending))
+}
+
+@(test)
+a_disconnect_leaves_no_proposal_of_a_guest_waiting :: proc(t:^testing.T) {
+    guest:=new(Proposal_End)
+    defer free(guest)
+    if !proposal_end_init(t,guest,"restart-outbox",.Guest) {return}
+    defer proposal_end_destroy(guest)
+    s,st:=&guest.s,collab_state(&guest.s)
+    for reason in ([]wire.Disconnect_Reason{.Restart,.Timeout,.Closed}) {
+        st.phase=.Joined
+        st.live.sent_count=3
+        st.live.sent[0]={id=1,state=.Accepted}
+        st.live.sent[1]={id=2,state=.Rejected}
+        st.live.sent[1].reason_length=copy(st.live.sent[1].reason[:],"no")
+        st.live.sent[2]={id=3}
+        collab_command(s,st,{kind=.Disconnected,reason=reason},0)
+        x:=st.live.sent[:3]
+        testing.expectf(t,st.phase==.Ended && x[0].state==.Accepted && x[1].state==.Rejected &&
+            string(x[1].reason[:x[1].reason_length])=="no" && x[2].state==.Unknown,
+            "%v: %v %v %v",reason,x[0].state,x[1].state,x[2].state)
+        testing.expect_value(t,string(x[2].reason[:x[2].reason_length]),LIVE_UNCONFIRMED)
+        delete(st.reason,runtime.heap_allocator())
+        st.reason=""
+    }
 }

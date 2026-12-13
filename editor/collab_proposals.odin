@@ -30,7 +30,8 @@ LIVE_SENT :: 16                 // a guest: its last proposals and their answers
 LIVE_REASON_BYTES :: 200
 LIVE_DIFF_BYTES :: 64<<10       // of one file in Session and collab.proposals
 
-Live_State :: enum u8 {Waiting,Accepted,Rejected}
+// Unknown is local. The host may have applied a change before disconnecting.
+Live_State :: enum u8 {Waiting,Accepted,Rejected,Unknown}
 Live_Answer :: enum u8 {Accept,Reject}
 Live_Validation :: enum u8 {Unchecked,Checking,Passed,Loading}
 
@@ -254,6 +255,20 @@ live_encode :: proc(s:^Session,id:u32,kind:Live_Kind,changes:[]Live_Change) -> (
 }
 
 // ---------------------------------------------------------------- the messages
+
+LIVE_UNCONFIRMED :: "Connection lost before confirmation. Check the shared files before resubmitting."
+
+@(private)
+live_disconnected :: proc(s:^Session,st:^Collab_State) {
+    unanswered:=false
+    for &x in st.live.sent[:st.live.sent_count] {
+        if x.state!=.Waiting {continue}
+        x.state=.Unknown
+        x.reason_length=copy(x.reason[:],LIVE_UNCONFIRMED)
+        unanswered=true
+    }
+    if unanswered {notify(s,LIVE_UNCONFIRMED)}
+}
 
 @(private)
 live_receive :: proc(s:^Session,st:^Collab_State,from:int,kind:Collab_Message,data:[]u8,r:^serial.Reader) {
@@ -578,7 +593,7 @@ Api_Live_Sent :: struct {
     kind:Live_Kind,
     files:int,
     state:Live_State,
-    reason:string `mirai:"label=Why it was rejected"`,
+    reason:string `mirai:"label=Why it was rejected, or why its outcome is Unknown"`,
 }
 
 Api_Collab_Proposals_Params :: struct {
@@ -714,6 +729,7 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
             case .Waiting:
             case .Accepted: text=fmt.tprintf("%s, %s",title,x.kind==.Code?"loaded":"accepted")
             case .Rejected: text=fmt.tprintf("%s, rejected, %s",title,string(x.reason[:x.reason_length]))
+            case .Unknown:  text=fmt.tprintf("%s, %s",title,string(x.reason[:x.reason_length]))
             }
             ui.text(ctx,text,ui.prose(ctx,label,x.state==.Rejected?ui.tone(ctx,"danger_soft"):muted))
         }

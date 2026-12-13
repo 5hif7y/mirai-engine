@@ -793,6 +793,7 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
     case .Disconnected:
         if st.role==.Guest {
             reason:="the host left"
+            if st.phase==.Joined || st.phase==.Syncing {live_disconnected(s,st)}
             #partial switch command.reason {
             case .Restart:
                 if live_guest(s) && (st.phase==.Joined || st.phase==.Syncing) &&

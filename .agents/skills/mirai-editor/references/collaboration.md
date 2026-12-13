@@ -147,7 +147,9 @@ between the members of the project's Kai org).
 - A controlled host restart announces the interruption and passes `--resume-live` to the new
   editor. It verifies the project, org, device and code before sharing. Guests that received
   the notice wait up to 90 seconds for that host's new session. A normal Stop or crash ends
-  the session. Proposals held in the host's memory do not survive a process restart.
+  the session. When disconnected, guests mark unanswered proposals as `Unknown`. The host
+  may already have applied a change, so check the shared files before resubmitting. A
+  restart deferred until a waiting API call answers keeps the candidate being loaded.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. Its guest `join_timing` runs from Join or receipt of a new revision to the first
   applied snapshot. The host's build and backup precede the reconnect timer. `reloaded` is
@@ -286,7 +288,8 @@ Edits:
   malformed message, it answers `Rejected` with the reason at once.
 - **Status.** Session and `collab.proposals` show the host's queue. Supply `id` for a diff.
   Code goes from `Unchecked` through `Checking`, `Passed` and `Loading` automatically. The guest
-  sees its last `LIVE_SENT` submissions in `sent` with an outcome or reason. Only `Import` takes
+  sees its last `LIVE_SENT` submissions in `sent` with an outcome (`Waiting`, `Accepted`,
+  `Rejected`, `Unknown`) and reason. Only `Import` takes
   `collab.review` with `id`, `answer` (`Accept` or `Reject`) and optional `reason`. A turn's
   submitted paths persist as `source` lines and appear in `ai.status` under `changed_files`.
   They describe the submission even if the host rejects it and never grant undo over shared code.

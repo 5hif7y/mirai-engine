@@ -48,11 +48,15 @@ live_rebase :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
 
 // One candidate at a time. Imports never block the code queue. The writer
 // may be reconnecting to the previous build when this one reaches the front.
+// A restart that a waiting API call holds back still loads the candidate.
 @(private)
 live_validation_poll :: proc(s:^Session,st:^Collab_State) {
     if len(st.live.pending)==0 || s.build==nil || s.build.phase==.Running || build_busy(s.build) || s.build.reload {return}
     if st.build_pending {
-        if .Restart not_in s.requests {live_activation_end(s,st,"The host could not load the checked build")}
+        calls:=api_state(s)
+        if .Restart not_in s.requests && (calls==nil || !calls.restart) {
+            live_activation_end(s,st,"The host could not load the checked build")
+        }
         return
     }
     for &p,i in st.live.pending {

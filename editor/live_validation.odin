@@ -50,7 +50,7 @@ live_rebase :: proc(s:^Session,st:^Collab_State,p:^Live_Proposal) -> string {
 // A restart that a waiting API call holds back still loads the candidate.
 @(private)
 live_validation_poll :: proc(s:^Session,st:^Collab_State) {
-    if len(st.live.pending)==0 || s.build==nil || s.build.phase==.Running || build_busy(s.build) || s.build.reload {return}
+    if st.built_late || len(st.live.pending)==0 || s.build==nil || s.build.phase==.Running || build_busy(s.build) || s.build.reload {return}
     if st.build_pending {
         calls:=api_state(s)
         if .Restart not_in s.requests && (calls==nil || !calls.restart) {
@@ -124,6 +124,18 @@ live_install :: proc(s:^Session,p:^Live_Proposal) -> string {
         p.previous,p.validation,st.build_pending=before,.Loading,true
     }
     return ""
+}
+
+// The revision guests build must already credit the writer. Only a successful
+// snapshot can finish activation, even when loading requires another process.
+@(private)
+live_build_revision :: proc(s:^Session,st:^Collab_State) -> (vcs.Revision,Collab_Error) {
+    if st.build_pending {
+        for &p in st.live.pending {
+            if p.validation==.Loading && !p.local {kai_coauthor(s,p.key)}
+        }
+    }
+    return collab_revision(s)
 }
 
 // Keep the old bytes through activation. A failed reload must not undo an

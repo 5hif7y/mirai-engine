@@ -6,6 +6,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:sync"
 import "core:time"
 import "mirai:asset"
 import ka "mirai:cook/kai"
@@ -17,6 +18,7 @@ import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:platform"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
@@ -417,6 +419,8 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
 
     // The old watch can still list the session while the replacement editor starts.
     if !testing.expect(t,l.session==hs.dh.public) {return}
+    gs.live.sent_count=1
+    gs.live.sent[0]={id=1}
     collab_destroy(&host.s,.Restart)
     c:=collab_of(s)
     watching:=false
@@ -432,7 +436,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     }
     if !testing.expect(t,watching && c.pending!=nil && gs.phase==.Ended) {return}
     step,_:=collab_link_step(c.pending)
-    testing.expect(t,step==.Working)
+    testing.expect(t,step==.Working && gs.live.sent[0].state==.Waiting)
     call:=api.Call{allocator=context.temp_allocator}
     testing.expect(t,!api_guard(s,&call) && call.failed)
     testing.expect_value(t,call.error.message,COLLAB_NOT_READY)
@@ -736,6 +740,26 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     testing.expectf(t,remote.live_relay_stats(&gs.lu).received>256<<10,"sealed bytes received: %d",remote.live_relay_stats(&gs.lu).received)
     testing.expect(t,hs.peers[1].key==guest.key && hs.peers[1].role==.Writer)
     id:=gs.self
+    // A dropped guest watch must rejoin. A dropped host watch also clears
+    // its guests' routes on the server, even when their watches stayed open.
+    for st,i in ([2]^Collab_State{gs,hs}) {
+        sync.mutex_lock(&st.lu.lock)
+        if testing.expect(t,st.lu.relay!=nil) {vcs.conn_close(st.lu.relay.c)}
+        sync.mutex_unlock(&st.lu.lock)
+        before:=hs.roles_seen
+        for end:=n.now+6;n.now<end; {
+            live_step(n)
+            if !testing.expect(t,collab_state(&host.s)==hs && gs.phase==.Joined) {return}
+            if hs.roles_seen>before && remote.live_relay_stats(&hs.lu).received>0 {
+                sync.mutex_lock(&hs.lu.lock)
+                ready:=hs.lu.relay!=nil && !sync.atomic_load(&hs.lu.relay.c.closed)
+                sync.mutex_unlock(&hs.lu.lock)
+                if ready {break}
+            }
+        }
+        if !testing.expectf(t,hs.roles_seen>before && hs.peers[id].joined,
+            "watch %d restored the existing session",i) {return}
+    }
     // A probe reaches the host. Its response cannot reach the guest.
     wire.sim_endpoint_conditions(&n.sim,1,{})
     gs.probe_at=n.now
@@ -1317,4 +1341,84 @@ a_kept_guest_is_current_at_the_hosts_revision_only :: proc(t:^testing.T) {
     testing.expect(t,!p.behind && collab_writes(p) && p.snapshot==0 && len(p.out)==0,"no scene follows")
     hello(st,st.revision,7)
     testing.expect(t,!p.behind && p.client==7,"a current guest says Hello once")
+}
+
+@(test)
+a_replacement_introduction_releases_the_old_connection_even_without_hello :: proc(t:^testing.T) {
+    n:=new(Live_Net)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(n);free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"live-orphan",.Writer)
+    defer live_net_destroy(n)
+    if !ok || !live_until(t,n,"join",live_joined) {return}
+    hs,gs:=collab_state(&host.s),collab_state(&guest.s)
+    hs.link.guests[0].dh[0]~=1
+    hs.link.roles_moved+=1
+    live_step(n)
+    testing.expect(t,!hs.peers[1].used && hs.phase==.Joined)
+    for _ in 0..<100 {
+        if gs.phase==.Ended {break}
+        live_step(n)
+    }
+    testing.expect(t,gs.phase==.Ended)
+}
+
+@(test)
+a_host_waits_for_the_edit_and_play_before_sharing_a_loaded_proposal :: proc(t:^testing.T) {
+    k:=new(Live_Kept)
+    defer free(k)
+    ok:=live_kept_init(t,k,"live-postpone")
+    defer live_kept_destroy(k)
+    if !ok {return}
+    s:=&k.host.s
+    st:=collab_state(s)
+    source:=fmt.tprintf("%s/game/main.odin",s.project_root)
+    testing.expect_value(t,os.write_entire_file(source,"package game\n// loaded\n"),nil)
+    kai_touched(s,source)
+    s.build.sources=code_fingerprint(s.project_root)
+    st.build_pending=true
+    append(&st.live.pending,Live_Proposal{validation=.Loading,key=k.guest.key,client=st.peers[1].client})
+    for hold in 0..<4 {
+        s.edits.open,s.edits.commit,s.edits.preview=hold==0,hold==1,hold==2
+        s.mode=hold==3?.Play:.Edit
+        testing.expect(t,library_busy(s))
+        if hold==0 {live_built(s)}
+        collab_host_poll(s,st,k.n.now)
+        live_validation_poll(s,st)
+        testing.expect(t,st.built_late && st.build_pending && len(st.live.pending)==1 &&
+            st.phase==.Joined && st.asked==k.first && st.peers[1].joined)
+    }
+    s.mode=.Edit
+    collab_host_poll(s,st,k.n.now)
+    testing.expect(t,!st.built_late && !st.build_pending && len(st.live.pending)==0 &&
+        st.phase==.Updating && st.asked!=k.first && st.peers[1].joined)
+    c,e:=vcs.change_get(&s.store,st.asked,context.temp_allocator)
+    testing.expect(t,e==.None && len(c.coauthors)==1 && c.coauthors[0]==k.guest.key)
+}
+
+@(test)
+live_sources_match_the_checkout_without_ignored_files_or_git_plugins :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"live-ignored")
+    m:=project.manifest_default("Game")
+    base.text_set(m.sources[0].name[:],"external")
+    base.text_set(m.sources[0].url[:],"https://example.com/external.git")
+    base.text_set(m.sources[0].commit[:],"e0509415e4a0e0509415e4a0e0509415e4a0e050")
+    testing.expect_value(t,os.write_entire_file(project.path(root,project.PROJECT_FILE,allocator=a),
+        project.manifest_text(&m,a)),nil)
+    testing.expect_value(t,os.write_entire_file(project.path(root,".kaiignore",allocator=a),
+        "game/private/\n*_local.odin\n/shaders/\n"),nil)
+    expected,read:=live_code_hash(root)
+    if !testing.expect(t,read) {return}
+    for path in ([]string{"game/private/x_test.odin","editor/tools_local.odin",
+                         "plugins/external/plugin.mirai","shaders/x.slang"}) {
+        full:=project.path(root,path,allocator=a)
+        testing.expect_value(t,base.make_directory_all(os.dir(full)),nil)
+        testing.expect_value(t,os.write_entire_file(full,"local"),nil)
+        packages:=make([dynamic]string,a)
+        hash,ok:=live_code_hash(root,packages=&packages)
+        testing.expectf(t,ok && hash==expected && len(packages)==0,"%s is local",path)
+    }
+    _,accepted:=live_code_hash(root,{{path="game/private/new.odin",data={1}}})
+    testing.expect(t,!accepted)
 }

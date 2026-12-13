@@ -231,14 +231,14 @@ Collab_State :: struct {
     layout:u32,
     world:u64,           // core.world_layout_hash of the loaded build
     kept:bool,           // a guest: the host keeps this connection while the guest builds revision
-    built_late:bool,     // the host: a build ended while a revision was going up
+    built_late:bool,     // the host: wait for the previous revision or a settled workspace
     publish_at:time.Tick, // the host: when its last build began to go up
     publish_ms:f64,      // and how long that paused the session's traffic
     tables:[]Collab_Table,
     cursor:u64,                         // in the changes of the journal of the document
     told:map[Collab_Key]Collab_Told,    // the rows of edits not in the journal yet, as the others were told them
     told_values:[dynamic]u8,
-    crossed:map[Collab_Key]struct{},    // a guest: the rows other ends wrote while edits of its own were on their way to the host
+    crossed:map[Collab_Row]struct{},    // a guest: the rows other ends wrote while edits of its own were on their way to the host
     by_hash:map[u64]int,
     epoch:u64,            // of the history of the document being shared
     presence_at,edit_at:f64,
@@ -388,7 +388,7 @@ collab_tables_build :: proc(s:^Session,st:^Collab_State) {
     st.tables=make([]Collab_Table,len(s.info.tables))
     st.by_hash=make(map[u64]int)
     st.told=make(map[Collab_Key]Collab_Told)
-    st.crossed=make(map[Collab_Key]struct{})
+    st.crossed=make(map[Collab_Row]struct{})
     for &t,i in s.info.tables {
         if t.place!=.World || i>=len(s.edits.saved) || !s.edits.saved[i] {continue}
         size:=t.info.size
@@ -510,6 +510,10 @@ collab_host :: proc(s:^Session,port:int,name:string,transport:=wire.Transport{},
     if error!=.None {return error}
     st.revision,st.asked,st.code=revision,revision,code
     st.host_key=s.kai.team.team.identity.key
+    if !live_reopen_restore(s,st,reopen.proposals) {
+        collab_destroy(s)
+        return .Reopen
+    }
     st.phase=.Updating
     st.mapping_on=!st.virtual && wire.mapping_start(&st.mapping,u16(st.port))
     return .None
@@ -809,7 +813,6 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
     case .Disconnected:
         if st.role==.Guest {
             reason:="the host left"
-            if st.phase==.Joined || st.phase==.Syncing {live_disconnected(s,st)}
             #partial switch command.reason {
             case .Restart:
                 if live_guest(s) && (st.phase==.Joined || st.phase==.Syncing) &&
@@ -829,6 +832,7 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
             case .Kicked:         reason="You now have read access. Join again to view the shared scene."
             case .Unauthorized:   reason="the host did not admit this device: it is a member with no role of its own in the repository"
             }
+            if st.phase==.Joined || st.phase==.Syncing {live_disconnected(s,st)}
             collab_end(st,reason)
             return
         }
@@ -1036,6 +1040,7 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
         sequence:=serial.read_u64(&r)
         if r.failed || sequence!=st.peers[from].snapshot || st.phase!=.Joined || st.peers[from].obsolete {return}
         st.peers[from].joined=true
+        live_reopen_confirm(st,from)
         collab_roster_send(st)
     case .Edit:
         if len(data)<6 || data[1]>=COLLAB_PEERS {return}
@@ -1517,11 +1522,17 @@ collab_edit_apply :: proc(s:^Session,st:^Collab_State,data:[]u8,own:=false) {
             core.world_settle(w)
             created=false
         }
+        if kind==.Set && info.type==core.Id {
+            identity:=core.Id{id}
+            if string(bytes)!=string(mem.ptr_to_bytes(&identity)) {continue}
+        }
         e:=core.entity_of(es,id)
-        if e!=core.NONE {
-            key:=Collab_Key{i32(i),e}
-            if own && key not_in st.crossed {continue}
-            if !own && st.role==.Guest && st.sent_edits!=st.echoed_edits {st.crossed[key]={}}
+        // Destroying an entity crosses every row, even across a new generation.
+        key,whole:=Collab_Row{i32(i),id},Collab_Row{-1,id}
+        if own && key not_in st.crossed && whole not_in st.crossed {continue}
+        if !own && st.role==.Guest && st.sent_edits!=st.echoed_edits {
+            if info.type==core.Id && kind==.Remove {key=whole}
+            st.crossed[key]={}
         }
         switch kind {
         case .Set:

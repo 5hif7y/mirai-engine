@@ -48,6 +48,7 @@ COLLAB_MAPPING_WAIT :: 3.0    // seconds a host waits for its router to map its 
 COLLAB_PUNCH_EVERY :: 100*time.Millisecond
 COLLAB_PUNCHES :: 5
 COLLAB_LINK_SLICE :: 100*time.Millisecond
+COLLAB_LINK_GRACE :: 5*time.Second
 COLLAB_DIRECT_EVERY :: 5.0 // seconds between single-candidate path probes while relayed
 
 @(private)
@@ -241,11 +242,13 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
             link.offered=offer
             sync.mutex_unlock(&link.lock)
         }
-        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE)
+        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE,grace=COLLAB_LINK_GRACE)
         if e!=.None {
             collab_link_say(link,.Failed,"The connection to the org's server was lost. The session ended.")
             return
         }
+        // The restored watch replays the announcement, but may have missed role changes.
+        if event.lost {event.kind=.Org}
         #partial switch event.kind {
         case .Session_Data:
             if event.org!=link.org {continue}
@@ -280,7 +283,10 @@ collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session)
             remote.live_punch(link.lu,p.addresses[:])
         case .Org:
             o,_,oe:=remote.org_read(se,link.org)
-            if oe!=.None {continue}
+            if oe!=.None {
+                collab_link_say(link,.Failed,remote.session_why(se,oe))
+                return
+            }
             sync.mutex_lock(&link.lock)
             for &x in link.guests[:link.guest_count] {
                 x.role=authority.org_repo_peer(&o,link.repo,x.key)?authority.org_repo_role(&o,link.repo,x.key):.None
@@ -404,7 +410,8 @@ collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
     link.relay,link.step=at,.Met
     sync.mutex_unlock(&link.lock)
     for !sync.atomic_load(&link.stop) {
-        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE)
+        free_all(context.temp_allocator)
+        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE,grace=COLLAB_LINK_GRACE)
         sync.mutex_lock(&link.lock)
         direct:=link.direct
         sync.mutex_unlock(&link.lock)
@@ -412,6 +419,16 @@ collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
         if e!=.None {
             collab_link_say(link,.Failed,"The connection to the Kai relay was lost. Join again.")
             return
+        }
+        // A host watch that reopens has a new hub slot. The hub drops
+        // every relay to the old slot, even when this guest stayed online.
+        if event.kind==.Sessions && event.repo==link.repo {
+            next,join:=remote.live_join(se,link.org,link.repo,link.host_key,link.dh,link.own[:count])
+            if join==.Missing || join==.Unreachable {continue}
+            if join!=.None || next.dh!=peer.dh || remote.live_relay_open(link.lu,se,link.org)!=.None {
+                collab_link_say(link,.Failed,"The host's relay could not be restored. Join again.")
+                return
+            }
         }
         if event.kind==.Session_Data && event.org==link.org && event.dh==peer.dh {
             remote.live_relay_deliver(link.lu,se,&event)
@@ -564,8 +581,9 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
             if i==0 || !peer.used || !peer.admitted {continue}
             key,role,found:=collab_guest_of(link,peer.dh[:])
             if !found {
-                // A new session key replaced this one. Keep the slot for the returning editor.
-                peer.admitted,peer.obsolete=false,true
+                collab_disconnect(st,peer.connection,.Replaced)
+                collab_peer_free(&peer)
+                collab_roster_send(st)
                 continue
             }
             if key!=peer.key || role<.Reader || peer.role>=.Writer && role==.Reader {
@@ -591,11 +609,8 @@ collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
         }
         // Kept guests hold this World: what changed while the revision went up still travels.
         if kept {st.phase=.Joined} else {collab_host_ready(s,st)}
-        if st.built_late {
-            st.built_late=false
-            live_built(s)
-        }
     }
+    if st.phase==.Joined && st.built_late {live_built(s)}
 }
 
 @(private)

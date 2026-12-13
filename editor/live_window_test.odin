@@ -104,7 +104,8 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     old,error:=collab_start(s,.Guest,0,"Ben",{})
     if !testing.expect_value(t,error,Collab_Error.None) {return}
     socket,port,key:=s.live.udp.socket,old.port,old.dh.public
-    old.live.sent_count,old.live.sent_ids=1,19
+    old.live.sent_count,old.live.sent_ids=2,20
+    old.live.sent[1]={id=20,state=.Waiting}
     old.live.sent[0]={id=19,state=.Accepted}
     s.live.revision,old.revision={0=1},{0=1}
     old.phase=.Joined
@@ -122,7 +123,8 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     next.world=core.world_layout_hash(&next.library.info)
     s.live_next=next
     testing.expect(t,live_replace(s,&owner),"A different Shared layout needs a fresh App")
-    testing.expect(t,next.outbox.sent_count==1 && next.outbox.sent_ids==19 && next.outbox.sent[0].state==.Accepted)
+    testing.expect(t,next.outbox.sent_count==2 && next.outbox.sent_ids==20 &&
+        next.outbox.sent[1].state==.Waiting && next.outbox.sent[0].state==.Accepted)
     testing.expect(t,s.library_generation==0 && s.live==owner.live && s.live_next==next)
     next.library.info=f.info
     next.world=core.world_layout_hash(&next.library.info)
@@ -136,7 +138,8 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     testing.expect(t,f.assets.types.defaults==&f.info.schema.schema)
     testing.expect(t,s.live.udp.socket==socket && current.port==port && current.dh.public!=key)
     testing.expect(t,current.revision==next.revision && collab_of(s).client==47 && live_waiting(s))
-    testing.expect(t,current.live.sent_count==1 && current.live.sent_ids==19 && current.live.sent[0].state==.Accepted)
+    testing.expect(t,current.live.sent_count==2 && current.live.sent_ids==20 &&
+        current.live.sent[1].state==.Waiting && current.live.sent[0].state==.Accepted)
 }
 
 @(test)

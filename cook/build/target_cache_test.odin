@@ -69,7 +69,7 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
     if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
     cache:=project.path(engine,".mirai","cache",TARGET_CACHE)
 
-    Damage :: enum {None,Library,List}
+    Damage :: enum {None,Library,List,Objects}
     Case :: struct {
         folder:int,          // into projects
         increment,bonus:int, // what its source becomes: inside a procedure, and a constant the world reads
@@ -82,14 +82,17 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         {0,1,3,false,.None,.Built,false,false},
         {1,1,3,false,.None,.Built,true,false},
         {1,1,3,false,.None,.Up_To_Date,false,false},
-        {0,2,3,false,.None,.Built,false,true},
-        {1,2,3,false,.None,.Built,true,false},
+        {1,2,3,false,.None,.Built,false,true},
+        {0,2,3,false,.None,.Built,true,false},
         {1,2,4,false,.None,.Built,false,false},
         {0,2,4,false,.None,.Built,true,false},
         {1,2,3,false,.None,.Built,true,false},
-        {0,2,3,false,.Library,.Built,false,true},
+        {0,1,4,false,.None,.Built,false,true},
+        {0,2,4,false,.Library,.Built,false,true},
+        {0,2,3,false,.None,.Built,false,false},
         {1,2,3,true,.List,.Built,false,false},
-        {0,2,3,true,.None,.Built,true,false},
+        {0,2,3,true,.Objects,.Built,false,false},
+        {1,2,3,true,.None,.Built,true,false},
     }
     published:[2]string
     built_from:[2][2]int
@@ -107,6 +110,7 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
                 // Not one being removed.
                 if strings.contains(entry.name,".") {continue}
                 name:=TARGET_CACHE_SOURCES if c.damage==.List else os.base(job.published)
+                if c.damage==.Objects {name="objects"}
                 data,read_error:=os.read_entire_file(project.path(entry.fullpath,name),context.temp_allocator)
                 if !testing.expect(t,read_error==nil && len(data)>64,entry.fullpath) {return}
                 if c.damage==.List {data=data[:len(data)-8]} else {data[len(data)/2]~=0xff}
@@ -130,6 +134,9 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,project_folder=job.root)
         testing.expectf(t,current==hash,"step %d: the stamp is the fingerprint of the sources of the folder",at)
         other:=projects[1-c.folder].root
+        record,linked:=link_record_read(job.link_file,context.temp_allocator)
+        testing.expect(t,linked && path_under(record.folder,objects_root(job.root)) &&
+            os.is_dir(record.folder) && !strings.contains(record.command,other))
         for listed_source in sources {
             testing.expectf(t,!path_under(listed_source,other),"step %d: %s is of the other folder",at,listed_source)
         }

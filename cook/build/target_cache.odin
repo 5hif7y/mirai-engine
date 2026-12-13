@@ -10,6 +10,7 @@ import "core:time"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 // The library of a project is what its generated world compiles to against
 // the declarations of the engine and of its plugin libraries, so the same
@@ -30,10 +31,10 @@ TARGET_CACHE :: "targets"
 // Counts in the key of every entry: a change of what an entry holds leaves
 // the ones written before unread until the cache drops them.
 @(private)
-TARGET_CACHE_VERSION :: 1
+TARGET_CACHE_VERSION :: 2
 
 // How many libraries of projects the shared cache keeps, the last used
-// first, each the size of the library (9 MB for the game template in dev).
+// first, including the objects of the target.
 // Every change built leaves one, which the other folders with that change
 // take while it is among the last.
 @(private)
@@ -45,8 +46,8 @@ TARGET_CACHE_ENTRIES :: 32
 @(private)
 TARGET_CACHE_TRIES :: 3
 
-// The file of an entry that lists what its library was built from: the hash
-// and the size of the library and the hash of the rest, then a source a line.
+// The library hash and size, source list hash and linker archive hash,
+// followed by one source per line.
 @(private)
 TARGET_CACHE_SOURCES :: "sources"
 
@@ -64,6 +65,7 @@ Target_Entry :: struct {
     folder:string,
     hash:u64,         // the fingerprint of what the library was built from, which the folder is named after
     library_hash:u64, // of the bytes of the library
+    link_hash:u64,    // of the command and objects together
     library_size:int, // bytes
     sources:[]string, // what its compiler read, in the folders of the job that reads it
 }
@@ -164,14 +166,15 @@ target_entry_read :: proc(folder:string,roots:Target_Roots) -> (entry:Target_Ent
     data,error:=os.read_entire_file(project.path(folder,TARGET_CACHE_SOURCES,allocator=context.temp_allocator),context.temp_allocator)
     header,_,listed:=strings.partition(string(data),"\n")
     fields:=strings.fields(header,context.temp_allocator)
-    whole:=error==nil && len(fields)==3
+    whole:=error==nil && len(fields)==4
     listed_hash:u64
     if whole {
-        hashed,sized,checked:bool
+        hashed,sized,checked,linked:bool
         entry.library_hash,hashed=strconv.parse_u64_of_base(fields[0],16)
         entry.library_size,sized=strconv.parse_int(fields[1],10)
         listed_hash,checked=strconv.parse_u64_of_base(fields[2],16)
-        whole=hashed && sized && checked && listed_hash==base.hash64(transmute([]u8)listed)
+        entry.link_hash,linked=strconv.parse_u64_of_base(fields[3],16)
+        whole=hashed && sized && checked && linked && listed_hash==base.hash64(transmute([]u8)listed)
     }
     if !whole {
         remove_later({folder})
@@ -211,6 +214,83 @@ target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
     return {},false
 }
 
+// A command names the object folder as well as files of the project and
+// engine. Mask the longest paths first, including native Windows paths.
+@(private)
+target_link_command :: proc(job:^Job,record:Link_Record,store:bool) -> string {
+    roots:=target_roots(job)
+    command:=record.command
+    for i in 0..<3 {
+        path,name:=record.folder,"<objects>"
+        if i>0 {path,name=roots.folders[i-1],roots.names[i-1]}
+        for native in 0..<(ODIN_OS==.Windows?2:1) {
+            if native==1 {
+                path,_=strings.replace_all(path,"/","\\",context.temp_allocator)
+            }
+            separator:="/" if native==0 else "\\"
+            from:=strings.concatenate({path,separator},context.temp_allocator)
+            to:=strings.concatenate({name,separator},context.temp_allocator)
+            if !store {from,to=to,from}
+            command,_=strings.replace_all(command,from,to,context.temp_allocator)
+        }
+    }
+    return command
+}
+
+@(private)
+target_link_store :: proc(job:^Job,w:^serial.Writer) -> bool {
+    record:=link_record_read(job.link_file,context.temp_allocator) or_return
+    if !project.path_same(os.dir(record.folder),objects_root(job.root,context.temp_allocator)) {return false}
+    files,e:=os.read_all_directory_by_path(record.folder,context.temp_allocator)
+    if e!=nil || len(files)==0 {return false}
+    serial.write_u64(w,record.hash)
+    serial.write_string(w,target_link_command(job,record,true))
+    for file in files {
+        if file.type!=.Regular {return false}
+        data,error:=os.read_entire_file(file.fullpath,context.allocator)
+        defer delete(data)
+        if error!=nil {return false}
+        serial.write_string(w,file.name)
+        serial.write_string(w,string(data))
+    }
+    return w.overflow==0
+}
+
+@(private)
+target_link_take :: proc(job:^Job,entry:Target_Entry) -> (ok:bool) {
+    a:=context.temp_allocator
+    bytes,e:=os.read_entire_file(project.path(entry.folder,"objects",allocator=a),context.allocator)
+    defer delete(bytes)
+    if e!=nil || base.hash64(bytes)!=entry.link_hash {
+        remove_later({entry.folder})
+        return false
+    }
+    r:=serial.reader_init(bytes)
+    record:=Link_Record{hash=serial.read_u64(&r),command=serial.read_string(&r)}
+    root:=objects_root(job.root,a)
+    if r.failed || record.command=="" || serial.reader_remaining(&r)==0 {return false}
+    if old,had:=link_record_read(job.link_file,a);had {
+        if !project.path_same(os.dir(old.folder),root) {
+            if os.remove(job.link_file)!=nil {return false}
+        } else if link_record_stands(old,record.hash) {return true}
+    }
+    if os.make_directory_all(root)!=nil && !os.is_dir(root) {return false}
+    folder,err:=os.make_directory_temp(root,"target-*",a)
+    if err!=nil {return false}
+    defer if !ok {_=os.remove_all(folder)}
+    for serial.reader_remaining(&r)>0 {
+        name:=serial.read_string(&r)
+        data:=serial.read_string(&r)
+        if r.failed || name=="" || name=="." || name==".." ||
+           strings.contains_any(name,"/\\:\x00") {return false}
+        if os.write_entire_file(project.path(folder,name,allocator=a),data)!=nil {return false}
+    }
+    record.folder=slashes(folder,a)
+    record.command=target_link_command(job,record,false)
+    link_record_write(job.link_file,record)
+    return os.is_file(job.link_file)
+}
+
 // Publishes the library of an entry in place of the one the job has, with
 // what its compiler read and the stamp of that. False when the library is
 // not the one the entry was written with, and the entry is removed, or it
@@ -223,6 +303,7 @@ target_cache_take :: proc(job:^Job,entry:Target_Entry) -> bool {
         remove_later({entry.folder})
         return false
     }
+    if !target_link_take(job,entry) {return false}
     _=os.remove(job.stamp_file)
     for folder in ([2]string{job.work,os.dir(job.published)}) {
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
@@ -270,10 +351,20 @@ target_cache_store :: proc(job:^Job,hash:u64,sources:[]string) {
     if !fresh {return}
     library,error:=os.read_entire_file(job.published,context.allocator)
     defer delete(library)
+    objects:serial.Writer
+    serial.writer_init(&objects)
+    defer serial.writer_destroy(&objects)
+    if !target_link_store(job,&objects) {
+        _=os.remove_all(staging)
+        return
+    }
+    data:=serial.writer_bytes(&objects)
     listed:=strings.to_string(names)
-    list:=fmt.tprintf("%016x %d %016x\n%s",base.hash64(library),len(library),base.hash64(transmute([]u8)listed),listed)
+    list:=fmt.tprintf("%016x %d %016x %016x\n%s",base.hash64(library),len(library),
+        base.hash64(transmute([]u8)listed),base.hash64(data),listed)
     if error!=nil ||
        os.write_entire_file(project.path(staging,os.base(job.published),allocator=context.temp_allocator),library,os.Permissions_Default)!=nil ||
+       os.write_entire_file(project.path(staging,"objects",allocator=context.temp_allocator),data)!=nil ||
        os.write_entire_file(project.path(staging,TARGET_CACHE_SOURCES,allocator=context.temp_allocator),list)!=nil {
         _=os.remove_all(staging)
         return

@@ -69,6 +69,7 @@ Live_Sent :: struct {
 @(private)
 Live_Proposals :: struct {
     pending:[dynamic]Live_Proposal,
+    accepted:[dynamic]Live_Saved_Proposal,
     preview:Live_Preview,
     held:int,            // bytes of pending
     ids:int,
@@ -95,6 +96,7 @@ live_proposals_free :: proc(l:^Live_Proposals) {
     delete(l.preview.diff)
     for &p in l.pending {live_proposal_free(&p)}
     delete(l.pending)
+    delete(l.accepted)
     l^={}
 }
 
@@ -492,7 +494,7 @@ live_review :: proc(s:^Session,id:int,answer:Live_Answer,reason:="") -> string {
 @(private)
 live_resolve :: proc(s:^Session,st:^Collab_State,at:int,why:string) {
     p:=&st.live.pending[at]
-    if why=="" && !p.local {kai_coauthor(s,p.key)}
+    if why=="" && p.kind==.Import && !p.local {kai_coauthor(s,p.key)}
     live_answer_send(st,live_author(st,p),p.their,.Accepted if why=="" else .Rejected,why)
     name:=string(p.name[:p.name_length])
     if p.kind==.Code {

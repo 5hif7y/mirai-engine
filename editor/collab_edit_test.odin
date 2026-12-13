@@ -11,6 +11,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import erender "mirai:engine/render"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
@@ -344,4 +345,57 @@ a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
         if arrived {break}
     }
     testing.expect(t,arrived,"the message arrives")
+}
+
+@(test)
+a_guest_replays_every_row_when_its_undo_crosses_a_host_delete :: proc(t:^testing.T) {
+    for payload in ([2]base.Entity_Id{1,2}) {
+        world:Pick_Test_World
+        if !test_world_init(t,&world) {return}
+        defer test_world_destroy(&world)
+        w:=test_world_ref(&world)
+        edits:history.Edits
+        defer history.edits_free(&edits)
+        selection:history.Selection
+        defer delete(selection.entities)
+        s:=Session{info=w.info,edit_world=&world,edits=&edits,selection=&selection}
+        // The guest has already undone its delete when the host's delete arrives.
+        old:=core.create(&world.entities)
+        id:=core.Id{payload}
+        local:=core.Transform{{3,4,5},1,{1,1,1}}
+        mesh:=erender.Mesh_Renderer{shape=.Cube}
+        core.add(&world.ids,old,{1})
+        core.add(&world.transforms,old,local)
+        core.add(&world.meshes,old,mesh)
+        core.world_settle(w)
+        history.edits_reset(&edits,w)
+        st:=new(Collab_State)
+        defer free(st)
+        st.role,st.sent_edits=.Guest,2
+        collab_tables_build(&s,st)
+        defer collab_tables_free(st)
+        remove,undo:Collab_Ops
+        collab_ops_begin(&remove)
+        collab_ops_begin(&undo)
+        collab_op_write(&remove,&remove.tail,.Remove,base.name_hash("Id"),1,nil)
+        collab_op_write(&undo,&undo.head,.Set,base.name_hash("Id"),1,mem.ptr_to_bytes(&id))
+        collab_op_write(&undo,&undo.body,.Set,base.name_hash("Transform"),1,mem.ptr_to_bytes(&local))
+        collab_op_write(&undo,&undo.body,.Set,base.name_hash("Mesh_Renderer"),1,mem.ptr_to_bytes(&mesh))
+        collab_edit_apply(&s,st,collab_ops_pack(&remove,.Edit,0))
+        st.echoed_edits+=1
+        collab_edit_apply(&s,st,collab_ops_pack(&remove,.Edit,1),true)
+        testing.expect_value(t,world.entities.alive,0)
+        st.echoed_edits+=1
+        collab_edit_apply(&s,st,collab_ops_pack(&undo,.Edit,1),true)
+        testing.expect_value(t,len(st.crossed),0)
+        if payload!=1 {
+            testing.expect_value(t,world.entities.alive,0)
+            continue
+        }
+        made:=core.entity_of(&world.entities,1)
+        if !testing.expect(t,made!=old && made!=core.NONE) {continue}
+        transform,placed:=core.get(&world.transforms,made)
+        renderer,shown:=core.get(&world.meshes,made)
+        testing.expect(t,placed && transform==local && shown && renderer.shape==mesh.shape)
+    }
 }

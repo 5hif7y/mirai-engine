@@ -210,11 +210,14 @@ live_stage_put :: proc(stage:^Live_Stage,path:string,data:[]u8,stand_in:=false) 
 Live_Walk :: enum u8 {Stage,Code}
 
 @(private)
-live_walk :: proc(root,relative:string,walk:Live_Walk,paths:^[dynamic]string,depth:=0) -> bool {
+live_walk :: proc(root,relative:string,walk:Live_Walk,paths:^[dynamic]string,depth:=0,ignore:^vcs.Ignore=nil) -> bool {
     code:=walk==.Code
     if depth>(code?vcs.DEPTH_MAX:LIVE_STAGE_DEPTH) {return false}
     full:=project.path(root,relative,allocator=context.temp_allocator)
     if depth==0 {
+        if ignore!=nil {
+            if _,_,hit:=vcs.ignore_entry(ignore,relative,true);hit {return true}
+        }
         info,e:=os.lstat(full,context.temp_allocator)
         if e==.Not_Exist {return true}
         if e!=nil || info.type!=.Directory {return false}
@@ -226,8 +229,11 @@ live_walk :: proc(root,relative:string,walk:Live_Walk,paths:^[dynamic]string,dep
         name:=entry.name
         if name=="" || name[0]=='.' || code && (name=="testdata" || name==build.TEST_WORLDS_FILE) {continue}
         path:=project.path(relative,name,allocator=context.temp_allocator)
+        if ignore!=nil {
+            if _,_,hit:=vcs.ignore_entry(ignore,path,entry.type==.Directory);hit {continue}
+        }
         if entry.type==.Directory {
-            if !live_walk(root,path,walk,paths,depth+1) {return false}
+            if !live_walk(root,path,walk,paths,depth+1,ignore) {return false}
             continue
         }
         if code {

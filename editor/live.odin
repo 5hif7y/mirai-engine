@@ -319,23 +319,29 @@ live_built :: proc(s:^Session) {
     if st==nil || st.role!=.Host {return}
     // A revision is going up. This build is compared once it is there.
     if st.phase!=.Joined {st.built_late=st.phase==.Updating;return}
+    st.built_late=!kai_files_settled(s) || kai_job_holds_project(s)
+    if st.built_late {return}
     hash,ok:=live_code_hash(s.project_root)
     if !ok || code_changed(s) {
         collab_end(st,"The sources changed during the build. Build again before sharing.")
         return
     }
-    if st.build_pending {live_activation_end(s,st,"")}
     layout,world:=collab_layout_hash(s.info),core.world_layout_hash(s.info)
-    if st.code==hash && st.layout==layout {return}
-    rev,error:=collab_revision(s)
+    if st.code==hash && st.layout==layout && !st.build_pending {return}
+    rev,error:=live_build_revision(s,st)
     if error!=.None {
         collab_end(st,fmt.tprintf("The new build could not be shared: %s",collab_error_text(error)))
+        return
+    }
+    if st.code==hash && st.layout==layout {
+        live_activation_end(s,st,"")
         return
     }
     if rev=={} || rev==st.revision {
         collab_end(st,"The new build has no matching Kai revision")
         return
     }
+    if st.build_pending {live_activation_end(s,st,"")}
     // Guests of an unchanged World keep their connection and build behind
     // it. What they were told of the journal and the files still stands.
     kept:=st.layout==layout && st.world==world

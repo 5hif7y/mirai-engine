@@ -36,9 +36,10 @@ between the members of the project's Kai org).
   comes from, and opens the session on its watching connection (`remote.live_open`) with its key
   of the session and its addresses: its network (`address_lan`), what its router mapped
   ([port mapping](../../mirai-networking/references/port-mapping.md), waited for up to
-  `COLLAB_MAPPING_WAIT`) or its global IPv6, and what the echo saw. The session lasts as long as
-  that connection. Losing it or losing write access closes the host transport and disconnects
-  guests. The reason stays available in `collab.status`.
+  `COLLAB_MAPPING_WAIT`) or its global IPv6, and what the echo saw. A dropped watch has
+  `COLLAB_LINK_GRACE` to reconnect. Kai restores the announcement, the host refreshes roles
+  and relayed guests renew their routes. Losing write access or exhausting the grace period
+  closes the host transport and disconnects guests. The reason stays in `collab.status`.
 - Joining flushes all tabs, including uncommitted edits, before preparing and before replacing
   the local project. Save unnamed dirty documents first. The guest never switches the personal
   Kai workspace. The editor closes the project, keeping the window, RPC socket and tab list.
@@ -128,7 +129,9 @@ between the members of the project's Kai org).
   without using the host's URL or copying local edits. An editor library is platform specific.
 - Ordinary edits travel over the session. Play uses the loaded project until an explicit host
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
-  loads changed code, it advertises a new backup revision and guests stop Play.
+  loads changed code, it advertises a new backup revision and guests stop Play. The host waits
+  for Play to end and edits and files to settle before sharing. The digest follows Kai's ignore
+  rules, including the Git plugin checkouts the manifest names.
 - **A build of the same World keeps its guests.** When the host's new library lays out every
   place of the World as the one before (`core.world_layout_hash` and `collab_layout_hash` both
   unchanged, so nothing migrated), `Project` carries `keep`. Each joined guest stays in the
@@ -162,9 +165,11 @@ between the members of the project's Kai org).
 - A controlled host restart announces the interruption and passes `--resume-live` to the new
   editor. It verifies the project, org, device and code before sharing. Guests that received
   the notice wait up to 90 seconds for that host's new session. A normal Stop or crash ends
-  the session. When disconnected, guests mark unanswered proposals as `Unknown`. The host
-  may already have applied a change, so check the shared files before resubmitting. A
-  restart deferred until a waiting API call answers keeps the candidate being loaded.
+  the session. A controlled restart preserves queued proposals in the local store. The new
+  editor rechecks queued code and keeps imports for review. The host records the writer in
+  Kai and confirms the loaded proposal to the same device and client after it rejoins.
+  Other disconnects mark unanswered proposals as `Unknown`. Check the shared files before
+  resubmitting. A restart deferred until an API call answers keeps the candidate being loaded.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. Its guest `join_timing` runs from Join or receipt of a new revision to the first
   applied snapshot, or to the library swap of a session that went on (`continued`).
@@ -271,6 +276,8 @@ Edits:
 - A guest already has what comes back of its own edits, or something newer, and skips it; except in
   the rows another editor wrote while they were on their way (`Collab_State.crossed`), where the
   host put its edit after theirs: there it writes it again, but for the fields it is editing now.
+  Rows use the persistent entity ID. A deletion crosses every component so an echoed undo can
+  restore them under the new handle. Each identity payload must agree with its operation's ID.
 - The edits of others do not enter the history of whoever receives them, nor in a gesture it had
   open: the step of that gesture holds its own fields. Each editor's undo undoes its own steps and
   keeps what the others wrote afterwards, also in the field it wrote

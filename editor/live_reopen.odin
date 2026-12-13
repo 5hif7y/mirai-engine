@@ -18,6 +18,7 @@ Live_Reopen :: struct #packed {
     repo:vcs.Repo_Id,
     device:vcs.Key,
     code:store.Hash,
+    proposals:store.Hash,
     name:[COLLAB_NAME_BYTES]u8,
     port:u16le,
 }
@@ -55,12 +56,104 @@ live_reopen_pass :: proc(s:^Session,extra:[]string,command:^[dynamic]string) -> 
         org=st.org,repo=st.repo,device=st.host_key,code=code,
         port=u16le(st.port),
     }
+    if !live_reopen_save(s,st,&r) {return false}
     c:=collab_of(s)
     copy(r.name[:],c.name[:c.name_length])
     buffer,e:=make([]u8,2*size_of(r),context.temp_allocator)
     if e!=nil || reserve(command,len(command^)+2)!=nil {return false}
     append(command,"--resume-live",vcs.hex_text(mem.ptr_to_bytes(&r),buffer))
     return true
+}
+
+// Only the digest travels on the command line. Unreferenced objects stay
+// local for the store's grace period, including on a failed process start.
+@(private)
+Live_Saved_Proposal :: struct #packed {
+    key:vcs.Key,
+    client:u64,
+    their:u32,
+    id:u64,
+    name:[COLLAB_NAME_BYTES]u8,
+    message:store.Hash, // empty for an acceptance owed to the returning guest
+}
+
+@(private)
+live_reopen_save :: proc(s:^Session,st:^Collab_State,r:^Live_Reopen) -> bool {
+    saved:[2*LIVE_PROPOSALS]Live_Saved_Proposal
+    n:=copy(saved[:],st.live.accepted[:])
+    for &p in st.live.pending {
+        if p.validation==.Loading && p.local {continue}
+        if n>=len(saved) || p.validation==.Loading && len(st.live.accepted)>=LIVE_PROPOSALS {return false}
+        item:=&saved[n]
+        n+=1
+        item^={key=p.key,client=p.client,their=p.their,id=u64(p.id),name=p.name}
+        if p.validation!=.Loading {
+            e:store.Error
+            if item.message,e=store.put(&s.store,p.message);e!=.None {return false}
+        }
+    }
+    if n>0 {
+        e:store.Error
+        r.proposals,e=store.put(&s.store,mem.slice_to_bytes(saved[:n]))
+        if e!=.None || store.commit(&s.store)!=.None {return false}
+    }
+    if st.build_pending {
+        if rev,e:=live_build_revision(s,st);e!=.None || rev=={} {return false}
+    }
+    return true
+}
+
+// Reparse queued bytes and repeat validation against the reopened project.
+// No work handles, rollback buffers or prior authorizations cross processes.
+@(private)
+live_reopen_restore :: proc(s:^Session,st:^Collab_State,address:store.Hash) -> bool {
+    if address=={} {return true}
+    saved:[2*LIVE_PROPOSALS]Live_Saved_Proposal
+    bytes,e:=vcs.file_bytes(&s.store,address,context.temp_allocator,size_of(saved))
+    if e!=.None || len(bytes)==0 || len(bytes)%size_of(Live_Saved_Proposal)!=0 {return false}
+    copy(mem.slice_to_bytes(saved[:]),bytes)
+    l:=&st.live
+    for &item in saved[:len(bytes)/size_of(Live_Saved_Proposal)] {
+        local:=item.client==0
+        if item.key=={} || local!=(item.key==st.host_key) || item.id==0 ||
+           item.id>=u64(max(int)) || item.name[len(item.name)-1]!=0 {return false}
+        l.ids=max(l.ids,int(item.id))
+        if item.message=={} {
+            if local || len(l.accepted)>=LIVE_PROPOSALS {return false}
+            if _,err:=append(&l.accepted,item);err!=nil {return false}
+            continue
+        }
+        if len(l.pending)>=LIVE_PROPOSALS {return false}
+        limit:=min(LIVE_MESSAGE_BYTES,LIVE_HELD_BYTES-l.held)
+        data,read:=vcs.file_bytes(&s.store,item.message,context.allocator,i64(limit))
+        defer delete(data)
+        if read!=.None || len(data)==0 || data[0]!=u8(Collab_Message.Proposal) {return false}
+        p,why:=live_parse(s,data)
+        if why!="" {return false}
+        p.id,p.client,p.key,p.local=int(item.id),item.client,item.key,local
+        p.name,p.name_length=item.name,len(base.text_get(item.name[:]))
+        if local {l.sent_ids=max(l.sent_ids,p.their)}
+        else {p.away_until=collab_now(st)+time.duration_seconds(LIVE_REOPEN_WAIT)}
+        if p.their!=item.their || reserve(&l.pending,len(l.pending)+1)!=nil {
+            live_proposal_free(&p)
+            return false
+        }
+        append(&l.pending,p)
+        l.held+=len(p.message)
+    }
+    return true
+}
+
+// A queued answer on the old socket cannot be relied on after host_destroy.
+@(private)
+live_reopen_confirm :: proc(st:^Collab_State,from:int) {
+    peer:=&st.peers[from]
+    for i:=len(st.live.accepted)-1;i>=0;i-=1 {
+        item:=&st.live.accepted[i]
+        if item.key!=peer.key || item.client!=peer.client {continue}
+        live_answer_send(st,from,item.their,.Accepted,"")
+        unordered_remove(&st.live.accepted,i)
+    }
 }
 
 @(private)
@@ -122,7 +215,8 @@ live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote
         if !budget(se,started) {return nil,TIMEOUT}
         if live_reopened(list,previous) {return list,""}
         for {
-            event,e:=remote.event_wait(se,min(se.patience,time.Second))
+            event,e:=remote.event_wait(se,min(se.patience,time.Second),
+                grace=min(se.patience,COLLAB_LINK_GRACE))
             if e!=.None {return nil,remote.session_why(se,e)}
             if !budget(se,started) {return nil,TIMEOUT}
             if event.kind==.None || event.lost || event.kind==.Org ||

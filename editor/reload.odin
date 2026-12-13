@@ -195,6 +195,8 @@ session_record_follow :: proc(s:^Session,pid:int) {
 // scene or a section that loads fills one over frames.
 @(private)
 library_busy :: proc(s:^Session) -> bool {
+    if st:=collab_state(s);st!=nil && st.role==.Host &&
+       (st.phase==.Updating || !kai_files_settled(s) || kai_job_holds_project(s)) {return true}
     if st:=api_state(s);st!=nil && (st.provided_calls>0 || st.waiting==0 && (st.in_call>0 || st.stepping)) {return true}
     app:=s.app
     if loads:=core.world_storage_of(core.world_ref(app.shared,s.info,.Shared),scene.Scene_Loads);loads!=nil && loads.job!=nil {return true}

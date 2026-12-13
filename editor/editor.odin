@@ -1203,6 +1203,11 @@ restart :: proc(s:^Session,extra:[]string=nil) -> bool {
     for arg in s.args {append(&command,arg)}
     append(&command,..extra)
     reopen:=live_reopen_pass(s,extra,&command)
+    if st:=collab_state(s);!reopen && len(extra)==1 && extra[0]=="--built" &&
+       st!=nil && st.role==.Host && (len(st.live.pending)>0 || len(st.live.accepted)>0) {
+        notify(s,"Cannot preserve the live proposals. The editor will stay open.")
+        return false
+    }
     turn:=gpu_turn_pass(s,&command)
     process,error:=subprocess.detached({command=command[:],stdin=os.stdin,stdout=os.stdout,stderr=os.stderr},turn)
     if error!=nil {
@@ -1212,7 +1217,10 @@ restart :: proc(s:^Session,extra:[]string=nil) -> bool {
     }
     session_record_follow(s,process.pid)
     gpu_turn_handed(s,process.pid)
-    if reopen {collab_destroy(s,.Restart)}
+    if reopen {
+        if st:=collab_state(s);st.build_pending {live_activation_end(s,st,"")}
+        collab_destroy(s,.Restart)
+    }
     log.infof("restarting with %s",exe)
     s.quit=true
     return true

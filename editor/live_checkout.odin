@@ -10,6 +10,7 @@ import "core:time"
 import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
+import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:editor/history"
@@ -376,11 +377,17 @@ live_compile :: proc(root,engine,runs,store_root:string,stop:^bool,stamp:^string
 @(private)
 live_code_hash :: proc(root:string,changes:[]Live_Change=nil,packages:^[dynamic]string=nil) -> (hash:store.Hash,ok:bool) {
     if root=="" {return}
+    checkouts:ka.Checkouts
+    ka.checkouts_read(&checkouts,root)
+    ignore:=vcs.Ignore{checkouts=checkouts.folders[:]}
+    defer delete(ignore.rules)
+    if _,_,why:=vcs.ignore_read(&ignore,root);why!="" {return}
+    if _,_,hit:=vcs.ignore_entry(&ignore,project.PROJECT_FILE,false);hit {return}
     paths:=make([dynamic]string,context.temp_allocator)
     if _,e:=append(&paths,project.PROJECT_FILE);e!=nil {return}
     names:=project.FOLDER_NAMES
     for folder in ([]project.Folder{.Game,.Editor,.Plugins,.Shaders}) {
-        if !live_walk(root,names[folder],.Code,&paths) {return}
+        if !live_walk(root,names[folder],.Code,&paths,ignore=&ignore) {return}
     }
     // Compare the exact candidate built in a private workspace with the
     // host plus the proposed files, without first replacing host sources.
@@ -389,6 +396,7 @@ live_code_hash :: proc(root:string,changes:[]Live_Change=nil,packages:^[dynamic]
         overlay=make(map[string][]u8,context.temp_allocator)
         for f in changes {
             if !live_task_path(f.path) {continue}
+            if _,_,hit:=vcs.ignore_path(&ignore,f.path);hit {return}
             if !slice.contains(paths[:],f.path) {
                 if _,e:=append(&paths,f.path);e!=nil {return}
             }

@@ -13,6 +13,7 @@ import "mirai:editor/history"
 import vcs "mirai:kai"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:store"
 import "mirai:ui"
 
@@ -716,4 +717,76 @@ a_disconnect_leaves_no_proposal_of_a_guest_waiting :: proc(t:^testing.T) {
         delete(st.reason,runtime.heap_allocator())
         st.reason=""
     }
+}
+
+@(test)
+a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) {
+    host,guest:=new(Proposal_End),new(Proposal_End)
+    defer {free(host);free(guest)}
+    if !proposal_end_init(t,host,"resume-host",.Host) {return}
+    defer proposal_end_destroy(host)
+    if !proposal_end_init(t,guest,"resume-guest",.Guest) {return}
+    defer proposal_end_destroy(guest)
+    s:=&host.s
+    hs,gs:=collab_state(s),collab_state(&guest.s)
+    db,e:=store.open(base.test_folder(t,"resume-store"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    s.store=db
+    k:Kai
+    authorship:Kai_Authorship
+    s.kai,s.kai_authorship=&k,&authorship
+    defer {
+        kai_close(s)
+        delete(authorship.items)
+        delete(authorship.waiting)
+        store.close(&s.store)
+    }
+    if !testing.expect_value(t,kai_enable(s),"") {return}
+    hs.host_key=k.key
+    hs.org,hs.repo,hs.port={0=1},{0=2},7950
+    link:=Collab_Link{step=.Open,writes=true}
+    hs.link=&link
+    for path,i in ([]string{"game/main.odin","assets/rock.mesh","editor/tools.odin","game/local.odin"}) {
+        sender:=s if i==3 else &guest.s
+        change:=Live_Change{path=path,data=transmute([]u8)string("candidate")}
+        if !testing.expect_value(t,live_submit(sender,i==1?.Import:.Code,{change}),"") {return}
+        if sender!=s {testing.expect_value(t,proposal_deliver(guest,host),1)}
+    }
+    if !testing.expect_value(t,len(hs.live.pending),4) {return}
+    proposal_checked(t,host,&hs.live.pending[0])
+    if !testing.expect_value(t,live_install(s,&hs.live.pending[0]),"") {return}
+    build:=Build_State{phase=.Built,started_sources=code_fingerprint(s.project_root)}
+    s.build=&build
+    args:=make([dynamic]string,context.temp_allocator)
+    if !testing.expect(t,live_reopen_pass(s,{"--built"},&args)) {return}
+    r:Live_Reopen
+    if !testing.expect(t,live_reopen_read(&r,args[1]) && r.proposals!={}) {return}
+    c,read:=vcs.change_get(&s.store,vcs.repo_working(&kai_workspace(s).repo),context.temp_allocator)
+    testing.expect(t,read==.None && len(c.coauthors)==1 && c.coauthors[0]==hs.peers[1].key)
+    live_activation_end(s,hs,"")
+    // Simulate losing every queued datagram at process exit.
+    peer:=&hs.peers[1]
+    collab_peer_free(peer)
+    live_proposals_free(&hs.live)
+    if !testing.expect(t,live_reopen_restore(s,hs,r.proposals)) {return}
+    if !testing.expect_value(t,len(hs.live.pending),3) {return}
+    held:=0
+    for &p,i in hs.live.pending {
+        testing.expect(t,p.id==i+2 && p.local==(i==2) && p.validation==.Unchecked &&
+            p.kind==(i==0?.Import:.Code) && string(p.files[0].data)=="candidate")
+        held+=len(p.message)
+    }
+    testing.expect(t,hs.live.held==held && hs.live.ids==4 && hs.live.sent_ids==1)
+    peer^={used=true,joined=true,admitted=true,client=77,key={0=8},role=.Writer}
+    live_reopen_confirm(hs,1)
+    testing.expect_value(t,proposal_deliver(host,guest),0)
+    peer.key,peer.joined={0=9},false
+    ready:serial.Writer
+    collab_begin(&ready,.Ready)
+    serial.write_u64(&ready,peer.snapshot)
+    collab_receive(s,hs,1,serial.writer_bytes(&ready),0)
+    testing.expect(t,len(hs.live.accepted)==0 && peer.joined)
+    testing.expect_value(t,proposal_deliver(host,guest),2)
+    testing.expect(t,gs.live.sent[0].state==.Accepted && gs.live.sent[1].state==.Waiting &&
+        gs.live.sent[2].state==.Waiting && live_author(hs,&hs.live.pending[1])==1)
 }

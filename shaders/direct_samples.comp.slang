@@ -46,7 +46,8 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 // The linear depth (0 for none) of each point, and the radii of its penumbrae,
 // in points, that of the sun (y) and that of the local lights (w): half the
 // width of the penumbra of what hid its samples, by the light each brought
-// (direct_penumbra); for direct_spread.comp.
+// (direct_penumbra); for direct_spread.comp. z: 1 where the light of the
+// point is whole over the window of the pattern alone (direct_points.comp).
 [[vk::binding(SLOT_PASS5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_depth : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 [[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 // How much of the sun gets to each point, below 0 where it gives none.
@@ -227,16 +228,16 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float3 origin = offset_origin(rest, normal, view_bias(pixel.distance));
     bool changes = frame.moved.x > 0u;
     float spin = direct_spin(p);
+    float width = float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth));
     uint stopped = blockers.Load(int3(p, 0));
     bool marked = (stopped & DIRECT_CHANGED) != 0u;
     // The traced sample got there when nothing stopped it.
     bool traced_open = (stopped & ~DIRECT_CHANGED) == DIRECT_NONE;
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
-    // The sun: in a view that drew its levels, direct_maps.comp gave how much
-    // of it gets there; in one that drew none it takes samples as a light
-    // more, for that alone.
-    bool sun_given = sun_levels() != 0u;
+    // The sun: in a view that drew its levels and covers this point, direct_maps.comp
+    // gave how much of it gets there; else it takes samples as a light more, for that alone.
+    bool sun_given = sun_map_covers(depth_nested(depth));
     float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, normal);
     float sun_part = -1.0, sun_wide = 0.0;
     float total = sun;
@@ -249,11 +250,18 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     }
     float3 open = float3(0.0), lit = float3(0.0);
     float wide = 0.0, hid = 0.0;
+    // Whether some light of the point takes a sample at some places of the
+    // pattern only: its light is whole over the window alone.
+    bool rare = false;
     if (total > 0.0) {
         uint m = max(params.samples, 1u);
         uint place = direct_place(p);
         uint traced = direct_traced(p, m);
         float step = total / float(m);
+        for (uint j = 0u; j < count; j++) {
+            float w = samples_weight(j, index);
+            if (w > 0.0 && (w < step || direct_item(row, j) == DIRECT_CELL_TABLE)) rare = true;
+        }
         float next = direct_start(place) * step;
         float upto = 0.0;
         uint k = 0u, i = 0u;
@@ -278,6 +286,9 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
             if (k == first || !(w > 0.0)) break;
             // What a sample of the item stands for.
             float factor = total / (float(m) * w);
+            // A light whose weight is a step or more takes a sample at every
+            // place: each point holds its light whole, with no window.
+            bool whole = w >= step;
             if (item != DIRECT_CELL_TABLE) {
                 // One light: its exact light once, by the part of its samples that got
                 // there. The sun without a map: only how much of it its samples find.
@@ -298,7 +309,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     spread = light_extent(chosen) / max(far, 1e-4);
                     if (!(luminance(radiance) > 0.0)) continue;
                 }
-                float3 share = radiance * (float(k - first) * factor);
+                float3 share = radiance * (whole ? 1.0 : float(k - first) * factor);
                 open += share;
                 if (changes && !of_sun && light_moved(item)) marked = true;
                 // Its samples stay within the cone from the point to the light:
@@ -333,7 +344,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                         uint q = first + at;
                         float3 direction;
                         float reach;
-                        direct_ray(item, rest, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
+                        direct_ray(item, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
                         if (!(dot(direction, normal) > 0.0)) continue;
                         met += 1.0;
                         if (q == traced) {
@@ -371,10 +382,22 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     uint light = direct_table_draw(row, (float(q - first) + direct_start(place)) / float(k - first), chance);
                     float3 direction, toward;
                     float reach, distance;
-                    direct_ray(light, rest, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
                     float3 add = light_radiance(lights[light], s, toward, distance) * (factor / max(chance, 1e-6));
                     if (!(luminance(add) > 0.0)) continue;
                     open += add;
+                    Shadow_Map tile;
+                    if (light_map_of(light, pixel.position, tile, swayed)) {
+                        float radius = light_extent(lights[light]);
+                        if (changes && !marked) marked = light_moved(light) || occluder_changed_in_cone(origin, toward, distance, radius / max(distance, 1e-4));
+                        float spread;
+                        lit += add * shadow_local_seen(tile, toward, pixel.position, normal, radius, width, swayed, shadow_spin(p), spread);
+                        if (spread > 0.0) {
+                            wide += luminance(add) * spread;
+                            hid += luminance(add);
+                        }
+                        continue;
+                    }
+                    direct_ray(light, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
                     if (changes && !marked) marked = light_moved(light) || (q != traced && occluder_changed(origin, direction, reach, INVALID, reach));
                     float near = q == traced ? -1.0 : direct_hit(origin, direction, reach, mask);
                     if (near >= 0.0) {
@@ -406,7 +429,6 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float part = luminance(open) > 0.0 ? saturate(seen / luminance(open)) : 1.0;
     out_samples[p] = float4(finite_or_zero(open / reflectance), (isfinite(part) ? part : 1.0) + (marked ? 2.0 : 0.0));
     // The reach of the spread over each penumbra, in points, and half a point.
-    float width = float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth));
     float radius = hid > 0.0 ? min(DIRECT_SPREAD_REACH * wide / (hid * width) + 0.5, float(DIRECT_SPREAD_MAX)) : 0.0;
     float sun_radius = sun_part >= 0.0 && sun_wide > 0.0 ? min(DIRECT_SPREAD_REACH * sun_wide / width + 0.5, float(DIRECT_SPREAD_MAX)) : 0.0;
     // The sun a map holds, as direct_maps.comp left it.
@@ -415,5 +437,5 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     } else {
         out_sun[p] = isfinite(sun_part) ? sun_part : 1.0;
     }
-    out_depth[p] = float4(depth_distance(depth), isfinite(sun_radius) ? sun_radius : 0.0, 0.0, isfinite(radius) ? radius : 0.0);
+    out_depth[p] = float4(depth_distance(depth), isfinite(sun_radius) ? sun_radius : 0.0, rare ? 1.0 : 0.0, isfinite(radius) ? radius : 0.0);
 }

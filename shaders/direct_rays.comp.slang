@@ -54,7 +54,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
     // The weights of the items and of the sun, the sun last; none for one a map holds here.
-    float sun = sun_levels() != 0u ? 0.0 : direct_sun_weight(pixel.position, normal);
+    float sun = sun_map_covers(depth_nested(depth)) ? 0.0 : direct_sun_weight(pixel.position, normal);
     float total = sun;
     for (uint i = 0u; i < count; i++) {
         total += direct_sampled_weight(row, direct_item(row, i), pixel.position, normal, swayed);
@@ -96,11 +96,18 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     if (item == DIRECT_CELL_TABLE) {
         float chance;
         light = direct_table_draw(row, (float(traced - first) + direct_start(place)) / float(k - first), chance);
+        // The alias table only names the light after the draw. Its map, if
+        // present here, supplies this sample in direct_samples.comp.
+        Shadow_Map tile;
+        if (light_map_of(light, pixel.position, tile, swayed)) {
+            out_blockers[p] = DIRECT_NONE;
+            return;
+        }
     }
     float3 origin = offset_origin(rest, normal, view_bias(pixel.distance));
     float3 direction;
     float reach;
-    direct_ray(light, rest, origin, direct_point(place, m, traced), direct_spin(p), params.sun_radius, direction, reach);
+    direct_ray(light, origin, direct_point(place, m, traced), direct_spin(p), params.sun_radius, direction, reach);
     Hit hit = trace_ray_impl(origin, direction, 0.0, reach, true, BLEND_PASSES, RAY_SHADOWS);
     bool changed = occluder_changed(origin, direction, reach, hit.instance, hit.instance == INVALID ? reach : hit.t) || (light != INVALID && light_moved(light));
     out_blockers[p] = (hit.instance == INVALID ? DIRECT_NONE : min(hit.instance, DIRECT_NONE - 1u)) | (changed ? DIRECT_CHANGED : 0u);

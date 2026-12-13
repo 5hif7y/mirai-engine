@@ -32,3 +32,27 @@ the_nearest_faces_in_front_of_the_eye_get_the_nested_views :: proc(t:^testing.T)
         testing.expect(t,face.rect.z>0 && face.rect.w>0)
     }
 }
+
+// A quad can cross the eye plane and still lie entirely outside a side plane.
+@(test)
+a_quad_crossing_the_eye_is_rejected_only_beyond_a_common_side :: proc(t:^testing.T) {
+    pass:Pass
+    pass.width,pass.height=256,256
+    pass.view_projection=mm.perspective(f32(90*mm.RAD_PER_DEG),1,0.1,100)*
+        mm.look_at({},{0,0,-1},{0,1,0})
+    for axis in 0..<2 {
+        for sign in ([2]f32{-1,1}) {
+            for distance in ([2]f32{0.25,3}) {
+                corners:[4][3]f32
+                for &c,i in corners {
+                    c[axis]=sign*distance
+                    c[1-axis]=i&1==0?-0.5:0.5
+                    c.z=i&2==0?-1:1
+                }
+                rect,visible:=pass_quad_rect(&pass,corners)
+                testing.expect_value(t,visible,distance<1)
+                if visible {testing.expect(t,rect=={})}
+            }
+        }
+    }
+}

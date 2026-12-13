@@ -33,11 +33,12 @@ light_flux :: proc "contextless" (l: Gpu_Light) -> f32 {
 @(private)
 light_in_volume :: proc "contextless" (g: ^Ddgi_State, l: Gpu_Light) -> bool {
 	if !g.valid {return true}
-	corner := g.corners[g.cascades - 1]
-	low := corner.xyz
-	high := low + Vec3{f32(g.counts[0]), f32(g.counts[1]), f32(g.counts[2])} * corner.w
-	away := linalg.clamp(l.position_range.xyz, low, high) - l.position_range.xyz
-	return linalg.dot(away, away) <= l.position_range.w * l.position_range.w
+	for set in 0 ..< g.cascades / g.levels {
+		low, high := ddgi_bounds(g, set)
+		away := linalg.clamp(l.position_range.xyz, low, high) - l.position_range.xyz
+		if linalg.dot(away, away) <= l.position_range.w * l.position_range.w {return true}
+	}
+	return false
 }
 
 // The light of the sun and the sky the probes gather over GI_BLACKOUT_AREA, at `scale`.

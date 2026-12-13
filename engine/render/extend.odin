@@ -325,17 +325,24 @@ program_parameter_set :: gpu.program_parameter_set
 // the eye and some is not: it may be anywhere. False when none of it is inside.
 pass_quad_rect :: proc(pass:^Pass,corners:[4][3]f32) -> (rect:[4]i32,visible:bool) {
     low,high:=[2]f32{max(f32),max(f32)},[2]f32{min(f32),min(f32)}
-    behind:=0
+    // Near the eye, reject only against a shared clip plane. Even an opening
+    // exactly on the eye can cover the whole screen.
+    left,right,bottom,top:=true,true,true,true
+    near,front:=false,false
     for corner in corners {
         at:=origin_point(corner,pass.origin)-pass.camera.position
         clip:=pass.view_projection*[4]f32{at.x,at.y,at.z,1}
-        if clip.w<=1e-3 {behind+=1;continue}
+        front ||= clip.w>=0
+        left &&= clip.x < -clip.w
+        right &&= clip.x > clip.w
+        bottom &&= clip.y < -clip.w
+        top &&= clip.y > clip.w
+        if clip.w<=1e-3 {near=true;continue}
         ndc:=clip.xy/clip.w
         low,high=linalg.min(low,ndc),linalg.max(high,ndc)
     }
-    if behind==len(corners) {return {},false}
-    if behind>0 {return {},true}
-    if high.x<-1 || low.x>1 || high.y<-1 || low.y>1 {return {},false}
+    if !front || left || right || bottom || top {return {},false}
+    if near {return {},true}
     width,height:=f32(pass.width),f32(pass.height)
     // The jitter of the view moves it by up to a pixel.
     x0,x1:=clamp((low.x*0.5+0.5)*width-2,0,width),clamp((high.x*0.5+0.5)*width+2,0,width)
@@ -372,7 +379,7 @@ nested_faces_nearest :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f
     for &item,at in items {
         plane,corners,_:=face(&item,pass.origin)
         height:=linalg.dot(plane.xyz,eye.xyz)+plane.w*eye.w
-        if height<=0 {continue}
+        if height<0 {continue}
         rect,visible:=pass_quad_rect(pass,corners)
         if !visible {continue}
         center:=origin_point(0.25*(corners[0]+corners[1]+corners[2]+corners[3]),pass.origin)

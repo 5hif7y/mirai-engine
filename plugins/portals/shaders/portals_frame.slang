@@ -23,7 +23,7 @@ struct Portal_Light {
     float4 direction_cone;  // as in Light: a spot, a rectangle (w LIGHT_RECT) or w LIGHT_POINT
     float4 size;            // as in Light: the radius, half a capsule or half the sides of a rectangle
     float4 axis;            // as in Light: along a capsule, or across the width of a rectangle
-    float4 extra;           // x: how far from its center the light comes from, metres, or radians for the sun; y: its gate
+    float4 extra;           // x: how far from its center the light comes from, metres, or radians for the sun; y: its gate; z: 1 when it casts no shadows
 };
 
 struct Portals_Frame {

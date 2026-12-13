@@ -62,8 +62,10 @@ jump :: proc(jumps:^Jumps,e:Entity,by:mm.Transform) {push(&jumps.queue,Jump{e,by
 // what is between. The library whose component owns its Transform takes it
 // in the fixed phase before places_drop, in the stage simulate (physics
 // teleports its bodies); what nobody took is reported then and dropped, and
-// what is asked later waits for the next tick.
-Place_Request :: struct {entity:Entity,position:[3]f32,rotation:mm.Quat,at_rest:bool}
+// what is asked later waits for the next tick. turn: how the place turns what
+// the entity carries from where it was, its velocity and what heads to it,
+// which each owner of some turns as it takes the place (0: it turns nothing).
+Place_Request :: struct {entity:Entity,position:[3]f32,rotation:mm.Quat,at_rest:bool,turn:mm.Quat}
 
 @(storage,queue)
 Places :: struct {
@@ -85,13 +87,14 @@ Placer :: struct {
 // takes it as coming from where it is put, not from where it was; a place
 // that is not one moves it as it would have moved there (a cinematic).
 // at_rest stops what its owner moves (a body): a respawn or a reset. Without it
-// a body keeps its velocity, as what goes through a portal does.
+// a body keeps its velocity, turned by `turn` when the place turns the way it
+// was going, as what goes through a portal does.
 // False when the entity has no Transform, or its parents cannot hold that place.
-place :: proc(p:Placer,e:Entity,position:[3]f32,rotation:mm.Quat=1,teleport:=true,at_rest:=false) -> bool {
+place :: proc(p:Placer,e:Entity,position:[3]f32,rotation:mm.Quat=1,teleport:=true,at_rest:=false,turn:mm.Quat=0) -> bool {
     row:=free(p.transforms,e)
     if row==nil {
         if !has(p.transforms,e) {return false}
-        push(&p.places.queue,Place_Request{e,position,rotation,at_rest})
+        push(&p.places.queue,Place_Request{e,position,rotation,at_rest,turn})
         return true
     }
     was,_:=world_of(p.transforms,p.parents,e)
@@ -110,7 +113,7 @@ place_under :: proc(p:Placer,e,parent:Entity,position:[3]f32,rotation:mm.Quat=1,
     row:=free(p.transforms,e)
     if row==nil {
         if !has(p.transforms,e) {return false}
-        push(&p.places.queue,Place_Request{e,position,rotation,at_rest})
+        push(&p.places.queue,Place_Request{entity=e,position=position,rotation=rotation,at_rest=at_rest})
         return true
     }
     was,_:=world_of(p.transforms,p.parents,e)

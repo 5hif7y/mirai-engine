@@ -27,7 +27,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Pixel pixel = pixel_at(p, uv, depth);
     float3 n = gbuffer_normal(p);
     float3 counts = float3(frame.volume_counts.xyz);
-    for (uint c = 0u; c < probe_cascades(); c++) {
+    uint first = probe_first(pixel.position);
+    uint end = first + probe_cascades();
+    for (uint c = first; c < end; c++) {
         float spacing = probe_spacing(c);
         float3 rel = (pixel.position - frame.volume_cascades[c].xyz) / spacing;
         float3 inside = min(rel, counts - 1.0 - rel);
@@ -40,7 +42,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
             probes[probe_slot(c, cell)].frames.y = params.frame_number;
         }
         // The next cascade blends in near the edge and stands in where this one holds nothing yet.
-        if (c + 1u < probe_cascades()) {
+        if (c + 1u < end) {
             float spacing_next = probe_spacing(c + 1u);
             int3 base_next = clamp(int3(floor((pixel.position - frame.volume_cascades[c + 1u].xyz) / spacing_next)), int3(0), int3(frame.volume_counts.xyz) - 2);
             int3 corner_next = probe_corner_cell(c + 1u);

@@ -1746,6 +1746,24 @@ Surface surface_from_triangle(uint instance_index, uint primitive, float2 bary, 
 // last traced for (Probe.cell); a slot whose probe was traced for another
 // cell holds nothing yet.
 uint probe_cascades() { return frame.volume_counts.w; }
+uint probe_level(uint cascade) { return uint(frame.volume_cells[cascade].w) >> 24u; }
+// The CPU wraps the signed world corner once. Local cells and physical
+// slots are less than one grid width apart, even across zero.
+int3 probe_corner_slot(uint cascade) {
+    uint bits = uint(frame.volume_cells[cascade].w);
+    return int3(uint3(bits, bits >> 8u, bits >> 16u) & 255u);
+}
+int3 probe_wrapped(uint cascade, int3 local, int3 counts) {
+    int3 slot = probe_corner_slot(cascade) + local;
+    return select(slot >= counts, slot - counts, slot);
+}
+// A pair of distant views shares one atlas. Each point, including hits of
+// bounced rays, reads the complete set around its nearer focus.
+uint probe_first(float3 position) {
+    [branch] if (frame.volume_second.w == 0.0) return 0u;
+    return dot(frame.volume_split, float4(position, 1.0)) > 0.0 ? probe_cascades() : 0u;
+}
+float3 probe_center(uint first) { return first == 0u ? frame.volume_center.xyz : frame.volume_second.xyz; }
 float probe_spacing(uint cascade) { return frame.volume_cascades[cascade].w; }
 uint probe_cascade_size() { return frame.volume_counts.x * frame.volume_counts.y * frame.volume_counts.z; }
 int3 probe_corner_cell(uint cascade) { return frame.volume_cells[cascade].xyz; }
@@ -1755,7 +1773,7 @@ float3 probe_cell_position(uint cascade, int3 cell) {
 }
 uint probe_slot(uint cascade, int3 cell) {
     int3 counts = int3(frame.volume_counts.xyz);
-    int3 wrapped = ((cell % counts) + counts) % counts;
+    int3 wrapped = probe_wrapped(cascade, cell - probe_corner_cell(cascade), counts);
     return cascade * probe_cascade_size() + uint(wrapped.x + counts.x * (wrapped.y + counts.y * wrapped.z));
 }
 // The cell of the world a slot stands for in this frame.
@@ -1765,8 +1783,8 @@ int3 probe_slot_cell(uint index, out uint cascade) {
     uint local = index % probe_cascade_size();
     int3 wrapped = int3(int(local % uint(counts.x)), int((local / uint(counts.x)) % uint(counts.y)), int(local / uint(counts.x * counts.y)));
     int3 corner = probe_corner_cell(cascade);
-    int3 from = ((corner % counts) + counts) % counts;
-    return corner + ((wrapped - from) % counts + counts) % counts;
+    int3 delta = wrapped - probe_corner_slot(cascade);
+    return corner + select(delta < 0, delta + counts, delta);
 }
 // Whether a probe holds the light of the cell its slot stands for.
 bool probe_holds(Probe probe, int3 cell) { return all(probe.cell.xyz == cell) && (probe.cell.w & PROBE_VALID) != 0; }
@@ -1812,8 +1830,7 @@ float probe_distance_limit(uint cascade) { return 1.5 * probe_spacing(cascade); 
 // texel of that of a probe from its tile of the irradiance (probe_atlas_tile):
 // they keep its row and column.
 uint probe_gloss_under() {
-    uint per_row = max(frame.volume_atlas.x, 1u);
-    return (probe_cascade_size() * probe_cascades() + per_row - 1u) / per_row * frame.volume_atlas.y;
+    return frame.volume_atlas.w;
 }
 float2 probe_gloss_origin(float2 tile, uint under) { return tile * float(PROBE_GLOSS_TILE) + float2(0.0, float(under)); }
 
@@ -1876,7 +1893,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
     float3 alpha = clamp(rel - float3(base), 0.0, 1.0);
     int3 first = probe_corner_cell(cascade) + base;
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
-    int3 first_slot = ((first % counts) + counts) % counts;
+    int3 first_slot = probe_wrapped(cascade, base, counts);
     uint cascade_slot = cascade * probe_cascade_size();
     float2 irr_size = float2(texture_size(irradiance_atlas, 0));
     float2 dist_size = float2(texture_size(distance_atlas, 0));
@@ -1981,10 +1998,11 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) light[d] = float4(0.0);
     float3 counts = float3(frame.volume_counts.xyz);
-    uint cascades = probe_cascades();
+    uint first = probe_first(position);
+    uint cascades = first + probe_cascades();
     uint cascade = cascades;
     float edge = 0.0;
-    for (uint c = 0u; c < cascades; c++) {
+    for (uint c = first; c < cascades; c++) {
         float spacing = probe_spacing(c);
         float3 rel = (position - frame.volume_cascades[c].xyz) / spacing;
         float3 inside = min(rel, counts - 1.0 - rel);
@@ -1992,7 +2010,7 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
         // The blend into the next cascade goes by the centre of the cascades, which
         // moves on smoothly: by the cascade, which steps a cell at a time, it jumped
         // at every step. Not by the eye, which the cascades may not centre on.
-        float3 from_center = (counts - 1.0) * 0.5 - abs(position - frame.volume_center.xyz) / spacing;
+        float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / spacing;
         edge = min(from_center.x, min(from_center.y, from_center.z));
         cascade = c;
         break;
@@ -2031,7 +2049,8 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
 // by the cells of the cascade themselves: the cascade holds the point up to
 // its last one.
 float probe_volume_beyond(float3 position) {
-    uint cascades = probe_cascades();
+    uint first = probe_first(position);
+    uint cascades = first + probe_cascades();
     if (cascades == 0u) return 0.0;
     float3 counts = float3(frame.volume_counts.xyz);
     float spacing = probe_spacing(cascades - 1u);
@@ -2040,7 +2059,7 @@ float probe_volume_beyond(float3 position) {
     if (min(inside.x, min(inside.y, inside.z)) < 0.0) return 1.0;
     float3 half = (counts - 1.0) * 0.5;
     float band = max(0.5, half.y - 4.5);
-    float3 from_center = half - abs(position - frame.volume_center.xyz) / spacing - 1.5;
+    float3 from_center = half - abs(position - probe_center(first)) / spacing - 1.5;
     float3 left = select(half >= 1.5 + 2.0 * band, from_center, inside);
     return saturate(1.0 - min(left.x, min(left.y, left.z)) / band);
 }

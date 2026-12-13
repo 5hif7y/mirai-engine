@@ -154,8 +154,10 @@ renderer_origin_set :: proc(r: ^Renderer, origin: Vec3) {
 	for &node in s.light_tree {node.center_radius.xyz -= d}
 	// A frame no window shows does not place the cascades again (ddgi_place).
 	for &corner in r.ddgi.corners[:r.ddgi.cascades] {corner.xyz -= d}
+	for &center in r.ddgi.centers {center -= d}
 	for &w in r.kept[:r.kept_count] {
 		for &corner in w.ddgi.corners[:w.ddgi.cascades] {corner.xyz -= d}
+		for &center in w.ddgi.centers {center -= d}
 	}
 	for &sphere in s.changes.spheres[:s.changes.count] {sphere.xyz -= d}
 	for &box in s.changes.boxes[:s.changes.count] {box[0].xyz -= d; box[1].xyz -= d}

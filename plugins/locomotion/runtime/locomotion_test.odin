@@ -661,6 +661,54 @@ a_place_without_rest_keeps_velocity_and_replaces_the_old_ground_and_facing :: pr
     testing.expect(t,!loco_found(&f).standing && near(loco_velocity(&f).z,before.z,.05))
 }
 
+// A place that turns the way a walker was going, as a portal's, leaves it
+// going the turned way at the speed it had on the tick it takes the place.
+@(test)
+a_place_that_turns_carries_the_velocity_turned :: proc(t:^testing.T) {
+    cases:=[]struct{name:string,yaw:f32,layered:bool}{
+        {"a quarter turn",cmath.PI/2,false},
+        {"a half turn",cmath.PI,false},
+        {"a quarter turn with a layered move",cmath.PI/2,true},
+    }
+    for c in cases {
+        f:Loco_Test
+        if !loco_test_init(t,&f,{0,0,0}) {return}
+        defer loco_test_destroy(&f)
+        loco_test_tick(&f,{0,0,-1},40)
+        if c.layered {
+            add_move(&f.loco_requests,f.e,{velocity={0,0,-3},ticks=60})
+            loco_test_tick(&f,{0,0,-1},10)
+        }
+        before:=loco_velocity(&f)
+        testing.expectf(t,before.z< -2,"%s: it walks at %v",c.name,before)
+        turn:=mm.quat_axis_angle({0,1,0},c.yaw)
+        placer:=core.Placer{&f.transforms,core.read(&f.parents),&f.places,nil}
+        testing.expect(t,core.place(placer,f.e,loco_position(&f)+{10,0,10},turn,turn=turn))
+        loco_test_tick(&f,{0,0,-1},yaw=c.yaw)
+        want,got:=mm.quat_rotate(turn,before),loco_velocity(&f)
+        testing.expectf(t,linalg.length(got-want)<0.15,"%s: it goes at %v, not at %v",c.name,got,want)
+        loco_test_tick(&f,{0,0,-1},10,yaw=c.yaw)
+        got=loco_velocity(&f)
+        testing.expectf(t,linalg.length(got-want)<0.3,"%s: ten ticks later it goes at %v, not at %v",c.name,got,want)
+    }
+    // Falling straight down into a floor portal whose exit stands in a wall: air velocity turns horizontal without air-control drag from stale velocity.
+    {
+        f:Loco_Test
+        if !loco_test_init(t,&f,{0,8,0}) {return}
+        defer loco_test_destroy(&f)
+        loco_test_tick(&f,{},30)
+        before:=loco_velocity(&f)
+        testing.expectf(t,before.y< -4 && loco_state(&f).mode==MODE_FALLING,"it falls at %v",before)
+        turn:=mm.quat_axis_angle({1,0,0},cmath.PI/2)
+        placer:=core.Placer{&f.transforms,core.read(&f.parents),&f.places,nil}
+        testing.expect(t,core.place(placer,f.e,{0,4,0},1,turn=turn))
+        loco_test_tick(&f,{0,0,-1})
+        got:=loco_velocity(&f)
+        want:=mm.quat_rotate(turn,before)
+        testing.expectf(t,abs(got.z-want.z)<0.25 && abs(got.x)<0.1,"floor-to-wall exit velocity %v, want z near %v",got,want.z)
+    }
+}
+
 @(test)
 blocked_steering_stays_within_character_traction :: proc(t:^testing.T) {
     f:Loco_Test

@@ -601,7 +601,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         focus:=camera_focus(frame.camera)
         for view in frame.views {if view.texture==0 && !view.disabled {focus=camera_focus(view.camera);break}}
         zone=render_zone_begin(r,"probes placed")
-        if ddgi_ensure(r) {ddgi_place(r,focus)}
+        if ddgi_ensure(r) {ddgi_place(r,focus,frame.views)}
         base.profile_end(zone)
     } else if !r.settings.gi_enabled && r.ddgi.valid {
         ddgi_release(r)
@@ -1760,6 +1760,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, tiles)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.direct_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS4, windowed if back != 0 else samples)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, sun_windowed if back != 0 else sun)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, samples if back != 0 else windowed)
@@ -1842,7 +1843,7 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 		if warm {r.gi_warm_spread -= 1}
 		if p.use_probes && g.valid {
 			rhi.cmd_timestamp(cmd, "ddgi")
-			if !ddgi_update(p, warm) {return false}
+			if !ddgi_focus_views(p) || !ddgi_update(p, warm) {return false}
 		}
 		r.light_frame += 1
 	}

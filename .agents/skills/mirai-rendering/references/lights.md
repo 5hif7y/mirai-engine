@@ -192,7 +192,9 @@ The `direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_sam
   without a surface leaves `direct_points.a = -1`, as the spread does.
 - **Shadow maps (`render/shadow_atlas.odin`):** the [atlas](#the-shadow-atlas) of the view: the
   levels of the sun and the tiles of the lights that light much of it. `direct_maps.comp` reads
-  them (`shadow_map_seen`); the other lights trace (`direct_rays`, `direct_samples`).
+  them for individually listed lights. An alias-table draw identifies its light only in
+  `direct_rays` and `direct_samples`. Both check the map at the selected point before tracing.
+  The latter uses the same filter (`shadow_local_seen`) with the draw's probability weight.
 
 ```slang
 // Extension pass reading the shadow maps of the view:
@@ -228,16 +230,18 @@ frame before but the tiles of the lights.
   the level (`Sun_Pick.grow`) so the levels meet without a line. Past the last level the sun reaches
   a point whole, which the outer band of that level blends into: nothing stands in for the sun's
   shadow there.
-- **Tiles of the lights (`shadow_light_tiles`):** a light whose sphere covers
-  `SHADOW_LIGHT_SHARE` of the view (and keeps `SHADOW_LIGHT_KEEP`), up to `SHADOW_LIGHTS` of
-  them, the most first, takes a tile for each face of the cube around it that it lights through
+- **Tiles of the lights (`shadow_light_tiles`):** each light takes its largest screen share
+  across the main and nested frusta, capped in each nested view by its mask rectangle.
+  The same `SHADOW_LIGHT_SHARE` applies on approach and retreat. Emitters with extent above
+  0.25 m use rays for their shape. Up to `SHADOW_LIGHTS` lights, largest shares first, take
+  a tile for each face of the cube around them that they light through
   or one along its cone (`shadow_light_maps`): six ordinary views, read across their borders
   (`shadow_beside`). A tile is a square of 1, 2, 4 or 8 cells of `SHADOW_TILE` texels
   (`shadow_tile_step`: by the pixels the sphere spans, changed only past `SHADOW_TILE_SLACK`),
   the first free square on the grid of its size (`shadow_cells_fit`) among
   `SHADOW_TILE_COLUMNS` x `SHADOW_TILE_ROWS` cells: 32 tiles of 512, or 5 cubes of them. A
   light the cells have no room for takes the largest step that fits, or waits with rays as the
-  lights small on the screen do; no light gives up tiles for another, so none flickers.
+  lights small on the screen do. Selected lights retain their tiles while they fit.
 - **What a tile keeps:** its casters, until the light or something in its range changes:
   `occluder_changed` and its callers add boxes to `Scene_State.shadow_stale`,
   `shadow_changes_give` hands them to the atlas of each view once a frame, and
@@ -322,4 +326,5 @@ mirai test render render_sun_shadow_is_ray_traced render_many_lights_match_their
   `the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye`,
   `the_tiles_of_the_lights_take_their_cells_whole_and_give_them_back`,
   `the_step_of_a_tile_changes_only_past_its_slack`,
-  `a_light_takes_a_map_for_each_face_it_lights_through`.
+  `a_light_takes_a_map_for_each_face_it_lights_through`,
+  `a_light_keeps_its_tiles_when_the_views_trade_places`.

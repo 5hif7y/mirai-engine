@@ -46,9 +46,9 @@ struct Frame_Data {
     float4 sky_color;         // rgb the luminance of the sky, render units, w = the light scale: render units per nit
     float4 background;        // rgb luminance shown where no geometry is visible, render units (with an image, what multiplies it), w = 1 to use it instead of the sky
     float4 frustum[6];        // world planes (xyz normal, w distance), inside when dot >= 0
-    float4 volume_cascades[VOLUME_CASCADES_MAX]; // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
+    float4 volume_cascades[2 * VOLUME_CASCADES_MAX]; // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
     uint4 volume_counts;    // xyz probes of a cascade along each axis, w cascades
-    uint4 volume_atlas;     // x = probes per atlas row, y = irradiance tile, z = distance tile, w = 1 when the volume holds light
+    uint4 volume_atlas;     // x = probes per atlas row, y = irradiance tile, z = distance tile, w = first gloss row, zero without probes
     float2 resolution;
     float2 inv_resolution;
     uint frame_index;
@@ -90,7 +90,9 @@ struct Frame_Data {
     Air_Data air;            // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
     int4 origin;             // xyz what every place of the frame is relative to (render/origin.odin), in steps of ORIGIN_STEP: what it adds to a place, origin.slang
     float4 scene_box[2];     // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing (scene_reach)
-    int4 volume_cells[VOLUME_CASCADES_MAX]; // xyz the cell of the world of the probe at the lowest corner of each cascade
+    int4 volume_cells[2 * VOLUME_CASCADES_MAX]; // xyz world corner, w packed bytes of wrapped xyz and level
+    float4 volume_split;     // bisector, positive in the second focus, zero with one focus
+    float4 volume_second;    // xyz second center, w 1 when active
     float4 volume_center;    // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
     float4 detail_footprint; // xy the footprint of a pixel of that eye, as footprint; zw 0

@@ -2,7 +2,10 @@
 // The third pass of the direct light of a view (direct_samples.slang): what
 // the samples of direct_samples.comp gave each point, over the window of 3x3
 // of the pattern on its surface, which holds each place of it once. The light
-// of the local lights with nothing in the way is the mean of the window; the
+// of the local lights with nothing in the way is the mean of the window where
+// some light takes a sample at some of its places only, and the point's own
+// elsewhere, which holds it whole: the mean of a highlight across a floor seen
+// at a grazing angle, whose points stand metres apart, is not its light. The
 // part of it that got there, and the part of the sun that did, are taken over
 // the points of the window where they lie within the noise of the samples.
 // direct_spread.comp spreads those parts over their penumbrae, and
@@ -27,6 +30,8 @@ struct Params_Block { uint scale; uint samples; uint back; uint pad1; };
 // where it gives none.
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> samples_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float> sun_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
+// z: 1 where the light of a point is whole over the window alone (direct_samples.comp).
+[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> point_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // What the window gives each point: the light of the local lights with nothing
 // in the way over the reflectance, and the part of it that got there, plus 2
 // where a sample met what changed; and the part of the sun that got there,
@@ -147,12 +152,14 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     // The light with nothing in the way over the window of the pattern.
     float3 open = filter_samples[center].rgb;
     float taps = 1.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            int tap = (at.x + x) + (at.y + y) * FILTER_TILE;
-            if ((x == 0 && y == 0) || !filter_same(center, tap, float(max(abs(x), abs(y))))) continue;
-            open += filter_samples[tap].rgb;
-            taps += 1.0;
+    if (point_depth.Load(int3(p, 0)).z > 0.5) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                int tap = (at.x + x) + (at.y + y) * FILTER_TILE;
+                if ((x == 0 && y == 0) || !filter_same(center, tap, float(max(abs(x), abs(y))))) continue;
+                open += filter_samples[tap].rgb;
+                taps += 1.0;
+            }
         }
     }
     float n = float(max(params.samples, 1u));

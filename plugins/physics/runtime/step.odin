@@ -1530,7 +1530,11 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
             sim.character_set_position(w,l.character,request.position)
             sim.character_set_rotation(w,l.character,rotation)
             rotation=sim.body_rotation(w,body)
-            if request.at_rest {sim.character_launch(w,l.character,{},true)}
+            if request.at_rest {
+                sim.character_launch(w,l.character,{},true)
+            } else if request.turn!=0 {
+                sim.character_launch(w,l.character,mm.quat_rotate(request.turn,sim.character_velocity(w,l.character)),true)
+            }
             jumped(s,e,was.p,rotation*conj(was.q),request.position)
             link_touch(s.state,l)
             pose_write(s,l,e,{request.position,rotation})
@@ -1538,7 +1542,11 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
             was:=link_entity_pose(l,sim.body_transform(w,l.body))
             at:=link_body_pose(l,{request.position,rotation})
             sim.body_set_transform(w,l.body,at.p,at.q)
-            if request.at_rest {sim.body_set_velocity(w,l.body,{},{})}
+            if request.at_rest {
+                sim.body_set_velocity(w,l.body,{},{})
+            } else if request.turn!=0 {
+                sim.body_set_velocity(w,l.body,mm.quat_rotate(request.turn,sim.body_linear_velocity(w,l.body)),mm.quat_rotate(request.turn,sim.body_angular_velocity(w,l.body)))
+            }
             jumped(s,e,was.p,rotation*conj(was.q),request.position)
             link_touch(s.state,l)
             pose_write(s,l,e,at)

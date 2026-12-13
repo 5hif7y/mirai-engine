@@ -90,7 +90,7 @@ float3x3 probe_ray_rotation(int3 cell, uint cascade) {
 float3 probe_ray_direction(uint probe, uint ray, uint rays) {
     uint cascade;
     int3 cell = probe_slot_cell(probe, cascade);
-    return normalize(mul(probe_ray_rotation(cell, cascade), spherical_fibonacci(float(ray), float(rays))));
+    return normalize(mul(probe_ray_rotation(cell, probe_level(cascade)), spherical_fibonacci(float(ray), float(rays))));
 }
 
 #endif

@@ -204,13 +204,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     int2 points = direct_points(scale);
     Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
     float4 normal = float4(gbuffer_normal(p), frame.footprint.x + frame.footprint.y * depth_distance(depth));
-    float2 at = (float2(p) + 0.5) / float(scale) - 0.5;
+    // A point holds the pixel it was taken at (p * scale), not the middle of
+    // those it stands for: that pixel takes it whole, the ones between two
+    // points their mean.
+    float2 at = float2(p) / float(scale);
     int2 low = int2(floor(at));
     float2 f = at - float2(low);
     float4 sum = float4(0.0), nearest = float4(0.0);
     float weight = 0.0, best = -1.0;
-    float sun = 0.0;
-    float sun_weight = 0.0;
+    float sun = 0.0, nearest_sun = -1.0;
+    float sun_weight = 0.0, best_sun = -1.0;
     bool marked = false;
     for (uint i = 0u; i < 4u; i++) {
         int2 o = int2(int(i & 1u), int(i >> 1u));
@@ -231,17 +234,21 @@ void main(uint3 id : SV_DispatchThreadID) {
             best = w;
             nearest = texel;
         }
+        float held = sun_points.Load(int3(q, 0)).x;
+        if (held >= 0.0 && w > best_sun) {
+            best_sun = w;
+            nearest_sun = held;
+        }
         Pixel tap = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, tap_depth);
         if (!direct_surface(pixel.position, normal, tap.position, gbuffer_normal(source), float(scale))) continue;
         sum += w * texel;
         weight += w;
-        float held = sun_points.Load(int3(q, 0)).x;
         if (held < 0.0) continue;
         sun += w * held;
         sun_weight += w;
     }
     float4 texel = weight > 0.0 ? sum / weight : nearest;
-    sun = sun_weight > 0.0 ? sun / sun_weight : -1.0;
+    sun = sun_weight > 0.0 ? sun / sun_weight : (sun_map_covers(depth_nested(depth)) ? -1.0 : nearest_sun);
     Gbuffer_Pixel g = gbuffer_read(p);
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;

@@ -110,7 +110,7 @@ uint probe_bucket(uint index) {
     bool passing = (probe.cell.w & PROBE_PASSING) != 0 && params.frame_number - probe.frames.x >= (1u << waits);
     bool due = passing || probe.hits.x < params.seen_everywhere || probe.hits.y < params.lit_everywhere;
     if (!due && params.whole == 0u) return NO_BUCKET;
-    float waiting = float(params.frame_number - probe.frames.x) * (in_use ? 4.0 : 1.0) / float(cascade + 1u);
+    float waiting = float(params.frame_number - probe.frames.x) * (in_use ? 4.0 : 1.0) / float(probe_level(cascade) + 1u);
     return PROBE_BUCKETS - 1u - min(uint(log2(max(waiting, 1.0))), PROBE_BUCKETS - 1u - PROBE_WAITING_FIRST);
 }
 

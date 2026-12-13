@@ -83,8 +83,12 @@
 `render/ddgi.odin`, `shaders/ddgi_*.comp.slang` (Lumen Lite style):
 
 - **Cascades.** `probe_cascades` doubling cascades (`probe_grid` horizontal, half vertical),
-  centered 1 cascade-0 spacing below first view's `core.View.focus` (or eye); toroidal scrolling,
-  zero frame allocations.
+  centered one fine spacing below the first window view's focus (or eye). The first enabled
+  secondary or nested focus beyond the two finest grids adds a second set in the same atlas.
+  Both share the trace budget and hit cache. Marking and sampling choose the nearer center in
+  world space. Each grid scrolls toroidally and keeps its slots when the camera changes sides.
+  Only adding or removing a set resizes the atlas. `ddgi_transfer.comp` keeps the continuing
+  set's diffuse, gloss and distance tiles during resizing.
 - **Kept hits (`Probe_Hits`, `probe_hits.slang`).** Probes trace `probe_rays` fixed Fibonacci rays
   and cache hits (`PROBE_HIT_WORDS`/ray; shared via `probe_slots.slang` past `PROBE_HITS_BYTES`).
   Updates check `probe_changes_list`: retrace only rays crossing geometry boxes, relight only hits
@@ -106,7 +110,7 @@
 - **Relocation & reading (`probe_cascade_read`).** Bounded cell relocation only on traced updates;
   covered keeps old light (never-lit = 0). Wrapped cosine, floorless Chebyshev, `probe_light_root`,
   shrinking normal/view bias, back-plane rejection, `PROBE_HIDDEN_SHARE`. Cascades blend from
-  `volume_center` (shared across views) into `probe_volume_beyond`.
+  their focus into `probe_volume_beyond`.
 - **Specular.** `sample_probes_around` reads normal, specular and coat together (`sample_probes`
   for normal). Specular is the gloss tile alone (`PROBE_GLOSS_TILE`, `PROBE_GLOSS_POWER`),
   whose sky is `sky_radiance(dir, 1)` of the probe rays: no per-pixel sky read, so a mirror

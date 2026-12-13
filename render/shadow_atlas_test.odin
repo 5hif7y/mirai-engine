@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:render/abi"
+import mm "mirai:std/math"
 
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
@@ -207,4 +208,63 @@ a_light_takes_a_map_for_each_face_it_lights_through :: proc(t: ^testing.T) {
 			testing.expectf(t, m.span.x < 0 && m.span.y < 0 && m.span.z == -m.span.x && m.span.w == -m.span.y, "%s, face %d: its span %v", c.name, face, m.span)
 		}
 	}
+}
+
+// The same room goes from the main view to a nested one as the eye crosses backwards.
+@(test)
+a_light_keeps_its_tiles_when_the_views_trade_places :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.local_shadows, r.settings.shadow_tile_pixels = true, 0.5
+	lamp := Gpu_Light{position_range = {-3, 5.6, 3, 10}, color_intensity = {1, 1, 1, 1}, direction_cone = {0, -1, 0, -2}}
+	append(&r.scene.lights, lamp)
+	defer delete(r.scene.lights)
+	append(&r.scene.light_shadowless, false)
+	defer delete(r.scene.light_shadowless)
+	targets := Targets{width = 1264, height = 540}
+	p := Pass{r = r, t = &targets, camera = {forward = {0, 0, 1}, fov_y = 70}}
+	projection := mm.perspective(p.camera.fov_y * mm.RAD_PER_DEG, 1264.0 / 540.0, 0.05, 200)
+	vp := projection * mm.look_at({}, p.camera.forward, {0, 1, 0})
+	p.frame.camera_position = {-1.7, 1.6, -5.416665, 0.05}
+	p.frame.frustum = frustum_from_eye(vp, p.frame.camera_position.xyz)
+	a: Shadow_Atlas
+	plan: Shadow_Plan
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect_value(t, plan.count, 6)
+	before := a.cells
+	p.frame.camera_position = {100, 1.6, 3.9166684, 0.05}
+	p.frame.frustum = frustum_from_eye(vp, p.frame.camera_position.xyz)
+	p.nested_count = 2
+	p.nested[0].to_world = Mat4(1)
+	p.nested[1] = {to_world = linalg.matrix4_translate(Vec3{-101.7, 0, -9.4}), clip_plane = {0, 0, 1, 5.45}}
+	plan = {}
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect(t, plan.any && a.cells == before && plan.count == 0)
+	a.changes.boxes[0] = {low = {-4, 0, 3}, high = {-2, 1, 4}}
+	a.changes.count = 1
+	plan = {}
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect_value(t, plan.count, 6)
+	r.scene.lights[0].position_range.x += 0.1
+	plan = {}
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect_value(t, plan.count, 6)
+	p.nested[1].clip_plane = {0, 0, -1, -20}
+	plan = {}
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect(t, !plan.any && a.cells == {})
+	p.nested[1].clip_plane = {0, 0, 1, 5.45}
+	// First approach, then a retreat to the same opening. Even a full-sized
+	// sphere can cover at most the pixels inside the view's mask.
+	for width in ([5]i32{16, 100, 480, 100, 16}) {
+		p.nested[1].rect = {0, 0, width, 100}
+		plan = {}
+		shadow_light_tiles(&p, &a, &plan)
+		testing.expect_value(t, plan.any, width >= 100)
+	}
+	r.scene.lights[0].size.x = 0.5
+	p.nested[1].rect = {}
+	plan = {}
+	shadow_light_tiles(&p, &a, &plan)
+	testing.expect(t, !plan.any)
 }

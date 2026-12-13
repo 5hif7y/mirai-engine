@@ -24,9 +24,9 @@ Gpu_Frame :: struct {
 	sky_color:       Vec4, // rgb the luminance of the sky, render units; w the light scale, render units per nit
 	background:      Vec4, // rgb shown where no geometry is visible, render units (with an image, what multiplies it); w = 1: instead of the sky
 	frustum:         [6]Vec4,
-	volume_cascades: [VOLUME_CASCADES_MAX]Vec4, // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
+	volume_cascades: [2 * VOLUME_CASCADES_MAX]Vec4, // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
 	volume_counts:   [4]u32, // xyz probes of a cascade along each axis, w cascades
-	volume_atlas:    [4]u32, // x probes per atlas row, y irradiance tile, z distance tile, w 1 when the volume holds light
+	volume_atlas:    [4]u32, // x probes per atlas row, y irradiance tile, z distance tile, w first gloss row, zero without probes
 	resolution:      Vec2,
 	inv_resolution:  Vec2,
 	frame_index:     u32,
@@ -63,7 +63,9 @@ Gpu_Frame :: struct {
 	air:              Gpu_Air, // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
 	origin:           [4]i32, // xyz what every place of the frame is relative to (origin.odin), in steps of ORIGIN_STEP
 	scene_box:        [2]Vec4, // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing
-	volume_cells:     [VOLUME_CASCADES_MAX][4]i32, // xyz the cell of the world of the probe at the lowest corner of each cascade
+	volume_cells:     [2 * VOLUME_CASCADES_MAX][4]i32, // xyz world corner, w packed bytes of wrapped xyz and level
+	volume_split:     Vec4, // bisector, positive in the second focus, zero with one focus
+	volume_second:    Vec4, // xyz second center, w 1 when active
 	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
 	detail_footprint: Vec4, // xy the footprint of a pixel of that eye, as footprint; zw 0

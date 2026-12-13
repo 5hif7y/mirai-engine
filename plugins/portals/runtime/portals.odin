@@ -128,20 +128,19 @@ portals_travel :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     motions:^core.Table(core.Motion,.Read),characters:^core.Table(phys.Character_State,.Read),
     colliders:^core.Table(phys.Collider,.Read),moves:^core.Table(inp.Move_Input),remotes:^core.Table(core.Remote,.Read),
-    placer:core.Placer,requests:^phys.Body_Requests,crossings:^Portal_Crossings,
+    placer:core.Placer,crossings:^Portal_Crossings,
 ) {
     if core.count(portals)==0 {return}
     // Only the physics carries an entity: one it does not move stays where it is.
     carried:=core.join(travelers,worlds,motions)
-    for e,traveler,world,motion in core.each_joined(&carried) {
+    for e,traveler,world,_ in core.each_joined(&carried) {
         if world.previous==world.transform {continue}
         walking:=core.has(characters,e)
         point:=traveler.point
         portal,_,through,_,found:=portal_way(portals,worlds,mm.transform_point(world.previous,point),mm.transform_point(world.transform,point))
         if !found {continue}
         if !walking {
-            core.place(placer,e,mm.transform_point(through,world.position),through.rotation*world.rotation)
-            phys.set_velocity(requests,e,mm.quat_rotate(through.rotation,motion.linear),mm.quat_rotate(through.rotation,motion.angular))
+            core.place(placer,e,mm.transform_point(through,world.position),through.rotation*world.rotation,turn=through.rotation)
         } else {
             config,_:=core.get(portals,portal)
             exit,_:=core.get(worlds,config.exit)
@@ -149,8 +148,7 @@ portals_travel :: proc(
             look:=mm.quat_forward(world.rotation)
             if move,driven:=core.get(moves,e);driven {look=mm.quat_forward(mm.quat_from_euler({move.look_pitch,move.look_yaw,0}))}
             feet,yaw:=character_through(through,exit.transform,world.transform,point,look,capsule)
-            core.place(placer,e,feet,mm.quat_axis_angle({0,1,0},yaw))
-            phys.set_velocity(requests,e,mm.quat_rotate(through.rotation,motion.linear))
+            core.place(placer,e,feet,mm.quat_axis_angle({0,1,0},yaw),turn=through.rotation)
         }
         if move:=core.edit(moves,e);move!=nil && core.owned(remotes,e) {look_through(move,through.rotation)}
         core.push(&crossings.queue,Crossing{who=e,portal=portal,turn=through.rotation})
@@ -238,8 +236,8 @@ portals_view :: proc(
         // The view looks through the eyes of the traveler whose way it is on.
         if way_distance2(view.position,a,b)>RIDE_DISTANCE*RIDE_DISTANCE {continue}
         _,entrance,through,_,found:=portal_way(portals,worlds,a,b)
-        // Its eye is behind the opening already: it sees what it will see from there.
-        if !found || mm.quat_rotate(conj(entrance.rotation),view.position-entrance.position).z>=0 {continue}
+        // Its eye is on or behind the opening already: it sees what it will see from there.
+        if !found || mm.quat_rotate(conj(entrance.rotation),view.position-entrance.position).z>0 {continue}
         view.position=mm.transform_point(through,view.position)
         view.rotation=linalg.normalize(through.rotation*view.rotation)
         break
@@ -266,9 +264,14 @@ portals_view :: proc(
                 view.carried=mm.transform_matrix(through)
                 carried=true
             }
-            last.righting=linalg.normalize(expected_rotation*conj(view.rotation))
-            if last.righting.w<0 {last.righting=-last.righting}
-            last.shift=expected_position-view.position
+            if linalg.dot(mm.quat_rotate(through.rotation,[3]f32{0,1,0}),[3]f32{0,1,0})>0.999 {
+                last.righting=1
+                last.shift={}
+            } else {
+                last.righting=linalg.normalize(expected_rotation*conj(view.rotation))
+                if last.righting.w<0 {last.righting=-last.righting}
+                last.shift=expected_position-view.position
+            }
             last.crossed=time.tick
             break
         }

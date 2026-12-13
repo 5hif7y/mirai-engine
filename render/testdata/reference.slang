@@ -72,8 +72,11 @@ float3 reference_lighting(Shading s, float bias, float sun_radius, uint points, 
                 float2 disc = sqrt((float(k) + shift) * share) * float2(cos(spin), sin(spin)) * light.size.x;
                 toward = direction * distance + t * disc.x + b * disc.y;
             }
-            float far = length(toward);
-            if (!shadows || trace_visible(origin, toward / max(far, 1e-6), shaped ? light_reach(light, far) : max(far - LIGHT_CLEARANCE * light.size.x - 0.02, 0.0))) through += weight;
+            // From where the ray leaves, as every shadow ray is aimed.
+            float3 aim = toward + s.position - origin;
+            float far = length(aim);
+            float3 ray = aim / max(far, 1e-6);
+            if (!shadows || trace_visible(origin, ray, shaped ? light_reach(light, origin, ray, far) : max(far - LIGHT_CLEARANCE * light.size.x - 0.02, 0.0))) through += weight;
         }
         result += scale * through;
     }

@@ -56,17 +56,18 @@ uint direct_table_draw(uint4 row, float u, out float chance) {
     return entry.x;
 }
 
-// The ray of a sample towards a point of a light, or of the sun for INVALID.
-void direct_ray(uint light, float3 position, float3 origin, float point, float spin, float sun_radius, out float3 direction, out float reach) {
+// The ray of a sample from `origin`, where it leaves its point, towards a
+// point of a light, or of the sun for INVALID.
+void direct_ray(uint light, float3 origin, float point, float spin, float sun_radius, out float3 direction, out float reach) {
     if (light == INVALID) {
         direction = sun_ray(point, spin, sun_radius);
         reach = sun_reach(origin, direction);
         return;
     }
-    float3 toward = light_point(lights[light], position, point, spin);
+    float3 toward = light_point(lights[light], origin, point, spin);
     float distance = length(toward);
     direction = toward / max(distance, 1e-6);
-    reach = light_reach(lights[light], distance);
+    reach = light_reach(lights[light], origin, direction, distance);
 }
 
 // The weight of an item at a point for the samples: none for a light a map of

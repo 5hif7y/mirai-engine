@@ -1,6 +1,7 @@
 {
   "project": "game",
   "prompt": "In menu/shell.ui only, add an Audio page named Audio to the local Pause switcher. Put a button named pause_audio in pause before pause_quit that opens it, and a button named audio_back on the new page that returns to the previous page. Keep existing controls and leave game code unchanged. Save the asset.",
+  "only_files": ["assets/menu/shell.ui"],
   "checks": [
     {"ui":"menu/shell.ui","nodes":{
       "Pause":{"kind":"Switcher","initial":"PauseHome"},

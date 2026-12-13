@@ -23,6 +23,7 @@ A task file is a JSON object:
   prompt    what the agent is told, and nothing else
   project   template of `mirai new` the session copies
   scene     optional document of tests/agent_tasks/scenes/ written on the empty scene
+  only_files  optional list of project paths the task may change, excluding generated caches
   tools     optional built-in tools besides MCP; the agent then works in the copy of the project
   checks    list; each is one of the forms below and may carry `repeat: N`, which expands it for n
             from 1 to N: "{n}" in a text becomes n and a text "=<expression>" the value of it
@@ -32,7 +33,7 @@ A task file is a JSON object:
   {"count": {"under": "A", "component": "C", "name": "L*"}, "equals": N}    entities of a filter
   {"each": {<filter>}, "components": {...}}                                 fields of all of them
   {"spread": ["A/B", ...], "axes": [0, 2], "points": [[x, z], ...]}         one entity on each point
-  {"unchanged": {"except": ["A/B"], "except_component": "C"}}               the rest as it started
+  {"unchanged": {"except": ["A/B"], "except_component": "C", "count": true}}  keep the rest
   {"play": [<conditions of the play check method>]}                         the running game
   {"camera": {"target": [...]}}                                             the viewport's camera
   {"file": "folder/a.png", "png": [width, height]}                          a file the agent wrote
@@ -55,6 +56,7 @@ scene that is open: a step presses a button by its name and a play.check reads w
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import shutil
@@ -164,9 +166,11 @@ class Scene:
 def matches(expected, found, tolerance: float) -> bool:
     if expected is None:
         return True
-    if isinstance(expected, dict) and "any" in expected:
+    if isinstance(expected, dict) and expected.keys() == {"any"}:
         return any(matches(option, found, tolerance) for option in expected["any"])
-    if isinstance(expected, dict) and ("min" in expected or "max" in expected):
+    # A component may have a literal field named "max" alongside its other data.
+    if (isinstance(expected, dict) and expected and expected.keys() <= {"min", "max"}
+            and not isinstance(found, dict)):
         return (isinstance(found, (int, float)) and expected.get("min", found) <= found
                 <= expected.get("max", found))
     if isinstance(expected, dict):
@@ -246,6 +250,8 @@ def check_unchanged(check: dict, scene: Scene, session: Session, start: Scene) -
     spec = check["unchanged"]
     excepted = spec.get("except", [])
     failures = []
+    if spec.get("count") and len(start.entities) != len(scene.entities):
+        failures.append(f"expected {len(start.entities)} entities, found {len(scene.entities)}")
     for before in start.entities:
         path = before["path"]
         if (any(path == e or path.startswith(e + "/") for e in excepted)
@@ -495,6 +501,20 @@ def base_project(template: str, out: Path, built: set[str]) -> Path:
     return project
 
 
+def protected_files(project: Path, allowed: list[str]) -> dict[str, bytes]:
+    """Hash the project sources and assets, including untracked files in session copies."""
+    hashes = {}
+    for root, folders, files in project.walk():
+        folders[:] = [name for name in folders if name not in {".mirai", ".git", ".kai"}]
+        for name in files:
+            path = root / name
+            relative = path.relative_to(project).as_posix()
+            if relative not in allowed and not path.is_symlink():
+                with path.open("rb") as source:
+                    hashes[relative] = hashlib.file_digest(source, "sha256").digest()
+    return hashes
+
+
 def run_task(task: dict, model: str, run: int, out: Path, timeout: float, built: set[str],
              no_agent: bool) -> dict:
     folder = out / task["name"] / model / f"run{run}"
@@ -506,8 +526,16 @@ def run_task(task: dict, model: str, run: int, out: Path, timeout: float, built:
     try:
         set_up_scene(task, session)
         start = Scene(session)
+        allowed = task.get("only_files")
+        before = protected_files(session.project, allowed) if allowed is not None else {}
         stats = None if no_agent else run_agent(task, model, session, folder, timeout)
-        failures = evaluate(task, session, start)
+        changed = []
+        if allowed is not None:
+            after = protected_files(session.project, allowed)
+            changed = [name for name in sorted(before.keys() | after.keys())
+                       if before.get(name) != after.get(name)]
+        failures = [f"unexpected file change: {name}" for name in changed]
+        failures += evaluate(task, session, start)
     finally:
         session.stop()
     if no_agent:

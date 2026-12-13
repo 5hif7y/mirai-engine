@@ -419,7 +419,11 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
     // Records first and bulk last: what describes the asset is at its start.
     HEAD_CHUNKS :: 4
     columns:=0
-    for table in doc.tables {columns+=len(table.columns)}
+    for table in doc.tables {
+        // Dropping transient fields can leave a table with no bytes per row.
+        if !rows_backed(table.rows,table.columns[:],&stored,remap[:]) {return .Invalid}
+        columns+=len(table.columns)
+    }
     if HEAD_CHUNKS+columns>MAX_CHUNKS {return .Invalid}
     // With room for all of them: a chunk that did not fit would leave the ones after it in its place.
     chunks,no_chunks:=make([dynamic]Build_Chunk,0,HEAD_CHUNKS+columns,allocator);defer delete(chunks)

@@ -460,10 +460,12 @@ asset_row :: proc(a:^Asset,types:^Types,table_name:string,$T:typeid,default:^T=n
 // More than one row needs a column that takes room: a count of rows is
 // never larger than the data that backs it.
 @(private)
-rows_backed :: proc(rows:int,columns:[]$C) -> bool {
+rows_backed :: proc(rows:int,columns:[]$C,stored:^serial.Schema=nil,remap:[]serial.Type_Index=nil) -> bool {
     if rows<=1 {return true}
     for column in columns {
-        if column.size>0 {return true}
+        if stored!=nil {
+            if stored.types[remap[column.type]].size>0 {return true}
+        } else if column.size>0 {return true}
     }
     return false
 }

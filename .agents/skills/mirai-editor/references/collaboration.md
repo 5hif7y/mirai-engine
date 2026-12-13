@@ -75,7 +75,8 @@ between the members of the project's Kai org).
   the host holds its previous connection takes its place and its color, and that connection is
   closed with what it had selected. Whoever leaves the session's list retains nothing.
 - `collab.host` and `collab.join` return at once. Query `collab.status` for the phase; `Ended`
-  gives the reason the session stopped and what to do.
+  gives the reason the session stopped and what to do. During a reconnect, an edit fails with
+  a request to wait for the connection. Once joined, a refusal to edit indicates a reader.
 
 ## Invitations between members
 

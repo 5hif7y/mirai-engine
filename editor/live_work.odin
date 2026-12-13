@@ -43,7 +43,7 @@ Live_Work_Action :: enum {Prepare,Build,Finish,Validate}
 
 @(private)
 live_work_create :: proc(s:^Session,st:^Collab_State) -> (w:^Live_Work,why:string) {
-    if st==nil || st.phase!=.Joined {return nil,"Wait for the live session to connect"}
+    if st==nil || st.phase!=.Joined {return nil,COLLAB_NOT_READY}
     if st.role==.Guest && st.role_in_repo<.Writer {return nil,COLLAB_READ_ONLY}
     // The running build is pinned for both host and guest. Taking a snapshot
     // of the host's scene here would serialize every open gesture.

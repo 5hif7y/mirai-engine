@@ -330,12 +330,14 @@ collab_can_configure :: proc(s:^Session) -> bool {
 }
 
 COLLAB_READ_ONLY :: "Only writers can edit the shared project."
+COLLAB_NOT_READY :: "Wait for the live session to connect before editing."
 
 @(private)
-collab_can_edit :: proc(s:^Session) -> bool {
+collab_edit_error :: proc(s:^Session) -> string {
     st:=collab_state(s)
-    if st==nil || st.role!=.Guest {return !live_guest(s)}
-    return st.phase==.Joined && st.role_in_repo>=.Writer
+    if st==nil || st.role!=.Guest {return live_guest(s)?COLLAB_NOT_READY:""}
+    if st.phase!=.Joined {return COLLAB_NOT_READY}
+    return st.role_in_repo<.Writer?COLLAB_READ_ONLY:""
 }
 
 collab_summary :: proc(s:^Session) -> string {

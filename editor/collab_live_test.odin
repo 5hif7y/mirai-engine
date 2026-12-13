@@ -432,7 +432,10 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     }
     if !testing.expect(t,watching && c.pending!=nil && gs.phase==.Ended) {return}
     step,_:=collab_link_step(c.pending)
-    testing.expect(t,step==.Working && !collab_can_edit(s))
+    testing.expect(t,step==.Working)
+    call:=api.Call{allocator=context.temp_allocator}
+    testing.expect(t,!api_guard(s,&call) && call.failed)
+    testing.expect_value(t,call.error.message,COLLAB_NOT_READY)
     collab_leave(s)
     collab_update(s)
     testing.expect(t,s.live_return && c.pending==nil && c.state==nil)
@@ -829,7 +832,7 @@ the_host_binds_edits_to_the_writer_and_rechecks_write_access :: proc(t:^testing.
     hs.link.guests[0].role=.Writer
     hs.link.roles_moved+=1
     if !live_until(t,n,"the guest may edit",proc(n:^Live_Net) -> bool {
-        return collab_can_edit(&n.guest.s)
+        return collab_edit_error(&n.guest.s)==""
     }) {return}
     made:=entity_create(&guest.s,{name="Crate",named=true})
     prefab_fixture_step(&guest.f)
@@ -855,7 +858,7 @@ the_host_binds_edits_to_the_writer_and_rechecks_write_access :: proc(t:^testing.
         live_step(n)
     }
     testing.expect(t,gs.phase==.Ended && strings.contains(gs.reason,"Join again"))
-    testing.expect(t,!collab_can_edit(&guest.s) && !collab_writes(&hs.peers[1]))
+    testing.expect(t,collab_edit_error(&guest.s)!="" && !collab_writes(&hs.peers[1]))
 }
 
 @(test)

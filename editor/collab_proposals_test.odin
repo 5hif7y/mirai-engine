@@ -637,7 +637,7 @@ only_personal_settings_vary_during_collaboration :: proc(t:^testing.T) {
     s,st:=&host.s,collab_state(&host.s)
     for role in ([]Collab_Role{.Host,.Guest}) {
         st.role,st.role_in_repo=role,.Writer
-        testing.expect(t,collab_can_edit(s) && collab_can_open(s)==(role==.Host))
+        testing.expect(t,collab_edit_error(s)=="" && collab_can_open(s)==(role==.Host))
         testing.expect(t,!collab_can_configure(s))
         call:=api.Call{allocator=context.temp_allocator}
         api_project_set(s,&call)

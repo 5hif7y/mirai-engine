@@ -590,7 +590,9 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
     input:=&ctx.input
     frame:=platform.input_frame(s.app.platform)
     if g.placement.active && .Right in frame.mouse_pressed {g.placement={};return}
-    escape:=v.capture!=.None && ui.escape(ctx)
+    picking:=s.ai!=nil && s.ai.picking && !v.pick.active
+    escape:=(v.capture!=.None || picking) && ui.escape(ctx)
+    if picking && escape {s.ai.picking=false;v.capture=.None;return}
     wheel_flew:=false
     if frame.wheel.y!=0 && !escape {
         flying:=v.capture==.Look && .Right in frame.mouse_down || v.capture==.None && v.hovered && .Right in frame.mouse_pressed
@@ -610,6 +612,11 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
         // A press on the scene takes the keys from the field that had them: moving types nothing there.
         if frame.mouse_pressed!={} && s.gui.ctx!=nil {s.gui.ctx.edit={}}
         switch {
+        case picking && .Right in frame.mouse_pressed:
+            s.ai.picking=false
+        case picking && .Left in frame.mouse_pressed:
+            v.capture,v.press,v.moved=.Select,v.pointer,false
+            v.add,v.toggle,v.individual=true,false,true
         case .Right in frame.mouse_pressed:
             v.capture,v.press,v.moved=.Look,v.pointer,wheel_flew
             viewport_fly(v,input.modifiers)
@@ -665,6 +672,7 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
         if !v.moved && linalg.distance(v.pointer,v.press)>DRAG_THRESHOLD {v.moved=true}
         if .Left in frame.mouse_down {return}
         v.capture=.None
+        if picking {s.ai.picking,s.ai.focus=false,true}
         if v.moved {
             marquee_select(s,w,rect_from_points(v.press,v.pointer),v.add || v.toggle)
             return

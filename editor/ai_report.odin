@@ -395,12 +395,16 @@ ai_chat_expanded_build :: proc(s:^Session,width,height:f32) {
     if ui.box(ctx,{width=ui.GROW,height=ui.GROW}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,align_x=.Center,gap=8,padding=ui.padding_all(8)}) {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PANEL_HEADER),gap=2,align_x=.End,align_y=.Center}) {
+                ai_source_tabs(s)
+                ui.spacer(ctx)
                 ai_chat_bar_buttons(s)
                 ai_chat_settings_button(s)
             }
             room:=height-2*8-PANEL_HEADER-8
-            ai_chat_content_build(s,min(AI_EXPANDED_CHAT,width-AI_EXPANDED_SIDE-1-2*8),room,expanded=true)
+            side:=0 if s.ai.t3.active else AI_EXPANDED_SIDE+1
+            ai_chat_content_build(s,min(AI_EXPANDED_CHAT,width-side-2*8),room,expanded=true)
         }
+        if s.ai.t3.active {return}
         if ui.box(ctx,{width=ui.fixed(1),height=ui.GROW,fill=ui.tone(ctx,"divider")}) {}
         ai_chat_side_build(s,height)
     }

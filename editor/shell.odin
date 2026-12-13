@@ -714,7 +714,8 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
             if header {
                 if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PANEL_HEADER),padding={4,0,0,0},gap=2,align_y=.Center}) {
                     names:=LIBRARY_TAB_NAMES
-                    ui.label(ctx,names[shown_tab],ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+                    if shown_tab==.Ai {ai_source_tabs(s)}
+                    else {ui.label(ctx,names[shown_tab],ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)}
                     ui.spacer(ctx)
                     #partial switch shown_tab {
                     case .Ai:

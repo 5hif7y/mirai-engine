@@ -126,6 +126,7 @@ ai_chip_width :: proc(ctx:^ui.Context,label:string,width:f32) -> f32 {
 // The toggle of a chip: lit while it is pinned.
 @(private)
 ai_chip_pin :: proc(s:^Session,id:ui.Id,kind,ref,label:string) {
+    if s.ai.t3.active {return}
     if ref=="" {return}
     ctx:=s.gui.ctx
     if message:=ai_pins_sync(s.ai);message!="" {notify(s,message)}

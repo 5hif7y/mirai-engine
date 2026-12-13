@@ -74,10 +74,11 @@ chat_share_build :: proc(s:^Session,st:^Collab_State,width:f32) {
     }
     if st.role==.Host || st.role_in_repo>=.Writer {
         task:=ai_task_find(s.ai,s.ai.selected)
+        if s.ai.t3.active {task=&s.ai.t3.task}
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_y=.Center,gap=6}) {
             ui.label(ctx,"Private draft",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
             ui.spacer(ctx)
-            for label,i in ([2]string{"Last turn","Whole chat"}) {
+            for label,i in ([2]string{"Last turn",s.ai.t3.active?"Loaded chat":"Whole chat"}) {
                 if ui.button(ctx,ui.id(ctx,"extract",i+1),{label=label,variant="field",height=24,disabled=task==nil}).clicked {
                     preview:=chat_excerpt(task,i==1)
                     if preview.length==0 {notify(s,"No complete excerpt fits. Choose a shorter turn or type a summary.")}

@@ -255,14 +255,6 @@ ai_annotations_build :: proc(s:^Session) {
 @(private)
 ai_annotate_icon :: proc() -> ui.Icon {return ui.icon_user(u8(User_Icon.Annotate))}
 
-// The tool from the composer, beside the button that attaches an image.
-@(private)
-ai_annotate_button :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    on:=s.viewport!=nil && tool_on(s,AI_ANNOTATE_TOOL)
-    if ui.button(ctx,ui.id(ctx,"annotate"),{icon=ai_annotate_icon(),icon_color=ui.tone(ctx,"text_muted"),icon_size=14,variant="ghost",width=24,height=24,active=on,disabled=s.mode!=.Edit || scene_covered(s)}).clicked {tool_set(s,AI_ANNOTATE_TOOL,!on)}
-}
-
 @(private)
 ai_annotation_group_rows :: proc(s:^Session,width:f32) -> int {
     a:=&s.ai.annotations

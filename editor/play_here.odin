@@ -76,8 +76,11 @@ viewport_menu_build :: proc(s:^Session) {
 @(private)
 viewport_menu_items :: proc(s:^Session,m:^Viewport_Menu) {
     ctx:=s.gui.ctx
-    if len(s.selection.entities)>0 {
-        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Ask agent",{icon=.Sparkle,disabled=!s.has_project}) {ai_ask(s)}
+    if len(s.selection.entities)>0 || m.count>0 {
+        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Add to chat",{icon=.Sparkle,disabled=!s.has_project}) {
+            if m.count>0 {history.selection_add(s.selection,m.entities[0])}
+            ai_ask(s)
+        }
         ui.menu_separator(ctx)
     }
     if ui.menu_item(ctx,ui.id(ctx,"here"),"Play from here",{icon=.Play,disabled=!m.hit || command_state(s,"play").disabled}) {

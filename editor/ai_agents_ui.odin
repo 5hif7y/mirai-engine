@@ -158,6 +158,7 @@ ai_agent_avatar_draw :: proc(ctx:^ui.Context,rect:ui.Rect,index:u8,color:ui.Colo
 }
 
 ai_chat_select :: proc(s:^Session,task:^Ai_Task) {
+    if s.ai.t3.active {ai_source_set(s,false);if s.ai.t3.active {return}}
     ai_task_select(s.ai,task)
     s.ai.prompt_length=0
     s.ai.review_open=false

@@ -424,6 +424,10 @@ outliner_menu :: proc(s:^Session,w:core.World_Ref) {
             if !entity_reparent(s,e,core.NONE) {notify(s,"The entity could not leave its parent")}
         }
         command_menu_item(s,ui.id(ctx,"menu_focus"),"focus","Focus")
+        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Add to chat",{icon=.Sparkle,disabled=!s.has_project}) {
+            history.selection_add(s.selection,e)
+            ai_ask(s)
+        }
         ui.menu_separator(ctx)
         for entry,at in ([5]string{"prefab_create","prefab_apply","prefab_apply_base","prefab_revert","prefab_unlink"}) {
             command_menu_item(s,ui.id(ctx,"menu_prefab",at+1),entry)

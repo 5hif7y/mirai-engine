@@ -2531,7 +2531,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
             if ui.menu_item(ctx,ui.id(ctx,"thumbnail"),"Update thumbnail",{icon=command_icon(s,"scene_thumbnail"),disabled=s.mode!=.Edit || !scene_thumbnails_kept(s)}) {scene_thumbnail_update(s,file.id)}
         }
         asset_plugin_menus(s,file)
-        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Ask agent",{icon=.Sparkle,disabled=!s.has_project}) {
+        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Add to chat",{icon=.Sparkle,disabled=!s.has_project}) {
             asked:=make([dynamic]base.Asset_Id,context.temp_allocator)
             append(&asked,file.id,c.selected)
             append(&asked,..c.picked[:])

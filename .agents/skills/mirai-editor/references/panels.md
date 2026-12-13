@@ -75,8 +75,20 @@ or console; component/field help lives only in [inspector](inspector.md#descript
 
 ## AI panel
 
-Logic: [ai-tasks.md](ai-tasks.md); review: [ai-review.md](ai-review.md). Single continuous main chat
-for the project; parallel subagents appear around it.
+[Mirai chat](ai-tasks.md) keeps the main conversation and [reviews](ai-review.md) per project.
+The Mirai and T3 tabs keep separate drafts and share the composer and expanded view.
+
+- **T3 Code** uses the local `t3` CLI for the open project. The first visit picks the most recently
+  updated active or working thread. Changing panels keeps that choice until the thread settles.
+  Show settled reveals older threads for reading. History shows up to 40 recent messages within
+  the transcript capacity. Sending passes text through standard input. A busy thread queues it.
+  Local images travel as paths, so the agent needs access to the same files. The editor refreshes
+  the selected conversation after a change and keeps the draft when the send is unconfirmed.
+  T3 messages stay out of Mirai history. Sharing an excerpt requires a preview and explicit Share.
+- **Context** works in both tabs. Use the target for a click or a selection rectangle in the scene.
+  Escape cancels. Use **Add to chat** on the viewport, hierarchy or Content Browser. Use the plus
+  for a frozen viewport capture, an image or a command. Paste PNG images directly in the draft.
+  Click an image chip for a preview or its cross to remove it.
 
 - **Top bar avatars** (`watch_bar_build`): main agent (always) + working/waiting/reviewable
   subagents with badges (`!` permission, `?` question, or change count); click inspects, right-click
@@ -112,8 +124,8 @@ for the project; parallel subagents appear around it.
 Orbit camera (`Orbit`); `editor_tools` writes `core.View` (Play uses its own camera).
 
 - **Controls:** RMB look + WASDQE fly; MMB pan; wheel zoom (click = [ping](editor.md#pings)); LMB
-  gizmo/select/marquee; F focus. Stationary RMB opens context menu (`play_here.odin`): **Ask
-  agent**, **Play from here/camera**, and `pick_through` depth-ordered entity list.
+  gizmo/select/marquee; F focus. Stationary RMB opens context menu (`play_here.odin`): **Add
+  to chat**, **Play from here/camera**, and `pick_through` depth-ordered entity list.
   `Viewport.capture` (`Look`, `Pan`, `Select`, `Gizmo`) steals pointer from UI until Escape.
 - **Rectangle selection:** previews via `Highlight` without altering `Selection`/Details/AI context
   (enters if origin or projected AABB is inside; Shift/Ctrl append; recomputed only on change;

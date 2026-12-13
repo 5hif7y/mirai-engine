@@ -131,34 +131,36 @@ cmd_build_project :: proc(root:string,args:[]string) -> int {
     if !ok {return 2}
     target:=build.Target.Editor if args[0]=="editor" else .Game
     code,_,shaders_failed:=build_project(root,target,rest,mode,server=args[0]=="server",store_root=store_root)
-    if code==0 && target==.Editor {scenes_stale_report(root,len(rest)>0?rest[0]:".",mode)}
+    if code==0 && target==.Editor {
+        for kind in ([2]string{"scene","ui"}) {documents_stale_report(root,len(rest)>0?rest[0]:".",mode,kind)}
+    }
     return code!=0?code:shaders_failed?1:0
 }
 
-// One line after the editor of a project builds when its scenes or the recipes
+// One line per kind after the editor builds when its interfaces, scenes or recipes
 // of the engine and its plugins store what its game no longer reads (a
 // component it lost, a field under no name), with the command that names
-// them. mirai scene check runs only when what it reads changed since the
-// last one (SCENES_STAMP: the sizes and times of the scenes, recipes and its
+// them. Each check runs only when what it reads changed since the
+// last one (the sizes and times of its assets, recipes and its
 // program, and of the record of the last compile of the editor library, and
 // how many problems it found), and checks again only the scenes whose key
 // moved. The types it reads change only with that compile: a change inside
 // procedures links the library again and leaves them. Nothing is changed: a
 // scene is fixed by writing it.
 @(private="file")
-scenes_stale_report :: proc(root,folder:string,mode:Build_Mode) {
+documents_stale_report :: proc(root,folder:string,mode:Build_Mode,kind:string) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {return}
     program:=project_engine_paths(root,folder,build.engine_mode_resolve(root,mode)).author_program
     read:=make([dynamic]string,context.temp_allocator)
     append(&read,project.folder_path(p.root,.Assets),build.target_link_file(p.root,.Editor,context.temp_allocator),program)
-    append(&read,..project.recipe_folders(&p,context.temp_allocator))
+    if kind=="scene" {append(&read,..project.recipe_folders(&p,context.temp_allocator))}
     key:=u64(0)
     for path in read {
         key=base.hash_combine(key,base.name_hash(path))
-        if info,stat_error:=os.stat(path,context.temp_allocator);stat_error==nil {key=files_stat_key(key,info,".scene" if path==read[0] else "")}
+        if info,stat_error:=os.stat(path,context.temp_allocator);stat_error==nil {key=files_stat_key(key,info,fmt.tprintf(".%s",kind) if path==read[0] else "")}
     }
-    stamp:=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"build",SCENES_STAMP,allocator=context.temp_allocator)
+    stamp:=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"build",fmt.tprintf("%ss.stamp",kind),allocator=context.temp_allocator)
     problems:=-1
     if data,stamp_error:=serial.file_read(stamp,context.temp_allocator);stamp_error==.None {
         r:=serial.reader_init(data)
@@ -166,10 +168,10 @@ scenes_stale_report :: proc(root,folder:string,mode:Build_Mode) {
         if r.failed {problems=-1}
     }
     if problems<0 {
-        command:=author_command(program,root,p.root,"scene",{"check"})
+        command:=author_command(program,root,p.root,kind,{"check"})
         state,_,errors,run_error:=subprocess.exec({command=command[:]},context.temp_allocator)
         if run_error!=nil || state.exit_code>1 {return}
-        problems=0
+        problems=int(state.exit_code!=0)
         if at:=strings.last_index(string(errors),"check: ");at>=0 {
             said:=string(errors[at+len("check: "):])
             if space:=strings.index_byte(said,' ');space>0 {problems,_=strconv.parse_int(said[:space])}
@@ -180,11 +182,12 @@ scenes_stale_report :: proc(root,folder:string,mode:Build_Mode) {
         serial.write_varint(&w,u64(problems))
         _=serial.file_write_atomic(stamp,serial.writer_bytes(&w))
     }
+    if problems>0 && kind=="ui" {
+        fmt.printfln("%s: invalid interfaces (%d problems): mirai ui check --project \"%s\" names them",p.root,problems,p.root)
+        return
+    }
     if problems>0 {fmt.printfln("%s: the scenes store data the game no longer reads (%d problems): mirai scene check --project \"%s\" names them",p.root,problems,p.root)}
 }
-
-// In the build folder of a project: what the last mirai scene check of the build read and found.
-SCENES_STAMP :: "scenes.stamp"
 
 // key with the size and time of a file, or with the paths, sizes and times of
 // the files under a folder whose names end in suffix.

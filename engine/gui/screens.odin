@@ -418,6 +418,8 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
             switch {
             case failure.capacity:
                 core.report(problems,e,"gui.bind","interface %s of its %s is not shown: its lists need more than %d copies of their nodes, or memory ran out; show fewer elements",name,kind,ui.TREE_SLOTS)
+            case failure.reason[0]!=0:
+                core.report(problems,e,"gui.bind","interface %s of its %s, node %d: %s",name,kind,failure.node,serial.text_field(failure.reason[:]))
             case failure.node>=0 && failure.node<content.tree.node_count && failure.template:
                 core.report(problems,e,"gui.bind","interface %s of its %s is not shown: node %d names in braces of its text a path the game does not have, or one it cannot show; open the .ui and pick the field from the list of the game",name,kind,failure.node)
             case failure.node>=0 && failure.node<content.tree.node_count:
@@ -633,7 +635,7 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
 @(private)
 screen_retains :: proc(gui:^Gui,ctx:^ui.Context,instance:^Instance,entry:^Planned) -> bool {
     if instance.animating || instance.live || entry.hiding || !instance.shown {return false}
-    if entry.top && entry.back && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {return false}
+    if entry.top && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {return false}
     for request in gui.requests {if request.entity==entry.entity {return false}}
     return true
 }

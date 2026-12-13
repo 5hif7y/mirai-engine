@@ -332,6 +332,7 @@ options_count :: proc(o:Options) -> int {
         for i:=o.count-1;i>=0;i-=1 {if ([^]u8)(o.array)[i*o.stride]!=0 {return i+1}}
         return 0
     case o.joined!="":return strings.count(o.joined,"|")+1
+    case o.names!=nil:return len(o.names)
     }
     return 0
 }
@@ -339,6 +340,7 @@ options_count :: proc(o:Options) -> int {
 option :: proc(o:Options,index:int) -> string {
     if index<0 {return ""}
     switch {
+    case o.array==nil && o.joined=="" && o.names!=nil:return o.names[index].name if index<len(o.names) else ""
     case o.list!=nil:return o.list[index] if index<len(o.list) else ""
     case o.array!=nil:
         if index>=o.count {return ""}
@@ -382,7 +384,7 @@ option_next :: proc(w:^Options_Walk) -> (text:string,index:int,ok:bool) {
     if w.index>=w.count {return}
     index,ok=w.index,true
     w.index+=1
-    if w.options.list!=nil || w.options.array!=nil {return option(w.options,index),index,true}
+    if w.options.list!=nil || w.options.array!=nil || w.options.names!=nil {return option(w.options,index),index,true}
     bar:=strings.index_byte(w.rest,'|')
     text=w.rest if bar<0 else w.rest[:bar]
     w.rest=w.rest[bar+1:] if bar>=0 else ""

@@ -235,6 +235,38 @@ bind_pick_open :: proc(p:^Pane,ctx:^ui.Context,anchor:ui.Id,kind:author.Bind_Kin
     ui.popup_open(ctx,bind_popup(ctx),rect)
 }
 
+// Picking a different value type clears the action of the old binding.
+@(private)
+binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
+    u:=p.u
+    if n:=selected_node(u);n!=nil && raw_data(field)==raw_data(n.bind_value[:]) {
+        n.initial,n.navigate,n.back={},{},false
+        if n.kind==.Button || n.kind==.Radio {
+            info:=p.s.app.info
+            data:=widget_scope(u,p.s.app.assets,info) if p.s.app.assets!=nil else author.Path_Scope{}
+            scope,rooted:=author.node_scope(info,scope_nodes(u),u.selected,data)
+            _,leaf,walked:=author.path_walk(info,scope,path,data)
+            if rooted && walked && leaf!=nil {
+                #partial switch v in runtime.type_info_base(leaf).variant {
+                case ^runtime.Type_Info_Enum:
+                    if len(v.names)>0 && !slice.contains(v.names,serial.text_field(n.choice_name[:])) {
+                        ui.tree_text_set(n.choice_name[:],v.names[0])
+                    }
+                    n.choice,n.choice_bool=0,false
+                case ^runtime.Type_Info_Boolean:
+                    if !n.choice_bool {n.choice=0}
+                    n.choice_name,n.choice_bool={},true
+                case ^runtime.Type_Info_Integer,^runtime.Type_Info_Float:
+                    n.choice_name,n.choice_bool={},false
+                }
+            }
+        }
+    }
+    ui.tree_text_set(field,path)
+    changed(u,"Bind")
+    ui.popup_close(p.s.gui.ctx)
+}
+
 // The list of the paths a binding can take, from where the node's paths
 // start: a click on a source, a struct or an entity goes into it, one on a
 // field the binding takes binds it.
@@ -262,11 +294,6 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
             next,_,ok:=author.path_walk(info,root,prefix,data)
             if !ok {u.pick_length=0;prefix=""} else {scope=next}
         }
-        pick :: proc(p:^Pane,field:[]u8,path:string) {
-            ui.tree_text_set(field,path)
-            changed(p.u,"Bind")
-            ui.popup_close(p.s.gui.ctx)
-        }
         if prefix!="" {
             back:=prefix[:max(strings.last_index_byte(prefix,'.'),0)]
             if prefix=="@" || !strings.contains(prefix,".") && !strings.has_prefix(prefix,"@") {back=""}
@@ -275,7 +302,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
                 u.pick_length=copy(u.pick_prefix[:],back)
             }
             if kind==.Data && scope.kind!=.Sources {
-                if ui.row(ctx,ui.id(ctx,"use"),{label=fmt.tprintf("Use %s",path_shown(prefix)),icon=.Check,icon_size=11,accent=true,height=ui.metric(ctx,"row")}).clicked {pick(p,field,prefix)}
+                if ui.row(ctx,ui.id(ctx,"use"),{label=fmt.tprintf("Use %s",path_shown(prefix)),icon=.Check,icon_size=11,accent=true,height=ui.metric(ctx,"row")}).clicked {binding_pick_path(p,field,prefix)}
             }
             ui.menu_separator(ctx)
         } else if data.kind!=.Sources {
@@ -291,9 +318,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
                 for path,i in paths {
                     any=true
                     if ui.row(ctx,ui.id(ctx,"leaf",from+i+1),{label=path_shown(path),icon=.Link,icon_size=12,icon_color=ui.tone(ctx,"accent"),accent=true,height=ui.metric(ctx,"row")}).clicked {
-                        ui.tree_text_set(field,path)
-                        changed(p.u,"Bind")
-                        ui.popup_close(ctx)
+                        binding_pick_path(p,field,path)
                         picked=true
                     }
                 }
@@ -339,7 +364,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:author.Bind_Kind) {
                     case e.navigable:              icon=.Chevron_Right
                     }
                     if ui.row(ctx,ui.id(ctx,"entry",i+1),{label=e.name,detail="storage" if e.storage else "",icon=icon,icon_size=12,icon_color=ui.tone(ctx,"accent") if e.fits else ui.tone(ctx,"text_muted"),accent=true,height=ui.metric(ctx,"row")}).clicked {
-                        if e.fits && !(e.navigable && kind==.Data) {pick(p,field,author.path_join(prefix,e.name))} else if e.navigable {
+                        if e.fits && !(e.navigable && kind==.Data) {binding_pick_path(p,field,author.path_join(prefix,e.name))} else if e.navigable {
                             u.pick_length=copy(u.pick_prefix[:],author.path_join(prefix,e.name))
                             u.pick_scroll=0
                         }
@@ -439,8 +464,8 @@ ui_bind_api_default :: proc() -> Ui_Bind_Api {return {provider={register=bind_ap
 Ui_Paths_Params :: struct {
     asset:base.Asset_Id,
     node:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Its name; the paths of a node inside a List start at its element"`,
-    binding:[16]u8 `mirai:"text,label=Text; Value; Visible; Selected; Disabled; Items; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
-    prefix:[ui.TREE_PATH_CAPACITY]u8 `mirai:"text,label=The path walked so far. Empty: the sources (the components of the entity the interface is for and the storages); past a struct its fields; past a field of type Entity the components of that entity"`,
+    binding:[16]u8 `mirai:"text,label=Text; Value; Visible; Selected; Disabled; Items; Key; Format; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
+    prefix:[ui.TREE_PATH_CAPACITY]u8 `mirai:"text,optional,label=The path walked so far. Empty: the sources (the components of the entity the interface is for and the storages); past a struct its fields; past a field of type Entity the components of that entity"`,
 }
 Ui_Rename_Params :: struct {
     from:[ui.TREE_PATH_CAPACITY]u8 `mirai:"text,label=Each path that is it or starts with it and a dot starts with to instead"`,
@@ -448,18 +473,7 @@ Ui_Rename_Params :: struct {
 }
 Ui_Empty_Params :: struct {}
 
-Ui_Paths_Result :: struct {
-    scope:author.Path_Scope_Kind `mirai:"label=What the entries are: the sources; the fields of a struct; or the components of an entity"`,
-    entries:[]Ui_Path_Entry,
-}
-Ui_Path_Entry :: struct {
-    name:string `mirai:"label=@ is the data an instance of the widget gives it"`,
-    path:string `mirai:"label=What prefix takes, and a bind_ key of ui.write"`,
-    type:string `mirai:"optional,label=Its type in the game; @ has none"`,
-    fits:bool `mirai:"label=Whether the binding takes it"`,
-    navigable:bool `mirai:"label=Whether it is a prefix that goes on"`,
-    storage:bool `mirai:"optional,label=A storage; absent: a component or a field"`,
-}
+Ui_Describe_Params :: struct {kind:[32]u8 `mirai:"text,optional,label=Node kind or empty for the catalog"`}
 Ui_Check_Result :: struct {
     problems:[]Ui_Check_Problem `mirai:"label=Each binding the game lacks once and each .ui that does not load; at most 16 by .ui"`,
 }
@@ -477,61 +491,27 @@ Ui_Rename_Result :: struct {
 
 @(private)
 bind_api_register :: proc(s:^editor.Session) {
-    editor.api_method_register(s,{params=type_info_of(Ui_Paths_Params),result=type_info_of(Ui_Paths_Result),name="ui.paths",summary="Lists what a binding of a node of a .ui can take, one level of the data of the game at a time.",flags={.Read_Only},run=api_paths})
+    editor.api_method_register(s,{params=type_info_of(Ui_Describe_Params),result=type_info_of(author.Ui_Description),name="ui.describe",summary="Node kinds, children, bindings, property and style types for ui.write and ui.patch.",flags={.Read_Only},run=api_describe})
+    editor.api_method_register(s,{params=type_info_of(Ui_Paths_Params),result=type_info_of(author.Ui_Paths_Result),name="ui.paths",summary="Lists what a binding of a node of a .ui can take, one level of the data of the game at a time.",flags={.Read_Only},run=api_paths})
     editor.api_method_register(s,{params=type_info_of(Ui_Empty_Params),result=type_info_of(Ui_Check_Result),name="ui.check",summary="Checks every .ui of the project against the types of the game of this build: the paths they bind that the game lacks, the names of styles, tokens, components and parameters that resolve to nothing, and each .ui that does not load with why.",flags={.Read_Only},run=api_check})
     editor.api_method_register(s,{params=type_info_of(Ui_Rename_Params),result=type_info_of(Ui_Rename_Result),name="ui.path.rename",summary="Follows a field or a source the code renamed in the paths of every .ui: bindings, widget data and the fields of texts. One step of history per file.",run=api_rename})
 }
 
 @(private)
-api_binding :: proc(text:string) -> (binding:ui.Binding,data,ok:bool) {
-    if text=="Data" {return .Text,true,true}
-    for b in ui.Binding {if fmt.tprintf("%v",b)==text {return b,false,true}}
-    return
-}
-
-// The records of a .ui and the row of a node of its tree, by its name.
-@(private)
-api_node :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id,name:string,records:^author.Records) -> (row:int,ok:bool) {
-    a:=s.app.assets
-    api_flush(s)
-    if a==nil || !author.records_read(author.assets_of(a),id,records,context.temp_allocator) {
-        api.call_failf(call,api.INVALID_PARAMS,"asset %v is not a .ui that loads; pass the id of a .ui of the project",id)
-        return
-    }
-    for &n,i in records.nodes {if serial.text_field(n.name[:])==name {return i,true}}
-    api.call_failf(call,api.INVALID_PARAMS,"the .ui has no node named '%s'; give the name a node of its tree has",name)
-    return
+api_describe :: proc(s:^editor.Session,call:^api.Call) {
+    p:=api.call_params(call,Ui_Describe_Params)
+    result,why:=author.ui_describe(serial.text_field(p.kind[:]))
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    api.call_result(call,author.Ui_Description)^=result
 }
 
 @(private)
 api_paths :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Ui_Paths_Params)
-    binding,data,known:=api_binding(serial.text_field(p.binding[:]))
-    if !known {api.call_fail(call,api.INVALID_PARAMS,"binding is one of Text, Value, Visible, Selected, Disabled, Items, Key, Image, Tint, Variant or Data");return}
-    records:author.Records
-    row,ok:=api_node(s,call,p.asset,serial.text_field(p.node[:]),&records)
-    if !ok {return}
-    info:=s.app.info
-    kind:=author.Bind_Kind.Data if data else author.bind_kind(binding,records.nodes[row].kind)
-    widget:=author.widget_scope_of(author.assets_of(s.app.assets),info,p.asset)
-    // A key is a field of the element of its List: where the node it holds starts.
-    root,rooted:=author.node_scope(info,records.nodes[:],row+1 if kind==.Key else row,widget)
-    if !rooted {api.call_fail(call,api.INVALID_PARAMS,"the node is inside a List that binds no array: bind its Items first");return}
-    prefix:=serial.text_field(p.prefix[:])
-    scope:=root
-    if prefix!="" {
-        next,_,walked:=author.path_walk(info,root,prefix,widget)
-        if !walked || next.kind==.Sources && prefix!="" {api.call_failf(call,api.INVALID_PARAMS,"prefix '%s' is not a source, a struct or an entity of the game; walk it one name at a time from the entries ui.paths gives",prefix);return}
-        scope=next
-    }
-    entries:=make([dynamic]Ui_Path_Entry,call.allocator)
-    // What an instance of this widget gives it, which its @ paths read.
-    if prefix=="" && widget.kind!=.Sources {append(&entries,Ui_Path_Entry{name="@",path="@",fits=author.type_fits(widget.info,kind),navigable=true})}
-    for &e in author.path_entries(info,scope,kind) {
-        if !e.navigable && !e.fits {continue}
-        append(&entries,Ui_Path_Entry{name=e.name,path=author.path_join(prefix,e.name),type=fmt.tprintf("%v",e.info.id),fits=e.fits,navigable=e.navigable,storage=e.storage})
-    }
-    api.call_result(call,Ui_Paths_Result)^={scope.kind,entries[:]}
+    api_flush(s)
+    result,why:=author.ui_paths(author.assets_of(s.app.assets),s.app.info,p.asset,serial.text_field(p.node[:]),serial.text_field(p.binding[:]),serial.text_field(p.prefix[:]))
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    api.call_result(call,author.Ui_Paths_Result)^=result
 }
 
 // Writes records as a step of the history of the document of their .ui. A

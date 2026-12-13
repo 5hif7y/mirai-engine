@@ -36,6 +36,11 @@ Ui_Inspect_Params :: struct {
     node:string `mirai:"optional,label=name or #row: that node and what it holds, with the styles and animations they take; absent: the whole file"`,
 }
 
+Ui_Patch_Params :: struct {
+    asset:string `mirai:"label=Path or id of an existing .ui"`,
+    patch:serial.Json `mirai:"label=One edit or ordered array of edits. Each names node and one of set (properties, null resets), insert (child object), move (parent name), rename (new name), remove (true). Optional before names a sibling for insert or move"`,
+}
+
 Ui_Write_Params :: struct {
     asset:string `mirai:"label=the path of a .ui of the project (hud/hud.ui), or its id"`,
     node:string `mirai:"optional,label=name or #row: the document declares that node and what it holds, and nothing else of the file changes; absent: the whole file"`,
@@ -46,6 +51,7 @@ Ui_Write_Params :: struct {
 tree_api_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{name="ui.inspect",summary="A .ui, or one of its nodes, as the document ui.write takes back: its nodes nested, each with what differs from a new node of its kind, and the styles and animations they take.",params=type_info_of(Ui_Inspect_Params),result=type_info_of(Tree_Inspect),flags={.Read_Only},run=api_tree_inspect})
     editor.api_method_register(s,{name="ui.write",summary="Makes a .ui, or one of its nodes, say what a document declares, as ui.inspect gives it; a widget is a .ui of its own and another uses it by name through use. Nodes are matched by name, the others are made and those it does not declare go; a node with key shows that key of the .strings of the project, and its text is what the key says in the language texts are written in. A path its nodes bind that the game of this build lacks fails with what the game has there, and changes nothing. One step of history. On the command line document=@file reads it from a file, and a path that does not exist yet makes the .ui.",params=type_info_of(Ui_Write_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_write})
+    editor.api_method_register(s,{name="ui.patch",summary="Edits named nodes without replacing siblings or children. All edits validate and save together as one history step.",params=type_info_of(Ui_Patch_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_patch})
     capture_api_register(s)
     nodes_bind(s)
 }
@@ -121,21 +127,31 @@ Tree_Write_Answer :: struct {
 }
 
 @(private)
-api_tree_write :: proc(s:^editor.Session,call:^api.Call) {
+api_tree_write :: proc(s:^editor.Session,call:^api.Call) {tree_edit(s,call,false)}
+@(private)
+api_tree_patch :: proc(s:^editor.Session,call:^api.Call) {tree_edit(s,call,true)}
+@(private)
+tree_edit :: proc(s:^editor.Session,call:^api.Call,patch:bool) {
     reading:=call_reading(call)
     defer call_read(call,&reading)
     texts:author.Texts
     args,args_ok:=tree_args(s,&reading,&texts)
     if !args_ok {return}
     for key in args.keys {
+        if patch {
+            if key!="asset" && key!="patch" {api.call_failf(call,api.INVALID_PARAMS,"ui.patch has no '%s'",key);return}
+            continue
+        }
         if key!="asset" && key!="node" && key!="document" {api.call_failf(call,api.INVALID_PARAMS,"ui.write has no '%s'; it has asset, node and document",key);return}
     }
-    text,found:=author.tree_arg(&args,"document")
+    text,found:=author.tree_arg(&args,"patch" if patch else "document")
+    if patch && !found {api.call_fail(call,api.INVALID_PARAMS,"patch is required");return}
     if !found {api.call_fail(call,api.INVALID_PARAMS,"document is required: as ui.inspect gives it, with what it declares; on the command line document=@file reads it from a file");return}
     // A path that names nothing yet makes the .ui, once its document reads
     // and its tree is known to load: a refused one leaves no file.
     path,fresh,named:=tree_asset_new(s,&args)
     if !named {return}
+    if patch && fresh {api.call_fail(call,api.INVALID_PARAMS,"patch needs an existing interface");return}
     r:author.Records
     id:base.Asset_Id
     if fresh {
@@ -148,7 +164,11 @@ api_tree_write :: proc(s:^editor.Session,call:^api.Call) {
     }
     root,root_ok:=author.tree_arg_row(&args,&r,"node")
     if !root_ok {return}
-    made,removed,applied:=author.document_apply(&args,&r,root,text)
+    made,removed:int
+    applied:bool
+    if patch {made,removed,applied=author.document_patch(&args,&r,text)} else {
+        made,removed,applied=author.document_apply(&args,&r,root,text)
+    }
     if !applied {return}
     a:=author.assets_of(s.app.assets)
     api_flush(s)

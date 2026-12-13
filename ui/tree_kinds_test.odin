@@ -576,7 +576,7 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
     defer tree_destroy(&s.tree)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}},fill={40,40,40,255}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="menu",layout={width=fixed(300),height=fixed(200),direction=.Column,gap=4}})
-    tree_node(&s.tree,root,{kind=.Button,name="to_playing",style=style,text="Play",bind_value="Test.screen",choice=u16(Test_Screen.Playing),layout={width=fixed(120),height=fixed(24)}})
+    tree_node(&s.tree,root,{kind=.Button,name="to_playing",style=style,text="Play",bind_value="Test.screen",choice_name="Playing",layout={width=fixed(120),height=fixed(24)}})
     tree_node(&s.tree,root,{kind=.Button,name="next_page",style=style,text="Next",bind_value="Test.page",choice=3,layout={width=fixed(120),height=fixed(24)}})
     tree_node(&s.tree,root,{kind=.Button,name="plain",style=style,text="Plain",layout={width=fixed(120),height=fixed(24)}})
     host:=test_host(&s.host,&s.schema,s.type,&s.values)
@@ -615,4 +615,98 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
         testing.expectf(t,clicked>=0 && (changed>clicked)==c.writes && (changed>=0)==c.writes,"%s: clicked %d, changed %d",c.name,clicked,changed)
     }
     testing.expect(t,s.values.screen==.Playing && s.values.page==3,"What the buttons wrote reached the game")
+}
+
+@(test)
+choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^testing.T) {
+    Level :: enum u8 {Low=2,High=241}
+    Options :: struct {level:Level,enabled:bool}
+    s:Test_Kinds
+    serial.schema_init(&s.schema)
+    defer serial.schema_destroy(&s.schema)
+    index,added:=serial.schema_add(&s.schema,Options)
+    if !testing.expect(t,added) {return}
+    values:=Options{level=.High}
+    host:=test_host(&s.host,&s.schema,index,&values)
+    for spec in ([?]string{"","Fast=High|Slow=Low","Hihg","1"}) {
+        testing.expect(t,tree_init(&s.tree))
+        defer tree_destroy(&s.tree)
+        root:=tree_node(&s.tree,-1,{kind=.Box})
+        selector:=tree_node(&s.tree,root,{kind=.Selector,bind_value="Test.level",text=spec})
+        button:=tree_node(&s.tree,root,{kind=.Button,bind_value="Test.level",choice_name="High"})
+        tree_node(&s.tree,root,{kind=.Button,bind_value="Test.enabled",choice_bool=true,choice=1})
+        ok:=tree_instance_init(&s.instance,&s.tree,host)
+        if !ok {
+            testing.expectf(t,(spec=="Hihg" || spec=="1") && s.instance.failure.node==int(selector),"%s: %s",spec,serial.text_field(s.instance.failure.reason[:]))
+            continue
+        }
+        defer tree_instance_destroy(&s.instance)
+        testing.expect(t,spec=="" || spec=="Fast=High|Slow=Low")
+        plan:=s.instance.bounds[button]
+        testing.expect_value(t,plan.choice,f64(241))
+        b:=plan.value
+        b.offset=0
+        testing.expect_value(t,bound_number(&values,b),f64(241))
+        expected:=[2]f64{2,241} if spec=="" else [2]f64{241,2}
+        testing.expect(t,slice.equal(s.instance.option_values[:],expected[:]))
+    }
+    for bad in ([?]Node_Desc{
+        {kind=.Button,bind_value="Test.level",choice=2},
+        {kind=.Button,bind_value="Test.enabled",choice=1},
+        {kind=.Button,bind_value="Test.level",choice_name="Hihg"},
+    }) {
+        testing.expect(t,tree_init(&s.tree))
+        defer tree_destroy(&s.tree)
+        tree_node(&s.tree,-1,bad)
+        if tree_instance_init(&s.instance,&s.tree,host) {
+            tree_instance_destroy(&s.instance)
+            testing.expect(t,false,"wrong type or member accepted")
+        } else {testing.expect(t,s.instance.failure.reason[0]!=0)}
+    }
+}
+
+@(test)
+local_pages_unwind_cancel_and_only_report_the_active_page :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Kinds
+    if !testing.expect(t,tree_init(&s.tree)) {return}
+    defer tree_destroy(&s.tree)
+    ctx.navigation=true
+    pages:=tree_node(&s.tree,-1,{kind=.Switcher,initial="Home",layout={width=fixed(300),height=fixed(240)}})
+    home:=tree_node(&s.tree,pages,{kind=.Box,name="Home",layout={direction=.Column}})
+    size:=Layout{width=fixed(120),height=fixed(32)}
+    tree_node(&s.tree,home,{kind=.Button,name="other",layout=size})
+    open:=tree_node(&s.tree,home,{kind=.Button,name="open",navigate="Options",layout=size})
+    options:=tree_node(&s.tree,pages,{kind=.Box,name="Options"})
+    deeper:=tree_node(&s.tree,options,{kind=.Button,name="deeper",navigate="Audio",layout=size})
+    audio:=tree_node(&s.tree,pages,{kind=.Box,name="Audio"})
+    tree_node(&s.tree,audio,{kind=.Button,name="return",back=true,layout=size})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,nil)) {return}
+    defer tree_instance_destroy(&s.instance)
+    input:=test_input()
+    frame :: proc(ctx:^Context,input:^Input,s:^Test_Kinds) {test_frame(ctx,input,test_kinds_build,s)}
+    frame(&ctx,&input,&s)
+    ctx.focus,ctx.focus_ring=tree_element_id(&ctx,"open"),true
+    for target in ([?]string{"deeper","return"}) {
+        input.pad={.Accept}
+        frame(&ctx,&input,&s)
+        frame(&ctx,&input,&s)
+        testing.expect_value(t,ctx.focus,tree_element_id(&ctx,target))
+    }
+    for row in ([?]i32{open,deeper}) {
+        state,_:=tree_node_state(&s.tree,&s.instance,int(row))
+        testing.expect(t,!state.shown)
+    }
+    for target in ([?]string{"deeper","open"}) {
+        input.pad={.Cancel}
+        frame(&ctx,&input,&s)
+        testing.expect(t,ctx.escape_used)
+        frame(&ctx,&input,&s)
+        testing.expect_value(t,ctx.focus,tree_element_id(&ctx,target))
+    }
+    input.pad={.Cancel}
+    frame(&ctx,&input,&s)
+    testing.expect(t,!ctx.escape_used,"the screen owns Back at the root")
 }

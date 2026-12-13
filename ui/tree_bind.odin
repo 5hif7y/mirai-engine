@@ -1,6 +1,7 @@
 package ui
 
 import "base:runtime"
+import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:slice"
@@ -114,6 +115,7 @@ Bind_Scope :: struct {
 Bind_Failure :: struct {
     node:int,          // -1: none
     binding:Binding,
+    reason:[240]u8,
     template:bool,     // its text names in braces what failed
     capacity:bool,     // the lists of the tree need more than TREE_SLOTS slots, or memory ran out
 }
@@ -123,6 +125,7 @@ Bound :: struct {
     offset,size:u32, // in the frame of the node, once the plan is made; till then, in the bytes of region
     region:i32,
     kind:serial.Type_Kind,
+    unsigned_enum:bool,
     text:bool,    // an array of bytes holding NUL-terminated text
     bound:bool,
     count:u32,    // of an array: a color has 4
@@ -147,7 +150,7 @@ Bound_Predicate :: struct {
     match:string, // slice into Widget_Tree.strings when field.text
 }
 @(private)
-Node_Bound :: struct {text,value:Bound,visible,selected,disabled:Bound_Predicate,image,tint,variant,options:Bound}
+Node_Bound :: struct {choice:f64,options_first,options_count:int,text,value:Bound,visible,selected,disabled:Bound_Predicate,image,tint,variant,options:Bound}
 // The array a List builds its node for.
 @(private)
 Node_Items :: struct {
@@ -315,7 +318,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
 // A field a node shows or reads. want: what it must hold; Option, what a
 // Selector or a Dropdown binds: a number, or an enum or text its options name.
 @(private)
-Bound_Want :: enum u8 {Shown,Number,Option,Asset,Color,Name,Entity,Data,Key}
+Bound_Want :: enum u8 {Shown,Number,Option,Choice,Asset,Color,Name,Entity,Data,Key}
 @(private)
 tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,want:Bound_Want) -> (bound:Bound,ok:bool) {
     if path=="" {return {},true}
@@ -333,7 +336,13 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
     case .Bool,.Int,.Uint,.Float,.Enum:
         if t.kind==.Float && t.size!=4 && t.size!=8 {return {},false}
         if want==.Asset || want==.Color || want==.Entity || want==.Key && (t.kind==.Float || t.kind==.Bool) {return {},false}
-        if t.kind==.Enum && want!=.Number {bound.choices_of,bound.choices_type=schema,field_type}
+        if t.kind==.Enum {
+            bound.choices_of,bound.choices_type=schema,field_type
+            // The wire schema records member values but no signedness.
+            for c in bound_choices(bound) {
+                if t.size<8 && t.size>0 && c.value>=i64(1)<<(t.size*8-1) {bound.unsigned_enum=true;break}
+            }
+        }
         if want==.Name && t.kind!=.Enum {return {},false}
     case .Array:
         elem:=serial.schema_type(schema,t.elem)
@@ -408,11 +417,7 @@ tree_bind_predicate :: proc(instance:^Tree_Instance,scope:Bind_Scope,expr:string
         for choice in bound_choices(b) {
             if choice.name==rhs {pred.number,matched=f64(choice.value),true;break}
         }
-        if !matched {
-            v,parsed:=strconv.parse_i64(rhs)
-            if !parsed {return {},false}
-            pred.number=f64(v)
-        }
+        if !matched {return {},false}
     case:
         v,parsed:=strconv.parse_f64(rhs)
         if !parsed || math.is_nan(v) || math.is_inf(v) {return {},false}
@@ -442,15 +447,96 @@ bound_write_text :: proc(values:rawptr,b:Bound,value:string) {
     copy(bytes[:len(bytes)-1],value)
 }
 
-// The number an option named value writes into the field b: of an enum, the
-// value of the member named so when it has one; else value read as a number.
+// A numeric option must survive the trip through a Changed event and its field.
 @(private)
-bound_option_number :: proc(b:Bound,value:string) -> f64 {
-    for choice in bound_choices(b) {
-        if choice.name==value {return f64(choice.value)}
+choice_fits :: proc(b:Bound,v:f64) -> bool {
+    if math.is_nan(v) || math.is_inf(v) {return false}
+    if b.kind==.Float {return b.size==8 || !math.is_inf(f32(v))}
+    if b.kind==.Bool {return v==0 || v==1}
+    if math.trunc(v)!=v || math.abs(v)>9007199254740991 {return false}
+    bits:=b.size*8
+    if bits==0 || bits>64 {return false}
+    if b.kind==.Uint || b.unsigned_enum {return v>=0 && (bits==64 || v<f64(u64(1)<<bits))}
+    top:=f64(u64(1)<<(bits-1))
+    return v>=-top && v<top
+}
+
+@(private)
+choice_parse :: proc(b:Bound,word:string) -> (value:f64,ok:bool) {
+    if b.kind==.Enum {
+        for c in bound_choices(b) {
+            if c.name==word {return f64(c.value),choice_fits(b,f64(c.value))}
+        }
+        return
     }
-    number,_:=strconv.parse_f64(value)
-    return number
+    if b.kind==.Bool {return f64(int(word=="true")),word=="true" || word=="false"}
+    v,parsed:=strconv.parse_f64(word)
+    return v,parsed && choice_fits(b,v)
+}
+
+@(private)
+choice_error :: proc(failure:^Bind_Failure,index:int,b:Bound,word:string) -> bool {
+    failure^={node=index,binding=.Value}
+    message:=fmt.tprintf("invalid choice or option '%s' for %v",word,b.kind)
+    if b.kind==.Enum {
+        names:=make([dynamic]string,context.temp_allocator)
+        for c in bound_choices(b) {append(&names,c.name)}
+        message=fmt.tprintf("%s, expected one of %s",message,strings.join(names[:],", ",context.temp_allocator))
+    }
+    tree_text_set(failure.reason[:],message)
+    return false
+}
+
+// Labels are presentation. Resolve values against the binding once, even for
+// sparse enums and labels whose order differs from the order of the members.
+@(private)
+choices_plan :: proc(instance:^Tree_Instance,tree:^Widget_Tree,node:^Node,index:int) -> bool {
+    plan:=&instance.bounds[index]
+    b:=plan.value
+    plan.choice=f64(node.choice)
+    if !b.bound {return true}
+    if node.kind==.Button || node.kind==.Radio {
+        ref:=node.choice_name
+        if ref.length!=0 {
+            name:=string(tree.strings[ref.offset:][:ref.length])
+            v,ok:=choice_parse(b,name)
+            if b.kind!=.Enum || !ok {return choice_error(&instance.failure,index,b,name)}
+            plan.choice=v
+        } else if b.kind==.Enum || (b.kind==.Bool)!=node.choice_bool || !choice_fits(b,plan.choice) {
+            return choice_error(&instance.failure,index,b,fmt.tprintf("%d",node.choice))
+        }
+        return true
+    }
+    if node.kind!=.Selector && node.kind!=.Dropdown {return true}
+    if plan.options.bound {return b.kind!=.Enum || choice_error(&instance.failure,index,b,"bind_items requires an index")}
+    spec:=string(tree.strings[node.text_offset:][:node.text_length])
+    if b.kind!=.Enum && strings.index_byte(spec,'=')<0 {return true}
+    plan.options_first=len(instance.option_values)
+    // Translated labels come from a key and follow declaration order.
+    inferred:=(spec=="" || .Localized in node.flags) && b.kind==.Enum
+    choices:=bound_choices(b)
+    count:=len(choices) if inferred else strings.count(spec,"|")+1
+    rest:=spec
+    for i in 0..<count {
+        word:string
+        if inferred {word=choices[i].name} else {
+            entry,_,next:=strings.partition(rest,"|")
+            rest=next
+            if eq:=strings.index_byte(entry,'=');eq>=0 {
+                word=strings.trim_space(entry[eq+1:])
+            } else if b.kind==.Enum {word=strings.trim_space(entry)}
+        }
+        if b.text {
+            if word=="" || len(word)>=int(b.size) {return choice_error(&instance.failure,index,b,word)}
+            continue
+        }
+        v,valid:=choice_parse(b,word)
+        if !valid {return choice_error(&instance.failure,index,b,word)}
+        if b.kind==.Float && b.size==4 {v=f64(f32(v))}
+        if _,err:=append(&instance.option_values,v);err!=nil {instance.failure={node=index,capacity=true};return false}
+        plan.options_count+=1
+    }
+    return true
 }
 
 // The position in options, "Label=Value|...", of the one whose value the field holds; -1: none.
@@ -462,7 +548,7 @@ tree_option_chosen :: proc(values:rawptr,b:Bound,options:string) -> int {
         entry:=rest if bar<0 else rest[:bar]
         if equal:=strings.index_byte(entry,'=');equal>=0 {
             value:=strings.trim_space(entry[equal+1:])
-            matches:=bound_bytes(values,b)==value if b.text else f32(bound_number(values,b))==f32(bound_option_number(b,value))
+            matches:=bound_bytes(values,b)==value
             if matches {return i}
         }
         if bar<0 {return -1}
@@ -963,7 +1049,7 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
 @(private)
 bound_number :: proc(values:rawptr,b:Bound) -> f64 {
     p:=rawptr(uintptr(values)+uintptr(b.offset))
-    #partial switch b.kind {
+    #partial switch serial.Type_Kind.Uint if b.unsigned_enum else b.kind {
     case .Bool:return 1 if (cast(^u8)p)^!=0 else 0
     case .Float:return f64((cast(^f32)p)^) if b.size==4 else (cast(^f64)p)^
     case .Int,.Enum:
@@ -989,7 +1075,7 @@ bound_number :: proc(values:rawptr,b:Bound) -> f64 {
 bound_write :: proc(values:rawptr,b:Bound,value:f64) {
     if values==nil || !b.bound {return}
     p:=rawptr(uintptr(values)+uintptr(b.offset))
-    #partial switch b.kind {
+    #partial switch serial.Type_Kind.Uint if b.unsigned_enum else b.kind {
     case .Bool:(cast(^bool)p)^=value!=0
     case .Float:if b.size==4 {(cast(^f32)p)^=f32(value)} else {(cast(^f64)p)^=value}
     case .Int,.Enum:

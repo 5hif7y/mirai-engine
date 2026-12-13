@@ -78,7 +78,12 @@ Invalid writes change nothing and report location (`nodes[0].children[2]: ...`).
   via `widget_params_follow`.
 - `ui.capture`: renders `.ui` offscreen at design size × density with `Scene`/`Checker`/`Color`
   background, forced `node` `states`, `variant`, `language`, `family`, and `seconds` elapsed.
-- `ui.paths`, `ui.check`, `ui.path.rename`, and `texts.list`/`set`/`missing`/`export`/`import`.
+- `ui.describe` lists kinds and their keys. `ui.paths` offers enum names and write behavior.
+  `ui.patch` accepts one operation or a batch (`set`, `insert`, `move`, `rename`, `remove`)
+  against named nodes. Validate the whole result before writing it as one history step.
+  [Local pages](../../../../docs/game/ui/menus-settings.md#add-a-page) use `initial`, `navigate`
+  and `back`. A bound button writes a checked enum name, boolean or number in `choice`.
+- `ui.check`, `ui.path.rename`, and `texts.list`/`set`/`missing`/`export`/`import`.
 
 ```sh
 mirai rpc ui.inspect asset=hud/hud.ui node=hud

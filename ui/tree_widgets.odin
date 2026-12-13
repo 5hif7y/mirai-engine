@@ -138,8 +138,13 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Selector,.Dropdown:
         options:=tree_options(b,index,values,content)
         spec:=string(tree.strings[node.text_offset:][:node.text_length])
-        valued:=bound.value.bound && !bound.options.bound && strings.index_byte(spec,'=')>=0
+        valued:=bound.value.text && !bound.options.bound && strings.index_byte(spec,'=')>=0
         chosen:=tree_option_chosen(values,bound.value,spec) if valued else int(current) if bound.value.bound else int(instance.slot[slot].held)
+        numbers:=instance.option_values[bound.options_first:][:bound.options_count]
+        if len(numbers)>0 {
+            chosen=-1
+            for value,i in numbers {if value==current {chosen=i;break}}
+        }
         next:=chosen
         if node.kind==.Selector {game_selector(ctx,node_id,options,&next,control)} else {
             dropdown(ctx,node_id,options,&next,{look=style,layout=&node.layout,disabled=disabled})
@@ -147,10 +152,10 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         }
         if next!=chosen {
             written,text:=f64(next),""
-            if valued {
-                value:=option_value(spec,next)
-                if bound.value.text {text=value} else {written=bound_option_number(bound.value,value)}
-            }
+            if len(numbers)>0 {
+                if next<0 || next>=len(numbers) {return}
+                written=numbers[next]
+            } else if valued {text=option_value(spec,next)}
             switch {
             case bound.value.text:  bound_write_text(values,bound.value,text);bound_mark_dirty(instance,bound.value)
             case bound.value.bound: bound_write(values,bound.value,written);bound_mark_dirty(instance,bound.value)
@@ -160,12 +165,12 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             changed(ctx,b,node,index,item,base_style,written,text=text)
         }
     case .Radio:
-        chosen:=bound.value.bound && int(current)==int(node.choice) || !bound.value.bound && selected
+        chosen:=bound.value.bound && current==bound.choice || !bound.value.bound && selected
         if game_radio(ctx,node_id,chosen,control) && !chosen {
-            bound_write(values,bound.value,f64(node.choice))
+            bound_write(values,bound.value,instance.bounds[index].choice)
             bound_mark_dirty(instance,bound.value)
             b.animating=true
-            changed(ctx,b,node,index,item,base_style,f64(node.choice))
+            changed(ctx,b,node,index,item,base_style,instance.bounds[index].choice)
         }
     case .Rich_Text:
         if link:=rich_text(ctx,node_id,content,style.text,node.layout,tree.images[:tree.image_count],style.mark,reveal);link!=0 {
@@ -205,7 +210,10 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
 @(private)
 tree_options :: proc(b:^Tree_Build,index:int,values:rawptr,content:string) -> Options {
     o:=&b.instance.bounds[index].options
-    if !o.bound {return {joined=content}}
+    if !o.bound {
+        if content=="" {return {names=bound_choices(b.instance.bounds[index].value)}}
+        return {joined=content}
+    }
     options:=Options{array=rawptr(uintptr(values)+uintptr(o.offset)),count=int(o.count),stride=int(o.stride)}
     if o.elem==.Enum {options.size,options.names,options.joined=int(o.stride),bound_choices(o^),content}
     return options
@@ -262,11 +270,12 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
         tree_emit(b,{name=node.name,node=i32(index),kind=.Clicked,item=item})
         tree_sound(ctx,base_style,.Press)
         state.clicked=true
+        if node.navigate!=0 || node.back {b.route={node.navigate,node_id,node.back}}
         if bound:=instance.bounds[index].value;bound.bound {
-            bound_write(values,bound,f64(node.choice))
+            bound_write(values,bound,instance.bounds[index].choice)
             bound_mark_dirty(instance,bound)
             b.animating=true
-            tree_emit(b,{name=node.name,node=i32(index),kind=.Changed,item=item,value=f64(node.choice)})
+            tree_emit(b,{name=node.name,node=i32(index),kind=.Changed,item=item,value=instance.bounds[index].choice})
         }
     }
     if !takes {return}
@@ -292,8 +301,6 @@ tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,va
     bound:=b.instance.bounds[index].text
     buffer:[]u8
     if bound.bound && bound.text && values!=nil {buffer=([^]u8)(rawptr(uintptr(values)+uintptr(bound.offset)))[:bound.size]}
-    scratch:[1]u8
-    if buffer==nil {buffer=scratch[:]}
     length:=len(bound_bytes(values,bound)) if bound.bound && values!=nil else 0
     // The text keeps a zero after it.
     room:=buffer[:max(len(buffer)-1,0)]

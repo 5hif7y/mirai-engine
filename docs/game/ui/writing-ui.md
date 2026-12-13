@@ -84,20 +84,8 @@ before binding it. A path that starts with `@` is of a widget and is checked whe
 
 ## Without an editor
 
-`mirai ui` reads and writes the same document as text, with no editor
-([text-sources.md](../assets/text-sources.md) has the loop):
-
-```
-mirai ui read hud/hud.ui --out hud.json
-mirai ui write hud/hud.ui hud.json
-mirai ui check
-```
-
-- `read <asset>` prints the document of a `.ui`, or writes it to `--out`. `write <asset> <file>`
-  makes the asset say the document of that file, making an asset that does not exist.
-  `check` also reads `game/`: the literals `gui.clicked` and its like name are nodes of a `.ui`.
-- `write` refuses what `ui.write` refuses, with its message, and leaves the file as it was. Paths
-  are checked against the built game: `mirai build editor .` after its code changes.
+Use [the CLI and patch examples](../assets/text-sources.md#small-edits) to read a subtree,
+look up a type, search for references and edit named nodes in a binary `.ui`.
 
 ## Controls
 

@@ -6,23 +6,15 @@ import render "mirai:engine/render"
 import scene "mirai:engine/scene"
 import "mirai:host"
 
-// The shell of the game: main menu, pause and graphics settings, with mouse
-// and keyboard. assets/menu/shell.ui is one Modal screen with a page per
-// Shell_Page; Shell.page says which shows. The buttons that go to a page
-// write it there themselves (they bind Shell.page and say the page in
-// choice), and shell_frame changes it for the Menu action and for what a
-// button does besides. Add a screen by adding a member of Shell_Page, a page
-// named like it there and a button that writes it. The engine does the rest:
-// gui.menu_pressed is Escape or Start, UI_Screen.pause stops the clock while
-// the screen shows, and the mouse is free while a Modal is up.
-//
+// Only game states belong here. The pause menu owns its local pages and Back.
+// A Modal screen frees the pointer. UI_Screen.pause also stops the solo clock.
 // Its settings page binds the fields of Graphics_Settings and Display_Settings
 // directly: its selectors write them and the engine keeps them. The preset
 // selector binds Shell.quality, the preset the fields are at, and names one here.
 
 // The pages of shell.ui: its Switcher shows the page named like the member.
 // While Playing there is none and the screen is hidden.
-Shell_Page :: enum i32 {Menu,Pause,Settings,Playing}
+Shell_Page :: enum i32 {Menu,Pause,Playing}
 
 // On the entity that shows shell.ui.
 @(component)
@@ -70,12 +62,11 @@ shell_frame :: proc(
         #partial switch shell.page {
         case .Playing:  shell.page=.Pause
         case .Pause:    shell.page=.Playing
-        case .Settings: shell.page=.Pause
         }
     }
 
     // The world runs behind the main menu and stops under the pause and settings pages.
-    frozen:=shell.page==.Pause || shell.page==.Settings
+    frozen:=shell.page==.Pause
     if value:=core.edit(ui_screens,screen);value!=nil {value.pause=frozen}
     render.set_hidden(hidden,screen,shell.page==.Playing)
     if hud,found:=core.sole(huds);found {render.set_hidden(hidden,hud,shell.page==.Menu)}

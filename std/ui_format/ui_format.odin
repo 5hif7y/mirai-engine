@@ -92,6 +92,22 @@ Binding_Problem :: enum u8 {
 // Component nodes are checked once expanded.
 node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (problem:Binding_Problem,bad:Binding) {
     if kind==.Component || present=={} {return .None,.Text}
+    allowed:=node_bindings_allowed(kind)
+    if extra:=present&~allowed;extra!={} {
+        for b in Binding {if b in extra {return .Unsupported,b}}
+    }
+    if .Key in present && .Items not_in present {return .Key_Without_Items,.Key}
+    #partial switch kind {
+    case .Checkbox,.Slider,.Number,.Selector,.Dropdown:
+        if .Selected in present && .Value not_in present {return .Selected_Without_Value,.Selected}
+    case .Field:
+        if .Selected in present && .Text not_in present {return .Selected_Without_Value,.Selected}
+    }
+    return .None,.Text
+}
+
+node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
+    if kind==.Component {return ~Bindings{}}
     allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
     #partial switch kind {
     case .Box,.Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
@@ -117,15 +133,5 @@ node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (
     case .View,.Draw:
         allowed+={.Value}
     }
-    if extra:=present&~allowed;extra!={} {
-        for b in Binding {if b in extra {return .Unsupported,b}}
-    }
-    if .Key in present && .Items not_in present {return .Key_Without_Items,.Key}
-    #partial switch kind {
-    case .Checkbox,.Slider,.Number,.Selector,.Dropdown:
-        if .Selected in present && .Value not_in present {return .Selected_Without_Value,.Selected}
-    case .Field:
-        if .Selected in present && .Text not_in present {return .Selected_Without_Value,.Selected}
-    }
-    return .None,.Text
+    return allowed
 }

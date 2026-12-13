@@ -45,7 +45,10 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 }
 
 @(private) Game_Status :: struct {health:f32,hits:i32,message:[32]u8 `mirai:"text"`}
-@(private) Game_Mark :: struct {seen:i32 `mirai:"transient,hidden"`}
+@(private) Game_Mark :: struct {
+    seen:i32 `mirai:"transient,hidden"`,
+    quality:erender.Graphics_Quality `mirai:"transient"`,
+}
 
 // The world of the game of the tests: where a recipe is run.
 @(private)
@@ -99,6 +102,26 @@ the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t
         testing.expect_value(t,ui_read(&p,path,&out),"")
         testing.expectf(t,serial.json_pretty(string(serial.writer_bytes(&out)),context.temp_allocator)==document,"%s: read again, its document is another",path)
     }
+}
+
+@(test)
+selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"enum-paths")
+    if !copied {return}
+    info,described:=test_info(t,Game_World)
+    if !described {return}
+    defer test_info_destroy(&info)
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    id,why:=asset.registry_resolve(&p.registry,"menu/shell.ui",".ui")
+    if !testing.expect(t,why=="",why) {return}
+    result,problem:=ui_paths(p.assets,&info,id,"settings_quality","Value","Mark")
+    if !testing.expect(t,problem=="",problem) || !testing.expect_value(t,len(result.entries),1) {return}
+    entry:=result.entries[0]
+    testing.expect_value(t,entry.path,"Mark.quality")
+    testing.expect_value(t,entry.type,"Graphics_Quality")
+    testing.expect(t,entry.fits && slice.equal(entry.choices,[]string{"Low","Medium","High","Ultra","Custom"}))
 }
 
 @(test)
@@ -787,4 +810,50 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
 file_read_all :: proc(path:string) -> []u8 {
     data,_:=os.read_entire_file(path,context.temp_allocator)
     return data
+}
+
+@(test)
+a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"pages")
+    if !copied {return}
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    shell :: "menu/shell.ui"
+    added,problem:=ui_write(&p,shell,`[
+        {"node":"Pause","insert":{"kind":"Box","name":"Sound","grid_tracks":[120,"grow"],"children":[
+            {"name":"return","kind":"Button","back":true}]}},
+        {"node":"pause","insert":{"name":"audio","kind":"button","navigate":"Sound","text":"Sound"}},
+        {"node":"audio","move":"pause","before":"pause_quit"},
+        {"node":"audio","set":{"text":"Audio"}},
+        {"node":"Sound","rename":"Audio"}
+    ]`,patch=true)
+    if !testing.expect(t,problem=="",problem) {return}
+    testing.expect_value(t,added.made,3)
+    out:serial.Writer
+    serial.writer_init(&out,0,context.temp_allocator)
+    testing.expect_value(t,ui_read(&p,shell,&out,"audio"),"")
+    doc:=string(serial.writer_bytes(&out))
+    testing.expectf(t,strings.contains(doc,`"navigate": "Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
+    serial.writer_reset(&out)
+    testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
+    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"grid_tracks":[120,"grow"]`))
+    matches,why:=asset_search(p.assets,"Audio","ui","navigate")
+    testing.expect(t,why=="",why)
+    testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="audio" && !matches.truncated)
+    before:=slice.clone(file_bytes(&p,shell),context.temp_allocator)
+    for patch in ([?]string{
+        `[{"node":"audio","set":{"text":"changed"}},{"node":"Audio","remove":true}]`,
+        `{"node":"Audio","move":"return"}`,
+        `{"node":"Audio","rename":"PauseHome"}`,
+        `{"node":"audio","set":{"children":[]}}`,
+        `{"node":"audio","set":{"back":true}}`,
+        `{"node":"audio","set":{"choice_name":"hidden"}}`,
+    }) {
+        _,bad:=ui_write(&p,shell,patch,patch=true)
+        testing.expectf(t,bad!="" && slice.equal(before,file_bytes(&p,shell)),"refuse %s, got %s",patch,bad)
+    }
+    removed,why2:=ui_write(&p,shell,`[{"node":"audio","remove":true},{"node":"Audio","remove":true}]`,patch=true)
+    testing.expect(t,why2=="",why2)
+    testing.expect_value(t,removed.removed,3)
 }

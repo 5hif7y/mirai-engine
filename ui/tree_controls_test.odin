@@ -273,6 +273,7 @@ the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses 
     test_shop_drag_frame(&ctx,&input,&s,&by_focus)
     testing.expect(t,ctx.drag.id==0 && test_paint(&ctx,"Apple")==nil,"lost focus cancels carried drag")
     // A rejecting child Drop inside an accepting parent Drop emits only Drop_Refused (no double drop).
+    tree_instance_destroy(&s.instance)
     outer:=tree_node(&s.tree,root,{kind=.Box,name="outer_drop",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(40),height=fixed(40)}})
     tree_node(&s.tree,outer,{kind=.Box,name="inner_wall",style=plain,flags={.Drop},accepts="stone",layout={width=fixed(40),height=fixed(40)}})
     tree_instance_destroy(&s.instance)

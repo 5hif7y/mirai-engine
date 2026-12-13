@@ -74,3 +74,37 @@ one grammar, with or without an editor.
   `"root"` names the one entity the document declares instead of the whole scene, by its name, a
   path `Parent/Child` or its id.
 - A prefab is a scene with one entity at the top: the same document, and no other kind of file.
+
+
+## Small edits
+
+```sh
+mirai ui describe Button
+mirai ui paths menu/shell.ui menu_play Value Shell
+mirai ui read menu/shell.ui --node menu_play
+mirai asset search Shell.page --kind ui --field bind_value
+```
+
+Use `ui.describe` for kinds, allowed bindings and property types. `ui.paths` lists the fields
+and enum choices of the current game. It includes transient fields such as a HUD's live score
+and omits hidden fields. `Direct` means the UI writes the storage. `Changed` identifies an
+event the game handles. Omit the prefix to list sources first.
+
+`mirai ui patch <asset> <file>` and `ui.patch` take one edit or an ordered array. Each edit
+names a `node` and one operation. `set` changes just the keys supplied and `null` resets a
+property. `insert` adds a child. `move` names the destination parent. Both take an optional
+`before` sibling. `rename` follows local links. `remove: true` deletes a subtree. A failed edit
+leaves the file untouched. See [the Audio example](../ui/menus-settings.md#add-a-page).
+
+```json
+{"node":"menu_play","set":{"text":"Start","choice":"Playing"}}
+```
+
+For unequal grid columns, set `"grid_tracks":[120,"grow","25%"]` on the container. Each
+entry is a size. The number of entries sets the column count and the direction becomes grid.
+
+`mirai asset search` also searches non-UI assets. It reads field names, values and paths
+and skips bulk tables. Filter by file extension and exact field name when a query has more
+than 256 matches. Use `asset.search` in the editor. To follow file dependencies by ID, use
+`mirai asset deps <file> --users` or `asset.users`. To rename an asset and preserve its ID,
+use `asset.move`. To rename a binding across interfaces, use `ui.path.rename`.

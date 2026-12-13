@@ -20,7 +20,7 @@ every_result_of_the_ui_methods_registers_with_its_schema :: proc(t:^testing.T) {
         {type_info_of(Tree_Inspect),`"required":["document"]`},
         {type_info_of(Ui_Ok),`"required":["ok"]`},
         {type_info_of(Tree_Write_Answer),`"required":["ok","made","removed"]`},
-        {type_info_of(Ui_Paths_Result),`"required":["name","path","fits","navigable"]`},
+        {type_info_of(author.Ui_Paths_Result),`"required":["name","path","fits","navigable"]`},
         {type_info_of(Ui_Check_Result),`"required":["asset","node","binding","path","loads","message"]`},
         {type_info_of(Ui_Rename_Result),`"files":{"type":"array","items":{"type":"string"}`},
     }

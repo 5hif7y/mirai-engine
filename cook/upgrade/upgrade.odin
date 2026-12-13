@@ -60,6 +60,7 @@ steps :: proc() -> []Step {
         {asset.Fourcc(0x52414843),14,character_14},
         {asset.KIND_UI,12,ui_12},
         {asset.KIND_UI,13,ui_13},
+        {asset.KIND_UI,14,ui_14},
         {PCG_KIND,2,pcg_2},
         {PARTICLE_KIND,14,particle_14},
         {FRACTURE_KIND,4,fracture_4},

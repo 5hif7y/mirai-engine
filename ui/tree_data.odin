@@ -67,6 +67,10 @@ Tree_Node :: struct {
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
     choice:u16, // what a Radio writes, and a Button that binds a value when it is clicked
+    choice_name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
+    choice_bool:bool,
+    initial,navigate:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
+    back:bool,
     limit:u16,  // bytes a Field takes; 0: as many as its value holds
     delay:f32,  // seconds a Tooltip waits; 0: TOOLTIP_DELAY
     tag,accepts:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // what a Draggable carries; what a Drop takes, empty for anything
@@ -253,6 +257,8 @@ Tree_Problem_Kind :: enum u8 {
     None,
     Duplicate_Name,
     Invalid_Progress_Range,
+    Invalid_Navigation,
+    Invalid_Choice,
     Unsupported_Binding,
     Selected_Without_Value,
     Key_Without_Items,
@@ -286,6 +292,13 @@ tree_node_bindings :: proc "contextless" (n:^Tree_Node) -> (present:Bindings) {
 // non-empty node names and binding compatibility per Node_Kind.
 tree_validate :: proc(nodes:[]Tree_Node) -> (problem:Tree_Problem,ok:bool) {
     for &n,i in nodes {
+        if !navigation_valid(nodes,i) {return {kind=.Invalid_Navigation,node=i},false}
+        if n.choice_name[0]!=0 || n.choice_bool || n.choice!=0 {
+            if n.kind!=.Component && (n.kind!=.Button && n.kind!=.Radio || n.bind_value[0]==0) ||
+               n.choice_name[0]!=0 && (n.choice_bool || n.choice!=0) || n.choice_bool && n.choice>1 {
+                return {kind=.Invalid_Choice,node=i},false
+            }
+        }
         if n.kind==.Progress && !progress_range_valid(n.range) {return {kind=.Invalid_Progress_Range,node=i},false}
         name:=serial.text_field(n.name[:])
         if name!="" {
@@ -322,6 +335,10 @@ tree_problem_text :: proc(nodes:[]Tree_Node,p:Tree_Problem) -> string {
         return ""
     case .Duplicate_Name:
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
+    case .Invalid_Navigation:
+        return fmt.tprintf("node %s: initial names a direct page of an unbound Switcher. A Button in it takes navigate to a page or back, without bind_value. Check '%s%s'",label,serial.text_field(n.initial[:]),serial.text_field(n.navigate[:]))
+    case .Invalid_Choice:
+        return fmt.tprintf("node %s: choice needs a Button or Radio with bind_value and one compatible value",label)
     case .Invalid_Progress_Range:
         return fmt.tprintf("Progress %s needs a range [min, max, 0] with min below max or no range for 0 to 1",label)
     case .Unsupported_Binding:
@@ -372,7 +389,7 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
         strings+=int(node.text.length)
         // The text and the names it binds: tree_node keeps them in strings.
         for field in ([10][]u8{node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],node.bind_items[:],node.bind_key[:],node.bind_image[:],node.bind_tint[:]}) {strings+=len(serial.text_field(field))}
-        strings+=len(serial.text_field(node.bind_variant[:]))+len(serial.text_field(node.action[:]))
+        strings+=len(serial.text_field(node.choice_name[:]))+len(serial.text_field(node.bind_variant[:]))+len(serial.text_field(node.action[:]))
         for &f in node.fields {strings+=len(serial.text_field(f.path[:]))}
     }
     groups:=0
@@ -468,7 +485,8 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
             style=node.style,image=node.image,anims=node.anims,text=tree_string(data.text,node.text),fields=tree_text_fields(&node),layer=node.layer,variant=serial.text_field(node.variant[:]),selected=node.selected,disabled=node.disabled,
             bind_text=serial.text_field(node.bind_text[:]),bind_format=serial.text_field(node.bind_format[:]),bind_value=serial.text_field(node.bind_value[:]),bind_visible=serial.text_field(node.bind_visible[:]),bind_selected=serial.text_field(node.bind_selected[:]),bind_disabled=serial.text_field(node.bind_disabled[:]),
             bind_items=serial.text_field(node.bind_items[:]),bind_key=serial.text_field(node.bind_key[:]),bind_image=serial.text_field(node.bind_image[:]),bind_tint=serial.text_field(node.bind_tint[:]),bind_variant=serial.text_field(node.bind_variant[:]),
-            index=node.index,count=node.count,choice=node.choice,limit=node.limit,delay=node.delay,particle=node.particle,
+            index=node.index,count=node.count,choice=node.choice,choice_name=serial.text_field(node.choice_name[:]),choice_bool=node.choice_bool,
+            initial=serial.text_field(node.initial[:]),navigate=serial.text_field(node.navigate[:]),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
             tag=serial.text_field(node.tag[:]),accepts=serial.text_field(node.accepts[:]),ghost=serial.text_field(node.ghost[:]),draw=serial.text_field(node.draw[:]),
             flags=node.flags,action=serial.text_field(node.action[:]),hold=node.hold,range=node.range,order=node.order,
             nav={serial.text_field(node.nav[0][:]),serial.text_field(node.nav[1][:]),serial.text_field(node.nav[2][:]),serial.text_field(node.nav[3][:])},
@@ -524,9 +542,12 @@ tree_layers :: proc "contextless" (tree:^Widget_Tree) -> (low,high:i16) {
 // A node record, as tree_node takes it, with its text added to text.
 tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:Tree_Node) {
     node={kind=desc.kind,parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,selected=desc.selected,disabled=desc.disabled,component=desc.component,component_fields=desc.component_fields,
-        index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,particle=desc.particle,
+        index=desc.index,count=desc.count,choice=desc.choice,choice_bool=desc.choice_bool,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
         flags=desc.flags,hold=desc.hold,range=desc.range,order=desc.order}
     node.text=tree_string_add(text,desc.text)
+    tree_text_set(node.choice_name[:],desc.choice_name)
+    tree_text_set(node.initial[:],desc.initial)
+    tree_text_set(node.navigate[:],desc.navigate)
     tree_text_set(node.tag[:],desc.tag);tree_text_set(node.accepts[:],desc.accepts);tree_text_set(node.ghost[:],desc.ghost);tree_text_set(node.draw[:],desc.draw)
     for f,i in desc.fields {tree_text_set(node.fields[i].name[:],f.name);tree_text_set(node.fields[i].path[:],f.path)}
     tree_text_set(node.data[:],desc.data);tree_text_set(node.bind_items[:],desc.bind_items);tree_text_set(node.bind_key[:],desc.bind_key);tree_text_set(node.bind_image[:],desc.bind_image);tree_text_set(node.bind_tint[:],desc.bind_tint);tree_text_set(node.bind_variant[:],desc.bind_variant)
@@ -540,9 +561,9 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
 
 // The text fields of a record, each of which must end in a zero.
 @(private)
-tree_node_texts :: proc "contextless" (node:^Tree_Node) -> [31][]u8 {
+tree_node_texts :: proc "contextless" (node:^Tree_Node) -> [34][]u8 {
     f:=&node.fields
-    return {node.name[:],node.tag[:],node.accepts[:],node.ghost[:],node.draw[:],node.variant[:],node.data[:],node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],
+    return {node.name[:],node.choice_name[:],node.initial[:],node.navigate[:],node.tag[:],node.accepts[:],node.ghost[:],node.draw[:],node.variant[:],node.data[:],node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],
         node.bind_items[:],node.bind_key[:],node.bind_image[:],node.bind_tint[:],node.bind_variant[:],node.action[:],node.nav[0][:],node.nav[1][:],node.nav[2][:],node.nav[3][:],
         f[0].name[:],f[0].path[:],f[1].name[:],f[1].path[:],f[2].name[:],f[2].path[:],f[3].name[:],f[3].path[:]}
 }

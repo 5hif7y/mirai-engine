@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strings"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:cook/author"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:std/base"
@@ -92,6 +93,7 @@ Api_Asset_Delete_Result :: struct {
 api_assets_register :: proc(s:^Session,st:^Api_State) {
     assets:=Api_Asset_Params{limit=256}
     api_register(s,st,{name="component.list",summary="The components a scene can hold, with their defaults and their fields as scene.write takes them.",params=type_info_of(Api_Component_Params),result=type_info_of(Api_Component_List),flags={.Core,.Read_Only},run=api_component_list})
+    api_register(s,st,{name="asset.search",summary="Search project asset paths, keys and values for a case-sensitive substring, excluding bulk payloads. Returns up to 256 hits.",params=type_info_of(Api_Search_Params),result=type_info_of(author.Search_Result),flags={.Read_Only},run=api_asset_search})
     api_register(s,st,{name="asset.list",summary="The assets of the registry by kind and folder, with a count of its broken files, duplicated ids and missing dependencies.",params=type_info_of(Api_Asset_Params),result=type_info_of(Api_Asset_List),defaults=&assets,flags={.Core,.Read_Only},run=api_asset_list})
     api_register(s,st,{name="asset.detach",summary="Takes a part of an import out of the asset that owns it so it shows on its own; the import still writes it and leaves it out of the owner.",params=type_info_of(Api_Detach_Params),result=type_info_of(Api_Detach_Result),run=api_asset_detach})
     api_register(s,st,{name="asset.create",summary="Makes an empty asset in a folder of the assets as Create of the content browser does; material.set, particle.set and the like fill it.",params=type_info_of(Api_Asset_Create_Params),result=type_info_of(Api_Asset_Create_Result),run=api_asset_create})
@@ -215,6 +217,21 @@ api_asset_kind_matches :: proc(s:^Session,filter:string,kind:asset.Fourcc) -> bo
         if a!=b {return false}
     }
     return true
+}
+
+Api_Search_Params :: struct {
+    query:[256]u8 `mirai:"text"`,
+    kind:[32]u8 `mirai:"text,optional,label=File extension such as ui"`,
+    field:[128]u8 `mirai:"text,optional,label=Exact key such as bind_value"`,
+}
+
+@(private)
+api_asset_search :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Search_Params)
+    if s.app.assets!=nil {host.assets_scan(s.app.assets)}
+    result,why:=author.asset_search(author.assets_of(s.app.assets),base.text_get(p.query[:]),base.text_get(p.kind[:]),base.text_get(p.field[:]))
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    api.call_result(call,author.Search_Result)^=result
 }
 
 @(private)

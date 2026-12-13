@@ -467,6 +467,8 @@ records_rename :: proc(r:^Records,row:int,from:string) -> string {
     name:=strings.clone(serial.text_field(list[row].name[:]),context.temp_allocator)
     if from=="" || from==name {return name}
     for &n in list {
+        if serial.text_field(n.initial[:])==from {ui.tree_text_set(n.initial[:],name)}
+        if serial.text_field(n.navigate[:])==from {ui.tree_text_set(n.navigate[:],name)}
         for &nav in n.nav {if serial.text_field(nav[:])==from {ui.tree_text_set(nav[:],name)}}
         if serial.text_field(n.ghost[:])==from {ui.tree_text_set(n.ghost[:],name)}
     }
@@ -968,6 +970,7 @@ records_override_field :: proc(r:^Records,override:int,field:ui.Node_Field,on:bo
     case .Clip:       v.clip=n.clip
     case .Block:      v.block=n.block
     case .Values:     v.index,v.count,v.choice,v.range,v.limit,v.delay,v.particle=n.index,n.count,n.choice,n.range,n.limit,n.delay,n.particle
+                      v.choice_name,v.choice_bool,v.navigate,v.back,v.initial=n.choice_name,n.choice_bool,n.navigate,n.back,n.initial
     case .Action:     v.action,v.hold=n.action,n.hold
     case .Focus:      v.nav=n.nav;v.order,v.flags=n.order,n.flags
     case .Drag:       v.tag,v.accepts,v.ghost=n.tag,n.accepts,n.ghost

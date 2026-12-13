@@ -31,7 +31,7 @@
     {"name": "Down and Enter open Settings", "method": "play.step",
      "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Enter"]}, {"for": 10}]}},
     {"name": "on the settings", "method": "play.check", "params": {"conditions": [
-      {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Settings"}]}},
+      {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Pause"}]}},
     {"name": "light samples changed by hand", "method": "play.step",
      "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Left"]}, {"for": 6}]}},
     {"name": "the preset says Custom", "method": "play.check", "params": {"conditions": [
@@ -59,8 +59,8 @@
     {"name": "on the pause menu, still frozen", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Pause"},
       {"storage": "Clock", "field": "paused", "compare": "Equal", "number": 1}]}},
-    {"name": "Quit to Menu with the keys", "method": "play.step",
-     "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Enter"]}, {"for": 10}]}},
+    {"name": "Quit from the restored Settings focus", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Enter"]}, {"for": 10}]}},
     {"name": "on the main menu", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Menu"}]}},
     {"name": "the scene starts over", "method": "play.step", "params": {"for": 900, "until": [

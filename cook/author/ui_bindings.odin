@@ -61,7 +61,7 @@ Path_Entry :: struct {
 bind_kind :: proc(binding:ui.Binding,node:ui.Node_Kind) -> Bind_Kind {
     switch binding {
     case .Text,.Format:                 return .Shown
-    case .Value:                        return .Entity if node==.View else .Any if node==.Draw else .Number
+    case .Value:                        return .Entity if node==.View else .Any if node==.Draw else .Shown if node==.Switcher || node==.Dropdown || node==.Selector else .Number
     case .Visible,.Selected,.Disabled:  return .Number
     case .Items:                        return .Options if node==.Selector || node==.Dropdown else .Items
     case .Key:                          return .Key
@@ -126,7 +126,8 @@ struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:Bind_K
     v,ok:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct)
     if !ok {return}
     for i in 0..<int(v.field_count) {
-        if tagged,_:=serial.field_tag(v.tags[i]);tagged.flags&{.Transient,.Hidden}!={} {continue}
+        // A HUD can bind live values that never go into a saved scene.
+        if tagged,_:=serial.field_tag(v.tags[i]);.Hidden in tagged.flags {continue}
         if .Using in v.field_flags[i] {struct_fields(v.types[i],list,kind);continue}
         next,navigable:=type_next(v.types[i])
         append(list,Path_Entry{name=v.names[i],info=v.types[i],next=next,navigable=navigable,fits=type_fits(v.types[i],kind)})
@@ -174,7 +175,7 @@ Path_Stop :: struct {
 // The type a path names from scope, and where the paths after it go. The
 // paths of a widget that start with @ start at data. A path the game does not
 // have leaves in stop where it ends.
-path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_Scope={},stop:^Path_Stop=nil) -> (next:Path_Scope,leaf:^runtime.Type_Info,ok:bool) {
+path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_Scope={},stop:^Path_Stop=nil,direct:^bool=nil) -> (next:Path_Scope,leaf:^runtime.Type_Info,ok:bool) {
     s:=scope
     rest:=path
     if strings.has_prefix(rest,"@") {
@@ -204,6 +205,10 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
         for &e in path_entries(info,s,.Data) {
             if e.name!=name {continue}
             if s.kind==.Entity && e.storage {break}
+            if direct!=nil {
+                if s.kind==.Sources {direct^=e.storage}
+                if s.kind==.Entity {direct^=false}
+            }
             leaf,found=e.info,true
             // A number after an array names its element.
             for rest!="" && leaf.id!=base.Asset_Id {
@@ -236,7 +241,7 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
 }
 
 // Where the paths of a node of a list start: the elements of each List around it.
-node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,row:int,data:Path_Scope={}) -> (scope:Path_Scope,ok:bool) {
+node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,row:int,data:Path_Scope={},direct:^bool=nil) -> (scope:Path_Scope,ok:bool) {
     lists:[ui.TREE_DEPTH]int
     count:=0
     for parent:=int(nodes[row].parent) if row>=0 && row<len(nodes) else -1;parent>=0;parent=int(nodes[parent].parent) {
@@ -246,7 +251,13 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,row:int,data:Path_
     #reverse for list in lists[:count] {
         items:=serial.text_field(nodes[list].bind_items[:])
         if items=="" {return {},false}
-        _,leaf:=path_walk(info,scope,items,data) or_return
+        storage:=false
+        _,leaf:=path_walk(info,scope,items,data,direct=&storage) or_return
+        if direct!=nil {
+            _,array:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Array)
+            _,enumerated:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Enumerated_Array)
+            direct^=count==1 && storage && (array || enumerated)
+        }
         // A component named alone, outside lists, is its table: each row that struct.
         if scope.kind==.Sources && info!=nil && strings.index_byte(items,'.')<0 {
             table:=false
@@ -400,6 +411,7 @@ Bind_Problem :: struct {
     node:int,             // of the tree as it loads; -1: it does not load
     name:[ui.TREE_NAME_CAPACITY*2]u8, // of that node; inside a widget, instance/node
     binding:ui.Binding,
+    reason:[240]u8,
     takes:Bind_Kind,      // Path: what that binding takes at that node
     fault:Bind_Fault,
     path:[ui.TREE_PATH_CAPACITY]u8, // Path: what it binds; Widget, Load and Name: why
@@ -445,7 +457,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             }
             continue
         }
-        problem:=Bind_Problem{row=-1,use=-1,node=failure.node,binding=failure.binding,takes=bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
+        problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if !failure.template || failure.binding==.Format {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
@@ -531,6 +543,7 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     case .Template:     return fmt.tprintf("%s: node '%s' has a name in braces of its text without a field, or whose field names a path the game does not have or cannot show",file,serial.text_field(problem.name[:]))
     case .Path:
     }
+    if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
     return fmt.tprintf("%s: node '%s' binds '%s' for its %v, which the game does not have or cannot show there",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]),problem.binding)
 }
 
@@ -774,6 +787,7 @@ records_bytes :: proc(a:Assets,id:base.Asset_Id,records:^Records) -> (bytes:[]u8
 node_unbind :: proc(n:^ui.Tree_Node,field:[]u8) {
     for &b in field {b=0}
     if raw_data(field)==raw_data(n.bind_visible[:]) {n.flags-={.Invisible,.Collapsed}}
+    if raw_data(field)==raw_data(n.bind_value[:]) {n.choice,n.choice_name,n.choice_bool=0,{},false}
 }
 
 // The file a document leaves the records of the .ui id as, as records_bytes

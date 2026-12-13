@@ -1,5 +1,6 @@
 package ui_inspector_editor
 
+import "base:runtime"
 import "core:fmt"
 import "mirai:cook/author"
 import "mirai:core"
@@ -380,7 +381,12 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         if n.kind==.Button {
             edit(u,"Hold",value_row(p,"Hold",Seconds_Value,&n.hold,d.hold,"How long the action is held before it clicks; 0 clicks at once"))
             bind_only(p,"Value",n.bind_value[:],.Number,"Where a click writes what Writes says: the page of a menu or a tab, which shows selected while it holds that")
-            if serial.text_field(n.bind_value[:])!="" {edit(u,"Writes",value_row(p,"Writes",Count_Value,&n.choice,d.choice,"What a click writes in its value"))}
+            if n.bind_value[0]!=0 {
+                writes_row(p,n)
+            } else {
+                if !n.back {edit(u,"Navigate",value_row(p,"Navigate",Name_Value,&n.navigate,d.navigate,"A page in the nearest local Switcher"))}
+                if n.navigate[0]==0 {edit(u,"Back",value_row(p,"Back",Flag_Value,&n.back,false,"Return to the page and control that opened this page"))}
+            }
         }
     case .Progress:
         bind_only(p,"Value",n.bind_value[:],.Number,"The number the bar shows")
@@ -390,15 +396,18 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
             changed(u,"Range")
         }
     case .Checkbox,.Slider,.Selector,.Dropdown,.Number:
-        bind_only(p,"Value",n.bind_value[:],.Number,"What it shows, and where it writes what the player chooses")
+        bind_only(p,"Value",n.bind_value[:],author.bind_kind(.Value,n.kind),"What it shows, and where it writes what the player chooses")
     case .Radio:
         bind_only(p,"Value",n.bind_value[:],.Number,"It is selected while this value is what it writes, and choosing it writes it there")
-        edit(u,"Writes",value_row(p,"Writes",Count_Value,&n.choice,d.choice,"What choosing it writes in its value"))
+        writes_row(p,n)
     case .Draw:
         edit(u,"Draw",value_row(p,"Procedure",Name_Value,&n.draw,d.draw,"The name a procedure of the game draws it by: @(draw=\"name\")"))
         bind_only(p,"Value",n.bind_value[:],.Any,"The field of the game whose bytes its procedure reads")
     case .Switcher:
-        if bindable(p,"Child",n.bind_value[:],.Number,"The node it builds: 0 is the first it holds; bound to an enum or a text, the node of that name") {edit(u,"Child",value_row(p,"Child",Count_Value,&n.index,d.index,"The node it builds: 0 is the first it holds"))}
+        if bindable(p,"Child",n.bind_value[:],.Shown,"An enum or text selects by name, a number by index") {
+            if n.index==0 {edit(u,"Initial",value_row(p,"Initial",Name_Value,&n.initial,d.initial,"First local page by name. Buttons can navigate between pages"))}
+            if n.initial[0]==0 {edit(u,"Child",value_row(p,"Child",Count_Value,&n.index,d.index,"Zero selects the first child"))}
+        }
     case .Popup:
         bind_only(p,"Open",n.bind_value[:],.Number,"A bool of the game: it is open while it is true; unbound, a click on its parent opens it")
     case .List:
@@ -1216,6 +1225,42 @@ revert_arrow :: proc(ctx:^ui.Context,name:string,changed:bool) -> bool {
 // An input action of the game, by its name (a member of an enum @(actions)
 // of any of its packages): none, or one of the list. A name
 // the game no longer has stays, marked, until another is chosen.
+@(private)
+writes_row :: proc(p:^Pane,n:^ui.Tree_Node) {
+    s,u:=p.s,p.u
+    info:=s.app.info
+    data:=widget_scope(u,s.app.assets,info) if s.app.assets!=nil else author.Path_Scope{}
+    scope,rooted:=author.node_scope(info,scope_nodes(u),u.selected,data)
+    _,leaf,walked:=author.path_walk(info,scope,serial.text_field(n.bind_value[:]),data)
+    if rooted && walked && leaf!=nil {
+        #partial switch v in runtime.type_info_base(leaf).variant {
+        case ^runtime.Type_Info_Enum:
+            if !row(p,"Writes","The member chosen by this control") {return}
+            ctx:=s.gui.ctx
+            current:=serial.text_field(n.choice_name[:])
+            selected:=-1
+            for name,i in v.names {if name==current {selected=i}}
+            if ui.dropdown(ctx,ui.id(ctx,"writes"),{list=v.names},&selected,{width=-1}) && selected>=0 && selected<len(v.names) {
+                n.choice,n.choice_bool=0,false
+                ui.tree_text_set(n.choice_name[:],v.names[selected])
+                changed(u,"Writes")
+            }
+            return
+        case ^runtime.Type_Info_Boolean:
+            on:=n.choice!=0
+            if value_row(p,"Writes",Flag_Value,&on,false,"The boolean this control writes") {
+                n.choice_name,n.choice,n.choice_bool={},u16(on),true
+                changed(u,"Writes")
+            }
+            return
+        }
+    }
+    if value_row(p,"Writes",Count_Value,&n.choice,u16(0),"The number this control writes") {
+        n.choice_name,n.choice_bool={},false
+        changed(u,"Writes")
+    }
+}
+
 @(private)
 action_row :: proc(p:^Pane,label:string,field:[]u8) -> (changed:bool) {
     ctx:=p.s.gui.ctx

@@ -364,6 +364,10 @@ unbinding_the_visibility_shows_the_node :: proc(t:^testing.T) {
     n.flags+={.Invisible}
     node_unbind(n,n.bind_visible[:])
     testing.expect(t,n.bind_visible[0]==0 && .Invisible not_in n.flags && .Collapsed not_in n.flags)
+    ui.tree_text_set(n.bind_value[:],"Shell.page")
+    ui.tree_text_set(n.choice_name[:],"Playing")
+    node_unbind(n,n.bind_value[:])
+    testing.expect(t,n.choice_name[0]==0 && n.choice==0 && !n.choice_bool)
 }
 
 @(test)

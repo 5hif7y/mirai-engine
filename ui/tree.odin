@@ -113,6 +113,10 @@ Node :: struct {
     fields:[TREE_TEXT_FIELDS]Node_Field_Ref, // what the names in braces of its text show
     index:u16,        // what a Switcher builds when it binds no value
     count:u16,        // elements a List builds when it binds no array; of one that binds a table, the most rows it shows (TREE_TABLE_ROWS when 0)
+    choice_name:Name_Ref,
+    choice_bool:bool,
+    initial,navigate:u64,
+    back:bool,
     choice:u16,       // what a Radio writes, and a Button that binds a value when it is clicked
     limit:u16,        // bytes a Field takes; 0: as many as its value holds
     delay:f32,        // seconds a Tooltip waits; 0: TOOLTIP_DELAY
@@ -253,6 +257,8 @@ Node_Desc :: struct {
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant:string,
     index,count,choice,limit:u16,
+    choice_name,initial,navigate:string,
+    choice_bool,back:bool,
     delay:f32,
     tag,accepts,ghost:string,
     particle:base.Asset_Id,
@@ -271,7 +277,7 @@ tree_node_strings :: proc "contextless" (desc:^Node_Desc) -> int {
     fields:=0
     for f in desc.fields {fields+=len(f.path)}
     return len(desc.text)+len(desc.bind_text)+len(desc.bind_format)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
-        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+fields
+        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.choice_name)+fields
 }
 
 // The path a name in braces of the text of a node shows; empty for none.
@@ -319,6 +325,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
         index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        initial=hashed(desc.initial),navigate=hashed(desc.navigate),back=desc.back,choice_bool=desc.choice_bool,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
     text:=keep(tree,desc.text)
@@ -330,6 +337,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
         if f.name=="" {continue}
         node.fields[i]={base.name_hash(f.name),keep(tree,f.path)}
     }
+    node.choice_name=keep(tree,desc.choice_name)
     node.action_name=keep(tree,desc.action)
     tree.nodes[count]=node;tree.node_count+=1
     for ancestor:=parent;ancestor>=0;ancestor=tree.nodes[ancestor].parent {tree.nodes[ancestor].subtree+=1}
@@ -344,8 +352,11 @@ TREE_LIST_PROBE :: 32  // elements a List that builds only those in sight builds
 // What a node was in the last build, for the events and sounds of its changes.
 @(private)
 Slot :: struct {
+    last_build:u32,
     shown,hovered,focused,latched:bool,
     armed:bool,         // a Button saw its action up: the press that showed it does not click it
+    current,previous:i32, // local Switcher: page row plus one, and the page that opened this one
+    return_to,restore:Id,
     page:i32,           // 1 + the node a Switcher built
     page_focused:bool,  // the focus was on a widget of that node
     held:f32,           // seconds its action or the pointer has held a Button
@@ -388,6 +399,7 @@ Item_Key :: struct {key:u64,seen,slot:u32}
 // each of them is playing. A node inside a List has a slot per element of
 // the list, and per element of each list around it.
 Tree_Instance :: struct {
+    option_values:[dynamic]f64,
     bounds:[]Node_Bound,
     items:[]Node_Items,       // of each List
     templates:[]Template,     // of each node: the parts of its text, when it has fields in braces
@@ -404,6 +416,7 @@ Tree_Instance :: struct {
     failure:Bind_Failure,     // why the tree was not taken
     replan:bool,              // a localized text names a path the plan does not read: make the instance again
     language:u64,             // name_hash of the Game_Source.language the localized texts were read in
+    build_number:u32,
     texts_generation:u32,     // of Game_Source.texts then
     texts:[]string,           // of each node: the text it shows by itself, in that language
     slots:[]u32,              // of each node: its first slot
@@ -444,6 +457,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
     instance.slots,e[2]=make([]u32,count,allocator)
     instance.templates,e[3]=make([]Template,count,allocator)
     instance.scopes,e[4]=make([]Bind_Scope,count,allocator)
+    instance.option_values=make([dynamic]f64,allocator)
     instance.parts=make([dynamic]Template_Part,allocator)
     instance.regions=make([dynamic]Bind_Region,allocator)
     instance.ranges=make([dynamic]Bind_Range,allocator)
@@ -510,6 +524,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             if !bound {ok=false;instance.failure={node=i,binding=binding};break}
         }
         if !ok {break}
+        if !choices_plan(instance,tree,&node,i) {ok=false;break}
         // A localized text is read in the language of now, and its paths with it.
         instance.texts[i]=tree_text(tree,&node,texts,language)
         if format_text=="" {
@@ -552,6 +567,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
 }
 tree_instance_destroy :: proc(instance:^Tree_Instance) {
     a:=instance.allocator
+    delete(instance.option_values)
     delete(instance.bounds,a);delete(instance.items,a);delete(instance.slots,a);delete(instance.states,a);delete(instance.scrolls,a)
     delete(instance.templates,a);delete(instance.scopes,a);delete(instance.parts);delete(instance.slot,a);delete(instance.kept,a);delete(instance.kept_bytes,a);delete(instance.texts,a);delete(instance.keys,a)
     delete(instance.regions);delete(instance.ranges);delete(instance.values,a);delete(instance.sources,a);delete(instance.dirty,a)
@@ -673,6 +689,7 @@ Tree_Build :: struct {
     count,dropped:int,
     floor:int, // the layer the tree is built in
     built:int, // nodes built
+    route:Page_Request,
     turned:bool, // a Switcher left the page with the focus for this one: its Focus_First takes it
     animating:bool,
     ghost:int, // the node built under the pointer for a drag, whatever it shows; -1: none
@@ -685,6 +702,7 @@ Tree_Build :: struct {
 tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:Tree_Build_Desc) -> Tree_Build_Result {
     b:=Tree_Build{ctx=ctx,tree=tree,instance=instance,desc=desc,floor=int(ctx.layer),ghost=-1}
     instance.builds+=1
+    instance.build_number+=1
     tree_instance_texts(ctx,tree,instance)
     tree_kept_invalidate(tree,instance,desc.changed)
     b.tracks=ctx.layout.track_count
@@ -805,6 +823,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     bound:=instance.bounds[index]
     slot:=int(instance.slots[index])+copy
     state:=&instance.slot[slot]
+    state.last_build=instance.build_number
     node_id:=tree_node_id(ctx,node,index)
     outer:=b.element
     b.element=node_id
@@ -822,7 +841,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     focused:=ctx.focus==node_id && (ctx.focus_ring || ctx.edit.id==node_id)
     selected:=bound_predicate(values,bound.selected) if bound.selected.bound else node.selected
     // A Button that binds a value is selected while the value is its choice, as a Radio is.
-    if node.kind==.Button && bound.value.bound && !bound.selected.bound {selected=int(bound_number(values,bound.value))==int(node.choice)}
+    if node.kind==.Button && bound.value.bound && !bound.selected.bound {selected=bound_number(values,bound.value)==bound.choice}
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
     if visible!=state.shown {
         tree_sound(ctx,&base_style,.Show if visible else .Hide)
@@ -1044,6 +1063,10 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
     }
     #partial switch node.kind {
     case .Switcher:
+        if node.initial!=0 {
+            tree_local_pages(ctx,b,index,slot,values,copy,item)
+            break
+        }
         shown:=tree_switcher_page(tree,node,index,next,instance.bounds[index].value,values)
         state:=&instance.slot[slot]
         outer:=b.turned
@@ -1089,6 +1112,7 @@ tree_value_want :: proc "contextless" (kind:Node_Kind) -> Bound_Want {
     case .View:              return .Entity
     case .Switcher:          return .Shown
     case .Selector,.Dropdown:return .Option
+    case .Button,.Radio:     return .Choice
     case .Draw:              return .Data
     }
     return .Number
@@ -1568,6 +1592,7 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
     end:=int(instance.slots[index+1]) if index+1<count else len(instance.slot)
     if first>end || end>len(instance.slot) {return}
     for &slot in instance.slot[first:end] {
+        if slot.last_build!=instance.build_number {continue}
         state.shown||=slot.shown
         state.hovered||=slot.hovered
         state.focused||=slot.focused

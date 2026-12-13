@@ -61,7 +61,9 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Layer in fields {node.layer=v.layer}
     if .Clip in fields {node.clip=v.clip}
     if .Block in fields {node.block=v.block}
-    if .Values in fields {node.index,node.count,node.choice,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.choice,v.range,v.limit,v.delay,v.particle,v.draw}
+    if .Values in fields {node.index,node.count,node.choice,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.choice,v.range,v.limit,v.delay,v.particle,v.draw
+        node.choice_name,node.choice_bool,node.navigate,node.back,node.initial=v.choice_name,v.choice_bool,v.navigate,v.back,v.initial
+    }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}
     if .Drag in fields {node.tag,node.accepts,node.ghost=v.tag,v.accepts,v.ghost}
@@ -208,6 +210,15 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
         }
         if source.component!=0 {return -1,false}
         node:=source
+        if prefix!="" {
+            for field in ([2]^[TREE_NAME_CAPACITY]u8{&node.navigate,&node.initial}) {
+                if field[0]==0 {continue}
+                buf:[TREE_NAME_CAPACITY]u8
+                target,valid:=tree_path(buf[:],prefix,serial.text_field(field[:]))
+                if !valid {return -1,false}
+                tree_text_set(field[:],target)
+            }
+        }
         if at==0 && root_patch!=nil {
             tree_node_patch(&node,root_patch.component_fields,root_patch)
             path=prefix

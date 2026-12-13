@@ -36,7 +36,7 @@ Doc_Lib :: struct {
 }
 
 // What a node gives by keys of its own, or keeps: none of it goes flat.
-DOCUMENT_NODE_SKIP :: [?]string{"kind","parent","name","text","style","image","anims","component","component_fields","layout","layout_own"}
+DOCUMENT_NODE_SKIP :: [?]string{"choice_name","choice_bool","kind","parent","name","text","style","image","anims","component","component_fields","layout","layout_own"}
 DOCUMENT_NODE_KEYS :: [?]string{"name","kind","text","key","style","look","image","events","children","slot"}
 DOCUMENT_EVENTS :: [?]string{"shown","hidden","clicked"}
 
@@ -938,12 +938,20 @@ doc_node_fields_write :: proc(w:^Doc_Write,row:int,n:^ui.Tree_Node,root_params:[
             case .Layer:      append(&skip,"layer")
             case .Clip:       append(&skip,"clip")
             case .Block:      append(&skip,"block")
-            case .Values:     append(&skip,"index","count","choice","limit","delay","range","particle","draw")
+            case .Values:     append(&skip,"index","count","choice","initial","navigate","back","limit","delay","range","particle","draw")
             case .Action:     append(&skip,"action","hold")
             case .Focus:      append(&skip,"nav","order","flags")
             case .Drag:       append(&skip,"tag","accepts","ghost")
             case .Float:      append(&skip,"float")
             }
+        }
+    }
+    if n.kind!=.Component || .Values in n.component_fields {
+        if name:=serial.text_field(n.choice_name[:]);name!="" {
+            serial.json_text(w.out,"choice",name)
+        } else if n.choice_bool {
+            serial.json_bool(w.out,"choice",n.choice!=0)
+            append(&skip,"choice")
         }
     }
     doc_changed_write(w,node_type,mem.ptr_to_bytes(&shown),mem.ptr_to_bytes(&defaults),skip[:])
@@ -952,6 +960,16 @@ doc_node_fields_write :: proc(w:^Doc_Write,row:int,n:^ui.Tree_Node,root_params:[
     if int(n.style)<len(r.style_infos) {info=r.style_infos[n.style]}
     d:=defaults.layout
     out:=w.out
+    if at:=int(n.layout.tracks)-1;at>=0 && at<len(r.grid_tracks) {
+        grid:=&r.grid_tracks[at]
+        serial.json_key(out,"grid_tracks")
+        serial.write_u8(out,'[')
+        for size,i in grid.columns[:min(int(grid.count),len(grid.columns))] {
+            if i>0 {serial.write_u8(out,',')}
+            doc_size_write(out,w.types,size)
+        }
+        serial.write_u8(out,']')
+    }
     for which in ui.LAYOUT_KEYS {
         given:=which in info.layout_keys && which not_in n.layout_own
         if given {continue}
@@ -1752,7 +1770,7 @@ doc_instance_field :: proc(key:string) -> (field:ui.Node_Field,ok:bool) {
     case "block":          return .Block,true
     case "selected","disabled": return .Visibility,true
     case "variant":        return .Variant,true
-    case "index","count","choice","limit","delay","range","particle","draw": return .Values,true
+    case "index","count","choice","initial","navigate","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost": return .Drag,true
@@ -1777,6 +1795,8 @@ document_node_apply :: proc(args:^Tree_Args,r:^Records,row:int,d:^Document_Node)
     old:=n^
     fresh:=node_default(old.kind)
     fresh.parent,fresh.name,fresh.component=old.parent,old.name,old.component
+    if slice.contains(d.keys[:],"grid_tracks") {fresh.layout.tracks=old.layout.tracks}
+    else if old.layout.tracks!=0 {records_grid_tracks_drop(r,n)}
     n^=fresh
     if d.name!="" && d.name!=serial.text_field(old.name[:]) {
         if !tree_name_free(reading,r,row,d.name) {return false}
@@ -1833,7 +1853,9 @@ doc_node_keys_apply :: proc(args:^Tree_Args,r:^Records,n:^ui.Tree_Node,row:int,d
     reserved:=DOCUMENT_NODE_KEYS
     is_instance:=n.kind==.Component
     slot:=false
+    grid_text:=""
     for key,i in d.keys {
+        if key=="grid_tracks" {grid_text=d.values[i];continue}
         if key=="slot" {
             on,is_bool:=doc_bool(d.values[i])
             if !is_bool {return doc_failed(reading,"slot must be true or false")}
@@ -1861,7 +1883,37 @@ doc_node_keys_apply :: proc(args:^Tree_Args,r:^Records,n:^ui.Tree_Node,row:int,d
             }
             n.component_fields+={field}
         }
+        if key=="choice_name" || key=="choice_bool" {return doc_failed(reading,"use choice with an enum member, boolean or number")}
+        if key=="choice" {
+            if n.kind!=.Component && n.kind!=.Button && n.kind!=.Radio {return doc_failed(reading,"choice needs a Button or Radio")}
+            if member,ok:=doc_string(reading,d.values[i]);ok {
+                if member=="" || len(member)>=len(n.choice_name) || strings.index_byte(member,0)>=0 {return doc_failed(reading,"choice needs an enum member of 1 to 63 bytes")}
+                ui.tree_text_set(n.choice_name[:],member)
+                continue
+            }
+            if on,ok:=doc_bool(d.values[i]);ok {
+                n.choice_bool,n.choice=true,u16(on)
+                continue
+            }
+        }
         append(&flat,key)
+    }
+    if grid_text!="" {
+        sizes:=doc_items(reading,grid_text,"grid_tracks") or_return
+        if len(sizes)==0 || len(sizes)>ui.GRID_TRACKS {return doc_failed(reading,"grid_tracks needs 1 to %d sizes",ui.GRID_TRACKS)}
+        if .Columns in n.layout_own && int(n.layout.columns)!=len(sizes) {return doc_failed(reading,"columns must match grid_tracks")}
+        if .Direction in n.layout_own && n.layout.direction!=.Grid {return doc_failed(reading,"grid_tracks requires grid direction")}
+        n.layout.direction,n.layout.columns=.Grid,u16(len(sizes))
+        n.layout_own+={.Direction,.Columns}
+        if is_instance {n.component_fields+={.Layout}}
+        at:=records_grid_tracks(r,n)
+        if at<0 {return doc_failed(reading,"no room for grid_tracks")}
+        grid:=&r.grid_tracks[at]
+        grid^={count=u8(len(sizes))}
+        for size,i in sizes {
+            token:=doc_size_read(args,size,"grid_tracks",&grid.columns[i]) or_return
+            if token!="" {return doc_failed(reading,"grid_tracks takes sizes, got '%s'",token)}
+        }
     }
     // Text, style, image and events by the keys that say them.
     if text,found,ok:=tree_arg_string(&n_args,"text");!ok {return false} else if found {
@@ -2169,6 +2221,7 @@ document_paths_check :: proc(args:^Tree_Args,r:^Records,root:int) -> bool {
         inner:=strings.trim_prefix(strings.trim_prefix(serial.text_field(problem.name[:]),serial.text_field(n.name[:])),"/")
         file:=doc_path(a,r.components[n.component-1].widget) if problem.use>=0 && int(n.component)>0 && int(n.component)<=len(r.components) else ""
         switch {
+        case problem.reason[0]!=0: strings.write_string(&b,serial.text_field(problem.reason[:]))
         case problem.fault==.Template && problem.use>=0:
             fmt.sbprintf(&b,"the text of node '%s' of its widget %s names in braces a path the game does not have or cannot show",inner,file)
             if given:=serial.text_field(n.data[:]);given!="" {

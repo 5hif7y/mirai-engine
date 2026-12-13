@@ -116,7 +116,9 @@ editor if code changed). Exit: 0 pass, 1 fail, 2 cannot run.
   `cook/author/scene_file.odin`, `engine/scene.capture`) for byte parity with the editor. Writes
   are atomic, no-op when unchanged, assign path-derived ids to new assets, and propagate `.ui`
   `params` to dependent widgets.
-- **Checks & library**: requires current project `editor` library (except `ui read`; stale exits 1
+- `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
+  queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
+- **Checks & library**: requires a current editor library (except UI read/describe, stale exits 1
   naming `mirai build editor`). `ui check` validates `@(draw)` procs (node names checked at
   runtime via `gui.names`). `scene check` verifies lossless round-trip (tracked assets verified by
   `the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from`).

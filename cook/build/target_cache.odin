@@ -11,14 +11,13 @@ import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:store"
 
 // The library of a project is what its generated world compiles to against
 // the declarations of the engine and of its plugin libraries, so the same
 // project in another folder (a copy, a checkout, the workspace of a live
 // session) builds the same library. The cache every checkout of the
 // repository shares keeps it by what it was built from, and only the first
-// folder compiles it. A live build may also share a signed entry.
+// folder compiles it. An entry never leaves the machine.
 //
 // What a compile reads is known once it ends, so an entry is found in two
 // steps. Its name carries what is known before (target_cache_key) and the
@@ -222,7 +221,7 @@ target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
         entry=target_entry_read(candidate.folder,roots) or_continue
         if current,_:=fingerprint(job.engine_root,job.compiler,job.flags,entry.sources,project_folder=job.root);current==entry.hash {return entry,true}
     }
-    return target_remote_find(job)
+    return {},false
 }
 
 // A command names the object folder as well as files of the project and
@@ -373,87 +372,13 @@ target_cache_store :: proc(job:^Job,hash:u64,sources:[]string) {
     listed:=strings.to_string(names)
     list:=fmt.tprintf("%016x %d %016x %016x\n%s",base.hash64(library),len(library),
         base.hash64(transmute([]u8)listed),base.hash64(data),listed)
-    if error!=nil || !target_entry_write(staging,job,list,library,data) {
+    a:=context.temp_allocator
+    if error!=nil ||
+       os.write_entire_file(project.path(staging,os.base(job.published),allocator=a),library,os.Permissions_Default)!=nil ||
+       os.write_entire_file(project.path(staging,"objects",allocator=a),data)!=nil ||
+       os.write_entire_file(project.path(staging,TARGET_CACHE_SOURCES,allocator=a),list)!=nil {
         _=os.remove_all(staging)
         return
     }
     cache_entry_commit(entry,staging,TARGET_CACHE_ENTRIES)
-    if job.targets.give==nil || !cache_entry_complete(entry) {return}
-    key,ok:=target_remote_key(job)
-    if !ok {return}
-    total:=len(list)+len(library)+len(data)+96
-    if total>TARGET_REMOTE_BYTES {return}
-    w:serial.Writer
-    serial.writer_init(&w,total)
-    defer serial.writer_destroy(&w)
-    serial.write_bytes(&w,key[:])
-    serial.write_u64(&w,hash)
-    serial.write_string(&w,list)
-    serial.write_string(&w,string(library))
-    serial.write_string(&w,string(data))
-    if w.overflow==0 {job.targets.give(job.targets.user,key,serial.writer_bytes(&w))}
-}
-
-@(private)
-target_entry_write :: proc(folder:string,job:^Job,list:string,library,objects:[]u8) -> bool {
-    a:=context.temp_allocator
-    return os.write_entire_file(project.path(folder,os.base(job.published),allocator=a),library)==nil &&
-        os.write_entire_file(project.path(folder,"objects",allocator=a),objects)==nil &&
-        os.write_entire_file(project.path(folder,TARGET_CACHE_SOURCES,allocator=a),list)==nil
-}
-
-// take returns caller-owned bytes from an authenticated writer or nil.
-Target_Source :: struct {
-    user:rawptr,
-    code:store.Hash,
-    take:proc(user:rawptr,key:store.Hash,limit:int) -> []u8,
-    give:proc(user:rawptr,key:store.Hash,bytes:[]u8),
-}
-
-@(private)
-TARGET_REMOTE_BYTES :: 512<<20
-
-@(private)
-target_remote_key :: proc(job:^Job) -> (store.Hash,bool) {
-    if job.targets.code=={} || job.target!=.Editor || job.engine_folder=="" {return {},false}
-    stamp:=engine_stamp_of(job.engine_folder,context.temp_allocator)
-    if stamp=="" {return {},false}
-    hex:[64]u8
-    text:=fmt.tprintf("%v/%v/%s/%s/%s",ODIN_OS,ODIN_ARCH,target_cache_prefix(job),
-                      store.hex(job.targets.code,&hex),stamp)
-    return store.address_of_bytes(transmute([]u8)text),true
-}
-
-// Verify the dependency list against this checkout before admitting an entry
-// to the local cache. The local reader then installs and rebases the objects.
-@(private)
-target_remote_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
-    if job.targets.take==nil {return}
-    key,ok:=target_remote_key(job)
-    if !ok {return}
-    bytes:=job.targets.take(job.targets.user,key,TARGET_REMOTE_BYTES)
-    defer delete(bytes)
-    if len(bytes)==0 || len(bytes)>TARGET_REMOTE_BYTES {return}
-    r:=serial.reader_init(bytes)
-    if !slice.equal(serial.read_bytes(&r,len(key)),key[:]) {return}
-    entry.hash=serial.read_u64(&r)
-    list:=serial.read_string(&r)
-    library:=transmute([]u8)serial.read_string(&r)
-    objects:=transmute([]u8)serial.read_string(&r)
-    if r.failed || serial.reader_remaining(&r)!=0 || len(list)>8<<20 ||
-       !target_entry_decode(&entry,target_roots(job),list) || len(library)!=entry.library_size ||
-       base.hash64(library)!=entry.library_hash || base.hash64(objects)!=entry.link_hash {return}
-    hash,_:=fingerprint(job.engine_root,job.compiler,job.flags,entry.sources,project_folder=job.root)
-    if hash!=entry.hash {return}
-    name:=fmt.tprintf("%s%016x",target_cache_prefix(job),hash)
-    entry.folder=project.path(target_cache_folder(job),name,allocator=context.temp_allocator)
-    staging,fresh:=cache_entry_begin(entry.folder)
-    if fresh {
-        if !target_entry_write(staging,job,list,library,objects) {
-            _=os.remove_all(staging)
-            return
-        }
-        cache_entry_commit(entry.folder,staging,TARGET_CACHE_ENTRIES)
-    }
-    return entry,cache_entry_complete(entry.folder)
 }

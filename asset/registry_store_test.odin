@@ -438,3 +438,105 @@ registry_store_reads_flat_kai_asset_and_plain_objects :: proc(t:^testing.T) {
         delete(raw_plain,context.temp_allocator)
     }
 }
+
+// Setting the entries again opens only the objects whose address changed or
+// that are new, and a store that is another opens every object again.
+@(test)
+registry_store_set_probes_only_what_changed :: proc(t:^testing.T) {
+    s,folder,ok:=store_test_open(t,"registry-store-incremental")
+    if !ok {return}
+    defer store.close(&s)
+    other,other_err:=store.open(fmt.tprintf("%s/other",folder),context.temp_allocator)
+    if !testing.expect_value(t,other_err,store.Error.None) {return}
+    defer store.close(&other)
+    types:Types;types_init(&types);defer types_destroy(&types)
+    tex:=base.Asset_Id{70,9}
+    rock,_:=store_put_material(t,&s,&types,{70,1},tex,0.25)
+    wood,_:=store_put_material(t,&s,&types,{70,2},tex,0.5)
+    edited,_:=store_put_material(t,&s,&types,{70,2},tex,0.75)
+    grass,_:=store_put_material(t,&s,&types,{70,3},tex,0.5)
+    testing.expect_value(t,store.commit(&s),store.Error.None)
+    r:Registry
+    testing.expect(t,registry_init(&r,fmt.tprintf("%s/virtual",folder)))
+    defer registry_destroy(&r)
+    Case :: struct {
+        name:string,
+        on:^store.Store,
+        entries:[]Registry_Store_Entry,
+        opened,reused:int,
+    }
+    for c in ([]Case{
+        {"first",&s,{{path="rock.mat",address=rock},{path="w\\wood.mat",address=wood}},2,0},
+        {"the same",&s,{{path="rock.mat",address=rock},{path="w/wood.mat",address=wood}},0,2},
+        {"an edit and a new one",&s,{{path="rock.mat",address=rock},{path="w/wood.mat",address=edited},{path="grass.mat",address=grass}},2,1},
+        {"a renamed one",&s,{{path="stone.mat",address=rock},{path="w/wood.mat",address=edited},{path="grass.mat",address=grass}},1,2},
+        {"another store",&other,{{path="stone.mat",address=rock}},1,0},
+    }) {
+        if !testing.expectf(t,registry_store_set(&r,c.on,c.entries)==.None,c.name) {return}
+        testing.expectf(t,r.stats.opened==c.opened && r.stats.reused==c.reused,"%s: opened %d reused %d",c.name,r.stats.opened,r.stats.reused)
+        testing.expectf(t,len(r.files)==len(c.entries),"%s: %d files",c.name,len(r.files))
+        if c.on!=&s {continue}
+        file,found:=registry_find(&r,{70,2})
+        if !testing.expectf(t,found && file.state==.Asset,c.name) {continue}
+        testing.expectf(t,slice.equal(registry_dependencies(&r,file),[]base.Asset_Id{tex}),"%s: the reused keep their dependencies",c.name)
+        stored,_:=registry_store_find(&r,file.path)
+        testing.expectf(t,file.time==registry_store_time(stored),"%s: the record follows its object",c.name)
+    }
+    // A path that cannot name a file of the root leaves the entries as they were.
+    bad:=[]Registry_Store_Entry{{path="ok.mat",address=rock},{path="../out.mat",address=rock}}
+    testing.expect_value(t,registry_store_set(&r,&s,bad),Error.Invalid)
+    testing.expect(t,r.store==&other && len(r.store_entries)==1)
+}
+
+// Settling drops from memory what the store now has as memory had it, and
+// keeps what still differs from it or is no file of the root.
+@(test)
+registry_store_settle_keeps_only_what_differs :: proc(t:^testing.T) {
+    s,folder,ok:=store_test_open(t,"registry-store-settle")
+    if !ok {return}
+    defer store.close(&s)
+    types:Types;types_init(&types);defer types_destroy(&types)
+    tex:=base.Asset_Id{80,9}
+    // Flat objects of the files' bytes, as a Kai revision holds them.
+    _,rock_bytes:=store_put_material(t,&s,&types,{80,1},tex,0.25)
+    rock,rock_err:=store.put(&s,rock_bytes)
+    testing.expect_value(t,rock_err,store.Error.None)
+    wood,_:=store_put_material(t,&s,&types,{80,2},tex,0.5)
+    _,edited:=store_put_material(t,&s,&types,{80,2},tex,0.75)
+    plain:=transmute([]u8)string("plain bytes")
+    note,put_err:=store.put(&s,plain)
+    testing.expect_value(t,put_err,store.Error.None)
+    testing.expect_value(t,store.commit(&s),store.Error.None)
+    r:Registry
+    testing.expect(t,registry_init(&r,fmt.tprintf("%s/virtual",folder)))
+    defer registry_destroy(&r)
+    entries:=[]Registry_Store_Entry{
+        {path="rock.mat",address=rock},{path="wood.mat",address=wood},{path="kept.mat",address=rock},
+        {path="note.txt",address=note},{path="other.txt",address=note},
+    }
+    if !testing.expect_value(t,registry_store_set(&r,&s,entries),Error.None) {return}
+    outside:=fmt.tprintf("%s/program.slang",folder)
+    Case :: struct {path:string,data:[]u8,removed,kept:bool}
+    cases:=[]Case{
+        {path="rock.mat",data=rock_bytes},                       // the store has it as memory had it
+        {path="wood.mat",data=edited,kept=true},                 // an edit the store has not
+        {path="gone.mat",removed=true},                          // removed and gone from the store
+        {path="kept.mat",removed=true,kept=true},                // removed and still in the store
+        {path="note.txt",data=plain},                            // the same bytes
+        {path="other.txt",data=transmute([]u8)string("x"),kept=true},
+        {path=outside,data=plain,kept=true},                     // no file of the root
+    }
+    for c in cases {
+        e:=registry_memory_remove(&r,c.path) if c.removed else registry_memory_set(&r,c.path,c.data)
+        testing.expectf(t,e==.None,"%s: %v",c.path,e)
+    }
+    dropped,error:=registry_store_settle(&r)
+    testing.expect_value(t,error,Error.None)
+    testing.expect_value(t,dropped,3)
+    for c in cases {
+        _,held:=registry_memory_find(&r,c.path)
+        testing.expectf(t,held==c.kept,"%s held: %v",c.path,held)
+    }
+    file,found:=registry_find_path(&r,"rock.mat")
+    testing.expect(t,found && file.time==registry_store_time(rock),"the store answers for what was dropped")
+}

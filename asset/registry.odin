@@ -270,7 +270,6 @@ registry_guest :: proc(r:^Registry,path:string) -> bool {
 }
 
 // Whether a path of the registry falls under any mounted folder.
-@(private)
 registry_in_mount :: proc(r:^Registry,path:string) -> bool {
     for mount in r.mounts {
         if registry_under(path,mount.prefix) {return true}
@@ -489,7 +488,7 @@ registry_scan :: proc(r:^Registry) -> Error {
     registry_refused_clear(r,"")
 
     if r.store!=nil {
-        if error:=registry_store_populate(r);error!=.None {return error}
+        if error:=registry_store_populate(r,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     } else {
         if !os.is_directory(r.root) {return .Not_Found}
         if error:=registry_walk(r,{folder=r.root},known,previous[:],previous_dependencies[:]);error!=.None {return error}

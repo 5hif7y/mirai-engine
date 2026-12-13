@@ -97,7 +97,10 @@ live_assets_refresh :: proc(s:^Session,next:^Live_Open,kept:=false) -> bool {
     if r==nil {return false}
     if r.store!=nil && len(next.asset_changes)>0 {
         entries,err:=live_tree_asset_entries(r.store,next.revision,ASSETS_FOLDER,context.temp_allocator)
-        if err!=.None {return false}
+        if err!=.None || asset.registry_store_set(r,r.store,entries)!=.None {return false}
+        // What the revision holds as the session gave it is the revision's now: memory
+        // keeps only what still differs, which neither leaks nor hides a revert.
+        if _,e:=asset.registry_store_settle(r);e!=.None {return false}
         scene_rel:=strings.trim_prefix(next.scene.path,ASSETS_FOLDER+"/") if next.scene.content!=0 else ""
         scene_held:=false
         if next.scene.content!=0 {
@@ -110,7 +113,6 @@ live_assets_refresh :: proc(s:^Session,next:^Live_Open,kept:=false) -> bool {
         } else if !kept && len(r.memory)>0 {
             return false
         }
-        if asset.registry_store_set(r,r.store,entries)!=.None {return false}
         if next.scene.content!=0 && !scene_held {
             file,known:=asset.registry_find_path(r,scene_rel)
             if !known || file.id!=next.scene.id || file.content_hash!=next.scene.content {return false}

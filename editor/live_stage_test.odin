@@ -5,6 +5,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:std/base"
 import "mirai:store"
 
@@ -115,7 +116,11 @@ an_import_stage_keeps_names_and_refuses_what_it_did_not_copy :: proc(t:^testing.
     stage:Live_Stage
     defer live_stage_close(&stage)
     if !testing.expect(t,live_stage_open(&stage,stages,"import-*")) {return}
-    testing.expect_value(t,live_stage_copy_imported(&stage,fmt.tprintf("%s/assets",root),"props","rock.glb"),"")
+    r:asset.Registry
+    defer asset.registry_destroy(&r)
+    taken:Live_Stage_Assets
+    if !testing.expect(t,live_stage_registry(&r,fmt.tprintf("%s/assets",root),&taken,nil)) {return}
+    testing.expect_value(t,live_stage_copy_imported(&stage,&r,"props","rock.glb"),"")
     testing.expect_value(t,len(stage.before),2)
     testing.expect_value(t,stage_test_read(stage.folder,"assets/props/rock.mesh"),"")
     testing.expect_value(t,stage_test_read(stage.folder,"assets/props/deep/leaf.tex"),"")
@@ -138,6 +143,89 @@ an_import_stage_keeps_names_and_refuses_what_it_did_not_copy :: proc(t:^testing.
     testing.expect(t,problem!="" && len(changes)==0,"A stand-in written over is no proposal")
     live_stage_changes_free(&changes)
     testing.expect_value(t,stage_test_read(root,"assets/props/rock.mesh"),"another source's mesh")
+}
+
+// A guest's assets are the store's, with no folder on disk: an import and a
+// re-import stage what earlier imports of their source wrote from the objects
+// and from what memory holds over them, keep the ids for the clips to find
+// their skeletons, and keep every other name taken.
+@(test)
+an_import_stages_from_a_virtual_store_with_no_assets_on_disk :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"live-stage-virtual");if root=="" {return}
+    db,opened:=store.open(fmt.tprintf("%s/store",root))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&db)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    material :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id,source:string,roughness:f32) -> []u8 {
+        info:=asset.MATERIAL_DEFAULTS
+        info.roughness=roughness
+        imported:=asset.Import_Info{source_hash=7}
+        base.text_set(imported.source[:],source)
+        bytes,e:=asset.material_bytes(types,{id=id,info=info,source=&imported},context.temp_allocator)
+        testing.expect_value(t,e,asset.Error.None)
+        return bytes
+    }
+    rock:=material(t,&types,{1,1},"rock.glb",0.5)
+    detail:=material(t,&types,{1,2},"rock.glb",0.5)
+    edited:=material(t,&types,{1,2},"rock.glb",0.9)
+    again:=material(t,&types,{1,3},"rock.glb",0.5)
+    Placed :: struct {path:string,bytes:[]u8}
+    entries:=make([dynamic]asset.Registry_Store_Entry,context.temp_allocator)
+    for placed in ([]Placed{
+        {"props/rock.mat",rock},{"props/deep/detail.mat",detail},
+        {"props/tree.mat",material(t,&types,{2,1},"tree.glb",0.5)},
+        {"props/gone.mat",material(t,&types,{1,4},"rock.glb",0.5)},
+        {"other/far.mat",material(t,&types,{1,5},"rock.glb",0.5)},
+    }) {
+        address,e:=asset.object_put(&db,placed.bytes)
+        testing.expect_value(t,e,asset.Error.None)
+        append(&entries,asset.Registry_Store_Entry{path=placed.path,address=address})
+    }
+    // The store keeps the file as its object writes it again.
+    stored,read:=asset.object_file(&db,entries[0].address,context.temp_allocator)
+    if !testing.expect_value(t,read,asset.Error.None) {return}
+    assets:=fmt.tprintf("%s/assets",root)
+    guest:asset.Registry
+    if !testing.expect(t,asset.registry_init(&guest,assets)) {return}
+    defer asset.registry_destroy(&guest)
+    if !testing.expect_value(t,asset.registry_store_set(&guest,&db,entries[:]),asset.Error.None) {return}
+    testing.expect_value(t,asset.registry_memory_set(&guest,"props/deep/detail.mat",edited),asset.Error.None)
+    testing.expect_value(t,asset.registry_memory_remove(&guest,"props/gone.mat"),asset.Error.None)
+    Want :: struct {path,text:string}
+    for pass in 0..<2 {
+        if pass==1 {
+            // What the first import proposed came back from the host as memory.
+            testing.expect_value(t,asset.registry_memory_set(&guest,"props/rock (2).mat",again),asset.Error.None)
+        }
+        testing.expect(t,!os.exists(assets),"no assets on disk")
+        taken,ok:=live_stage_assets_take(&guest)
+        if !testing.expect(t,ok) {return}
+        defer live_stage_assets_free(&taken)
+        r:asset.Registry
+        defer asset.registry_destroy(&r)
+        if !testing.expect(t,live_stage_registry(&r,assets,&taken,&db)) {return}
+        stage:Live_Stage
+        defer live_stage_close(&stage)
+        if !testing.expect(t,live_stage_open(&stage,root,"import-*")) {return}
+        testing.expect_value(t,live_stage_copy_imported(&stage,&r,"props","rock.glb"),"")
+        for want in ([]Want{
+            {"assets/props/rock.mat",string(stored)},{"assets/props/deep/detail.mat",string(edited)},
+            {"assets/props/tree.mat",""},{"assets/props/gone.mat","<missing>"},
+            {"assets/other/far.mat","<missing>"},
+            {"assets/props/rock (2).mat",string(again) if pass==1 else "<missing>"},
+        }) {
+            testing.expectf(t,stage_test_read(stage.folder,want.path)==want.text,"pass %d: %s",pass,want.path)
+        }
+        testing.expect_value(t,len(stage.before),3+pass)
+        for id in ([]base.Asset_Id{{1,1},{1,2},{2,1}}) {
+            _,found:=asset.registry_find(&r,id)
+            testing.expectf(t,found,"pass %d: the import resolves %v",pass,id)
+        }
+        _,found:=asset.registry_find(&r,{1,4})
+        testing.expect(t,!found,"what memory removed is not there")
+    }
 }
 
 // No personal copy is ever used as a substitute for an unready guest.

@@ -145,11 +145,7 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   - Integrity: the build checks the library size and hashes the library, source list and linker
     archive. A damaged entry is removed and the target builds.
   - Not cached: `Game`, builds with `-debug`, and builds that read a source outside those
-    folders. Test executables compile and run in every folder.
-  - Live builds can share signed entries using `Target_Source` backed by `cook/kai`. A local
-    miss asks for the platform, architecture, engine stamp, target key and live source digest
-    within that org and repository. The client verifies a current writer's signature before
-    the build checks the archive and recomputes the compiler fingerprint on local files.
+    folders. Test executables compile and run in every folder. Entries never leave the machine.
 - An editor relink keeps the full fingerprint for currency. For object reuse it follows the
   project declarations that the generated editor and World name, including dependencies.
   An unused constant in an existing file can change without recompiling the editor. A new

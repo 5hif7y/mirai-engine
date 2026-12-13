@@ -84,6 +84,7 @@ Import_Job :: struct {
     // problem that keeps them from it.
     stage:Live_Stage,
     assets:string,
+    staged_from:Live_Stage_Assets, // what the guest's registry held of them when the import started
     changes:[dynamic]Live_Change,
     problem:string,
     plugin_formats:[]Import_Format_Provider, // with the format.data their prepare gave
@@ -231,6 +232,15 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
         job.root=strings.clone(job.stage.folder,allocator)
         job.assets=project.folder_path(root,.Assets,allocator)
         job.folder=strings.clone(rest,allocator)
+        // A guest's assets may have no folder: the registry mounts them from the store.
+        taken,ok:=Live_Stage_Assets{},false
+        if r:=files_registry(s);r!=nil {taken,ok=live_stage_assets_take(r)}
+        if !ok {
+            import_say(s,"%s: the assets of the session could not be read to import it",name)
+            import_job_free(job)
+            return false
+        }
+        job.staged_from=taken
     } else {
         job.root=strings.clone(root,allocator)
         if explicit {job.folder=strings.clone(rest,allocator)}
@@ -312,14 +322,19 @@ import_run :: proc(job:^Import_Job) {
     staged:=job.stage.folder!=""
     registry:asset.Registry
     if staged {
-        if problem:=live_stage_copy_imported(&job.stage,job.assets,job.folder.? or_else "",filepath.base(job.source));problem!="" {
+        problem:="The assets of the session could not be read to stage the import"
+        if live_stage_registry(&registry,job.assets,&job.staged_from,&job.store) {
+            problem=live_stage_copy_imported(&job.stage,&registry,job.folder.? or_else "",filepath.base(job.source))
+        }
+        if problem!="" {
+            asset.registry_destroy(&registry)
             job.error={.Write,strings.clone(problem,job.allocator)}
             job.seconds=time.duration_seconds(time.tick_since(job.started))
             intrinsics.atomic_store(&job.done,true)
             return
         }
         // The clips of the import find their skeletons among the assets of the project, which it only reads.
-        if asset.registry_init(&registry,job.assets,"",context.temp_allocator) && asset.registry_scan(&registry)==.None {job.options.registry=&registry}
+        job.options.registry=&registry
     }
     report,error:=sources.project_import(job.root,job.source,job.folder,job.options,&job.imports,job.allocator)
     job.report=report
@@ -344,6 +359,7 @@ import_job_free :: proc(job:^Import_Job) {
         context.allocator=allocator
         live_stage_changes_free(&job.changes)
         live_stage_close(&job.stage)
+        live_stage_assets_free(&job.staged_from)
     }
     delete(job.assets,allocator)
     delete(job.problem,allocator)

@@ -74,6 +74,10 @@ live_stage_ms :: proc(l:^Live_Open) -> f64 {
 
 live_guest :: proc(s:^Session) -> bool {return s.live!=nil}
 
+// A separate mirai-player reads the project's assets from disk, and a guest
+// mounts them from the store: its game runs in this editor (Play, play.join).
+LIVE_PLAYER_REFUSED :: "A live guest has no assets on disk for a separate player: play the session's game in this editor"
+
 // A guest has no writable document path. The last snapshot names the scene
 // by id, and the registry maps it to its path in the temporary project.
 @(private)

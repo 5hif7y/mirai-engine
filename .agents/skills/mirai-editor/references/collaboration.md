@@ -120,7 +120,11 @@ between the members of the project's Kai org).
 - The host backs up a Kai revision for the active build. The guest downloads its graph and
   [exports](../../mirai-kai/references/sync.md#pull) into a fresh private directory, fetching
   only the chunks it still needs after local copies and reads. The registry mounts assets
-  directly from the machine store. The guest checkout has no physical assets directory.
+  directly from the machine store. The guest checkout has no physical assets directory, so a
+  guest plays the session's game in its editor: `player.start` and a network Play that needs a
+  separate `mirai-player` (online players or a dedicated server) are refused
+  (`LIVE_PLAYER_REFUSED`). When a kept session advances a revision, memory drops each file the
+  revision now holds as memory had it (`asset.registry_store_settle`); only what differs stays.
   The temporary directory has no Kai workspace. A lock protects live checkouts while the next
   join removes abandoned directories. The machine store can retain downloaded content.
 - Guest code runs locally with the user's privileges. The host must be trusted. The temporary
@@ -128,11 +132,9 @@ between the members of the project's Kai org).
   The guest needs a library for its platform. Git plugins require the same installed source and
   commit locally. `install.copy_installed` checks out that commit from the local repository
   without using the host's URL or copying local edits. An editor library is platform specific.
-- A local project library cache miss can fetch a signed library and its linker objects from
-  the org's Kai cache. The build checks the repository writer's signature, platform, architecture,
-  engine stamp, compiler, flags, source fingerprint and file hashes. A hit restores the local
-  cache, library and rebased link record. An unavailable or invalid entry leaves the local build
-  in charge. See [project library cache](../../mirai-projects/references/build.md#fingerprint).
+- Every guest compiles its own library. Only the machine's local
+  [project library cache](../../mirai-projects/references/build.md#fingerprint) is reused;
+  native code never comes from another machine.
 - Ordinary edits travel over the session. Play uses the loaded project until an explicit host
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
   loads changed code, it advertises a new backup revision and guests stop Play. The host waits
@@ -307,8 +309,8 @@ Edits:
   A working directory cannot confine an arbitrary executable.
 - **External IDEs.** A host or guest writer can edit a separate folder based on
   `collab.status.host_revision`. Call `collab.propose` with `folder` (absolute), `revision`
-  (that 64-digit hex base) and `paths` (for example, `["game/main.odin","editor/tools.odin"]`).
-  Only the named files are submitted. Refresh the folder first if the active base changed.
+  (that 64-digit hex base, or one of the recent bases the host still rebases) and `paths` (for
+  example, `["game/main.odin","editor/tools.odin"]`). Only the named files are submitted.
   Writers can edit or add regular Odin sources under `game/` and `editor/`. Generated files,
   links, moves and deletions are excluded.
 - **Transport.** Agents and IDE writers sign a Kai change with one parent, push its objects and
@@ -324,7 +326,10 @@ Edits:
   for Play and outstanding file operations to finish, then builds and loads the result. A failed
   load restores the previous files unless another writer has since changed them. A successful load
   advertises a revision to the guests. Publishing to the repository remains a separate host action.
-- **Imports.** Guest imports use a separate folder and contain only assets. The host reviews
+- **Imports.** Guest imports use a separate folder and contain only assets. The stage copies
+  what earlier imports of the source wrote, and stands in for other names, from the guest's
+  registry: store objects and memory, never an assets folder (`live_stage_copy_imported`).
+  Clips resolve skeletons in that registry. The host reviews
   each import in Session and accepts or rejects it. Imports generating shader programs require
   the host. Only accepted files enter the project and the live edit stream.
 - **Paths.** Relative, `/` only, no part empty, `.`, `..`, hidden (`.x`), ending in a dot or a

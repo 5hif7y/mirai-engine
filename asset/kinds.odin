@@ -203,6 +203,25 @@ import_peek :: proc(path:string,types:^Types,dependencies:^[dynamic]base.Asset_I
     return header,row^,true,.None
 }
 
+// import_peek of a file of the registry: of what memory holds for it, of its
+// object in a virtual store root, or of its file on disk.
+registry_import_peek :: proc(r:^Registry,path:string,types:^Types) -> (header:Header,info:Import_Info,found:bool,error:Error) {
+    if held,in_memory:=registry_memory_find(r,path);in_memory {
+        if held.removed {return {},{},false,.Not_Found}
+        a:Asset
+        registry_open(r,path,&a,context.temp_allocator) or_return
+        defer asset_close(&a)
+        header=a.blob.header
+        if .Cooked not_in header.flags {return header,{},false,.None}
+        row:=import_info(&a,types) or_return
+        if row==nil {return header,{},false,.None}
+        return header,row^,true,.None
+    }
+    if address,in_store:=registry_store_find(r,path);in_store {return object_peek(r.store,address,types)}
+    if registry_store_owns(r,path) {return {},{},false,.Not_Found}
+    return import_peek(registry_file_path(r,path,context.temp_allocator),types)
+}
+
 // Copies a text into a field, cut at a character boundary if it is longer.
 text_set :: proc(field:[]u8,text:string) {
     for &b in field {b=0}

@@ -125,7 +125,9 @@ registry_memory_find :: proc(r:^Registry,path:string) -> (held:^Registry_Memory,
 
 // Writes what memory holds for path to its file, whole or not at all, or
 // removes the file of a removed one, and forgets it: the file answers again.
+// Invalid for a path of a virtual store root, which has no file to write.
 registry_memory_write :: proc(r:^Registry,path:string) -> Error {
+    if registry_store_owns(r,path) {return .Invalid}
     held,found:=registry_memory_find(r,path)
     if !found {return .Not_Found}
     full:=registry_file_path(r,path,context.temp_allocator)

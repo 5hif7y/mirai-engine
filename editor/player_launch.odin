@@ -36,6 +36,7 @@ Player_Launch :: struct {
 // spaces. Returns why it could not.
 player_launch_start :: proc(s:^Session,shipped:bool,scene:string,players:int,arguments:string) -> string {
     if live_waiting(s) {return LIVE_WAIT_PLAY}
+    if !shipped && live_guest(s) {return LIVE_PLAYER_REFUSED}
     p:=s.processes
     l:=&p.launch
     if l.process.handle.pid!=0 || l.waiting {return "A game player.start started still runs: player.stop ends it"}

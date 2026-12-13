@@ -3,6 +3,7 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
@@ -584,14 +585,16 @@ api_collab_propose :: proc(s:^Session,call:^api.Call) {
         params:=api.call_params(call,Api_Collab_Propose)
         folder:=base.text_get(params.folder[:])
         rev:vcs.Revision
-        if !os.is_absolute_path(folder) || !vcs.hex_parse(base.text_get(params.revision[:]),rev[:]) ||
-           rev!=st.revision || params.paths[0][0]==0 {
-            api.call_fail(call,api.INVALID_PARAMS,"Expected a folder, current host revision and paths")
+        // A recent base the host published still rebases three-way onto its revision (live_hold).
+        if !os.is_absolute_path(folder) || !vcs.hex_parse(base.text_get(params.revision[:]),rev[:]) || rev=={} ||
+           rev!=st.revision && !slice.contains(st.live.bases[:],rev) || params.paths[0][0]==0 {
+            api.call_fail(call,api.INVALID_PARAMS,"Expected a folder, a current or recent host revision and paths")
             return
         }
         w,why:=live_work_create(s,st)
         if why!="" {api.call_fail(call,api.NOT_NOW,why);return}
         defer if slot^==nil {live_work_destroy(w)}
+        w.revision=rev
         context.allocator=runtime.heap_allocator()
         root,err:=strings.clone(folder)
         if err!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory");return}

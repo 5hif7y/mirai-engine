@@ -8,7 +8,6 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:cook/build"
-import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:host"
 import vcs "mirai:kai"
@@ -343,29 +342,6 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
-    // Detached checkouts have no workspace link on disk. The authenticated
-    // session supplies it, and the member verifies the host's signed output.
-    link:=remote.Link{org=org,repo=repo}
-    if _,e:=remote.team_org_refresh(&admin,&hse_net,org,server);!testing.expect_value(t,e,vcs.Error.None) {return}
-    sender,recipient:ka.Target_Cache
-    if !testing.expect(t,ka.target_open(&sender,&host_store,link)) {return}
-    if !testing.expect(t,ka.target_open(&recipient,&guest_store,link)) {
-        ka.target_close(&sender)
-        return
-    }
-    defer ka.target_close(&recipient)
-    sample:=transmute([]u8)string("library and linker archive")
-    key:=store.address_of_bytes(sample)
-    testing.expect(t,ka.target_take(&recipient,key,1024)==nil)
-    ka.target_give(&sender,key,sample)
-    ka.target_close(&sender)
-    testing.expect(t,ka.target_take(&recipient,key,1)==nil)
-    received:=ka.target_take(&recipient,key,1024)
-    defer delete(received)
-    testing.expect(t,slice.equal(received,sample),"authenticated writer's archive")
-    key[0]~=1
-    testing.expect(t,ka.target_take(&recipient,key,1024)==nil)
-
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     mat_id:=base.Asset_Id{90,1}
     mat_info:=asset.MATERIAL_DEFAULTS
@@ -488,8 +464,13 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     // Load stone.mat before the update to prove live_assets_refresh reloads it in host.Assets.
     stone_before:=host.assets_material(&refresh_assets,mat_id)
     testing.expect(t,stone_before!=nil && !stone_before.failed && stone_before.info.roughness==0.35)
-    // Put a live memory override on scenes/level.scene; kept=true must preserve it.
-    testing.expect_value(t,asset.registry_memory_set(r,"scenes/level.scene",scene_bytes),asset.Error.None)
+    // A live edit of scenes/level.scene that rev2 has not stays in memory on kept sessions;
+    // stone.mat as the session gave it, which rev2 holds, goes from memory.
+    asset.scene_entity_add(&sc,2,0,"Gate")
+    edited_scene,edit_err:=asset.scene_bytes(&sc,a)
+    if !testing.expect_value(t,edit_err,asset.Error.None) {return}
+    testing.expect_value(t,asset.registry_memory_set(r,"scenes/level.scene",edited_scene),asset.Error.None)
+    testing.expect_value(t,asset.registry_memory_set(r,"materials/stone.mat",mat_v2),asset.Error.None)
 
     next:=new(Live_Open,runtime.heap_allocator())
     defer live_dispose(next)
@@ -505,6 +486,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     testing.expect(t,moss_after!=nil && !moss_after.failed && moss_after.info.roughness==0.6)
     _,kept_mem:=asset.registry_memory_find(r,"scenes/level.scene")
     testing.expect(t,kept_mem,"kept session preserves r.memory override")
+    _,stone_mem:=asset.registry_memory_find(r,"materials/stone.mat")
+    testing.expect(t,!stone_mem,"what the revision holds leaves memory")
     testing.expect(t,!os.exists(virtual_root),"in-place asset update writes zero files to assets/")
 
     // Patch ONLY code diffs (including the newly added game/added.odin) onto the checkout

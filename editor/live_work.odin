@@ -152,7 +152,7 @@ live_work_run :: proc(w:^Live_Work) {
             w.problem=live_work_verify(w)
         } else if why:=live_stage_index(&w.stage);why!="" {w.problem=strings.clone(why)}
     case .Build:
-        w.problem=live_compile(w.stage.folder,w.engine,w.runs,w.storage.root,&w.stop,link={org=w.org,repo=w.repo})
+        w.problem=live_compile(w.stage.folder,w.engine,w.runs,w.storage.root,&w.stop)
     case .Finish:
         live_stage_changes_free(&w.changes)
         skipped,removed:int
@@ -179,7 +179,7 @@ live_work_verify :: proc(w:^Live_Work) -> string {
     packages:=make([dynamic]string,context.temp_allocator)
     before,ok:=live_code_hash(root,packages=&packages)
     if !ok {return strings.clone("Cannot read the project sources")}
-    if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop,link={org=w.org,repo=w.repo});why!="" {return why}
+    if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop);why!="" {return why}
     for folder in packages {
         path:=project.path(root,folder,allocator=context.temp_allocator)
         if why:=live_compile(root,w.engine,w.runs,w.storage.root,&w.stop,test_package=path);why!="" {return why}
@@ -200,7 +200,9 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
     if strings.has_prefix(name,"kai.") || strings.has_prefix(name,"collab.") && name!="collab.status" ||
         strings.has_prefix(name,"ai.") || name=="engine.shutdown" || name=="editor.show" ||
         name=="memory.save" || name=="scene.open" || name=="asset.delete" || name=="asset.move" || name=="asset.detach" ||
-        name=="material.program.edit" || name=="panel.save" || name=="panel.delete" || name=="panel.restore" {
+        name=="material.program.edit" || name=="material.program.create" || name=="names.create" ||
+        name=="names.rename" || name=="player.start" || name=="panel.save" || name=="panel.delete" ||
+        name=="panel.restore" {
         api.call_fail(call,api.NOT_NOW,"This operation is unavailable in a live task")
         return true
     }

@@ -25,21 +25,27 @@ registry_store_set :: proc(r:^Registry,s:^store.Store,entries:[]Registry_Store_E
         delete(next)
     }
     for entry in entries {
-        path,path_err:=registry_store_path_clean(entry.path,context.temp_allocator)
-        if path_err!=.None {return path_err}
-        if registry_skipped(path) {continue}
+        path:=registry_store_path_clean(entry.path,r.allocator) or_return
+        if registry_skipped(path) {delete(path,r.allocator);continue}
         if existing,seen:=next[path];seen {
+            delete(path,r.allocator)
             next[existing.path]={path=existing.path,address=entry.address,size=entry.size}
             continue
         }
-        owned,alloc_err:=strings.clone(path,r.allocator)
-        if alloc_err!=nil {return .Out_Of_Memory}
-        _,slot,_,map_err:=map_entry(&next,owned)
+        _,slot,_,map_err:=map_entry(&next,path)
         if map_err!=nil {
-            delete(owned,r.allocator)
+            delete(path,r.allocator)
             return .Out_Of_Memory
         }
-        slot^={path=owned,address=entry.address,size=entry.size}
+        slot^={path=path,address=entry.address,size=entry.size}
+    }
+    // The scan probes again only the files whose object changed: the others
+    // keep the stamp of their address (registry_store_time) and are reused.
+    for &file in r.files {
+        if registry_outside(file.path) || registry_in_mount(r,file.path) {continue}
+        was,had:=r.store_entries[file.path]
+        now,has:=next[file.path]
+        if r.store!=s || !had || !has || was.address!=now.address || was.size!=now.size {file.time=0}
     }
     for path in r.store_entries {delete(path,r.allocator)}
     delete(r.store_entries)
@@ -109,12 +115,7 @@ registry_store_bytes :: proc(r:^Registry,path:string,allocator:=context.allocato
     if open_err!=.None {return nil,object_error(open_err)}
     if len(store.object_meta(&o))>0 {
         store.object_close(&o)
-        raw:=object_file(r.store,address,context.temp_allocator,limit) or_return
-        defer mem.free_bytes(raw,context.temp_allocator)
-        out,alloc_err:=make([]u8,len(raw),allocator)
-        if alloc_err!=nil {return nil,.Out_Of_Memory}
-        copy(out,raw)
-        return out,.None
+        return object_file(r.store,address,allocator,limit)
     }
     defer store.object_close(&o)
     size:=store.object_size(&o)
@@ -128,6 +129,39 @@ registry_store_bytes :: proc(r:^Registry,path:string,allocator:=context.allocato
         }
     }
     return out,.None
+}
+
+// Drops what memory holds for paths of the virtual store root that the
+// store now has as memory had them: a removed file the store has not, an
+// asset whose stored header has its id and content hash, or other bytes the
+// stored object has. What still differs stays in memory.
+registry_store_settle :: proc(r:^Registry) -> (dropped:int,error:Error) {
+    if r==nil || r.store==nil {return 0,.None}
+    settled:=make([dynamic]string,context.temp_allocator)
+    for held in r.memory {
+        if !registry_store_owns(r,held.path) {continue}
+        entry,in_store:=registry_store_entry_find(r,held.path)
+        same:=held.removed && !in_store
+        if !held.removed && in_store {
+            if header,read:=header_read(held.data);read==.None {
+                scratch,no_scratch:=new(store.Object_Scratch,context.temp_allocator)
+                if no_scratch!=nil {return dropped,.Out_Of_Memory}
+                deps:=make([dynamic]base.Asset_Id,context.temp_allocator)
+                file:Registry_File
+                registry_store_probe(r,entry,&file,&deps,scratch) or_return
+                same=file.state==.Asset && file.id==header.id && file.content_hash==header.content_hash
+            } else {
+                stored,e:=registry_store_bytes(r,held.path,context.temp_allocator)
+                same=e==.None && slice.equal(stored,held.data)
+            }
+        }
+        if same {append(&settled,strings.clone(held.path,context.temp_allocator))}
+    }
+    for path in settled {
+        forgot:=registry_memory_drop(r,path) or_return
+        if forgot {dropped+=1}
+    }
+    return dropped,.None
 }
 
 @(private)
@@ -159,8 +193,10 @@ registry_open :: proc(r:^Registry,path:string,a:^Asset,allocator:=context.alloca
 }
 
 // Populates r.files and r.folders from r.store_entries during registry_scan.
+// A file that known says previous had with the stamp of the same object is
+// not opened again.
 @(private)
-registry_store_populate :: proc(r:^Registry) -> Error {
+registry_store_populate :: proc(r:^Registry,known:map[string]u32,previous:[]Registry_File,previous_dependencies:[]base.Asset_Id) -> Error {
     if len(r.store_entries)==0 {return .None}
     scratch,no_scratch:=new(store.Object_Scratch,context.temp_allocator)
     if no_scratch!=nil {return .Out_Of_Memory}
@@ -178,10 +214,19 @@ registry_store_populate :: proc(r:^Registry) -> Error {
                 return .Out_Of_Memory
             }
         }
-        file:=Registry_File{first_dependency=u32(len(r.dependencies))}
         r.stats.files+=1
-        r.stats.opened+=1
-        registry_store_probe(r,entry,&file,&r.dependencies,scratch) or_return
+        file:=Registry_File{first_dependency=u32(len(r.dependencies))}
+        if at,seen:=known[path];seen && previous[at].time==registry_store_time(entry.address) {
+            file=previous[at]
+            file.first_dependency=u32(len(r.dependencies))
+            if _,no_room:=append(&r.dependencies,..previous_dependencies[previous[at].first_dependency:][:previous[at].dependency_count]);no_room!=nil {
+                return .Out_Of_Memory
+            }
+            r.stats.reused+=1
+        } else {
+            r.stats.opened+=1
+            registry_store_probe(r,entry,&file,&r.dependencies,scratch) or_return
+        }
         registry_file_add(r,file,path) or_return
     }
     return .None
@@ -333,19 +378,21 @@ registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_Fil
 
 // Deterministic non-zero stamp below Unix nanosecond timestamps so changes to
 // a store address invalidate Content_Stamp without colliding with memory_time.
-@(private="file")
+@(private)
 registry_store_time :: proc "contextless" (address:store.Hash) -> i64 {
     address:=address
     bits:=intrinsics.unaligned_load((^u64)(&address[0]))
     return i64(1+(bits&((u64(1)<<56)-1)))
 }
 
-// Normalizes separators and rejects empty, absolute, traversal or control paths.
+// A copy of path owned by allocator with forward slashes. Rejects empty,
+// absolute, traversal or control paths.
 @(private="file")
 registry_store_path_clean :: proc(path:string,allocator:mem.Allocator) -> (clean:string,error:Error) {
     if path=="" {return "",.Invalid}
     buf,err:=make([]u8,len(path),allocator)
     if err!=nil {return "",.Out_Of_Memory}
+    defer if error!=.None {delete(buf,allocator)}
     for i in 0..<len(path) {
         c:=path[i]
         if c<0x20 || c==':' {return "",.Invalid}

@@ -2,10 +2,13 @@ package editor
 
 import "base:runtime"
 import "core:os"
+import "core:slice"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:editor/api"
+import "mirai:host"
 import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
@@ -75,6 +78,98 @@ check_shared_scene_reload :: proc(t:^testing.T,imported:bool) {
     testing.expect(t,asset.scene_entity_count(s.document.previous)==1,"Only the snapshot replaces the shared World")
 }
 
+// A guest that advances to the host's next revision keeps in memory only
+// what that revision has not taken: what the session gave it and the
+// revision holds leaves memory, which then neither grows over a long session
+// nor stops a reload that keeps no session; an edit it has not stays.
+@(test)
+a_live_revision_drops_from_memory_what_it_holds :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"live-settle");if folder=="" {return}
+    a:=context.temp_allocator
+    db,opened:=store.open(project.path(folder,"store",allocator=a))
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&db)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    material :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id,roughness:f32) -> []u8 {
+        info:=asset.MATERIAL_DEFAULTS
+        info.roughness=roughness
+        bytes,e:=asset.material_bytes(types,{id=id,info=info},context.temp_allocator)
+        testing.expect_value(t,e,asset.Error.None)
+        return bytes
+    }
+    rock,wood:=base.Asset_Id{91,1},base.Asset_Id{91,2}
+    rock1,rock2,rock3:=material(t,&types,rock,0.1),material(t,&types,rock,0.2),material(t,&types,rock,0.3)
+    wood1:=material(t,&types,wood,0.5)
+    author:=vcs.identity_make()
+    Item :: struct {path:string,data:[]u8}
+    revision :: proc(t:^testing.T,s:^store.Store,author:^vcs.Identity,items:[]Item) -> vcs.Revision {
+        files:=make([dynamic]vcs.File,0,len(items),context.temp_allocator)
+        for item in items {
+            address,e:=store.put(s,item.data)
+            testing.expect_value(t,e,store.Error.None)
+            append(&files,vcs.File{path=item.path,kind=.File,address=address,size=u64(len(item.data))})
+        }
+        tree,te:=vcs.tree_build(s,files[:])
+        testing.expect_value(t,te,vcs.Error.None)
+        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
+        rev,ce:=vcs.change_put(s,&change,author)
+        testing.expect_value(t,ce,vcs.Error.None)
+        testing.expect_value(t,store.commit(s),store.Error.None)
+        return rev
+    }
+    first:=revision(t,&db,&author,{{"assets/rock.mat",rock1},{"assets/wood.mat",wood1}})
+    next_revision:=revision(t,&db,&author,{{"assets/rock.mat",rock2},{"assets/wood.mat",wood1}})
+    Held :: struct {path:string,data:[]u8}
+    Case :: struct {
+        name:string,
+        kept:bool,
+        memory:[]Held,
+        refreshed:bool,
+        held:[]string, // what memory holds after
+    }
+    for c in ([]Case{
+        {name="kept: the revision took the session's file",kept=true,memory={{"rock.mat",rock2}},refreshed=true},
+        {name="kept: an edit the revision has not",kept=true,memory={{"rock.mat",rock3}},refreshed=true,held={"rock.mat"}},
+        {name="kept: an unchanged file as the session gave it",kept=true,memory={{"wood.mat",wood1},{"rock.mat",rock3}},refreshed=true,held={"rock.mat"}},
+        {name="not kept: what the revision took",memory={{"rock.mat",rock2},{"wood.mat",wood1}},refreshed=true},
+        {name="not kept: an edit the revision has not",memory={{"rock.mat",rock3}},held={"rock.mat"}},
+    }) {
+        entries,ee:=live_tree_asset_entries(&db,first,ASSETS_FOLDER,a)
+        if !testing.expectf(t,ee==.None,"%s: %v",c.name,ee) {return}
+        assets:host.Assets
+        virtual:=project.path(folder,ASSETS_FOLDER,allocator=a)
+        if !testing.expect(t,host.assets_init(&assets,{root=virtual,storage=&db,store_entries=entries})) {return}
+        defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        s:=Session{app=&app,project_root=folder,assets_root=virtual}
+        r:=&assets.registry
+        for held in c.memory {testing.expect_value(t,asset.registry_memory_set(r,held.path,held.data),asset.Error.None)}
+        next:=new(Live_Open,runtime.heap_allocator())
+        defer live_dispose(next)
+        next.revision=next_revision
+        next.asset_changes=make([dynamic]string,0,1,runtime.heap_allocator())
+        append(&next.asset_changes,strings.clone("rock.mat",runtime.heap_allocator()))
+        testing.expectf(t,live_assets_refresh(&s,next,c.kept)==c.refreshed,"%s: refreshed",c.name)
+        held:=make([dynamic]string,a)
+        for entry in r.memory {append(&held,entry.path)}
+        testing.expectf(t,slice.equal(held[:],c.held),"%s: memory holds %v",c.name,held[:])
+        if c.refreshed && len(c.held)==0 {
+            file,found:=asset.registry_find(r,rock)
+            stored,_:=asset.registry_store_find(r,"rock.mat")
+            testing.expectf(t,found && file.path=="rock.mat" && stored==entries_address(&db,next_revision,"rock.mat"),
+                "%s: the revision answers",c.name)
+        }
+        testing.expect(t,!os.exists(virtual),"no assets on disk")
+    }
+}
+
+@(private="file")
+entries_address :: proc(s:^store.Store,revision:vcs.Revision,path:string) -> store.Hash {
+    entries,_:=live_tree_asset_entries(s,revision,ASSETS_FOLDER,context.temp_allocator)
+    for entry in entries {if entry.path==path {return entry.address}}
+    return {}
+}
+
 // The guest reconnects with the build it made: after the host ended its
 // session, or (kept) in a session the host kept whose operations are of
 // another layout than this build's.
@@ -110,6 +205,7 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     s.live.revision,old.revision={0=1},{0=1}
     old.phase=.Joined
     testing.expect(t,!live_waiting(s))
+    testing.expect_value(t,player_launch_start(s,false,"",1,""),LIVE_PLAYER_REFUSED)
     if kept {
         old.revision,old.kept,old.layout={0=2},true,collab_layout_hash(&f.info)+1
     } else {collab_end(old,"Updating")}

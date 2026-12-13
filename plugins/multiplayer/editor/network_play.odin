@@ -182,6 +182,7 @@ network_start_refusal :: proc(s:^editor.Session) -> string {
 @(private)
 serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
     if why:=network_start_refusal(s);why!="" {return why}
+    if editor.live_guest(s) && (n.setup.server==.Dedicated || n.setup.online>0) {return editor.LIVE_PLAYER_REFUSED}
     editor.tools_release(s)
     history.edits_commit(s.edits,editor.edited_world(s),s.selection)
     // Its players read the files.

@@ -138,6 +138,16 @@ play_start_sets_up_one_game_over_the_menu :: proc(t:^testing.T) {
         testing.expect(t,n.party==dedicated && local.players==1)
         testing.expect_value(t,n.setup,Net_Play_Setup{server=.Dedicated,players=1,online=1,ping=40})
     }
+    // A live guest mounts its assets from the store: no separate player or server reads them.
+    guest:editor.Live_Open
+    build:editor.Build_State
+    s.has_project,s.live,s.build=true,&guest,&build
+    for party in ([]Net_Play_Party{listen,dedicated}) {
+        n.party=party
+        taken,error:=net_play_start(&s,1,-1,-1)
+        testing.expectf(t,taken && error==editor.LIVE_PLAYER_REFUSED && n.phase==.Idle,"%v: %s",party,error)
+    }
+    s.has_project,s.live,s.build,n.party=false,nil,nil,dedicated
     // Drawn, the menu writes nothing either.
     ctx:ui.Context
     if !testing.expect(t,ui.context_init(&ctx,{})) {return}

@@ -1,5 +1,6 @@
 package editor
 
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -104,27 +105,99 @@ live_stage_index :: proc(stage:^Live_Stage) -> string {
     return ""
 }
 
+// What the registry of a guest holds for the files of its root, taken on the
+// thread of the editor for an import that stages from it on its own: the
+// objects of a virtual store root, and what memory holds. Owned by the
+// context allocator (live_stage_assets_free).
+Live_Stage_Assets :: struct {
+    virtual:bool, // the root is the store's: there is no folder of assets on disk
+    entries:[]asset.Registry_Store_Entry,
+    memory:[]asset.Registry_Memory,
+}
+
+live_stage_assets_take :: proc(r:^asset.Registry) -> (taken:Live_Stage_Assets,ok:bool) {
+    taken.virtual=r.store!=nil
+    entries:=make([dynamic]asset.Registry_Store_Entry,0,len(r.store_entries))
+    memory:=make([dynamic]asset.Registry_Memory,0,len(r.memory))
+    taken.entries,taken.memory=entries[:],memory[:]
+    defer if !ok {live_stage_assets_free(&taken)}
+    for path,entry in r.store_entries {
+        copied:=strings.clone(path) or_else ""
+        if copied=="" {return}
+        if _,e:=append(&entries,asset.Registry_Store_Entry{copied,entry.address,entry.size});e!=nil {
+            delete(copied)
+            return
+        }
+        taken.entries=entries[:]
+    }
+    for held in r.memory {
+        if asset.registry_outside(held.path) || asset.registry_in_mount(r,held.path) {continue}
+        copied:=asset.Registry_Memory{removed=held.removed}
+        copied.path=strings.clone(held.path) or_else ""
+        if copied.path=="" {return}
+        if !held.removed {
+            e:asset.Error
+            if copied.data,e=asset.asset_bytes_clone(held.data);e!=.None {
+                delete(copied.path)
+                return
+            }
+        }
+        if _,e:=append(&memory,copied);e!=nil {
+            delete(copied.path)
+            mem.free_bytes(copied.data)
+            return
+        }
+        taken.memory=memory[:]
+    }
+    return taken,true
+}
+
+live_stage_assets_free :: proc(taken:^Live_Stage_Assets) {
+    for entry in taken.entries {delete(entry.path)}
+    for held in taken.memory {delete(held.path);mem.free_bytes(held.data)}
+    delete(taken.entries)
+    delete(taken.memory)
+    taken^={}
+}
+
+// A registry of the assets folder of a guest as taken holds it: the objects
+// of s for a virtual root, else the files on disk, with what memory held over
+// them. Destroyed with asset.registry_destroy, also when it fails.
+live_stage_registry :: proc(r:^asset.Registry,assets:string,taken:^Live_Stage_Assets,s:^store.Store) -> bool {
+    if !asset.registry_init(r,assets) {return false}
+    if taken.virtual {
+        if asset.registry_store_set(r,s,taken.entries)!=.None {return false}
+    } else if e:=asset.registry_scan(r);e!=.None && e!=.Not_Found {return false}
+    for held in taken.memory {
+        e:=asset.registry_memory_remove(r,held.path) if held.removed else asset.registry_memory_set(r,held.path,held.data)
+        if e!=.None {return false}
+    }
+    return true
+}
+
 // Prepares the stage of an import into folder of the assets of a project
-// (relative to them): every file under it that an earlier import of source
-// (its name) wrote is copied, so the import finds its ids and what was edited
-// in it, and every other file is an empty stand-in that keeps its name taken.
-live_stage_copy_imported :: proc(stage:^Live_Stage,assets,folder,source:string) -> string {
-    paths:=make([dynamic]string,context.temp_allocator)
-    if !live_walk(assets,folder,.Stage,&paths) {return "The folder holds too many files to import into it"}
+// (relative to them), as the registry r of those assets has them: every file
+// under it that an earlier import of source (its name) wrote is copied, so
+// the import finds its ids and what was edited in it, and every other file
+// is an empty stand-in that keeps its name taken.
+live_stage_copy_imported :: proc(stage:^Live_Stage,r:^asset.Registry,folder,source:string) -> string {
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     names:=project.FOLDER_NAMES
-    total:=0
-    for path in paths {
-        full:=project.path(assets,path,allocator=context.temp_allocator)
+    total,count:=0,0
+    for &file in r.files {
+        path:=file.path
+        if !asset.registry_listed(&file) || asset.registry_in_mount(r,path) {continue}
+        if folder!="" && (len(path)<=len(folder) || path[len(folder)]!='/' || !strings.has_prefix(path,folder)) {continue}
+        if count+=1;count>LIVE_STAGE_FILES {return "The folder holds too many files to import into it"}
         staged:=project.path(names[.Assets],path,allocator=context.temp_allocator)
-        _,info,imported,_:=asset.import_peek(full,&types)
+        _,info,imported,_:=asset.registry_import_peek(r,path,&types)
         if !imported || strings.truncate_to_byte(string(info.source[:]),0)!=source {
             if !live_stage_put(stage,staged,nil,stand_in=true) {return strings.concatenate({path," could not be staged"},context.temp_allocator)}
             continue
         }
-        data,error:=os.read_entire_file(full,context.temp_allocator)
-        if error!=nil {return strings.concatenate({path," could not be read to stage it"},context.temp_allocator)}
+        data,error:=asset.registry_read(r,path,context.temp_allocator)
+        if error!=.None {return strings.concatenate({path," could not be read to stage it"},context.temp_allocator)}
         total+=len(data)
         if total>LIVE_STAGE_BYTES {return "What earlier imports of the source wrote is too large to stage"}
         if !live_stage_put(stage,staged,data) {return strings.concatenate({path," could not be staged"},context.temp_allocator)}

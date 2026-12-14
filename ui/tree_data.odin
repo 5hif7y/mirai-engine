@@ -318,16 +318,17 @@ tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:b
     return {node=-1},true
 }
 
+BIND_NAMES :: [Binding]string{
+    .Text="bind_text",.Format="bind_format",.Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
+    .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",.Tint="bind_tint",.Variant="bind_variant",
+}
+
 // Human-readable explanation of a Tree_Problem for CLI, editor and tests.
 tree_problem_text :: proc(nodes:[]Tree_Node,text:[]u8,p:Tree_Problem) -> string {
     if p.kind==.None || p.node<0 || p.node>=len(nodes) {return ""}
     n:=&nodes[p.node]
     name:=serial.text_field(n.name[:])
     label:=fmt.tprintf("'%s'",name) if name!="" else fmt.tprintf("#%d",p.node)
-    BIND_NAMES :: [Binding]string{
-        .Text="bind_text",.Format="bind_format",.Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
-        .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",.Tint="bind_tint",.Variant="bind_variant",
-    }
     names:=BIND_NAMES
     switch p.kind {
     case .None:

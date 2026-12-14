@@ -478,8 +478,22 @@ Play and Simulate run in-process on world copies
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).
-- `play.ui` returns `rect`s from the last draw and omits `World_Widget`. After an offscreen
-  capture, draw a window frame before using those coordinates for clicks.
+- `play.ui` lists shown interfaces and nodes of the last draw. Use `all:true` for hidden nodes.
+  `rect` is in window points for screens. After an offscreen capture, draw a window frame
+  before using those coordinates for clicks. World panels have their own layout coordinates.
+  `problems` includes outstanding `gui.*` reports even for screens that failed to load.
+  Contexts report `overflow` and nonzero lifetime `dropped` counters.
+- `mirai rpc play.ui node=menu/start` filters by exact expanded name and implies `detail:true`.
+  Omit `node` and pass `detail:true` for all nodes. Inspect `detail.clip`, `hit_rect`, `clipped`,
+  `overflow`, `opacity` and `visible`. The center of the visible hit rectangle is the click
+  probe. `blocked_by` and `focus_blocked_by` distinguish pointer and navigation failures.
+  Reasons include `passive_screen`, `behind_modal`, `covered_by:<name>`, `disabled`, `zero_size`,
+  `clipped` and `unfocusable`. A scrolled control may still take focus.
+- `detail.look` gives the active states and variant, resolved colors, font size and corner radii.
+  `matched` lists responsive and state rule indices in application order, with fields and query
+  sizes in layout units. `bindings` pairs each expression with its evaluated display string
+  (list items report their count, keys the first key). `state` gives local names and values.
+  As with `rect`, list details refer to the first element of each enclosing list.
 - `play.player`, `play.audio` (shared editor mixer), `play.scenario.run`
   ([scenarios](../../../../docs/game/testing/scenario.md)).
 - `play.audio`: per voice `state` (`Playing`, `Virtual_Budget`, `Virtual_Silent`, `Fading`,
@@ -488,8 +502,9 @@ Play and Simulate run in-process on world copies
   (`Sounds_Played`, a host storage no world copy holds) with `outcome` (`Played`,
   `Culled_Distance`, `Rejected_Mixer`, `Missing_Asset`); `deduped`, asks of a rollback tick that
   found what it played.
-- `play.audit` flags `ui.node_collapsed`: a shown content node (text with text, image, button,
-  field...) laid out with no width or height; containers, spacers and prompts are exempt.
+- `play.audit` checks the live screen layout for `ui.node_collapsed`, `ui.control_overlap`,
+  `ui.control_clipped`, `ui.text_overflow` and `ui.focus_unreachable`. It reports `gui.bind`
+  and other world problems once each, including failures that prevented a screen from appearing.
 - `multiplayer` plugin: `play.join` (outside turns) starts a client in the guest editor.
   Poll `play.network.status` until `run.status` is `Connected` or `phase` returns to `Idle`
   with a reason. The status method also works inside a turn. Besides the editor's network game

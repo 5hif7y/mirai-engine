@@ -238,7 +238,7 @@ a_shown_node_laid_out_without_an_area_is_found :: proc(t:^testing.T) {
     view:=Play_Ui_View{session=&s,gui=&g,allocator=context.temp_allocator}
     view.names.allocator=context.temp_allocator
     append(&view.names,Play_Ui_Names{asset,tree,play_ui_names_of(records,nil,tree,context.temp_allocator)})
-    found:=play_ui_collapsed_of(&view)
+    found:=play_ui_issues_of(&view)
     if testing.expectf(t,len(found)==1,"%v",found) {
         testing.expect(t,found[0].name=="icon" && found[0].kind==.Image && found[0].row==2 && found[0].entity==e && found[0].rect[2]==0 && found[0].rect[3]==32,fmt.tprint(found[0]))
     }
@@ -255,7 +255,7 @@ a_shown_node_laid_out_without_an_area_is_found :: proc(t:^testing.T) {
     }
     // A game without the UI of engine/gui has none.
     view.gui=nil
-    testing.expect_value(t,len(play_ui_collapsed_of(&view)),0)
+    testing.expect_value(t,len(play_ui_issues_of(&view)),0)
 }
 
 // The voices of a game: what each was given, its bus by name, its place, its
@@ -368,4 +368,109 @@ play_audio_lists_the_voices_of_the_game_with_what_they_were_given :: proc(t:^tes
 observe_text :: proc(value:any) -> string {
     text,_:=serial.text_encode(value,.Line,context.temp_allocator,sparse=true)
     return api.json_compact(string(text))
+}
+
+@(test)
+play_ui_detail_and_audit_read_the_last_layout_and_live_bindings :: proc(t:^testing.T) {
+    reading:=ui.Reading{raw=`{"id":"00000000000000010000000000000001",
+      "state":{"points":3,"ready":true},
+      "styles":{"label":{"size":14,"ellipsis":true,
+        "responsive":[{"max_width":400,"size":12},{"min_width":401,"size":16}],
+        "selected":{"fill":"#102030"}}},
+      "nodes":[
+        {"kind":"Box","name":"pane","width":100,"height":30,"clip":true,
+         "children":[{"kind":"Button","name":"go","width":100,"height":30,"variant":"primary",
+           "style":"label","bind_selected":"$ready","bind_visible":"$points > 1",
+           "bind_text":"$points + 2","bind_format":"Go {:0}",
+           "responsive":[{"scope":"container","max_width":100,"size":13}]},
+           {"kind":"Button","name":"outside","width":80,"height":30}]},
+        {"kind":"Button","name":"cover","width":100,"height":30,"float":{"to":"Surface"}},
+        {"kind":"Text","name":"title","style":"label","width":20,"height":20,"text":"Long title"},
+        {"kind":"Button","name":"off","disabled":true,"width":40,"height":20},
+        {"kind":"Button","name":"skip","flags":["Skip"],"width":40,"height":20}
+      ]}`}
+    data,_,read:=ui.tree_source_read(&reading)
+    if !testing.expect(t,read,reading.problem) {return}
+    content:=host.Content_Ui{id={1,1},generation=1}
+    tree:=&content.tree
+    if !testing.expect(t,ui.tree_load(tree,data,{})) {return}
+    defer ui.tree_destroy(tree)
+    e:=core.entity_make(2,1)
+    g:egui.Gui
+    append(&g.instances,egui.Instance{entity=e,asset=content.id,generation=1,shown=true,top=true})
+    append(&g.plan,egui.Planned{entity=e,content=&content,top=true,input=.Menu})
+    defer {delete(g.instances);delete(g.plan)}
+    inst:=&g.instances[0].instance
+    if !testing.expect(t,ui.tree_instance_init(inst,tree,nil),serial.text_field(inst.failure.reason[:])) {return}
+    defer ui.tree_instance_destroy(inst)
+    ctx:ui.Context
+    if !testing.expect(t,ui.context_init(&ctx,{max_elements=1024,max_vertices=65536,max_widgets=512,max_text=16384,navigation=true})) {return}
+    defer ui.context_destroy(&ctx)
+    g.surfaces[0]={ctx=&ctx,shown=true,rect={0,0,800,600}}
+    build:=Observe_Build{&g,tree,e}
+    input:=ui.Input{size={800,600},scale=2,dt=1.0/60,pointer_absent=true}
+    for _ in 0..<2 {observe_frame(&ctx,input,&build)}
+    s:=Session{app=&host.App{}}
+    view:=Play_Ui_View{session=&s,gui=&g,detail=true,allocator=context.temp_allocator}
+    view.names.allocator=context.temp_allocator
+    append(&view.names,Play_Ui_Names{content.id,tree,play_ui_names_of(data,nil,tree,context.temp_allocator)})
+    ctx.stats.dropped_text=2
+    result:=play_ui(&view)
+    text:=observe_text(result)
+    api_result_shape_expect(t,text,Api_Play_Ui)
+    testing.expect(t,strings.contains(text,"dropped_text") && strings.contains(text,"covered_by:cover"),text)
+    rows:=result.interfaces[0].nodes
+    if !testing.expect_value(t,len(rows),7) {return}
+    go:=rows[1].detail
+    testing.expect_value(t,go.clip,[4]f32{0,0,200,60})
+    testing.expect(t,!go.clipped && !go.overflow && go.visible && go.focus_blocked_by=="")
+    testing.expect_value(t,go.blocked_by,"covered_by:cover")
+    testing.expect_value(t,go.look.variant,"primary")
+    testing.expect_value(t,go.look.states,ui.Style_States{.Selected})
+    testing.expect_value(t,go.look.font_size,f32(13))
+    testing.expect_value(t,go.look.fill,ui.Color{16,32,48,255})
+    if testing.expect_value(t,len(go.look.matched),3) {
+        testing.expect(t,go.look.matched[0].source=="style" && go.look.matched[0].index==0)
+        testing.expect(t,go.look.matched[1].source=="node" && go.look.matched[1].scope=="Container")
+        testing.expect_value(t,go.look.matched[2].source,"state")
+    }
+    for pair in ([][2]string{{"bind_text","5"},{"bind_format","Go 5"},{"bind_visible","true"},{"bind_selected","true"}}) {
+        found:=false
+        for b in go.look.bindings {found||=b.property==pair[0] && b.value==pair[1]}
+        testing.expectf(t,found,"%s = %s in %v",pair[0],pair[1],go.look.bindings)
+    }
+    testing.expect_value(t,len(go.look.state),2)
+    testing.expect(t,rows[2].detail.clipped && rows[2].detail.overflow)
+    testing.expect_value(t,rows[2].detail.blocked_by,"clipped")
+    testing.expect_value(t,rows[2].detail.focus_blocked_by,"clipped")
+    testing.expect(t,rows[4].detail.overflow)
+    testing.expect_value(t,rows[5].detail.blocked_by,"disabled")
+    testing.expect_value(t,rows[6].detail.focus_blocked_by,"unfocusable")
+    issues:=play_ui_issues_of(&view)
+    for code in ([]string{"ui.control_clipped","ui.control_overlap","ui.text_overflow"}) {
+        seen:=false
+        for issue in issues {seen||=issue.code==code}
+        testing.expectf(t,seen,"%s in %v",code,issues)
+    }
+    view.node="go"
+    g.plan[0].top,g.plan[0].input=false,.Passive
+    only:=play_ui(&view).interfaces[0].nodes
+    testing.expect_value(t,len(only),1)
+    testing.expect_value(t,only[0].detail.blocked_by,"passive_screen")
+    g.plan[0].input=.Menu
+    append(&g.plan,egui.Planned{entity=core.entity_make(3,1),top=true,input=.Modal})
+    testing.expect_value(t,play_ui(&view).interfaces[0].nodes[0].detail.blocked_by,"behind_modal")
+    pop(&g.plan)
+    g.plan[0].top=true
+    tree.nodes[0].layout.width=ui.fixed(180)
+    tree.nodes[3].layout.z_order=1
+    tree.nodes[4].layout.width=ui.fixed(110)
+    observe_frame(&ctx,input,&build)
+    healthy:=play_ui_issues_of(&view)
+    testing.expectf(t,len(healthy)==0,"%v",healthy)
+    tree.nodes[1].layout.width=ui.fixed(0)
+    observe_frame(&ctx,input,&build)
+    collapsed:=play_ui(&view).interfaces[0].nodes[0].detail
+    testing.expect_value(t,collapsed.blocked_by,"zero_size")
+    testing.expect_value(t,collapsed.focus_blocked_by,"zero_size")
 }

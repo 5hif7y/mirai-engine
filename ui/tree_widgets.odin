@@ -39,11 +39,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     field:=local_at(bound.value,copy)
     ctx.order=node.order
     defer ctx.order=0
-    focusable:=false
-    #partial switch node.kind {
-    case .Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio:focusable=true
-    }
-    if focusable && .Focus_First in node.flags && !b.desc.passive && !disabled {
+    if node.kind in TREE_FOCUSABLE && .Focus_First in node.flags && !b.desc.passive && !disabled {
         if _,held:=widget_rect(ctx,ctx.focus);ctx.focus==0 || !held || b.turned {
             ctx.focus,ctx.focus_ring=node_id,true
             b.turned=false

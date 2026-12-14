@@ -41,6 +41,7 @@ Layout_Node :: struct {
     paint_order:i32,
     query:u16, // retained owner plus one when a child queries this size
     text:i32,           // its row in texts when it is a text; -1 otherwise
+    text_overflow:bool,
     clip_x,clip_y,floating:bool,
     clip_floats:bool,   // the roots that float inside it are cut by it
     clip_outer:i32,     // of one that does: the one it is inside that does too; 0: none
@@ -1707,6 +1708,7 @@ layout_place :: proc(t:^Layout_Tree,index:i32,position,origin:[2]f32,ppu:f32) {
         for kid in kids {
             child:=&t.nodes[kid]
             layout_place(t,kid,{child.box.x,child.box.y},position+offset,ppu)
+            if child.id==0 && child.text_overflow {n.text_overflow=true}
         }
     }
     if n.border>0 {layout_command(t,{.Border,index,0})}
@@ -1731,12 +1733,15 @@ layout_place_text :: proc(t:^Layout_Tree,index:i32) {
         }
     }
     text.shown=i32(shown)
+    n.text_overflow=shown<len(lines) || shown>0 && text.size>n.dim.y+LAYOUT_EPSILON
     if shown==0 {return}
     y:=n.box.y+align_offset(text.align_y,n.box.h-(lines[shown-1].y+lines[shown-1].height))
     for &line,i in lines[:shown] {
         line.x=n.box.x+align_offset(text.align_x,n.box.w-line.width)
         line.y+=y
-        line.cut=text.ellipsis && (line.width>n.dim.x+LAYOUT_EPSILON || i==shown-1 && shown<len(lines))
+        wide:=line.width>n.dim.x+LAYOUT_EPSILON
+        line.cut=text.ellipsis && (wide || i==shown-1 && shown<len(lines))
+        n.text_overflow||=wide
         if line.pieces_len>0 {layout_command(t,{.Text,index,text.lines_first+i32(i)})}
     }
 }

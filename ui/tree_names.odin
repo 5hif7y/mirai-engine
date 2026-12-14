@@ -237,17 +237,13 @@ tree_nodes_take_styles :: proc(nodes:[]Tree_Node,infos:[]Tree_Style_Info) {
     }
 }
 
+TREE_FOCUSABLE :: Node_Kinds{.Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio}
+
 // The first control of each page (a tree, a page of a Switcher, a Modal or a
 // Popup) takes the focus when it shows, unless a node of that page
 // asks for it: a flag the frame reads as ever, set the first time a tree is
 // built. A List is passed over: its elements come and go.
 tree_pages_focus :: proc "contextless" (nodes:[]Node) {
-    focusable :: proc "contextless" (kind:Node_Kind) -> bool {
-        #partial switch kind {
-        case .Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio:return true
-        }
-        return false
-    }
     page :: proc "contextless" (nodes:[]Node,row:int) -> bool {
         parent:=nodes[row].parent
         if parent<0 {return true}
@@ -275,7 +271,7 @@ tree_pages_focus :: proc "contextless" (nodes:[]Node) {
                 for at+1<end && tree_inside(nodes,at+1,root) {at+=1}
                 continue
             }
-            if !focusable(n.kind) || .Skip in n.flags {continue}
+            if n.kind not_in TREE_FOCUSABLE || .Skip in n.flags {continue}
             asked||=.Focus_First in n.flags
             if first<0 {first=at}
         }

@@ -124,3 +124,39 @@ an_idle_surface_wakes_for_a_widget_deadline_even_after_replay :: proc(t:^testing
     test_frame(&ctx,&input,test_retain_build,&s)
     testing.expect_value(t,s.built,3)
 }
+
+@(test)
+replayed_widgets_keep_their_clip_and_text_fit_without_allocating :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.pointer_absent=true
+    build :: proc(ctx:^Context,user:rawptr) {
+        if retained(ctx,id(ctx,"card"),1) {
+            count:=(^int)(user)
+            count^+=1
+            if box(ctx,{id=id(ctx,"clip"),clip_x=true,clip_y=true,width=fixed(70),height=fixed(32),
+                        float={to=.Surface,offset={15,18}}}) {
+                text(ctx,"a long label",{size=14,ellipsis=true,color=WHITE},fixed(20),fixed(24),id(ctx,"label"))
+            }
+        }
+    }
+    built:=0
+    test_frame(&ctx,&input,build,&built)
+    read:=widget_inspect(&ctx,id(&ctx,"label"),{0,0,800,600},false)
+    testing.expect(t,read.laid && read.overflow)
+    testing.expect_value(t,read.clip,Rect{15,18,70,32})
+    test_frame(&ctx,&input,build,&built)
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        for _ in 0..<32 {test_frame(&ctx,&input,build,&built)}
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+    testing.expect_value(t,built,1)
+    testing.expect_value(t,widget_inspect(&ctx,id(&ctx,"label"),{0,0,800,600},false),read)
+}

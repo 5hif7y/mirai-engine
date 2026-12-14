@@ -2,6 +2,7 @@ package editor
 
 import "base:runtime"
 import "core:fmt"
+import "core:reflect"
 import "core:strings"
 import "mirai:host/uitree"
 import mixer "mirai:audio"
@@ -21,14 +22,22 @@ import "mirai:ui"
 
 Api_Play_Ui_Params :: struct {
     player:int `mirai:"optional,min=0,max=3,label=The run of that player of a game a turn plays on the network"`,
+    detail:bool `mirai:"optional,label=Include clipping and hit tests and the live style rules and values of each node"`,
+    node:string `mirai:"optional,label=Exact expanded node name. Implies detail"`,
     all:bool `mirai:"optional,label=Also the interfaces the last frame did not build and the nodes it did not show; without it only what shows and can be clicked"`,
 }
 
 Api_Play_Ui :: struct {
+    dropped_widgets:u64 `mirai:"optional,label=World widgets dropped across surfaces"`,
+    problems:[]Api_Play_Ui_Problem `mirai:"optional,label=Outstanding gui reports for this run"`,
     contexts:[]Api_Play_Ui_Context `mirai:"label=The window and the part of each local player that showed interfaces"`,
     interfaces:[]Api_Play_Ui_Interface `mirai:"label=Each context from the bottom up: screens by order then World_Widgets"`,
 }
+Api_Play_Ui_Problem :: struct {entity:core.Entity,code,message:string,count:u64}
+Api_Play_Ui_Drop :: struct {counter:string,count:u32}
 Api_Play_Ui_Context :: struct {
+    overflow:bool `mirai:"optional,label=A capacity was exceeded in the last frame"`,
+    dropped:[]Api_Play_Ui_Drop `mirai:"optional,label=Nonzero counters since the context was created"`,
     player:int `mirai:"label=0: the window; n: the part of local player n"`,
     rect:[4]f32 `mirai:"label=Its part of the window in points: x y width height"`,
     scale:f32 `mirai:"label=Window points per layout unit"`,
@@ -55,7 +64,16 @@ Api_Play_Ui_Interface :: struct {
     modal:bool `mirai:"label=A Modal on top: the seats it covers get no actions"`,
     nodes:[]Api_Play_Ui_Node `mirai:"optional,label=In pre-order; absent when the last frame did not build it"`,
 }
+Api_Play_Ui_Detail :: struct {
+    clip,hit_rect:[4]f32,
+    laid,clipped,overflow,visible:bool,
+    opacity:f32,
+    blocked_by:string `mirai:"optional,label=What prevents a click at the center of hit_rect"`,
+    focus_blocked_by:string `mirai:"optional,label=What prevents navigation to this control"`,
+    look:ui.Tree_Inspection,
+}
 Api_Play_Ui_Node :: struct {
+    detail:Api_Play_Ui_Detail `mirai:"optional,label=Last frame geometry and style with current bindings and local state"`,
     row:int `mirai:"label=Of the node in the tree with its widgets expanded"`,
     parent:int `mirai:"label=The row of its container; -1: a root"`,
     name:string `mirai:"label=As the .ui names it; a node of a widget after its instance as in slot/icon; empty without one or when the file changed since it loaded"`,
@@ -126,7 +144,7 @@ Api_Play_Audio_Voice :: struct {
 
 @(private)
 play_observe_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="play.ui",summary="The live tree of the UI of the game of the caller as its last frame built it: each interface with its nodes and where they are in the window, and what has the hover and the focus.",params=type_info_of(Api_Play_Ui_Params),result=type_info_of(Api_Play_Ui),flags={.Read_Only},run=api_play_ui})
+    api_register(s,st,{name="play.ui",summary="The live tree of the UI of the game of the caller as its last frame built it: each interface with its nodes and where they are in the window, and what has the hover and the focus. Use detail or node for clips, input blockers, matching rules and live bindings.",params=type_info_of(Api_Play_Ui_Params),result=type_info_of(Api_Play_Ui),flags={.Read_Only},run=api_play_ui})
     audio_defaults:=Api_Play_Audio_Params{one_shots=API_ONE_SHOTS}
     api_register(s,st,{name="play.audio",summary="The voices the sources of the game of the caller play: sound, bus, gain, pitch, place, distance and state of each (playing, virtual, fading or unloaded), where its listeners are, the newest one-shot sounds of its fixed ticks with what became of each (played, culled by distance, refused by the mixer or missing), how many a tick that ran again did not play twice, and the counters of its voices and of the mixer.",params=type_info_of(Api_Play_Audio_Params),result=type_info_of(Api_Play_Audio),defaults=&audio_defaults,flags={.Read_Only},run=api_play_audio})
 }
@@ -139,7 +157,7 @@ api_play_ui :: proc(s:^Session,call:^api.Call) {
     // The names come from the files of the interfaces, which can be larger than the scratch of a request.
     view:=Play_Ui_View{
         session=s,gui=host.app_world_storage(s.app,r.world,egui.Gui),world=core.world_ref(r.world,s.info),
-        all=p.all,allocator=context.temp_allocator,
+        all=p.all,detail=p.detail || p.node!="",node=p.node,allocator=context.temp_allocator,
     }
     api.call_result(call,Api_Play_Ui)^=play_ui(&view)
 }
@@ -170,7 +188,8 @@ Play_Ui_View :: struct {
     session:^Session,
     gui:^egui.Gui,
     world:core.World_Ref,
-    all:bool,
+    all,detail:bool,
+    node:string,
     allocator:runtime.Allocator, // what the names read from the files live in
     names:[dynamic]Play_Ui_Names,
 }
@@ -281,12 +300,30 @@ play_ui_screen :: proc(s:^Session,r:^Run,hidden:bool,allocator:runtime.Allocator
 @(private)
 play_ui :: proc(v:^Play_Ui_View) -> (r:Api_Play_Ui) {
     g:=v.gui
+    if g!=nil {r.dropped_widgets=g.dropped_widgets}
+    if v.world.data!=nil {
+        problems:=host.app_world_storage(v.session.app,v.world.data,core.Problems)
+        reports:=make([dynamic]Api_Play_Ui_Problem,v.allocator)
+        for &p in core.problems_list(problems) {
+            code:=core.problem_code(&p)
+            if strings.has_prefix(code,"gui.") {append(&reports,Api_Play_Ui_Problem{p.entity,code,core.problem_text(&p),p.count})}
+        }
+        r.problems=reports[:]
+    }
     if g==nil {return}
     contexts:=make([dynamic]Api_Play_Ui_Context,v.allocator)
     for &surface,player in g.surfaces {
         ctx:=surface.ctx
         if ctx==nil || !surface.shown && !v.all {continue}
         row:=Api_Play_Ui_Context{player=player,rect=surface.rect,scale=ctx.scale,pointer_consumed=surface.pointer,keyboard_consumed=surface.keyboard}
+        row.overflow=ctx.drops!={}
+        drops:=make([dynamic]Api_Play_Ui_Drop,v.allocator)
+        for f in reflect.struct_fields_zipped(ui.Stats) {
+            if !strings.has_prefix(f.name,"dropped_") || f.type.id!=u32 {continue}
+            count:=(^u32)(uintptr(&ctx.stats)+f.offset)^
+            if count!=0 {append(&drops,Api_Play_Ui_Drop{f.name,count})}
+        }
+        row.dropped=drops[:]
         hovered,focused:=play_ui_targets(g,player)
         if hovered.tree!=nil {row.hovered=play_ui_target(v,hovered)}
         if focused.tree!=nil {row.focused=play_ui_target(v,focused)}
@@ -300,14 +337,16 @@ play_ui :: proc(v:^Play_Ui_View) -> (r:Api_Play_Ui) {
         listed[at]=true
         instance:=&g.instances[at]
         if !instance.shown && !v.all {continue}
-        append(&interfaces,play_ui_interface(v,instance,play_ui_tree(instance,entry.content),entry.top))
+        screen:=play_ui_interface(v,instance,play_ui_tree(instance,entry.content),&entry)
+        if v.node=="" || len(screen.nodes)>0 {append(&interfaces,screen)}
     }
-    if v.all {
+    if v.all && v.node=="" {
         for &instance,at in g.instances {
-            if !listed[at] {append(&interfaces,play_ui_interface(v,&instance,nil,false))}
+            if !listed[at] {append(&interfaces,play_ui_interface(v,&instance,nil,nil))}
         }
     }
-    return {contexts[:],interfaces[:]}
+    r.contexts,r.interfaces=contexts[:],interfaces[:]
+    return
 }
 
 // The instance of the UI_Screen of an entity, or of its World_Widget in a context; -1: none.
@@ -320,14 +359,12 @@ play_ui_instance_of :: proc(g:^egui.Gui,e:core.Entity,world:bool,player:int) -> 
     return -1
 }
 
-// A node of a screen that shows and was laid out without an area.
-Play_Ui_Collapsed :: struct {
-    screen:string, // the .ui
-    entity:core.Entity, // of the UI_Screen
+Play_Ui_Issue :: struct {
+    screen,name,code,reason:string,
+    entity:core.Entity,
     row:int,
-    name:string,
     kind:ui.Node_Kind,
-    rect:[4]f32, // in window points: x y width height
+    rect:[4]f32,
 }
 
 // The kinds of node that show something of their own, which an area of 0 hides; a container,
@@ -341,41 +378,153 @@ play_ui_node_collapsed :: proc "contextless" (kind:ui.Node_Kind,text:string,rect
     return !(rect[2]>0) || !(rect[3]>0)
 }
 
-// The nodes of the screens of a run that show and were laid out by its last frame without an
-// area, in allocator.
-play_ui_collapsed :: proc(s:^Session,r:^Run,allocator:runtime.Allocator) -> []Play_Ui_Collapsed {
-    v:=Play_Ui_View{session=s,gui=host.app_world_storage(s.app,r.world,egui.Gui),world=run_ref(s,r),allocator=allocator}
-    return play_ui_collapsed_of(&v)
+@(private)
+Play_Ui_Measure :: struct {
+    id:ui.Id,
+    size:[2]f32,
+    rect:[4]f32,
+    widget:ui.Widget_Inspection,
+    text:string,
+    detail:Api_Play_Ui_Detail,
+    interactive,scroll,shown,disabled:bool,
+    overlay:int, // innermost explicitly layered ancestor plus one
 }
 
 @(private)
-play_ui_collapsed_of :: proc(v:^Play_Ui_View) -> []Play_Ui_Collapsed {
-    found:=make([dynamic]Play_Ui_Collapsed,v.allocator)
+play_ui_measure :: proc(v:^Play_Ui_View,instance:^egui.Instance,entry:^egui.Planned,tree:^ui.Widget_Tree,ctx:^ui.Context,names:[]string) -> []Play_Ui_Measure {
+    rows:=make([]Play_Ui_Measure,tree.node_count,v.allocator)
+    scale:=ctx.scale if ctx.scale>0 else 1
+    surface:=v.gui.surfaces[entry.player].rect/scale
+    scope:=egui.screen_scope(ctx,instance.entity)
+    if entry.world {
+        scale=1
+        surface={0,0,entry.panel.size.x,entry.panel.size.y}
+        scope=ui.id(ctx,"world",core.entity_index(instance.entity))
+    }
+    label :: proc(names:[]string,i:int) -> string {
+        return names[i] if i<len(names) && names[i]!="" else fmt.tprintf("row %d",i)
+    }
+    modal,cover:=false,""
+    if !entry.top {
+        for &other in v.gui.plan {
+            if other.player==entry.player && other.top && !other.world {
+                modal=other.input==.Modal
+                cover=fmt.tprintf("covered_by:screen-%x",u64(other.entity))
+            }
+        }
+    }
+    ui.id_push(ctx,scope)
+    defer ui.id_pop(ctx)
+    for &m,row in rows {m.id=ui.tree_node_element(ctx,tree,&instance.instance,row)}
+    for &m,row in rows {
+        node:=&tree.nodes[row]
+        m.size={surface.z,surface.w}
+        state,_:=ui.tree_node_state(tree,&instance.instance,row)
+        m.shown,m.disabled,m.text=instance.shown && state.shown,state.disabled,state.text
+        if node.float.layer!=0 || node.layout.z_order!=0 || node.kind==.Modal || node.kind==.Popup {m.overlay=row+1}
+        if node.parent>=0 {
+            parent:=&rows[node.parent]
+            p:=&tree.nodes[node.parent]
+            m.shown&&=parent.shown
+            m.disabled||=parent.disabled
+            m.scroll=parent.scroll || p.kind==.Scroll || p.kind==.List && p.clip
+            if m.overlay==0 {m.overlay=parent.overlay}
+        }
+        if !m.shown {m.detail.clipped=true;continue}
+        m.interactive=node.kind in ui.TREE_FOCUSABLE || .Draggable in node.flags || .Drop in node.flags
+        w:=ui.widget_inspect(ctx,m.id,{surface.x,surface.y,surface.z,surface.w},m.interactive)
+        if !w.tracked && node.parent>=0 && node.float.to==.None {
+            parent:=&rows[node.parent].widget
+            w.clip,w.opacity=parent.clip,parent.opacity
+            if tree.nodes[node.parent].clip && parent.laid {w.clip=ui.rect_intersect(w.clip,parent.rect)}
+            w.area=ui.rect_intersect(w.rect,w.clip)
+        }
+        m.widget=w
+        d:=&m.detail
+        d.laid=w.laid
+        if !w.laid {d.clipped=true;continue}
+        m.rect={w.rect.x*scale,w.rect.y*scale,w.rect.w*scale,w.rect.h*scale}
+        d.clip={w.clip.x*scale,w.clip.y*scale,w.clip.w*scale,w.clip.h*scale}
+        d.hit_rect={w.area.x*scale,w.area.y*scale,w.area.w*scale,w.area.h*scale}
+        d.opacity=w.opacity
+        d.clipped=w.area.w<=0 || w.area.h<=0
+        d.visible=!d.clipped && d.opacity>0
+        d.overflow=w.overflow || w.area.w+0.01<w.rect.w || w.area.h+0.01<w.rect.h
+        if !m.interactive {continue}
+        switch {
+        case m.disabled || w.disabled: d.blocked_by="disabled"
+        case modal || w.modal: d.blocked_by="behind_modal"
+        case !entry.top: d.blocked_by="passive_screen" if cover=="" || !entry.world && entry.input==.Passive else cover
+        case w.rect.w<=0 || w.rect.h<=0: d.blocked_by="zero_size"
+        case d.clipped: d.blocked_by="clipped"
+        case w.blocker!=0:
+            blocker:=fmt.tprintf("widget-%x",u64(w.blocker))
+            for &other,i in rows {if other.id==w.blocker {blocker=label(names,i);break}}
+            d.blocked_by=fmt.tprintf("covered_by:%s",blocker)
+        }
+        if !entry.top || w.modal || !w.navigable || d.clipped && !w.scrolled {
+            d.focus_blocked_by=d.blocked_by
+            if d.focus_blocked_by=="" || w.blocker!=0 && !w.focusable && !m.disabled && entry.top && !w.modal {
+                d.focus_blocked_by="unfocusable"
+            }
+        }
+    }
+    return rows
+}
+
+// The audit uses the same clipped areas as play.ui, without formatting styles or bindings.
+play_ui_issues :: proc(s:^Session,r:^Run,allocator:runtime.Allocator) -> []Play_Ui_Issue {
+    v:=Play_Ui_View{session=s,gui=host.app_world_storage(s.app,r.world,egui.Gui),world=run_ref(s,r),allocator=allocator}
+    return play_ui_issues_of(&v)
+}
+
+@(private)
+play_ui_issues_of :: proc(v:^Play_Ui_View) -> []Play_Ui_Issue {
+    found:=make([dynamic]Play_Ui_Issue,v.allocator)
     g:=v.gui
-    if g==nil {return found[:]}
+    if g==nil {return nil}
     for &entry in g.plan {
-        if entry.world || entry.player<0 || entry.player>=len(g.surfaces) || g.surfaces[entry.player].ctx==nil {continue}
-        at:=play_ui_instance_of(g,entry.entity,entry.world,entry.player)
+        if entry.world || entry.hiding || entry.player<0 || entry.player>=len(g.surfaces) || g.surfaces[entry.player].ctx==nil {continue}
+        at:=play_ui_instance_of(g,entry.entity,false,entry.player)
         if at<0 {continue}
         instance:=&g.instances[at]
         tree:=play_ui_tree(instance,entry.content)
         if tree==nil || !instance.shown {continue}
-        ctx:=g.surfaces[entry.player].ctx
-        shown:=make([]bool,tree.node_count,context.temp_allocator)
-        names:[]string
-        for row in 0..<tree.node_count {
-            state,_:=ui.tree_node_state(tree,&instance.instance,row)
-            parent:=int(tree.nodes[row].parent)
-            shown[row]=state.shown && (parent<0 || shown[parent])
-            if !shown[row] {continue}
-            laid_out,laid:=egui.screen_node_rect(ctx,tree,&instance.instance,instance.entity,row)
-            rect:=[4]f32{laid_out.x,laid_out.y,laid_out.w,laid_out.h}
-            if !laid || !play_ui_node_collapsed(tree.nodes[row].kind,state.text,rect) {continue}
-            if names==nil {names=play_ui_names(v,instance.asset,tree)}
-            append(&found,Play_Ui_Collapsed{
-                screen=asset_path(v.session,instance.asset),entity=instance.entity,row=row,
-                name=names[row] if row<len(names) else "",kind=tree.nodes[row].kind,rect=rect,
-            })
+        names:=play_ui_names(v,instance.asset,tree)
+        rows:=play_ui_measure(v,instance,&entry,tree,g.surfaces[entry.player].ctx,names)
+        for &m,i in rows {
+            if !m.shown || !m.widget.laid {continue}
+            node:=&tree.nodes[i]
+            issue:=Play_Ui_Issue{screen=asset_path(v.session,instance.asset),entity=entry.entity,row=i,
+                name=names[i] if i<len(names) else "",kind=node.kind,rect=m.rect}
+            if play_ui_node_collapsed(node.kind,m.text,m.rect) {
+                issue.code,issue.reason="ui.node_collapsed","zero_size"
+            } else if m.widget.overflow && (node.kind in ui.Node_Kinds{.Text,.Rich_Text,.Button}) ||
+                !m.scroll && m.overlay==0 && !m.detail.clipped && m.detail.overflow && (node.kind==.Text || node.kind==.Rich_Text) {
+                issue.code,issue.reason="ui.text_overflow","text exceeds the available lines or width"
+            } else if m.interactive && !m.disabled && m.detail.clipped && !m.widget.scrolled && !m.scroll {
+                issue.code,issue.reason="ui.control_clipped","clipped"
+            } else if m.interactive && entry.top && !m.disabled && !m.widget.modal && m.widget.focusable && m.detail.focus_blocked_by!="" {
+                issue.code,issue.reason="ui.focus_unreachable",m.detail.focus_blocked_by
+            }
+            if issue.code!="" {
+                if m.widget.focusable && entry.top && !m.widget.modal && m.detail.focus_blocked_by!="" && issue.code!="ui.focus_unreachable" {
+                    issue.reason=fmt.tprintf("%s, navigation cannot focus it",issue.reason)
+                }
+                append(&found,issue)
+            }
+            if !m.interactive || m.disabled || m.detail.clipped {continue}
+            for &peer,j in rows[:i] {
+                if !peer.interactive || peer.disabled || peer.detail.clipped || peer.overlay!=m.overlay || !peer.widget.laid ||
+                   peer.widget.layer!=m.widget.layer || j+int(tree.nodes[j].subtree)>=i {continue}
+                a,b:=m.widget.area,peer.widget.area
+                hit:=ui.rect_intersect(a,b)
+                if hit.w<2 || hit.h<2 || hit.w*hit.h<0.1*min(a.w*a.h,b.w*b.h) {continue}
+                name:=names[j] if j<len(names) && names[j]!="" else fmt.tprintf("row %d",j)
+                issue.code,issue.reason="ui.control_overlap",fmt.tprintf("overlaps %s by %.1fx%.1f layout units",name,hit.w,hit.h)
+                append(&found,issue)
+                break
+            }
         }
     }
     return found[:]
@@ -420,11 +569,21 @@ play_ui_target :: proc(v:^Play_Ui_View,target:Play_Ui_Target) -> Api_Play_Ui_Tar
 }
 
 @(private)
-play_ui_interface :: proc(v:^Play_Ui_View,instance:^egui.Instance,tree:^ui.Widget_Tree,top:bool) -> (r:Api_Play_Ui_Interface) {
-    r={entity=instance.entity,id=play_entity_id(v.world,instance.entity),kind=.World_Widget if instance.world else .UI_Screen,asset=instance.asset,path=asset_path(v.session,instance.asset),player=instance.player,shown=tree!=nil && instance.shown,top=top,modal=instance.modal}
+play_ui_interface :: proc(v:^Play_Ui_View,instance:^egui.Instance,tree:^ui.Widget_Tree,entry:^egui.Planned) -> (r:Api_Play_Ui_Interface) {
+    r={entity=instance.entity,id=play_entity_id(v.world,instance.entity),kind=.World_Widget if instance.world else .UI_Screen,asset=instance.asset,path=asset_path(v.session,instance.asset),player=instance.player,shown=tree!=nil && instance.shown,top=entry!=nil && entry.top,modal=instance.modal}
     if tree==nil {return}
     names:=play_ui_names(v,instance.asset,tree)
     ctx:=v.gui.surfaces[instance.player].ctx if instance.player>=0 && instance.player<len(v.gui.surfaces) else nil
+    layout:[]Play_Ui_Measure
+    variant:string
+    if v.detail && ctx!=nil {
+        layout=play_ui_measure(v,instance,entry,tree,ctx,names)
+        if entry.variant!=0 && v.world.data!=nil {
+            if table:=core.world_table_of(v.world,egui.UI_Screen);table!=nil {
+                if screen,ok:=core.get(table,instance.entity);ok {variant=strings.clone(base.text_get(screen.variant[:]),v.allocator)}
+            }
+        }
+    }
     shown:=make([]bool,tree.node_count,v.allocator)
     disabled:=make([]bool,tree.node_count,v.allocator)
     nodes:=make([dynamic]Api_Play_Ui_Node,v.allocator)
@@ -437,8 +596,13 @@ play_ui_interface :: proc(v:^Play_Ui_View,instance:^egui.Instance,tree:^ui.Widge
         disabled[row]=state.disabled || parent>=0 && disabled[parent]
         if !shown[row] && !v.all {continue}
         value:=Api_Play_Ui_Node{row=row,parent=parent,name=names[row] if row<len(names) else "",kind=node.kind,shown=shown[row],hovered=shown[row] && state.hovered,focused=shown[row] && state.focused,disabled=disabled[row],text=strings.clone(state.text,v.allocator)}
-        // A World_Widget is laid out on its panel, not in the window.
-        if shown[row] && !instance.world && ctx!=nil {
+        if v.node!="" && value.name!=v.node {continue}
+        if v.detail && ctx!=nil {
+            m:=&layout[row]
+            value.detail=m.detail
+            value.detail.look=ui.tree_inspect(tree,&instance.instance,row,m.size,variant,ctx.game.language)
+            if shown[row] && !instance.world {value.rect=m.rect}
+        } else if shown[row] && !instance.world && ctx!=nil {
             if laid_out,laid:=egui.screen_node_rect(ctx,tree,&instance.instance,instance.entity,row);laid {value.rect={laid_out.x,laid_out.y,laid_out.w,laid_out.h}}
         }
         append(&nodes,value)

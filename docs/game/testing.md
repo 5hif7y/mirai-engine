@@ -56,6 +56,16 @@ runs the step and checks them; `mirai test game` (or `mirai test` inside the pro
   frame before using them for clicks. `play.observe` lists pressable `buttons` with their `rect`.
 - A screen that does not show: `engine.diagnostics` problems `gui.bind` and `gui.asset`.
 
+For a UI warning, run `mirai rpc play.ui node=menu/start` with the reported node name.
+Use `detail:true` for the full tree. Check the visible hit rectangle and its blocker, the
+matched style rules and the current bindings. A missing screen can report `gui.bind` even
+when it has no nodes to inspect.
+
+The audit checks collapsed content, clipped controls, text overflow and unreachable focus.
+Peer hit areas on the same layer raise `ui.control_overlap` when the intersection spans at
+least two layout units on each axis and covers at least 10% of the smaller area. Containment
+by an ancestor and intentional overlays with a separate layer or explicit `z_order` are exempt.
+
 ## Pitfalls that fail silently
 
 - A repro plays from tick 0: give the game its ticks with `play.step` from the first one (a Play

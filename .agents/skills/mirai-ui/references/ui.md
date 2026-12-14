@@ -221,6 +221,15 @@ and forwarded parameters in source.
 `Widget_Tree` (`tree.odin`, `tree_data.odin`): flat preorder arrays loaded atomically via
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
 and `animating`.
+
+For live diagnosis use [play.ui](../../mirai-agent-api/references/methods.md#play) with
+`detail:true` or a single expanded `node` name. Between frames, `widget_inspect` reads the
+last hit area and uses the same pointer and focus tests as input. The widget keeps its clip
+rectangle and text fit across retained replay. `tree_inspect` resolves the last style inputs,
+including the pre-layout container query size, and evaluates bindings against the instance's
+packed values and component locals. Its results borrow temporary memory and the live instance.
+Keep formatting and diagnostic traversal out of the frame loop.
+
 - **Controls** commit validated changes through `Bind_Host.edit` before game event delivery.
   Keep the original offset and field index across packing. Read-only ancestors, records,
   table rows and entity hops prevent automatic edits. The host checks remote ownership.

@@ -121,8 +121,16 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
         for want,i in ([2]string{c.want,c.sum}) {
             result,_:=tree_node_state(&tree,&inst,2*i)
             testing.expect_value(t,result.text,want)
+            detail:=tree_inspect(&tree,&inst,2*i,ctx.size,"",ctx.game.language)
+            if testing.expect_value(t,len(detail.bindings),1) {
+                testing.expect_value(t,detail.bindings[0].value,want)
+            }
         }
         testing.expect_value(t,bound_asset(raw_data(inst.values),inst.bounds[1].image),s.row.icon)
+    }
+    list:=tree_inspect(&tree,&inst,int(slots),ctx.size,"",ctx.game.language)
+    if testing.expect_value(t,len(list.bindings),1) {
+        testing.expect_value(t,list.bindings[0],Tree_Binding_Value{"bind_items","Test.slots","2"})
     }
     tracking:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracking,context.allocator)
@@ -188,6 +196,13 @@ state_is_local_to_each_widget_and_back_restores_the_page :: proc(t:^testing.T) {
         for want,i in ([2]string{c.page,"Home"}) {
             field:=s.instance.bounds[i*len(widget.nodes)].value
             testing.expect_value(t,bound_bytes(nil,field),want)
+            detail:=tree_inspect(&s.tree,&s.instance,i*len(widget.nodes),ctx.size,"","")
+            if testing.expect_value(t,len(detail.bindings),1) {
+                testing.expect_value(t,detail.bindings[0],Tree_Binding_Value{"bind_value","$page",want})
+            }
+            page:=""
+            for local in detail.state {if local.name=="$page" {page=local.value}}
+            testing.expect_value(t,page,want)
         }
         if c.target=="first/check" {
             shown,_:=tree_node_state(&s.tree,&s.instance,6)

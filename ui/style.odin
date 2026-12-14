@@ -297,14 +297,20 @@ responsive_rule_valid :: proc(rule:^Responsive_Rule) -> bool {
 }
 
 @(private)
+responsive_matches :: proc "contextless" (rule:^Responsive_Rule,size:[2]f32) -> bool {
+    aspect:=size.x/size.y if size.y>0 else 0
+    for v,i in ([3]f32{size.x,size.y,aspect}) {
+        if v<rule.low[i] || v>rule.high[i] {return false}
+    }
+    return true
+}
+
+@(private)
 responsive_apply :: proc(tree:^Widget_Tree,node:^Node,style:^Node_Style,surface,container:[2]f32) {
     for run in node.responsive {
-        rules: for &rule in tree.responsive[run.first:][:run.count] {
+        for &rule in tree.responsive[run.first:][:run.count] {
             size:=container if rule.scope==.Container else surface
-            aspect:=size.x/size.y if size.y>0 else 0
-            for v,i in ([3]f32{size.x,size.y,aspect}) {
-                if v<rule.low[i] || v>rule.high[i] {continue rules}
-            }
+            if !responsive_matches(&rule,size) {continue}
             if .Auto_Fit_Min in rule.keys || .Columns in rule.keys {node.layout.tracks=0}
             if .Columns in rule.keys {node.layout.auto_fit_min=0}
             for key in rule.keys {

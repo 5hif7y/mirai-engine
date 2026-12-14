@@ -121,7 +121,7 @@ audit_api_register :: proc(s:^editor.Session) {
     scene:=Api_Scene_Audit_Params{blend_ratio_warn=0.25}
     play:=Api_Play_Audit_Params{frame_ms_budget=33.3,blend_ratio_warn=0.25}
     editor.api_method_register(s,{params=type_info_of(Api_Scene_Audit_Params),result=type_info_of(Api_Audit),name="scene.audit",summary="Red flags of the document or of the game that plays, read from its world and assets, each with its entity and fix: core.report problems, transforms that are not finite, materials that draw black or a scene nearly all blended, a material, effect or post-process layer whose program the shaders do not have, a mesh drawn far from its size or from the others of its mesh, animations whose asset is missing or of another kind, and an attachment far from its bone.",defaults=&scene,flags={.Read_Only},run=api_scene_audit})
-    editor.api_method_register(s,{params=type_info_of(Api_Play_Audit_Params),result=type_info_of(Api_Audit),name="play.audit",summary="The checks of scene.audit on the game of the caller and those of a game that plays: buttons on screen while the game holds the mouse, a screen that is not modal holding the keyboard, a node that shows laid out with no width or height, textures still streaming, a frame over budget with its costliest parts and, with a GPU, a frame mostly clipped white or crushed black, a window whose exposure is still adapting while the frame metered at once is not clipped, and an effect in view with particles alive that changes no pixel of the frame; with ticks it first runs those ticks, watching for a stuck player, a rig that plays and does not move and a bone that jumps in one tick.",defaults=&play,run=api_play_audit})
+    editor.api_method_register(s,{params=type_info_of(Api_Play_Audit_Params),result=type_info_of(Api_Audit),name="play.audit",summary="The checks of scene.audit on the game of the caller and those of a game that plays: buttons on screen while the game holds the mouse, a screen that is not modal holding the keyboard, collapsed UI nodes, clipped or overlapping controls, unreachable focus and overflowing text, textures still streaming, a frame over budget with its costliest parts and, with a GPU, a frame mostly clipped white or crushed black, a window whose exposure is still adapting while the frame metered at once is not clipped, and an effect in view with particles alive that changes no pixel of the frame; with ticks it first runs those ticks, watching for a stuck player, a rig that plays and does not move and a bone that jumps in one tick.",defaults=&play,run=api_play_audit})
 }
 
 @(private)
@@ -494,6 +494,17 @@ audit_mouse_held :: proc(s:^editor.Session,w:core.World_Ref,modal:bool) -> bool 
 }
 
 @(private)
+audit_ui_fix :: proc(code:string) -> string {
+    switch code {
+    case "ui.control_overlap": return "Separate the controls or give an intentional overlay its own z_order."
+    case "ui.control_clipped": return "Check the parent clip and screen bounds. Move the control into view or use a Scroll."
+    case "ui.text_overflow": return "Allow more width or height, wrap the label or shorten the bound text."
+    case "ui.focus_unreachable": return "Inspect play.ui with detail and check the focus scope and blocking layer."
+    }
+    return "Give the node a width and height or content that sizes it. Hide it while empty."
+}
+
+@(private)
 audit_ui :: proc(a:^Audit,r:^editor.Run) {
     s:=a.s
     g:=host.app_world_storage(s.app,r.world,egui.Gui)
@@ -515,11 +526,11 @@ audit_ui :: proc(a:^Audit,r:^editor.Run) {
             message=fmt.aprintf("%s shows %d buttons while the game holds the mouse: the cursor is hidden and they cannot be clicked",top.screen,a.summary.ui_buttons_visible,allocator=a.allocator),
             fix="Make the screen Modal, which frees the mouse; or, while it shows, let its seat drive no body or bind look to no mouse motion"})
     }
-    for node in editor.play_ui_collapsed(s,r,a.allocator) {
+    for node in editor.play_ui_issues(s,r,context.temp_allocator) {
         name:=node.name if node.name!="" else fmt.tprintf("row %d",node.row)
-        audit_add(a,{severity=.Warn,area=.Ui,code="ui.node_collapsed",entity=audit_entity(a,node.entity),
-            message=fmt.aprintf("%s: the %v node %s shows but was laid out %vx%v points: what it shows cannot be seen",node.screen,node.kind,name,node.rect[2],node.rect[3],allocator=a.allocator),
-            fix="Give it a width and a height, or content that sizes it, or a container that grows it; hide it (visible false) while it has nothing to show"})
+        audit_add(a,{severity=.Warn,area=.Ui,code=node.code,entity=audit_entity(a,node.entity),
+            message=fmt.aprintf("%s: %v %s (%.1fx%.1f points) %s",node.screen,node.kind,name,node.rect[2],node.rect[3],node.reason,allocator=a.allocator),
+            fix=audit_ui_fix(node.code)})
     }
     if keys {
         audit_add(a,{severity=.Warn,area=.Ui,code="ui.keyboard_held",entity=shown?audit_entity(a,top.entity):"",

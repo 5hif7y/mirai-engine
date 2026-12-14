@@ -220,7 +220,10 @@ demo enables. How an `editor/` adds steps, panels and tools:
   only picks where to go: the drive of the editor walks it there. Whether a body is stuck is
   measured once (`stuck_watch`), for the monitors, `play.observe` and the bot. The game
   template enables it; none of its tools are listed by MCP by default, which the playtester
-  agent reaches through `call`.
+  agent reaches through `call`. `play.audit` uses the same screen geometry as
+  [play.ui](../../mirai-agent-api/references/methods.md#play) to check clipped controls,
+  text fit, peer overlap and navigation. Binding failures come from the world's `core.Problems`
+  even when no screen was built.
 - **`tracy`** (`Runtime`, development): Tracy GUI client. See [profiling](profiling.md).
 - **`vfx`** (`Runtime`, `Editor`, `Shaders`; no dependencies: its particles take the gravity and
   wind of the `engine/volume` volumes): GPU [particles](../../mirai-world/references/vfx.md), their

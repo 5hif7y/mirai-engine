@@ -101,7 +101,7 @@ Node :: struct {
     queried:bool,              // a child matches on this container
     locals:[Local_Group]Local_Scope,
     set_first,set_count:u32,
-    short_name:Name_Ref,
+    short_name,variant_name:Name_Ref,
     kind:Node_Kind,
     name:u64,         // name_hash: its identity, and what its events carry
     parent:i32,       // -1: a root
@@ -295,7 +295,7 @@ tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
     fields:=0
     for f in desc.fields {fields+=len(f.path)}
     if page {fields+=len(desc.name)-strings.last_index_byte(desc.name,'/')-1}
-    return len(desc.text)+len(desc.bind_text)+len(desc.bind_format)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
+    return len(desc.variant)+len(desc.text)+len(desc.bind_text)+len(desc.bind_format)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
         len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.choice_name)+fields
 }
 
@@ -351,6 +351,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     if page {
         node.short_name=keep(tree,desc.name[strings.last_index_byte(desc.name,'/')+1:])
     }
+    node.variant_name=keep(tree,desc.variant)
     text:=keep(tree,desc.text)
     node.text_offset,node.text_length=text.offset,text.length
     names:=[Binding]string{.Text=desc.bind_text,.Format=desc.bind_format,.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
@@ -389,7 +390,8 @@ Slot :: struct {
     pressing:bool,      // the pointer went down on it and is still down
     over:bool,          // something dragged that it accepts is over it
     look:Style_Transition, // the colors it shows on the way from one state to another
-    plain:Slot_Plain,   // the states and variant it was last built in, when no rule of its style held
+    plain:Slot_Plain,   // last style inputs; seen when no rule held
+    container:[2]f32,   // size used for a responsive query before layout settled
     first,built:i32,    // the previous window of a List
     list_count,columns:i32,
     estimate,gap:f32,   // unvisited row size and row gap
@@ -458,6 +460,7 @@ Tree_Instance :: struct {
     replan:bool,              // a localized text names a path the plan does not read: make the instance again
     language:u64,             // name_hash of the Game_Source.language the localized texts were read in
     build_number:u32,
+    last_dt:f32, // transition time advanced after drawing the last look
     texts_generation:u32,     // of Game_Source.texts then
     texts:[]string,           // of each node: the text it shows by itself, in that language
     slots:[]u32,              // of each node: its first slot
@@ -792,6 +795,7 @@ tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:T
     b.container=b.surface
     instance.builds+=1
     instance.build_number+=1
+    instance.last_dt=ctx.input.dt
     tree_instance_texts(ctx,tree,instance)
     tree_kept_invalidate(tree,instance,desc.changed)
     b.tracks=ctx.layout.track_count
@@ -964,7 +968,10 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
         local=node^
         node=&local
-        if node.responsive!={} {responsive_apply(tree,node,&base_style,b.surface,b.container)}
+        if node.responsive!={} {
+            state.container=b.container
+            responsive_apply(tree,node,&base_style,b.surface,b.container)
+        }
         // Track rows in this tree follow any already used in the frame.
         for row in ([2]^u16{&node.layout.tracks,&node.layout.row_tracks}) {
             if row^!=0 {row^=u16(b.tracks+int(row^)) if b.tracks+int(row^)<=b.tracks_end else 0}
@@ -1050,9 +1057,10 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         plain:=Slot_Plain{variant=variant,rules=u32(len(rules)),states=states,seen=true}
         if state.plain!=plain {
             held,_:=style_rules_apply(&resolved,rules,node.style,variant,states)
-            state.plain=plain if !held else {}
+            plain.seen=!held
+            state.plain=plain
         }
-    }
+    } else {state.plain={variant=variant,states=states}}
     if bound.tint.bound {resolved.fill=bound_color(values,bound.tint)}
     if base_style.transition>0 && style_transition(&state.look,&resolved,base_style.transition,ctx.input.dt) {b.animating=true}
     if base_style.layout_transition>0 && !layout_transition_ask(&ctx.layout,node_id,base_style.layout_transition,ctx.stats.frame) {ctx.stats.dropped_transitions+=1}
@@ -1271,6 +1279,16 @@ tree_list_axis :: proc(tree:^Widget_Tree,node:^Node) -> (axis:int,virtual:bool) 
     return axis,scroll_moves(tree_scroll_axes(&tree.nodes[node.parent]))[axis]
 }
 
+@(private)
+tree_list_count :: proc(instance:^Tree_Instance,index:int,values:rawptr,copy:int) -> int {
+    items:=instance.items[index]
+    count:=int(items.count)
+    if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
+    if items.slice {count=min(count,int(instance.regions[items.region].live))}
+    if value:=instance.bounds[index].value;value.bound {count=clamp(int(expr_eval(instance,values,value,copy).number),0,count)}
+    return count
+}
+
 // The elements of a List: one per element of its array, or row of its
 // table, up to what its bound value says. One that builds only what is in
 // sight builds those, with the room of the others before and after them.
@@ -1279,10 +1297,7 @@ tree_build_list :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,val
     instance:=b.instance
     items:=instance.items[index]
     capacity:=int(max(items.count,1))
-    count:=int(items.count)
-    if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
-    if items.slice {count=min(count,int(instance.regions[items.region].live))}
-    if value:=instance.bounds[index].value;value.bound {count=clamp(int(expr_eval(instance,values,value,copy).number),0,count)}
+    count:=tree_list_count(instance,index,values,copy)
     if node.subtree==0 {return}
     keys:=instance.keys[int(instance.slots[index+1])+copy*capacity:][:capacity]
     first,last:=0,count

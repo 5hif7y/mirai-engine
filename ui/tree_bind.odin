@@ -202,6 +202,7 @@ Template_Part :: struct {
     literal:string, // shown as it is; empty for a field
     bound:Bound,
     format:Format,
+    default_path:bool, // an empty placeholder reads bind_text
     decimals:u8,    // Decimals, Percent; Pattern: the most it shows
     sign:bool,
     places:[2]u8,   // Pattern: the least digits before the point and after it
@@ -1021,12 +1022,12 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
         name,spec:=inside,""
         if colon>=0 {name,spec=inside[:colon],inside[colon+1:]}
         path:=strings.trim_space(name)
-        if path=="" {
+        part:=Template_Part{default_path=path==""}
+        if part.default_path {
             if !direct || default_path=="" {return true,false}
             path=default_path
             if used_default!=nil {used_default^=true}
         }
-        part:Template_Part
         if alias:=tree_field_path(tree,node,path);alias!="" {
             part.bound=expr_bind(instance,scope,alias,.Shown) or_return
         } else {part.bound=expr_bind(instance,scope,path,.Shown,tree,node) or_return}
@@ -1222,12 +1223,17 @@ template_text :: proc(ctx:^Context,instance:^Tree_Instance,values:rawptr,copy:in
     buffer:=text_reserve(ctx,TREE_TEXT_KEPT*4)
     if buffer==nil {return ""}
     b:=strings.builder_from_bytes(buffer)
+    template_write(&b,instance,values,copy,parts,ctx.game.language)
+    return text_commit(ctx,strings.to_string(b))
+}
+
+@(private)
+template_write :: proc(b:^strings.Builder,instance:^Tree_Instance,values:rawptr,copy:int,parts:[]Template_Part,language:string) {
     for &part in parts {
         v:Expr_Value
         if part.bound.bound {v=expr_eval(instance,values,part.bound,copy)}
-        template_part_write(&b,v,&part,ctx.game.language)
+        template_part_write(b,v,&part,language)
     }
-    return text_commit(ctx,strings.to_string(b))
 }
 
 // A color field as a display color: floats are linear.

@@ -80,6 +80,8 @@ Widget :: struct {
     rect:Rect,   // as laid out
     piece_of:i32,// of a piece of a text after the first of its span: the widget of that one, plus one
     area:Rect,   // the part of rect the pointer reaches
+    scissor:Rect, // clip rows belong to one frame, widgets can be replayed
+    text_overflow:bool,
 }
 
 // Where the focus goes from a widget, up, right, down and left, before the
@@ -688,6 +690,7 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
             if index:=layout_index(t,w.id);index!=0 {
                 w.rect=t.nodes[index].box
                 w.paint_order=t.nodes[index].paint_order
+                w.text_overflow=t.nodes[index].text_overflow
                 if q:=t.nodes[index].query;q!=0 {
                     old,found:=widget_rect(ctx,w.id)
                     if !found || old.w!=w.rect.w || old.h!=w.rect.h {
@@ -713,6 +716,7 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
         w.area=w.rect
         if w.clip!=0 && ctx.clips[w.clip].scope==w.scope {
             c:=&ctx.clips[w.clip]
+            w.scissor=c.rect
             w.area=rect_intersect(w.rect,c.rect)
             if c.scroll && (w.area.w<=0 || w.area.h<=0) && c.rect.w>0 && c.rect.h>0 && w.rect.w>0 && w.rect.h>0 {w.flags+={.Scrolled}}
         }

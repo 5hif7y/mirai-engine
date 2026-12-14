@@ -265,45 +265,14 @@ DIRECT_TILES_RAYS_LIST     :: 3
 DIRECT_TILES_SPREAD_LIST   :: 4
 DIRECT_TILES_REGIONS       :: 5
 
-// The maps of the shadows of a view, all in one atlas of depth (render/
-// shadow_atlas.odin): the levels of the sun, squares around the eye each twice
-// as wide as the one before, drawn again every frame, and the tiles of the
-// local lights that light much of the view, a map for each face of the cube
-// around a light or one along the cone of a spot, drawn again only when what
-// they hold changed. The buffer of the maps (uint4 rows): a word for each
-// light, four to a row, 0 for a light without maps, else its first map + 1
-// and, from bit SHADOW_LIGHT_FACES, which faces of its cube have one
-// (SHADOW_SPOT_FACE: the one map of a spot, its first); then SHADOW_MAP_ROWS
-// for each map, and the maps a frame draws, a word each. The constants of a
-// view hold the rows of the levels of the sun, SUN_MAP_ROWS.
+// The view constants hold one row set per sun level. The levels fill the D32 atlas.
 SHADOW_MAP_ROWS            :: 6
-SHADOW_LIGHT_FACES         :: 16
-SHADOW_SPOT_FACE           :: 6
-SHADOW_MAP_ORTHOGRAPHIC    :: 1
-// The levels of the sun, at most, and the side of each, texels: they fill the
-// top of the atlas, SHADOW_ATLAS texels wide, in rows.
 SHADOW_SUN_MAPS            :: 12
 SHADOW_SUN_SIDE            :: u32(1024)
 SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
 SHADOW_ATLAS               :: u32(4096)
-SHADOW_SUN_HEIGHT          :: (SHADOW_SUN_MAPS * SHADOW_SUN_SIDE + SHADOW_ATLAS - 1) / SHADOW_ATLAS * SHADOW_SUN_SIDE
-// The tiles of the lights lie under the levels, in cells of SHADOW_TILE
-// texels a side, SHADOW_TILE_ROWS rows of them: a tile is a square of 1, 2, 4
-// or 8 cells a side (SHADOW_TILE_STEPS sizes).
-SHADOW_TILE                :: u32(128)
-SHADOW_TILE_STEPS          :: 4
-SHADOW_TILE_COLUMNS        :: SHADOW_ATLAS / SHADOW_TILE
-SHADOW_TILE_ROWS           :: u32(16)
-SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_HEIGHT + SHADOW_TILE_ROWS * SHADOW_TILE
-// The lights that hold tiles at once, at most, and the maps of each: the
-// faces of its cube.
-SHADOW_LIGHTS              :: 32
-SHADOW_LIGHT_MAPS          :: 6
-SHADOW_MAPS                :: SHADOW_SUN_MAPS + SHADOW_LIGHTS * SHADOW_LIGHT_MAPS
-#assert(SHADOW_MAPS < 0x10000 && SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
-// What the maps of a view drew in a frame is counted for each level of the
-// sun and for each light with tiles (render.Shadow_Map_Stats), a row each.
-SHADOW_STAT_ROWS           :: SHADOW_SUN_MAPS + SHADOW_LIGHTS
+SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_MAPS * SHADOW_SUN_SIDE / SHADOW_ATLAS * SHADOW_SUN_SIDE
+#assert(SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
 
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
@@ -661,7 +630,7 @@ material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Featur
 TOOL_STAGES :: [?]string{
     "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp",
     "cost_pixels.comp","cull_cost.comp","raster_vertices_cost.comp","raster_vertices_shadow_cost.comp",
-    "shadow_clusters_cost.comp","translucent_cost.frag",
+    "shadow_clusters_cost.comp","translucent_cost.frag","translucent_cost_hw.frag",
 }
 
 // A stage compiled for each Surface program built for one of its uses, by

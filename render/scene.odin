@@ -225,21 +225,13 @@ Occluder_Changes :: struct {
 	lights:      [LIGHT_MOVES_MAX]u32,
 	light_count: int, // past LIGHT_MOVES_MAX every light counts as moved
 	sun:         bool,
-	covers:      bool, // a masked material changed what its casters cover, wherever they are
 }
 
 // An instance that casts shadows covered low to high in the frame before, or
-// covers it now: the box it changed in grows by it, for the samples and for
-// the tiles of the lights it lies within (Scene_State.shadow_stale).
+// covers it now: the box it changed in grows by it for the samples.
 @(private)
 occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool) {
-	occluder_add(&s.occluders, instance, low, high, probes_see)
-	occluder_add(&s.shadow_stale, instance, low, high, probes_see)
-}
-
-// The box of an instance (OCCLUDERS_MANY: of several) joins a list of changes.
-@(private)
-occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, high: Vec3, probes_see := true) {
+	o := &s.occluders
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
 	if instance != OCCLUDERS_MANY {
 		for &box in o.boxes[:o.count] {
@@ -559,10 +551,6 @@ Scene_State :: struct {
 	indirect:             f32,      // what multiplies the light of the probe volume where the views take it (scene_set_indirect)
 	changes:              Light_Changes, // where the light of the world changed since the GI last looked
 	occluders:            Occluder_Changes, // what casts shadows and changed since the last frame drew the scene
-	// And since the tiles of the lights were last given it (shadow_changes_give):
-	// what they draw again where it reaches them. covers: a masked material
-	// changed what its casters cover, wherever they are.
-	shadow_stale:         Occluder_Changes,
 	sun:                  Sun_Desc,
 	environment:          Environment,
 
@@ -846,8 +834,6 @@ material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, chang
 	}
 	changes.class ||= material_class(held^) != material_class(value)
 	changes.reached ||= value.volume.flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && held.custom_params != value.custom_params
-	// What a masked row covers is in the maps of the shadows that hold its casters.
-	if held.alpha_mode != value.alpha_mode || value.alpha_mode == u32(asset.Alpha_Mode.Mask) {s.shadow_stale.covers = true}
 	if held.program_id != value.program_id || held.alpha_mode != value.alpha_mode {
 		program_rows_count(s, held^, false)
 		program_rows_count(s, value, true)

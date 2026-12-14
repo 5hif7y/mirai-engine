@@ -986,6 +986,26 @@ failing_allocator :: proc(f:^Failing,room:int) -> mem.Allocator {
 // model is cut whole or not at all.
 @(test)
 cards_without_memory_keep_their_mask :: proc(t:^testing.T) {
+    // The mask fits, but the ladder's scratch buffer does not. The rest of
+    // the import still has memory to rebuild a mesh and drop an empty card.
+    for empty in ([]bool{false,true}) {
+        r:Reader
+        tree_read(&r)
+        indices:=len(r.meshes[0].indices)
+        if empty {
+            for &texel in r.images[0].made.texels {texel=0}
+            indices-=int(r.meshes[0].submeshes[1].index_count)
+        }
+        f:Failing
+        limited:=failing_allocator(&f,64<<10)
+        defer delete(f.buffer)
+        {
+            context.allocator=limited
+            model_cutouts(&r)
+        }
+        testing.expect_value(t,len(r.meshes[0].indices),indices)
+        testing.expect_value(t,r.materials[1].info.alpha_mode,asset.Alpha_Mode.Mask)
+    }
     for room in ([]int{0,1<<10,64<<10,1<<20,8<<20,32<<20,96<<20}) {
         r:Reader
         tree_read(&r)

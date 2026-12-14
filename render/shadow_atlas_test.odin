@@ -1,6 +1,5 @@
 package mirai_render
 
-import "base:intrinsics"
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
@@ -53,7 +52,7 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 				z := linalg.dot(corner - m.origin, m.forward)
 				testing.expectf(t, m.near < z && z < m.far, "%s, level %d: its depths %v to %v hold the corner of the scene at %v", c.name, k, m.near, m.far, z)
 			}
-			testing.expectf(t, m.kind == SHADOW_MAP_ORTHOGRAPHIC && m.rect.z == abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= abi.SHADOW_ATLAS && m.rect.y + m.rect.z <= abi.SHADOW_SUN_HEIGHT, "%s, level %d: its square of the atlas %v", c.name, k, m.rect)
+			testing.expectf(t, m.rect.z == abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= abi.SHADOW_ATLAS && m.rect.y + m.rect.z <= abi.SHADOW_ATLAS_HEIGHT, "%s, level %d: its square of the atlas %v", c.name, k, m.rect)
 		}
 	}
 	// The same eye in the world from two origins: the same places in the same texels.
@@ -92,179 +91,47 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 	}
 }
 
-// The tiles of a light take the first free square of cells of their size,
-// all the faces or none, and give them back whole; lights that ask for more
-// than the cells hold get none, and those that hold tiles keep theirs.
 @(test)
-the_tiles_of_the_lights_take_their_cells_whole_and_give_them_back :: proc(t: ^testing.T) {
-	cells: [abi.SHADOW_TILE_ROWS]u32
-	lights: [8]Shadow_Light
-	cube := u32(1) << SHADOW_LIGHT_MAPS - 1
-	used :: proc(cells: [abi.SHADOW_TILE_ROWS]u32) -> (count: int) {
-		for row in cells {count += int(intrinsics.count_ones(row))}
-		return
-	}
-	all := int(abi.SHADOW_TILE_ROWS * abi.SHADOW_TILE_COLUMNS)
-	// Cubes of 4 cells a side, 96 cells each: as many as fit, then no more.
-	fitted := 0
-	for &l in lights {
-		if shadow_cells_fit(&cells, &l, cube, 2) {fitted += 1}
-	}
-	testing.expectf(t, fitted == all / 96 && used(cells) == fitted * 96, "%d cubes of 96 cells in %d: %d cells taken", fitted, all, used(cells))
-	left := lights[fitted]
-	testing.expectf(t, left.faces == 0 && !shadow_cells_fit(&cells, &lights[fitted], cube, 2), "one more finds no room and takes no cell: %v", left)
-	// A smaller one fits in what is left, and no tile lies over another.
-	testing.expect(t, shadow_cells_fit(&cells, &lights[fitted], cube, 0), "six single cells fit in the rest")
-	testing.expect_value(t, used(cells), fitted * 96 + 6)
-	seen: [abi.SHADOW_TILE_ROWS]u32
-	for l in lights[:fitted + 1] {
-		side := u32(1) << l.step
-		for at, face in l.cells {
-			if l.faces & (1 << u32(face)) == 0 {continue}
-			testing.expectf(t, u32(at.x) % side == 0 && u32(at.y) % side == 0 && u32(at.x) + side <= abi.SHADOW_TILE_COLUMNS && u32(at.y) + side <= abi.SHADOW_TILE_ROWS, "a tile of %d cells at %v", side, at)
-			for row in u32(at.y) ..< u32(at.y) + side {
-				mask := (u32(1) << side - 1) << u32(at.x)
-				testing.expectf(t, seen[row] & mask == 0, "two tiles share cells of row %d", row)
-				seen[row] |= mask
-			}
-		}
-	}
-	testing.expect_value(t, seen, cells)
-	// A cone takes one tile, where a tile of a cube was; given back, every cell is free again.
-	shadow_cells_give(&cells, &lights[0])
-	cone: Shadow_Light
-	testing.expect(t, shadow_cells_fit(&cells, &cone, 1 << SHADOW_SPOT_FACE, 2), "a cone fits where a face of a cube was")
-	testing.expect_value(t, cone.cells[0], [2]u8{0, 0})
-	testing.expect_value(t, used(cells), (fitted - 1) * 96 + 6 + 16)
-	shadow_cells_give(&cells, &cone)
-	for &l in lights {if l.faces != 0 {shadow_cells_give(&cells, &l)}}
-	testing.expect_value(t, used(cells), 0)
+only_sun_levels_occupy_the_shadow_atlas :: proc(t: ^testing.T) {
+	testing.expect_value(t, abi.SHADOW_ATLAS * abi.SHADOW_ATLAS_HEIGHT * 4, u32(48 << 20))
+	testing.expect_value(t, abi.SHADOW_ATLAS * abi.SHADOW_ATLAS_HEIGHT, abi.SHADOW_SUN_MAPS * abi.SHADOW_SUN_SIDE * abi.SHADOW_SUN_SIDE)
 }
 
-// The step of the tiles of a light follows the pixels its sphere spans, and
-// one that holds a step keeps it while they stay within its slack: an eye
-// that steps to and fro across the pixels of a step draws no tile again.
 @(test)
-the_step_of_a_tile_changes_only_past_its_slack :: proc(t: ^testing.T) {
-	most := abi.SHADOW_TILE_STEPS - 1
-	// The pixels a step of tiles is asked for up to.
-	texels := DEFAULT_SETTINGS.shadow_tile_pixels
-	top :: proc(step: int) -> f32 {return f32(abi.SHADOW_TILE) * f32(u32(1) << u32(step)) / DEFAULT_SETTINGS.shadow_tile_pixels}
-	cases := []struct {
-		name:   string,
-		pixels: f32,
-		held:   int,
-		step:   int,
-	}{
-		{"a new light, small", 0.5 * top(0), -1, 0},
-		{"a new light, just past the first step", 1.05 * top(0), -1, 1},
-		{"a new light that fills the view", 100 * top(most), -1, most},
-		{"held, a little past its step", 1.05 * top(1), 1, 1},
-		{"held, past its slack", 1.3 * top(1), 1, 2},
-		{"held, a little under its step", 0.95 * top(0), 1, 1},
-		{"held, under its slack", 0.7 * top(0), 1, 0},
-		{"held, far under", 0.1 * top(0), 3, 0},
-	}
-	for c in cases {
-		testing.expectf(t, shadow_tile_step(c.pixels, texels, c.held, most) == c.step, "%s: step %d, not %d", c.name, shadow_tile_step(c.pixels, texels, c.held, most), c.step)
-	}
-	// To and fro across the border of a step, within the slack: the step it held.
-	held := shadow_tile_step(0.98 * top(1), texels, -1, most)
-	for k in 0 ..< 16 {
-		held = shadow_tile_step((1.1 if k % 2 == 0 else 0.9) * top(1), texels, held, most)
-		testing.expectf(t, held == 1, "step %d of the eye: the tile took step %d", k, held)
-	}
-	// Twice the texels for each pixel ask for a step more, half for a step less.
-	testing.expect_value(t, shadow_tile_step(0.98 * top(1), 2 * texels, -1, most), 2)
-	testing.expect_value(t, shadow_tile_step(0.98 * top(1), 0.5 * texels, -1, most), 0)
-}
-
-// A light gives a map for each face of the cube around it that it lights
-// through, each an ordinary view from its place, or one along its cone.
-@(test)
-a_light_takes_a_map_for_each_face_it_lights_through :: proc(t: ^testing.T) {
-	point := Gpu_Light{position_range = {1, 2, 3, 10}, direction_cone = {0, -1, 0, -2}, size = {0.05, 0, 0, 0}}
-	narrow, wide := point, point
-	narrow.direction_cone.w = math.cos(f32(0.5))
-	wide.direction_cone.w = math.cos(f32(1.3))
-	cases := []struct {
-		name:  string,
-		light: Gpu_Light,
-		faces: u32,
-	}{
-		{"a point", point, 1 << SHADOW_LIGHT_MAPS - 1},
-		{"a narrow spot", narrow, 1 << SHADOW_SPOT_FACE},
-		// Down: every face but the one up.
-		{"a wide spot", wide, (1 << SHADOW_LIGHT_MAPS - 1) &~ (1 << 2)},
-	}
-	for c in cases {
-		maps, faces := shadow_light_maps(c.light)
-		testing.expectf(t, faces == c.faces, "%s: faces %b, not %b", c.name, faces, c.faces)
-		for m, face in maps {
-			held := faces & (1 << u32(face)) != 0 || face == 0 && faces & (1 << SHADOW_SPOT_FACE) != 0
-			if !held {continue}
-			testing.expectf(t, m.origin == c.light.position_range.xyz && m.far == 10 && m.kind == 0 && m.near > 0, "%s, face %d: %v", c.name, face, m)
-			testing.expectf(t, abs(linalg.dot(m.right, m.up)) < 1e-5 && abs(linalg.dot(m.right, m.forward)) < 1e-5 && abs(linalg.length(linalg.cross(m.right, m.up) - m.forward)) < 1e-4 || abs(linalg.length(linalg.cross(m.up, m.right) - m.forward)) < 1e-4, "%s, face %d: its axes %v %v %v", c.name, face, m.right, m.up, m.forward)
-			testing.expectf(t, m.span.x < 0 && m.span.y < 0 && m.span.z == -m.span.x && m.span.w == -m.span.y, "%s, face %d: its span %v", c.name, face, m.span)
-		}
+forward_blends_need_rays_only_for_reaching_lights_or_an_unmapped_sun :: proc(t: ^testing.T) {
+	leaf := Gpu_Light_Node{power_reach = {1, 1, 1, 5}, flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT}
+	near := mm.Aabb{{4, -1, -1}, {6, 1, 1}}
+	far := mm.Aabb{{6, -1, -1}, {8, 1, 1}}
+	away := leaf
+	away.center_radius.x = 20
+	root := Gpu_Light_Node{power_reach = {2, 2, 2, 25}, flags = 2 << GPU_LIGHT_NODE_COUNT_SHIFT}
+	outside := mm.Frustum{}
+	outside.planes[.Left] = {{1, 0, 0}, -5.5}
+	testing.expect(t, !shadowed_lights_reach({leaf}, outside, &near))
+	for &c in ([]struct {tree: []Gpu_Light_Node, box: mm.Aabb, sun: f32, levels: u32, skip: bool}{
+		{nil, near, 0, 0, true},
+		{{LIGHT_NODE_NONE, leaf}, near, SUN_UNSHADOWED, 0, true},
+		{{away, leaf}, near, 1, 0, false},
+		{{away, leaf}, near, 1, 4, true},
+		{{root, away, leaf}, near, 1, 4, false},
+		{{root, away, leaf}, far, 1, 4, true},
+		{{leaf}, near, 0, 0, false},
+	}) {
+		local := shadowed_lights_reach(c.tree, {}, &c.box)
+		testing.expect_value(t, translucent_no_rays(local, c.sun, c.levels), c.skip)
 	}
 }
 
-// The same room goes from the main view to a nested one as the eye crosses backwards.
 @(test)
-a_light_keeps_its_tiles_when_the_views_trade_places :: proc(t: ^testing.T) {
+forward_program_variants_keep_their_tracer_and_shadow_constants :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
-	r.settings.local_shadows, r.settings.shadow_tile_pixels = true, 0.5
-	lamp := Gpu_Light{position_range = {-3, 5.6, 3, 10}, color_intensity = {1, 1, 1, 1}, direction_cone = {0, -1, 0, -2}}
-	append(&r.scene.lights, lamp)
-	defer delete(r.scene.lights)
-	append(&r.scene.light_shadowless, false)
-	defer delete(r.scene.light_shadowless)
-	targets := Targets{width = 1264, height = 540}
-	p := Pass{r = r, t = &targets, camera = {forward = {0, 0, 1}, fov_y = 70}}
-	projection := mm.perspective(p.camera.fov_y * mm.RAD_PER_DEG, 1264.0 / 540.0, 0.05, 200)
-	vp := projection * mm.look_at({}, p.camera.forward, {0, 1, 0})
-	p.frame.camera_position = {-1.7, 1.6, -5.416665, 0.05}
-	p.frame.frustum = frustum_from_eye(vp, p.frame.camera_position.xyz)
-	a: Shadow_Atlas
-	plan: Shadow_Plan
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect_value(t, plan.count, 6)
-	before := a.cells
-	p.frame.camera_position = {100, 1.6, 3.9166684, 0.05}
-	p.frame.frustum = frustum_from_eye(vp, p.frame.camera_position.xyz)
-	p.nested_count = 2
-	p.nested[0].to_world = Mat4(1)
-	p.nested[1] = {to_world = linalg.matrix4_translate(Vec3{-101.7, 0, -9.4}), clip_plane = {0, 0, 1, 5.45}}
-	plan = {}
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect(t, plan.any && a.cells == before && plan.count == 0)
-	a.changes.boxes[0] = {low = {-4, 0, 3}, high = {-2, 1, 4}}
-	a.changes.count = 1
-	plan = {}
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect_value(t, plan.count, 6)
-	r.scene.lights[0].position_range.x += 0.1
-	plan = {}
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect_value(t, plan.count, 6)
-	p.nested[1].clip_plane = {0, 0, -1, -20}
-	plan = {}
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect(t, !plan.any && a.cells == {})
-	p.nested[1].clip_plane = {0, 0, 1, 5.45}
-	// First approach, then a retreat to the same opening. Even a full-sized
-	// sphere can cover at most the pixels inside the view's mask.
-	for width in ([5]i32{16, 100, 480, 100, 16}) {
-		p.nested[1].rect = {0, 0, width, 100}
-		plan = {}
-		shadow_light_tiles(&p, &a, &plan)
-		testing.expect_value(t, plan.any, width >= 100)
+	for rays in ([2]Pipeline_Rays{.Software, .Hardware}) {
+		target := pipeline_slot(r, .Translucent, rays, {TRANSLUCENT_FRAG_NO_RAYS})
+		desc, ok := pipeline_desc_of(r, target)
+		testing.expect(t, ok)
+		shader := Shader_Id.Translucent_Hw_Frag if rays == .Hardware else .Translucent_Frag
+		testing.expect(t, desc.fragment == &r.shader_codes[shader])
+		testing.expect(t, TRANSLUCENT_FRAG_NO_RAYS in desc.fragment_constants)
 	}
-	r.scene.lights[0].size.x = 0.5
-	p.nested[1].rect = {}
-	plan = {}
-	shadow_light_tiles(&p, &a, &plan)
-	testing.expect(t, !plan.any)
 }

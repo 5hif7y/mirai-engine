@@ -91,7 +91,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 - Local lights, shadows → [lights](references/lights.md#local-lights);
   direct light of a view (grid, samples, shadow maps) →
   [direct light](references/lights.md#direct-light-of-a-view); the atlas of the shadow maps (the
-  levels of the sun, the tiles of the lights and what draws them again, their cull, their filter
+  levels of the sun, their cull, their filter
   and their counts) → [atlas](references/lights.md#the-shadow-atlas); what sways (the wind) in
   them → [what sways](references/lights.md#what-sways-in-the-maps)
 - GI, BVH, probe volume, sky →
@@ -151,20 +151,15 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   ([constants and variants](references/shaders.md#compilation)).
 - The engine has no Surface program: those of the tests are in `render/testdata/`.
 - A view's direct light costs its samples, not its lights: no pixel traces or reads one per light.
-- The maps of the shadows hold no state a frame could show late: the levels of the sun are
-  drawn whole every frame, from the camera and the sun of that frame alone, and the tile of a
-  light is drawn whole in the frame the light or a caster in its range changed
-  ([atlas](references/lights.md#the-shadow-atlas)). No map shows a caster, a light or a camera
-  where it was a frame before, and none waits for room or for a turn.
+- The [atlas](references/lights.md#the-shadow-atlas) holds only sun levels. They are drawn
+  whole every frame, from the camera and the sun of that frame alone. Local lights and lights
+  through portals trace deterministic shadow rays.
 - A map of the shadows is a view of its own: its casters are culled by its volume and its
   texel, never by the depth pyramid of the camera or by what the camera draws. A caster the
   camera cannot see still shadows what it can.
-- The shadow of a map has one filter, the same for the sun and for a local light: a disc of a
-  radius of the world, from the size of the light, bounded in texels of the map, with no search
-  for what hides the point. Blurry and even is the look; no map is sharpened by resolution the
-  filter then hides.
+- The sun filter uses a disc of world radius bounded in texels of the level.
 - What sways (the vertex hook) sways in the levels of the sun, which are drawn again anyway,
-  where it shows in their texels; the tiles of the lights draw it at rest. Rays meet it at
+  where it shows in their texels. Rays meet it at
   rest, and a point shown swayed is tested against what rests from where it rests, never by
   skipping what lies near.
 - Shadows are never colored or darkened by the glass they pass, in the maps or in the rays: colored
@@ -173,8 +168,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   forward blend. Its order is decided once, on change, the same in every view; a frame looks at
   no entry. Without a decal in the scene and without the `Decal` stage a view has no decal target,
   no decal pass and the resolve of before ([decals](references/materials.md#decals)).
-- Forward blends trace no shadow rays: the maps of the view shadow them, and a light that no
-  map holds at a point reaches it whole.
+- Forward blends trace local shadows. Specialize out the grid and traversal when no shadowed
+  locals reach the scene and the sun needs no ray. Light hooks can still require traversal.
 - What is decided per instance (its class, the row of its material with its own values) is built
   on the CPU when the instance is given: no stage builds it again per pixel or per hit.
 - A graphics option keeps a choice, and a preset a step above another, only where the image

@@ -69,8 +69,7 @@ Batch_Desc :: struct {
 	// Metres in the space of its mesh the vertex hook moves a point of an
 	// instance at most from where it is at rest: the levels of the sun whose
 	// texel is narrower than it sways now draw it as it sways while its wind
-	// blows (batches_wind), the tiles of the lights at rest, and every ray
-	// meets it at rest. 0: it casts at rest.
+	// blows (batches_wind). Rays meet it at rest. 0: it casts at rest.
 	sway:           f32,
 	wind:           u32,  // of one of the hook that sways, the wind it sways in
 	object_id:      u64,  // what its instances give as object id

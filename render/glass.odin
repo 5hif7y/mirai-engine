@@ -143,7 +143,8 @@ glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
 @(private)
 translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	p.translucent = glass_visible(p.r, f)
-	for entry in p.translucent {
+	for &entry in p.translucent {
+		p.local_blend_shadows ||= shadowed_lights_reach(p.r.scene.light_tree[:], transmute(mm.Frustum)f.frustum, &entry.box)
 		p.draw_forward ||= entry.forward
 		p.draw_glass ||= entry.glass
 		p.glass_material_layers ||= entry.layered
@@ -407,7 +408,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 		grid_size = s.light_grid.size, cells = cells if s.light_grid_buffer != 0 else 0,
 		media = media_cells,
 	}
-	bind_light_maps(p, p.frame.sun_maps.z != 0)
+	bind_light_maps(p, p.frame.sun_maps.x != 0)
 	textures_feedback_bind(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, texture_or_dummy(r, near_layer))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -487,7 +488,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	for entry in p.translucent {transmits ||= entry.glass && entry.transmits}
 	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
 	light := pipeline_of(r, .Glass_Light, front, front)^
-	maps := p.frame.sun_maps.z != 0
+	maps := p.frame.sun_maps.x != 0
 	for k := layers - 1; k >= 0; k -= 1 {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
 		rhi.cmd_bind_pipeline(cmd, pipeline)
@@ -506,7 +507,6 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_pipeline(cmd, light)
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS8, r.shadow_buffers.table if maps else r.dummy_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
 		rhi.cmd_timestamp(cmd, "glass through")

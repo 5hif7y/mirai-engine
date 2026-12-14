@@ -133,8 +133,6 @@ fog_light_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) 
 SLOT_FOG_LIGHT_COLUMN_REACH :: 3 // Texture2D
 SLOT_FOG_LIGHT_MEDIUM_NOW :: 4 // RWTexture3D
 SLOT_FOG_LIGHT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
-SLOT_FOG_LIGHT_VIEW_SHADOW_DATA :: 6 // StructuredBuffer
-fog_light_upload_view_shadow_data :: proc(pass:^mirai_render.Pass,rows:[][4]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_LIGHT_VIEW_SHADOW_DATA,raw_data(rows),len(rows)*size_of([4]u32))}
 SLOT_FOG_LIGHT_SUN_PATTERN :: 7 // Texture2D
 SLOT_FOG_LIGHT_SUN_LOCAL :: 8 // Texture2D
 

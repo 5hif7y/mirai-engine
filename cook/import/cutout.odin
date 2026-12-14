@@ -393,8 +393,9 @@ cutout_card :: proc(c:^Cutout,mesh:^Imported_Mesh,m:^Cutout_Material,triangles:[
         if !reduced {return}
         made,made_ok:=outline_ladder(mask,context.temp_allocator)
         delete(mask.covered,context.allocator)
+        if !made_ok {return}
         ladder=-1
-        if made_ok {
+        if made.opaque>0 {
             if _,error:=append(&c.ladders,made);error!=nil {return}
             ladder=len(c.ladders)-1
         }

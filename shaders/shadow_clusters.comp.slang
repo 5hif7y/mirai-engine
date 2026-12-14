@@ -28,13 +28,12 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-[[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<uint4> shadow_data : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<uint4> chunks : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 // The state of the cull (render.Gpu_Cull_State): the chunks, the clusters
 // listed, and the entries the round of the raster takes.
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> shadow_state : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
-// The clusters to draw (SHADOW_ENTRY_REST), and of each what the passes of
+// The clusters to draw, and of each what the passes of
 // the raster keep (abi.RASTER_ENTRY_WORDS): its raster bin.
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<Visible_Cluster> entries : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint> raster_entries : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
@@ -46,18 +45,17 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     if (chunk >= min(shadow_state[CULL_CHUNK_COUNT], params.chunk_capacity)) return;
     uint4 work = chunks[chunk];
     if (lane.x >= work.w) return;
-    uint instance = work.x, map = work.y & SHADOW_ENTRY_MAP, k = work.z + lane.x;
-    if (map >= SHADOW_MAPS) return;
+    uint instance = work.x, map = work.y, k = work.z + lane.x;
+    if (map >= sun_levels()) return;
     Instance inst = scene_instance(instance);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, k);
-    Shadow_Map m = shadow_map_at(shadow_data, params.rows, map);
+    Shadow_Map m = sun_level(map);
     Detail detail = shadow_map_detail(m);
     if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, k, c, frame.cut.x)) return;
     float3 low, high;
-    bool rest = (work.y & SHADOW_ENTRY_REST) != 0u;
     // Its box; of a pose not known yet, that of its instance.
-    if (inst.pose_slot == INVALID || rest) {
+    if (inst.pose_slot == INVALID) {
         cluster_world_box(inst, mesh, c, low, high);
         // What the vertex hook sways stays in its box grown by how far it sways
         // now, and what the function vertex of its programs moves, by its
@@ -96,13 +94,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // places it in a level of the sun whose texel shows what it moves; at rest
     // elsewhere, where that motion is under half a texel.
     float reach = instance_batched(instance) ? batch_programmed_reach(batch_row(batch_of(instance))) : 0.0;
-    uint programmed = !rest && shadow_map_moves(m, reach) ? batch_program_slot(instance, entry.material) : 0u;
+    uint programmed = shadow_map_moves(m, reach) ? batch_program_slot(instance, entry.material) : 0u;
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), 0u), programmed);
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
     InterlockedMax(shadow_state[CULL_RASTER_PENDING + 1u], slot + 1u);
     InterlockedAdd(stats[0].shadow[tested ? SHADOW_STATS_MASKED : SHADOW_STATS_CLUSTERS], 1u);
     InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], cluster_triangle_count(c));
-    InterlockedAdd(stats[0].shadow_rows[shadow_stat_row(map) * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], 1u);
+    InterlockedAdd(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], 1u);
 #ifdef MIRAI_COST
     cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
 #endif

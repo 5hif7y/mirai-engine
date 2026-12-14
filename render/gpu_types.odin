@@ -77,7 +77,7 @@ Gpu_Frame :: struct {
 	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
 	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
-	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
+	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
@@ -568,11 +568,10 @@ Gpu_Cull_Stats :: struct {
 	most_raster_need: [2]u32,
 	views_shadow:     Shadow_Stats,
 	shadow_need:      [2]u32, // the most vertices and triangles a round of the maps of the frame would hold in the lists of the raster
-	shadow_rows:      [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats, // of each level of the sun, then of each light with tiles, of the last view that drew maps
+	shadow_rows:      [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats, // of each level of the sun, of the last view that drew maps
 }
 #assert(len(Cull_List) == 8)
-// What the maps of the shadows of a view drew in a frame: the maps drawn (the
-// levels of the sun, and the tiles of the lights whose casters changed), the
+// What the view drew into its shadow atlas: the sun levels, the
 // instances that handed clusters over, once for each map, the clusters their
 // cull listed, those of masked materials apart, and their triangles, the
 // clusters left out for lack of room in a list, the vertices the lists of the
@@ -585,7 +584,7 @@ Shadow_Stats :: struct {
 	rastered, small: [Draw_Kind]u32,
 }
 #assert(offset_of(Shadow_Stats, rastered) == 8 * size_of(u32) && size_of(Shadow_Stats) == (8 + 2 * abi.DRAW_KINDS) * size_of(u32))
-// And of them what one level of the sun, or the tiles of one light, drew: by
+// What one level of the sun drew: by
 // kind the instances that handed clusters over, its clusters, and by kind
 // the triangles drawn and those narrower than a texel (SHADOW_ROW_* of
 // cull_stats.slang).

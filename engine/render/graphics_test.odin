@@ -374,28 +374,24 @@ contact_occlusion_alone_decides_its_pass_and_its_rays :: proc(t:^testing.T) {
 
 // The shadows decide those of the sun and of the local lights together, and
 // nothing else does: Off casts none of either, and each step after reaches
-// twice as far with the sun or more and gives the tiles of the lights as many
-// texels or more, whatever the detail of the meshes.
+// twice as far with the sun or more, whatever the detail of the meshes.
 @(test)
 the_shadows_decide_those_of_the_sun_and_of_the_lights :: proc(t:^testing.T) {
-    suns,tiles:=GRAPHICS_SUN_DISTANCE,GRAPHICS_SHADOW_TILE_PIXELS
-    reach,texels:=f32(0),f32(0)
+    suns:=GRAPHICS_SUN_DISTANCE
+    reach:=f32(0)
     for shadows in Shadows {
         for detail in Detail {
             g:=GRAPHICS_SETTINGS_DEFAULT
             g.shadows,g.detail=shadows,detail
             s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
             testing.expectf(t,s.sun_shadows==(shadows!=.Off) && s.local_shadows==(shadows!=.Off),"%v: sun %v, lights %v",shadows,s.sun_shadows,s.local_shadows)
-            testing.expectf(t,s.sun_distance==suns[shadows] && s.shadow_tile_pixels==tiles[shadows],"%v at %v detail: %v m, %v texels",shadows,detail,s.sun_distance,s.shadow_tile_pixels)
-            // A renderer takes every step: none of its values is refused.
-            testing.expectf(t,s.sun_distance>0 && s.shadow_tile_pixels>0,"%v: %v m, %v texels",shadows,s.sun_distance,s.shadow_tile_pixels)
+            testing.expect_value(t,s.sun_distance,suns[shadows])
+            testing.expect(t,s.sun_distance>0)
         }
         if shadows==.Off {continue}
-        testing.expectf(t,suns[shadows]>=2*reach && tiles[shadows]>=texels,"%v: %v m and %v texels, the step below %v and %v",shadows,suns[shadows],tiles[shadows],reach,texels)
-        reach,texels=suns[shadows],tiles[shadows]
+        testing.expect(t,suns[shadows]>=2*reach)
+        reach=suns[shadows]
     }
-    // High draws the tiles at the density the renderer has by default.
-    testing.expect_value(t,GRAPHICS_SHADOW_TILE_PIXELS[.High],gpu.DEFAULT_SETTINGS.shadow_tile_pixels)
 }
 
 // The contact shadows and the subsurface turn their passes, or the share of

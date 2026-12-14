@@ -879,6 +879,12 @@ probe_frame :: proc(b:^strings.Builder,binding:int) {
     fmt.sbprintf(b,"#include \"native.slang\"\n#include \"common.slang\"\n[[vk::binding(%d,0)]] ConstantBuffer<Frame_Data> frame;\n",binding)
     strings.write_string(b,"float3 mirai_billboard_screen(float3 center,float2 corner,float2 size) {return center+(frame.view[0].xyz*corner.x*size.x+frame.view[1].xyz*corner.y*size.y)*0.5;}\n")
     strings.write_string(b,"float3 mirai_billboard_axial(float3 center,float3 axis,float2 corner,float2 size) {return center+(cross(axis,frame.eye.xyz-center)*corner.x*size.x+axis*corner.y*size.y)*0.5;}\n")
+    // The ground uses the supplied footprint even when a program takes no quad derivatives.
+    strings.write_string(b,`float4 mirai_ground_color(Mirai_Surface_Context ctx, float3 world_position, float4 fallback) {
+    float4 color = mirai_sample_texture_grad(0u, world_position.xz, ctx.position_dx.xz, ctx.position_dy.xz);
+    return color + fallback * (1.0 - color.a);
+}
+`)
 }
 
 // Whether a Surface program sets alpha, by its alpha alone compiled and

@@ -1,7 +1,6 @@
 package mirai_render
 
 import "core:fmt"
-import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "mirai:asset"
@@ -429,25 +428,6 @@ page_entry_write :: proc(r: ^Renderer, m: Mesh_Record, page, base: u32) {
 	s.indices[word] = base
 	range_add(&s.pool_dirty[.Index], {word, 1})
 	s.geometry_dirty = true
-	// The clusters the tiles of the lights take of its instances change with
-	// the page where they lie.
-	at, to := Vec3(max(f32)), Vec3(-max(f32))
-	if m.stream != nil && int(page) < len(m.stream.pages) {
-		held := m.stream.pages[page]
-		clusters := record_pooled(s, m).clusters
-		if int(held.first_cluster) + int(held.cluster_count) > len(clusters) {held.cluster_count = 0}
-		for c in clusters[held.first_cluster:][:held.cluster_count] {
-			a, z := asset.cluster_box(m.position_step, c)
-			at, to = linalg.min(at, a), linalg.max(to, z)
-		}
-	}
-	if !(at.x <= to.x) {at, to = m.bounds_min, m.bounds_max}
-	for index := m.first_instance; index >= 0; index = s.instance_next[index] {
-		inst := s.instances[index]
-		if !instance_casts(inst) {continue}
-		low, high := rows_bounds(inst.world, at, to)
-		occluder_add(&s.shadow_stale, OCCLUDERS_MANY, low, high)
-	}
 }
 
 // Whether a ray cut an instance traced within RAY_CUT_KEEP frames takes clusters of a page.

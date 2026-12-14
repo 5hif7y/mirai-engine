@@ -103,7 +103,7 @@ light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 light_grid_update :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	if s.light_grid_stale {
-		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:])
+		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:]) if r.settings.local_shadows else {}
 		s.light_grid_stale = false
 		s.light_grid_dirty = true
 		s.light_grid_placed += 1

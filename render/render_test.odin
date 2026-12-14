@@ -72,9 +72,9 @@ sway_write :: proc(s: ^Stage_Pass, user: rawptr) {
 }
 
 // What the maps of the last view drew in the last frame (Shadow_Stats), and
-// of them each level of the sun and each light with tiles (Shadow_Map_Stats).
+// of them each level of the sun (Shadow_Map_Stats).
 @(private = "file")
-shadow_stats :: proc(t: ^testing.T, r: ^Renderer) -> (stats: Shadow_Stats, rows: [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats) {
+shadow_stats :: proc(t: ^testing.T, r: ^Renderer) -> (stats: Shadow_Stats, rows: [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats) {
 	rhi.device_wait_idle(r.device)
 	read: [1]Shadow_Stats
 	testing.expect(t, rhi.buffer_read_slice(r.device, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), read[:]))
@@ -323,7 +323,6 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		{object_id = 4, mesh = f.cube, transform = trs({3, 0.15, 2}, {0.2, 0.3, 0.2}), tint = {0.5, 0.5, 0.5}},
 	}
 	sun := Sun_Desc{direction = {0.4, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
-	// Too small in the view for a map (SHADOW_LIGHT_SHARE): its samples trace.
 	small := Light_Desc{position = {3.3, 0.5, 2.2}, color = {1, 0.8, 0.6}, intensity = 4 * math.PI, range = 0.6, radius = 0.05, indirect = 1, scattering = 1}
 	wide := Light_Desc{position = {2, 3, 1}, color = {0.6, 0.8, 1}, intensity = 30 * math.PI, range = 10, radius = 0.4, indirect = 1, scattering = 1}
 	camera := Camera{position = {0, 8, 7}, forward = {0, -8, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
@@ -363,15 +362,15 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		return
 	}
 	// None: no tile listed; Some: some but not all.
-	Listed :: enum {Any, None, Some}
+	Listed :: enum {Any, None, Some, All}
 	Case :: struct {what: string, lights: []Light_Desc, sun: Sun_Desc, frame: Frame_Desc, sun_radius: f32, samples, spread: Listed}
 	views := []Frame_View{{camera = camera, rect = {0, 0, 160, 160}}, {camera = camera, rect = {160, 0, 96, 160}}}
 	cases := []Case{
-		// Points at the borders of the view and of the floor that no map holds take samples.
-		{what = "the sun alone", sun = sun, frame = {camera = camera}, spread = .Some},
-		{what = "a light its maps hold", lights = {wide}, frame = {camera = camera}, samples = .None, spread = .Some},
-		{what = "a light without a map", lights = {small}, sun = sun, frame = {camera = camera}, samples = .Some},
-		{what = "wide penumbrae", lights = {small, wide}, sun = sun, frame = {camera = camera}, sun_radius = 0.1, spread = .Some},
+		{what = "the sun alone", sun = sun, frame = {camera = camera}, samples = .None, spread = .Some},
+		{what = "a wide light alone", lights = {wide}, frame = {camera = camera}},
+		{what = "a small light with sun", lights = {small}, sun = sun, frame = {camera = camera}, samples = .Some},
+		// The wide light reaches every spread block through the sampled tiles.
+		{what = "wide penumbrae", lights = {small, wide}, sun = sun, frame = {camera = camera}, sun_radius = 0.1, spread = .All},
 		{what = "a view without maps", lights = {small}, sun = sun, frame = {camera = above}},
 		{what = "two views", lights = {small}, sun = sun, frame = {views = views}, samples = .Some},
 	}
@@ -379,6 +378,7 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		switch listed {
 		case .Any:
 		case .None: testing.expectf(t, count == 0, "%s lists %d %s", what, count, of, loc = loc)
+		case .All: testing.expectf(t, count == all, "%s lists %d %s of %d", what, count, of, all, loc = loc)
 		case .Some: testing.expectf(t, count > 0 && count < all, "%s lists %d %s of %d", what, count, of, all, loc = loc)
 		}
 	}
@@ -413,10 +413,7 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The tiles of a light keep what does not move: a caster that moves once, one
-// that keeps moving, one that stops and a light that moves each change the
-// shadow in the frame they change it, and a frame nothing changes in draws
-// no tile.
+// Local shadows follow the light and the casters in the frame they move.
 @(test)
 render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -464,9 +461,7 @@ render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 	light.position = {-1, 3, 0}
 	testing.expect(t, scene_light_update(r, 0, light))
 	expect_shadow(t, &f, camera, 3, -5, "the light moved")
-	// More casters move than the samples keep boxes of: the tiles of the light
-	// are drawn again in the frame they move, and the image is that of tiles
-	// drawn anew.
+	// More casters move than fit the list of changes.
 	many: [301]Instance_Desc
 	many[0] = instances[0]
 	place :: proc(k: int, shift: f32) -> Mat4 {return trs({f32(k % 20) * 0.4 - 3.8 + shift, 1.2, f32(k / 20) * 0.4 - 3}, {0.15, 0.1, 0.15})}
@@ -484,18 +479,17 @@ render_shadow_maps_follow_what_moves_in_its_frame :: proc(t: ^testing.T) {
 	testing.expect(t, scene_move(r, {150}, {place(149, 0.1)}))
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	drawn, _ := shadow_stats(t, r)
-	testing.expectf(t, drawn.maps > 0 && drawn.clusters > 0, "one caster of 300 moved and the tiles of its light drew %d maps, %d clusters", drawn.maps, drawn.clusters)
+	testing.expectf(t, drawn.maps == 0 && drawn.clusters == 0, "one caster of 300 moved and the light drew %d maps, %d clusters", drawn.maps, drawn.clusters)
 	kept := shadow_frame_read(t, r)
 	defer delete(kept)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	still, _ := shadow_stats(t, r)
-	testing.expectf(t, still.maps == 0 && still.clusters == 0, "nothing moved and the tiles drew %d maps, %d clusters", still.maps, still.clusters)
-	r.main.targets.shadow_atlas.forget = true
+	testing.expectf(t, still.maps == 0 && still.clusters == 0, "nothing moved and the light drew %d maps, %d clusters", still.maps, still.clusters)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	whole := shadow_frame_read(t, r)
 	defer delete(whole)
 	differ, alike := shadow_frames_alike(kept, whole)
-	testing.expectf(t, alike, "%d of %d values differ from the tiles drawn anew", differ, len(kept))
+	testing.expectf(t, alike, "%d of %d values changed across still frames", differ, len(kept))
 	expect_clean(t, f.device)
 }
 
@@ -575,7 +569,7 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 	}
 	// Its pose stays: the shadow stays where it was last posed.
 	for _ in 0 ..< 4 {expect_shadow(t, &f, camera, other, &frame, 2 * x, -2 * x, "still again")}
-	// Once no pose changes, the tiles draw nothing again.
+	// Local rays need no maps even for skinned shadows.
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	drawn, _ := shadow_stats(t, r)
 	testing.expectf(t, drawn.maps == 0, "still poses: %d maps drawn again", drawn.maps)
@@ -584,7 +578,7 @@ render_shadow_maps_follow_a_pose_in_its_frame :: proc(t: ^testing.T) {
 
 // A batch of a deformable whose vertices move each frame: the levels of the
 // sun, drawn again every frame, shade where it is in the frame it moves; the
-// tile of a light, which is kept, shades where it rests.
+// rays of a local light meet the batch at rest.
 @(test)
 render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -772,12 +766,8 @@ render_a_moving_view_draws_as_much_of_the_sun_as_a_still_one :: proc(t: ^testing
 	expect_clean(t, f.device)
 }
 
-// The tiles of a light are drawn again only when the light or a caster
-// within its range changed: the boxes of what changed against the spheres of
-// the lights. A frame that draws none allocates nothing, nor does reading
-// what the maps drew.
 @(test)
-render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_changed :: proc(t: ^testing.T) {
+render_local_lights_never_allocate_maps_when_lights_or_casters_move :: proc(t: ^testing.T) {
 	f: Cube_Fixture
 	settings := test_settings()
 	settings.gi_enabled = false
@@ -800,9 +790,6 @@ render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_cha
 	camera := Camera{position = {0, 9, 9}, forward = {0, -9, -9}, up = {0, 1, 0}, fov_y = 70, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	a := &r.main.targets.shadow_atlas
-	blocks: [2]int = {-1, -1}
-	for l, block in a.lights {if l.light == 1 || l.light == 2 {blocks[l.light - 1] = block}}
-	if !testing.expectf(t, blocks[0] >= 0 && blocks[1] >= 0, "both lights hold tiles: %v", blocks) {return}
 	moved := lights[1]
 	moved.position.z = 0.5
 	Change :: enum {None, Caster, Light}
@@ -810,14 +797,13 @@ render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_cha
 		name:     string,
 		change:   Change,
 		instance: u32,
-		drawn:    [2]bool, // the tiles of each light
 	}{
-		{"nothing changes", .None, 0, {false, false}},
-		{"a caster in the range of the first", .Caster, 1, {true, false}},
-		{"a caster in the range of the second", .Caster, 2, {false, true}},
-		{"a caster out of every range", .Caster, 3, {false, false}},
-		{"the second light moves", .Light, 0, {false, true}},
-		{"nothing changes again", .None, 0, {false, false}},
+		{"nothing changes", .None, 0},
+		{"a caster in the range of the first", .Caster, 1},
+		{"a caster in the range of the second", .Caster, 2},
+		{"a caster out of every range", .Caster, 3},
+		{"the second light moves", .Light, 0},
+		{"nothing changes again", .None, 0},
 	}
 	for c in cases {
 		switch c.change {
@@ -830,15 +816,8 @@ render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_cha
 			testing.expect(t, scene_light_update(r, 1, moved))
 		}
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		stats, rows := shadow_stats(t, r)
-		for block, light in blocks {
-			row := rows[SHADOW_SUN_LEVELS + block]
-			instances := shadow_casters(row)
-			testing.expectf(t, (instances > 0) == c.drawn[light], "%s: the tiles of light %d drew %d instances, %d clusters", c.name, light, instances, row.clusters)
-		}
-		faces := u32(0)
-		for drawn in c.drawn {if drawn {faces += SHADOW_LIGHT_MAPS}}
-		testing.expectf(t, stats.maps == faces, "%s: %d maps drawn, not %d", c.name, stats.maps, faces)
+		stats, _ := shadow_stats(t, r)
+		testing.expectf(t, a.depth == 0 && a.levels == 0 && stats.maps == 0 && stats.clusters == 0, "%s: local light drew maps: %v", c.name, stats)
 	}
 	// What the renderer reads back is of two frames before.
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
@@ -850,7 +829,7 @@ render_the_tiles_of_a_light_are_drawn_again_only_when_something_in_its_range_cha
 		for _ in 0 ..< 4 {
 			renderer_frame(r, {camera = camera})
 			read := renderer_stats(r)
-			testing.expectf(t, read.shadow.maps == 0 && read.shadow_rows[SHADOW_SUN_LEVELS + blocks[0]].clusters == 0, "a still frame drew %d maps", read.shadow.maps)
+			testing.expectf(t, read.shadow.maps == 0 && read.shadow.clusters == 0, "a still frame drew %d maps", read.shadow.maps)
 		}
 	}
 	testing.expect_value(t, tracker.total_allocation_count, i64(0))
@@ -1097,9 +1076,7 @@ render_a_low_sun_shows_no_line_between_levels :: proc(t: ^testing.T) {
 }
 
 // A jump of the origin moves no shadow: the texels of the levels of the sun
-// lie on the world, not on the origin, and the tiles of the lights, measured
-// from the old one, are drawn again; far from the first origin too, the image
-// is that of the frames after.
+// lie on the world and the local rays move with the scene.
 @(test)
 render_an_origin_jump_gives_what_whole_maps_give :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -2488,7 +2465,7 @@ render_spot_light_lights_only_its_cone :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// A light with no place takes no shadow map: the atlas is the others'.
+// An invalid light contributes no cell beyond the grid of the placed light.
 @(test)
 render_a_light_with_no_place_takes_no_shadow_map :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -2504,9 +2481,8 @@ render_a_light_with_no_place_takes_no_shadow_map :: proc(t: ^testing.T) {
 	scene_given(r, []Instance_Desc{floor}, []Light_Desc{lamp, lost}, {}, {})
 	camera := Camera{position = {0, 6, 0.01}, forward = {0, -6, -0.01}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	held := 0
-	for l in r.targets.shadow_atlas.lights {if l.light != 0 {held += 1}}
-	testing.expectf(t, held == 1 && r.targets.shadow_atlas.lights[0].light == 1, "only the placed light takes tiles: %d lights hold some", held)
+	testing.expect_value(t, r.scene.light_grid.size, light_grid_place(r.scene.lights[:1]).size)
+	testing.expect_value(t, r.targets.shadow_atlas.depth, rhi.Texture(0))
 	expect_clean(t, f.device)
 }
 
@@ -2550,13 +2526,12 @@ render_a_light_without_shadows_lights_through_what_holds_it :: proc(t: ^testing.
 				light[i][k] = pixel(pixels, w, project(r, c.camera, c.at))[0]
 				delete(pixels)
 			}
-			for l in r.targets.shadow_atlas.lights {if l.light != 0 {maps[i] += 1}}
 			maps[i] += int(r.targets.shadow_atlas.levels)
 		}
 		testing.expectf(t, light[0][0] < 4 && light[1][0] > 30, "sun %v: the direct light there, with shadows and without: %v", c.sun, light)
 		// The sun lights the floor around both ways: what it bounces is near alike.
 		if !c.sun {testing.expectf(t, light[0][1] < 4 && light[1][1] > 20, "the indirect light of the lamp there, with shadows and without: %v", light)}
-		testing.expectf(t, maps[0] > 0 && maps[1] == 0, "sun %v: the maps with shadows and without: %v", c.sun, maps)
+		testing.expectf(t, (maps[0] > 0) == c.sun && maps[1] == 0, "sun %v: the maps with shadows and without: %v", c.sun, maps)
 	}
 	expect_clean(t, f.device)
 }

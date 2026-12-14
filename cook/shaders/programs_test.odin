@@ -413,6 +413,7 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
         {"Untouched","s.base_color=p.tint*mirai_sample_texture(ctx,p.map,ctx.uv0,ctx.lod).rgb;",false},
         {"Folded","float k=p.tint.x>0.5?1.0:1.0;s.base_color*=k;",false},
         {"Mapped","s.alpha=mirai_sample_texture(ctx,p.map,ctx.uv0,ctx.lod).a;",true},
+        {"GroundAlpha","s.alpha=mirai_ground_color(ctx,ctx.world_position,float4(p.tint,s.alpha)).a;",true},
         {"Mixed","Mirai_Surface hole=s;hole.alpha=0.0;s=mirai_surface_mix(s,hole,p.tint.y);",true},
         {"Constant","s.alpha=0.25;",true},
         {"Built","s=mirai_surface_standard(ctx);s.emission+=p.tint;",false}, // the alpha of its material
@@ -460,6 +461,8 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
         {"Differenced","s.roughness=length(ddx(ctx.world_position));","",true,{.Place},{}},
         {"Dual","Mirai_Dual2 uv=mirai_uv0(ctx)*4.0+sin(mirai_uv1(ctx));if (p.tint.x>0.5) {s.base_color=mirai_sample_texture(ctx,p.map,uv).rgb;}","",false,{},{}},
         {"Projected","s.base_color=mirai_sample_triplanar(ctx,p.map,2.0,4.0).rgb;","",false,{.Place},{}},
+        {"Ground","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(p.tint,1.0)).rgb;","",false,{.Place},{}},
+        {"GroundFallback","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(ddx(ctx.uv0.x),ctx.time,p.tint.xy)).rgb;","",true,{.Place,.Time},{}},
         {"Standard","s=mirai_surface_standard(ctx);s.emission+=p.tint;","",false,{},{}},
         {"Plain","s.base_color=p.tint;","",false,{},{}},
         {"Pulse","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","",false,{.Time},{}},

@@ -41,11 +41,14 @@ omit or interleave stages.
    scene has a [decal](materials.md#decals) or an extension asks for `Decal`: `decal_draws.comp`
    culls the decal list, `decal.vert`/`decal.frag` draw it into the decal targets against the
    final depth, then the `Decal` stage; the resolve applies them (constant `decals`).
+   After resolve, `rest.comp` reconstructs displacement for swaying batches. A zero vertex
+   hook value clears the pixel without rebuilding the triangle. Its depth could still match
+   a displacement left in the target by an earlier frame.
 5. **direct.** Sun, local and [extension](views.md#extension-hooks-and-constants) lights (diffuse +
-   GGX): light grid, shadow maps (`shadow cull`, `shadow lists`, `shadow raster`), `direct_rays`
-   (1/2x2), `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
-   `light_lists` ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
-   `direct_lighting`.
+   GGX): light grid, sun levels (`shadow cull`, `shadow lists`, `shadow raster`),
+   `direct_maps`, software-only `direct_rays` (1/2x2), `direct_samples`, `direct_points`,
+   `direct_spread`, `direct_filter`, shadowless `light_lists` ([direct
+   light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use `direct_lighting`.
 6. **ddgi.** First window view updates [probe volume](gi.md#probe-volume) by priority; still scenes
    update only time-reading Surface programs in turns.
 7. **contact.** [Contact occlusion](gi.md#contact-occlusion) depth horizon (+ short rays with
@@ -150,12 +153,11 @@ inst.highlight = render.outline_level(1)
   1 candidates are not counted again). Tested minus `visible_kinds` is what culling removed.
 - **Small triangles.** `raster_vertices.comp` tests every triangle of a drawn cluster
   (`raster_triangle_shows`) and counts, by kind, those whose box spans less than a pixel each way
-  (`Stats.small_triangles`; texels of the maps in `Shadow_Stats.small`, and by level of the sun
-  and light in `Stats.shadow_rows`) and those it drew (`rastered_triangles`,
-  `Shadow_Stats.rastered`), once per cluster: a wave
-  count and one atomic per group, no pass of its own. They measure detail past what the view
-  shows. Each kept submission (`renderer_gpu_submissions`) carries the `Frame_Counts` of its own
-  frame, which a profile capture keeps with its passes.
+  (`Stats.small_triangles`; texels of the maps in `Shadow_Stats.small`, and by level of the sun in
+  `Stats.shadow_rows`) and those it drew (`rastered_triangles`, `Shadow_Stats.rastered`), once per
+  cluster: a wave count and one atomic per group, no pass of its own. They measure detail past what
+  the view shows. Each kept submission (`renderer_gpu_submissions`) carries the `Frame_Counts` of
+  its own frame, which a profile capture keeps with its passes.
 - **Per-mesh/material cost (`profile.cost`).** `renderer_cost_ask` / `renderer_cost` bind `cost`
   variants on the first non-cut frame of the first window view (visibility pixels + forward
   fragments per filter/light pair). GPU timings name peels `glass layers` and forward `translucent`.

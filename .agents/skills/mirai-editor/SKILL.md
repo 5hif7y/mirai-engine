@@ -194,6 +194,8 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - Inspector, scenes, collaboration and API work by reflection (`core.World_Info`): a new component
   of a game or plugin appears without touching the editor.
 - Notices are one-line toasts (`notify`) with the result.
+- Editor UI animates only the caret, busy dot, AI composer drop on first message and settings card
+  scroll, with help text only on headers and field hover.
 - Edit tools reuse the inspector widgets: the same fields, per-property revert arrows and folded
   material parameters.
 - A plugin tool is declared with `tool_set`/`tool_on`; when on, left clicks in the scene are

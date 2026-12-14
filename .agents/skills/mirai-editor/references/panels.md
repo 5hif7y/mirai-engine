@@ -325,22 +325,37 @@ bind listening (writes to active worlds immediately, removes entries matching de
 
 ## Project panels
 
-`panels.odin`, `api_panels.odin`. Data-driven custom controls in `panels/<id>.mirai` (versioned
-JSON, excluded from shipped game; up to 12 buttons, 32 rows). Targets address component fields
-(`entity` or `where` query, default first match) or project settings (dotted paths, no
-hidden/transient). Buttons apply up to 12 target values atomically in one undo step ("Panel:
-Button"); buttons touching the same target must set the exact same field set (`panel.save` enforces
-this). Open from Tools (replaces Details, closes on Escape/selection change). **Restore** appears
-in the header when the panel has kept values. It reverts in-memory `Project_Panels.kept` values
-in reverse order. API: `panel.*`
-([methods](../../mirai-agent-api/references/methods.md#project-panels)).
+The Tools menu lists standard JSON `.ui` documents from `panels/<id>.ui` in the project.
+They stay out of the shipped game. The filename supplies the menu label. Opening one replaces
+Details until Escape, a selection change, another tool or deletion. The header deletes its file.
 
-In local Play, release game input to interact with Tools. Adjustments through panel controls
-preview in the running world. **Keep in scene** commits all pending panel adjustments in one
-undo step. Stop drops unkept adjustments. The saved values come from the controls, not later
-simulation ticks. A concurrent change to a target prevents the whole commit. Use saved entities
-and component fields up to 64 bytes, without entity references. Project settings and mixed presets
-remain Edit-only. Networked Play and Watch do not offer preview.
+Use [panel.write](../../mirai-agent-api/references/methods.md#project-panels) with the whole
+document. For example, a panel for a project with a `Look` component can contain
+
+```json
+{
+  "id": "0123456789abcdeffedcba9876543210",
+  "nodes": [
+    {"name":"label","kind":"Text","text":"Exposure"},
+    {"name":"gain","kind":"Slider","range":[-4,4,0.1],"bind_value":"Look.exposure.compensation"},
+    {"name":"reset","kind":"Button","text":"Reset","set":{"Look.exposure.compensation":0}}
+  ]
+}
+```
+
+`panels.odin` loads the [data tree](../../mirai-ui/references/ui.md#data-tree) and supplies the
+editor sheet for unstyled controls. Each component path reads the selected entity when it has
+that component, otherwise the first row. An entity reached through a path is always that entity.
+World storages are readable. Settings are editable in Edit and follow the settings dialog's
+layer and save rules. Hidden and transient fields are unavailable. A button's component changes
+share one undo step, as do the updates during a slider drag.
+
+In local Play, release game input to interact with Tools. Component adjustments preview in the
+running world. **Keep in scene** commits the pending adjustments in one undo step. **Revert**
+restores the initial Play values. Stop drops unkept adjustments.
+The saved values come from controls, even if simulation changes them later.
+A concurrent change to a scene target prevents the whole commit. Use saved entities and fields
+up to 64 bytes on components without entity references. Networked Play and Watch have no preview.
 
 ## Preferences
 

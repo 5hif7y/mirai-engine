@@ -133,6 +133,7 @@ Editor_Ui_State :: struct {
 
 @(private)
 editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:bool) {
+    if s.panels!=nil {panels_sync(s,s.panels)}
     if playing(s) {return {},true}
     g,v,e,app:=s.gui,s.viewport,s.edits,s.app
     ctx:=g.ctx
@@ -161,6 +162,8 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
     live=play_plugin_active(s) || e.open || e.commit || e.preview ||
          s.requests!={} || app.load_profile.loading || plugins_git_busy(s) || collab_active(s) ||
          ui.popup_is_open(ctx,stats_popup(g)) || ui.popup_is_open(ctx,graphics_popup(g))
+    // World storages have no table revision. Check only the ranges the panel reads.
+    if !g.begun && !live && k.panel!=nil && !scene_covered(s) {live=panel_refresh(s,k.panel)}
     if d:=asset_document_active(s);d!=nil {
         k.asset_id,k.asset_cursor,k.asset_steps=d.id,d.history.cursor,len(d.history.steps)
         k.part=d.part

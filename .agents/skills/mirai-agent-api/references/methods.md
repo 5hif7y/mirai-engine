@@ -672,11 +672,12 @@ Only `Import` needs `collab.review` with `id`, `answer=Accept` or `answer=Reject
 
 ## Project panels
 
-`panels/<id>.mirai` ([panels](../../mirai-editor/references/panels.md#project-panels)):
-- `panel.save` validates every component/setting/field/`where` target before writing (missing
-  entity with existing component is allowed).
-- `panel.open`/`close` do not write files; `panel.apply` writes scene fields in one undo step and
-  settings to their layer (rejects Play).
+Use `panel.write` with `id` (the filename stem) and `document` (a complete JSON `.ui` object
+with its own 32-hex asset id). The editor validates the tree and bindings before replacing
+`panels/<id>.ui` and opens it by default. `panel.list` returns the documents for editing.
+`panel.open` and `panel.close` change the view. `panel.delete` removes the file. See
+[project panels](../../mirai-editor/references/panels.md#project-panels) for an example and
+how controls choose their targets.
 
 ## AI
 

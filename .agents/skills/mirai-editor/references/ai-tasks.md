@@ -220,7 +220,7 @@ Chats outlive native agent contexts.
   post-`finish` is read-only. Subprocesses receive `MIRAI_AI_TASK=agent-<serial>` and
   `MIRAI_API_PORT` for `mirai rpc`. Scope is game-only: `.mirai/engine/<mode>/decl/` and
   `.mirai/plugins/<mode>/decl/`
-  ([binaries](../../mirai-projects/references/projects.md#engine-binaries)), `panel_save`
+  ([binaries](../../mirai-projects/references/projects.md#engine-binaries)), `panel_write`
   ([project panels](panels.md#project-panels)), `AI_GUIDES` (`editor/ai_guides.odin`,
   `ai_guide_topic_in_front`). Codex runs isolated via `AI_CODEX_SESSION_CONFIG` (`workspace-write`).
 - **Play context:** turns started in Play inherit live player snapshot (`ai_state_write`,

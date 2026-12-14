@@ -60,8 +60,10 @@ held_take :: proc(c:^Inspect) {
 held_field_row :: proc(s:^Session,h:Held_Values,name:string,label:string="",description:string="") -> (changed:bool) {
     info:=h.info
     if info==nil || h.key==0 || h.value==nil || h.defaults==nil {return false}
-    c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,write=h.write,user=h.user,name=h.name,type=info.id,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=info.size,width=h.width}
+    h:=h
+    c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,name=h.name,type=info.id,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=info.size,width=h.width}
     if !inspect_schema(&c,info) {return false}
+    if h.write!=nil {c.panel=&h}
     held_take(&c)
     for field in serial.schema_fields(c.schema,c.of) {
         if field.name!=name {continue}
@@ -76,7 +78,9 @@ held_field_row :: proc(s:^Session,h:Held_Values,name:string,label:string="",desc
 // h.info is not read.
 held_schema_row :: proc(s:^Session,h:Held_Values,schema:^serial.Schema,of:serial.Type_Index,field:serial.Field,label:string,description:string="") -> (changed:bool) {
     if h.key==0 || h.value==nil || h.defaults==nil || !serial.type_valid(schema,of) {return false}
-    c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,write=h.write,user=h.user,name=h.name,schema=schema,of=of,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=int(schema.types[of].size),width=h.width}
+    h:=h
+    c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,name=h.name,schema=schema,of=of,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=int(schema.types[of].size),width=h.width}
+    if h.write!=nil {c.panel=&h}
     held_take(&c)
     field_row(&c,field,label,uintptr(field.offset),0,description)
     return c.changed

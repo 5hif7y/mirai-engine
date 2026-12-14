@@ -201,8 +201,7 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
         strings.has_prefix(name,"ai.") || name=="engine.shutdown" || name=="editor.show" ||
         name=="memory.save" || name=="scene.open" || name=="asset.delete" || name=="asset.move" || name=="asset.detach" ||
         name=="material.program.edit" || name=="material.program.create" || name=="names.create" ||
-        name=="names.rename" || name=="player.start" || name=="panel.save" || name=="panel.delete" ||
-        name=="panel.restore" {
+        name=="names.rename" || name=="player.start" || name=="panel.write" || name=="panel.delete" {
         api.call_fail(call,api.NOT_NOW,"This operation is unavailable in a live task")
         return true
     }

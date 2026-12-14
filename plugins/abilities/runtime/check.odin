@@ -10,6 +10,30 @@ import locomotion "plugins:locomotion/runtime"
 // step reports it as a problem of the user and the API returns it, so both say the same.
 ability_check :: proc(a:^Ability,out:[]u8) -> string {
     if a==nil {return ""}
+    sheet:=a^
+    return sheet_compile(&sheet,out)
+}
+
+// Only the host's copy changes. Absolute and clip windows may overlap the phase chain.
+@(private)
+sheet_compile :: proc(a:^Ability,out:[]u8,phased:^bool=nil) -> string {
+    end:f64
+    for &w,i in a.windows {
+        if w.clock!=.Phase {continue}
+        if !finite(w.to) || w.to<=0 || w.from!=0 || w.span[0]!=0 {
+            return fmt.bprintf(out,"windows[%d] phase needs positive seconds in to without from or span",i)
+        }
+        w.from=f32(end)
+        end+=f64(w.to)
+        w.to,w.clock=f32(end),.World
+        if !finite(w.to) || w.to<=w.from {
+            return fmt.bprintf(out,"windows[%d] phase cannot advance the timeline by that duration",i)
+        }
+    }
+    if end>0 {
+        a.duration=f32(end)
+        if phased!=nil {phased^=true}
+    }
     if a.input.on>max(Ability_Trigger) {return fmt.bprintf(out,"input.on is %d, not a trigger: use none, pressed, released, held or down",u8(a.input.on))}
     if a.input.on!=.None && int(a.input.action)>=inp.ACTION_CAPACITY {return "input.action is outside the input map: pick an action"}
     if !seconds_ok(a.input.hold) {return fmt.bprintf(out,"input.hold is %v: give the seconds the action is held, 0 or more",a.input.hold)}
@@ -57,7 +81,7 @@ ability_check :: proc(a:^Ability,out:[]u8) -> string {
         } else {
             if !finite(w.from) || !finite(w.to) || w.from<0 || w.from>=w.to {return fmt.bprintf(out,"windows[%d] runs from %v to %v: from must be 0 or more and below to",i,w.from,w.to)}
         }
-        if w.clock>max(Ability_Clock) {return fmt.bprintf(out,"windows[%d].clock is %d: use world or own",i,u8(w.clock))}
+        if w.clock>max(Ability_Clock) {return fmt.bprintf(out,"windows[%d].clock is %d: use world, own or phase",i,u8(w.clock))}
         if !has_span && w.clock==.World && w.to>a.duration {return fmt.bprintf(out,"windows[%d] closes at %v, after the duration %v: close it by then or lengthen the ability",i,w.to,a.duration)}
         if text:=modifier_check(w.modify,out);text!="" {return fmt.bprintf(out,"windows[%d].modify %s",i,text)}
         for v in w.move.velocity {if !finite(v) {return fmt.bprintf(out,"windows[%d].move.velocity is not a velocity: give finite metres per second",i)}}

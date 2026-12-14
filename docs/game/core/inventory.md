@@ -11,6 +11,11 @@ top-left cell, numbered from zero across each row. Leave the other cells of a re
 The eight equipment slots start at `inv.CELLS`, regardless of grid size. Each accepts one item
 with all the [tags](gameplay.md#tags) in `equipment[i]`. A zero mask disables that slot.
 
+In a [UI expression](../ui/bars-images.md#plugin-values), `{@inventory.0}` shows the stack
+anchored in the first cell. `{@inventory.64}` reads the first equipment slot.
+`{@inventory.count.tea}` counts every copy of the `Inventory_Item` row named `tea`, including
+equipped items.
+
 ## Requests
 
 A game step sends requests to `^inv.Inventory_Requests`. The server or single-player world applies

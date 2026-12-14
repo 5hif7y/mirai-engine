@@ -302,6 +302,9 @@ Bound_Source :: struct {
     info:^runtime.Type_Info,
     index:serial.Type_Index,
     storage:bool,
+    binding:host.UI_Bind,
+    value:host.UI_Bind_Value,
+    record:int,
 }
 
 Action_Name :: struct {hash:u64,action:inp.Action}

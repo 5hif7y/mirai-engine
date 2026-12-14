@@ -84,14 +84,20 @@ tree_path :: proc "contextless" (out:[]u8,prefix,name:string) -> (path:string,ok
     copy(out[at:],name)
     return string(out[:length]),true
 }
-// A path of a widget that starts with @ starts at the data its instance
-// gives it: "@" is that data, "@hp" its field hp. Others stay; so does @
-// without data, which then binds nothing the game has.
+// Dotted provider operands stay rooted at the screen entity even inside a widget.
+tree_semantic_path :: proc(text:string) -> bool {
+    if len(text)<3 || text[0]!='@' || !expr_letter(text[1]) {return false}
+    i:=2
+    for i<len(text) && (expr_letter(text[i]) || expr_digit(text[i])) {i+=1}
+    return i<len(text) && text[i]=='.'
+}
+
+// "@" names the widget's data, "@hp" its field hp and "@.stats.hp" a nested field.
 @(private)
 tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
-    if len(path)==0 || path[0]!='@' || data=="" {return path,true}
+    if len(path)==0 || path[0]!='@' || data=="" || tree_semantic_path(path) {return path,true}
     rest:=path[1:]
-    sep:=len(rest)>0 && rest[0]!=' ' && rest[0]!='=' && rest[0]!='!'
+    sep:=len(rest)>0 && expr_letter(rest[0])
     length:=len(data)+len(rest)+(1 if sep else 0)
     if length>=len(out) {return "",false}
     copy(out,data)
@@ -138,6 +144,7 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
                 continue
             }
             if !strings.has_prefix(text[i:end],from) {continue}
+            if from=="@" && tree_semantic_path(text[i:end]) {continue}
             stop:=i+len(from)
             if from!="@" && (i>0 && path_byte(text[i-1]) ||
                 stop<end && text[stop]!='.' && path_byte(text[stop])) {continue}

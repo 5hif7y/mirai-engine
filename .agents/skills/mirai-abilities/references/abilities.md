@@ -48,7 +48,12 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
 - What the game decides about the world (a ledge ahead, a target in sight) is not a condition: a
   step of the game asks its query (`locomotion.ledge_ahead`) and uses the ability
   (`ability_use`), or gives the user a status the ability `requires` with an effect.
-- `duration` in seconds; `hold` ends it when its input is let go.
+- `duration` in seconds. A phase chain supplies the duration. `hold` ends it on input release.
+- For consecutive sections, set `clock=Phase` and give each length in `to` (positive seconds).
+  Leave `from` and `span` empty. In array order each phase begins where the previous one ends,
+  starting at zero. The compiler infers the duration from their sum and keeps the same window
+  indices. Other windows can overlap the chain and do not advance it. See the
+  [example](../../../../docs/game/character/abilities.md).
 - `action` names an action of the user's `.character` (of its wielder's, for a weapon without an
   `Animation`): in its layer over locomotion, or over the whole body when it names no layer; on a
   user whose `Animation` plays a plain `.anim` (a weapon's reload), its clip of that name, once.
@@ -66,7 +71,7 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
   with a layered move along the axes it faces when the window opens, hold the user's `Ability_Held`
   at its socket (`attach`), carry a cue id (`cue`) for the game, and play `on_begin`
   (`audio.Cue`) at the user when it opens: a window from 0 plays at the start. A window with
-  empty `span` and `to` at 0 is unused.
+  empty `span` and `to` at 0 is unused unless marked as a phase.
 - `next`: a candidate when it completes (a charge that ends in its dash). It is checked in the
   statuses the windows gave on the last tick the ability ran, so a dash that `requires` the
   charging status of its charge (and so never starts while idle) still starts as its `next`.

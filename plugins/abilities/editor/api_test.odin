@@ -78,7 +78,7 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     w:=core.world_ref(&world,&info)
     hitboxes:=[1]ab.Ability_Hitbox{{shape=.Box,center={0,1,-1.5},size={1,0.5,1}}}
     sheets:=[1]ab.Ability{}
-    sheets[0].windows[0]={from=0,to=1,hitbox={HITBOX_TABLE,1}}
+    sheets[0].windows[0]={clock=.Phase,to=1,hitbox={HITBOX_TABLE,1}}
     sheets[0].windows[1]={from=0.5,to=1,hitbox={HITBOX_TABLE,1}}
     index:=[1]u32{0}
     sheet_rows:=[1]core.Record_Row{{table=ABILITY_TABLE,row=1}}
@@ -86,6 +86,9 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     sheet_set:=core.Record_Set{size=size_of(ab.Ability),rows=sheet_rows[:],index=index[:],values=mem.slice_to_bytes(sheets[:])}
     hitbox_set:=core.Record_Set{size=size_of(ab.Ability_Hitbox),rows=hitbox_rows[:],index=index[:],values=mem.slice_to_bytes(hitboxes[:])}
     data:=ab.Ability_Data{abilities={&sheet_set},hitboxes={&hitbox_set}}
+    cache:ab.Ability_Sheets
+    defer core.value_free(&cache,type_info_of(ab.Ability_Sheets))
+    testing.expect(t,ab.sheets_refresh(&cache,data))
     player,dummy,other:=core.create(&world.entities),core.create(&world.entities),core.create(&world.entities)
     core.add(&world.names,dummy,core.name_make("Dummy"))
     turned:=mm.quat_axis_angle({0,1,0},math.PI/2)
@@ -107,7 +110,7 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     testing.expect_value(t,HITBOXES_CAPTURE_DEFAULT.provider.name,"hitboxes")
     storage:[256]erender.Debug_Vertex
     lines:=erender.debug_lines_make(storage[:],depth_test=false)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     hit,open:=0,0
     for vertex in storage[:lines.count] {
         switch vertex.color {
@@ -120,21 +123,24 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     local.hit_count=0
     core.edit(&world.locals,player).hit_count=0
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,24)
     testing.expect_value(t,storage[0].color,mm.rgba8_pack(HITBOXES_CAPTURE_OPEN))
 
     // Clip-span-bound window hitbox draws only while its bit in local.span_open is set.
     sheets[0].windows[0]={}
+    sheets[0].duration=1
     sheets[0].windows[1]={hitbox={HITBOX_TABLE,1}}
     base.text_set(sheets[0].windows[1].span[:],"swing")
+    sheet_set.generation+=1
+    testing.expect(t,ab.sheets_refresh(&cache,data))
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,0)
     core.edit(&world.locals,player).span_open=u16(1)<<1
     core.settle(&info,&world,nil)
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,24)
 }
 

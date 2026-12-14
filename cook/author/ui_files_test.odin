@@ -5,6 +5,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:host/uitree"
+import "mirai:host"
 import "mirai:core"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -344,4 +345,47 @@ ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T)
         data.text=pool[:]
         testing.expect_value(t,bind_check(&types,context.allocator,p.assets,&info,data,nil,true,problems[:]),1)
     }
+}
+
+@(test)
+semantic_paths_are_checked_before_widget_data_is_supplied :: proc(t:^testing.T) {
+    Provider :: struct {provider:host.UI_Bind_Provider}
+    storage:=core.Storage_Info{place=.Shared,info=type_info_of(Provider),
+        default=proc(dst:rawptr) {
+            (^Provider)(dst).provider={namespace="stats",
+                resolve=proc(_:^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+                    return {read=proc(_:core.World_Read,_:core.Entity,_:int,_:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+                        return {},true
+                    }},path=="health"
+                },
+            }
+        },
+    }
+    info:=core.World_Info{storages=[]core.Storage_Info{storage}}
+    direct:=true
+    _,leaf,ok:=path_walk(&info,{},"@stats.health",direct=&direct)
+    testing.expect(t,ok && !direct && leaf==type_info_of(f32))
+    types:Bind_Types
+    defer bind_types_free(&types)
+    problems:[BIND_PROBLEMS]Bind_Problem
+    for c in ([]struct{expr:string,failures:int}{
+        {"@stats.health / 2",0},{"@stats.unknown",1},{"@stats.health.",1},
+        {"@missing.health + 2",1},{"@value",0},{"@stats..health",1},
+        {"@value + @stats.health",0},{"@.nested.value",0},
+    }) {
+        pool:=make([dynamic]u8,context.temp_allocator)
+        text:=strings.concatenate({"{",c.expr,"}"},context.temp_allocator)
+        node:=ui.tree_node_record(&pool,-1,{kind=.Text,text=text})
+        data:=ui.Tree_Data{nodes=[]ui.Tree_Node{node},text=pool[:]}
+        n:=bind_check(&types,context.allocator,{},&info,data,nil,true,problems[:])
+        testing.expectf(t,n==c.failures,"%s: %d problems",c.expr,n)
+    }
+    for location in ([]core.Place{.World,.Editor}) {
+        info.storages[0].place=location
+        _,_,walked:=path_walk(&info,{},"@stats.health")
+        testing.expect(t,!walked)
+    }
+    info.storages=[]core.Storage_Info{storage,storage}
+    _,_,duplicate:=path_walk(&info,{},"@stats.health")
+    testing.expect(t,!duplicate)
 }

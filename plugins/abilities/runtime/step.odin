@@ -100,7 +100,7 @@ ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^
         // A game may read values between preparation and the first ability evaluation.
         for entry,i in user.ptr.attributes {
             if entry.attribute==ATTRIBUTE_NONE {continue}
-            if !saved && finite(entry.base) {start.bases[i]=clamp_base(entry,entry.base)}
+            if !saved {start.bases[i]=initial_base(entry)}
             if !current {local.values[i]=ability_base(user.ptr,state.ptr,i,time.tick,time.dt) if saved else start.bases[i]}
         }
         if !saved && !core.add(tables.states,e,start) ||
@@ -226,7 +226,12 @@ local_follow :: proc(t:^Tick,e:core.Entity,u:^Actor) {
 
 abilities_tick :: proc(tables:Ability_Tables,data:Ability_Data,sheets:^Ability_Sheets,checks:^Ability_Attributes,requests:^Ability_Requests,events:^Ability_Events,w:^Ability_World,overlap:Hitbox_Overlap) {
     if tables.users==nil || w==nil || !(w.time.dt>0) || !finite(w.time.dt) {return}
-    if !sheets_refresh(sheets,data) {
+    if w.time.resimulating {
+        if !sheets.ready || sheets.generation!=sheets_generation(data) {
+            core.report(w.problems,core.NONE,"abilities.sheets","ability records changed during resimulation")
+            return
+        }
+    } else if !sheets_refresh(sheets,data) {
         core.report(w.problems,core.NONE,"abilities.sheets","out of memory for ability sheet validation")
         return
     }
@@ -255,7 +260,7 @@ request_apply :: proc(t:^Tick,r:Ability_Request) {
         }
     case .Cancel:
         if u.state.ability!={} {
-            ability_end(t,r.entity,&u,record_sheet(t.abilities,u.state.ability),time_of(t,&u),.Canceled,nil)
+            ability_end(t,r.entity,&u,sheet_valid(t,r.entity,u.state.ability),time_of(t,&u),.Canceled,nil)
         }
     case .Kit:
         if u.user.kit!=r.kit {core.edit_at(t.users,u.user_row).kit=r.kit}
@@ -263,7 +268,7 @@ request_apply :: proc(t:^Tick,r:Ability_Request) {
     case .Wield:
         if t.wielded==nil || r.source==r.entity || u.driver==(r.source if r.source!=core.NONE else r.entity) {return}
         if u.state.ability!={} {
-            ability_end(t,r.entity,&u,record_sheet(t.abilities,u.state.ability),time_of(t,&u),.Canceled,nil)
+            ability_end(t,r.entity,&u,sheet_valid(t,r.entity,u.state.ability),time_of(t,&u),.Canceled,nil)
         }
         if r.source==core.NONE {
             core.remove(t.wielded,r.entity)
@@ -701,7 +706,7 @@ sheet_report :: proc(t:^Tick,e:core.Entity,row:int) {
 sheet_valid :: proc(t:^Tick,e:core.Entity,ref:core.Record(Ability)) -> ^Ability {
     if ref=={} {return nil}
     row:=record_row(t.abilities,ref)
-    a:=record_at(t.abilities,row)
+    a:=ability_sheet(t.sheets,t.abilities,row)
     if a==nil {
         core.record_missing(t.abilities.set,ref.table,ref.row,"Ability",t.w.problems,e)
         return nil

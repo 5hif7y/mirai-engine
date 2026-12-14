@@ -177,10 +177,23 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     data:=sets(s)
     abilities,kits:=data.abilities,data.kits
     time,dt:=world_clock(world)
+    if !local_found {
+        for entry,i in u.attributes {
+            if entry.attribute==ab.ATTRIBUTE_NONE {continue}
+            if state_found {local.values[i]=ab.ability_base(&u,&state,i,time.tick,dt)} else {
+                local.values[i],_=ab.ability_value(&u,nil,entry.attribute)
+            }
+        }
+    }
     r:=api.call_result(call,Inspect_Result)
     if u.kit!={} {r.kit=core.record_name(kits,u.kit) if core.record_name(kits,u.kit)!="" else "missing row"}
     r.ability=row_name(abilities,state.ability)
-    active:=ab.record_sheet(abilities,state.ability)
+    sheets:=sheet_cache(s,data)
+    if sheets==nil {
+        api.call_failf(call,api.SERVER_ERROR,"out of memory for ability validation")
+        return
+    }
+    active:=ab.ability_sheet(sheets,abilities,ab.record_row(abilities,state.ability))
     at:=running_at(time,&state,&local)
     if active!=nil {
         r.seconds,r.own_seconds,r.duration=f32(at.local)*dt,at.own*dt,active.duration
@@ -201,7 +214,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     for entry,i in u.attributes {
         if entry.attribute==ab.ATTRIBUTE_NONE {continue}
         now:=ab.ability_base(&u,&state,i,time.tick,dt) if state_found else entry.base
-        append(&attributes,Attribute_Result{value_name(s,ab.Ability_Attribute,i64(entry.attribute)),now,local.values[i] if local_found else now,entry.max})
+        append(&attributes,Attribute_Result{value_name(s,ab.Ability_Attribute,i64(entry.attribute)),now,local.values[i],entry.max})
     }
     r.attributes=attributes[:]
     buffer:=make([dynamic]Buffer_Result,call.allocator)
@@ -224,11 +237,6 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     }
     r.timers=timers[:]
     candidates:=make([dynamic]Candidate_Result,call.allocator)
-    sheets:=sheet_cache(s,data)
-    if sheets==nil {
-        api.call_failf(call,api.SERVER_ERROR,"out of memory for ability validation")
-        return
-    }
     if kit:=ab.record_sheet(kits,u.kit);kit!=nil {
         params:ab.Ability_World
         params.time=time

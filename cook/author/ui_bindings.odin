@@ -164,9 +164,16 @@ Path_Stop :: struct {
 path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_Scope={},stop:^Path_Stop=nil,direct:^bool=nil) -> (next:Path_Scope,leaf:^runtime.Type_Info,ok:bool) {
     s:=scope
     rest:=path
+    if ui.tree_semantic_path(rest) {
+        if scope.kind!=.Sources {return}
+        binding:=host.ui_bind_resolve(info,path) or_return
+        if direct!=nil {direct^=false}
+        leaf=host.ui_bind_type(binding)
+        return {kind=.Value,info=leaf},leaf,true
+    }
     if strings.has_prefix(rest,"@") {
         if data.kind==.Sources {return}
-        s,rest=data,rest[1:]
+        s,rest=data,strings.trim_prefix(rest[1:],".")
         if rest=="" {return s,s.info,true}
     }
     if rest=="." {
@@ -281,6 +288,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind
         if leaf==nil || type_fits(leaf,kind) {return fmt.tprintf("the game cannot show it there: this binding takes %s",takes[kind])}
         return fmt.tprintf("it is a %v, and this binding takes %s",leaf,takes[kind])
     }
+    if ui.tree_semantic_path(path) {return "check the @provider path, its name and the enabled plugins"}
     if stop.name=="" {return "the game does not have it"}
     if stop.leaf!=nil {
         if array,is_array:=runtime.type_info_base(stop.leaf).variant.(^runtime.Type_Info_Array);is_array {
@@ -318,7 +326,7 @@ Bind_Types :: struct {
     info:^core.World_Info,
     sources:[dynamic]Bind_Type,
 }
-Bind_Type :: struct {name:u64,index:serial.Type_Index,storage:bool}
+Bind_Type :: struct {name:u64,index:serial.Type_Index,storage:bool,info:^runtime.Type_Info}
 
 bind_types_free :: proc(b:^Bind_Types) {
     if b.ready {serial.schema_destroy(&b.schema)}
@@ -343,7 +351,19 @@ bind_types_host :: proc(b:^Bind_Types,info:^core.World_Info,allocator:runtime.Al
         return info.records[index].info if index>=0 else nil
     }
     localize :: proc(user:rawptr,key:string) -> (string,u64) {return key,0}
-    return {user=b,schema=&b.schema,rows=rows,record_type=record_type,text_type=core.Text,localize=localize,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
+    add :: proc(b:^Bind_Types,name:u64,info:^runtime.Type_Info,storage:bool) -> (index:serial.Type_Index,ok:bool) {
+        index=serial.schema_add_type_info(&b.schema,info) or_return
+        _,err:=append(&b.sources,Bind_Type{name,index,storage,info})
+        return index,err==nil
+    }
+    semantic :: proc(user:rawptr,path:string) -> (type:serial.Type_Index,ok:bool) {
+        b:=(^Bind_Types)(user)
+        name:=base.name_hash(path)
+        for known in b.sources {if known.name==name {return known.index,true}}
+        binding:=host.ui_bind_resolve(b.info,path) or_return
+        return add(b,name,host.ui_bind_type(binding),false)
+    }
+    return {user=b,schema=&b.schema,rows=rows,record_type=record_type,text_type=core.Text,localize=localize,semantic=semantic,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
         b:=(^Bind_Types)(user)
         for known in b.sources {if known.name==name {return known.index,known.storage,true}}
         if b.info==nil {return}
@@ -355,8 +375,7 @@ bind_types_host :: proc(b:^Bind_Types,info:^core.World_Info,allocator:runtime.Al
             }
         }
         if found==nil {return}
-        type,ok=serial.schema_add_type_info(&b.schema,found)
-        if ok {append(&b.sources,Bind_Type{name,type,storage})}
+        type,ok=add(b,name,found,storage)
         return
     }}
 }
@@ -411,9 +430,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         failure:=instance.failure
         if failure.capacity || failure.node<0 || failure.node>=tree.node_count {return}
         node:=&tree.nodes[failure.node]
-        // A path that starts with @ reads the data its uses give, and each use
-        // is checked where it is; so is what a List of such a path holds, and a
-        // text with one in its braces.
+        // Only a widget use knows its relative data.
         if bind_late(&tree,node,failure) {
             clear_failed_binding(&tree,node,failure)
             continue
@@ -454,10 +471,13 @@ clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_
     }
 }
 
-// Whether what failed is a path that starts with @: one only a use knows.
+// A provider path has a type even before the widget is used.
 bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) -> bool {
-    if !failure.template {return strings.index_byte(ui.tree_binding(tree,node,failure.binding),'@')>=0}
-    if strings.index(string(tree.strings[node.text_offset:][:node.text_length]),"@")>=0 {return true}
+    text:=ui.tree_binding(tree,node,failure.binding)
+    if failure.template {text=string(tree.strings[node.text_offset:][:node.text_length])}
+    for c,i in text {
+        if c=='@' && !ui.tree_semantic_path(text[i:]) {return true}
+    }
     return false
 }
 

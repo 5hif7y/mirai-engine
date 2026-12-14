@@ -189,3 +189,45 @@ a_saved_craft_can_cancel_or_finish_once_after_reload :: proc(t:^testing.T) {
     intact,alive:=core.get(&w.bags,actor)
     testing.expect(t,alive && intact==finished && w.time.tick==14)
 }
+
+@(test)
+inventory_bindings_read_slots_and_match_named_stacks_across_reload :: proc(t:^testing.T) {
+    w:Inventory_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    bag:=INVENTORY_DEFAULT
+    bag.slots[0],bag.slots[1],bag.slots[CELLS]={A,2},{B,3},{A,1}
+    e:=core.create(&w.entities)
+    core.add(&w.bags,e,bag)
+    test_world_settle(&w)
+    world:=core.world_read(test_world_ref(&w))
+    set:=catalog().items.set
+    base.text_set(set.rows[0].name[:],"tea")
+    info:=core.World_Info{storages=[]core.Storage_Info{{
+        place=.Shared,info=type_info_of(Inventory_UI),
+        default=proc(dst:rawptr) {(^Inventory_UI)(dst)^=INVENTORY_UI_DEFAULT},
+    }}}
+    for c in ([]struct{path:string,count:i64}{
+        {"@inventory.0",2},{"@inventory.64",1},{"@inventory.71",0},{"@inventory.count.tea",3},
+    }) {
+        binding,ok:=host.ui_bind_resolve(&info,c.path)
+        if !testing.expect(t,ok,c.path) {continue}
+        v,read:=host.ui_bind_read(&binding,world,e,set)
+        testing.expectf(t,read && v.count==c.count,"%s got %d",c.path,v.count)
+        if c.path=="@inventory.count.tea" {
+            set.rows[1].name=set.rows[0].name
+            set.generation+=1
+            _,found:=host.ui_bind_read(&binding,world,e,set)
+            testing.expect(t,!found)
+            set.rows[0].name={}
+            set.generation+=1
+            core.edit(&w.bags,e).slots[1].count=4
+            moved,read_again:=host.ui_bind_read(&binding,world,e,set)
+            testing.expect(t,read_again && moved.count==4)
+        }
+    }
+    for path in ([]string{"@inventory.72","@inventory.-1","@inventory.count.","@inventory.count.a.b"}) {
+        _,ok:=host.ui_bind_resolve(&info,path)
+        testing.expect(t,!ok,path)
+    }
+}

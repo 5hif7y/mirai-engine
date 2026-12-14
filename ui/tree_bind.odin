@@ -65,6 +65,8 @@ Bind_Host :: struct {
     localize_user:rawptr,
     user:rawptr,
     schema:^serial.Schema,
+    // Resolve a read-only @namespace.path. fetch reads it by the hash of the full path.
+    semantic:proc(user:rawptr,path:string) -> (type:serial.Type_Index,ok:bool),
     // The type of the source whose name has this name_hash, and whether it is a storage.
     source:proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool),
     // The bytes of a source of an entity (a storage takes none) and their
@@ -293,6 +295,18 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^
     host:=instance.host
     s:=scope
     if access!=nil {access^=scope.access}
+    if path[0]=='@' {
+        if scope.kind!=.Sources {return}
+        source:=Bind_Region{kind=.Source,frame=-1,parent=-1,name=base.name_hash(path)}
+        if host!=nil {
+            if host.semantic==nil {return}
+            source.type=host.semantic(host.user,path) or_return
+        }
+        at:=bind_region(instance,source)
+        if at<0 {return}
+        if access!=nil {access.readonly=true}
+        return at,0,instance.regions[at].type,true
+    }
     if path=="." {
         if s.kind==.Value || s.kind==.Struct || s.kind==.Entity && s.type!=0 {return s.region,s.offset,s.type,true}
         return

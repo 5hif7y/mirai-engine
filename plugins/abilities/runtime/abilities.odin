@@ -198,11 +198,12 @@ Ability_Move :: struct {
 Ability_Clock :: enum u8 {
     World, // the fixed step of the world
     Own,   // the user's own time (core.Own_Pace), as its animation counts it: a window that follows a clip played in slow motion
+    Phase, // to counts from the end of the previous phase, compiled to World at load
 }
 
 // A span of the timeline of an ability, either in seconds from its start (open while
 // from <= time < to) or bound to an animation clip span name (Animation_Events .Span_Begin /
-// .Span_End). A window with empty span and to at 0 is not used.
+// .Span_End). The sheet compiler expands consecutive phase lengths into from and to.
 Ability_Window :: struct {
     from,to:f32 `mirai:"min=0,unit=s"`,
     cancel_into:Ability_Tags,
@@ -444,13 +445,20 @@ ability_requests_serve :: proc(requests:^Ability_Requests,settings:Ability_Setti
     core.queue_serve(&requests.queue,int(settings.requests),problems,"abilities.requests","ability requests","Ability_Settings.requests","name an entity, and an ability to use")
 }
 
-// The current value of an attribute of a user and whether it has it.
+// Until preparation creates the local row, only the authored base exists.
 ability_value :: proc "contextless" (user:^Ability_User,local:^Ability_Local,attribute:Ability_Attribute) -> (value:f32,found:bool) {
-    if user==nil || local==nil || attribute==ATTRIBUTE_NONE {return}
+    if user==nil || attribute==ATTRIBUTE_NONE {return}
     for entry,i in user.attributes {
-        if entry.attribute==attribute {return local.values[i],true}
+        if entry.attribute!=attribute {continue}
+        if local!=nil {return local.values[i],true}
+        return initial_base(entry),true
     }
     return
+}
+
+@(private)
+initial_base :: proc "contextless" (entry:Ability_Attribute_Entry) -> f32 {
+    return clamp_base(entry,entry.base) if finite(entry.base) else 0
 }
 
 // The base of attributes[i] of a user at tick: the line of its Ability_State, in 0..max.

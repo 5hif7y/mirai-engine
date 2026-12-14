@@ -18,6 +18,30 @@ unchanged. Use a ratio when the maximum changes during play.
 `fill_mode` defaults to `right` and also accepts `left`, `down`, `up`, `center` or `radial`.
 `radius` rounds the corners and `stroke` draws the edge.
 
+## Plugin values
+
+Enable the matching plugin and use its read-only paths on the bound entity outside list rows.
+For example, a screen on a player with health, a dash ability and an inventory can show
+
+```json
+{"nodes":[
+  {"kind":"Text","text":"HP {@ability.health}   Tea {@inventory.count.tea}"},
+  {"kind":"Text","text":"Dash {@ability.cooldown.dash:1}","bind_visible":"!@ability.active.dash"}
+]}
+```
+
+- `@ability.health` and `@ability.attr.health` read the current attribute by its declared name.
+  Before the first local values exist, the player sees the starting base within its limits.
+- `@ability.active.dash` tests whether `dash` is running. `@ability.cooldown.dash` gives the
+  remaining seconds, or zero when ready.
+- `@ability.charges.dash` gives the number of whole uses the current attributes can pay for
+  upfront. It ignores cooldowns and ongoing costs and reads zero for a free ability.
+- `@inventory.0` reads the first stack size. Slots 64 through 71 are equipment.
+  `@inventory.count.tea` totals that item across the [inventory](../core/inventory.md).
+
+Choose a unique row name for each referenced ability or item. Use letters, digits and underscores.
+The UI checks the path when loading and looks up the row again when the records change.
+
 ## Gauges
 
 Set `fill_mode` to `radial` for a ring with a width of `border`, or a disc without one.

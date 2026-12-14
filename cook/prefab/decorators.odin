@@ -1,7 +1,7 @@
 package prefab
 
 import "mirai:asset"
-import "mirai:cook/author"
+import "mirai:host"
 import importer "mirai:cook/import"
 import "mirai:core"
 import "mirai:std/base"
@@ -25,7 +25,7 @@ Prefab_Animation :: struct {
 @(private)
 decorators :: proc(info:^core.World_Info) -> (hooks:Prefab_Decorator,error:Error) {
     for &storage in info.storages {
-        if !author.provider_is(&storage,Prefab_Decorator) {continue}
+        if !host.provider_is(&storage,.Editor,Prefab_Decorator) {continue}
         provider:Prefab_Decorator
         storage.default(&provider)
         if provider.collider!=nil {

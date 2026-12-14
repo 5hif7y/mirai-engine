@@ -152,6 +152,9 @@ the same attributes and no private paths. Declaration and parameter binding:
   changes is the machine setting `Input_Settings`, layered like any setting.
   The menu of the game is the engine's `Menu` action (`gui.menu_pressed`); pausing and capturing
   the mouse are the engine's too (`UI_Screen.pause`, `input=.Modal`), never game code.
+- **Expose inventory counts through the plugin.** `Inventory_UI` resolves `@inventory.0` and
+  `@inventory.count.<item>` for the bound entity. Include equipment in totals. Resolve item
+  records again when their generation changes. Keep the GUI independent of the slot layout.
 - **Seats and movement.** A player is a seat (`inp.Seat`), of this machine or of a connection,
   without telling them apart; it carries its actions and the one link to what it drives
   (`Seat.body`); any entity can be driven, and the camera of a body is the active one under it,
@@ -194,7 +197,7 @@ the same attributes and no private paths. Declaration and parameter binding:
   `mirai check demo/game -collection:plugins=plugins`, `mirai check templates/game/game` and
   `mirai check demo` (its game, editor and content tool).
 - Inventory, equipment and crafting: `mirai test plugins/inventory/runtime inventory_test.odin`
-  (atomic transfers, dependencies, cancellation and a job through a save and a corrupt slot).
+  (slot and item bindings, atomic transfers, dependencies, cancellation, saves and corrupt slots).
 - `engine/input`: `mirai test engine/input` (map built with the defaults, read by id, names that
   the code does not declare, devices per slot, re-arming, contexts and their capture, chords in
   `Input_Settings` and the problems of a rejected request); the chord tie-break, in

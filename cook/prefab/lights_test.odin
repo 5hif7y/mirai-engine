@@ -15,7 +15,7 @@ import "mirai:core"
 import render "mirai:engine/render"
 import "mirai:std/base"
 
-@(rodata,private="file")
+@(rodata,private)
 FORMATS:=[?]importer.Format{gltf.FORMAT}
 
 // The punctual lights of a glTF reach its prefab in the entity of their node,
@@ -43,15 +43,12 @@ imported_lights_are_the_lights_of_their_entities :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     assets:=importer.Import_Report{allocator=context.allocator}
     defer importer.report_destroy(&assets)
+    assets.mesh_ids=make([]base.Asset_Id,len(model.meshes))
     _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{1,2},"lights",path)
     if !testing.expect_value(t,write_error,Error.None) {return}
     scene:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
     defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
     sun,is_sun:=asset.scene_get(&scene,entity_of(&scene,"Sun"),"Sun",render.Sun)
     testing.expectf(t,is_sun && sun.illuminance==3000 && sun.color=={1,0.9,0.8} && sun.disc,"a directional light is a sun in lux: %v",sun)
     point,is_point:=asset.scene_get(&scene,entity_of(&scene,"Bulb"),"Point_Light",render.Point_Light)
@@ -104,15 +101,12 @@ def Mesh "Floor"
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     assets:=importer.Import_Report{allocator=context.allocator}
     defer importer.report_destroy(&assets)
+    assets.mesh_ids=make([]base.Asset_Id,len(model.meshes))
     _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{1,2},"rect-lights",path)
     if !testing.expect_value(t,write_error,Error.None) {return}
     scene:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
     defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
     panel:=entity_of(&scene,"Panel")
     rect,is_rect:=asset.scene_get(&scene,panel,"Rect_Light",render.Rect_Light)
     testing.expectf(t,is_rect && rect.luminance==300 && abs(rect.range-math.sqrt(f32(300*2*0.5)/0.5))<1e-3,"a rectangle in nits, as far as its candelas give 0.5 lux: %v",rect)
@@ -171,15 +165,12 @@ imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testi
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     assets:=importer.Import_Report{allocator=context.allocator}
     defer importer.report_destroy(&assets)
+    assets.mesh_ids=make([]base.Asset_Id,len(model.meshes))
     _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{2,3},"light_options",path)
     if !testing.expect_value(t,write_error,Error.None) {return}
     scene:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
     defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
     tube_id:=entity_of(&scene,"FillTube")
     pt,ok_pt:=asset.scene_get(&scene,tube_id,"Point_Light",render.Point_Light)
     tr,ok_tr:=asset.scene_get(&scene,tube_id,"Transform",core.Transform)
@@ -263,6 +254,7 @@ def Mesh "Floor"
     defer importer.model_destroy(&usd_model)
     usd_assets:=importer.Import_Report{allocator=context.allocator}
     defer importer.report_destroy(&usd_assets)
+    usd_assets.mesh_ids=make([]base.Asset_Id,len(usd_model.meshes))
     _,usd_write_err:=model_prefab(&usd_model,&usd_assets,&types,import_world(t),{2,5},"tube",usd_path)
     if !testing.expect_value(t,usd_write_err,Error.None) {return}
     usd_scene:asset.Scene

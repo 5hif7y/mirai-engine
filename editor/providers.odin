@@ -7,6 +7,7 @@ import "core:reflect"
 import "core:strings"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:cook/author"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
@@ -391,9 +392,7 @@ provided_all :: proc(s:^Session,out:[]$T,plugins:[]string=nil) -> (count:int) {
 provided_in :: proc(info:^core.World_Info,out:[]$T,plugins:[]string=nil) -> (count:int) {
     if info==nil {return}
     for &storage in info.storages {
-        if storage.place!=.Editor || storage.default==nil || storage.info.size!=size_of(T) {continue}
-        fields,ok:=runtime.type_info_base(storage.info).variant.(^runtime.Type_Info_Struct)
-        if !ok || fields.field_count!=1 || fields.types[0].id!=T {continue}
+        if !author.provider_is(&storage,T) {continue}
         if count>=len(out) {
             log.errorf("the plugins declare more than %d providers of %v: raise PROVIDER_CAPACITY in editor/providers.odin",len(out),typeid_of(T))
             break

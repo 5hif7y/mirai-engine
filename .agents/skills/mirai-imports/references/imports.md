@@ -106,6 +106,10 @@ id and whether it is a part of the prefab. A part without one gets a new file an
 Each part is written to the scratch folder `.mirai/tmp/import-*` of the project and moved over
 its file once whole; a failure gives back every file the import wrote over and removes those it
 made (`writer_rollback`).
+- **Prefab entities** use a 64-bit hash of the full hierarchy, including skipped bones, before
+  display names are shortened. Equal sibling names use their occurrence among siblings of that
+  name, starting at zero. Reordering other nodes preserves instance overrides. Renaming, moving
+  to a different parent or swapping same-named siblings can change the binding.
 - **Made again whole:** meshes, textures, sounds, fonts (never edited by hand).
 - **Documents** (`followed`): materials, prefabs, skeletons, clips, texts, prompts. The import
   writes the document as the source gives it and follows it onto the file there
@@ -388,4 +392,8 @@ variant) or `<name>.prompts.json` manifests into power-of-two sRGB atlases owned
 Does not write scenes (whole-source plugins do), USD blend shapes/cameras/USDZ, or compile OpenUSD.
 `cook/prefab.model_prefab` builds prefabs via `author.scene_file_bytes` keeping rigid
 `Animation_Target.path`, `Mesh_Renderer`, `Pose_Source.rig`, `Bone_Attachment` (`bone.<hash>`
-sockets), `Animation`, and `Hidden` (omitting bone entities and unavailable plugin components).
+sockets), `Animation`, and `Hidden`. A plugin provides `prefab.Prefab_Decorator` as the only
+field of an Editor storage, through its default. The import reads these from the project's
+`World_Info` even offline. Source colliders require the physics hook. Clips, skeletons and morphs
+require the animation hook, which also binds rigid paths in projects with animation. A missing
+required hook fails the import before the prefab is saved.

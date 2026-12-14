@@ -545,3 +545,15 @@ an_image_is_a_normal_map_only_when_n_is_a_word_of_its_name :: proc(t:^testing.T)
         testing.expectf(t,image_use(named.name)==named.use,"%s: %v",named.name,image_use(named.name))
     }
 }
+
+@(test)
+missing_prefab_decorator_rolls_back_the_parts_written_before_it :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"missing-prefab-decorator")
+    if root=="" {return}
+    imports:=Library_Imports{world=prefab.import_world(t,false)}
+    report,err:=project_import(root,FIXTURES+"animation.gltf",nil,{},&imports)
+    defer importer.report_destroy(&report)
+    testing.expectf(t,err.code==.Write && strings.contains(err.message,"animation plugin"),
+        "the missing decorator names its plugin: %v",err)
+    testing.expect_value(t,len(files_of(assets)),0)
+}

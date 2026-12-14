@@ -419,6 +419,11 @@ writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^
     return writer_source(w,path,folder)
 }
 
+// Writes the prefab into the same transaction as its parts. The callback
+// receives the scratch path and returns a problem in the temp allocator.
+Prefab_Write :: #type proc(model:^Imported_Model,report:^Import_Report,options:Import_Options,
+    name,path:string) -> (entities:int,problem:string)
+
 // Writes the meshes, materials, textures, skeletons and clips of a model as
 // files of the folder of the outputs, under model.folder: <name>.mesh,
 // <name>.mat and so on. Importing a source again writes over the files it
@@ -428,7 +433,8 @@ writer_init :: proc(w:^Writer,path,folder:string,options:Import_Options,report:^
 // whose file already is what the import makes is kept as it is
 // (Written.kept), unless options.rebuild. A failure gives back what this
 // call wrote over and records nothing.
-import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
+import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=context.allocator,
+    prefab:Prefab_Write=nil) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
     if error=model_basis_validate(model,caller);error.code!=.None {return}
     scratch:mem.Dynamic_Arena
@@ -441,7 +447,7 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
     ok:=writer_init(&w,model.source,model.folder,options,&report,allocator)
     defer writer_close(&w)
     if ok {
-        ok=model_begin(&w,model) && write_model(&w,model) && writer_finish(&w)
+        ok=model_begin(&w,model) && write_model(&w,model,prefab) && writer_finish(&w)
     }
     if !ok {
         writer_rollback(&w)
@@ -552,6 +558,7 @@ Model_Write :: struct {
     jobs:[]Texture_Job,
     parts:[]Part,
     first_material,first_skeleton,first_mesh,animation:int,
+    prefab_output:int,
     reasons:[]string,             // by row of the materials
     kept_meshes:[]bool,           // by row of the meshes: its file already is the mesh
     settled:[]bool,               // by row of the meshes: given by a model before, or kept
@@ -569,14 +576,27 @@ Mesh_Write :: struct {
 }
 
 @(private="file")
-write_model :: proc(w:^Writer,model:^Imported_Model) -> bool {
+write_model :: proc(w:^Writer,model:^Imported_Model,prefab:Prefab_Write=nil) -> bool {
     if w.options.settings.skeleton!={} {
         return write_clips_onto(w,model,w.source,model.name if model.name!="" else filepath.stem(w.source),w.options.settings.skeleton)
     }
     plan:Model_Write
     model_plan(w,model,&plan)
     model_build(w,&plan,w.options.worker)
-    return model_take(w,&plan)
+    model_take(w,&plan) or_return
+    if prefab!=nil && w.report.prefab_path!="" {
+        zone(w.options,"prefab.save")
+        output:=plan.prefab_output
+        path:=w.paths[output]
+        count,problem:=prefab(model,w.report,w.options,plan.name,path)
+        if problem!="" {
+            return writer_fail(w,.Write,"the prefab %s could not be written: %s",
+                w.report.prefab_path,problem)
+        }
+        writer_put(w,output,path) or_return
+        record(w,output,plan.name,fmt.tprintf("%d %s",count,count==1?"entity":"entities"))
+    }
+    return true
 }
 
 // Plans asset ids, ownership and mesh reuse on the writer's thread.
@@ -593,6 +613,7 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     if len(model.nodes)>0 {
         prefab:=[1]Part{{kind=asset.KIND_SCENE,name=name,extension=".scene",only=!w.whole}}
         parts_plan(w,prefab[:])
+        plan.prefab_output=prefab[0].output
         w.owner=prefab[0].id
         w.report.prefab,w.report.prefab_path=w.owner,strings.clone(prefab[0].path if w.whole else prefab[0].target,w.allocator)
         w.report.prefab_info=import_info(source,name,0,model.source_size,model.source_hash,0,model.version)

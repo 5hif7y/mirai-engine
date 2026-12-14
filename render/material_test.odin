@@ -357,6 +357,33 @@ material_mips_average_light_and_follow_distance :: proc(t: ^testing.T) {
 }
 
 @(test)
+material_two_sided_card_keeps_its_authored_up_direction :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, material_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	card := DEFAULT_MATERIAL
+	card.two_sided = true
+	card.alpha_mode = .Mask
+	materials_set(r, {card})
+	// A vertical leaf with normals along the blade, on both faces.
+	vertices: [4]Mesh_Vertex
+	for p, i in ([4]Vec3{{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}) {
+		vertices[i] = {position = p, normal = {0, 1, 0}, color = {1, 1, 1}}
+	}
+	mesh, ok := mesh_add(r, vertices[:], []u32{0, 1, 2, 0, 2, 3})
+	testing.expect(t, ok, r.error)
+	scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1, tint = {1, 1, 1}}}, nil, {}, {})
+	for eye in ([]Vec3{{0, 0.2, 2}, {0, -0.2, 2}, {0, -0.2, -2}, {0, 0.2, -2}}) {
+		camera := Camera{position = eye, forward = -eye, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		frames(t, &f, camera, 1)
+		n := read_normal(t, &f, camera, {})
+		testing.expectf(t, n.y > 0.98 && linalg.dot(n.xyz, eye) > -0.03, "leaf from %v: %v", eye, n)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+@(test)
 material_normal_map_tilts_towards_its_axes :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, material_settings(), reference = {.Lights}) {return}

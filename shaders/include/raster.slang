@@ -49,7 +49,10 @@ float3 fragment_facing(float3 normal, float3 to_camera) {
 // seen from both sides whose model gives it normals of its own (the leaves
 // and the grass that point up or around their plant) is lit by them on both
 // of its faces.
-bool fragment_turned(Raster_Input input, float3 to_camera) { return dot(input.in_normal, to_camera) < 0.0; }
+#define RASTER_FLAG_TANGENTIAL 256u
+bool fragment_turned(Raster_Input input, float3 to_camera) {
+    return (input.in_flags & RASTER_FLAG_TANGENTIAL) == 0u && dot(input.in_normal, to_camera) < 0.0;
+}
 
 // Programs see the same input normal in shading and coverage, including the
 // far side of a surface and the material's independently transformed normal
@@ -62,6 +65,7 @@ float3 fragment_surface_normal(Raster_Input input, Material material, float3 to_
         return fragment_facing(turned ? -mapped : mapped, to_camera);
     }
     float3 n = normalize(input.in_normal);
+    if ((input.in_flags & RASTER_FLAG_TANGENTIAL) != 0u) return fragment_facing(n, to_camera);
     return turned ? -n : n;
 }
 

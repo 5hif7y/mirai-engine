@@ -139,6 +139,14 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     s.input.in_clip = view_clip_unjittered(s.input.in_world);
     s.input.in_prev_clip = view_clip_previous(k.still ? s.input.in_world : before);
     s.input.in_flags = k.flags;
+    // A two-sided card may carry the normal of the plant it represents.
+    // When it points more along the card than out of it, crossing its horizon
+    // must not turn the whole plant upside down. Use the plane before sway.
+    if (m.two_sided != 0u) {
+        float3 face = cross(corners[1].rest - corners[0].rest, corners[2].rest - corners[0].rest);
+        float along = dot(normal, face);
+        if (2.0 * along * along < dot(face, face) * dot(normal, normal)) s.input.in_flags |= RASTER_FLAG_TANGENTIAL;
+    }
     s.input.in_uv = uv;
     s.input.in_material = k.material;
     s.input.in_instance = entry.instance;

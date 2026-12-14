@@ -80,13 +80,14 @@ The Mirai and T3 tabs keep separate drafts and share the composer and expanded v
 
 - **T3 Code** uses the local `t3` CLI for the open project. The first visit picks the most recently
   updated active or working thread. Changing panels keeps that choice until the thread settles.
-  Show settled reveals older threads for reading. History shows up to 40 recent messages within
-  the transcript capacity. Sending passes text through standard input. A busy thread queues it.
-  Local images travel as paths, so the agent needs access to the same files. The editor refreshes
-  the selected conversation after a change and keeps the draft when the send is unconfirmed.
+  Show settled reveals older threads for reading. Opening the tab or thread picker reloads the
+  list and updates the preview if the thread changed. Selecting a thread, clicking Refresh or
+  sending a message loads up to four recent messages. There is no background polling.
+  Sending passes text through standard input. A busy thread queues it. Local images travel as
+  paths, so the agent needs access to the same files. An unconfirmed send keeps the draft.
   T3 messages stay out of Mirai history. The editor-only `t3` plugin owns the CLI transport.
   It is enabled in the demo and game template. Add `t3` to the plugins of an existing project
-  to show the tab. Polling pauses while hidden, minimized or unfocused. In-flight sends finish.
+  to show the tab. In-flight sends finish even when the panel is hidden.
   A failed request waits for Retry. The shared composer lives in `editor/ai_external_chat.odin`.
 - **Context** works in both tabs. Use the target for a click or a selection rectangle in the scene.
   Escape cancels. Use **Add to chat** on the viewport, hierarchy or Content Browser. Use the plus

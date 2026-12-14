@@ -44,7 +44,7 @@ t3_keeps_the_chosen_thread_until_it_settles :: proc(t:^testing.T) {
 
 
 @(test)
-unfocused_minimized_and_failed_chats_do_not_start_processes :: proc(t:^testing.T) {
+idle_and_hidden_chats_do_not_start_processes :: proc(t:^testing.T) {
     m:=new(editor.Ai);defer free(m)
     app:=new(host.App);defer free(app)
     app.platform=new(platform.Platform);defer free(app.platform)
@@ -55,14 +55,14 @@ unfocused_minimized_and_failed_chats_do_not_start_processes :: proc(t:^testing.T
     c:=&m.external
     c.active,m.chat_open=true,true
     w:=&app.platform.input.frame.window
-    for state in 0..<4 {
+    for state in 0..<5 {
         w.focused=state!=0
         w.minimized=state==1
         m.chat_open=state!=2
-        if state==3 {c.error="offline"}
+        if state<3 {c.operation=.List}
+        if state==4 {c.error="offline"}
         t3_poll(&s,&x)
-        testing.expect(t,x.process.pid==0 && c.operation==.Idle && c.refresh==0)
-        testing.expect(t,c.paused==(state!=3))
+        testing.expect(t,x.process.pid==0 && c.operation==.Idle)
     }
     testing.expect(t,c.error=="offline")
 }

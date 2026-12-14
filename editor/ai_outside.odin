@@ -34,7 +34,10 @@ ai_chat_expanded :: proc(m:^Ai) -> bool {
 }
 
 ai_chat_show :: proc(m:^Ai,open:bool) {
-    if m!=nil {m.chat_open=open;if !open {m.picking=false} else {m.external.refresh=0}}
+    if m==nil || m.chat_open==open {return}
+    m.chat_open=open
+    if !open {m.picking=false}
+    else if m.external.active && m.external.operation==.Idle {m.external.operation=.List}
 }
 
 ai_chat_focus :: proc(m:^Ai,focus:bool) {

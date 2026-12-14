@@ -2,7 +2,6 @@ package editor
 
 import "core:fmt"
 import "core:strings"
-import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
 
@@ -26,10 +25,8 @@ External_Chat :: struct {
     loaded:[48]u8,
     label,brand,placeholder:string,
     accent:ui.Color,
-    request:string, // owned until the plugin accepts it
-    paused:bool,
+    request:string, // owned until the send finishes
     operation:External_Operation,
-    refresh:f64,
     error:string,
     show_settled:bool,
     other_scroll:f32,
@@ -81,7 +78,7 @@ external_message :: proc(s:^Session) -> string {
 
 external_ready :: proc(c:^External_Chat) -> bool {
     row:=external_row(c)
-    return row!=nil && !row.settled && c.error=="" && c.loaded!={} && c.operation!=.Send
+    return row!=nil && !row.settled && c.error=="" && c.loaded!={} && c.operation==.Idle
 }
 
 @(private)
@@ -100,12 +97,12 @@ ai_source_set :: proc(s:^Session,remote:bool) {
     m:=s.ai
     c:=&m.external
     if c.active==remote || remote && c.label=="" || m.pending || c.operation==.Send {return}
-    c.operation=.Idle
+    c.operation=remote?.List:.Idle
     if remote && c.selected==0 {external_select(m,0)}
     m.draft,c.other=c.other,m.draft
     m.scroll,c.other_scroll=c.other_scroll,m.scroll
     m.stick,m.focus,m.picking,m.scroll_to=true,true,false,0
-    c.active,c.refresh=remote,0
+    c.active=remote
     s.gui.ctx.edit={}
 }
 
@@ -124,6 +121,10 @@ ai_source_tabs :: proc(s:^Session) {
             ai_source_set(s,remote)
         }
     }
+    if c.active && ui.icon_button(ctx,shell_id(s.gui,"threads_refresh"),.Refresh,24,
+        "ghost","Refresh threads",disabled=c.operation!=.Idle).clicked {
+        c.operation,c.loaded=.List,{}
+    }
 }
 
 @(private)
@@ -139,14 +140,16 @@ external_threads :: proc(s:^Session,width:f32) {
     switch {
     case c.error!="": title,status=c.error,"Retry"
     case c.operation==.Send: status="Sending"
-    case row==nil: status=c.operation==.Idle?"Browse":"Loading"
+    case c.operation!=.Idle: status="Loading"
+    case row==nil: status="Browse"
     case row.settled: status="Settled"
     case row.working: status="Working"
     }
     if ui.button(ctx,id,{label=ai_chat_menu_label(ctx,title,max(width-98,12),ui.metric(ctx,"font_small")),
         icon=.History,icon_size=14,icon_color=c.accent,detail=status,width=-1,height=28,
-        size=ui.metric(ctx,"font_small"),variant="field",disabled=c.operation==.Send}).clicked {
-        if c.error!="" {c.error,c.refresh="",0;return}
+        size=ui.metric(ctx,"font_small"),variant="field",disabled=c.operation!=.Idle}).clicked {
+        c.operation=.List
+        if c.error!="" {c.loaded={};return}
         c.menu_scroll={}
         anchor,_:=ui.widget_rect(ctx,id)
         ui.popup_open(ctx,list,anchor)
@@ -161,10 +164,10 @@ external_threads :: proc(s:^Session,width:f32) {
                 if !base.contains_fold(name,needle) {continue}
                 label:=ai_chat_menu_label(ctx,name,clamp(width,260,430)-100,ui.metric(ctx,"font_small"))
                 if ui.menu_item(ctx,ui.id(ctx,"thread_row",i+1),label,
-                    {shortcut=r.settled?"Settled":(r.working?"Working":"Active"),disabled=c.operation==.Send}) {
-                    c.operation=.Idle
+                    {shortcut=r.settled?"Settled":(r.working?"Working":"Active"),
+                     disabled=c.operation!=.Idle}) && c.selected!=i+1 {
                     external_select(m,i+1)
-                    c.refresh,c.error=0,""
+                    c.operation=.Show
                 }
             }
         }
@@ -172,6 +175,5 @@ external_threads :: proc(s:^Session,width:f32) {
             c.show_settled=!c.show_settled
         }
     }
-    if c.operation==.Idle && (c.paused || c.error!="") {return}
-    ui.redraw_at(ctx,ctx.time+(0.1 if c.operation!=.Idle else max(c.refresh-platform.clock_seconds(),0)))
+    if c.operation!=.Idle {ui.redraw_at(ctx,ctx.time+0.1)}
 }

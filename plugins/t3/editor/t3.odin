@@ -58,7 +58,7 @@ t3_show :: proc(m:^editor.Ai,value:json.Value) -> bool {
     id,_:=thread["threadId"].(json.String)
     settled,_:=thread["settled"].(json.Boolean)
     if id!=base.text_get(row.id[:]) {return false}
-    if settled && !row.settled {editor.external_select(m,0);c.refresh=0;return true}
+    if settled && !row.settled {row.settled=true;editor.external_select(m,0);return true}
     t:=&c.task.transcript
     t^={}
     for item in messages {
@@ -83,100 +83,89 @@ Transport :: struct {
     deadline:f64,
     output:[]u8,
     used,sent:int,
-    input:string,
 }
 
 t3_free :: proc(x:^Transport) {
     subprocess.release(&x.process)
     if x.output!=nil {delete(x.output,x.allocator)}
-    if x.input!="" {delete(x.input,x.allocator)}
     x^={}
 }
 
 @(private)
-t3_begin :: proc(s:^editor.Session,x:^Transport,op:editor.External_Operation) -> bool {
+t3_begin :: proc(s:^editor.Session,x:^Transport,op:editor.External_Operation) {
     c:=&s.ai.external
     path,found:=editor.ai_executable_find("t3")
-    if !found {c.error="T3 CLI unavailable";return false}
+    if !found {c.error="T3 CLI unavailable";return}
     command:=[]string{path,"thread","list","--project",s.project_root,"--json"}
     if op!=.List {
         row:=editor.external_row(c)
-        if row==nil {return false}
+        if row==nil {return}
         id:=base.text_get(row.id[:])
         if op==.Send {command={path,"thread","send",id,"-","--json"}}
-        else {command={path,"thread","show",id,"--messages","40","--json"}}
+        else {command={path,"thread","show",id,"--messages","4","--json"}}
     }
     p,err:=subprocess.start({command=command,working_dir=s.project_root},pipes=.Separate)
-    if err!=nil {c.error="Could not start T3";return false}
+    if err!=nil {c.error="Could not start T3";return}
     x.process,c.operation,x.deadline=p,op,platform.clock_seconds()+20
     x.used,x.sent,c.error=0,0,""
     if op!=.Send {subprocess.stdin_close(&x.process)}
     if x.output==nil {
         output,failure:=make([]u8,2<<20,s.app.allocator)
-        if failure!=nil {t3_free(x);c.operation=.Idle;c.error="Not enough memory";return false}
+        if failure!=nil {t3_free(x);c.operation=.Idle;c.error="Not enough memory";return}
         x.output=output
     }
-    return true
 }
 
-// A busy thread accepts the message in its queue. Read back only when the
-// conversation changed, so idle chats do not constantly rebuild Markdown.
 @(step="input",after="editor_begin")
 t3_poll :: proc(s:^editor.Session,x:^Transport) {
     m:=s.ai
     if m==nil || m.closing || !s.has_project || s.app==nil || s.app.platform==nil {return}
     c:=&m.external
     c.label,c.brand,c.placeholder,c.accent="T3","T3 Code","Message T3...",{77,156,255,255}
-    x.allocator=s.app.allocator
-    window:=platform.input_frame(s.app.platform).window
-    now:=platform.clock_seconds()
-    paused:=!window.focused || window.minimized || !c.active || !m.chat_open
-    if c.paused && !paused {c.refresh=0}
-    c.paused=paused
-    if c.request!="" {
-        subprocess.release(&x.process)
-        c.operation=.Idle
-        if t3_begin(s,x,.Send) {x.input=c.request}
-        else {delete(c.request,s.app.allocator)}
-        c.request=""
-        return
-    }
-    if c.operation==.Idle {
+    if c.operation!=.Send && (!c.active || !m.chat_open) {c.operation=.Idle}
+    op:=c.operation
+    if op==.Idle {
         if x.process.pid!=0 {subprocess.release(&x.process)}
-        if paused || c.error!="" || now<c.refresh {return}
-        c.refresh=now+12
-        t3_begin(s,x,.List)
         return
     }
-    if x.sent<len(x.input) {
-        x.sent+=subprocess.write(&x.process,transmute([]u8)x.input[x.sent:])
-        if x.sent==len(x.input) {subprocess.stdin_close(&x.process)}
+    defer if op==.Send && c.operation!=.Send {
+        delete(c.request,s.app.allocator)
+        c.request=""
+    }
+    if x.process.pid==0 {
+        c.operation=.Idle
+        window:=platform.input_frame(s.app.platform).window
+        if op!=.Send && (!window.focused || window.minimized) {return}
+        x.allocator=s.app.allocator
+        t3_begin(s,x,op)
+        return
+    }
+    if x.sent<len(c.request) {
+        x.sent+=subprocess.write(&x.process,transmute([]u8)c.request[x.sent:])
+        if x.sent==len(c.request) {subprocess.stdin_close(&x.process)}
     }
     discard:[4096]u8
     _,_=subprocess.read(&x.process,.Stderr,discard[:])
     n,_:=subprocess.read(&x.process,.Stdout,x.output[x.used:])
     x.used+=n
     state,err:=subprocess.wait(&x.process,0)
-    if err==.Timeout && now<x.deadline && x.used<len(x.output) {return}
+    if err==.Timeout && platform.clock_seconds()<x.deadline && x.used<len(x.output) {return}
     if state.exited {
         n,_=subprocess.read(&x.process,.Stdout,x.output[x.used:])
         x.used+=n
     }
     subprocess.release(&x.process)
-    op:=c.operation
     c.operation=.Idle
-    c.refresh=now+10
     if op==.Send {
-        defer {delete(x.input,s.app.allocator);x.input=""}
-        if err!=nil || state.exit_code!=0 || x.sent!=len(x.input) {
+        if err!=nil || state.exit_code!=0 || x.sent!=len(c.request) {
+            c.loaded={}
             c.error="Check T3 before retrying"
             editor.notify(s,"Send unconfirmed. Check the thread before retrying.")
             return
         }
-        m.prompt_length,m.reference_count,m.attachment_count=0,0,0
-        m.range={}
+        m.draft={}
         m.focus,m.stick=true,true
-        c.loaded,c.refresh={},0
+        c.operation=.Show
         return
     }
     if err!=nil || state.exit_code!=0 || x.used==len(x.output) {
@@ -188,8 +177,6 @@ t3_poll :: proc(s:^editor.Session,x:^Transport) {
         c.error="Invalid T3 response"
         return
     }
-    if row:=editor.external_row(c);row!=nil {
-        if row.working {c.refresh=now+3}
-        if !paused && op==.List && (c.loaded=={} || row.updated!=c.loaded) {t3_begin(s,x,.Show)}
-    }
+    row:=editor.external_row(c)
+    if op==.List && row!=nil && (c.loaded=={} || row.updated!=c.loaded) {c.operation=.Show}
 }

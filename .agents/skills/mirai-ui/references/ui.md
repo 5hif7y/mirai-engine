@@ -197,8 +197,12 @@ and forwarded parameters in source.
 `Widget_Tree` (`tree.odin`, `tree_data.odin`): flat preorder arrays loaded atomically via
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
 and `animating`.
-- **Controls & `Draw`:** storage bindings commit via `Bind_Host.commits`; component bindings wait
-  for tick events. `Draw` invokes `Context.draw_user` with raw bound bytes (`Bind_Kind.Data`).
+- **Controls** commit validated changes through `Bind_Host.edit` before game event delivery.
+  Keep the original offset and field index across packing. Read-only ancestors, records,
+  table rows and entity hops prevent automatic edits. The host checks remote ownership.
+- **Callbacks** use `Context.draw_user` with `Bind_Kind.Any`. `Custom` builds widgets in
+  its own box and ID scope during layout and can return a clicked item through `node.click`.
+  `Draw` paints after layout with a resolved rectangle.
 - **Containers:** `Scroll`, virtualized `List` (`bind_key` preserves per-item focus/hover/
   `layout_transition` slots across reorders), container `Button` (`choice` -> `selected` for tabs +
   `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
@@ -213,17 +217,19 @@ and `animating`.
   stack is bounded by parser depth. A zero divisor yields zero. `Bind_Host.record_type` resolves
   the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
   for language and table changes. Its user must outlive the instance.
-- **Local state (`tree_state.odin`, `pages.odin`):** v19 stores scalar declarations in `states`
+- **Local state (`tree_state.odin`, `pages.odin`):** The tree stores scalar declarations in `states`
   and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
   Each referenced `$name` has a region and preallocated values per component copy. Keyed lists
-  retain those slots across moves. A `set` writes locals directly and storage through the
+  retain those slots across moves. A `set` writes locals directly and other fields through the
   normal event commit. Switchers share page history and focus restoration for local state and
   named links.
 - **Drag (`tree_widgets.odin`):** `Draggable`/`Drop` share one route (`Context.drag`): the pointer
   drags past `DRAG_DISTANCE`; under `navigation` each `Drop` is a focus stop the pointer goes
   through, Accept takes the `Draggable` it holds (`Drag.carried`: it is where the focus is) and
   Accept lets it go; Escape/Cancel ends either. Both emit `Dragged`, `Drag_Entered`/`Drag_Left`,
-  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag.
+  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag. The v20
+  `drop_mode` defaults to `None`. `tree_commit_drop` swaps same-type writable fields or
+  reorders whole items in one array or slice. A refused operation moves nothing.
 
 ### Styles and variants
 

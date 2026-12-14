@@ -249,8 +249,10 @@ Optional `animation` plugin (`anim "plugins:animation/runtime"`):
 
 ## `gui`
 
-Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only; games cannot add
-`ui`-phase steps—use `@(draw="name")` on `Draw` nodes, missing -> `gui.draw`):
+Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`, game loop only).
+Games use `@(ui="name")` on `Custom` for widgets and `@(draw="name")` on `Draw` for
+painting. Both take `proc(ctx:^ui.Context,node:ui.Draw_Node)` and bind the data they read.
+Missing procedures produce `gui.draw`.
 - **`UI_Screen`:** screen overlay ordered by `order` (`player` 0 binds to seat/body owner or whole
   window). `UI_Input` modes: `Passive` (HUD), active (highest order), `Modal` (blocks seat actions,
   releases cursor, or activates `input_context`). Bind root visibility to game state. When every
@@ -263,8 +265,11 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
   UVs (`render.mesh_ray`, respects `depth_test`); `Interactive` takes focus/nav when aimed.
 - Bind HUD nodes to game data. Use `bind_format`, `bind_visible` and `Progress.range` for
   display. See [HUD and world panels](../../../../docs/game/ui/hud-panels.md).
-- Component bindings use row stamps. Storage bindings check values each frame. Storage controls
-  commit directly and component edits wait for tick events. `UI_Events` delivers
+- Component bindings use row stamps. Storage bindings check values each frame. Both commit
+  direct edits before reporting `Changed`. Use `previous` for numeric side effects. The host
+  skips remote components. Use `drop_mode` for `Swap` or `Reorder`, leaving `None` for game
+  rules. See [binding permissions](../../../../docs/game/ui/expressions.md#writing-game-data).
+- `UI_Events` delivers
   frame events (`Clicked`, `Changed`, `Submitted`, `Dragged`, `Dropped`, `Finished`, `Back`, `Menu`)
   once via `gui_events_deliver` (or `gui_events_frame` when paused; rollback ring
   `DELIVERED_CAPACITY`). `UI_Requests` queues `gui.play_animation` and `gui.focus`.

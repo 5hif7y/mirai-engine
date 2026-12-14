@@ -374,7 +374,7 @@ tree_kinds_read :: proc(reading:^Reading,text:string,family:Style_Family) -> (ki
 
 tree_kind :: proc(reading:^Reading,name:string) -> (kind:Node_Kind,ok:bool) {
     for k in Node_Kind {if k!=.Component && fmt.tprintf("%v",k)==name {return k,true}}
-    reading_failf(reading,"kind '%s' is none of Box, Text, Image, Button, Progress, Checkbox, Slider, Field, Number, Selector, Dropdown, Radio, Rich_Text, Prompt, Action_Bar, Scroll, List, Switcher, Popup, Modal, Context_Menu, Radial, Tooltip, View, Particles, Draw, Spacer, or the name of the file of a widget the document uses",name)
+    reading_failf(reading,"kind '%s' is none of Box, Text, Image, Button, Progress, Checkbox, Slider, Field, Number, Selector, Dropdown, Radio, Rich_Text, Prompt, Action_Bar, Scroll, List, Switcher, Popup, Modal, Context_Menu, Radial, Tooltip, View, Particles, Draw, Custom, Spacer, or the name of the file of a widget the document uses",name)
     return
 }
 
@@ -1261,7 +1261,7 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "set","index","count","choice","initial","navigate","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
-    case "tag","accepts","ghost": return .Drag,true
+    case "tag","accepts","ghost","drop_mode": return .Drag,true
     case "bind_text","bind_format","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data": return .Bindings,true
     }
     if _,is_layout:=doc_layout_key(key);is_layout {return .Layout,true}

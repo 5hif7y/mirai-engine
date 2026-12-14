@@ -57,6 +57,8 @@ import "mirai:ui"
 @(draw) unnamed_draw :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
 @(draw="rows") rows_draw :: proc(ctx:^ui.Context,rows:^core.Table(Glow,.Read)) {}
 @(draw="five") drawn_five :: 5
+@(ui="bad") bad_widget :: proc(ctx:^ui.Context) {}
+@(ui="both",draw="both") both :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
 `},
         {project.path(game,"game","game.odin",allocator=context.temp_allocator),"package game\nimport editor \"project:editor\"\n"+`@(step="fixed") steady :: proc() {}
 @(step="fixed") counted :: proc() -> int {return 0}
@@ -118,6 +120,8 @@ import "mirai:ui"
         "unnamed_draw has @(draw) without a name",
         "rows_draw is a @(draw) and is not a proc(ctx:^ui.Context,node:ui.Draw_Node)",
         "@(draw) on drawn_five, which is not a procedure",
+        "bad_widget is a @(ui) and is not a proc(ctx:^ui.Context,node:ui.Draw_Node)",
+        "both must declare only one of @(draw) and @(ui)",
         "panel_draw is a @(draw) of an editor package",
     }
     for want in wanted {

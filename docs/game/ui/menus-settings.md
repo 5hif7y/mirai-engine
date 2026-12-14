@@ -67,7 +67,7 @@ options use member names even when values are sparse. Numeric fields take indice
 A boolean takes `true` or `false`. A button or radio uses a JSON boolean for a boolean field,
 a member name for an enum and a number for a numeric field.
 A selector shows an omitted enum member by name but never offers it as a choice. A control
-bound to a component reports `Changed` and the game writes the field.
+[updates its bound field](expressions.md#writing-game-data) and reports `Changed`.
 
 ## Apply settings
 

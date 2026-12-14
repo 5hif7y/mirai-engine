@@ -59,7 +59,7 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
     Ref :: struct {id:int}
     Key :: struct {key:[16]u8}
     Item :: struct {title:Key,count:i32,icon:base.Asset_Id}
-    State :: struct {item:Ref,hp,max:i32}
+    State :: struct {item:Ref,hp,max:i32,slots:[2]Ref}
     Fixture :: struct {using h:Test_Host,row:Item,revision,language:u64}
     s:=Fixture{revision=1,language=1}
     s.row.count=3
@@ -73,6 +73,7 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
     if !testing.expect(t,ok) {return}
     host:=test_host(&s.h,&schema,index,&state)
     host.user=&s
+    host.edit=test_edit
     s.stamp=1
     host.text_type=Key
     host.record_type=proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
@@ -92,6 +93,10 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
     tree_node(&tree,-1,{kind=.Text,text="{t(Test.item.title)} {Test.item.count > 0 ? Test.hp/Test.max : 0:%0}"})
     tree_node(&tree,-1,{kind=.Image,bind_image="Test.item.icon"})
     tree_node(&tree,-1,{kind=.Text,bind_format="{Test.hp+Test.max:0}"})
+    tree_node(&tree,-1,{kind=.Text,text="Held: {item}",fields={{"item","t(Test.item.title)"},{},{},{}}})
+    slots:=tree_node(&tree,-1,{kind=.List,bind_items="Test.slots"})
+    slot:=tree_node(&tree,slots,{kind=.Box,name="slot",flags={.Draggable}})
+    hand:=tree_node(&tree,-1,{kind=.Box,bind_value="Test.item",flags={.Drop},drop_mode=.Swap})
     inst:Tree_Instance
     if !testing.expectf(t,tree_instance_init(&inst,&tree,host),"%s",serial.text_field(inst.failure.reason[:])) {return}
     defer tree_instance_destroy(&inst)
@@ -128,10 +133,16 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
         for _ in 0..<32 {test_frame(&ctx,&input,build,&run)}
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
-    state.item.id=0
-    s.stamp+=1
-    test_frame(&ctx,&input,build,&run)
-    testing.expect_value(t,bound_asset(raw_data(inst.values),inst.bounds[1].image),base.Asset_Id{})
+    for want in ([2]string{"Held: ","Held: Té"}) {
+        ok:=tree_commit_drop(&inst,&inst,{kind=.Dropped,node=hand,from_node=slot,from_item=0,
+            from=base.name_hash("slot"),drop_mode=.Swap},host)
+        testing.expect(t,ok)
+        s.stamp+=1
+        test_frame(&ctx,&input,build,&run)
+        label,_:=tree_node_state(&tree,&inst,3)
+        testing.expect_value(t,label.text,want)
+        testing.expect_value(t,bound_asset(raw_data(inst.values),inst.bounds[1].image),s.row.icon if state.item.id==1 else base.Asset_Id{})
+    }
 }
 
 @(test)
@@ -188,7 +199,7 @@ state_is_local_to_each_widget_and_back_restores_the_page :: proc(t:^testing.T) {
 @(test)
 set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testing.T) {
     Page :: enum u8 {Pause,Playing=7}
-    Shell :: struct {page:Page,on:bool,tab:i8}
+    Shell :: struct {page:Page,on:bool,tab:i8,locked:i8 `mirai:"readonly"`}
     shell:Shell
     schema:serial.Schema
     serial.schema_init(&schema)
@@ -200,12 +211,12 @@ set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testi
     host.source=proc(user:rawptr,name:u64) -> (serial.Type_Index,bool,bool) {
         return (^Test_Host)(user).type,true,name==base.name_hash("Test")
     }
-    host.commits=proc(user:rawptr,name:u64) -> bool {return name==base.name_hash("Test")}
+    host.edit=test_edit
     prefix :: `{"id":"00000000000000010000000000000001","nodes":[{"kind":"Button","set":`
     suffix :: `}]}`
     for c in ([]struct{raw:string,valid:bool}{
         {`{"Test.page":"Playing","Test.on":true,"Test.tab":-2}`,true},
-        {`{"Test.page":"Missing"}`,false},{`{"Test.tab":999}`,false},{`{"Test.on":1}`,false},
+        {`{"Test.locked":2}`,false},{`{"Test.page":"Missing"}`,false},{`{"Test.tab":999}`,false},{`{"Test.on":1}`,false},
         {`{"$missing":true}`,false},{`{"Test.on":{}}`,false},{`{}`,false},
     }) {
         raw:=strings.concatenate({prefix,c.raw,suffix},context.temp_allocator)
@@ -224,8 +235,8 @@ set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testi
         b:=Tree_Build{tree=&tree,instance=&inst,desc={events=events[:]}}
         actions_apply(&b,0,0,-1,0,raw_data(inst.values))
         testing.expect_value(t,b.count,3)
-        for e in events[:b.count] {testing.expect(t,tree_commit_event(&inst,e,host))}
-        testing.expect(t,shell==Shell{.Playing,true,-2})
+        for &e in events[:b.count] {testing.expect(t,tree_commit_event(&inst,&e,host))}
+        testing.expect(t,shell==Shell{.Playing,true,-2,0})
     }
 }
 

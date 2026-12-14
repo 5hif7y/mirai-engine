@@ -72,7 +72,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}
-    if .Drag in fields {node.tag,node.accepts,node.ghost=v.tag,v.accepts,v.ghost}
+    if .Drag in fields {node.drop_mode,node.tag,node.accepts,node.ghost=v.drop_mode,v.tag,v.accepts,v.ghost}
 }
 @(private)
 tree_path :: proc "contextless" (out:[]u8,prefix,name:string) -> (path:string,ok:bool) {
@@ -264,9 +264,9 @@ tree_strings_valid :: proc(data:Tree_Data) -> bool {
     for &s in data.component_states {if !uf.assignment_valid(&s,true) {return false}}
     for &s in data.sets {if !uf.assignment_valid(&s,false) {return false}}
     for nodes in ([2][]Tree_Node{data.nodes,data.component_nodes}) {
-        for &n in nodes {if !uf.set_valid(&n,len(data.sets)) || !uf.node_strings_valid(&n,len(data.text)) {return false}}
+        for &n in nodes {if !uf.node_actions_valid(&n,len(data.sets)) || !uf.node_strings_valid(&n,len(data.text)) {return false}}
     }
-    for &o in data.overrides {if !uf.set_valid(&o.values,len(data.sets)) || !uf.node_strings_valid(&o.values,len(data.text)) {return false}}
+    for &o in data.overrides {if !uf.node_actions_valid(&o.values,len(data.sets)) || !uf.node_strings_valid(&o.values,len(data.text)) {return false}}
     return true
 }
 

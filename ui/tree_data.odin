@@ -14,6 +14,7 @@ TREE_TEXT_FIELDS :: 4 // names in braces a text shows
 
 // The structure of the records, which the check of a .ui file judges by too.
 Node_Kind :: uf.Node_Kind
+Drop_Mode :: uf.Drop_Mode
 Node_Kinds :: uf.Node_Kinds
 node_kind_holds :: uf.node_kind_holds
 Node_Field :: uf.Node_Field
@@ -76,6 +77,7 @@ Tree_Node :: struct {
     back:bool,
     limit:u16,  // bytes a Field takes; 0: as many as its value holds
     delay:f32,  // seconds a Tooltip waits; 0: TOOLTIP_DELAY
+    drop_mode:Drop_Mode,
     tag,accepts:Tree_String, // what a Draggable carries; what a Drop takes, empty for anything
     ghost:Tree_String, // the node built under the pointer while it is dragged; empty: a copy of it
     particle:base.Asset_Id, // the .particle a Particles plays
@@ -477,7 +479,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return false}
         if !tree_finite(node.hold,node.range[0],node.range[1],node.range[2],node.delay) || node.hold<0 || node.delay<0 {return false}
         added:=tree_node(tree,node.parent,tree_node_desc(&node,data.text))
-        if int(added)!=i || !uf.set_valid(&node,len(data.sets)) {return false}
+        if int(added)!=i || !uf.node_actions_valid(&node,len(data.sets)) {return false}
         slot:=&tree.nodes[i]
         slot.set_first,slot.set_count=node.set_first,node.set_count
         slot.locals=node.locals
@@ -545,6 +547,7 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
     node.choice_name=tree_string_add(text,desc.choice_name)
     node.initial=tree_string_add(text,desc.initial)
     node.navigate=tree_string_add(text,desc.navigate)
+    node.drop_mode=desc.drop_mode
     node.tag=tree_string_add(text,desc.tag)
     node.accepts=tree_string_add(text,desc.accepts)
     node.ghost=tree_string_add(text,desc.ghost)
@@ -581,7 +584,7 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
         index=node.index,count=node.count,choice=node.choice,choice_name=tree_string(text,node.choice_name),choice_bool=node.choice_bool,
         initial=tree_string(text,node.initial),navigate=tree_string(text,node.navigate),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
-        tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
+        drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
         flags=node.flags,action=tree_string(text,node.action),hold=node.hold,range=node.range,order=node.order,
         nav={tree_string(text,node.nav[0]),tree_string(text,node.nav[1]),tree_string(text,node.nav[2]),tree_string(text,node.nav[3])},
     }

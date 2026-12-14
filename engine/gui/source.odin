@@ -80,12 +80,12 @@ source_bind :: proc(
     s.ctx.draw_user,s.ctx.draw_user_data=source_draw,&s.source
 }
 
-// The procedure @(draw) of the game a Draw node names; nil: the game declares none of that name.
+// Layout callbacks run while building widgets, paint callbacks after layout.
 @(private)
-draw_named :: proc(info:^core.World_Info,name:u64) -> proc(ctx:^ui.Context,node:ui.Draw_Node) {
+draw_named :: proc(info:^core.World_Info,name:u64,build:bool) -> proc(ctx:^ui.Context,node:ui.Draw_Node) {
     if info==nil || name==0 {return nil}
     for &declared in info.draws {
-        if declared.call!=nil && base.name_hash(declared.name)==name {return cast(proc(ctx:^ui.Context,node:ui.Draw_Node))declared.call}
+        if declared.build==build && declared.call!=nil && base.name_hash(declared.name)==name {return cast(proc(ctx:^ui.Context,node:ui.Draw_Node))declared.call}
     }
     return nil
 }
@@ -93,7 +93,7 @@ draw_named :: proc(info:^core.World_Info,name:u64) -> proc(ctx:^ui.Context,node:
 @(private)
 source_draw :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
     src:=(^Source)(user)
-    if draw:=draw_named(src.app.info,node.name);draw!=nil {draw(ctx,node)}
+    if draw:=draw_named(src.app.info,node.name,node.click!=nil);draw!=nil {draw(ctx,node)}
 }
 
 // The input action whose name has this name_hash, from the names of Action.

@@ -3,6 +3,15 @@
   "steps": [
     {"name": "open the interface menu", "method": "play.step",
      "params": {"segments": [{"for": 20}, {"for": 2, "keys": ["M"]}, {"for": 6}]}},
+    {"name": "toggle subtitles and choose neon", "method": "play.step",
+     "params": {"segments": [{"press": "subtitles", "for": 3}, {"press": "neon", "for": 3}]}},
+    {"name": "the controls wrote the screen target", "method": "play.check", "params": {
+      "conditions": [
+        {"entity": "Interface demo", "field": "Interface_Demo.subtitles",
+         "compare": "Equal", "value": false},
+        {"entity": "Interface demo", "field": "Interface_Demo.style",
+         "compare": "Equal", "value": 2},
+        {"no_problems": true}]}},
     {"name": "inventory button changes the page", "method": "play.step",
      "params": {"press": "inventory", "for": 6}},
     {"name": "inventory is open", "method": "play.check", "params": {"conditions": [

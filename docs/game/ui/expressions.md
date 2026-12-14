@@ -19,14 +19,32 @@ format after its last colon.
 Each use of a widget starts with its own `state`. Bindings and `set` actions supplied by the
 caller read the caller's state. Names start with a letter or underscore and
 can also contain digits. Values are booleans, numbers or strings of up to 255 UTF-8 bytes.
-A `Button` can `set` one or more local or storage fields to matching scalar values. Use a
-member name for an enum. Keep game component changes in the game loop.
+A `Button` can `set` one or more local, storage or component fields to matching scalar values.
+Use a member name for an enum.
 
 Usual precedence applies to parentheses, unary `!` and `-`, `*`, `/`, `+`, `-`, comparisons
 (`<`, `<=`, `>`, `>=`, `==`, `!=`), `&&`, `||` and `condition ? yes : no`. Division by zero gives
 zero. Use `true`, `false`, numbers, quoted strings or a matching enum member such as
 `Shell.page == Menu`. Use `.len` for element counts or a string's byte length. Each expression
 can use up to 256 instructions and 24 levels of nesting.
+
+## Writing game data
+
+Bind a control to a field on the screen entity, the entity selected by `UI_Screen.entity`,
+the world widget entity or a storage. A list over an array or slice can edit its items too.
+
+```json
+{"kind":"Checkbox","name":"captions","bind_value":"Options.subtitles"}
+{"kind":"Button","name":"reset","set":{"Options.quality":2,"Options.subtitles":true}}
+```
+
+`ui.paths` reports `Direct` for writable fields. Controls still report `Changed` after each
+write. Numeric edits respect the field's `min` and `max`. Values outside the integer type or
+enum members are rejected. A `Field` writes as you type and reports `Submitted` on Enter.
+
+A read-only field, a record lookup, a path through another entity or a table projection can
+display data and report `Changed`. They cannot be `set` targets. The engine also skips writes
+to entities marked `core.Remote`. Route requests for those rows to the owner.
 
 ## Records and text
 
@@ -61,3 +79,32 @@ To let other controls read the page, declare local state and bind a `Switcher` t
 
 Here `$page` belongs to the menu instance. Back and Cancel restore the previous value.
 `Shell.page` belongs to the game storage and changes when the player chooses Resume.
+
+## Custom widgets
+
+Use a `Custom` node for a layout built from runtime data. Set `draw` to the name of a game
+procedure marked `@(ui="...")`. The node supplies a box, a private ID scope and a copy of its
+bound data. Build regular widgets inside the box. They participate in focus and pointer input.
+
+```json
+{"kind":"Custom","name":"picker","draw":"levels","direction":"column",
+ "bind_value":"Campaign.unlocked","width":160}
+```
+
+```odin
+@(ui="levels")
+level_picker :: proc(ctx:^ui.Context,node:ui.Draw_Node) {
+    count,ok:=ui.draw_value(node,i32)
+    if !ok {return}
+    for i in 0..<clamp(count^,0,12) {
+        if ui.button(ctx,ui.id(ctx,"level",int(i)),{label="Play",width=120,height=28}).clicked {
+            node.click^={clicked=true,item=i}
+        }
+    }
+}
+```
+
+Read the selection with `gui.clicked_item(events,screen,"picker")`. Keep all input data in
+the binding and treat it as read-only. The screen can reuse its previous frame while idle.
+The callback borrows its context, data and click output only for this call. Use distinct
+procedure names across `Custom` and `Draw`. Run `mirai ui check` after building the project.

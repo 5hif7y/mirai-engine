@@ -245,18 +245,22 @@ draws_the_game_lacks_are_problems_before_it_runs :: proc(t:^testing.T) {
     if !project_init(t,&p,"draw-names") {return}
     defer project_destroy(&p)
     screen,ok:=project_doc(t,&p,"screen.ui",SCREEN_FILE_ID,`{"nodes":[{"name":"menu","kind":"Box","children":[
-        {"name":"map","kind":"Draw","draw":"minimap","width":40,"height":40},{"name":"blank","kind":"Draw"}]}]}`)
+        {"name":"map","kind":"Draw","draw":"minimap","width":40,"height":40},{"name":"blank","kind":"Draw"},
+        {"name":"rows","kind":"Custom","draw":"list"}]}]}`)
     if !ok {return}
     found:[4]Bind_Problem
-    declared:=[1]core.Draw_Info{{name="minimap"}}
+    declared:=[2]core.Draw_Info{{name="minimap"},{name="list",build=true}}
     info:=core.World_Info{draws=declared[:]}
     testing.expect_value(t,draw_names_check(nil,&screen,found[:]),0)
     if testing.expect_value(t,draw_names_check(&info,&screen,found[:]),1) {
         text:=bind_problem_text(p.assets,&found[0])
         testing.expectf(t,strings.contains(text,"Draw 'blank' has no draw"),"%s",text)
     }
+    declared[1].build=false
+    testing.expect_value(t,draw_names_check(&info,&screen,found[:]),2)
+    testing.expect(t,strings.contains(bind_problem_text(p.assets,&found[1]),`@(ui="list")`))
     info.draws=nil
-    if testing.expect_value(t,draw_names_check(&info,&screen,found[:]),2) {
+    if testing.expect_value(t,draw_names_check(&info,&screen,found[:]),3) {
         text:=bind_problem_text(p.assets,&found[0])
         testing.expectf(t,strings.contains(text,"Draw 'map' names 'minimap'") && strings.contains(text,`@(draw="minimap")`),"%s",text)
     }
@@ -292,7 +296,7 @@ inspecting_a_subtree_carries_its_animation_parts_and_writes_back_unchanged :: pr
 @(test)
 ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T) {
     Item :: struct {title:core.Text,icon:base.Asset_Id,rarity:i32}
-    Slot :: struct {item:core.Record(Item),count:i32}
+    Slot :: struct {item:core.Record(Item),count:i32,cap:i32 `mirai:"readonly"`}
     Page :: enum u8 {Menu,Playing}
     Shell :: struct {page:Page}
     info:=core.World_Info{
@@ -307,13 +311,21 @@ ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T)
         {"kind":"Text","name":"title","text":"{t(Slot.item.title)}",
          "bind_visible":"$open && Slot.item.rarity >= 2 && Slot.count > 0"},
         {"kind":"Image","name":"icon","bind_image":"Slot.item.icon"},
-        {"kind":"Button","name":"play","set":{"Shell.page":"Playing","$open":false}}]}`)
+        {"kind":"Button","name":"play","set":{"Shell.page":"Playing","Slot.count":2,"$open":false}}]}`)
     if !ok {return}
     types:Bind_Types
     defer bind_types_free(&types)
     problems:[BIND_PROBLEMS]Bind_Problem
     count:=bind_check(&types,context.allocator,p.assets,&info,data,nil,true,problems[:])
     testing.expectf(t,count==0,"%s",serial.text_field(problems[0].reason[:]))
+    for c in ([]struct{prefix,path,write:string}{
+        {"Slot","Slot.count","Direct"},{"Slot","Slot.cap","Changed"},{"Slot.item","Slot.item.rarity","Changed"},
+    }) {
+        result,problem:=ui_paths(p.assets,&info,ROW_ID,"play","Value",c.prefix)
+        found:=false
+        for e in result.entries {found||=e.path==c.path && e.write==c.write}
+        testing.expectf(t,found,"%s expected %s: %s",c.path,c.write,problem)
+    }
     for c in ([]struct{node,binding,prefix,path:string}{
         {"icon","Image","Slot.item","Slot.item.icon"},
         {"title","Text","Slot.item","Slot.item.title"},

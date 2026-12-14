@@ -268,10 +268,9 @@ paths_read_the_components_and_storages_of_the_world_by_name :: proc(t:^testing.T
     data,stamp=host.fetch(host.user,base.name_hash("Bind_Test_Match"),0)
     testing.expect(t,data==&w.match && stamp==0)
     testing.expect_value(t,w.storage_revisions,revisions)
-    data,_=bind_fetch_write(host.user,base.name_hash("Bind_Test_Match"),0)
+    data=host.edit(host.user,base.name_hash("Bind_Test_Match"),0)
     testing.expect(t,data==&w.match && w.storage_revisions!=revisions)
-    // A control bound to a storage writes it; one bound to a component asks the game.
-    testing.expect(t,host.commits(host.user,base.name_hash("Bind_Test_Match")) && !host.commits(host.user,base.name_hash("Bind_Test_Health")))
+    testing.expect(t,host.edit(host.user,base.name_hash("Bind_Test_Health"),e)!=nil)
     _,_,found=host.source(host.user,base.name_hash("Missing"))
     testing.expect(t,!found)
 
@@ -780,8 +779,6 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     ui.frame_end(&ctx)
 
     // Simulate two-way commits from Checkbox, Slider, Field (bind_text), and fixed-array List Checkbox.
-    h_write:=h
-    h_write.fetch=bind_fetch_write
     revs:=w.storage_revisions
     ev_check:=ui.Tree_Event{kind=.Changed,node=i32(n_check),item=-1,value=1}
     ev_slider:=ui.Tree_Event{kind=.Changed,node=i32(n_slider),item=-1,value=0.75}
@@ -789,10 +786,10 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     _=base.text_set(ev_field.text[:],"Grace")
     ev_item:=ui.Tree_Event{kind=.Changed,node=i32(n_item),item=1,value=1}
 
-    testing.expect(t,ui.tree_commit_event(&inst,ev_check,&h_write),"Checkbox commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_slider,&h_write),"Slider commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_field,&h_write),"Field bind_text commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_item,&h_write),"Checkbox inside fixed-array List commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_check,&h),"Checkbox commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_slider,&h),"Slider commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_field,&h),"Field bind_text commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_item,&h),"Checkbox inside fixed-array List commits to storage")
 
     testing.expect(t,w.settings.muted,"muted updated in storage")
     testing.expect_value(t,w.settings.volume,f32(0.75))
@@ -879,4 +876,96 @@ ui_hosts_resolve_typed_record_rows_and_the_selected_translation :: proc(t:^testi
         testing.expect(t,generation!=previous)
         previous=generation
     }
+}
+
+@(private)
+Edit_Mode :: enum u8 {Off,Fast=7}
+@(private)
+Edit_Row :: struct {
+    gain:f32 `mirai:"min=1,max=5"`,
+    mode:Edit_Mode,
+    level:i8,
+    count:u8,
+    locked:bool `mirai:"readonly"`,
+    limits:[2]u8 `mirai:"readonly"`,
+    slots:[3]i32,
+    hand:i32,
+    title:[12]u8 `mirai:"text"`,
+}
+@(private) @(test_world)
+Edit_World :: struct {
+    using world:Test_World,
+    rows:core.Table(Edit_Row),
+    remotes:core.Table(core.Remote),
+}
+
+@(test)
+component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^testing.T) {
+    w:Edit_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    local,remote:=core.create(&w.entities),core.create(&w.entities)
+    for e in ([2]core.Entity{local,remote}) {
+        core.add(&w.rows,e,Edit_Row{gain=3,slots={1,2,3},hand=4})
+    }
+    core.add(&w.remotes,remote,core.Remote{})
+    test_world_settle(&w)
+    gui:=Gui{allocator=context.allocator}
+    defer gui_free(&gui)
+    world:=test_world_ref(&w)
+    bind:=Bind{gui=&gui,world=core.world_read(world),write=world}
+    h:=bind_host(&bind)
+    tree:ui.Widget_Tree
+    if !testing.expect(t,ui.tree_init(&tree)) {return}
+    defer ui.tree_destroy(&tree)
+    gain:=ui.tree_node(&tree,-1,{kind=.Slider,bind_value="Edit_Row.gain",range={0,10,1}})
+    mode:=ui.tree_node(&tree,-1,{kind=.Dropdown,bind_value="Edit_Row.mode"})
+    level:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.level"})
+    count:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.count"})
+    locked:=ui.tree_node(&tree,-1,{kind=.Checkbox,bind_value="Edit_Row.locked"})
+    limits:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.limits"})
+    limit:=ui.tree_node(&tree,limits,{kind=.Number,bind_value="."})
+    title:=ui.tree_node(&tree,-1,{kind=.Field,bind_text="Edit_Row.title"})
+    slots:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.slots"})
+    slot:=ui.tree_node(&tree,slots,{kind=.Box,name="slot",flags={.Draggable,.Drop},drop_mode=.Reorder})
+    hand:=ui.tree_node(&tree,-1,{kind=.Box,bind_value="Edit_Row.hand",flags={.Drop},drop_mode=.Swap})
+    wrong:=ui.tree_node(&tree,-1,{kind=.Box,bind_value="Edit_Row.gain",flags={.Drop},drop_mode=.Swap})
+    inst:ui.Tree_Instance
+    if !testing.expectf(t,ui.tree_instance_init(&inst,&tree,&h),"%s",base.text_get(inst.failure.reason[:])) {return}
+    defer ui.tree_instance_destroy(&inst)
+    ui.tree_values_refresh(&inst,&h,local)
+    before:=w.rows.version
+    for c in ([]struct{node:i32,value:f64,ok:bool,want:f64}{
+        {gain,-2,true,1},{gain,10,true,5},{gain,math.inf_f64(1),false,0},
+        {mode,7,true,7},{mode,1,false,0},{level,-128,true,-128},{level,128,false,0},
+        {count,256,false,0},{count,-1,false,0},{count,1.5,false,0},{count,255,true,255},
+        {locked,1,false,0},{limit,6,false,0},{title,0,true,0},
+    }) {
+        e:=ui.Tree_Event{node=c.node,kind=.Changed,value=c.value,item=1}
+        if c.node==title {base.text_set(e.text[:],"Ada")}
+        ok:=ui.tree_commit_event(&inst,&e,&h)
+        testing.expectf(t,ok==c.ok && (!ok || e.value==c.want),"node %d: %v",c.node,c.value)
+        if c.node==gain && c.value==10 {testing.expect_value(t,e.previous,f64(1))}
+    }
+    row,_:=core.get(&w.rows,local)
+    testing.expect(t,w.rows.version!=before && row.gain==5 && row.mode==.Fast && row.level== -128)
+    testing.expect(t,row.count==255 && !row.locked && row.limits=={} && base.text_get(row.title[:])=="Ada")
+    for c in ([]struct{node:i32,mode:ui.Drop_Mode,a,b:i32,ok:bool,want:[3]i32}{
+        {slot,.Reorder,0,2,true,{2,3,1}},{slot,.Reorder,2,0,true,{1,2,3}},
+        {slot,.Reorder,-1,2,false,{1,2,3}},{slot,.Reorder,0,3,false,{1,2,3}},
+        {wrong,.Swap,0,-1,false,{1,2,3}},{hand,.Swap,1,-1,true,{1,4,3}},
+    }) {
+        e:=ui.Tree_Event{kind=.Dropped,node=c.node,from_node=slot,from=base.name_hash("slot"),
+            drop_mode=c.mode,from_item=c.a,item=c.b}
+        testing.expect_value(t,ui.tree_commit_drop(&inst,&inst,e,&h),c.ok)
+        row,_=core.get(&w.rows,local)
+        testing.expect_value(t,row.slots,c.want)
+    }
+    testing.expect_value(t,row.hand,i32(2))
+    ui.tree_values_refresh(&inst,&h,remote)
+    testing.expect(t,!ui.tree_commit_event(&inst,&ui.Tree_Event{node=gain,kind=.Changed,value=4},&h))
+    testing.expect(t,!ui.tree_commit_drop(&inst,&inst,{kind=.Dropped,node=hand,drop_mode=.Swap,
+        from_node=slot,from=base.name_hash("slot"),from_item=0},&h))
+    row,_=core.get(&w.rows,remote)
+    testing.expect(t,row.gain==3 && row.hand==4 && row.slots=={1,2,3})
 }

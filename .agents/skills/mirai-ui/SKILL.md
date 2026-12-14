@@ -143,9 +143,11 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   come from it; a file stays in `use` until someone removes it, also after its last use is removed.
 - **The override of a style by a node is an unnamed style with `extends`**: it says what differs
   and follows later changes of the style in the rest.
-- **A game has one route to an interface, the `.ui`.** What code draws is a `Draw` node, through
-  `Context.draw_user`: its procedure reads only the node, so a screen is still skipped and replayed
-  by what it binds.
+- **Game interfaces start in a `.ui`.** `Custom` calls `@(ui)` during layout for interactive
+  widgets. `Draw` calls `@(draw)` during paint. Both use `Context.draw_user` and read only
+  the bound data so idle screens can be replayed.
+- **Writes use the binding plan.** `tree_write.odin` checks types and permissions.
+  Only the host grants edits. Keep world ownership and row stamps in `engine/gui`.
 - **One custom-draw hook.** A canvas, a `Draw` node and an icon from `Icon.User` on are one
   paint, `Paint_Kind.Draw`, handed as a `Draw_Node` to `Context.draw_user`, which draws by its
   `name`.

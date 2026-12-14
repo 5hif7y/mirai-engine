@@ -196,15 +196,20 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         if node.particle!={} && ctx.game.particles!=nil && size.x>0 && size.y>0 {quad=ctx.game.particles(ctx.game.user,node_id,node.particle,size)}
         image(ctx,{id=node_id,quad=quad,tint=style.fill if quad!={} else {},width=node.layout.width,height=node.layout.height})
     case .Draw:
-        data:[]u8
-        if field.bound && values!=nil {data=([^]u8)(rawptr(uintptr(values)+uintptr(field.offset)))[:field.size]}
         widget_add(ctx,node_id,{.Passive})
-        element_leaf(ctx,{id=node_id,layout={width=node.layout.width,height=node.layout.height},custom=paint_add(ctx,{kind=.Draw,draw={
-            name=node.draw,fill=style.fill,stroke=style.stroke,track=style.track,knob=style.knob,mark=style.mark,
-            text=style.text,radius=style.radius,stroke_width=style.stroke_width,data=data,item=i32(item),
-        }})})
+        element_leaf(ctx,{id=node_id,layout={width=node.layout.width,height=node.layout.height},
+            custom=paint_add(ctx,{kind=.Draw,draw=tree_draw_node(node,style,field,values,item)})})
     }
     tree_drop_target(ctx,b,node,index,node_id,item)
+}
+
+@(private)
+tree_draw_node :: proc(node:^Node,style:^Node_Style,field:Bound,values:rawptr,item:i32) -> Draw_Node {
+    data:[]u8
+    if field.bound && values!=nil {data=([^]u8)(bound_address(values,field))[:field.size]}
+    return {name=node.draw,fill=style.fill,stroke=style.stroke,track=style.track,knob=style.knob,
+        mark=style.mark,text=style.text,radius=style.radius,stroke_width=style.stroke_width,
+        data=data,item=item}
 }
 
 // The options of a Selector or a Dropdown: the elements of the array its
@@ -391,7 +396,7 @@ tree_drag_source :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id
     } else {
         it=interact(ctx,node_id,{.Focusable} if stop && ctx.navigation else {})
     }
-    if ctx.drag.id!=0 {return}
+    if ctx.drag.id!=0 || ctx.drag.dropped {return}
     carried:=ctx.activate!=0 && (ctx.activate==node_id || !stop && ctx.activate==b.drop)
     d:=ctx.pointer-ctx.press
     if !carried && (!it.active || d.x*d.x+d.y*d.y<DRAG_DISTANCE*DRAG_DISTANCE) {return}
@@ -468,7 +473,7 @@ tree_drag_over :: proc(ctx:^Context,node:^Node,node_id:Id) -> bool {
 tree_drop_target :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32) {
     if .Drop not_in node.flags || ctx.drag.id==0 || !ctx.drag.dropped || ctx.drag.id==node_id || !tree_drag_at(ctx,node_id) {return}
     taken:=node.accepts==0 || node.accepts==ctx.drag.tag
-    tree_emit(b,{name=node.name,node=i32(index),kind=.Dropped if taken else .Drop_Refused,item=item,from=ctx.drag.name,from_item=ctx.drag.item,from_owner=ctx.drag.owner})
+    tree_emit(b,{name=node.name,node=i32(index),kind=.Dropped if taken else .Drop_Refused,item=item,from=ctx.drag.name,from_item=ctx.drag.item,from_owner=ctx.drag.owner,from_node=ctx.drag.node,drop_mode=node.drop_mode})
     // The innermost target consumes the release so an ancestor Drop never doubles it.
     ctx.drag.id=0
 }

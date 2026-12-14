@@ -35,14 +35,16 @@ Node_Kind :: enum u8 {
     Radial,   // a container that places what it holds on a circle, chosen by direction
     Particles, // a .particle of the project, playing in its rectangle
     Draw,     // a rectangle the procedure of the game its draw names draws, with the colors of its style and the bytes of the value it binds
+    Custom,   // widgets built during layout by the named @(ui) procedure
 }
+Drop_Mode :: enum u8 {None,Swap,Reorder}
 Node_Kinds :: bit_set[Node_Kind;u32]
 
 // The kinds that hold other nodes.
 node_kind_holds :: #force_inline proc "contextless" (kind:Node_Kind) -> bool {
     switch kind {
     case .Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
-    case .Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw:
+    case .Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
     }
     return false
 }
@@ -110,7 +112,9 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     if kind==.Component {return ~Bindings{}}
     allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
     #partial switch kind {
-    case .Box,.Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
+    case .Box:
+        allowed+={.Image,.Value}
+    case .Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
         allowed+={.Image}
     case .Text,.Rich_Text:
         allowed+={.Text,.Format}
@@ -130,7 +134,7 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
         allowed+={.Value,.Image}
     case .List:
         allowed+={.Value,.Items,.Key,.Image}
-    case .View,.Draw:
+    case .View,.Draw,.Custom:
         allowed+={.Value}
     }
     return allowed
@@ -160,7 +164,8 @@ assignment_valid :: proc "contextless" (a:^Assignment,state:bool) -> bool {
     return true
 }
 
-set_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+    if Drop_Mode(n.drop_mode)>max(Drop_Mode) {return false}
     if u64(n.set_first)+u64(n.set_count)>u64(count) {return false}
     if n.set_count==0 {return true}
     kind:=Node_Kind(n.kind)

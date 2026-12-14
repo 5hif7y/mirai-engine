@@ -189,7 +189,7 @@ a_draw_procedure_reaches_the_world_info_by_its_name :: proc(t:^testing.T) {
 import "mirai:ui"
 @(draw="minimap")
 minimap_draw :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
-@(draw="graph")
+@(ui="graph")
 graph_draw :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
 `
     f:Records_Fixture
@@ -197,7 +197,7 @@ graph_draw :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
     output:=world_generate(&f.p,context.temp_allocator)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
     for text in ([]string{output.game_world,output.editor_world}) {
-        testing.expectf(t,strings.contains(text,`draws[0]={"minimap",rawptr(p_game.minimap_draw)}`) && strings.contains(text,`draws[1]={"graph",rawptr(p_game.graph_draw)}`),"%s",text)
+        testing.expectf(t,strings.contains(text,`draws[0]={"minimap",rawptr(p_game.minimap_draw),false}`) && strings.contains(text,`draws[1]={"graph",rawptr(p_game.graph_draw),true}`),"%s",text)
         testing.expect(t,strings.contains(text,"draws:=make([]p_core.Draw_Info,2)") && strings.contains(text,"info.draws=draws"))
     }
 }

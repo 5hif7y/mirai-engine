@@ -25,7 +25,7 @@ Ui_Path_Entry :: struct {
     fits:bool `mirai:"label=Whether the binding takes it"`,
     navigable:bool `mirai:"label=Whether it is a prefix that goes on"`,
     choices:[]string `mirai:"optional,label=Enum names in declaration order"`,
-    write:string `mirai:"optional,label=Direct for storage values, Changed for game events, Instance for widget data"`,
+    write:string `mirai:"optional,label=Direct for writable fields, Changed for projections, Instance for widget data"`,
     storage:bool `mirai:"optional,label=A storage; absent: a component or a field"`,
 }
 
@@ -83,7 +83,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
                 if target,b,ok:=param_binding(nodes[:],&param);ok {k,binding=target,fmt.tprintf("%v",b)}
             }
             // A row widget can pass its data straight to a nested control.
-            if binding=="Value" && .Value not_in uf.node_bindings_allowed(k) {
+            if binding=="Value" && (k==.Box || .Value not_in uf.node_bindings_allowed(k)) {
                 for &child in nodes {
                     if ui.tree_string(pool,child.bind_value)=="@" {k=child.kind;break}
                 }
@@ -140,7 +140,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
         if named,ok:=e.info.variant.(^runtime.Type_Info_Named);ok {entry.type=named.name}
         if v,ok:=runtime.type_info_base(e.info).variant.(^runtime.Type_Info_Enum);ok {entry.choices=v.names}
         if control && e.fits {
-            entry.write="Direct" if direct else "Changed"
+            entry.write="Direct" if direct && !e.readonly else "Changed"
             if strings.has_prefix(prefix,"@") {entry.write="Instance"}
         }
         append(&entries,entry)
@@ -270,7 +270,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         case "hold": if selected!=.Button && selected!=.Component {continue}
         case "particle": if selected!=.Particles && selected!=.Component {continue}
         case "draw":
-            if selected!=.Draw && selected!=.Component {continue}
+            if selected!=.Draw && selected!=.Custom && selected!=.Component {continue}
             label="procedure name"
         case "action":
             if selected!=.Button && selected!=.Prompt && selected!=.Component {continue}
@@ -287,6 +287,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         case "data":
             if selected!=.Component {continue}
             label="path"
+        case "drop_mode": label="None, Swap or Reorder"
         case "ghost","variant","tag","accepts": label="string"
         }
         append(&props,Ui_Property{key,label})

@@ -53,7 +53,7 @@ Path_Scope :: struct {
 Path_Entry :: struct {
     name:string,
     info:^runtime.Type_Info,
-    storage:bool,
+    storage,readonly:bool,
     next:Path_Scope, // where it leads, when it is navigable
     navigable:bool,
     fits:bool,       // the binding takes it
@@ -104,15 +104,17 @@ type_next :: proc(info:^core.World_Info,t:^runtime.Type_Info) -> (next:Path_Scop
 }
 
 // The fields of a struct, those of its using fields among them.
-struct_fields :: proc(info:^core.World_Info,t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:ui.Bind_Kind) {
+struct_fields :: proc(info:^core.World_Info,t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:ui.Bind_Kind,parent_readonly:=false) {
     v,ok:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct)
     if !ok {return}
     for i in 0..<int(v.field_count) {
         // A HUD can bind live values that never go into a saved scene.
-        if tagged,_:=serial.field_tag(v.tags[i]);.Hidden in tagged.flags {continue}
-        if .Using in v.field_flags[i] {struct_fields(info,v.types[i],list,kind);continue}
+        tagged,_:=serial.field_tag(v.tags[i])
+        if .Hidden in tagged.flags {continue}
+        readonly:=parent_readonly || .Read_Only in tagged.flags
+        if .Using in v.field_flags[i] {struct_fields(info,v.types[i],list,kind,readonly);continue}
         next,navigable:=type_next(info,v.types[i])
-        append(list,Path_Entry{name=v.names[i],info=v.types[i],next=next,navigable=navigable,fits=type_fits(v.types[i],kind)})
+        append(list,Path_Entry{name=v.names[i],readonly=readonly,info=v.types[i],next=next,navigable=navigable,fits=type_fits(v.types[i],kind)})
     }
 }
 
@@ -188,8 +190,8 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
             if e.name!=name {continue}
             if s.kind==.Entity && e.storage {break}
             if direct!=nil {
-                if s.kind==.Sources {direct^=e.storage}
-                if s.kind==.Entity {direct^=false}
+                if s.kind==.Sources {direct^=true}
+                if s.kind==.Entity || e.readonly {direct^=false}
             }
             leaf,found=e.info,true
             // A number after an array names its element.
@@ -234,12 +236,11 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,text:[]u8,row:int,
     #reverse for list in lists[:count] {
         items:=ui.tree_string(text,nodes[list].bind_items)
         if items=="" {return {},false}
-        storage:=false
-        _,leaf:=path_walk(info,scope,items,data,direct=&storage) or_return
+        writable:=false
+        _,leaf:=path_walk(info,scope,items,data,direct=&writable) or_return
         if direct!=nil {
-            _,array:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Array)
-            _,enumerated:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Enumerated_Array)
-            direct^=count==1 && storage && (array || enumerated)
+            shape,_:=binding_type(leaf)
+            direct^=count==1 && writable && (shape.kind==.Array || shape.kind==.Slice)
         }
         // A component named alone, outside lists, is its table: each row that struct.
         if scope.kind==.Sources && info!=nil && strings.index_byte(items,'.')<0 {
@@ -256,6 +257,7 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,text:[]u8,row:int,
         }
         if elem==nil || elem.size==0 {return {},false}
         if next_scope,navigable:=type_next(info,elem);navigable {
+            if direct!=nil && core.record_of_ref(info,elem.id)>=0 {direct^=false}
             scope=next_scope
         } else {
             scope={kind=.Value,info=elem}
@@ -411,12 +413,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         // is checked where it is; so is what a List of such a path holds, and a
         // text with one in its braces.
         if bind_late(&tree,node,failure) {
-            switch {
-            case failure.template && failure.binding==.Format: node.binds[.Format]={}
-            case failure.template:                             node.text_length=0
-            case failure.binding==.Items && node.kind==.List:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
-            case:                                              node.binds[failure.binding]={};if failure.binding==.Value {node.set_count=0}
-            }
+            clear_failed_binding(&tree,node,failure)
             continue
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
@@ -435,16 +432,25 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         }
         out[count]=problem
         count+=1
-        // What failed binds nothing from now on, so the next check finds the
-        // next; what a List holds would fail with its items.
-        switch {
-        case failure.template && failure.binding==.Format: node.binds[.Format]={}
-        case failure.template:         node.text_length=0
-        case failure.binding==.Items:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
-        case:                          node.binds[failure.binding]={};if failure.binding==.Value {node.set_count=0}
-        }
+        clear_failed_binding(&tree,node,failure)
     }
     return
+}
+
+// Leave what failed out of the next check, including controls that rely on its list scope.
+@(private)
+clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) {
+    switch {
+    case failure.template && failure.binding==.Format: node.binds[.Format]={}
+    case failure.template: node.text_length=0
+    case failure.binding==.Items && node.kind==.List:
+        for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {
+            inner.binds={};inner.text_length=0;inner.drop_mode=.None;inner.set_count=0
+        }
+    case:
+        node.binds[failure.binding]={}
+        if failure.binding==.Value {node.set_count=0;node.drop_mode=.None}
+    }
 }
 
 // Whether what failed is a path that starts with @: one only a use knows.
@@ -546,17 +552,18 @@ bind_check_all :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocat
 draw_names_check :: proc(info:^core.World_Info,r:^ui.Tree_Data,out:[]Bind_Problem) -> (count:int) {
     if info==nil {return}
     for &n in r.nodes {
-        if n.kind!=.Draw || count>=len(out) {continue}
+        if n.kind!=.Draw && n.kind!=.Custom || count>=len(out) {continue}
         name:=ui.tree_string(r.text,n.draw)
         known:=false
-        for d in info.draws {known||=d.name==name}
+        for d in info.draws {known||=d.name==name && d.build==(n.kind==.Custom)}
         if known {continue}
         out[count]={row=-1,use=-1,node=-1,fault=.Name}
         node:=serial.text_field(n.name[:])
+        attr:="ui" if n.kind==.Custom else "draw"
         if name=="" {
-            ui.tree_text_set(out[count].path[:],fmt.tprintf("Draw '%s' has no draw: name the @(draw) procedure of the game that draws it",node))
+            ui.tree_text_set(out[count].path[:],fmt.tprintf("%v '%s' has no draw: name the @(%s) procedure",n.kind,node,attr))
         } else {
-            ui.tree_text_set(out[count].path[:],fmt.tprintf("Draw '%s' names '%s': write @(draw=\"%s\") on a procedure of game/ and build",node,name,name))
+            ui.tree_text_set(out[count].path[:],fmt.tprintf("%v '%s' names '%s': write @(%s=\"%s\") on a procedure of game/ and build",n.kind,node,name,attr,name))
         }
         count+=1
     }

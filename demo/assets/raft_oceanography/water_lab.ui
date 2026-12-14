@@ -768,8 +768,9 @@
               "stroke": "#8ca5d7"
             }
           },
-          "choice": false,
-          "bind_value": "Water_Lab_State.open",
+          "set": {
+            "Water_Lab_State.open": false
+          },
           "padding": 8,
           "children": [
             {

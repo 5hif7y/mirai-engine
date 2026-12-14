@@ -1,7 +1,7 @@
 # Grids, slots and dragging
 
-A grid of slots the player fills by dragging, with the mouse or without it. The interface moves
-nothing by itself: it reports what was dragged where and the game writes its own data.
+Players can drag items with the mouse or move them using focus. Choose a built-in operation
+for ordinary moves or handle the drop in the game for custom rules.
 
 ## A grid
 
@@ -24,6 +24,22 @@ The first child here spans both rows. Further rows fit their contents.
 Use `"direction":"wrap"` with fixed or minimum child widths to move whole controls onto
 another line when the panel narrows. For a stable column count use `grid_tracks` with
 `"grow"` or percentages. Check both widths with `ui.capture` and its `size` argument.
+
+## Swap and reorder
+
+```json
+{"kind":"List","bind_items":"Bag.slots","children":[
+  {"kind":"Box","name":"slot","flags":["Draggable","Drop"],"drop_mode":"Swap",
+   "width":64,"height":64,"children":[{"kind":"Image","bind_image":"item.icon"}]}]}
+{"kind":"Box","name":"hand","flags":["Draggable","Drop"],"drop_mode":"Swap",
+ "bind_value":"Bag.equipped","width":64,"height":64}
+```
+
+A handle in a bound list carries its item by default. A box can name a specific field with
+`bind_value`. The destination decides what happens. `Swap` exchanges two writable values of
+the same type. `Reorder` moves a whole item within one array or slice, shifting the other
+items in order. The engine checks both ends and reports `Dropped` on success or
+`Drop_Refused` for an invalid move. Use the default `None` to handle the move yourself.
 
 ## Drag and drop
 

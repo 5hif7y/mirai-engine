@@ -55,17 +55,21 @@
                   "fill": "#2e384e"
                 },
                 "variants": {
-                  "rare": {
+                  "Rare": {
                     "stroke": "#50a0ff",
                     "border": 2
                   },
-                  "epic": {
+                  "Epic": {
                     "stroke": "#c85aff",
                     "border": 2
                   }
                 }
               },
+              "bind_value": "Interface_Demo.equipped",
+              "bind_variant": "Interface_Demo.equipped.item.rarity",
+              "drop_mode": "Swap",
               "flags": [
+                "Draggable",
                 "Drop"
               ],
               "width": 64,
@@ -76,7 +80,7 @@
                 {
                   "name": "hand_icon",
                   "kind": "Image",
-                  "bind_image": "Interface_Demo.equipped.icon",
+                  "bind_image": "Interface_Demo.equipped.item.icon",
                   "width": 44,
                   "height": 44
                 }
@@ -93,7 +97,7 @@
               "fields": [
                 {
                   "name": "item",
-                  "path": "Interface_Demo.equipped.name"
+                  "path": "t(Interface_Demo.equipped.item.title)"
                 }
               ],
               "width": 220
@@ -128,17 +132,18 @@
                   "fill": "#2e384e"
                 },
                 "variants": {
-                  "rare": {
+                  "Rare": {
                     "stroke": "#50a0ff",
                     "border": 2
                   },
-                  "epic": {
+                  "Epic": {
                     "stroke": "#c85aff",
                     "border": 2
                   }
                 }
               },
-              "bind_variant": "rarity",
+              "bind_variant": "item.rarity",
+              "drop_mode": "Swap",
               "flags": [
                 "Draggable",
                 "Drop"
@@ -151,7 +156,7 @@
                 {
                   "name": "icon",
                   "kind": "Image",
-                  "bind_image": "icon",
+                  "bind_image": "item.icon",
                   "width": 44,
                   "height": 44
                 },
@@ -200,23 +205,13 @@
                     {
                       "name": "about",
                       "kind": "Rich_Text",
-                      "text": "<b>{name}</b> <color=#8fc8ff>{rarity}</color>",
+                      "text": "<b>{t(item.title)}</b> <color=#8fc8ff>{item.rarity}</color>",
                       "look": {
                         "fill": "#000000eb",
                         "radius": 6,
                         "size": 13,
                         "color": "#ffffff"
                       },
-                      "fields": [
-                        {
-                          "name": "name",
-                          "path": "name"
-                        },
-                        {
-                          "name": "rarity",
-                          "path": "rarity"
-                        }
-                      ],
                       "width": 180
                     }
                   ]

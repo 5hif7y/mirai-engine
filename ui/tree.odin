@@ -123,6 +123,7 @@ Node :: struct {
     choice:u16,       // what a Radio writes, and a Button that binds a value when it is clicked
     limit:u16,        // bytes a Field takes; 0: as many as its value holds
     delay:f32,        // seconds a Tooltip waits; 0: TOOLTIP_DELAY
+    drop_mode:Drop_Mode,
     tag,accepts:u64,  // name_hash of what a Draggable carries and of what a Drop takes; 0: anything
     ghost:u64,        // name of the node built under the pointer while it is dragged; 0: a copy of it
     particle:base.Asset_Id, // what a Particles plays
@@ -265,6 +266,7 @@ Node_Desc :: struct {
     choice_name,initial,navigate:string,
     choice_bool,back:bool,
     delay:f32,
+    drop_mode:Drop_Mode,
     tag,accepts,ghost:string,
     particle:base.Asset_Id,
     draw:string,
@@ -331,7 +333,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     }
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
-        index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
         initial=hashed(desc.initial),navigate=hashed(desc.navigate),back=desc.back,choice_bool=desc.choice_bool,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
@@ -542,11 +544,13 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             }
         }
         value_path:=name(tree,&node,.Value)
+        b.field=node.kind==.Field
+        b.control=node.kind in Node_Kinds{.Field,.Button,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown}
         want:=bind_kind(.Value,node.kind)
         if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
             b.value,o[.Value]=expr_bind(instance,scope,value_path,want)
         } else {b.value,o[.Value]=tree_bind_field(instance,scope,value_path,want)}
-        if node.kind==.Progress && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
+        if node.kind==.Progress && b.value.ops==0 && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
         if b.value.kind==.String && node.kind!=.Switcher {o[.Value]=false}
         if b.value.text && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
         b.visible,o[.Visible]=expr_bind(instance,scope,name(tree,&node,.Visible),.Number)
@@ -560,6 +564,15 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             if !bound {ok=false;instance.failure.node,instance.failure.binding=i,binding;break}
         }
         if !ok {break}
+        if node.drop_mode!=.None || .Draggable in node.flags {
+            valid:=drop_plan(instance,&node,i)
+            if node.drop_mode!=.None && (.Drop not_in node.flags || !valid || node.drop_mode>max(Drop_Mode)) {
+                instance.failure={node=i,binding=.Value}
+                tree_text_set(instance.failure.reason[:],"drop_mode needs Drop and a writable value, or a whole list item for Reorder")
+                ok=false
+                break
+            }
+        }
         scope.locals=node.locals[.Values]
         if !actions_plan(instance,tree,scope,i) || !choices_plan(instance,tree,&node,i) {ok=false;break}
         // A localized text is read in the language of now, and its paths with it.
@@ -664,6 +677,9 @@ Tree_Event_Kind :: enum u8 {
     Drop_Refused, // what was dragged was let go over it with a tag the node does not accept: from names it
 }
 Tree_Event :: struct {
+    drop_mode:Drop_Mode,
+    from_node:i32,
+    previous:f64,
     assignment:u32, // one-based index of a Button set destination
     name:u64,  // name_hash of the node
     node:i32,
@@ -1020,7 +1036,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     if skip {ctx.unfocusable+=1}
     defer if skip {ctx.unfocusable-=1}
     // A Button is a control: what it holds is built inside it (tree_button).
-    if node_kind_holds(node.kind) && node.kind!=.Button {
+    if node.kind==.Custom || node_kind_holds(node.kind) && node.kind!=.Button {
         tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled)
         return next
     }
@@ -1079,6 +1095,21 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     around:=b.drop
     if .Drop in node.flags {b.drop=node_id}
     #partial switch node.kind {
+    case .Custom:
+        box_begin(ctx,box)
+        if ctx.draw_user!=nil {
+            id_push(ctx,node_id)
+            click:=Custom_Click{item=item}
+            data:=tree_draw_node(node,style,b.instance.bounds[index].value,values,item)
+            data.click=&click
+            ctx.draw_user(ctx.draw_user_data,ctx,data)
+            id_pop(ctx)
+            if click.clicked && !disabled && !b.desc.passive {
+                tree_emit(b,{kind=.Clicked,node=i32(index),name=node.name,item=click.item})
+                b.animating=true
+            }
+        }
+        box_end(ctx,box)
     case .Popup,.Context_Menu: tree_build_popup(ctx,b,node,index,next,slot,node_id,values,copy,item,&box)
     case .Modal:               tree_build_modal(ctx,b,node,index,next,node_id,values,copy,item,&box)
     case:                      tree_build_box(ctx,b,node,index,next,slot,node_id,values,copy,item,&box,{width=style.bar,track=style.track,knob=style.knob,held=style.mark,radius=style.radius})

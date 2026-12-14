@@ -81,10 +81,8 @@ Bind_Host :: struct {
     // far apart they start, and a stamp that moves when any of them changes
     // or rows come and go (0: they are compared). nil data: no rows.
     rows:proc(user:rawptr,name:u64) -> (data:rawptr,count,stride:int,stamp:u64),
-    // Whether a control bound to a field of this storage writes it itself:
-    // its Changed event then says what it wrote instead of asking the game.
-    // nil: none does.
-    commits:proc(user:rawptr,name:u64) -> bool,
+    // Return a writable source and mark it changed, or nil for an unowned row.
+    edit:proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr,
 }
 
 @(private)
@@ -101,7 +99,6 @@ Bind_Region :: struct {
     parent:i32,        // Hop: the region whose bytes hold its entity; Array: whose bytes hold the array (a Rows: the table)
     name:u64,          // Source, Hop, Rows: name_hash of the source or the component
     type:serial.Type_Index, // Source, Hop, Rows: of its bytes; Array: of its elements
-    storage:bool,      // Source
     src:u32,           // Hop: where its entity is in the bytes of parent; Array: where the array is
     entity:u32,        // Hop: where its entity is packed, in its frame
     count,stride:u32,  // Array: its elements, and their size in the game; Rows: the rows the table has now and how far apart
@@ -124,7 +121,14 @@ Bind_Range :: struct {region:i32,src,dst,size:u32,step,start:f32,floor:bool}
 
 // Where the paths of a node start.
 @(private)
+Field_Access :: struct {
+    field:u32, // one-based index in schema.fields, stable as the schema grows
+    readonly:bool,
+}
+
+@(private)
 Bind_Scope :: struct {
+    access:Field_Access,
     locals:Local_Scope,
     copies:u32,
     kind:enum u8 {Sources,Struct,Entity,Value},
@@ -145,6 +149,9 @@ Bind_Failure :: struct {
 
 @(private)
 Bound :: struct {
+    access:Field_Access,
+    src:u32, // original offset before packing
+    type:serial.Type_Index,
     first,ops:u32, // instructions, zero for a direct field
     local:[^]Local_Value,
     divisor:u32,
@@ -168,7 +175,15 @@ bound_choices :: proc(b:Bound) -> []serial.Choice {
     return serial.schema_choices(b.choices_of,b.choices_type) if b.choices_of!=nil else nil
 }
 @(private)
-Node_Bound :: struct {action_first,action_count:u32,choice:f64,options_first,options_count:int,text,value:Bound,visible,selected,disabled:Bound,image,tint,variant,options:Bound}
+Node_Bound :: struct {
+    control,field,draggable:bool,
+    drag_name:u64,
+    drop_mode:Drop_Mode,
+    action_first,action_count:u32,
+    choice:f64,
+    options_first,options_count:int,
+    text,value,visible,selected,disabled,image,tint,variant,options:Bound,
+}
 // The array a List builds its node for.
 @(private)
 Node_Items :: struct {
@@ -260,11 +275,12 @@ bind_offset :: proc(instance:^Tree_Instance,region:i32,src,size:u32) -> (offset:
 // of the region, and its type. Without a host only the regions the plan
 // holds are found.
 @(private)
-bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^bool=nil) -> (region:i32,offset:u32,type:serial.Type_Index,ok:bool) {
+bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^bool=nil,access:^Field_Access=nil) -> (region:i32,offset:u32,type:serial.Type_Index,ok:bool) {
     schema:=instance.schema
     if schema==nil || path=="" || len(path)>1 && strings.has_suffix(path,".") {return}
     host:=instance.host
     s:=scope
+    if access!=nil {access^=scope.access}
     if path=="." {
         if s.kind==.Value || s.kind==.Struct || s.kind==.Entity && s.type!=0 {return s.region,s.offset,s.type,true}
         return
@@ -286,7 +302,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^
                 if host.source==nil {return}
                 t,storage,found:=host.source(host.user,hash)
                 if !found || storage && s.kind==.Entity {return}
-                source.type,source.storage=t,storage
+                source.type=t
             }
             at:=bind_region(instance,source)
             if at<0 {return}
@@ -327,6 +343,10 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^
             }
             field:=serial.schema_field(schema,s.type,hash)
             if field==nil {return}
+            if access!=nil {
+                access.field=u32(mem.ptr_sub(field,&schema.fields[0]))+1
+                access.readonly||= .Read_Only in field.flags
+            }
             type:=field.type
             t:=serial.schema_type(schema,type)
             s.offset+=field.offset
@@ -367,7 +387,7 @@ bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
     case .Value:
         #partial switch node {
         case .View: return .Entity
-        case .Draw: return .Any
+        case .Draw,.Custom,.Box: return .Any
         case .Switcher,.Selector,.Dropdown: return .Shown
         case .Slider,.Number: return .Numeric
         case .Checkbox: return .Toggle
@@ -429,29 +449,35 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
     if path=="" {return {},true}
     if path[0]=='$' {return local_bind(instance,scope,path[1:],want)}
     schema:=instance.schema
-    region,offset,field_type:=bind_resolve(instance,scope,path) or_return
+    access:Field_Access
+    region,offset,field_type:=bind_resolve(instance,scope,path,access=&access) or_return
     t:=serial.schema_type(schema,field_type)
     if t!=nil && t.kind==.Struct && t.id!=nil && t.id==instance.text_type && want==.Shown {
         key:=serial.schema_field(schema,field_type,base.name_hash("key"))
         if key==nil {return}
+        access.readonly=true
         offset+=key.offset
         t=serial.schema_type(schema,key.type)
     }
     if !binding_schema_accepts(schema,t,want) || t.size==0 {return}
-    bound={offset=offset,size=t.size,region=region,kind=t.kind,bound=true}
+    bound={access=access,src=offset,type=field_type,offset=offset,size=t.size,region=region,kind=t.kind,bound=true}
     if t.kind==.String {bound.text=true}
-    if t.kind==.Enum {
-        bound.choices_of,bound.choices_type=schema,field_type
-        // The wire schema records member values but no signedness.
-        for c in bound_choices(bound) {
-            if t.size<8 && t.size>0 && c.value>=i64(1)<<(t.size*8-1) {bound.unsigned_enum=true;break}
-        }
-    } else if t.kind==.Array && want!=.Any {
+    if t.kind==.Enum {bind_enum(&bound,schema)}
+    if t.kind==.Array && want!=.Any {
         bound.count,bound.elem=t.count,serial.schema_type(schema,t.elem).kind
         bound.text=want!=.Color
     }
     bind_want(instance,region,offset,t.size) or_return
     return bound,true
+}
+
+// The wire schema records member values but no signedness.
+@(private)
+bind_enum :: proc(b:^Bound,schema:^serial.Schema) {
+    b.choices_of,b.choices_type=schema,b.type
+    for c in bound_choices(b^) {
+        if b.size<8 && b.size>0 && c.value>=i64(1)<<(b.size*8-1) {b.unsigned_enum=true;break}
+    }
 }
 
 // Writes value into the bytes of the text field b, without what it held.
@@ -587,57 +613,6 @@ tree_option_chosen :: proc(values:rawptr,b:Bound,options:string) -> int {
     }
 }
 
-// Writes what a Changed event of a control asks for into the game, for a node
-// bound to a field of a storage the host writes this way (Bind_Host.commits),
-// including Field controls (bound via bind_text) and controls inside a List
-// over a fixed array of a committing storage. False: the event is for the game
-// to answer.
-tree_commit_event :: proc(instance:^Tree_Instance,event:Tree_Event,host:^Bind_Host) -> bool {
-    if event.kind!=.Changed || event.node<0 || int(event.node)>=len(instance.bounds) {return false}
-    plan:=&instance.bounds[event.node]
-    bound:=plan.value
-    if event.assignment!=0 {
-        if event.assignment>plan.action_count {return false}
-        bound=instance.actions[plan.action_first+event.assignment-1].field
-    }
-    if !bound.bound {
-        if text:=instance.bounds[event.node].text;text.bound && text.text {bound=text}
-    }
-    if !bound.bound || bound.region<0 || int(bound.region)>=len(instance.regions) {return false}
-    r:=instance.regions[bound.region]
-    source_name:u64
-    base_offset:u32
-    origin:u32
-    switch {
-    case r.kind==.Local: return true
-    case r.kind==.Source && r.storage:
-        source_name,origin=r.name,r.dst
-    case r.kind==.Array && !r.slice && event.item>=0 && u32(event.item)<r.count && r.parent>=0 && int(r.parent)<len(instance.regions):
-        parent:=instance.regions[r.parent]
-        if parent.kind!=.Source || !parent.storage {return false}
-        source_name,base_offset=parent.name,r.src+u32(event.item)*r.stride
-    case:
-        return false
-    }
-    if host==nil || host.commits==nil || host.fetch==nil || !host.commits(host.user,source_name) {return false}
-    data,_:=host.fetch(host.user,source_name,0)
-    if data==nil {return false}
-    for range in instance.ranges[r.first:][:r.ranges] {
-        at:=origin+range.dst
-        if bound.offset<at || bound.offset+bound.size>at+range.size {continue}
-        in_game:=bound
-        in_game.offset=base_offset+range.src+bound.offset-at
-        if bound.text {
-            text:=event.text
-            bound_write_text(data,in_game,base.text_get(text[:]))
-        } else {
-            bound_write(data,in_game,event.value)
-        }
-        return true
-    }
-    return false
-}
-
 // The array a Selector or a Dropdown takes its options from: of texts, or
 // of enums shown by the names of their values.
 @(private)
@@ -679,7 +654,8 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
             return {count=rows,region=array,bound=true,rows=true},{kind=.Struct,region=array,type=type},true
         }
     }
-    region,offset,field_type:=bind_resolve(instance,scope,path) or_return
+    access:Field_Access
+    region,offset,field_type:=bind_resolve(instance,scope,path,access=&access) or_return
     t:=serial.schema_type(schema,field_type)
     if !binding_schema_accepts(schema,t,.Items) {return}
     e:=serial.schema_type(schema,t.elem)
@@ -699,6 +675,7 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
     case:
         element={kind=.Value,region=array,offset=0,type=t.elem}
     }
+    element.access=access
     return items,element,true
 }
 
@@ -1049,7 +1026,9 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
             if used_default!=nil {used_default^=true}
         }
         part:Template_Part
-        part.bound=expr_bind(instance,scope,path,.Shown,tree,node) or_return
+        if alias:=tree_field_path(tree,node,path);alias!="" {
+            part.bound=expr_bind(instance,scope,alias,.Shown) or_return
+        } else {part.bound=expr_bind(instance,scope,path,.Shown,tree,node) or_return}
         if !part.bound.bound {return true,false}
         if strings.has_prefix(spec,"+") {part.sign=true;spec=spec[1:]}
         kind:=part.bound.kind

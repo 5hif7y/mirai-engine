@@ -272,6 +272,23 @@ the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses 
     input.pad={}
     test_shop_drag_frame(&ctx,&input,&s,&by_focus)
     testing.expect(t,ctx.drag.id==0 && test_paint(&ctx,"Apple")==nil,"lost focus cancels carried drag")
+    // If the target precedes the source, the source sees the release after the target consumes it.
+    clear(&by_pointer)
+    test_point(&input,test_rect(t,&ctx,tree_element_id(&ctx,"pear")))
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_press(&input)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_point(&input,basket)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_release(&input)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    started,dropped:=0,0
+    for e in by_pointer {
+        if e.kind==.Dragged && e.name==p {started+=1}
+        if e.kind==.Dropped && e.name==k && e.from==p {dropped+=1}
+    }
+    testing.expectf(t,started==1 && dropped==1,"one drag to an earlier target: %v",by_pointer[:])
     // A rejecting child Drop inside an accepting parent Drop emits only Drop_Refused (no double drop).
     tree_instance_destroy(&s.instance)
     outer:=tree_node(&s.tree,root,{kind=.Box,name="outer_drop",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(40),height=fixed(40)}})

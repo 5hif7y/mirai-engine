@@ -591,7 +591,7 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
         if name!=base.name_hash("Test") {return}
         return (^Test_Host)(user).type,true,true
     }
-    host.commits=proc(user:rawptr,name:u64) -> bool {return name==base.name_hash("Test")}
+    host.edit=test_edit
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,host))
     defer tree_instance_destroy(&s.instance)
     input:=test_input()
@@ -610,13 +610,13 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
     for c in cases {
         clicked,changed:=-1,-1
         events:=click(t,&ctx,&input,&s,c.name)
-        for event,i in events {
+        for &event,i in events {
             if event.name!=base.name_hash(c.name) {continue}
             if event.kind==.Clicked {clicked=i}
             if event.kind==.Changed {
                 changed=i
                 testing.expectf(t,event.value==c.value,"%s wrote %v",c.name,event.value)
-                testing.expect(t,tree_commit_event(&s.instance,event,host))
+                testing.expect(t,tree_commit_event(&s.instance,&event,host))
             }
         }
         testing.expectf(t,clicked>=0 && (changed>clicked)==c.writes && (changed>=0)==c.writes,"%s: clicked %d, changed %d",c.name,clicked,changed)

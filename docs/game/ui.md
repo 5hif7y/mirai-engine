@@ -30,7 +30,8 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
 ## Screens
 
 A screen is an entity with a `UI_Screen`; its `.ui` binds paths to components of that entity or
-to storages. No step draws widgets: code draws a [`Draw` node](ui/hud-panels.md#custom-drawing).
+to storages. Game code can [build widgets](ui/expressions.md#custom-widgets) during layout or
+[paint a canvas](ui/hud-panels.md#custom-drawing) after layout.
 
 ```odin
 hud:=gui.UI_Screen{asset=hud_id}                              // Passive: draws, takes no input
@@ -55,7 +56,9 @@ A button that only changes pages can set `navigate` or write directly to the pag
 A step reads item, drag and component events through `core.Ref(gui.UI_Events)`. Read events in a
 frame step if the clock can stop. Pass `^gui.Gui` to check a name against the interface.
 
-- Controls bound to storage write it. For component bindings, read `Changed` and update the row.
+- Controls commit to writable storage and component fields before reporting `Changed`.
+  Read the event for side effects. For a numeric edit, `event.previous` holds the value before
+  the write. See [binding permissions](ui/expressions.md#writing-game-data).
 - `gui.menu_pressed(events)` is the `menu` action (Escape, Start, rebound in `Input_Settings` like
   any other) when no interface used that Escape: what opens and closes a menu.
 

@@ -28,14 +28,14 @@ import "mirai:std/serial"
 //   @(step="fixed late",loops="game editor",stage="end",after="a b",before="c",server)
 //   @(net_message) @(net_message,from="client",reliable) @(net_message,from="owner")
 //   @(params) @(names) @(name_bits="T") @(name="...") @(actions)
-//   @(draw="minimap")
+//   @(draw="minimap") @(ui="picker")
 //   @(mind="zombie") on a think procedure, @(act="Chase Circle") on an action of its enum
 //
 // The engine's libraries (core, engine/*), the runtime/ of the active plugins
 // and the game/ of the project go into World and Shared; the editor and the
 // editor/ of plugins and of the project into Editor_World.
 
-CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,server,shared,locks,host,by_world,copy,copy_kept,swap,diff,free,replicated,setting,description,queue,keep,persist,save_prepare,single,far,derived,reset,net_message,from,reliable,params,names,name_bits,name,name_requires,presentation,record,actions,draw,mind,act,was,test_world,editor"
+CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,server,shared,locks,host,by_world,copy,copy_kept,swap,diff,free,replicated,setting,description,queue,keep,persist,save_prepare,single,far,derived,reset,net_message,from,reliable,params,names,name_bits,name,name_requires,presentation,record,actions,draw,ui,mind,act,was,test_world,editor"
 
 PHASES :: [7]string{"input","fixed","frame","late","ui","render","release"}
 UI_PHASE :: 4 // where the interfaces are built: the engine and the editor draw in it, a game shows .ui documents
@@ -258,10 +258,10 @@ Mind_Proc :: struct {
     args:[dynamic]int,
 }
 
-// A procedure of the game that draws the Draw nodes of the interfaces that
-// name it, @(draw="name").
+// A named game callback for layout (@(ui)) or painting (@(draw)).
 @(private="file")
 Draw_Proc :: struct {
+    build:bool,
     name,ident:string,
     pkg:^Package,
     where_:string,
@@ -1233,7 +1233,7 @@ types_settle :: proc(g:^Generator) {
     }
 }
 
-// The procedures @(draw="name"): each receives the context it draws in and the
+// The @(draw) and @(ui) procedures each receive the context and the
 // node, proc(ctx:^ui.Context,node:ui.Draw_Node), and is in the game binary.
 @(private="file")
 draws_read :: proc(g:^Generator,pkg:^Package) {
@@ -1243,20 +1243,26 @@ draws_read :: proc(g:^Generator,pkg:^Package) {
             if !is_value || len(decl.names)!=1 || len(decl.values)!=1 {continue}
             options:=attributes_read(decl.attributes[:])
             name,is_draw:=options["draw"]
-            if !is_draw {continue}
+            custom,build:=options["ui"]
+            if !is_draw && !build {continue}
+            attr:="draw"
+            if build {attr,name="ui",custom}
             ident:=ident_name(decl.names[0])
             where_:=fmt.aprintf("%s(%d)",file.fullpath,decl.pos.line)
             literal,is_proc:=decl.values[0].derived.(^ast.Proc_Lit)
             FORM :: "proc(ctx:^ui.Context,node:ui.Draw_Node)"
             switch {
+            case build && is_draw:
+                append(&g.errors,fmt.aprintf("%s: %s must declare only one of @(draw) and @(ui)",where_,ident))
+                continue
             case !is_proc:
-                append(&g.errors,fmt.aprintf("%s: @(draw) on %s, which is not a procedure; it goes on a %s",where_,ident,FORM))
+                append(&g.errors,fmt.aprintf("%s: @(%s) on %s, which is not a procedure; it goes on a %s",where_,attr,ident,FORM))
                 continue
             case name=="":
-                append(&g.errors,fmt.aprintf("%s: %s has @(draw) without a name: write @(draw=\"name\"), the name the Draw nodes of the interfaces say in draw",where_,ident))
+                append(&g.errors,fmt.aprintf("%s: %s has @(%s) without a name: write @(%s=\"name\")",where_,ident,attr,attr))
                 continue
             case pkg.editor:
-                append(&g.errors,fmt.aprintf("%s: %s is a @(draw) of an editor package: the game has no editor code, and its interfaces draw in the game; declare it in a library or in game/",where_,ident))
+                append(&g.errors,fmt.aprintf("%s: %s is a @(%s) of an editor package: declare it in a library or in game/",where_,ident,attr))
                 continue
             }
             types:=make([dynamic]^ast.Expr,context.temp_allocator)
@@ -1269,7 +1275,7 @@ draws_read :: proc(g:^Generator,pkg:^Package) {
                 fits=is_pointer && type_key(g,file,pkg,pointer.elem)=="mirai:ui.Context" && type_key(g,file,pkg,types[1])=="mirai:ui.Draw_Node"
             }
             if !fits {
-                append(&g.errors,fmt.aprintf("%s: %s is a @(draw) and is not a %s: it draws from the node alone, whose data is the bytes of the field the node binds as its value (ui.draw_value); write what it shows into a component or a storage in a frame step and bind it",where_,ident,FORM))
+                append(&g.errors,fmt.aprintf("%s: %s is a @(%s) and is not a %s",where_,ident,attr,FORM))
                 continue
             }
             taken:=false
@@ -1280,7 +1286,7 @@ draws_read :: proc(g:^Generator,pkg:^Package) {
             }
             if taken {continue}
             pkg.used=true
-            append(&g.draws,Draw_Proc{name=name,ident=ident,pkg=pkg,where_=where_})
+            append(&g.draws,Draw_Proc{build=build,name=name,ident=ident,pkg=pkg,where_=where_})
         }
     }
 }
@@ -1335,7 +1341,7 @@ steps_read :: proc(g:^Generator,pkg:^Package) {
                 if !found {append(&g.errors,fmt.aprintf("%s: %s has the phase %q; the phases are input fixed frame late ui render release",where_,name,part))}
             }
             if s.phases[UI_PHASE] && !pkg.editor && !strings.has_prefix(pkg.path,"mirai:") {
-                append(&g.errors,fmt.aprintf("%s: %s is a step of the ui phase in a game: a game shows its interfaces as .ui documents on a UI_Screen or a World_Widget, which bind the components and storages it writes in a frame step; what only code can draw is a Draw node of the .ui and a procedure @(draw=\"name\")",where_,name))
+                append(&g.errors,fmt.aprintf("%s: %s is a step of the ui phase in a game: a game shows its interfaces as .ui documents on a UI_Screen or a World_Widget, which bind the components and storages it writes in a frame step; use Custom with @(ui=\"name\") for widgets or Draw with @(draw=\"name\") for painting",where_,name))
             }
             if loop_text,has_loops:=options["loops"];has_loops {
                 for part in strings.fields(loop_text) {
@@ -2917,7 +2923,7 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
         fmt.sbprintf(w,"    steps[%d]={{name=%q,library=%q,phases={{%s}},loops={{%s}},call=call_%s,plugin=%q,game=%v}}\n",si,s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),s.name,project.import_plugin(s.pkg.path),game_package(s.pkg))
     }
     fmt.sbprintf(w,"    draws:=make([]%s.Draw_Info,%d)\n",core_alias,len(g.draws))
-    for d,di in g.draws {fmt.sbprintf(w,"    draws[%d]={{%q,rawptr(%s.%s)}}\n",di,d.name,d.pkg.alias,d.ident)}
+    for d,di in g.draws {fmt.sbprintf(w,"    draws[%d]={{%q,rawptr(%s.%s),%v}}\n",di,d.name,d.pkg.alias,d.ident,d.build)}
     fmt.sbprintf(w,"    info:%s.World_Info\n",core_alias)
     fmt.sbprint(w,"    info.sizes={.World=size_of(World),.Shared=size_of(Shared),.Editor=size_of(Editor)}\n")
     fmt.sbprint(w,"    info.aligns={.World=align_of(World),.Shared=align_of(Shared),.Editor=align_of(Editor)}\n")

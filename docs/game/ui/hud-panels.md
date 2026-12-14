@@ -61,13 +61,13 @@ of the drawing procedure and `bind_value` to the data it needs.
 ```odin
 @(component)
 Minimap :: struct {marks:[16][2]f32, count:i32}
-
 @(draw="minimap")
 minimap_draw :: proc(ctx:^ui.Context, node:ui.Draw_Node) {
     ui.draw_rounded(ctx, node.rect, 6, node.fill)
-    map := ui.draw_value(node, Minimap) or_return
+    marks, ok := ui.draw_value(node, Minimap)
+    if !ok {return}
     r, dot := node.rect, node.mark
-    for at in map.marks[:map.count] {ui.draw_circle(ctx, {r.x, r.y} + at*{r.w, r.h}, 3, dot)}
+    for at in marks.marks[:marks.count] {ui.draw_circle(ctx, {r.x, r.y} + at*{r.w, r.h}, 3, dot)}
 }
 ```
 

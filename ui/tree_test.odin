@@ -28,6 +28,9 @@ Test_Hud_Tree :: struct {
 
 // A host of one source, Test, whose bytes are values: the tests bind "Test.field".
 Test_Host :: struct {host:Bind_Host,type:serial.Type_Index,values:rawptr,stamp:u64}
+test_edit :: proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
+    return (^Test_Host)(user).values if name==base.name_hash("Test") else nil
+}
 test_host :: proc(h:^Test_Host,schema:^serial.Schema,type:serial.Type_Index,values:rawptr) -> ^Bind_Host {
     h^={type=type,values=values}
     h.host={user=h,schema=schema,

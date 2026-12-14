@@ -866,19 +866,19 @@ a_commit_writes_the_field_of_a_storage_the_host_lets_write :: proc(t:^testing.T)
         if name!=base.name_hash("Test") {return}
         return (^Test_Host)(user).type,true,true
     }
-    host.commits=proc(user:rawptr,name:u64) -> bool {return name==base.name_hash("Test")}
+    host.edit=test_edit
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,host,nil,TEST_LANGUAGE))
     tree_values_refresh(&s.instance,host,0)
     node:=[2]i32{1,2}
-    testing.expect(t,tree_commit_event(&s.instance,{node=node[0],kind=.Changed,value=0.5},host))
+    testing.expect(t,tree_commit_event(&s.instance,&Tree_Event{node=node[0],kind=.Changed,value=0.5},host))
     testing.expect_value(t,s.values.volume,f32(0.5))
     event:=Tree_Event{node=node[1],kind=.Changed}
     base.text_set(event.text[:],"angry")
-    testing.expect(t,tree_commit_event(&s.instance,event,host))
+    testing.expect(t,tree_commit_event(&s.instance,&event,host))
     testing.expect(t,string(s.values.mood[:5])=="angry")
-    testing.expect(t,!tree_commit_event(&s.instance,{node=-1,kind=.Changed,value=9},host))
-    host.commits=nil
-    testing.expect(t,!tree_commit_event(&s.instance,{node=node[0],kind=.Changed,value=0.75},host))
+    testing.expect(t,!tree_commit_event(&s.instance,&Tree_Event{node=-1,kind=.Changed,value=9},host))
+    host.edit=nil
+    testing.expect(t,!tree_commit_event(&s.instance,&Tree_Event{node=node[0],kind=.Changed,value=0.75},host))
     testing.expect_value(t,s.values.volume,f32(0.5))
 }
 
@@ -1192,7 +1192,8 @@ list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
     tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,bind_text=".",bind_format="{:0}"})
 
     l_dyn:=tree_node(&tree,root,{kind=.List,name="dyn",bind_items="Test.dyn",count=4,layout={direction=.Row}})
-    tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,bind_text=".",bind_format="D{:0}"})
+    dval:=tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,bind_text=".",bind_format="D{:0}",
+        flags={.Draggable,.Drop},drop_mode=.Reorder})
 
     kit:=Kit{
         charges={0.25,0.5,1.0},
@@ -1239,4 +1240,54 @@ list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
     append(&kit.dyn,f32(11))
     test_frame(&ctx,&input,build,&run)
     testing.expect(t,test_paint(&ctx,"D11")!=nil)
+
+    // Commit against the live length even if the game shrank the list after layout.
+    host.host.edit=test_edit
+    move:=Tree_Event{kind=.Dropped,node=dval,from_node=dval,from=base.name_hash("dval"),
+        from_item=0,item=2,drop_mode=.Reorder}
+    testing.expect(t,tree_commit_drop(&inst,&inst,move,&host.host))
+    testing.expect(t,kit.dyn[0]==9 && kit.dyn[1]==11 && kit.dyn[2]==7)
+    pop(&kit.dyn)
+    testing.expect(t,!tree_commit_drop(&inst,&inst,move,&host.host))
+    testing.expect(t,kit.dyn[0]==9 && kit.dyn[1]==11)
+}
+
+@(test)
+custom_nodes_build_scoped_buttons_with_focus_and_clicks_during_layout :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    s.values.level=2
+    tree_node(&s.tree,-1,{kind=.Custom,name="picker",draw="levels",bind_value="Test.level",
+        layout={width=fixed(140),height=fixed(60),direction=.Column,padding=padding_all(4)}})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    ctx.draw_user=proc(user:rawptr,ctx:^Context,node:Draw_Node) {
+        level,ok:=draw_value(node,i32)
+        if !ok {return}
+        if node.name!=base.name_hash("levels") || node.click==nil {return}
+        for i in 0..<int(level^) {
+            if button(ctx,id(ctx,"pick",i),{label="Pick",width=80,height=24}).clicked {
+                node.click^={true,i32(i)}
+            }
+        }
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,test_game_build,&s)
+    id_push(&ctx,tree_element_id(&ctx,"picker"))
+    first,next:=id(&ctx,"pick",0),id(&ctx,"pick",1)
+    id_pop(&ctx)
+    a,b:=test_rect(t,&ctx,first),test_rect(t,&ctx,next)
+    testing.expect(t,a.x==4 && a.y==4 && b.y==28)
+    focus_set(&ctx,first)
+    input.pad={.Down}
+    test_frame(&ctx,&input,test_game_build,&s)
+    testing.expect_value(t,ctx.focus,next)
+    test_click(&ctx,&input,test_game_build,&s,next)
+    e,count:=test_game_events(&s,.Clicked,"picker")
+    testing.expect(t,count==1 && e.item==1)
+    test_frame(&ctx,&input,test_game_build,&s)
+    testing.expect(t,!s.result.animating)
 }

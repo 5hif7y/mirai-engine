@@ -100,7 +100,7 @@
                   }
                 }
               },
-              "bind_value": "Interface_Demo.life",
+              "bind_value": "Interface_Demo.health / Interface_Demo.most",
               "width": 240,
               "height": 12
             },

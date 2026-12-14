@@ -36,7 +36,7 @@
             "track": "#2c303e",
             "radius": 4
           },
-          "bind_value": "Interface_Demo.life",
+          "bind_value": "Interface_Demo.health / Interface_Demo.most",
           "width": 200,
           "height": 10
         }

@@ -447,9 +447,10 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
         // A Draw whose procedure the game does not declare keeps its place and shows nothing.
         if !instance.failed && app.info!=nil {
             for &node,at in content.tree.nodes[:content.tree.node_count] {
-                if node.kind!=.Draw || draw_named(app.info,node.draw)!=nil {continue}
+                if node.kind!=.Draw && node.kind!=.Custom || draw_named(app.info,node.draw,node.kind==.Custom)!=nil {continue}
                 file:[base.ASSET_ID_TEXT]u8
-                core.report(problems,e,"gui.draw","interface %s of its %s has a Draw, node %d, that names a procedure the game does not declare, so it shows nothing: write @(draw=\"name\") with the name its draw says on a proc(ctx:^ui.Context,node:ui.Draw_Node) of the game; mirai ui check names it",host.assets_name(app.assets,asset,&file),kind,at)
+                attr:="ui" if node.kind==.Custom else "draw"
+                core.report(problems,e,"gui.draw","interface %s of its %s has a %v, node %d, without a matching @(%s) procedure; mirai ui check names it",host.assets_name(app.assets,asset,&file),kind,node.kind,at,attr)
                 break
             }
         }
@@ -465,7 +466,7 @@ instance_free :: proc(gui:^Gui,instance:^Instance) {
 }
 
 // What the paths of the interfaces of a world read: its components and
-// storages, by their names. write: the world whose storages a control
+// storages, by their names. write: the world a control
 // commits to, only where controls commit.
 @(private)
 Bind :: struct {gui:^Gui,app:^host.App,world:core.World_Read,write:core.World_Ref}
@@ -482,7 +483,7 @@ bind_host :: proc(b:^Bind) -> ui.Bind_Host {
         clear(&gui.source_index)
     }
     gui.locale={host.app_texts(b.app),ui_language(core.ref(&gui.preferences))}
-    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,commits=bind_commits,
+    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,edit=bind_edit,
         record_type=bind_record_type,record=bind_record,text_type=core.Text,
         localize=ui.bind_localize,localize_user=&gui.locale}
 }
@@ -533,15 +534,6 @@ bind_named :: proc(b:^Bind,name:u64) -> ^Bound_Source {
     return &gui.sources[len(gui.sources)-1]
 }
 
-// A control bound to a field of a storage writes it: the settings and what the
-// game keeps of its interfaces (the page a menu shows). A component is the
-// game's to write, in the tick its events reach.
-@(private)
-bind_commits :: proc(user:rawptr,name:u64) -> bool {
-    source:=bind_named((^Bind)(user),name)
-    return source!=nil && source.storage
-}
-
 @(private)
 bind_source :: proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
     source:=bind_named((^Bind)(user),name)
@@ -563,11 +555,17 @@ bind_fetch :: proc(user:rawptr,name:u64,entity:base.Entity) -> (data:rawptr,stam
 }
 
 @(private)
-bind_fetch_write :: proc(user:rawptr,name:u64,_:base.Entity) -> (data:rawptr,stamp:u64) {
+bind_edit :: proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
     b:=(^Bind)(user)
+    if b.write.data==nil {return nil}
     source:=bind_named(b,name)
-    if source==nil || !source.storage {return}
-    return core.world_storage(b.write,source.type),0
+    if source==nil {return nil}
+    if source.storage {return core.world_storage(b.write,source.type)}
+    remotes:=core.world_table_read(b.world,core.Remote)
+    if remotes!=nil && !core.owned(remotes,entity) {return nil}
+    table,_:=core.world_table(b.write,source.type)
+    if table==nil {return nil}
+    return core.raw_edit(table,source.info,entity)
 }
 
 // The rows on of the table of a component: a List that names it shows them.
@@ -612,9 +610,7 @@ values_refresh :: proc(gui:^Gui,app:^host.App,world:core.World_Read,instance:^In
 }
 
 // Builds the tree of an interface where the UI is, with the copy of what it
-// binds, and queues what its widgets did: a control bound to a field of a
-// storage writes it itself, and one bound to a component asks the game, which
-// writes it. The event is queued all the same.
+// binds. Every change reaches the game, including edits committed here.
 @(private)
 screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,instance:^Instance,entry:^Planned,problems:^core.Problems,area:ui.Id=0,area_rect:ui.Rect={}) {
     content:=entry.content
@@ -643,16 +639,20 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     }
     bind:=Bind{gui=gui,app=app,world=core.world_read(world),write=world}
     host_of:=bind_host(&bind)
-    host_of.fetch=bind_fetch_write
-    for event in events[:built.count] {
-        append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
+    for &event in events[:built.count] {
         if event.kind==.Changed {
-            if ui.tree_commit_event(&instance.instance,event,&host_of) {
+            if ui.tree_commit_event(&instance.instance,&event,&host_of) {
                 instance.changed=true
             } else {
                 instance.edited,instance.edited_at=true,gui.deliveries
             }
+        } else if event.kind==.Dropped && event.drop_mode!=.None {
+            from:=instance_find(gui,core.Entity(event.from_owner),instance.slot)
+            if from!=nil && from.seen==gui.frame && ui.tree_commit_drop(&instance.instance,&from.instance,event,&host_of) {
+                instance.changed,from.changed=true,true
+            } else {event.kind=.Drop_Refused}
         }
+        append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
     }
     if entry.top && entry.back && !ctx.escape_used && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {
         append(&gui.pending,UI_Event{entity=entry.entity,kind=.Back,item=-1,from_item=-1})
@@ -708,7 +708,7 @@ instance_built :: proc "contextless" (instance:^Instance,entry:^Planned,built:ui
 
 event_of :: proc "contextless" (entity:core.Entity,e:ui.Tree_Event,scale:=f32(1)) -> UI_Event {
     return {
-        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,
+        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,previous=e.previous,
         from=e.from,from_item=e.from_item,from_entity=core.Entity(e.from_owner),text=e.text,
         rect=[4]f32{e.rect.x,e.rect.y,e.rect.w,e.rect.h}*scale,
     }

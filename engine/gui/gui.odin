@@ -44,8 +44,7 @@ UI_Input :: enum u8 {
 
 // A .ui drawn over the screen. Its paths name a component of entity or a
 // storage of the world, and then its fields; what a widget asks for arrives
-// as a UI_Event: a control writes the field of a storage it binds, and the
-// game writes one of a component. A
+// as a UI_Event: controls write locally owned fields and report changes. A
 // screen whose entity is Hidden, or under one, plays what its nodes play as
 // they hide and then goes.
 @(component)
@@ -164,7 +163,7 @@ ui_language :: proc(preferences:core.Ref(UI_Preferences)) -> string {
 // The first kinds are those of ui.Tree_Event_Kind.
 UI_Event_Kind :: enum u8 {
     Clicked,   // a button, by the pointer, the navigation or its action
-    Changed,   // a checkbox, slider, field, selector, dropdown or radio, or a button that binds a value: on, value or text is what it wrote to the storage it binds, or asks the game to write to the component
+    Changed,   // a checkbox, slider, field, selector, dropdown or radio, or a button that binds a value: on, value or text is the edit, even when the field is read-only
     Submitted, // Enter in a field
     Hovered,
     Unhovered,
@@ -203,6 +202,7 @@ UI_Event :: struct {
     on:bool,
     item:i32,           // the element of the list the node is in; -1: in none
     value:f64,
+    previous:f64, // before a committed numeric change
     from:u64,
     from_item:i32,
     from_entity:core.Entity,
@@ -424,7 +424,7 @@ clicked_item :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,g
 }
 
 // Whether the checkbox called name of an interface of the entity changed, and
-// what it asks for: the game writes it to the field the checkbox binds.
+// its new state.
 changed :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (on,ok:bool) {
     event:=ui_event(events,entity,name,.Changed,gui) or_return
     return event.on,true
@@ -436,8 +436,7 @@ changed_value :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,
     return event.value,true
 }
 
-// The text a field called name asks for as it is typed in: the game writes
-// it to the field the node binds. Valid while the events are.
+// The text of a field as it is typed. Valid while the events are.
 changed_text :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (text:string,ok:bool) {
     event:=event_asked(events,entity,name,.Changed,gui)
     if event==nil {return}
@@ -638,8 +637,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
     }
 }
 
-// Builds what gui_frame_begin planned in the contexts it opened. A control
-// bound to a storage writes it.
+// Builds the planned screens and commits their edits to locally writable fields.
 @(step="ui")
 gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
     widgets_build(world,gui,app,problems)

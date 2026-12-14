@@ -87,8 +87,7 @@ actions_plan :: proc(inst:^Tree_Instance,tree:^Widget_Tree,scope:Bind_Scope,inde
         value:=Expr_Value{number=s.value.number}
         if ok && field.kind==.String {ok=false}
         if ok {
-            r:=&inst.regions[field.region]
-            ok=r.kind==.Local || r.kind==.Source && r.storage
+            ok=field_writable(inst,field)
             if ok {
                 switch s.value.kind {
                 case .Bool: ok=field.kind==.Bool
@@ -104,7 +103,7 @@ actions_plan :: proc(inst:^Tree_Instance,tree:^Widget_Tree,scope:Bind_Scope,inde
         }
         if !ok {
             inst.failure={node=index,binding=.Value}
-            tree_text_set(inst.failure.reason[:],fmt.tprintf("set '%s' needs a writable local or storage field and a matching scalar",path))
+            tree_text_set(inst.failure.reason[:],fmt.tprintf("set '%s' needs a writable field and a matching scalar",path))
             return false
         }
         if _,err:=append(&inst.actions,Set_Action{field,value});err!=nil {inst.failure.capacity=true;return false}

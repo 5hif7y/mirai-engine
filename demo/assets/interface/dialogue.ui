@@ -35,7 +35,7 @@
             "size": 18,
             "color": "#ffc85a"
           },
-          "bind_text": "Interface_Demo.speaker"
+          "bind_text": "t(Interface_Demo.line.speaker)"
         },
         {
           "name": "said",
@@ -44,7 +44,7 @@
             "size": 17,
             "color": "#ffffff"
           },
-          "bind_text": "Interface_Demo.said",
+          "bind_text": "t(Interface_Demo.line.text)",
           "width": "grow"
         },
         {
@@ -72,7 +72,7 @@
                   "fill": "#78a0ff"
                 }
               },
-              "bind_text": "text",
+              "bind_text": "t(text)",
               "width": "grow",
               "height": 34
             }
@@ -102,7 +102,7 @@
               },
               "choice": true,
               "bind_value": "Interface_Panels.advance",
-              "bind_visible": "Interface_Demo.goes_on",
+              "bind_visible": "Interface_Demo.choice_count == 0",
               "width": 140,
               "height": 34
             },

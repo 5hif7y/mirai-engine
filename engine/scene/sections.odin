@@ -350,7 +350,7 @@ scene_holds :: proc(
 
 // In late, both the holds and releases from this frame have settled. A seat
 // may have changed hands without moving the body.
-@(step="late",loops="game")
+@(step="late",loops="game",stale="World_Transform")
 scene_opening :: proc(
     frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
     marks:^core.Table(Section_Held,.Read),remotes:^core.Table(core.Remote,.Read),

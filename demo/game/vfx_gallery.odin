@@ -48,7 +48,7 @@ Vfx_Impacts :: struct {
     volleys:u32 `mirai:"transient,readonly"`, // of the view it fired
 }
 
-@(step="input")
+@(step="input",stale="Frame_Actions")
 vfx_gallery_reset :: proc(views:^core.Table(Vfx_Gallery_View,.Read),actions:inp.Frame_Input_Of(Action),scenes:^scene.Scene_Requests) {
     if core.count(views)>0 && inp.pressed(actions,.Physics_Reset) {scene.request_restart(scenes)}
 }
@@ -67,7 +67,7 @@ vfx_gallery_actions :: proc(views:^core.Table(Vfx_Gallery_View),actions:inp.Inpu
     }
 }
 
-@(step="fixed")
+@(step="fixed",stale="World_Transform")
 vfx_gallery_impacts :: proc(impacts:^core.Table(Vfx_Impacts),views:^core.Table(Vfx_Gallery_View,.Read),worlds:^core.Table(core.World_Transform,.Read),births:^core.Births,time:core.Time) {
     if !time.playing || !(time.dt>0) {return}
     view:=core.at(views,0) if core.count(views)>0 else VFX_GALLERY_VIEW_DEFAULT

@@ -113,7 +113,7 @@ bed_hash :: proc(c:terrain.Terrain_Conform,spline:^volume.Spline) -> u64 {
 // says, and keeps the bed of each that conforms its spline: only on a tick
 // when one of those tables, or a bed, changed. A bed whose stamp went, or no
 // longer conforms, goes.
-@(step="fixed",loops="game editor",stage="intent",server)
+@(step="fixed",loops="game editor",stage="intent",server,stale="World_Transform")
 pcg_terrain_stamp :: proc(
     state:^Pcg_Terrain_Seen,stamps:^core.Table(Pcg_Terrain_Stamp),beds:^core.Table(Pcg_Terrain_Bed,.Read),
     zones:^core.Table(pcg.Pcg_Zone,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),

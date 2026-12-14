@@ -276,7 +276,7 @@ rate_take :: proc(n:^Terrain_Net,connection:multiplayer.Connection,time:core.Tim
 
 // What applies in this tick, before terrain does. Server: the asks whose
 // tick came, or a refusal. Client: what the journal hands of each source.
-@(step="fixed",loops="game",stage="simulate")
+@(step="fixed",loops="game",stage="simulate",stale="World_Transform")
 terrain_net_follow :: proc(
     authority:core.Ref(core.Network),n:^Terrain_Net,time:core.Time,replays:^terrain.Terrain_Replays,outbox:^multiplayer.Net_Outbox,
     session:core.Ref(multiplayer.Net_Session),data:core.Ref(terrain.Terrain_Data),terrains:^core.Table(terrain.Terrain,.Read),

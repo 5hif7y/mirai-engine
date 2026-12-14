@@ -1230,7 +1230,7 @@ brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
     return source_region_read(s,low,high,entry)
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare")
+@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare",stale="Id World_Transform")
 terrain_update :: proc(
     commands:core.Commands,terrains:^core.Table(Terrain),chunks:^core.Table(Terrain_Chunk),
     locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),ids:^core.Table(core.Id,.Read),colliders:^core.Table(phys.Collider),

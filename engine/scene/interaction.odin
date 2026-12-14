@@ -128,7 +128,7 @@ Interaction_View :: struct {
     providers:core.Ref(Interaction_Providers),
 }
 
-@(step="fixed",stage="apply",loops="game")
+@(step="fixed",stage="apply",loops="game",stale="Vertical World_Transform")
 interaction_step :: proc(
     interactables:^core.Table(Interactable,.Read),actors:^core.Table(Interactor,.Read),
     states:^core.Table(Interaction_State),events:^Interaction_Events,view:Interaction_View,

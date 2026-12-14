@@ -70,7 +70,7 @@ abilities_prepare :: proc(
     ability_room(events,2*max(app.max_ticks,1)*EVENT_CAPACITY,problems)
 }
 
-@(step="fixed")
+@(step="fixed",stale="Character_State Id Locomotion_State Vertical World_Transform")
 abilities_step :: proc(tables:Ability_Tables,data:Ability_Data,sheets:^Ability_Sheets,checks:^Ability_Attributes,requests:^Ability_Requests,events:^Ability_Events,w:Ability_World) {
     w:=w
     abilities_tick(tables,data,sheets,checks,requests,events,&w,physics_overlap)

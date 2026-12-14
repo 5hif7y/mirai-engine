@@ -36,7 +36,7 @@ foliage_view_modes :: proc(s:^editor.Session,view:^Foliage_View) {
 @(private)
 foliage_view_lit :: proc(pass:^erender.Pass,user:rawptr) {}
 
-@(step="frame")
+@(step="frame",stale="Pcg_Data")
 foliage_cells_view :: proc(s:^editor.Session,view:^Foliage_View,foliages:^core.Table(foliage.Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),data:core.Ref(pcg.Pcg_Data),input:core.Input) {
     if !view.cells || !s.gui.begun || editor.playing(s) || data.ptr==nil {return}
     generated:=host.app_world_storage(s.app,s.edit_world,pcg.Pcg_Generated)

@@ -73,7 +73,7 @@ Particle_Span_State :: struct {
 
 // Applies animation span and paired marker events to Particle_Requests in the
 // same fixed tick that animation_sample emitted them.
-@(step="fixed",loops="game",stage="react",after="animation_place")
+@(step="fixed",loops="game",stage="react",after="animation_place",stale="Particle_Emitter")
 vfx_animation_spans :: proc(
     spans:^core.Table(Particle_Animation_Span,.Read),
     emitters:^core.Table(vfx.Particle_Emitter,.Read),

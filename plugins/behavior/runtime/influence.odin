@@ -37,7 +37,7 @@ influence_free :: proc(i:^Influence) {
     i^={}
 }
 
-@(step="fixed",stage="input",server)
+@(step="fixed",stage="input",server,stale="World_Transform")
 influence_update :: proc(
     influence:^Influence,settings:core.Ref(Behavior_Settings),perceivables:^core.Table(Perceivable,.Read),
     worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,root:scene.Scene_Root,

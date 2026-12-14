@@ -403,7 +403,7 @@ shape_instance :: proc(state:^physics.Physics_State,body:physics.Body_Handle,sha
 
 // Keeps the bodies of the foliage of the world equal to what their graphs
 // place and the frames of their cells, a budget of instances a tick.
-@(step="fixed",loops="game editor",stage="simulate",after="physics_prepare pcg_update",before="physics_places")
+@(step="fixed",loops="game editor",stage="simulate",after="physics_prepare pcg_update",before="physics_places",stale="World_Transform")
 foliage_physics :: proc(
     fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,collision:core.Ref(physics.Collision_Settings),
     data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),

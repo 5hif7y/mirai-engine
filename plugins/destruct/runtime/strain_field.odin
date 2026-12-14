@@ -22,7 +22,7 @@ Strain_Field :: struct {
 STRAIN_FIELD_DEFAULT :: Strain_Field{filter=phys.QUERY_FILTER_DEFAULT}
 
 // The server decides what breaks: a client asks for no strain.
-@(step="fixed",stage="simulate",before="physics_prepare")
+@(step="fixed",stage="simulate",before="physics_prepare",stale="World_Transform")
 strain_fields_step :: proc(
     fields:^core.Table(Strain_Field,.Read),volumes:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),authority:core.Ref(core.Network),
     bodies:^phys.Body_Requests,time:core.Time,problems:^core.Problems,

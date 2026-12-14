@@ -162,7 +162,7 @@ arena_user :: proc(w:Arena,e:core.Entity) -> behavior.Smart_User {
 // it until a place frees. Drones and listeners are zombies too.
 Zombie_Act :: enum u8 {Wander,Chase,Circle,Bite}
 
-@(mind="zombie")
+@(mind="zombie",stale="Nav_Far Nav_Path Smart_State World_Transform")
 zombie_think :: proc(t:^ai.Think(Zombie_Act),w:Arena) {
     e:=behavior.agent(t)
     subject,_,confidence:=arena_seen(w,e)
@@ -238,7 +238,7 @@ SOLDIER_WOUNDED :: f32(40) // health below which it heals and is first to cover
 SOLDIER_FIRST :: u8(1) // claim priority of a wounded soldier: it takes the cover of one still on the way
 SOLDIER_ERRAND :: f32(0.8) // what going for a smart object counts once begun: only healing and fetching ammo interrupt it
 
-@(mind="soldier")
+@(mind="soldier",stale="Nav_Far Nav_Path Navigation Navigation_Builds Smart_State World_Transform")
 soldier_think :: proc(t:^ai.Think(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier,.Read)) {
     e:=behavior.agent(t)
     s,ok:=core.get(soldiers,e)
@@ -432,7 +432,7 @@ BOSS_PHASE :: 3
 BOSS_STUNNED :: 50
 BOSS_DEAD :: 100
 
-@(mind="boss")
+@(mind="boss",stale="Nav_Far Nav_Path Smart_State World_Transform")
 boss_think :: proc(t:^ai.Think(Boss_Act),w:Arena,bosses:^core.Table(Boss,.Read)) {
     e:=behavior.agent(t)
     b,ok:=core.get(bosses,e)
@@ -513,7 +513,7 @@ boss_dead :: proc(a:^ai.Act(Boss_Act),bosses:^core.Table(Boss,.Read)) -> ai.Stat
 // before it to vault, then vaults, and walks on to the same point.
 Guard_Act :: enum u8 {Patrol,Vault}
 
-@(mind="guard")
+@(mind="guard",stale="Nav_Far Nav_Path Smart_State World_Transform")
 guard_think :: proc(t:^ai.Think(Guard_Act)) {
     if p,ok:=behavior.agent_path(t);ok && p.state==.Crossing && p.manual && p.kind==LINK_VAULT {ai.propose(t,.Vault,1)}
     ai.propose(t,.Patrol,0.1)
@@ -531,7 +531,7 @@ guard_vault :: proc(a:^ai.Act(Guard_Act),w:Arena) -> ai.Status {
 
 // Builds the arenas that have not been built, once the world runs: their
 // place, unless the scene holds it, and their agents.
-@(step="fixed",stage="apply",server)
+@(step="fixed",stage="apply",server,stale="World_Transform")
 arena_build :: proc(
     commands:core.Commands,arenas:^core.Table(AI_Arena),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,
 ) {
@@ -900,7 +900,7 @@ arena_drone :: proc(c:core.Commands,position:mm.Vec3) -> core.Entity {
 }
 
 // The carts drive and park; the bells ring.
-@(step="fixed",server)
+@(step="fixed",server,stale="World_Transform")
 arena_carts :: proc(carts:^core.Table(Arena_Cart,.Read),bodies:^phys.Body_Requests,bells:^core.Table(Arena_Bell,.Read),worlds:^core.Table(core.World_Transform,.Read),noises:^behavior.Noises,time:core.Time) {
     if !time.playing || time.dt<=0 {return}
     // Every cart is at the same point of its cycle.
@@ -927,7 +927,7 @@ arena_carts :: proc(carts:^core.Table(Arena_Cart,.Read),bodies:^phys.Body_Reques
 
 // The hero walks around the boss, hurts it while near and staggers it now
 // and then; a fallen boss rises again after a while.
-@(step="fixed",server)
+@(step="fixed",server,stale="World_Transform")
 arena_targets :: proc(
     targets:^core.Table(Arena_Target),bosses:^core.Table(Boss),worlds:^core.Table(core.World_Transform,.Read),
     requests:^nav.Nav_Requests,state:^Arena_State,time:core.Time,

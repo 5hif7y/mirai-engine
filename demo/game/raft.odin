@@ -32,7 +32,7 @@ Raft_Game :: struct {
     message:core.Countdown `mirai:"transient"`, // the drowned message shows while it runs
 }
 
-@(step="fixed")
+@(step="fixed",stale="Character_State World_Transform")
 raft_breath :: proc(
     divers:^core.Table(Diver),states:^core.Table(phys.Character_State,.Read),games:^core.Table(Raft_Game),
     worlds:^core.Table(core.World_Transform,.Read),placer:core.Placer,time:core.Time,

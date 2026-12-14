@@ -145,7 +145,7 @@ Rewind_World :: struct {
 
 // Judges each pellet a remote seat aimed at the tick its player saw, before abilities_shots
 // applies it. Nothing runs in a tick without pellets or without rewound entities.
-@(step="fixed",loops="game",server,after="abilities_step",before="abilities_shots")
+@(step="fixed",loops="game",server,after="abilities_step",before="abilities_shots",stale="Hit_Zone_Pose Rewind_History Zone_History")
 abilities_rewind :: proc(shots:^ab.Ability_Shots,w:Rewind_World) {
     if shots.count==0 || core.count(w.marked)==0 || w.history.ptr==nil {return}
     w:=w

@@ -209,7 +209,7 @@ output_seen :: proc "contextless" (cache:^Pcg_Shapes_Cache,e:core.Entity) -> ^Ou
 // outputs, the children or the graphs changed, or one graph placed otherwise,
 // its source was read again or, world-anchored, it moved; and then only the
 // children whose module changed are made again.
-@(step="fixed frame",loops="game editor",stage="simulate",after="pcg_update",before="shapes_update")
+@(step="fixed frame",loops="game editor",stage="simulate",after="pcg_update",before="shapes_update",stale="World_Transform")
 pcg_shapes_update :: proc(
     cache:^Pcg_Shapes_Cache,outputs:^core.Table(Pcg_Shapes_Output,.Read),parts:^core.Table(Pcg_Shape_Part,.Read),
     graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),

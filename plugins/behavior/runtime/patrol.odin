@@ -80,7 +80,7 @@ patrol_act :: proc(a:^ai.Act($A)) -> ai.Status {
     return status
 }
 
-@(step="fixed",server)
+@(step="fixed",server,stale="Nav_Path World_Transform")
 patrols_walk :: proc(
     patrols:^core.Table(Patrol),paths:^core.Table(nav.Nav_Path,.Read),
     splines:^core.Table(volume.Spline,.Read),worlds:^core.Table(core.World_Transform,.Read),

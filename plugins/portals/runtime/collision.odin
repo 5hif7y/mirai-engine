@@ -136,7 +136,7 @@ wall_measure :: proc(physics:core.Ref(phys.Physics_State),wall:core.Entity,porta
 // frame, made again only when an opening or its wall moves; those of the
 // portals that do not lose them. Each traveler halfway into an opening gets
 // its twin and its cut, and loses them when it is through.
-@(step="fixed",loops="game",stage="input")
+@(step="fixed",loops="game",stage="input",stale="Portal World_Transform")
 portals_collision :: proc(
     commands:core.Commands,portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     crossings:core.Ref(Portal_Crossings),physics:core.Ref(phys.Physics_State),colliders:^core.Table(phys.Collider),

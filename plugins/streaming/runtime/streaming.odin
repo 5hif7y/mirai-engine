@@ -105,7 +105,7 @@ Home :: struct {entity,section:core.Entity}
 // from its mount and marks it core.Carried: the Parent of what is carried is
 // its own. This step reads Carried, so it runs after it (stage intent after
 // input), and touches no carried entity, even on the tick it mounts.
-@(step="fixed",stage="intent")
+@(step="fixed",stage="intent",stale="Roaming World_Transform")
 streaming_crossings :: proc(
     motions:^core.Table(core.Motion,.Read),references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),roaming:^core.Table(scene.Roaming,.Read),
     carried:^core.Table(core.Carried,.Read),

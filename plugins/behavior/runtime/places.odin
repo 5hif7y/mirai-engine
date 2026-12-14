@@ -179,7 +179,7 @@ places_free :: proc(p:^Places) {
 
 // After the build of the meshes: a query reads what the tick built, and what it asks for is
 // taken by the build of the next.
-@(step="fixed",stage="react",server,after="navigation_build")
+@(step="fixed",stage="react",server,after="navigation_build",stale="World_Transform")
 places_run :: proc(
     requests:^Place_Requests,results:^core.Table(Place_Result),w:Place_World,
     claims:core.Ref(Claims),wants:^nav.Nav_Build_Requests,problems:^core.Problems,

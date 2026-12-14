@@ -28,7 +28,7 @@ Root_Motion_Body :: struct {
 
 ROOT_MOTION_BODY_DEFAULT :: Root_Motion_Body{move=.Additive}
 
-@(step="fixed",stage="apply")
+@(step="fixed",stage="apply",stale="Locomotion_State Vertical World_Transform")
 animation_root_motion :: proc(bodies:^core.Table(Root_Motion_Body,.Read),states:^core.Table(locomotion.Locomotion_State,.Read),worlds:^core.Table(core.World_Transform,.Read),verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),playback:core.Ref(anim.Playback),moves:^locomotion.Locomotion_Requests,time:core.Time,clock:core.Clock) {
     if !(time.dt>0) {return}
     for row in 0..<core.count(states) {

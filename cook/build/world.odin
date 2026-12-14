@@ -35,7 +35,7 @@ import "mirai:std/serial"
 // and the game/ of the project go into World and Shared; the editor and the
 // editor/ of plugins and of the project into Editor_World.
 
-CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,server,shared,locks,host,by_world,copy,copy_kept,swap,diff,free,replicated,setting,description,queue,keep,persist,save_prepare,single,far,derived,reset,net_message,from,reliable,params,names,name_bits,name,name_requires,presentation,record,actions,draw,ui,mind,act,was,test_world,editor"
+CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,requires,server,shared,locks,host,by_world,copy,copy_kept,swap,diff,free,replicated,setting,description,queue,keep,persist,save_prepare,single,far,derived,reset,net_message,from,reliable,params,names,name_bits,name,name_requires,with,stale,steps,record,actions,draw,ui,mind,act,was,test_world,editor"
 
 PHASES :: [7]string{"input","fixed","frame","late","ui","render","release"}
 UI_PHASE :: 4 // where the interfaces are built: the engine and the editor draw in it, a game shows .ui documents
@@ -47,7 +47,7 @@ LOOPS :: [2]string{"game","editor"}
 STAGES :: [7]string{"begin","input","intent","apply","simulate","react","end"}
 STAGE_DEFAULT :: 2
 
-@(private="file")
+@(private)
 Package :: struct {
     path:string,   // import path: mirai:engine/render
     folder:string,
@@ -64,7 +64,7 @@ Package :: struct {
 Kind :: enum u8 {Component,Storage}
 
 
-@(private="file")
+@(private)
 Type :: struct {
     key:string, // path.Name
     name:string,
@@ -72,6 +72,7 @@ Type :: struct {
     kind:Kind,
     using declared:core.Declared,
     fields:[dynamic]core.Field_Description, // a component: the comments on the lines of its fields
+    companion_of:string, // key of the source component named by with
     locks:[dynamic]string, // keys, resolved later
     logs:[dynamic]string,  // a storage: its fields that are a core.Events
     queues:[dynamic]string,
@@ -220,6 +221,7 @@ Step :: struct {
     stage:int,
     after,before:[dynamic]string,
     required:[dynamic]^Type,
+    stale:[dynamic]^Type,
     server:bool, // runs only where the rules are decided: core.Network.role is not .Client
     params:[dynamic]Param,
     rank:int, // libraries, then declarations
@@ -234,6 +236,7 @@ Step :: struct {
 // A @(mind="name") think procedure or a @(act="Value ...") action, as read.
 @(private="file")
 Mind_Decl :: struct {
+    stale:string,
     name,text,where_:string, // text: the name of the mind, or the values the action runs
     file:^ast.File,
     literal:^ast.Proc_Lit, // nil: not a procedure
@@ -267,7 +270,7 @@ Draw_Proc :: struct {
     where_:string,
 }
 
-@(private="file")
+@(private)
 Generator :: struct {
     packages:[dynamic]^Package,
     types:[dynamic]^Type,
@@ -286,6 +289,7 @@ Generator :: struct {
     steps:[dynamic]^Step,
     mind_names:map[string]string, // the think procedure of each mind, by its name
     draws:[dynamic]Draw_Proc,
+    rollback:[dynamic]string,
     errors:[dynamic]string,
     engine_root,root:string,
     parsed:^Parsed, // what the build read already; nil: every package is read here
@@ -298,6 +302,8 @@ Generator :: struct {
 Generated :: struct {
     game_world,editor_world,shipped_world,editor_main,game_main:string,
     errors:[]string,
+    schema:[]u8,
+    rollback:[]string, // fixed steps with direct writes to host storage outside replay guards
     machine_settings:[]string, // the names of the @(storage,setting="machine"): the sections the file of the engine gives a shipped game
     asset_refs:[]Asset_Ref,    // the assets the code of the project names, by path (which a build checks: asset_refs_check) or id
 }
@@ -333,22 +339,24 @@ generator_read :: proc(p:^project.Project,parsed:^Parsed=nil) -> (g:Generator) {
 // the game that ships is generated only when shipped is asked for. It reads
 // the code alone: the assets the code names may not exist yet, as an import
 // or the content tool of the project makes them with what is generated.
-world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=false,parsed:^Parsed=nil) -> (out:Generated) {
+world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=false,parsed:^Parsed=nil,schema:=false) -> (out:Generated) {
     context.allocator=allocator
     g:=generator_read(p,parsed)
     for pkg in g.packages {
         if pkg.plugin>=0 {plugin_imports_check(p.plugins,pkg.plugin,pkg.files,&g.errors)}
     }
-    types_settle(&g)
-    names_settle(&g)
-    bundles_settle(&g)
-    for pkg in g.packages {steps_read(&g,pkg)}
-    for pkg in g.packages {draws_read(&g,pkg)}
-    rules_check(&g)
+    generator_settle(&g)
     defaults_check(&g)
     out.asset_refs=asset_refs_collect(&g,p)
     out.errors=g.errors[:]
+    out.rollback=g.rollback[:]
     if len(g.errors)>0 {return}
+    if schema {
+        out.schema=world_schema_bytes(&g,manifest_defines(&p.manifest,context.temp_allocator))
+        if len(out.schema)==0 {append(&g.errors,"could not build world_schema.bin")}
+        out.errors=g.errors[:]
+        if len(g.errors)>0 {return}
+    }
     out.game_world=world_write(&g,false)
     out.editor_world=world_write(&g,true)
     out.shipped_world=out.game_world
@@ -360,7 +368,8 @@ world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=
     if shipped && len(kept)<len(p.active) {
         q:=p^
         q.active=kept[:]
-        out.shipped_world=world_generate_world(&q,parsed)
+        out.shipped_world,out.errors=world_generate_world(&q,parsed)
+        if len(out.errors)>0 {return}
     }
     out.editor_main=library_entry("editor_world")
     machine:=make([dynamic]string)
@@ -374,14 +383,21 @@ world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=
 
 // The game world of a project, for the world of the game that ships.
 @(private="file")
-world_generate_world :: proc(p:^project.Project,parsed:^Parsed) -> string {
+world_generate_world :: proc(p:^project.Project,parsed:^Parsed) -> (string,[]string) {
     g:=generator_read(p,parsed)
-    types_settle(&g)
-    names_settle(&g)
-    bundles_settle(&g)
-    for pkg in g.packages {steps_read(&g,pkg)}
-    rules_check(&g)
-    return world_write(&g,false)
+    generator_settle(&g)
+    if len(g.errors)>0 {return "",g.errors[:]}
+    return world_write(&g,false),nil
+}
+
+@(private="file")
+generator_settle :: proc(g:^Generator) {
+    types_settle(g)
+    names_settle(g)
+    bundles_settle(g)
+    for pkg in g.packages {steps_read(g,pkg)}
+    for pkg in g.packages {draws_read(g,pkg)}
+    rules_check(g)
 }
 
 // The package a library of the project is built from: what the editor or the
@@ -414,17 +430,23 @@ PROJECT_INFO_SYMBOL :: "mirai_project_info"
 world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) -> (out:Generated,ok:bool) {
     if out.errors=kinds_write(p);len(out.errors)>0 {return}
     if out.errors=records_write(p);len(out.errors)>0 {return}
-    out=world_generate(p,context.temp_allocator,shipped,parsed)
+    out=world_generate(p,context.temp_allocator,shipped,parsed,schema=true)
     if len(out.errors)>0 {return}
-    gen:=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"gen",allocator=context.temp_allocator)
-    files:=[4][2]string{{"editor_world/world.odin",out.editor_world},{"shipped_world/world.odin",out.shipped_world},{"editor/main.odin",out.editor_main},{"game/main.odin",out.game_main}}
+    gen:=generated_root(p.root,context.temp_allocator)
+    files:=[?][2]string{
+        {"editor_world/world.odin",out.editor_world},
+        {"shipped_world/world.odin",out.shipped_world},
+        {"editor/main.odin",out.editor_main},
+        {"game/main.odin",out.game_main},
+        {"rollback.txt",strings.join(out.rollback,"\n",context.temp_allocator)},
+        {WORLD_SCHEMA_FILE,string(out.schema)},
+    }
     for f in files {
         if f[0]=="shipped_world/world.odin" && !shipped {continue}
         file:=project.path(gen,f[0],allocator=context.temp_allocator)
-        if current,error:=os.read_entire_file(file,context.temp_allocator);error==nil && string(current)==f[1] {continue}
         folder:=file[:strings.last_index_byte(file,'/')]
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return}
-        if os.write_entire_file(file,f[1])!=nil {return}
+        if _,error:=write_changed(file,f[1]);error!=nil {return}
     }
     return out,true
 }
@@ -580,7 +602,7 @@ sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.a
     return name,sorted[:],ok
 }
 
-@(private="file")
+@(private)
 package_sources :: proc(g:^Generator,pkg:^Package,tests:bool) -> (ok:bool) {
     pkg.name,pkg.files=sources_read(pkg.folder,&g.errors,tests=tests,parsed=g.parsed) or_return
     pkg.names=make(map[string]bool)
@@ -688,6 +710,18 @@ type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,decl:^ast.Value_Decl,
     case "setting":
         append(&g.errors,fmt.aprintf("%s: %s has setting=%q, which is not a kind of setting: write @(storage,setting) for a setting of the project or @(storage,setting=\"machine\") for a preference of whoever uses the engine on this machine",t.where_,name,options["setting"]))
         return nil
+    }
+    if source,has:=options["with"];has {
+        if !is_component || !t.derived || source=="" || t.place!=.World {
+            append(&g.errors,fmt.aprintf("%s: %s needs @(component,derived,with=\"Source\") in the World",t.where_,name))
+        } else {t.companion_of=qualified(g,file,pkg,source)}
+    }
+    if record,ok:=t.value.derived.(^ast.Struct_Type);ok && is_component && record.fields!=nil {
+        for field in record.fields.list {
+            if _,is_dynamic:=field.type.derived.(^ast.Dynamic_Array_Type);is_dynamic {
+                append(&g.errors,fmt.aprintf("%s(%d): %s.%s is [dynamic] in a component: use a fixed array and a count",file.fullpath,field.pos.line,name,len(field.names)>0?ident_name(field.names[0]):"_"))
+            }
+        }
     }
     if t.replication!=.None && !is_component {
         append(&g.errors,fmt.aprintf("%s: %s is a storage and says replicated: the network replicates components of entities; make it a @(component,replicated), or send it as a @(net_message)",t.where_,name))
@@ -1209,6 +1243,12 @@ types_settle :: proc(g:^Generator) {
         field:=snake(t.name)
         if used[field]>1 || is_keyword(field) || field=="entities" {field=fmt.aprintf("%s_%s",t.pkg.name,field)}
         t.field=field
+        if t.companion_of!="" {
+            source:=g.by_key[t.companion_of]
+            if source==nil || source.kind!=.Component || source.place!=.World || source.companion_of!="" {
+                append(&g.errors,fmt.aprintf("%s: %s needs a source component of the World without with, got %s",t.where_,t.name,t.companion_of))
+            }
+        }
         if len(t.locks)>0 {
             lock_id+=1
             t.lock_id=lock_id
@@ -1292,7 +1332,7 @@ draws_read :: proc(g:^Generator,pkg:^Package) {
 }
 
 @(private="file")
-steps_read :: proc(g:^Generator,pkg:^Package) {
+steps_read :: proc(g:^Generator,pkg:^Package,selected:map[string]bool=nil) {
     phases:=PHASES
     loops:=LOOPS
     stages:=STAGES
@@ -1307,9 +1347,10 @@ steps_read :: proc(g:^Generator,pkg:^Package) {
             act_values,is_act:=options["act"]
             name:=ident_name(decl.names[0])
             where_:=fmt.aprintf("%s(%d)",file.fullpath,decl.pos.line)
+            if selected!=nil && (!is_step || fmt.tprintf("%s.%s",pkg.path,name) not_in selected) {continue}
             if is_mind || is_act {
                 literal,_:=decl.values[0].derived.(^ast.Proc_Lit)
-                d:=Mind_Decl{name=name,text=is_mind?mind_name:act_values,where_=where_,file=file,literal=literal,line=decl.pos.line}
+                d:=Mind_Decl{stale=options["stale"] or_else "",name=name,text=is_mind?mind_name:act_values,where_=where_,file=file,literal=literal,line=decl.pos.line}
                 _,d.private=options["private"]
                 switch {
                 case is_step:
@@ -1370,7 +1411,9 @@ steps_read :: proc(g:^Generator,pkg:^Package) {
                 append(&g.errors,fmt.aprintf("%s: %s has order=%s, and steps are not ordered by number: give it a stage (begin input intent apply simulate react end; intent when it names none) and order it inside the stage with after=\"step\" or before=\"step\"",where_,name,order))
             }
             if literal.type.params!=nil {params_read(g,file,pkg,where_,name,literal.type.params.list[:],&s.params)}
-            if required,found:=options["require"];found {
+            stale_read(g,s,options["stale"] or_else "")
+            // Odin reserves require for a boolean. The string form in compiled sources is requires.
+            if required:=options["requires"] or_else (options["require"] or_else "");required!="" {
                 for part in strings.fields(required) {
                     component:=g.by_key[qualified(g,file,pkg,part)]
                     if component==nil {
@@ -1438,6 +1481,7 @@ params_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,where_,name:string,
                 append(&g.errors,fmt.aprintf("%s: %s receives %s: %s has no type parameter; receive it as %s",where_,name,expr_text(file,field.type),b.name,b.name))
                 continue
             }
+            bundle_settle(g,b)
             b.pkg.used=true
             for name in field.names {
                 for param in b.fields {
@@ -1513,6 +1557,7 @@ minds_read :: proc(g:^Generator,pkg:^Package,minds,acts:[]Mind_Decl) {
         g.mind_names[d.text]=d.name
         s:=new(Step)
         s.name,s.pkg,s.where_=d.name,pkg,d.where_
+        s.source=d.file
         s.file,s.line=slashes(d.file.fullpath,context.allocator),d.line
         s.rank=len(g.steps)
         s.phases[FIXED_PHASE],s.loops[0],s.stage,s.server=true,true,STAGE_DEFAULT,true
@@ -1543,6 +1588,7 @@ minds_read :: proc(g:^Generator,pkg:^Package,minds,acts:[]Mind_Decl) {
                 append(&g.errors,fmt.aprintf("%s: %s.%s has no action: give a procedure proc(a:^ai.Act(%s), ...) -> ai.Status the attribute @(act=%q), or take the value out of the enum",d.where_,enum_name,member,enum_name,member))
             }
         }
+        stale_read(g,s,d.stale)
         append(&g.steps,s)
     }
     for a,i in acts {
@@ -1710,7 +1756,7 @@ part_error :: proc(where_,what,written:string,param:Param) -> string {
     return fmt.aprintf("%s: %s is %s, and the application hands that part out as %s: receive %s",where_,what,written,form,form)
 }
 
-@(private="file")
+@(private)
 type_key :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr) -> string {
     #partial switch v in expr.derived {
     case ^ast.Ident:
@@ -1962,8 +2008,72 @@ queues_check :: proc(g:^Generator,procs:map[string]Queue_Proc) {
     }
 }
 
+// Report writes visible in the step itself. Passing a host cache to
+// a helper does not tell us whether that helper mutates it during replay.
 @(private="file")
-rules_check :: proc(g:^Generator) {
+fixed_host_check :: proc(g:^Generator,s:^Step) {
+    if !s.phases[FIXED_PHASE] || s.literal==nil || s.literal.body==nil {return}
+    Walk :: struct {time:string,hosts:map[string]^Type,step:^Step,g:^Generator}
+    data:=Walk{step=s,g=g,hosts=make(map[string]^Type,context.temp_allocator)}
+    for p in s.params {
+        if p.type==nil {continue}
+        if p.type.key=="mirai:core.Time" {
+            data.time=fmt.tprintf("%s%s.resimulating",param_path(p),p.kind==.Storage_Ref?".ptr":"")
+        }
+        if p.kind==.Storage_Write && p.type.host {data.hosts[param_path(p)]=p.type}
+    }
+    if len(data.hosts)==0 {return}
+    // A positive guard with a return excludes replay from the rest of
+    // the block. A negative guard excludes it from that branch alone.
+    guards :: proc(expr:^ast.Expr,time:string,negative:bool) -> bool {
+        if expr==nil || time=="" {return false}
+        #partial switch v in expr.derived {
+        case ^ast.Paren_Expr: return guards(v.expr,time,negative)
+        case ^ast.Unary_Expr: return v.op.text=="!" && guards(v.expr,time,!negative)
+        case ^ast.Binary_Expr:
+            return v.op.text==(negative?"&&":"||") && (guards(v.left,time,negative) || guards(v.right,time,negative))
+        }
+        return !negative && queue_path(expr)==time
+    }
+    visit :: proc(v:^ast.Visitor,node:^ast.Node) -> ^ast.Visitor {
+        if node==nil {return nil}
+        w:=cast(^Walk)v.data
+        #partial switch n in node.derived {
+        case ^ast.Block_Stmt:
+            for stmt in n.stmts {
+                ast.walk(v,stmt)
+                cond,ok:=stmt.derived.(^ast.If_Stmt)
+                if !ok || !guards(cond.cond,w.time,false) {continue}
+                if body,block:=cond.body.derived.(^ast.Block_Stmt);block && len(body.stmts)>0 {
+                    if _,exits:=body.stmts[len(body.stmts)-1].derived.(^ast.Return_Stmt);exits {break}
+                }
+            }
+            return nil
+        case ^ast.If_Stmt:
+            if !guards(n.cond,w.time,true) {ast.walk(v,n.body)}
+            if n.else_stmt!=nil && !guards(n.cond,w.time,false) {ast.walk(v,n.else_stmt)}
+            return nil
+        case ^ast.Assign_Stmt:
+            for lhs in n.lhs {
+                path:=queue_path(lhs)
+                if deref,ok:=lhs.derived.(^ast.Deref_Expr);ok {path=queue_path(deref.expr)}
+                if index,ok:=lhs.derived.(^ast.Index_Expr);ok {path=queue_path(index.expr)}
+                for name,t in w.hosts {
+                    if path!=name && !strings.has_prefix(path,fmt.tprintf("%s.",name)) {continue}
+                    append(&w.g.rollback,fmt.aprintf("%s(%d): fixed step %s writes host storage %s without a replay guard: check if !time.resimulating",w.step.file,n.pos.line,w.step.name,t.name))
+                    delete_key(&w.hosts,name)
+                    break
+                }
+            }
+        }
+        return v
+    }
+    visitor:=ast.Visitor{visit=visit,data=&data}
+    ast.walk(&visitor,s.literal.body)
+}
+
+@(private="file")
+rules_check :: proc(g:^Generator,subset:=false) {
     procs:=package_procs(g)
     queues_check(g,procs)
     world_read_check(g,procs)
@@ -1995,6 +2105,7 @@ rules_check :: proc(g:^Generator) {
     tick_input:=g.by_key["mirai:core.Input"]
     seats_state:=g.by_key["mirai:engine/input.Seats"]
     for s in g.steps {
+        fixed_host_check(g,s)
         if s.server && (!has_network || network.kind!=.Storage) {
             append(&g.errors,fmt.aprintf("%s: %s is server, and the world has no core.Network to know whether this end decides the rules",s.where_,s.name))
         }
@@ -2003,6 +2114,7 @@ rules_check :: proc(g:^Generator) {
             for name in list {
                 other,found:=names[name]
                 if !found {
+                    if subset {continue}
                     append(&g.errors,fmt.aprintf("%s: %s runs %s %s, and no step has that name in this project; name a step of the engine or of a plugin this one depends on, or take it out of %s",s.where_,s.name,word,name,word))
                     continue
                 }
@@ -2019,9 +2131,6 @@ rules_check :: proc(g:^Generator) {
             }
             if s.phases[1] && param.type.place==.Editor {
                 append(&g.errors,fmt.aprintf("%s: %s runs in fixed, which a rollback runs again, and receives %s of the editor",s.where_,s.name,param.type.name))
-            }
-            if s.phases[1] && param.type.presentation {
-                append(&g.errors,fmt.aprintf("%s: %s runs in fixed and receives %s, which came back from the GPU: it is presentation alone, neither deterministic nor in the rollback, and decides nothing of the game; read it in frame or late",s.where_,s.name,param.type.name))
             }
             if param.type.by_world && param.kind==.Storage_Value {
                 append(&g.errors,fmt.aprintf("%s: %s receives %s, which has a value for each World, by value: receive ^%s or core.Ref(%s)",s.where_,s.name,param.type.name,param.type.name,param.type.name))
@@ -2114,6 +2223,7 @@ rules_check :: proc(g:^Generator) {
     for loop in 0..<2 {
         for phase in 0..<len(PHASES) {
             o:=phase_order(g,loop,phase)
+            stale_check(g,o.ordered[:],reported)
             if len(o.cycle)==0 {continue}
             // Each step of the cycle waits for the next one, and the last for the first.
             links:=strings.builder_make(context.temp_allocator)
@@ -2143,6 +2253,48 @@ rules_check :: proc(g:^Generator) {
             if fix_kind==.Named {fix="take one of those names out of after or before"}
             else {fix=fmt.tprintf("a name wins over what the data says, so one name settles it: %s; or name another pair of the cycle",fix)}
             append(&g.errors,fmt.aprintf("%s: steps of the stage %s of %s in the %s loop wait for each other: %s. %s",o.cycle[0].where_,stages[o.cycle[0].stage],phases[phase],loops[loop],text,fix))
+        }
+    }
+}
+
+@(private="file")
+stale_read :: proc(g:^Generator,s:^Step,names:string) {
+    for name in strings.fields(names) {
+        key:=qualified(g,s.source,s.pkg,name)
+        found:=false
+        for p in s.params {
+            if p.type!=nil && param_read_only(p) && (p.type.key==key || p.type.name==name) {
+                append(&s.stale,p.type)
+                found=true
+            }
+        }
+        if !found {append(&g.errors,fmt.aprintf("%s: %s names %s in stale but does not read it",s.where_,s.name,name))}
+    }
+}
+
+// A first write in this stage or earlier gives a current value. Shared data
+// has no single producer, and queues and logs explicitly span invocations.
+@(private="file")
+stale_check :: proc(g:^Generator,ordered:[]^Step,reported:map[string]bool) {
+    reported:=reported
+    first:=make(map[^Type]^Step,context.temp_allocator)
+    #reverse for s in ordered {
+        for p in s.params {
+            if writes(p) && !p.type.shared && len(p.type.logs)==0 {first[p.type]=s}
+        }
+    }
+    stages:=STAGES
+    for s in ordered {
+        for p in s.params {
+            if p.kind!=.Storage_Ref && p.kind!=.Storage_Value && p.kind!=.Table_Read {continue}
+            writer:=first[p.type]
+            if writer==nil || writer.stage<=s.stage || slice.contains(s.stale[:],p.type) ||
+               slice.contains(s.before[:],writer.name) || slice.contains(writer.after[:],s.name) {continue}
+            key:=fmt.tprintf("%s/%s",s.name,p.type.key)
+            if reported[key] {continue}
+            reported[key]=true
+            append(&g.errors,fmt.aprintf("%s: %s in %s reads %s before %s writes it in %s: move the reader or declare stale=\"%s\" to read the previous value",
+                s.where_,s.name,stages[s.stage],p.type.name,writer.name,stages[writer.stage],p.type.name))
         }
     }
 }
@@ -2418,7 +2570,7 @@ param_read_only :: proc(param:Param) -> bool {
 
 @(private="file")
 bundle_open :: proc(args:^strings.Builder,bundle:^Bundle,actions:^Action_Enum) {
-    fmt.sbprintf(args,"%s.%s",bundle.pkg.alias,bundle.name)
+    strings.write_string(args,ref(bundle.pkg,bundle.name))
     if actions!=nil {fmt.sbprintf(args,"(%s.%s)",actions.pkg.alias,actions.name)}
     strings.write_string(args,"{")
 }
@@ -2470,50 +2622,17 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
     }
     fmt.sbprint(w,"\n")
 
-    // The functions as info.steps lists them: where each one adds its time.
-    kept:=make([dynamic]^Step,context.temp_allocator)
-    index_of:=make(map[^Step]int,context.temp_allocator)
-    for s in g.steps {
-        if editor || !s.pkg.editor {
-            index_of[s]=len(kept)
-            append(&kept,s)
-        }
-    }
-
-    // Where each step that reads the occurrences of a storage left off in each
-    // of its logs: for a step of fixed, which a rollback runs again, in a
-    // storage copied with the World; for the others, in the World, with its
-    // frame. A log a fixed step reads waits for a tick before it ages.
-    reads_log :: proc(p:Param) -> bool {
-        return p.type!=nil && len(p.type.logs)>0 && p.type.place==.World && (p.kind==.Storage_Ref || p.kind==.Storage_Value)
-    }
-    cursor_of:=make(map[[2]rawptr]int,context.temp_allocator)
-    cursors:[2]int // of the frame, of the ticks
-    waits_tick:=make(map[^Type]bool,context.temp_allocator)
-    for step in kept {
-        ticks:=int(step.phases[FIXED_PHASE])
-        for param in step.params {
-            key:=[2]rawptr{step,param.type}
-            if !reads_log(param) || key in cursor_of {continue}
-            cursor_of[key]=cursors[ticks]
-            cursors[ticks]+=len(param.type.logs)
-            if ticks==1 {waits_tick[param.type]=true}
-        }
-    }
+    setup,storage_index,cursors,companions:=runner_write(g,w,editor,fmt.tprintf("%s.",core_alias),host_alias)
     if cursors[1]>0 {fmt.sbprintf(w,"Event_Cursors :: struct {{seen:[%d]u64}}\n\n",cursors[1])}
 
     places:=[3]core.Place{.World,.Shared,.Editor}
     struct_names:=[3]string{"World","Shared","Editor"}
-    // Each storage by its index in info.storages, where its revision is.
-    storage_index:=make(map[^Type]int,context.temp_allocator)
-    for t in g.types {
-        if t.kind==.Storage && included(t,editor) {storage_index[t]=len(storage_index)}
-    }
     for place,pi in places {
         fmt.sbprintf(w,"%s :: struct {{\n",struct_names[pi])
         if place==.World {
             fmt.sbprintf(w,"    entities:%s.Entities,\n    storage_revisions:[%d]u64,\n",core_alias,len(storage_index)+int(cursors[1]>0))
             if cursors[1]>0 {fmt.sbprint(w,"    event_cursors:Event_Cursors,\n")}
+            if companions>0 {fmt.sbprintf(w,"    companion_layout:[%d]u64,\n",companions)}
             if cursors[0]>0 {fmt.sbprintf(w,"    frame_cursors:[%d]u64,\n",cursors[0])}
         }
         for t in g.types {
@@ -2532,272 +2651,6 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
         if t.lock_id>0 {fmt.sbprintf(w,",\"%s.%s\"",t.pkg.name,t.name)}
     }
     fmt.sbprint(w,"}\n\n")
-
-    world_id:=g.by_key["mirai:core.World_Id"]
-
-    // Each function as the loops call it, with its binding, its settle and
-    // its time: the loops call these in order, and core.world_run a part of them.
-    for step,si in kept {
-        // The value of each arg of the step: a parameter, or a @(params) it builds.
-        values:=make([dynamic]string,context.temp_allocator)
-        args:=strings.builder_make(context.temp_allocator)
-        binding_decls:=strings.builder_make(context.temp_allocator)
-        binding:=make(map[int]int,context.temp_allocator)
-        for param,pi in step.params {
-            if !param_read_only(param) {continue}
-            for other,i in step.params[:pi] {
-                if param.kind!=other.kind || param.type!=other.type || param.record!=other.record ||
-                   param.message!=other.message {continue}
-                binding[i],binding[pi]=i,i
-                break
-            }
-        }
-        for param,pi in step.params {
-            first:=pi==0 || step.params[pi-1].arg!=param.arg
-            common:=0
-            if pi>0 {
-                previous:=step.params[pi-1]
-                if !first {
-                    for common<min(len(previous.path),len(param.path)) &&
-                         previous.path[common]==param.path[common] {common+=1}
-                }
-                for i:=len(previous.path)-1;i>=common;i-=1 {
-                    nested:=previous.path[i]
-                    bundle_close(g,&args,nested.bundle,nested.actions)
-                }
-                if first {
-                    bundle_close(g,&args,previous.bundle,previous.actions)
-                    append(&values,strings.clone(strings.to_string(args),context.temp_allocator))
-                    strings.builder_reset(&args)
-                }
-            }
-            if param.bundle!=nil {
-                if first {bundle_open(&args,param.bundle,param.actions)} else {strings.write_string(&args,",")}
-                for nested in param.path[common:] {
-                    fmt.sbprintf(&args,"%s=",nested.name)
-                    bundle_open(&args,nested.bundle,nested.actions)
-                }
-                fmt.sbprintf(&args,"%s=",param.name)
-            }
-            repeated,shared:=binding[pi]
-            if shared {
-                fmt.sbprintf(&args,"read_%d",repeated)
-                if repeated!=pi {continue}
-                fmt.sbprintf(&binding_decls,"    read_%d:=",repeated)
-            }
-            value:=shared?&binding_decls:&args
-            holder:="w"
-            if param.type!=nil {
-                switch param.type.place {
-                case .World: holder="w"
-                case .Shared: holder="s"
-                case .Editor: holder="e"
-                }
-            }
-            switch param.kind {
-            case .Table_Write: fmt.sbprintf(value,"&%s.%s",holder,param.type.field)
-            case .Table_Read: fmt.sbprintf(value,"%s.read(&%s.%s)",core_alias,holder,param.type.field)
-            case .Storage_Write:
-                if param.type.by_world {fmt.sbprintf(value,"%s.by_world_get(&%s.%s,w.%s)",core_alias,holder,param.type.field,world_id.field)} else {fmt.sbprintf(value,"&%s.%s",holder,param.type.field)}
-            case .Storage_Ref:
-                if reads_log(param) {fmt.sbprintf(value,"%s.ref(&view_%s)",core_alias,param.type.field)} else if param.type.by_world {fmt.sbprintf(value,"%s.ref(%s.by_world_get(&%s.%s,w.%s))",core_alias,core_alias,holder,param.type.field,world_id.field)} else {fmt.sbprintf(value,"%s.ref(&%s.%s)",core_alias,holder,param.type.field)}
-            case .Storage_Value:
-                if reads_log(param) {fmt.sbprintf(value,"view_%s",param.type.field)} else {fmt.sbprintf(value,"%s.%s",holder,param.type.field)}
-            case .Storage_Stamp: fmt.sbprintf(value,"%s.Stamp(%s.%s){{&w.storage_revisions[%d]}}",core_alias,param.type.pkg.alias,param.type.name,storage_index[param.type])
-            case .Entities_Read: fmt.sbprintf(value,"%s.ref(&w.entities)",core_alias)
-            case .Commands: fmt.sbprintf(value,"%s.commands(w,app.info)",core_alias)
-            case .World_Ref: fmt.sbprintf(value,"%s.world_ref(w,app.info)",core_alias)
-            case .World_Read: fmt.sbprintf(value,"%s.world_read(%s.world_ref(w,app.info))",core_alias,core_alias)
-            case .App: fmt.sbprint(value,"app")
-            case .App_Part:
-                parts:=APP_PARTS
-                part_value:=parts[param.part].value
-                if strings.has_prefix(part_value,"host.") {fmt.sbprintf(value,"%s.%s",host_alias,part_value[5:])} else {fmt.sbprint(value,part_value)}
-            case .Inbox:
-                m:=g.messages[param.message]
-                fmt.sbprintf(value,"%s.inbox(&%s.%s,%d,%s.%s)",core_alias,holder,param.type.field,param.message,m.pkg.alias,m.name)
-            case .Records:
-                index,_:=slice.linear_search(g.records[:],param.record)
-                fmt.sbprintf(value,"%s.Records(%s.%s){{%s.app_record_set(app,%d)}}",core_alias,param.record.pkg.alias,param.record.name,host_alias,index)
-            }
-            if shared {strings.write_string(value,"\n")}
-        }
-        if len(step.params)>0 {
-            last:=step.params[len(step.params)-1]
-            #reverse for nested in last.path {bundle_close(g,&args,nested.bundle,nested.actions)}
-            bundle_close(g,&args,last.bundle,last.actions)
-            append(&values,strings.to_string(args))
-        }
-        call:=fmt.tprintf("%s.%s(%s)",step.pkg.alias,step.name,strings.join(values[:],",",context.temp_allocator))
-        // A mind ticks its agents in a context that holds each arg once, which
-        // its think and its actions receive through ai.Mind_Context.user.
-        mind_decls:=""
-        if m:=step.mind;m!=nil {
-            ctx_type:=fmt.tprintf("Mind_%s",step.name)
-            enum_type:=fmt.tprintf("%s.%s",step.pkg.alias,m.enum_name)
-            fmt.sbprintf(w,"%s :: struct {{world:%s.%s",ctx_type,m.runner.pkg.alias,m.runner.name)
-            fields:=strings.builder_make(context.temp_allocator)
-            fmt.sbprintf(&fields,"world=%s",values[0])
-            last:=0
-            for param in step.params {
-                if param.arg==last {continue}
-                last=param.arg
-                fmt.sbprintf(w,",a%d:%s",param.arg,param_type(g,param,core_alias))
-                fmt.sbprintf(&fields,",a%d=%s",param.arg,values[param.arg])
-            }
-            fmt.sbprint(w,"}\n")
-            fmt.sbprintf(w,"#assert(len(%q)<%s.MIND_NAME,%q)\n\n",m.name,m.runner.pkg.alias,fmt.tprintf("%s: the name of the mind %q is longer than a Mind_Agent holds: shorten it",step.where_,m.name))
-            mind_call :: proc(step:^Step,ctx_type:string,p:Mind_Proc,first,returns:string) -> string {
-                text:=strings.builder_make(context.temp_allocator)
-                if len(p.args)>0 {fmt.sbprintf(&text,"c:=cast(^%s)%s.user;",ctx_type,first)}
-                fmt.sbprintf(&text,"%s%s.%s(%s",returns,step.pkg.alias,p.ident,first)
-                for arg in p.args {fmt.sbprintf(&text,",c.a%d",arg)}
-                strings.write_string(&text,")")
-                return strings.to_string(text)
-            }
-            decls:=strings.builder_make(context.temp_allocator)
-            fmt.sbprintf(&decls,"    ctx:=%s{{%s}}\n",ctx_type,strings.to_string(fields))
-            fmt.sbprintf(&decls,"    think:=proc(t:^gen_ai.Think(%s)) {{%s}}\n",enum_type,mind_call(step,ctx_type,m.think,"t",""))
-            fmt.sbprintf(&decls,"    acts:=[%s]proc(a:^gen_ai.Act(%s)) -> gen_ai.Status{{",enum_type,enum_type)
-            for act,i in m.acts {
-                fmt.sbprintf(&decls,"%s\n        .%s=proc(a:^gen_ai.Act(%s)) -> gen_ai.Status {{%s}}",i>0?",":"",act.value,enum_type,mind_call(step,ctx_type,act,"a","return "))
-            }
-            fmt.sbprint(&decls,"}\n")
-            mind_decls=strings.to_string(decls)
-            call=fmt.tprintf("%s.minds_tick(&ctx.world,%q,&acts,think)",m.runner.pkg.alias,m.name)
-        }
-        checks:=strings.builder_make(context.temp_allocator)
-        for param in step.params {
-            if param.kind!=.Table_Write {continue}
-            holder:=param.type.place==.Editor?"e":"w"
-            if strings.builder_len(checks)>0 {strings.write_string(&checks,",")}
-            fmt.sbprintf(&checks,"%s.write_check_begin(%s.raw(&%s.%s),size_of(%s.%s))",core_alias,core_alias,holder,param.type.field,param.type.pkg.alias,param.type.name)
-        }
-        fmt.sbprintf(w,"call_%s :: proc(world,shared,editor:rawptr,app_data:rawptr) {{\n",step.name)
-        fmt.sbprintf(w,"    w:=cast(^World)world\n    s:=cast(^Shared)shared\n    e:=cast(^Editor)editor\n    app:=cast(^%s.App)app_data\n    _,_,_=s,e,app\n",host_alias)
-        // A client neither runs nor resimulates what the server or a game alone decides.
-        if step.server {fmt.sbprintf(w,"    if w.%s.role==.Client {{return}}\n",g.by_key["mirai:core.Network"].field)}
-        for t in step.required {
-            fmt.sbprintf(w,"    if %s.count(&%s.%s)==0 {{return}}\n",core_alias,
-                t.place==.Editor?"e":"w",t.field)
-        }
-        queue_checks:=strings.builder_make(context.temp_allocator)
-        storage_written:=make(map[^Type]bool,context.temp_allocator)
-        for param in step.params {
-            t:=param.type
-            if param.kind!=.Storage_Write || t.place!=.World || t.copy=="false" || t in storage_written {
-                continue
-            }
-            storage_written[t]=true
-            index:=storage_index[t]
-            if !t.queue_only {
-                fmt.sbprintf(w,"    w.storage_revisions[%d]+=1\n",index)
-                continue
-            }
-            for field,i in t.queues {
-                fmt.sbprintf(w,"    queued_%d_%d:=%s.queue_state(&w.%s.%s)\n",
-                    index,i,core_alias,t.field,field)
-                fmt.sbprintf(&queue_checks,"%squeued_%d_%d!=%s.queue_state(&w.%s.%s)",
-                    i==0?"    if ":" || ",index,i,core_alias,t.field,field)
-            }
-            fmt.sbprintf(&queue_checks," {{w.storage_revisions[%d]+=1}}\n",index)
-        }
-        // Of a log it reads, the step is handed what came since it last ran.
-        ticks:=step.phases[FIXED_PHASE]
-        event_views:=make(map[^Type]bool,context.temp_allocator)
-        for param in step.params {
-            t:=param.type
-            at,reads:=cursor_of[[2]rawptr{step,t}]
-            if !reads || !reads_log(param) || t in event_views {continue}
-            if ticks && len(event_views)==0 {fmt.sbprint(w,"    cursor_changed:=false\n")}
-            event_views[t]=true
-            fmt.sbprintf(w,"    view_%s:=w.%s\n",t.field,t.field)
-            for log,li in t.logs {
-                fmt.sbprintf(w,"    %s%s.events_read(&view_%s.%s,&w.%s[%d])%s\n",
-                    ticks?"cursor_changed=":"",core_alias,t.field,log,
-                    ticks?"event_cursors.seen":"frame_cursors",at+li,ticks?" || cursor_changed":"")
-            }
-        }
-        if ticks && len(event_views)>0 {
-            fmt.sbprintf(w,"    if cursor_changed {{w.storage_revisions[%d]+=1}}\n",len(storage_index))
-        }
-        strings.write_string(w,strings.to_string(binding_decls))
-        fmt.sbprint(w,mind_decls)
-        fmt.sbprintf(w,"    started:=gen_time.tick_now()\n    zone:=%s.profile_step_begin(app,%d)\n",host_alias,si)
-        if strings.builder_len(checks)>0 {
-            fmt.sbprintf(w,"    when %s.CHECK_WRITES {{checks:=[?]%s.Write_Check{{%s}}}}\n",
-                core_alias,core_alias,strings.to_string(checks))
-        }
-        fmt.sbprintf(w,"    %s\n",call)
-        if strings.builder_len(checks)>0 {
-            fmt.sbprintf(w,"    when %s.CHECK_WRITES {{%s.write_check_end(checks[:],%q)}}\n",
-                core_alias,core_alias,step.name)
-        }
-        strings.write_string(w,strings.to_string(queue_checks))
-        // What it adds and removes applies to the tables it could write;
-        // to all of them when it can create or destroy entities, or
-        // change what is disabled.
-        whole:=step_whole(g,step)
-        for param in step.params {
-            if param.kind!=.Table_Write || whole {continue}
-            holder:=param.type.place==.Editor?"e":"w"
-            fmt.sbprintf(w,"    %s.table_settle(&%s.%s,&w.entities)\n",core_alias,holder,param.type.field)
-        }
-        if whole {fmt.sbprintf(w,"    %s.settle(app.info,w,e)\n",core_alias)}
-        fmt.sbprintf(w,"    %s.profile_step_end(zone)\n",host_alias)
-        fmt.sbprintf(w,"    if %d<len(app.step_ns) {{app.step_ns[%d]+=u64(gen_time.tick_since(started))}}\n}}\n\n",si,si)
-    }
-
-    // loops, and their order as info.order gives it
-    phases:=PHASES
-    titles:=PHASE_TITLES
-    loops:=LOOPS
-    defined:[2][len(PHASES)]bool
-    for loop in 0..<(editor?2:1) {
-        for phase in 0..<len(PHASES) {
-            steps:=phase_order(g,loop,phase).ordered
-            if len(steps)==0 {continue}
-            defined[loop][phase]=true
-            fmt.sbprintf(w,"%s_%s :: proc(world,shared,editor:rawptr,app_data:rawptr) {{\n",loops[loop],phases[phase])
-            for step in steps {fmt.sbprintf(w,"    call_%s(world,shared,editor,app_data)\n",step.name)}
-            fmt.sbprint(w,"}\n")
-            fmt.sbprintf(w,"@(rodata) order_%s_%s:=[%d]i32{{",loops[loop],phases[phase],len(steps))
-            for step,k in steps {fmt.sbprintf(w,"%s%d",k>0?",":"",index_of[step])}
-            fmt.sbprint(w,"}\n")
-            fmt.sbprint(w,"\n")
-        }
-    }
-
-    // What every reader of the logs has had a frame and a tick to read goes.
-    aged:=false
-    for pass in 0..<2 {
-        for t in g.types {
-            if len(t.logs)==0 || t.place!=.World || !included(t,editor) || waits_tick[t]!=(pass==1) {continue}
-            if !aged {fmt.sbprint(w,"events_age :: proc(world:rawptr,ticked:bool) {\n    w:=cast(^World)world\n")}
-            aged=true
-            // An aged log is another: the copy of what changed takes its storage again.
-            for log in t.logs {fmt.sbprintf(w,"    if %s%s.events_age(&w.%s.%s) {{w.storage_revisions[%d]+=1}}\n",pass==1?"ticked && ":"",core_alias,t.field,log,storage_index[t])}
-        }
-    }
-    if aged {fmt.sbprint(w,"}\n\n")}
-
-    // A World replaced under the readers of the frame (a rollback, a scene swapped in) leaves
-    // each at most at the end of its log: they read what comes after.
-    if cursors[0]>0 {
-        fmt.sbprint(w,"events_rewind :: proc(world:rawptr) {\n    w:=cast(^World)world\n")
-        for step in kept {
-            if step.phases[FIXED_PHASE] {continue}
-            for param,pi in step.params {
-                at,reads:=cursor_of[[2]rawptr{step,param.type}]
-                if !reads || !reads_log(param) {continue}
-                again:=false
-                for other in step.params[:pi] {again||=other.type==param.type && reads_log(other)}
-                if again {continue}
-                for log,li in param.type.logs {fmt.sbprintf(w,"    w.frame_cursors[%d]=min(w.frame_cursors[%d],%s.log_end(w.%s.%s.log))\n",at+li,at+li,core_alias,param.type.field,log)}
-            }
-        }
-        fmt.sbprint(w,"}\n\n")
-    }
 
     for t in g.types {
         if included(t,editor) {type_procs_write(w,t,fmt.tprintf("%s.",core_alias))}
@@ -2911,7 +2764,387 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
     }
     fmt.sbprintf(w,"    record_codes:=make([]%s.Record_Code,%d)\n",core_alias,len(codes))
     for c,ci in codes {fmt.sbprintf(w,"    record_codes[%d]={{%q,%q,type_info_of(%s.%s)}}\n",ci,c.name,c.folder,c.pkg.alias,c.name)}
-    fmt.sbprintf(w,"    steps:=make([]%s.Step_Info,%d)\n",core_alias,len(kept))
+    fmt.sbprintf(w,"    draws:=make([]%s.Draw_Info,%d)\n",core_alias,len(g.draws))
+    for d,di in g.draws {fmt.sbprintf(w,"    draws[%d]={{%q,rawptr(%s.%s),%v}}\n",di,d.name,d.pkg.alias,d.ident,d.build)}
+    fmt.sbprintf(w,"    info:%s.World_Info\n",core_alias)
+    fmt.sbprint(w,"    info.sizes={.World=size_of(World),.Shared=size_of(Shared),.Editor=size_of(Editor)}\n")
+    fmt.sbprint(w,"    info.aligns={.World=align_of(World),.Shared=align_of(Shared),.Editor=align_of(Editor)}\n")
+    fmt.sbprint(w,"    info.entities,info.revisions=offset_of(World,entities),offset_of(World,storage_revisions)\n")
+    fmt.sbprint(w,"    info.tables,info.storages,info.messages=tables,storages,messages\n")
+    fmt.sbprint(w,"    info.named_types,info.names,info.name_bits,info.actions=named_types,names,name_bits,actions\n")
+    fmt.sbprint(w,"    info.records,info.record_codes=records,record_codes\n")
+    fmt.sbprint(w,"    info.draws=draws\n")
+    strings.write_string(w,setup)
+    fmt.sbprintf(w,"    %s.world_info_index(&info)\n",core_alias)
+    fmt.sbprint(w,"    return info\n}\n")
+    return strings.to_string(b)
+}
+
+// The production and test worlds bind and order the same calls. Tests
+// supply their own structs and may run without a host or profiling.
+@(private="file")
+runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host_alias:string,
+                     test:^Test_World=nil) -> (setup:string,storage_index:map[^Type]int,cursors:[2]int,companions:int) {
+    included :: proc(t:^Type,editor:bool) -> bool {return editor || t.place!=.Editor}
+    // The functions as info.steps lists them: where each one adds its time.
+    kept:=make([dynamic]^Step,context.temp_allocator)
+    index_of:=make(map[^Step]int,context.temp_allocator)
+    for s in g.steps {
+        if editor || !s.pkg.editor {
+            index_of[s]=len(kept)
+            append(&kept,s)
+        }
+    }
+
+    // Where each step that reads the occurrences of a storage left off in each
+    // of its logs: for a step of fixed, which a rollback runs again, in a
+    // storage copied with the World; for the others, in the World, with its
+    // frame. A log a fixed step reads waits for a tick before it ages.
+    reads_log :: proc(p:Param) -> bool {
+        return p.type!=nil && len(p.type.logs)>0 && p.type.place==.World && (p.kind==.Storage_Ref || p.kind==.Storage_Value)
+    }
+    cursor_of:=make(map[[2]rawptr]int,context.temp_allocator)
+    required:=make(map[[2]rawptr]int,context.temp_allocator)
+    waits_tick:=make(map[^Type]bool,context.temp_allocator)
+    for step in kept {
+        ticks:=int(step.phases[FIXED_PHASE])
+        for t in step.required {
+            required[[2]rawptr{step,t}]=cursors[ticks]
+            cursors[ticks]+=1
+        }
+        for param in step.params {
+            key:=[2]rawptr{step,param.type}
+            if !reads_log(param) || key in cursor_of {continue}
+            cursor_of[key]=cursors[ticks]
+            cursors[ticks]+=len(param.type.logs)
+            if ticks==1 {waits_tick[param.type]=true}
+        }
+    }
+    // Each storage by its index in info.storages, where its revision is.
+    storage_index=make(map[^Type]int,context.temp_allocator)
+    for t in g.types {
+        if t.kind==.Storage && included(t,editor) {storage_index[t]=len(storage_index)}
+    }
+    world,shared,editor_type:="World","Shared","Editor"
+    prefix:=""
+    info:="app.info"
+    if test!=nil {
+        world,shared,editor_type=test.name,test.structs[.Shared],test.structs[.Editor]
+        prefix=fmt.tprintf("test_%s_",snake(test.name))
+        info="&w.made_of"
+    }
+    world_id:=g.by_key["mirai:core.World_Id"]
+
+    for t in g.types {
+        if t.companion_of=="" {continue}
+        source:=g.by_key[t.companion_of]
+        if companions==0 {fmt.sbprintf(w,"%scompanions :: proc(w:^%s) {{\n",prefix,world)}
+        fmt.sbprintf(w,"    if w.companion_layout[%d]!=w.%s.layout {{\n",companions,source.field)
+        fmt.sbprintf(w,"        complete:=true\n        for entity in w.%s.entities {{\n",source.field)
+        fmt.sbprintf(w,"            if %sraw_row(%sraw(&w.%s),entity)>=0 {{continue}}\n",core_alias,core_alias,t.field)
+        value:=default_value(t) or_else "{}"
+        fmt.sbprintf(w,"            if !%sadd(&w.%s,entity,%s) {{complete=false;break}}\n        }}\n",core_alias,t.field,value)
+        fmt.sbprintf(w,"        %stable_settle(&w.%s,&w.entities)\n",core_alias,t.field)
+        fmt.sbprintf(w,"        if complete && len(w.%s.pending)==0 {{w.companion_layout[%d]=w.%s.layout}}\n    }}\n",t.field,companions,source.field)
+        companions+=1
+    }
+    if companions>0 {fmt.sbprint(w,"}\n\n")}
+
+    // Each function as the loops call it, with its binding, its settle and
+    // its time: the loops call these in order, and core.world_run a part of them.
+    for step,si in kept {
+        // The value of each arg of the step: a parameter, or a @(params) it builds.
+        values:=make([dynamic]string,context.temp_allocator)
+        args:=strings.builder_make(context.temp_allocator)
+        binding_decls:=strings.builder_make(context.temp_allocator)
+        binding:=make(map[int]int,context.temp_allocator)
+        for param,pi in step.params {
+            if !param_read_only(param) {continue}
+            for other,i in step.params[:pi] {
+                if param.kind!=other.kind || param.type!=other.type || param.record!=other.record ||
+                   param.message!=other.message {continue}
+                binding[i],binding[pi]=i,i
+                break
+            }
+        }
+        for param,pi in step.params {
+            first:=pi==0 || step.params[pi-1].arg!=param.arg
+            common:=0
+            if pi>0 {
+                previous:=step.params[pi-1]
+                if !first {
+                    for common<min(len(previous.path),len(param.path)) &&
+                         previous.path[common]==param.path[common] {common+=1}
+                }
+                for i:=len(previous.path)-1;i>=common;i-=1 {
+                    nested:=previous.path[i]
+                    bundle_close(g,&args,nested.bundle,nested.actions)
+                }
+                if first {
+                    bundle_close(g,&args,previous.bundle,previous.actions)
+                    append(&values,strings.clone(strings.to_string(args),context.temp_allocator))
+                    strings.builder_reset(&args)
+                }
+            }
+            if param.bundle!=nil {
+                if first {bundle_open(&args,param.bundle,param.actions)} else {strings.write_string(&args,",")}
+                for nested in param.path[common:] {
+                    fmt.sbprintf(&args,"%s=",nested.name)
+                    bundle_open(&args,nested.bundle,nested.actions)
+                }
+                fmt.sbprintf(&args,"%s=",param.name)
+            }
+            repeated,shared:=binding[pi]
+            if shared {
+                fmt.sbprintf(&args,"read_%d",repeated)
+                if repeated!=pi {continue}
+                fmt.sbprintf(&binding_decls,"    read_%d:=",repeated)
+            }
+            value:=shared?&binding_decls:&args
+            holder:="w"
+            if param.type!=nil {
+                switch param.type.place {
+                case .World: holder="w"
+                case .Shared: holder="s"
+                case .Editor: holder="e"
+                }
+            }
+            switch param.kind {
+            case .Table_Write: fmt.sbprintf(value,"&%s.%s",holder,param.type.field)
+            case .Table_Read: fmt.sbprintf(value,"%sread(&%s.%s)",core_alias,holder,param.type.field)
+            case .Storage_Write:
+                if param.type.by_world {fmt.sbprintf(value,"%sby_world_get(&%s.%s,w.%s)",core_alias,holder,param.type.field,world_id.field)} else {fmt.sbprintf(value,"&%s.%s",holder,param.type.field)}
+            case .Storage_Ref:
+                if reads_log(param) {fmt.sbprintf(value,"%sref(&view_%s)",core_alias,param.type.field)} else if param.type.by_world {fmt.sbprintf(value,"%sref(%sby_world_get(&%s.%s,w.%s))",core_alias,core_alias,holder,param.type.field,world_id.field)} else {fmt.sbprintf(value,"%sref(&%s.%s)",core_alias,holder,param.type.field)}
+            case .Storage_Value:
+                if reads_log(param) {fmt.sbprintf(value,"view_%s",param.type.field)} else {fmt.sbprintf(value,"%s.%s",holder,param.type.field)}
+            case .Storage_Stamp: fmt.sbprintf(value,"%sStamp(%s){{&w.storage_revisions[%d]}}",core_alias,type_text(param.type),storage_index[param.type])
+            case .Entities_Read: fmt.sbprintf(value,"%sref(&w.entities)",core_alias)
+            case .Commands: fmt.sbprintf(value,"%scommands(w,%s)",core_alias,info)
+            case .World_Ref: fmt.sbprintf(value,"%sworld_ref(w,%s)",core_alias,info)
+            case .World_Read: fmt.sbprintf(value,"%sworld_read(%sworld_ref(w,%s))",core_alias,core_alias,info)
+            case .App: fmt.sbprint(value,"app")
+            case .App_Part:
+                parts:=APP_PARTS
+                part_value:=parts[param.part].value
+                if strings.has_prefix(part_value,"host.") {fmt.sbprintf(value,"%s.%s",host_alias,part_value[5:])} else {fmt.sbprint(value,part_value)}
+            case .Inbox:
+                m:=g.messages[param.message]
+                fmt.sbprintf(value,"%sinbox(&%s.%s,%d,%s.%s)",core_alias,holder,param.type.field,param.message,m.pkg.alias,m.name)
+            case .Records:
+                index,_:=slice.linear_search(g.records[:],param.record)
+                fmt.sbprintf(value,"%sRecords(%s.%s){{%s.app_record_set(app,%d)}}",core_alias,param.record.pkg.alias,param.record.name,host_alias,index)
+            }
+            if shared {strings.write_string(value,"\n")}
+        }
+        if len(step.params)>0 {
+            last:=step.params[len(step.params)-1]
+            #reverse for nested in last.path {bundle_close(g,&args,nested.bundle,nested.actions)}
+            bundle_close(g,&args,last.bundle,last.actions)
+            append(&values,strings.to_string(args))
+        }
+        call:=fmt.tprintf("%s(%s)",ref(step.pkg,step.name),strings.join(values[:],",",context.temp_allocator))
+        // A mind ticks its agents in a context that holds each arg once, which
+        // its think and its actions receive through ai.Mind_Context.user.
+        mind_decls:=""
+        if m:=step.mind;m!=nil {
+            ctx_type:=fmt.tprintf("Mind_%s",step.name)
+            enum_type:=fmt.tprintf("%s.%s",step.pkg.alias,m.enum_name)
+            fmt.sbprintf(w,"%s :: struct {{world:%s.%s",ctx_type,m.runner.pkg.alias,m.runner.name)
+            fields:=strings.builder_make(context.temp_allocator)
+            fmt.sbprintf(&fields,"world=%s",values[0])
+            last:=0
+            for param in step.params {
+                if param.arg==last {continue}
+                last=param.arg
+                fmt.sbprintf(w,",a%d:%s",param.arg,param_type(g,param,strings.trim_suffix(core_alias,".")))
+                fmt.sbprintf(&fields,",a%d=%s",param.arg,values[param.arg])
+            }
+            fmt.sbprint(w,"}\n")
+            fmt.sbprintf(w,"#assert(len(%q)<%s.MIND_NAME,%q)\n\n",m.name,m.runner.pkg.alias,fmt.tprintf("%s: the name of the mind %q is longer than a Mind_Agent holds: shorten it",step.where_,m.name))
+            mind_call :: proc(step:^Step,ctx_type:string,p:Mind_Proc,first,returns:string) -> string {
+                text:=strings.builder_make(context.temp_allocator)
+                if len(p.args)>0 {fmt.sbprintf(&text,"c:=cast(^%s)%s.user;",ctx_type,first)}
+                fmt.sbprintf(&text,"%s%s.%s(%s",returns,step.pkg.alias,p.ident,first)
+                for arg in p.args {fmt.sbprintf(&text,",c.a%d",arg)}
+                strings.write_string(&text,")")
+                return strings.to_string(text)
+            }
+            decls:=strings.builder_make(context.temp_allocator)
+            fmt.sbprintf(&decls,"    ctx:=%s{{%s}}\n",ctx_type,strings.to_string(fields))
+            fmt.sbprintf(&decls,"    think:=proc(t:^gen_ai.Think(%s)) {{%s}}\n",enum_type,mind_call(step,ctx_type,m.think,"t",""))
+            fmt.sbprintf(&decls,"    acts:=[%s]proc(a:^gen_ai.Act(%s)) -> gen_ai.Status{{",enum_type,enum_type)
+            for act,i in m.acts {
+                fmt.sbprintf(&decls,"%s\n        .%s=proc(a:^gen_ai.Act(%s)) -> gen_ai.Status {{%s}}",i>0?",":"",act.value,enum_type,mind_call(step,ctx_type,act,"a","return "))
+            }
+            fmt.sbprint(&decls,"}\n")
+            mind_decls=strings.to_string(decls)
+            call=fmt.tprintf("%s.minds_tick(&ctx.world,%q,&acts,think)",m.runner.pkg.alias,m.name)
+        }
+        checks:=strings.builder_make(context.temp_allocator)
+        for param in step.params {
+            if param.kind!=.Table_Write {continue}
+            holder:=param.type.place==.Editor?"e":"w"
+            if strings.builder_len(checks)>0 {strings.write_string(&checks,",")}
+            fmt.sbprintf(&checks,"%swrite_check_begin(%sraw(&%s.%s),size_of(%s))",core_alias,core_alias,holder,param.type.field,type_text(param.type))
+        }
+        fmt.sbprintf(w,"%scall_%s :: proc(world,shared,editor:rawptr,app_data:rawptr) {{\n",prefix,step.name)
+        fmt.sbprintf(w,"    w:=cast(^%s)world\n",world)
+        if shared!="" {fmt.sbprintf(w,"    s:=cast(^%s)shared\n",shared)}
+        if editor_type!="" {fmt.sbprintf(w,"    e:=cast(^%s)editor\n",editor_type)}
+        if host_alias!="" {fmt.sbprintf(w,"    app:=cast(^%s.App)app_data\n",host_alias)}
+        if companions>0 {fmt.sbprintf(w,"    %scompanions(w)\n",prefix)}
+        // A client neither runs nor resimulates what the server or a game alone decides.
+        if step.server {fmt.sbprintf(w,"    if w.%s.role==.Client {{return}}\n",g.by_key["mirai:core.Network"].field)}
+        // Of a log it reads, the step is handed what came since it last ran.
+        ticks:=step.phases[FIXED_PHASE]
+        event_views:=make(map[^Type]bool,context.temp_allocator)
+        for param in step.params {
+            t:=param.type
+            at,reads:=cursor_of[[2]rawptr{step,t}]
+            if !reads || !reads_log(param) || t in event_views {continue}
+            if ticks && len(event_views)==0 {fmt.sbprint(w,"    cursor_changed:=false\n")}
+            event_views[t]=true
+            fmt.sbprintf(w,"    view_%s:=w.%s\n",t.field,t.field)
+            for log,li in t.logs {
+                fmt.sbprintf(w,"    %s%sevents_read(&view_%s.%s,&w.%s[%d])%s\n",
+                    ticks?"cursor_changed=":"",core_alias,t.field,log,
+                    ticks?"event_cursors.seen":"frame_cursors",at+li,ticks?" || cursor_changed":"")
+            }
+        }
+        if ticks && len(event_views)>0 {
+            fmt.sbprintf(w,"    if cursor_changed {{w.storage_revisions[%d]+=1}}\n",len(storage_index))
+        }
+        // gone retains history for every reader. A step consumes its own
+        // removal once, only when all of its required tables let it run.
+        for t in step.required {
+            holder:=t.place==.Editor?"e":"w"
+            cursor:=fmt.tprintf("w.%s[%d]",ticks?"event_cursors.seen":"frame_cursors",required[[2]rawptr{step,t}])
+            fmt.sbprintf(w,"    gone_%s:=%slog_end(%s.%s.gone)\n",t.field,core_alias,holder,t.field)
+            fmt.sbprintf(w,"    if %scount(&%s.%s)==0 && (%s==gone_%s || len(%s.%s.gone.items)==0) {{return}}\n",core_alias,holder,t.field,cursor,t.field,holder,t.field)
+        }
+        for t in step.required {
+            cursor:=fmt.tprintf("w.%s[%d]",ticks?"event_cursors.seen":"frame_cursors",required[[2]rawptr{step,t}])
+            fmt.sbprintf(w,"    if %s!=gone_%s {{%s=gone_%s",cursor,t.field,cursor,t.field)
+            if ticks {fmt.sbprintf(w,";w.storage_revisions[%d]+=1",len(storage_index))}
+            fmt.sbprint(w,"}\n")
+        }
+        queue_checks:=strings.builder_make(context.temp_allocator)
+        storage_written:=make(map[^Type]bool,context.temp_allocator)
+        for param in step.params {
+            t:=param.type
+            if param.kind!=.Storage_Write || t.place!=.World || t.copy=="false" || t in storage_written {
+                continue
+            }
+            storage_written[t]=true
+            index:=storage_index[t]
+            if !t.queue_only {
+                fmt.sbprintf(w,"    w.storage_revisions[%d]+=1\n",index)
+                continue
+            }
+            for field,i in t.queues {
+                fmt.sbprintf(w,"    queued_%d_%d:=%squeue_state(&w.%s.%s)\n",
+                    index,i,core_alias,t.field,field)
+                fmt.sbprintf(&queue_checks,"%squeued_%d_%d!=%squeue_state(&w.%s.%s)",
+                    i==0?"    if ":" || ",index,i,core_alias,t.field,field)
+            }
+            fmt.sbprintf(&queue_checks," {{w.storage_revisions[%d]+=1}}\n",index)
+        }
+        strings.write_string(w,strings.to_string(binding_decls))
+        fmt.sbprint(w,mind_decls)
+        if test==nil {fmt.sbprintf(w,"    started:=gen_time.tick_now()\n    zone:=%s.profile_step_begin(app,%d)\n",host_alias,si)}
+        if strings.builder_len(checks)>0 {
+            fmt.sbprintf(w,"    when %sCHECK_WRITES {{checks:=[?]%sWrite_Check{{%s}}}}\n",
+                core_alias,core_alias,strings.to_string(checks))
+        }
+        fmt.sbprintf(w,"    %s\n",call)
+        if strings.builder_len(checks)>0 {
+            fmt.sbprintf(w,"    when %sCHECK_WRITES {{%swrite_check_end(checks[:],%q)}}\n",
+                core_alias,core_alias,step.name)
+        }
+        strings.write_string(w,strings.to_string(queue_checks))
+        // What it adds and removes applies to the tables it could write;
+        // to all of them when it can create or destroy entities, or
+        // change what is disabled.
+        whole:=step_whole(g,step)
+        for param in step.params {
+            if param.kind!=.Table_Write || whole {continue}
+            holder:=param.type.place==.Editor?"e":"w"
+            fmt.sbprintf(w,"    %stable_settle(&%s.%s,&w.entities)\n",core_alias,holder,param.type.field)
+        }
+        if whole {fmt.sbprintf(w,"    %ssettle(%s,w,%s)\n",core_alias,info,editor_type==""?"nil":"e")}
+        if companions>0 && (whole || strings.builder_len(checks)>0) {fmt.sbprintf(w,"    %scompanions(w)\n",prefix)}
+        if test==nil {
+            fmt.sbprintf(w,"    %s.profile_step_end(zone)\n",host_alias)
+            fmt.sbprintf(w,"    if %d<len(app.step_ns) {{app.step_ns[%d]+=u64(gen_time.tick_since(started))}}\n",si,si)
+        }
+        fmt.sbprint(w,"}\n\n")
+    }
+
+    // loops, and their order as info.order gives it
+    phases:=PHASES
+    titles:=PHASE_TITLES
+    loops:=LOOPS
+    bindings:=strings.builder_make(context.temp_allocator)
+    for loop in 0..<(editor?2:1) {
+        for phase in 0..<len(PHASES) {
+            steps:=phase_order(g,loop,phase).ordered
+            if len(steps)==0 {continue}
+            name:=fmt.tprintf("%s%s_%s",prefix,loops[loop],phases[phase])
+            slot:=fmt.tprintf("[.%s][.%s]",loop==0?"Game":"Editor",titles[phase])
+            fmt.sbprintf(&bindings,"    info.loops%s,info.order%s=%s,order_%s[:]\n",slot,slot,name,name)
+            fmt.sbprintf(w,"%s :: proc(world,shared,editor:rawptr,app_data:rawptr) {{\n",name)
+            for step in steps {fmt.sbprintf(w,"    %scall_%s(world,shared,editor,app_data)\n",prefix,step.name)}
+            fmt.sbprint(w,"}\n")
+            fmt.sbprintf(w,"@(rodata) order_%s:=[%d]i32{{",name,len(steps))
+            for step,k in steps {fmt.sbprintf(w,"%s%d",k>0?",":"",index_of[step])}
+            fmt.sbprint(w,"}\n")
+            fmt.sbprint(w,"\n")
+        }
+    }
+
+    // What every reader of the logs has had a frame and a tick to read goes.
+    aged:=false
+    for pass in 0..<2 {
+        for t in g.types {
+            if len(t.logs)==0 || t.place!=.World || !included(t,editor) || waits_tick[t]!=(pass==1) {continue}
+            if !aged {fmt.sbprintf(w,"%sevents_age :: proc(world:rawptr,ticked:bool) {{\n    w:=cast(^%s)world\n",prefix,world)}
+            aged=true
+            // An aged log is another: the copy of what changed takes its storage again.
+            for log in t.logs {fmt.sbprintf(w,"    if %s%sevents_age(&w.%s.%s) {{w.storage_revisions[%d]+=1}}\n",pass==1?"ticked && ":"",core_alias,t.field,log,storage_index[t])}
+        }
+    }
+    if aged {fmt.sbprint(w,"}\n\n")}
+
+    // A World replaced under the readers of the frame (a rollback, a scene swapped in) leaves
+    // each at most at the end of its log: they read what comes after.
+    if cursors[0]>0 {
+        fmt.sbprintf(w,"%sevents_rewind :: proc(world:rawptr) {{\n    w:=cast(^%s)world\n",prefix,world)
+        for step in kept {
+            if step.phases[FIXED_PHASE] {continue}
+            for t in step.required {
+                if t.place!=.World {continue}
+                at:=required[[2]rawptr{step,t}]
+                fmt.sbprintf(w,"    w.frame_cursors[%d]=min(w.frame_cursors[%d],%slog_end(w.%s.gone))\n",at,at,core_alias,t.field)
+            }
+            for param,pi in step.params {
+                at,reads:=cursor_of[[2]rawptr{step,param.type}]
+                if !reads || !reads_log(param) {continue}
+                again:=false
+                for other in step.params[:pi] {again||=other.type==param.type && reads_log(other)}
+                if again {continue}
+                for log,li in param.type.logs {fmt.sbprintf(w,"    w.frame_cursors[%d]=min(w.frame_cursors[%d],%slog_end(w.%s.%s.log))\n",at+li,at+li,core_alias,param.type.field,log)}
+            }
+        }
+        fmt.sbprint(w,"}\n\n")
+    }
+
+    if test==nil {
+        fmt.sbprintf(&bindings,"    info.steps=make([]%sStep_Info,%d)\n",core_alias,len(kept))
+    } else {
+        fmt.sbprintf(w,"@(rodata) %ssteps:=[%d]%sStep_Info{{\n",prefix,len(kept),core_alias)
+        fmt.sbprintf(&bindings,"    info.steps=%ssteps[:]\n",prefix)
+    }
     for s,si in kept {
         phase_set:=strings.builder_make(context.temp_allocator)
         for on,p in s.phases {
@@ -2920,28 +3153,15 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
         loop_set:=strings.builder_make(context.temp_allocator)
         if s.loops[0] {strings.write_string(&loop_set,".Game,")}
         if s.loops[1] {strings.write_string(&loop_set,".Editor,")}
-        fmt.sbprintf(w,"    steps[%d]={{name=%q,library=%q,phases={{%s}},loops={{%s}},call=call_%s,plugin=%q,game=%v}}\n",si,s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),s.name,project.import_plugin(s.pkg.path),game_package(s.pkg))
+        row:=fmt.tprintf("{{name=%q,library=%q,phases={{%s}},loops={{%s}},call=%scall_%s,plugin=%q,game=%v}}",s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),prefix,s.name,project.import_plugin(s.pkg.path),game_package(s.pkg))
+        if test==nil {fmt.sbprintf(&bindings,"    info.steps[%d]=%s\n",si,row)}
+        else {fmt.sbprintf(w,"    %s,\n",row)}
     }
-    fmt.sbprintf(w,"    draws:=make([]%s.Draw_Info,%d)\n",core_alias,len(g.draws))
-    for d,di in g.draws {fmt.sbprintf(w,"    draws[%d]={{%q,rawptr(%s.%s),%v}}\n",di,d.name,d.pkg.alias,d.ident,d.build)}
-    fmt.sbprintf(w,"    info:%s.World_Info\n",core_alias)
-    fmt.sbprint(w,"    info.sizes={.World=size_of(World),.Shared=size_of(Shared),.Editor=size_of(Editor)}\n")
-    fmt.sbprint(w,"    info.aligns={.World=align_of(World),.Shared=align_of(Shared),.Editor=align_of(Editor)}\n")
-    fmt.sbprint(w,"    info.entities,info.revisions=offset_of(World,entities),offset_of(World,storage_revisions)\n")
-    fmt.sbprint(w,"    info.tables,info.storages,info.messages,info.steps=tables,storages,messages,steps\n")
-    fmt.sbprint(w,"    info.named_types,info.names,info.name_bits,info.actions=named_types,names,name_bits,actions\n")
-    fmt.sbprint(w,"    info.records,info.record_codes=records,record_codes\n")
-    fmt.sbprint(w,"    info.draws=draws\n")
-    if aged {fmt.sbprint(w,"    info.events_age=events_age\n")}
-    if cursors[0]>0 {fmt.sbprint(w,"    info.events_rewind=events_rewind\n")}
-    for loop in 0..<(editor?2:1) {
-        for phase in 0..<len(PHASES) {
-            if defined[loop][phase] {fmt.sbprintf(w,"    info.loops[.%s][.%s],info.order[.%s][.%s]=%s_%s,order_%s_%s[:]\n",loop==0?"Game":"Editor",titles[phase],loop==0?"Game":"Editor",titles[phase],loops[loop],phases[phase],loops[loop],phases[phase])}
-        }
-    }
-    fmt.sbprintf(w,"    %s.world_info_index(&info)\n",core_alias)
-    fmt.sbprint(w,"    return info\n}\n")
-    return strings.to_string(b)
+    if test!=nil {fmt.sbprint(w,"}\n\n")}
+    if aged {fmt.sbprintf(&bindings,"    info.events_age=%sevents_age\n",prefix)}
+    if cursors[0]>0 {fmt.sbprintf(&bindings,"    info.events_rewind=%sevents_rewind\n",prefix)}
+    setup=strings.to_string(bindings)
+    return
 }
 
 // A name of a package as the file being written says it: bare in the package
@@ -3044,6 +3264,7 @@ TEST_WORLDS_FILE :: "worlds_gen_test.odin"
 @(private="file")
 Test_Field :: struct {
     type:^Type,
+    field:string,
     name:string,   // of its table or storage in the World_Info
     offset:string, // in the struct of its place
     place:core.Place,
@@ -3066,6 +3287,10 @@ Test_World :: struct {
     fields:[dynamic]Test_Field, // tables first, then storages, each as its struct declares them
     tables:int,
     headed:bool,
+    file:^ast.File,
+    steps:string,
+    bindings:string,
+    fixed_cursors:bool,
 }
 
 // Writes TEST_WORLDS_FILE in the folder of each package a build of tests
@@ -3143,6 +3368,7 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         }
         if len(g.errors)>0 {continue}
         text:=test_worlds_text(&g,pkg,core_package,worlds)
+        if len(g.errors)>0 {continue}
         if current,error:=os.read_entire_file(file,context.temp_allocator);error==nil && string(current)==text {continue}
         if os.write_entire_file(file,text)!=nil {append(&g.errors,fmt.aprintf("%s: could not be written",file))}
     }
@@ -3207,6 +3433,7 @@ test_worlds_read :: proc(g:^Generator,pkg:^Package) -> []^Test_World {
             if "test_world" not_in options {continue}
             tw:=new(Test_World)
             tw.name=ident_name(decl.names[0])
+            tw.file,tw.steps=file,options["steps"] or_else ""
             where_:=fmt.aprintf("%s(%d): %s",file.fullpath,decl.pos.line,tw.name)
             if !strings.has_suffix(file.fullpath,"_test.odin") {
                 append(&g.errors,fmt.aprintf("%s is a @(test_world) outside a test: declare it in a file _test.odin",where_))
@@ -3270,7 +3497,7 @@ test_fields_read :: proc(g:^Generator,tw:^Test_World,storages:^[dynamic]Test_Fie
                 append(&g.errors,fmt.aprintf("%s: %s",where_,invalid))
                 continue
             }
-            f:=Test_Field{place=place,offset=fmt.aprintf("offset_of(%s,%s)",tw.structs[place],name),game=.Game in tag.hints}
+            f:=Test_Field{field=name,place=place,offset=fmt.aprintf("offset_of(%s,%s)",tw.structs[place],name),game=.Game in tag.hints}
             held,kind,by_world,count:=field.type,Kind.Storage,false,-1
             if array,is_array:=held.derived.(^ast.Array_Type);is_array && array.len!=nil {
                 if call,is_call:=array.elem.derived.(^ast.Call_Expr);is_call && type_key(g,file,pkg,call.expr)=="mirai:core.Table" {
@@ -3378,6 +3605,78 @@ test_type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr,k
     return t
 }
 
+// steps="spawn move physics.solve" selects real steps in this package or
+// an import. Bind only the tables and storages this test world holds.
+@(private="file")
+test_runner :: proc(g:^Generator,pkg:^Package,tw:^Test_World,w:^strings.Builder,c:string,
+                    imported:^[dynamic]^Package) -> (cursors:[2]int,companions:int) {
+    r:=Generator{by_key=make(map[string]^Type),bundles=make(map[string]^Bundle)}
+    append(&r.packages,pkg)
+    for f in tw.fields {
+        t:=new(Type)
+        t^=f.type^
+        t.field,t.place=f.field,f.place
+        if t.key in r.by_key {
+            append(&g.errors,fmt.aprintf("%s: steps need an unambiguous field for %s",tw.name,t.name))
+        }
+        r.by_key[t.key]=t
+        append(&r.types,t)
+        if t.pkg!=nil && !slice.contains(r.packages[:],t.pkg) {append(&r.packages,t.pkg)}
+    }
+    selected:=make(map[string]bool,context.temp_allocator)
+    for name in strings.fields(tw.steps) {
+        key:=qualified(g,tw.file,pkg,name)
+        path:=key[:max(0,strings.last_index_byte(key,'.'))]
+        from:=test_package(g,path)
+        if from!=nil && !slice.contains(r.packages[:],from) {append(&r.packages,from)}
+        selected[key]=true
+    }
+    for from in r.packages {
+        for file in from.files {
+            for stmt in file.decls {
+                decl,ok:=stmt.derived.(^ast.Value_Decl)
+                if !ok || len(decl.names)!=1 || len(decl.values)!=1 {continue}
+                if "params" in attributes_read(decl.attributes[:]) {
+                    bundle_read(&r,file,from,decl,ident_name(decl.names[0]),false)
+                }
+            }
+        }
+    }
+    for from in r.packages {steps_read(&r,from,selected)}
+    host_alias:=""
+    for step in r.steps {
+        delete_key(&selected,fmt.tprintf("%s.%s",step.pkg.path,step.name))
+        for p in step.params {
+            if p.kind==.App || p.kind==.App_Part {host_alias="test_host"}
+        }
+    }
+    for key in selected {append(&r.errors,fmt.aprintf("%s: no @(step) named %s",tw.name,key))}
+    for t in r.types {
+        if t.companion_of=="" {continue}
+        source:=r.by_key[t.companion_of]
+        if source==nil || source.kind!=.Component || source.companion_of!="" {
+            append(&r.errors,fmt.aprintf("%s: %s needs source table %s",tw.name,t.name,t.companion_of))
+        }
+    }
+    if len(r.errors)==0 {rules_check(&r,subset=true)}
+    if len(r.errors)>0 {append(&g.errors,..r.errors[:]);return}
+    for from in r.packages {
+        if from!=pkg && from.used && !slice.contains(imported^[:],from) {append(imported,from)}
+    }
+    if host_alias!="" {
+        host:=test_package(g,"mirai:host")
+        if host==nil || host==pkg {
+            append(&g.errors,fmt.aprintf("%s: its steps need a host application",tw.name))
+            return
+        }
+        if !slice.contains(imported^[:],host) {append(imported,host)}
+        host_alias=host.alias
+    }
+    tw.bindings,_,cursors,companions=runner_write(&r,w,true,c,host_alias,tw)
+    tw.fixed_cursors=cursors[1]>0
+    return
+}
+
 // The text of TEST_WORLDS_FILE of a package: the header of its test worlds,
 // the World_Info of each and the procedures that make a world of one.
 @(private="file")
@@ -3392,8 +3691,18 @@ test_worlds_text :: proc(g:^Generator,pkg,core_package:^Package,worlds:[]^Test_W
     imported:=make([dynamic]^Package,context.temp_allocator)
     if core_package!=pkg {append(&imported,core_package)}
     device,revisions:=false,0
+    runners:=strings.builder_make(context.temp_allocator)
+    settle:=strings.builder_make(context.temp_allocator)
+    frame,ticks,layouts:=0,0,0
     for tw in worlds {
-        revisions=max(revisions,len(tw.fields)-tw.tables)
+        runner:=tw.steps!=""
+        for f in tw.fields {runner||=f.type.companion_of!=""}
+        if runner {
+            cursors,companions:=test_runner(g,pkg,tw,&runners,c,&imported)
+            frame,ticks,layouts=max(frame,cursors[0]),max(ticks,cursors[1]),max(layouts,companions)
+            if companions>0 {fmt.sbprintf(&settle,"    when W==%s {{test_%s_companions(w)}}\n",tw.name,snake(tw.name))}
+        }
+        revisions=max(revisions,len(tw.fields)-tw.tables+int(tw.fixed_cursors))
         for f in tw.fields {
             t:=f.type
             if t.pkg==nil || slice.contains(types[:],t) {continue}
@@ -3406,9 +3715,25 @@ test_worlds_text :: proc(g:^Generator,pkg,core_package:^Package,worlds:[]^Test_W
     fmt.sbprintf(w,"// Generated by mirai. Do not edit.\npackage %s\n\nimport \"core:testing\"\n",pkg.name)
     for other in imported {fmt.sbprintf(w,"import %s \"%s\"\n",other.alias,other.path)}
     if device {fmt.sbprint(w,"import gen_rhi \"mirai:rhi\"\n")}
-    template,_:=strings.replace_all(TEST_WORLDS_TEMPLATE,"C.",c,context.temp_allocator)
+    template:=TEST_WORLDS_TEMPLATE
     template,_=strings.replace_all(template,"[N]",fmt.tprintf("[%d]",revisions),context.temp_allocator)
+    header:=strings.builder_make(context.temp_allocator)
+    if ticks>0 {
+        fmt.sbprintf(w,"Test_Cursors :: struct {{seen:[%d]u64}}\n",ticks)
+        fmt.sbprint(&header,"    event_cursors:Test_Cursors,\n")
+    }
+    if frame>0 {fmt.sbprintf(&header,"    frame_cursors:[%d]u64,\n",frame)}
+    if layouts>0 {
+        fmt.sbprintf(&header,"    companion_layout:[%d]u64,\n",layouts)
+        template,_=strings.replace_all(template,"{return C.settle(&w.made_of,w,nil)}",
+            fmt.tprintf("{{\n    n:=C.settle(&w.made_of,w,nil)\n%s    return n\n}}",strings.to_string(settle)),context.temp_allocator)
+    }
+    if strings.builder_len(header)>0 {
+        template,_=strings.replace_all(template,"    made_of:",fmt.tprintf("%s    made_of:",strings.to_string(header)),context.temp_allocator)
+    }
+    template,_=strings.replace_all(template,"C.",c,context.temp_allocator)
     strings.write_string(w,template)
+    strings.write_string(w,strings.to_string(runners))
     for t in types {type_procs_write(w,t,c)}
     for tw in worlds {
         id:=snake(tw.name)
@@ -3422,8 +3747,12 @@ test_worlds_text :: proc(g:^Generator,pkg,core_package:^Package,worlds:[]^Test_W
             fmt.sbprint(w,"}\n")
         }
         fmt.sbprintf(w,"@(private=\"file\")\ntest_info_%s :: proc(allocator:=context.allocator) -> (info:%sWorld_Info,ok:bool) {{\n    context.allocator=allocator\n",id,c)
-        fmt.sbprintf(w,"    tables,tables_error:=make([]%sTable_Info,%d)\n    storages,storages_error:=make([]%sStorage_Info,%d)\n",c,tw.tables,c,len(tw.fields)-tw.tables)
+        fmt.sbprintf(w,"    tables,tables_error:=make([]%sTable_Info,%d)\n    storages,storages_error:=make([]%sStorage_Info,%d)\n",c,tw.tables,c,len(tw.fields)-tw.tables+int(tw.fixed_cursors))
         fmt.sbprint(w,"    if tables_error!=nil || storages_error!=nil {\n        delete(tables);delete(storages)\n        return\n    }\n")
+        if tw.fixed_cursors {
+            fmt.sbprintf(w,"    storages[%d]={{name=\"Event_Cursors\",library=\"world\",type=typeid_of(Test_Cursors),info=type_info_of(Test_Cursors),offset=offset_of(%s,event_cursors)}}\n",len(tw.fields)-tw.tables,tw.name)
+        }
+        strings.write_string(w,tw.bindings)
         for f,i in tw.fields {
             if i>=tw.tables {
                 storage_row(w,i-tw.tables,f.type,f.name,f.offset,f.place,f.game,true)
@@ -3730,7 +4059,7 @@ persist_unkept :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr,p
 }
 
 // The value of the constant declaration of a name in a package.
-@(private="file")
+@(private)
 type_decl :: proc(pkg:^Package,name:string) -> (file:^ast.File,value:^ast.Expr,found:bool) {
     for f in pkg.files {
         for stmt in f.decls {
@@ -3742,7 +4071,7 @@ type_decl :: proc(pkg:^Package,name:string) -> (file:^ast.File,value:^ast.Expr,f
     return
 }
 
-@(private="file")
+@(private)
 ident_name :: proc(expr:^ast.Expr) -> string {
     if ident,ok:=expr.derived.(^ast.Ident);ok {return ident.name}
     return ""

@@ -1,6 +1,7 @@
 package author
 
 import "mirai:ui"
+import "mirai:host/uitree"
 
 import "core:fmt"
 import "core:log"
@@ -326,12 +327,12 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     moved,why:=ui_write(&p,"kit/stat.ui",stat("amount"))
     testing.expect(t,why=="" && moved.followed==0,fmt.tprintf("%s %v",why,moved))
     testing.expect(t,slice.equal(file_bytes(&p,"kit/screen.ui"),before),"named parameters follow the widget without a rewrite")
-    r:ui.Records
     record,_:=asset.registry_find_path(&p.registry,"kit/screen.ui")
-    if !testing.expect(t,records_read(p.assets,record.id,&r,context.temp_allocator)) {return}
+    r,_,loaded:=uitree.read(p.assets.registry,p.assets.types,record.id)
+    if !testing.expect(t,loaded) {return}
     if !testing.expect_value(t,len(r.overrides),1) {return}
     testing.expect_value(t,serial.text_field(r.overrides[0].node[:]),"amount")
-    testing.expect_value(t,ui.records_text(&r,r.overrides[0].values.text),"Hits")
+    testing.expect_value(t,ui.tree_string(r.text,r.overrides[0].values.text),"Hits")
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")

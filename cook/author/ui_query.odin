@@ -6,10 +6,13 @@ import "core:slice"
 import "core:strings"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:host/uitree"
 import "mirai:std/base"
 import "mirai:std/serial"
 import uf "mirai:std/ui_format"
 import "mirai:ui"
+
+DOCUMENT_NODE_SKIP :: [?]string{"choice_name","choice_bool","kind","parent","name","text","style","image","anims","component","component_fields","layout","layout_own"}
 
 Ui_Paths_Result :: struct {
     scope:Path_Scope_Kind `mirai:"label=What the entries are: the sources; the fields of a struct; or the components of an entity"`,
@@ -26,23 +29,8 @@ Ui_Path_Entry :: struct {
     storage:bool `mirai:"optional,label=A storage; absent: a component or a field"`,
 }
 
-// Linking flattens forwarded parameters. Expansion resolves the native kind at each target.
-widget_nodes :: proc(linked:ui.Tree_Data,allocator:=context.temp_allocator) -> []ui.Tree_Node {
-    for &node in linked.nodes {
-        if node.kind!=.Component {continue}
-        nodes,_,ok:=ui.tree_expand(linked,allocator)
-        return nodes if ok else nil
-    }
-    return linked.nodes
-}
-
 @(private)
-widget_inputs :: proc(a:Assets,r:^ui.Records) -> (nodes:[]ui.Tree_Node,text:[]u8,params:[]ui.Tree_Param) {
-    data:=ui.records_data(r)
-    imports,ok:=tree_imports(a,data)
-    if !ok {return}
-    linked,valid:=ui.tree_link(data,imports)
-    if !valid {return}
+widget_inputs :: proc(linked:ui.Tree_Data) -> (nodes:[]ui.Tree_Node,text:[]u8,params:[]ui.Tree_Param) {
     expanded,pool,expanded_ok:=ui.tree_expand(linked,context.temp_allocator)
     if !expanded_ok {return}
     return expanded,pool[:],linked.params
@@ -75,17 +63,18 @@ param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.N
 
 ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,requested,prefix:string) -> (result:Ui_Paths_Result,problem:string) {
     if info==nil {return {},"build the editor for this project first"}
-    r:ui.Records
-    if !records_read(assets,id,&r,context.temp_allocator) {return {},"expected a .ui that loads"}
-    reading:=ui.Reading{allocator=context.temp_allocator}
-    row:=tree_row(&reading,&r,node,"node")
-    if node=="" || row<0 {return {},fmt.tprintf("no node named '%s'",node)}
+    root:=ui_json_read(assets,id)
+    if root==nil {return {},"expected a .ui that loads"}
+    r,imports,why:=uitree.read_source(assets.registry,assets.types,id,root.raw)
+    if why!="" {return {},why}
+    row:=doc_row(ui_json_rows(root),node)
+    if node=="" || row<0 || row>=len(r.nodes) {return {},fmt.tprintf("no node named '%s'",node)}
     binding:=requested
     k:=r.nodes[row].kind
     if k==.Component && r.nodes[row].component>0 && int(r.nodes[row].component)<=len(r.components) {
-        widget:ui.Records
-        if records_read(assets,r.components[r.nodes[row].component-1].widget,&widget,context.temp_allocator) && len(widget.nodes)>0 {
-            nodes,pool,params:=widget_inputs(assets,&widget)
+        widget:=imports[r.nodes[row].component-1]
+        if len(widget.nodes)>0 {
+            nodes,pool,params:=widget_inputs(widget)
             if len(nodes)==0 {return {},"could not resolve the widget"}
             k=nodes[0].kind
             for &param in params {
@@ -176,14 +165,14 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
             candidates:=make([dynamic]base.Asset_Id,alloc)
             for &file in a.registry.files {
                 if file.state!=.Asset || file.kind!=asset.KIND_UI || asset.registry_outside(file.path) {continue}
-                r:ui.Records
-                if !records_read(a,file.id,&r,alloc) {continue}
+                r,_,ok:=uitree.read(a.registry,a.types,file.id)
+                if !ok {continue}
                 for &n in r.nodes {
                     if n.kind==.Component && n.component>0 && int(n.component)<=len(r.components) {
                         used[r.components[n.component-1].widget]=true
                     }
                 }
-                if len(r.nodes)==0 || ui.records_subtree(r.nodes[:],0)+1!=len(r.nodes) {continue}
+                if !single_root(r.nodes) {continue}
                 if len(r.params)>0 || ui.widget_slot(r.nodes[:])>=0 || len(r.nodes)==1 {used[file.id]=true}
                 append(&candidates,file.id)
             }
@@ -207,13 +196,15 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         }
         id,why:=asset.registry_resolve(a.registry,path,".ui")
         if why!="" {return {},why}
-        r:ui.Records
-        if !records_read(a,id,&r,alloc) || len(r.nodes)==0 || ui.records_subtree(r.nodes[:],0)+1!=len(r.nodes) {
+        r,imports,ok:=uitree.read(a.registry,a.types,id)
+        if !ok || !single_root(r.nodes) {
             return {},fmt.tprintf("'%s' needs one root to be a widget",name)
         }
         result.source=doc_path(a,id)
         append(&kinds,doc_use_name(a,id,name))
-        nodes,_,inputs:=widget_inputs(a,&r)
+        linked,valid:=ui.tree_link(r,imports)
+        if !valid {return {},"could not link widget"}
+        nodes,_,inputs:=widget_inputs(linked)
         if len(nodes)==0 {return {},fmt.tprintf("cannot resolve widgets of '%s'",name)}
         selected=nodes[0].kind
         result.root=fmt.tprintf("%v",selected)
@@ -293,4 +284,10 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     append(&layout,Ui_Property{"grid_tracks","array of column sizes"},Ui_Property{"row_tracks","array of row sizes"})
     result.bindings,result.properties,result.layout,result.style=bindings[:],props[:],layout[:],style[:]
     return
+}
+
+@(private)
+single_root :: proc(nodes:[]ui.Tree_Node) -> bool {
+    for n,i in nodes {if i>0 && n.parent<0 {return false}}
+    return len(nodes)>0
 }

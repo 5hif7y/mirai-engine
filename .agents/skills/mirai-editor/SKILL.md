@@ -330,7 +330,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - Content browser: `editor/content_test.odin`, and its image with `capture` with the UI and
   `editor.input` in a session. Create and `asset.create`: `editor/asset_create_test.odin`; rename,
   move and duplicate: `editor/asset_move_test.odin`; the empty `.ui`:
-  `cook/author/records_test.odin`.
+  `cook/author/ui_document_test.odin`.
 - Asset documents: `editor/edits_files_test.odin` (the files a document writes are steps of its
   own history, the tab another asset of the kind takes) and `editor/material_document_test.odin`
   (the program a material document reads, its picks for the next message, the values of a

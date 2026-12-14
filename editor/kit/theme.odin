@@ -10,7 +10,8 @@ THEME :: #load("../../assets/editor/theme.ui")
 
 // Gives ctx the theme as its sheet: a transaction.
 theme_set :: proc(ctx:^ui.Context) -> bool {
-    data,_,ok:=ui.tree_source_read(string(THEME),{})
+    reading:=ui.Reading{raw=string(THEME),allocator=context.temp_allocator}
+    data,_,ok:=ui.tree_source_read(&reading)
     if !ok {return false}
     return ui.context_sheet_set(ctx,data)
 }

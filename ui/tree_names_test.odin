@@ -1,5 +1,6 @@
 package ui
 
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -149,4 +150,25 @@ every_key_of_a_style_reaches_a_value_of_its_own :: proc(t:^testing.T) {
         layout_key_copy(&d,&l,key)
     }
     testing.expect(t,l.width==d.width && l.padding==d.padding && l.aspect==d.aspect && l.self_y==d.self_y && l.tracks==0,"the keys of a layout copy theirs and nothing else")
+}
+
+@(test)
+a_failed_ui_source_read_returns_a_reason_and_no_partial_tables :: proc(t:^testing.T) {
+    start :: `{"id":"00000000000000010000000000000001",`
+    cases:=[?]struct{raw,want:string}{
+        {"\xff","UTF-8"},
+        {start+`"nodes":[],"nodes":[]}`,"duplicate key 'nodes'"},
+        {start+`"nodes":[{"kind":"Box","children":[{"kind":"Missing"}]}]}`,"nodes[0].children[0]"},
+        {start+`"nodes":[{"kind":"Box","name":"n"},{"kind":"Text","name":"n"}]}`,"nodes[1].name"},
+        {start+`"use":["library.ui"]}`,"use[0]"},
+        {start+`"nodes":[]}`,READING_MEMORY},
+    }
+    for c in cases {
+        reading:=Reading{raw=c.raw}
+        if c.want==READING_MEMORY {reading.allocator=mem_nil_allocator()}
+        data,imports,ok:=tree_source_read(&reading)
+        testing.expect(t,!ok && reading.failed && len(data.styles)==0 && len(data.nodes)==0 && imports==nil)
+        testing.expect_value(t,reading.internal,c.want==READING_MEMORY)
+        testing.expectf(t,strings.contains(reading.problem,c.want),"%s: %s",c.want,reading.problem)
+    }
 }

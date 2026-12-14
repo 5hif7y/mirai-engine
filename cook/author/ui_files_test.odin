@@ -1,13 +1,11 @@
 package author
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:host/uitree"
 import "mirai:core"
-import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -38,19 +36,6 @@ project_destroy :: proc(p:^Project) {
     asset.types_destroy(&p.types)
 }
 
-// Writes records to path as the .ui id; imports as host.ui_tree_imports reads them.
-@(private="file")
-project_put :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},loc:=#caller_location) -> bool {
-    bytes,error:=uitree.encode(&p.types,id,data,imports,context.temp_allocator)
-    if !testing.expect_value(t,error,asset.Error.None,loc=loc) {return false}
-    return testing.expect_value(t,asset.registry_memory_set(&p.registry,path,bytes),asset.Error.None,loc=loc)
-}
-
-@(private="file")
-project_records :: proc(t:^testing.T,p:^Project,id:base.Asset_Id,r:^ui.Records,loc:=#caller_location) -> bool {
-    return testing.expect(t,records_read(p.assets,id,r,context.temp_allocator),"the .ui reads",loc=loc)
-}
-
 // ---------------------------------------------------------------- widgets
 
 @(private="file") THEME_FILE_ID :: base.Asset_Id{0xfe,1}
@@ -58,34 +43,25 @@ project_records :: proc(t:^testing.T,p:^Project,id:base.Asset_Id,r:^ui.Records,l
 @(private="file") OUTER_ID :: base.Asset_Id{0xa1,1}
 @(private="file") SCREEN_FILE_ID :: base.Asset_Id{0xa2,1}
 
-// Writes a document as the file path, id, through the same route as ui.write.
+
 @(private="file")
-project_doc :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,text:string,loc:=#caller_location) -> (r:ui.Records,ok:bool) {
-    empty:=[1]ui.Node_Style{{}}
-    if !testing.expect(t,ui.records_load(&r,{styles=empty[:]},context.temp_allocator),loc=loc) {return}
-    reading:ui.Reading
-    args:=call_args(&reading,&p.types,"{}")
-    args.assets=p.assets
-    args.asset=id
-    if _,_,applied:=document_apply(&args,&r,-1,text);!testing.expectf(t,applied,"%s",reading.problem,loc=loc) {return}
-    imports,imported:=tree_imports(p.assets,ui.records_data(&r))
-    if !testing.expectf(t,imported,"%s does not read what it uses",path,loc=loc) {return}
-    bytes,error:=records_commit(p.assets,id,&r,imports)
-    if !testing.expect_value(t,error,asset.Error.None,loc=loc) {return}
-    return r,testing.expect_value(t,asset.registry_memory_set(&p.registry,path,bytes),asset.Error.None,loc=loc)
+project_doc :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,text:string,loc:=#caller_location) -> (r:ui.Tree_Data,ok:bool) {
+    _,exists:=asset.registry_find(&p.registry,id)
+    written:Written
+    bytes,_,why:=ui_apply(p.assets,nil,id,"",text,nil,&written,!exists,false)
+    if !testing.expectf(t,why=="","%s: %s",path,why,loc=loc) {return}
+    if !testing.expect_value(t,asset.registry_memory_set(&p.registry,path,bytes),asset.Error.None,loc=loc) {return}
+    r,_,ok=uitree.read(&p.registry,&p.types,id)
+    testing.expect(t,ok,"the file reads back",loc=loc)
+    return
 }
 
 @(private="file")
-doc_text :: proc(p:^Project,r:^ui.Records) -> string {
-    buffer:=make([]u8,1<<16,context.temp_allocator)
+doc_text :: proc(p:^Project,id:base.Asset_Id) -> string {
     w:serial.Writer
-    serial.writer_init_fixed(&w,buffer)
-    reading:ui.Reading
-    args:=call_args(&reading,&p.types,"{}")
-    args.assets=p.assets
-    libs:=doc_libs(&args,r)
-    document_write(&w,&p.types,r,-1,libs[:],p.assets)
-    return string(serial.writer_bytes(&w))
+    serial.writer_init(&w,0,context.temp_allocator)
+    if document_read(p.assets,id,"",&w,"en")!="" {return ""}
+    return compact(serial.writer_bytes(&w))
 }
 
 @(private="file") WIDGET_THEME :: `{"tokens":{"ink":"#102030"},"styles":{"row":{"width":"grow","gap":22},"label":{"size":12,"color":"ink"},"knob":{"size":14,"color":"ink"}}}`
@@ -94,7 +70,7 @@ doc_text :: proc(p:^Project,r:^ui.Records) -> string {
 @(private="file") WIDGET_SCREEN :: `{"use":["ui/outer.ui","ui/select_row.ui"],"nodes":[{"name":"root","kind":"Box","children":[{"name":"first","kind":"outer","heading":"Hello","children":[{"name":"held","kind":"Button","text":"Ok"}]},{"name":"second","kind":"select_row","label":"Volume","options":"Low|High","bind":"Game.volume"}]}]}`
 
 @(private="file")
-widgets_project :: proc(t:^testing.T,p:^Project,name:string) -> (screen:ui.Records,ok:bool) {
+widgets_project :: proc(t:^testing.T,p:^Project,name:string) -> (screen:ui.Tree_Data,ok:bool) {
     if !project_init(t,p,name) {return}
     project_doc(t,p,"ui/theme.ui",THEME_FILE_ID,WIDGET_THEME) or_return
     project_doc(t,p,"ui/select_row.ui",ROW_ID,WIDGET_ROW) or_return
@@ -114,36 +90,24 @@ a_file_has_one_row_and_stays_in_use_until_a_document_takes_it_away :: proc(t:^te
     if !made {return}
     if !testing.expect_value(t,len(r.components),1) {return}
     testing.expect_value(t,serial.text_field(r.components[0].name[:]),"select_row")
-    apply :: proc(t:^testing.T,p:^Project,r:^ui.Records,id:base.Asset_Id,text:string) -> (ok:bool,message:string) {
-        reading:ui.Reading
-        args:=call_args(&reading,&p.types,"{}")
-        args.assets,args.asset=p.assets,id
-        _,_,ok=document_apply(&args,r,-1,text)
-        return ok,reading.problem
-    }
-    // Its last use goes and it stays, in the document too.
-    applied,why:=apply(t,&p,&r,page,`{"nodes":[{"name":"root","kind":"Box"}]}`)
-    if !testing.expectf(t,applied,"%s",why) {return}
-    ui.records_tidy(&r)
+
+    r,ok=project_doc(t,&p,"ui/page.ui",page,`{"nodes":[{"name":"root","kind":"Box"}]}`)
+    if !ok {return}
     testing.expect_value(t,len(r.components),1)
-    testing.expect(t,strings.contains(doc_text(&p,&r),`"use":["ui/select_row.ui"]`),doc_text(&p,&r))
-    imports,imported:=tree_imports(p.assets,ui.records_data(&r))
-    testing.expect(t,imported)
-    linked,linked_ok:=ui.tree_link(ui.records_data(&r),imports)
-    testing.expect(t,linked_ok)
+    testing.expect(t,strings.contains(doc_text(&p,page),`"use":["ui/select_row.ui"]`))
+    data,imports,imported:=uitree.read(&p.registry,&p.types,page)
+    linked,linked_ok:=ui.tree_link(data,imports)
+    testing.expect(t,imported && linked_ok)
     _,_,expanded:=ui.tree_expand(linked,context.temp_allocator)
     testing.expect(t,expanded,"a use no node makes still links")
-    // Taken away while a node still is a use of it, it says so.
-    applied,_=apply(t,&p,&r,page,`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"use","kind":"select_row"}]}]}`)
-    if !testing.expect(t,applied) {return}
-    applied,why=apply(t,&p,&r,page,`{"use":[]}`)
-    testing.expect(t,!applied && strings.contains(why,"is not listed"),why)
-    // Listed no more, with what it lent that nothing takes.
-    applied,why=apply(t,&p,&r,page,`{"use":[],"nodes":[{"name":"root","kind":"Box"}]}`)
-    if !testing.expectf(t,applied,"%s",why) {return}
+    if _,ok=project_doc(t,&p,"ui/page.ui",page,`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"use","kind":"select_row"}]}]}`);!ok {return}
+    written:Written
+    _,_,why:=ui_apply(p.assets,nil,page,"",`{"use":[]}`,nil,&written,false,false)
+    testing.expect(t,strings.contains(why,"select_row"),why)
+    r,ok=project_doc(t,&p,"ui/page.ui",page,`{"use":[],"nodes":[{"name":"root","kind":"Box"}]}`)
+    if !ok {return}
     testing.expect_value(t,len(r.components),0)
-    testing.expect(t,ui.tree_style_row(&r,"row")<0,"the style it lent goes with it")
-    testing.expect(t,records_load_as_tree(&r))
+    testing.expect_value(t,len(r.styles),1)
 }
 
 @(test)
@@ -155,30 +119,24 @@ a_widget_is_a_file_and_its_document_comes_back_the_same :: proc(t:^testing.T) {
     files:=[?]struct{path:string,id:base.Asset_Id}{{"ui/select_row.ui",ROW_ID},{"ui/outer.ui",OUTER_ID},{"ui/screen.ui",SCREEN_FILE_ID}}
     for f in files {
         path,id:=f.path,f.id
-        r:ui.Records
-        if !project_records(t,&p,id,&r) {return}
-        first:=doc_text(&p,&r)
-        again,written:=project_doc(t,&p,path,id,first)
-        if !written {return}
-        testing.expectf(t,doc_text(&p,&again)==first,"%s changed when written back:\n%s\n%s",path,first,doc_text(&p,&again))
+        first:=doc_text(&p,id)
+        if _,written:=project_doc(t,&p,path,id,first);!written {return}
+        testing.expect_value(t,doc_text(&p,id),first)
     }
-    text:=doc_text(&p,&screen)
+    text:=doc_text(&p,SCREEN_FILE_ID)
     for expected in ([]string{`"use":["ui/outer.ui","ui/select_row.ui"]`,`"kind":"select_row"`,`"kind":"outer"`,`"heading":"Hello"`,`"label":"Volume"`,`"bind":"Game.volume"`}) {
         testing.expectf(t,strings.contains(text,expected),"the document says %s: %s",expected,text)
     }
     testing.expect(t,!strings.contains(text,`"widget":`),"a use names no file but through use")
-    row:ui.Records
-    project_records(t,&p,ROW_ID,&row)
-    testing.expect(t,strings.contains(doc_text(&p,&row),`"params":{"label":"label.text","options":"control.text","bind":"data"}`))
-    data:=ui.records_data(&screen)
-    imports,imported:=tree_imports(p.assets,data)
-    linked,linked_ok:=ui.tree_link(data,imports)
+    testing.expect(t,strings.contains(doc_text(&p,ROW_ID),`"params":{"label":"label.text","options":"control.text","bind":"data"}`))
+    imports,imported:=uitree.load_imports(&p.registry,&p.types,screen)
+    linked,linked_ok:=ui.tree_link(screen,imports)
     if !testing.expect(t,imported && linked_ok) {return}
-    expanded,_,expanded_ok:=ui.tree_expand(linked,context.temp_allocator)
+    expanded,pool,expanded_ok:=ui.tree_expand(linked,context.temp_allocator)
     if !testing.expect(t,expanded_ok) {return}
     // A parameter that reaches through a use, and a slot of a use.
     found:=false
-    for &n in expanded {found||=serial.text_field(n.name[:])=="first/inner/label" && ui.tree_string(linked.text,n.text)=="Hello"}
+    for &n in expanded {found||=serial.text_field(n.name[:])=="first/inner/label" && ui.tree_string(pool[:],n.text)=="Hello"}
     testing.expect(t,found,"a parameter of the widget a use holds reaches through it")
     held:=-1
     for &n,i in expanded {if serial.text_field(n.name[:])=="held" {held=i}}
@@ -203,21 +161,13 @@ a_document_says_what_is_wrong_with_what_it_uses :: proc(t:^testing.T) {
         {{0xb0,1},`{"use":["ui/select_row.ui"],"params":{"x":"s.volume"},"nodes":[{"name":"s","kind":"select_row"}]}`,"no parameter of 's'"},
     }
     for c in cases {
-        r:ui.Records
-        testing.expect(t,ui.records_load(&r,{styles=make([]ui.Node_Style,1,context.temp_allocator)},context.temp_allocator))
-        reading:ui.Reading
-        args:=call_args(&reading,&p.types,"{}")
-        args.assets=p.assets
-        args.asset=c.id
-        _,_,applied:=document_apply(&args,&r,-1,c.document)
-        testing.expectf(t,!applied && strings.contains(reading.problem,c.message),"%s gave '%s'",c.document,reading.problem)
+        written:Written
+        _,_,why:=ui_apply(p.assets,nil,c.id,"",c.document,nil,&written,true,false)
+        testing.expectf(t,strings.contains(why,c.message),"%s gave '%s'",c.document,why)
     }
-    // What a file uses that goes missing, and a cycle, say so.
-    r:ui.Records
-    project_records(t,&p,SCREEN_FILE_ID,&r)
-    component:=&r.components[0]
-    component.widget={0xdd,9}
-    testing.expect(t,strings.contains(widget_why(p.assets,ui.records_data(&r)),"whose file is missing"),widget_why(p.assets,ui.records_data(&r)))
+    testing.expect_value(t,asset.registry_memory_remove(&p.registry,"ui/select_row.ui"),asset.Error.None)
+    _,_,why:=uitree.read_checked(&p.registry,&p.types,SCREEN_FILE_ID)
+    testing.expect(t,strings.contains(why,"use[0]") && strings.contains(why,"select_row"),why)
 }
 
 @(test)
@@ -227,12 +177,10 @@ a_commit_settles_what_a_style_gives_nodes_that_take_it :: proc(t:^testing.T) {
     defer project_destroy(&p)
     r,ok:=project_doc(t,&p,"ui/panel.ui",{0xc0,1},`{"styles":{"base":{"gap":6},"child":{"extends":"base","size":12}},"nodes":[{"name":"root","kind":"Box","style":"child"}]}`)
     if !ok {return}
-    child:=ui.tree_style_row(&r,"child")
-    r.style_infos[ui.tree_style_row(&r,"base")].layout.gap=30
-    _,error:=records_commit(p.assets,{0xc0,1},&r,nil)
-    if !testing.expect_value(t,error,asset.Error.None) {return}
-    testing.expect_value(t,r.style_infos[child].layout.gap,f32(30))
-    testing.expect_value(t,r.nodes[ui.document_row_of(&r,"root")].layout.gap,f32(30))
+    r,ok=project_doc(t,&p,"ui/panel.ui",{0xc0,1},`{"styles":{"base":{"gap":30}}}`)
+    if !ok {return}
+    testing.expect_value(t,r.style_infos[r.nodes[0].style].layout.gap,f32(30))
+    testing.expect_value(t,r.nodes[0].layout.gap,f32(30))
 }
 
 @(test)
@@ -243,63 +191,50 @@ a_parameter_of_a_style_can_give_one_of_a_file_it_uses :: proc(t:^testing.T) {
     defer project_destroy(&p)
     tone:=base.Asset_Id{0xc1,1}
     if _,written:=project_doc(t,&p,"ui/tone.ui",tone,`{"use":["ui/theme.ui"],"params":{"accent":"label.style"},"nodes":[{"name":"tone","kind":"Box","children":[{"name":"label","kind":"Text","style":"label"}]}]}`);!written {return}
-    r,made:=project_doc(t,&p,"ui/page.ui",{0xc2,1},`{"use":["ui/theme.ui","ui/tone.ui"],"nodes":[{"name":"page","kind":"Box","children":[{"name":"use","kind":"tone"}]}]}`)
-    if !made {return}
-    lib,read:=doc_lib_read(p.assets,tone,context.temp_allocator)
-    if !testing.expect(t,read && len(lib.linked.params)==1) {return}
-    param:=lib.linked.params[0]
-    expanded,_,expanded_ok:=ui.tree_expand(lib.linked,context.temp_allocator)
-    if !testing.expect(t,expanded_ok) {return}
-    source:=new(ui.Records,context.temp_allocator)
-    if !testing.expect(t,ui.records_load(source,lib.linked,context.temp_allocator)) {return}
-    node:ui.Tree_Node
-    for &e in expanded {if serial.text_field(e.name[:])=="label" {node=e}}
-    row:=ui.document_row_of(&r,"use")
-    testing.expect(t,!records_param_give(p.assets,&r,row,&param,"nothing",source,node),"a name that resolves to nothing changes nothing")
-    if !testing.expect(t,records_param_give(p.assets,&r,row,&param,"knob",source,node)) {return}
-    at:=ui.records_override(&r,row,"label",{})
-    testing.expect_value(t,records_style_name(&r,int(r.overrides[at].values.style)),"knob")
+    id:=base.Asset_Id{0xc2,1}
+    source :: `{"use":["ui/theme.ui","ui/tone.ui"],"nodes":[{"name":"page","kind":"Box","children":[{"name":"use","kind":"tone","accent":"knob"}]}]}`
+    r,made:=project_doc(t,&p,"ui/page.ui",id,source)
+    if !made || !testing.expect_value(t,len(r.overrides),1) {return}
+    testing.expect_value(t,serial.text_field(r.style_infos[r.overrides[0].values.style].name[:]),"knob")
+    written:Written
+    _,_,why:=ui_apply(p.assets,nil,id,"",`{"node":"use","set":{"accent":"nothing"}}`,nil,&written,false,true)
+    testing.expect(t,strings.contains(why,"nothing"),why)
 }
 
 @(test)
 a_parameter_moved_in_a_widget_moves_what_its_uses_give :: proc(t:^testing.T) {
     p:Project
-    screen,ok:=widgets_project(t,&p,"widget-follow")
+    _,ok:=widgets_project(t,&p,"widget-follow")
     if !ok {return}
     defer project_destroy(&p)
-    // select_row's label goes to the options now: what uses gave of label moves with it.
-    second:=-1
-    for &n,i in screen.nodes {if serial.text_field(n.name[:])=="second" {second=i}}
-    before:=widget_params(p.assets,ROW_ID)
-    moved:=make([]ui.Tree_Param,len(before),context.temp_allocator)
-    copy(moved,before)
-    ui.tree_text_set(moved[0].node[:],"control")
-    follow:=records_params_follow(p.assets,&screen,ROW_ID,params_changes(before,moved))
-    testing.expect(t,follow.changed)
+    before:=doc_text(&p,SCREEN_FILE_ID)
+    if _,ok=project_doc(t,&p,"ui/select_row.ui",ROW_ID,`{"params":{"label":"label.text","options":"control.text","bind":"control.bind_value"}}`);!ok {return}
+    screen,_,loaded:=uitree.read(&p.registry,&p.types,SCREEN_FILE_ID)
+    if !testing.expect(t,loaded) {return}
     found:=false
     for &o in screen.overrides {
-        if int(o.instance)==second && serial.text_field(o.node[:])=="control" && .Text in o.fields {found=ui.records_text(&screen,o.values.text)=="Volume"}
+        if serial.text_field(o.node[:])=="control" {
+            found=ui.tree_string(screen.text,o.values.bind_value)=="Game.volume" && ui.tree_string(screen.text,o.values.text)=="Low|High"
+        }
     }
-    testing.expect(t,found,"the value went to the node the parameter goes to now")
-    // A reach through its use follows too, in what it hands up.
-    outer:ui.Records
-    project_records(t,&p,OUTER_ID,&outer)
-    through:=records_params_follow(p.assets,&outer,ROW_ID,params_changes(before,moved))
-    testing.expect(t,through.changed || len(through.through)==1)
-    widget:ui.Records
-    project_records(t,&p,SCREEN_FILE_ID,&widget)
-    moved[0]=before[0]
-    moved[2].field=.Bind_Value
-    ui.tree_text_set(moved[2].node[:],"control")
-    transferred:=records_params_follow(p.assets,&widget,ROW_ID,params_changes(before,moved))
-    testing.expect(t,transferred.changed && widget.nodes[second].data.length==0)
-    path,has:=doc_param_value(&Doc_Write{r=&widget,list=widget.nodes[:]},second,&moved[2])
-    testing.expect(t,has && path=="Game.volume")
-    // Gone: what uses gave goes.
-    fresh:ui.Records
-    project_records(t,&p,SCREEN_FILE_ID,&fresh)
-    gone:=records_params_follow(p.assets,&fresh,ROW_ID,params_changes(before,before[1:]))
-    testing.expect(t,gone.changed)
+    testing.expect(t,found && screen.nodes[3].data.length==0)
+    testing.expect_value(t,doc_text(&p,SCREEN_FILE_ID),before)
+    put :: proc(user:rawptr,id:base.Asset_Id,bytes:[]u8) -> bool {
+        p:=(^Project)(user)
+        return asset.registry_memory_set(&p.registry,doc_path(p.assets,id),bytes)==.None
+    }
+    for rename in ([2]bool{true,false}) {
+        params:=`{"params":{"options":"control.text","bind":"control.bind_value"}}`
+        if rename {params=`{"params":{"caption":"label.text","options":"control.text","bind":"control.bind_value"}}`}
+        written:Written
+        bytes,changes,why:=ui_apply(p.assets,nil,ROW_ID,"",params,nil,&written,false,false)
+        if !testing.expect(t,why=="" && put(&p,ROW_ID,bytes),why) {return}
+        testing.expect_value(t,len(changes),2)
+        for change in changes {testing.expect(t,put(&p,change.id,change.bytes))}
+        testing.expect_value(t,strings.contains(doc_text(&p,OUTER_ID),"inner.caption"),rename)
+        testing.expect_value(t,strings.contains(doc_text(&p,SCREEN_FILE_ID),`"caption":"Volume"`),rename)
+        testing.expect_value(t,strings.contains(doc_text(&p,SCREEN_FILE_ID),`"heading":"Hello"`),rename)
+    }
 }
 
 // The procedure a Draw names is one the game declares: one it lacks, or no
@@ -326,4 +261,30 @@ draws_the_game_lacks_are_problems_before_it_runs :: proc(t:^testing.T) {
         testing.expectf(t,strings.contains(text,"Draw 'map' names 'minimap'") && strings.contains(text,`@(draw="minimap")`),"%s",text)
     }
     testing.expect_value(t,draw_names_check(&info,&screen,found[:1]),1)
+}
+
+@(test)
+inspecting_a_subtree_carries_its_animation_parts_and_writes_back_unchanged :: proc(t:^testing.T) {
+    p:Project
+    if !project_init(t,&p,"subtree") {return}
+    defer project_destroy(&p)
+    source :: `{"animations":{"pop":{"opacity":[0,1]},"fade":{"opacity":[1,0]},
+        "intro":{"kind":"Sequence","parts":["pop"]}},
+        "nodes":[{"kind":"Box","children":[{"kind":"Text","events":{"shown":"intro"}},
+        {"kind":"Text","events":{"hidden":"fade"}}]}]}`
+    if _,ok:=project_doc(t,&p,"ui/screen.ui",SCREEN_FILE_ID,source);!ok {return}
+    before:=doc_text(&p,SCREEN_FILE_ID)
+    w:serial.Writer
+    serial.writer_init(&w,0,context.temp_allocator)
+    why:=document_read(p.assets,SCREEN_FILE_ID,"#1",&w,"en")
+    if !testing.expect_value(t,why,"") {return}
+    part:=string(serial.writer_bytes(&w))
+    animations:=ui_json_items(ui_json_parse(part),"animations")
+    if !testing.expect_value(t,len(animations),2) {return}
+    testing.expect(t,animations[0].key=="pop" && animations[1].key=="intro")
+    written:Written
+    bytes,_,issue:=ui_apply(p.assets,nil,SCREEN_FILE_ID,"#1",part,nil,&written,false,false)
+    if !testing.expect_value(t,issue,"") {return}
+    testing.expect_value(t,compact(bytes),before)
+    testing.expect(t,written.made==0 && written.removed==0)
 }

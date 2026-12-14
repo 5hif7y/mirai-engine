@@ -102,13 +102,16 @@ tree_edit :: proc(s:^editor.Session,call:^api.Call,named,node,text:string,patch:
     }
     texts:=editor.texts_open(s)
     written:author.Written
-    bytes,_,why:=author.ui_apply(author.assets_of(a),s.app.info,id,node,text,&texts,&written,fresh,patch)
+    bytes,changes,why:=author.ui_apply(author.assets_of(a),s.app.info,id,node,text,&texts,&written,fresh,patch)
     if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
     if fresh {
         if problem:=editor.asset_create(s,asset.KIND_UI,path,id);problem!="" {api.call_failf(call,api.INVALID_PARAMS,"asset: %s",problem);return}
     }
     if problem:=source_write(s,id,bytes,"Write");problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
     if problem:=editor.texts_write(s,&texts,"Write");problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
+    for change in changes {
+        if why:=source_write(s,change.id,change.bytes,"Follow widget parameters");why!="" {api.call_fail(call,api.SERVER_ERROR,why);return}
+    }
     api.call_result(call,Tree_Write_Answer)^={ok=true,made=written.made,removed=written.removed}
 }
 

@@ -28,8 +28,7 @@ ui_documents_default :: proc() -> Ui_Documents {
 
 ui_create :: proc(s:^editor.Session,kind:asset.Fourcc,id:base.Asset_Id) -> []u8 {
     if kind!=asset.KIND_UI || id=={} {return nil}
-    text:=strings.concatenate({`{"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`","nodes":[{"name":"root","kind":"Box","width":"grow","height":"grow","float":{"to":"Surface"}}]}`},context.temp_allocator)
-    return author.ui_json_bytes(author.ui_json_parse(text))
+    return author.ui_json_bytes(author.ui_json_new(id))
 }
 
 Node_Rename :: struct {from,to:[ui.TREE_NAME_CAPACITY]u8}

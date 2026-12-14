@@ -8,12 +8,7 @@ import "mirai:std/serial"
 import std_anim "mirai:std/anim"
 import uf "mirai:std/ui_format"
 
-// A tree as records: what a .ui asset stores and what a tool edits. Names
-// and texts are written out, images name their texture by asset id and
-// animations are rows that refer to rows, so every value can be read and
-// changed without the program that built it. tree_load turns the records
-// into the Widget_Tree the widgets are built from.
-
+// Flat tables shared by the JSON loader and cooked assets. tree_load builds a Widget_Tree.
 TREE_NAME_CAPACITY :: 64
 TREE_TEXT_FIELDS :: 4 // names in braces a text shows
 

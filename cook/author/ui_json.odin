@@ -83,6 +83,11 @@ ui_json_parse :: proc(text:string,allocator:=context.temp_allocator) -> ^Ui_Json
     return root if serial.text_end(&r) && r.offset==len(text) else nil
 }
 
+ui_json_new :: proc(id:base.Asset_Id) -> ^Ui_Json {
+    if id=={} {return nil}
+    return ui_json_parse(strings.concatenate({`{"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`","nodes":[{"name":"root","kind":"Box","width":"grow","height":"grow","float":{"to":"Surface"}}]}`},context.temp_allocator))
+}
+
 ui_json_read :: proc(a:Assets,id:base.Asset_Id,allocator:=context.temp_allocator) -> ^Ui_Json {
     file,found:=asset.registry_find(a.registry,id)
     if !found || !file.ui_source {return nil}
@@ -208,11 +213,12 @@ ui_json_use :: proc(root:^Ui_Json,path:string) -> bool {
 }
 
 @(private)
-json_retarget :: proc(root:^Ui_Json,rows:[]^Ui_Json,from,to:string) -> bool {
+json_retarget :: proc(root:^Ui_Json,rows:[]^Ui_Json,from,to:string,keep_targets:=false) -> bool {
     if from=="" {return true}
     raw:=ui_json_quote(to)
     for row in rows {
         for key in ([]string{"initial","navigate","ghost"}) {
+            if keep_targets && key!="ghost" {continue}
             if ui_json_value(row,key)==from && !ui_json_set(row,key,raw if to!="" else "") {return false}
         }
         for nav in ui_json_items(row,"nav") {
@@ -223,7 +229,7 @@ json_retarget :: proc(root:^Ui_Json,rows:[]^Ui_Json,from,to:string) -> bool {
         }
     }
     params:=ui_json_get(root,"params")
-    if params!=nil {
+    if params!=nil && !keep_targets {
         for i:=len(params.items)-1;i>=0;i-=1 {
             p:=params.items[i]
             if p.value!=from && (strings.last_index_byte(p.value,'.')!=len(from) || !strings.has_prefix(p.value,from)) {continue}
@@ -243,14 +249,14 @@ ui_json_rename :: proc(root,node:^Ui_Json,name:string) -> bool {
     return ui_json_set(node,"name",ui_json_quote(name)) && json_retarget(root,rows,from,name)
 }
 
-ui_json_delete :: proc(root,node:^Ui_Json) -> bool {
+ui_json_delete :: proc(root,node:^Ui_Json,keep_targets:=false) -> bool {
     if node==nil || node.parent==nil || node.parent.kind!='[' {return false}
     rows:=ui_json_rows(root)
     if !slice.contains(rows,node) {return false}
     for row in rows {
         for p:=row;p!=nil;p=p.parent {
             if p!=node {continue}
-            if !json_retarget(root,rows,ui_json_value(row,"name"),"") {return false}
+            if !json_retarget(root,rows,ui_json_value(row,"name"),"",keep_targets) {return false}
             break
         }
     }

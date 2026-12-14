@@ -8,7 +8,8 @@ TEST_THEME :: #load("../assets/editor/theme.ui")
 // context_init with the theme of the editor as the sheet.
 test_context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     if !context_init(ctx,desc) {return false}
-    data,_,ok:=tree_source_read(string(TEST_THEME),{})
+    reading:=Reading{raw=string(TEST_THEME),allocator=context.temp_allocator}
+    data,_,ok:=tree_source_read(&reading)
     if !ok || !context_sheet_set(ctx,data) {
         context_destroy(ctx)
         return false

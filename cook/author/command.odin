@@ -17,7 +17,6 @@ import "mirai:host"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:ui"
 
 // The commands mirai ui, mirai scene, mirai texts and mirai records, which
 // the author program of the engine runs: a project reads, checks and writes
@@ -201,51 +200,20 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
         path=strings.clone(record.path,context.temp_allocator)
     }
     texts:=texts_read(p.assets,p.source)
-    params:=widget_params(p.assets,id)
-    bytes,after,why:=ui_apply(p.assets,p.info,id,"",text,&texts,&written,fresh,patch)
+    bytes,changes,why:=ui_apply(p.assets,p.info,id,"",text,&texts,&written,fresh,patch)
     if why!="" {return {},why}
     written.path,written.fresh=path,fresh
     file:=project.path(p.assets_root,path,allocator=context.temp_allocator) if fresh else asset.registry_file_path(&p.registry,path,context.temp_allocator)
     if outside!="" {file,written.path=outside,outside}
     if problem=file_put(p,file,path,bytes,&written);problem!="" {return}
     if problem=texts_put(p,&texts);problem!="" {return}
-    // What the files that use this widget gave follows where its parameters go now.
-    written.followed=widget_params_follow(p.assets,id,params_changes(params,after),proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
-        p:=(^Project)(user)
-        record,found:=asset.registry_find(&p.registry,id)
-        if !found {return false}
-        path:=strings.clone(record.path,context.temp_allocator)
-        bytes,_,_,loads:=records_bytes(p.assets,id,records)
-        if !loads {return false}
+    for change in changes {
+        path:=strings.clone(doc_path(p.assets,change.id),context.temp_allocator)
         put:Written
-        return file_put(p,asset.registry_file_path(&p.registry,path,context.temp_allocator),path,bytes,&put)==""
-    },p)
+        if problem=file_put(p,asset.registry_file_path(&p.registry,path,context.temp_allocator),path,change.bytes,&put);problem!="" {return}
+        written.followed+=1
+    }
     return
-}
-
-// CLI and RPC share one document transaction, including subtree selection and validation.
-ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:string,texts:^Texts,written:^Written,fresh,patch:bool) -> (bytes:[]u8,params:[]ui.Tree_Param,problem:string) {
-    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(a.registry)}
-    args:=Tree_Args{reading=&reading,types=a.types,registry=a.registry,assets=a,info=info,asset=id,texts=texts}
-    r:ui.Records
-    if fresh {
-        if !ui.records_load(&r,ui_empty_data(),context.temp_allocator) {return nil,nil,ui.READING_MEMORY}
-    } else if !records_read(a,id,&r,context.temp_allocator) {
-        return nil,nil,"the .ui could not be loaded for editing"
-    }
-    root:=-1
-    if node!="" {
-        root=tree_row(&reading,&r,node,"node")
-        if root<0 {return nil,nil,reading.problem}
-    }
-    applied:bool
-    if patch {written.made,written.removed,applied=document_patch(&args,&r,text)} else {
-        written.made,written.removed,applied=document_apply(&args,&r,root,text)
-    }
-    if !applied {return nil,nil,reading.problem}
-    encoded,imports,ok:=document_bytes(&args,id,&r)
-    if !ok {return nil,nil,reading.problem}
-    return encoded,data_params(ui.records_data(&r),imports),""
 }
 
 // Writes a changed asset and refreshes the registry.

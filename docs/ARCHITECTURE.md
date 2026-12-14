@@ -335,6 +335,8 @@ Numbered layers; a package only imports lower layers.
   `rhi`, in `rhi/tests`.
 - **3** `host/uitree` joins `asset` and `ui` for source and cooked interface loading, widget
   imports and writing validated cooked tables. The host, authoring tools and cook share it.
+  The read-only loader in `ui/doc_load.odin` resolves JSON into flat `ui.Tree_Data`. Source edits
+  and JSON output belong to `cook/author/ui_json.odin` at engine time.
 - **3** `render`, `platform`: hybrid renderer and SDL3. `render/abi` declares the constants the
   renderer shares with its shaders, on top of `asset` alone: `cook/shaders` imports it to write
   them for the shaders, since the tool cannot import `render`.

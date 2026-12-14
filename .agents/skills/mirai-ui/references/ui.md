@@ -181,11 +181,18 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Data tree
 
-`tree_source_read` parses a UTF-8 JSON source with a top-level `id` and optional `use`, `params`,
-`tokens`, `styles`, `animations` and `nodes`. The host supplies path and widget resolution at load
-or cook time. Cooked trees load directly from binary tables. Each node keeps its fixed name.
+`tree_source_read` in `ui/doc_load.odin` reads UTF-8 JSON with a top-level `id` and optional
+`use`, `params`, `tokens`, `styles`, `animations` and `nodes`. The host supplies path and widget
+resolution at load or cook time. The editor kit reads its theme with the same loader.
+Cooked trees load directly from binary tables. Each node keeps its fixed name.
 Its other strings, including navigation and text fields, refer to `Tree_Data.text` by byte offset
-and length. Linking, expansion and edits relocate these references before the frame loop.
+and length. Linking and expansion relocate these references before the frame loop.
+
+Source edits live in `cook/author/ui_json.odin`. The inspector, RPC and CLI edit ordered JSON.
+`author.ui_apply` handles whole documents, subtrees and patches. It validates the resulting bytes
+with `uitree.read_source` and `uitree.validate` before a write. Game types enable binding checks.
+Moving a widget parameter target keeps uses intact. Renaming or removing an input updates uses
+and forwarded parameters in source.
 
 `Widget_Tree` (`tree.odin`, `tree_data.odin`): flat preorder arrays loaded atomically via
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
@@ -213,7 +220,7 @@ wildcard, last wins; `Focused` is nav focus only). Supports `transition` (colors
 and `layout_transition` (Clay-style `Cubic_Out` rect glide, `Frame.transitioning`); rules and
 transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
 turn together), the gradient and `letter_spacing`. `tree_settle`
-(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at write/link time (`STYLE_KEYS`).
+(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`).
 
 ### Widget files
 

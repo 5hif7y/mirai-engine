@@ -213,12 +213,6 @@ rule_own_keys :: proc "contextless" (rule:^Tree_Style_Variant) -> Style_Keys {
     return rule.own if rule.own!={} else style_fields_keys(rule.patch.fields)
 }
 
-// The keys a style sets itself: with no extends, all it has.
-style_own_keys :: proc "contextless" (info:^Tree_Style_Info) -> Style_Keys {
-    if info.extends[0]==0 {return ~Style_Keys{}}
-    return info.sets
-}
-
 // The layout and the blur a node takes from its style: what the style gives
 // that the node does not have as its own.
 tree_node_take_style :: proc "contextless" (node:^Tree_Node,info:^Tree_Style_Info) {

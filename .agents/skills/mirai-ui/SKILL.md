@@ -34,7 +34,11 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   - Data tree: `tree.odin` (instance and construction), `tree_widgets.odin` (each node type),
     `tree_bind.odin` (paths, copy plan and templates), `tree_data.odin` (records and loading),
     `component.odin` (how a use expands), `tree_link.odin` (what comes from the `.ui` it uses),
-    `tree_names.odin` (what the names of a `.ui` leave in its records: `tree_settle`).
+    `tree_names.odin` (resolving styles with `tree_settle`) and `doc_load.odin` (read-only
+    JSON to `Tree_Data`, with asset and widget resolution from `host/uitree`).
+  - Source editing: `cook/author/ui_json.odin` owns the ordered JSON tree. In the same package,
+    `ui_document.odin` handles inspection and writes, `ui_patch.odin` edits nodes and
+    `ui_follow.odin` updates uses of renamed or removed widget parameters.
 - How a game shows `.ui` interfaces (`UI_Screen`, `World_Widget`) and what draws a `Draw` node:
   [game libraries](../mirai-gameplay/references/libraries.md#gui). Bridge with the renderer:
   [host](../mirai-core/references/host.md#bridge-with-ui).
@@ -129,7 +133,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
 - **A `.ui` is written by names**, by one route: the document `ui.inspect` gives and `ui.write`
   takes; the human edits the same file in the visual editor and neither regenerates over the other.
   Tokens, `extends`, states that extend states, the layout of a style and the parameters of a
-  widget live in the file and resolve when it is written and linked (`tree_settle`,
+  widget live in the file and resolve on load and link (`tree_settle`,
   `tree_nodes_take_styles`, `tree_link`, at load): a stable frame reads the flat `Tree_Node`,
   `Node_Style` and `Tree_Style_Variant` rows as ever.
 - **A component is a widget: a `.ui` of its own**, one root, with its `params` and its `slot`, used

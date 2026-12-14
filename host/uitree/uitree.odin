@@ -2,6 +2,7 @@ package uitree
 
 import "base:runtime"
 import "core:strings"
+import "core:fmt"
 import "mirai:asset"
 import anim "mirai:std/anim"
 import "mirai:std/base"
@@ -107,6 +108,8 @@ UI_Loader :: struct {
     stack:[ui.TREE_DEPTH]base.Asset_Id,
     depth:int,
     loaded:[dynamic]ui.Doc_Lib,
+    problem:string,
+    sources:map[base.Asset_Id]string,
 }
 
 // Source and cooked trees borrow the caller's load arena, including every imported widget.
@@ -115,9 +118,18 @@ read :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,files:
     return ui_read_file(&loader,id)
 }
 
+// Keep the full source diagnostic for checks, including the import chain.
+read_checked :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    loader:=UI_Loader{registry=registry,types=types,allocator=context.temp_allocator}
+    ok:bool
+    data,imports,ok=ui_read_file(&loader,id)
+    if !ok {problem=loader.problem if loader.problem!="" else "its file cannot be read"}
+    return
+}
+
 // Preview unsaved source with the same import stack and cycle checks as a registered file.
-read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,text:string,allocator:=context.temp_allocator) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
-    loader:=UI_Loader{registry=registry,types=types,allocator=allocator,stack={0=id},depth=1}
+read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,text:string,allocator:=context.temp_allocator,sources:map[base.Asset_Id]string=nil) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    loader:=UI_Loader{registry=registry,types=types,allocator=allocator,stack={0=id},depth=1,sources=sources}
     return source(&loader,id,text)
 }
 
@@ -125,24 +137,34 @@ read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id
 source :: proc(l:^UI_Loader,id:base.Asset_Id,text:string) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
     reading:=ui.Reading{allocator=l.allocator,raw=text,assets=asset.registry_assets(l.registry)}
     ok:bool
-    data,imports,ok=ui.tree_source_read(text,{asset=id,reading=&reading,user=l,load=ui_load_widget},l.allocator)
+    data,imports,ok=ui.tree_source_read(&reading,{asset=id,user=l,load=ui_load_widget})
     if !ok {problem=reading.problem if reading.problem!="" else "the interface could not be loaded"}
     return
 }
 
 @(private)
 ui_read_file :: proc(l:^UI_Loader,id:base.Asset_Id) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,ok:bool) {
-    if l.depth>=len(l.stack) {return}
-    for open in l.stack[:l.depth] {if open==id {return}}
+    if l.depth>=len(l.stack) {l.problem="widget nesting is too deep";return}
+    for open in l.stack[:l.depth] {if open==id {l.problem="uses this file back, a cycle";return}}
     record,found:=asset.registry_find(l.registry,id)
     if !found || record.kind!=asset.KIND_UI {return}
     l.stack[l.depth]=id
     l.depth+=1
     defer l.depth-=1
-    bytes,read:=asset.registry_read(l.registry,record.path,l.allocator)
-    if read!=.None {return}
+    bytes:[]u8
+    if text,staged:=l.sources[id];staged {
+        bytes=transmute([]u8)text
+    } else {
+        error:asset.Error
+        bytes,error=asset.registry_read(l.registry,record.path,l.allocator)
+        if error!=.None {return}
+    }
     if record.ui_source {
         tree,linked,why:=source(l,id,strings.trim_space(string(bytes)))
+        if why!="" {
+            message,err:=strings.clone(fmt.tprintf("%s: %s",record.path,why),l.allocator)
+            l.problem=message if err==nil else ui.READING_MEMORY
+        }
         return tree,linked,why==""
     }
     file:asset.Asset
@@ -181,7 +203,7 @@ ui_load_widget :: proc(user:rawptr,id:base.Asset_Id) -> (lib:ui.Doc_Lib,problem:
     l:=(^UI_Loader)(user)
     if known:=ui.doc_lib_of(l.loaded[:],id);known!=nil {return known^,""}
     data,imports,ok:=ui_read_file(l,id)
-    if !ok {return {},"the widget could not be read"}
+    if !ok {return {},l.problem if l.problem!="" else "the widget could not be read"}
     record,_:=asset.registry_find(l.registry,id)
     if l.files!=nil {append(l.files,Stamp{id=id,size=record.size,time=record.time})}
     lib.id,lib.name=id,file_name(record.path)

@@ -54,7 +54,7 @@ group_end :: proc(p:^Pane,title:string) {
 
 put :: proc(p:^Pane,obj:^author.Ui_Json,key,raw:string) {
     if !p.u.read {return}
-    if author.ui_json_set(obj,key,raw) {changed(p.u,"Edit property")}
+    if author.ui_json_set(obj,key,raw) && (raw=="" || author.ui_grid_choice(obj,key)) {changed(p.u,"Edit property")}
     else {editor.notify(p.s,fmt.tprintf("Invalid value for %s",key));p.u.read,p.u.pending=false,false}
 }
 
@@ -97,7 +97,6 @@ field :: proc(p:^Pane,key,label:string,section:="",binding:="",options:[]string=
             }
         }
         put(p,obj,key,raw)
-        if key=="columns" && raw!="" {put(p,p.node,"grid_tracks","")}
         if section!="" && obj!=nil && len(obj.items)==0 {put(p,p.node,section,"")}
     }
 }
@@ -213,13 +212,21 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
     if group(&p,"Layout") {
         field(&p,"width","Width",typed=true,hint="fit, grow, 50%, 120")
         field(&p,"height","Height",typed=true,hint="fit, grow, 50%, 120")
+        field(&p,"z_order","Z order",typed=true)
+        field(&p,"span","Column span",typed=true)
+        field(&p,"row_span","Row span",typed=true)
+        field(&p,"responsive","Responsive",typed=true,hint="Array of rules")
         if ui.node_kind_holds(kind) {
+            field(&p,"justify","Justify",options=reflect.enum_field_names(ui.Justify))
             field(&p,"direction","Direction",options=reflect.enum_field_names(ui.Direction))
             field(&p,"gap","Gap",typed=true)
             field(&p,"padding","Padding",typed=true,hint="8 or [L,T,R,B]")
             field(&p,"align_x","Align X",options=reflect.enum_field_names(ui.Align))
             field(&p,"align_y","Align Y",options=reflect.enum_field_names(ui.Align))
             field(&p,"columns","Columns",typed=true)
+            field(&p,"tracks","Column tracks",typed=true,hint=`[120,"grow"]`)
+            field(&p,"row_tracks","Row tracks",typed=true,hint="[32,40]")
+            field(&p,"auto_fit_min","Auto-fit minimum",typed=true)
             field(&p,"to","Float","float",options=reflect.enum_field_names(ui.Float_To))
             if n.float.to!=.None {
                 field(&p,"anchor","Anchor","float",options=reflect.enum_field_names(ui.Anchor))

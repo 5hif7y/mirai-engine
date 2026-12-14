@@ -15,7 +15,8 @@ import uf "mirai:std/ui_format"
 //   parts       the animations a sequence or a parallel plays
 //   anim_sets   the animation a node plays when it is shown, hidden or clicked
 //   fonts       the .font assets the styles name
-//   grid_tracks  column widths and row heights of grids
+//   grid_tracks  ranges of column widths and row heights in grid_sizes
+//   responsive   conditional layout and look patches of nodes and styles
 //   tokens       values by name that styles and other files take
 //   token_uses   which values of styles name them
 //   params       the parameters of the widget this file is, and where each goes
@@ -31,7 +32,7 @@ import uf "mirai:std/ui_format"
 // that links both reads and writes the file: uitree.document and
 // uitree.view.
 
-UI_VERSION :: 20
+UI_VERSION :: 21
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -49,6 +50,8 @@ UI_TABLE_ANIM_SETS :: "anim_sets"
 UI_TABLE_FONTS :: "fonts"
 UI_TABLE_STYLE_INFOS :: "style_infos"
 UI_TABLE_GRID_TRACKS :: "grid_tracks"
+UI_TABLE_GRID_SIZES :: "grid_sizes"
+UI_TABLE_RESPONSIVE :: "responsive"
 UI_TABLE_TOKENS :: "tokens"
 UI_TABLE_TOKEN_USES :: "token_uses"
 UI_TABLE_PARAMS :: "params"
@@ -57,7 +60,9 @@ UI_TABLE_TEXT :: "text"
 // The fields of the records that refer to other rows, read by name whatever
 // the layout of the file.
 @(private="file") Ui_Layout_Links :: struct {tracks,row_tracks:u16}
+@(private="file") Ui_Range :: struct {first,count:u32}
 @(private="file") Ui_Node_Links :: struct {
+    responsive:Ui_Range,
     set_first,set_count:u32,back:bool,drop_mode:u8,
     kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
     name:[64]u8 `mirai:"text"`,layout:Ui_Layout_Links,flags:u16,
@@ -73,7 +78,8 @@ UI_TABLE_TEXT :: "text"
 @(private="file") Ui_Style_Links :: struct {text:Ui_Font_Links}
 @(private="file") Ui_Patch_Links :: struct {values:Ui_Style_Links}
 @(private="file") Ui_Variant_Links :: struct {style:u16,patch:Ui_Patch_Links}
-@(private="file") Ui_Style_Info_Links :: struct {from:u16}
+@(private="file") Ui_Style_Info_Links :: struct {from:u16,responsive:Ui_Range}
+@(private="file") Ui_Responsive_Links :: struct {values:Ui_Style_Links}
 
 @(private="file") Ui_Anim_Links :: struct {kind:u8,first,count:u32}
 @(private="file") Ui_Track_Links :: struct {first_key,key_count:u32}
@@ -123,13 +129,21 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
     infos:=rows(a,types,UI_TABLE_STYLE_INFOS,Ui_Style_Info_Links) or_return
     font_rows:=rows(a,types,UI_TABLE_FONTS,Ui_Font_Row) or_return
     styles,images,fonts:=count(a,UI_TABLE_STYLES),count(a,UI_TABLE_IMAGES),len(font_rows)
-    text,grids:=count(a,UI_TABLE_TEXT),count(a,UI_TABLE_GRID_TRACKS)
+    grids:=rows(a,types,UI_TABLE_GRID_TRACKS,Ui_Range) or_return
+    rules:=rows(a,types,UI_TABLE_RESPONSIVE,Ui_Responsive_Links) or_return
+    text,sizes:=count(a,UI_TABLE_TEXT),count(a,UI_TABLE_GRID_SIZES)
+    fits :: proc(run:Ui_Range,limit:int) -> bool {return u64(run.first)+u64(run.count)<=u64(limit)}
+    if len(grids)>int(max(u16)) {return false}
+    for grid in grids {if grid.count==0 || !fits(grid,sizes) {return false}}
+    for rule in rules {if !uf.style_font_exists(rule.values.text.font,fonts) {return false}}
+    for node in nodes {if !fits(node.responsive,len(rules)) {return false}}
+    for o in overrides {if !fits(o.values.responsive,len(rules)) {return false}}
     for font in font_rows {if font.font=={} {return false}}
     for variant in variants {if int(variant.style)>=max(styles,1) || !uf.style_font_exists(variant.patch.values.text.font,fonts) {return false}}
     for style in styled {if !uf.style_font_exists(style.text.font,fonts) {return false}}
     if len(infos)>styles {return false}
-    for info in infos {if int(info.from)>len(components) {return false}}
-    if !ui_components_check(nodes,components,overrides,styles,images,len(sets),text,grids) {return false}
+    for info in infos {if int(info.from)>len(components) || !fits(info.responsive,len(rules)) {return false}}
+    if !ui_components_check(nodes,components,overrides,styles,images,len(sets),text,len(grids)) {return false}
     if len(anims)>=int(max(u16)) {return false}
     clip_tracks,clip_keys,group_parts:=0,0,0
     for anim,at in anims {

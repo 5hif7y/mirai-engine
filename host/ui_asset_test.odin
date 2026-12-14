@@ -29,6 +29,8 @@ Roundtrip_Records :: struct {
     parts:[2]ui.Anim,
     anim_sets:[1]ui.Anim_Set,
     grid_tracks:[1]ui.Grid_Tracks,
+    grid_sizes:[2]ui.Size,
+    responsive:[1]ui.Responsive_Rule,
     text:[dynamic]u8,
 }
 
@@ -50,7 +52,10 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     ui.tree_text_set(r.anims[2].name[:],"intro")
     r.parts={1,2}
     r.anim_sets={{shown=3,hidden=1}}
-    r.grid_tracks={{count=2,columns={0=ui.fixed(40),1=ui.GROW}}}
+    r.grid_tracks={{count=2}}
+    r.grid_sizes={ui.fixed(40),ui.GROW}
+    r.responsive={{keys={.Justify,.Z_Order},layout={justify=.Space_Evenly,z_order=-9},high={900,max(f32),max(f32)}}}
+    r.style_infos[1].responsive={0,1}
     r.nodes={
         ui.tree_node_record(t,-1,{kind=.Box,name="hud",layout={width=ui.GROW,height=ui.GROW,direction=.Column,gap=4},anims=1}),
         ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized},fields={0={"coins","Game.coins"}}}),
@@ -69,7 +74,7 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     r.nodes[4].set_count=1
     return {states=r.states[:],sets=r.sets[:],nodes=r.nodes[:],styles=r.styles[:],style_infos=r.style_infos[:],
         variants=r.variants[:],images=r.images[:],fonts=r.fonts[:],anims=r.anims[:],tracks=r.tracks[:],keys=r.keys[:],parts=r.parts[:],anim_sets=r.anim_sets[:],
-        grid_tracks=r.grid_tracks[:],text=r.text[:]}
+        grid_sizes=r.grid_sizes[:],responsive=r.responsive[:],grid_tracks=r.grid_tracks[:],text=r.text[:]}
 }
 
 @(private="file")
@@ -94,6 +99,8 @@ same_data :: proc(t:^testing.T,a,b:ui.Tree_Data) {
     testing.expect(t,same_rows(a.keys,b.keys),"keys")
     testing.expect(t,same_rows(a.parts,b.parts),"parts")
     testing.expect(t,same_rows(a.anim_sets,b.anim_sets),"anim_sets")
+    testing.expect(t,same_rows(a.grid_sizes,b.grid_sizes),"grid_sizes")
+    testing.expect(t,same_rows(a.responsive,b.responsive),"responsive")
     testing.expect(t,same_rows(a.grid_tracks,b.grid_tracks),"grid_tracks")
     testing.expect(t,same_rows(a.text,b.text),"text")
 }

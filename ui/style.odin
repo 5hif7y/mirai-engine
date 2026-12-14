@@ -270,3 +270,47 @@ sheet_look :: proc "contextless" (ctx:^Context,style:string,variant:string="",st
     if !found || row>=ctx.sheet.style_count {return}
     return style_resolve(ctx.sheet.styles[row],tree_style_rules(&ctx.sheet,u16(row)),u16(row),style_variant(variant),states)
 }
+
+// Both bounds are inclusive. An omitted upper bound is the largest finite value.
+Responsive_Scope :: enum u8 {Surface,Container}
+Responsive_Rule :: struct {
+    scope:Responsive_Scope,
+    low,high:[3]f32, // width, height, aspect
+    keys:Style_Keys,
+    layout:Layout,
+    values:Node_Style,
+}
+
+@(private)
+responsive_valid :: proc(run:Style_Rules,rules:[]Responsive_Rule) -> bool {
+    return u64(run.first)+u64(run.count)<=u64(len(rules))
+}
+
+@(private)
+responsive_rule_valid :: proc(rule:^Responsive_Rule) -> bool {
+    for lo,i in rule.low {
+        if !tree_finite(lo,rule.high[i]) || lo<0 || lo>rule.high[i] {return false}
+    }
+    return rule.keys!={} && rule.keys&{.Program,.Blur}=={} &&
+        transmute(u128)rule.keys>>(u32(max(Style_Key))+1)==0 &&
+        tree_layout_finite(rule.layout,{}) && tree_style_valid(rule.values)
+}
+
+@(private)
+responsive_apply :: proc(tree:^Widget_Tree,node:^Node,style:^Node_Style,surface,container:[2]f32) {
+    for run in node.responsive {
+        rules: for &rule in tree.responsive[run.first:][:run.count] {
+            size:=container if rule.scope==.Container else surface
+            aspect:=size.x/size.y if size.y>0 else 0
+            for v,i in ([3]f32{size.x,size.y,aspect}) {
+                if v<rule.low[i] || v>rule.high[i] {continue rules}
+            }
+            if .Auto_Fit_Min in rule.keys || .Columns in rule.keys {node.layout.tracks=0}
+            if .Columns in rule.keys {node.layout.auto_fit_min=0}
+            for key in rule.keys {
+                if key in LAYOUT_KEYS {layout_key_copy(&node.layout,&rule.layout,key)}
+                else {style_key_copy(style,&rule.values,key)}
+            }
+        }
+    }
+}

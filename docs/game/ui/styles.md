@@ -1,8 +1,7 @@
 # Styles, tokens and shared components
 
-The look of a `.ui` is by name, in its document ([writing-ui.md](writing-ui.md)): tokens, styles
-that extend others, states inline, the layout nodes share, and named animations. Each resolves when
-the file is written and linked, never per frame. A reusable piece is a widget, a `.ui` of its own.
+A [UI document](writing-ui.md) resolves named styles and tokens at load time.
+[Responsive rules](layout.md) adjust layout and appearance as the available space changes.
 The template's `assets/menu/theme.ui` is the example of tokens and styles, and its `panel.ui`,
 `select_row.ui`, `check_row.ui` and `button.ui` of widgets: read them with `ui.inspect`.
 
@@ -50,8 +49,8 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
   its size in the layout, never with an animation. `blur` blurs what is behind the node, for a
   pause screen; `cursor` is what the pointer shows over it ([cursor](cursor.md)).
 - Layout goes in a style too: `width`, `height`, `direction`, `gap`, `padding`, `align_x`,
-  `align_y`. A node takes it and states only what differs; a change of the style reaches every node
-  that uses it.
+  `align_y`, `justify` and `z_order`. A node only needs to specify what differs.
+  Set `responsive` on a style or a node to match a surface or container breakpoint.
 - A `Text` or a `Rich_Text` with `"wrap": "words"` breaks at whatever width it ends with (`"grow"`,
   `"50%"`, a number, or `"fit"` inside something narrower) and is as high as its lines.
   `"align_y": "baseline"` on a row puts texts of different sizes on one baseline.

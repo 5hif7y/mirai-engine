@@ -1193,3 +1193,30 @@ ui_17_moves_node_and_override_strings_into_the_existing_text_pool :: proc(t:^tes
     testing.expect_value(t,ui.tree_string(text,patches[0].values.action),"jump")
     testing.expect_value(t,ui.tree_string(text,patches[0].values.fields[3].path),"Status.health")
 }
+
+@(test)
+ui_20_flattens_both_grid_axes_and_refuses_invalid_lengths :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    ctx:=Context{types=&types}
+    for count in ([?]u8{2,13,255}) {
+        doc:asset.Document
+        asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
+        doc.kind_version=20
+        old:=[2]UI_Grid_20{{count=count,columns={0={kind=.Fixed,value=64},1={kind=.Grow}}},{count=1,columns={0={kind=.Percent,value=0.25}}}}
+        _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_GRID_TRACKS,old[:])
+        if !testing.expect_value(t,err,asset.Error.None) {return}
+        data,e:=asset.document_bytes(&doc,context.temp_allocator)
+        if !testing.expect_value(t,e,asset.Error.None) {return}
+        next,changed,error:=bytes(data,&ctx,steps(),context.temp_allocator)
+        if count>12 {testing.expect_value(t,error,asset.Error.Invalid);continue}
+        if !testing.expect(t,changed && error==.None) {return}
+        file:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
+        defer asset.asset_close(&file)
+        rows,re:=asset.asset_rows(&file,&types,asset.UI_TABLE_GRID_TRACKS,"",ui.Grid_Tracks)
+        sizes,se:=asset.asset_rows(&file,&types,asset.UI_TABLE_GRID_SIZES,"",ui.Size)
+        if !testing.expect(t,re==.None && se==.None && len(rows)==2 && len(sizes)==3) {return}
+        testing.expect(t,rows[0]==ui.Grid_Tracks{0,2} && rows[1]==ui.Grid_Tracks{2,1})
+        testing.expect(t,sizes[0]==ui.fixed(64) && sizes[1]==ui.GROW && sizes[2]==ui.percent(0.25))
+    }
+}

@@ -48,6 +48,9 @@ ui_check_base :: proc() -> (d:ui.Tree_Data) {
     d.parts=slice.clone([]ui.Anim{1,2,1,3},a)
     d.anims=slice.clone([]ui.Tree_Anim{{kind=.Clip,first=0,count=2},{kind=.Clip,first=2,count=1},{kind=.Sequence,first=0,count=2},{kind=.Parallel,first=2,count=2}},a)
     d.anim_sets=slice.clone([]ui.Anim_Set{{shown=1,hidden=3,clicked=4},{shown=2,hidden=4,clicked=1}},a)
+    d.responsive=slice.clone([]ui.Responsive_Rule{{keys={.Gap},layout={gap=6},high={600,800,2}}},a)
+    d.nodes[2].responsive={0,1}
+    d.grid_sizes=slice.clone([]ui.Size{ui.FIT,ui.GROW},a)
     d.grid_tracks=slice.clone([]ui.Grid_Tracks{{count=2}},a)
     return
 }
@@ -58,6 +61,7 @@ ui_check_clone :: proc(d:ui.Tree_Data) -> (c:ui.Tree_Data) {
     c.nodes,c.styles,c.variants,c.components=slice.clone(d.nodes,a),slice.clone(d.styles,a),slice.clone(d.variants,a),slice.clone(d.components,a)
     c.overrides,c.images,c.anims=slice.clone(d.overrides,a),slice.clone(d.images,a),slice.clone(d.anims,a)
     c.tracks,c.keys,c.parts,c.anim_sets,c.fonts=slice.clone(d.tracks,a),slice.clone(d.keys,a),slice.clone(d.parts,a),slice.clone(d.anim_sets,a),slice.clone(d.fonts,a)
+    c.grid_sizes,c.responsive=slice.clone(d.grid_sizes,a),slice.clone(d.responsive,a)
     c.style_infos,c.grid_tracks,c.text=slice.clone(d.style_infos,a),slice.clone(d.grid_tracks,a),slice.clone(d.text,a)
     return
 }
@@ -65,10 +69,10 @@ ui_check_clone :: proc(d:ui.Tree_Data) -> (c:ui.Tree_Data) {
 // The field of a clone at the place of a field of the records it was cloned from.
 @(private="file")
 ui_check_moved :: proc(from,to:^ui.Tree_Data,field:any) -> any {
-    tables :: proc(d:^ui.Tree_Data) -> [15][]u8 {
+    tables :: proc(d:^ui.Tree_Data) -> [17][]u8 {
         to_bytes :: slice.to_bytes
         return {to_bytes(d.nodes),to_bytes(d.styles),to_bytes(d.variants),to_bytes(d.components),to_bytes(d.overrides),to_bytes(d.images),to_bytes(d.anims),
-            to_bytes(d.tracks),to_bytes(d.keys),to_bytes(d.parts),to_bytes(d.anim_sets),to_bytes(d.fonts),to_bytes(d.style_infos),to_bytes(d.grid_tracks),d.text}
+            to_bytes(d.tracks),to_bytes(d.keys),to_bytes(d.parts),to_bytes(d.anim_sets),to_bytes(d.fonts),to_bytes(d.style_infos),to_bytes(d.grid_tracks),d.text,to_bytes(d.grid_sizes),to_bytes(d.responsive)}
     }
     at:=uintptr(field.data)
     clone:=tables(to)
@@ -94,6 +98,12 @@ ui_check_links :: proc(d:^ui.Tree_Data,out:^[dynamic]Ui_Link) {
             add(out,n.text.offset,"%s[%d].text.offset",table,i);add(out,n.text.length,"%s[%d].text.length",table,i);add(out,n.layout.tracks,"%s[%d].layout.tracks",table,i)
         }
     }
+    for &g,i in d.grid_tracks {
+        add(out,g.first,"grid_tracks[%d].first",i);add(out,g.count,"grid_tracks[%d].count",i)
+    }
+    add(out,d.nodes[2].responsive.first,"nodes[2].responsive.first")
+    add(out,d.nodes[2].responsive.count,"nodes[2].responsive.count")
+    for &r,i in d.responsive {add(out,r.values.text.font,"responsive[%d].values.text.font",i)}
     for &s,i in d.styles {add(out,s.text.font,"styles[%d].text.font",i)}
     for &v,i in d.variants {add(out,v.style,"variants[%d].style",i);add(out,v.patch.values.text.font,"variants[%d].patch.values.text.font",i)}
     for &f,i in d.fonts {add(out,f.font,"fonts[%d].font",i)}
@@ -242,6 +252,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     same(t,view.overrides,data.overrides,"overrides");same(t,view.images,data.images,"images");same(t,view.anims,data.anims,"anims")
     same(t,view.tracks,data.tracks,"tracks");same(t,view.keys,data.keys,"keys");same(t,view.parts,data.parts,"parts")
     same(t,view.anim_sets,data.anim_sets,"anim_sets");same(t,view.fonts,data.fonts,"fonts");same(t,view.style_infos,data.style_infos,"style_infos")
+    same(t,view.grid_sizes,data.grid_sizes,"grid_sizes");same(t,view.responsive,data.responsive,"responsive")
     same(t,view.grid_tracks,data.grid_tracks,"grid_tracks");same(t,view.text,data.text,"text")
 }
 
@@ -262,7 +273,7 @@ ui_check_refuses_what_tree_load_refuses_case_by_case :: proc(t:^testing.T) {
             ui_check_same(t,&types,d,fmt.tprintf("%s=%s",link.name,what))
         }
     }
-    TABLES :: [?]string{"nodes","styles","variants","components","overrides","images","anims","tracks","keys","parts","anim_sets","fonts","style_infos","grid_tracks","text"}
+    TABLES :: [?]string{"nodes","styles","variants","components","overrides","images","anims","tracks","keys","parts","anim_sets","fonts","style_infos","grid_tracks","text","grid_sizes","responsive"}
     for table,i in TABLES {
         for rows in 0..<64 {
             runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -289,6 +300,8 @@ ui_check_refuses_what_tree_load_refuses_case_by_case :: proc(t:^testing.T) {
             case 12: cuts=cut(&d.style_infos,rows)
             case 13: cuts=cut(&d.grid_tracks,rows)
             case 14: cuts=cut(&d.text,rows)
+            case 15: cuts=cut(&d.grid_sizes,rows)
+            case 16: cuts=cut(&d.responsive,rows)
             }
             if !cuts {break}
             ui_check_same(t,&types,d,fmt.tprintf("%s cut to %d rows",table,rows))

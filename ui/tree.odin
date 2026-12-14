@@ -94,6 +94,8 @@ Node_Image :: struct {
 }
 
 Node :: struct {
+    responsive:[2]Style_Rules, // style, then node
+    queried:bool,              // a child matches on this container
     locals:[Local_Group]Local_Scope,
     set_first,set_count:u32,
     short_name:Name_Ref,
@@ -147,6 +149,8 @@ Widget_Tree :: struct {
     anim_sets:[]Anim_Set,anim_set_count:int,
     strings:[]u8,string_length:int,
     anims:Anim_Library,
+    responsive:[dynamic]Responsive_Rule,
+    grid_sizes:[dynamic]Size,
     grid_tracks:[]Grid_Tracks,grid_track_count:int,
     anim_names:[]u64,  // name_hash of each animation, by Anim minus one: what tree_play finds
     programs:[]u32,    // of each style: the ui program of its fill; 0: none
@@ -166,6 +170,7 @@ Widget_Tree_Desc :: struct {
 tree_init :: proc(tree:^Widget_Tree,desc:Widget_Tree_Desc={}) -> bool {
     a:=desc.allocator if desc.allocator.procedure!=nil else context.allocator
     tree^={allocator=a}
+    tree.grid_sizes.allocator,tree.responsive.allocator=a,a
     e:[7]runtime.Allocator_Error
     tree.nodes,e[0]=make([]Node,desc.max_nodes if desc.max_nodes>0 else 256,a)
     tree.styles,e[1]=make([]Node_Style,desc.max_styles if desc.max_styles>0 else 64,a)
@@ -185,7 +190,7 @@ tree_init :: proc(tree:^Widget_Tree,desc:Widget_Tree_Desc={}) -> bool {
 }
 tree_destroy :: proc(tree:^Widget_Tree) {
     a:=tree.allocator
-    delete(tree.locals);delete(tree.sets)
+    delete(tree.locals);delete(tree.sets);delete(tree.grid_sizes);delete(tree.responsive)
     delete(tree.nodes,a);delete(tree.styles,a);delete(tree.variants,a);delete(tree.images,a);delete(tree.anim_sets,a);delete(tree.strings,a);delete(tree.grid_tracks,a)
     delete(tree.anim_names,a);delete(tree.programs,a);delete(tree.style_rules,a)
     if tree.anims.allocator.procedure!=nil {anim_library_destroy(&tree.anims)}
@@ -743,6 +748,7 @@ tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
 @(private)
 Tree_Build :: struct {
     ctx:^Context,
+    surface,container:[2]f32,
     element:Id, // of the node being built: what its events say where it is
     tree:^Widget_Tree,
     instance:^Tree_Instance,
@@ -763,12 +769,19 @@ Tree_Build :: struct {
 // that floats counts from the layer the tree is built in.
 tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:Tree_Build_Desc) -> Tree_Build_Result {
     b:=Tree_Build{ctx=ctx,tree=tree,instance=instance,desc=desc,floor=int(ctx.layer),ghost=-1}
+    b.surface=ctx.size
+    if desc.area!=0 {b.surface={desc.area_rect.w,desc.area_rect.h}}
+    if ctx.surface!=0 {b.surface=ctx.panels[ctx.surface-1].size}
+    b.container=b.surface
     instance.builds+=1
     instance.build_number+=1
     tree_instance_texts(ctx,tree,instance)
     tree_kept_invalidate(tree,instance,desc.changed)
     b.tracks=ctx.layout.track_count
-    for g in tree.grid_tracks[:tree.grid_track_count] {if grid_tracks_add(ctx,g)==0 {break}}
+    for g in tree.grid_tracks[:tree.grid_track_count] {
+        if u64(g.first)+u64(g.count)>u64(len(tree.grid_sizes)) {ctx.stats.dropped_tracks+=1;break}
+        if grid_tracks_add(ctx,tree.grid_sizes[g.first:][:g.count])==0 {break}
+    }
     b.tracks_end=ctx.layout.track_count
     instance.bar_next_count=0
     if !tree.pages_focused {
@@ -928,6 +941,24 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     // A Button that binds a value is selected while the value is its choice, as a Radio is.
     if node.kind==.Button && bound.value.bound && !bound.selected.bound {selected=bound_number(values,local_at(bound.value,copy))==bound.choice}
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
+    local:Node=---
+    if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
+        local=node^
+        node=&local
+        if node.responsive!={} {responsive_apply(tree,node,&base_style,b.surface,b.container)}
+        // Track rows in this tree follow any already used in the frame.
+        for row in ([2]^u16{&node.layout.tracks,&node.layout.row_tracks}) {
+            if row^!=0 {row^=u16(b.tracks+int(row^)) if b.tracks+int(row^)<=b.tracks_end else 0}
+        }
+    }
+    parent_size:=b.container
+    if node.queried {
+        // Fixed dimensions are known immediately. Content-dependent dimensions settle at frame_end.
+        if rect,found:=widget_rect(ctx,node_id);found {b.container={rect.w,rect.h}}
+        if node.layout.width.kind==.Fixed {b.container.x=node.layout.width.value}
+        if node.layout.height.kind==.Fixed {b.container.y=node.layout.height.value}
+    }
+    defer b.container=parent_size
     if visible!=state.shown {
         tree_sound(ctx,&base_style,.Show if visible else .Hide)
         state.shown=visible
@@ -1035,6 +1066,9 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     skip:=.Skip in node.flags
     if skip {ctx.unfocusable+=1}
     defer if skip {ctx.unfocusable-=1}
+    defer if node.queried && ctx.layout_started {
+        if at:=layout_index(&ctx.layout,node_id);at!=0 {ctx.layout.nodes[at].query=u16(ctx.retaining)+1}
+    }
     // A Button is a control: what it holds is built inside it (tree_button).
     if node.kind==.Custom || node_kind_holds(node.kind) && node.kind!=.Button {
         tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled)
@@ -1058,11 +1092,11 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         box_begin(ctx,holder)
         ctx.area=0
     }
-    first_leaf:=ctx.layout.node_count
+    first_leaf:=ctx.layout.node_count if ctx.layout_started else 1
     tree_build_leaf(ctx,b,built,index,next,slot,node_id,values,copy,item,&base_style,style,variant,image_ref,content,selected,disabled,&value if playing else nil)
-    if ctx.layout.node_count>first_leaf {
+    if ctx.layout_started && ctx.layout.node_count>first_leaf {
         l:=&ctx.layout.nodes[first_leaf].layout
-        l.span,l.row_span=node.layout.span,node.layout.row_span
+        l.span,l.row_span,l.z_order=node.layout.span,node.layout.row_span,node.layout.z_order
     }
     if node.float.to!=.None {box_end(ctx,holder)}
     tree_focus_links(ctx,node,node_id)
@@ -1083,13 +1117,10 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     box.float.layer=i16(clamp(b.floor+int(node.float.layer),int(min(i16)),int(max(i16))))
     box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_mode,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.mode,image_ref.size
     box.program,box.program_values=tree_program(tree,node.style),style.program_values
-    // The rows of the grid tracks of the tree follow those the frame had when it began to build it.
-    if box.row_tracks!=0 {box.row_tracks=u16(b.tracks+int(box.row_tracks)) if b.tracks+int(box.row_tracks)<=b.tracks_end else 0}
-    if box.tracks!=0 {box.tracks=u16(b.tracks+int(box.tracks)) if b.tracks+int(box.tracks)<=b.tracks_end else 0}
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
     // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
     stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
-    box.track=(b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
+    box.track=(node.queried || b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
     if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)} else if stop {interact(ctx,node_id,{.Focusable,.Passive})}
     around:=b.drop
@@ -1239,7 +1270,10 @@ tree_build_list :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,val
     pitch:f32
     if virtual {
         layout:=layout
-        if layout.direction==.Grid {columns=grid_columns(&ctx.layout,&layout)}
+        if layout.direction==.Grid {
+            rect,_:=widget_rect(ctx,holder)
+            columns=grid_columns(&ctx.layout,&layout,rect.w)
+        }
         rows=(count+columns-1)/columns
         first,last,pitch=tree_list_window(ctx,b,node,index,slot,values,copy,axis,holder,columns,count,area)
         tree_list_room(ctx,axis,f32(first/columns)*pitch)
@@ -1675,11 +1709,11 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
 // was laid out, built with Tree_Build_Desc.track; -1 for none.
 tree_hit :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,point:[2]f32) -> int {
     best:=-1
+    top:^Widget
     for i in 0..<tree.node_count {
-        r,found:=widget_rect(ctx,tree_node_element(ctx,tree,instance,i))
-        if !found || !rect_contains(r,point) {continue}
-        // Later nodes in pre-order are inside or after earlier ones.
-        best=i
+        w:=widget_previous(ctx,tree_node_element(ctx,tree,instance,i))
+        if w==nil || !rect_contains(w.rect,point) || !widget_above(w,top) {continue}
+        best,top=i,w
     }
     return best
 }

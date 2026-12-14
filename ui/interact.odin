@@ -8,7 +8,7 @@ import "core:math"
 //
 // The pointer is tested against the rectangles of the previous frame: the
 // ones that were on screen when the input happened. The highest layer wins
-// and, inside it, the widget registered last.
+// and, inside it, the widget painted last.
 
 Interaction :: struct {
     hot:bool,      // the pointer is over it
@@ -52,11 +52,16 @@ widget_contains :: proc(ctx:^Context,w:^Widget,point:[2]f32) -> bool {
 }
 
 @(private)
+widget_above :: proc "contextless" (w,best:^Widget) -> bool {
+    return best==nil || w.layer>best.layer || w.layer==best.layer && w.paint_order>=best.paint_order
+}
+
+@(private)
 widget_hit :: proc(ctx:^Context,surface:u16,point:[2]f32) -> ^Widget {
     best:^Widget
     for &w in ctx.previous[:ctx.previous_count] {
         if w.surface!=surface || .Passive in w.flags || !widget_contains(ctx,&w,point) {continue}
-        if best==nil || w.layer>=best.layer {best=&w}
+        if widget_above(&w,best) {best=&w}
     }
     return best
 }
@@ -85,7 +90,7 @@ input_route :: proc(ctx:^Context) {
             target:^Widget
             for &w in ctx.previous[:ctx.previous_count] {
                 if .Scroll not_in w.flags || w.surface!=hit.surface || w.layer<hit.layer || !widget_contains(ctx,&w,point) || !scroll_room(ctx,&w) {continue}
-                if target==nil || w.layer>=target.layer {target=&w}
+                if widget_above(&w,target) {target=&w}
             }
             if target!=nil {ctx.wheel_target=target.id}
         }

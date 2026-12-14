@@ -49,6 +49,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
         node.text=v.text
         node.fields=v.fields
     }
+    if v.responsive.count>0 {node.responsive=v.responsive}
     if .Style in fields {node.style=v.style}
     if .Layout in fields {tree_layout_patch(node,v)}
     if .Float in fields {node.float=v.float}

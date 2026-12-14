@@ -105,7 +105,7 @@ leaves the file untouched. See [the Audio example](../ui/menus-settings.md#add-a
 {"node":"menu_play","set":{"text":"Start","choice":"Playing"}}
 ```
 
-For unequal grid columns, set `"grid_tracks":[120,"grow","25%"]` on the container. Each
+For unequal grid columns, set `"tracks":[120,"grow","25%"]` on the container. Each
 entry is a size. The number of entries sets the column count and the direction becomes grid.
 See [grid rows and spans](../ui/slots-drag.md#a-grid) for `row_tracks`, `span` and `row_span`.
 

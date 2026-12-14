@@ -54,7 +54,9 @@ patch_step :: proc(root,step:^Ui_Json,written:^Written) -> string {
         written.made+=len(ui_json_rows(root))-len(rows)
     case "set":
         if op.kind!='{' {return "set must be an object"}
-        if ui_json_get(op,"grid_tracks")!=nil && !ui_json_set(node,"columns","") {return ui.READING_MEMORY}
+        for field in op.items {
+            if field.kind!='n' && !ui_grid_choice(node,field.key) {return ui.READING_MEMORY}
+        }
         for field in op.items {
             key:=field.key
             if key=="name" || key=="kind" || key=="children" {return fmt.tprintf("cannot set '%s' here",key)}
@@ -62,4 +64,13 @@ patch_step :: proc(root,step:^Ui_Json,written:^Written) -> string {
         }
     }
     return ""
+}
+
+// Changing how columns are sized replaces the previous choice.
+ui_grid_choice :: proc(node:^Ui_Json,key:string) -> bool {
+    if key!="tracks" && key!="columns" && key!="auto_fit_min" {return true}
+    for other in ([?]string{"tracks","columns","auto_fit_min"}) {
+        if other!=key && !ui_json_set(node,other,"") {return false}
+    }
+    return true
 }

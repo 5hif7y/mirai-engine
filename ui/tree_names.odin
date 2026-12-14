@@ -21,11 +21,11 @@ Style_Key :: enum u8 {
     Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
-    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span,
+    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span, Justify, Z_Order, Auto_Fit_Min,
 }
 Style_Keys :: bit_set[Style_Key;u128]
 
-LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect}
+LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect,.Justify,.Z_Order,.Auto_Fit_Min}
 
 // What a value is to whoever reads or writes it by its key.
 Style_Key_Kind :: enum u8 {
@@ -33,6 +33,7 @@ Style_Key_Kind :: enum u8 {
     Color,
     Enum,    // a member of type, in one byte
     Flag,    // a bool
+    Signed,  // i16
     Count,   // a whole number, as wide as size
     Corners, // [4]f32: one number for the four, or each
     Sides,   // [4]f32: one number for the four, one for each axis, or each
@@ -104,6 +105,9 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Gap={name="gap",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,gap)),size=size_of(f32)},
     .Align_X={name="align_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_x)),size=size_of(Align),type=Align},
     .Align_Y={name="align_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_y)),size=size_of(Align),type=Align},
+    .Justify={name="justify",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,justify)),size=size_of(Justify),type=Justify},
+    .Z_Order={name="z_order",kind=.Signed,place=.Layout,offset=u16(offset_of(Layout,z_order)),size=size_of(i16)},
+    .Auto_Fit_Min={name="auto_fit_min",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,auto_fit_min)),size=size_of(f32)},
     .Columns={name="columns",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,columns)),size=size_of(u16)},
     .Row_Span={name="row_span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,row_span)),size=size_of(u8)},
     .Span={name="span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,span)),size=size_of(u8)},
@@ -341,6 +345,7 @@ settle_style :: proc(styles:[]Node_Style,infos:[]Tree_Style_Info,variants:^[dyna
         case: style_key_copy(&styles[row],&styles[parent],key)
         }
     }
+    if info.responsive.count==0 {info.responsive=up.responsive}
     info.layout_keys=own_layout|up.layout_keys
     settle_rules(styles,variants,row,parent,true)
 }

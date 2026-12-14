@@ -106,6 +106,8 @@ Doc_Buffers :: struct {
     parts:[dynamic]Anim,
     anim_sets:[dynamic]Anim_Set,
     fonts:[dynamic]Tree_Font,
+    responsive:[dynamic]Responsive_Rule,
+    grid_sizes:[dynamic]Size,
     grid_tracks:[dynamic]Grid_Tracks,
     text:[dynamic]u8,
     tokens:[dynamic]Tree_Token,
@@ -140,7 +142,7 @@ tree_source_read :: proc(reading:^Reading,source:Doc_Source={}) -> (data:Tree_Da
     r.parts.allocator=allocator
     r.anim_sets.allocator=allocator
     r.fonts.allocator=allocator
-    r.grid_tracks.allocator=allocator
+    r.grid_tracks.allocator,r.grid_sizes.allocator,r.responsive.allocator=allocator,allocator,allocator
     r.text.allocator=allocator
     r.tokens.allocator=allocator
     r.token_uses.allocator=allocator
@@ -158,7 +160,7 @@ tree_source_read :: proc(reading:^Reading,source:Doc_Source={}) -> (data:Tree_Da
         style_infos=r.style_infos[:],variants=r.variants[:],overrides=r.overrides[:],
         images=r.images[:],anims=r.anims[:],tracks=r.tracks[:],
         keys=r.keys[:],parts=r.parts[:],anim_sets=r.anim_sets[:],
-        fonts=r.fonts[:],grid_tracks=r.grid_tracks[:],text=r.text[:],
+        fonts=r.fonts[:],responsive=r.responsive[:],grid_sizes=r.grid_sizes[:],grid_tracks=r.grid_tracks[:],text=r.text[:],
         tokens=r.tokens[:],token_uses=r.token_uses[:],params=r.params[:],
     }
     if !tree_strings_valid(data) {reading_broke(reading,READING_MEMORY);return {},nil,false}
@@ -505,6 +507,27 @@ doc_size_read :: proc(args:^Doc_Args,text,what:string,size:^Size) -> (token:stri
     return "",tree_fields_read(args.reading,args.schema,Size,size,trimmed,what)
 }
 
+@(private)
+doc_track :: proc(args:^Doc_Args,item,key:string) -> (size:Size,ok:bool) {
+    reading:=args.reading
+    if strings.has_prefix(strings.trim_space(item),"{") {
+        names,values:=tree_object(reading,item,key) or_return
+        if len(names)==1 && names[0]=="minmax" {
+            ends:=doc_items(reading,values[0],"minmax") or_return
+            if len(ends)!=2 {return {},doc_failed(reading,"minmax needs two sizes")}
+            low,number:=doc_number(ends[0])
+            if !number || low<0 {return {},doc_failed(reading,"minmax needs a nonnegative minimum")}
+            if word,quoted:=doc_string(reading,ends[1]);quoted && word=="grow" {return grow(low),true}
+            high,valid:=doc_number(ends[1])
+            if !valid || high<low || high<=0 {return {},doc_failed(reading,"minmax needs grow or a positive maximum at least as large as the minimum")}
+            return grow(low,high),true
+        }
+    }
+    token:=doc_size_read(args,item,key,&size) or_return
+    if token!="" {return {},doc_failed(reading,"%s takes sizes, got '%s'",key,token)}
+    return size,true
+}
+
 // An enum of a document: the name of a member of type, in any case, into
 // the byte of value.
 doc_enum_read :: proc(reading:^Reading,text,what:string,type:typeid,value:rawptr) -> bool {
@@ -815,6 +838,60 @@ doc_tokens_read :: proc(reading:^Reading,r:^Doc_Buffers,text:string) -> bool {
     return true
 }
 
+// Both keys represent one choice. An explicit choice replaces any inherited sizing mode.
+@(private)
+doc_grid :: proc(reading:^Reading,layout:^Layout,own:^Style_Keys,tracks:[2]string={}) -> bool {
+    auto:=.Auto_Fit_Min in own^
+    if auto && (tracks[0]!="" || .Columns in own^) {
+        return doc_failed(reading,"choose one of auto_fit_min, tracks or columns")
+    }
+    if auto || tracks!={} {
+        if .Direction in own^ && layout.direction!=.Grid {return doc_failed(reading,"tracks and auto_fit_min require grid direction")}
+        layout.direction=.Grid
+        own^+={.Direction}
+    }
+    if auto || tracks[0]!="" || .Columns in own^ {own^+={.Auto_Fit_Min,.Columns}}
+    return true
+}
+
+@(private)
+doc_responsive :: proc(args:^Doc_Args,r:^Doc_Buffers,text:string) -> (run:Style_Rules,ok:bool) {
+    reading:=args.reading
+    items:=doc_items(reading,text,"responsive") or_return
+    run={u32(len(r.responsive)),u32(len(items))}
+    for item,i in items {
+        what:=fmt.tprintf("responsive[%d]",i)
+        keys,values:=tree_object(reading,item,what) or_return
+        rule:=Responsive_Rule{high={max(f32),max(f32),max(f32)}}
+        info:Tree_Style_Info
+        bounds:=false
+        for key,k in keys {
+            value:=values[k]
+            switch key {
+            case "scope":
+                if !doc_enum_read(reading,value,what,Responsive_Scope,&rule.scope) {return {},false}
+            case "min_width","max_width","min_height","max_height","min_aspect","max_aspect":
+                number,valid:=doc_number(value)
+                if !valid || number<0 {return {},doc_failed(reading,"%s.%s must be nonnegative",what,key)}
+                axis:=0 if key[4:]=="width" else 1 if key[4:]=="height" else 2
+                if key[:3]=="min" {rule.low[axis]=number} else {rule.high[axis]=number}
+                bounds=true
+            case:
+                if !doc_style_value_read(args,r,-1,&rule.values,&info,&rule.keys,"",{},key,value) {
+                    return {},document_failed(reading,what)
+                }
+            }
+        }
+        rule.layout=info.layout
+        doc_grid(reading,&rule.layout,&rule.keys) or_return
+        if !bounds || !responsive_rule_valid(&rule) {
+            return {},doc_failed(reading,"%s needs ordered bounds and layout or look properties, excluding program and blur",what)
+        }
+        if _,err:=append(&r.responsive,rule);err!=nil {return {},doc_failed(reading,READING_MEMORY)}
+    }
+    return run,true
+}
+
 // A style as the document declares it, at row: what it extends, its values,
 // states, variants and rules. named false for a look of a node.
 @(private)
@@ -825,6 +902,8 @@ doc_style_read :: proc(args:^Doc_Args,r:^Doc_Buffers,row:int,named:bool) -> bool
     for key,i in args.keys {
         value:=args.values[i]
         switch key {
+        case "responsive":
+            info.responsive=doc_responsive(args,r,value) or_return
         case "family":
             if !named {reading_fail(reading,"family: a look is of the family of its node");return false}
             text,_,read:=tree_arg_string(args,"family")
@@ -841,6 +920,7 @@ doc_style_read :: proc(args:^Doc_Args,r:^Doc_Buffers,row:int,named:bool) -> bool
             if !doc_style_value_read(args,r,row,style,info,&info.sets,"",{},key,value) {return false}
         }
     }
+    doc_grid(reading,&info.layout,&info.sets) or_return
     if ext:=serial.text_field(info.extends[:]);ext!="" {
         if doc_style_row(args,r,ext)<0 {reading_failf(reading,"extends: '%s' is no style of this file or of a file it uses",ext);return false}
         info=&r.style_infos[row]
@@ -979,7 +1059,7 @@ doc_style_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,row:int,style:^Node_Sty
     token:=doc_key_read(args,r,key,what,value,style_value(style,info,key)) or_return
     if key==.Shadow_Color {style.shadow=style.shadow_color[3]>0}
 
-    if token!="" {
+    if token!="" && row>=0 {
         use:=Tree_Token_Use{style=u16(row),states=states,key=key}
         tree_text_set(use.variant[:],variant)
         tree_text_set(use.token[:],token)
@@ -1000,6 +1080,7 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
     case .Number:
         number:f32
         number,token=doc_number_value(args,r,trimmed,what) or_return
+        if key==.Auto_Fit_Min && !(number>0) {return "",doc_failed(reading,"%s must be positive",what)}
         (^f32)(p)^=number
     case .Color:
         color:Color
@@ -1011,6 +1092,10 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
         on,is_bool:=doc_bool(trimmed)
         if !is_bool {return "",doc_failed(reading,"%s must be true or false",what)}
         (^bool)(p)^=on
+    case .Signed:
+        number,valid:=strconv.parse_int(trimmed,10)
+        if !valid || number<int(min(i16)) || number>int(max(i16)) {return "",doc_failed(reading,"%s must be an integer from -32768 to 32767",what)}
+        (^i16)(p)^=i16(number)
     case .Count:
         most:=f32(max(u16)) if k.size==size_of(u16) else f32(max(u8))
         number,is_number:=doc_number(trimmed)
@@ -1316,7 +1401,11 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
     slot:=false
     grid_text:[2]string
     for key,i in args.keys {
-        if key=="grid_tracks" || key=="row_tracks" {grid_text[int(key=="row_tracks")]=args.values[i];continue}
+        if key=="responsive" {
+            n.responsive=doc_responsive(args,r,args.values[i]) or_return
+            continue
+        }
+        if key=="tracks" || key=="row_tracks" {grid_text[int(key=="row_tracks")]=args.values[i];continue}
         if key=="slot" {
             on,is_bool:=doc_bool(args.values[i])
             if !is_bool {return doc_failed(reading,"slot must be true or false")}
@@ -1398,30 +1487,28 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
         if !doc_field(reading,args.schema,n,key,args.values[i],"the node") {return false}
         if .Localized in n.flags {return doc_failed(reading,"flags: a node is Localized by its key; give key and leave Localized out")}
     }
+    has_columns:=.Columns in n.layout_own
+    doc_grid(reading,&n.layout,&n.layout_own,grid_text) or_return
+    if is_instance && grid_text!={} {n.component_fields+={.Layout}}
     for text,axis in grid_text {
         if text=="" {continue}
-        rows:=axis==1
-        key:=rows?"row_tracks":"grid_tracks"
+        key:="tracks" if axis==0 else "row_tracks"
         sizes:=doc_items(reading,text,key) or_return
-        if len(sizes)==0 || len(sizes)>GRID_TRACKS {return doc_failed(reading,"%s needs 1 to %d sizes",key,GRID_TRACKS)}
-        if .Direction in n.layout_own && n.layout.direction!=.Grid {return doc_failed(reading,"%s requires grid direction",key)}
-        n.layout.direction=.Grid
-        n.layout_own+={.Direction}
-        if !rows {
-            if .Columns in n.layout_own && int(n.layout.columns)!=len(sizes) {return doc_failed(reading,"columns must match grid_tracks")}
-            n.layout.columns=u16(len(sizes))
-            n.layout_own+={.Columns}
+        if len(sizes)==0 || len(sizes)>int(max(u16)) || len(r.grid_tracks)>=int(max(u16)) {
+            return doc_failed(reading,"%s needs 1 to 65535 sizes and a free track row",key)
         }
-        if is_instance {n.component_fields+={.Layout}}
-        if len(r.grid_tracks)>=int(max(u16)) {return doc_failed(reading,"no room for %s",key)}
-        grid:Grid_Tracks
-        grid.count=u8(len(sizes))
-        for size,i in sizes {
-            token:=doc_size_read(args,size,key,&grid.columns[i]) or_return
-            if token!="" {return doc_failed(reading,"%s takes sizes, got '%s'",key,token)}
+        if axis==0 {
+            if has_columns && int(n.layout.columns)!=len(sizes) {return doc_failed(reading,"columns must match tracks")}
+            n.layout.columns=u16(len(sizes))
+        }
+        grid:=Grid_Tracks{u32(len(r.grid_sizes)),u32(len(sizes))}
+        for item in sizes {
+            size:Size
+            size=doc_track(args,item,key) or_return
+            if _,err:=append(&r.grid_sizes,size);err!=nil {return doc_failed(reading,READING_MEMORY)}
         }
         if _,err:=append(&r.grid_tracks,grid);err!=nil {return doc_failed(reading,READING_MEMORY)}
-        if rows {n.layout.row_tracks=u16(len(r.grid_tracks))} else {n.layout.tracks=u16(len(r.grid_tracks))}
+        if axis==1 {n.layout.row_tracks=u16(len(r.grid_tracks))} else {n.layout.tracks=u16(len(r.grid_tracks))}
     }
     text,has_text:=tree_arg_string(args,"text") or_return
     key,localized:=tree_arg_string(args,"key") or_return

@@ -832,7 +832,7 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     list,_:=ui_describe("",p.assets)
     testing.expect(t,slice.contains(list.widgets,"menu/nested.ui") && !slice.contains(list.widgets,shell))
     added,problem:=ui_write(&p,shell,`[
-        {"node":"Pause","insert":{"kind":"Box","name":"Sound","grid_tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
+        {"node":"Pause","insert":{"kind":"Box","name":"Sound","tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
             {"name":"return","kind":"Button","back":true,"row_span":2}]}},
         {"node":"pause","insert":{"name":"audio","kind":"button","navigate":"Sound","text":"Sound"}},
         {"node":"audio","move":"pause","before":"pause_quit"},
@@ -849,7 +849,7 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     testing.expectf(t,strings.contains(doc,`"navigate":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
     serial.writer_reset(&out)
     testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
-    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"grid_tracks":[120,"grow"]`))
+    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"tracks":[120,"grow"]`))
     for part in ([?]string{`"row_tracks":[32,"grow"]`,`"row_span":2`,`"name":"return"`}) {
         testing.expectf(t,strings.contains(string(serial.writer_bytes(&out)),part),"%s",string(serial.writer_bytes(&out)))
     }

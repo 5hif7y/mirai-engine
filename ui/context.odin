@@ -29,7 +29,7 @@ Context_Desc :: struct {
     max_text:int,       // bytes of text kept until the frame is drawn (65536)
     max_scopes:int,     // animated subtrees (256)
     max_panels:int,     // world panels (32)
-    max_grid_tracks:int, // rows of grid tracks a frame holds (64): grid_tracks_add
+    max_grid_tracks:int, // individual grid sizes a frame holds (1024): grid_tracks_add
     fonts:[][]byte,     // TrueType files that outlive the context; Inter when empty
     font_sizes:[]i32,   // em sizes rasterized on their own; those of the editor when empty
     // A font on demand of the owner of the context, borrowed: the context
@@ -74,6 +74,7 @@ Widget :: struct {
     surface:u16,
     flags:Widget_Flags,
     effect_clip:u16,
+    paint_order:i32,
     order:i16,   // where Tab reaches it: those with an order first, by it; 0 after them, as built
     group:Id,    // navigation stays among the widgets of the group of the one with the focus
     rect:Rect,   // as laid out
@@ -261,6 +262,7 @@ Frame :: struct {
 
 context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     ctx^={}
+    if desc.max_grid_tracks>int(max(u32)) {return false}
     ctx.allocator=desc.allocator if desc.allocator.procedure!=nil else context.allocator
     ctx.navigation=desc.navigation
     ctx.clipboard_get,ctx.clipboard_set,ctx.clipboard_user=desc.clipboard_get,desc.clipboard_set,desc.clipboard_user
@@ -313,7 +315,7 @@ context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     ctx.draw.font_quad=quad_pack(.Glyph,desc.font_texture)
 
     words:=desc.max_text_words if desc.max_text_words>0 else ctx.max_elements*2
-    if !layout_init(&ctx.layout,a,ctx.max_elements,words,len(ctx.text),count(desc.max_grid_tracks,64),count(desc.max_transitions,64)) {context_destroy(ctx);return false}
+    if !layout_init(&ctx.layout,a,ctx.max_elements,words,len(ctx.text),count(desc.max_grid_tracks,1024),count(desc.max_transitions,64)) {context_destroy(ctx);return false}
     if desc.sheet!=nil && !context_sheet_set(ctx,desc.sheet^) {context_destroy(ctx);return false}
     return true
 }
@@ -436,10 +438,14 @@ id_table_find :: proc(t:^Id_Table,id:Id) -> (place:i32,found:bool) {
 // Adds the widths of the columns of a Grid to the frame and returns what its
 // Layout.tracks names them by; 0 when the frame holds no more (counted in
 // Stats.dropped_tracks), and the Grid has columns of one width.
-grid_tracks_add :: proc(ctx:^Context,tracks:Grid_Tracks) -> u16 {
+grid_tracks_add :: proc(ctx:^Context,sizes:[]Size) -> u16 {
     t:=&ctx.layout
-    if t.track_count>=len(t.tracks) || t.track_count>=int(max(u16)) {ctx.stats.dropped_tracks+=1;return 0}
-    t.tracks[t.track_count]=tracks
+    if len(sizes)==0 || len(sizes)>len(t.sizes)-t.size_count || t.track_count>=len(t.tracks) {
+        ctx.stats.dropped_tracks+=1
+        return 0
+    }
+    t.tracks[t.track_count]={u32(t.size_count),u32(len(sizes))}
+    t.size_count+=copy(t.sizes[t.size_count:],sizes)
     t.track_count+=1
     return u16(t.track_count)
 }
@@ -610,7 +616,7 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     ctx.tooltip="";ctx.modal_open=false;ctx.activate=0
     ctx.press_used=false;ctx.right_press_used=false;ctx.escape_used=false
     ctx.popup.depth=0
-    ctx.layout.track_count=0
+    ctx.layout.track_count,ctx.layout.size_count=0,0
     draw_reset(&ctx.draw,{0,0,ctx.size.x,ctx.size.y},ctx.scale,ctx.font.density)
 
     // A drag ends when the button that holds it is let go: a Drop under the
@@ -669,7 +675,17 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
         ctx.stats.layout_errors+=u32(t.duplicates)
         if t.overflow {ctx.stats.dropped_elements+=1}
         for &w in ctx.widgets[:ctx.widget_count] {
-            if rect,found:=layout_find(t,w.id);found {w.rect=rect}
+            if index:=layout_index(t,w.id);index!=0 {
+                w.rect=t.nodes[index].box
+                w.paint_order=t.nodes[index].paint_order
+                if q:=t.nodes[index].query;q!=0 {
+                    old,found:=widget_rect(ctx,w.id)
+                    if !found || old.w!=w.rect.w || old.h!=w.rect.h {
+                        redraw_at(ctx,ctx.time)
+                        if q>1 {ctx.retained[q-1].capturable=false}
+                    }
+                }
+            }
         }
         text_widgets_place(ctx)
         // A clip of another scope is in other coordinates: a scaled game in a clipped stage.

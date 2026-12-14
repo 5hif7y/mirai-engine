@@ -259,7 +259,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         if slice.contains(skip[:],key) || strings.has_prefix(key,"bind_") {continue}
         label:=fmt.tprintf("%v",fields.types[i].id)
         switch key {
-        case "locals","set_first","set_count": continue
+        case "locals","set_first","set_count","responsive": continue
         case "fields":
             if .Text not_in allowed {continue}
             label="map of field names to paths"
@@ -294,10 +294,16 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     }
     for k,i in ui.STYLE_KEYS {
         label:=fmt.tprintf("%v",k.type) if k.kind==.Enum else fmt.tprintf("%v",k.kind)
+        if i==.Justify {label="start, center, end, space_between, space_around, space_evenly"}
+        if i==.Z_Order {label="i16, higher siblings paint last"}
         field:=Ui_Property{path_join(k.group,k.name),label}
         if i in ui.LAYOUT_KEYS {append(&layout,field)} else {append(&style,field)}
     }
-    append(&layout,Ui_Property{"grid_tracks","array of column sizes"},Ui_Property{"row_tracks","array of row sizes"})
+    append(&layout,Ui_Property{"tracks","column sizes including {minmax:[min,max]}"},
+        Ui_Property{"row_tracks","array of row sizes"})
+    rules:=Ui_Property{"responsive","ordered patches with min/max_width, height or aspect and scope surface or container"}
+    append(&props,rules)
+    append(&style,rules)
     result.bindings,result.properties,result.layout,result.style=bindings[:],props[:],layout[:],style[:]
     return
 }

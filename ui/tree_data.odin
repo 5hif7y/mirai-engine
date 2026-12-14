@@ -44,6 +44,7 @@ Tree_Node :: struct {
     text:Tree_String, // Localized: its key in the .strings of the game
     fields:[TREE_TEXT_FIELDS]Tree_Text_Field, // what the names in braces of its text show
     layout:Layout,
+    responsive:Style_Rules,
     layout_own:Style_Keys, // what of its layout is its own: the rest comes from its style when that gives it
     float:Float,
     clip:bool,
@@ -108,6 +109,7 @@ Tree_Style_Info :: struct {
     extends:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // the style it takes what it does not set from, here or in a file its tree links; empty: none
     sets:Style_Keys, // what it sets itself, with an extends; its layout and blur also without
     layout:Layout,   // of the nodes that take it, in what layout_keys says
+    responsive:Style_Rules,
     layout_keys:Style_Keys, // what of layout it gives: what it sets and what it extends
     blur:f32,        // of what is behind the nodes that take it
 }
@@ -178,6 +180,8 @@ Tree_Data :: struct {
     anim_sets:[]Anim_Set,
     fonts:[]Tree_Font,
     style_infos:[]Tree_Style_Info, // by row of styles; fewer rows: the rest have none
+    responsive:[]Responsive_Rule,
+    grid_sizes:[]Size,
     grid_tracks:[]Grid_Tracks, // the columns and rows named by a Grid
     text:[]u8, // the texts of nodes
     tokens:[]Tree_Token,         // values by name that styles and other files take
@@ -228,7 +232,7 @@ tree_finite :: proc "contextless" (values:..f32) -> bool {
 }
 @(private)
 tree_layout_finite :: proc "contextless" (l:Layout,f:Float) -> bool {
-    return tree_finite(l.width.value,l.width.min,l.width.max,l.height.value,l.height.min,l.height.max,l.gap,
+    return l.auto_fit_min>=0 && tree_finite(l.aspect,l.auto_fit_min,l.width.value,l.width.min,l.width.max,l.height.value,l.height.min,l.height.max,l.gap,
         l.padding[0],l.padding[1],l.padding[2],l.padding[3],f.offset.x,f.offset.y)
 }
 
@@ -351,6 +355,25 @@ tree_problem_text :: proc(nodes:[]Tree_Node,text:[]u8,p:Tree_Problem) -> string 
     return ""
 }
 
+// Check references before relocation so an invalid offset cannot name another file's rows.
+@(private)
+tree_layout_links :: proc(data:^Tree_Data) -> bool {
+    if len(data.grid_tracks)>int(max(u16)) {return false}
+    for grid in data.grid_tracks {
+        if grid.count==0 || u64(grid.first)+u64(grid.count)>u64(len(data.grid_sizes)) {return false}
+    }
+    for &info in data.style_infos {if !responsive_valid(info.responsive,data.responsive) {return false}}
+    for &rule in data.responsive {if !uf.style_font_exists(rule.values.text.font,len(data.fonts)) {return false}}
+    valid :: proc(node:^Tree_Node,data:^Tree_Data) -> bool {
+        return int(max(node.layout.tracks,node.layout.row_tracks))<=len(data.grid_tracks) &&
+            responsive_valid(node.responsive,data.responsive)
+    }
+    for &node in data.nodes {if !valid(&node,data) {return false}}
+    for &node in data.component_nodes {if !valid(&node,data) {return false}}
+    for &o in data.overrides {if !valid(&o.values,data) {return false}}
+    return true
+}
+
 // Builds the tree the records describe, sized to hold exactly them.
 // textures: for each row of images, what Quad.data is for its texture in the
 // renderer that will draw the tree. A transaction: false, leaving no tree,
@@ -366,6 +389,11 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
     if !tree_rows_named(data.nodes) || !tree_rows_named(data.styles) || !tree_rows_named(data.images) || !tree_rows_named(data.anims) {return false}
     if !tree_rows_named(data.variants) || !tree_rows_named(data.components) || !tree_rows_named(data.component_nodes) || !tree_rows_named(data.overrides) {return false}
     if !tree_rows_named(data.tracks) || !tree_rows_named(data.keys) || !tree_rows_named(data.anim_sets) || !tree_rows_named(data.style_infos) {return false}
+    if !tree_rows_named(data.responsive) || !tree_rows_named(data.grid_sizes) {return false}
+    if !tree_layout_links(&data) {return false}
+    for track in data.grid_sizes {
+        if !tree_finite(track.value,track.min,track.max) {return false}
+    }
     for font in data.fonts {if font.font=={} {return false}}
     // An info is that of a style, of this tree: what files lend is linked by then.
     if len(data.style_infos)>len(data.styles) {return false}
@@ -381,7 +409,6 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
     data.nodes=expanded
     strings:=0
     for &node in data.nodes {
-        if int(max(node.layout.tracks,node.layout.row_tracks))>len(data.grid_tracks) {return false}
         desc:=tree_node_desc(&node,data.text)
         strings+=tree_node_strings(&desc,node.parent>=0 && data.nodes[node.parent].kind==.Switcher)
     }
@@ -413,6 +440,10 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if !uf.style_font_exists(font^,len(fonts)) {return false}
         if font^>=FONT_TREE {font^=fonts[font^-FONT_TREE]}
         return true
+    }
+    if _,err:=append(&tree.responsive,..data.responsive);err!=nil {return false}
+    for &rule in tree.responsive {
+        if !responsive_rule_valid(&rule) || !font_of(&rule.values.text.font,resources.fonts) {return false}
     }
     for &style,i in data.styles {
         if !tree_style_valid(style) || len(serial.text_field(style.program[:]))>=len(style.program) {return false}
@@ -483,6 +514,15 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         slot:=&tree.nodes[i]
         slot.set_first,slot.set_count=node.set_first,node.set_count
         slot.locals=node.locals
+        slot.responsive[1]=node.responsive
+        if int(node.style)<len(data.style_infos) {slot.responsive[0]=data.style_infos[node.style].responsive}
+        if node.parent>=0 {
+            for run in slot.responsive {
+                for &rule in tree.responsive[run.first:][:run.count] {
+                    if rule.scope==.Container {tree.nodes[node.parent].queried=true}
+                }
+            }
+        }
         for &scope in slot.locals {
             if scope.owner==0 {
                 scope={count=u32(len(data.states))}
@@ -492,12 +532,8 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
             }
         }
     }
-    for tracks in data.grid_tracks {
-        if int(tracks.count)>GRID_TRACKS {return false}
-        for column in tracks.columns {if !tree_finite(column.value,column.min,column.max) {return false}}
-        tree.grid_tracks[tree.grid_track_count]=tracks
-        tree.grid_track_count+=1
-    }
+    if _,err:=append(&tree.grid_sizes,..data.grid_sizes);err!=nil {return false}
+    tree.grid_track_count=copy(tree.grid_tracks,data.grid_tracks)
     // A List builds the one node it holds.
     for node,i in data.nodes {
         if node.kind!=.List {continue}

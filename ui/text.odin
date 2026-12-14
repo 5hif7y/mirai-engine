@@ -367,6 +367,7 @@ text_widgets_place :: proc(ctx:^Context) {
                 rect:=Rect{line.x+piece.x,line.y,piece.width,line.height}
                 w:=&ctx.widgets[widget-1]
                 if w.rect.h==0 {
+                    w.paint_order=t.nodes[text.node].paint_order
                     w.rect=rect
                     continue
                 }

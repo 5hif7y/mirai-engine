@@ -20,11 +20,12 @@ import "mirai:std/serial"
 // when an import is missing, does not load or has more than one root, or
 // memory runs out.
 tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_allocator) -> (linked:Tree_Data,ok:bool) {
+    data:=data
     if !tree_strings_valid(data) {return {},false}
     widgets:=false
     for component in data.components {widgets|=component.widget!={}}
     if !widgets {return data,true}
-    if len(imports)!=len(data.components) {return}
+    if len(imports)!=len(data.components) || !tree_layout_links(&data) {return}
     components,components_error:=make([dynamic]Tree_Component,0,len(data.components),allocator)
     if components_error!=nil {return}
     component_nodes:=make([dynamic]Tree_Node,allocator)
@@ -37,6 +38,8 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
     keys:=make([dynamic]std_anim.Keyframe,allocator)
     parts:=make([dynamic]Anim,allocator)
     anim_sets:=make([dynamic]Anim_Set,allocator)
+    grid_sizes:=make([dynamic]Size,allocator)
+    responsive:=make([dynamic]Responsive_Rule,allocator)
     grid_tracks:=make([dynamic]Grid_Tracks,allocator)
     text:=make([dynamic]u8,allocator)
     grow :: proc(list:^[dynamic]$T,rows:[]T) -> bool {
@@ -48,7 +51,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
     if !grow(&states,data.component_states) || !grow(&sets,data.sets) {return {},false}
     ok=grow(&components,data.components) && grow(&component_nodes,data.component_nodes) && grow(&styles,data.styles) && grow(&variants,data.variants) &&
         grow(&images,data.images) && grow(&fonts,data.fonts) && grow(&anims,data.anims) && grow(&tracks,data.tracks) && grow(&keys,data.keys) && grow(&parts,data.parts) && grow(&anim_sets,data.anim_sets) &&
-        grow(&grid_tracks,data.grid_tracks) && grow(&text,data.text)
+        grow(&responsive,data.responsive) && grow(&grid_sizes,data.grid_sizes) && grow(&grid_tracks,data.grid_tracks) && grow(&text,data.text)
     if !ok {return}
     // Style 0 of a tree is what its nodes without a style use: a tree without
     // styles still has it, empty.
@@ -61,17 +64,29 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         anim:Anim,
         track,key,part,text:u32,
         tracks:u16,
+        responsive:u32,
     }
     joined:=make([dynamic]Joined,allocator)
-    join :: proc(file:^Tree_Data,id:base.Asset_Id,joined:^[dynamic]Joined,styles:^[dynamic]Node_Style,variants:^[dynamic]Tree_Style_Variant,images:^[dynamic]Tree_Image,fonts:^[dynamic]Tree_Font,anims:^[dynamic]Tree_Anim,tracks:^[dynamic]Tree_Track,keys:^[dynamic]std_anim.Keyframe,parts:^[dynamic]Anim,anim_sets:^[dynamic]Anim_Set,grid_tracks:^[dynamic]Grid_Tracks,text:^[dynamic]u8) -> (at:Joined,ok:bool) {
+    join :: proc(file:^Tree_Data,id:base.Asset_Id,joined:^[dynamic]Joined,styles:^[dynamic]Node_Style,variants:^[dynamic]Tree_Style_Variant,images:^[dynamic]Tree_Image,fonts:^[dynamic]Tree_Font,anims:^[dynamic]Tree_Anim,tracks:^[dynamic]Tree_Track,keys:^[dynamic]std_anim.Keyframe,parts:^[dynamic]Anim,anim_sets:^[dynamic]Anim_Set,grid_tracks:^[dynamic]Grid_Tracks,grid_sizes:^[dynamic]Size,responsive:^[dynamic]Responsive_Rule,text:^[dynamic]u8) -> (at:Joined,ok:bool) {
         for &j in joined {if j.id==id {return j,true}}
-        at={id=id,style=u16(len(styles)),image=u16(len(images)),set=u16(len(anim_sets)),font=u8(len(fonts)),anim=Anim(len(anims)),track=u32(len(tracks)),key=u32(len(keys)),part=u32(len(parts)),text=u32(len(text)),tracks=u16(len(grid_tracks))}
+        at={id=id,style=u16(len(styles)),image=u16(len(images)),set=u16(len(anim_sets)),font=u8(len(fonts)),anim=Anim(len(anims)),track=u32(len(tracks)),key=u32(len(keys)),part=u32(len(parts)),text=u32(len(text)),tracks=u16(len(grid_tracks)),responsive=u32(len(responsive))}
         grow :: proc(list:^[dynamic]$T,rows:[]T) -> bool {
             _,error:=append(list,..rows)
             return error==nil
         }
         if len(styles)+max(len(file.styles),1)>int(max(u16)) || len(images)+len(file.images)>int(max(u16)) || len(anim_sets)+len(file.anim_sets)>int(max(u16)) || len(anims)+len(file.anims)>=int(max(u16)) || FONT_TREE+len(fonts)+len(file.fonts)>int(max(u8)) {return}
-        ok=grow(styles,file.styles) && grow(images,file.images) && grow(fonts,file.fonts) && grow(keys,file.keys) && grow(text,file.text) && grow(grid_tracks,file.grid_tracks)
+        if !tree_layout_links(file) || len(grid_sizes)+len(file.grid_sizes)>int(max(u32)) || len(responsive)+len(file.responsive)>int(max(u32)) {return}
+        for grid in file.grid_tracks {
+            moved:=grid
+            moved.first+=u32(len(grid_sizes))
+            if _,err:=append(grid_tracks,moved);err!=nil {return}
+        }
+        for rule in file.responsive {
+            moved:=rule
+            if moved.values.text.font>=FONT_TREE {moved.values.text.font+=at.font}
+            if _,err:=append(responsive,moved);err!=nil {return}
+        }
+        ok=grow(styles,file.styles) && grow(images,file.images) && grow(fonts,file.fonts) && grow(keys,file.keys) && grow(text,file.text) && grow(grid_sizes,file.grid_sizes)
         if !ok || len(text)>int(max(u32)) || len(grid_tracks)>int(max(u16)) {return {},false}
         if len(file.styles)==0 {_,error:=append(styles,Node_Style{});ok&=error==nil}
         // The fonts of the file are rows after those already joined.
@@ -115,7 +130,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
             if !ok || len(nodes)==0 || nodes[0].parent!=-1 {return {},false}
             expanded,widget.text=nodes,pool[:]
         }
-        at,joined_ok:=join(&widget,component.widget,&joined,&styles,&variants,&images,&fonts,&anims,&tracks,&keys,&parts,&anim_sets,&grid_tracks,&text)
+        at,joined_ok:=join(&widget,component.widget,&joined,&styles,&variants,&images,&fonts,&anims,&tracks,&keys,&parts,&anim_sets,&grid_tracks,&grid_sizes,&responsive,&text)
         if !joined_ok {return {},false}
         if !used[row] {
             component.widget={}
@@ -136,6 +151,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
             // Its layout from the styles of its file, which this table of styles does not hold by row.
             if int(moved.style)<len(widget.style_infos) {tree_node_take_style(&moved,&widget.style_infos[moved.style])}
             moved.layout_own=LAYOUT_KEYS
+            if moved.responsive.count!=0 {moved.responsive.first+=at.responsive}
             moved.style+=at.style
             if moved.image!=0 {moved.image+=at.image}
             if moved.anims!=0 {moved.anims+=at.set}
@@ -163,6 +179,8 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         if found<0 || found>=len(file.styles) {return {},false}
         styles[row]=styles[int(at.style)+found]
         had:=file.style_infos[found]
+        info.responsive=had.responsive
+        if info.responsive.count!=0 {info.responsive.first+=at.responsive}
         info.layout=had.layout
         info.layout_keys=had.layout_keys
         info.blur=had.blur
@@ -192,6 +210,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
             at:=int(j.style)+row
             if at<len(style_infos) && style_infos[at].name[0]==0 {
                 style_infos[at]=info
+                if info.responsive.count!=0 {style_infos[at].responsive.first+=j.responsive}
                 style_infos[at].from=0 // a row the tree knows by name, already linked
             }
         }
@@ -227,6 +246,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
     linked.style_infos=style_infos[:]
     linked.components,linked.component_nodes,linked.styles,linked.variants=components[:],component_nodes[:],styles[:],variants[:]
     linked.images,linked.fonts,linked.anims,linked.tracks,linked.keys,linked.parts,linked.anim_sets=images[:],fonts[:],anims[:],tracks[:],keys[:],parts[:],anim_sets[:]
+    linked.responsive,linked.grid_sizes=responsive[:],grid_sizes[:]
     linked.grid_tracks,linked.text=grid_tracks[:],text[:]
     linked.tokens=tokens[:]
     return linked,true

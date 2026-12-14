@@ -36,8 +36,12 @@ transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 - `id` / `id_push` / `id_derive` generate non-zero `Id`s; `widget_rect` reads last frame's rect
   for interactive widgets and `track`/`block` boxes.
 - `Box` (`layout.odin`): `Row`/`Column`, `Grid` (equal columns or `grid_tracks_add`, `span`,
-  `row_span`, `row_tracks`; overflow -> `Stats.dropped_tracks`), `Wrap`, `Stack`, `GROW`, `aspect`,
-  `self_x`/`self_y` (`Stretch`), `align_y=.Baseline`.
+  `row_span`, `row_tracks`, `auto_fit_min`, overflow -> `Stats.dropped_tracks`), `Wrap`, `Stack`,
+  `GROW`, `aspect`, `self_x`/`self_y` (`Stretch`), `align_y=.Baseline`.
+- `justify` shares remaining main-axis room after growth in Row, Column and each Wrap line.
+  Start preserves main-axis alignment. Center and End move the group. Space_Between, Space_Around
+  and Space_Evenly distribute the extra gaps. Sibling `z_order` affects paint and pointer order
+  for entire subtrees. Equal values preserve declaration order and layout always uses that order.
 - Floating surfaces (`float` + `contain`/`inset`/`from`) flip/shift within surface bounds on their
   very first frame (used by all popups, menus, submenus and tooltips; clipped only by
   `clip_floats`; ordered by `LAYER_*`, `Parent` inherits parent layer).
@@ -109,7 +113,7 @@ times text opacity on both light and dark backgrounds.
 
 ## Interaction
 
-`interact(ctx, id, flags)` tracks `ctx.hot` (top layer, last registered, clipped), `ctx.active`
+`interact(ctx, id, flags)` tracks `ctx.hot` (top layer, last painted, clipped), `ctx.active`
 (pointer capture), `ctx.focus` (`clicked` on press or release with `release_activates`). With
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
@@ -250,8 +254,19 @@ Use `ui.describe` to discover widgets and `ui.paths` for their binding parameter
 Run `mirai ui check` on projects you touch. Convert old numeric enum choices, options and
 predicates using the original game declaration. Never infer ordinals from reordered members.
 
-Grid accepts `grid_tracks`, `row_tracks`, `span` and `row_span` in the document. Both axes
-share the grid track table. The v15 to v16 step defaults missing row settings by field name.
+Grid accepts `tracks`, `row_tracks`, `span`, `row_span` and `auto_fit_min`. A track can use
+`{"minmax":[80,"grow"]}` or a numeric upper bound. The v21 step flattens the two axes into
+`grid_sizes` with first/count ranges in `grid_tracks`. `grid_tracks_add(ctx, []Size{...})`
+copies into the frame pool. `Context_Desc.max_grid_tracks` counts individual sizes (1024 by
+default). Auto-fit uses the inner width and gap and keeps at least one column.
+
+Styles and nodes store ranges of `responsive` patches. At build time, inclusive width, height
+and aspect bounds match the surface (player area or panel) or parent container. Fixed parent
+sizes are immediate. Other sizes use the previous measurement and invalidate retention and idle
+on change. Apply style then node in array order before state variants. A derived style inherits
+the array unless it supplies one.
+
+The v15 to v16 step defaults missing row settings by field name.
 The v17 style key set holds 128 bits. The typed reader maps older sets by member name.
 Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 

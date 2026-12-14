@@ -169,18 +169,22 @@ context_creation_fails_without_memory_and_leaves_nothing :: proc(t:^testing.T) {
         }
         return limited.backing.procedure(limited.backing.data,mode,size,alignment,old_memory,old_size,location)
     }
-    // Every request refused in turn, until there are enough to succeed.
-    created:=false
-    for allowed in 0..<64 {
+    // Measure the successful path, then refuse each of its allocations in turn.
+    budget:=Limited{context.allocator,max(int)}
+    desc:=TEST_SMALL
+    desc.allocator={procedure=limited_proc,data=&budget}
+    ready:Context
+    if !testing.expect(t,test_context_init(&ready,desc)) {return}
+    context_destroy(&ready)
+    for allowed in 0..<max(int)-budget.left {
         limited:=Limited{context.allocator,allowed}
         ctx:Context
         desc:=TEST_SMALL
         desc.allocator={procedure=limited_proc,data=&limited}
-        if test_context_init(&ctx,desc) {context_destroy(&ctx);created=true;break}
+        if !testing.expect(t,!test_context_init(&ctx,desc)) {context_destroy(&ctx);continue}
         testing.expect_value(t,len(ctx.layout.nodes),0)
         testing.expect_value(t,len(ctx.widgets),0)
     }
-    testing.expect(t,created)
 }
 
 @(test)

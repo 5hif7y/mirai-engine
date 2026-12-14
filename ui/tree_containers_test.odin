@@ -491,8 +491,9 @@ a_tree_gives_its_grids_the_tracks_it_holds :: proc(t:^testing.T) {
     s:Test_Containers
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
-    s.tree.grid_tracks[0]={count=2,columns={0=fixed(30),1=GROW}}
-    s.tree.grid_tracks[1]={count=2,columns={0=fixed(24),1=fixed(40)}}
+    append(&s.tree.grid_sizes,fixed(30),GROW,fixed(24),fixed(40))
+    s.tree.grid_tracks[0]={0,2}
+    s.tree.grid_tracks[1]={2,2}
     s.tree.grid_track_count=2
     grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",layout={width=GROW,height=FIT,direction=.Grid,tracks=1,row_tracks=2,gap=10}})
     tree_node(&s.tree,grid,{kind=.Box,name="label",layout={width=GROW,height=GROW,row_span=2}})
@@ -501,7 +502,7 @@ a_tree_gives_its_grids_the_tracks_it_holds :: proc(t:^testing.T) {
     input:=test_input()
     build :: proc(ctx:^Context,user:rawptr) {
         // Tracks of the frame before the tree's: its rows still name its own.
-        grid_tracks_add(ctx,{count=1,columns={0=fixed(5)}})
+        grid_tracks_add(ctx,[]Size{fixed(5)})
         s:=cast(^Test_Containers)user
         tree_build(ctx,&s.tree,&s.instance,{track=true})
     }

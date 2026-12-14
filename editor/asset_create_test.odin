@@ -4,6 +4,7 @@ import "core:os"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import "mirai:core"
 import "mirai:editor/history"
 import "mirai:host"
@@ -24,7 +25,7 @@ create_test_file :: proc(s:^Session,kind:asset.Fourcc,id:base.Asset_Id) -> []u8 
     texts:=make([dynamic]u8,context.temp_allocator)
     nodes:=[1]ui.Tree_Node{ui.tree_node_record(&texts,-1,{kind=.Box,name="root"})}
     styles:=[1]ui.Node_Style{}
-    bytes,_:=host.ui_tree_bytes(&s.app.assets.types,id,{nodes=nodes[:],styles=styles[:]},allocator=context.temp_allocator)
+    bytes,_:=ui_cook.encode(&s.app.assets.types,id,{nodes=nodes[:],styles=styles[:]},allocator=context.temp_allocator)
     return bytes
 }
 @(private="file") CREATE_TEST_FAILS :: base.Asset_Id{7,7}

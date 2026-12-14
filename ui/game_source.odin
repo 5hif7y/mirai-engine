@@ -28,7 +28,9 @@ Game_Source :: struct {
     sound:proc(user:rawptr,id:base.Asset_Id),
 }
 
-// What Context.draw_user is handed to draw a canvas, an icon or a Draw node: where
+Custom_Click :: struct {clicked:bool,item:i32}
+
+// What Context.draw_user receives to build widgets or draw a canvas, icon or Draw node: where
 // the layout put it and, of a Draw node, the colors and the text of its style
 // and the bytes of the value it binds, as the interface copied them last. What it draws outside
 // the container that clips the node is cut. A screen that did not change is
@@ -36,6 +38,7 @@ Game_Source :: struct {
 // so it draws from node alone, and what it reads of the game is what the
 // node binds.
 Draw_Node :: struct {
+    click:^Custom_Click, // Custom only: report a selection on this node during layout
     name:u64,          // what draws it: of a Draw node, name_hash of its draw
     rect:Rect,         // in layout units
     fill,stroke,track,knob,mark:Color,

@@ -98,27 +98,16 @@ project world. Layout, manifests and build:
    and run in the editor loop. It can import its own `runtime/` for the layout of its components.
 4. Enable it in `plugins` of `project.mirai`; its dependencies are enabled automatically and come
    earlier in the order.
-5. Generate the world and build and run the project that enables the plugin
-   ([verification](#verification)).
+5. For a [Git plugin](references/plugins.md#git-plugins-and-catalog), keep the source pin in
+   `project.mirai`. Verify a clean install from a different working directory.
 
 ### Publish a plugin in the catalog
 
-1. The plugin lives in its own public git repository: `plugin.mirai` at the root, a license file
-   and, if it has bridges with other plugins, each one in `plugins/<name>/` as a companion
-   ([git plugins](references/plugins.md#git-plugins-and-catalog)). It ships its data and its
-   licenses inside.
-2. `mirai plugin check <folder>` validates it as the installation will, and
-   `mirai plugin add <url>` in a test project installs it; then `mirai build editor` of that
-   project builds it.
-3. A PR to <https://github.com/mirai-engine/mirai-plugins> adds only `plugins/<name>.json` with
-   the description and the repository URL (the catalog README has the format) and, if it has an
-   icon, `plugins/<name>.png`, the same one that the `icon` of its manifest names. CI runs
-   `uv run scripts/validate.py`: the file, the fields, that the repository's default branch is the
-   plugin of that name with its license file, and that no name, not even a companion's, is
-   repeated in the catalog. The license lives only in the plugin repository.
-4. New versions need no PR to the catalog: pushing to the plugin's own repository makes them
-   available to every project on `mirai plugin update` or Update in Project Settings, while each
-   project keeps its pinned commit in `project.mirai`.
+1. Put `plugin.mirai`, licenses, data and any companions in the plugin repository.
+2. Run `mirai plugin check <folder>`, then add the URL to a clean project and build its editor.
+3. For a public listing, follow the [catalog](https://github.com/mirai-engine/mirai-plugins)
+   README. The PR contains the plugin's JSON entry and optional icon. Later versions come from
+   the plugin repository through `mirai plugin update`.
 
 ## Invariants
 
@@ -142,9 +131,9 @@ project world. Layout, manifests and build:
 - World: `mirai generate <project that enables the plugin>`, and build and run that project.
 - Tests: `mirai test plugins/<n>/runtime` or `.../editor` with the cases of the Verification
   section of the area's reference (see Map).
+- Installer changes: `mirai test cook/install --no-gpu` and a clean `mirai plugin sync --project P`.
 - GPU: skinning and render plugins, graphics validation.
 - Discovery, order or validation of manifests:
   [project verification](../mirai-projects/SKILL.md#verification). Editor tools:
   [mirai-editor](../mirai-editor/SKILL.md#verification).
-- Before declaring a method available, generate and build the demo editor and check it with
-  `engine.describe`.
+- Verify new methods with `mirai rpc describe <method> --project P` in a project with the plugin.

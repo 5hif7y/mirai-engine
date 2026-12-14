@@ -1,8 +1,9 @@
 # Interfaces and scenes as text
 
-A `.ui` and a `.scene` are files of `assets/`, and each reads and writes as a document of text.
-One command reads the document of an asset and makes an asset say a document, with no editor: an
-agent writes the text with its own tools. The asset is the source; the text is kept nowhere.
+A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
+`"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
+binary copy for the game. A `.scene` stores binary data and the scene commands read and write its
+text representation.
 
 ## The loop
 
@@ -15,13 +16,11 @@ mirai play test .                                 # the scenarios of tests/scena
 ```
 
 - `read <asset>` prints the document, or writes it to `--out`: start from it.
-- A write refuses what it cannot check and exits with 1, saying where in the document and what
-  the game has there; the asset stays as it was. `mirai ui check` and `mirai scene check` say what
-  would fail without writing.
-- Documents are checked against the game as it was built: a component or a field the code just
-  declared is unknown until `mirai build editor .`, and a write says so when the library
-  is missing or older than the code.
-- An asset that already says its document is left alone.
+- `mirai ui write` and `mirai ui patch` check document structure without a game build. A new file
+  gets an id automatically. Existing files keep theirs.
+- After changing game code, run `mirai build editor .` and `mirai ui check` to validate all
+  bindings. Scene writes and `mirai scene check` also need a current build.
+- A failed write leaves the asset unchanged.
 
 ## An interface
 
@@ -29,7 +28,7 @@ The document of [writing-ui.md](../ui/writing-ui.md):
 
 ```json
 {"use": ["menu/theme.ui"],
- "nodes": [{"name": "score", "kind": "Text", "style": "chip_value", "bind_text": "Status.hits"}]}
+ "nodes": [{"name": "score", "kind": "Text", "style": "chip_value", "text": "{Status.hits}"}]}
 ```
 
 A widget is a file of its own, named in `use` by its path under `assets/`. Writing a widget whose
@@ -74,3 +73,47 @@ one grammar, with or without an editor.
   `"root"` names the one entity the document declares instead of the whole scene, by its name, a
   path `Parent/Child` or its id.
 - A prefab is a scene with one entity at the top: the same document, and no other kind of file.
+
+
+## Small edits
+
+```sh
+mirai ui describe Button
+mirai ui describe select_row --project .
+mirai ui paths menu/shell.ui settings_vsync bind Graphics_Settings
+mirai ui paths menu/main.ui main Visible Shell
+mirai ui read menu/main.ui --node menu_play
+mirai asset search Shell.page --kind ui --field bind_value
+```
+
+With a project, `ui.describe` lists native kinds and reusable widgets. It includes single nodes,
+files with parameters or slots, and files instantiated by other interfaces. A single-root screen
+can still be inspected by path. Pass a path or a unique widget name for its native root, slot,
+bindings and parameters. Each parameter reports its target and accepted type, even when another
+widget forwards it. Names are case sensitive.
+`Button` names the native control and `button` names the template widget.
+`ui.paths` lists the fields and enum choices of the game. It includes transient fields
+and omits hidden fields. `Direct` means the UI writes the storage. `Changed` identifies an
+event the game handles. Omit the prefix to list sources first.
+
+`mirai ui patch <asset> <file>` and `ui.patch` take one edit or an ordered array. Each edit
+names a `node` and one operation. `set` changes just the keys supplied and `null` resets a
+property. `insert` adds a child. `move` names the destination parent. Both take an optional
+`before` sibling. `rename` follows local links. `remove: true` deletes a subtree. A failed edit
+leaves the file untouched. See [the Audio example](../ui/menus-settings.md#add-a-page).
+
+```json
+{"node":"menu_play","set":{"text":"Start","set":{"Shell.page":"Playing"}}}
+```
+
+For unequal grid columns, set `"tracks":[120,"grow","25%"]` on the container. Each
+entry is a size. The number of entries sets the column count and the direction becomes grid.
+See [grid rows and spans](../ui/slots-drag.md#a-grid) for `row_tracks`, `span` and `row_span`.
+
+`mirai asset search` also searches non-UI assets. It reads field names, values and paths
+and skips bulk tables. Filter by extension and exact field name. Each page holds up to
+256 matches. While `truncated` is true, repeat the query with `--offset` set to `next_offset`
+(`offset` in `asset.search`). Restart the search if files change between pages.
+To follow file dependencies by ID, use
+`mirai asset deps <file> --users` or `asset.users`. To rename an asset and preserve its ID,
+use `asset.move`. To rename a binding across interfaces, use `ui.path.rename`.

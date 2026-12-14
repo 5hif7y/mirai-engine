@@ -146,6 +146,20 @@ ui_layers_are_drawn_in_order_and_clipped_by_their_scissors :: proc(t:^testing.T)
     testing.expect_value(t,at(viewed,64,24,23),red)
     testing.expect_value(t,at(viewed,64,7,10),red)
     testing.expect_value(t,at(viewed,64,50,34),blue)
+
+    // A changed cell is visible even when the browser kept the same vertices.
+    card:=quad(0,0,64,48,{1,1,1,1},UI_MATERIAL_THUMBNAIL)
+    screen:=Frame_Desc{on_demand=true,ui_only=true,ui={{vertices=card[:]}}}
+    for color in ([][4]u8{red,green}) {
+        rgba:=color
+        testing.expect(t,renderer_set_thumbnails(f.renderer,rgba[:],1,1),f.renderer.error)
+        image:=captured(t,&f,screen,1)
+        defer delete(image)
+        testing.expect_value(t,at(image,128,20,20),color)
+        testing.expect(t,!renderer_frame(f.renderer,screen) && f.renderer.error=="")
+    }
+    renderer_resize(f.renderer,64,48)
+    testing.expect(t,renderer_frame(f.renderer,screen),f.renderer.error)
 }
 
 @(test)
@@ -464,8 +478,17 @@ the_font_atlas_takes_the_texels_that_changed_with_the_next_frame :: proc(t:^test
     pixels[0]=99
     testing.expect(t,renderer_set_font(r,pixels,64,16,{10,4,10,4}),r.error)
     testing.expect(t,r.font==texture && r.font_pending==rhi.Texture_Region{10,4,10,4},"The region waits for the frame")
-    testing.expect(t,renderer_frame(r,{camera=EMPTY_CAMERA}),r.error)
-    rhi.device_wait_idle(f.device)
+    // The same antialiased edge covers the same fraction on light and dark panels.
+    for shade in ([]f32{0,1}) {
+        bg:=quad(0,0,32,16,{shade,shade,shade,1})
+        ink:=1-shade
+        glyph:=quad(0,0,32,16,{ink,ink,ink,1},1)
+        result:=captured(t,&f,{camera=EMPTY_CAMERA,ui={{vertices=bg[:]},{vertices=glyph[:]}}},1)
+        defer delete(result)
+        wanted:=u8(200*ink+55*shade)
+        sample:=at(result,32,6,5)
+        testing.expectf(t,near_color(sample,{wanted,wanted,wanted,255}),"glyph %v over %v: %v, expected %v",ink,shade,sample,wanted)
+    }
     texels:=make([]u8,64*16)
     defer delete(texels)
     testing.expect(t,rhi.texture_read(f.device,r.font,texels),rhi.device_error(f.device))

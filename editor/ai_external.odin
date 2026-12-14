@@ -99,7 +99,7 @@ ai_external_turn :: proc(s:^Session,client:string) -> ^Ai_Task {
         task.state_before=0;task.state_after=0;task.step_count=0;task.undone=false;task.declined=false;task.needs_build=false;task.files_changed=false
         ai_review_free(&task.review)
         task.review_finished=false
-        task.stream_open=false;task.finish_called=false;task.document_closed=false
+        task.progress_length=0;task.stream_open=false;task.finish_called=false;task.document_closed=false
     } else {
         id,error:=ai_store.next_id(&m.store)
         if error!="" || id>u64(max(int)) {return nil}

@@ -275,8 +275,8 @@ a_finished_subagent_reports_and_what_waits_becomes_one_system_turn_of_the_idle_c
     testing.expect_value(t,main.transcript.count,main_lines+1)
     text,kind:=ai_transcript_line(&main.transcript,main_lines)
     testing.expect(t,kind==.Report && text==fmt.tprintf("%d",first.id),"the main chat has one line with the id of the subagent")
-    shown:[AI_TRANSCRIPT_LINES]bool
-    ai_transcript_shown(main,shown[:main.transcript.count])
+    view,_:=ai_thread_view(main)
+    shown:=view.shown[:main.transcript.count]
     testing.expect(t,shown[main_lines] && strings.contains(ai_report_label(m,text),"Painter"),"and it shows")
     deliveries:=deliveries_of(f,main)
     if !testing.expect_value(t,len(deliveries),1) {return}

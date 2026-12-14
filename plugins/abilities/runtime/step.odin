@@ -62,9 +62,9 @@ Ability_Tables :: struct {
 @(step="fixed",stage="begin",loops="game")
 abilities_prepare :: proc(
     tables:Ability_Tables,checks:^Ability_Attributes,events:^Ability_Events,
-    problems:^core.Problems,app:^host.App,
+    problems:^core.Problems,app:^host.App,time:core.Time,
 ) {
-    ability_rows(tables,checks,problems)
+    ability_rows(tables,checks,problems,time)
     if core.count(tables.users)==0 {return}
     // The log holds the preceding frame and every tick of this one until the next age.
     ability_room(events,2*max(app.max_ticks,1)*EVENT_CAPACITY,problems)
@@ -84,18 +84,28 @@ ability_room :: proc(events:^Ability_Events,room:int,problems:^core.Problems) {
 }
 
 @(private)
-ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^core.Problems) {
+ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^core.Problems,time:core.Time) {
     if !core.reshaped(tables.users,&checks.shape) {return}
     changes:=core.changes(tables.users,&checks.seen)
     core.entity_map_prune(&checks.entries,tables.users,changes)
     for row in 0..<core.count(tables.users) {
         e:=core.entity_at(tables.users,row)
-        // The bases start where the user's attributes say.
+        state,saved:=core.view(tables.states,e)
+        current:=core.has(tables.locals,e)
+        tracked:=core.has(tables.tracking,e)
+        if saved && current && tracked {continue}
+        user:=core.view_at(tables.users,row)
         start:Ability_State
-        for entry,i in core.at(tables.users,row).attributes {start.bases[i]=clamp_base(entry,entry.base) if finite(entry.base) else 0}
-        if !core.has(tables.states,e) && !core.add(tables.states,e,start) ||
-           !core.has(tables.tracking,e) && !core.add(tables.tracking,e,Ability_Tracking{}) ||
-           !core.has(tables.locals,e) && !core.add(tables.locals,e,Ability_Local{}) {
+        local:Ability_Local
+        // A game may read values between preparation and the first ability evaluation.
+        for entry,i in user.ptr.attributes {
+            if entry.attribute==ATTRIBUTE_NONE {continue}
+            if !saved && finite(entry.base) {start.bases[i]=clamp_base(entry,entry.base)}
+            if !current {local.values[i]=ability_base(user.ptr,state.ptr,i,time.tick,time.dt) if saved else start.bases[i]}
+        }
+        if !saved && !core.add(tables.states,e,start) ||
+           !tracked && !core.add(tables.tracking,e,Ability_Tracking{}) ||
+           !current && !core.add(tables.locals,e,local) {
             checks.shape={}
             core.report(problems,e,"abilities.state","out of memory for ability state")
         }
@@ -525,11 +535,11 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     }
     // Its statuses and values with the windows of this tick, which its maintained conditions
     // measure: one that stops holding completes it, and they are derived again without it.
-    derive(t,e,u,active,at)
+    derive(t,u,active,at)
     if active!=nil && !maintained(t,u,active) {
         ability_end(t,e,u,active,at,.Completed,nil)
         active=nil
-        derive(t,e,u,active,at)
+        derive(t,u,active,at)
     }
     if cached!=nil && seat!=nil {
         if mask:=kit_inputs(cached,seat);mask!=0 {
@@ -575,7 +585,8 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
         kicks(t,u,active,before,at)
     }
     rates_update(t,e,u,active)
-    if best_sheet!=nil {derive(t,e,u,active,at)}
+    if best_sheet!=nil {derive(t,u,active,at)}
+    movement_scales(t.w,e,u)
     held_attach(t,e,u,active,at)
 }
 
@@ -655,7 +666,7 @@ replica_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
             rays(t,e,u,active,before,at,false)
         } else {active=nil}
     }
-    derive(t,e,u,active,at,replica=true)
+    derive(t,u,active,at)
     held_attach(t,e,u,active,at)
 }
 
@@ -1062,7 +1073,7 @@ modifier_weight :: proc "contextless" (m:Ability_Modifier,elapsed,remaining:f32)
 
 // The statuses and current values of a user: those of its timers and of the windows open at at.
 @(private)
-derive :: proc(t:^Tick,e:core.Entity,u:^Actor,active:^Ability,at:Ability_Time,replica:=false) {
+derive :: proc(t:^Tick,u:^Actor,active:^Ability,at:Ability_Time) {
     statuses:Ability_Statuses
     add,more:[ATTRIBUTE_ENTRIES]f32
     modify :: proc(u:^Ability_User,m:Ability_Modifier,weight:f32,add,more:^[ATTRIBUTE_ENTRIES]f32) {
@@ -1106,26 +1117,32 @@ derive :: proc(t:^Tick,e:core.Entity,u:^Actor,active:^Ability,at:Ability_Time,re
         }
     }
     if u.local.statuses==statuses && u.local.values==values {return}
-    // The speed, jump and acceleration scales of its locomotion follow their attributes when changed.
-    if !replica && t.w.moves!=nil && core.has(t.w.characters,e) {
-        for entry,i in u.user.attributes {
-            if entry.attribute==ATTRIBUTE_NONE {continue}
-            if entry.attribute==u.user.speed {
-                scale:=min(values[i],locomotion.SPEED_SCALE_MAX)
-                if scale!=u.local.values[i] {locomotion.set_speed_scale(t.w.moves,e,scale)}
-            }
-            if entry.attribute==u.user.jump {
-                scale:=min(values[i],locomotion.JUMP_SCALE_MAX)
-                if scale!=u.local.values[i] {locomotion.set_jump_scale(t.w.moves,e,scale)}
-            }
-            if entry.attribute==u.user.acceleration {
-                scale:=min(values[i],locomotion.ACCELERATION_SCALE_MAX)
-                if scale!=u.local.values[i] {locomotion.set_acceleration_scale(t.w.moves,e,scale)}
-            }
-        }
-    }
     l:=local_edit(t,u)
     l.statuses,l.values=statuses,values
+}
+
+// Maintained conditions can close a window on this tick. Only its final scales reach locomotion.
+@(private)
+movement_scales :: proc(w:^Ability_World,e:core.Entity,u:^Actor) {
+    user:=u.user
+    if user.speed|user.jump|user.acceleration==0 || w.moves==nil || !core.has(w.characters,e) {return}
+    speed,jump,acceleration:=f32(1),f32(1),f32(1)
+    if state,ok:=core.view(w.locomotions,e);ok {
+        speed,jump,acceleration=state.ptr.speed_scale,state.ptr.jump_scale,state.ptr.acceleration_scale
+    }
+    for entry,i in user.attributes {
+        if entry.attribute==ATTRIBUTE_NONE {continue}
+        v:=u.local.values[i]
+        if entry.attribute==user.speed {
+            if scale:=min(v,locomotion.SPEED_SCALE_MAX);scale!=speed {locomotion.set_speed_scale(w.moves,e,scale)}
+        }
+        if entry.attribute==user.jump {
+            if scale:=min(v,locomotion.JUMP_SCALE_MAX);scale!=jump {locomotion.set_jump_scale(w.moves,e,scale)}
+        }
+        if entry.attribute==user.acceleration {
+            if scale:=min(v,locomotion.ACCELERATION_SCALE_MAX);scale!=acceleration {locomotion.set_acceleration_scale(w.moves,e,scale)}
+        }
+    }
 }
 
 @(private)

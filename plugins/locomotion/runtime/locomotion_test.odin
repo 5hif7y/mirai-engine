@@ -116,6 +116,34 @@ a_move_asks_a_share_of_the_top_speed_or_a_velocity_up_to_it :: proc(t:^testing.T
     }
 }
 
+@(test)
+swimming_and_flying_pitch_the_view_move_and_keep_rise_vertical_during_a_turn :: proc(t:^testing.T) {
+    // The body still faces -Z and the camera has turned to +Z and looks down 60 degrees.
+    s:=cmath.sqrt(f32(0.75))
+    cases:=[?]struct{move,want:[3]f32,velocity:bool,axes:input.Move_Frame}{
+        {{0,1,0},{0,1,0},false,.View},
+        {{0,-1,0},{0,-1,0},false,.View},
+        {{1,0,0},{1,0,0},false,.View},
+        {{0,0,1},{0,-s,0.5},false,.View},
+        {{0,1,1},{0,1-s,0.5},false,.View},
+        {{0,-1,1},linalg.normalize([3]f32{0,-1-s,0.5}),false,.View},
+        {{0,1,0},{0,0.5,0},true,.View},
+        {{0,1,0},{0,0.5,-s},false,.Body},
+    }
+    for frame in ([2]mm.Quat{1,mm.quat_axis_angle({0,0,1},0.7)}) {
+        for mode in ([2]Locomotion_Mode{MODE_FLYING,MODE_SWIMMING}) {
+            for c in cases {
+                loco:=Locomotion_State{mode=mode,facing=mm.quat_rotate(frame,{0,0,1})}
+                ground:=phys.Character_State{fluid={.In_Fluid,.Underwater},head_depth=3}
+                given:=input.Move_Input{move=c.move,look_pitch=-cmath.PI/3,world_velocity=c.velocity,frame=c.axes}
+                drive:=locomotion_move(&loco,phys.character_default(),nil,{speed=2},Swim{speed=2},ground,frame,given,TEST_JUMP,TEST_SPRINT,TEST_CROUCH,{},{},1.0/60)
+                got:=mm.quat_rotate(conj(frame),loco.desired)/2
+                testing.expectf(t,linalg.length(got-c.want)<1e-5 && drive.yaw==0,"%v %v gave %v",mode,c,got)
+            }
+        }
+    }
+}
+
 // The body faces where the look does: -Z.
 @(test)
 walking_toward_plus_x_turns_the_front_of_the_body_to_plus_x_and_keeps_the_look :: proc(t:^testing.T) {

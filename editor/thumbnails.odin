@@ -182,6 +182,7 @@ thumbnails_flush :: proc(s:^Session) {
     p:=s.thumbnails
     if !p.dirty {return}
     p.dirty=false
+    editor_ui_wake(s)
     a:=s.app.assets
     if a==nil || a.renderer==nil || len(p.pixels)==0 {return}
     c:=p.changed

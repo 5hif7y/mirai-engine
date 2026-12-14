@@ -1,7 +1,6 @@
 package editor
 
 import "core:fmt"
-import "core:math"
 import "core:strings"
 import "mirai:platform"
 import "mirai:std/base"
@@ -89,23 +88,17 @@ timeline_can_ask :: proc(s:^Session) -> bool {return s.ai!=nil && s.has_project}
 ai_range_rows :: proc(m:^Ai) -> int {return m!=nil && m.range.to>m.range.from?1:0}
 
 @(private)
-ai_range_build :: proc(s:^Session,width:f32,rows:int) {
+ai_range_build :: proc(s:^Session) {
     m:=s.ai
-    if rows<=0 || ai_range_rows(m)==0 {return}
     ctx:=s.gui.ctx
     buffer:[64]u8
     label:=fmt.bprintf(buffer[:],"%s %d to %d",m.range.kind==.Asset?"Frames":"Ticks",m.range.from,m.range.to)
-    size:=min(width,math.ceil(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center}) {
-        chip:=ui.Box{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,
-            align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}
-        if ui.box(ctx,chip) {
-            ui.icon(ctx,timeline_icon(.Range),ui.tone(ctx,"text_muted"),12)
-            ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40)
-            remove:=ui.Button{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,
-                variant="ghost",width=12,height=12}
-            if ui.button(ctx,ui.id(ctx,"remove_range"),remove).clicked {m.range={}}
-        }
+    if ui.box(ctx,ai_chip(ctx)) {
+        ui.icon(ctx,timeline_icon(.Range),ui.tone(ctx,"text_muted"),12)
+        ai_chip_label(ctx,label)
+        remove:=ui.Button{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,
+            variant="ghost",width=12,height=12}
+        if ui.button(ctx,ui.id(ctx,"remove_range"),remove).clicked {m.range={}}
     }
 }
 

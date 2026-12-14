@@ -1,6 +1,7 @@
 package scene
 
 import "core:fmt"
+import "core:os"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -130,6 +131,55 @@ loading_frames :: proc(t:^testing.T,p:^Loading_Project,loads:[]^Load_Job,frames:
         if !testing.expect(t,time.duration_seconds(time.tick_since(started))<60,"the loads end") {return false}
         thread.yield()
     }
+}
+
+// Blocking loads retire each batch before preparing the next, even if a file
+// is larger than the byte budget or disappears between the scan and the read.
+@(test)
+blocking_texture_loads_bound_the_reads_and_release_before_the_first_frame :: proc(t:^testing.T) {
+    p:Loading_Project
+    if !loading_open(t,&p,"texture-batches",2) {return}
+    defer loading_close(&p)
+    ids:[host.ASSET_ARRIVALS+3]base.Asset_Id
+    pixels:[8*8*4]u8
+    for &id,i in ids {
+        id={0x10ad,u64(i+1)}
+        if !testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/%d.tex",p.folder,i),&p.types,
+            {id=id,width=8,height=8,format=.RGBA8,mips={pixels[:]}}),asset.Error.None) {return}
+    }
+    host.assets_scan(&p.assets)
+
+    first,begun:=warm_start(&p.app,ids[:],false,true)
+    if !testing.expect_value(t,begun,Error.None) {return}
+    jobs.wait(&p.app.jobs,jobs.OWNER,&first.counter)
+    testing.expect_value(t,first.end,host.ASSET_ARRIVALS)
+    for item,i in first.items {testing.expect_value(t,item.ready,i<host.ASSET_ARRIVALS)}
+    large:=first.items[0].prepared.source.id
+    missing:=first.items[len(ids)-1].prepared.source.id
+    load_free(first)
+    host.app_assets_releases_stop(&p.app)
+    testing.expect_value(t,p.assets.loads.loads,0)
+
+    file,found:=asset.registry_find(&p.assets.registry,large)
+    if !testing.expect(t,found) {return}
+    size:=file.size
+    file.size=host.LOAD_FRAME_BYTES+1
+    job,error:=warm_start(&p.app,ids[:],false,true)
+    file.size=size
+    if !testing.expect_value(t,error,Error.None) {return}
+    defer load_free(job)
+    testing.expect_value(t,job.end,1)
+    testing.expect(t,!job.limits.tail)
+    if !testing.expect_value(t,os.remove(fmt.tprintf("%s/%d.tex",p.folder,missing[1]-1)),nil) {return}
+    testing.expect(t,load_step(job,all=true) && job.error==.None)
+    testing.expect_value(t,job.taken,len(ids))
+    testing.expect_value(t,p.assets.stats.loads,len(ids)-1)
+    testing.expect_value(t,p.assets.stats.textures,len(ids))
+    if testing.expect_value(t,len(p.assets.errors),1) {
+        testing.expect_value(t,p.assets.errors[0],host.Assets_Error{missing,.Texture,.Missing,.Not_Found})
+    }
+    testing.expect_value(t,len(p.app.asset_releases.queued),0)
+    testing.expect(t,!host.app_assets_uploading(&p.app) && !jobs.pending(&job.counter))
 }
 
 // A load reads its documents and the assets its scene names in jobs: of a
@@ -305,7 +355,7 @@ loads_under_way_share_every_frame :: proc(t:^testing.T) {
         for job.phase==.Reading {
             if jobs.pending(&job.counter) {jobs.wait(&p.app.jobs,jobs.OWNER,&job.counter)}
             if job.error!=.None || len(job.wanted)>0 {break}
-            load_named(job)
+            load_named(job,all=false)
         }
         if !testing.expect_value(t,job.phase,Load_Phase.Warming) {return}
         jobs.wait(&p.app.jobs,jobs.OWNER,&job.counter)

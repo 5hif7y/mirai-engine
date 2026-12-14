@@ -80,18 +80,18 @@ and the tick it started, and derives everything else from the tick against the s
   the users and the queues; times are seconds in data and ticks at run time.
 - **One writer.** `abilities_step` is the only writer of `Ability_State`, `Ability_Tracking` and
   `Ability_Local` (and of `Ability_User.kit`, by request); the game, other plugins and hitboxes ask
-  through `Ability_Requests`, which apply on the next tick.
+  through `Ability_Requests`. `abilities_step` consumes pending requests before evaluating users.
 - **Authored, replicated and local rows by write rate.** `Ability_User` is authored (an attribute's
   `base` is where it starts) and never written per tick. `Ability_State` (the run and the bases)
   and `Ability_Tracking` (cooldowns, timers, regeneration deadlines) are what a client cannot work
   out, written when they change. `Ability_Local` (statuses, current values, own time, input
   buffer, hits, held socket) is worked out at each end and never sent. A steady tick writes no
   replicated row.
-- **Attributes are bases plus modifiers.** A base is a line from `Ability_State.since`: a cost,
-  an effect, a drain that starts, pauses or stops and regeneration that resumes write a new one;
-  `per_second` costs and regeneration are its rate, never a write per tick. Current values are
-  recomputed every tick from timers and open windows, never accumulated. What lasts is a timer
-  named by tags; immunity is a status, not a separate mechanism.
+- **Read attributes with `ability_value`.** On spawn or restore, `abilities_prepare` initializes
+  new local rows from the base at the current tick. `abilities_step` applies modifiers from
+  timers and open windows, then sends the final scales to locomotion. A cost, effect or rate
+  change starts a new base line at `Ability_State.since`. Regeneration and `per_second` costs
+  change its slope without a write every tick.
 - **The end that decides an entity runs its abilities** (`core.owned`): a client predicts its
   own character and the server decides what hits others; a replica only derives its local row
   (statuses, values, window events).

@@ -23,7 +23,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
     without being built).
   - Drawing: `draw.odin` (shapes, geometry, scissor and clip), `composition.odin` (isolated
     layers), `paint.odin` (what each element draws), `font.odin` and `font_kerning.odin` (with
-    `third_party/freetype`; the coverage correction is in `shaders/ui.frag.slang`).
+    `third_party/freetype`; `shaders/ui.frag.slang` uses atlas coverage as alpha).
   - Widgets: `interact.odin` (hot, active, focus, navigation), `widgets.odin`, `text_edit.odin`,
     `number.odin`, `popup.odin`, `scroll.odin`, `color.odin`, `icons.odin`, `markdown.odin`
     (Markdown text, like an agent's replies); styles, variants and the sheet in `style.odin`.
@@ -34,7 +34,11 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   - Data tree: `tree.odin` (instance and construction), `tree_widgets.odin` (each node type),
     `tree_bind.odin` (paths, copy plan and templates), `tree_data.odin` (records and loading),
     `component.odin` (how a use expands), `tree_link.odin` (what comes from the `.ui` it uses),
-    `tree_names.odin` (what the names of a `.ui` leave in its records: `tree_settle`).
+    `tree_names.odin` (resolving styles with `tree_settle`) and `doc_load.odin` (read-only
+    JSON to `Tree_Data`, with asset and widget resolution from `host/uitree`).
+  - Source editing: `cook/author/ui_json.odin` owns the ordered JSON tree. In the same package,
+    `ui_document.odin` handles inspection and writes, `ui_patch.odin` edits nodes and
+    `ui_follow.odin` updates uses of renamed or removed widget parameters.
 - How a game shows `.ui` interfaces (`UI_Screen`, `World_Widget`) and what draws a `Draw` node:
   [game libraries](../mirai-gameplay/references/libraries.md#gui). Bridge with the renderer:
   [host](../mirai-core/references/host.md#bridge-with-ui).
@@ -91,8 +95,9 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   a behavior change that is decided, not a test to fix.
 - **A stable frame does not allocate.** Text, paints, widgets, vertices and commands go to context
   arrays; what does not fit is discarded whole and counted in `Stats.dropped_*`. Only the
-  transactions `tree_load`, `context_init`, `context_set_density`, `anim_library_init`, `tree_init`
-  and `tree_instance_init` allocate.
+  transactions `tree_load`, `context_init`, `context_grow`, `context_set_density`,
+  `anim_library_init`, `tree_init` and `tree_instance_init` allocate. Only grow after consuming the
+  previous frame. See [context and frame](references/ui.md#context-and-frame).
 - **`ui.Vertex` has the renderer's layout** (`#assert` in `types.odin`); `ui` imports neither
   `render` nor `rhi`.
 - **The pointer is tested against the rectangles of the previous frame** (those that were on
@@ -108,7 +113,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   deeper than its stack holds is not applied and is counted (`dropped_nesting`, `dropped_clips`),
   and its end takes nothing off. An end without its begin does nothing, and `frame_end` closes what
   a frame left open and counts it in `layout_errors`.
-- **Editable text is US-keyboard ASCII**, one line, without shaping or IME. Displayed text is UTF-8
+- **Editable text is US-keyboard ASCII** with line breaks and no IME. Displayed text is UTF-8
   within the glyphs of `FONT_RANGES` (Latin, Greek, Cyrillic and `FONT_EXTRA`); a glyph a font
   lacks comes from `FONT_REGULAR`, and the rest is shown as `?`. GPOS kerning moves the pen;
   nothing substitutes glyphs. No CJK line breaking or shaping.
@@ -129,7 +134,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
 - **A `.ui` is written by names**, by one route: the document `ui.inspect` gives and `ui.write`
   takes; the human edits the same file in the visual editor and neither regenerates over the other.
   Tokens, `extends`, states that extend states, the layout of a style and the parameters of a
-  widget live in the file and resolve when it is written and linked (`tree_settle`,
+  widget live in the file and resolve on load and link (`tree_settle`,
   `tree_nodes_take_styles`, `tree_link`, at load): a stable frame reads the flat `Tree_Node`,
   `Node_Style` and `Tree_Style_Variant` rows as ever.
 - **A component is a widget: a `.ui` of its own**, one root, with its `params` and its `slot`, used
@@ -139,9 +144,11 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   come from it; a file stays in `use` until someone removes it, also after its last use is removed.
 - **The override of a style by a node is an unnamed style with `extends`**: it says what differs
   and follows later changes of the style in the rest.
-- **A game has one route to an interface, the `.ui`.** What code draws is a `Draw` node, through
-  `Context.draw_user`: its procedure reads only the node, so a screen is still skipped and replayed
-  by what it binds.
+- **Game interfaces start in a `.ui`.** `Custom` calls `@(ui)` during layout for interactive
+  widgets. `Draw` calls `@(draw)` during paint. Both use `Context.draw_user` and read only
+  the bound data so idle screens can be replayed.
+- **Writes use the binding plan.** `tree_write.odin` checks types and permissions.
+  Only the host grants edits. Keep world ownership and row stamps in `engine/gui`.
 - **One custom-draw hook.** A canvas, a `Draw` node and an icon from `Icon.User` on are one
   paint, `Paint_Kind.Draw`, handed as a `Draw_Node` to `Context.draw_user`, which draws by its
   `name`.
@@ -176,7 +183,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   picker, a stable editor frame without allocating): the tests of `editor/kit`.
 - The document of a `.ui` (`ui.inspect`, `ui.write`, tokens, roundtrip):
   `cook/author/ui_document_test.odin`; widgets (use, params, reach through, slot, cycles):
-  `ui_files_test.odin` in that package; follow and Make widget: `project_files_test.odin` in
+  `ui_files_test.odin` in that package; JSON editing and stage history: `project_files_test.odin` in
   `plugins/ui_inspector/editor`.
 - `.ui` file, in `host`: `ui_check_test.odin` (roundtrip of `host.ui_tree_document` and
   `ui_tree_view`; `asset.ui_check` refuses what `ui.tree_load` refuses) and `ui_asset_test.odin`

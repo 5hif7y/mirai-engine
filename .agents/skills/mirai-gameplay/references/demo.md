@@ -86,11 +86,11 @@ carry `core.Id` for `behavior.inspect` and `nav.agent`.
 
 ## Game data
 
-Demo `.records` examples ([game data](../../mirai-core/references/core.md#game-data)); views
-refresh only when `records_generation` or language changes:
+Demo [game data](../../mirai-core/references/core.md#game-data) examples use `.records`.
+Interface assets read row fields and translate keys with `t(...)` directly.
 
-- **Inventory** (`interface_demo.odin`): `Item` rows (`assets/interface/items.records`), stack
-  merge on drop.
+- **Inventory** (`interface_demo.odin`): `Item` rows (`assets/interface/items.records`), automatic
+  slot and hand swaps with stack merging in the game.
 - **Conversation** (`interface_demo.odin`): `Dialogue_Line` + `Dialogue_Choice` (flag
   require/hide/set), starting at `Interface_Demo.talk`.
 - **Waves** (`ai_arena.odin`): `Horde_Waves` / `Horde_Wave` spawning point prefabs (`Walker`,

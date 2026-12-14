@@ -8,6 +8,7 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
+import "mirai:editor/kit"
 import "mirai:editor/history"
 import eanim "plugins:animation/runtime"
 import erender "mirai:engine/render"
@@ -712,9 +713,9 @@ animation_cards :: proc(s:^editor.Session,p:^Animation,models:^Thumbnail_Models,
             names[i+1]=editor.asset_name_of(a,candidate.mesh)
             if candidate.mesh==p.mesh {selected=i+1}
         }
-        editor.row_begin(ctx,"Subject")
-        if ui.dropdown(ctx,ui.id(ctx,"subject"),{list=names},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=len(names)>10}) {p.mesh=selected>0?meshes[selected-1].mesh:{}}
-        editor.row_end(ctx)
+        if kit.property(ctx,"Subject") {
+            if ui.dropdown(ctx,ui.id(ctx,"subject"),{list=names},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=len(names)>10}) {p.mesh=selected>0?meshes[selected-1].mesh:{}}
+        }
         if p.subject.short {ui.label(ctx,"Part of the subject is left out",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
     }
 }

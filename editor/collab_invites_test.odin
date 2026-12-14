@@ -4,6 +4,7 @@ import "core:testing"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
+import "mirai:std/base"
 import "mirai:ui"
 
 @(private="file")
@@ -149,7 +150,12 @@ the_share_popup_lists_invitations_with_their_answers :: proc(t:^testing.T) {
     run(&ctx,s,c,{size={800,600},pointer_absent=true})
     frame:=run(&ctx,s,c,{size={800,600},pointer_absent=true})
     testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0,"the invitations lay out")
-    ui.id_push(&ctx,ui.id(&ctx,"share_invite",0))
+    for &paint in ctx.paints[:ctx.paint_count] {
+        if paint.text=="INVITATIONS" {testing.expect(t,paint.style.letter_spacing>0)}
+        if paint.text=="Accept" {testing.expect_value(t,paint.style.size,ui.metric(&ctx,"font_label"))}
+    }
+    offer:=&c.invites.incoming[0]
+    ui.id_push(&ctx,ui.id(&ctx,"share_invite",int(base.hash64(offer.from[:],offer.id))))
     ids:=[3]ui.Id{ui.id(&ctx,"accept"),ui.id(&ctx,"decline"),ui.id(&ctx,"ignore")}
     ui.id_pop(&ctx)
     rects:[3]ui.Rect
@@ -159,6 +165,14 @@ the_share_popup_lists_invitations_with_their_answers :: proc(t:^testing.T) {
         testing.expectf(t,found && rects[i].w>0,"answer %d is drawn",i)
     }
     at:=[2]f32{rects[2].x+rects[2].w/2,rects[2].y+rects[2].h/2}
+    // An offer replaced while the pointer is going down must not take the
+    // click intended for the offer shown when the button was pressed.
+    ui.focus_set(&ctx,ids[2])
+    collab_invites_receive(&c.invites,{invite_note(.Offer,1,2)})
+    run(&ctx,s,c,{size={800,600},pointer=at,pressed={.Left},down={.Left}})
+    testing.expect(t,ctx.active==0 && ctx.focus==0,"the previous invitation released the pointer and focus")
+    run(&ctx,s,c,{size={800,600},pointer=at,released={.Left}})
+    testing.expect_value(t,collab_invites_pending(&c.invites),1)
     run(&ctx,s,c,{size={800,600},pointer=at,pressed={.Left},down={.Left}})
     run(&ctx,s,c,{size={800,600},pointer=at,released={.Left}})
     testing.expect_value(t,collab_invites_pending(&c.invites),0)

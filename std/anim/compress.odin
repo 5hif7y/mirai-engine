@@ -4,6 +4,7 @@ import "base:runtime"
 import cmath "core:math"
 import "core:math/linalg"
 import "core:slice"
+import "mirai:std/base"
 import math "mirai:std/math"
 
 // How far library_compress may move what a clip animates. The error of a transform is measured
@@ -18,7 +19,7 @@ Compress_Config :: struct {
 COMPRESS_DEFAULT :: Compress_Config{precision=.0001,shell=.03,float_precision=.0001,vector_precision=.0001}
 // Advances whenever library_compress gives other streams for the same keys and config: a
 // compression kept by its inputs is made again.
-COMPRESS_VERSION :: 4
+COMPRESS_VERSION :: 5
 // The sample rate of a clip whose keys have no interval in common.
 COMPRESS_RATE :: 30
 Compress_Error :: enum u8 {None,Invalid,Out_Of_Memory,Prepared}
@@ -68,6 +69,7 @@ Compress_Work :: struct {
     rate,duration:f32,
     level:Compress_Level,
     exact:[]math.Vec4,
+    source,reference:[]math.Vec4, // encoded values and decoded base for a delta
     world:[]math.Transform,
     bones:[]Compress_Bone,
     bone_count:int,
@@ -103,7 +105,12 @@ Compress_Tables :: struct {
 
 library_resident_bytes :: proc "contextless" (lib:^Library) -> int {
     if lib==nil {return 0}
-    return len(lib.keys)*size_of(Keyframe)+len(lib.streams)+len(lib.tracks)*size_of(Track)+len(lib.clips)*size_of(Clip_Data)+len(lib.markers)*size_of(Marker)
+    extra:=0
+    if db:=lib.database;db!=nil {
+        extra=size_of(Segment_Database)+len(db.cache)+len(db.slots)*size_of(rawptr)+
+              len(db.segments)*size_of(Database_Segment)
+    }
+    return extra+len(lib.keys)*size_of(Keyframe)+len(lib.streams)+len(lib.tracks)*size_of(Track)+len(lib.clips)*size_of(Clip_Data)+len(lib.markers)*size_of(Marker)
 }
 
 @(private)
@@ -130,15 +137,22 @@ compress_keys_valid :: proc "contextless" (keys:[]Keyframe,property:Property) ->
 // of it hangs from the track `parents` gives for it, of the bone above its target in the same
 // clip, -1 for none; without both, every bone is measured alone. Failures leave the library as it
 // was; after success it does not accept clip_add.
-library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil,config:=COMPRESS_DEFAULT) -> (stats:Compress_Stats,error:Compress_Error) {
+// bases, when present, names an earlier absolute clip per variant, zero for
+// independent clips. Its tracks must match by target, property and slot.
+library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil,config:=COMPRESS_DEFAULT,bases:[]Clip=nil) -> (stats:Compress_Stats,error:Compress_Error) {
     if lib==nil || lib.allocator.procedure==nil || !compress_config_valid(config) || lib.key_count<0 || lib.key_count>len(lib.keys) || lib.track_count<0 || lib.track_count>len(lib.tracks) || lib.clip_count<0 || lib.clip_count>len(lib.clips) || lib.marker_count<0 || lib.marker_count>len(lib.markers) {return {},.Invalid}
     if lib.prepared {return {},.Prepared}
     if parents!=nil && len(parents)!=lib.track_count {return {},.Invalid}
     for clip in lib.clips[:lib.clip_count] {
         if !anim_finite(clip.duration) || clip.duration<0 || int(clip.first_track)>lib.track_count || int(clip.track_count)>lib.track_count-int(clip.first_track) || int(clip.first_marker)>lib.marker_count || int(clip.marker_count)>lib.marker_count-int(clip.first_marker) || clip.stream_bytes!=0 {return {},.Invalid}
     }
+    if bases!=nil && len(bases)!=lib.clip_count {return {},.Invalid}
+    for ref,c in bases {
+        if ref==0 {continue}
+        if int(ref)>c || bases[ref-1]!=0 || !base_matches(lib,ref,clip_tracks(lib,Clip(c+1))) {return {},.Invalid}
+    }
     for track in lib.tracks[:lib.track_count] {
-        if track.encoding!=.Raw {return {},.Invalid}
+        if track.base_clip!=0 || track.encoding!=.Raw {return {},.Invalid}
         keys:=track_keys(lib,track)
         if len(keys)!=int(track.count) || !compress_keys_valid(keys,track.property) {return {},.Invalid}
     }
@@ -161,6 +175,7 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
         placed[c]={-1,0}
         if clip.track_count==0 {continue}
         if head:=owner[clip.first_track];head>=0 {
+            if bases!=nil && bases[head]!=bases[c] {return stats,.Invalid}
             same:=lib.clips[head]
             if same.track_count==clip.track_count {placed[c]=placed[head]}
             continue
@@ -169,8 +184,20 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
         skeleton:Skeleton
         if c<len(skeletons) && len(skeletons[c].parents)>0 && skeleton_validate(skeletons[c]) {skeleton=skeletons[c]}
         at:=len(out)
-        clip_error,curve_error,ok:=compress_clip(lib,clip,parents,skeleton,config,kinds[clip.first_track:][:clip.track_count],held[clip.first_track:][:clip.track_count],&out,&tables)
+        b:Compress_Base
+        if bases!=nil && bases[c]!=0 {
+            ref:=bases[c]
+            b.tracks=clip_tracks(lib,ref)
+            start,size:=placed[ref-1][0],placed[ref-1][1]
+            if size>0 {
+                if !compress_put_bytes(&out,[STREAM_PADDING]u8{}) {return stats,.Out_Of_Memory}
+                b.stream=out[start:][:size+STREAM_PADDING]
+                base.truncate(&out,at)
+            }
+        }
+        clip_error,curve_error,ok:=compress_clip(lib,clip,b,parents,skeleton,config,kinds[clip.first_track:][:clip.track_count],held[clip.first_track:][:clip.track_count],&out,&tables)
         if !ok {return stats,.Out_Of_Memory}
+        if len(out)>int(max(u32)) {return stats,.Invalid}
         if len(out)>at {placed[c]={at,len(out)-at}}
         stats.error=max(stats.error,clip_error);stats.curve_error=max(stats.curve_error,curve_error)
     }
@@ -194,7 +221,8 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
         if placed[c][0]<0 || owner[clip.first_track]!=c {continue}
         for &track,i in lib.tracks[clip.first_track:][:clip.track_count] {
             if kinds[int(clip.first_track)+i]==.Keys && !held[int(clip.first_track)+i] {continue}
-            track={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=u32(placed[c][0]),count=u32(i)}
+            ref:=bases[c] if bases!=nil && track.property<=.Scale && kinds[int(clip.first_track)+i]!=.Keys else 0
+            track={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=u32(placed[c][0]),count=u32(i),base_clip=ref}
         }
     }
     for &track in lib.tracks[:lib.track_count] {
@@ -204,6 +232,7 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
     for &clip,c in lib.clips[:lib.clip_count] {
         if placed[c][0]<0 {continue}
         clip.stream,clip.stream_bytes=u32(placed[c][0]),u32(placed[c][1])
+        clip.deltas=bases!=nil && bases[c]!=0 && clip_base(lib,Clip(c+1))!=0
     }
     delete(lib.keys,allocator);delete(lib.streams,allocator)
     lib.keys,lib.streams=keys,streams
@@ -216,12 +245,17 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
 // Plans the tracks of one clip and appends its stream to `out`, when any track goes in one. A
 // clip without memory to measure it keeps its keys; ok is false only when `out` cannot grow.
 @(private)
-compress_clip :: proc(lib:^Library,clip:Clip_Data,parents:[]i32,skeleton:Skeleton,config:Compress_Config,kinds:[]Stream_Kind,held:[]bool,out:^[dynamic]u8,tables:^Compress_Tables) -> (worst,curve_worst:f32,ok:bool) {
+compress_clip :: proc(lib:^Library,clip:Clip_Data,b:Compress_Base,parents:[]i32,skeleton:Skeleton,config:Compress_Config,kinds:[]Stream_Kind,held:[]bool,out:^[dynamic]u8,tables:^Compress_Tables) -> (worst,curve_worst:f32,ok:bool) {
     tracks:=lib.tracks[clip.first_track:][:clip.track_count]
     if len(tracks)>STREAM_MAX_TRACKS {return 0,0,true}
     w:=Compress_Work{first=int(clip.first_track),count=len(tracks),duration=clip.duration,skeleton=skeleton,allocator=lib.allocator,tables=tables}
     rate,rated:=compress_rate(lib,tracks,w.allocator)
     if !rated {return 0,0,true}
+    if b.tracks!=nil {
+        base_rate,ok:=compress_rate(lib,b.tracks,w.allocator)
+        if !ok {return 0,0,false}
+        rate=max(rate,base_rate)
+    }
     // On the grid of the keys from 0; a duration between two samples makes the last interval shorter.
     w.samples=1
     if clip.duration>0 && rate>0 {w.samples=min(int(cmath.ceil(f64(clip.duration)*f64(rate)-1e-3))+1,STREAM_MAX_COUNT)}
@@ -234,6 +268,8 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,parents:[]i32,skeleton:Skeleto
         w.kind[i]=.Keys if track.count==0 else .Animated
         for j in 0..<w.fine {w.exact[i*w.fine+j]=compress_exact(lib,track,compress_time(&w,j))}
     }
+    w.source=w.exact
+    if b.tracks!=nil && !compress_deltas(&w,lib,b) {return 0,0,false}
     compress_bones(&w,tracks,parents,config)
     compress_classify(&w,tracks,config)
     if w.samples>1 {
@@ -246,7 +282,14 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,parents:[]i32,skeleton:Skeleto
             if w.kind[i]==.Animated && compress_track_bytes(&w,track,i)>=compress_keys_bytes(lib,track) {w.kind[i]=.Keys}
         }
     } else {
-        for &kind,i in w.kind {if kind==.Animated {kind,w.value[i]=.Constant,stream_finish(w.exact[i],tracks[i].property)}}
+        for &kind,i in w.kind {if kind==.Animated {kind,w.value[i]=.Constant,stream_finish(w.source[i],tracks[i].property)}}
+    }
+    worst,curve_worst=compress_measure(&w,tracks,config)
+    if w.reference!=nil && !(worst<=config.precision) {
+        // Combined errors (including a scaled parent) may exceed the budget
+        // even at raw delta rates. Preserve the authored transforms exactly.
+        for track,t in tracks {if track.property<=.Scale {w.kind[t]=.Keys}}
+        worst,curve_worst=compress_measure(&w,tracks,config)
     }
     // The stream holds the keys of a Keys track when they are linear: fewer bytes than Keyframes.
     for track,i in tracks {held[i]=w.kind[i]==.Keys && track.count>0 && compress_linear(track_keys(lib,track))}
@@ -254,7 +297,6 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,parents:[]i32,skeleton:Skeleto
     any:=false
     for kind,i in w.kind {any ||= kind!=.Keys || held[i];if kind==.Animated {animated+=1}}
     if animated==0 {w.segments=0}
-    worst,curve_worst=compress_measure(&w,tracks,config)
     copy(kinds,w.kind)
     if !any {return worst,curve_worst,true}
     return worst,curve_worst,compress_encode(&w,lib,tracks,held,out)
@@ -298,6 +340,8 @@ compress_work_init :: proc(w:^Compress_Work) -> bool {
 @(private)
 compress_work_free :: proc(w:^Compress_Work) {
     a:=w.allocator
+    if raw_data(w.source)!=raw_data(w.exact) {delete(w.source,a)}
+    delete(w.reference,a)
     delete(w.exact,a);delete(w.bones,a);delete(w.world,a);delete(w.order,a);delete(w.sorted,a);delete(w.bone_of,a);delete(w.kind,a)
     delete(w.value,a);delete(w.minimum,a);delete(w.extent,a);delete(w.best,a);delete(w.trial,a)
     delete(w.starts,a);delete(w.rates,a);delete(w.low,a);delete(w.span,a);delete(w.middle,a)
@@ -333,9 +377,15 @@ compress_exact :: proc "contextless" (lib:^Library,track:Track,time:f32) -> math
 // share, else COMPRESS_RATE.
 clip_rate :: proc(lib:^Library,clip:Clip,allocator:=context.temp_allocator) -> f32 {
     if !clip_valid(lib,clip) {return COMPRESS_RATE}
-    if stream:=clip_stream(lib,lib.clips[clip-1]);stream!=nil {
+    if stream:=clip_stream(lib,lib.clips[clip-1]);len(stream)>=STREAM_HEADER {
         rate:=stream_load(Stream_Header,stream,0).rate
         if rate>0 && rate<=FRAMES_MAX_RATE {return rate}
+    }
+    if ref:=clip_base(lib,clip);clip_valid(lib,ref) {
+        if stream:=clip_stream(lib,lib.clips[ref-1]);len(stream)>=STREAM_HEADER {
+            rate:=stream_load(Stream_Header,stream,0).rate
+            if rate>0 && rate<=FRAMES_MAX_RATE {return rate}
+        }
     }
     rate,ok:=compress_rate(lib,clip_tracks(lib,clip),allocator)
     return rate if ok && rate>0 else COMPRESS_RATE
@@ -345,7 +395,7 @@ clip_rate :: proc(lib:^Library,clip:Clip,allocator:=context.temp_allocator) -> f
 @(private)
 compress_rate :: proc(lib:^Library,tracks:[]Track,allocator:runtime.Allocator) -> (rate:f32,ok:bool) {
     count:=0
-    for track in tracks {count+=max(int(track.count)-1,0)}
+    for track in tracks {if track.encoding==.Raw {count+=max(int(track.count)-1,0)}}
     if count==0 {return 0,true}
     intervals,e:=make([]f32,count,allocator);if e!=nil {return}
     defer delete(intervals,allocator)
@@ -507,7 +557,11 @@ compress_local_with :: #force_inline proc "contextless" (w:^Compress_Work,bone:C
     local:=bone.rest
     for t,slot in bone.tracks {
         if t<0 {continue}
-        v:=value if t==replaced else w.exact[t*w.fine+j]
+        v:=w.exact[t*w.fine+j]
+        if t==replaced {
+            property:=Property.Position if slot==1 else Property.Rotation if slot==0 else Property.Scale
+            v=compress_absolute(w,property,t,j,value)
+        }
         switch slot {
         case 0:local.rotation=vec4_quat(v)
         case 1:local.position=v.xyz
@@ -539,14 +593,14 @@ compress_classify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config
     between :: proc(w:^Compress_Work,t,j:int,data:rawptr) -> math.Vec4 {
         property:=(^Property)(data)^
         k:=j/COMPRESS_SUBDIVISIONS
-        a:=stream_finish(w.exact[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
+        a:=stream_finish(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
         if j%COMPRESS_SUBDIVISIONS==0 {return a}
-        return stream_mix(a,stream_finish(w.exact[t*w.fine+(k+1)*COMPRESS_SUBDIVISIONS],property),f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,property)
+        return stream_mix(a,stream_finish(w.source[t*w.fine+(k+1)*COMPRESS_SUBDIVISIONS],property),f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,property)
     }
     defaults:=STREAM_DEFAULTS
     for track,i in tracks {
         if w.kind[i]!=.Animated {continue}
-        exact:=w.exact[i*w.fine:][:w.fine]
+        exact:=w.source[i*w.fine:][:w.fine]
         first:=stream_finish(exact[0],track.property)
         default_value:=defaults[track.property]
         if b:=w.bone_of[i];b>=0 {
@@ -640,9 +694,9 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
     for track,i in tracks {
         if w.kind[i]!=.Animated {continue}
         components:=stream_components(track.property)
-        low,high:=compress_stored(w.exact[i*w.fine],track.property),compress_stored(w.exact[i*w.fine],track.property)
+        low,high:=compress_stored(w.source[i*w.fine],track.property),compress_stored(w.source[i*w.fine],track.property)
         for k in 0..<w.samples {
-            v:=compress_stored(w.exact[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)
+            v:=compress_stored(w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)
             for c in 0..<components {low[c]=min(low[c],v[c]);high[c]=max(high[c],v[c])}
         }
         w.minimum[i],w.extent[i]=low,high-low
@@ -652,7 +706,7 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
             for c in 0..<components {
                 seg_low,seg_high=1,0
                 for k in w.starts[s]..<w.starts[s+1] {
-                    n:=compress_normalized(compress_stored(w.exact[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)[c],w.minimum[i][c],w.extent[i][c])
+                    n:=compress_normalized(compress_stored(w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)[c],w.minimum[i][c],w.extent[i][c])
                     seg_low,seg_high=min(seg_low,n),max(seg_high,n)
                 }
                 at:=(i*w.segments+s)*4+c
@@ -670,7 +724,7 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
 // The decoded value of sample k of an Animated track at a bit rate, in segment s.
 @(private)
 compress_lossy_sample :: proc "contextless" (w:^Compress_Work,property:Property,t,k,s,rate:int) -> math.Vec4 {
-    stored:=compress_stored(w.exact[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
+    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
     if rate==COMPRESS_RAW {return stream_finish(stored,property)}
     bits_table:=COMPRESS_BITS
     bits:=int(bits_table[rate])
@@ -702,6 +756,11 @@ compress_lossy :: #force_inline proc "contextless" (w:^Compress_Work,track:Track
 // sample of the next segment is taken exact while this one is searched.
 @(private)
 compress_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,t,j,s:int) -> math.Vec4 {
+    v:=compress_value_stored(w,tracks,rates,t,j,s)
+    return compress_absolute(w,tracks[t].property,t,j,v)
+}
+@(private)
+compress_value_stored :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,t,j,s:int) -> math.Vec4 {
     switch w.kind[t] {
     case .Default,.Constant:return w.value[t]
     case .Keys:return w.exact[t*w.fine+j]
@@ -710,7 +769,7 @@ compress_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Tr
     property:=tracks[t].property
     k:=j/COMPRESS_SUBDIVISIONS
     sample :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,t,k,s:int) -> math.Vec4 {
-        if k>=w.starts[s+1] {return stream_finish(compress_stored(w.exact[t*w.fine+k*COMPRESS_SUBDIVISIONS],tracks[t].property),tracks[t].property)}
+        if k>=w.starts[s+1] {return stream_finish(compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],tracks[t].property),tracks[t].property)}
         return compress_lossy(w,tracks[t],t,k,s,int(rates[t]))
     }
     a:=sample(w,tracks,rates,t,k,s)
@@ -990,6 +1049,11 @@ compress_decode_all :: proc "contextless" (w:^Compress_Work,tracks:[]Track) {
 @(private)
 compress_final_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,t,j:int,exact_track:=-1) -> math.Vec4 {
     if t==exact_track {return w.exact[t*w.fine+j]}
+    v:=compress_final_value_stored(w,tracks,t,j)
+    return compress_absolute(w,tracks[t].property,t,j,v)
+}
+@(private)
+compress_final_value_stored :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,t,j:int) -> math.Vec4 {
     switch w.kind[t] {
     case .Default,.Constant:return w.value[t]
     case .Keys:return w.exact[t*w.fine+j]
@@ -1110,7 +1174,7 @@ compress_track_bytes :: proc "contextless" (w:^Compress_Work,track:Track,t:int) 
 // The quantized component c of sample k of an Animated track in segment s at a bit rate.
 @(private)
 compress_quantized :: #force_inline proc "contextless" (w:^Compress_Work,property:Property,t,k,s,rate,c:int) -> u32 {
-    stored:=compress_stored(w.exact[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
+    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
     bits_table:=COMPRESS_BITS
     bits:=int(bits_table[rate])
     if bits==STREAM_RAW {return transmute(u32)stored[c]}

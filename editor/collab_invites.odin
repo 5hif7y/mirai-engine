@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:editor/kit"
 import "mirai:kai/remote"
 import "mirai:kai/authority"
 import wire "mirai:net"
@@ -402,7 +403,15 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
 @(private)
 share_caption :: proc(ctx:^ui.Context,title:string) {
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),align_y=.End}) {
-        ui.label(ctx,title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
+        ui.text(ctx,title,kit.caption_style(ctx),ui.GROW,ui.GROW)
+    }
+}
+
+@(private)
+share_identity :: proc(ctx:^ui.Context,name,device:string,online:bool) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+        ui.label(ctx,name,ui.metric(ctx,"font_label"),ui.tone(ctx,"text" if online else "text_muted"),0,font=ui.FONT_MEDIUM,fade=true)
+        if device!="" {ui.label(ctx,device,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_muted"),0,fade=true)}
     }
 }
 
@@ -414,14 +423,14 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
     g:=s.gui
     ctx:=g.ctx
     share_caption(ctx,"INVITATIONS")
-    for i:=0;i<inv.incoming_count;i+=1 {
-        n:=&inv.incoming[i]
-        ui.id_push(ctx,ui.id(ctx,"share_invite",i))
+    for &n in inv.incoming[:inv.incoming_count] {
+        // The list may change between hit testing and drawing the answers.
+        ui.id_push(ctx,ui.id(ctx,"share_invite",int(base.hash64(n.from[:],n.id))))
         text:=fmt.tprintf("%s invites you to %s",string(n.name[:n.name_len]),string(n.repo_name[:n.repo_name_len]))
-        ui.text(ctx,text,ui.prose(ctx,11,ui.tone(ctx,"text")))
+        ui.text(ctx,text,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text")))
         link,linked:=collab_link(s)
-        elsewhere:=collab_invite_fits(n,link,linked)
-        can_pull:=elsewhere!="" && collab_invite_can_pull(s,n)
+        elsewhere:=collab_invite_fits(&n,link,linked)
+        can_pull:=elsewhere!="" && collab_invite_can_pull(s,&n)
         if elsewhere!="" {
             note:=elsewhere
             if can_pull {
@@ -432,11 +441,11 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
             ui.text(ctx,note,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
         }
         answer:Maybe(Collab_Answer)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=6,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
             height:=ui.metric(ctx,"control")
-            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=s.mode!=.Edit || (elsewhere!="" && !can_pull)}).clicked {answer=.Accept}
-            if ui.button(ctx,ui.id(ctx,"decline"),{label="Decline",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Decline}
-            if ui.button(ctx,ui.id(ctx,"ignore"),{label="Ignore",variant="ghost",width=-1,height=height,size=11,center=true}).clicked {answer=.Ignore}
+            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=ui.metric(ctx,"font_label"),center=true,disabled=s.mode!=.Edit || (elsewhere!="" && !can_pull)}).clicked {answer=.Accept}
+            if ui.button(ctx,ui.id(ctx,"decline"),{label="Decline",variant="field",width=-1,height=height,size=ui.metric(ctx,"font_label"),center=true}).clicked {answer=.Decline}
+            if ui.button(ctx,ui.id(ctx,"ignore"),{label="Ignore",variant="ghost",width=-1,height=height,size=ui.metric(ctx,"font_label"),center=true}).clicked {answer=.Ignore}
         }
         ui.id_pop(ctx)
         if a,ok:=answer.?;ok {
@@ -465,26 +474,23 @@ share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
     ctx:=g.ctx
     inv:=&c.invites
     shown:=false
-    for &m,i in inv.members[:inv.member_count] {
+    for &m in inv.members[:inv.member_count] {
         if collab_member_here(st,m.key) {continue}
         if !shown {share_caption(ctx,"MEMBERS");shown=true}
         offer:=collab_invited_of(inv,m.key)
-        ui.id_push(ctx,ui.id(ctx,"share_member",i))
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
+        ui.id_push(ctx,ui.id(ctx,"share_member",int(base.hash64(m.key[:]))))
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_y=.Center}) {
             if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=ui.tone(ctx,m.online?"success":"text_muted"),radius=3.5}) {}
-            if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,align_y=.Center}) {
-                name:=string(m.name[:m.name_len])
-                digits:[64]u8
-                if name=="" {name=fmt.tprint(vcs.hex_text(m.key[:4],digits[:]))}
-                ui.label(ctx,name,12,ui.tone(ctx,m.online?"text":"text_muted"),0)
-                device:=string(m.device[:m.device_len])
-                if !m.online {device=device==""?"offline":fmt.tprintf("%s, offline",device)}
-                ui.label(ctx,device,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
-            }
+            name:=string(m.name[:m.name_len])
+            digits:[64]u8
+            if name=="" {name=vcs.hex_text(m.key[:4],digits[:])}
+            device:=string(m.device[:m.device_len])
+            if !m.online {device=device==""?"offline":fmt.tprintf("%s, offline",device)}
+            share_identity(ctx,name,device,m.online)
             invited:=offer!=nil && !offer.declined
             if offer!=nil && offer.declined {ui.label(ctx,"Declined",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))}
             label:=invited?"Invited":"Invite"
-            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=invited || !m.online}).clicked {
+            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_label"),padding=8,center=true,disabled=invited || !m.online}).clicked {
                 if why:=collab_invite_send(s,m.key);why!="" {notify(s,why)}
             }
         }

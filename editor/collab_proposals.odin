@@ -786,7 +786,7 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
             continue
         }
         ui.id_push(ctx,ui.id(ctx,"share_proposal",p.id))
-        ui.text(ctx,fmt.tprintf("%s proposes an import (%d %s)",name,len(p.files),len(p.files)==1?"file":"files"),ui.prose(ctx,11,ui.tone(ctx,"text")))
+        ui.text(ctx,fmt.tprintf("%s proposes an import (%d %s)",name,len(p.files),len(p.files)==1?"file":"files"),ui.prose(ctx,label,ui.tone(ctx,"text")))
         v:=&st.live.preview
         reviewing:=v.id==p.id
         if reviewing {
@@ -801,7 +801,7 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
             }
         }
         answer:Maybe(Live_Answer)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=6,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
             height:=ui.metric(ctx,"control")
             if ui.button(ctx,ui.id(ctx,"review"),{label=reviewing?"Refresh":"Review",variant="field",width=-1,height=height,size=label,center=true}).clicked {
                 live_preview(s,&p,v,v.file if reviewing else 0)
@@ -810,7 +810,7 @@ share_proposals_build :: proc(s:^Session,st:^Collab_State) {
             if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=label,center=true,disabled=blocked}).clicked {
                 answer=.Accept
             }
-            if ui.button(ctx,ui.id(ctx,"reject"),{label="Reject",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Reject}
+            if ui.button(ctx,ui.id(ctx,"reject"),{label="Reject",variant="field",width=-1,height=height,size=label,center=true}).clicked {answer=.Reject}
         }
         ui.id_pop(ctx)
         if a,ok:=answer.?;ok {

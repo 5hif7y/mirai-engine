@@ -16,6 +16,9 @@ there.
 one on top. A `Ui_Draw` is a range with its scissor (with negative width or height, empty clip) or
 a `Begin_Layer`/`End_Layer` that delimits an isolated group.
 
+- Assign `host.ui_layer_revision(app)` once per rebuilt screen layer. Reusing a frame preserves
+  that revision. On-demand rendering skips the content hash for the same ordered revisions of a
+  valid static screen. Zero means untracked. A pending atlas update still needs composition.
 - **`Ui_Vertex.material`** chooses the color source: flat color, font atlas, asset thumbnails,
   material sphere ([previews](materials.md#material-previews-and-thumbnails)), table image
   (`ui_image`), analytic shape (`UI_MATERIAL_SHAPE_BIT`) or a [UI program](shaders.md#programs)

@@ -29,7 +29,7 @@ import "mirai:std/serial"
 // writes that field of that component of the entity at path: a light's
 // intensity, a camera's field of view, any number, vector, color or flag.
 
-ANIMATION_VERSION :: 6
+ANIMATION_VERSION :: 7
 ANIMATION_NAME_CAPACITY :: 64
 // The path of a node or bone below the entity that plays, with its zero: a
 // track target, a skeleton bone, a root bone.
@@ -51,6 +51,7 @@ Animation_Clip :: struct {
     root:Animation_Root,
     skeleton:base.Asset_Id,
     stream,stream_bytes:u32, // its stream in streams; 0 bytes: none
+    base_clip:anim.Clip, // cooked local deltas relative to an earlier clip, zero for absolute
 }
 Animation_Root :: struct {
     bone:[NODE_PATH_CAPACITY]u8 `mirai:"text"`,
@@ -213,6 +214,18 @@ animation_check :: proc(view:Animation_View) -> bool {
             if other.name==clip.name {return false}
         }
         tracks:=view.tracks[clip.first_track:][:clip.track_count]
+        if clip.base_clip!=0 {
+            if int(clip.base_clip)>i || clip.stream_bytes==0 {return false}
+            ref:=view.clips[clip.base_clip-1]
+            if ref.base_clip!=0 || ref.track_count!=clip.track_count || ref.skeleton!=clip.skeleton {return false}
+            sampled:=false
+            for &track,t in tracks {
+                other:=&view.tracks[int(ref.first_track)+t]
+                if track.target!=other.target || track.property!=other.property || track.slot!=other.slot {return false}
+                sampled ||= track.encoding==.Sampled
+            }
+            if !sampled {return false}
+        }
         if clip.stream_bytes==0 {
             for &track in tracks {if track.encoding!=.Raw {return false}}
             continue
@@ -301,7 +314,8 @@ animation_clips_add :: proc(view:Animation_View,lib:^anim.Library,loop:=anim.Loo
             markers[i]={marker.time,clip.first_marker+u32(i),marker.duration}
         }
         stream:=view.streams[clip.stream:][:clip.stream_bytes] if clip.stream_bytes>0 else nil
-        added,_:=anim.clip_add(lib,{name=base.name_hash(serial.text_field(clip.name[:])),loop=loop,tracks=tracks,markers=markers,stream=stream})
+        ref:=first+clip.base_clip-1 if clip.base_clip!=0 else 0
+        added,_:=anim.clip_add(lib,{base_clip=ref,name=base.name_hash(serial.text_field(clip.name[:])),loop=loop,tracks=tracks,markers=markers,stream=stream})
         if added==0 {return 0}
         if first==0 {first=added}
     }
@@ -367,7 +381,7 @@ skeleton_anim :: proc(view:Skeleton_View,allocator:=context.allocator) -> (skele
 // clip is measured on the skeleton it names, which `open` opens; one that does
 // not open is measured on its tracks alone. A cooked view already holds its
 // streams and only prepares the library.
-animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,open:Skeleton_Open=nil,data:rawptr=nil,config:=anim.COMPRESS_DEFAULT) -> (stats:anim.Compress_Stats,error:anim.Compress_Error) {
+animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,open:Skeleton_Open=nil,data:rawptr=nil,config:=anim.COMPRESS_DEFAULT,bases:[]anim.Clip=nil) -> (stats:anim.Compress_Stats,error:anim.Compress_Error) {
     if lib==nil || lib.track_count!=len(view.tracks) {return {},.Invalid}
     for track in view.tracks {
         if track.encoding!=.Raw {lib.prepared=true;return {},.None}
@@ -384,14 +398,26 @@ animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,op
         if skeleton,read:=skeleton_view(&file,types);read==.None {skeletons[i],_=skeleton_anim(skeleton,context.temp_allocator)}
         asset_close(&file)
     }
-    return anim.library_compress(lib,parents,skeletons,config)
+    if bases!=nil && len(bases)!=len(view.clips) {return {},.Invalid}
+    for ref,i in bases {
+        if ref!=0 && (int(ref)>i || view.clips[ref-1].skeleton!=view.clips[i].skeleton) {return {},.Invalid}
+    }
+    refs:=bases
+    if bases!=nil && lib.clip_count==2*len(view.clips) {
+        // Host loop variants share the originals' tracks.
+        e:mem.Allocator_Error
+        refs,e=make([]anim.Clip,lib.clip_count,context.temp_allocator)
+        if e!=nil {return {},.Out_Of_Memory}
+        copy(refs,bases);copy(refs[len(bases):],bases)
+    }
+    return anim.library_compress(lib,parents,skeletons,config,refs)
 }
 
 // The cooked asset of a view whose clips `lib` holds as animation_compress
 // left them, first and in order: the same clips, names and markers, with the
 // streams of lib.
 animation_cooked_document :: proc(doc:^Document,types:^Types,id,owner:base.Asset_Id,view:Animation_View,lib:^anim.Library,allocator:=context.allocator) -> Error {
-    if lib==nil || !lib.prepared || lib.track_count!=len(view.tracks) || lib.key_count>len(lib.keys) || lib.clip_count<len(view.clips) || lib.stream_bytes<0 || lib.stream_bytes>0 && lib.stream_bytes+anim.STREAM_PADDING>len(lib.streams) {return .Invalid}
+    if lib==nil || !lib.prepared || lib.database!=nil || lib.track_count!=len(view.tracks) || lib.key_count>len(lib.keys) || lib.clip_count<len(view.clips) || lib.stream_bytes<0 || lib.stream_bytes>0 && lib.stream_bytes+anim.STREAM_PADDING>len(lib.streams) {return .Invalid}
     tracks:=make([]Animation_Track,len(view.tracks),context.temp_allocator)
     for &track,i in tracks {
         stored:=lib.tracks[i]
@@ -403,6 +429,7 @@ animation_cooked_document :: proc(doc:^Document,types:^Types,id,owner:base.Asset
     for &clip,i in clips {
         clip=view.clips[i]
         clip.stream,clip.stream_bytes=lib.clips[i].stream,lib.clips[i].stream_bytes
+        clip.base_clip=anim.clip_base(lib,anim.Clip(i+1))
     }
     cooked:=Animation_View{clips=clips,tracks=tracks,keys=lib.keys[:lib.key_count],markers=view.markers,source=view.source}
     if lib.stream_bytes>0 {cooked.streams=lib.streams[:lib.stream_bytes+anim.STREAM_PADDING]}

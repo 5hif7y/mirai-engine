@@ -149,7 +149,7 @@ App_Stats :: struct {
     editor_ms:f32,   // the loop of the editor
     render_ms:f32,   // render.renderer_frame, with its waits for the GPU
     frame_ms:f32,
-    fps:f32,         // images shown per second over the last half second: two a frame that generated one
+    fps:f32,         // fresh images/s over the last half second, including generated images, excluding recomposition
     fps_frames:int,
     fps_seconds:f64,
     // What the allocator of the application gave in the last frame, from
@@ -263,6 +263,7 @@ App :: struct {
     // The font every UI context of the application borrows, on demand: the
     // application rasterizes what they ask for (app_ui_font_sync).
     ui_font:ui.Font,
+    ui_revision:u64,
     font:Font_Key,
     extras:Frame_Extras,
     ui_input:ui.Input,    // of the pointer and the keyboard this frame, for the UI of the game
@@ -384,6 +385,8 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
             app_destroy(app)
             return nil,error,cause
         }
+    } else {
+        app_resize(app,platform.input_frame(app.platform).window)
     }
     if desc.audio!=.None {
         audio_error:audio.Error

@@ -22,8 +22,13 @@ tree_calls_without_memory_fail_whole :: proc(t:^testing.T) {
     }
     r:Test_Components
     data:=test_components(&r)
+    pool:=make([dynamic]u8,context.temp_allocator)
+    append(&pool,..data.text)
+    images:=[1]Tree_Image{{vector={path=tree_string_add(&pool,"M0 0Q12 24 24 0Z"),view={24,24},fill=true}}}
+    data.text,data.images=pool[:],images[:]
+    resources:=Tree_Resources{textures=[]u32{0}}
     whole:Widget_Tree
-    if !testing.expect(t,tree_load(&whole,data,{})) {return}
+    if !testing.expect(t,tree_load(&whole,data,resources)) {return}
     defer tree_destroy(&whole)
 
     texts:=make([dynamic]u8,context.temp_allocator)
@@ -63,7 +68,7 @@ tree_calls_without_memory_fail_whole :: proc(t:^testing.T) {
                 if ok {tree_destroy(&tree)}
             case .Load:
                 tree:Widget_Tree
-                ok=tree_load(&tree,data,{},limited)
+                ok=tree_load(&tree,data,resources,limited)
                 testing.expectf(t,ok==(tree.nodes!=nil) && (!ok || tree.node_count==whole.node_count),"%d requests served: a tree or none",served)
                 if ok {tree_destroy(&tree)}
             case .Link:

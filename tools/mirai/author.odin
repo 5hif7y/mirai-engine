@@ -6,7 +6,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset> [--node N] [--out <file>] | patch <asset> <file> | write <asset> <document> | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv> [--project P]"
 SCENE_USAGE :: "scene read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...] [--project P]"
@@ -19,12 +19,19 @@ RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <fil
 // and the assets they write are engine code, and the tool builds without it.
 // The engine is built first unless it is current, as mirai import does; what
 // that build says goes to stderr. The project is not built: a command that
-// reads the types of its game (all but ui read and texts) refuses, with what builds it,
+// reads the types of its game (including ui check and ui paths) refuses, with what builds it,
 // a project that was never built or whose code changed since. The project is the one of --project, or the
 // one the current folder is in, and its packages are read from the store of
 // --store (the machine's without it); the program runs in the current folder, so
 // the files it is given are named from there, and its exit code is the
 // command's.
+
+asset_search :: proc(root:string,args:[]string) -> int {
+    rest:=make([dynamic]string,context.temp_allocator)
+    append(&rest,"search")
+    append(&rest,..args)
+    return author_run(root,"asset","asset search <query> [--kind K] [--field F] [--offset N] [--project P]",rest[:])
+}
 
 cmd_ui :: proc(root:string,args:[]string) -> int {return author_run(root,"ui",UI_USAGE,args)}
 cmd_scene :: proc(root:string,args:[]string) -> int {return author_run(root,"scene",SCENE_USAGE,args)}
@@ -54,8 +61,8 @@ author_project_take :: proc(args:[]string) -> (folder:string,rest:[]string,ok:bo
     return folder,list[:],true
 }
 
-// Whether a command reads the types of the game: all but reading an interface and the texts.
-author_needs_library :: proc(kind:string,rest:[]string) -> bool {return kind!="texts" && !(kind=="ui" && rest[0]=="read")}
+// Only commands that inspect game types require a current project library.
+author_needs_library :: proc(kind:string,rest:[]string) -> bool {return kind!="asset" && kind!="texts" && (kind!="ui" || rest[0]=="check" || rest[0]=="paths")}
 
 // What keeps a command from reading the types of the game from the library of
 // the editor of the project, with the command that builds it; "" when the
@@ -89,10 +96,11 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         return 2
     }
     for at:=0;at<len(rest);at+=1 {
-        if rest[at]=="--out" && kind!="texts" {at+=1;continue}
+        if kind=="asset" && (rest[at]=="--kind" || rest[at]=="--field" || rest[at]=="--offset") || rest[at]=="--out" && kind!="texts" || rest[at]=="--node" && kind=="ui" {at+=1;continue}
         if !positional(rest[at]) {return argument_unknown(kind,rest[at])}
     }
     owner:=project_of(folder)
+    if owner=="" && kind=="ui" && rest[0]=="describe" {owner=folder}
     if owner=="" {
         fmt.eprintfln("mirai %s: %s is not inside a project (no folder above has %s); pass --project <folder>",kind,folder,project.PROJECT_FILE)
         return 1

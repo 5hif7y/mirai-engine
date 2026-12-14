@@ -19,7 +19,7 @@ import "mirai:std/serial"
 Node_Flag :: enum u8 {
     Localized,   // its text is a key of the texts of the game (Game_Source.texts): it shows what the key says in the language of now
     Draggable,   // the pointer drags it and the focus carries it: Dragged, and Dropped on the node it is let go over
-    Drop,        // takes what is let go over it; where the keys and the gamepad navigate, a stop of the focus
+    Drop,        // takes what is let go over it; where keys or a gamepad control focus, a stop of the focus
     Focus_First, // takes the focus when its tree takes input and nothing there has it, or when the page of a Switcher that had it gives way to its own
     Wrap_X,      // a container: the focus that leaves it by a side comes back by the other
     Wrap_Y,
@@ -29,6 +29,8 @@ Node_Flag :: enum u8 {
     Multiline,   // a Field: its text keeps line breaks and wraps
     Password,    // a Field: shows a mark for each character
     Slot,        // a template: what its instance holds goes in this node, the last of the template
+    Read_Only,
+    Selectable,
 }
 Node_Flags :: bit_set[Node_Flag;u16]
 
@@ -84,6 +86,7 @@ Image_Fit :: enum u8 {
     Center,  // at its own size, centered
 }
 Node_Image :: struct {
+    vector:^Vector,
     name:u64,      // name_hash of what <img=name> of a Rich_Text names
     quad:Quad,
     border,border_uv:[4]f32,
@@ -94,6 +97,11 @@ Node_Image :: struct {
 }
 
 Node :: struct {
+    responsive:[2]Style_Rules, // style, then node
+    queried:bool,              // a child matches on this container
+    locals:[Local_Group]Local_Scope,
+    set_first,set_count:u32,
+    short_name,variant_name:Name_Ref,
     kind:Node_Kind,
     name:u64,         // name_hash: its identity, and what its events carry
     parent:i32,       // -1: a root
@@ -110,12 +118,13 @@ Node :: struct {
     anims:u16,        // index in anim_sets plus one; 0: none
     text_offset,text_length:u32, // in strings
     binds:[Binding]Name_Ref, // the fields it binds, by their names in strings
-    fields:[TREE_TEXT_FIELDS]Node_Field_Ref, // what the names in braces of its text show
     index:u16,        // what a Switcher builds when it binds no value
     count:u16,        // elements a List builds when it binds no array; of one that binds a table, the most rows it shows (TREE_TABLE_ROWS when 0)
-    choice:u16,       // what a Radio writes, and a Button that binds a value when it is clicked
+    value:Name_Ref,
+    back:bool,
     limit:u16,        // bytes a Field takes; 0: as many as its value holds
     delay:f32,        // seconds a Tooltip waits; 0: TOOLTIP_DELAY
+    drop_mode:Drop_Mode,
     tag,accepts:u64,  // name_hash of what a Draggable carries and of what a Drop takes; 0: anything
     ghost:u64,        // name of the node built under the pointer while it is dragged; 0: a copy of it
     particle:base.Asset_Id, // what a Particles plays
@@ -124,20 +133,24 @@ Node :: struct {
     action:u64,       // name_hash of the input action a Button takes or a Prompt shows
     action_name:Name_Ref, // that name, in strings
     hold:f32,         // seconds the action or the pointer holds a Button before it clicks
-    range:[3]f32,     // of a Slider or a Number: least, most and step (0: any)
+    range:[3]f32,     // least, most and input step. Progress uses the first two and defaults to 0..1.
     nav:[4]u64,       // names of the nodes the focus goes to up, right, down and left
     order:i16,        // where Tab reaches it among the others; 0: in the order of the tree
 }
 
 Widget_Tree :: struct {
+    locals,sets:[dynamic]Tree_State,
     nodes:[]Node,node_count:int,
     styles:[]Node_Style,style_count:int,
     variants:[]Style_Variant,variant_count:int, // by style and, within one, in the order style_resolve applies them
     style_rules:[]Style_Rules, // of each style: its rules in variants
     images:[]Node_Image,image_count:int,
+    vectors:[]Vector,
     anim_sets:[]Anim_Set,anim_set_count:int,
     strings:[]u8,string_length:int,
     anims:Anim_Library,
+    responsive:[dynamic]Responsive_Rule,
+    grid_sizes:[dynamic]Size,
     grid_tracks:[]Grid_Tracks,grid_track_count:int,
     anim_names:[]u64,  // name_hash of each animation, by Anim minus one: what tree_play finds
     programs:[]u32,    // of each style: the ui program of its fill; 0: none
@@ -157,6 +170,7 @@ Widget_Tree_Desc :: struct {
 tree_init :: proc(tree:^Widget_Tree,desc:Widget_Tree_Desc={}) -> bool {
     a:=desc.allocator if desc.allocator.procedure!=nil else context.allocator
     tree^={allocator=a}
+    tree.grid_sizes.allocator,tree.responsive.allocator=a,a
     e:[7]runtime.Allocator_Error
     tree.nodes,e[0]=make([]Node,desc.max_nodes if desc.max_nodes>0 else 256,a)
     tree.styles,e[1]=make([]Node_Style,desc.max_styles if desc.max_styles>0 else 64,a)
@@ -176,6 +190,9 @@ tree_init :: proc(tree:^Widget_Tree,desc:Widget_Tree_Desc={}) -> bool {
 }
 tree_destroy :: proc(tree:^Widget_Tree) {
     a:=tree.allocator
+    for &v in tree.vectors {vector_free(&v)}
+    delete(tree.vectors,a)
+    delete(tree.locals);delete(tree.sets);delete(tree.grid_sizes);delete(tree.responsive)
     delete(tree.nodes,a);delete(tree.styles,a);delete(tree.variants,a);delete(tree.images,a);delete(tree.anim_sets,a);delete(tree.strings,a);delete(tree.grid_tracks,a)
     delete(tree.anim_names,a);delete(tree.programs,a);delete(tree.style_rules,a)
     if tree.anims.allocator.procedure!=nil {anim_library_destroy(&tree.anims)}
@@ -247,13 +264,15 @@ Node_Desc :: struct {
     image:u16,
     anims:u16,
     text:string,
-    fields:[TREE_TEXT_FIELDS]Node_Field_Desc, // the names in braces of its text and the paths they show
-    bind_text,bind_format,bind_value,bind_visible,bind_selected,bind_disabled:string, // names of fields of the bound value
+    bind_value,bind_visible,bind_selected,bind_disabled:string, // names of fields of the bound value
     bind_items:string, // of a List: an array; the nodes it holds bind fields of its elements
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant:string,
-    index,count,choice,limit:u16,
+    index,count,limit:u16,
+    value:string,
+    back:bool,
     delay:f32,
+    drop_mode:Drop_Mode,
     tag,accepts,ghost:string,
     particle:base.Asset_Id,
     draw:string,
@@ -267,20 +286,11 @@ Node_Desc :: struct {
 
 // The bytes of strings a node takes: its text and the names it binds.
 @(private)
-tree_node_strings :: proc "contextless" (desc:^Node_Desc) -> int {
+tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
     fields:=0
-    for f in desc.fields {fields+=len(f.path)}
-    return len(desc.text)+len(desc.bind_text)+len(desc.bind_format)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
-        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+fields
-}
-
-// The path a name in braces of the text of a node shows; empty for none.
-tree_field_path :: proc(tree:^Widget_Tree,node:^Node,name:string) -> string {
-    named:=base.name_hash(name)
-    for f in node.fields {
-        if f.name==named && int(f.path.offset+f.path.length)<=len(tree.strings) {return string(tree.strings[f.path.offset:][:f.path.length])}
-    }
-    return ""
+    if page {fields+=len(desc.name)-strings.last_index_byte(desc.name,'/')-1}
+    return len(desc.variant)+len(desc.text)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
+        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.value)+fields
 }
 
 // The name of the input action a node takes or shows; empty for none.
@@ -290,15 +300,25 @@ tree_action_name :: proc(tree:^Widget_Tree,node:^Node) -> string {
     return string(tree.strings[ref.offset:][:ref.length])
 }
 
+@(private)
+progress_range_valid :: proc "contextless" (r:[3]f32) -> bool {
+    return r=={} || r.x<r.y && r.z==0 && tree_finite(r.x,r.y)
+}
+
 // Adds a node inside parent (-1: at the root). Nodes go in pre-order: parent
 // is the node added last or one of the containers that hold it. Returns its
 // index, or -1 when the tree is full or the order is broken.
 tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     desc:=desc
     if desc.kind==.Component {return -1}
+    if desc.kind==.Progress {
+        if !progress_range_valid(desc.range) {return -1}
+        if desc.range=={} {desc.range.y=1}
+    }
     count:=i32(tree.node_count)
     if parent<-1 || parent>=count {return -1}
-    if int(count)>=len(tree.nodes) || tree.string_length+tree_node_strings(&desc)>len(tree.strings) {return -1}
+    page:=parent>=0 && tree.nodes[parent].kind==.Switcher
+    if int(count)>=len(tree.nodes) || tree.string_length+tree_node_strings(&desc,page)>len(tree.strings) {return -1}
     if parent>=0 && (!node_kind_holds(tree.nodes[parent].kind) || parent+tree.nodes[parent].subtree+1!=count) {return -1}
     hashed :: proc(name:string) -> u64 {return base.name_hash(name) if name!="" else 0}
     keep :: proc(tree:^Widget_Tree,text:string) -> Name_Ref {
@@ -309,18 +329,20 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     }
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
-        index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        index=desc.index,count=desc.count,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        back=desc.back,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
+    if page {
+        node.short_name=keep(tree,desc.name[strings.last_index_byte(desc.name,'/')+1:])
+    }
+    node.variant_name=keep(tree,desc.variant)
     text:=keep(tree,desc.text)
     node.text_offset,node.text_length=text.offset,text.length
-    names:=[Binding]string{.Text=desc.bind_text,.Format=desc.bind_format,.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
+    names:=[Binding]string{.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
         .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,.Variant=desc.bind_variant}
     for name,binding in names {node.binds[binding]=keep(tree,name)}
-    for f,i in desc.fields {
-        if f.name=="" {continue}
-        node.fields[i]={base.name_hash(f.name),keep(tree,f.path)}
-    }
+    node.value=keep(tree,desc.value)
     node.action_name=keep(tree,desc.action)
     tree.nodes[count]=node;tree.node_count+=1
     for ancestor:=parent;ancestor>=0;ancestor=tree.nodes[ancestor].parent {tree.nodes[ancestor].subtree+=1}
@@ -335,19 +357,25 @@ TREE_LIST_PROBE :: 32  // elements a List that builds only those in sight builds
 // What a node was in the last build, for the events and sounds of its changes.
 @(private)
 Slot :: struct {
+    last_build:u32,
     shown,hovered,focused,latched:bool,
     armed:bool,         // a Button saw its action up: the press that showed it does not click it
+    current,previous:i32, // local Switcher: page row plus one, and the page that opened this one
+    return_to,restore:Id,
     page:i32,           // 1 + the node a Switcher built
     page_focused:bool,  // the focus was on a widget of that node
     held:f32,           // seconds its action or the pointer has held a Button
-    tip:f32,            // seconds the pointer or the focus has been in it: what its Tooltip waits
+    tip:f64,            // deadline on the context clock while hovered or focused
     played:Anim_Player, // what tree_play started
     clicked:bool,       // a Button clicked in the last build: what its set plays as clicked
     pressing:bool,      // the pointer went down on it and is still down
     over:bool,          // something dragged that it accepts is over it
     look:Style_Transition, // the colors it shows on the way from one state to another
-    plain:Slot_Plain,   // the states and variant it was last built in, when no rule of its style held
-    first,built:i32,    // a List that builds what is in sight: the elements it built
+    plain:Slot_Plain,   // last style inputs; seen when no rule held
+    container:[2]f32,   // size used for a responsive query before layout settled
+    first,built:i32,    // the previous window of a List
+    list_count,columns:i32,
+    estimate,gap:f32,   // unvisited row size and row gap
 }
 // What a node was built in when it showed its style as it is: while it stays,
 // no rule is looked at.
@@ -373,12 +401,29 @@ Bar_Entry :: struct {
 // element, the slot the element took in the last build. An item keeps its
 // slot while it is in the list, wherever it moves.
 @(private)
-Item_Key :: struct {key:u64,seen,slot:u32}
+Item_Key :: struct {
+    key:u64,
+    seen,slot:u32,
+    root:Id,      // by element: what to measure before claiming the next order
+    extent:f32,   // by slot: measured size along the scroll axis
+    end:f32,      // by row: prefix including the gap after this row
+}
 
 // What one use of a tree owns: where its nodes read their values and what
 // each of them is playing. A node inside a List has a slot per element of
 // the list, and per element of each list around it.
 Tree_Instance :: struct {
+    code:[dynamic]Instruction,
+    initial_code,initial_parts:int,
+    actions:[dynamic]Set_Action,
+    declarations:[]Tree_State,
+    locals:[]Local_Value,
+    text_type:typeid,
+    localize:Localize,
+    localize_user:rawptr,
+    translates,locale_dirty:bool,
+    locale_stamp:u64,
+    option_values:[dynamic]f64,
     bounds:[]Node_Bound,
     items:[]Node_Items,       // of each List
     templates:[]Template,     // of each node: the parts of its text, when it has fields in braces
@@ -395,15 +440,17 @@ Tree_Instance :: struct {
     failure:Bind_Failure,     // why the tree was not taken
     replan:bool,              // a localized text names a path the plan does not read: make the instance again
     language:u64,             // name_hash of the Game_Source.language the localized texts were read in
+    build_number:u32,
+    last_dt:f32, // transition time advanced after drawing the last look
     texts_generation:u32,     // of Game_Source.texts then
     texts:[]string,           // of each node: the text it shows by itself, in that language
     slots:[]u32,              // of each node: its first slot
     states:[]Anim_State,      // by slot
     scrolls:[][2]f32,         // by slot: how far a Scroll or a List that clips moved its content, left and up
     slot:[]Slot,              // by slot
-    keys:[]Item_Key,          // by slot, of the node a List with a key holds
+    keys:[]Item_Key,          // by slot of the node a List holds
     builds:u32,               // of tree_build: what tells the items a List found in this build
-    kept:[]Kept_Text,         // by slot: the text it formatted, while values do not change
+    kept:[]Kept_Node,         // by slot: formatted text and predicates
     kept_bytes:[]u8,
     bar,bar_next:[TREE_BAR]Bar_Entry,
     bar_count,bar_next_count:int,
@@ -426,7 +473,14 @@ tree_text :: proc "contextless" (tree:^Widget_Tree,node:^Node,texts:^base.Texts,
 // need more than TREE_SLOTS slots. Without a host a path binds nothing.
 tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_Host,texts:^base.Texts=nil,language:="",allocator:=context.allocator) -> bool {
     instance^={allocator=allocator,host=host,failure={node=-1},language=base.name_hash(language),texts_generation=texts.generation if texts!=nil else 0}
-    if host!=nil {instance.schema=host.schema}
+    empty:Bind_Host
+    if host==nil {instance.host=&empty} else {
+        instance.schema,instance.text_type=host.schema,host.text_type
+        instance.localize,instance.localize_user=host.localize,host.localize_user
+        if instance.localize_user==nil {instance.localize_user=host.user}
+    }
+    instance.declarations=tree.locals[:]
+    instance.code.allocator,instance.actions.allocator=allocator,allocator
     count:=tree.node_count
     e:[6]runtime.Allocator_Error
     instance.texts,e[5]=make([]string,count,allocator)
@@ -435,6 +489,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
     instance.slots,e[2]=make([]u32,count,allocator)
     instance.templates,e[3]=make([]Template,count,allocator)
     instance.scopes,e[4]=make([]Bind_Scope,count,allocator)
+    instance.option_values=make([dynamic]f64,allocator)
     instance.parts=make([dynamic]Template_Part,allocator)
     instance.regions=make([dynamic]Bind_Region,allocator)
     instance.ranges=make([dynamic]Bind_Range,allocator)
@@ -450,6 +505,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             scope,copy=instance.scopes[parent],copies[parent]
             if tree.nodes[parent].kind==.List {copy*=max(int(instance.items[parent].count),1)}
         }
+        scope.locals,scope.copies=node.locals[.Bindings],u32(copy)
         instance.scopes[i],copies[i]=scope,copy
         instance.slots[i]=u32(slots)
         slots+=copy
@@ -459,6 +515,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             if path:=name(tree,&node,.Items);path!="" {
                 items,element,bound:=tree_bind_items(instance,scope,path,u32(node.count) if node.count>0 else TREE_TABLE_ROWS)
                 instance.items[i]=items
+                element.locals,element.copies=scope.locals,scope.copies
                 instance.scopes[i]=element
                 ok=bound
                 if !ok {instance.failure={node=i,binding=.Items};break}
@@ -472,58 +529,64 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         o:[Binding]bool
         o[.Items]=true
         o[.Key]=name(tree,&node,.Key)=="" || instance.items[i].bound
-        o[.Format]=true
-        format_text:=name(tree,&node,.Format)
-        text_path:=name(tree,&node,.Text)
-        used_default:=false
-        if format_text!="" {
-            first:=len(instance.parts)
-            template,parsed:=tree_template_parse(&instance.parts,format_text,instance,scope,tree,&node,direct=true,default_path=text_path,used_default=&used_default)
-            if !parsed {ok=false;instance.failure={node=i,binding=.Format,template=true};break}
-            if template {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}}
-        }
-        if format_text!="" && used_default {
-            o[.Text]=true
-        } else {
-            b.text,o[.Text]=tree_bind_field(instance,scope,text_path,.Shown)
-        }
-        b.value,o[.Value]=tree_bind_field(instance,scope,name(tree,&node,.Value),tree_value_want(node.kind))
-        if node.kind==.Progress && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
-        if b.value.text && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
-        b.visible,o[.Visible]=tree_bind_predicate(instance,scope,name(tree,&node,.Visible))
-        b.selected,o[.Selected]=tree_bind_predicate(instance,scope,name(tree,&node,.Selected))
-        b.disabled,o[.Disabled]=tree_bind_predicate(instance,scope,name(tree,&node,.Disabled))
+        value_path:=name(tree,&node,.Value)
+        b.field=node.kind==.Field
+        b.control=node.kind in Node_Kinds{.Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown} ||
+                  b.field && .Read_Only not_in node.flags
+        want:=bind_kind(.Value,node.kind)
+        if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
+            b.value,o[.Value]=expr_bind(instance,scope,value_path,want)
+        } else {b.value,o[.Value]=tree_bind_field(instance,scope,value_path,want)}
+        if node.kind==.Progress && b.value.ops==0 && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
+        if b.value.kind==.String && node.kind!=.Switcher {o[.Value]=false}
+        if b.value.text && !b.field && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
+        b.visible,o[.Visible]=expr_bind(instance,scope,name(tree,&node,.Visible),.Number)
+        b.selected,o[.Selected]=expr_bind(instance,scope,name(tree,&node,.Selected),.Number)
+        b.disabled,o[.Disabled]=expr_bind(instance,scope,name(tree,&node,.Disabled),.Number)
         b.image,o[.Image]=tree_bind_field(instance,scope,name(tree,&node,.Image),.Asset)
         b.tint,o[.Tint]=tree_bind_field(instance,scope,name(tree,&node,.Tint),.Color)
         b.variant,o[.Variant]=tree_bind_field(instance,scope,name(tree,&node,.Variant),.Name)
         if node.kind==.Selector || node.kind==.Dropdown {b.options,o[.Items]=tree_bind_options(instance,scope,name(tree,&node,.Items))}
         for bound,binding in o {
-            if !bound {ok=false;instance.failure={node=i,binding=binding};break}
+            if !bound {ok=false;instance.failure.node,instance.failure.binding=i,binding;break}
         }
         if !ok {break}
+        if node.drop_mode!=.None || .Draggable in node.flags {
+            valid:=drop_plan(instance,&node,i)
+            if node.drop_mode!=.None && (.Drop not_in node.flags || !valid || node.drop_mode>max(Drop_Mode)) {
+                instance.failure={node=i,binding=.Value}
+                tree_text_set(instance.failure.reason[:],"drop_mode needs Drop and a writable value, or a whole list item for Reorder")
+                ok=false
+                break
+            }
+        }
+        scope.locals=node.locals[.Values]
+        if !actions_plan(instance,tree,scope,i) || !choices_plan(instance,tree,&node,i) {ok=false;break}
         // A localized text is read in the language of now, and its paths with it.
         instance.texts[i]=tree_text(tree,&node,texts,language)
-        if format_text=="" {
+        {
+            scope.locals=node.locals[.Text]
             first:=len(instance.parts)
-            template,parsed:=tree_template_parse(&instance.parts,instance.texts[i],instance,scope,tree,&node)
-            if !parsed {ok=false;instance.failure={node=i,binding=.Text,template=true};break}
+            template,parsed:=tree_template_parse(&instance.parts,instance.texts[i],instance,scope)
+            if !parsed {ok=false;instance.failure={node=i,template=true,reason=instance.failure.reason,simple_path=instance.failure.simple_path};break}
             if template {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}}
         }
-        kept[i]=b.text.bound || instance.templates[i].template || .Localized in node.flags
+        kept[i]=instance.templates[i].template || .Localized in node.flags
         if kept[i] {kept_slots+=copy}
     }
-    if ok && host!=nil {
+    if ok {
         ok=bind_plan(instance)
         if !ok {instance.failure.capacity=true}
     }
     instance.host=nil
+    instance.initial_code,instance.initial_parts=len(instance.code),len(instance.parts)
     if ok {
         e2:[6]runtime.Allocator_Error
         instance.keys,e2[5]=make([]Item_Key,slots,allocator)
         instance.states,e2[0]=make([]Anim_State,slots,allocator)
         instance.scrolls,e2[1]=make([][2]f32,slots,allocator)
         instance.slot,e2[2]=make([]Slot,slots,allocator)
-        instance.kept,e2[3]=make([]Kept_Text,slots,allocator)
+        instance.kept,e2[3]=make([]Kept_Node,slots,allocator)
         instance.kept_bytes,e2[4]=make([]u8,kept_slots*TREE_TEXT_KEPT,allocator)
         ok=e2=={}
         if !ok {instance.failure.capacity=true}
@@ -543,6 +606,8 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
 }
 tree_instance_destroy :: proc(instance:^Tree_Instance) {
     a:=instance.allocator
+    delete(instance.code);delete(instance.actions);delete(instance.locals,a)
+    delete(instance.option_values)
     delete(instance.bounds,a);delete(instance.items,a);delete(instance.slots,a);delete(instance.states,a);delete(instance.scrolls,a)
     delete(instance.templates,a);delete(instance.scopes,a);delete(instance.parts);delete(instance.slot,a);delete(instance.kept,a);delete(instance.kept_bytes,a);delete(instance.texts,a);delete(instance.keys,a)
     delete(instance.regions);delete(instance.ranges);delete(instance.values,a);delete(instance.sources,a);delete(instance.dirty,a)
@@ -558,16 +623,18 @@ tree_instance_texts :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instan
     language:=base.name_hash(ctx.game.language)
     if instance.language==language && instance.texts_generation==generation || len(instance.texts)<tree.node_count {return}
     instance.language,instance.texts_generation=language,generation
+    base.truncate(&instance.code,instance.initial_code)
+    base.truncate(&instance.parts,instance.initial_parts)
     for &kept in instance.kept {kept.valid=false}
     for &node,i in tree.nodes[:tree.node_count] {
         if .Localized not_in node.flags {continue}
         instance.texts[i]=tree_text(tree,&node,ctx.game.texts,ctx.game.language)
-        if node.binds[.Format].length>0 {continue}
         instance.templates[i]={}
         found:=instance.texts[i]
         first:=len(instance.parts)
         scope:=instance.scopes[node.parent] if node.parent>=0 else Bind_Scope{}
-        template,parsed:=tree_template_parse(&instance.parts,found,instance,scope,tree,&node)
+        scope.locals,scope.copies=node.locals[.Text],instance.scopes[i].copies
+        template,parsed:=tree_template_parse(&instance.parts,found,instance,scope)
         if template && parsed {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}} else {base.truncate(&instance.parts,first)}
         if !parsed {instance.replan=true}
     }
@@ -575,7 +642,7 @@ tree_instance_texts :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instan
 
 Tree_Event_Kind :: enum u8 {
     Clicked,   // a Button, by the pointer, by navigation or by its action
-    Changed,   // a Checkbox, Slider, Number, Field, Selector, Dropdown or Radio wrote its bound value, or a Button its choice
+    Changed,   // a Checkbox, Slider, Number, Field, Selector, Dropdown or Radio wrote its bound value, or a Button executed a set
     Submitted, // Enter in a Field
     Hovered,   // the pointer came over the node
     Unhovered,
@@ -596,10 +663,16 @@ Tree_Event_Kind :: enum u8 {
     Drop_Refused, // what was dragged was let go over it with a tag the node does not accept: from names it
 }
 Tree_Event :: struct {
+    drop_mode:Drop_Mode,
+    from_node:i32,
+    rgba:[4]f32, // Color_Picker event, display RGB and straight alpha
+    previous:f64,
+    assignment:u32, // one-based index of a Button set destination
     name:u64,  // name_hash of the node
     node:i32,
     kind:Tree_Event_Kind,
     on:bool,   // Changed: what a checkbox holds now
+    long_text:bool, // Field commit reads the full value from the instance when text holds a prefix
     item:i32,  // the element of the List the node is in; -1: in none
     value:f64, // Changed: the number written, or the index of the option chosen (of one written Label=Value: its value)
     from:u64,  // Dropped and Drop_Refused: the name of the node dragged; Finished: of the animation
@@ -628,6 +701,7 @@ Tree_Build_Desc :: struct {
 }
 
 Tree_Build_Result :: struct {
+    missing_page:int, // first visible bound Switcher with no matching child, index plus one
     count,dropped:int, // events written, and those that did not fit
     present:bool,      // something was built: a tree that hides is gone once what its nodes play as they hide ends
     animating:bool,    // something plays, is held, dragged or edited: the next frame differs even with the same values
@@ -657,6 +731,7 @@ tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
 @(private)
 Tree_Build :: struct {
     ctx:^Context,
+    surface,container:[2]f32,
     element:Id, // of the node being built: what its events say where it is
     tree:^Widget_Tree,
     instance:^Tree_Instance,
@@ -664,6 +739,8 @@ Tree_Build :: struct {
     count,dropped:int,
     floor:int, // the layer the tree is built in
     built:int, // nodes built
+    route:Page_Request,
+    missing_page:int,
     turned:bool, // a Switcher left the page with the focus for this one: its Focus_First takes it
     animating:bool,
     ghost:int, // the node built under the pointer for a drag, whatever it shows; -1: none
@@ -675,11 +752,20 @@ Tree_Build :: struct {
 // that floats counts from the layer the tree is built in.
 tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:Tree_Build_Desc) -> Tree_Build_Result {
     b:=Tree_Build{ctx=ctx,tree=tree,instance=instance,desc=desc,floor=int(ctx.layer),ghost=-1}
+    b.surface=ctx.size
+    if desc.area!=0 {b.surface={desc.area_rect.w,desc.area_rect.h}}
+    if ctx.surface!=0 {b.surface=ctx.panels[ctx.surface-1].size}
+    b.container=b.surface
     instance.builds+=1
+    instance.build_number+=1
+    instance.last_dt=ctx.input.dt
     tree_instance_texts(ctx,tree,instance)
     tree_kept_invalidate(tree,instance,desc.changed)
     b.tracks=ctx.layout.track_count
-    for g in tree.grid_tracks[:tree.grid_track_count] {if grid_tracks_add(ctx,g)==0 {break}}
+    for g in tree.grid_tracks[:tree.grid_track_count] {
+        if u64(g.first)+u64(g.count)>u64(len(tree.grid_sizes)) {ctx.stats.dropped_tracks+=1;break}
+        if grid_tracks_add(ctx,tree.grid_sizes[g.first:][:g.count])==0 {break}
+    }
     b.tracks_end=ctx.layout.track_count
     instance.bar_next_count=0
     if !tree.pages_focused {
@@ -701,32 +787,39 @@ tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:T
     instance.bar=instance.bar_next
     instance.bar_count=instance.bar_next_count
     if ctx.drag.id!=0 && ctx.drag.owner==ctx.owner {b.animating=true}
-    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating}
+    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating,missing_page=b.missing_page}
 }
 
-// The texts an instance keeps that read what changed since the last build
-// are made again: all of them with every.
+// Invalidate every copy, including offscreen rows and inactive pages.
 @(private)
 tree_kept_invalidate :: proc(tree:^Widget_Tree,instance:^Tree_Instance,every:bool) {
     defer if instance.dirty_any {
         for &d in instance.dirty {d=false}
-        instance.dirty_any=false
+        instance.dirty_any,instance.locale_dirty=false,false
     }
     if every {
-        for &kept in instance.kept {kept.valid=false}
+        for &kept in instance.kept {kept.valid=false;kept.known={}}
         return
     }
     if !instance.dirty_any || len(instance.slots)<tree.node_count {return}
     for i in 0..<tree.node_count {
-        dirty:=bound_dirty(instance,instance.bounds[i].text)
+        dirty:=false
         if t:=instance.templates[i];!dirty && t.template {
             for part in instance.parts[t.first:][:t.count] {
-                if dirty=bound_dirty(instance,part.bound);dirty {break}
+                if dirty=expr_dirty(instance,part.bound);dirty {break}
             }
         }
-        if !dirty {continue}
+        b:=&instance.bounds[i]
+        stale:Bindings
+        if b.visible.bound && expr_dirty(instance,b.visible) {stale+={.Visible}}
+        if b.selected.bound && expr_dirty(instance,b.selected) {stale+={.Selected}}
+        if b.disabled.bound && expr_dirty(instance,b.disabled) {stale+={.Disabled}}
+        if !dirty && stale=={} {continue}
         end:=int(instance.slots[i+1]) if i+1<tree.node_count else len(instance.kept)
-        for &kept in instance.kept[int(instance.slots[i]):end] {kept.valid=false}
+        for &kept in instance.kept[int(instance.slots[i]):end] {
+            if dirty {kept.valid=false}
+            kept.known-=stale
+        }
     }
 }
 
@@ -770,13 +863,12 @@ tree_sound :: proc(ctx:^Context,style:^Node_Style,cue:Sound_Cue) {
 @(private)
 tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,values:rawptr) -> string {
     instance:=b.instance
-    bound:=&instance.bounds[index]
     template:=instance.templates[index]
-    if !bound.text.bound && !template.template {return instance.texts[index]}
+    if !template.template {return instance.texts[index]}
     kept:=&instance.kept[slot]
     if kept.valid {return string(instance.kept_bytes[kept.offset:][:kept.length])}
-    made:string
-    if template.template {made=template_text(ctx,values,instance.parts[template.first:][:template.count])} else {made=bound_text(ctx,values,bound.text)}
+    at:=slot-int(instance.slots[index])
+    made:=template_text(ctx,instance,values,at,instance.parts[template.first:][:template.count])
     if len(made)<=TREE_TEXT_KEPT && slot<len(instance.kept) && int(kept.offset)+TREE_TEXT_KEPT<=len(instance.kept_bytes) {
         copy(instance.kept_bytes[kept.offset:],made)
         kept.length,kept.valid=u16(len(made)),true
@@ -785,22 +877,43 @@ tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,valu
     return made
 }
 
+@(private)
+node_shown :: proc(instance:^Tree_Instance,index:int,flags:Node_Flags,values:rawptr,copy:=0) -> bool {
+    p:=instance.bounds[index].visible
+    if p.bound {return predicate(instance,index,copy,.Visible,p,values)}
+    return flags&{.Collapsed,.Invisible}=={}
+}
+
+// Hidden roots must release input and the clock before the screen stack is resolved.
+tree_visible :: proc(tree:^Widget_Tree,instance:^Tree_Instance) -> bool {
+    tree_kept_invalidate(tree,instance,false)
+    for i:=0;i<tree.node_count;i+=int(tree.nodes[i].subtree)+1 {
+        if node_shown(instance,i,tree.nodes[i].flags,raw_data(instance.values)) {return true}
+    }
+    return false
+}
+
 // Builds the node at index with what it holds and returns the index past
 // them. copy: which of the slots of the node, from the elements of the lists
 // around it; item: the element of the innermost one.
 @(private)
-tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:int,item:i32) -> int {
+tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:int,item:i32,
+                        measure:^Item_Key=nil) -> int {
     tree,instance:=b.tree,b.instance
+    // A preceding control may have written a range during this build.
+    if instance.dirty_any {tree_kept_invalidate(tree,instance,false)}
     node:=&tree.nodes[index]
     next:=index+int(node.subtree)+1
     bound:=instance.bounds[index]
     slot:=int(instance.slots[index])+copy
     state:=&instance.slot[slot]
+    state.last_build=instance.build_number
     node_id:=tree_node_id(ctx,node,index)
+    if measure!=nil {measure.root=node_id}
     outer:=b.element
     b.element=node_id
     defer b.element=outer
-    shown:=bound_predicate(values,bound.visible) if bound.visible.bound else node.flags&{.Collapsed,.Invisible}=={}
+    shown:=node_shown(instance,index,node.flags,values,copy)
     // The ghost of a drag is built as it is: it can be a node the tree hides.
     if index==b.ghost {shown=true}
     visible:=!b.desc.hidden && shown
@@ -811,10 +924,29 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     hovered:=ctx.hot==node_id || under
     // The focus of navigation, or a field being typed.
     focused:=ctx.focus==node_id && (ctx.focus_ring || ctx.edit.id==node_id)
-    selected:=bound_predicate(values,bound.selected) if bound.selected.bound else node.selected
-    // A Button that binds a value is selected while the value is its choice, as a Radio is.
-    if node.kind==.Button && bound.value.bound && !bound.selected.bound {selected=int(bound_number(values,bound.value))==int(node.choice)}
+    selected:=predicate(instance,index,copy,.Selected,bound.selected,values) if bound.selected.bound else node.selected
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
+    local:Node=---
+    if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
+        local=node^
+        node=&local
+        if node.responsive!={} {
+            state.container=b.container
+            responsive_apply(tree,node,&base_style,b.surface,b.container)
+        }
+        // Track rows in this tree follow any already used in the frame.
+        for row in ([2]^u16{&node.layout.tracks,&node.layout.row_tracks}) {
+            if row^!=0 {row^=u16(b.tracks+int(row^)) if b.tracks+int(row^)<=b.tracks_end else 0}
+        }
+    }
+    parent_size:=b.container
+    if node.queried {
+        // Fixed dimensions are known immediately. Content-dependent dimensions settle at frame_end.
+        if rect,found:=widget_rect(ctx,node_id);found {b.container={rect.w,rect.h}}
+        if node.layout.width.kind==.Fixed {b.container.x=node.layout.width.value}
+        if node.layout.height.kind==.Fixed {b.container.y=node.layout.height.value}
+    }
+    defer b.container=parent_size
     if visible!=state.shown {
         tree_sound(ctx,&base_style,.Show if visible else .Hide)
         state.shown=visible
@@ -878,10 +1010,8 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         event(b,node,index,item,.Drag_Entered if over else .Drag_Left)
         state.over=over
     }
-    disabled:=(bound_predicate(values,bound.disabled) if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
-    variant:=node.variant
-    if bound.variant.bound {variant=bound_variant(values,bound.variant)}
-    if variant==0 {variant=b.desc.variant}
+    disabled:=(predicate(instance,index,copy,.Disabled,bound.disabled,values) if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
+    variant:=tree_node_variant(b,node,index,values,copy)
     states:=style_states({hot=hovered,focused=focused,active=ctx.active==node_id || (under && .Left in ctx.input.down)},selected,disabled,over)
     if b.desc.shown==i32(index)+1 {states=b.desc.shown_states}
     resolved:=base_style
@@ -889,9 +1019,10 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         plain:=Slot_Plain{variant=variant,rules=u32(len(rules)),states=states,seen=true}
         if state.plain!=plain {
             held,_:=style_rules_apply(&resolved,rules,node.style,variant,states)
-            state.plain=plain if !held else {}
+            plain.seen=!held
+            state.plain=plain
         }
-    }
+    } else {state.plain={variant=variant,states=states}}
     if bound.tint.bound {resolved.fill=bound_color(values,bound.tint)}
     if base_style.transition>0 && style_transition(&state.look,&resolved,base_style.transition,ctx.input.dt) {b.animating=true}
     if base_style.layout_transition>0 && !layout_transition_ask(&ctx.layout,node_id,base_style.layout_transition,ctx.stats.frame) {ctx.stats.dropped_transitions+=1}
@@ -924,9 +1055,12 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     skip:=.Skip in node.flags
     if skip {ctx.unfocusable+=1}
     defer if skip {ctx.unfocusable-=1}
+    defer if (node.queried || measure!=nil) && ctx.layout_started {
+        if at:=layout_index(&ctx.layout,node_id);at!=0 {ctx.layout.nodes[at].query=u16(ctx.retaining)+1}
+    }
     // A Button is a control: what it holds is built inside it (tree_button).
-    if node_kind_holds(node.kind) && node.kind!=.Button {
-        tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled)
+    if node.kind==.Custom || node_kind_holds(node.kind) && node.kind!=.Button {
+        tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled,measure!=nil)
         return next
     }
     content:=tree_node_text(ctx,b,node,index,slot,values)
@@ -947,7 +1081,12 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         box_begin(ctx,holder)
         ctx.area=0
     }
+    first_leaf:=ctx.layout.node_count if ctx.layout_started else 1
     tree_build_leaf(ctx,b,built,index,next,slot,node_id,values,copy,item,&base_style,style,variant,image_ref,content,selected,disabled,&value if playing else nil)
+    if ctx.layout_started && ctx.layout.node_count>first_leaf {
+        l:=&ctx.layout.nodes[first_leaf].layout
+        l.span,l.row_span,l.z_order=node.layout.span,node.layout.row_span,node.layout.z_order
+    }
     if node.float.to!=.None {box_end(ctx,holder)}
     tree_focus_links(ctx,node,node_id)
     // Only containers hold nodes: what hangs from any other kind is not built.
@@ -961,23 +1100,36 @@ tree_program :: proc "contextless" (tree:^Widget_Tree,style:u16) -> u32 {
 }
 
 @(private)
-tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy:int,item:i32,style:^Node_Style,image_ref:Node_Image,disabled:bool) {
+tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy:int,item:i32,style:^Node_Style,image_ref:Node_Image,disabled,measure:bool) {
     tree:=b.tree
     box:=tree_box(node,style,node_id)
     box.float.layer=i16(clamp(b.floor+int(node.float.layer),int(min(i16)),int(max(i16))))
     box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_mode,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.mode,image_ref.size
     box.program,box.program_values=tree_program(tree,node.style),style.program_values
-    // The rows of the grid tracks of the tree follow those the frame had when it began to build it.
-    if box.tracks!=0 {box.tracks=u16(b.tracks+int(box.tracks)) if b.tracks+int(box.tracks)<=b.tracks_end else 0}
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
-    // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
+    // Where keys or a gamepad control focus, a Drop is a stop of the focus that the pointer goes through.
     stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
-    box.track=(b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
+    box.track=(node.queried || measure || b.desc.track || node.kind==.Radial || node.kind==.Split_Pane || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
     if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)} else if stop {interact(ctx,node_id,{.Focusable,.Passive})}
     around:=b.drop
     if .Drop in node.flags {b.drop=node_id}
     #partial switch node.kind {
+    case .Custom:
+        box_begin(ctx,box)
+        if ctx.draw_user!=nil {
+            id_push(ctx,node_id)
+            click:=Custom_Click{item=item}
+            data:=tree_draw_node(node,style,b.instance.bounds[index].value,values,item)
+            data.click=&click
+            ctx.draw_user(ctx.draw_user_data,ctx,data)
+            id_pop(ctx)
+            if click.clicked && !disabled && !b.desc.passive {
+                tree_emit(b,{kind=.Clicked,node=i32(index),name=node.name,item=click.item})
+                b.animating=true
+            }
+        }
+        box_end(ctx,box)
     case .Popup,.Context_Menu: tree_build_popup(ctx,b,node,index,next,slot,node_id,values,copy,item,&box)
     case .Modal:               tree_build_modal(ctx,b,node,index,next,node_id,values,copy,item,&box)
     case:                      tree_build_box(ctx,b,node,index,next,slot,node_id,values,copy,item,&box,{width=style.bar,track=style.track,knob=style.knob,held=style.mark,radius=style.radius})
@@ -1012,7 +1164,7 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
         inner.width,inner.height=GROW,GROW if axes==.Horizontal else FIT
     }
     // A List that builds what is in sight lays out its elements in a box of
-    // its own layout, between the room of those before and after them.
+    // its own layout. Padding keeps skipped rows in the transition coordinate system.
     axis,virtual:=tree_list_axis(tree,node)
     items:Layout
     if virtual {
@@ -1034,19 +1186,10 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
         box_begin(ctx,{layout=inner})
     }
     #partial switch node.kind {
+    case .Split_Pane:
+        tree_split(ctx,b,node,index,next,slot,node_id,values,copy,item,bar)
     case .Switcher:
-        shown:=tree_switcher_page(tree,node,index,next,instance.bounds[index].value,values)
-        state:=&instance.slot[slot]
-        outer:=b.turned
-        b.turned||=state.page_focused && state.page!=i32(shown+1)
-        state.page=i32(shown+1)
-        first:=ctx.widget_count
-        tree_build_child(ctx,b,index,next,shown,values,copy,item)
-        b.turned=outer
-        state.page_focused=false
-        for &w in ctx.widgets[first:ctx.widget_count] {
-            if w.id==ctx.focus {state.page_focused=true;break}
-        }
+        tree_pages(ctx,b,index,slot,values,copy,item)
     case .List:
         tree_build_list(ctx,b,node,index,slot,values,copy,axis,virtual,items,area)
     case .Radial:
@@ -1073,44 +1216,6 @@ tree_build_children :: proc(ctx:^Context,b:^Tree_Build,index,next,slot:int,node_
     }
 }
 
-// What the bound value of a node of this kind must hold.
-@(private)
-tree_value_want :: proc "contextless" (kind:Node_Kind) -> Bound_Want {
-    #partial switch kind {
-    case .View:              return .Entity
-    case .Switcher:          return .Shown
-    case .Selector,.Dropdown:return .Option
-    case .Draw:              return .Data
-    }
-    return .Number
-}
-
-// The position of the node a Switcher builds: by name when it binds an enum or
-// a text (the child called as its value; -1, none, when it has no such child),
-// else by index.
-@(private)
-tree_switcher_page :: proc(tree:^Widget_Tree,node:^Node,index,next:int,bound:Bound,values:rawptr) -> int {
-    if !bound.bound {return int(node.index)}
-    if bound.choices_of==nil && !bound.text {return int(bound_number(values,bound))}
-    name:=bound_name(values,bound)
-    if name=="" {return -1}
-    wanted:=base.name_hash(name)
-    for child,i:=index+1,0;child<next;i+=1 {
-        if tree.nodes[child].name==wanted {return i}
-        child+=int(tree.nodes[child].subtree)+1
-    }
-    return -1
-}
-
-// Builds the node held at position at of the node at index, and no other.
-@(private)
-tree_build_child :: proc(ctx:^Context,b:^Tree_Build,index,next,at:int,values:rawptr,copy:int,item:i32) {
-    for child,i:=index+1,0;child<next;i+=1 {
-        if i==at {tree_build_node(ctx,b,child,values,copy,item);return}
-        child+=int(b.tree.nodes[child].subtree)+1
-    }
-}
-
 // The axes a Scroll moves: those of the direction of its content, Row
 // across and any other down, and both while it clips. A List that clips
 // moves along its direction.
@@ -1122,18 +1227,28 @@ tree_scroll_axes :: proc "contextless" (node:^Node) -> Scroll_Axes {
 
 // The axis a List builds only what is in sight along (0 across, 1 down):
 // the one it scrolls when it clips, or the one the Scroll that holds it
-// scrolls when they go the same way. A wrap or a stack builds all of it.
+// scrolls when they go the same way. A Stack has no scrolling axis.
 @(private)
 tree_list_axis :: proc(tree:^Widget_Tree,node:^Node) -> (axis:int,virtual:bool) {
     if node.kind!=.List {return}
     #partial switch node.layout.direction {
-    case .Column,.Grid: axis=1
+    case .Column,.Grid,.Wrap: axis=1
     case .Row:          axis=0
     case:               return
     }
     if node.clip {return axis,true}
     if node.parent<0 || tree.nodes[node.parent].kind!=.Scroll {return}
     return axis,scroll_moves(tree_scroll_axes(&tree.nodes[node.parent]))[axis]
+}
+
+@(private)
+tree_list_count :: proc(instance:^Tree_Instance,index:int,values:rawptr,copy:int) -> int {
+    items:=instance.items[index]
+    count:=int(items.count)
+    if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
+    if items.slice {count=min(count,int(instance.regions[items.region].live))}
+    if value:=instance.bounds[index].value;value.bound {count=clamp(int(expr_eval(instance,values,value,copy).number),0,count)}
+    return count
 }
 
 // The elements of a List: one per element of its array, or row of its
@@ -1144,36 +1259,52 @@ tree_build_list :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,val
     instance:=b.instance
     items:=instance.items[index]
     capacity:=int(max(items.count,1))
-    count:=int(items.count)
-    if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
-    if items.slice {count=min(count,int(instance.regions[items.region].live))}
-    if value:=instance.bounds[index].value;value.bound {count=clamp(int(bound_number(values,value)),0,count)}
-    keys:[]Item_Key
-    if items.key.bound {keys=tree_list_claim(b,index,values,copy,count)}
+    count:=tree_list_count(instance,index,values,copy)
+    if node.subtree==0 {return}
+    keys:=instance.keys[int(instance.slots[index+1])+copy*capacity:][:capacity]
     first,last:=0,count
     holder:=id(ctx,"items",index+1)
-    columns,rows:=1,count
-    pitch:f32
+    state:=&instance.slot[slot]
+    layout:=layout
+    changed,reordered:=false,false
+    width:f32
     if virtual {
-        layout:=layout
-        if layout.direction==.Grid {columns=grid_columns(&ctx.layout,&layout)}
-        rows=(count+columns-1)/columns
-        first,last,pitch=tree_list_window(ctx,b,node,index,slot,values,copy,axis,holder,columns,count,area)
-        tree_list_room(ctx,axis,f32(first/columns)*pitch)
+        // The previous order still maps each laid out element to its own measurement.
+        for e in int(state.first)..<int(state.first+state.built) {
+            r,found:=widget_rect(ctx,keys[e].root)
+            if !found {continue}
+            if width==0 {width=r.w}
+            place:=int(keys[e].slot) if items.key.bound else e
+            size:=r.h if axis==1 else r.w
+            if size>0 && size!=keys[place].extent {
+                keys[place].extent=size
+                changed=true
+            }
+        }
+    }
+    if items.key.bound {
+        reordered=tree_list_claim(b,index,values,copy,count,keys)
+    }
+    if virtual {
+        first,last=tree_list_window(ctx,b,node,index,slot,copy,axis,holder,count,area,
+                                    &layout,keys,width,changed,reordered)
         box_begin(ctx,{id=holder,layout=layout,track=true})
+        if ctx.skipped==0 {
+            t:=&ctx.layout
+            t.nodes[t.open[t.open_len-1]].query=u16(ctx.retaining)+1
+        }
     }
     for element in first..<last {
         at:=values
         if items.bound {at=rawptr(uintptr(values)+uintptr(items.offset)+uintptr(element)*uintptr(items.stride))}
-        place:=int(keys[element].slot) if keys!=nil else element
+        place:=int(keys[element].slot) if items.key.bound else element
         id_push(ctx,id(ctx,"item",int(u32(tree_item_key(&items,values,element)))))
-        tree_build_node(ctx,b,index+1,at,copy*capacity+place,i32(element))
+        tree_build_node(ctx,b,index+1,at,copy*capacity+place,i32(element),
+                        &keys[element] if virtual else nil)
         id_pop(ctx)
     }
     if virtual {
         box_end(ctx,{id=holder})
-        tree_list_room(ctx,axis,f32(rows-(last+columns-1)/columns)*pitch)
-        state:=&instance.slot[slot]
         state.first,state.built=i32(first),i32(last-first)
     }
 }
@@ -1191,13 +1322,12 @@ tree_item_key :: proc(items:^Node_Items,values:rawptr,element:int) -> u64 {
 // Gives each element of a List with a key the slot its item had, found from
 // the hash of the key, or else one no item of this build holds, whose states
 // start again. An item that moved formats its texts again, as the copy tells
-// what changed by place. Returns the keys of the list, by element.
+// what changed by place. Reports whether the order changed.
 @(private)
-tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int) -> []Item_Key {
+tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int,keys:[]Item_Key) -> (changed:bool) {
     instance:=b.instance
     items:=&instance.items[index]
     capacity:=int(max(items.count,1))
-    keys:=instance.keys[int(instance.slots[index+1])+copy*capacity:][:capacity]
     build:=instance.builds
     // The slot of the item with key, or with free any that no item of this build holds.
     find :: proc(keys:[]Item_Key,key:u64,build:u32,free:bool) -> int {
@@ -1211,17 +1341,19 @@ tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int) ->
         s:=find(keys,tree_item_key(items,values,e),build,false)
         if s<0 {keys[e].slot=max(u32);continue}
         keys[s].seen=build
-        if keys[e].slot!=u32(s) {tree_element_reset(b,index,copy*capacity+s,false)}
+        if keys[e].slot!=u32(s) {changed=true;tree_element_reset(b,index,copy*capacity+s,false)}
         keys[e].slot=u32(s)
     }
     for e in 0..<count {
         if keys[e].slot!=max(u32) {continue}
         key:=tree_item_key(items,values,e)
         s:=find(keys,key,build,true)
+        changed=true
+        keys[s].extent=0
         keys[s].key,keys[s].seen,keys[e].slot=key,build,u32(s)
         tree_element_reset(b,index,copy*capacity+s,true)
     }
-    return keys
+    return
 }
 
 // The states of the nodes of an element of the List at index, at copy of the
@@ -1233,29 +1365,31 @@ tree_element_reset :: proc(b:^Tree_Build,index,copy:int,fresh:bool) {
     copies :: proc(instance:^Tree_Instance,count,n:int) -> int {return (int(instance.slots[n+1]) if n+1<count else len(instance.slot))-int(instance.slots[n])}
     count:=b.tree.node_count
     holder:=copies(instance,count,index+1)
+    if fresh {
+        for &r in instance.regions {
+            if r.kind!=.Local || int(r.parent)<=index+1 || int(r.parent)>index+1+int(b.tree.nodes[index].subtree) {continue}
+            per:=int(r.count)/holder
+            first:=int(r.local_start)+copy*per
+            for &v in instance.locals[first:][:per] {v=local_initial(&instance.declarations[r.src])}
+        }
+    }
     for n in index+1..=index+int(b.tree.nodes[index].subtree) {
         per:=copies(instance,count,n)/holder
         first:=int(instance.slots[n])+copy*per
         for s in first..<first+per {
             if fresh {instance.slot[s],instance.states[s],instance.scrolls[s]={},{},{}}
             instance.kept[s].valid=false
+            instance.kept[s].known={}
         }
     }
 }
 
+// Row ends include one trailing gap so the difference of any two prefixes
+// is exactly the padding that replaces the intervening rows.
 @(private)
-tree_list_room :: proc(ctx:^Context,axis:int,room:f32) {
-    if room<=0 {return}
-    element_leaf(ctx,{layout={width=fixed(0),height=fixed(room)} if axis==1 else {width=fixed(room),height=fixed(0)}})
-}
-
-// The elements of a List in sight, with a row more on each side that
-// navigation reaches, and the pitch of its rows (a row and its gap): from
-// what the last frame built, and the offset of the area it is seen through
-// now. While it does not know them, the first few. An element the code just
-// gave the focus to, out of sight, is brought into it the next frame.
-@(private)
-tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,values:rawptr,copy,axis:int,holder:Id,columns,count:int,area:Id) -> (first,last:int,pitch:f32) {
+tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot,copy,axis:int,
+                         holder:Id,count:int,area:Id,layout:^Layout,keys:[]Item_Key,
+                         width:f32,changed,reordered:bool) -> (first,last:int) {
     instance:=b.instance
     state:=&instance.slot[slot]
     view_id,scroll:=area,&instance.scrolls[slot]
@@ -1263,51 +1397,88 @@ tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,va
         parent:=int(node.parent)
         view_id,scroll=id(ctx,"scroll",parent+1),&instance.scrolls[int(instance.slots[parent])+copy]
     }
-    offset:=scroll^
     view,seen:=widget_rect(ctx,view_id)
     content,_:=widget_rect(ctx,scroll_content_id(ctx,view_id))
     built,held:=widget_rect(ctx,holder)
-    probe:=min(count,TREE_LIST_PROBE)
-    rows:=(int(state.built)+columns-1)/columns
-    if !seen || !held || rows<=0 {
-        if count>0 {b.animating=true}
-        return 0,probe,0
+    if count==0 {state.list_count=0;return}
+    target:=ctx.reveal
+    if ctx.focus!=0 && (ctx.focus!=ctx.focus_seen || ctx.focus_moved || reordered || state.built==0) {
+        target=ctx.focus
     }
-    pitch=((built.h if axis==1 else built.w)+node.layout.gap)/f32(rows)
-    if pitch<=0 {return 0,probe,0}
-    // Where the first element is, in the content of the area, and what of it is in sight.
-    start:=(built.y-content.y if axis==1 else built.x-content.x)-f32(int(state.first)/columns)*pitch
-    at:=offset[axis]-start
-    room:=view.h if axis==1 else view.w
-    total:=(count+columns-1)/columns
-    top:=clamp(int(math.floor(at/pitch))-1,0,total)
-    bottom:=clamp(int(math.ceil((at+room)/pitch))+1,top,total)
-    if _,shown:=widget_rect(ctx,ctx.focus);ctx.focus!=0 && ctx.focus!=ctx.focus_seen && !shown {
-        // The focus may be on any node of the element, other than those inside a List of its own.
-        nodes:=b.tree.nodes[index+1:][:int(node.subtree)]
-        for element in 0..<count {
-            id_push(ctx,id(ctx,"item",int(u32(tree_item_key(&instance.items[index],values,element)))))
-            focused:=false
-            for at:=0;at<len(nodes) && !focused; {
-                focused=tree_node_id(ctx,&nodes[at],index+1+at)==ctx.focus
-                at+=int(nodes[at].subtree)+1 if nodes[at].kind==.List else 1
+    if !seen || !held || state.built<=0 {
+        b.animating=true
+        state.list_count,state.estimate=0,0
+        if target!=0 {
+            if _,found:=tree_list_target(ctx,b,index,keys,count,target);found {
+                ctx.reveal_next=target
             }
-            id_pop(ctx)
-            if !focused {continue}
-            row:=start+f32(element/columns)*pitch
-            scroll_reveal(&scroll[axis],row,row+pitch-node.layout.gap,room)
-            b.animating=true
-            break
+        }
+        return 0,min(count,TREE_LIST_PROBE)
+    }
+    columns:=1
+    child:=&b.tree.nodes[index+1]
+    gap:=layout.gap
+    if layout.direction==.Grid {
+        tracks:=grid_columns(&ctx.layout,layout,built.w)
+        columns=tracks/clamp(int(child.layout.span),1,tracks)
+    } else if layout.direction==.Wrap {
+        cell:=width
+        if child.layout.width.kind==.Fixed {cell=child.layout.width.value}
+        if cell+gap>0 {
+            columns=int(clamp((built.w+gap+LAYOUT_EPSILON)/(cell+gap),1,f32(count)))
         }
     }
-    return top*columns,min(bottom*columns,count),pitch
+    rows:=(count+columns-1)/columns
+    if state.estimate<=0 {
+        // A stable estimate keeps unseen rows above the viewport from moving
+        // every time a new item comes into view.
+        sample:=(int(state.built)+columns-1)/columns
+        size:=built.h if axis==1 else built.w
+        state.estimate=max((size+gap)/f32(sample)-gap,1)
+    }
+    keyed:=instance.items[index].key.bound
+    if changed || reordered || state.list_count!=i32(count) || state.gap!=gap ||
+       state.columns!=i32(columns) {
+        state.list_count,state.columns,state.gap=i32(count),i32(columns),gap
+        end:f32
+        for row in 0..<rows {
+            extent:f32
+            for e in row*columns..<min((row+1)*columns,count) {
+                place:=int(keys[e].slot) if keyed else e
+                size:=keys[place].extent
+                extent=max(extent,size if size>0 else state.estimate)
+            }
+            end+=extent+gap
+            keys[row].end=end
+        }
+    }
+    start:=built.y-content.y if axis==1 else built.x-content.x
+    room:=view.h if axis==1 else view.w
+    if target!=0 && (reordered || widget_previous(ctx,target)==nil) {
+        if element,found:=tree_list_target(ctx,b,index,keys,count,target);found {
+            row:=element/columns
+            lo:=keys[row-1].end if row>0 else 0
+            scroll_reveal(&scroll[axis],start+lo,start+keys[row].end-gap,room)
+            if at:=layout_index(&ctx.layout,view_id);at!=0 {
+                ctx.layout.nodes[at].scroll[axis]=scroll[axis]
+            }
+            // The actual target can be smaller than its row, or still estimated.
+            if target==ctx.focus {ctx.focus_pending=true}
+            if target!=ctx.reveal {ctx.reveal_next=target}
+            b.animating=true
+        }
+    }
+    top,bottom:=scroll_window(keys[:rows],scroll[axis]-start,room,gap)
+    if top>0 {layout.padding[axis]=keys[top-1].end}
+    layout.padding[axis+2]=keys[rows-1].end-keys[bottom-1].end
+    return top*columns,min(bottom*columns,count)
 }
 
 // The variant a node takes: its own, its bound one or that of the tree.
 @(private)
-tree_node_variant :: proc(b:^Tree_Build,node:^Node,index:int,values:rawptr) -> u64 {
+tree_node_variant :: proc(b:^Tree_Build,node:^Node,index:int,values:rawptr,copy:int) -> u64 {
     variant:=node.variant
-    if bound:=b.instance.bounds[index].variant;bound.bound {variant=bound_variant(values,bound)}
+    if bound:=b.instance.bounds[index].variant;bound.bound {variant=bound_variant(values,local_at(bound,copy))}
     return variant if variant!=0 else b.desc.variant
 }
 
@@ -1384,7 +1555,7 @@ tree_build_popup :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:i
     open:=popup_is_open(ctx,node_id)
     bound:=instance.bounds[index].value
     if bound.bound && !menu {
-        want:=bound_number(values,bound)!=0
+        want:=expr_eval(instance,values,bound,copy).number!=0
         if want && was && !open {state.latched=true}
         if !want {state.latched=false}
         if !want && open {popup_close(ctx,node_id);open=false}
@@ -1419,7 +1590,7 @@ tree_build_popup :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:i
     events:=b.count
     for child:=index+1;child<next; {child=tree_build_node(ctx,b,child,values,copy,item)}
     box_end(ctx,box^)
-    popup_leave(ctx,entry)
+    popup_leave(ctx)
     if menu {
         for e in b.desc.events[events:b.count] {
             if e.kind==.Clicked && e.node>i32(index) && e.node<i32(next) {popup_close(ctx,node_id);break}
@@ -1480,9 +1651,11 @@ tree_tooltip_shown :: proc(ctx:^Context,b:^Tree_Build,container:Id,slot:int,dela
         if focused,has:=widget_rect(ctx,ctx.focus);has && rect_contains(r,{focused.x+focused.w*0.5,focused.y+focused.h*0.5}) {over=true}
     }
     state:=&b.instance.slot[slot]
-    if over {state.tip+=ctx.input.dt} else {state.tip=0}
-    if over && state.tip<wait {b.animating=true}
-    return over && state.tip>=wait
+    if !over {state.tip=0;return false}
+    if state.tip==0 {state.tip=ctx.time+f64(wait)}
+    if ctx.time>=state.tip {return true}
+    redraw_at(ctx,state.tip)
+    return false
 }
 
 // The id the node called name gets where its tree is built: for widget_rect,
@@ -1557,6 +1730,7 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
     end:=int(instance.slots[index+1]) if index+1<count else len(instance.slot)
     if first>end || end>len(instance.slot) {return}
     for &slot in instance.slot[first:end] {
+        if slot.last_build!=instance.build_number {continue}
         state.shown||=slot.shown
         state.hovered||=slot.hovered
         state.focused||=slot.focused
@@ -1565,14 +1739,14 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
     state.disabled=node.disabled
     c:=tree_node_copy(tree,instance,index,-1)
     bound:=&instance.bounds[index]
-    if c.present && bound.disabled.bound {state.disabled=bound_predicate(c.values,bound.disabled)}
+    if c.present && bound.disabled.bound {state.disabled=predicate(instance,index,c.slot-first,.Disabled,bound.disabled,c.values)}
     if c.present && c.slot<end && c.slot<len(instance.kept) {
         if kept:=instance.kept[c.slot];kept.valid && int(kept.offset)+int(kept.length)<=len(instance.kept_bytes) {
             state.text=string(instance.kept_bytes[kept.offset:][:kept.length])
             return state,true
         }
     }
-    if bound.text.bound || instance.templates[index].template {return state,true}
+    if instance.templates[index].template {return state,true}
     state.text=instance.texts[index]
     return state,true
 }
@@ -1581,11 +1755,11 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
 // was laid out, built with Tree_Build_Desc.track; -1 for none.
 tree_hit :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,point:[2]f32) -> int {
     best:=-1
+    top:^Widget
     for i in 0..<tree.node_count {
-        r,found:=widget_rect(ctx,tree_node_element(ctx,tree,instance,i))
-        if !found || !rect_contains(r,point) {continue}
-        // Later nodes in pre-order are inside or after earlier ones.
-        best=i
+        w:=widget_previous(ctx,tree_node_element(ctx,tree,instance,i))
+        if w==nil || !rect_contains(w.rect,point) || !widget_above(w,top) {continue}
+        best,top=i,w
     }
     return best
 }

@@ -95,7 +95,7 @@ connection_args :: proc(args:[]string,agent:Agent_Environment) -> (connection:Co
 
 // An editor calls go to, as the port file of its project names it; zero when
 // a project has none, and only the port when the process is unknown.
-Connection_Editor :: struct {port,pid:int}
+Connection_Editor :: struct {port,pid:int,manual,gpu:bool}
 
 // The editor calls go to now: with a project, the one its port file names, or
 // none while it has no editor; with a port, that port and, when the port file
@@ -104,16 +104,17 @@ connection_editor :: proc(connection:Connection) -> Connection_Editor {
     folder:=connection.project!=""?connection.project:connection.near
     if folder=="" {return {port=connection.port}}
     file,alive:=session_find(folder)
-    if connection.project!="" {return alive?Connection_Editor{file.port,file.pid}:Connection_Editor{}}
-    return alive && file.port==connection.port?Connection_Editor{file.port,file.pid}:Connection_Editor{port=connection.port}
+    if alive && (connection.project!="" || file.port==connection.port) {
+        return {file.port,file.pid,file.manual,file.device!=""}
+    }
+    return {port=connection.port}
 }
 
 // What a client watches of the editor a call goes to, with the log of a
 // session and label naming the call in its notices.
 connection_watch :: proc(connection:Connection,editor:Connection_Editor,label:string) -> api.Client_Watch {
     log:=""
-    folder:=connection.project!=""?connection.project:connection.near
-    if file,alive:=session_find(folder);alive && file.pid==editor.pid && file.manual {log=session_log_path(folder)}
+    if editor.manual {log=session_log_path(connection.project!=""?connection.project:connection.near)}
     return {editor.pid,log,label}
 }
 
@@ -183,8 +184,10 @@ rpc_call_waiting :: proc(connection:Connection,method,params:string,id:int) -> (
     editor,err=connection_ready(connection,method)
     if err.code!=0 {return}
     watch:=connection_watch(connection,editor,fmt.tprintf("mirai rpc %s",method))
-    if measured,holder:=workspace.measured(connection.root,true,allocator=context.temp_allocator);measured==.Wait {
-        fmt.eprintfln("mirai rpc: a measurement is running (%s); a call that draws waits in the session until it ends",holder)
+    if editor.manual && editor.gpu {
+        if measured,holder:=workspace.measured(connection.root,true,allocator=context.temp_allocator);measured==.Wait {
+            fmt.eprintfln("mirai rpc: a measurement is running (%s). Calls that draw wait until it ends",holder)
+        }
     }
     result,err,called=api.rpc_call(editor.port,method,params,id,connection.timeout_ms,context.allocator,connection_task(connection,editor.port),connection.client,watch,workspace.measurement(context.temp_allocator))
     if !called && err.code==api.UNREACHABLE {

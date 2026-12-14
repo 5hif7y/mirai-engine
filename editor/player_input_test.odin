@@ -77,8 +77,14 @@ a_player_gets_whole_lines_and_every_tap_through_a_full_pipe :: proc(t:^testing.T
     for sent<1<<20 && !process.reset {
         if player_send(process,KEYS[sent%2]) {sent+=1}
     }
-    testing.expect(t,process.reset && process.queued>len(process.queue)-len(KEYS[0])-1)
-    testing.expectf(t,(sent+1)*(len(KEYS[0])+1)>PLAYER_PROCESS_QUEUE+4096,"%d lines filled the pipe and the queue",sent)
+    line_bytes:=len(KEYS[0])+1
+    full:=process.queued
+    testing.expect(t,process.reset && full+line_bytes>len(process.queue))
+    // A nonblocking pipe can leave room for a few bytes but refuse the next line.
+    in_pipe:=len("focus 1\n")+sent*line_bytes-full
+    testing.expectf(t,in_pipe+line_bytes>4096,"the pipe stopped after %d bytes",in_pipe)
+    player_flush(process)
+    testing.expect_value(t,process.queued,full)
     testing.expect(t,!player_send(process,"key 5 1 0"),"no line jumps over the reset")
     pad:=platform.Gamepad_State{connected=true,family=.Xbox,pressed={.South},released={.South}}
     player_gamepad_send(process,pad)
@@ -87,7 +93,6 @@ a_player_gets_whole_lines_and_every_tap_through_a_full_pipe :: proc(t:^testing.T
 
     // The player takes a few bytes: the pipe takes part of the queue, cut
     // inside a line, and the rest waits for its turn.
-    full:=process.queued
     testing.expect(t,os.write_entire_file(gate,[]u8{})==nil)
     for _ in 0..<3000 {
         drain(process)

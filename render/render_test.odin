@@ -2780,6 +2780,26 @@ split_screen_preserves_views_and_composes_global_ui :: proc(t:^testing.T) {
         testing.expect_value(t,tracker.total_allocation_count,i64(0))
         mem.tracking_allocator_destroy(&tracker)
     }
+    // A changed screen layer keeps the settled viewport and its histories.
+    viewport:=Frame_Desc{views=views[:1],ui=layers,on_demand=true}
+    for _ in 0..<40 {if !renderer_frame(r,viewport) {break}}
+    before,turn:=r.frame,r.views[0].turn
+    testing.expect(t,!renderer_frame(r,viewport) && r.error=="" && r.frame==before)
+    for &v in ui_vertices {v.color={1,1,0,1}}
+    testing.expect(t,renderer_frame(r,viewport),r.error)
+    testing.expect(t,r.frame==before+1 && r.views[0].turn==turn && r.stats.views_reused>0)
+    kept,width,_,captured:=renderer_capture(r)
+    if testing.expect(t,captured) {
+        testing.expect_value(t,pixel(kept,width,{100,1}),[3]f32{255,255,0})
+        center:=pixel(kept,width,{32,24})
+        testing.expect(t,center[0]>150 && center[0]-center[1]>100)
+        delete(kept)
+    }
+    testing.expect(t,!renderer_frame(r,viewport) && r.error=="")
+    views[0].camera=cameras[1]
+    testing.expect(t,renderer_frame(r,viewport) && r.views[0].turn>turn)
+    views[0].camera=cameras[0]
+    for &v in ui_vertices {v.color={0,0,1,1}}
     settings.gi_enabled=true
     testing.expect(t,renderer_apply_settings(r,settings))
     for _ in 0..<4 {testing.expect(t,renderer_frame(r,{views=views[:],ui=layers}),r.error)}

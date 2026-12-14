@@ -2,6 +2,8 @@ package gui
 
 import "base:runtime"
 import "core:math"
+import "core:mem"
+import "core:strings"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
@@ -267,10 +269,9 @@ paths_read_the_components_and_storages_of_the_world_by_name :: proc(t:^testing.T
     data,stamp=host.fetch(host.user,base.name_hash("Bind_Test_Match"),0)
     testing.expect(t,data==&w.match && stamp==0)
     testing.expect_value(t,w.storage_revisions,revisions)
-    data,_=bind_fetch_write(host.user,base.name_hash("Bind_Test_Match"),0)
+    data=host.edit(host.user,base.name_hash("Bind_Test_Match"),0)
     testing.expect(t,data==&w.match && w.storage_revisions!=revisions)
-    // A control bound to a storage writes it; one bound to a component asks the game.
-    testing.expect(t,host.commits(host.user,base.name_hash("Bind_Test_Match")) && !host.commits(host.user,base.name_hash("Bind_Test_Health")))
+    testing.expect(t,host.edit(host.user,base.name_hash("Bind_Test_Health"),e)!=nil)
     _,_,found=host.source(host.user,base.name_hash("Missing"))
     testing.expect(t,!found)
 
@@ -441,6 +442,22 @@ the_reference_scales_the_interfaces_with_the_scale_of_the_player :: proc(t:^test
     testing.expect_value(t,surface_scale({1920,1080},{reference={1280,720}},1),f32(1.5))
     testing.expect_value(t,surface_scale({960,540},{reference={1280,720}},2),f32(1.5))
     testing.expect_value(t,surface_scale({1920,1080},{},0),f32(1))
+    app:=new(host.App)
+    defer free(app)
+    app.density,app.drawable=1,{960,540}
+    app.ui_input={size={960,540},pointer={420,352}}
+    settings:=UI_Settings{reference={1920,1080}}
+    repeat:Pad_Repeat
+    for area in ([2][4]i32{{44,84,916,456},{}}) {
+        app.scene=area
+        for p in 0..=1 {
+            rect:=surface_rect(app,p,1)
+            input:=surface_input(&repeat,app,settings,1,nil,rect,true,-1)
+            testing.expect_value(t,input.scale,f32(456.0/1080.0) if area.w>0 else f32(0.5))
+            testing.expect_value(t,input.size,app.ui_input.size)
+            testing.expect_value(t,input.pointer,app.ui_input.pointer)
+        }
+    }
 }
 
 @(test)
@@ -702,9 +719,9 @@ what_a_frame_nests_too_deep_is_a_problem_of_the_frame_that_did_it :: proc(t:^tes
             for _ in 0..=ui.ID_STACK_DEPTH {ui.id_pop(&ctx)}
         }
         ui.frame_end(&ctx)
-        nesting_report(&s,problems)
+        overflow_report(&s,problems)
     }
-    problem:=core.problem_find(problems,core.NONE,"gui.nesting")
+    problem:=core.problem_find(problems,core.NONE,"gui.overflow")
     testing.expect(t,problem!=nil && problem.count==1)
 }
 
@@ -743,10 +760,10 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     root:=ui.tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
     n_check:=ui.tree_node(&tree,root,{kind=.Checkbox,name="mute",style=style,bind_value="Two_Way_Settings.muted",layout={width=ui.fixed(20),height=ui.fixed(20)}})
     n_slider:=ui.tree_node(&tree,root,{kind=.Slider,name="vol",style=style,bind_value="Two_Way_Settings.volume",layout={width=ui.fixed(100),height=ui.fixed(20)}})
-    n_field:=ui.tree_node(&tree,root,{kind=.Field,name="nick",style=style,bind_text="Two_Way_Settings.name",layout={width=ui.fixed(100),height=ui.fixed(20)}})
+    n_field:=ui.tree_node(&tree,root,{kind=.Field,name="nick",style=style,bind_value="Two_Way_Settings.name",layout={width=ui.fixed(100),height=ui.fixed(20)}})
     n_list:=ui.tree_node(&tree,root,{kind=.List,name="flags",bind_items="Two_Way_Settings.flags",layout={direction=.Row}})
     n_item:=ui.tree_node(&tree,n_list,{kind=.Checkbox,name="flag",style=style,bind_value=".",layout={width=ui.fixed(20),height=ui.fixed(20)}})
-    ui.tree_node(&tree,root,{kind=.Text,name="echo",style=style,bind_format="{Two_Way_Settings.volume:0.00} {Two_Way_Settings.name}"})
+    ui.tree_node(&tree,root,{kind=.Text,name="echo",style=style,text="{Two_Way_Settings.volume:0.00} {Two_Way_Settings.name}"})
 
     inst:ui.Tree_Instance
     if !testing.expect(t,ui.tree_instance_init(&inst,&tree,&h)) {return}
@@ -762,9 +779,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     ui.tree_build(&ctx,&tree,&inst,{})
     ui.frame_end(&ctx)
 
-    // Simulate two-way commits from Checkbox, Slider, Field (bind_text), and fixed-array List Checkbox.
-    h_write:=h
-    h_write.fetch=bind_fetch_write
+    // Simulate two-way commits from Checkbox, Slider, Field (bind_value), and fixed-array List Checkbox.
     revs:=w.storage_revisions
     ev_check:=ui.Tree_Event{kind=.Changed,node=i32(n_check),item=-1,value=1}
     ev_slider:=ui.Tree_Event{kind=.Changed,node=i32(n_slider),item=-1,value=0.75}
@@ -772,10 +787,10 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     _=base.text_set(ev_field.text[:],"Grace")
     ev_item:=ui.Tree_Event{kind=.Changed,node=i32(n_item),item=1,value=1}
 
-    testing.expect(t,ui.tree_commit_event(&inst,ev_check,&h_write),"Checkbox commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_slider,&h_write),"Slider commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_field,&h_write),"Field bind_text commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,ev_item,&h_write),"Checkbox inside fixed-array List commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_check,&h),"Checkbox commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_slider,&h),"Slider commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_field,&h),"Field bind_value commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_item,&h),"Checkbox inside fixed-array List commits to storage")
 
     testing.expect(t,w.settings.muted,"muted updated in storage")
     testing.expect_value(t,w.settings.volume,f32(0.75))
@@ -783,7 +798,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     testing.expect(t,!w.settings.flags[0] && w.settings.flags[1],"flags[1] updated in storage")
     testing.expect(t,w.storage_revisions!=revs,"storage revisions bumped")
 
-    // Refresh + build updates the sibling bind_format text immediately.
+    // Refresh + build updates the sibling text text immediately.
     ui.tree_values_refresh(&inst,&h,0)
     ui.frame_begin(&ctx,{size={320,240}})
     ui.tree_build(&ctx,&tree,&inst,{})
@@ -792,5 +807,226 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     for &p in ctx.paints[:ctx.paint_count] {
         if p.text=="0.75 Grace" {found_echo=true}
     }
-    testing.expect(t,found_echo,"sibling bind_format text refreshed after two-way commit")
+    testing.expect(t,found_echo,"sibling text text refreshed after two-way commit")
+}
+
+@(test)
+an_idle_screen_follows_its_player_fonts_assets_and_language :: proc(t:^testing.T) {
+    gui:Gui
+    app:host.App
+    assets:host.Assets
+    app.assets=&assets
+    app.texts.loaded=true
+    input:=ui.Input{size={1280,720}}
+    before:=surface_key(&gui,&app,0,input,.Keyboard)
+    testing.expect_value(t,surface_key(&gui,&app,0,input,.Keyboard),before)
+    for i in 0..<6 {
+        switch i {
+        case 0: gui.surfaces[0].rect.x=5
+        case 1: input.safe.y=10
+        case 2: app.ui_font.revision+=1
+        case 3: assets.revision+=1
+        case 4: gui.preferences.language[0]='a'
+        case 5: app.texts.set.generation+=1
+        }
+        after:=surface_key(&gui,&app,0,input,.Keyboard)
+        testing.expect(t,before!=after)
+        before=after
+    }
+}
+
+@(test)
+ui_hosts_resolve_typed_record_rows_and_the_selected_translation :: proc(t:^testing.T) {
+    Item :: struct {title:core.Text,icon:base.Asset_Id}
+    info:=core.World_Info{records=[]core.Record_Info{{name="Item",type=Item,ref=core.Record(Item),info=type_info_of(Item)}}}
+    assets:host.Assets
+    app:=host.App{assets=&assets,info=&info,allocator=context.allocator}
+    rows:=[1]Item{{icon={3,4}}}
+    row:=core.Record(Item){table={1,2},row=7}
+    app.records.scanned=true
+    app.records.files.allocator=context.allocator
+    app.records.sets=[]host.Record_Load{{loaded=true,set={generation=3,size=size_of(Item),
+        rows=[]core.Record_Row{{table=row.table,row=row.row}},index=[]u32{0},values=mem.slice_to_bytes(rows[:])}}}
+    slots:[8]base.Text_Slot
+    for lang,i in ([2]string{"en","es"}) {
+        key,code:=base.name_hash("tea"),base.name_hash(lang)
+        at:=base.text_slot(code,key)&7
+        for slots[at].key!=0 {at=(at+1)&7}
+        slots[at]={code,key,u32(3*i),3}
+    }
+    app.texts.loaded=true
+    app.texts.set={slots=slots[:],text=transmute([]u8)string("TeaTé"),generation=4}
+    gui:=Gui{allocator=context.allocator}
+    defer gui_free(&gui)
+    b:=Bind{gui=&gui,app=&app,world={info=&info}}
+    h:=bind_host(&b)
+    testing.expect(t,h.record_type(h.user,core.Record(Item))==type_info_of(Item))
+    testing.expect(t,h.record_type(h.user,core.Record(int))==nil)
+    data,stamp:=h.record(h.user,core.Record(Item),&row)
+    testing.expect(t,data==&rows[0] && stamp==3)
+    row.row=0
+    none,_:=h.record(h.user,core.Record(Item),&row)
+    testing.expect(t,none==nil)
+    previous:u64
+    for lang,i in ([3]string{"en","es","es"}) {
+        ui.tree_text_set(gui.preferences.language[:],lang)
+        if i==2 {app.texts.set.generation+=1}
+        h=bind_host(&b)
+        word,generation:=h.localize(h.localize_user,"tea")
+        testing.expect_value(t,word,"Tea" if i==0 else "Té")
+        testing.expect(t,generation!=previous)
+        previous=generation
+    }
+}
+
+@(private)
+Edit_Mode :: enum u8 {Off,Fast=7}
+@(private)
+Edit_Row :: struct {
+    target,other:core.Entity,
+    gain:f32 `mirai:"min=1,max=5"`,
+    mode:Edit_Mode,
+    level:i8,
+    count:u8,
+    locked:bool `mirai:"readonly"`,
+    limits:[2]u8 `mirai:"readonly"`,
+    slots:[3]i32,
+    hand:i32,
+    title:[12]u8 `mirai:"text"`,
+}
+@(private) @(test_world)
+Edit_World :: struct {
+    using world:Test_World,
+    rows:core.Table(Edit_Row),
+    remotes:core.Table(core.Remote),
+}
+
+@(test)
+component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^testing.T) {
+    w:Edit_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    local,remote:=core.create(&w.entities),core.create(&w.entities)
+    for e in ([2]core.Entity{local,remote}) {
+        core.add(&w.rows,e,Edit_Row{target=local,other=remote,gain=3,slots={1,2,3},hand=4})
+    }
+    core.add(&w.remotes,remote,core.Remote{})
+    test_world_settle(&w)
+    gui:=Gui{allocator=context.allocator}
+    defer gui_free(&gui)
+    world:=test_world_ref(&w)
+    bind:=Bind{gui=&gui,world=core.world_read(world),write=world}
+    h:=bind_host(&bind)
+    tree:ui.Widget_Tree
+    if !testing.expect(t,ui.tree_init(&tree)) {return}
+    defer ui.tree_destroy(&tree)
+    rows:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row"})
+    cell:=ui.tree_node(&tree,rows,{kind=.Number,bind_value="gain"})
+    frozen:=ui.tree_node(&tree,rows,{kind=.Checkbox,bind_value="locked"})
+    through:=ui.tree_node(&tree,rows,{kind=.Number,bind_value="target.Edit_Row.gain"})
+    hop:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.target.Edit_Row.gain"})
+    denied:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.other.Edit_Row.gain"})
+    gain:=ui.tree_node(&tree,-1,{kind=.Slider,bind_value="Edit_Row.gain",range={0,10,1}})
+    mode:=ui.tree_node(&tree,-1,{kind=.Dropdown,bind_value="Edit_Row.mode"})
+    level:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.level"})
+    count:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.count"})
+    locked:=ui.tree_node(&tree,-1,{kind=.Checkbox,bind_value="Edit_Row.locked"})
+    limits:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.limits"})
+    limit:=ui.tree_node(&tree,limits,{kind=.Number,bind_value="."})
+    title:=ui.tree_node(&tree,-1,{kind=.Field,bind_value="Edit_Row.title"})
+    slots:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.slots"})
+    slot:=ui.tree_node(&tree,slots,{kind=.Box,name="slot",flags={.Draggable,.Drop},drop_mode=.Reorder})
+    hand:=ui.tree_node(&tree,-1,{kind=.Box,bind_value="Edit_Row.hand",flags={.Drop},drop_mode=.Swap})
+    wrong:=ui.tree_node(&tree,-1,{kind=.Box,bind_value="Edit_Row.gain",flags={.Drop},drop_mode=.Swap})
+    inst:ui.Tree_Instance
+    if !testing.expectf(t,ui.tree_instance_init(&inst,&tree,&h),"%s",base.text_get(inst.failure.reason[:])) {return}
+    defer ui.tree_instance_destroy(&inst)
+    ui.tree_values_refresh(&inst,&h,local)
+    before:=w.rows.version
+    for c in ([]struct{node:i32,value:f64,ok:bool,want:f64}{
+        {gain,-2,true,1},{gain,10,true,5},{gain,math.inf_f64(1),false,0},
+        {mode,7,true,7},{mode,1,false,0},{level,-128,true,-128},{level,128,false,0},
+        {count,256,false,0},{count,-1,false,0},{count,1.5,false,0},{count,255,true,255},
+        {locked,1,false,0},{limit,6,false,0},{title,0,true,0},
+    }) {
+        e:=ui.Tree_Event{node=c.node,kind=.Changed,value=c.value,item=1}
+        if c.node==title {base.text_set(e.text[:],"Ada")}
+        ok:=ui.tree_commit_event(&inst,&e,&h)
+        testing.expectf(t,ok==c.ok && (!ok || e.value==c.want),"node %d: %v",c.node,c.value)
+        if c.node==gain && c.value==10 {testing.expect_value(t,e.previous,f64(1))}
+    }
+    row,_:=core.get(&w.rows,local)
+    testing.expect(t,w.rows.version!=before && row.gain==5 && row.mode==.Fast && row.level== -128)
+    testing.expect(t,row.count==255 && !row.locked && row.limits=={} && base.text_get(row.title[:])=="Ada")
+    for c in ([]struct{node:i32,mode:ui.Drop_Mode,a,b:i32,ok:bool,want:[3]i32}{
+        {slot,.Reorder,0,2,true,{2,3,1}},{slot,.Reorder,2,0,true,{1,2,3}},
+        {slot,.Reorder,-1,2,false,{1,2,3}},{slot,.Reorder,0,3,false,{1,2,3}},
+        {wrong,.Swap,0,-1,false,{1,2,3}},{hand,.Swap,1,-1,true,{1,4,3}},
+    }) {
+        e:=ui.Tree_Event{kind=.Dropped,node=c.node,from_node=slot,from=base.name_hash("slot"),
+            drop_mode=c.mode,from_item=c.a,item=c.b}
+        testing.expect_value(t,ui.tree_commit_drop(&inst,&inst,e,&h),c.ok)
+        row,_=core.get(&w.rows,local)
+        testing.expect_value(t,row.slots,c.want)
+    }
+    testing.expect_value(t,row.hand,i32(2))
+    for c in ([]struct{node,item:i32,value,want:f64,ok:bool}{
+        {cell,0,-2,1,true},{cell,1,3,1,false},{cell,-1,4,1,false},{cell,2,4,1,false},
+        {frozen,0,1,1,false},{through,1,3,3,true},{hop,-1,7,5,true},{denied,-1,2,5,false},
+    }) {
+        event:=ui.Tree_Event{kind=.Changed,node=c.node,item=c.item,value=c.value}
+        ok:=ui.tree_commit_event(&inst,&event,&h)
+        row,_=core.get(&w.rows,local)
+        testing.expectf(t,ok==c.ok && row.gain==f32(c.want) && !row.locked,
+            "node %d row %d: ok=%v gain=%v",c.node,c.item,ok,row.gain)
+    }
+    ui.tree_values_refresh(&inst,&h,remote)
+    testing.expect(t,!ui.tree_commit_event(&inst,&ui.Tree_Event{node=gain,kind=.Changed,value=4},&h))
+    testing.expect(t,!ui.tree_commit_drop(&inst,&inst,{kind=.Dropped,node=hand,drop_mode=.Swap,
+        from_node=slot,from=base.name_hash("slot"),from_item=0},&h))
+    row,_=core.get(&w.rows,remote)
+    testing.expect(t,row.gain==3 && row.hand==4 && row.slots=={1,2,3})
+}
+
+@(test)
+a_surface_reports_overflow_and_rebuilds_only_when_it_can_grow :: proc(t:^testing.T) {
+    for limited in ([]bool{true,false}) {
+        ctx:ui.Context
+        desc:=ui.Context_Desc{no_font=true,max_commands=1}
+        if limited {desc.max_text=ui.CONTEXT_LIMIT.max_text}
+        if !testing.expect(t,ui.context_init(&ctx,desc)) {return}
+        defer ui.context_destroy(&ctx)
+        problems:=new(core.Problems,context.temp_allocator)
+        s:=Surface{ctx=&ctx,draws=make([]gpu.Ui_Draw,1),offscreen_draws=make([]gpu.Ui_Draw,1)}
+        defer delete(s.draws)
+        defer delete(s.offscreen_draws)
+        for pass in 0..<2 {
+            surface_grow(&s,problems)
+            s.animating=false
+            ui.frame_begin(&ctx,{size={100,100}})
+            if limited {
+                ui.text_reserve(&ctx,ui.CONTEXT_LIMIT.max_text+1)
+            } else {
+                for i in 1..=2 {
+                    ui.scissor_push(&ctx,{0,0,100,f32(20*i)})
+                    ui.draw_rect(&ctx,{1,1,10,10},{255,255,255,255})
+                    ui.scissor_pop(&ctx)
+                }
+            }
+            frame:=ui.frame_end(&ctx)
+            overflow_report(&s,problems)
+            testing.expect_value(t,frame.overflow,limited || pass==0)
+            testing.expect_value(t,s.animating,!limited && pass==0)
+            if !limited && pass==1 {
+                out:=host.ui_frame_split(frame,s.draws,nil,nil,s.offscreen_draws)
+                testing.expect(t,out.draw_count==2 && out.dropped==0 && len(s.offscreen_draws)==2)
+            }
+        }
+        problem:=core.problem_find(problems,core.NONE,"gui.overflow")
+        if !testing.expect(t,problem!=nil) {return}
+        testing.expect_value(t,problem.count,u64(2 if limited else 1))
+        message:=core.problem_text(problem)
+        testing.expectf(t,strings.contains(message,"Text" if limited else "Commands") &&
+                         strings.contains(message,"Reduce"),"actionable overflow: %s",message)
+    }
 }

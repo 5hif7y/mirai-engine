@@ -148,17 +148,25 @@ blas_of_a_mesh_at_rest_is_compacted :: proc(t: ^testing.T) {
 	r, device := f.renderer, f.device
 	if !rhi.device_info(device).features.ray_query {fmt.eprintln("compaction test skipped: no hardware ray tracing");return}
 	if !r.hardware_rt {fmt.eprintln("compaction test skipped: rays are traced by software");return}
-	mesh, added := pools_grid(r, 64)
-	if !testing.expect(t, added, r.error) {return}
-	scene_given(r, {Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1)}}, nil, {}, {})
 	camera := Camera{position = {32, 20, -10}, forward = {0, -20, 40}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = UNIT_EXPOSURE}
-	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	_, built := rhi.accel_memory(device)
-	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	rhi.device_wait_idle(device)
-	_, compacted := rhi.accel_memory(device)
-	testing.expectf(t, compacted < built, "the structures took %d bytes after the build and %d after the compaction", built, compacted)
-	testing.expect(t, !r.scene.tlas_dirty && r.tlas_problem == "", "the TLAS was built again over the compacted BLAS")
+	// The second batch can reuse the query slots released by the first.
+	instances: [6]Instance_Desc
+	for first in ([2]int{0, 3}) {
+		for i in first ..< first + 3 {
+			mesh, added := pools_grid(r, 64 - 5*i)
+			if !testing.expect(t, added, r.error) {return}
+			instances[i] = {object_id = u64(i + 1), mesh = mesh, transform = Mat4(1)}
+			instances[i].transform[1, 3] = -f32(i)
+		}
+		if !testing.expect(t, scene_given(r, instances[:first+3], nil, {}, {}), r.error) {return}
+		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		_, built := rhi.accel_memory(device)
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		rhi.device_wait_idle(device)
+		_, compacted := rhi.accel_memory(device)
+		testing.expectf(t, compacted < built, "the structures took %d bytes after the build and %d after the compaction", built, compacted)
+		testing.expect(t, !r.scene.tlas_dirty && r.tlas_problem == "", "the TLAS was built again over the compacted BLAS")
+	}
 	testing.expect_value(t, rhi.device_validation_errors(device), 0)
 }
 

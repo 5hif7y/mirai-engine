@@ -38,6 +38,7 @@ Interactable :: struct {
     sight:bool,                                          // it needs a clear line from the eye
     enabled:bool,
     exclusive:bool, // one actor at a time, through the tick of completion
+    offset:[3]f32 `mirai:"unit=m"`, // local point for reach, the Look cone and sight
 }
 
 INTERACTABLE_DEFAULT :: Interactable{reach=2,look_angle=30,sight=true,enabled=true}
@@ -53,7 +54,7 @@ INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 @(component,derived,description="The target an Interactor focuses and its hold on it.")
 Interaction_State :: struct {
     target:core.Entity,
-    instance:u64,        // 0 for entity targets; non-zero instance key for spatial-provider targets
+    instance:u64,        // 0 for an entity, otherwise a stable instance key
     available:u64,       // first tick after completion of an exclusive use
     hold:core.Countdown, // from the press to the end of the hold; stopped when it completes or is cancelled
     busy:bool,           // focused exclusive target is held or just completed by another actor
@@ -68,7 +69,7 @@ Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused,Busy}
 
 Interaction_Event :: struct {
     actor,target:core.Entity,
-    instance:u64, // 0 for entity targets; non-zero instance key for spatial-provider targets
+    instance:u64, // 0 for an entity, otherwise a stable instance key
     kind:Interaction_Kind,
 }
 
@@ -78,15 +79,15 @@ Interaction_Events :: struct {using queue:core.Events(Interaction_Event)}
 INTERACTION_EVENT_CAPACITY :: 4096
 INTERACTION_PROVIDERS_MAX :: 8
 
-// A target emitted by a spatial provider (non-zero instance key).
+// An entity or a spatial instance. Only an instance may have no owner.
 Interaction_Candidate :: struct {
     entity:core.Entity, // owning entity (for sight self-hit and event routing), or core.NONE
-    instance:u64,       // non-zero stable key for this instance
-    position:[3]f32,    // world position for reach, Look cone and sight
+    instance:u64,       // 0 for the entity itself, otherwise a stable instance key
+    position:[3]f32,    // final world point, already including item.offset
     item:Interactable,
 }
 
-// Hook for a plugin (such as foliage) to feed non-entity spatial targets into
+// Hook for a plugin (such as foliage) to feed spatial targets into
 // interaction_step without engine/scene importing that plugin. Must not allocate.
 Interaction_Provider :: struct {
     query:proc(
@@ -248,11 +249,12 @@ interaction_target :: proc(
         entity:=core.entity_at(interactables,row)
         pose,exists:=core.get(view.aims.worlds,entity)
         if !exists {continue}
-        interaction_consider(&best,{entity=entity,instance=0,position=pose.position,item=core.at(interactables,row)})
+        item:=core.at(interactables,row)
+        point:=mm.transform_point(pose.transform,item.offset)
+        interaction_consider(&best,{entity=entity,position=point,item=item})
     }
     if view.providers.ptr!=nil && view.world.data!=nil {
         visit :: proc(user:rawptr,candidate:Interaction_Candidate) {
-            if candidate.instance==0 {return}
             interaction_consider(cast(^Interaction_Best)user,candidate)
         }
         for p in view.providers.providers[:min(int(view.providers.count),INTERACTION_PROVIDERS_MAX)] {

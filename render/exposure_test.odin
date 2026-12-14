@@ -36,9 +36,9 @@ exposure_snaps_on_frame_zero_cuts_and_gi_warmup :: proc(t: ^testing.T) {
 	r.settings.gi_enabled = true
 	testing.expect(t, exposure_should_snap(r, &v), "uninitialized GI snaps")
 	r.ddgi.valid = true
-	r.ddgi.needs_clear = true
+	r.ddgi.needs_clear = .All
 	testing.expect(t, exposure_should_snap(r, &v), "clearing GI snaps")
-	r.ddgi.needs_clear = false
+	r.ddgi.needs_clear = .None
 	r.gi_warm = true
 	testing.expect(t, exposure_should_snap(r, &v), "gi_warm snaps")
 	r.gi_warm = false

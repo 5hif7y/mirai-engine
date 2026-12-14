@@ -269,7 +269,10 @@ world_map_build :: proc(s:^Session,w:core.World_Ref,width,height:f32) {
         if ui.box(ctx,{id=ui.id(ctx,"world_map_line",index+1),width=ui.GROW,height=ui.fixed(OUTLINER_ROW),align_y=.Center}) {
             color:=shown_color(ctx,item.shown)
             // The dot of a section that loads is what works: it beats while it does.
-            if item.shown==.Loading {color=ui.color_alpha(color,u8(110+100*(0.5+0.5*math.sin(f32(ctx.time)*6))))}
+            if item.shown==.Loading {
+                ui.redraw_at(ctx,ctx.time)
+                color=ui.color_alpha(color,u8(110+100*(0.5+0.5*math.sin(f32(ctx.time)*6))))
+            }
             row:=ui.row(ctx,ui.id(ctx,"world_map_row",index+1),{label=entity_label(w,item.reference),detail=cost.gpu>0?base.bytes_text(cost.gpu):"",icon=.Dot,icon_color=color,icon_size=12,text_color=item.edited?SECTION_TEXT:{},selected=item.id==m.chosen || m.hovered==index+1,height=OUTLINER_ROW})
             if row.clicked {world_map_travel(s,w,m,index)}
             if item.overridden && ui.button(ctx,ui.id(ctx,"world_map_auto",index+1),{icon=.Revert,icon_color=ui.tone(ctx,"text_muted"),icon_size=13,variant="ghost",width=22,height=OUTLINER_ROW}).clicked {
@@ -308,7 +311,13 @@ world_map_costs :: proc(s:^Session,m:^World_Map,w:core.World_Ref) {
     h:=core.world_storage_of(w,core.Hierarchy)
     key:=[5]u64{u64(uintptr(w.data)),a!=nil?a.registry.revision:0,a!=nil?a.revision:0,u64(es.alive),h!=nil?h.version:0}
     now:=platform.clock_ns()
-    if key==m.costs_key && len(m.costs)==len(m.items) || len(m.costs)==len(m.items) && f64(now-m.costs_at)<MAP_COST_SECONDS*1e9 {return}
+    if len(m.costs)==len(m.items) {
+        if key==m.costs_key {return}
+        if left:=MAP_COST_SECONDS-f64(now-m.costs_at)*1e-9;left>0 {
+            ui.redraw_at(s.gui.ctx,s.gui.ctx.time+left)
+            return
+        }
+    }
     m.costs_key,m.costs_at=key,now
     clear(&m.costs)
     for item in m.items {append(&m.costs,Map_Cost{item.id,section_cost(s,w,item.reference)})}

@@ -38,6 +38,7 @@ package rhi
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -843,13 +844,30 @@ device_stats :: proc(d: ^Device) -> Device_Stats {
 	return s
 }
 
-// Transient memory of the frame being recorded. Valid until the frame slot is
-// reused (MAX_FRAMES_IN_FLIGHT frames later).
+// Mapped memory of a frame or an immediate upload. The device owns its buffer.
 Transient :: struct {
 	ptr:    rawptr,
 	buffer: Buffer,
 	offset: u64,
 	size:   u64,
+}
+
+// Reserve one writable storage buffer for a load between frames. Fill only
+// before immediate_end. The submission keeps its bytes until the GPU is done.
+immediate_upload_begin :: proc(d: ^Device, size: u64) -> (^Command_List, Transient) {
+	if size == 0 || size > u64(max(int)) - 15 {
+		set_error(d, "invalid immediate upload of %d bytes", size)
+		return nil, {}
+	}
+	cmd := immediate_begin(d)
+	if cmd == nil {return nil, {}}
+	buffer := immediate_staging_take(d, size)
+	ptr := buffer_mapped(d, buffer)
+	if ptr == nil {
+		immediate_end(d, cmd, wait = false)
+		return nil, {}
+	}
+	return cmd, {ptr = ptr, buffer = buffer, size = size}
 }
 
 // CPU time inside the wait and acquisition calls of this frame_begin.
@@ -1009,11 +1027,52 @@ align_up :: proc "contextless" (value, alignment: u64) -> u64 {
 	return (value + alignment - 1) / alignment * alignment
 }
 
+// Writes a region of a mip (texture_region_resolve) of every layer, whose
+// texels data holds in rows bytes_per_row apart, layer after layer.
+texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: u32, mip: u32 = 0, region := Texture_Region{}) -> bool {
+	t := pool_get(&d.textures, base.Handle(texture))
+	if t == nil || t.swapchain {set_error(d, "texture_upload needs a valid texture"); return false}
+	if t.desc.depth > 1 {set_error(d, "texture_upload: a 3D texture is written by shaders"); return false}
+	if mip >= t.desc.mip_levels {set_error(d, "texture_upload: mip %d out of range", mip); return false}
+	area, inside := texture_region_resolve(t.desc, mip, region)
+	if !inside {set_error(d, "texture_upload: the region %v is not inside mip %d or cuts its blocks", region, mip); return false}
+	row, rows := format_rows(t.desc.format, area.width, area.height)
+	rows *= u64(max(t.desc.layers, 1))
+	if u64(bytes_per_row) < row || u64(len(data)) < u64(bytes_per_row) * (rows - 1) + row {
+		set_error(d, "texture_upload: %d bytes do not cover %d layers of %dx%d", len(data), max(t.desc.layers, 1), area.width, area.height)
+		return false
+	}
+	cmd, staging := immediate_upload_begin(d, row * rows)
+	if cmd == nil {return false}
+	dst := cast([^]u8)staging.ptr
+	for y in 0 ..< rows {
+		mem.copy(&dst[y * row], &data[y * u64(bytes_per_row)], int(row))
+	}
+	cmd_copy_buffer_to_texture(cmd, staging.buffer, 0, texture, mip, area)
+	if .Sampled in t.desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
+	return immediate_end(d, cmd, false)
+}
+
 // The bytes of a mip of a texture, tightly packed, of all its layers.
 texture_level_bytes :: proc(desc: Texture_Desc, mip: u32) -> u64 {
 	area, _ := texture_region_resolve(desc, mip, {})
 	row, rows := format_rows(desc.format, area.width, area.height)
 	return row * rows * u64(max(desc.layers, 1))
+}
+
+@(private)
+texture_stage_levels :: proc(cmd: ^Command_List, texture: Texture, desc: Texture_Desc,
+	staging: Transient, levels: [][]u8) {
+	dst := cast([^]u8)staging.ptr
+	at: u64
+	for level, mip in levels {
+		at = align_up(at, 16)
+		size := texture_level_bytes(desc, u32(mip))
+		mem.copy(&dst[at], raw_data(level), int(size))
+		cmd_copy_buffer_to_texture(cmd, staging.buffer, staging.offset + at, texture, u32(mip))
+		at += size
+	}
+	if .Sampled in desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
 }
 
 // Validate the whole chain before reserving staging or recording a copy.

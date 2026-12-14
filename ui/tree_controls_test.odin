@@ -122,15 +122,15 @@ templates_format_numbers_bools_enums_and_plurals_as_the_language_does :: proc(t:
     test_shop_init(t,&s)
     defer test_shop_destroy(&s)
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",layout={direction=.Column}})
-    node :: proc(s:^Test_Shop,root:i32,name,text,field,path:string) {
-        tree_node(&s.tree,root,{kind=.Text,name=name,text=text,fields={{field,path},{},{},{}}})
+    node :: proc(s:^Test_Shop,root:i32,name,text:string) {
+        tree_node(&s.tree,root,{kind=.Text,name=name,text=text})
     }
-    node(&s,root,"gold","{gold:#,##0.00}","gold","Test.gold")
-    node(&s,root,"coins","{coins:#,##0}","coins","Test.coins")
-    node(&s,root,"alive","{alive:Yes|No} {alive}","alive","Test.alive")
-    node(&s,root,"weapon","{weapon:Sword=Espada|Bow=Arco} {weapon}","weapon","Test.weapon")
-    node(&s,root,"plural","{coins:one=# coin|few=# coins (few)|many=# coins (many)|other=# coins}","coins","Test.coins")
-    node(&s,root,"percent","{amount:0.0%}","amount","Test.amount")
+    node(&s,root,"gold","{Test.gold:#,##0.00}")
+    node(&s,root,"coins","{Test.coins:#,##0}")
+    node(&s,root,"alive","{Test.alive:Yes|No} {Test.alive}")
+    node(&s,root,"weapon","{Test.weapon:Sword=Espada|Bow=Arco} {Test.weapon}")
+    node(&s,root,"plural","{Test.coins:one=# coin|few=# coins (few)|many=# coins (many)|other=# coins}")
+    node(&s,root,"percent","{Test.amount:0.0%}")
     testing.expect(t,test_shop_instance(&s))
     s.values={gold=12345.25,coins=1234,alive=true,weapon=.Bow,amount=0.256}
     ctx:Context
@@ -161,10 +161,10 @@ templates_format_numbers_bools_enums_and_plurals_as_the_language_does :: proc(t:
     s.values.coins=1000000
     shows(t,&ctx,&input,&s,"es","1.000.000 coins (many)")
     // A name the enum lacks, or a category no language has, makes no instance.
-    for spec in ([]string{"{weapon:Axe=Hacha}","{coins:lots=#}"}) {
+    for spec in ([]string{"{Test.weapon:Axe=Hacha}","{Test.coins:lots=#}"}) {
         bad:Test_Shop
         test_shop_init(t,&bad)
-        tree_node(&bad.tree,-1,{kind=.Text,name="bad",text=spec,fields={{"weapon","Test.weapon"},{"coins","Test.coins"},{},{}}})
+        tree_node(&bad.tree,-1,{kind=.Text,name="bad",text=spec})
         testing.expectf(t,!test_shop_instance(&bad) && bad.instance.failure.template,"%s fails",spec)
         test_shop_destroy(&bad)
     }
@@ -272,9 +272,28 @@ the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses 
     input.pad={}
     test_shop_drag_frame(&ctx,&input,&s,&by_focus)
     testing.expect(t,ctx.drag.id==0 && test_paint(&ctx,"Apple")==nil,"lost focus cancels carried drag")
+    // If the target precedes the source, the source sees the release after the target consumes it.
+    clear(&by_pointer)
+    test_point(&input,test_rect(t,&ctx,tree_element_id(&ctx,"pear")))
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_press(&input)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_point(&input,basket)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_release(&input)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    started,dropped:=0,0
+    for e in by_pointer {
+        if e.kind==.Dragged && e.name==p {started+=1}
+        if e.kind==.Dropped && e.name==k && e.from==p {dropped+=1}
+    }
+    testing.expectf(t,started==1 && dropped==1,"one drag to an earlier target: %v",by_pointer[:])
     // A rejecting child Drop inside an accepting parent Drop emits only Drop_Refused (no double drop).
+    tree_instance_destroy(&s.instance)
     outer:=tree_node(&s.tree,root,{kind=.Box,name="outer_drop",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(40),height=fixed(40)}})
     tree_node(&s.tree,outer,{kind=.Box,name="inner_wall",style=plain,flags={.Drop},accepts="stone",layout={width=fixed(40),height=fixed(40)}})
+    tree_instance_destroy(&s.instance)
     testing.expect(t,test_shop_instance(&s))
     test_frame(&ctx,&input,test_shop_build,&s)
     clear(&by_pointer)
@@ -438,6 +457,8 @@ a_state_turns_its_node_and_the_transition_carries_the_turn :: proc(t:^testing.T)
     ctx:Context
     test_shop_context(t,&ctx)
     defer context_destroy(&ctx)
+    focus:=Color{0,200,255,255}
+    test_tone_set(&ctx,"focus",focus)
     input:=test_input()
     test_frame(&ctx,&input,test_shop_build,&s)
     r:=test_rect(t,&ctx,tree_element_id(&ctx,"badge"))
@@ -445,17 +466,24 @@ a_state_turns_its_node_and_the_transition_carries_the_turn :: proc(t:^testing.T)
     test_frame(&ctx,&input,test_shop_build,&s)
     frame:=test_frame(&ctx,&input,test_shop_build,&s)
     // The box of the vertices of each shape: a 60 by 20 box turned a quarter is 20 by 60 around the same center.
-    turned:=0
+    fill,shadow,ring:=0,0,0
     v:=frame.vertices
     for i:=0;i+6<=len(v);i+=6 {
         if quad_kind(v[i].quad)!=.Shape {continue}
         lo,hi:=[2]f32{max(f32),max(f32)},[2]f32{min(f32),min(f32)}
         for k in 0..<6 {lo={min(lo.x,v[i+k].position.x),min(lo.y,v[i+k].position.y)};hi={max(hi.x,v[i+k].position.x),max(hi.y,v[i+k].position.y)}}
         shape:=frame.shapes[quad_data(v[i].quad)]
-        center:=rect_center(r)+(shape.bounds.xy+shape.bounds.zw*0.5-rect_center(r))
-        if hi.y-lo.y>hi.x-lo.x && test_near((lo.x+hi.x)*0.5,center.x,0.5) && test_near((lo.y+hi.y)*0.5,center.y,0.5) {turned+=1}
+        center:=rect_center(r)
+        if hi.y-lo.y<=hi.x-lo.x || !test_near((lo.x+hi.x)*0.5,center.x,0.5) || !test_near((lo.y+hi.y)*0.5,center.y,0.5) {continue}
+        switch {
+        case shape.params.y==SHAPE_SHADOW && shape.fill==shape_color({0,0,0,255}): shadow+=1
+        case shape.fill==shape_color({200,0,0,255}): fill+=1
+        case shape.stroke==shape_color(focus) && shape.bounds=={r.x-2,r.y-2,r.w+4,r.h+4}: ring+=1
+        }
     }
-    testing.expectf(t,turned==2,"the fill and the shadow of the hovered node are turned, %d are",turned)
+    testing.expect_value(t,fill,1)
+    testing.expect_value(t,shadow,1)
+    testing.expect_value(t,ring,1)
 }
 
 // The layout transition of a style carries the rectangle of its node to a new layout: from where
@@ -571,7 +599,7 @@ a_list_with_a_key_carries_its_items_where_they_move :: proc(t:^testing.T) {
         moving,_:=tree_style(&tree,{layout_transition=0.25})
         list:=tree_node(&tree,-1,{kind=.List,name="board",bind_items=c.items,bind_key=c.key,bind_value="Test.count",layout={direction=.Column}})
         named:=c.items=="Test.rows"
-        row:=int(tree_node(&tree,list,{kind=.Button,name="row",style=moving,bind_text="name" if named else "",layout={width=fixed(40),height=fixed(10)}}))
+        row:=int(tree_node(&tree,list,{kind=.Button,name="row",style=moving,text="{name}" if named else "",layout={width=fixed(40),height=fixed(10)}}))
         board:=Test_Board{count=3}
         rows :: proc(board:^Test_Board,names:[3]string,first:int) {
             for &r,i in board.rows {
@@ -721,7 +749,7 @@ a_field_and_a_number_node_follow_their_flags_and_range :: proc(t:^testing.T) {
     defer test_shop_destroy(&s)
     style,_:=tree_style(&s.tree,{fill={30,30,30,255},mark={255,200,0,255},text={size=12,color={255,255,255,255}}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="form",layout={direction=.Column,gap=4}})
-    tree_node(&s.tree,root,{kind=.Field,name="pin",style=style,text="Your pin",bind_text="Test.note",limit=3,flags={.Password}})
+    tree_node(&s.tree,root,{kind=.Field,name="pin",style=style,text="Your pin",bind_value="Test.note",limit=3,flags={.Password}})
     tree_node(&s.tree,root,{kind=.Number,name="count",style=style,bind_value="Test.coins",range={0,10,1}})
     testing.expect(t,test_shop_instance(&s))
     ctx:Context

@@ -227,7 +227,7 @@ Device :: struct {
 	swapchain_ext:     bool,
 	scratch_alignment: u64,
 	memory:            Vk_Memory_Pools,  // where buffers and textures live
-	staging:           [VK_IMMEDIATE_SLOTS]Buffer, // what the uploads of each slot copy from (vk_staging_take), kept for its next ones
+	staging:           [VK_IMMEDIATE_SLOTS]Buffer, // what the uploads of each slot copy from (immediate_staging_take), kept for its next ones
 	staging_once:      [VK_IMMEDIATE_SLOTS]Buffer, // of an upload larger than VK_STAGING_KEPT_BYTES: released once it ended
 	fresh:             [dynamic]Buffer,  // of GPU memory, made between lists: the next list zeroes them (vk_zero_new)
 	immediate_open:    bool,             // between immediate_begin and immediate_end
@@ -255,7 +255,7 @@ Device :: struct {
 	immediate_pool:    vk.CommandPool,
 	immediate_cmds:    [VK_IMMEDIATE_SLOTS]vk.CommandBuffer,
 	immediate_fences:  [VK_IMMEDIATE_SLOTS]vk.Fence,
-	immediate_busy:    [VK_IMMEDIATE_SLOTS]bool, // the GPU may still run the upload the slot submitted
+	immediate_busy:    bit_set[0 ..< VK_IMMEDIATE_SLOTS; u32], // submitted uploads not yet retired
 	immediate_at:      int,                      // the slot of the next transaction
 	immediate:         Command_List,
 	unframed:          [dynamic]Vk_Deferred,     // deleted between frames after an upload: they wait for the next frame (vk_defer)
@@ -371,7 +371,9 @@ vk_idle :: proc(d: ^Device) -> bool {
 	if !vk_wait_timeline(d, d.timeline_value) {return false}
 	// The submissions are done: what is left is presentation.
 	sync.guard(&d.queue_lock)
-	return vk_check(d, d.dvk.DeviceWaitIdle(d.handle), "vkDeviceWaitIdle")
+	if !vk_check(d, d.dvk.DeviceWaitIdle(d.handle), "vkDeviceWaitIdle") {return false}
+	for at in d.immediate_busy {vk_immediate_retire(d, at)}
+	return true
 }
 
 @(private)
@@ -984,13 +986,11 @@ vk_create_frames :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	return true
 }
 
-// Writes the pipelines kept across runs now, after a write another thread is
-// making: what was compiled survives a process that ends without destroying
-// the device. Without a path, nothing.
+// Flushes pending compiles at the end of startup or before an early exit.
+// Only device teardown needs to persist recency changes on a warm cache.
 device_pipelines_keep :: proc(d: ^Device) {
 	if d == nil || d.store_path_len == 0 {return}
-	path := string(d.store_path[:d.store_path_len])
-	for !pipeline_store_save(&d.pipelines_kept, path) && sync.atomic_load(&d.pipelines_kept.saving) {time.sleep(10 * time.Millisecond)}
+	pipeline_store_flush(&d.pipelines_kept, string(d.store_path[:d.store_path_len]))
 }
 
 device_destroy :: proc(d: ^Device) {
@@ -1310,6 +1310,8 @@ frame_begin :: proc(
 	if !vk_submit_textures(d) {return nil, false}
 	f := &d.frames[d.slot]
 	if !frame_collect(d, d.slot, waits) {return nil, false}
+	// Retire the last uploads of a load even if play never reuses their slots.
+	_ = vk_uploads_busy(d)
 	// Before the deletions: the copy of this slot stops naming what goes.
 	vk_table_take(d, table_copy(false, d.slot))
 	vk_flush_deletions(d, f)
@@ -1494,26 +1496,30 @@ VK_IMMEDIATE_SLOTS :: 32
 @(private)
 vk_immediate_slot :: proc(d: ^Device) -> bool {
 	at := d.immediate_at
-	if d.immediate_busy[at] {
+	if at in d.immediate_busy {
 		if !vk_waited(d, d.dvk.WaitForFences(d.handle, 1, &d.immediate_fences[at], true, GPU_WAIT_LIMIT_NS), "upload wait") {return false}
-		d.immediate_busy[at] = false
+		vk_immediate_retire(d, at)
 	}
+	return true
+}
+
+@(private)
+vk_immediate_retire :: proc(d: ^Device, at: int) {
+	d.immediate_busy -= {at}
 	if d.staging_once[at] != 0 {
 		vk_release_buffer_now(d, d.staging_once[at])
 		d.staging_once[at] = 0
 	}
-	return true
 }
 
 // Whether an upload sent without waiting may still run.
 @(private)
 vk_uploads_busy :: proc(d: ^Device) -> bool {
 	if d.texture_batch.count != 0 {return true}
-	for &busy, at in d.immediate_busy {
-		if busy && d.dvk.GetFenceStatus(d.handle, d.immediate_fences[at]) == .SUCCESS {busy = false}
+	for at in d.immediate_busy {
+		if d.dvk.GetFenceStatus(d.handle, d.immediate_fences[at]) == .SUCCESS {vk_immediate_retire(d, at)}
 	}
-	for busy in d.immediate_busy {if busy {return true}}
-	return false
+	return d.immediate_busy != {}
 }
 
 // Submits an immediate list; wait: until the GPU ran it, otherwise it is an
@@ -1543,8 +1549,9 @@ vk_immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait: bool) -> bool {
 	watchdog_sent(d, d.timeline_value, d.frame_number, -1)
 	if wait {
 		if !vk_waited(d, d.dvk.WaitForFences(d.handle, 1, &fence, true, GPU_WAIT_LIMIT_NS), "immediate wait") {return false}
+		vk_immediate_retire(d, at)
 	} else {
-		d.immediate_busy[at] = true
+		d.immediate_busy += {at}
 		d.immediate_at = (at + 1) % VK_IMMEDIATE_SLOTS
 	}
 	return !device_lose_take(d) || vk_check(d, .ERROR_DEVICE_LOST, "immediate submit")

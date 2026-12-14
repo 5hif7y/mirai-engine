@@ -2,6 +2,7 @@ package editor
 
 import "core:mem"
 import "core:testing"
+import "mirai:core"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -63,4 +64,38 @@ named_bit_sets_keep_axis_groups_inside_details_and_toggle_wide_members :: proc(t
     if !testing.expect(t,found && wide_rect.x+wide_rect.w<=264) {return}
     inspector_bits_frame(t,&ctx,wide_type,mem.ptr_to_bytes(&wide),264,{size=input.size,pointer=ui.rect_center(wide_rect),down={.Left},pressed={.Left}})
     testing.expect_value(t,wide,Inspector_Wide_Flags{.Visible,.Receives_Player_Collisions})
+}
+
+@(test)
+equal_segments_must_fit_the_longest_choice :: proc(t:^testing.T) {
+    Choice :: enum u8 {A,B,C,Long_Option_Name}
+    Value :: struct {mode:Choice}
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx)) {return}
+    defer ui.context_destroy(&ctx)
+    schema:serial.Schema
+    serial.schema_init(&schema,context.temp_allocator)
+    index,_:=serial.schema_add(&schema,Value)
+    field:=serial.schema_fields(&schema,index)[0]
+    gui:=Editor_Ui{ctx=&ctx}
+    inspector:Inspector
+    session:=Session{gui=&gui,inspector=&inspector}
+    current,defaults:Value
+    current.mode=.Long_Option_Name
+    world:core.World_Info
+    held:=Inspect{s=&session,w={info=&world},held=1,schema=&schema,of=index,value=cast([^]u8)&current,defaults=cast([^]u8)&defaults,size=size_of(Value)}
+    for room in ([]f32{200,600}) {
+        held.width=ui.metric(&ctx,"label_width")+REVERT_SIDE+16+room
+        ui.frame_begin(&ctx,{size={900,400},pointer_absent=true})
+        if ui.box(&ctx,{width=ui.fixed(held.width),height=ui.FIT,direction=.Column}) {
+            field_row(&held,field,"Mode",0,0)
+        }
+        output:=ui.frame_end(&ctx)
+        testing.expect(t,!output.overflow && ctx.stats.layout_errors==0)
+        _,menu:=ui.widget_rect(&ctx,ui.id(&ctx,"enum",1))
+        testing.expect_value(t,menu,room==200)
+        readable_choice:=false
+        for &paint in ctx.paints[:ctx.paint_count] {readable_choice||=paint.text=="Long option name"}
+        testing.expect(t,readable_choice,"the menu and segments display the same name")
+    }
 }

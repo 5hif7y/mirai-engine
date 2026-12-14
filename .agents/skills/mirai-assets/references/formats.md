@@ -105,7 +105,7 @@ live in their plugins.
 | `.scene` | `SCEN` | `entities`, per-component tables, `scene`, `overrides`, `off` (`Header_Flag.Prefab` -> [prefab](scenes.md#prefab)) |
 | `.anim` | `ANIM` | `clips`, `tracks`, `keys`, `markers`, bulk `streams` (cooked only) |
 | `.sound` / `.sound_set` | `SND ` / `SSET` | `sound` + bulk `samples`/`file`; `sound_set` |
-| `.ui` / `.records` | `UI  ` / `RCDS` | `ui.Tree_Data` tables (`ui/tree_data.odin`); `records`, `rows` (`id`,`name`,`value`), `texts`, bulk `text` |
+| `.ui` / `.records` | `UI  ` / `RCDS` | UTF-8 JSON in source, cooked `ui.Tree_Data` tables (`ui/tree_data.odin`), `records`, `rows` (`id`,`name`,`value`), `texts`, bulk `text` |
 | `.particle` / `.fracture` | `PART` / `FRAC` | [`vfx`](../../mirai-world/references/vfx.md#format); `fracture`, `pieces`, `connections`, `vertices`, `indices` |
 | `.pcg` / `.physics_cache` | `PCGG` / `PCAC` | `pcg`, `layers`, `cells` (`plugins/pcg/runtime/source.odin`); [`physics_cache`](../../mirai-plugins/references/physics-cache.md) |
 
@@ -129,6 +129,10 @@ reads header + `IMPT` before bulk chunks.
 
 ### Upgrades
 
+Opening a project brings binary `.ui` versions 12 through 17 to the v17 schema and then writes
+JSON source version 1. The converter keeps ids, resolves imported widgets, replaces text aliases
+in translations and validates the import graph before writing. Cooked tables are rebuilt.
+
 Asset formats are the one thing that keeps compatibility: a project made with an older engine
 opens. `cook/upgrade` holds it all.
 
@@ -140,6 +144,8 @@ opens. `cook/upgrade` holds it all.
   `SCENE_VERSION`. A step is frozen: it declares the layouts of its two versions itself, with the
   defaults a field had then, and reads the old one by field names
   (`scene_5`: `Mesh_Renderer.materials[8]` to `material` + `Material_Slots`).
+  An additive field such as `Interactable.offset` needs no step or version bump. Name migration
+  keeps the other fields and supplies zero for the missing offset, preserving the pivot.
   `asset.scene_from_document` adopts a scene of the version a step reads.
 - **Opening a project runs them.** `upgrade.project_open` scans the assets of the project, of
   its plugins and the recipes of both; each file older than the build goes through the steps from

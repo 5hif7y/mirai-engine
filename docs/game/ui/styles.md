@@ -1,8 +1,7 @@
 # Styles, tokens and shared components
 
-The look of a `.ui` is by name, in its document ([writing-ui.md](writing-ui.md)): tokens, styles
-that extend others, states inline, the layout nodes share, and named animations. Each resolves when
-the file is written and linked, never per frame. A reusable piece is a widget, a `.ui` of its own.
+A [UI document](writing-ui.md) resolves named styles and tokens at load time.
+[Responsive rules](layout.md) adjust layout and appearance as the available space changes.
 The template's `assets/menu/theme.ui` is the example of tokens and styles, and its `panel.ui`,
 `select_row.ui`, `check_row.ui` and `button.ui` of widgets: read them with `ui.inspect`.
 
@@ -50,8 +49,8 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
   its size in the layout, never with an animation. `blur` blurs what is behind the node, for a
   pause screen; `cursor` is what the pointer shows over it ([cursor](cursor.md)).
 - Layout goes in a style too: `width`, `height`, `direction`, `gap`, `padding`, `align_x`,
-  `align_y`. A node takes it and states only what differs; a change of the style reaches every node
-  that uses it.
+  `align_y`, `justify` and `z_order`. A node only needs to specify what differs.
+  Set `responsive` on a style or a node to match a surface or container breakpoint.
 - A `Text` or a `Rich_Text` with `"wrap": "words"` breaks at whatever width it ends with (`"grow"`,
   `"50%"`, a number, or `"fit"` inside something narrower) and is as high as its lines.
   `"align_y": "baseline"` on a row puts texts of different sizes on one baseline.
@@ -71,30 +70,29 @@ use says by name. `use` it and name it by its file, without an extension. This i
 
 ```json
 {"use": ["menu/theme.ui"],
- "params": {"label": "label.text", "options": "control.text", "bind": "data"},
+ "params": {"label": "label", "options": "control.text", "bind": "control"},
  "nodes": [{"name": "row", "kind": "Box", "style": "row", "children": [
    {"name": "label", "kind": "Text", "style": "row_label"},
-   {"name": "control", "kind": "Selector", "style": "selector", "bind_value": "@"}]}]}
+   {"name": "control", "kind": "Selector", "style": "selector"}]}]}
 ```
 
 And a screen that uses it:
 
 ```json
 {"use": ["menu/theme.ui", "menu/select_row.ui"],
- "nodes": [{"name": "sun", "kind": "select_row", "label": "Sun shadows",
-            "options": "Off|On", "bind": "Graphics_Settings.sun_shadows"}]}
+ "nodes": [{"name": "shadows", "kind": "select_row", "label": "Shadows",
+            "options": "Off|Low|Medium|High|Ultra", "bind": "Graphics_Settings.shadows"}]}
 ```
 
-- `params` says where each goes: `node.field` (`text`, `style`, `bind_text`, `bind_value`,
-  `data`...) or `field` of its root. Past a widget it uses, `node.parameter` hands a parameter of
-  that one to its own uses. A use says them by name, and the keys of a node for its root;
-  `children` is what it holds.
-- A node with `"slot": true`, the last of its file, holds what a use holds.
-- `data` gives what paths that start with `@` read: `@` is that path of the game, `@hp` its field
-  `hp`. Paths of the rest of the widget read what the screen reads.
-- The visual editor shows them: a root has a Parameters card, each use a row per parameter in its
-  Widget card, and "Make widget" makes one of a Box with a parameter per named text or binding.
-  What a use gave follows a parameter moved or renamed.
+- In `params`, a node name picks its main input. Here `label` sets text and `control` binds
+  the selection. A field name means the root field. When a child has the same name, use `.field`
+  for the root or `node.field` for the child. Use `node.parameter` to forward a nested widget
+  parameter. Reading returns the full target.
+- A lone Box accepts children. Otherwise put `"slot":true` on the last container whose
+  subtree ends the file. `data` sets the source for paths like `@hp`. Other paths stay absolute.
+- In the editor, Make widget exposes named texts and bindings as parameters. Edit them on
+  the root's Parameters card. Each use gets a Widget card with typed pickers. Advanced holds
+  data and overrides. Values follow a parameter moved or renamed.
 
 ## Animations
 

@@ -1,5 +1,6 @@
 package modular
 
+import "core:math/linalg"
 import "mirai:core"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
@@ -39,7 +40,7 @@ Port :: struct {
     mate:core.Entity `mirai:"readonly"`,    // the port it is joined to; none: free. Only join and separate write it
 }
 
-@(component,replicated,shared,description="The air of the Module over it, on a dry box (a Fluid of density 0 in a Box Volume): it floods through the open ports of its hull that are under a fluid, and drains while none is.")
+@(component,replicated,shared,description="The air of the Module over it, on a dry volume (a Fluid of density 0 in a Box or Outline Volume): it floods through the open ports of its hull that are under a fluid, and drains while none is.")
 Enclosure :: struct {
     flood:f32 `mirai:"min=0,unit=m/s"`,     // how fast the fluid rises in it through an open port
     drain:f32 `mirai:"min=0,unit=m/s"`,     // how fast it falls where it stands over what its ports let in; 0: it stays
@@ -49,20 +50,29 @@ Enclosure :: struct {
 ENCLOSURE_DEFAULT :: Enclosure{flood=0.25}
 
 PORT_PROBE :: f32(0.25) // m out of a port along its forward, where the fluid that would come in through it is read
+PORT_LINK_DISTANCE :: f32(0.02) // m within which extra free ports on a joined module auto-link face to face
+PORT_LINK_COS :: f32(0.99)      // cosine tolerance for opposite forwards and aligned ups on auto-link
 
-Modular_Op :: enum u8 {Join,Separate,Seal}
+Modular_Op :: enum u8 {Join,Separate,Seal,Link}
 
-// Joins a port to another, separates it from its mate, or seals/unseals it.
+// Joins a port to another, links two aligned ports without moving, separates one from its mate, or seals/unseals it.
 Modular_Request :: struct {op:Modular_Op,port,onto:core.Entity,sealed:bool}
 
 @(storage,queue)
 Modular_Requests :: struct {queue:core.Queue(Modular_Request)}
 
 // Places the module of port so that port meets onto face to face, and links
-// the two. A join that cannot be is a problem of port that says why
+// them (plus any other free ports of the placed module that land face to face).
+// A join that cannot be is a problem of port that says why
 // (modular.port, modular.kind, modular.joined, modular.same, modular.place).
 join :: proc(requests:^Modular_Requests,port,onto:core.Entity) {
     if requests!=nil {core.offer(&requests.queue,Modular_Request{op=.Join,port=port,onto=onto})}
+}
+
+// Links two free ports of the same kind on different modules without moving either
+// (for closing loops or multi-port junctions).
+link :: proc(requests:^Modular_Requests,port,onto:core.Entity) {
+    if requests!=nil {core.offer(&requests.queue,Modular_Request{op=.Link,port=port,onto=onto})}
 }
 
 // Unlinks a port from its mate; nothing moves.
@@ -122,6 +132,38 @@ module_joined :: proc(ports:^core.Table(Port,$A),modules:^core.Table(Module,.Rea
     return false
 }
 
+// Links any other free ports under module that now sit face to face with free
+// ports of the same kind on other modules, closing loops on join.
+@(private)
+auto_link_module_ports :: proc(
+    ports:^core.Table(Port),modules:^core.Table(Module,.Read),
+    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),module:core.Entity,
+) {
+    for row in 0..<core.count(ports) {
+        e:=core.entity_at(ports,row)
+        p:=core.at(ports,row)
+        if joined(ports,e,p) || module_of(modules,parents,e)!=module {continue}
+        w_a,ok_a:=core.world_of(transforms,parents,e)
+        if !ok_a {continue}
+        fwd_a,up_a:=mm.quat_forward(w_a.rotation),mm.quat_rotate(w_a.rotation,{0,1,0})
+        for other_row in 0..<core.count(ports) {
+            if other_row==row {continue}
+            o:=core.entity_at(ports,other_row)
+            q:=core.at(ports,other_row)
+            if q.kind!=p.kind || joined(ports,o,q) {continue}
+            other_mod:=module_of(modules,parents,o)
+            if other_mod==core.NONE || other_mod==module {continue}
+            w_b,ok_b:=core.world_of(transforms,parents,o)
+            if !ok_b || linalg.length(w_a.position-w_b.position)>PORT_LINK_DISTANCE {continue}
+            fwd_b,up_b:=mm.quat_forward(w_b.rotation),mm.quat_rotate(w_b.rotation,{0,1,0})
+            if linalg.dot(fwd_a,fwd_b)>-PORT_LINK_COS || linalg.dot(up_a,up_b)<PORT_LINK_COS {continue}
+            core.edit(ports,e).mate=o
+            core.edit(ports,o).mate=e
+            break
+        }
+    }
+}
+
 @(step="fixed",server)
 modular_join :: proc(
     requests:^Modular_Requests,ports:^core.Table(Port),modules:^core.Table(Module,.Read),
@@ -142,23 +184,28 @@ modular_join :: proc(
             if mate:=core.edit(ports,port.mate);mate!=nil && mate.mate==asked.port {mate.mate=core.NONE}
             port.mate=core.NONE
             continue
-        case .Join:
+        case .Join,.Link:
         }
         onto:=core.edit(ports,asked.onto)
         module:=module_of(modules,placer.parents,asked.port)
+        onto_module:=module_of(modules,placer.parents,asked.onto)
         switch {
         case onto==nil:
             core.report(problems,asked.port,"modular.port","it was asked to join %v, which has no Port; join it to the entity that has the Port",asked.onto)
         case module==core.NONE:
             core.report(problems,asked.port,"modular.port","its Port is under no Module, so a join has nothing to place; add a Module to the root of its part")
-        case module==module_of(modules,placer.parents,asked.onto):
+        case onto_module==core.NONE:
+            core.report(problems,asked.onto,"modular.port","its Port is under no Module; add a Module to the root of its part")
+        case module==onto_module:
             core.report(problems,asked.port,"modular.same","it was asked to join %v, a port of its own Module; join it to a port of another",asked.onto)
         case port.kind!=onto.kind:
             core.report(problems,asked.port,"modular.kind","its Port of kind %d does not mate %v, of kind %d; join ports of the same kind",port.kind,asked.onto,onto.kind)
         case joined(ports,asked.port,port^) || joined(ports,asked.onto,onto^):
             core.report(problems,joined(ports,asked.port,port^)?asked.port:asked.onto,"modular.joined","its Port is joined to %v already; separate it first (modular.separate)",joined(ports,asked.port,port^)?port.mate:onto.mate)
-        case module_joined(ports,modules,placer.parents,module):
-            core.report(problems,asked.port,"modular.joined","its Module %v is already joined at another port; join the free Module onto this one or separate it first",module)
+        case asked.op==.Join && module_joined(ports,modules,placer.parents,module):
+            core.report(problems,asked.port,"modular.joined","its Module %v is already joined at another port; join the free Module onto this one, link them (modular.link), or separate it first",module)
+        case asked.op==.Link:
+            port.mate,onto.mate=asked.onto,asked.port
         case:
             at,_:=core.world_of(placer.transforms,placer.parents,module)
             here,_:=core.world_of(placer.transforms,placer.parents,asked.port)
@@ -169,6 +216,7 @@ modular_join :: proc(
                 continue
             }
             port.mate,onto.mate=asked.onto,asked.port
+            auto_link_module_ports(ports,modules,placer.transforms,placer.parents,module)
         }
     }
 }
@@ -238,11 +286,11 @@ modular_flood :: proc(
         module:=core.row_of(modules,module_of(modules,parents,e))
         fluid,dry:=core.get(fluids,e)
         region,has_region:=core.get(volumes,e)
-        // The air of its box when dry, upright as the physics makes it: from its floor to its top.
+        // The air of its volume when dry, upright as the physics makes it: from its floor to its top.
         world,_:=core.world_of(transforms,parents,e)
         half:=region.extents.y*abs(world.scale.y)
-        if module<0 || !dry || fluid.density>0 || !has_region || region.shape!=.Box || !(half>0) {
-            core.report(problems,e,"modular.enclosure","its Enclosure floods nothing: it goes on the entity of a dry box (a Fluid of density 0 in a Box Volume) under a Module; add them")
+        if module<0 || !dry || fluid.density>0 || !has_region || (region.shape!=.Box && region.shape!=.Outline) || !(half>0) {
+            core.report(problems,e,"modular.enclosure","its Enclosure floods nothing: it goes on the entity of a dry volume (a Fluid of density 0 in a Box or Outline Volume) under a Module; add them")
             continue
         }
         hull:=state.hull[module]

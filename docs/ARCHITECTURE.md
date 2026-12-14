@@ -333,6 +333,10 @@ Numbered layers; a package only imports lower layers.
   and reads an asset kept in `store` by parts.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
+- **3** `host/uitree` joins `asset` and `ui` to load source and cooked interfaces and their
+  widget imports. `cook/uitree` validates trees before edits and writes binary interface tables.
+  The read-only loader in `ui/doc_load.odin` resolves JSON into flat `ui.Tree_Data`. Source edits
+  and JSON output belong to `cook/author/ui_json.odin` at engine time.
 - **3** `render`, `platform`: hybrid renderer and SDL3. `render/abi` declares the constants the
   renderer shares with its shaders, on top of `asset` alone: `cook/shaders` imports it to write
   them for the shaders, since the tool cannot import `render`.

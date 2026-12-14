@@ -31,6 +31,7 @@ Step :: struct {
 
 // What a step reads besides its document.
 Context :: struct {
+    translations:map[string]^UI_Strings_17,
     types:^asset.Types,
     registry:^asset.Registry, // the assets of the project the file is of; nil for a file on its own
     slots:map[base.Asset_Id]int, // the slots of the meshes asked for (mesh_slots)
@@ -54,11 +55,15 @@ steps :: proc() -> []Step {
         {asset.KIND_SCENE,6,scene_6},
         {asset.KIND_SCENE,7,scene_7},
         {asset.KIND_MESH,14,mesh_14},
+        {asset.KIND_ANIMATION,6,animation_6},
         {asset.Fourcc(0x52414843),12,character_12}, // CHAR
         {asset.Fourcc(0x52414843),13,character_13},
         {asset.Fourcc(0x52414843),14,character_14},
         {asset.KIND_UI,12,ui_12},
         {asset.KIND_UI,13,ui_13},
+        {asset.KIND_UI,14,ui_14},
+        {asset.KIND_UI,15,ui_15},
+        {asset.KIND_UI,16,ui_16},
         {PCG_KIND,2,pcg_2},
         {PARTICLE_KIND,14,particle_14},
         {FRACTURE_KIND,4,fracture_4},
@@ -93,7 +98,20 @@ made_again :: proc(table:[]Step,kind:asset.Fourcc,version:u16) -> bool {
 // no bytes. Version: no step reads its version.
 bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) -> (out:[]u8,changed:bool,error:asset.Error) {
     header:=asset.header_read(data) or_return
+    if header.kind!=asset.KIND_UI || header.kind_version==asset.UI_VERSION {
+        return binary_bytes(data,c,table,allocator)
+    }
+    // v17 is the last binary source. Subsequent container versions are cook outputs.
+    staged,moved:=binary_bytes(data,c,table,context.temp_allocator) or_return
+    out,error=ui_source(staged if moved else data,c,allocator)
+    return out,error==.None,error
+}
+
+@(private)
+binary_bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) -> (out:[]u8,changed:bool,error:asset.Error) {
+    header:=asset.header_read(data) or_return
     first,last,known:=versions(table,header.kind)
+    if header.kind==asset.KIND_UI && header.kind_version==asset.UI_VERSION {known=false}
     streams,has_streams:=streams_version(data)
     old_streams:=has_streams && streams==0 && !made_again(table,header.kind,header.kind_version)
     if !old_streams && (!known || header.kind_version==last) {return}
@@ -170,6 +188,7 @@ registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plu
     report.upgraded,report.failures,report.notes=make([dynamic]Upgraded,allocator),make([dynamic]string,allocator),make([dynamic]string,allocator)
     Stale :: struct {path:string,id:base.Asset_Id}
     stale:=make([dynamic]Stale,context.temp_allocator)
+    has_ui:=false
     for &found in r.files {
         if found.state!=.Asset {
             _,native:=asset.kind_of_extension(found.path)
@@ -181,19 +200,47 @@ registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plu
         }
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
         _,last,known:=versions(table,found.kind)
+        if found.ui_source {continue}
+        if found.kind==asset.KIND_UI && found.kind_version!=asset.UI_VERSION {
+            has_ui=true
+            continue
+        }
         if !known || found.kind_version==last {
             if made_again(table,found.kind,found.kind_version) {continue}
             if !file_streams_0(asset.registry_file_path(r,found.path,context.temp_allocator)) {continue}
         }
         append(&stale,Stale{found.path,found.id})
     }
-    if len(stale)==0 {return}
+    if !has_ui && len(stale)==0 {return}
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
     c:=Context{types=&types,registry=r}
     defer delete(c.slots)
     written:=make([dynamic]string,context.temp_allocator)
+    if has_ui {
+        staged:=make(map[string][]u8,context.temp_allocator)
+        if path,why:=ui_stage(&c,table,&staged);why!="" {
+            append(&report.failures,fmt.aprintf("%s could not be upgraded: %s",path,why,allocator=allocator))
+            return
+        }
+        count:=0
+        // Keep the field maps in the binaries until every translation is on disk.
+        for interfaces in ([2]bool{false,true}) {
+            for path,data in staged {
+                if (filepath.ext(path)==".ui")!=interfaces {continue}
+                full:=asset.registry_file_path(r,path,context.temp_allocator)
+                if serial.file_write_atomic(full,data)!=.None {
+                    append(&report.failures,fmt.aprintf("%s could not be upgraded: write failed",full,allocator=allocator))
+                    continue
+                }
+                append(&written,path)
+                if interfaces {count+=1}
+            }
+            if len(report.failures)>0 {break}
+        }
+        if count>0 {append(&report.upgraded,Upgraded{asset.KIND_UI,asset.UI_SOURCE_VERSION,count})}
+    }
     for found in stale {
         full:=asset.registry_file_path(r,found.path,context.temp_allocator)
         c.left={}
@@ -265,6 +312,7 @@ file :: proc(path:string,c:^Context,table:[]Step) -> (kind:asset.Fourcc,version:
     if !changed {return}
     if serial.file_write_atomic(path,out)!=.None {return kind,0,false,.IO}
     if _,last,_:=versions(table,kind);header.kind_version!=last {version=last}
+    if kind==asset.KIND_UI {version=asset.UI_SOURCE_VERSION if header.kind_version!=asset.UI_VERSION else 0}
     return
 }
 

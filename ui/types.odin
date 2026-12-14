@@ -135,7 +135,7 @@ Stats :: struct {
     text_measured,text_reused:u32, // runs of text measured anew, and found measured by an earlier one
     // Requests refused since the context was created because a capacity was exhausted.
     dropped_elements,dropped_widgets,dropped_paints,dropped_vertices,dropped_commands:u32,
-    dropped_text,dropped_scopes,dropped_panels,dropped_clips:u32,
+    dropped_text,dropped_text_words,dropped_scopes,dropped_panels,dropped_clips:u32,
     shapes,layers:u32,
     dropped_shapes,dropped_layers:u32,
     layout_errors:u32, // ids declared twice in a frame, and frames begun or ended with something left open

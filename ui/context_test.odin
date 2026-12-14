@@ -169,18 +169,22 @@ context_creation_fails_without_memory_and_leaves_nothing :: proc(t:^testing.T) {
         }
         return limited.backing.procedure(limited.backing.data,mode,size,alignment,old_memory,old_size,location)
     }
-    // Every request refused in turn, until there are enough to succeed.
-    created:=false
-    for allowed in 0..<64 {
+    // Measure the successful path, then refuse each of its allocations in turn.
+    budget:=Limited{context.allocator,max(int)}
+    desc:=TEST_SMALL
+    desc.allocator={procedure=limited_proc,data=&budget}
+    ready:Context
+    if !testing.expect(t,test_context_init(&ready,desc)) {return}
+    context_destroy(&ready)
+    for allowed in 0..<max(int)-budget.left {
         limited:=Limited{context.allocator,allowed}
         ctx:Context
         desc:=TEST_SMALL
         desc.allocator={procedure=limited_proc,data=&limited}
-        if test_context_init(&ctx,desc) {context_destroy(&ctx);created=true;break}
+        if !testing.expect(t,!test_context_init(&ctx,desc)) {context_destroy(&ctx);continue}
         testing.expect_value(t,len(ctx.layout.nodes),0)
         testing.expect_value(t,len(ctx.widgets),0)
     }
-    testing.expect(t,created)
 }
 
 @(test)
@@ -453,4 +457,102 @@ a_frame_with_ends_missing_or_repeated_is_closed_and_counted :: proc(t:^testing.T
     }
     test_frame(&ctx,&input,cases[0].build)
     testing.expect(t,test_rect_near(test_rect(t,&ctx,id(&ctx,"open")),{0,0,120,40}),"a box left open is laid out as if the frame closed it")
+}
+
+@(test)
+context_grows_only_exhausted_buffers_between_frames :: proc(t:^testing.T) {
+    for bucket in ([]Capacity{.Elements,.Widgets,.Paints,.Clips,.Vertices,.Commands,.Shapes,
+                             .Text,.Text_Words,.Grid_Tracks,.Transitions}) {
+        desc:=TEST_SMALL
+        #partial switch bucket {
+        case .Elements:    desc.max_elements=ELEMENT_RESERVE+1
+        case .Widgets:     desc.max_widgets=1
+        case .Paints:      desc.max_paints=1
+        case .Clips:       desc.max_clips=1
+        case .Vertices:    desc.max_vertices=6
+        case .Commands:    desc.max_commands=1
+        case .Shapes:      desc.max_shapes=1
+        case .Text:        desc.max_text=1
+        case .Text_Words:  desc.max_text_words=2
+        case .Grid_Tracks: desc.max_grid_tracks=1
+        case .Transitions: desc.max_transitions=1
+        }
+        owned:Test_Counter
+        desc.allocator=test_counter(&owned,context.allocator)
+        ctx:Context
+        if !testing.expect(t,context_init(&ctx,desc)) {return}
+        defer context_destroy(&ctx)
+        for pass in 0..<4 {
+            owned.requests=0
+            frame_begin(&ctx,test_input())
+            testing.expect(t,!context_grow(&ctx))
+            for i in 1..=2 {
+                name:=id(&ctx,"item",i)
+                #partial switch bucket {
+                case .Elements: spacer(&ctx,1,1)
+                case .Widgets,.Clips:
+                    if box(&ctx,{id=name,track=true,clip_y=bucket==.Clips,
+                            width=fixed(10),height=fixed(12)}) {}
+                case .Paints: paint_add(&ctx,{})
+                case .Vertices,.Commands,.Shapes:
+                    scissor_push(&ctx,{0,0,100,f32(10+i)})
+                    draw_rounded(&ctx,{0,0,10,10},2,{255,255,255,255})
+                    scissor_pop(&ctx)
+                case .Text: text_store(&ctx,"a")
+                case .Text_Words: text(&ctx,"one two three",{size=12,wrap=.Words},fixed(50),FIT)
+                case .Grid_Tracks: grid_tracks_add(&ctx,[]Size{fixed(20)})
+                case .Transitions:
+                    if !layout_transition_ask(&ctx.layout,name,0.5,ctx.stats.frame) {
+                        ctx.stats.dropped_transitions+=1
+                    }
+                    if box(&ctx,{id=name,width=fixed(10),height=fixed(12),track=true}) {}
+                }
+            }
+            frame:=frame_end(&ctx)
+            testing.expectf(t,frame.overflow==(pass<2),"%v pass %d, drops %v",bucket,pass,ctx.drops)
+            testing.expect_value(t,owned.requests,0)
+            if pass==0 {continue} // fixed until explicitly grown
+            if pass==1 {testing.expect_value(t,ctx.growth,Capacity_Set{bucket})}
+            testing.expect(t,context_grow(&ctx))
+            if bucket==.Widgets {
+                testing.expect_value(t,test_rect(t,&ctx,id(&ctx,"item",1)).h,f32(12))
+            }
+            if pass>=2 {testing.expect_value(t,owned.requests,0)}
+            owned.requests=0
+            testing.expect(t,context_grow(&ctx) && owned.requests==0)
+        }
+    }
+}
+
+@(test)
+context_growth_has_hard_limits_and_keeps_the_old_group_on_oom :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,!context_init(&ctx,{max_elements=max(int),no_font=true}))
+    testing.expect(t,!context_init(&ctx,{max_transitions=max(int),no_font=true}))
+    desc:=TEST_SMALL
+    desc.max_text=CONTEXT_LIMIT.max_text-1
+    desc.max_widgets=1
+    if !testing.expect(t,context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    for i in 0..<3 {
+        frame_begin(&ctx,test_input())
+        text_reserve(&ctx,max(int))
+        widget_add(&ctx,id(&ctx,"one"),{})
+        widget_add(&ctx,id(&ctx,"two"),{})
+        frame:=frame_end(&ctx)
+        testing.expect(t,frame.overflow && .Text in ctx.drops)
+        if i==0 {
+            allocator:=ctx.allocator
+            ctx.allocator=runtime.nil_allocator()
+            testing.expect(t,!context_grow(&ctx))
+            ctx.allocator=allocator
+            testing.expect_value(t,len(ctx.widgets),1)
+            testing.expect_value(t,len(ctx.text),desc.max_text)
+        } else {
+            testing.expect(t,context_grow(&ctx))
+            testing.expect_value(t,len(ctx.text),CONTEXT_LIMIT.max_text)
+            testing.expect_value(t,len(ctx.widgets),2)
+            testing.expect(t,ctx.growth=={})
+        }
+    }
 }

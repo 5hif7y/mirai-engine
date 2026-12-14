@@ -1,5 +1,7 @@
 package editor
 
+import "mirai:ui"
+
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -151,7 +153,7 @@ api_scene_write :: proc(s:^Session,call:^api.Call) {
         }
     } else if !api_edit_begin(s,call,"Write entities") {return}
     target,ready:=api_write_target(&a)
-    reading:=author.Reading{allocator=call.allocator,raw=call.raw,assets={s,asset_text_resolve}}
+    reading:=ui.Reading{allocator=call.allocator,raw=call.raw,assets={s,asset_text_resolve}}
     applied:author.Scene_Applied
     if ready {
         if applied,ready=author.scene_apply(&target,&reading,call.raw,also={"world","player","select"});!ready && !call.failed {
@@ -188,7 +190,7 @@ api_write_refused :: proc(a:^Api_Write,parent:author.Node) -> string {
 // A component of the entity takes the value of the document over the one it
 // starts with (from: what its card gives), or with merge the one it has.
 @(private="file")
-api_write_component :: proc(a:^Api_Write,reading:^author.Reading,e:core.Entity,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
+api_write_component :: proc(a:^Api_Write,reading:^ui.Reading,e:core.Entity,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
     s,w:=a.s,a.w
     st:=api_state(s)
     size:=t.info.size
@@ -198,9 +200,9 @@ api_write_component :: proc(a:^Api_Write,reading:^author.Reading,e:core.Entity,t
     copy(start,from)
     current:=core.raw_find(core.world_table_at(w,t),t.info,e)
     r:serial.Text_Reader
-    author.reading_reader(reading,&r,text)
+    ui.reading_reader(reading,&r,text)
     message,read:=component_value_read(w,t,current,&st.schema,st.types[api_table_index(s,t)],&r,bytes,path,reading.allocator,read_only_kept=true,from=nil if merge && current!=nil else start,handles=a.run!=nil,scratch=a.scratch[2*(len(a.scratch)/4):])
-    if !read {author.reading_fail(reading,message);return}
+    if !read {ui.reading_fail(reading,message);return}
     if current!=nil && mem.compare(bytes,([^]u8)(current)[:size])==0 {return false,true}
     if a.run!=nil {core.raw_add(core.world_table_at(w,t),t.info,e,raw_data(bytes))} else {component_add(s,e,t,raw_data(bytes))}
     core.world_settle(w)
@@ -397,7 +399,7 @@ api_write_target :: proc(a:^Api_Write) -> (target:author.Scene_Target,ok:bool) {
             if a.run==nil {entity_order_set(a.s,core.Entity(node),i32(order));return}
             if row:=core.edit(core.world_table_of(a.w,core.Parent),core.Entity(node));row!=nil {row.order=i32(order)}
         },
-        write=proc(user:rawptr,reading:^author.Reading,node:author.Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
+        write=proc(user:rawptr,reading:^ui.Reading,node:author.Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
             return api_write_component((^Api_Write)(user),reading,core.Entity(node),t,text,path,from,merge)
         },
         drop=proc(user:rawptr,node:author.Node,t:^core.Table_Info) {

@@ -12,6 +12,7 @@ import "mirai:std/geom"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 import uf "mirai:std/ui_format"
+import "mirai:ui"
 
 @(private="file") Shape :: enum u8 {None,Cube,Sphere,Cylinder,Cone,Capsule,Plane,Prism,Pyramid}
 // Mesh_Renderer as a scene of version 5 stored it, and as one of version 6 does.
@@ -95,7 +96,8 @@ the_steps_of_a_kind_reach_the_version_the_build_reads :: proc(t:^testing.T) {
     for info in asset.KINDS {
         first,last,known:=versions(steps(),info.kind)
         if !known {continue}
-        testing.expectf(t,last==info.version,"the steps of a %s end at version %d and the build reads %d",info.name,last,info.version)
+        target:=u16(17) if info.kind==asset.KIND_UI else info.version
+        testing.expectf(t,last==target,"the steps of a %s end at version %d and the build reads %d",info.name,last,target)
         for version in first..<last {
             count:=0
             for step in steps() {
@@ -496,14 +498,14 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
     c:=Context{types=&types};defer delete(c.slots)
     for tc in cases {
         old:=ui_12_doc_bytes(t,&types,tc.nodes,tc.styles,tc.variants);defer delete(old)
-        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        out,changed,err:=binary_bytes(old,&c,steps());defer delete(out)
         if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
         // Idempotent second pass.
-        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        again,changed2,err2:=binary_bytes(out,&c,steps());defer delete(again)
         testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
         a:asset.Asset
         if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
-        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        testing.expect_value(t,a.blob.header.kind_version,u16(17))
         nodes,ne:=asset.asset_rows(&a,&types,asset.UI_TABLE_NODES,"",UI_Node_12)
         styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_12)
         if !testing.expectf(t,ne==.None && se==.None,"%s: ne=%v se=%v",tc.name,ne,se) {continue}
@@ -516,15 +518,15 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
             testing.expectf(t,ve==.None && len(variants)==1 && variants[0].patch.values.fill==tc.want_variant_fill,"%s: variant fill=%v",tc.name,variants[0].patch.values.fill if len(variants)>0 else ZERO)
         }
     }
-    // Hostile truncated and mutated v12 .ui inputs never panic and any accepted output opens cleanly at UI_VERSION.
+    // Hostile truncated and mutated v12 .ui inputs never panic and any accepted output opens cleanly at v17.
     sample:=ui_12_doc_bytes(t,&types,{{.Box,-1,1,0},{.Image,0,1,0}},{{},{fill=ZERO}})
     defer delete(sample)
     check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
-        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        out,changed,error:=binary_bytes(data,c,steps());defer delete(out)
         if error!=.None || !changed {return}
         a:asset.Asset
         opened:=asset.asset_open(&a,out,context.temp_allocator)
-        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==u16(17),"%s at %d: invalid output",what,at)
     }
     for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
     hostile:=make([]u8,len(sample));defer delete(hostile)
@@ -546,6 +548,11 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
 @(private="file") UI_Gradient_14 :: enum u8 {Linear,Radial}
 @(private="file") UI_Style_14 :: struct {fill,fill2:[4]u8,gradient:UI_Gradient_14,gradient_angle,stroke_width:f32}
 
+@(private="file") UI_Key_13 :: enum u8 {Fill,Gradient=48}
+@(private="file") UI_Key_14 :: enum u8 {Fill,Gradient=48,Gradient_Angle=56}
+@(private="file") UI_Info_13 :: struct {sets:bit_set[UI_Key_13;u64]}
+@(private="file") UI_Info_14 :: struct {sets:bit_set[UI_Key_14;u64]}
+
 @(private="file")
 ui_13_doc_bytes :: proc(t:^testing.T,types:^asset.Types,styles:[]UI_Style_13) -> []u8 {
     doc:asset.Document
@@ -556,6 +563,12 @@ ui_13_doc_bytes :: proc(t:^testing.T,types:^asset.Types,styles:[]UI_Style_13) ->
     _,e1:=asset.document_put(&doc,types,asset.UI_TABLE_NODES,nodes[:])
     testing.expect_value(t,e1,asset.Error.None)
     if len(styles)>0 {_,e2:=asset.document_put(&doc,types,asset.UI_TABLE_STYLES,styles);testing.expect_value(t,e2,asset.Error.None)}
+    if len(styles)>0 {
+        infos:=make([]UI_Info_13,len(styles),context.temp_allocator)
+        for &info,i in infos {if i==0 {info.sets={.Fill}} else {info.sets={.Gradient}}}
+        _,e3:=asset.document_put(&doc,types,asset.UI_TABLE_STYLE_INFOS,infos)
+        testing.expect_value(t,e3,asset.Error.None)
+    }
     raw,err:=asset.document_bytes(&doc)
     testing.expect_value(t,err,asset.Error.None)
     return raw
@@ -579,14 +592,21 @@ ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
     c:=Context{types=&types};defer delete(c.slots)
     for tc in cases {
         old:=ui_13_doc_bytes(t,&types,tc.styles);defer delete(old)
-        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        out,changed,err:=binary_bytes(old,&c,steps());defer delete(out)
         if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
-        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        again,changed2,err2:=binary_bytes(out,&c,steps());defer delete(again)
         testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
         a:asset.Asset
         if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
-        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        testing.expect_value(t,a.blob.header.kind_version,u16(17))
         if len(tc.want)==0 {continue}
+        infos,ie:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLE_INFOS,"",UI_Info_14)
+        if testing.expect(t,ie==.None && len(infos)==len(tc.want)) {
+            for info,i in infos {
+                want:=UI_Info_14{sets={.Fill}} if i==0 else UI_Info_14{sets={.Gradient,.Gradient_Angle}}
+                testing.expect_value(t,info,want)
+            }
+        }
         styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_14)
         if !testing.expectf(t,se==.None && len(styles)==len(tc.want),"%s: %v, %d styles",tc.name,se,len(styles)) {continue}
         for want,i in tc.want {testing.expectf(t,styles[i]==want,"%s: style %d is %v, not %v",tc.name,i,styles[i],want)}
@@ -594,11 +614,11 @@ ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
     sample:=ui_13_doc_bytes(t,&types,{{},{RED,BLUE,.Right,1}})
     defer delete(sample)
     check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
-        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        out,changed,error:=binary_bytes(data,c,steps());defer delete(out)
         if error!=.None || !changed {return}
         a:asset.Asset
         opened:=asset.asset_open(&a,out,context.temp_allocator)
-        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==u16(17),"%s at %d: invalid output",what,at)
     }
     for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
     hostile:=make([]u8,len(sample));defer delete(hostile)
@@ -662,7 +682,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     if !testing.expect_value(t,err,asset.Error.None) {return}
 
     c:=Context{types=&types}
-    out,changed,up_err:=bytes(old,&c,steps());defer delete(out)
+    out,changed,up_err:=binary_bytes(old,&c,steps());defer delete(out)
     if !testing.expect(t,changed && up_err==.None) {return}
     opened:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&opened,out),asset.Error.None) {return}
@@ -686,7 +706,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     }
     testing.expect_value(t,c.left,bit_set[Left]{.Pcg_Points})
     c.left={}
-    _,again,again_err:=bytes(out,&c,steps())
+    _,again,again_err:=binary_bytes(out,&c,steps())
     testing.expect(t,!again && again_err==.None && c.left=={})
 
     // With points of no layer alone, none is left and the file has no table of them; with
@@ -701,7 +721,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
         orphans,orphans_error:=asset.document_bytes(&doc);defer delete(orphans)
         if !testing.expect_value(t,orphans_error,asset.Error.None) {return}
         c.left={}
-        alone,alone_changed,alone_error:=bytes(orphans,&c,steps());defer delete(alone)
+        alone,alone_changed,alone_error:=binary_bytes(orphans,&c,steps());defer delete(alone)
         if !whole {
             testing.expect_value(t,alone_error,asset.Error.Invalid)
             continue
@@ -744,7 +764,7 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
     if !testing.expect_value(t,written,asset.Error.None) {return}
     c:=Context{types=&types}
     verify :: proc(t:^testing.T,c:^Context,old:[]u8,want:[]Action_13=nil) {
-        out,changed,error:=bytes(old,c,steps())
+        out,changed,error:=binary_bytes(old,c,steps())
         defer delete(out)
         if want!=nil && !testing.expect(t,changed && error==.None) {return}
         if !changed || error!=.None {testing.expect(t,out==nil);return}
@@ -761,7 +781,7 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
                         row.weight==want[i].weight && u8(row.wrap)==u8(want[i].wrap))
                 }
             }
-            second,rewritten,read_err:=bytes(out,c,steps())
+            second,rewritten,read_err:=binary_bytes(out,c,steps())
             defer delete(second)
             testing.expect(t,!rewritten && read_err==.None && second==nil)
         }
@@ -866,7 +886,7 @@ particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^
     if !testing.expect_value(t,written,asset.Error.None) {return}
     c:=Context{types=&types}
     verify :: proc(t:^testing.T,c:^Context,data:[]u8,want:[]Particle_Info_14=nil) {
-        out,changed,err:=bytes(data,c,steps())
+        out,changed,err:=binary_bytes(data,c,steps())
         defer delete(out)
         if want!=nil && !testing.expect(t,changed && err==.None) {return}
         if !changed || err!=.None {testing.expect(t,out==nil);return}
@@ -881,7 +901,7 @@ particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^
                 testing.expect(t,rows[0].duration==2.5 && rows[0].rate==40 && rows[0].material==A && rows[0].collision==.World && rows[0].bounce==0.5 && rows[0].program==want[0].program)
                 testing.expect(t,rows[1].render==.Mesh && rows[1].blend==.Distort && rows[1].distortion==0.2 && rows[1].scale=={1,2,1})
             }
-            second,rewritten,read_err:=bytes(out,c,steps())
+            second,rewritten,read_err:=binary_bytes(out,c,steps())
             defer delete(second)
             testing.expect(t,!rewritten && read_err==.None && second==nil)
         }
@@ -1136,4 +1156,129 @@ hostile_meshes_of_version_14_fail_or_upgrade_whole :: proc(t:^testing.T) {
             check(t,&c,hostile,"mutated",round)
         }
     }
+}
+
+
+@(test)
+binary_interfaces_become_versioned_sources_with_the_same_id :: proc(t:^testing.T) {
+    Node :: struct {
+        kind:ui.Node_Kind,parent:i32,name:[64]u8,style,image:u16,text:ui.Tree_String,
+        initial,navigate,choice_name:[64]u8,bind_value,bind_format,bind_text:[128]u8,
+        fields:[4]struct {name:[32]u8,path:[128]u8},back:bool,
+    }
+    nodes:=[?]Node{
+        {kind=.Switcher,parent=-1},{kind=.Box,parent=0},{kind=.Button,parent=1},
+        {kind=.Text,parent=1},{kind=.Box,parent=0},{kind=.Button,parent=4,back=true},
+        {kind=.Button,parent=4},{kind=.Field,parent=4},
+    }
+    base.text_set(nodes[0].initial[:],"Home")
+    base.text_set(nodes[1].name[:],"Home")
+    base.text_set(nodes[2].navigate[:],"Audio")
+    base.text_set(nodes[3].bind_format[:],"Score {n:0}")
+    base.text_set(nodes[3].fields[0].name[:],"n")
+    base.text_set(nodes[3].fields[0].path[:],"Test.score")
+    base.text_set(nodes[4].name[:],"Audio")
+    base.text_set(nodes[6].bind_value[:],"Shell.page")
+    base.text_set(nodes[6].choice_name[:],"Playing")
+    base.text_set(nodes[7].bind_text[:],"Test.title")
+    base.text_set(nodes[7].name[:],"title")
+    base.text_set(nodes[3].name[:],"score")
+    params:=[2]UI_Param_17{{field=.Bind_Text,node=nodes[7].name},{field=.Bind_Format,node=nodes[3].name}}
+    base.text_set(params[0].name[:],"input")
+    base.text_set(params[1].name[:],"value")
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    c:=Context{types=&types}
+    for version in u16(12)..=17 {
+        for broken in ([2]bool{false,true}) {
+            nodes[3].text.length=99 if broken else 0
+            doc:asset.Document
+            asset.document_init(&doc,asset.KIND_UI,A)
+            defer asset.document_destroy(&doc)
+            doc.kind_version=version
+            _,e:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
+            if !testing.expect_value(t,e,asset.Error.None) {return}
+            _,pe:=asset.document_put(&doc,&types,asset.UI_TABLE_PARAMS,params[:])
+            if !testing.expect_value(t,pe,asset.Error.None) {return}
+            raw,err:=asset.document_bytes(&doc)
+            if !testing.expect_value(t,err,asset.Error.None) {return}
+            defer delete(raw)
+            out,changed,problem:=bytes(raw,&c,steps())
+            defer delete(out)
+            if broken {testing.expect(t,problem!=.None && !changed && out==nil);continue}
+            if !testing.expectf(t,changed && problem==.None,"v%d: %v",version,problem) {continue}
+            file:asset.Registry_File
+            testing.expect_value(t,asset.ui_source_probe(&file,out),asset.Error.None)
+            testing.expect(t,file.id==A && file.ui_source && file.kind_version==asset.UI_SOURCE_VERSION)
+            reader:=ui.Reading{raw=string(out)}
+            data,_,ok:=ui.tree_source_read(&reader)
+            if !testing.expectf(t,ok,"v%d: %s",version,reader.problem) {continue}
+            _,valid:=ui.tree_validate(data.nodes,data.text)
+            if !testing.expect(t,valid && len(data.nodes)==len(nodes) && len(data.states)==1 && len(data.sets)==2) {continue}
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[3].text),"Score {Test.score:0}")
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[7].bind_value),"Test.title")
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[0].bind_value),"$page0")
+            testing.expect_value(t,serial.text_field(data.states[0].value.text[:]),"Home")
+            testing.expect_value(t,serial.text_field(data.sets[0].value.text[:]),"Audio")
+            testing.expect_value(t,serial.text_field(data.sets[1].value.text[:]),"Playing")
+            testing.expect(t,data.nodes[5].back)
+            testing.expect(t,len(data.params)==2 && data.params[0].field==.Bind_Value && data.params[1].field==.Text)
+        }
+    }
+}
+
+@(test)
+slider_widget_use_keeps_bind_value_during_binary_ui_upgrade :: proc(t:^testing.T) {
+    Widget_Node :: struct {kind:ui.Node_Kind,parent:i32,name:[64]u8,range:[3]f32}
+    Use_Node :: struct {
+        kind:ui.Node_Kind,parent:i32,name:[64]u8,component:u16,component_fields:ui.Node_Fields,
+        bind_value:[128]u8,range:[3]f32,
+    }
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    widget_id:=base.Asset_Id{0x11,0x22}
+    screen_id:=base.Asset_Id{0x33,0x44}
+    wnode:=[1]Widget_Node{{kind=.Slider,parent=-1,range={0,1,0.1}}}
+    base.text_set(wnode[0].name[:],"slider")
+    wdoc:asset.Document
+    asset.document_init(&wdoc,asset.KIND_UI,widget_id)
+    defer asset.document_destroy(&wdoc)
+    wdoc.kind_version=17
+    _,we:=asset.document_put(&wdoc,&types,asset.UI_TABLE_NODES,wnode[:])
+    if !testing.expect_value(t,we,asset.Error.None) {return}
+    wbytes,werr:=asset.document_bytes(&wdoc)
+    if !testing.expect_value(t,werr,asset.Error.None) {return}
+    defer delete(wbytes)
+
+    reg:asset.Registry
+    testing.expect(t,asset.registry_init(&reg,""))
+    defer asset.registry_destroy(&reg)
+    testing.expect_value(t,asset.registry_memory_set(&reg,"slider.ui",wbytes),asset.Error.None)
+
+    comp:=[1]ui.Tree_Component{{widget=widget_id}}
+    base.text_set(comp[0].name[:],"slider")
+    unode:=[1]Use_Node{{kind=.Component,parent=-1,component=1,component_fields={.Bindings,.Values},range={0,10,1}}}
+    base.text_set(unode[0].name[:],"gain")
+    base.text_set(unode[0].bind_value[:],"Audio.gain")
+    sdoc:asset.Document
+    asset.document_init(&sdoc,asset.KIND_UI,screen_id)
+    defer asset.document_destroy(&sdoc)
+    sdoc.kind_version=17
+    _,ce:=asset.document_put(&sdoc,&types,asset.UI_TABLE_COMPONENTS,comp[:])
+    if !testing.expect_value(t,ce,asset.Error.None) {return}
+    _,ne:=asset.document_put(&sdoc,&types,asset.UI_TABLE_NODES,unode[:])
+    if !testing.expect_value(t,ne,asset.Error.None) {return}
+    sbytes,serr:=asset.document_bytes(&sdoc)
+    if !testing.expect_value(t,serr,asset.Error.None) {return}
+    defer delete(sbytes)
+
+    c:=Context{types=&types,registry=&reg}
+    out,changed,problem:=bytes(sbytes,&c,steps())
+    defer delete(out)
+    if !testing.expect(t,changed && problem==.None) {return}
+    text:=string(out)
+    testing.expectf(t,strings.contains(text,`"bind_value":"Audio.gain"`),"got: %s",text)
+    testing.expectf(t,!strings.contains(text,`"set":`),"got: %s",text)
 }

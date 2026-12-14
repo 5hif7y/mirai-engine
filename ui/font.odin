@@ -41,7 +41,8 @@ FONT_MONO     :: 3
 FONT_ITALIC          :: 4
 FONT_MEDIUM_ITALIC   :: 5
 FONT_SEMIBOLD_ITALIC :: 6
-FONT_DEFAULTS :: 7 // how many
+FONT_BOOK :: 7
+FONT_DEFAULTS :: 8 // how many
 
 // The characters of the atlas: runs of code points, each with its glyphs
 // from index on, and the symbols of FONT_EXTRA. Latin glyphs are their code
@@ -69,6 +70,7 @@ FONT_FACES_EDITOR :: [?]Face_Desc{
     {FONT_MEDIUM,11},{FONT_MEDIUM,12},{FONT_MEDIUM,13},
     {FONT_SEMIBOLD,11},{FONT_SEMIBOLD,12},{FONT_SEMIBOLD,13},{FONT_SEMIBOLD,15},{FONT_SEMIBOLD,17},
     {FONT_MONO,11},{FONT_MONO,12},{FONT_MONO,13},
+    {FONT_BOOK,14},
 }
 
 // Faces up to this many device pixels per em keep four horizontal phases of
@@ -137,6 +139,8 @@ font_init :: proc(font:^Font,fonts:[][]byte,sizes:[]i32,density:f32,allocator:=c
     if len(fonts)>FONT_CAPACITY {return false}
     if len(fonts)==0 {
         font.data[FONT_REGULAR],font.data[FONT_MEDIUM],font.data[FONT_SEMIBOLD]=FONT_INTER,FONT_INTER_MEDIUM,FONT_INTER_SEMIBOLD
+        font.data[FONT_BOOK]=#load("../assets/fonts/Inter-Book.ttf")
+        font.italics[FONT_BOOK]=FONT_ITALIC
         font.data[FONT_MONO]=FONT_JETBRAINS_MONO
         font.data[FONT_ITALIC],font.data[FONT_MEDIUM_ITALIC],font.data[FONT_SEMIBOLD_ITALIC]=FONT_INTER_ITALIC,FONT_INTER_MEDIUM_ITALIC,FONT_INTER_SEMIBOLD_ITALIC
         font.italics[FONT_REGULAR],font.italics[FONT_MEDIUM],font.italics[FONT_SEMIBOLD]=FONT_ITALIC,FONT_MEDIUM_ITALIC,FONT_SEMIBOLD_ITALIC

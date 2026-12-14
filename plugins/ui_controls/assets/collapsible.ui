@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "e9a514b6dc91455ba74230130020a8d9",
+  "use": ["plugins/ui_controls/theme.ui"],
+  "state": {"open": false},
+  "params": {"title": "caption.text", "header_style": "expand.style", "body_style": "body.style"},
+  "nodes": [
+    {"kind": "Box", "name": "Collapsible", "direction": "column", "width": "grow",
+     "height": "fit", "children": [
+       {"kind": "Button", "name": "expand", "style": "control_button",
+        "set": {"$open": "!$open"}, "bind_selected": "$open", "children": [
+          {"kind": "Image", "style": "control_icon", "bind_visible": "!$open",
+           "vector": {"path": "M9 5l7 7-7 7", "stroke": 2}},
+          {"kind": "Image", "style": "control_icon", "bind_visible": "$open",
+           "vector": {"path": "M5 9l7 7 7-7", "stroke": 2}},
+          {"kind": "Text", "name": "caption", "style": "control_label", "text": "Details"}
+        ]},
+       {"kind": "Box", "name": "body", "slot": true, "bind_visible": "$open",
+        "width": "grow", "height": "fit", "direction": "column", "style": "control_body"}
+     ]}
+  ]
+}

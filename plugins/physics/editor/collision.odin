@@ -55,14 +55,14 @@ collision_collider_field :: proc(c:editor.Inspector_Context,type:typeid,offset:u
         ctx:=c.session.gui.ctx
         switch offset {
         case offset_of(phys.Collider,sensor):
-            editor.row_begin(ctx,label)
-            sensor:=of.sensor
-            if kit.toggle_switch(ctx,ui.id(ctx,"collider_preset_sensor"),&sensor) {
-                of.sensor=sensor
-                collision_preset_customize(c.session,c.table,table,c.entities,of,{.Sensor},settings)
+            if kit.property(ctx,label) {
+                sensor:=of.sensor
+                if kit.toggle_switch(ctx,ui.id(ctx,"collider_preset_sensor"),&sensor) {
+                    of.sensor=sensor
+                    collision_preset_customize(c.session,c.table,table,c.entities,of,{.Sensor},settings)
+                }
+                ui.spacer(ctx)
             }
-            ui.spacer(ctx)
-            editor.row_end(ctx)
         case offset_of(phys.Collider,belongs):
             masks:=[2][]u8{mem.ptr_to_bytes(&of.belongs),mem.ptr_to_bytes(&of.collides)}
             titles:=[2]string{"Belongs","Collides"}
@@ -94,11 +94,11 @@ collision_preset_choice :: proc(c:editor.Inspector_Context,table:^core.Raw_Table
     created:string
     chosen:=phys.Collision_Preset(0)
     changed:=false
-    editor.row_begin(ctx,label)
-    if ui.dropdown(ctx,ui.id(ctx,"collider_preset",1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=phys.collision_name(c.world.info,phys.Collision_Preset,i64(current))},&created) {
-        chosen,changed=phys.Collision_Preset(presets[selected].value),true
+    if kit.property(ctx,label) {
+        if ui.dropdown(ctx,ui.id(ctx,"collider_preset",1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=phys.collision_name(c.world.info,phys.Collision_Preset,i64(current))},&created) {
+            chosen,changed=phys.Collision_Preset(presets[selected].value),true
+        }
     }
-    editor.row_end(ctx)
     if created!="" {
         made,error:=editor.names_create(s,c.world.info,phys.Collision_Preset,created)
         if error!=.None {editor.notify(s,editor.names_error_text(error,"Collision_Preset",created))}
@@ -195,11 +195,11 @@ collision_category_choice :: proc(c:^editor.Inspect,label,id:string,at:int,curre
         if entry.value==i64(current) {selected=i}
     }
     created:string
-    editor.row_begin(ctx,label)
-    if ui.dropdown(ctx,ui.id(ctx,id,at+1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=phys.collision_name(c.w.info,phys.Collision_Category,i64(current))},&created) {
-        value,changed=phys.Collision_Category(categories[selected].value),true
+    if kit.property(ctx,label) {
+        if ui.dropdown(ctx,ui.id(ctx,id,at+1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty=phys.collision_name(c.w.info,phys.Collision_Category,i64(current))},&created) {
+            value,changed=phys.Collision_Category(categories[selected].value),true
+        }
     }
-    editor.row_end(ctx)
     if created!="" {
         made,error:=editor.names_create(c.s,c.w.info,phys.Collision_Category,created)
         if error!=.None {editor.notify(c.s,editor.names_error_text(error,"Collision_Category",created))}
@@ -217,9 +217,9 @@ collision_declare_row :: proc(c:^editor.Inspect,label,id:string,type:typeid,type
     for entry,i in names {options[i]=editor.readable(entry.name)}
     selected:=-1
     created:string
-    editor.row_begin(ctx,label)
-    ui.dropdown(ctx,ui.id(ctx,id,1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty="Type a name to declare"},&created)
-    editor.row_end(ctx)
+    if kit.property(ctx,label) {
+        ui.dropdown(ctx,ui.id(ctx,id,1),{list=options},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true,empty="Type a name to declare"},&created)
+    }
     if created=="" {return}
     if _,error:=editor.names_create(c.s,c.w.info,type,created);error!=.None {editor.notify(c.s,editor.names_error_text(error,type_name,created))}
 }
@@ -275,9 +275,7 @@ collision_settings_presets :: proc(c:^editor.Inspect,settings:^phys.Collision_Se
         setting:=phys.collision_preset_setting(settings,preset)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),align_y=.Center}) {ui.label(ctx,editor.readable(entry.name),ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)}
         next:=setting
-        editor.row_begin(ctx,"Sensor")
-        if kit.toggle_switch(ctx,ui.id(ctx,"preset_sensor",at+1),&next.sensor) {}
-        editor.row_end(ctx)
+        if kit.property(ctx,"Sensor") {kit.toggle_switch(ctx,ui.id(ctx,"preset_sensor",at+1),&next.sensor)}
         if belongs,collides,changed:=collision_layers_matrix(c,at,setting.belongs,setting.collides);changed {next.belongs,next.collides=belongs,collides}
         if next==setting {continue}
         copied:=settings^
@@ -304,17 +302,17 @@ collision_push_force_field :: proc(c:^editor.Inspect,offset:uintptr,key:u64) {
     number:=serial.Type{kind=.Float,size=size_of(f32)}
     desc,scale:=editor.field_number(force,number)
     value:=editor.number_read(&c.value[offset],number)*scale
-    editor.row_begin(ctx,"Force")
-    r:=kit.slider_field(ctx,ui.id(ctx,"push_force",int(offset)+1),&value,desc)
-    stepped:=c.held==0 || c.panel!=nil
-    if stepped {editor.gesture_follow(c.s,key,r,editor.readable(c.name))}
-    if r.changed {
-        buffer:[8]u8
-        editor.number_write(raw_data(buffer[:]),number,value/scale)
-        collision_value_write(c,int(offset),buffer[:number.size])
+    if kit.property(ctx,"Force") {
+        r:=kit.slider_field(ctx,ui.id(ctx,"push_force",int(offset)+1),&value,desc)
+        stepped:=c.held==0 || c.panel!=nil
+        if stepped {editor.gesture_follow(c.s,key,r,editor.readable(c.name))}
+        if r.changed {
+            buffer:[8]u8
+            editor.number_write(raw_data(buffer[:]),number,value/scale)
+            collision_value_write(c,int(offset),buffer[:number.size])
+        }
+        if r.ended && stepped {editor.gesture_end(c.s,key)}
     }
-    if r.ended && stepped {editor.gesture_end(c.s,key)}
-    editor.row_end(ctx)
 }
 
 @(private)

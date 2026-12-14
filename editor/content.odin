@@ -300,13 +300,13 @@ Content_Entry :: struct {path:string,index:i32}
 // A chip of a folder in Tabs: row 0 are the first-level folders and each one
 // after them the folders of the one chosen above it.
 @(private)
-Content_Tab :: struct {row:int,name,path:string}
+Content_Tab :: struct {row,end:int,name,path:string,virtual:Content_Virtual}
 
 // What the lines of the browser build from, besides the Content they go into.
 @(private)
 Content_Build :: struct {
     registry:^asset.Registry,
-    opened,scene_kinds:[]asset.Fourcc,
+    plugins:^Providers,
     filter:string,
     columns:int,
     rows:bool, // Folders: every asset a row of its own, whatever the zoom
@@ -569,17 +569,6 @@ content_file_taken :: proc(c:^Content,file:^asset.Registry_File) -> bool {
     return c.category==.None || content_file_category(file)==c.category
 }
 
-// Whether the browser lists a file: an asset of a kind of the engine, or of a
-// plugin that opens it as a document or declares it (opened). The other
-// kinds of a plugin are edited by its API. A skeleton comes with the mesh on
-// it, which stands for it.
-@(private)
-content_shown :: proc(file:^asset.Registry_File,opened:[]asset.Fourcc) -> bool {
-    if file.state!=.Asset || file.kind==asset.KIND_SKELETON || !asset.registry_listed(file) || content_cover(file) {return false}
-    _,engine:=content_category(file.kind)
-    return engine || slice.contains(opened,file.kind)
-}
-
 // Whether a file is the cover of its folder.
 @(private)
 content_cover :: proc(file:^asset.Registry_File) -> bool {
@@ -593,12 +582,6 @@ content_cover_of :: proc(registry:^asset.Registry,prefix:string) -> i32 {
     file,found:=asset.registry_find_path(registry,fmt.tprintf("%s%s.tex",prefix,CONTENT_COVER_NAME))
     if !found || !content_cover(file) {return 0}
     return content_file_index(registry,file)+1
-}
-
-// Whether the browser lists a file under the filters of kinds.
-@(private)
-content_listed :: proc(c:^Content,file:^asset.Registry_File,opened:[]asset.Fourcc) -> bool {
-    return content_shown(file,opened) && content_file_taken(c,file)
 }
 
 // Whether a file is a part of an import: its header names an owner
@@ -615,8 +598,8 @@ content_part :: proc(registry:^asset.Registry,file:^asset.Registry_File) -> bool
 // What the registry has, read again when it changes: what some asset depends
 // on and the parts of each owner.
 @(private)
-content_registry_read :: proc(c:^Content,registry:^asset.Registry,opened:[]asset.Fourcc,types:^asset.Types=nil) {
-    key:=[3]u64{u64(uintptr(raw_data(registry.files))),registry.revision,u64(len(registry.files))|u64(len(opened))<<32}
+content_registry_read :: proc(c:^Content,registry:^asset.Registry,types:^asset.Types=nil) {
+    key:=[3]u64{u64(uintptr(raw_data(registry.files))),registry.revision,u64(len(registry.files))}
     if key==c.registry_key {return}
     c.registry_key=key
     clear(&c.referenced)
@@ -791,8 +774,11 @@ content_clip_matches :: proc(c:^Content,library:base.Asset_Id,filter:string) -> 
 // makes of itself shows with the Plugins filter or a search.
 @(private)
 content_matches :: proc(c:^Content,b:^Content_Build,file:^asset.Registry_File,marked:bool=false) -> bool {
-    if !content_listed(c,file,b.opened) || c.unused && content_referenced(c,file) {return false}
-    if b.filter=="" && c.category!=.Plugin && slice.contains(b.scene_kinds,file.kind) {return false}
+    if file.state!=.Asset || file.kind==asset.KIND_SKELETON || !asset.registry_listed(file) || content_cover(file) {return false}
+    if !content_file_taken(c,file) || c.unused && content_referenced(c,file) {return false}
+    if declared:=asset_declared(b.plugins,file.kind);declared!=nil {
+        if declared.scene_data && b.filter=="" && c.category!=.Plugin {return false}
+    } else if _,engine:=content_category(file.kind);!engine && !asset_document_declared(b.plugins,file.kind) {return false}
     if c.selection_only && !content_selection_uses(c,b.registry,file) {return false}
     if b.filter=="" {
         if marked || c.selection_only || c.view.show_parts || !content_part(b.registry,file) {return true}
@@ -990,6 +976,9 @@ content_branch_add :: proc(c:^Content,b:^Content_Build,entries:[]Content_Entry,p
 // folders of each one on its way down.
 @(private)
 content_tabs_add :: proc(c:^Content,entries:[]Content_Entry) {
+    labels:=CONTENT_VIRTUAL_LABELS
+    append(&c.tabs,Content_Tab{name="All"})
+    for v in ([3]Content_Virtual{.Recent,.Favorites,.Scene}) {append(&c.tabs,Content_Tab{virtual=v,name=labels[v]})}
     for child in content_children(entries,"") {append(&c.tabs,Content_Tab{row=0,name=child.name,path=child.path})}
     if c.at.virtual!=.None {return}
     folder:=string(c.at.folder[:c.at.length])
@@ -1079,10 +1068,10 @@ content_relations_add :: proc(c:^Content,b:^Content_Build) {
 // The lines of the browser in a width for where it is. Built again only when
 // the registry, the filters, the marks or the place change.
 @(private)
-content_lines :: proc(c:^Content,registry:^asset.Registry,width:f32,opened:[]asset.Fourcc=nil,scene_kinds:[]asset.Fourcc=nil,font:^ui.Font=nil,name_size:f32=0) -> []Content_Line {
+content_lines :: proc(c:^Content,registry:^asset.Registry,width:f32,plugins:^Providers,font:^ui.Font=nil,name_size:f32=0) -> []Content_Line {
     filter:=strings.trim_space(string(c.filter[:c.filter_length]))
     v:=c.view
-    key:=[9]u64{u64(uintptr(raw_data(registry.files))),u64(len(registry.files)),registry.revision,base.hash64(transmute([]u8)filter),u64(c.category)|u64(c.unused)<<16|u64(c.selection_only)<<17|u64(v.arrangement)<<18|u64(v.mode)<<20|u64(v.show_parts)<<21,c.revision,u64(content_columns(v)),u64(transmute(u32)width),u64(len(opened))|u64(len(scene_kinds))<<32}
+    key:=[9]u64{u64(uintptr(raw_data(registry.files))),u64(len(registry.files)),registry.revision,base.hash64(transmute([]u8)filter),u64(c.category)|u64(c.unused)<<16|u64(c.selection_only)<<17|u64(v.arrangement)<<18|u64(v.mode)<<20|u64(v.show_parts)<<21,c.revision,u64(content_columns(v)),u64(transmute(u32)width),u64(plugins.library)}
     if key==c.key {return c.lines[:]}
     c.key=key
     clear(&c.lines)
@@ -1090,7 +1079,7 @@ content_lines :: proc(c:^Content,registry:^asset.Registry,width:f32,opened:[]ass
     clear(&c.heights)
     clear(&c.tabs)
     columns,cell:=content_cells(v,width)
-    build:=Content_Build{registry,opened,scene_kinds,filter,columns,v.arrangement==.Folders}
+    build:=Content_Build{registry,plugins,filter,columns,v.arrangement==.Folders}
     b:=&build
     // The registry keeps its files sorted by path: a folder is a run of them.
     entries:=make([dynamic]Content_Entry,context.temp_allocator)
@@ -1368,14 +1357,14 @@ content_create_menu :: proc(s:^Session) {
         ui.id_push(ctx,popup)
         defer ui.id_pop(ctx)
         folder:=string(c.create_into[:c.create_into_length])
-        ui.menu_header(ctx,fmt.tprintf("Create in %s",asset_name(folder) if folder!="" else "Assets"))
+        ui.menu_header(ctx,fmt.tprintf("Create in %s",asset_name(folder) if folder!="" else "Assets"),kit.caption_style(ctx))
         content_create_items(s,folder)
         ui.menu_separator(ctx)
         off:=asset_create_refusal(s)!=""
-        if ui.menu_item(ctx,ui.id(ctx,"paste"),command_label(s,"asset_paste"),{icon=command_icon(s,"asset_paste"),disabled=off || len(c.clipboard)==0}) {content_paste(s,folder)}
+        if command_choice(s,ui.id(ctx,"paste"),"asset_paste",{disabled=off || len(c.clipboard)==0},shortcut=false) {content_paste(s,folder)}
         if c.create_on_folder {
-            if ui.menu_item(ctx,ui.id(ctx,"rename"),command_label(s,"asset_rename"),{icon=command_icon(s,"asset_rename"),disabled=off}) {content_rename_begin(s,{},folder)}
-            if ui.menu_item(ctx,ui.id(ctx,"duplicate"),command_label(s,"asset_duplicate"),{icon=command_icon(s,"asset_duplicate"),disabled=off}) {
+            if command_choice(s,ui.id(ctx,"rename"),"asset_rename",{disabled=off},shortcut=false) {content_rename_begin(s,{},folder)}
+            if command_choice(s,ui.id(ctx,"duplicate"),"asset_duplicate",{disabled=off},shortcut=false) {
                 if _,message:=asset_folder_duplicate(s,folder);message!="" {notify(s,message)}
             }
             if ui.submenu(ctx,ui.id(ctx,"move"),"Move to",{icon=ui.icon_user(u8(User_Icon.Folder)),disabled=off}) {content_move_items(s,{},folder)}
@@ -1396,13 +1385,15 @@ content_move_items :: proc(s:^Session,id:base.Asset_Id,from:string) {
         if !found {return}
         here=content_folder_of(file.path)
     }
-    folders:=make([dynamic]string,context.temp_allocator)
-    append(&folders,"")
-    for folder in r.folders {
-        if folder[0]!='.' && !content_mounted(r,folder) {append(&folders,folder[:len(folder)-1])}
-    }
-    for folder,i in folders {
-        if ui.menu_item(ctx,ui.id(ctx,"move",i+1),folder if folder!="" else "Assets",{icon=ui.icon_user(u8(User_Icon.Folder)),icon_color=ui.tone(ctx,"text_muted"),disabled=folder==here || from!="" && (folder==from || asset_path_inside(folder,from))}) {
+    scope:=ui.id(ctx,"destination")
+    for i:=-1;i<len(r.folders);i+=1 {
+        folder:=""
+        if i>=0 {
+            path:=r.folders[i]
+            if path[0]=='.' || content_mounted(r,path) {continue}
+            folder=path[:len(path)-1]
+        }
+        if ui.menu_item(ctx,ui.id_derive(ctx,scope,folder),folder if folder!="" else "Assets",{icon=ui.icon_user(u8(User_Icon.Folder)),icon_color=ui.tone(ctx,"text_muted"),disabled=folder==here || from!="" && (folder==from || asset_path_inside(folder,from))}) {
             message:string
             if id!={} {_,message=asset_move(s,id,folder,"")} else {_,message=asset_folder_move(s,from,folder,"")}
             if message!="" {notify(s,message)}
@@ -1658,7 +1649,7 @@ content_settings_build :: proc(s:^Session,content_view:bool) {
     if ui.popup(ctx,popup,{width=230}) {
         ui.id_push(ctx,popup)
         if content_view {
-            ui.menu_header(ctx,"Layout")
+            ui.menu_header(ctx,"Layout",kit.caption_style(ctx))
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding=ui.padding_all(2),gap=2,fill=ui.tone(ctx,"field"),radius=4}) {
                 labels:=[Content_Arrangement]string{.Folders="Folders",.Tabs="Tabs",.Cards="Cards"}
                 for arrangement in Content_Arrangement {
@@ -1800,7 +1791,7 @@ asset_card_begin :: proc(s:^Session,id:ui.Id,value:base.Asset_Id,kind:asset.Four
     }
     names:=content_shows_names(view)
     if names {content_name(ctx,label,selected,cell)}
-    if it.hot && (!names || content_name_cut(ctx,label,cell)) {ui.tooltip(ctx,label)}
+    if it.hot && (!names || content_name_cut(ctx,label,cell,selected)) {ui.tooltip(ctx,label)}
     return
 }
 
@@ -1813,23 +1804,27 @@ asset_card_float :: proc(s:^Session) -> ui.Float {
     return {to=.Parent,anchor=.Top_Left,pivot=.Top_Left,offset={3,3}}
 }
 
-// Whether the name under a cell takes more than its names lines: then it is
-// cut and the pointer on the cell shows it whole.
 @(private)
-content_name_cut :: proc(ctx:^ui.Context,name:string,cell:f32,names:u8=2) -> bool {
+content_name_style :: proc(ctx:^ui.Context,selected:bool) -> ui.Text_Style {
     size:=ui.metric(ctx,"font_small")
+    return {size=size,font=ui.FONT_MEDIUM if selected else ui.FONT_REGULAR,wrap=.Words,
+        ellipsis=true,line_height=CONTENT_NAME_LINE/size,color=ui.tone(ctx,"text" if selected else "text_label")}
+}
+
+// The tooltip must measure the same weight and wrapping as the cell.
+@(private)
+content_name_cut :: proc(ctx:^ui.Context,name:string,cell:f32,selected:bool,names:u8=2) -> bool {
     lines:=f32(names if names>0 else 2)*CONTENT_NAME_LINE
-    return ui.text_height(ctx,name,{size=size,wrap=.Words,line_height=CONTENT_NAME_LINE/size},cell-2)>lines+0.01
+    return ui.text_height(ctx,name,content_name_style(ctx,selected),cell-2,fit=false)>lines+0.01
 }
 
 // The name under the thumbnail of a cell, in up to names lines as wide as it,
 // the last ending in an ellipsis when more does not fit.
 @(private)
 content_name :: proc(ctx:^ui.Context,name:string,selected:bool,cell:f32,names:u8=2,ink:ui.Color={}) {
-    color:=ink
-    if color=={} {color=ui.tone(ctx,"text") if selected else ui.tone(ctx,"text_muted")}
+    style:=content_name_style(ctx,selected)
+    if ink!={} {style.color=ink}
     if ui.box(ctx,{width=ui.fixed(cell),height=ui.fixed(f32(names if names>0 else 2)*CONTENT_NAME_LINE),padding={1,0,1,0}}) {
-        style:=ui.Text_Style{font=ui.FONT_MEDIUM if selected else 0,size=ui.metric(ctx,"font_small"),color=color,wrap=.Words,ellipsis=true,line_height=CONTENT_NAME_LINE/ui.metric(ctx,"font_small")}
         ui.text(ctx,name,style,ui.GROW,ui.GROW)
     }
 }
@@ -1999,7 +1994,7 @@ content_item :: proc(s:^Session,card:Content_Card,group:u64,cell:f32,whole,first
         if ui.box(ctx,box) {
             if card.holds {content_expander(s,card,key,{})} else {ui.spacer(ctx,CONTENT_TREE_ARROW,1)}
             asset_thumbnail(s,file,20,clip=content_clip_index(c,card))
-            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_MEDIUM if selected else 0)
+            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text" if selected || it.hot else "text_body"),0,font=ui.FONT_MEDIUM if selected else 0,fade=true)
             if reviewed!=nil {content_review_badge(ctx,reviewed,{})}
             if starred {content_star(s,star,file.id,favorite)} else {ui.spacer(ctx,18,18)}
         }
@@ -2009,7 +2004,7 @@ content_item :: proc(s:^Session,card:Content_Card,group:u64,cell:f32,whole,first
     if c.view.mode==.List {
         if ui.box(ctx,asset_row_box(ctx,id,CONTENT_INSET,selected,it.hot,content_keyboard(ctx,it))) {
             asset_thumbnail(s,file,20,clip=content_clip_index(c,card))
-            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_MEDIUM if selected else 0)
+            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text" if selected || it.hot else "text_body"),0,font=ui.FONT_MEDIUM if selected else 0,fade=true)
             if reviewed!=nil {content_review_badge(ctx,reviewed,{})}
             if card.holds {content_expander(s,card,key,{})}
             if starred {content_star(s,star,file.id,favorite)} else {ui.spacer(ctx,18,18)}
@@ -2027,7 +2022,7 @@ content_item :: proc(s:^Session,card:Content_Card,group:u64,cell:f32,whole,first
     }
     if it.hot && (shown || reviewed!=nil) {
         tip:=content_item_tip(s,card,file)
-        if content_name_cut(ctx,card.name,cell,names) {tip=fmt.tprintf("%s: %s",card.name,tip)}
+        if content_name_cut(ctx,card.name,cell,selected,names) {tip=fmt.tprintf("%s: %s",card.name,tip)}
         ui.tooltip(ctx,tip)
     }
     return
@@ -2057,7 +2052,7 @@ content_folder_cell :: proc(s:^Session,card:Content_Card,id:ui.Id,cell:f32,names
     if c.view.mode==.List {
         if ui.box(ctx,asset_row_box(ctx,id,CONTENT_INSET,marked,it.hot,keyboard)) {
             content_row_icon(ctx,icon,ui.tone(ctx,"text_muted"))
-            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0)
+            ui.label(ctx,card.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,fade=true)
         }
         return
     }
@@ -2076,7 +2071,7 @@ content_folder_cell :: proc(s:^Session,card:Content_Card,id:ui.Id,cell:f32,names
         }
         if shown {content_name(ctx,card.name,false,cell,names,ink=ui.tone(ctx,"text"))}
     }
-    if it.hot && (!shown || content_name_cut(ctx,card.name,cell,names)) {ui.tooltip(ctx,card.folder if card.virtual==.None else card.name)}
+    if it.hot && (!shown || content_name_cut(ctx,card.name,cell,false,names)) {ui.tooltip(ctx,card.folder if card.virtual==.None else card.name)}
     return
 }
 
@@ -2261,16 +2256,11 @@ content_strip_row :: proc(s:^Session) {
 content_tabs_build :: proc(s:^Session,act:^Content_Actions,width:f32) -> (height:f32) {
     c:=s.content
     ctx:=s.gui.ctx
-    Chip :: struct {virtual:Content_Virtual,label,path:string,row:int}
-    chips:=make([dynamic]Chip,context.temp_allocator)
-    labels:=CONTENT_VIRTUAL_LABELS
-    append(&chips,Chip{label="All"})
-    for virtual in ([3]Content_Virtual{.Recent,.Favorites,.Scene}) {append(&chips,Chip{virtual=virtual,label=labels[virtual]})}
-    for tab in c.tabs {append(&chips,Chip{label=tab.name,path=tab.path,row=tab.row})}
+    chips:=c.tabs[:]
     at:=string(c.at.folder[:c.at.length])
-    chip_width :: proc(ctx:^ui.Context,chip:Chip) -> f32 {
+    chip_width :: proc(ctx:^ui.Context,chip:Content_Tab) -> f32 {
         if chip.virtual!=.None {return CONTENT_TAB_ICON+2*CONTENT_TAB_PADDING}
-        return ui.text_width(&ctx.font,chip.label,ui.metric(ctx,"font"))+2*CONTENT_TAB_PADDING+1
+        return ui.text_width(&ctx.font,chip.name,ui.metric(ctx,"font"))+2*CONTENT_TAB_PADDING+1
     }
     rows:=0
     for i:=0;i<len(chips); {
@@ -2278,27 +2268,29 @@ content_tabs_build :: proc(s:^Session,act:^Content_Actions,width:f32) -> (height
         j:=i
         for j<len(chips) && chips[j].row==row {j+=1}
         // Where each line of the row ends: as many as fit in the width.
-        ends:=make([dynamic]int,context.temp_allocator)
-        for at_chip:=i;at_chip<j; {
+        lines:=0
+        for first:=i;first<j;first=chips[first].end {
+            lines+=1
+            if chips[first].end!=0 {continue}
             used:=f32(0)
-            for at_chip<j {
-                w:=chip_width(ctx,chips[at_chip])
-                if used>0 && used+CONTENT_TAB_GAP+w>width {break}
-                used+=(CONTENT_TAB_GAP if used>0 else 0)+w
-                at_chip+=1
+            end:=first
+            for end<j {
+                w:=chip_width(ctx,chips[end])
+                if end>first && used+CONTENT_TAB_GAP+w>width {break}
+                used+=(CONTENT_TAB_GAP if end>first else 0)+w
+                end+=1
             }
-            append(&ends,at_chip)
+            chips[first].end=end
         }
-        whole:=f32(len(ends))*CONTENT_TAB+f32(len(ends)-1)*CONTENT_TAB_GAP
+        whole:=f32(lines)*CONTENT_TAB+f32(lines-1)*CONTENT_TAB_GAP
         shown:=min(whole,CONTENT_TAB_ROW_MAX)
         scrolls:=whole>CONTENT_TAB_ROW_MAX
         area:=ui.id(ctx,"content_tabs",row+1)
         offset:=&c.tab_scroll[min(row,CONTENT_TAB_ROWS-1)]
         if scrolls {ui.scroll_begin(ctx,area,offset,{height=ui.fixed(shown),gap=CONTENT_TAB_GAP})} else {ui.box_begin(ctx,{id=area,width=ui.GROW,height=ui.fixed(shown),direction=.Column,gap=CONTENT_TAB_GAP})}
-        first:=i
-        for end in ends {
+        for first:=i;first<j;first=chips[first].end {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(CONTENT_TAB),gap=CONTENT_TAB_GAP}) {
-                for chip in chips[first:end] {
+                for chip in chips[first:chips[first].end] {
                     group:=content_virtual_group(chip.virtual)
                     if chip.virtual==.None && chip.path=="" {group=CONTENT_ALL_GROUP}
                     if chip.path!="" {group=base.hash64(transmute([]u8)chip.path)}
@@ -2306,15 +2298,14 @@ content_tabs_build :: proc(s:^Session,act:^Content_Actions,width:f32) -> (height
                     it:=ui.interact(ctx,id,{.Focusable})
                     switch {
                     case chip.virtual!=.None: on:=c.at.virtual==chip.virtual;content_tab_draw(ctx,id,"",on,it,false,content_folder_icon(chip.virtual))
-                    case chip.path=="":       content_tab_draw(ctx,id,chip.label,c.at.virtual==.None && at=="",it,content_folder_marked(s,id,.None,""))
-                    case:                     content_tab_draw(ctx,id,chip.label,c.at.virtual==.None && (at==chip.path || asset_path_inside(at,chip.path)),it,content_folder_marked(s,id,.None,chip.path))
+                    case chip.path=="":       content_tab_draw(ctx,id,chip.name,c.at.virtual==.None && at=="",it,content_folder_marked(s,id,.None,""))
+                    case:                     content_tab_draw(ctx,id,chip.name,c.at.virtual==.None && (at==chip.path || asset_path_inside(at,chip.path)),it,content_folder_marked(s,id,.None,chip.path))
                     }
                     if it.hot && chip.path!="" {ui.tooltip(ctx,chip.path)}
-                    if it.hot && chip.virtual!=.None {ui.tooltip(ctx,chip.label)}
+                    if it.hot && chip.virtual!=.None {ui.tooltip(ctx,chip.name)}
                     content_folder_take(s,act,id,it,chip.virtual,chip.path,reset=true)
                 }
             }
-            first=end
         }
         if scrolls {ui.scroll_end(ctx,area,offset)} else {ui.box_end(ctx,{id=area})}
         height+=shown
@@ -2510,7 +2501,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
             content_used(s,file.id)
             if document {open=file.path} else {asset_document_open(s,file.id)}
         }
-        if ui.menu_item(ctx,ui.id(ctx,"relations"),"Uses / Used by",{icon=.Link,shortcut="Alt+click"}) {content_relations_open(c,file.id)}
+        if ui.menu_item(ctx,ui.id(ctx,"relations"),"Uses / Used by",{icon=.Link,shortcut="Alt+click",shortcut_size=ui.metric(ctx,"font_caption")}) {content_relations_open(c,file.id)}
         if ui.menu_item(ctx,ui.id(ctx,"show_in_folder"),"Show in folder",{icon=ui.icon_user(u8(User_Icon.Folder))}) {
             content_reveal_begin(c,file.id)
             content_enter(c,.None,content_folder_of(file.path))
@@ -2540,7 +2531,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
             if ui.menu_item(ctx,ui.id(ctx,"thumbnail"),"Update thumbnail",{icon=command_icon(s,"scene_thumbnail"),disabled=s.mode!=.Edit || !scene_thumbnails_kept(s)}) {scene_thumbnail_update(s,file.id)}
         }
         asset_plugin_menus(s,file)
-        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Ask agent",{icon=.Sparkle,disabled=!s.has_project}) {
+        if ui.menu_item(ctx,ui.id(ctx,"ask"),"Add to chat",{icon=.Sparkle,disabled=!s.has_project}) {
             asked:=make([dynamic]base.Asset_Id,context.temp_allocator)
             append(&asked,file.id,c.selected)
             append(&asked,..c.picked[:])
@@ -2554,13 +2545,13 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
         // Duplicating and moving scan the registry again: what follows names the asset by its id.
         id:=file.id
         off:=asset_create_refusal(s)!=""
-        if ui.menu_item(ctx,ui.id(ctx,"rename"),command_label(s,"asset_rename"),{icon=command_icon(s,"asset_rename"),shortcut=command_shortcut_text(s,"asset_rename"),disabled=off}) {content_rename_begin(s,id)}
-        if ui.menu_item(ctx,ui.id(ctx,"copy"),command_label(s,"asset_copy"),{icon=command_icon(s,"asset_copy"),shortcut=command_shortcut_text(s,"asset_copy")}) {content_clipboard_set(c,id,false)}
-        if ui.menu_item(ctx,ui.id(ctx,"cut"),command_label(s,"asset_cut"),{icon=command_icon(s,"asset_cut"),shortcut=command_shortcut_text(s,"asset_cut"),disabled=off}) {content_clipboard_set(c,id,true)}
-        if ui.menu_item(ctx,ui.id(ctx,"paste"),command_label(s,"asset_paste"),{icon=command_icon(s,"asset_paste"),shortcut=command_shortcut_text(s,"asset_paste"),disabled=off || len(c.clipboard)==0}) {content_paste(s,content_folder_of(file.path))}
-        if ui.menu_item(ctx,ui.id(ctx,"duplicate"),command_label(s,"asset_duplicate"),{icon=command_icon(s,"asset_duplicate"),shortcut=command_shortcut_text(s,"asset_duplicate"),disabled=off}) {content_duplicate(s,id)}
+        if command_choice(s,ui.id(ctx,"rename"),"asset_rename",{disabled=off}) {content_rename_begin(s,id)}
+        if command_choice(s,ui.id(ctx,"copy"),"asset_copy") {content_clipboard_set(c,id,false)}
+        if command_choice(s,ui.id(ctx,"cut"),"asset_cut",{disabled=off}) {content_clipboard_set(c,id,true)}
+        if command_choice(s,ui.id(ctx,"paste"),"asset_paste",{disabled=off || len(c.clipboard)==0}) {content_paste(s,content_folder_of(file.path))}
+        if command_choice(s,ui.id(ctx,"duplicate"),"asset_duplicate",{disabled=off}) {content_duplicate(s,id)}
         if ui.submenu(ctx,ui.id(ctx,"move"),"Move to",{icon=ui.icon_user(u8(User_Icon.Folder)),disabled=off}) {content_move_items(s,id,"")}
-        if ui.menu_item(ctx,ui.id(ctx,"delete"),command_label(s,"asset_delete"),{icon=command_icon(s,"asset_delete"),shortcut=command_shortcut_text(s,"asset_delete"),danger=true,disabled=off || s.mode!=.Edit}) {asset_delete_ask(s,id)}
+        if command_choice(s,ui.id(ctx,"delete"),"asset_delete",{danger=true,disabled=off || s.mode!=.Edit}) {asset_delete_ask(s,id)}
     }
     return
 }
@@ -2665,20 +2656,15 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
         if !a.indexed && len(a.registry.files)==0 && a.registry.revision==0 {
             _=asset.registry_scan(&a.registry)
         }
-        opened:=content_plugin_kinds(s)
-        scene_kinds:=make([dynamic]asset.Fourcc,context.temp_allocator)
-        for each in asset_plugin_kinds(s) {
-            if each.scene_data {append(&scene_kinds,each.kind)}
-        }
         content_clips_read(c,a)
-        content_registry_read(c,&a.registry,opened,&a.types)
+        content_registry_read(c,&a.registry,&a.types)
         if c.restore {content_navigation_restore(c,&a.registry)}
         content_scene_read(c,&a.registry,s.document.id if s.document!=nil else {})
         content_selection_read(s,c,w,&a.registry)
         if c.creating && asset_create_refusal(s)!="" {content_create_end(c)}
         if c.created!={} {content_created(s,&a.registry)}
         if c.reveal!={} {content_reveal_open(c,&a.registry)}
-        lines:=content_lines(c,&a.registry,width,opened,scene_kinds[:],&ctx.font,ui.metric(ctx,"font_small"))
+        lines:=content_lines(c,&a.registry,width,providers(s),&ctx.font,ui.metric(ctx,"font_small"))
         searching:=strings.trim_space(string(c.filter[:c.filter_length]))!="" && len(c.trail)==0
         if take_first && searching && len(c.cards)>0 && c.cards[0].file>=0 {content_arm(s,&a.registry.files[c.cards[0].file],c.cards[0].name)}
         if c.view.arrangement==.Tabs && len(c.trail)==0 {used+=CONTENT_PANEL_GAP+content_tabs_build(s,&act,width)}
@@ -2701,7 +2687,7 @@ content_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_W
                 top+=h
             }
             content_zoom(&c.view,notches)
-            lines=content_lines(c,&a.registry,width,opened,scene_kinds[:],&ctx.font,ui.metric(ctx,"font_small"))
+            lines=content_lines(c,&a.registry,width,providers(s),&ctx.font,ui.metric(ctx,"font_small"))
             c.scroll,top=0,0
             search: for line,i in lines {
                 if line.kind==.Cards && anchor.file>=0 {

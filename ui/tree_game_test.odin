@@ -107,11 +107,11 @@ templates_format_nested_fields_and_keep_the_text_while_values_do_not_change :: p
     defer test_game_destroy(&s)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",layout={direction=.Column}})
-    tree_node(&s.tree,root,{kind=.Text,name="health",style=style,text="HP {health:0}/{most} {{ok}}",fields={{"health","Test.stats.health"},{"most","Test.stats.most"},{},{}}})
-    tree_node(&s.tree,root,{kind=.Text,name="ratio",style=style,text="{ratio:%1} {time:mm:ss} {level:+}",fields={{"ratio","Test.ratio"},{"time","Test.stats.seconds"},{"level","Test.level"},{}}})
-    tree_node(&s.tree,root,{kind=.Text,name="label",style=style,text="hud.health",fields={{"health","Test.stats.health"},{},{},{}},flags={.Localized}})
-    test_game_text(&s,"hud.health","Vida {health:0}")
-    tree_node(&s.tree,root,{kind=.Text,name="name",style=style,bind_text="Test.name"})
+    tree_node(&s.tree,root,{kind=.Text,name="health",style=style,text="HP {Test.stats.health:0}/{Test.stats.most} {{ok}}"})
+    tree_node(&s.tree,root,{kind=.Text,name="ratio",style=style,text="{Test.ratio:%1} {Test.stats.seconds:mm:ss} {Test.level:+}"})
+    tree_node(&s.tree,root,{kind=.Text,name="label",style=style,text="hud.health",flags={.Localized}})
+    test_game_text(&s,"hud.health","Vida {Test.stats.health:0}")
+    tree_node(&s.tree,root,{kind=.Text,name="name",style=style,text="{Test.name}"})
     testing.expect(t,test_game_instance(&s))
     s.values.stats={health=72.6,most=100,seconds=125}
     s.values.ratio,s.values.level=0.4567,3
@@ -133,7 +133,7 @@ templates_format_nested_fields_and_keep_the_text_while_values_do_not_change :: p
     testing.expect(t,test_paint(&ctx,"HP 10/100 {ok}")!=nil)
     // A field the type does not have makes no instance, and neither does a name without its field.
     other:Tree_Instance
-    tree_node(&s.tree,root,{kind=.Text,name="bad",text="{mana}",fields={{"mana","Test.stats.mana"},{},{},{}}})
+    tree_node(&s.tree,root,{kind=.Text,name="bad",text="{Test.stats.mana}"})
     testing.expect(t,!tree_instance_init(&other,&s.tree,&s.host.host))
     testing.expect(t,other.failure.node==5 && other.failure.template)
 }
@@ -341,8 +341,8 @@ controls_write_their_bound_values_and_report_them :: proc(t:^testing.T) {
     tree_node(&s.tree,root,{kind=.Slider,name="volume",style=style,bind_value="Test.volume",range={0,1,0.25},layout={width=fixed(112),height=fixed(20)}})
     tree_node(&s.tree,root,{kind=.Selector,name="quality",style=style,bind_value="Test.level",text="menu.quality",flags={.Localized},layout={width=fixed(160),height=fixed(24)}})
     test_game_text(&s,"menu.quality","Baja|Media|Alta")
-    tree_node(&s.tree,root,{kind=.Radio,name="red",style=style,bind_value="Test.team",choice=1})
-    tree_node(&s.tree,root,{kind=.Radio,name="blue",style=style,bind_value="Test.team",choice=2})
+    tree_node(&s.tree,root,{kind=.Radio,name="red",style=style,bind_value="Test.team",value="1"})
+    tree_node(&s.tree,root,{kind=.Radio,name="blue",style=style,bind_value="Test.team",value="2"})
     testing.expect(t,test_game_instance(&s))
     ctx:Context
     test_game_context(t,&ctx,&s,font=true)
@@ -383,7 +383,7 @@ a_field_reports_what_it_holds_when_enter_submits_it :: proc(t:^testing.T) {
     s:Test_Game
     test_game_init(t,&s)
     defer test_game_destroy(&s)
-    tree_node(&s.tree,-1,{kind=.Field,name="nick",bind_text="Test.nick",layout={width=fixed(120),height=fixed(24)}})
+    tree_node(&s.tree,-1,{kind=.Field,name="nick",bind_value="Test.nick",layout={width=fixed(120),height=fixed(24)}})
     testing.expect(t,test_game_instance(&s))
     ctx:Context
     test_game_context(t,&ctx,&s,font=true)
@@ -401,7 +401,7 @@ a_field_reports_what_it_holds_when_enter_submits_it :: proc(t:^testing.T) {
     event,count:=test_game_events(&s,.Submitted,"nick")
     testing.expect_value(t,count,1)
     testing.expect_value(t,strings.string_from_null_terminated_ptr(&event.text[0],len(event.text)),"Zed")
-    testing.expect_value(t,bound_bytes(raw_data(s.instance.values),s.instance.bounds[0].text),"Zed")
+    testing.expect_value(t,bound_bytes(raw_data(s.instance.values),s.instance.bounds[0].value),"Zed")
 }
 
 @(test)
@@ -515,6 +515,73 @@ hovering_shows_a_tooltip_and_dragging_drops_on_a_target :: proc(t:^testing.T) {
     testing.expect_value(t,count,1)
     testing.expect_value(t,dropped.from,base.name_hash("item"))
     testing.expect_value(t,ctx.drag.id,Id(0))
+}
+
+@(test)
+draggable_buttons_click_once_or_move_the_list_item :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    root:=tree_node(&s.tree,-1,{kind=.Box,name="inventory",layout={direction=.Column}})
+    list:=tree_node(&s.tree,root,{kind=.List,name="bag",count=2,layout={direction=.Row,gap=10}})
+    tree_node(&s.tree,list,{kind=.Button,name="cell",flags={.Draggable,.Drop},layout={width=fixed(30),height=fixed(30)}})
+    pocket:=tree_node(&s.tree,root,{kind=.Box,name="pocket",flags={.Drop}})
+    tree_node(&s.tree,pocket,{kind=.Button,name="item",flags={.Draggable},layout={width=fixed(30),height=fixed(30)}})
+    testing.expect(t,test_game_instance(&s))
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    test_frame(&ctx,&input,test_game_build,&s)
+    from:=test_rect(t,&ctx,test_item_id(&ctx,1,"cell"))
+    to:=test_rect(t,&ctx,test_item_id(&ctx,0,"cell"))
+    check :: proc(t:^testing.T,s:^Test_Game,clicked:=false,dragged:=false,dropped:=false) {
+        click,c:=test_game_events(s,.Clicked,"cell")
+        drag,a:=test_game_events(s,.Dragged,"cell")
+        drop,d:=test_game_events(s,.Dropped,"cell")
+        testing.expect(t,c==int(clicked) && (!clicked || click.item==1))
+        testing.expect(t,a==int(dragged) && (!dragged || drag.item==1))
+        testing.expect(t,d==int(dropped) && (!dropped || drop.item==0 && drop.from_item==1))
+    }
+    Gesture :: enum {Click,Drop,Quick_Drop,Return,Cancel}
+    for release in ([2]bool{true,false}) {
+        ctx.release_activates=release
+        for mode in Gesture {
+            test_point(&input,from)
+            test_frame(&ctx,&input,test_game_build,&s)
+            test_press(&input)
+            test_frame(&ctx,&input,test_game_build,&s)
+            check(t,&s)
+            if mode!=.Click {
+                test_point(&input,to)
+                if mode==.Quick_Drop {test_release(&input)}
+                test_frame(&ctx,&input,test_game_build,&s)
+                check(t,&s,dragged=true)
+                if mode==.Cancel {test_key(&input,.Escape)}
+                if mode==.Cancel || mode==.Return {test_point(&input,from)}
+            }
+            if mode!=.Quick_Drop {test_release(&input)}
+            test_frame(&ctx,&input,test_game_build,&s)
+            check(t,&s,clicked=mode==.Click,dropped=mode==.Drop || mode==.Quick_Drop)
+            testing.expect(t,ctx.active==0 && ctx.drag.id==0)
+        }
+    }
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    check(t,&s,dragged=true)
+    testing.expect(t,ctx.drag.carried)
+    test_key(&input,.Left)
+    test_frame(&ctx,&input,test_game_build,&s)
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    check(t,&s,dropped=true)
+    // A mouse click can focus the child instead of its surrounding Drop.
+    focus_set(&ctx,tree_element_id(&ctx,"item"))
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,test_game_build,&s)
+    _,dragged:=test_game_events(&s,.Dragged,"item")
+    _,clicked:=test_game_events(&s,.Clicked,"item")
+    testing.expect(t,dragged==1 && clicked==0 && ctx.drag.carried)
 }
 
 @(test)
@@ -799,20 +866,62 @@ a_commit_writes_the_field_of_a_storage_the_host_lets_write :: proc(t:^testing.T)
         if name!=base.name_hash("Test") {return}
         return (^Test_Host)(user).type,true,true
     }
-    host.commits=proc(user:rawptr,name:u64) -> bool {return name==base.name_hash("Test")}
+    host.edit=test_edit
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,host,nil,TEST_LANGUAGE))
     tree_values_refresh(&s.instance,host,0)
     node:=[2]i32{1,2}
-    testing.expect(t,tree_commit_event(&s.instance,{node=node[0],kind=.Changed,value=0.5},host))
+    testing.expect(t,tree_commit_event(&s.instance,&Tree_Event{node=node[0],kind=.Changed,value=0.5},host))
     testing.expect_value(t,s.values.volume,f32(0.5))
     event:=Tree_Event{node=node[1],kind=.Changed}
     base.text_set(event.text[:],"angry")
-    testing.expect(t,tree_commit_event(&s.instance,event,host))
+    testing.expect(t,tree_commit_event(&s.instance,&event,host))
     testing.expect(t,string(s.values.mood[:5])=="angry")
-    testing.expect(t,!tree_commit_event(&s.instance,{node=-1,kind=.Changed,value=9},host))
-    host.commits=nil
-    testing.expect(t,!tree_commit_event(&s.instance,{node=node[0],kind=.Changed,value=0.75},host))
+    testing.expect(t,!tree_commit_event(&s.instance,&Tree_Event{node=-1,kind=.Changed,value=9},host))
+    host.edit=nil
+    testing.expect(t,!tree_commit_event(&s.instance,&Tree_Event{node=node[0],kind=.Changed,value=0.75},host))
     testing.expect_value(t,s.values.volume,f32(0.5))
+}
+
+@(test)
+progress_maps_game_units_and_rechecks_skipped_values_after_resize :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    style,_:=tree_style(&s.tree,{fill={255,255,255,255}})
+    index:=tree_node(&s.tree,-1,{kind=.Progress,name="bar",style=style,range={-10,190,0},
+        bind_value="Test.ratio",layout={width=fixed(100),height=fixed(10)}})
+    if !testing.expect(t,index>=0 && test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input(1200,600)
+    s.host.stamp=1
+    s.values.ratio=40
+    fill :: proc(ctx:^Context) -> f32 {
+        for &p in ctx.paints[:ctx.paint_count] {if p.kind==.Progress {return p.value}}
+        return -1
+    }
+    for _ in 0..<2 {test_frame(&ctx,&input,test_game_build,&s)}
+    testing.expect_value(t,fill(&ctx),f32(0.25))
+    s.values.ratio=40.6
+    s.host.stamp+=1
+    changed,_:=tree_values_refresh(&s.instance,&s.host.host,0)
+    testing.expect(t,!changed,"0.6 units move a 100 px fill by less than half a pixel")
+    s.tree.nodes[index].layout.width=fixed(1000)
+    for _ in 0..<3 {test_frame(&ctx,&input,test_game_build,&s)}
+    testing.expect(t,test_near(fill(&ctx),0.253,0.00001),"the same data now moves the fill three pixels")
+    for c in ([]struct{value,fill:f32}{{-11,0},{190,1},{200,1}}) {
+        s.values.ratio=c.value
+        s.host.stamp+=1
+        test_frame(&ctx,&input,test_game_build,&s)
+        testing.expect_value(t,fill(&ctx),c.fill)
+    }
+    for invalid in ([][3]f32{{1,1,0},{1,0,0},{0,1,0.5},{0,0h7fc00000,0}}) {
+        nodes:=[1]Tree_Node{{kind=.Progress,range=invalid}}
+        problem,valid:=tree_validate(nodes[:],nil)
+        testing.expect(t,!valid && problem.kind==.Invalid_Progress_Range)
+        testing.expect(t,tree_node(&s.tree,-1,{kind=.Progress,range=invalid})<0)
+    }
 }
 
 // A bound value changes its interface only when what it shows changes: a
@@ -826,7 +935,7 @@ a_value_changes_the_interface_only_when_what_it_shows_changes :: proc(t:^testing
     defer test_game_destroy(&s)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",layout={direction=.Column}})
-    tree_node(&s.tree,root,{kind=.Text,name="time",style=style,text="{time:1} s",fields={{"time","Test.stats.seconds"},{},{},{}}})
+    tree_node(&s.tree,root,{kind=.Text,name="time",style=style,text="{Test.stats.seconds:1} s"})
     tree_node(&s.tree,root,{kind=.Progress,name="bar",style=style,bind_value="Test.ratio",layout={width=fixed(100),height=fixed(8)}})
     testing.expect(t,test_game_instance(&s))
     s.values.stats.seconds,s.values.ratio=1,0.5
@@ -1000,7 +1109,7 @@ visibility_selected_and_disabled_predicates_compare_values :: proc(t:^testing.T)
 }
 
 @(test)
-bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
+text_interpolates_fields_and_formats_bind_value :: proc(t:^testing.T) {
     Stats :: struct {
         lives:i32,
         score:i32,
@@ -1013,9 +1122,9 @@ bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
     tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
     style,_:=tree_style(&tree,{text={size=12,color=WHITE}})
     root:=tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
-    tree_node(&tree,root,{kind=.Text,name="multi",style=style,bind_format="{Test.lives:0}/{Test.score:#,##0}"})
-    tree_node(&tree,root,{kind=.Text,name="pct",style=style,bind_text="Test.ratio",bind_format="{:%0}"})
-    tree_node(&tree,root,{kind=.Text,name="pad",style=style,bind_text="Test.secs",bind_format="{:00}"})
+    tree_node(&tree,root,{kind=.Text,name="multi",style=style,text="{Test.lives:0}/{Test.score:#,##0}"})
+    tree_node(&tree,root,{kind=.Text,name="pct",style=style,text="{Test.ratio:%0}"})
+    tree_node(&tree,root,{kind=.Text,name="pad",style=style,text="{Test.secs:00}"})
 
     state:=Stats{lives=3,score=12500,ratio=0.75,secs=7}
     host:Test_Host
@@ -1032,21 +1141,21 @@ bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
     }
     input:=test_input()
     test_frame(&ctx,&input,build,&run)
-    testing.expect(t,test_paint(&ctx,"3/12,500")!=nil,"multi-field bind_format")
-    testing.expect(t,test_paint(&ctx,"75%")!=nil,"bind_text + bind_format percent")
-    testing.expect(t,test_paint(&ctx,"07")!=nil,"bind_text + bind_format zero pad")
+    testing.expect(t,test_paint(&ctx,"3/12,500")!=nil,"multi-field text")
+    testing.expect(t,test_paint(&ctx,"75%")!=nil,"bind_value + text percent")
+    testing.expect(t,test_paint(&ctx,"07")!=nil,"bind_value + text zero pad")
 
     // Updating source fields refreshes formatted text on the next frame.
     state.lives=1;state.score=500;state.ratio=0.5;state.secs=42
     test_frame(&ctx,&input,build,&run)
-    testing.expect(t,test_paint(&ctx,"1/500")!=nil,"refreshed multi-field bind_format")
+    testing.expect(t,test_paint(&ctx,"1/500")!=nil,"refreshed multi-field text")
     testing.expect(t,test_paint(&ctx,"50%")!=nil,"refreshed percent")
     testing.expect(t,test_paint(&ctx,"42")!=nil,"refreshed zero pad")
 
-    // Unknown path inside bind_format is rejected at bind time.
+    // Unknown path inside text is rejected at bind time.
     bad_tree:Widget_Tree;testing.expect(t,tree_init(&bad_tree));defer tree_destroy(&bad_tree)
     broot:=tree_node(&bad_tree,-1,{kind=.Box,name="root"})
-    tree_node(&bad_tree,broot,{kind=.Text,name="bad",bind_format="{Test.nope:0}"})
+    tree_node(&bad_tree,broot,{kind=.Text,name="bad",text="{Test.nope:0}"})
     bad_inst:Tree_Instance
     testing.expect(t,!tree_instance_init(&bad_inst,&bad_tree,test_host(&host,&schema,type,&state)))
     tree_instance_destroy(&bad_inst)
@@ -1077,13 +1186,14 @@ list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
     tree_node(&tree,l_states,{kind=.Text,name="ready",style=style,text="RDY",bind_visible=". == Ready",flags={.Collapsed}})
 
     l_labels:=tree_node(&tree,root,{kind=.List,name="labels",bind_items="Test.labels",layout={direction=.Row}})
-    tree_node(&tree,l_labels,{kind=.Text,name="lbl",style=style,bind_text="."})
+    tree_node(&tree,l_labels,{kind=.Text,name="lbl",style=style,text="{.}"})
 
     l_enum:=tree_node(&tree,root,{kind=.List,name="by_state",bind_items="Test.by_state",layout={direction=.Row}})
-    tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,bind_text=".",bind_format="{:0}"})
+    tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,text="{.:0}"})
 
     l_dyn:=tree_node(&tree,root,{kind=.List,name="dyn",bind_items="Test.dyn",count=4,layout={direction=.Row}})
-    tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,bind_text=".",bind_format="D{:0}"})
+    dval:=tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,text="D{.:0}",
+        flags={.Draggable,.Drop},drop_mode=.Reorder})
 
     kit:=Kit{
         charges={0.25,0.5,1.0},
@@ -1130,4 +1240,54 @@ list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
     append(&kit.dyn,f32(11))
     test_frame(&ctx,&input,build,&run)
     testing.expect(t,test_paint(&ctx,"D11")!=nil)
+
+    // Commit against the live length even if the game shrank the list after layout.
+    host.host.edit=test_edit
+    move:=Tree_Event{kind=.Dropped,node=dval,from_node=dval,from=base.name_hash("dval"),
+        from_item=0,item=2,drop_mode=.Reorder}
+    testing.expect(t,tree_commit_drop(&inst,&inst,move,&host.host))
+    testing.expect(t,kit.dyn[0]==9 && kit.dyn[1]==11 && kit.dyn[2]==7)
+    pop(&kit.dyn)
+    testing.expect(t,!tree_commit_drop(&inst,&inst,move,&host.host))
+    testing.expect(t,kit.dyn[0]==9 && kit.dyn[1]==11)
+}
+
+@(test)
+custom_nodes_build_scoped_buttons_with_focus_and_clicks_during_layout :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    s.values.level=2
+    tree_node(&s.tree,-1,{kind=.Custom,name="picker",draw="levels",bind_value="Test.level",
+        layout={width=fixed(140),height=fixed(60),direction=.Column,padding=padding_all(4)}})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    ctx.draw_user=proc(user:rawptr,ctx:^Context,node:Draw_Node) {
+        level,ok:=draw_value(node,i32)
+        if !ok {return}
+        if node.name!=base.name_hash("levels") || node.click==nil {return}
+        for i in 0..<int(level^) {
+            if button(ctx,id(ctx,"pick",i),{label="Pick",width=80,height=24}).clicked {
+                node.click^={true,i32(i)}
+            }
+        }
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,test_game_build,&s)
+    id_push(&ctx,tree_element_id(&ctx,"picker"))
+    first,next:=id(&ctx,"pick",0),id(&ctx,"pick",1)
+    id_pop(&ctx)
+    a,b:=test_rect(t,&ctx,first),test_rect(t,&ctx,next)
+    testing.expect(t,a.x==4 && a.y==4 && b.y==28)
+    focus_set(&ctx,first)
+    input.pad={.Down}
+    test_frame(&ctx,&input,test_game_build,&s)
+    testing.expect_value(t,ctx.focus,next)
+    test_click(&ctx,&input,test_game_build,&s,next)
+    e,count:=test_game_events(&s,.Clicked,"picker")
+    testing.expect(t,count==1 && e.item==1)
+    test_frame(&ctx,&input,test_game_build,&s)
+    testing.expect(t,!s.result.animating)
 }

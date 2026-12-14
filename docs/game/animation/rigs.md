@@ -63,12 +63,10 @@ anim.play_clip(requests,e,"stride",.2,loop=false)
 - A held object has the `Bone_Attachment` component: `rig` (the character), `socket` (a name in
   the skeleton, `base.text_set(att.socket[:],"hand_r")`) or `bone`
   (`att.bone=anim.bone_ref("hand_r")`), and `offset`. Author sockets with `skeleton.socket.set`.
-- A weapon drawn from the hip to the hand: its `Bone_Attachment` says where it rests (`"hip"`), and
-  `anim.attach(requests,sword,"hand_r",0.1)` moves it to another socket of the skeleton of its rig
-  over a blend of 0 to `anim.ATTACH_BLEND_MAX` (0.2 s; 0 at once), from where it was and following
-  the hand as it moves; `anim.attach(requests,sword,"",0.1)` puts it back where it rests. Asking
-  for where it is does nothing, so a game may ask every tick from its own state. An ability holds
-  it in the hand while a window with `attach` is open through `abilities.Ability_Held`.
+- Call `anim.attach(requests,item,"hand_r",0.1)` before `animation_sample` to switch sockets on
+  the same tick as a clip. The blend follows the moving hand for up to `anim.ATTACH_BLEND_MAX`
+  (0.2 s). Zero switches immediately. An empty name returns to the authored socket. Repeating a
+  request leaves the blend running. `abilities.Ability_Held` can drive it from an `attach` window.
 - `Pose_Source{rig}` on another mesh is the one way another rig drives a pose: armor of the same
   skeleton shares that rig's finished pose, and a head of its own skeleton follows it on the bones
   they share by name, keeping its own animation on the others.

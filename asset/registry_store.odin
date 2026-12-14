@@ -69,7 +69,7 @@ registry_store_clear :: proc(r:^Registry) -> Error {
     for file in r.files {
         if !registry_in_mount(r,file.path) {
             if file.state==.Asset {append(&gone,file.id)}
-            delete(file.path,r.allocator)
+            registry_file_free(file,r.allocator)
             continue
         }
         r.files[kept]=file
@@ -245,7 +245,7 @@ registry_store_probe :: proc(r:^Registry,entry:Registry_Store_Entry,file:^Regist
     defer store.object_close(&o)
     meta:=store.object_meta(&o)
     if len(meta)==0 {
-        return registry_store_probe_flat(r,&o,file,dependencies)
+        return registry_store_probe_flat(r,&o,file,dependencies,entry.path)
     }
     header,header_error:=header_read(meta)
     if header_error==.Not_An_Asset || (header_error==.Truncated && (len(meta)<4 || intrinsics.unaligned_load((^u32)(raw_data(meta)))!=MAGIC)) {
@@ -306,7 +306,7 @@ registry_store_probe :: proc(r:^Registry,entry:Registry_Store_Entry,file:^Regist
 
 // Probes a flat Kai byte-stream store object without reading bulk chunks.
 @(private="file")
-registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_File,dependencies:^[dynamic]base.Asset_Id) -> Error {
+registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_File,dependencies:^[dynamic]base.Asset_Id,path:string) -> Error {
     size:=store.object_size(o)
     head:[REGISTRY_HEAD]u8
     n:=int(min(size,u64(len(head))))
@@ -314,6 +314,15 @@ registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_Fil
         if e:=store.object_read(o,0,head[:n]);e!=.None {
             return .Out_Of_Memory if e==.Out_Of_Memory else .None
         }
+    }
+    if strings.has_suffix(path,".ui") && ui_source_prefix(head[:n]) {
+        if size>DEFAULT_MEMORY_LIMIT {return .None}
+        bytes,err:=make([]u8,int(size),context.temp_allocator)
+        if err!=nil {return .Out_Of_Memory}
+        if e:=store.object_read(o,0,bytes);e!=.None {return object_error(e)}
+        file.size=i64(size)
+        if e:=ui_source_probe(file,bytes);e==.Out_Of_Memory {return e}
+        return .None
     }
     header,header_error:=header_read(head[:n])
     if header_error==.Not_An_Asset || (header_error==.Truncated && (n<4 || intrinsics.unaligned_load((^u32)(raw_data(head[:])))!=MAGIC)) {

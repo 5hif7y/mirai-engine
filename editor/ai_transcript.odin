@@ -19,7 +19,16 @@ Ai_Line :: struct {
     kind:ai_store.Line_Kind,
 }
 
+Ai_Thread_View :: struct {
+    valid,finished:bool,
+    shown,live:[AI_TRANSCRIPT_LINES]bool,
+    steps:[AI_TRANSCRIPT_LINES]i32,
+    elapsed:[AI_TRANSCRIPT_LINES]f32, // seconds at each folded header, negative if unavailable
+    activity:int, // one past the latest visible activity, zero when none
+}
+
 Ai_Transcript :: struct {
+    view:Ai_Thread_View,
     bytes:[AI_TRANSCRIPT_BYTES]u8,
     used:int,
     lines:[AI_TRANSCRIPT_LINES]Ai_Line,
@@ -39,6 +48,7 @@ ai_transcript_line :: proc(t:^Ai_Transcript,index:int) -> (text:string,kind:ai_s
 // Forgets the oldest quarter of the lines.
 @(private)
 ai_transcript_drop :: proc(t:^Ai_Transcript) {
+    t.view.valid=false
     drop:=max(t.count/4,1)
     if drop>=t.count {
         t.dropped+=t.count
@@ -82,6 +92,7 @@ ai_transcript_add :: proc(t:^Ai_Transcript,text:string,kind:ai_store.Line_Kind=.
 // A line added or grown changes the message it goes on, which the chat
 // draws as one: the lines of its kind before it are measured again.
 ai_transcript_touch :: proc(t:^Ai_Transcript,index:int) {
+    t.view.valid=false
     kind:=t.lines[index].kind
     for i:=index;i>=0;i-=1 {
         t.heights[i],t.built[i]=-abs(t.heights[i]),false

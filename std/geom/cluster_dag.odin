@@ -447,11 +447,11 @@ cluster_dag_build :: proc(dag:^Cluster_Dag,source:Cluster_Source,allocator:=cont
                 if _,written:=group_output(&b,group[:],cluster_indices[:],source.positions,bounds,depth);!written {return .Out_Of_Memory}
                 continue
             }
-            bounds.error=max(bounds.error,error)
+            kept:=simplified[:result.index_count]
+            bounds.error=max(bounds.error,error,group_extent_loss(merged[:],kept,source.positions))
             id,written:=group_output(&b,group[:],cluster_indices[:],source.positions,bounds,depth)
             if !written {return .Out_Of_Memory}
             // The triangles that remain, by submesh, each split in clusters of the next level.
-            kept:=simplified[:result.index_count]
             if resize(&by_submesh,len(kept))!=nil {return .Out_Of_Memory}
             first:=0
             for first<len(kept) {
@@ -481,6 +481,26 @@ cluster_dag_build :: proc(dag:^Cluster_Dag,source:Cluster_Source,allocator:=cont
         if _,written:=group_output(&b,clusters[:],cluster_indices[:],source.positions,root,depth);!written {return .Out_Of_Memory}
     }
     return islands_dag(&b,source)
+}
+
+// Collapsing a short edge can erase a whole distant patch. No point of the
+// remaining surface can be closer than the box of the surviving triangles.
+@(private)
+group_extent_loss :: proc "contextless" (indices,kept:[]u32,positions:[]Vec3) -> f32 #no_bounds_check {
+    lo:=positions[kept[0]]
+    hi:=lo
+    for i in kept[1:] {
+        p:=positions[i]
+        lo={min(lo.x,p.x),min(lo.y,p.y),min(lo.z,p.z)}
+        hi={max(hi.x,p.x),max(hi.y,p.y),max(hi.z,p.z)}
+    }
+    furthest:f32
+    for i in indices {
+        p:=positions[i]
+        x,y,z:=max(lo.x-p.x,p.x-hi.x,0),max(lo.y-p.y,p.y-hi.y,0),max(lo.z-p.z,p.z-hi.z,0)
+        furthest=max(furthest,x*x+y*y+z*z)
+    }
+    return math.sqrt(furthest)
 }
 
 // The longest edge of the triangles of indices, of each its shortest, or

@@ -3,6 +3,7 @@ package gui
 import "core:fmt"
 import "core:testing"
 import "mirai:asset"
+import "mirai:std/serial"
 import "mirai:core"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
@@ -102,21 +103,10 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     defer free(f)
     root:=base.test_folder(t,"gui-players")
     if root=="" {return}
-    types:asset.Types
-    asset.types_init(&types)
-    nodes:=[2]ui.Tree_Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,style=1}}
-    ui.tree_text_set(nodes[0].name[:],"hud")
-    ui.tree_text_set(nodes[1].name[:],"coins")
-    ui.tree_text_set(nodes[1].bind_text[:],"Player_Test_Hud.coins")
-    styles:=[2]ui.Node_Style{{},{text={size=14,color={255,255,255,255}}}}
-    doc:asset.Document
-    saved:=host.ui_tree_document(&doc,&types,HUD_ID,{nodes=nodes[:],styles=styles[:]})
-    if saved==.None {
-        saved=asset.document_save(&doc,fmt.tprintf("%s/hud.ui",root))
-        asset.document_destroy(&doc)
-    }
-    asset.types_destroy(&types)
-    if !testing.expect_value(t,saved,asset.Error.None) {return}
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
+        {"name":"hud","kind":"Box","bind_visible":"Player_Test_Hud.coins","children":[
+        {"name":"coins","kind":"Text","look":{"size":14,"color":"#ffffff"},"text":"{Player_Test_Hud.coins}"}]}]}`
+    if !testing.expect(t,serial.file_write_atomic(fmt.tprintf("%s/hud.ui",root),transmute([]u8)string(hud))==.None) {return}
     if !testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=8})) {return}
     defer host.assets_destroy(&f.assets)
     host.assets_scan(&f.assets)
@@ -201,10 +191,13 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         players_frame(f)
         players_frame_end(f)
     }
+    left_revision,right_revision:=first.layer.revision,second.layer.revision
+    testing.expect(t,left_revision!=0 && right_revision!=0 && left_revision!=right_revision)
     before:=f.gui.skipped
     players_frame(f)
     testing.expect(t,first.skipped && second.skipped && window.skipped && !first.open && !second.open,"Idle, each context shows its last frame")
     players_frame_end(f)
+    testing.expect(t,first.layer.revision==left_revision && second.layer.revision==right_revision)
     testing.expect(t,f.gui.skipped==before+3 && before>skipped,"The frames skipped are counted")
 
     // What one body shows changes: its player builds again, the other does not.
@@ -213,6 +206,8 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     players_frame(f)
     testing.expect(t,second.open && context_shows(second.ctx,"8") && first.skipped,"Only the player whose HUD changed is built")
     players_frame_end(f)
+
+    testing.expect(t,first.layer.revision==left_revision && second.layer.revision>right_revision)
 
     // One player: the screen of its body is the window's.
     f.state.local_count=1
@@ -231,4 +226,25 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         testing.expectf(t,f.app.cursor.game_hidden==c.want,"blocked %v, mouse off %v: the game hides the cursor %v",c.blocked,c.mouse_off,f.app.cursor.game_hidden)
     }
     f.app.game_input_blocked,f.app.game_mouse_off=false,false
+
+    // The editor view moves, captures the full drawable and returns without a window resize.
+    for area in ([][4]i32{{44,84,700,300},{24,64,700,300},{},{24,64,700,300}}) {
+        f.app.scene=area
+        players_frame(f)
+        testing.expect(t,window.open && context_shows(window.ctx,"3"),"The idle HUD follows the view")
+        testing.expect_value(t,window.key.rect,window.rect)
+        players_frame_end(f)
+    }
+
+    // Hiding a root releases a modal screen even when its entity stays enabled.
+    screen:=core.edit(&w.screens,scene)
+    screen.input,screen.pause=.Modal,true
+    for coins in ([]i32{90,0,0,90}) {
+        core.edit(&w.huds,scene).coins=coins
+        test_world_settle(w)
+        players_frame(f)
+        players_frame_end(f)
+        testing.expect_value(t,f.gui.pausing,coins!=0)
+        testing.expect_value(t,f.gui.modal_up,coins!=0)
+    }
 }

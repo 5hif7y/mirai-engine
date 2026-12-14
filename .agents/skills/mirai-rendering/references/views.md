@@ -17,6 +17,15 @@
     ([player](../../mirai-core/references/host.md#the-player)); `texture_add_shared` /
     `texture_remove` expose [shared textures](rhi.md#textures-shared-between-processes) to UI.
   - `Frame_Desc.ui_only` / `App.ui_only`: draws screen UI over black without touching GPU scene.
+  - `Frame_Desc.on_demand` from `host.app_frame_end`: a single static editor viewport with its own
+    LDR target can be reused after GI and exposure settle and 16 frames stay stable. The renderer
+    checks scene uploads, camera, lighting, settings, debug geometry and world panels. An
+    indicator's shape follows its content even if screen widgets change its index. Extension passes,
+    programmed materials, animated poses, batches and extra views keep drawing. Changed screen
+    draw lists or dynamic UI sources request composition. Static lists skip submission on a
+    settled viewport or a UI-only document (`renderer_frame` returns false with no error).
+    Uploading asset thumbnails invalidates the screen even if the vertices stay put. Resizing,
+    replacing the font atlas and failed submissions invalidate both the screen and the view.
   - `Frame_Desc.offscreen`: skips swapchain acquire/present (`present=false`) and never moves or
     updates probes. `host.app_capture_world` captures off-window worlds and leaves a camera cut.
     All-texture-view offscreen frames skip window targets (`host.app_world_draw` for previews).

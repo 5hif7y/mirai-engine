@@ -23,8 +23,8 @@ import "mirai:std/jobs"
 // frame with its small levels, and the others over the frames that follow,
 // and a mesh larger than them with all its geometry over those frames, which
 // the load waits for, as for the first load of the .anim it can play
-// (host.content_animations_start). What the jobs read is freed in jobs
-// (host.app_assets_release). Between two frames that World trades its
+// (host.content_animations_start). A blocking load takes textures in batches
+// and releases their bytes as it goes. Between two frames that World trades its
 // contents with the world, or joins it under the reference of a section.
 // Scene_Loading and Section_Loading tell a loading screen how far it got.
 // Without job threads the jobs run where they are asked, and load and
@@ -111,6 +111,7 @@ Load_Job :: struct {
     limits:host.Assets_Limits,
     items:[]Load_Item, // the meshes, textures and materials it names that are not loaded, each after what it takes
     next:int,          // the next item a job prepares
+    end:int,           // exclusive end of this batch, fixed until its jobs finish
     taken:int,         // items given to the assets
     budget:u64,        // its id in the budget of the loads
     pieces:asset.Piece_Decoders, // the pieces of a large chunk decode at once on the job workers
@@ -131,6 +132,19 @@ Load_Item :: struct {
 // prefabs spawns wait for (Prefab_Pending), the far mesh of a section. A load
 // without a World, all Warming. nil, with the error, when it cannot start.
 assets_warm_begin :: proc(app:^host.App,ids:[]base.Asset_Id,documents:=false) -> (job:^Load_Job,error:Error) {
+    return warm_start(app,ids,documents,false)
+}
+
+@(private)
+warm_now :: proc(app:^host.App,ids:[]base.Asset_Id,documents:=false) {
+    if job,begun:=warm_start(app,ids,documents,true);begun==.None {
+        load_step(job,true)
+        load_free(job)
+    }
+}
+
+@(private)
+warm_start :: proc(app:^host.App,ids:[]base.Asset_Id,documents,all:bool) -> (job:^Load_Job,error:Error) {
     a:=app.assets
     if a==nil {return nil,.No_Assets}
     heap:=runtime.heap_allocator()
@@ -141,7 +155,7 @@ assets_warm_begin :: proc(app:^host.App,ids:[]base.Asset_Id,documents:=false) ->
     job.animations=make([dynamic]base.Asset_Id,heap)
     asset.types_init(&job.types,heap)
     append(&job.names,..ids)
-    load_warm_begin(job)
+    load_warm_begin(job,all)
     if job.error!=.None {
         error=job.error
         load_free(job)
@@ -210,7 +224,7 @@ load_free :: proc(job:^Load_Job) {
         free(document,heap)
     }
     delete(job.documents)
-    for &item in job.items {host.app_assets_release(job.app,&item.prepared)}
+    for &item in job.items[job.taken:] {host.app_assets_release(job.app,&item.prepared)}
     asset.piece_decoders_destroy(&job.pieces)
     delete(job.items,heap);delete(job.names);delete(job.animations)
     asset.types_destroy(&job.types)
@@ -340,7 +354,7 @@ load_step :: proc(job:^Load_Job,all:=false) -> bool {
         switch job.phase {
         case .Reading:
             if len(job.wanted)==0 {
-                load_named(job)
+                load_named(job,all)
                 continue
             }
             for id in job.wanted {
@@ -368,7 +382,7 @@ load_step :: proc(job:^Load_Job,all:=false) -> bool {
 // The World is instantiated: what reads it on this thread does, and the
 // assets it names are warmed (load_warm_begin).
 @(private)
-load_named :: proc(job:^Load_Job) {
+load_named :: proc(job:^Load_Job,all:bool) {
     app:=job.app
     host.app_assets_building(app,job.world,false)
     w:=host.app_world_ref(app,job.world)
@@ -376,7 +390,7 @@ load_named :: proc(job:^Load_Job) {
     propagate(w,app)
     references_resolve(w)
     host.load_phase_end(app,settling,0,&job.tally)
-    load_warm_begin(job)
+    load_warm_begin(job,all)
 }
 
 // The assets ids name that are not loaded, with what they take, in the order
@@ -410,7 +424,7 @@ assets_unloaded :: proc(a:^host.Assets,ids:[]base.Asset_Id,documents:=false) -> 
 // (assets_unloaded), read in jobs and given to the assets a part of each
 // frame (Load_Phase.Warming).
 @(private)
-load_warm_begin :: proc(job:^Load_Job) {
+load_warm_begin :: proc(job:^Load_Job,all:bool) {
     app,a:=job.app,job.app.assets
     lists:=assets_unloaded(a,job.names[:],job.scenes)
     count:=len(lists[0])+len(lists[1])+len(lists[2])+len(lists[3])
@@ -437,11 +451,37 @@ load_warm_begin :: proc(job:^Load_Job) {
     job.phase=.Warming
     job.budget=host.assets_load_open(a)
     if job.whole {host.assets_load_whole(a,job.budget)}
-    if workers:=jobs.worker_count(&app.jobs);workers>1 {
+    if jobs.worker_count(&app.jobs)>1 {
         asset.piece_decoders_init(&job.pieces,&app.jobs,runtime.heap_allocator())
-        share:=workers if job.whole else max(workers/LOAD_WORKERS_SHARE,1)
-        for _ in 0..<min(share,count) {jobs.run(&app.jobs,jobs.OWNER,.Background,load_prepare,job,&job.counter)}
+        load_prepare_batch(job,all)
     }
+}
+
+// Blocking loads have no frame between the reads and the uploads. Bound both
+// the file bytes and the number of textures, since a small file can expand
+// to a large mip chain. A single oversized texture always gets its turn.
+@(private)
+load_prepare_batch :: proc(job:^Load_Job,all:bool) {
+    app:=job.app
+    job.next,job.end=job.taken,len(job.items)
+    if all {
+        count,left:=0,i64(host.LOAD_FRAME_BYTES)
+        for i:=job.taken;i<len(job.items);i+=1 {
+            source:=&job.items[i].prepared.source
+            if source.kind==asset.KIND_SCENE {continue}
+            if source.kind!=asset.KIND_TEXTURE {break}
+            size:=host.assets_file_bytes(app.assets,source.id)
+            if count==host.ASSET_ARRIVALS || count>0 && size>left {
+                job.end=i
+                break
+            }
+            count+=1
+            left-=size
+        }
+    }
+    workers:=jobs.worker_count(&app.jobs)
+    share:=workers if job.whole else max(workers/LOAD_WORKERS_SHARE,1)
+    for _ in 0..<min(share,job.end-job.taken) {jobs.run(&app.jobs,jobs.OWNER,.Background,load_prepare,job,&job.counter)}
 }
 
 // A job: prepares the items no other job took yet.
@@ -458,7 +498,7 @@ load_prepare :: proc(job:^Load_Job,worker:int) {
     if lent!=nil && job.pieces.decoders!=nil {lent.pieces,lent.worker=&job.pieces,worker}
     for {
         at:=intrinsics.atomic_add(&job.next,1)
-        if at>=len(job.items) {return}
+        if at>=job.end {return}
         host.assets_prepare(&job.items[at].prepared,job.limits,&types,lent)
         intrinsics.atomic_store(&job.items[at].ready,true)
     }
@@ -476,6 +516,11 @@ load_warm :: proc(job:^Load_Job,all:bool,start:time.Tick,taken:^int) -> bool {
     first:=true
     defer if !first {host.assets_commit(a)}
     for job.taken<len(job.items) {
+        if threads && job.taken==job.end {
+            if jobs.pending(&job.counter) {return false}
+            load_prepare_batch(job,all)
+            if all {jobs.wait(&app.jobs,jobs.OWNER,&job.counter)}
+        }
         // Its first asset of the frame goes if its bytes fit, whatever the time: every load moves in every frame.
         if !all && !first && time.duration_seconds(time.tick_since(start))>=share.seconds {return false}
         item:=&job.items[job.taken]

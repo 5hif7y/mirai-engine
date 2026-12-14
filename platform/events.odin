@@ -44,6 +44,7 @@ window_translate :: proc(p:^Platform,event:^sdl.Event) {
     case .WINDOW_ENTER_FULLSCREEN:input_apply(p,Window_Event{kind=.Fullscreen_Entered})
     case .WINDOW_LEAVE_FULLSCREEN:input_apply(p,Window_Event{kind=.Fullscreen_Left})
     case .WINDOW_SHOWN:input_apply(p,Window_Event{kind=.Shown})
+    case .WINDOW_EXPOSED:input_apply(p,Window_Event{kind=.Exposed})
     case .WINDOW_HIDDEN:input_apply(p,Window_Event{kind=.Hidden})
     case .WINDOW_RESIZED,.WINDOW_PIXEL_SIZE_CHANGED,.WINDOW_DISPLAY_SCALE_CHANGED:
         window_refresh(p,&p.input.frame.window)
@@ -170,6 +171,7 @@ window_live_watch :: proc "c" (user:rawptr,event:^sdl.Event) -> bool {
     for &g in f.gamepads {g.pressed={};g.released={}}
     previous_size,previous_pixels:=f.window.size,f.window.pixel_size
     f.window.focus_gained=false;f.window.focus_lost=false;f.window.close_requested=false
+    f.window.exposed=event.type==.WINDOW_EXPOSED
     window_refresh(p,&f.window)
     f.window.resized=f.window.size!=previous_size || f.window.pixel_size!=previous_pixels
     f.dt=frame_clock_dt(p,now,false)

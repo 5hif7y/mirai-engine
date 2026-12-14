@@ -7,6 +7,7 @@ import "core:os"
 import "core:testing"
 import "core:thread"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
@@ -104,7 +105,11 @@ host_assets_load_and_stream_from_virtual_store_without_disk_folder :: proc(t:^te
     ui_doc:asset.Document
     ui_nodes:=[1]ui.Tree_Node{{kind=.Box,parent=-1,style=0}}
     ui_styles:=[1]ui.Node_Style{{}}
-    testing.expect_value(t,ui_tree_document(&ui_doc,&types,ui_id,{nodes=ui_nodes[:],styles=ui_styles[:]}),asset.Error.None)
+    asset.document_init(&ui_doc,asset.KIND_UI,ui_id)
+    ui_doc.kind_version=asset.UI_VERSION
+    _,ne:=asset.document_put(&ui_doc,&types,asset.UI_TABLE_NODES,ui_nodes[:])
+    _,se:=asset.document_put(&ui_doc,&types,asset.UI_TABLE_STYLES,ui_styles[:])
+    testing.expect(t,ne==.None && se==.None)
     ui_addr:=store_put_doc(t,&s,&ui_doc)
 
     // Strings
@@ -209,7 +214,7 @@ host_assets_load_and_stream_from_virtual_store_without_disk_folder :: proc(t:^te
     testing.expect_value(t,ui_err,asset.Error.None)
     ui_asset:asset.Asset
     testing.expect_value(t,asset.asset_open(&ui_asset,ui_bytes,context.temp_allocator),asset.Error.None)
-    ui_view,ui_view_err:=ui_tree_view(&ui_asset,&types)
+    ui_view,ui_view_err:=uitree.view(&ui_asset,&types)
     testing.expect(t,ui_view_err==.None && len(ui_view.nodes)==1)
     asset.asset_close(&ui_asset)
 

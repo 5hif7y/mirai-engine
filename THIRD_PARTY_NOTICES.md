@@ -98,9 +98,10 @@ are kept here and, where the license asks for it, in the header of the file.
   The skinning solvers of `cook/rig/weights.odin`, altered. Editor.
 - **ACL 2.1, Animation Compression Library** (MIT; © 2017 Nicholas Frechette),
   <https://github.com/nfrechette/acl>. The table of bit rates, the constant and default tracks,
-  the rigid shells, the segments with their ranges, the blocks of animated tracks and the search
-  of bit rates of
-  `std/anim/compress.odin` and the stream that `std/anim/sampled.odin` reads, altered. Game.
+  the rigid shells, the segments with their ranges, the blocks of animated tracks and the bit rate
+  search in `std/anim/compress.odin`, the stream in `std/anim/sampled.odin`, local additive error
+  measurement in `std/anim/delta.odin` and endpoint-preserving stripping and database quality tiers
+  in `std/anim/database.odin`, altered. Game.
 - **Motion-Matching** (MIT; © Daniel Holden), <https://github.com/orangeduck/Motion-Matching>.
   The features, their normalization by kind and the search bounded by runs of rows of
   `std/anim/matching.odin`, altered. Game, with the `animation` plugin.
@@ -195,7 +196,8 @@ headers.
 ## Fonts and assets
 
 - **Inter 4.1** (SIL OFL 1.1; © The Inter Project Authors), <https://rsms.me/inter>: Regular,
-  Medium and SemiBold and their italics. Game, with `assets/fonts/Inter-LICENSE.txt`.
+  Medium, SemiBold, their italics and Book (weight 360, optical size 14, instantiated from
+  InterVariable with fontTools). Game, with `assets/fonts/Inter-LICENSE.txt`.
 - **JetBrains Mono 2.304** (SIL OFL 1.1; © The JetBrains Mono Project Authors),
   <https://www.jetbrains.com/lp/mono>. Game, with `assets/fonts/JetBrainsMono-LICENSE.txt`.
 - **CIPIC HRTF Database**, the set `cipic_124` as Steam Audio ships it (free to reproduce and

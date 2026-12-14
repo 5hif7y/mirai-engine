@@ -98,7 +98,7 @@ movement_init :: proc(t:^testing.T,f:^Movement,position:[3]f32) -> bool {
     core.add(&f.users,f.e,user)
     f.time={tick=1,dt=1.0/60,playing=true}
     test_world_settle(&f.w)
-    ability_rows({&f.users,&f.states,&f.tracking,&f.locals,nil},&f.checks,&f.problems)
+    ability_rows({&f.users,&f.states,&f.tracking,&f.locals,nil},&f.checks,&f.problems,f.time)
     test_world_settle(&f.w)
     return true
 }
@@ -180,6 +180,34 @@ energy :: proc(f:^Movement) -> f32 {
 running :: proc(f:^Movement) -> bool {
     state,_:=core.get(&f.states,f.e)
     return state.ability!={}
+}
+
+@(test)
+initial_movement_scales_apply_once_even_with_zero_speed :: proc(t:^testing.T) {
+    f:=new(Movement);defer free(f)
+    if !movement_init(t,f,{0,0,40}) {return}
+    defer movement_destroy(f)
+    user:=core.edit(&f.users,f.e)
+    user.jump,user.acceleration=JUMP_ATTR,ACCEL_ATTR
+    user.attributes[2]={attribute=JUMP_ATTR,base=1.5}
+    user.attributes[3]={attribute=ACCEL_ATTR,base=2}
+    state:=core.edit(&f.states,f.e)
+    state.bases[1],state.bases[2],state.bases[3]=0,1.5,2
+    core.edit(&f.locals,f.e).values=state.bases
+    test_world_settle(&f.w)
+    w:=movement_world(f)
+    tables:=Ability_Tables{&f.users,&f.states,&f.tracking,&f.locals,nil}
+    abilities_tick(tables,{abilities={&f.set}},&f.cache,&f.checks,&f.ability_requests,nil,&w,physics_overlap)
+    testing.expect_value(t,len(f.loco_requests.queue.items),3)
+    test_world_settle(&f.w)
+    locomotion.locomotion_prepare(core.read(&f.characters),core.read(&f.colliders),&f.loco_states,&f.moves,core.read(&f.remotes),
+        core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),&f.loco_requests,f.time,&f.problems)
+    test_world_settle(&f.w)
+    loco,ok:=core.get(&f.loco_states,f.e)
+    testing.expect(t,ok && loco.speed_scale==0 && loco.jump_scale==1.5 && loco.acceleration_scale==2)
+    core.time_advance(&w.time)
+    abilities_tick(tables,{abilities={&f.set}},&f.cache,&f.checks,&f.ability_requests,nil,&w,physics_overlap)
+    testing.expect_value(t,len(f.loco_requests.queue.items),0)
 }
 
 // A tactical sprint as data: started on the ground with at least 10 energy, its window raises the

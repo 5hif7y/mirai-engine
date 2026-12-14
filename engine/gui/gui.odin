@@ -44,8 +44,7 @@ UI_Input :: enum u8 {
 
 // A .ui drawn over the screen. Its paths name a component of entity or a
 // storage of the world, and then its fields; what a widget asks for arrives
-// as a UI_Event: a control writes the field of a storage it binds, and the
-// game writes one of a component. A
+// as a UI_Event: controls write locally owned fields and report changes. A
 // screen whose entity is Hidden, or under one, plays what its nodes play as
 // they hide and then goes.
 @(component)
@@ -164,7 +163,7 @@ ui_language :: proc(preferences:core.Ref(UI_Preferences)) -> string {
 // The first kinds are those of ui.Tree_Event_Kind.
 UI_Event_Kind :: enum u8 {
     Clicked,   // a button, by the pointer, the navigation or its action
-    Changed,   // a checkbox, slider, field, selector, dropdown or radio, or a button that binds a value: on, value or text is what it wrote to the storage it binds, or asks the game to write to the component
+    Changed,   // a checkbox, slider, field, selector, dropdown or radio, or a button that binds a value: on, value or text is the edit, even when the field is read-only
     Submitted, // Enter in a field
     Hovered,
     Unhovered,
@@ -203,6 +202,8 @@ UI_Event :: struct {
     on:bool,
     item:i32,           // the element of the list the node is in; -1: in none
     value:f64,
+    rgba:[4]f32, // display RGB and alpha of a Color_Picker
+    previous:f64, // before a committed numeric change
     from:u64,
     from_item:i32,
     from_entity:core.Entity,
@@ -320,6 +321,7 @@ Gui :: struct {
     settings:UI_Settings,      // of this frame, which the sources of the contexts read
     preferences:UI_Preferences, // of this frame, as settings
     prompts:u64,               // changes with the pack and the images of the prompts of settings
+    locale:ui.Bind_Locale,
     schema:serial.Schema,
     schema_ready:bool,
     schema_info:^core.World_Info, // the types of the schema are those of this world: another one starts it again
@@ -423,7 +425,7 @@ clicked_item :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,g
 }
 
 // Whether the checkbox called name of an interface of the entity changed, and
-// what it asks for: the game writes it to the field the checkbox binds.
+// its new state.
 changed :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (on,ok:bool) {
     event:=ui_event(events,entity,name,.Changed,gui) or_return
     return event.on,true
@@ -435,8 +437,7 @@ changed_value :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,
     return event.value,true
 }
 
-// The text a field called name asks for as it is typed in: the game writes
-// it to the field the node binds. Valid while the events are.
+// The text of a field as it is typed. Valid while the events are.
 changed_text :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (text:string,ok:bool) {
     event:=event_asked(events,entity,name,.Changed,gui)
     if event==nil {return}
@@ -612,16 +613,21 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
             s.shown=false
             continue
         }
-        if s.ctx==nil && !surface_create(args.gui,args.app,p) {continue}
+        if s.ctx==nil && !surface_create(args.gui,args.app,p) {
+            core.report(args.problems,core.NONE,"gui.overflow",
+                        "Could not allocate UI surface %d. Free memory or use fewer local views.",p)
+            continue
+        }
         if s.density!=args.app.density && ui.context_set_density(s.ctx,args.app.density) {s.density=args.app.density}
         keyboard:=!preview && (p==0 || count==1 || args.seat_state.focus==p-1)
         gamepad:=p==0 || count==1?-1:p-1
         family_update(&s.family,args.device.device,gamepads,keyboard,gamepad)
         s.rect=surface_rect(args.app,p,count)
-        input:=surface_input(&s.repeat,args.app,args.settings,args.preferences.scale,gamepads,s.rect,keyboard,gamepad,p==0)
+        input:=surface_input(&s.repeat,args.app,args.settings,args.preferences.scale,gamepads,s.rect,keyboard,gamepad)
         if world_panels && !preview {surface_aim(args.gui,args.app,&s,p,&input,keyboard)}
         key:=surface_key(args.gui,args.app,p,input,s.family)
-        if surface_skips(&s,p==0 && args.gui.wanted,input,key,args.device.input,surface_changed(args.gui,p)) {
+        changed:=surface_changed(args.gui,p)
+        if surface_skips(&s,p==0 && args.gui.wanted,input,key,args.device.input,changed) && ui.frame_idle(s.ctx,input.dt) {
             s.skipped=true
             args.gui.skipped+=1
             continue
@@ -631,13 +637,13 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
         s.viewed,s.animating=false,false
         source_bind(&s,args.gui,args.app,p,args.seat_state,args.seat_runtime,args.seats,args.bindings,args.actions,args.cameras,args.exposures,args.view_volumes,args.regions,args.settings,gamepad,args.effects,args.sounds)
         if world_panels && !preview {meshes_aim(args.gui,args.app.renderer,args.drawn.ptr,&s,p,input.ray)}
+        surface_grow(&s,args.problems)
         ui.frame_begin(s.ctx,input)
         s.open=true
     }
 }
 
-// Builds what gui_frame_begin planned in the contexts it opened. A control
-// bound to a storage writes it.
+// Builds the planned screens and commits their edits to locally writable fields.
 @(step="ui")
 gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
     widgets_build(world,gui,app,problems)
@@ -694,15 +700,15 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
             retained:=ui.id(ctx,"retained")
             retain:=screen_retains(gui,ctx,instance,&entry)
             if instance.changed {instance.revision+=1}
-            if retain && !ui.retained_begin(ctx,retained,screen_key(app.assets,ctx,instance,&entry,layer,s.rect)~gui.prompts) {
-                instance_kept(instance,&entry)
-                gui.kept+=1
-            } else {
+            key:=screen_key(app.assets,ctx,instance,&entry,layer,s.rect)~gui.prompts if retain else 0
+            if ui.retained(ctx,retained,key,retain) {
                 ui.box_begin(ctx,root)
                 // What floats on the screen or its safe area floats on the part of its player.
                 screen_build(world,gui,app,ctx,&s,instance,&entry,problems,root.id,{s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
                 ui.box_end(ctx,root)
-                if retain {ui.retained_end(ctx,retained)}
+            } else {
+                instance_kept(instance,&entry)
+                gui.kept+=1
             }
             ui.id_pop(ctx)
         }
@@ -767,7 +773,7 @@ frame_end :: proc(
             s.open=false
             gui.escape_used||=s.ctx.escape_used
             frame:=ui.frame_end(s.ctx)
-            nesting_report(s,problems)
+            if frame.overflow {overflow_report(s,problems)}
             s.pointer,s.keyboard,s.cursor=frame.pointer_consumed,frame.keyboard_consumed,s.ctx.cursor
             // An element on its way to a new layout moves the next frame too: no screen of the context is kept.
             if frame.transitioning {
@@ -776,10 +782,13 @@ frame_end :: proc(
             }
             host.app_ui_font_sync(app,s.ctx)
             converted:=host.ui_frame_split(frame,s.draws,s.panels,s.offscreen,s.offscreen_draws,gui.views[p].panels)
+            converted.layer.revision=host.ui_layer_revision(app)
             s.layer,s.draw_count,s.panel_count=converted.layer,converted.draw_count,converted.panel_count
             s.shown=true
             if converted.dropped>0 {
-                core.report(problems,core.NONE,"gui.draws","%d draw commands of the interfaces of a frame were left out: they did not fit what the renderer takes, or a layer was not closed; draw fewer widgets or layers",converted.dropped)
+                core.report(problems,core.NONE,"gui.overflow",
+                            "Renderer skipped %d UI commands. Close open layers and draw fewer "+
+                            "panels or layers.",converted.dropped)
             }
             meshes_draw(gui,&app.extras,s.offscreen[:converted.offscreen_count])
         }

@@ -1,8 +1,9 @@
-package host
+package ui_cook
 
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import "mirai:ui"
@@ -15,11 +16,12 @@ ROUNDTRIP_ID :: base.Asset_Id{0x51,7}
 // the game.
 @(private="file")
 Roundtrip_Records :: struct {
+    states,sets:[1]ui.Tree_State,
     nodes:[10]ui.Tree_Node,
     styles:[3]ui.Node_Style,
     style_infos:[3]ui.Tree_Style_Info,
     variants:[1]ui.Tree_Style_Variant,
-    images:[1]ui.Tree_Image,
+    images:[2]ui.Tree_Image,
     fonts:[1]ui.Tree_Font,
     anims:[3]ui.Tree_Anim,
     tracks:[2]ui.Tree_Track,
@@ -27,6 +29,8 @@ Roundtrip_Records :: struct {
     parts:[2]ui.Anim,
     anim_sets:[1]ui.Anim_Set,
     grid_tracks:[1]ui.Grid_Tracks,
+    grid_sizes:[2]ui.Size,
+    responsive:[1]ui.Responsive_Rule,
     text:[dynamic]u8,
 }
 
@@ -39,8 +43,9 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     ui.tree_text_set(r.style_infos[1].name[:],"Title");r.style_infos[1].family=.Text
     ui.tree_text_set(r.style_infos[2].name[:],"Button");r.style_infos[2].family=.Control
     r.variants={ui.tree_variant_record(2,"big",{.Hovered},{fields={.Fill},values={fill={90,90,90,255}}})}
-    r.images={{texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain,mode=.Luminance}}
+    r.images={0={texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain,mode=.Luminance}}
     ui.tree_text_set(r.images[0].name[:],"coin")
+    r.images[1].vector={path=ui.tree_string_add(t,"M0 0H24V24Z"),view={24,24},fill=true}
     r.fonts={{font={0xf0,2}}}
     r.keys={{time=0,value={0,0,0,0}},{time=0.25,value={1,0,0,0},ease=.Linear},{time=0,value={1,1,0,0}},{time=0.5,value={1.2,1.2,0,0},ease=.Linear}}
     r.tracks={{.Opacity,0,2},{.Scale,2,2}}
@@ -48,10 +53,13 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     ui.tree_text_set(r.anims[2].name[:],"intro")
     r.parts={1,2}
     r.anim_sets={{shown=3,hidden=1}}
-    r.grid_tracks={{count=2,columns={0=ui.fixed(40),1=ui.GROW}}}
+    r.grid_tracks={{count=2}}
+    r.grid_sizes={ui.fixed(40),ui.GROW}
+    r.responsive={{keys={.Justify,.Z_Order},layout={justify=.Space_Evenly,z_order=-9},high={900,max(f32),max(f32)}}}
+    r.style_infos[1].responsive={0,1}
     r.nodes={
         ui.tree_node_record(t,-1,{kind=.Box,name="hud",layout={width=ui.GROW,height=ui.GROW,direction=.Column,gap=4},anims=1}),
-        ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized},fields={0={"coins","Game.coins"}}}),
+        ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized}}),
         ui.tree_node_record(t,0,{kind=.Image,name="coin",image=1}),
         ui.tree_node_record(t,0,{kind=.Progress,name="health",bind_value="Game.health",layout={width=ui.fixed(120),height=ui.fixed(8)}}),
         ui.tree_node_record(t,0,{kind=.Button,name="play",text="Play",style=2,variant="big",action="Confirm",nav={2="grid"}}),
@@ -59,11 +67,15 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
         ui.tree_node_record(t,5,{kind=.Checkbox,name="mute",bind_value="Game.muted"}),
         ui.tree_node_record(t,5,{kind=.Slider,name="volume",range={0,1,0.1},bind_value="Game.volume"}),
         ui.tree_node_record(t,0,{kind=.List,name="items",bind_items="Game.items"}),
-        ui.tree_node_record(t,8,{kind=.Text,name="item",bind_text="name"}),
+        ui.tree_node_record(t,8,{kind=.Text,name="item",text="{name}"}),
     }
-    return {nodes=r.nodes[:],styles=r.styles[:],style_infos=r.style_infos[:],
+    ui.tree_text_set(r.states[0].path[:],"open")
+    ui.tree_text_set(r.sets[0].path[:],"$open")
+    r.sets[0].value.number=1
+    r.nodes[4].set_count=1
+    return {states=r.states[:],sets=r.sets[:],nodes=r.nodes[:],styles=r.styles[:],style_infos=r.style_infos[:],
         variants=r.variants[:],images=r.images[:],fonts=r.fonts[:],anims=r.anims[:],tracks=r.tracks[:],keys=r.keys[:],parts=r.parts[:],anim_sets=r.anim_sets[:],
-        grid_tracks=r.grid_tracks[:],text=r.text[:]}
+        grid_sizes=r.grid_sizes[:],responsive=r.responsive[:],grid_tracks=r.grid_tracks[:],text=r.text[:]}
 }
 
 @(private="file")
@@ -74,6 +86,8 @@ same_rows :: proc(a,b:[]$T) -> bool {
 @(private="file")
 same_data :: proc(t:^testing.T,a,b:ui.Tree_Data) {
     testing.expect(t,same_rows(a.nodes,b.nodes),"nodes")
+    testing.expect(t,same_rows(a.states,b.states),"state")
+    testing.expect(t,same_rows(a.sets,b.sets),"set")
     testing.expect(t,same_rows(a.components,b.components),"components")
     testing.expect(t,same_rows(a.overrides,b.overrides),"overrides")
     testing.expect(t,same_rows(a.styles,b.styles),"styles")
@@ -86,6 +100,8 @@ same_data :: proc(t:^testing.T,a,b:ui.Tree_Data) {
     testing.expect(t,same_rows(a.keys,b.keys),"keys")
     testing.expect(t,same_rows(a.parts,b.parts),"parts")
     testing.expect(t,same_rows(a.anim_sets,b.anim_sets),"anim_sets")
+    testing.expect(t,same_rows(a.grid_sizes,b.grid_sizes),"grid_sizes")
+    testing.expect(t,same_rows(a.responsive,b.responsive),"responsive")
     testing.expect(t,same_rows(a.grid_tracks,b.grid_tracks),"grid_tracks")
     testing.expect(t,same_rows(a.text,b.text),"text")
 }
@@ -104,15 +120,15 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     r:Roundtrip_Records
     data:=roundtrip_records(&r)
-    bytes,error:=ui_tree_bytes(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
+    bytes,error:=encode(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_take(&file,bytes,context.temp_allocator),asset.Error.None) {return}
     defer asset.asset_close(&file)
     testing.expect_value(t,file.blob.header.id,ROUNDTRIP_ID)
     testing.expect_value(t,file.blob.header.kind,asset.KIND_UI)
-    testing.expect(t,asset.ui_check(&file,&types),"What ui_tree_document writes passes the check of mirai asset verify")
-    read,read_error:=ui_tree_view(&file,&types)
+    testing.expect(t,asset.ui_check(&file,&types),"What document writes passes the check of mirai asset verify")
+    read,read_error:=uitree.view(&file,&types)
     if !testing.expect_value(t,read_error,asset.Error.None) {return}
     same_data(t,data,read)
 
@@ -129,9 +145,10 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     testing.expect(t,title.text.letter_spacing==0.05 && title.rotate==0.25,"the spacing and the turn of a style")
     testing.expect(t,button.gradient==.Radial && button.gradient_angle==0.5 && button.fill4=={0,0,90,128} && button.stops=={0,0.3,0.6,1},"the gradient of a style")
     testing.expect_value(t,b.images[0].mode,ui.Image_Mode.Luminance)
+    testing.expect(t,b.images[1].vector!=nil && len(b.images[1].vector.indices)==3)
 
     // What it writes again is the same file.
-    again,again_error:=ui_tree_bytes(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    again,again_error:=encode(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     testing.expect_value(t,again_error,asset.Error.None)
     testing.expect(t,same_rows(bytes,again),"Writing what was read gives the same bytes")
 }
@@ -157,7 +174,7 @@ raw_ui :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,file:^asset.Ass
     return testing.expect_value(t,error,asset.Error.None) && testing.expect_value(t,asset.asset_take(file,bytes,context.temp_allocator),asset.Error.None)
 }
 
-// ui_check, ui.tree_load and ui_tree_document agree on records: the check
+// ui_check, ui.tree_load and document agree on records: the check
 // of mirai asset verify takes what the game loads and the editor writes.
 @(private="file")
 check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:bool,what:string,loc:=#caller_location) {
@@ -165,14 +182,14 @@ check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:boo
     if !raw_ui(t,types,data,&file) {return}
     defer asset.asset_close(&file)
     testing.expect_value(t,asset.ui_check(&file,types),valid,loc=loc)
-    read,error:=ui_tree_view(&file,types)
+    read,error:=uitree.view(&file,types)
     testing.expect_value(t,error,asset.Error.None,loc=loc)
     tree:ui.Widget_Tree
     loaded:=roundtrip_load(&tree,read)
     if loaded {ui.tree_destroy(&tree)}
     testing.expectf(t,loaded==valid,"ui.tree_load and ui_check disagree on %s",what,loc=loc)
     doc:asset.Document
-    written:=ui_tree_document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    written:=document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     if written==.None {asset.document_destroy(&doc)}
     testing.expect_value(t,written,asset.Error.None if valid else asset.Error.Invalid,loc=loc)
 }

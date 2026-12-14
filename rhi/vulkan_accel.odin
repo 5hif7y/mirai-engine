@@ -263,12 +263,16 @@ cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
 		ranges := make([][2]vk.AccelerationStructureBuildRangeInfoKHR, n, context.temp_allocator)
 		infos := make([]vk.AccelerationStructureBuildGeometryInfoKHR, n, context.temp_allocator)
 		range_ptrs := make([][^]vk.AccelerationStructureBuildRangeInfoKHR, n, context.temp_allocator)
+		compact := false
 		for item, k in batch {
 			a := item.accel
 			geometry_count: u32
 			geometries[k], ranges[k], geometry_count = vk_blas_geometry(item.vb, item.ib, a.blas)
 			flags := vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_BUILD, .ALLOW_UPDATE} if a.blas.deformable else vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_TRACE}
-			if !a.blas.deformable && a.blas.compact {flags += {.ALLOW_COMPACTION}}
+			if !a.blas.deformable && a.blas.compact {
+				flags += {.ALLOW_COMPACTION}
+				compact = true
+			}
 			mode := vk.BuildAccelerationStructureModeKHR.BUILD
 			src: vk.AccelerationStructureKHR
 			if a.blas.deformable && a.built && !item.rebuild {
@@ -291,31 +295,50 @@ cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
 		c.timed_work = true
 		d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, u32(n), raw_data(infos), raw_data(range_ptrs))
 		for item in batch {item.accel.built = true}
-		for item in batch {
+		if !compact {continue}
+		// Slots are recycled in any order. Gather by query index, leaving
+		// holes for sizes still owned by earlier submissions.
+		queries: [COMPACT_SLOTS]vk.AccelerationStructureKHR
+		first, end_query := COMPACT_SLOTS, 0
+		for item, k in batch {
 			a := item.accel
-			if a.blas.compact && !a.blas.deformable {vk_compact_size_write(c, a)}
+			if .ALLOW_COMPACTION not_in infos[k].flags || !vk_compact_reserve(c, a) {continue}
+			i := int(a.compact_slot - 1)
+			queries[i] = a.handle
+			first, end_query = min(first, i), max(end_query, i + 1)
+			cmd_barrier_buffer(c, a.buffer, .Accel_Build_Input)
 		}
+		if first < end_query {vk_compact_sizes_write(c, queries[first:end_query], u32(first))}
 	}
 }
 
-// The GPU writes the compacted size of a BLAS it just built into a slot of
-// the table; with every slot waiting, the BLAS stays as it is.
+// With every slot waiting, the BLAS stays as it is.
 @(private)
-vk_compact_size_write :: proc(c: ^Command_List, a: ^Vk_Accel) {
+vk_compact_reserve :: proc(c: ^Command_List, a: ^Vk_Accel) -> bool {
 	d := c.device
 	if d.compact_pool == 0 {
 		info := vk.QueryPoolCreateInfo{sType = .QUERY_POOL_CREATE_INFO, queryType = .ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, queryCount = COMPACT_SLOTS}
-		if d.dvk.CreateQueryPool(d.handle, &info, nil, &d.compact_pool) != .SUCCESS {d.compact_pool = 0;return}
+		if d.dvk.CreateQueryPool(d.handle, &info, nil, &d.compact_pool) != .SUCCESS {d.compact_pool = 0;return false}
 	}
 	compact_slot_give(d, a.compact_slot)
 	a.compact_slot = compact_slot_take(d)
-	if a.compact_slot == 0 {return}
+	if a.compact_slot == 0 {return false}
 	a.compact_frame, a.compact_immediate = d.frame_number, c.immediate
-	query := u32(a.compact_slot - 1)
-	d.dvk.CmdResetQueryPool(c.cmd, d.compact_pool, query, 1)
-	cmd_barrier_buffer(c, a.buffer, .Accel_Build_Input)
+	return true
+}
+
+@(private)
+vk_compact_sizes_write :: proc(c: ^Command_List, queries: []vk.AccelerationStructureKHR, first: u32) {
+	d := c.device
 	vk_flush_barriers(c)
-	d.dvk.CmdWriteAccelerationStructuresPropertiesKHR(c.cmd, 1, &a.handle, .ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, d.compact_pool, query)
+	for i := 0; i < len(queries); {
+		if queries[i] == 0 {i += 1; continue}
+		begin := i
+		for i < len(queries) && queries[i] != 0 {i += 1}
+		at, count := first + u32(begin), u32(i - begin)
+		d.dvk.CmdResetQueryPool(c.cmd, d.compact_pool, at, count)
+		d.dvk.CmdWriteAccelerationStructuresPropertiesKHR(c.cmd, count, &queries[begin], .ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, d.compact_pool, at)
+	}
 }
 
 // Replaces the BLASes whose compacted size the GPU gave by compacted copies,

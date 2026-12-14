@@ -63,9 +63,9 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
 2. Arrange code and manifests according to the layout; to activate a plugin, follow
    [plugins](../mirai-plugins/SKILL.md).
 3. `mirai generate` to diagnose attributes; `mirai edit` or `mirai play` to build and run.
-4. To ship, `mirai build game --release` and review the cooking report, above all the assets only
-   a path the code makes at run time reaches (`cook.mirai`); path and `base.Asset_Id{a,b}`
-   literals are roots already.
+4. Run `mirai build game` and check the cooking report. List dynamically constructed paths in
+   `cook.mirai`. Literal paths and `base.Asset_Id{a,b}` are already roots. Use `--release` only
+   on request.
 
 ### Measure
 
@@ -87,15 +87,9 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
 ## Invariants
 
 - `project` imports only `std/*`: the editor, the player and the tools use it.
-- The GPU is used by one program no person runs at a time, in the order they asked, beside the
-  editors and players of a person under its memory budget: GPU work beside a test that times
-  itself, a capture or a measurement changes what it gives. While a measurement times, what would
-  put work on the GPU and is not part of it waits for it, and the measurement first waits for the
-  GPU work in flight but not for sessions kept open, whose load it reports
-  ([turns](references/build.md#turns-between-processes)).
-- A measurement holds `measure.lock` only while it times. The GPU turn comes first and the
-  measurement after it: what holds the measurement never waits for room on the GPU, and what
-  waits for the measurement says its turn is idle meanwhile.
+- Check `mirai locks` before GPU work. Automated GPU jobs take turns. A measurement waits for
+  work in flight, and calls that draw wait for the measurement. Acquire the GPU turn first.
+  See [turns](references/build.md#turns-between-processes) for budgets and idle sessions.
 - `tools/mirai` and everything it imports, counting its `_test.odin` files (the compiler reads them
   too), do not reach `render`, `host`, `platform`, `editor` or `engine/*`: the tool writes
   `render/shaders_gen.odin` and the test worlds, so it builds where they are missing or stale (a

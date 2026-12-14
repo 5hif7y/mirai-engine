@@ -1,14 +1,54 @@
 # Grids, slots and dragging
 
-A grid of slots the player fills by dragging, with the mouse or without it. The interface moves
-nothing by itself: it reports what was dragged where and the game writes its own data.
+Players can drag items with the mouse or move them using focus. Choose a built-in operation
+for ordinary moves or handle the drop in the game for custom rules.
 
 ## A grid
 
-`"direction": "grid"` lays the children of a node in rows of `columns` cells, all as wide or as
-wide as the widest child of each column; `gap` separates them and `align_x`/`align_y` place each
-child inside its cell. A child with `"span": 2` takes two columns. A `List` with `bind_items`
-inside the grid repeats a slot per element of an array: [hud-panels.md](hud-panels.md#hud).
+`"direction":"grid"` with `columns` divides the available width into equal cells. Set `gap`
+between cells and use `align_x` and `align_y` to position each child inside its cell. A child
+with `"span":2` takes two columns. A `List` with `bind_items` repeats a slot per element of an
+array. See [the HUD example](hud-panels.md#hud).
+
+For as many equal columns as fit, set `"auto_fit_min":100` instead of a column count. With
+a gap of 10 and 320 units inside the padding, three columns fit. At 319 units the grid uses
+two. A narrow grid always keeps at least one column.
+
+`tracks` gives one size per column and `row_tracks` gives the heights of the first rows.
+Either sets the direction to grid. Both accept numbers, percentages, `"fit"`, `"grow"` and
+bounded growth such as `{"minmax":[80,160]}` or `{"minmax":[80,"grow"]}`. Each track
+uses a slot in the frame's shared size pool.
+
+For a fixed label and a control that fills the remaining width, give the grid two tracks.
+The first child here spans both rows. Further rows fit their contents.
+
+```json
+{"name":"options","kind":"Box","width":"grow","tracks":[120,"grow"],
+ "row_tracks":[32,40],"gap":8,"children":[
+   {"kind":"Text","text":"Audio","row_span":2},
+   {"kind":"Button","text":"Music","width":"grow"},
+   {"kind":"Button","text":"Voice","width":"grow"}]}
+```
+
+Use `"direction":"wrap"` with fixed or minimum child widths to move whole controls onto
+another line when the panel narrows. For a stable column count use `tracks` with
+`"grow"` or percentages. Check both widths with `ui.capture` and its `size` argument.
+
+## Swap and reorder
+
+```json
+{"kind":"List","bind_items":"Bag.slots","children":[
+  {"kind":"Box","name":"slot","flags":["Draggable","Drop"],"drop_mode":"Swap",
+   "width":64,"height":64,"children":[{"kind":"Image","bind_image":"item.icon"}]}]}
+{"kind":"Box","name":"hand","flags":["Draggable","Drop"],"drop_mode":"Swap",
+ "bind_value":"Bag.equipped","width":64,"height":64}
+```
+
+A handle in a bound list carries its item by default. A box can name a specific field with
+`bind_value`. The destination decides what happens. `Swap` exchanges two writable values of
+the same type. `Reorder` moves a whole item within one array or slice, shifting the other
+items in order. The engine checks both ends and reports `Dropped` on success or
+`Drop_Refused` for an invalid move. Use the default `None` to handle the move yourself.
 
 ## Drag and drop
 
@@ -37,7 +77,8 @@ inside the grid repeats a slot per element of an array: [hud-panels.md](hud-pane
 
 All three give the same events, so the step that reads them is one.
 
-- Mouse: press on the `Draggable`, move and let go over the `Drop`.
+- With a mouse, press on the `Draggable`, move and let go over the `Drop`. A draggable `Button`
+  reports `Clicked` when released over itself without starting a drag.
 - Keys and gamepad, on a screen that takes input (`Menu`, `Modal`): every `Drop` is a stop of the
   focus. Accept (Enter, Space, South) on a `Drop` takes the `Draggable` it holds, the arrows or the
   d-pad carry it and Accept lets it go where the focus is; Escape or East puts it back. A

@@ -89,6 +89,31 @@ Sky :: struct {
 // had: the light of a clear sky (under 100000 lux) and a dark backdrop.
 SKY_DEFAULT :: Sky{luminance={5000,5000,5000},background={27,37,64},use_background=true,atmosphere=true,air=AIR_DEFAULT}
 
+// A game derives these factors from its clock or weather. The saved Sun and
+// Sky keep their values. The atmosphere takes its light from the sun alone.
+@(storage)
+Environment_Scale :: struct {
+    active:bool, // off leaves the authored light alone; on allows a black sky
+    sun:f32,     // illuminance
+    sky:[3]f32,  // luminance of both looks in a sky transition
+}
+
+@(private)
+environment_scale :: proc "contextless" (sun:^gpu.Sun_Desc,sky:^gpu.Environment,scale:core.Ref(Environment_Scale),preview:core.Ref(Environment_Preview)) {
+    if scale.ptr==nil || !scale.active {return}
+    light :: proc "contextless" (value:f32) -> f32 {return value if value>=0 && finite(value) else 0}
+    if preview.ptr==nil || preview.sun==core.NONE {
+        sun.illuminance=light(sun.illuminance*scale.sun)
+        if sun.illuminance==0 {sun.shadowless=true}
+    }
+    if preview.ptr==nil || preview.sky==core.NONE {
+        for factor,i in scale.sky {
+            sky.sky[i]=light(sky.sky[i]*factor)
+            sky.sky_from[i]=light(sky.sky_from[i]*factor)
+        }
+    }
+}
+
 // The sky and the sun the editor draws instead of those on, off or not, and
 // the look of the view as inside the box of the section: the environment of a
 // section, seen alone. Nothing of the world changes, it is not saved, and Play

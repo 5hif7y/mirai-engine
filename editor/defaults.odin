@@ -101,7 +101,7 @@ inspect_changed :: proc(c:^Inspect,offset,size:int) -> bool {
 }
 
 inspect_reset :: proc(c:^Inspect,offset,size:int) {
-    if c.held!=0 && c.panel==nil && c.write==nil {
+    if !inspect_stepped(c) {
         if c.defaults!=nil {inspect_write(c,offset,c.defaults[offset:][:size])}
         return
     }
@@ -109,11 +109,12 @@ inspect_reset :: proc(c:^Inspect,offset,size:int) {
     if !edit_ready {return}
     defer edit_close(c.s,opened)
     if c.defaults!=nil {inspect_write(c,offset,c.defaults[offset:][:size]);return}
-    if c.panel!=nil {panel_keep_row(c,offset,size)}
     for e in c.entities {
         defaults:=inspect_default(c.s,c.w,c.t,e)
         if len(defaults)==0 {continue}
-        field_write(c.s,c.t,{e},offset,defaults[offset:][:size])
+        one:=c^
+        one.entities={e}
+        inspect_write(&one,offset,defaults[offset:][:size])
     }
 }
 

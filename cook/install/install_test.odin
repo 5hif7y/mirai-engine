@@ -92,7 +92,8 @@ a_plugin_from_git_is_added_updated_synced_and_removed :: proc(t:^testing.T) {
     if _,failure:=git("","--version");failure!="" {return} // no git on this machine
     folder:=base.test_folder(t,"install")
     repository:=project.path(folder,"hello",allocator=context.temp_allocator)
-    url:=test_repository(t,repository,"hello")
+    test_repository(t,repository,"hello")
+    url:="../hello"
     first,_:=git(repository,"rev-parse","HEAD")
     root:=project.path(folder,"game",allocator=context.temp_allocator)
     test_project(t,root)

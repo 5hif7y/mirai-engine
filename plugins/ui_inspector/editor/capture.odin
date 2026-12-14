@@ -7,6 +7,7 @@ import "mirai:editor"
 import "mirai:editor/api"
 import "mirai:engine/gui"
 import "mirai:host"
+import "mirai:host/uitree"
 import erender "mirai:engine/render"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -59,17 +60,14 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
     if !writable {return}
     defer delete(file,app.allocator)
     api_flush(s)
-    records:author.Records
-    if !author.records_read(author.assets_of(a),p.asset,&records,context.temp_allocator) {api.call_failf(call,api.INVALID_PARAMS,"asset %s is not a .ui that loads; pass the id of a .ui of the project (asset.list kind ui)",fmt.tprintf("%016x%016x",p.asset[0],p.asset[1]));return}
-    data:=author.records_data(&records)
-    imports,imported:=host.ui_tree_imports(a,data)
-    if !imported {api.call_failf(call,api.INVALID_PARAMS,"the interface does not load: %s",author.widget_why(author.assets_of(a),data));return}
+    data,imports,loaded:=uitree.read(&a.registry,&a.types,p.asset)
+    if !loaded {api.call_fail(call,api.INVALID_PARAMS,"asset must name a .ui that loads with its imports");return}
     preview:Preview
     defer preview_free(&preview)
     if !preview_load(&preview,app,data,imports,app.allocator) {api.call_failf(call,api.INVALID_PARAMS,"the interface does not load: %s",author.load_why(author.assets_of(a),data,imports));return}
     shown:i32
     if name:=serial.text_field(p.node[:]);name!="" {
-        for &n,row in records.nodes {
+        for &n,row in data.nodes {
             if serial.text_field(n.name[:])==name {shown=i32(preview_node_of(&preview,row))+1;break}
         }
         if shown<=0 {api.call_failf(call,api.INVALID_PARAMS,"node: the .ui has no node named '%s'; ui.inspect lists them",name);return}
@@ -100,12 +98,18 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
         image=gui.image_quad(r,scene_texture)
     }
     variant:=ui.style_variant(serial.text_field(p.variant[:]))
-    // The first frame asks the font for its glyphs; the last one draws them.
+    // This offscreen loop runs without host polling. Honor requests for new
+    // faces between frames, before the context borrows the atlas again.
     frames:=max(int(p.seconds/UI_CAPTURE_DT+0.5),2)
     frame:ui.Frame
-    for _ in 0..<frames {
+    for i in 0..<frames {
+        if i>0 && !ui.font_faces_add(&app.ui_font) {
+            api.call_fail(call,api.SERVER_ERROR,"out of memory loading UI font faces")
+            return
+        }
         ui.frame_begin(ctx,{size=size,scale=1,dt=UI_CAPTURE_DT,pointer_absent=true})
         ctx.game=preview_game(u,app,settings,&stage)
+        preview.samples.locale={ctx.game.texts,ctx.game.language}
         surface:=ui.id(ctx,"surface")
         if ui.box(ctx,{id=surface,width=ui.fixed(size.x),height=ui.fixed(size.y),fill=fill,image=image}) {
             if p.background==.Checker {

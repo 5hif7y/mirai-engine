@@ -10,7 +10,7 @@
 *.skeleton binary
 *.sound binary
 *.sound_set binary
-*.ui binary
+*.ui text eol=lf
 *.font binary
 *.strings binary
 *.prompts binary

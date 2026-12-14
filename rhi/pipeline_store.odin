@@ -49,8 +49,8 @@ PIPELINE_STORE_VERSION :: u32(4)
 PIPELINE_STORE_BYTES :: 256 << 20      // the most a store file holds, and the chunks a run adds in memory
 PIPELINE_STORE_READ_BYTES :: 1 << 30   // the largest file taken: one past the limit, written with a larger one, is cut to it on the next write
 PIPELINE_STORE_INDEX_BYTES :: 64 << 20 // the largest index read
-PIPELINE_STORE_WRITE_RATE :: 1 << 30   // bytes a second a write of the file is reckoned to take before one is timed
-PIPELINE_STORE_SAVE_SHARE :: 8         // the file is written once the compiling it would keep took this many times its last write
+PIPELINE_STORE_WRITE_RATE :: 1 << 30   // bytes per second for the minimum cost of rewriting the file
+PIPELINE_STORE_SAVE_SHARE :: 8         // compile cost per write cost, and file bytes per new byte
 PIPELINE_CHUNK_MIN :: 2 << 10
 PIPELINE_CHUNK_MAX :: 64 << 10
 PIPELINE_CHUNK_BITS :: 13              // a cut after PIPELINE_CHUNK_MIN has 1 chance in 2^13 per byte
@@ -91,12 +91,12 @@ Pipeline_Store :: struct {
 	by_key:    base.Hash_Map(u32), // key of an entry -> its index
 	owned:     int, // bytes of the chunks only memory has
 	unsaved:   time.Duration, // what the driver took to compile the pipelines added since the file was written
-	save_cost: time.Duration, // what the last write of the file took; before one, what it is reckoned to take
+	save_cost: time.Duration, // what the last write of the file took
 	uses:      u64,
 	gear:      [256]u64, // the value of each byte in the rolling hash that cuts chunks
 	lock:      sync.Mutex, // pipelines are created on several threads
 	reading:   int,  // threads that read files outside the lock: a file no chunk is in closes once none does
-	saving:    bool, // a thread writes the file; another that would skips
+	save_lock: sync.Mutex, // serializes file replacements independently of compilation
 	writing:   bool, // a write copies the bytes of chunks outside the lock: those released wait in retired
 	retired:   [dynamic][]u8,
 	stamp:     [2]i64, // modification time and size of the file as this store last read or wrote it
@@ -160,7 +160,6 @@ pipeline_store_load :: proc(s: ^Pipeline_Store, path: string) -> Pipeline_Store_
 	if state != .Read {return state}
 	pipeline_store_clear(s)
 	if !pipeline_index_take(s, index) {pipeline_store_clear(s); return .Unreadable}
-	s.save_cost = time.Duration(index.size * i64(time.Second) / PIPELINE_STORE_WRITE_RATE)
 	return .Read
 }
 
@@ -403,7 +402,13 @@ pipeline_store_put :: proc(s: ^Pipeline_Store, key: u64, data: []u8, took: time.
 	}
 	base.hash_map_set(&s.by_key, key, u32(len(s.entries) - 1))
 	s.unsaved += took
-	return s.unsaved > s.save_cost * PIPELINE_STORE_SAVE_SHARE
+	// A checkpoint rewrites the whole file, even when a costly compile adds only a few
+	// distinct chunks. Batch those bytes, but bound the compile work lost on a crash.
+	size := min(s.stamp[1], i64(s.limit))
+	cost := max(s.save_cost, time.Duration(size * i64(time.Second) / PIPELINE_STORE_WRITE_RATE))
+	interval := cost * PIPELINE_STORE_SAVE_SHARE
+	if i64(s.owned) * PIPELINE_STORE_SAVE_SHARE < size {interval *= PIPELINE_STORE_SAVE_SHARE}
+	return s.unsaved > interval
 }
 
 // Compares the chunks of files the cuts of data would share, not checked
@@ -710,14 +715,25 @@ pipeline_store_written :: proc(s: ^Pipeline_Store, layout: Pipeline_Layout, writ
 	return true
 }
 
-// Replaces the file of path with the entries pipeline_store_layout keeps, in
-// one rename; with nothing to keep it removes it. The entries another process
-// wrote to the file since this store read or wrote it are taken in first, as
-// of other runs. One save runs at a time, and one asked meanwhile is skipped:
-// false.
+// A compile thread skips its checkpoint while another writer is active.
 pipeline_store_save :: proc(s: ^Pipeline_Store, path: string) -> bool {
-	if _, first := sync.atomic_compare_exchange_strong(&s.saving, false, true); !first {return false}
-	defer sync.atomic_store(&s.saving, false)
+	if !sync.try_lock(&s.save_lock) {return false}
+	defer sync.unlock(&s.save_lock)
+	return pipeline_store_replace(s, path)
+}
+
+// At the end of a batch, wait for any checkpoint and write only what it missed.
+pipeline_store_flush :: proc(s: ^Pipeline_Store, path: string) -> bool {
+	sync.guard(&s.save_lock)
+	sync.lock(&s.lock)
+	pending := s.unsaved != 0 || s.owned != 0
+	sync.unlock(&s.lock)
+	return !pending || pipeline_store_replace(s, path)
+}
+
+// Under save_lock, merge other processes' entries and replace the file in a single rename.
+@(private = "file")
+pipeline_store_replace :: proc(s: ^Pipeline_Store, path: string) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	start := time.tick_now()
 	sync.lock(&s.lock)

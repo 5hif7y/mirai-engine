@@ -24,8 +24,7 @@ Markdown_Link :: struct {
 // Called while text is built, with the same answer for the same target within a frame.
 Markdown_Resolve :: #type proc(data:rawptr,target,text:string,buffer:[]u8) -> Markdown_Link
 Markdown_Style :: struct {
-    size:f32,                 // of the body; 0: theme.font_small
-    color:Color,              // of the body; zero: theme.text_body
+    text:Text_Style,          // paragraph style; defaults to font_small and text_body
     resolve:Markdown_Resolve, // nil: every link is accent text, live
     data:rawptr,
 }
@@ -75,8 +74,7 @@ Md :: struct {
     collect:int,      // the code block whose text goes to code, plus one: nothing is built
     code:^[dynamic]u8,
     copy_lines:int,
-    body:f32,
-    color:Color,
+    body:Text_Style,
     width:f32,
     blocks,codes,widgets:int,
     last_quote,last_depth:int,
@@ -91,6 +89,8 @@ Md :: struct {
     text_color:Color,
     lines:int,        // of a block of code, as its source has them
     texting:bool,     // the text of its paragraph or heading is begun
+    link:Text_Span,
+    link_widget:i32,
     bold,em:int,      // where the ** and the * that close the open ones are on their line; -1: none
     labels:[MARKDOWN_LABELS]u8,labels_used:int,
 }
@@ -98,8 +98,11 @@ Md :: struct {
 @(private="file")
 md_init :: proc(m:^Md,ctx:^Context,width:f32,style:Markdown_Style) {
     m.ctx,m.resolve,m.data,m.width=ctx,style.resolve,style.data,max(width,1)
-    m.body=style.size if style.size>0 else metric(ctx,"font_small")
-    m.color=style.color if style.color!={} else tone(ctx,"text_body")
+    m.body=style.text
+    m.body.font=md_face(m,m.body.font)
+    if m.body.size<=0 {m.body.size=metric(ctx,"font_small")}
+    if m.body.color=={} {m.body.color=tone(ctx,"text_body")}
+    m.body.wrap=.Words
     m.bold,m.em=-1,-1
 }
 
@@ -204,7 +207,7 @@ md_walk :: proc(m:^Md,text:string) {
 @(private="file")
 md_open :: proc(m:^Md,block:Md_Block,level,quote,depth:int,marker:string,blank:bool) {
     ctx:=m.ctx
-    s:=m.body
+    s:=m.body.size
     gap:f32
     if m.blocks>0 {
         gap=math.floor(s*2/3)
@@ -214,8 +217,9 @@ md_open :: proc(m:^Md,block:Md_Block,level,quote,depth:int,marker:string,blank:b
     // The rules of the quotes the block before was in go on through the gap.
     continued:=min(quote,m.last_quote) if m.blocks>0 else 0
     m.block,m.quote,m.depth,m.open=block,quote,depth,true
-    m.size,m.font,m.text_color=s,md_face(m,FONT_REGULAR),tone(ctx,"text_muted") if quote>0 else m.color
-    m.line=math.floor(s*PARAGRAPH_LINE)
+    m.size,m.font,m.text_color=s,m.body.font,tone(ctx,"text_muted") if quote>0 else m.body.color
+    body_line:=text_line_size(s,m.body.line_height) if m.body.line_height>0 else math.floor(s*PARAGRAPH_LINE)
+    m.line=body_line
     pad:=math.floor(s*2/3)
     switch block {
     case .Heading:
@@ -224,7 +228,7 @@ md_open :: proc(m:^Md,block:Md_Block,level,quote,depth:int,marker:string,blank:b
         m.line=math.floor(m.size*MARKDOWN_HEADING_LINE)
     case .Code:
         m.size=max(s-1,1)
-        m.font,m.text_color=md_face(m,FONT_MONO),m.color
+        m.font,m.text_color=md_face(m,FONT_MONO),m.body.color
         m.line=math.floor(m.size*MARKDOWN_CODE_LINE)
         m.codes+=1
     case .Paragraph,.Rule:
@@ -248,7 +252,7 @@ md_open :: proc(m:^Md,block:Md_Block,level,quote,depth:int,marker:string,blank:b
         box_begin(ctx,{width=fixed(outer),height=FIT})
         if depth>1 {spacer(ctx,f32(depth-1)*list_width,0)}
         if marker!="" {
-            text(ctx,marker,{font=md_face(m,FONT_REGULAR),size=s,color=tone(ctx,"text_muted"),align_x=.Center,align_y=.Center},fixed(list_width-math.floor(s/4)),fixed(math.floor(s*PARAGRAPH_LINE)))
+            text(ctx,marker,{font=md_face(m,FONT_REGULAR),size=s,color=tone(ctx,"text_muted"),align_x=.Center,align_y=.Center},fixed(list_width-math.floor(s/4)),fixed(body_line))
             spacer(ctx,math.floor(s/4),0)
         } else {
             spacer(ctx,list_width,0)
@@ -261,7 +265,9 @@ md_open :: proc(m:^Md,block:Md_Block,level,quote,depth:int,marker:string,blank:b
         box_begin(ctx,{width=fixed(m.room),height=FIT,direction=.Column})
     }
     if block==.Paragraph || block==.Heading {
-        m.texting=text_begin(ctx,{font=m.font,size=m.size,color=m.text_color,wrap=.Words},m.line)
+        style:=m.body
+        style.font,style.size,style.color=m.font,m.size,m.text_color
+        m.texting=text_begin(ctx,style,m.line)
     }
 }
 
@@ -271,7 +277,7 @@ md_close :: proc(m:^Md) {
     m.open=false
     if m.collect>0 {return}
     ctx:=m.ctx
-    pad:=math.floor(m.body*2/3)
+    pad:=math.floor(m.body.size*2/3)
     if m.texting {text_end(ctx,{width=fixed(m.room)})}
     m.texting=false
     // A block of code without lines keeps the height of one.
@@ -374,7 +380,7 @@ md_inline :: proc(m:^Md,s:string) {
                 if close:=md_delimiter_close(s,i,1,c);close>=0 {md_emit(m,s[start:i]);m.em=close;i+=1;start=i;continue}
             }
             i+=n
-        case c=='[':
+        case c=='[' && m.link.size==0:
             if end:=md_link(m,s,i,start);end>0 {i,start=end,end;continue}
             i+=1
         case:
@@ -387,14 +393,19 @@ md_inline :: proc(m:^Md,s:string) {
 // What the words of the line are drawn with here: nothing of their own, or the bold face.
 @(private="file")
 md_span :: proc(m:^Md) -> Text_Span {
-    if m.bold<0 {return {}}
-    return {font=md_face(m,FONT_SEMIBOLD),size=m.size,color=m.text_color}
+    span:=m.link
+    if m.bold>=0 {
+        if span.size==0 {span.size,span.color=m.size,m.text_color}
+        span.font=md_face(m,FONT_SEMIBOLD)
+    }
+    if m.em>=0 {span.decoration+={.Italic}}
+    return span
 }
 
 // A run of text in the style the line has here.
 @(private="file")
 md_emit :: proc(m:^Md,run:string) {
-    text_span(m.ctx,run,md_span(m))
+    text_span_widget(m.ctx,run,md_span(m),m.link_widget)
 }
 
 // Inline code: a chip, which does not break at its spaces.
@@ -404,7 +415,7 @@ md_code :: proc(m:^Md,code:string) {
     if len(code)>=2 && code[0]==' ' && code[len(code)-1]==' ' && strings.trim_space(code)!="" {code=code[1:len(code)-1]}
     if code=="" {return}
     size:=max(m.size-1,1)
-    text_span(m.ctx,code,{font=md_face(m,FONT_MONO),size=size,color=tone(m.ctx,"text"),back=tone(m.ctx,"chip_on"),radius=metric(m.ctx,"radius_control"),pad=2*MARKDOWN_CHIP_PAD,height=min(math.floor(size*TEXT_LINE)+2,m.line)})
+    text_span_widget(m.ctx,code,{font=md_face(m,FONT_MONO),size=size,color=m.link.color if m.link.size>0 else tone(m.ctx,"text"),back=tone(m.ctx,"chip_on"),radius=metric(m.ctx,"radius_control"),pad=2*MARKDOWN_CHIP_PAD,height=min(math.floor(size*TEXT_LINE)+2,m.line)},m.link_widget)
 }
 
 // [text](target) at i, after the text from start; returns where it ends, or 0.
@@ -454,9 +465,16 @@ md_link :: proc(m:^Md,s:string,i,start:int) -> int {
     if color=={} {color=tone(ctx,"accent")}
     span:=Text_Span{font=md_face(m,FONT_SEMIBOLD) if m.bold>=0 else m.font,size=m.size,color=color,radius=metric(ctx,"radius_control")}
     if lit {span.back=tone(ctx,"chip_on")}
-    if widget==0 {
-        text_span(ctx,shown,span)
-    } else if text_link(ctx,widget,shown,span).clicked {m.clicked=target}
+    if widget!=0 && ctx.text_open.open && !ctx.text_open.measure {
+        if interact(ctx,widget).clicked {m.clicked=target}
+        m.link_widget=text_widget(ctx,widget)
+    }
+    bold,em:=m.bold,m.em
+    if em>=0 {span.decoration+={.Italic}}
+    m.link=span
+    if link.label!="" {md_emit(m,shown)} else {md_inline(m,shown)}
+    m.bold,m.em=bold,em
+    m.link,m.link_widget={},0
     return end+1
 }
 

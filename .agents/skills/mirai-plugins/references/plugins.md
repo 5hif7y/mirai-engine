@@ -73,42 +73,25 @@ Rules:
 
 ## Git plugins and catalog
 
-A plugin from another repository is a `plugins/` folder of the project like any other (it is
-imported as `project:plugins/<name>/...` and compiles with the project), but it is a git checkout
-at the commit that `sources` of `project.mirai` names. A repository is a plugin; the plugins that
-go with it (its automatic bridges with other plugins) are its **companions**, in
-`plugins/<companion>/` inside its folder, a single level: discovery adds them after the plugin,
-they are imported from its folder (`project:plugins/<plugin>/plugins/<companion>/...`) and are
-installed, updated and removed with it, with no source of their own. A plugin that depends on
-another imports it as `plugins:<n>/...` if it is an engine plugin and as
-`project:plugins/<n>/...` if it is a project plugin. `cook/install` handles it; the CLI is
-`mirai plugin` and in the editor, the Plugins category of the settings and the new project
-dialog.
+Each `project.mirai` source pins a Git repository and commit. Mirai installs it under
+`plugins/<name>/` and ignores that checkout in the project repository. A plugin may include one
+level of automatic companions under its own `plugins/`. They share its pin and lifecycle.
 
-- Installing clones aside, checks that it is a plugin (`plugin_check`: valid manifest, folders of
-  its parts, no links, an `engine` range that includes this engine, the same in each companion)
-  and that no name, its own or a companion's, is held by the engine or another plugin of the
-  project; only then does it move it to `plugins/<name>`, add the source, enable it and ignore it
-  in the project's `.gitignore`. If the project does not open with it, it leaves everything as it
-  was. Installing never runs plugin code.
-- Sync (`install.sync`, before a project opens) makes a copy of a checkout without `.git` (one a
-  pull brought) the checkout at the pinned commit, keeping its files; what differs stays as
-  changes of its own.
-- Updating moves a plugin to the default branch of its repository (or `--ref`) and updates its
-  pinned commit in `project.mirai`, whether it was installed from the catalog or by URL; it needs
-  no PR to the catalog. Updating and removing refuse if the checkout has changes of its own;
-  removing also refuses if an active plugin that is not its companion depends on it. An update that
-  does not pass `plugin_check` goes back to the previous commit.
-- The commit in `sources` rules: `sync` clones or moves each checkout to it (a fresh clone of the
-  project, a pull that changed a commit). `sync_needed` decides it without running git, and the
-  `tools/mirai` build (`build`, `edit`, `play`), the editor Build and the launcher call it before
-  opening a project.
-- git runs without a terminal (`GIT_TERMINAL_PROMPT=0`): a private repository uses the credentials
-  of the machine's helper.
-- The editor and the launcher run the steps in a thread of their own (`job_start`); a change
-  compiles the project again.
-- What the plugin needs (data, weights, licenses) comes in its repository: installing downloads
-  nothing else.
+- Import engine plugins as `plugins:<name>/...`, project plugins as `project:plugins/<name>/...`
+  and companions as `project:plugins/<name>/plugins/<companion>/...`.
+- `mirai plugin add <url|name> --project P` accepts a repository, a Git bundle or a catalog name.
+  Relative paths such as `./vendor/demo.bundle` start at `project.mirai`. Keep the bundle in the
+  project, outside the ignored checkout. Private remotes use the machine's credential helper.
+- `cook/install` stages a clone and validates the manifest, parts, engine range, companion names
+  and absence of links before moving the checkout into place. Installation runs no plugin code.
+  A failed project open rolls back the addition.
+- `mirai plugin sync --project P` restores pinned commits. Build, Edit and Play check pins
+  automatically. Sync keeps local edits and can restore Git metadata to a copied plugin folder.
+- `mirai plugin update <name> [--ref R]` moves the pin to a ref or the default branch. A failed
+  validation restores the previous commit. Update and remove require a clean checkout. Disable
+  active dependents before removing the plugin.
+- The editor and launcher run installation in a worker and rebuild after a change. Include all
+  required data and licenses in the repository.
 
 The **catalog** is the `project.CATALOG_URL` repository with one file per plugin,
 `plugins/<name>.json` (`project.Catalog_File`; the name is the file's): each plugin with its
@@ -237,7 +220,10 @@ demo enables. How an `editor/` adds steps, panels and tools:
   only picks where to go: the drive of the editor walks it there. Whether a body is stuck is
   measured once (`stuck_watch`), for the monitors, `play.observe` and the bot. The game
   template enables it; none of its tools are listed by MCP by default, which the playtester
-  agent reaches through `call`.
+  agent reaches through `call`. `play.audit` uses the same screen geometry as
+  [play.ui](../../mirai-agent-api/references/methods.md#play) to check clipped controls,
+  text fit, peer overlap and navigation. Binding failures come from the world's `core.Problems`
+  even when no screen was built.
 - **`tracy`** (`Runtime`, development): Tracy GUI client. See [profiling](profiling.md).
 - **`vfx`** (`Runtime`, `Editor`, `Shaders`; no dependencies: its particles take the gravity and
   wind of the `engine/volume` volumes): GPU [particles](../../mirai-world/references/vfx.md), their

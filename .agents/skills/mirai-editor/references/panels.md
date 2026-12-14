@@ -23,6 +23,8 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   per document type (prefab omits World; asset doc keeps Content/AI/Kai + optional Hierarchy and
   has no Profiler). The right edge drags the panel between `LEFT_WIDTH` 320 and 440 pt
   (`Layout.left_width`, 0 = default); `left_width_snap` holds the default within `LEFT_SNAP`.
+  `Rail` keys the retained buttons by available tabs, selection, mode, recording and top edge.
+  Pointer and keyboard interaction, scale and window size are checked by `ui.retained`.
   In Play the panel minimizes and overlays the game when shown: AI opens only when paused, the
   Profiler stays open if it was at Play start and its rail button works throughout
   (`play_panel_shown`).
@@ -64,7 +66,8 @@ or console; component/field help lives only in [inspector](inspector.md#descript
     CPU ends with **Loads**: the last document, Play and section load with the notes of
     `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
-  plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
+  plugin tool (closed by Escape or selection change) or an open project panel (`tool_panel_shown`,
+  closed by Escape or its close action; stays open across selection changes).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;
   resizable `DOCK_MIN`..40%, stays visible when empty to avoid viewport resize). Hidden during Play
   and entity-picker mode.
@@ -73,15 +76,31 @@ or console; component/field help lives only in [inspector](inspector.md#descript
 
 ## AI panel
 
-Logic: [ai-tasks.md](ai-tasks.md); review: [ai-review.md](ai-review.md). Single continuous main chat
-for the project; parallel subagents appear around it.
+[Mirai chat](ai-tasks.md) keeps the main conversation and [reviews](ai-review.md) per project.
+The Mirai and T3 tabs keep separate drafts and share the composer and expanded view.
+
+- **T3 Code** uses the local `t3` CLI for the open project. The first visit picks the most recently
+  updated active or working thread. Changing panels keeps that choice until the thread settles.
+  Show settled reveals older threads for reading. Opening the tab or thread picker reloads the
+  list and updates the preview if the thread changed. Selecting a thread, clicking Refresh or
+  sending a message loads up to four recent messages. There is no background polling.
+  Sending passes text through standard input. A busy thread queues it. Local images travel as
+  paths, so the agent needs access to the same files. An unconfirmed send keeps the draft.
+  T3 messages stay out of Mirai history. The editor-only `t3` plugin owns the CLI transport.
+  It is enabled in the demo and game template. Add `t3` to the plugins of an existing project
+  to show the tab. In-flight sends finish even when the panel is hidden.
+  A failed request waits for Retry. The shared composer lives in `editor/ai_external_chat.odin`.
+- **Context** works in both tabs. Use the target for a click or a selection rectangle in the scene.
+  Escape cancels. Use **Add to chat** on the viewport, hierarchy or Content Browser. Use the plus
+  for a frozen viewport capture, an image or a command. Paste PNG images directly in the draft.
+  Click an image chip for a preview or its cross to remove it.
 
 - **Top bar avatars** (`watch_bar_build`): main agent (always) + working/waiting/reviewable
   subagents with badges (`!` permission, `?` question, or change count); click inspects, right-click
   opens menu.
-- **Panel header:** clock (chat search + finished subagents list), expand (full-width thread with
-  right-side units column, hiding Details/docks/pins), and gear (**Agents** model/effort, **Memory**
-  file editor, Connections, Show agents in scene).
+- **Panel header:** Clock (chat search + finished subagents
+  list), expand (full-width thread with right-side units column, hiding Details/docks/pins), and
+  gear (**Agents** model/effort, **Memory** file editor, Connections, Show agents in scene).
 - **Empty & active thread:** centered composer drops on first message (`AI_COMPOSER_DROP`). Status
   line appears only while units work/wait for review. Finished subagents post a report card
   (**N changes**, **Reply** chip, revert/accept); clicking title opens isolated subagent view.
@@ -89,20 +108,29 @@ for the project; parallel subagents appear around it.
   steps, and `entity:`/`asset:` clickable pills; answers render Markdown (`ui.markdown`). Below:
   live plan, active tool, inline permissions (no modal), `finish` options + `Other...`, and folded
   review bar (**Revert all** / **Accept all** / Build; Enter on empty composer accepts; Retry is
-  API-only). Only visible lines are built/measured (`ai_transcript_touch`).
-- **Composer:** Enter sends (steers mid-turn; dashed outline until delivered), Shift+Enter newline;
-  selection chips (removable, pinnable), viewport capture on send, quiet model/effort picker,
-  context-usage popup with **Compact now**, and **Annotate** tool (numbered viewport pins stored in
-  DB, never scene). Details/asset docs show provenance row; Content Browser marks unreviewed assets
-  with the agent's color dot.
+  API-only). `ai_thread_view` groups tool notes and records elapsed time when the transcript or
+  completion state changes. Expanding a turn preserves the measured Markdown of its answer.
+  Rows in view are drawn. Changed Markdown and live reports can be measured offscreen.
+- **Composer:** Inter Book at 14, dark well, one model and reasoning picker. Without a configured
+  agent, **Connect agent** opens Connections directly. The draft, user
+  messages and Markdown replies share `ai_chat_style` with spacing in em from `chat_spacing`.
+  The draft starts at two lines and scrolls at its limit. The plus opens
+  attachments and context. Type `@` to find a scene entity by name and insert its stable ID, or
+  start with `/` to insert a command. Its recipe is added on send. `/playtest` asks the agent to
+  run and observe Play. `/guided` asks for a Play link and a question after each step.
+  Neither command sends the draft until Enter. Enter sends (steers mid-turn; dashed outline until
+  delivered), Shift+Enter newline; selection chips (removable, pinnable), viewport capture on send,
+  quiet model/effort picker, context-usage popup with **Compact now**, and **Annotate** tool
+  (numbered viewport pins stored in DB, never scene). Details/asset docs show provenance row;
+  Content Browser marks unreviewed assets with the agent's color dot.
 
 ## Viewport
 
 Orbit camera (`Orbit`); `editor_tools` writes `core.View` (Play uses its own camera).
 
 - **Controls:** RMB look + WASDQE fly; MMB pan; wheel zoom (click = [ping](editor.md#pings)); LMB
-  gizmo/select/marquee; F focus. Stationary RMB opens context menu (`play_here.odin`): **Ask
-  agent**, **Play from here/camera**, and `pick_through` depth-ordered entity list.
+  gizmo/select/marquee; F focus. Stationary RMB opens context menu (`play_here.odin`): **Add
+  to chat**, **Play from here/camera**, and `pick_through` depth-ordered entity list.
   `Viewport.capture` (`Look`, `Pan`, `Select`, `Gizmo`) steals pointer from UI until Escape.
 - **Rectangle selection:** previews via `Highlight` without altering `Selection`/Details/AI context
   (enters if origin or projected AABB is inside; Shift/Ctrl append; recomputed only on change;
@@ -184,7 +212,9 @@ initial (`--headless` skips recent list).
 
 ## Content browser
 
-`content.odin` shows the project + plugin registry.
+`content.odin` shows the project + plugin registry. Asset kinds and document providers come
+from the active library generation. The browser rebuilds its rows when that generation changes,
+even if the new catalog has the same number of kinds.
 
 - **Search & filters:** case-insensitive word search across name, path and clip names (flat scored
   results; typing while a card has focus searches without triggering shortcuts). Viewport-selection
@@ -296,14 +326,50 @@ bind listening (writes to active worlds immediately, removes entries matching de
 
 ## Project panels
 
-`panels.odin`, `api_panels.odin`. Data-driven custom controls in `panels/<id>.mirai` (versioned
-JSON, excluded from shipped game; up to 12 buttons, 32 rows). Targets address component fields
-(`entity` or `where` query, default first match) or project settings (dotted paths, no
-hidden/transient). Buttons apply up to 12 target values atomically in one undo step ("Panel:
-Button"); buttons touching the same target must set the exact same field set (`panel.save` enforces
-this). Open from Tools (replaces Details, closes on Escape/selection change). **Restore** reverts
-in-memory `Project_Panels.kept` values in reverse order. API: `panel.*`
-([methods](../../mirai-agent-api/references/methods.md#project-panels)).
+Use [panel.save](../../mirai-agent-api/references/methods.md#project-panels) for custom editor
+controls. Describe the fields and presets the user wants. Mirai supplies the Details widgets,
+layout and theme. Omit style properties, widget definitions and asset IDs. For example, this
+panel changes the color of every point light that casts shadows.
+
+```json
+{
+  "title": "House lights",
+  "buttons": [
+    {"name": "Warm", "sets": [
+      {"component":"Point_Light","field":"color","where":{"shadows":true},"value":[1,0.7,0.4]}
+    ]}
+  ],
+  "rows": [
+    {"component":"Point_Light","field":"color","where":{"shadows":true},"label":"Light color"}
+  ]
+}
+```
+
+The Tools menu shows each panel by title. Its JSON file lives in `panels/<id>.mirai` and stays
+out of the shipped game. Opening a panel replaces Details. Changing the selection leaves the
+panel open and its targets unchanged. Escape, Close or another tool or panel dismisses it.
+Delete removes the file.
+
+A component target takes an `entity` scene ID or a `where` object of field values. An empty object
+matches every entity with the component. Omitting both targets the first entity with it. A
+`setting` target takes the section name and a field. Use dotted paths for nested fields. Hidden
+and transient fields are unavailable. Rows use Details controls, including color pickers. A row
+shows `(mixed)` when its targets differ and edits all matches together.
+
+A panel has up to 32 rows and 12 buttons with up to 12 sets each. Presets for the same target
+must set the same fields so switching presets works in any order. Expand **Attributes** to tune
+the fields the presets set. Each press writes scene changes in one undo step. Settings follow
+the settings dialog. **Restore** puts back each field and setting as it was before the panel
+first changed it, including distinct values for each match. Each document keeps its own
+originals until it closes, reloads or the library changes. Library reload keeps the open panel
+and each panel's scroll position by file name.
+
+In local Play, release game input to interact with Tools. Component adjustments preview in the
+running world. **Keep in scene** commits the entered values in one undo step, even if simulation
+has since changed them. A concurrent scene edit to a target prevents the commit. **Revert**
+restores the Play values from before the first adjustment. Stop drops unkept changes. Use saved
+entities and fields up to 64 bytes on components without entity references. Settings and presets
+that include them require Edit. Networked Play and Watch have no preview.
 
 ## Preferences
 

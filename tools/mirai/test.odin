@@ -258,10 +258,11 @@ test_lines_show :: proc(r:^build.Test_Run) {
     clear(&r.lines)
 }
 
-@(private="file")
+@(private)
 test_failed_bare :: proc(names:[]string) -> []string {
     bare:=make([dynamic]string,context.temp_allocator)
-    for name in names {append(&bare,build.test_bare(name))}
+    // A project job releases its output arena before --failed is written.
+    for name in names {append(&bare,strings.clone(build.test_bare(name),context.temp_allocator))}
     return bare[:]
 }
 

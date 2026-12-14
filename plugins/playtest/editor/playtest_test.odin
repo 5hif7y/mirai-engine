@@ -10,7 +10,9 @@ import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import egui "mirai:engine/gui"
 import input "mirai:engine/input"
+import "mirai:ui"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
@@ -54,7 +56,7 @@ Probe_World :: struct {
     quit_at:int, // the points at which the game asks to quit; 0: never
     stance:Probe_Stance,
 }
-@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems)}
+@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems),gui:core.By_World(egui.Gui)}
 @(private) Probe_Bodies :: struct {provider:editor.Body_Provider}
 @(private) probe_bodies_default :: proc() -> Probe_Bodies {return {provider={standing=probe_standing}}}
 @(private) Probe_Routes :: struct {provider:editor.Route_Provider}
@@ -433,14 +435,16 @@ the_audit_flags_what_is_broken_with_its_entity_errors_first :: proc(t:^testing.T
     testing.expect(t,audit(t,f,"play.audit",`{}`).passed,"a sound game passes")
     running:=cast(^Probe_World)editor.run_find(&f.s,0).world
     core.report(host.app_world_storage(&f.app,running,core.Problems),f.hero,"test.broken","The hero is broken: fix it.")
+    core.report(host.app_world_storage(&f.app,running,core.Problems),f.hero,"gui.bind","Unknown field")
     core.edit(&running.transforms,f.foe).scale.y=math.inf_f32(1)
     f.app.stats.frame_ms=80
     found:=audit(t,f,"play.audit",`{"frame_ms_budget":50}`)
-    testing.expect(t,!found.passed && found.summary.problems==1)
+    testing.expect(t,!found.passed && found.summary.problems==2)
     seen:map[string]Flag
     seen.allocator=context.temp_allocator
     for flag in found.flags {seen[flag.code]=flag}
     testing.expect(t,len(found.flags)>0 && found.flags[0].severity=="Error","errors first")
+    testing.expect_value(t,seen["gui.bind"],Flag{"Error","Problems","gui.bind","Hero"})
     testing.expect_value(t,seen["test.broken"],Flag{"Error","Problems","test.broken","Hero"})
     testing.expect_value(t,seen["physics.non_finite_transform"].entity,"Foe")
     testing.expect_value(t,seen["performance.frame_over_budget"].severity,"Warn")
@@ -565,4 +569,52 @@ the_bot_goes_toward_new_cells_and_presses_every_button_of_a_menu_once :: proc(t:
     testing.expect_value(t,explore_ui_choose(&u,b,options[:]).kind,Explore_Ui_Choice_Kind.Back)
     testing.expect_value(t,explore_ui_choose(&u,b,options[:]).kind,Explore_Ui_Choice_Kind.Done)
     testing.expect(t,!u.nodes[explore_ui_node_of(&u,"ui/main.ui|locked")].activated)
+}
+
+
+@(test)
+the_audit_reads_screen_geometry_even_without_a_gpu :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    g:=host.app_world_storage(&f.app,editor.run_find(&f.s,0).world,egui.Gui)
+    if !testing.expect(t,g!=nil) {return}
+    content:=host.Content_Ui{id={2,1},generation=1}
+    tree:=&content.tree
+    if !testing.expect(t,ui.tree_init(tree)) {return}
+    defer ui.tree_destroy(tree)
+    style,_:=ui.tree_style(tree,{text={size=14,color={255,255,255,255},ellipsis=true}})
+    pane:=ui.tree_node(tree,-1,{kind=.Box,clip=true,layout={width=ui.fixed(100),height=ui.fixed(40)}})
+    ui.tree_node(tree,pane,{kind=.Button,name="one",layout={width=ui.fixed(100),height=ui.fixed(40)}})
+    ui.tree_node(tree,pane,{kind=.Button,name="two",layout={width=ui.fixed(100),height=ui.fixed(40)}})
+    ui.tree_node(tree,-1,{kind=.Button,name="top",float={to=.Surface},layout={width=ui.fixed(100),height=ui.fixed(40)}})
+    ui.tree_node(tree,-1,{kind=.Text,name="label",text="Inventory",style=style,layout={width=ui.fixed(12),height=ui.fixed(24)}})
+    ctx:ui.Context
+    if !testing.expect(t,ui.context_init(&ctx,{navigation=true})) {return}
+    defer ui.context_destroy(&ctx)
+    g.surfaces[0]={ctx=&ctx,shown=true,rect={0,0,800,600}}
+    append(&g.instances,egui.Instance{entity=f.hero,asset=content.id,generation=1,shown=true,top=true})
+    append(&g.plan,egui.Planned{entity=f.hero,content=&content,top=true,input=.Menu})
+    defer {delete(g.instances);delete(g.plan);g^={}}
+    inst:=&g.instances[0].instance
+    if !testing.expect(t,ui.tree_instance_init(inst,tree,nil)) {return}
+    defer ui.tree_instance_destroy(inst)
+    for broken in ([2]bool{true,false}) {
+        if !broken {
+            tree.nodes[pane].layout.width=ui.fixed(200)
+            tree.nodes[3].float.offset.x=300
+            tree.nodes[4].layout.width=ui.fixed(140)
+        }
+        ui.frame_begin(&ctx,{size={800,600},scale=1,pointer_absent=true})
+        ui.id_push(&ctx,egui.screen_scope(&ctx,f.hero))
+        ui.tree_build(&ctx,tree,inst,{})
+        ui.id_pop(&ctx)
+        ui.frame_end(&ctx)
+        err,text:=probe_call(f,"play.audit",`{"frame_ms_budget":0}`)
+        if !testing.expectf(t,err.code==0,"%v",err) {return}
+        for code in ([]string{"ui.control_clipped","ui.control_overlap","ui.text_overflow"}) {
+            testing.expectf(t,strings.contains(text,code)==broken,"%s: %s",code,text)
+        }
+        if !broken {testing.expect(t,!strings.contains(text,`"Ui"`),text)}
+    }
 }

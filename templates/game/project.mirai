@@ -1,6 +1,6 @@
 {
   "name": "Game",
   "start_scene": "arena/main.scene",
-  "plugins": ["spawn", "physics", "locomotion", "animation", "abilities", "destruct", "multiplayer", "playtest", "ui_inspector"],
+  "plugins": ["spawn", "physics", "locomotion", "animation", "abilities", "destruct", "multiplayer", "playtest", "ui_inspector", "t3"],
   "build": {"compression": ""}
 }

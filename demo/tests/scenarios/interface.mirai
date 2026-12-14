@@ -1,0 +1,41 @@
+{
+  "scene": "interface/interface.scene",
+  "steps": [
+    {"name": "open the interface menu", "method": "play.step",
+     "params": {"segments": [{"for": 20}, {"for": 2, "keys": ["M"]}, {"for": 6}]}},
+    {"name": "toggle subtitles and choose neon", "method": "play.step",
+     "params": {"segments": [{"press": "subtitles", "for": 3}, {"press": "neon", "for": 3}]}},
+    {"name": "the controls wrote the screen target", "method": "play.check", "params": {
+      "conditions": [
+        {"entity": "Interface demo", "field": "Interface_Demo.subtitles",
+         "compare": "Equal", "value": false},
+        {"entity": "Interface demo", "field": "Interface_Demo.style",
+         "compare": "Equal", "value": 2},
+        {"no_problems": true}]}},
+    {"name": "inventory button changes the page", "method": "play.step",
+     "params": {"press": "inventory", "for": 6}},
+    {"name": "inventory is open", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "page", "compare": "Equal", "text": "Inventory"}]}},
+    {"name": "close inventory", "method": "play.step", "params": {"press": "close", "for": 6}},
+    {"name": "open the menu again and resume", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["M"]}, {"for": 6}, {"press": "resume", "for": 6}]}},
+    {"name": "no panel holds input", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "page", "compare": "Equal", "text": "Closed"}]}},
+    {"name": "inventory shortcut", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["I"]}, {"for": 6}]}},
+    {"name": "the shortcut opened inventory", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "page", "compare": "Equal", "text": "Inventory"}]}},
+    {"name": "go back", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["Escape"]}, {"for": 6}]}},
+    {"name": "back closes inventory", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "page", "compare": "Equal", "text": "Closed"}]}},
+    {"name": "start dialogue", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["T"]}, {"for": 6}]}},
+    {"name": "dialogue is active", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "talking", "compare": "Equal", "number": 1}]}},
+    {"name": "dismiss dialogue", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["Escape"]}, {"for": 6}]}},
+    {"name": "dialogue is closed", "method": "play.check", "params": {"conditions": [
+      {"storage": "Interface_Panels", "field": "talking", "compare": "Equal", "number": 0}]}}
+  ]
+}

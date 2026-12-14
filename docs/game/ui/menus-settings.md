@@ -1,43 +1,47 @@
 # Menus, pause and settings
 
-The shell of a new game: `game/shell.odin` holds the logic and `assets/menu/shell.ui` the look, a
-`Switcher` whose pages are named after the members of `Shell_Page`. Both are the source: an agent
-changes `shell.ui` with `ui.write` (or the visual editor edits it) and the game keeps its names.
+The game owns `Shell.page` (Menu, Pause, Playing). In the template the root of `menu/main.ui`
+binds visibility to `Shell.page == Menu`, the root of `menu/shell.ui` to `Shell.page == Pause`
+and the HUD to `Shell.page != Menu`. Pick the field, condition and member in the inspector or
+set `bind_visible` in JSON. Use `mirai ui paths menu/main.ui main Visible Shell` for the members.
 
 ## Restyle
 
-Read the look with `mirai rpc --project . ui.inspect asset=menu/theme.ui --select document`, change
-what you want and write it back with `ui.write`: tokens first (the colors and
-sizes), then the `button`, `control` and `panel` styles the widgets take; `button.ui`, `panel.ui`,
-`select_row.ui` and `check_row.ui` are the widgets the screens use ([styles.md](styles.md#widgets)).
-`shell.ui` only names them; keep its node names, since `shell_events` matches them.
+Edit the tokens and styles of `menu/theme.ui` to restyle all the screens that use them.
+The widgets live beside the theme. See [widgets](styles.md#widgets).
 
 ## Add a page
 
-1. A member of `Shell_Page` before `Playing`.
-2. A page under the `Switcher` of `shell.ui` named after the member, with its controls, and a
-   button on the page that opens it:
+Save the following patch as `audio.json`. It adds an Audio panel and a button before Quit.
+The two operations succeed or fail together.
 
 ```json
-{"name": "Controls", "kind": "Box", "style": "dim", "children": [
-  {"name": "controls", "kind": "panel", "heading": "Controls", "width": 560, "children": [
-    {"name": "controls_back", "kind": "Button", "style": "button", "text": "Back"}]}]}
-{"name": "menu_controls", "kind": "Button", "style": "button", "text": "Controls"}
+[
+  {"node":"Pause","insert":{"name":"Audio","kind":"Box","style":"dim","children":[
+    {"name":"audio_panel","kind":"panel","heading":"Audio","width":420,"children":[
+      {"name":"audio_back","kind":"button","text":"BACK","back":true}]}]}},
+  {"node":"pause","before":"pause_quit","insert":{
+    "name":"pause_audio","kind":"button","text":"AUDIO","set":{"$page":"Audio"}}}
+]
 ```
 
-Write the page by writing its parent: `ui.write asset=menu/shell.ui node=pages
-document=@pages.json`, whose `nodes` is that Switcher with its children, and only that node changes.
-The same for the menu that holds the new button.
-
-3. A line in `shell_events` that sets `shell.page`, and one in the `gui.menu_pressed` switch of
-   `shell_frame` if the page should go back.
-
-```odin
-if gui.clicked(events,screen,"menu_controls") {shell.page=.Controls}
-if gui.clicked(events,screen,"controls_back") {shell.page=.Menu}
+```sh
+mirai ui patch menu/shell.ui audio.json
+mirai ui read menu/shell.ui --node Audio
+mirai ui check
 ```
 
-The first control of a page takes the focus when it shows, so keys work at once.
+In an open editor, `mirai rpc ui.patch asset=menu/shell.ui patch=@audio.json` applies the same
+edit as one undo step.
+
+The template declares `"state": {"page": "PauseHome"}`. Its `Switcher` reads `"bind_value": "$page"`
+and shows the direct child with that name. A button with `back`, Escape or gamepad Cancel restores
+the previous value and focus. If a nested `Switcher` is on its first page, the nearest enclosing
+`Switcher` with history handles Back or Cancel. With no history, the screen handles Cancel.
+See [page history](expressions.md#page-history).
+
+The Play button uses `"set":{"Shell.page":"Playing"}`. The editor checks that member against
+`Shell_Page`. The game decides when to pause, restart a scene or exit.
 
 ## Add an option
 
@@ -55,30 +59,26 @@ One row of the document, no game code: a selector bound to a field of a setting
 ```
 
 `Label=Value` names what the option writes: a number, the name of a member of an enum, or text for
-a text field. Without values the selector binds the index, as an enum declared in that order does.
-A value no option has shows as empty. Bound to anything else, a control reports `Changed` and the
-game writes the field.
+a text field. Omit options on an enum to list its members automatically. Explicit enum
+options use member names even when values are sparse. Numeric fields take indices by default.
+A boolean takes `true` or `false`. A button or radio uses a JSON boolean for a boolean field,
+a member name for an enum and a number for a numeric field.
+A selector shows an omitted enum member by name but never offers it as a choice. A control
+[updates its bound field](expressions.md#writing-game-data) and reports `Changed`.
 
 ## Apply settings
 
-The settings page writes the settings directly. To set them from code, in a frame step, write the
-fields; the engine brings the window and the renderer to them at once:
-
-```odin
-render.graphics_preset_apply(graphics,.Medium) // ^render.Graphics_Settings: the fields of a preset
-graphics.resolution=720         // the lines drawn; antialiasing scales them to the window
-graphics.sun_shadows=false      // no ray goes to the sun
-graphics.frame_limit,graphics.vsync=60,true // 0: no limit
-display.mode=.Fullscreen        // ^render.Display_Settings; .Project as authored
-```
+From a frame step, `render.graphics_preset_apply(graphics,.Medium)` applies a preset.
+Write individual fields of `Graphics_Settings` or `Display_Settings` for custom values.
 
 `resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps` do not count for a preset. No
 setting stores the preset: `render.graphics_preset_apply` writes its fields, the fields written
 after it stay on top, and `render.graphics_quality_of(graphics^)` gives the preset the fields are
-at, `Custom` when a field was changed by hand. A preset selector is a `Selector` of its own name
-(inside a `select_row` every control is named `control`), bound to a field the game fills with
-that value; on `Changed` the game calls `render.graphics_preset_apply`. `resolution` (Render
-resolution) is the lines drawn, never above a pixel per point: 0, Auto (default), a step below the
+at, `Custom` when a field was changed by hand. A selector bound to `Graphics_Preset.quality`
+applies presets and follows manual changes automatically. The template offers
+`"text":"Low|Medium|High|Ultra"`, so Custom is shown only when it describes the current fields.
+
+`resolution` sets the line count, up to one pixel per point. Auto (0) defaults to a step below the
 display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR shows them full size.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
@@ -91,9 +91,8 @@ struct of plain data ([core](../core/saves.md)).
 ## Pause
 
 A `Modal` screen with `pause=true` stops the clock while it shows and gives it back when it hides.
-A network session does not stop it. `shell_frame` turns `UI_Screen.pause` on for the pause and
-settings pages, and off for the main menu, behind which the world runs. It runs every frame, also
-with the clock stopped, because the `Menu` action and the buttons must reach it.
+The template enables pause on the Shell entity. The main menu has its own Modal screen, so the
+world runs behind it. A network session keeps running even when the pause screen opens.
 `scene.request_restart(scenes)` loads the scene again, which is how Quit to Menu starts over;
 `scene.request(scenes,path)` loads another.
 
@@ -109,12 +108,10 @@ to try:
 - A `Menu` or `Passive` screen leaves the mouse where it is.
 - Its shape, an image of the game in place of the system's, or hiding it: [cursor](cursor.md).
 
-## Pitfalls that fail silently
+## Troubleshooting
 
-- Menu logic in a fixed step never runs while the clock is stopped: use `@(step="frame")`.
-- A `Switcher` bound to an enum shows the page named like the member, and nothing when there is
-  none, so a new member needs a page of its name in `shell.ui`.
-- Stepping a Quality selector onto `Custom` does nothing: it reads what the fields are, and only
-  a change of a field or a preset moves it.
-- `UI_Screen.pause` on a screen that is not `Modal` does nothing: problem `gui.pause_modal`.
-- In a network game Quit leaves the game instead of loading a scene.
+- Use `@(step="frame")` to handle actions while paused. Fixed ticks stop with the clock.
+- `gui.switcher_page` means a visible Switcher has no child for the active name or index. Add the
+  page or bind visibility so the switcher hides in that state.
+- `gui.pause_modal` means the screen requests pause without Modal input. Set input to Modal.
+- In a network game the template's Quit action leaves the game.

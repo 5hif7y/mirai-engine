@@ -193,42 +193,42 @@ input_action_rows :: proc(s:^Session,action:input.Action) {
     driven:=input_driven(s,action)
     ui.id_push(ctx,ui.id(ctx,"action",int(action)+1))
     defer ui.id_pop(ctx)
-    row_begin(ctx,"Kind")
-    kind:=int(driven.kind)
-    kinds:=INPUT_KINDS
-    if ui.dropdown(ctx,ui.id(ctx,"kind"),{list=kinds[:]},&kind,{width=-1,height=ui.metric(ctx,"row")}) && input.Action_Kind(kind)!=driven.kind {
-        st.listen={}
-        driven.kind,driven.bindings=input.Action_Kind(kind),{}
-        input_drive(s,action,driven)
-        input_settings_commit(s)
+    if kit.property(ctx,"Kind") {
+        kind:=int(driven.kind)
+        kinds:=INPUT_KINDS
+        if ui.dropdown(ctx,ui.id(ctx,"kind"),{list=kinds[:]},&kind,{width=-1,height=ui.metric(ctx,"row")}) && input.Action_Kind(kind)!=driven.kind {
+            st.listen={}
+            driven.kind,driven.bindings=input.Action_Kind(kind),{}
+            input_drive(s,action,driven)
+            input_settings_commit(s)
+        }
+        if input_same(driven,st.code.actions[action]) {
+            ui.spacer(ctx,REVERT_SIDE,1)
+        } else if ui.button(ctx,ui.id(ctx,"restore"),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=REVERT_SIDE,height=REVERT_SIDE}).clicked {
+            st.listen={}
+            input_drive(s,action,st.code.actions[action])
+            input_settings_commit(s)
+        }
     }
-    if input_same(driven,st.code.actions[action]) {
-        ui.spacer(ctx,REVERT_SIDE,1)
-    } else if ui.button(ctx,ui.id(ctx,"restore"),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=REVERT_SIDE,height=REVERT_SIDE}).clicked {
-        st.listen={}
-        input_drive(s,action,st.code.actions[action])
-        input_settings_commit(s)
-    }
-    row_end(ctx)
     for nth in 0..<len(input.action_bindings(&driven)) {
         input_row_rule(ctx)
         if input_binding_row(s,action,&driven,nth) {break}
     }
     input_row_rule(ctx)
     l:=&st.listen
-    row_begin(ctx,"")
-    if l.active && l.action==action && l.binding<0 {
-        input_listen_chip(s,ui.id(ctx,"adding"),l.gathered,l.slot)
-    } else {
-        add,menu:=ui.id(ctx,"add"),ui.id(ctx,"add_menu")
-        open:=ui.popup_is_open(ctx,menu)
-        if ui.button(ctx,add,{label="Add binding",icon=.Plus,icon_size=11,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_small"),active=open}).clicked && !open {
-            anchor,_:=ui.widget_rect(ctx,add)
-            ui.popup_open(ctx,menu,anchor)
+    if kit.property(ctx,"") {
+        if l.active && l.action==action && l.binding<0 {
+            input_listen_chip(s,ui.id(ctx,"adding"),l.gathered,l.slot)
+        } else {
+            add,menu:=ui.id(ctx,"add"),ui.id(ctx,"add_menu")
+            open:=ui.popup_is_open(ctx,menu)
+            if ui.button(ctx,add,{label="Add binding",icon=.Plus,icon_size=11,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_small"),active=open}).clicked && !open {
+                anchor,_:=ui.widget_rect(ctx,add)
+                ui.popup_open(ctx,menu,anchor)
+            }
+            input_choices_menu(s,menu,action,-1)
         }
-        input_choices_menu(s,menu,action,-1)
     }
-    row_end(ctx)
 }
 
 @(private)
@@ -298,31 +298,31 @@ input_binding_row :: proc(s:^Session,action:input.Action,driven:^input.Action_Bi
     defer fold_band_end(s)
     b:=&driven.bindings[nth]
     if scaled {
-        row_begin(ctx,"Scale")
-        value:=f64(b.scale!=0?b.scale:1)
-        r:=ui.number_field(ctx,ui.id(ctx,"scale"),&value,{decimals=3,speed=0.01})
-        if r.changed {b.scale=f32(value);st.unsaved=true;input_drive(s,action,driven^)}
-        if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
-        row_end(ctx)
+        if kit.property(ctx,"Scale") {
+            value:=f64(b.scale!=0?b.scale:1)
+            r:=ui.number_field(ctx,ui.id(ctx,"scale"),&value,{decimals=3,speed=0.01})
+            if r.changed {b.scale=f32(value);st.unsaved=true;input_drive(s,action,driven^)}
+            if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
+        }
     }
     if zoned {
-        row_begin(ctx,"Dead zone")
-        value:=f64(zone)
-        r:=ui.number_field(ctx,ui.id(ctx,"dead_zone"),&value,{decimals=3,speed=0.005,min=0.01,max=0.95,has_min=true,has_max=true})
-        if r.changed {b.dead_zone=f32(value);st.unsaved=true;input_drive(s,action,driven^)}
-        if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
-        row_end(ctx)
+        if kit.property(ctx,"Dead zone") {
+            value:=f64(zone)
+            r:=ui.number_field(ctx,ui.id(ctx,"dead_zone"),&value,{decimals=3,speed=0.005,min=0.01,max=0.95,has_min=true,has_max=true})
+            if r.changed {b.dead_zone=f32(value);st.unsaved=true;input_drive(s,action,driven^)}
+            if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
+        }
     }
     if padded {
-        row_begin(ctx,"Gamepad")
-        pads:=INPUT_GAMEPADS
-        chosen:=int(b.gamepad)
-        if ui.dropdown(ctx,ui.id(ctx,"gamepad"),{list=pads[:]},&chosen,{width=-1,height=ui.metric(ctx,"row")}) {
-            b.gamepad=u8(chosen)
-            input_drive(s,action,driven^)
-            input_settings_commit(s)
+        if kit.property(ctx,"Gamepad") {
+            pads:=INPUT_GAMEPADS
+            chosen:=int(b.gamepad)
+            if ui.dropdown(ctx,ui.id(ctx,"gamepad"),{list=pads[:]},&chosen,{width=-1,height=ui.metric(ctx,"row")}) {
+                b.gamepad=u8(chosen)
+                input_drive(s,action,driven^)
+                input_settings_commit(s)
+            }
         }
-        row_end(ctx)
     }
     return
 }
@@ -501,20 +501,15 @@ input_choices_menu :: proc(s:^Session,menu:ui.Id,action:input.Action,nth:int) {
 input_choice_row :: proc(s:^Session,id:ui.Id,choice:Input_Choice) -> bool {
     ctx:=s.gui.ctx
     height:=ui.metric(ctx,"row")-6
-    prompts:[4]ui.Prompt
-    count:=0
-    width:=ui.text_width(&ctx.font,choice.name,ui.metric(ctx,"font"))+12
-    for group in input_binding_groups(choice.binding) {
-        prompt,_,shown:=input_code_prompt(s,choice.binding.inputs[group.slot])
-        if !shown {continue}
-        prompts[count]=prompt
-        count+=1
-        width+=(prompt.quad.kind!=.Solid && prompt.aspect>0?height*prompt.aspect:ui.prompt_width(ctx,prompt,height))+7
-    }
     it:=ui.popup_row(ctx,id)
-    if ui.box(ctx,{id=id,width=ui.grow(width),height=ui.fixed(ui.metric(ctx,"control")),padding={6,0,6,0},gap=7,align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},radius=ui.metric(ctx,"radius_control")}) {
-        for prompt in prompts[:count] {ui.prompt_glyph(ctx,prompt,height)}
-        ui.label(ctx,choice.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0)
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),
+        padding={6,0,6,0},gap=7,align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},
+        radius=ui.metric(ctx,"radius_control")}) {
+        for group in input_binding_groups(choice.binding) {
+            prompt,_,shown:=input_code_prompt(s,choice.binding.inputs[group.slot])
+            if shown {ui.prompt_glyph(ctx,prompt,height)}
+        }
+        ui.label(ctx,choice.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"))
     }
     if it.clicked {ui.popup_close(ctx)}
     return it.clicked
@@ -679,19 +674,19 @@ input_timing_rows :: proc(s:^Session) {
     }
     for row,i in rows {
         if i>0 {input_row_rule(ctx)}
-        row_begin(ctx,row.label)
-        value:=f64(row.value^>0?row.value^:row.default)
-        r:=ui.number_field(ctx,ui.id(ctx,"ticks",i+1),&value,{speed=0.01,min=0.01,max=f64(input.SECONDS_MAX),has_min=true,has_max=true})
-        if r.changed {row.value^=f32(value)==row.default?0:f32(value);st.unsaved=true;input_settings_written(s)}
-        if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
-        if row.value^==0 {
-            ui.spacer(ctx,REVERT_SIDE,1)
-        } else if ui.button(ctx,ui.id(ctx,"ticks_restore",i+1),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=REVERT_SIDE,height=REVERT_SIDE}).clicked {
-            row.value^=0
-            input_settings_written(s)
-            input_settings_commit(s)
+        if kit.property(ctx,row.label) {
+            value:=f64(row.value^>0?row.value^:row.default)
+            r:=ui.number_field(ctx,ui.id(ctx,"ticks",i+1),&value,{speed=0.01,min=0.01,max=f64(input.SECONDS_MAX),has_min=true,has_max=true})
+            if r.changed {row.value^=f32(value)==row.default?0:f32(value);st.unsaved=true;input_settings_written(s)}
+            if st.unsaved && !r.scrubbing && !r.editing {input_settings_commit(s)}
+            if row.value^==0 {
+                ui.spacer(ctx,REVERT_SIDE,1)
+            } else if ui.button(ctx,ui.id(ctx,"ticks_restore",i+1),{icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=REVERT_SIDE,height=REVERT_SIDE}).clicked {
+                row.value^=0
+                input_settings_written(s)
+                input_settings_commit(s)
+            }
         }
-        row_end(ctx)
     }
 }
 

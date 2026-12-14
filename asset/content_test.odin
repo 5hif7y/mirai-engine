@@ -243,7 +243,7 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
         leg[k]={time=phase,value={0,-.4,cmath.sin(phase*4)*.05,0}}
     }
     walk:=[2]Animation_Track_Desc{{target="hips",property=.Rotation,keys=hips[:]},{target="hips/leg",property=.Position,keys=leg[:]}}
-    clips:=[3]Animation_Clip_Desc{storage.clips[0],storage.clips[1],{name="walk",tracks=walk[:]}}
+    clips:=[4]Animation_Clip_Desc{storage.clips[0],storage.clips[1],{name="walk",tracks=walk[:]},{name="variant",tracks=walk[:]}}
     desc.clips=clips[:]
     doc:Document
     testing.expect_value(t,animation_document(&doc,&types,desc),Error.None)
@@ -260,7 +260,7 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
     testing.expect(t,anim.library_init(&lib,animation_library_desc(view)))
     defer anim.library_destroy(&lib)
     testing.expect_value(t,animation_clips_add(view,&lib),anim.Clip(1))
-    stats,compressed:=animation_compress(view,&lib,&types)
+    stats,compressed:=animation_compress(view,&lib,&types,bases={0,0,0,3})
     testing.expect(t,compressed==.None && stats.sampled_tracks>=2 && stats.error<=anim.COMPRESS_DEFAULT.precision)
 
     testing.expect_value(t,animation_cooked_document(&doc,&types,desc.id,{},view,&lib),Error.None)
@@ -281,7 +281,8 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
     testing.expect_value(t,animation_clips_add(cooked_view,&played),anim.Clip(1))
     _,prepared:=animation_compress(cooked_view,&played,&types)
     testing.expect(t,prepared==.None && played.prepared)
-    for clip in 1..=3 {
+    testing.expect(t,cooked_view.clips[3].base_clip==3)
+    for clip in 1..=4 {
         testing.expect_value(t,anim.clip_duration(&played,anim.Clip(clip)),anim.clip_duration(&lib,anim.Clip(clip)))
         for track,i in anim.clip_tracks(&played,anim.Clip(clip)) {
             for step in 0..=90 {
@@ -289,6 +290,25 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
                 testing.expect_value(t,anim.clip_evaluate(&played,track,time),anim.clip_evaluate(&lib,anim.clip_tracks(&lib,anim.Clip(clip))[i],time))
             }
         }
+    }
+    bulk,split:=anim.segment_database_build(&played,3)
+    defer delete(bulk)
+    if !testing.expect(t,split==.None && len(bulk)>0) {return}
+    db:=played.database
+    id:=anim.segment_at(&played,3,.5)
+    for slot in 0..<3 {
+        tier:=anim.Segment_Tier(slot+1)
+        offset,size:=anim.segment_page(db,id,tier)
+        testing.expect(t,anim.segment_load(db,id,tier,slot,bulk[offset:][:size]))
+    }
+    for track,k in anim.clip_tracks(&played,4) {
+        testing.expect_value(t,anim.clip_evaluate(&played,track,.5),anim.clip_evaluate(&lib,anim.clip_tracks(&lib,4)[k],.5))
+    }
+    invalid:=cooked_view
+    invalid.clips=slice.clone(cooked_view.clips,context.temp_allocator)
+    for bad in ([]anim.Clip{1,4,max(anim.Clip)}) {
+        invalid.clips[3].base_clip=bad
+        testing.expect(t,!animation_check(invalid))
     }
     // A stream that contradicts itself or lacks its padding does not open.
     streams:=slice.clone(cooked_view.streams,context.temp_allocator)

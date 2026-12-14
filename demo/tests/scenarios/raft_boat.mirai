@@ -16,6 +16,11 @@
      "params": {"segments": [{"for": 2}, {"for": 2, "keys": ["E"]}, {"for": 30}]}},
     {"name": "the swimmer is off, beside the boat", "method": "play.check", "params": {"conditions": [
       {"entity": "Swimmer", "field": "Carried", "compare": "Gone"},
-      {"entity": "Swimmer", "field": "world_position.2", "compare": "Below", "number": -6}]}}
+      {"entity": "Swimmer", "field": "world_position.2", "compare": "Below", "number": -6}]}},
+    {"name": "open the water lab", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["L"]}, {"for": 6}]}},
+    {"name": "close the lab from the panel", "method": "play.step", "params": {"press": "close", "for": 6}},
+    {"name": "the lab released input", "method": "play.check", "params": {"conditions": [
+      {"storage": "Water_Lab_State", "field": "open", "compare": "Equal", "number": 0}]}}
   ]
 }

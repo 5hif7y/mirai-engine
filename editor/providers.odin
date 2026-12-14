@@ -164,9 +164,15 @@ Rig_Provider :: struct {
 
 Rig_Pose :: struct {
     entity:core.Entity,
+    reference:core.Entity, // the rig carrying this one, or itself
+    placement:mm.Transform, // entity space to the rigid frame of reference, in metres
     playing:bool,    // it plays what should move it: a clip of some length or a .character, at a speed, not ended
     bones:[][3]f32,  // m, where each bone is in the space of the entity, which moves none of them
+    sampled:[][3]f32, // m, pose sampled from clips/layers before modifiers; empty if unavailable
     names:[]string,  // of each bone, "" when unknown
+    source:u64,      // identity of active clip(s) and attachment socket
+    time:f32,        // s, primary clip clock
+    cut:bool,        // true when an unblended cut or clip wrap happened on this tick
 }
 
 // What the plugins that draw or place things in a game say is wrong with them
@@ -176,9 +182,8 @@ Rig_Pose :: struct {
 Audit_Provider :: struct {
     // Appends what is wrong in w, in allocator; without a GPU too.
     audit:proc(s:^Session,w:core.World_Ref,out:^[dynamic]Audit_Finding,allocator:runtime.Allocator),
-    // Appends what of w should show in the frames drawn now (an emitter with
-    // particles alive), with where it is, in allocator.
-    shown:proc(s:^Session,w:core.World_Ref,out:^[dynamic]Audit_Shown,allocator:runtime.Allocator),
+    // Appends the effects and their expected pixels in the captured views.
+    shown:proc(s:^Session,w:core.World_Ref,views:[]Audit_View,out:^[dynamic]Audit_Shown) -> bool,
     // The frames drawn next leave out what e draws, NONE none of it: the audit
     // counts the pixels e drew by the difference. What it keeps lives with the
     // renderer, never in the simulated world.
@@ -198,8 +203,7 @@ Audit_Finding :: struct {
 
 Audit_Shown :: struct {
     entity:core.Entity,
-    at:[3]f32,       // m, where it is in the world
-    reach:f32,       // m, about how far from there what it draws goes
+    covered:int,     // union of the visible footprints in the audit image
     what:string,     // what it draws, as the message names it (an effect asset)
 }
 
@@ -229,6 +233,8 @@ Providers :: struct {
     component_count:int,
     declared:[PROVIDER_CAPACITY]project.Asset_Kind, // of the manifests: what kinds names
     kinds:[PROVIDER_CAPACITY]Asset_Kind,
+    documents:[PROVIDER_CAPACITY]Asset_Document_Provider,
+    document_count:int,
     kind_count:int,
     clicks:[PROVIDER_CAPACITY]Asset_Click_Provider,
     click_count:int,
@@ -255,6 +261,8 @@ providers :: proc(s:^Session) -> ^Providers {
     p.inspector_count=provided_all(s,p.inspectors[:])
     p.component_count=provided_all(s,p.components[:])
     p.menu_count=provided_all(s,p.menus[:])
+    p.document_count=provided_all(s,p.documents[:])
+    for &d in p.documents[:p.document_count] {d.count=clamp(d.count,0,len(d.kinds))}
     p.run_count=provided_all(s,p.runs[:])
     p.click_count=provided_all(s,p.clicks[:])
     p.follow_count=provided_all(s,p.follows[:])
@@ -330,7 +338,12 @@ asset_plugin_kinds :: proc(s:^Session) -> []Asset_Kind {
 
 // What a plugin declares of a kind of asset; nil for a kind of the engine or of none.
 asset_plugin_kind :: proc(s:^Session,kind:asset.Fourcc) -> ^Asset_Kind {
-    for &each in asset_plugin_kinds(s) {if each.kind==kind {return &each}}
+    return asset_declared(providers(s),kind)
+}
+
+@(private)
+asset_declared :: proc(p:^Providers,kind:asset.Fourcc) -> ^Asset_Kind {
+    for &each in p.kinds[:p.kind_count] {if each.kind==kind {return &each}}
     return nil
 }
 

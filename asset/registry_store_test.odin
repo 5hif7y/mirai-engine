@@ -540,3 +540,55 @@ registry_store_settle_keeps_only_what_differs :: proc(t:^testing.T) {
     file,found:=registry_find_path(&r,"rock.mat")
     testing.expect(t,found && file.time==registry_store_time(rock),"the store answers for what was dropped")
 }
+
+@(test)
+ui_source_resolves_dependencies_after_indexing_and_replacement :: proc(t:^testing.T) {
+    s,folder,opened:=store_test_open(t,"ui-source")
+    if !opened {return}
+    defer store.close(&s)
+    r:Registry
+    registry_init(&r,folder)
+    defer registry_destroy(&r)
+    source :: " \n\t"+`{"version":1,"id":"00000000000000010000000000000001","use":["widget.ui","widget.ui"],"nodes":[{"image":{"texture":"icon.tex"}}]}`
+    widget :: `{"version":1,"id":"00000000000000020000000000000001","nodes":[]}`
+    other :: `{"version":1,"id":"00000000000000030000000000000001","nodes":[]}`
+    addr,put:=store.put(&s,transmute([]u8)string(source))
+    if !testing.expect_value(t,put,store.Error.None) {return}
+    testing.expect_value(t,registry_store_set(&r,&s,{{path="hud.ui",address=addr}}),Error.None)
+    file,found:=registry_find(&r,{1,1})
+    if !testing.expect(t,found && file.ui_source && file.kind==KIND_UI && file.kind_version==UI_SOURCE_VERSION) {return}
+    read,e:=registry_read(&r,file.path,context.temp_allocator)
+    testing.expect(t,e==.None && string(read)==source && file.content_hash==base.hash64(read))
+    testing.expect_value(t,len(registry_dependencies(&r,file)),0)
+    types:Types;types_init(&types);defer types_destroy(&types)
+    tex:=store_put_texture(t,&s,&types,{4,1},16,0x42)
+    testing.expect_value(t,registry_store_set(&r,&s,{{path="hud.ui",address=addr},{path="icon.tex",address=tex}}),Error.None)
+    closure:=make([dynamic]u32,context.temp_allocator)
+    for text,i in ([]string{widget,other}) {
+        testing.expect_value(t,registry_memory_set(&r,"widget.ui",transmute([]u8)text),Error.None)
+        id:=base.Asset_Id{u64(i+2),1}
+        file,_=registry_find(&r,{1,1})
+        testing.expect(t,slice.equal(registry_dependencies(&r,file),[]base.Asset_Id{id,{4,1}}))
+        testing.expect_value(t,len(registry_dependents(&r,id)),1)
+        registry_closure(&r,file.id,&closure)
+        testing.expect_value(t,len(closure),2)
+    }
+    testing.expect_value(t,len(registry_dependents(&r,{2,1})),0)
+    index:=fmt.tprintf("%s/index",folder)
+    if !testing.expect(t,registry_save(&r,index)) {return}
+    loaded:Registry;registry_init(&loaded,folder);defer registry_destroy(&loaded)
+    if !testing.expect_value(t,registry_load(&loaded,index),Error.None) {return}
+    testing.expect_value(t,registry_memory_remove(&loaded,"widget.ui"),Error.None)
+    file,found=registry_find(&loaded,{1,1})
+    testing.expect(t,found && file.ui_source && slice.equal(registry_dependencies(&loaded,file),[]base.Asset_Id{{4,1}}))
+    for bad in ([]string{"{}","{",`{"version":1,"id":"bad"}`,source+"x",source+"\xff",
+        `{"id":"00000000000000010000000000000001"}`,`{"version":1}`,
+        `{"version":2,"id":"00000000000000010000000000000001"}`,
+        `{"version":"1","id":"00000000000000010000000000000001"}`,
+        `{"version":1,"version":1,"id":"00000000000000010000000000000001"}`,
+    }) {
+        testing.expect_value(t,registry_memory_set(&r,"bad.ui",transmute([]u8)bad),Error.None)
+        broken,known:=registry_find_path(&r,"bad.ui")
+        testing.expect(t,known && broken.state==.Broken)
+    }
+}

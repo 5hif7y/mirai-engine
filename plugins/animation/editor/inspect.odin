@@ -123,7 +123,7 @@ Instance_Missing :: struct {
 // Each part asked; one the entity lacks holds only code and reason.
 Instance_Inspect_Result :: struct {
     id:base.Entity_Id `mirai:"optional"`,
-    entity:[18]u8 `mirai:"text,optional,label=The handle asked"`,
+    entity:core.Entity `mirai:"optional,label=The handle asked"`,
     rig:Instance_Rig `mirai:"optional,label=Clips and bones with their mirror"`,
     match:Instance_Match `mirai:"optional,label=What the motion matching of its .character plays in Play, Simulation or the preview of the editor, the clips it searches and its last search"`,
     modifiers:Instance_Modifiers `mirai:"optional,label=Rig operations and their influence"`,
@@ -328,7 +328,7 @@ instance_inspect :: proc(s:^editor.Session,call:^api.Call) {
     if .Pose in parts {query=pose_query(s,call,w,e,&p.names);if call.failed {return}}
     r:=api.call_result(call,Instance_Inspect_Result)
     r.id=editor.api_entity_id(w,e)
-    if r.id==0 {base.text_set(r.entity[:],fmt.tprintf("0x%016x",u64(e)))}
+    if r.id==0 {r.entity=e}
     // A part the entity lacks says why; the rest stays.
     missing:=history_missing
     for part in parts {

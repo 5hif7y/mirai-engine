@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
+import uf "mirai:std/ui_format"
 
 Tree_Component :: struct {
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
@@ -36,23 +37,26 @@ tree_layout_patch :: proc "contextless" (node,v:^Tree_Node) {
         node.layout_own=LAYOUT_KEYS
         return
     }
+    if v.layout.tracks!=0 || .Columns in v.layout_own {node.layout.tracks=v.layout.tracks}
+    if v.layout.row_tracks!=0 {node.layout.row_tracks=v.layout.row_tracks}
     for key in v.layout_own&LAYOUT_KEYS {layout_key_copy(&node.layout,&v.layout,key)}
     node.layout_own+=v.layout_own&LAYOUT_KEYS
 }
 
-@(private)
 tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tree_Node) {
     if .Text in fields {
+        node.locals[.Text]=v.locals[.Text]
         node.text=v.text
-        node.fields=v.fields
     }
+    if v.responsive.count>0 {node.responsive=v.responsive}
     if .Style in fields {node.style=v.style}
     if .Layout in fields {tree_layout_patch(node,v)}
     if .Float in fields {node.float=v.float}
     if .Image in fields {node.image=v.image}
     if .Animations in fields {node.anims=v.anims}
     if .Bindings in fields {
-        node.bind_text=v.bind_text;node.bind_format=v.bind_format;node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
+        node.locals[.Bindings]=v.locals[.Bindings]
+        node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
         node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
         node.data=v.data
     }
@@ -61,10 +65,14 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Layer in fields {node.layer=v.layer}
     if .Clip in fields {node.clip=v.clip}
     if .Block in fields {node.block=v.block}
-    if .Values in fields {node.index,node.count,node.choice,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.choice,v.range,v.limit,v.delay,v.particle,v.draw}
+    if .Values in fields {
+        node.locals[.Values]=v.locals[.Values]
+        node.set_first,node.set_count=v.set_first,v.set_count;node.index,node.count,node.value,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.value,v.range,v.limit,v.delay,v.particle,v.draw
+        node.back=v.back
+    }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}
-    if .Drag in fields {node.tag,node.accepts,node.ghost=v.tag,v.accepts,v.ghost}
+    if .Drag in fields {node.drop_mode,node.tag,node.accepts,node.ghost=v.drop_mode,v.tag,v.accepts,v.ghost}
 }
 @(private)
 tree_path :: proc "contextless" (out:[]u8,prefix,name:string) -> (path:string,ok:bool) {
@@ -91,69 +99,85 @@ tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
     return string(out[:length]),true
 }
 
-// Rewrites every {@...} path inside a bind_format string against data.
+// Replace each relative operand, leaving quoted keys, literal text and formats intact.
 @(private)
-tree_data_format :: proc(field:[]u8,data:string) -> bool {
-    text:=serial.text_field(field)
-    if text=="" || strings.index(text,"{@")<0 {return true}
-    out:[TREE_PATH_CAPACITY]u8
-    n:=0
-    emit :: proc(out:[]u8,n:^int,s:string) -> bool {
-        if n^+len(s)>=len(out) {return false}
-        copy(out[n^:],s);n^+=len(s)
-        return true
-    }
-    for i:=0;i<len(text); {
-        if (text[i]=='{' || text[i]=='}') && i+1<len(text) && text[i+1]==text[i] {
-            emit(out[:],&n,text[i:i+2]) or_return
-            i+=2;continue
-        }
-        if text[i]!='{' {
-            emit(out[:],&n,text[i:i+1]) or_return
-            i+=1;continue
-        }
-        close:=strings.index_byte(text[i:],'}')
-        if close<0 {emit(out[:],&n,text[i:]) or_return;break}
-        inside:=text[i+1:i+close]
-        name,spec:=inside,""
-        if colon:=strings.index_byte(inside,':');colon>=0 {name,spec=inside[:colon],inside[colon:]}
-        buf:[TREE_PATH_CAPACITY]u8
-        joined:=tree_data_join(buf[:],strings.trim_space(name),data) or_return
-        emit(out[:],&n,"{") or_return
-        emit(out[:],&n,joined) or_return
-        emit(out[:],&n,spec) or_return
-        emit(out[:],&n,"}") or_return
-        i+=close+1
-    }
-    tree_text_set(field,string(out[:n]))
-    return true
+tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,template:bool) -> bool {
+    text:=tree_string(pool[:],field^)
+    changed,ok:=tree_expression_replace(text,"@",data,template,pool.allocator)
+    if !ok {return false}
+    if changed==text {return true}
+    defer delete(changed,pool.allocator)
+    field^=tree_string_add(pool,changed)
+    return field.offset!=max(u32)
 }
 
-// The paths of a node of a widget, those of the fields of its text too, joined to data.
-@(private)
-tree_data_paths :: proc(node:^Tree_Node,data:string) -> bool {
-    fields:=[?][]u8{node.bind_text[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],node.bind_items[:],node.bind_image[:],node.bind_tint[:],node.bind_variant[:],
-        node.fields[0].path[:],node.fields[1].path[:],node.fields[2].path[:],node.fields[3].path[:]}
-    for field in fields {
-        buffer:[TREE_PATH_CAPACITY]u8
-        joined:=tree_data_join(buffer[:],serial.text_field(field),data) or_return
-        if len(joined)>=len(field) {return false}
-        tree_text_set(field,joined)
+// Rename complete paths in expressions. Quoted keys, label prose and formats are literals.
+tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=context.temp_allocator) -> (string,bool) {
+    if from=="" || !strings.contains(text,from) {return text,true}
+    output:=make([dynamic]u8,allocator)
+    defer delete(output)
+    path_byte :: proc(c:u8) -> bool {return expr_letter(c) || expr_digit(c) || c=='.' || c=='$' || c=='@'}
+    start:=0
+    for i:=0;i<len(text); {
+        end:=len(text)
+        after:=end
+        if template {
+            if text[i]!='{' {i+=1;continue}
+            if i+1<len(text) && text[i+1]=='{' {i+=2;continue}
+            i+=1
+            close,colon:=template_end(text[i:])
+            if close<0 {return "",false}
+            end=i+(colon if colon>=0 else close)
+            after=i+close+1
+        }
+        for ;i<end;i+=1 {
+            if text[i]=='"' || text[i]=='\'' {
+                close:=strings.index_byte(text[i+1:end],text[i])
+                if close<0 {return "",false}
+                i+=close+1
+                continue
+            }
+            if !strings.has_prefix(text[i:end],from) {continue}
+            stop:=i+len(from)
+            if from!="@" && (i>0 && path_byte(text[i-1]) ||
+                stop<end && text[stop]!='.' && path_byte(text[stop])) {continue}
+            if _,err:=append(&output,text[start:i]);err!=nil {return "",false}
+            if _,err:=append(&output,to);err!=nil {return "",false}
+            if from=="@" && stop<end && expr_letter(text[stop]) {
+                if _,err:=append(&output,u8('.'));err!=nil {return "",false}
+            }
+            start=stop
+            i=stop-1
+        }
+        i=after
     }
-    return tree_data_format(node.bind_format[:],data)
+    if start==0 {return text,true}
+    if _,err:=append(&output,text[start:]);err!=nil {return "",false}
+    cloned,err:=strings.clone(string(output[:]),allocator)
+    return cloned,err==nil
+}
+
+@(private)
+tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string) -> bool {
+    fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
+        &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
+        &node.bind_variant}
+    for field in fields {tree_data_expression(pool,field,data,false) or_return}
+    return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true)
 }
 
 @(private)
 Tree_Expansion :: struct {
     data:Tree_Data,
     output:[]Tree_Node,
+    text:^[dynamic]u8,
     count:int,
     matched:[]bool,
     components:[TREE_DEPTH]u16,
     allocator:runtime.Allocator,
 }
 @(private)
-tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,local_prefix:string,instance:i32,component_depth:int,root_patch:^Tree_Node=nil,inherited_variant:[TREE_NAME_CAPACITY]u8={},parent_depth:int=0,data:string="") -> (first:i32,ok:bool) {
+tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,local_prefix:string,instance:i32,component_depth:int,root_patch:^Tree_Node=nil,inherited_variant:Tree_String={},parent_depth:int=0,data:string="") -> (first:i32,ok:bool) {
     first=i32(e.count)
     maps,error:=make([]i32,len(nodes),e.allocator)
     if error!=nil {return -1,false}
@@ -169,7 +193,6 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
         if source.parent>=0 && (!node_kind_holds(nodes[source.parent].kind) && nodes[source.parent].kind!=.Component || int(source.parent+subtree[source.parent])+1!=at) {return -1,false}
         for ancestor:=source.parent;ancestor>=0;ancestor=nodes[ancestor].parent {subtree[ancestor]+=1}
         source:=source
-        for field in tree_node_texts(&source) {if len(serial.text_field(field))>=len(field) {return -1,false}}
         if (transmute(u32)source.component_fields)&NODE_FIELDS_UNKNOWN!=0 {return -1,false}
         depth:=depths[source.parent]+1 if source.parent>=0 else parent_depth
         if depth>=TREE_DEPTH {return -1,false}
@@ -188,31 +211,29 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
             component:=e.data.components[source.component-1]
             top:=i32(at) if instance==-1 else instance
             next_local:=local if instance>=0 else ""
-            next_variant:=source.variant if source.variant!={} else inherited_variant
+            next_variant:=source.variant if source.variant.length!=0 else inherited_variant
             // What its widget reads with @: its data, itself read from the data around it.
             data_buffer:[TREE_PATH_CAPACITY]u8
-            inner,inner_ok:=tree_data_join(data_buffer[:],serial.text_field(source.data[:]),data)
+            inner,inner_ok:=tree_data_join(data_buffer[:],tree_string(e.data.text,source.data),data)
             if !inner_ok {return -1,false}
             root,expanded:=tree_expand_range(e,e.data.component_nodes[component.first:][:component.count],destination_parent,path,next_local,top,component_depth+1,&source,next_variant,depth,inner)
             if !expanded {return -1,false}
             maps[at]=root
-            // What the instance holds goes in the Slot of its template, a node
-            // left without one holds what no node can be.
             if e.output!=nil && at+1<len(nodes) && nodes[at+1].parent==i32(at) {
-                slot:=-1
-                for i in int(root)..<e.count {if .Slot in e.output[i].flags {slot=i}}
+                slot:=widget_slot(e.output[root:e.count])
                 if slot<0 {return -1,false}
-                maps[at]=i32(slot)
+                maps[at]=root+i32(slot)
             }
             continue
         }
         if source.component!=0 {return -1,false}
         node:=source
+        for &scope in node.locals {if scope.owner!=0 {scope.owner+=u32(first)}}
         if at==0 && root_patch!=nil {
             tree_node_patch(&node,root_patch.component_fields,root_patch)
             path=prefix
         }
-        if node.variant=={} {node.variant=inherited_variant}
+        if node.variant.length==0 {node.variant=inherited_variant}
         if instance>=0 {
             for &override,i in e.data.overrides {
                 if int(override.instance)!=int(instance) || serial.text_field(override.node[:])!=local {continue}
@@ -223,12 +244,15 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
         if int(node.style)>=max(len(e.data.styles),1) || int(node.image)>len(e.data.images) || int(node.anims)>len(e.data.anim_sets) {return -1,false}
         if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return -1,false}
         if e.count>=TREE_EXPANDED_NODES {return -1,false}
-        if data!="" && !tree_data_paths(&node,data) {return -1,false}
+        if e.output!=nil && data!="" && !tree_data_paths(&node,e.text,data) {return -1,false}
         node.parent=destination_parent
         node.component,node.component_fields=0,{}
         tree_text_set(node.name[:],path if name!="" || at==0 && root_patch!=nil else "")
         maps[at]=i32(e.count)
-        if e.output!=nil {e.output[e.count]=node}
+        if e.output!=nil {
+            if !uf.node_strings_valid(&node,len(e.text)) {return -1,false}
+            e.output[e.count]=node
+        }
         e.count+=1
     }
     return first,true
@@ -236,26 +260,42 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
 
 // The nodes of linked records (tree_link) with their components expanded, as
 // tree_load builds them: row i is node i of the Widget_Tree, named by its path.
-tree_expand :: proc(data:Tree_Data,allocator:runtime.Allocator) -> (nodes:[]Tree_Node,ok:bool) {
-    if len(data.components)>=int(max(u16)) || len(data.nodes)>TREE_EXPANDED_NODES {return nil,false}
+tree_strings_valid :: proc(data:Tree_Data) -> bool {
+    for &image in data.images {if !uf.vector_valid(image.vector,len(data.text)) {return false}}
+    for &s,i in data.states {
+        if !uf.assignment_valid(&s,true) {return false}
+        for &other in data.states[:i] {if other.path==s.path {return false}}
+    }
+    for &s in data.component_states {if !uf.assignment_valid(&s,true) {return false}}
+    for &s in data.sets {if !uf.assignment_valid(&s,false) {return false}}
+    for nodes in ([2][]Tree_Node{data.nodes,data.component_nodes}) {
+        for &n in nodes {if !uf.node_actions_valid(&n,len(data.sets)) || !uf.node_strings_valid(&n,len(data.text)) {return false}}
+    }
+    for &o in data.overrides {if !uf.node_actions_valid(&o.values,len(data.sets)) || !uf.node_strings_valid(&o.values,len(data.text)) {return false}}
+    return true
+}
+
+tree_expand :: proc(data:Tree_Data,allocator:runtime.Allocator) -> (nodes:[]Tree_Node,text:[dynamic]u8,ok:bool) {
+    if !tree_strings_valid(data) {return nil,nil,false}
+    if len(data.components)>=int(max(u16)) || len(data.nodes)>TREE_EXPANDED_NODES {return nil,nil,false}
     for &component,i in data.components {
         // A widget names a file the records must be linked with first.
-        if component.widget!={} || u64(component.first)+u64(component.count)>u64(len(data.component_nodes)) {return nil,false}
+        if component.widget!={} || u64(component.first)+u64(component.count)>u64(len(data.component_nodes)) {return nil,nil,false}
         name:=serial.text_field(component.name[:])
-        if name=="" || len(name)>=len(component.name) {return nil,false}
-        for &earlier in data.components[:i] {if serial.text_field(earlier.name[:])==name {return nil,false}}
+        if name=="" || len(name)>=len(component.name) {return nil,nil,false}
+        for &earlier in data.components[:i] {if serial.text_field(earlier.name[:])==name {return nil,nil,false}}
         if component.count==0 {continue}
         range:=data.component_nodes[component.first:][:component.count]
-        if range[0].kind==.Component || range[0].parent!=-1 {return nil,false}
-        for node,at in range {if at>0 && node.parent<0 {return nil,false}}
+        if range[0].kind==.Component || range[0].parent!=-1 {return nil,nil,false}
+        for node,at in range {if at>0 && node.parent<0 {return nil,nil,false}}
     }
     for &override in data.overrides {
-        if int(override.instance)>=len(data.nodes) || data.nodes[override.instance].kind!=.Component || (transmute(u32)override.fields)&NODE_FIELDS_UNKNOWN!=0 {return nil,false}
+        if int(override.instance)>=len(data.nodes) || data.nodes[override.instance].kind!=.Component || (transmute(u32)override.fields)&NODE_FIELDS_UNKNOWN!=0 {return nil,nil,false}
         name:=serial.text_field(override.node[:])
-        if name=="" || len(name)>=len(override.node) {return nil,false}
+        if name=="" || len(name)>=len(override.node) {return nil,nil,false}
     }
     matched,error:=make([]bool,len(data.overrides),allocator)
-    if error!=nil {return nil,false}
+    if error!=nil {return nil,nil,false}
     defer delete(matched,allocator)
     e:=Tree_Expansion{data=data,matched=matched,allocator=allocator}
     // Unused templates are validated too, including recursion cycles.
@@ -263,18 +303,20 @@ tree_expand :: proc(data:Tree_Data,allocator:runtime.Allocator) -> (nodes:[]Tree
         if component.count==0 {continue}
         e.count=0;e.components[0]=u16(i+1)
         _,valid:=tree_expand_range(&e,data.component_nodes[component.first:][:component.count],-1,"","",-2,1)
-        if !valid {return nil,false}
+        if !valid {return nil,nil,false}
     }
     e.count=0
     _,valid:=tree_expand_range(&e,data.nodes,-1,"","",-1,0)
-    if !valid {return nil,false}
-    for found in matched {if !found {return nil,false}}
+    if !valid {return nil,nil,false}
+    for found in matched {if !found {return nil,nil,false}}
     nodes,error=make([]Tree_Node,e.count,allocator)
-    if error!=nil {return nil,false}
-    e.output,e.count=nodes,0
+    if error!=nil {return nil,nil,false}
+    text=make([dynamic]u8,allocator)
+    if _,err:=append(&text,..data.text);err!=nil {delete(nodes,allocator);return nil,nil,false}
+    e.output,e.count,e.text=nodes,0,&text
     _,valid=tree_expand_range(&e,data.nodes,-1,"","",-1,0)
-    if !valid {delete(nodes,allocator);return nil,false}
-    return nodes,true
+    if !valid {delete(text);delete(nodes,allocator);return nil,nil,false}
+    return nodes,text,true
 }
 
 // Names remain local in a template; each instance exposes its own namespace.
@@ -296,4 +338,11 @@ tree_variant_record :: proc(style:u16,variant:string,states:Style_States,patch:S
     rule.patch=patch
     tree_text_set(rule.variant[:],variant)
     return
+}
+
+// A bare Box has only one possible destination for instance children.
+widget_slot :: proc(nodes:[]Tree_Node) -> int {
+    if len(nodes)==1 && nodes[0].kind==.Box {return 0}
+    for i:=len(nodes)-1;i>=0;i-=1 {if .Slot in nodes[i].flags {return i}}
+    return -1
 }

@@ -35,12 +35,14 @@ editor_begin :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Sele
         input.down,input.pressed,input.released,input.clicks,input.wheel={},{},{},0,{}
     }
     popups,modal:=ctx.popup.count,g.modal!=.None
-    ui.context_set_density(ctx,app.density)
-    bars_snap(g,app.density)
-    ui.frame_begin(ctx,input)
-    g.begun=true
-    g.named_count=0
     history.selection_prune(selection,world)
+    // Input needs routing before the tools. Otherwise wait until the UI phase,
+    // after plugins have polled their transports and the world has settled.
+    if editor_ui_input(s,frame,input) {
+        ui.context_set_density(ctx,app.density)
+        bars_snap(g,app.density)
+        editor_ui_open(g,input)
+    }
     // The scene is drawn only under the bars, which always cover what is
     // above, and between the left panel and a docked Details: what they take
     // is not drawn. The camera keeps the center of the whole view, the part
@@ -57,6 +59,7 @@ editor_begin :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Sele
     viewport_update(v,{left,bars},{max(ctx.size.x-left-right,1),max(ctx.size.y-bars,1)},ctx.size,frame,input.modifiers)
     // After frame_begin: a press that closed a popup out here reaches the scene.
     v.hovered=frame.mouse_inside && !ctx.over && ctx.active==0 && ctx.popup.count==0 && !modal && s.mode!=.Play && !camera_previewing(s) && g.drag.kind==.None && !scene_covered(s)
+    if !g.begun {return}
     drag_update(g,frame)
     events_input(s,frame)
     if !(v.hovered && .Right in frame.mouse_pressed) {editor_shortcuts(s,g,v,frame.keys_pressed,input.modifiers,popups,modal)}
@@ -74,7 +77,7 @@ editor_shortcuts :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,keys:core.Keys,modi
 @(step="frame",stage="begin")
 editor_tools :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,world:core.World_Ref) {
     started:=platform.clock_ns();defer api_timed(s,.Tools,started)
-    if !g.begun {return}
+    if g.ctx==nil {return}
     if s.mode!=.Play && !scene_covered(s) {
         tools_update(s,world)
         ai_annotation_pointer(s,world)
@@ -88,7 +91,15 @@ editor_tools :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,world:core.World_Ref) {
 @(step="ui")
 editor_panels :: proc(s:^Session,g:^Editor_Ui,world:core.World_Ref,app:^host.App) {
     started:=platform.clock_ns();defer api_timed(s,.Panels,started)
-    if !g.begun {return}
+    ctx:=g.ctx
+    if ctx==nil {return}
+    state,live:=editor_ui_state(s,world)
+    if !g.begun {
+        if !live && state==g.idle.state && ui.frame_idle(ctx,app.ui_input.dt) {return}
+        editor_ui_open(g,app.ui_input)
+    }
+    g.idle.state=state
+    g.idle.settle=live
     shell_build(s,world)
 }
 
@@ -113,9 +124,34 @@ escape_run :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Select
 @(step="ui",stage="end")
 editor_end :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Selection,edits:^history.Edits,world:core.World_Ref,app:^host.App) {
     started:=platform.clock_ns();defer api_timed(s,.End,started)
-    if !g.begun {return}
     ctx:=g.ctx
+    if ctx==nil {return}
     frame:=platform.input_frame(app.platform)
+    built:=g.begun
+    if built {
+        editor_ui_finish(s,g,selection,world,app)
+        g.begun=false
+    } else if !scene_covered(s) {
+        hidden_ghosts_draw(s,world)
+    }
+    host.extras_ui_layer_add(&app.extras,g.layer)
+    for panel in g.panels[:g.panel_count] {host.extras_world_panel_add(&app.extras,panel)}
+    if v.lines.count>0 {host.extras_debug_lines_add(&app.extras,v.lines)}
+    if v.arrows.count>0 {host.extras_debug_lines_add(&app.extras,v.arrows)}
+    if edits.commit {edits_follow(s)}
+    history.edits_flush(edits,world,selection)
+    history.edits_select(edits,world,selection)
+    preferences_update(s,ctx,frame.dt)
+    files_settle(s)
+    if built {shell_after(s)} else {host.app_cursor_editor(app,g.cursor,editor_holds_pointer(s))}
+    dialogs_answer(s)
+    if s.toast_seconds>0 {s.toast_seconds-=frame.dt}
+    if g.drag.released {g.drag={}}
+}
+
+@(private)
+editor_ui_finish :: proc(s:^Session,g:^Editor_Ui,selection:^history.Selection,world:core.World_Ref,app:^host.App) {
+    ctx,v:=g.ctx,s.viewport
     viewport_drop(s,world)
     drag_chip(s,g)
     if ui.escape(ctx) {escape_run(s,g,v,selection)}
@@ -131,22 +167,12 @@ editor_end :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Select
         pings_draw(s)
         tools_lines(s,world)
     }
-    ui_frame:=ui.frame_end(ctx)
-    g.begun=false
-    layer,_,panel_count,dropped:=host.ui_frame_convert(ui_frame,g.draws[:],g.panels[:])
+    count:=ctx.previous_count
+    frame:=ui.frame_end(ctx)
+    g.idle.settle||=ctx.growth!={} || frame.transitioning || editor_widgets_live(ctx,count)
+    dropped:int
+    g.layer,_,g.panel_count,dropped=host.ui_frame_convert(frame,g.draws[:],g.panels[:])
+    g.layer.revision=host.ui_layer_revision(app)
     g.dropped+=u64(dropped)
     host.app_ui_font_sync(app,ctx)
-    host.extras_ui_layer_add(&app.extras,layer)
-    for panel in g.panels[:panel_count] {host.extras_world_panel_add(&app.extras,panel)}
-    if v.lines.count>0 {host.extras_debug_lines_add(&app.extras,v.lines)}
-    if v.arrows.count>0 {host.extras_debug_lines_add(&app.extras,v.arrows)}
-    if edits.commit {edits_follow(s)}
-    history.edits_flush(edits,world,selection)
-    history.edits_select(edits,world,selection)
-    preferences_update(s,ctx,frame.dt)
-    files_settle(s)
-    shell_after(s)
-    dialogs_answer(s)
-    if s.toast_seconds>0 {s.toast_seconds-=frame.dt}
-    if g.drag.released {g.drag={}}
 }

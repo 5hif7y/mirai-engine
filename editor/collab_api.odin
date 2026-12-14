@@ -445,13 +445,13 @@ share_button :: proc(s:^Session,height:f32) {
 
 // A row of the popup: its name in the column of names, then what follows.
 @(private,deferred_in=share_row_end)
-share_row :: proc(ctx:^ui.Context,name:string,height:f32=26) -> bool {
-    ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(height),gap=8,align_y=.Center})
-    ui.label(ctx,name,10.5,ui.tone(ctx,"text_muted"),SESSION_LABEL)
+share_row :: proc(ctx:^ui.Context,name:string) -> bool {
+    ui.box_begin(ctx,{width=ui.GROW,height=ui.fit(min=ui.metric(ctx,"row")),gap=8,align_y=.Center})
+    ui.label(ctx,name,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),SESSION_LABEL)
     return true
 }
 @(private)
-share_row_end :: proc(ctx:^ui.Context,name:string,height:f32) {ui.box_end(ctx,{})}
+share_row_end :: proc(ctx:^ui.Context,name:string) {ui.box_end(ctx,{})}
 
 @(private)
 share_build :: proc(s:^Session) {
@@ -464,7 +464,7 @@ share_build :: proc(s:^Session) {
     st:=collab_state(s)
     if ui.popup(ctx,popup,{width=SESSION_WIDTH,align_right=true,padding=12,gap=6}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),align_y=.Center}) {
-            ui.label(ctx,"Session",13,ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,"Session",ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
             if ui.button(ctx,shell_id(g,"share_close"),{icon=.Cross,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22}).clicked {ui.popup_close(ctx,popup)}
         }
         ui.spacer(ctx,-1,2)
@@ -474,7 +474,7 @@ share_build :: proc(s:^Session) {
         reopening:=live_reopening(c)
         if !reopening && c.pending==nil && st==nil {
             if c.invites.incoming_count>0 || s.kai!=nil && s.kai.team!=nil {
-                ui.text(ctx,"Share only with trusted writers. Their code runs locally after automatic checks.",ui.prose(ctx,10.5,ui.tone(ctx,"text_muted")))
+                ui.text(ctx,"Share only with trusted writers. Their code runs locally after automatic checks.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
             }
             share_invites_build(s,c)
         }
@@ -484,8 +484,8 @@ share_build :: proc(s:^Session) {
             ui.label(ctx,message,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             if ui.button(ctx,shell_id(g,"share_cancel"),{label="Cancel",width=-1,height=ui.metric(ctx,"control")}).clicked {collab_leave(s)}
         case st==nil || st.role==.None:
-            if c.failure[0]!=0 {ui.text(ctx,base.text_get(c.failure[:]),ui.prose(ctx,10.5,ui.tone(ctx,"danger_soft")))}
-            if share_row(ctx,"Name") {ui.text_field(ctx,shell_id(g,"share_name"),c.name[:],&c.name_length,{height=24,size=11,live=true,keep_caret=true})}
+            if c.failure[0]!=0 {ui.text(ctx,base.text_get(c.failure[:]),ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"danger_soft")))}
+            if share_row(ctx,"Name") {ui.text_field(ctx,shell_id(g,"share_name"),c.name[:],&c.name_length,{height=ui.metric(ctx,"row"),text={size=ui.metric(ctx,"font_label")},live=true,keep_caret=true})}
             share_sessions_build(s,c)
             if c.error!=.None {
                 if share_row(ctx,"Error") {
@@ -494,21 +494,21 @@ share_build :: proc(s:^Session) {
                 }
             }
             _,linked:=collab_link(s)
-            if ui.button(ctx,shell_id(g,"share_host"),{label="Host",variant="accent",width=-1,height=ui.metric(ctx,"control"),size=11,center=true,disabled=s.mode!=.Edit || !linked}).clicked {
+            if ui.button(ctx,shell_id(g,"share_host"),{label="Host",variant="accent",width=-1,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_label"),center=true,disabled=s.mode!=.Edit || !linked}).clicked {
                 c.error=collab_host(s,0,string(c.name[:c.name_length]))
             }
         case:
             c.error=.None
             #partial switch st.phase {
-            case .Connecting: ui.label(ctx,"Asking the org's server...",10.5,ui.tone(ctx,"text_muted"),0)
+            case .Connecting: ui.label(ctx,"Asking the org's server...",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             case .Updating:
                 message:="Backing up the working copy..." if st.role==.Host else "Bringing the host's change..."
-                ui.label(ctx,message,10.5,ui.tone(ctx,"text_muted"),0)
-            case .Syncing:    ui.label(ctx,"Receiving the scene...",10.5,ui.tone(ctx,"text_muted"),0)
+                ui.label(ctx,message,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
+            case .Syncing:    ui.label(ctx,"Receiving the scene...",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             case .Ended:
-                if share_row(ctx,"Reason") {ui.text(ctx,st.reason,ui.prose(ctx,10.5,ui.tone(ctx,"text")))}
+                if share_row(ctx,"Reason") {ui.text(ctx,st.reason,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text")))}
             }
-            if st.role==.Guest && st.phase>=.Syncing && st.role_in_repo<.Writer {ui.label(ctx,"You read this repository: you can look, not edit",10.5,ui.tone(ctx,"text_muted"),0)}
+            if st.role==.Guest && st.phase>=.Syncing && st.role_in_repo<.Writer {ui.text(ctx,"You have read-only access to this repository.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))}
             share_proposals_build(s,st)
             if st.role==.Host && st.phase==.Joined {share_members_build(s,c,st)}
             if st.phase==.Joined {share_caption(ctx,"IN SESSION")}
@@ -519,7 +519,7 @@ share_build :: proc(s:^Session) {
                 if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=9,align_y=.Center}) {
                     name:=string(peer.name[:peer.name_length])
                     presence_initial_badge(ctx,{},collab_color(i),presence_initial(name),false)
-                    ui.label(ctx,name,12,ui.tone(ctx,"text"),0,fade=true)
+                    ui.label(ctx,name,ui.metric(ctx,"font_label"),ui.tone(ctx,"text"),0,fade=true)
                     role:=i==0?"Host":"Guest"
                     if i==int(st.self) {role=fmt.tprintf("%s (you)",role)}
                     ui.label(ctx,role,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))
@@ -527,7 +527,7 @@ share_build :: proc(s:^Session) {
             }
             label:=st.role==.Host?"Stop":"Leave"
             if st.phase==.Ended {label="Close"}
-            if ui.button(ctx,shell_id(g,"share_leave"),{label=label,variant="accent",width=-1,height=ui.metric(ctx,"control"),size=11,center=true}).clicked {collab_leave(s)}
+            if ui.button(ctx,shell_id(g,"share_leave"),{label=label,variant="accent",width=-1,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_label"),center=true}).clicked {collab_leave(s)}
         }
     }
 }
@@ -541,15 +541,12 @@ share_sessions_build :: proc(s:^Session,c:^Collab) {
     g:=s.gui
     ctx:=g.ctx
     share_caption(ctx,"LIVE")
-    for &x,i in list[:n] {
-        ui.id_push(ctx,ui.id(ctx,"share_session",i))
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
+    for &x in list[:n] {
+        ui.id_push(ctx,ui.id(ctx,"share_session",int(base.hash64(x.host[:]))))
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_y=.Center}) {
             name,device:=collab_member_names(s,x.host)
-            if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,align_y=.Center}) {
-                ui.label(ctx,name!=""?name:"A member",12,ui.tone(ctx,"text"),0)
-                ui.label(ctx,device,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
-            }
-            if ui.button(ctx,ui.id(ctx,"join"),{label="Join",variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=s.mode!=.Edit}).clicked {
+            share_identity(ctx,name!=""?name:"A member",device,true)
+            if ui.button(ctx,ui.id(ctx,"join"),{label="Join",variant="field",width=0,height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_label"),padding=8,center=true,disabled=s.mode!=.Edit}).clicked {
                 digits:[64]u8
                 c.error=collab_join(s,vcs.hex_text(x.host[:],digits[:]),string(c.name[:c.name_length]))
             }

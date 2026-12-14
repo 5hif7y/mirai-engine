@@ -34,7 +34,10 @@ ai_chat_expanded :: proc(m:^Ai) -> bool {
 }
 
 ai_chat_show :: proc(m:^Ai,open:bool) {
-    if m!=nil {m.chat_open=open}
+    if m==nil || m.chat_open==open {return}
+    m.chat_open=open
+    if !open {m.picking=false}
+    else if m.external.active && m.external.operation==.Idle {m.external.operation=.List}
 }
 
 ai_chat_focus :: proc(m:^Ai,focus:bool) {
@@ -73,7 +76,7 @@ ai_turns_stop :: proc(s:^Session,m:^Ai,note:string) {
 
 // Sends text to the chat of the project as a message of the user, and shows the chat.
 ai_chat_ask :: proc(s:^Session,m:^Ai,text:string) -> bool {
-    if m==nil {return false}
+    if m==nil || m.external.active {return false}
     m.selected=m.main
     m.prompt_length=copy(m.prompt[:AI_MESSAGE_BYTES-1],text)
     library_select(s,.Ai)

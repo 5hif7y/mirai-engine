@@ -1,11 +1,11 @@
 package author
 
 import "core:fmt"
-import "core:mem"
-import "core:slice"
+import "mirai:host/uitree"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -20,148 +20,133 @@ sample_texts :: proc() -> Texts {
     return texts
 }
 
-// A hud with a named style and its rule, a localized title with a look of its
-// own, a bar that holds a progress and a localized label without a name, and
-// a button that plays an animation.
 @(private="file")
-document_sample :: proc(t:^testing.T,r:^Records) -> bool {
-    texts:=make([dynamic]u8,context.temp_allocator)
-    nodes:=[]ui.Tree_Node{
-        ui.tree_node_record(&texts,-1,{kind=.Box,name="hud",float={to=.Safe,anchor=.Top_Left,pivot=.Top_Left}}),
-        ui.tree_node_record(&texts,0,{kind=.Text,name="title",text="hud.trips",bind_text="trips",flags={.Localized}}),
-        ui.tree_node_record(&texts,0,{kind=.Box,name="bar"}),
-        ui.tree_node_record(&texts,2,{kind=.Progress,name="fuel",bind_value="fuel"}),
-        ui.tree_node_record(&texts,2,{kind=.Text,text="fuel",flags={.Localized}}), // without a name, as generated files have them
-        ui.tree_node_record(&texts,-1,{kind=.Button,name="menu",text="Menu"}),
-    }
-    styles:=[]ui.Node_Style{{},{fill={20,20,30,255},radius={8,8,8,8}},{text={size=18}}}
-    infos:=make([]ui.Tree_Style_Info,3,context.temp_allocator)
-    ui.tree_text_set(infos[1].name[:],"card")
-    infos[2].family=.Text
-    if !testing.expect(t,records_load(r,{text=texts[:],nodes=nodes,styles=styles,style_infos=infos},context.allocator)) {return false}
-    r.nodes[0].style,r.nodes[1].style=1,2
-    append(&r.variants,ui.Tree_Style_Variant{style=1,states={.Hovered},patch={fields={.Fill},values={fill={40,40,60,255}}}})
-    pop:=records_clip(r,"pop",.Opacity,{0,0,0,0},{1,0,0,0},0.2)
-    set:=records_anim_set(r,&r.nodes[5])
-    r.anim_sets[set].shown=ui.Anim(pop+1)
-    return true
+SAMPLE :: `{"styles":{"card":{"fill":"#14141e","radius":8,"hover":{"fill":"#28283c"}}},
+"animations":{"pop":{"opacity":[0,1]}},
+"nodes":[{"kind":"Box","name":"hud","style":"card","float":{"to":"Safe"},"children":[
+{"name":"title","kind":"Text","key":"hud.trips","look":{"size":18}},
+{"name":"bar","kind":"Box","children":[{"name":"fuel","kind":"Progress","bind_value":"fuel"},
+{"kind":"Text","key":"fuel"}]}]},{"name":"menu","kind":"Button","text":"Menu","events":{"shown":"pop"}}]}`
+
+@(private)
+Test_Source :: struct {
+    using data:ui.Tree_Data,
+    bytes:[]u8,
+    written:Written,
 }
 
-@(private="file")
-document_text :: proc(types:^asset.Types,r:^Records,root:int,texts:^Texts=nil) -> string {
-    buffer:=make([]u8,1<<16,context.temp_allocator)
-    w:serial.Writer
-    serial.writer_init_fixed(&w,buffer)
-    document_write(&w,types,r,root,texts=texts)
-    return string(serial.writer_bytes(&w))
+// Exercise both the actual edit transaction and the next load from source.
+@(private)
+edit_source :: proc(r:^Test_Source,text:string,node:="",texts:^Texts=nil) -> string {
+    reg:asset.Registry
+    asset.registry_init(&reg,"")
+    defer asset.registry_destroy(&reg)
+    id:=base.Asset_Id{0x99,1}
+    if r.bytes!=nil && asset.registry_memory_set(&reg,"test.ui",r.bytes)!=.None {return "registry failure"}
+    written:Written
+    bytes,_,why:=ui_apply({registry=&reg},nil,id,node,text,texts,&written,r.bytes==nil,false)
+    if why!="" {return why}
+    data,_,problem:=uitree.read_source(&reg,nil,id,string(bytes))
+    if problem=="" {r^={data,bytes,written}}
+    return problem
+}
+
+@(private)
+document_of :: proc(t:^testing.T,r:^Test_Source,text:string) -> bool {
+    why:=edit_source(r,text)
+    return testing.expectf(t,why=="","%s",why)
+}
+
+@(private)
+compact :: proc(bytes:[]u8) -> string {
+    out:serial.Writer
+    serial.writer_init(&out,0,context.temp_allocator)
+    json_emit(&out,ui_json_parse(string(bytes)))
+    return string(serial.writer_bytes(&out))
+}
+
+@(private)
+style_row :: proc(r:^Test_Source,name:string) -> int {
+    for &info,i in r.style_infos {if serial.text_field(info.name[:])==name {return i}}
+    return -1
 }
 
 @(test)
 a_document_written_back_leaves_the_file_as_it_was :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_sample(t,&r) {return}
-    defer records_destroy(&r)
+    r:Test_Source
+    if !document_of(t,&r,SAMPLE) {return}
     texts:=sample_texts()
-    for root in ([2]int{-1,0}) {
-        before:=document_text(&types,&r,root,&texts)
-        reading:Reading
-        args:=call_args(&reading,&types,"{}")
-        args.texts=&texts
-        made,removed,ok:=document_apply(&args,&r,root,before)
-        if !testing.expectf(t,ok,"%s",reading.problem) {return}
-        testing.expect(t,made==0 && removed==0)
-        testing.expect_value(t,document_text(&types,&r,root,&texts),before)
-        testing.expect(t,!texts.files[0].changed && len(texts.rows)==2,"the texts stay as they were")
-    }
-    title:=document_row_of(&r,"title")
-    testing.expect(t,.Localized in r.nodes[title].flags && records_text(&r,r.nodes[title].text)=="hud.trips")
-    testing.expect(t,r.nodes[4].name[0]==0 && records_text(&r,r.nodes[4].text)=="fuel","a node without a name is matched by place and keeps none")
-    testing.expect(t,records_load_as_tree(&r))
+    before:=string(r.bytes)
+    if !testing.expect_value(t,edit_source(&r,before,"",&texts),"") {return}
+    testing.expect_value(t,string(r.bytes),before)
+    testing.expect(t,r.written.made==0 && r.written.removed==0)
+    testing.expect(t,!texts.files[0].changed && len(texts.rows)==2)
+    testing.expect(t,.Localized in r.nodes[1].flags && ui.tree_string(r.text,r.nodes[1].text)=="hud.trips")
+    testing.expect(t,r.nodes[4].name[0]==0 && ui.tree_string(r.text,r.nodes[4].text)=="fuel")
 }
 
 @(test)
 a_document_of_a_node_changes_that_node_alone :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_sample(t,&r) {return}
-    defer records_destroy(&r)
-    menu:=r.nodes[document_row_of(&r,"menu")]
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    made,removed,ok:=document_apply(&args,&r,document_row_of(&r,"hud"),`{"nodes":[{"name":"hud","kind":"Box","style":"card","children":[
+    r:Test_Source
+    if !document_of(t,&r,SAMPLE) {return}
+    menu:=ui_json_items(ui_json_parse(string(r.bytes)),"nodes")[1].raw
+    why:=edit_source(&r,`{"nodes":[{"name":"hud","kind":"Box","style":"card","children":[
         {"name":"fuel","kind":"Progress","bind_value":"fuel"},
-        {"name":"note","kind":"Text","text":"Hi"}]}]}`)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    testing.expect_value(t,made,1)
-    testing.expect_value(t,removed,3)
+        {"name":"note","kind":"Text","text":"Hi"}]}]}`,"hud")
+    if !testing.expect_value(t,why,"") {return}
+    testing.expect_value(t,r.written.made,1)
+    testing.expect_value(t,r.written.removed,3)
     expected:=[?]string{"hud","fuel","note","menu"}
     if !testing.expect_value(t,len(r.nodes),len(expected)) {return}
     for name,i in expected {testing.expect_value(t,serial.text_field(r.nodes[i].name[:]),name)}
     testing.expect(t,r.nodes[1].parent==0 && r.nodes[2].parent==0)
-    // What the node does not give is that of a new node of its kind.
-    testing.expect_value(t,r.nodes[0].float,node_default(.Box).float)
-    testing.expect_value(t,records_text(&r,r.nodes[2].text),"Hi")
-    testing.expect(t,mem.compare_ptrs(&r.nodes[3],&menu,size_of(ui.Tree_Node))==0)
-    testing.expect(t,records_load_as_tree(&r))
+    testing.expect_value(t,r.nodes[0].float,ui.node_default(.Box).float)
+    testing.expect_value(t,ui.tree_string(r.text,r.nodes[2].text),"Hi")
+    testing.expect_value(t,ui_json_items(ui_json_parse(string(r.bytes)),"nodes")[1].raw,menu)
 }
 
 @(test)
 a_document_without_nodes_changes_only_the_styles_and_animations_it_names :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_sample(t,&r) {return}
-    defer records_destroy(&r)
+    r:Test_Source
+    if !document_of(t,&r,SAMPLE) {return}
     nodes:=len(r.nodes)
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    _,_,ok:=document_apply(&args,&r,-1,`{"styles":{"card":{"family":"Box","radius":4},"panel":{"family":"Box","defaults":["Box"]}},"animations":{"pop":null}}`)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    if !document_of(t,&r,`{"styles":{"card":{"family":"Box","radius":4},"panel":{"family":"Box","defaults":["Box"]}},"animations":{"pop":null}}`) {return}
     testing.expect_value(t,len(r.nodes),nodes)
-    card:=tree_style_row(&r,"card")
+    card:=style_row(&r,"card")
     testing.expect(t,r.styles[card].radius==[4]f32{4,4,4,4} && r.styles[card].fill==ui.Color{})
-    for &v in r.variants {testing.expect(t,int(v.style)!=card,"a style declared without rules has none")}
-    testing.expect_value(t,records_kind_style(&r,.Box),tree_style_row(&r,"panel"))
+    for &v in r.variants {testing.expect(t,int(v.style)!=card)}
+    testing.expect(t,.Box in r.style_infos[style_row(&r,"panel")].defaults)
     testing.expect_value(t,len(r.anims),0)
     testing.expect_value(t,r.anim_sets[r.nodes[5].anims-1].shown,ui.Anim(0))
 }
 
-// A node with a key shows what the key says: the document gives that text
-// beside it, and writing it sets the key in the language texts are written
-// in. An empty key is made from the text: equal texts share one, and a name
-// another text took gets a number.
 @(test)
 a_node_with_a_key_reads_and_writes_its_text_in_the_texts_of_the_game :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_sample(t,&r) {return}
-    defer records_destroy(&r)
+    r:Test_Source
+    if !document_of(t,&r,SAMPLE) {return}
     texts:=sample_texts()
-    write :: proc(t:^testing.T,types:^asset.Types,r:^Records,texts:^Texts,node,document:string) -> bool {
-        reading:Reading
-        args:=call_args(&reading,types,"{}")
-        args.texts=texts
-        _,_,ok:=document_apply(&args,r,document_row_of(r,node) if node!="" else -1,document)
-        return testing.expectf(t,ok,"%s",reading.problem)
+    write :: proc(t:^testing.T,r:^Test_Source,texts:^Texts,node,document:string) -> bool {
+        return testing.expect_value(t,edit_source(r,document,node,texts),"")
     }
-    key_of :: proc(r:^Records,node:string) -> string {return records_text(r,r.nodes[document_row_of(r,node)].text)}
-    first:=document_text(&types,&r,-1,&texts)
-    testing.expectf(t,strings.contains(first,`"text":"Trips","key":"hud.trips"`),"a localized node says its text and its key: %s",first)
-    if !write(t,&types,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Hi","key":"hud.trips"}]}`) {return}
-    testing.expect(t,.Localized in r.nodes[document_row_of(&r,"title")].flags && key_of(&r,"title")=="hud.trips")
+    key_of :: proc(r:^Test_Source,node:string) -> string {
+        for &n in r.nodes {if serial.text_field(n.name[:])==node {return ui.tree_string(r.text,n.text)}}
+        return ""
+    }
+    if !write(t,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Hi","key":"hud.trips"}]}`) {return}
+    testing.expect(t,.Localized in r.nodes[1].flags && key_of(&r,"title")=="hud.trips")
     testing.expect_value(t,texts_text(&texts,"hud.trips","en"),"Hi")
     testing.expect_value(t,texts_text(&texts,"hud.trips","es"),"Viajes")
     testing.expect(t,texts.files[0].changed)
     // A key alone shows what it already says.
-    if !write(t,&types,&r,&texts,"menu",`{"nodes":[{"name":"menu","kind":"Button","key":"hud.trips"}]}`) {return}
-    testing.expect(t,strings.contains(document_text(&types,&r,document_row_of(&r,"menu"),&texts),`"text":"Hi","key":"hud.trips"`))
+    if !write(t,&r,&texts,"menu",`{"nodes":[{"name":"menu","kind":"Button","key":"hud.trips"}]}`) {return}
+    testing.expect_value(t,key_of(&r,"menu"),"hud.trips")
     // Without a key it is not localized, and the key keeps its texts.
-    if !write(t,&types,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Hi"}]}`) {return}
-    testing.expect(t,.Localized not_in r.nodes[document_row_of(&r,"title")].flags && key_of(&r,"title")=="Hi" && texts_text(&texts,"hud.trips","es")=="Viajes")
+    if !write(t,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Hi"}]}`) {return}
+    testing.expect(t,.Localized not_in r.nodes[1].flags && key_of(&r,"title")=="Hi" && texts_text(&texts,"hud.trips","es")=="Viajes")
     // A key made from the text: shared by the nodes that say it, numbered where another text has the name.
-    if !write(t,&types,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Start","key":""}]}`) {return}
-    if !write(t,&types,&r,&texts,"menu",`{"nodes":[{"name":"menu","kind":"Button","text":"Start","key":""}]}`) {return}
-    if !write(t,&types,&r,&texts,"fuel",`{"nodes":[{"name":"fuel","kind":"Progress","text":"Start!","key":""}]}`) {return}
+    if !write(t,&r,&texts,"title",`{"nodes":[{"name":"title","kind":"Text","text":"Start","key":""}]}`) {return}
+    if !write(t,&r,&texts,"menu",`{"nodes":[{"name":"menu","kind":"Button","text":"Start","key":""}]}`) {return}
+    if !write(t,&r,&texts,"fuel",`{"nodes":[{"name":"fuel","kind":"Progress","text":"Start!","key":""}]}`) {return}
     testing.expect(t,key_of(&r,"title")=="start" && key_of(&r,"menu")=="start" && key_of(&r,"fuel")=="start_2")
     testing.expect(t,texts_text(&texts,"start","en")=="Start" && texts_text(&texts,"start_2","en")=="Start!")
     made:=[]struct{text,key:string}{
@@ -171,15 +156,13 @@ a_node_with_a_key_reads_and_writes_its_text_in_the_texts_of_the_game :: proc(t:^
         {"The quick brown fox jumps over the lazy dog again","the_quick_brown_fox_jumps_over_the_lazy"},
     }
     for c in made {testing.expect_value(t,texts_key(&texts,c.text),c.key)}
-    again:=document_text(&types,&r,-1,&texts)
-    if !write(t,&types,&r,&texts,"",again) {return}
-    testing.expect_value(t,document_text(&types,&r,-1,&texts),again)
-    testing.expect(t,records_load_as_tree(&r))
+    again:=string(r.bytes)
+    if !write(t,&r,&texts,"",again) {return}
+    testing.expect_value(t,string(r.bytes),again)
 }
 
 @(test)
 a_document_says_where_it_cannot_be_written :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     Case :: struct {node,document,message:string}
     cases:=[?]Case{
         {"hud",`{"nodes":[{"name":"hud","kind":"Button"}]}`,"nodes[0].kind: a node keeps its kind"},
@@ -202,17 +185,11 @@ a_document_says_where_it_cannot_be_written :: proc(t:^testing.T) {
         {"",`{"nodes":[{"name":"x","kind":"Text","flags":["Localized"]}]}`,"nodes[0]: flags: a node is Localized by its key"},
     }
     for c in cases {
-        r:Records
-        if !document_sample(t,&r) {return}
-        reading:Reading
-        args:=call_args(&reading,&types,"{}")
+        r:Test_Source
+        if !document_of(t,&r,SAMPLE) {return}
         texts:=sample_texts()
-        args.texts=&texts
-        root:=document_row_of(&r,c.node) if c.node!="" else -1
-        _,_,ok:=document_apply(&args,&r,root,c.document)
-        testing.expect(t,!ok)
-        testing.expectf(t,strings.has_prefix(reading.problem,c.message),"%s gave '%s'",c.document,reading.problem)
-        records_destroy(&r)
+        why:=edit_source(&r,c.document,c.node,&texts)
+        testing.expectf(t,strings.has_prefix(why,c.message),"%s gave '%s'",c.document,why)
     }
 }
 
@@ -228,84 +205,56 @@ THEME_DOCUMENT :: `{"tokens":{"ink":"#102030","round":8},
 "nodes":[{"name":"panel","kind":"Box","style":"base","float":{"to":"Surface"},"children":[
     {"name":"play","kind":"Button","style":"button","text":"Play","height":64,"events":{"shown":"pulse"}}]}]}`
 
-@(private="file")
-document_of :: proc(t:^testing.T,types:^asset.Types,r:^Records,text:string) -> bool {
-    empty:=[1]ui.Node_Style{{}}
-    if !testing.expect(t,records_load(r,{styles=empty[:]},context.temp_allocator)) {return false}
-    reading:Reading
-    args:=call_args(&reading,types,"{}")
-    _,_,ok:=document_apply(&args,r,-1,text)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return false}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    return true
-}
-
 @(test)
 a_document_with_names_comes_back_the_same_and_changes_nothing_when_written :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_of(t,&types,&r,THEME_DOCUMENT) {return}
-    first:=document_text(&types,&r,-1)
+    r:Test_Source
+    if !document_of(t,&r,THEME_DOCUMENT) {return}
+    first:=compact(r.bytes)
     for expected in ([]string{`"extends":"base"`,`"fill":"ink"`,`"focus":{"extends":"hover"`,`"pressed":{"scale":0.9`,`"width":"grow"`,`"radius":"round"`,`"pulse":{"scale":[1,1.2]`,`"height":64`}) {
         testing.expectf(t,strings.contains(first,expected),"the document names %s: %s",expected,first)
     }
     testing.expect(t,!strings.contains(first,"#ff0000\",\"fields"),"no field masks")
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    made,removed,ok:=document_apply(&args,&r,-1,first)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    testing.expect(t,made==0 && removed==0,"writing what it gave makes and takes nothing")
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    testing.expect_value(t,document_text(&types,&r,-1),first)
-    testing.expect(t,records_load_as_tree(&r))
+    if !document_of(t,&r,first) {return}
+    testing.expect(t,r.written.made==0 && r.written.removed==0,"writing what it gave makes and takes nothing")
+    testing.expect_value(t,compact(r.bytes),first)
 }
 
 @(test)
 a_look_that_extends_a_style_follows_it_and_comes_back_the_same :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_of(t,&types,&r,`{"styles":{"label":{"size":12,"color":"#112233","hover":{"color":"#ffffff"}}},"nodes":[
+    r:Test_Source
+    if !document_of(t,&r,`{"styles":{"label":{"size":12,"color":"#112233","hover":{"color":"#ffffff"}}},"nodes":[
         {"name":"a","kind":"Text","style":"label"},
         {"name":"b","kind":"Text","look":{"extends":"label","radius":9,"hover":{"scale":1.1}}}]}`) {return}
-    b:=int(r.nodes[document_row_of(&r,"b")].style)
-    testing.expect_value(t,records_style_base(&r,b),tree_style_row(&r,"label"))
+    b:=int(r.nodes[1].style)
+    testing.expect_value(t,serial.text_field(r.style_infos[b].extends[:]),"label")
     testing.expect_value(t,r.styles[b].text.color,ui.Color{0x11,0x22,0x33,255})
     testing.expect_value(t,r.styles[b].radius,[4]f32{9,9,9,9})
-    first:=document_text(&types,&r,-1)
+    first:=compact(r.bytes)
     for expected in ([]string{`"look":{"extends":"label","radius":9`,`"hover":{"scale":1.1`}) {
         testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
     }
     testing.expect(t,!strings.contains(first,`"radius":9,"hover":{"color"`),"it does not copy the style's own")
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    _,_,ok:=document_apply(&args,&r,-1,first)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    testing.expect_value(t,document_text(&types,&r,-1),first)
+    if !document_of(t,&r,first) {return}
+    testing.expect_value(t,compact(r.bytes),first)
     // A later change of the style reaches the look.
-    args=call_args(&reading,&types,"{}")
-    _,_,ok=document_apply(&args,&r,-1,`{"styles":{"label":{"size":20,"color":"#445566","hover":{"color":"#000000"}}}}`)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    b=int(r.nodes[document_row_of(&r,"b")].style)
+    if !document_of(t,&r,`{"styles":{"label":{"size":20,"color":"#445566","hover":{"color":"#000000"}}}}`) {return}
+    b=int(r.nodes[1].style)
     testing.expect_value(t,r.styles[b].text.size,f32(20))
     testing.expect_value(t,r.styles[b].text.color,ui.Color{0x44,0x55,0x66,255})
     testing.expect_value(t,r.styles[b].radius,[4]f32{9,9,9,9})
     hover:^ui.Tree_Style_Variant
     for &v in r.variants {if int(v.style)==b && v.states=={.Hovered} {hover=&v}}
     testing.expect(t,hover!=nil && hover.patch.values.text.color==ui.Color{0,0,0,255} && hover.patch.values.scale==1.1)
-    testing.expect(t,records_load_as_tree(&r))
 }
 
 @(test)
 what_a_style_extends_reaches_its_values_rules_and_nodes_when_they_change :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_of(t,&types,&r,THEME_DOCUMENT) {return}
-    button:=tree_style_row(&r,"button")
+    r:Test_Source
+    if !document_of(t,&r,THEME_DOCUMENT) {return}
+    button:=style_row(&r,"button")
     testing.expect_value(t,r.styles[button].fill,ui.Color{0x10,0x20,0x30,255})
     testing.expect_value(t,r.styles[button].text.color,ui.Color{255,255,255,255})
-    rule :: proc(r:^Records,style:int,states:ui.Style_States) -> ^ui.Tree_Style_Variant {
+    rule :: proc(r:^Test_Source,style:int,states:ui.Style_States) -> ^ui.Tree_Style_Variant {
         for &v in r.variants {if int(v.style)==style && v.states==states && v.variant[0]==0 {return &v}}
         return nil
     }
@@ -314,90 +263,67 @@ what_a_style_extends_reaches_its_values_rules_and_nodes_when_they_change :: proc
     testing.expect_value(t,focus.patch.values.stroke,ui.Color{0,255,0,255})
     testing.expect(t,.Shadow in focus.patch.fields && focus.patch.values.shadow_offset.y==4 && focus.patch.values.shadow_color==ui.Color{0x10,0x20,0x30,255},"its shadow took what hover says and its color from the token")
     // A token changed: every style that names it, however far.
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    _,_,ok:=document_apply(&args,&r,-1,`{"tokens":{"ink":"#aabbcc"},"styles":{"base":{"fill":"ink","radius":"round","width":"grow","gap":6,"padding":4,"size":14,"color":"#ffffff","text_x":"center"}}}`)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
+    if !document_of(t,&r,`{"tokens":{"ink":"#aabbcc"},"styles":{"base":{"fill":"ink","radius":"round","width":"grow","gap":6,"padding":4,"size":14,"color":"#ffffff","text_x":"center"}}}`) {return}
     testing.expect_value(t,r.styles[button].fill,ui.Color{0xaa,0xbb,0xcc,255})
     focus=rule(&r,button,{.Focused})
     testing.expect(t,focus.patch.values.shadow_color==ui.Color{0xaa,0xbb,0xcc,255},"the token reaches a state too")
     // A node takes the layout of its style where it does not say otherwise: 40 high from its style, 64 of its own.
-    ui.tree_nodes_take_styles(r.nodes[:],r.style_infos[:])
-    play:=document_row_of(&r,"play")
+    play:=1
     testing.expect_value(t,r.nodes[play].layout.height,ui.fixed(64))
     testing.expect_value(t,r.nodes[play].layout.width,ui.GROW)
-    panel:=document_row_of(&r,"panel")
+    panel:=0
     testing.expect_value(t,r.nodes[panel].layout.padding,[4]f32{4,4,4,4})
-    testing.expect(t,records_load_as_tree(&r))
 }
 
 // The arc of a radial gauge and the tint a node's own look gives an image are
 // said by name and read back the same.
 @(test)
 a_gauge_says_its_arc_and_an_image_its_tint_and_both_come_back_the_same :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_of(t,&types,&r,`{"styles":{"gauge":{"fill":"#30c0ff","track":"#ffffff33","fill_mode":"radial","border":10,"radius":5,"arc_start":-0.375,"arc_sweep":0.75},
+    r:Test_Source
+    if !document_of(t,&r,`{"styles":{"gauge":{"fill":"#30c0ff","track":"#ffffff33","fill_mode":"radial","border":10,"radius":5,"arc_start":-0.375,"arc_sweep":0.75},
         "icon":{"width":32,"height":32}},"nodes":[
         {"name":"depth","kind":"Progress","style":"gauge"},
         {"name":"badge","kind":"Image","look":{"extends":"icon","fill":"#ff8000"}}]}`) {return}
-    gauge:=r.styles[tree_style_row(&r,"gauge")]
+    gauge:=r.styles[style_row(&r,"gauge")]
     testing.expect_value(t,gauge.fill_mode,ui.Progress_Fill.Radial)
     testing.expect_value(t,gauge.arc,[2]f32{-0.375,0.75})
     testing.expect_value(t,gauge.stroke_width,f32(10))
-    testing.expect_value(t,r.styles[r.nodes[document_row_of(&r,"badge")].style].fill,ui.Color{0xff,0x80,0x00,255})
-    first:=document_text(&types,&r,-1)
+    testing.expect_value(t,r.styles[r.nodes[1].style].fill,ui.Color{0xff,0x80,0x00,255})
+    first:=compact(r.bytes)
     for expected in ([]string{`"arc_start":-0.375`,`"arc_sweep":0.75`,`"look":{"extends":"icon","fill":"#ff8000"`}) {
         testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
     }
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    _,_,ok:=document_apply(&args,&r,-1,first)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    testing.expect_value(t,document_text(&types,&r,-1),first)
-    testing.expect(t,records_load_as_tree(&r))
+    if !document_of(t,&r,first) {return}
+    testing.expect_value(t,compact(r.bytes),first)
 }
 
 // A style names the cursor of its nodes, and a state another; the document
 // says them by name and reads back the same, and a name of no shape is refused.
 @(test)
 a_style_says_its_cursor_by_name_and_comes_back_the_same :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    r:Records
-    if !document_of(t,&types,&r,`{"styles":{"link":{"cursor":"pointer","disabled":{"cursor":"not_allowed"}}},"nodes":[{"name":"go","kind":"Button","style":"link"}]}`) {return}
-    link:=tree_style_row(&r,"link")
+    r:Test_Source
+    if !document_of(t,&r,`{"styles":{"link":{"cursor":"pointer","disabled":{"cursor":"not_allowed"}}},"nodes":[{"name":"go","kind":"Button","style":"link"}]}`) {return}
+    link:=style_row(&r,"link")
     testing.expect_value(t,r.styles[link].cursor,ui.Cursor.Pointer)
     disabled:^ui.Tree_Style_Variant
     for &v in r.variants {if int(v.style)==link && v.states=={.Disabled} {disabled=&v}}
     testing.expect(t,disabled!=nil && .Cursor in disabled.patch.fields && disabled.patch.values.cursor==.Not_Allowed)
-    first:=document_text(&types,&r,-1)
+    first:=compact(r.bytes)
     for expected in ([]string{`"cursor":"pointer"`,`"cursor":"not_allowed"`}) {
         testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
     }
-    reading:Reading
-    args:=call_args(&reading,&types,"{}")
-    _,_,ok:=document_apply(&args,&r,-1,first)
-    if !testing.expectf(t,ok,"%s",reading.problem) {return}
-    ui.tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
-    testing.expect_value(t,document_text(&types,&r,-1),first)
-    testing.expect(t,records_load_as_tree(&r))
+    if !document_of(t,&r,first) {return}
+    testing.expect_value(t,compact(r.bytes),first)
 
     for bad in ([]string{`"hand"`,`3`,`true`}) {
-        refused:Records
-        empty:=[1]ui.Node_Style{{}}
-        if !testing.expect(t,records_load(&refused,{styles=empty[:]},context.temp_allocator)) {return}
-        said:Reading
-        said_args:=call_args(&said,&types,"{}")
-        _,_,read:=document_apply(&said_args,&refused,-1,fmt.tprintf(`{{"styles":{{"link":{{"cursor":%s}}}}}}`,bad))
-        testing.expectf(t,!read && strings.contains(said.problem,"cursor"),"cursor %s: %s",bad,said.problem)
+        refused:Test_Source
+        why:=edit_source(&refused,fmt.tprintf(`{{"styles":{{"link":{{"cursor":%s}}}}}}`,bad))
+        testing.expectf(t,strings.contains(why,"cursor"),"cursor %s: %s",bad,why)
     }
 }
 
 @(test)
 document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     Case :: struct {name,doc,want_substr:string,valid:bool}
     cases:=[]Case{
         {
@@ -413,9 +339,9 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
             valid=false,
         },
         {
-            name="Field with bind_value rejected",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Field","bind_value":"S.name"}]}]}`,
-            want_substr="bind_text",
+            name="Button with bind_value rejected",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Button","bind_value":"S.name"}]}]}`,
+            want_substr="bind_value",
             valid=false,
         },
         {
@@ -424,36 +350,52 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
             valid=true,
         },
         {
-            name="bind_format round-trips cleanly",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","bind_format":"{S.hp:0}/{S.max:0}"}]}]}`,
+            name="text round-trips cleanly",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","text":"{S.hp:0}/{S.max:0}"}]}]}`,
             valid=true,
         },
     }
-    reg:asset.Registry
     for c in cases {
-        r:Records
-        empty:=[1]ui.Node_Style{{}}
-        if !testing.expect(t,records_load(&r,{styles=empty[:]},context.temp_allocator)) {return}
-        reading:Reading
-        args:=call_args(&reading,&types,"{}")
-        args.assets={types=&types,registry=&reg}
-        _,_,applied:=document_apply(&args,&r,-1,c.doc)
-        loads:=false
-        if applied {
-            _,_,loads=document_bytes(&args,{0x99,1},&r)
-        }
-        ok:=applied && loads
-        testing.expectf(t,ok==c.valid,"%s: ok=%v want=%v problem=%q",c.name,ok,c.valid,reading.problem)
+        r:Test_Source
+        why:=edit_source(&r,c.doc)
+        ok:=why==""
+        testing.expectf(t,ok==c.valid,"%s: ok=%v want=%v problem=%q",c.name,ok,c.valid,why)
         if !c.valid && c.want_substr!="" {
-            testing.expectf(t,strings.contains(reading.problem,c.want_substr),"%s: problem %q missing %q",c.name,reading.problem,c.want_substr)
+            testing.expectf(t,strings.contains(why,c.want_substr),"%s: problem %q missing %q",c.name,why,c.want_substr)
         }
         if c.name=="Image inline look defaults fill to opaque white" && ok {
-            pic:=document_row_of(&r,"pic")
-            testing.expect_value(t,r.styles[r.nodes[pic].style].fill,ui.WHITE)
+            testing.expect_value(t,r.styles[r.nodes[1].style].fill,ui.WHITE)
         }
-        if c.name=="bind_format round-trips cleanly" && ok {
-            text:=document_text(&types,&r,-1)
-            testing.expectf(t,strings.contains(text,`"bind_format": "{S.hp:0}/{S.max:0}"`),"bind_format written: %s",text)
+        if c.name=="text round-trips cleanly" && ok {
+            testing.expect(t,strings.contains(compact(r.bytes),`"text":"{S.hp:0}/{S.max:0}"`))
         }
     }
+}
+
+@(test)
+path_picker_and_runtime_agree_on_binding_types :: proc(t:^testing.T) {
+    Choice :: enum u8 {First,Second}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    schema.unsized=true
+    for id in ([]typeid{bool,u8,i32,f32,f64,Choice,base.Asset_Id,base.Entity,[1]u8,[4]u8,[3]f32,[8]Choice,[4][16]u8,[]i32,[dynamic]f32}) {
+        info:=type_info_of(id)
+        index,ok:=serial.schema_add_type_info(&schema,info)
+        if !testing.expectf(t,ok,"schema for %v",id) {continue}
+        for want in ui.Bind_Kind {
+            accepts:=ui.binding_schema_accepts(&schema,serial.schema_type(&schema,index),want)
+            testing.expectf(t,type_fits(info,want)==accepts,"%v for %v",id,want)
+        }
+    }
+}
+
+@(test)
+an_empty_interface_is_a_root_box_that_grows_to_the_surface :: proc(t:^testing.T) {
+    r:Test_Source
+    if !document_of(t,&r,`{}`) || !testing.expect_value(t,len(r.nodes),1) {return}
+    root:=&r.nodes[0]
+    testing.expect(t,root.kind==.Box && root.parent==-1 && root.style==0 && len(r.styles)==1)
+    testing.expect(t,root.layout.width.kind==.Grow && root.layout.height.kind==.Grow)
+    testing.expect_value(t,root.float.to,ui.Float_To.Surface)
 }

@@ -49,8 +49,9 @@ curves_show_as_keys_and_held_values_take_what_a_popup_chose :: proc(t:^testing.T
     // With a writer, what the rows write goes to it instead, at its offset.
     Written :: struct {offset,size:int}
     written:Written
-    c.write=proc(s:^Session,user:rawptr,offset:int,bytes:[]u8) {(^Written)(user)^={offset,len(bytes)}}
-    c.user=&written
+    panel:=Held_Values{user=&written}
+    panel.write=proc(s:^Session,user:rawptr,offset:int,bytes:[]u8) {(^Written)(user)^={offset,len(bytes)}}
+    c.panel=&panel
     c.changed=false
     rate:=f32(5)
     inspect_write(&c,int(offset_of(Values,rate)),mem.ptr_to_bytes(&rate))

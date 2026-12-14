@@ -205,8 +205,8 @@ ai_task_steer :: proc(s:^Session,m:^Ai,task:^Ai_Task,text:string,note:string="")
     ai_task_prompt_add(s,task,text)
     lines:=t.dropped+t.count-before
     task.held_lines+=lines
-    sent:=text
-    if note!="" {sent=fmt.tprintf("%s\n\n%s",text,note)}
+    sent:=ai_command_message(text)
+    if note!="" {sent=fmt.tprintf("%s\n\n%s",sent,note)}
     if worker:=ai_task_worker(m,task.id);worker!=nil && !task.stop && task.steer_count<len(task.steers) && worker.client.steering {
         owned:=strings.clone(sent)
         content:=[1]acp.Content{{kind=.Text,text=sent}}

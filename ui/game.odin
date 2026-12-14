@@ -21,6 +21,7 @@ scale_to_fit :: proc "contextless" (size,reference:[2]f32) -> f32 {
 WHITE :: Color{255,255,255,255}
 
 Image :: struct {
+    vector:^Vector,
     id:Id,
     quad:Quad,
     tint:Color,          // multiplied into the image; {0,0,0,0} is transparent
@@ -37,7 +38,7 @@ Image :: struct {
 }
 @(private)
 image_paint :: proc(i:Image) -> Paint {
-    p:=Paint{kind=.Image,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
+    p:=Paint{kind=.Image,vector=i.vector,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
     if i.border!={} {p.kind,p.border,p.border_uv=.Nine_Slice,i.border,i.border_uv}
     if l:=i.look;l!=nil {
         p.corners,p.stroke,p.stroke_width,p.program_values=l.radius,l.stroke,l.stroke_width,l.program_values
@@ -153,10 +154,11 @@ skin_look :: proc(ctx:^Context,id:Id,skin:Skin,disabled:bool=false) -> (look:Nod
 // resolved for: pressed from the press it is about to take. Focused is the
 // focus of navigation, with its ring: a click that gives the focus is not it.
 widget_states :: proc(ctx:^Context,id:Id,selected:=false,disabled:=false) -> Style_States {
-    if id==0 {return style_states({},selected,disabled || ctx.disabled_depth>0)}
+    disabled:=disabled || ctx.disabled_depth>0
+    if disabled || id==0 {return style_states({},selected,disabled)}
     hot:=ctx.hot==id
     active:=ctx.active==id || hot && ctx.active==0 && .Left in ctx.input.pressed && !ctx.press_used
-    return style_states({hot=hot,focused=ctx.focus==id && ctx.focus_ring,active=active},selected,disabled || ctx.disabled_depth>0)
+    return style_states({hot=hot,focused=ctx.focus==id && ctx.focus_ring,active=active},selected,false)
 }
 
 // Squares of two colors, side units wide, over width by height: what shows
@@ -191,7 +193,7 @@ control_em :: proc(ctx:^Context,style:^Node_Style) -> f32 {
 @(private)
 control_size :: proc(ctx:^Context,width,height:Size,style:^Node_Style,sizes:f32) -> (w,h:Size,line:f32) {
     em:=control_em(ctx,style)
-    line=em*TEXT_LINE+2*em*GAME_PAD
+    line=text_line_size(em,style.text.line_height)+2*em*GAME_PAD
     w=width if width!={} else fixed(em*sizes)
     h=height if height!={} else fixed(line)
     return
@@ -210,11 +212,6 @@ control_step :: proc(ctx:^Context,focused:bool) -> (step:int) {
     if .Left in in_.keys_repeated || .Left in in_.pad {step-=1}
     if .Right in in_.keys_repeated || .Right in in_.pad {step+=1}
     return
-}
-@(private)
-game_background :: proc(style:^Node_Style) -> Paint {
-    return {kind=.Rect,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,stroke_width=style.stroke_width,corners=style.radius,
-        shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset}
 }
 // An arrow of a control: as wide as the control is tall, it steps the control when clicked.
 @(private)
@@ -255,7 +252,7 @@ game_radio :: proc(ctx:^Context,id:Id,chosen:bool,c:Game_Control={}) -> bool {
 // A selector of a game: the option chosen between two arrows of mark, which
 // step through the options as left and right do while it has the focus, and
 // Enter steps forward; they wrap.
-game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Control={}) -> (changed:bool) {
+game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Control={},empty:string="") -> (changed:bool) {
     none:Node_Style
     style:=c.style if c.style!=nil else &none
     count:=options_count(options)
@@ -267,9 +264,9 @@ game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Con
     em:=control_em(ctx,style)
     text_style:=style.text
     text_style.align_x,text_style.align_y=.Center,.Center
-    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center},custom=paint_add(ctx,game_background(style))}) {
+    if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center},custom=paint_add(ctx,control_background(style))}) {
         if control_arrow(ctx,id_derive(ctx,id,"previous"),0,side,em,style.mark,disabled) {next-=1}
-        shown:=option(options,current^) if count>0 && current^>=0 else ""
+        shown:=option(options,current^) if count>0 && current^>=0 else empty
         text(ctx,shown,text_style,GROW,GROW)
         if control_arrow(ctx,id_derive(ctx,id,"next"),1,side,em,style.mark,disabled) {next+=1}
     }
@@ -300,6 +297,7 @@ Game_Field :: struct {
     placeholder:string, // shown while it is empty
     limit:int,          // bytes it takes; 0: as many as the buffer holds
     multiline:bool,     // its text keeps line breaks and wraps; three lines tall without a height
+    read_only:bool,
     password:bool,      // shows a mark for each character
 }
 // A text field of a game, typed as an ASCII keyboard types: a field of its
@@ -311,7 +309,7 @@ game_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,f:Game_Field={}) -
     width,_,_:=control_size(ctx,f.width,f.height,style,GAME_WIDTH)
     em:=control_em(ctx,style)
     return text_field(ctx,id,buffer,length,{style=style,padding=em*GAME_PAD,width=width,height=f.height.value if f.height.kind==.Fixed else 0,
-        placeholder=f.placeholder,limit=f.limit,multiline=f.multiline,rows=3 if f.multiline else 1,password=f.password,disabled=f.disabled})
+        placeholder=f.placeholder,limit=f.limit,read_only=f.read_only,multiline=f.multiline,rows=3 if f.multiline else 1,password=f.password,disabled=f.disabled})
 }
 
 // The options of a selector or a dropdown: given one by one (list), as a
@@ -336,6 +334,7 @@ options_count :: proc(o:Options) -> int {
         for i:=o.count-1;i>=0;i-=1 {if ([^]u8)(o.array)[i*o.stride]!=0 {return i+1}}
         return 0
     case o.joined!="":return strings.count(o.joined,"|")+1
+    case o.names!=nil:return len(o.names)
     }
     return 0
 }
@@ -343,6 +342,7 @@ options_count :: proc(o:Options) -> int {
 option :: proc(o:Options,index:int) -> string {
     if index<0 {return ""}
     switch {
+    case o.array==nil && o.joined=="" && o.names!=nil:return o.names[index].name if index<len(o.names) else ""
     case o.list!=nil:return o.list[index] if index<len(o.list) else ""
     case o.array!=nil:
         if index>=o.count {return ""}
@@ -386,7 +386,7 @@ option_next :: proc(w:^Options_Walk) -> (text:string,index:int,ok:bool) {
     if w.index>=w.count {return}
     index,ok=w.index,true
     w.index+=1
-    if w.options.list!=nil || w.options.array!=nil {return option(w.options,index),index,true}
+    if w.options.list!=nil || w.options.array!=nil || w.options.names!=nil {return option(w.options,index),index,true}
     bar:=strings.index_byte(w.rest,'|')
     text=w.rest if bar<0 else w.rest[:bar]
     w.rest=w.rest[bar+1:] if bar>=0 else ""

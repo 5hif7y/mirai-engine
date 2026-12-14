@@ -156,7 +156,9 @@ registry_read :: proc(r:^Registry,path:string,allocator:=context.allocator,limit
         if u64(len(held.data))>limit {return nil,.Too_Large}
         return asset_bytes_clone(held.data,allocator)
     }
+    file,found:=registry_find_path(r,path)
     if address,in_store:=registry_store_find(r,path);in_store {
+        if found && file.ui_source {return registry_store_bytes(r,path,allocator,limit)}
         return object_file(r.store,address,allocator,limit)
     }
     if r.store!=nil && !registry_outside(path) && !registry_in_mount(r,path) {
@@ -164,6 +166,13 @@ registry_read :: proc(r:^Registry,path:string,allocator:=context.allocator,limit
     }
     full:=registry_file_path(r,path,context.temp_allocator)
     if full=="" {return nil,.Out_Of_Memory}
+    if found && file.ui_source {
+        bytes,e:=serial.file_read(full,allocator,limit=i64(min(limit,u64(max(int)))))
+        if e==.Too_Large {return nil,.Too_Large}
+        if e==.Out_Of_Memory {return nil,.Out_Of_Memory}
+        if e!=.None {return nil,.IO}
+        return bytes,.None
+    }
     return asset_file_read(full,allocator,limit)
 }
 
@@ -175,7 +184,7 @@ registry_memory_record :: proc(r:^Registry,held:^Registry_Memory) -> (error:Erro
     registry_file_remove(r,held.path)
     if held.removed {return}
     file:=Registry_File{size=i64(len(held.data)),time=r.memory_time,first_dependency=u32(len(r.dependencies))}
-    error=registry_probe(r,"",&file,&r.dependencies,held.data)
+    error=registry_probe(r,held.path,&file,&r.dependencies,held.data)
     if added:=registry_file_add(r,file,held.path);added!=.None {error=added}
     return
 }
@@ -235,7 +244,7 @@ registry_file_remove :: proc(r:^Registry,path:string) {
         if file.path!=path {continue}
         // Out of the lookup until the index is made again: its place is another file's now.
         delete_key(&r.by_path,path)
-        delete(file.path,r.allocator)
+        registry_file_free(file,r.allocator)
         ordered_remove(&r.files,at)
         return
     }

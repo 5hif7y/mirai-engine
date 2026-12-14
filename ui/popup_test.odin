@@ -794,6 +794,13 @@ Test_Rows :: struct {taken:int}
 test_rows_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Rows)user
     if popup(ctx,id(ctx,"rows"),{width=200,search="Search"}) {
+        menu_header(ctx,"Results")
+        if menu_item(ctx,id(ctx,"blocked"),"Unavailable",{disabled=true}) {s.taken=-1}
+        disabled_begin(ctx)
+        if row(ctx,id(ctx,"ignored"),{label="Disabled"}).clicked {s.taken=-2}
+        if popup_row(ctx,id(ctx,"inert")).clicked {s.taken=-3}
+        if box(ctx,{id=id(ctx,"inert"),width=GROW,height=fixed(30)}) {label(ctx,"Inactive")}
+        disabled_end(ctx)
         for index in 0..<3 {
             row:=id(ctx,"row",index+1)
             if popup_row(ctx,row).clicked {s.taken=index+1}
@@ -818,4 +825,27 @@ rows_a_popup_draws_itself_move_with_the_keys_of_its_search_as_items_do :: proc(t
     test_key(&input,.Enter)
     test_frame(&ctx,&input,test_rows_build,&s)
     testing.expect_value(t,s.taken,2)
+}
+
+@(test)
+disabling_an_open_picker_cancels_its_choice :: proc(t:^testing.T) {
+    State :: struct {current:int,disabled:bool}
+    build :: proc(ctx:^Context,user:rawptr) {
+        s:=cast(^State)user
+        dropdown(ctx,id(ctx,"pick"),{list={"Low","High"}},&s.current,{disabled=s.disabled,searchable=true})
+    }
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    s:State
+    input:=test_input()
+    test_frame(&ctx,&input,build,&s)
+    test_click(&ctx,&input,build,&s,id(&ctx,"pick"))
+    test_key(&input,.Down)
+    test_frame(&ctx,&input,build,&s)
+    testing.expect(t,ctx.popup.count==1 && ctx.popup.stack[0].cursor==1)
+    s.disabled=true
+    test_key(&input,.Enter)
+    test_frame(&ctx,&input,build,&s)
+    testing.expect(t,s.current==0 && ctx.popup.count==0 && ctx.edit.id==0)
 }

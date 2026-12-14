@@ -1,5 +1,6 @@
 package foliage
 
+import "core:math/linalg"
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
@@ -7,6 +8,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import scene "mirai:engine/scene"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
 
 // End-to-end proving test: a first-class Pcg_Layer_Kind.Authored layer feeds
@@ -24,6 +26,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     asset.scene_entity_add(&prefab,1,0,"Mushroom")
     asset.scene_entity_add(&prefab,2,1,"Cap")
     root_item:=scene.Interactable{reach=3,mode=.Proximity,look_angle=30,hold_seconds=0.5,priority=1,sight=false,enabled=true}
+    root_item.offset={0,0.5,0}
     asset.scene_set(&prefab,1,"Interactable",&root_item)
     prefab_bytes,perr:=asset.scene_bytes(&prefab);defer delete(prefab_bytes)
     if !testing.expect_value(t,perr,asset.Error.None) {return}
@@ -92,7 +95,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     }}
     info:=core.World_Info{storages=storage_info[:]}
 
-    // Build an Authored PCG source with 2 plants in cell (0,0) and 1 far away in cell (2,0).
+    // Authored plants in cells (0,0) and (2,0).
     MUSHROOM :: base.Asset_Id{0x11,0x22}
     SOURCE_ID :: base.Asset_Id{0x33,0x44}
     src:pcg.Pcg_Source
@@ -100,7 +103,8 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     layer:=pcg.source_layer_add(&src,.Authored,.Macro)
     layer.asset=MUSHROOM
     c0,id_near,ok0:=pcg.source_point_add(&src,layer.id,{1.0,0,0},1,{1,1,1})
-    _,id_far,ok1:=pcg.source_point_add(&src,layer.id,{70.0,0,0},1,{1,1,1})
+    turn:=mm.Quat(quaternion(x=0,y=1,z=0,w=0))
+    _,id_far,ok1:=pcg.source_point_add(&src,layer.id,{70,0,0},turn,{3,1,1})
     testing.expect(t,ok0 && ok1 && pcg.source_compile(&src).kind==.None)
     append(&w.data.entries,pcg.Pcg_Data_Entry{id=SOURCE_ID,epoch=1,loads=1,source=src})
 
@@ -204,5 +208,27 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     testing.expect(t,focused && st.target==crate_e && st.instance==0,"after plant removal, focus shifts to crate entity")
     _,gone:=foliage_interaction_find(core.ref(&w.interactions),foliage_e,id_near)
     testing.expect(t,!gone,"removed plant no longer resolves")
-    testing.expect(t,id_far!=0)
+
+    // The far plant's pivot stays in cell (2,0) while its interaction point is in (0,0).
+    frame:=mm.Transform{rotation=mm.quat_axis_angle({0,1,0},90*mm.RAD_PER_DEG),scale={2,1,0.5}}
+    core.edit(&w.worlds,foliage_e).transform=frame
+    core.edit(&w.worlds,actor).position={0,0,-1.5}
+    plant_item.offset,plant_item.mode,plant_item.reach={23,0,0},.Look,1
+    foliage_interactable_set(&w.interactions,foliage_e,layer.id,plant_item)
+    step(w,&info,seat,5)
+    st,focused=core.get(&w.states,actor)
+    testing.expect(t,focused && st.target==foliage_e && st.instance==id_far)
+    resolved,res_ok=foliage_interaction_find(core.ref(&w.interactions),st.target,st.instance)
+    testing.expect(t,res_ok && resolved.plant.coord=={2,0} && resolved.transform.scale=={6,1,0.5})
+    pivot:=[3]f32{0,0,-140}
+    testing.expect(t,linalg.length(resolved.transform.position-pivot)<1e-4)
+    clear(&in_sphere)
+    testing.expect(t,foliage_in_sphere(&in_sphere,pivot,1,core.ref(&w.data),core.ref(&w.generated),
+        core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds)))
+    testing.expect(t,len(in_sphere)==1 && in_sphere[0]==resolved)
+    {
+        context.allocator=mem.tracking_allocator(&tracker)
+        step(w,&info,seat,6)
+    }
+    testing.expect_value(t,tracker.total_allocation_count,i64(0))
 }

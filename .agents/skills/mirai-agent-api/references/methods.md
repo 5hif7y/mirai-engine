@@ -19,11 +19,14 @@ Protocol and errors: [api.md](api.md).
     `last` against a saved `serial` after advancing to verify a fix. Opening a document or starting
     Play clears its problems. Validation classification:
     [rhi](../../mirai-rendering/references/rhi.md#device).
-- `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings` with the `commands` each
-  pass recorded, GPU plugin `counters` (2 frames behind, e.g. `vfx.particles`), viewport `ev100`,
-  top-16 loop `functions`, `geometry` pool and page stats, `assets` counts, and `pending`
-  (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
-  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
+- `engine.status` and `engine.diagnostics` take no GPU turn. Each `engine.status` starts a new
+  timing interval for the top 16 loop `functions`. Session probes leave that interval intact.
+  Status reports `cpu`, per-pass `gpu_timings` and `commands`, plugin `counters` two frames behind,
+  viewport `ev100`, `geometry` and `assets`. Wait for stand-ins to clear with
+  `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`.
+  - `frame` counts editor iterations. `frames_drawn` counts successful GPU submissions for the
+    editor, including `views_reused` that compose screen UI over an unchanged viewport. Compare
+    deltas around `editor.input` in Edit. `engine.step` and captures explicitly request draws.
   - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
     `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`static`,
     `skinned`, `terrain`, `foliage`, `impostors` (crowns; impostor cards draw in foliage's own
@@ -475,16 +478,33 @@ Play and Simulate run in-process on world copies
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).
-- `play.player`, `play.ui` (window-point `rect`s; omits `World_Widget`), `play.audio` (shared
-  editor mixer), `play.scenario.run` ([scenarios](../../../../docs/game/testing/scenario.md)).
+- `play.ui` lists shown interfaces and nodes of the last draw. Use `all:true` for hidden nodes.
+  `rect` is in window points for screens. After an offscreen capture, draw a window frame
+  before using those coordinates for clicks. World panels have their own layout coordinates.
+  `problems` includes outstanding `gui.*` reports even for screens that failed to load.
+  Contexts report `overflow` and nonzero lifetime `dropped` counters.
+- `mirai rpc play.ui node=menu/start` filters by exact expanded name and implies `detail:true`.
+  Omit `node` and pass `detail:true` for all nodes. Inspect `detail.clip`, `hit_rect`, `clipped`,
+  `overflow`, `opacity` and `visible`. The center of the visible hit rectangle is the click
+  probe. `blocked_by` and `focus_blocked_by` distinguish pointer and navigation failures.
+  Reasons include `passive_screen`, `behind_modal`, `covered_by:<name>`, `disabled`, `zero_size`,
+  `clipped` and `unfocusable`. A scrolled control may still take focus.
+- `detail.look` gives the active states and variant, resolved colors, font size and corner radii.
+  `matched` lists responsive and state rule indices in application order, with fields and query
+  sizes in layout units. `bindings` pairs each expression with its evaluated display string
+  (list items report their count, keys the first key). `state` gives local names and values.
+  As with `rect`, list details refer to the first element of each enclosing list.
+- `play.player`, `play.audio` (shared editor mixer), `play.scenario.run`
+  ([scenarios](../../../../docs/game/testing/scenario.md)).
 - `play.audio`: per voice `state` (`Playing`, `Virtual_Budget`, `Virtual_Silent`, `Fading`,
   `Unloaded`), `effective_gain` (the gain voices are ranked by), `distance`, `transmission`;
   `listeners` (at most 4); `one_shots`, the newest of the `audio.play` ring of fixed ticks
   (`Sounds_Played`, a host storage no world copy holds) with `outcome` (`Played`,
   `Culled_Distance`, `Rejected_Mixer`, `Missing_Asset`); `deduped`, asks of a rollback tick that
   found what it played.
-- `play.audit` flags `ui.node_collapsed`: a shown content node (text with text, image, button,
-  field...) laid out with no width or height; containers, spacers and prompts are exempt.
+- `play.audit` checks the live screen layout for `ui.node_collapsed`, `ui.control_overlap`,
+  `ui.control_clipped`, `ui.text_overflow` and `ui.focus_unreachable`. It reports `gui.bind`
+  and other world problems once each, including failures that prevented a screen from appearing.
 - `multiplayer` plugin: `play.join` (outside turns) starts a client in the guest editor.
   Poll `play.network.status` until `run.status` is `Connected` or `phase` returns to `Idle`
   with a reason. The status method also works inside a turn. Besides the editor's network game
@@ -667,11 +687,18 @@ Only `Import` needs `collab.review` with `id`, `answer=Accept` or `answer=Reject
 
 ## Project panels
 
-`panels/<id>.mirai` ([panels](../../mirai-editor/references/panels.md#project-panels)):
-- `panel.save` validates every component/setting/field/`where` target before writing (missing
-  entity with existing component is allowed).
-- `panel.open`/`close` do not write files; `panel.apply` writes scene fields in one undo step and
-  settings to their layer (rejects Play).
+Use `panel.save` with a title, preset buttons and editable rows. Mirai builds native Details
+controls. See the [light panel example](../../mirai-editor/references/panels.md#project-panels).
+The title supplies the default filename stem. Saving validates fields, filters, entity IDs and
+JSON values before replacing `panels/<id>.mirai`. A valid filter may have no matches yet.
+
+- `panel.list` returns the definitions under `panel`. Pass a definition and its existing `id` to
+  `panel.save` to replace it. Panels open by default. `panel.open` and `panel.close` change the
+  view. `panel.delete` removes the file.
+- `panel.apply` takes the panel `id` and a `button` name. It resolves `where` when pressed.
+  `panel.restore` takes the `id` and restores original values from both buttons and rows.
+  Scene changes share one undo step per call. Settings follow the settings dialog. API edits
+  target the document. The editor's local Play controls preview changes until Keep or Revert.
 
 ## AI
 

@@ -19,9 +19,27 @@ draw vertices/scissors use points; `widget_rect` returns layout units.
   `pointer_consumed`, `keyboard_consumed` and `overflow` (`ctx.stats`). `Input` holds printable
   ASCII text and `host.ui_stick` axes. Contexts are single-surface, not thread-safe.
 
+`Stats.dropped_*` counters accumulate. `ctx.drops` names the last frame's buckets and
+`ctx.growth` the subset below `CONTEXT_LIMIT`. Fixed-capacity callers need do nothing. To grow,
+consume all frame slices, then call `context_grow(ctx)` before `frame_begin`. It doubles affected
+capacities once per overflow, preserving previous widgets and live transitions. It returns false
+inside a frame or if an allocation failed. A failed group keeps its old storage. A word cache
+miss due to capacity counts in `dropped_text_words` and the text still wraps by walking the run.
+
+`engine/gui` reports `gui.overflow` through `core.report` and rebuilds after growth, including the
+draw conversion buffers. The editor also grows its context and conversion buffer before the
+next build and forces a rebuild on recoverable overflow. Screen, world widget, layer, nesting and
+other fixed limits still apply. Check `engine.diagnostics` for the affected bucket and remedy.
+
+When data, size and input are unchanged, call `frame_idle(ctx, dt)` before `frame_begin`.
+True advances the UI clock and reuses the previous frame. False leaves the clock for
+`frame_begin` to advance. A widget can call `redraw_at(ctx, deadline)` in seconds on
+`ctx.time`. The earliest request wins, including those of retained subtrees. Blinking carets
+and delayed tooltips use deadlines. Animation, new input or data still requires a frame.
+
 ### Retained subtrees
 
-`retained_begin(ctx, id, key)` replays cached draw/hit data for floating subtrees while `key` is
+`if retained(ctx, id, key) { ... }` caches drawing and hit data for floating subtrees while `key` is
 unchanged and no pointer/focus/key/popup/edit/drag reaches them (ineligible if in flow, layered,
 transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 
@@ -30,8 +48,12 @@ transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 - `id` / `id_push` / `id_derive` generate non-zero `Id`s; `widget_rect` reads last frame's rect
   for interactive widgets and `track`/`block` boxes.
 - `Box` (`layout.odin`): `Row`/`Column`, `Grid` (equal columns or `grid_tracks_add`, `span`,
-  `row_span`, `row_tracks`; overflow -> `Stats.dropped_tracks`), `Wrap`, `Stack`, `GROW`, `aspect`,
-  `self_x`/`self_y` (`Stretch`), `align_y=.Baseline`.
+  `row_span`, `row_tracks`, `auto_fit_min`, overflow -> `Stats.dropped_tracks`), `Wrap`, `Stack`,
+  `GROW`, `aspect`, `self_x`/`self_y` (`Stretch`), `align_y=.Baseline`.
+- `justify` shares remaining main-axis room after growth in Row, Column and each Wrap line.
+  Start preserves main-axis alignment. Center and End move the group. Space_Between, Space_Around
+  and Space_Evenly distribute the extra gaps. Sibling `z_order` affects paint and pointer order
+  for entire subtrees. Equal values preserve declaration order and layout always uses that order.
 - Floating surfaces (`float` + `contain`/`inset`/`from`) flip/shift within surface bounds on their
   very first frame (used by all popups, menus, submenus and tooltips; clipped only by
   `clip_floats`; ordered by `LAYER_*`, `Parent` inherits parent layer).
@@ -50,10 +72,15 @@ Modified Odin port of Clay v0.14 (`layout_tree.odin`), resolved in `frame_end`:
 
 Single layout leaf (`text.odin`) shared by `label`, `text` (`prose`), `rich_text`, `markdown`,
 tooltips and controls: `text_begin` -> `text_span`/`text_link`/`text_box`/`text_space` ->
-`text_end`. `FIT` width requests single line; wrapped text breaks down to widest word; `text_height`
-measures off-screen rows identically without building them. `Text_Style.letter_spacing` (em,
+`text_end`. `FIT` asks for one line and keeps at least the widest word. For `GROW` or fixed
+widths, pass `fit=false` to `text_height` or `text_end_height` to measure breaks inside long
+words. `Markdown_Style.text` and `Text_Field.text` use the same `Text_Style` as `text`.
+Paragraphs use the prose line height by default. A multiline field uses its line height for
+layout, scrolling and picking the caret row. Fields align to the start and scroll without an
+ellipsis so every character stays reachable. `Text_Style.letter_spacing` (em,
 `letter_spacing` in `.ui`) is added after every character as in CSS, so a run measures the sum of
-its parts; measure, wrap, ellipsis, caret hits and glyphs all take it.
+its parts; measure, wrap, ellipsis, caret hits and glyphs all take it. `label` takes `spacing` in
+the same units. `Menu_Item.letter_spacing` applies to its label and the width it requests.
 
 ## Draw list
 
@@ -89,16 +116,16 @@ overflow). Floats escape parent composition.
 FreeType R8 atlas per `(font, em_size * density)` (1:1 device pixels). On demand, `font_face_ask`
 rounds to half a layout unit and `font_faces_add` installs requested faces between frames.
 `font_ask` requests missing glyphs, `font_update` grows the atlas only between frames and
-`font.revision` signals re-upload. Embedded Inter 4.1, its italics and JetBrains Mono are the
-defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`, then
-`?`. Uses light auto-hinter,
-subpixel horizontal phases for small sizes, GPOS kerning (`font_kerning.odin`, no ligatures),
-linear-contrast alpha compensation (`ui.frag`), CSS line-box leading (`TEXT_LINE`, `text_leading`),
-and unified `layout_walk` word breaking (`text_edit_lines` for carets).
+`font.revision` signals re-upload. Embedded Inter 4.1, Book (360), italics and JetBrains Mono are
+the defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`,
+then `?`. Uses light auto-hinter, subpixel horizontal phases for small sizes, GPOS kerning
+(`font_kerning.odin`, no ligatures), CSS line-box leading (`TEXT_LINE`, `text_leading`) and
+`layout_walk` word breaking (`text_edit_lines` for carets). Glyph alpha is the R8 coverage
+times text opacity on both light and dark backgrounds.
 
 ## Interaction
 
-`interact(ctx, id, flags)` tracks `ctx.hot` (top layer, last registered, clipped), `ctx.active`
+`interact(ctx, id, flags)` tracks `ctx.hot` (top layer, last painted, clipped), `ctx.active`
 (pointer capture), `ctx.focus` (`clicked` on press or release with `release_activates`). With
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
@@ -110,7 +137,9 @@ focus). `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
   for plugin icons; one icon per concept everywhere).
 - `markdown`: streaming zero-alloc parser (headings, lists, quotes, fenced code with copy button,
   inline bold/code/links/pills via `Markdown_Style.resolve`, lazy row heights via `rows_begin`).
-- `button` (`ghost`/`well`/`toggle`/`field`/`accent`; disabled draws at 40% opacity). Editor-only
+- `button` (`ghost`/`well`/`toggle`/`field`/`accent`; disabled draws at 40% opacity). A sheet
+  resolves the variant with `widget_states`: selected, hover, navigation focus, pointer held
+  and disabled. A disabled button retains its selection and takes no press or focus. Editor-only
   controls live in `editor/kit` (`kit.column_label` enforces `label_width`).
   `disabled_begin`/`_end` disables subtrees and cancels active edits.
 
@@ -121,16 +150,39 @@ Escape discards; `multiline` draws visible lines only; `password` masks display;
 selects and copies but no key changes the text; single active `ctx.edit` (`TEXT_EDIT_CAPACITY`)
 with per-edit undo/redo (`Primary+Z`/`Y`/`Shift+Z`) and word nav.
 
+An editor field can set `placeholder_color` for its surface. The default is `text_faint`.
+Text and number fields take text metrics and decoration from their resolved look, including
+letter spacing for caret placement. Their gradient, stroke, corners and shadow come from the
+same look as those of a button.
+
+Game `Field` nodes take `multiline` and `read_only`. Shift+Enter adds a line, the wheel scrolls
+the active field, and a caret move resumes reveal. The event carries up to 255 bytes. The host
+commits the full buffer from the instance before refreshing it.
+
+`selectable` on `Text` or `Rich_Text` maps the pointer to laid out pieces after wrapping. One
+selection follows focus. Double-click selects a word and Primary+A/C selects all or copies the
+displayed text through the host. Rich links can contain `<b>`, `<i>` and `<code>`. Markdown
+parses emphasis, bold and inline code inside ordinary link labels with one target per link.
+
 ### Number fields
 
 `number_field` (click types, drag scrubs, Escape reverts, `began`/`ended` delimit undo), `slider`,
-`slider_field` (finite range), `vector_field` (axis color strips), `stepper` (snaps to `step`).
+`slider_field` (finite range), `stepper` (snaps to `step`). `kit.vector_field` and
+`kit.color_field` report `changed` for the whole value and `axes` for individual edits.
+Tab ends one edit and can begin another in the same frame. A fully selected number shows the
+sign first. Moving the caret scrolls to it. Units stay at the right of each field. A value
+that does not fit fades over the last third of an em before the unit at rest and scrolls
+without fading during editing. Transform uses a narrower label column for its three axes.
 
 ### Popups and scroll
 
 - `panel` (floating or `docked`), nested `popup.odin` (up to `POPUP_DEPTH`, auto-flipping via
   `float`, optional `Popup.search`, `dropdown` cursor navigation without stealing focus,
   `menu_button`, `TOOLTIP_DELAY` tooltips, click-outside dismissal, `modal`).
+- Give `menu_header` a sized `Text_Style` for a section label. `Menu_Item.shortcut_size` controls
+  both the space reserved for the shortcut and its text size.
+- Up, Down and Enter in a popup search use only enabled choices across `row`, `popup_row`
+  and menu items. Disabling an open picker closes its list and releases its search.
 - `scroll.odin`: caller-owned offset, virtualized `list_begin`/`rows_begin`, innermost-scrollable
   wheel routing (horizontal fallback, Ctrl/Cmd+wheel `zoom`), focus auto-scroll, `Scroll.bar`.
 
@@ -154,24 +206,76 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Data tree
 
+`tree_source_read` in `ui/doc_load.odin` reads UTF-8 JSON with `"version": 1`, `id` and optional
+`use`, `state`, `params`, `tokens`, `styles`, `animations` and `nodes`. The host supplies path and
+widget resolution at load or cook time. The editor kit reads its theme with the same loader. Cooked
+trees load directly from binary tables. Each node keeps its fixed name. Its other strings, including
+focus links and templates, refer to `Tree_Data.text` by byte offset and length. Linking and
+expansion relocate these references before the frame loop.
+
+Source edits live in `cook/author/ui_json.odin`. The inspector, RPC and CLI edit ordered JSON.
+`author.ui_apply` handles whole documents, subtrees and patches. It validates the resulting bytes
+with `uitree.read_source` and `ui_cook.validate` before a write. Game types enable binding checks.
+Moving a widget parameter target keeps uses intact. Renaming or removing an input updates uses
+and forwarded parameters in source.
+
 `Widget_Tree` (`tree.odin`, `tree_data.odin`): flat preorder arrays loaded atomically via
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
 and `animating`.
-- **Controls & `Draw`:** storage bindings commit via `Bind_Host.commits`; component bindings wait
-  for tick events. `Draw` invokes `Context.draw_user` with raw bound bytes (`Bound_Want.Data`).
+
+For live diagnosis use [play.ui](../../mirai-agent-api/references/methods.md#play) with
+`detail:true` or a single expanded `node` name. Between frames, `widget_inspect` reads the
+last hit area and uses the same pointer and focus tests as input. The widget keeps its clip
+rectangle and text fit across retained replay. `tree_inspect` resolves the last style inputs,
+including the pre-layout container query size, and evaluates bindings against the instance's
+packed values and component locals. Its results borrow temporary memory and the live instance.
+Keep formatting and diagnostic traversal out of the frame loop.
+
+- **Controls** commit validated changes through `Bind_Host.edit` before game event delivery.
+  Keep the original offset and field index across packing. Read-only ancestors, records,
+  table rows and entity hops prevent automatic edits. The host checks remote ownership.
+- **Callbacks** use `Context.draw_user` with `Bind_Kind.Any`. `Custom` builds widgets in
+  its own box and ID scope during layout and can return a clicked item through `node.click`.
+  `Draw` paints after layout with a resolved rectangle.
 - **Containers:** `Scroll`, virtualized `List` (`bind_key` preserves per-item focus/hover/
-  `layout_transition` slots across reorders), container `Button` (`choice` -> `selected` for tabs +
-  `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
+  `layout_transition` slots across reorders), container `Button` (`set` and `bind_selected` for
+  tabs + `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
+- A clipping `List` or a direct child of a matching `Scroll` samples up to `TREE_LIST_PROBE`
+  items. Its instance caches measured widths in Row, heights in Column and the maximum height of
+  each Grid or uniform Wrap row. Unvisited items start at the sample average. Row prefixes include
+  gaps. Padding reserves skipped rows and a neighbour on either side supports navigation. The
+  item slot follows `bind_key` across reorders. A Stack builds all its overlapping children.
 - **Paths & templates (`tree_bind.odin`):** dotted paths over components/storages/arrays/`Entity`
   hops (`@` for widget `data`), resolved at `tree_instance_init` against `serial.Schema`.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
   `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.
+- **Expressions (`tree_expr.odin`):** compile predicates, displayed text, read-only values and
+  template operands into a flat postfix program at instance creation. Direct fields use the
+  same parser and keep their typed offsets. Every operand registers its own range. The frame
+  stack is bounded by parser depth. Each slot caches visibility, selection and disabled predicates.
+  The same dirty ranges that invalidate formatted text invalidate dependent predicates, including
+  a local write before the next node builds. Reassigned list slots lose their cached predicates.
+  A zero divisor yields zero. `Bind_Host.record_type` resolves
+  the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
+  for language and table changes. Its user must outlive the instance.
+- **Local state (`tree_state.odin`, `pages.odin`):** The tree stores scalar declarations in `states`
+  and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
+  Each referenced `$name` has a region and preallocated values per component copy. Keyed lists
+  retain those slots across moves. A `set` writes locals directly and other fields through the
+  normal event commit. Compile each RHS once, accepting matching expressions and color arrays.
+  A Switcher bound to `$page` restores its previous value and focus on Back or Cancel.
+  At its first page the request passes to the enclosing Switcher with history.
+- A `Field` edits `bind_value`. A `Radio` writes its scalar `value`. Use `{expr:fmt}` directly
+  in `text` and translations. A table list captures each row entity at refresh. Commit through
+  the host to check ownership of the captured row or the destination of an entity hop.
 - **Drag (`tree_widgets.odin`):** `Draggable`/`Drop` share one route (`Context.drag`): the pointer
   drags past `DRAG_DISTANCE`; under `navigation` each `Drop` is a focus stop the pointer goes
   through, Accept takes the `Draggable` it holds (`Drag.carried`: it is where the focus is) and
   Accept lets it go; Escape/Cancel ends either. Both emit `Dragged`, `Drag_Entered`/`Drag_Left`,
-  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag.
+  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag. The
+  `drop_mode` defaults to `None`. `tree_commit_drop` swaps same-type writable fields or
+  reorders whole items in one array or slice. A refused operation moves nothing.
 
 ### Styles and variants
 
@@ -180,13 +284,49 @@ wildcard, last wins; `Focused` is nav focus only). Supports `transition` (colors
 and `layout_transition` (Clay-style `Cubic_Out` rect glide, `Frame.transitioning`); rules and
 transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
 turn together), the gradient and `letter_spacing`. `tree_settle`
-(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at write/link time (`STYLE_KEYS`).
+(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`).
 
 ### Widget files
 
+`Split_Pane` takes two children, row or column direction, a `min_pane` in layout units and an
+optional `bind_value` ratio. `Color_Picker` binds RGBA bytes or linear floats. Game and kit use
+`ui.color_picker` for the saturation/value plane and hue strip.
+
+Image rows store `vector`. The path lives in the shared strings table. Relocate
+its offset at link and flatten and triangulate once at tree load. The tree owns the geometry.
+`Image.vector` accepts SVG M/L/H/V/Q/T/C/S/A/Z in either case, `view` as [w,h] or [x,y,w,h], a
+stroke width and a boolean fill. Flatten to a tolerance of 1/256 of the longer view dimension. Fill
+miters are computed once, then scaled by half a device pixel either side of the edge. Only paths
+whose bounds including stroke can cross the view request a local clip. Parent clips still apply.
+
+The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `tree_view` under
+`plugins/ui_controls/`. Each imports `theme.ui`. Tabs and sortable headers bind lists of
+label/index records. The game orders rows and supplies visible tree rows with depth and open
+state. See [controls](../../../../docs/game/ui/controls.md#reusable-widgets).
+
 Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no runtime
 virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`). Uses namespace child names (`menu/action`),
-bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`.
+bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`. A single
+empty Box accepts children directly. A parameter can name a control for its primary input.
+Use `ui.describe` to discover widgets and `ui.paths` for their binding parameters.
+Run `mirai ui check` on projects you touch. Convert old numeric enum choices, options and
+predicates using the original game declaration. Never infer ordinals from reordered members.
+
+Grid accepts `tracks`, `row_tracks`, `span`, `row_span` and `auto_fit_min`. A track can use
+`{"minmax":[80,"grow"]}` or a numeric upper bound. The loader flattens the two axes into
+`grid_sizes` with first/count ranges in `grid_tracks`. `grid_tracks_add(ctx, []Size{...})`
+copies into the frame pool. `Context_Desc.max_grid_tracks` counts individual sizes (1024 by
+default). Auto-fit uses the inner width and gap and keeps at least one column.
+
+Styles and nodes store ranges of `responsive` patches. At build time, inclusive width, height
+and aspect bounds match the surface (player area or panel) or parent container. Fixed parent
+sizes are immediate. Other sizes use the previous measurement and invalidate retention and idle
+on change. Apply style then node in array order before state variants. A derived style inherits
+the array unless it supplies one.
+
+The v15 to v16 step defaults missing row settings by field name.
+The v17 style key set holds 128 bits. The typed reader maps older sets by member name.
+Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 
 ### World panels
 
@@ -197,11 +337,8 @@ panel when no screen widget captures pointer; `offscreen` panels render to textu
 
 ## Known limits
 
-- Virtualized `List` assumes uniform item height (`Wrap`/`Stack` build all items).
 - Clipboard goes through host callbacks; the cursor is `ctx.cursor` of the frame (a `.ui` style
   sets it with `cursor` while its node is hovered, held, or under the pointer disabled), which
   `host` resolves against the editor's and shows
   ([gui](../../mirai-gameplay/references/libraries.md#gui)).
 - Texts rebuild per frame; virtualize long lists with `text_height` / `rows_begin`.
-- `markdown` link text does not nest bold or inline code.
-- `.ui` Grid sets `columns` only (explicit tracks/`row_span` are code-only).

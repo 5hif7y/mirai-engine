@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import importer "mirai:cook/import"
 import "mirai:core"
 import "mirai:host"
@@ -132,7 +133,7 @@ a_missing_text_names_the_document_and_who_shows_it :: proc(t:^testing.T) {
         ui.tree_node_record(&text,0,{kind=.Text,name="version",text="menu.start"}),
     }
     styles:=[1]ui.Node_Style{}
-    testing.expect_value(t,host.ui_tree_save(fmt.tprintf("%s/menu.ui",p.root),&p.types,{0x21,1},{nodes=nodes,styles=styles[:],text=text[:]}),asset.Error.None)
+    testing.expect_value(t,ui_cook.save(fmt.tprintf("%s/menu.ui",p.root),&p.types,{0x21,1},{nodes=nodes,styles=styles[:],text=text[:]}),asset.Error.None)
 
     schema:serial.Schema
     serial.schema_init(&schema,context.temp_allocator)

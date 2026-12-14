@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "id": "d06e9522cc6740a6a2a9391064a61636",
+  "use": ["plugins/ui_controls/theme.ui"],
+  "params": {
+    "rows": "branches.bind_items", "row_key": "branches.bind_key", "depth": "indent.bind_value",
+    "label": "title.text", "row_style": "line.style", "label_style": "title.style",
+    "expandable": "toggle.bind_visible"
+  },
+  "nodes": [
+    {"kind": "List", "name": "branches", "direction": "column", "width": "grow",
+     "height": "grow", "clip": true, "bind_items": "@", "count": 256, "children": [
+       {"kind": "Box", "name": "Tree_View", "width": "grow", "height": "fit", "children": [
+         {"kind": "List", "name": "indent", "direction": "row", "bind_value": "depth",
+          "count": 16, "width": "fit", "height": "grow", "children": [
+            {"kind": "Box", "style": "control_step", "children": [
+              {"kind": "Box", "style": "control_guide"}
+            ]}
+          ]},
+         {"kind": "Box", "width": "grow", "height": "fit", "direction": "column", "children": [
+           {"kind": "Box", "name": "line", "style": "control_row", "children": [
+             {"kind": "Button", "name": "toggle", "style": "control_button", "width": 24,
+              "set": {"open": "!open"}, "children": [
+                {"kind": "Image", "style": "control_icon", "bind_visible": "!open",
+                 "vector": {"path": "M9 5l7 7-7 7", "stroke": 2}},
+                {"kind": "Image", "style": "control_icon", "bind_visible": "open",
+                 "vector": {"path": "M5 9l7 7 7-7", "stroke": 2}}
+              ]},
+             {"kind": "Text", "name": "title", "style": "control_label", "text": "{label}"}
+           ]},
+           {"kind": "Box", "name": "items", "direction": "column", "width": "grow",
+            "height": "fit", "style": "control_body", "slot": true, "bind_visible": "open"}
+         ]}
+       ]}
+     ]}
+  ]
+}

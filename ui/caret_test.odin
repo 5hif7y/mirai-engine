@@ -5,7 +5,7 @@ import "core:testing"
 Test_Caret :: struct {value:[32]u8,length:int,result:Text_Result}
 test_caret_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Caret)user
-    s.result=text_field(ctx,id(ctx,"caret"),s.value[:],&s.length,{width=fixed(128),height=72,size=12,bare=true,live=true,keep_caret=true})
+    s.result=text_field(ctx,id(ctx,"caret"),s.value[:],&s.length,{width=fixed(128),height=72,text={size=12},bare=true,live=true,keep_caret=true})
 }
 
 @(test)
@@ -49,7 +49,7 @@ text_caret_blinks_at_text_height_and_restarts_on_input_without_allocating :: pro
 Test_Placeholder :: struct {value:[32]u8,length:int}
 test_placeholder_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Placeholder)user
-    text_field(ctx,id(ctx,"search"),s.value[:],&s.length,{width=fixed(160),height=24,size=12,bare=true,live=true,keep_caret=true,placeholder="Search assets"})
+    text_field(ctx,id(ctx,"search"),s.value[:],&s.length,{width=fixed(160),height=24,text={size=12},bare=true,live=true,keep_caret=true,placeholder="Search assets"})
 }
 // Where the first piece that says text starts on the surface, the last frame.
 test_piece_x :: proc(ctx:^Context,text:string) -> (x:f32,found:bool) {

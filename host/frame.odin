@@ -143,6 +143,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     if !initialized {
         return .Renderer_Failed,fmt.tprintf("renderer: %s",renderer.error)
     }
+    rhi.device_pipelines_keep(device)
     render.renderer_resize(renderer,u32(app.drawable.x),u32(app.drawable.y),app.density,app.pixel_density)
     app.camera=CAMERA_DEFAULT
     return .None,""
@@ -567,7 +568,7 @@ input_settle :: proc "contextless" (input:^core.Input) {
 }
 
 // Mixer, draw and pacing.
-app_frame_end :: proc(app:^App) {
+app_frame_end :: proc(app:^App,on_demand:=false) {
     started:=time.tick_now()
     zone:=profile_part(app,"audio")
     if app.mixer!=nil {audio.mixer_update(app.mixer)}
@@ -575,7 +576,8 @@ app_frame_end :: proc(app:^App) {
     frame:=platform.input_frame(app.platform)
     zone=profile_part(app,"render")
     profile_gpu_want(app)
-    drawn:=app_draw(app,frame.window)
+    reused:=render.renderer_stats(app.renderer).views_reused if app.renderer!=nil else 0
+    drawn:=app_draw(app,frame.window,on_demand && !profile_active(app))
     if app.first_view!={} {
         first_view_drawn(app,drawn,render.renderer_pipelines_pending(app.renderer))
     }
@@ -592,7 +594,10 @@ app_frame_end :: proc(app:^App) {
     app.extras.texture_view_count=0
     app.stats.frames+=1
     images:=u32(2) if drawn && app.renderer!=nil && render.renderer_stats(app.renderer).generated else 1
-    app.stats.fps_frames+=int(images)
+    // Counting an overlay by itself would make the FPS label trigger its own frames.
+    if app.renderer==nil || drawn && render.renderer_stats(app.renderer).views_reused==reused {
+        app.stats.fps_frames+=int(images)
+    }
     app.stats.fps_seconds+=f64(frame.dt)
     if app.stats.fps_seconds>=0.5 {
         app.stats.fps=f32(f64(app.stats.fps_frames)/app.stats.fps_seconds)
@@ -601,7 +606,7 @@ app_frame_end :: proc(app:^App) {
     app_cursor_apply(app)
     free_all(context.temp_allocator)
     zone=profile_part(app,"pacing")
-    platform.frame_end(app.platform,drawn || app.renderer==nil,images)
+    platform.frame_end(app.platform,drawn || app.renderer==nil,images,on_demand)
     base.profile_end(zone)
     app.stats.frame_ms=app.stats.platform_ms+app.stats.watch_ms+app.stats.game_ms+app.stats.editor_ms+f32(time.duration_milliseconds(time.tick_since(started)))
     profile_frame_end(app,drawn)
@@ -629,19 +634,21 @@ input_devices_take :: proc "contextless" (target:^core.Input,from:core.Input) {
     target.mouse_position,target.device=from.mouse_position,from.device
 }
 
-// The drawable follows the window; a new density is told to the UI contexts by whoever owns them.
+// UI layout also uses the drawable of a virtual window without a renderer.
 @(private)
 app_resize :: proc(app:^App,window:platform.Window_Frame) {
-    if app.renderer==nil || window.pixel_size.x<=0 || window.pixel_size.y<=0 {return}
+    if window.pixel_size.x<=0 || window.pixel_size.y<=0 {return}
     if window.pixel_size==app.drawable && window.density==app.density && window.pixel_density==app.pixel_density {return}
     app.drawable,app.density=window.pixel_size,window.density
     app.pixel_density=window.pixel_density
     if app.ui_font.ready {ui.font_set_density(&app.ui_font,window.density)}
-    render.renderer_resize(app.renderer,u32(window.pixel_size.x),u32(window.pixel_size.y),window.density,window.pixel_density)
+    if app.renderer!=nil {
+        render.renderer_resize(app.renderer,u32(window.pixel_size.x),u32(window.pixel_size.y),window.density,window.pixel_density)
+    }
 }
 
 @(private)
-app_draw :: proc(app:^App,window:platform.Window_Frame) -> bool {
+app_draw :: proc(app:^App,window:platform.Window_Frame,on_demand:bool) -> bool {
     r:=app.renderer
     if r==nil {return false}
     // A failed device draws nothing again: its frames would only fail.
@@ -677,6 +684,7 @@ app_draw :: proc(app:^App,window:platform.Window_Frame) -> bool {
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
         probes=extras.probes[:extras.probe_count],texture_writes=extras.texture_writes[:extras.texture_write_count],
         output=app.output,ui_only=app.ui_only,
+        on_demand=on_demand && !window.resized && !window.focus_gained && !window.exposed && app_pending(app)=={},
         refresh_hz=app.platform.window.refresh_hz if app.platform!=nil else 0,
     })
     app.stats.render_ms=f32(time.duration_milliseconds(time.tick_since(started)))

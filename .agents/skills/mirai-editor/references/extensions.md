@@ -70,8 +70,8 @@ Exclusive gesture tied to a `tool_set` name:
   (`editor.details_build` embeds Details; `free_region` discounts it; hidden during entity pick;
   `editor.inspect` exposes `plugin_tool`). Independent panels open from View via `command_bind`
   with `menu=.View`, `group=editor.MENU_GROUP_PLUGINS`, `view`, `state`.
-- **Widgets:** `ui.section`, `ui.property`, `ui.number_field`, `ui.toggle`, `ui.color_field`,
-  `ui.id_derive`, `editor.card_begin`, `section_band`, `card_body_begin`, `row_begin`,
+- **Widgets:** `kit.section`, `kit.property`, `ui.number_field`, `kit.toggle`, `kit.color_field`,
+  `ui.id_derive`, `editor.card_begin`, `section_band`, `card_body_begin`,
   `fold_label`, `fold_band`, `fold_section`, `fold_band_begin`/`end`, `search_field`,
   `scroll_shadow`, `row_description`.
 - **Storage fields:** `editor.held_field_row(s, h, field, label)` (`Held_Values`: `key`,

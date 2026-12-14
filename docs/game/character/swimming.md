@@ -6,7 +6,7 @@ it (scene authoring: [world](../world.md)).
 
 ## A character that swims
 
-Add `Swim` to the character prefab beside `Walk`; it starts from `phys.SWIM_DEFAULT` (`speed`,
+Add `Swim` to the character prefab beside `Walk`. It starts from `locomotion.SWIM_DEFAULT` (`speed`,
 `acceleration`, `depth`, `surface_offset`):
 
 ```json
@@ -15,8 +15,10 @@ Add `Swim` to the character prefab beside `Walk`; it starts from `phys.SWIM_DEFA
 
 - Walking or falling, it starts swimming where the water over the ground exceeds `Swim.depth`
   (over the feet when there is no ground) and walks again where it does not. No game code.
-- On the surface it moves flat with its head `surface_offset` above the water; underwater it goes
-  along the look, with `move` and the current. `jump` on the surface climbs out onto a ledge.
+- On the surface it moves flat with its head `surface_offset` above the water. Jump climbs a ledge.
+- Underwater, forward input follows the view. Add rise or dive along the body's up axis in
+  `Move_Input.move`. Pitch affects only the forward part, even during turns. Swimming and flying
+  limit the combined move to top speed. With `world_velocity`, the entire vector is in world m/s.
 - Without `Walk` it never leaves swimming (a fish). A mode without its component is the problem
   `locomotion.mode_component`.
 - `phys.Character.density` is the body's density in the fluid (a person floats; 0: no buoyancy).

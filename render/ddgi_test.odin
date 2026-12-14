@@ -7,12 +7,48 @@ import "mirai:asset"
 import "mirai:render/abi"
 
 @(test)
+only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
+	Case :: struct {
+		name: string,
+		ratio: f32,
+		local: f32,
+		before, after: Ddgi_Clear,
+		warm: bool,
+	}
+	for c in ([]Case{
+		{"gradual fade", 0.95, 0, .None, .None, false},
+		{"threefold drop", 1.0 / 3, 0, .None, .None, true},
+		{"sunset cut", 1.0 / 65536, 0, .None, .Light, true},
+		{"blackout", 0, 0, .None, .Light, true},
+		{"local light dominates", 0, 2, .None, .None, false},
+		{"noon cut", 64, 0, .None, .None, true},
+		{"uninitialized atlases", 0, 0, .All, .All, true},
+	}) {
+		r := new(Renderer)
+		defer free(r)
+		r.ddgi = {valid = true, atlas = {total = 12288}, budget = 256, needs_clear = c.before}
+		r.scene.light_scale, r.scene.lights_scale = 1, 1
+		env := Environment{sky = {1, 1, 1}}
+		scene_set_environment(r, {}, env)
+		r.scene.light_flux = c.local * sky_flux({}, env, 1)
+		testing.expect(t, scene_lights_settle(r))
+		r.gi_warm_spread = 0
+		env.sky *= c.ratio
+		scene_set_environment(r, {}, env)
+		testing.expect(t, scene_lights_settle(r))
+		testing.expectf(t, r.ddgi.needs_clear == c.after, "%s cleared %v", c.name, r.ddgi.needs_clear)
+		testing.expect(t, (r.gi_warm_spread > 0) == c.warm, c.name)
+		testing.expect(t, !r.scene.changes.seen, c.name)
+	}
+}
+
+@(test)
 renderer_gi_settling_reports_active_warm_or_urgent_probe_work :: proc(t: ^testing.T) {
 	Case :: struct {
 		name:     string,
 		gi:       bool,
 		valid:    bool,
-		clear:    bool,
+		clear:    Ddgi_Clear,
 		warm:     bool,
 		spread:   u32,
 		moved:    bool,
@@ -23,7 +59,8 @@ renderer_gi_settling_reports_active_warm_or_urgent_probe_work :: proc(t: ^testin
 	cases := [?]Case{
 		{name = "gi off", gi = false, warm = true, expected = false},
 		{name = "uninitialized volume", gi = true, valid = false, expected = true},
-		{name = "needs clear", gi = true, valid = true, clear = true, expected = true},
+		{name = "new atlas", gi = true, valid = true, clear = .All, expected = true},
+		{name = "abrupt dimming", gi = true, valid = true, clear = .Light, expected = true},
 		{name = "world restarted", gi = true, valid = true, warm = true, expected = true},
 		{name = "warm spread remaining", gi = true, valid = true, spread = 4, budget = 512, expected = true},
 		{name = "cascades scrolled", gi = true, valid = true, moved = true, budget = 512, expected = true},

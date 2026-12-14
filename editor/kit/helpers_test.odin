@@ -91,18 +91,6 @@ test_over :: proc(c,under:ui.Color) -> ui.Color {
     return {u8(f32(c[0])*a+f32(under[0])*(1-a)+0.5),u8(f32(c[1])*a+f32(under[1])*(1-a)+0.5),u8(f32(c[2])*a+f32(under[2])*(1-a)+0.5),255}
 }
 
-// glyph_alpha of shaders/ui.frag.slang, with its gamma.
-TEXT_GAMMA :: f32(2.2)
-test_glyph_alpha :: proc(coverage:f32,color:[3]f32) -> f32 {
-    c:=[3]f32{clamp(color.r,0,1),clamp(color.g,0,1),clamp(color.b,0,1)}
-    luminance:=math.pow(c.r,TEXT_GAMMA)*0.2126+math.pow(c.g,TEXT_GAMMA)*0.7152+math.pow(c.b,TEXT_GAMMA)*0.0722
-    src:=math.pow(luminance,1/TEXT_GAMMA)
-    dst:=1-src
-    if abs(src-dst)<1.0/256 {return coverage}
-    blended:=math.pow(luminance*coverage+math.pow(dst,TEXT_GAMMA)*(1-coverage),1/TEXT_GAMMA)
-    return clamp((blended-dst)/(src-dst),0,1)
-}
-
 @(private="file")
 atlas_sample :: proc(font:^ui.Font,uv:[2]f32) -> f32 {
     if !font.ready {return 1}
@@ -352,7 +340,7 @@ test_raster :: proc(ctx:^ui.Context,frame:ui.Frame,width,height:int,density:f32,
                         color*=raster_shape(uv,uvx,uvy,frame.shapes[ui.quad_data(v[0].quad)])
                     }
                     if ui.quad_kind(v[0].quad)==.Glyph {
-                        color.a*=test_glyph_alpha(atlas_sample(&ctx.font,uv),color.rgb)
+                        color.a*=atlas_sample(&ctx.font,uv)
                     }
                     raster_blend(&targets[depth][y*width+x],color)
                 }

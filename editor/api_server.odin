@@ -25,7 +25,7 @@ import "mirai:std/serial"
 // method that edits the scene is one transaction of the history: one step of
 // undo, or nothing at all when any part of it fails.
 
-API_VERSION :: "20"
+API_VERSION :: "22"
 API_INSTRUCTIONS :: "Mirai editor. The tools are the basics of a scene; call runs any other method, of the editor or of a plugin, by its name with its params. engine.describe lists the methods and the plugins of the project, and with methods, prefix or plugin gives their schemas; mirai mcp --plugins <names> lists the tools of those plugins too. Every method takes _select, the fields of its result to keep (a.b,c[0].d), and a read-only one _wait_until, a condition (phase=Built) it is called again until; a method that changes things is called once, and the wait goes on its status method. scene.inspect gives the ids of the entities."
 API_METHOD_CAPACITY :: 384 // methods registered by the editor and its plugins; the server adds engine.describe
 API_PATH_BYTES :: 1024
@@ -550,6 +550,7 @@ api_trampoline :: proc(call:^api.Call) {
     if !api_measured_wait(entry.session,st,call) {
         // It failed saying for whom it waited.
     } else if st.in_call>1 || st.person || continues || api_disk_sync(entry.session,call) {
+        if call.method.flags&{.Read_Only,.As_User}=={} {editor_ui_wake(entry.session)}
         entry.run(entry.session,call)
     }
     api_refusal_end(entry.session,call)
@@ -587,7 +588,7 @@ api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
     // A call a frame of another one runs is drawn in that one's turn.
     if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} && !api_step_draws(call) {return true}
     ok,holder:=gpu_work_begin(s,call.measure,0)
-    if !ok {api.call_failf(call,api.CANCELLED,"The call waited for a measurement to finish (%s) and was cancelled first: it draws, and frames drawn now would be timed with it. mirai locks says who measures; call it again when it ends",holder)}
+    if !ok {api.call_failf(call,api.CANCELLED,"The call was cancelled while waiting for the GPU turn held by %s. Check mirai locks before retrying",holder)}
     return ok
 }
 

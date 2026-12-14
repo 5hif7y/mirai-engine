@@ -4,9 +4,9 @@ import "mirai:asset"
 import render "mirai:render"
 import "mirai:std/jobs"
 
-// What jobs read for the loads (Assets_Prepared, the documents of a scene) is
-// freed in a job: giving back the memory of a large file and of what it
-// decoded holds a thread long enough to show in a frame. What the renderer
+// During frames a job frees what the loads read (Assets_Prepared, the
+// documents of a scene): giving back the memory of a large file and of what
+// it decoded holds a thread long enough to show in a frame. What the renderer
 // still uploads from (a texture or a mesh taken over frames) stays until all
 // of it went. What a library read in jobs goes the same way (app_release).
 // The main thread queues and, between frames, hands the queue to one job at
@@ -28,8 +28,9 @@ Release_Call :: struct {
 }
 
 // Gives the assets what a job prepared (assets_take) and takes it from the
-// caller, which finds it zeroed: what it read is freed in a job once the
-// renderer no longer reads it. over_frames: a mesh or a texture larger than
+// caller, which finds it zeroed. Immediate texture uploads copy their bytes
+// into staging before returning. Other reads are freed in a job once the
+// renderer no longer reads them. over_frames: a mesh or a texture larger than
 // LOAD_FRAME_BYTES goes over the frames that follow (app_assets_uploading).
 // False, with prepared as it was and nothing taken, when it waits for a
 // later frame: the renderer takes the levels of other textures. What it
@@ -55,7 +56,9 @@ app_assets_take :: proc(app:^App,prepared:^Assets_Prepared,over_frames:=false,ta
     case .Uploading:
         append(&app.asset_releases.uploading,prepared^)
         prepared^={}
-    case .Taken: app_assets_release(app,prepared)
+    case .Taken:
+        if !over_frames && prepared.kind==.Texture {assets_prepared_free(prepared)}
+        else {app_assets_release(app,prepared)}
     }
     return true
 }

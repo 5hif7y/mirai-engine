@@ -4,7 +4,6 @@
   "tools": ["Read", "Edit", "Write"],
   "checks": [
     {"entity": "Wall", "components": {"Bonus": {"points": 5}}},
-    {"count": {}, "equals": 9},
-    {"unchanged": {"except": ["Wall"]}}
+    {"unchanged": {"count": true, "except": ["Wall"]}}
   ]
 }

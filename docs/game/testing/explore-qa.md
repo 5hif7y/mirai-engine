@@ -1,9 +1,8 @@
 # Explore and QA monitors
 
-`play.explore` is a bot with no model: it costs no tokens, and the same seed on the same game
-plays the same ticks. The QA monitors watch every tick the API runs (`play.step`, a scenario,
-`play.explore`, a filmstrip) and turn what goes wrong into a violation you can replay. Both come
-with the `playtest` plugin, which the game template enables.
+The game template enables the `playtest` plugin. Its `play.explore` bot uses no model or tokens
+and repeats the same ticks for a given game and seed. QA monitors watch every tick of a step,
+scenario, exploration or filmstrip and report violations you can replay.
 
 ## Audit gate
 
@@ -18,9 +17,9 @@ mirai rpc --project . play.audit '{"ticks":60,"frame_ms_budget":16.7}'
 Both RPC calls return `{passed, flags: [{severity, area, code, entity, message, fix}], summary}`.
 Both flag a material, effect or post-process layer whose program the shaders do not have
 (`material.program_missing`, `render.particle_program`, `render.post_process_program`): it draws
-nothing and reports nothing else. They flag a mesh grown evenly 30 times its size or more, a
-source in other units (`render.scale_far`), or 10 times larger or smaller than
-the others of its mesh (`render.scale_odd`), and an attachment whose drawn box is farther from its
+nothing and reports nothing else. They flag a mesh enlarged uniformly by more than 30 times
+(`render.scale_far`), a scale more than 10 times above or below the median for the same mesh
+(`render.scale_odd`), and an attachment whose drawn box is farther from its
 bone than a quarter of its size (`animation.attachment_far`).
 
 `play.audit` adds live UI cursor-capture and keyboard-focus checks, NaN/stuck checks, GPU/CPU
@@ -30,12 +29,13 @@ frame budget checks and, with a GPU, the frame of the game measured:
   `render.frame_blown`: half of it clipped with a near-white median);
 - the window clipped white while the same view metered at once is not: the exposure starts at its
   floor and the first frames of Play are white (`render.exposure_adapting`);
-- an effect in view with particles alive that changes fewer than 16 pixels of the 256-wide frame
-  (`render.effect_unseen`): each such effect is left out of one more frame and the pixels compared.
+- `render.effect_unseen` when an effect covers at least 64 projected pixels but removing it
+  changes fewer than 16 pixels above the threshold in the 256-wide frame. The report separates
+  color coverage from pixels covered only by distortion. Check refraction against an edge.
 
-Along its `ticks` it watches the rigs in their own space: one that plays and never moves a bone
-(`animation.rig_frozen`) and a bone that jumps in one tick (`animation.bone_snap`). An Error means
-the build is not ready, whatever the scenarios say.
+`animation.rig_frozen` checks pose changes within a playing rig. `animation.bone_snap` measures
+one-tick motion relative to the carrier or the free rig itself. Compare flagged ticks with the
+source clip in that frame of reference. Resolve errors before handoff even when scenarios pass.
 
 ## Explore
 

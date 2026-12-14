@@ -93,6 +93,8 @@ Ai_Task :: struct {
     conversation:ai_store.Conversation,
     dirty_sequence:int,
     dirty:bool,
+    progress:[768]u8, // public narration since the last tool, never stored
+    progress_length:int,
     stream_open:bool,
     finish_called:bool,
     system_turn:bool, // the editor started this turn: it may end without finish, having nothing to say
@@ -139,6 +141,16 @@ Ai_View :: struct {
     show_agents_in_scene:bool,
 }
 
+Ai_Draft :: struct {
+    prompt:[AI_MESSAGE_BYTES]u8,
+    prompt_length:int,
+    references:[AI_REFERENCES][AI_PATH_BYTES]u8, // images the next message takes, by their path
+    reference_count:int,
+    attachments:[AI_ATTACHMENTS]base.Asset_Id, // assets dragged onto the chat that the next message takes
+    attachment_count:int,
+    range:Ai_Range, // the time chosen on a timeline the next message takes
+}
+
 @(storage)
 Ai :: struct {
     tasks:[AI_TASK_CAPACITY]Ai_Task,
@@ -181,13 +193,10 @@ Ai :: struct {
     region:ui.Rect,
     has_region:bool,
     selected:int, // the task shown: the main chat, or a subagent while it is inspected
-    prompt:[AI_MESSAGE_BYTES]u8,
-    prompt_length:int,
-    references:[AI_REFERENCES][AI_PATH_BYTES]u8, // images the next message takes, by their path
-    reference_count:int,
-    attachments:[AI_ATTACHMENTS]base.Asset_Id, // assets dragged onto the chat that the next message takes
-    attachment_count:int,
-    range:Ai_Range, // the time chosen on a timeline the next message takes
+    using draft:Ai_Draft,
+    external:External_Chat,
+    picking,capture_next,open_commands:bool,
+    preview:Asset_Image,
     about:int,          // the unit the next message is about, as a chip over the composer
     annotations:Ai_Annotations,
     pins:[AI_PINS]Ai_Pin_Row, // of the database, read when it changes
@@ -358,6 +367,7 @@ ai_task_select :: proc(m:^Ai,task:^Ai_Task) {
 ai_input :: proc(s:^Session,m:^Ai) {
     if s.app==nil || s.app.platform==nil || !s.has_project {return}
     ai_initialize(s)
+    if m.capture_next {ai_reference_capture(s)}
     for &task in m.tasks[:m.task_count] {
         if task.image_write.busy {host.app_png_write_poll(s.app,&task.image_write)}
         for &write in task.reference_writes {if write.busy {host.app_png_write_poll(s.app,&write)}}

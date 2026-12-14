@@ -123,12 +123,13 @@ Step_Info :: struct {
     game:bool,      // the game of the project declares it, not the engine or a plugin
 }
 
-// A procedure @(draw="name") of the game: what draws the Draw nodes of the
+// A procedure @(draw="name") or @(ui="name") of the game for the
 // interfaces that name it. call is a proc(ctx:^ui.Context,node:ui.Draw_Node),
 // which the library that shows the interfaces calls.
 Draw_Info :: struct {
     name:string,
     call:rawptr,
+    build:bool, // Custom during layout, otherwise Draw during paint
 }
 
 // A phase of a loop: its functions, one after another in their order.
@@ -150,7 +151,7 @@ World_Info :: struct {
     actions:[]Actions_Info,     // the enums @(actions), in the order of their values
     records:[]Record_Info,      // the types the .records declare
     record_codes:[]Record_Code, // the types a column of a .records may hold
-    draws:[]Draw_Info,          // the procedures @(draw)
+    draws:[]Draw_Info,          // the procedures @(draw) and @(ui)
     steps:[]Step_Info,
     settles:Settle_Info, // what settle and the procedures of world_data look for in tables and storages
     loops:[Loop][Phase]Loop_Proc,

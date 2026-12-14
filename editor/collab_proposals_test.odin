@@ -653,7 +653,7 @@ a_task_finishes_only_in_its_own_live_session :: proc(t:^testing.T) {
     call.waits=false
     testing.expect(t,live_work_call(s,task,&call) && !call.waits && call.failed)
     c.client=88
-    for name in ([]string{"collab.review","collab.propose","memory.save","kai.publish","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","material.program.edit",
+    for name in ([]string{"collab.review","collab.propose","memory.save","kai.publish","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","panel.restore","material.program.edit",
                           "material.program.create","names.create","names.rename","player.start"}) {
         method.name=name
         call.failed=false

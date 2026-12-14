@@ -1,5 +1,8 @@
 package author
 
+import "mirai:ui"
+import "mirai:host/uitree"
+
 import "core:fmt"
 import "core:log"
 import "core:math/linalg"
@@ -8,8 +11,10 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/upgrade"
 import "mirai:core"
 import erender "mirai:engine/render"
+import escene "mirai:engine/scene"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -43,13 +48,18 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 }
 
 @(private) Game_Status :: struct {health:f32,hits:i32,message:[32]u8 `mirai:"text"`}
-@(private) Game_Mark :: struct {seen:i32 `mirai:"transient,hidden"`}
+@(private) Shell :: struct {page:enum u8 {Menu,Pause,Playing}}
+@(private) Game_Mark :: struct {
+    seen:i32 `mirai:"transient,hidden"`,
+    quality:erender.Graphics_Quality `mirai:"transient"`,
+}
 
 // The world of the game of the tests: where a recipe is run.
 @(private)
 @(test_world)
 Game_World :: struct {
     using world:Test_World,
+    shell:Shell,
     transforms:core.Table(core.Transform),
     hidden:core.Table(erender.Hidden),
     disabled:core.Table(core.Disabled),
@@ -100,6 +110,26 @@ the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t
 }
 
 @(test)
+selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"enum-paths")
+    if !copied {return}
+    info,described:=test_info(t,Game_World)
+    if !described {return}
+    defer test_info_destroy(&info)
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    id,why:=asset.registry_resolve(&p.registry,"menu/shell.ui",".ui")
+    if !testing.expect(t,why=="",why) {return}
+    result,problem:=ui_paths(p.assets,&info,id,"settings_quality","Value","Mark")
+    if !testing.expect(t,problem=="",problem) || !testing.expect_value(t,len(result.entries),1) {return}
+    entry:=result.entries[0]
+    testing.expect_value(t,entry.path,"Mark.quality")
+    testing.expect_value(t,entry.type,"Graphics_Quality")
+    testing.expect(t,entry.fits && slice.equal(entry.choices,[]string{"Low","Medium","High","Ultra","Custom"}))
+}
+
+@(test)
 a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t:^testing.T) {
     root,engine,copied:=template_copy(t,"paths")
     if !copied {return}
@@ -114,16 +144,16 @@ a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t
     serial.writer_init(&out,0,context.temp_allocator)
     if problem:=ui_read(&p,"hud/hud.ui",&out);!testing.expect(t,problem=="",problem) {return}
     document:=string(serial.writer_bytes(&out))
-    if !testing.expect(t,strings.contains(document,`"Status.message"`),"the hud binds the message of Status") {return}
+    if !testing.expect(t,strings.contains(document,`"{Status.message}"`),"the hud binds the message of Status") {return}
     before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     // The same document names a field the game has: written. One it lacks: refused, as ui.write says it.
     _,fine:=ui_write(&p,"hud/hud.ui",document)
     testing.expect(t,fine=="",fine)
     before=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
-    wrong,_:=strings.replace_all(document,`"Status.message"`,`"Status.mesage"`,context.temp_allocator)
+    wrong,_:=strings.replace_all(document,`"{Status.message}"`,`"{Status.mesage}"`,context.temp_allocator)
     _,problem:=ui_write(&p,"hud/hud.ui",wrong)
-    testing.expect(t,strings.contains(problem,"bind_text 'Status.mesage': Game_Status has no field 'mesage'; it has health, hits, message"),problem)
-    testing.expect(t,strings.contains(problem,"Nothing changed. A path names a component or a storage of the game"),problem)
+    testing.expect(t,strings.contains(problem,"{Status.mesage}: Game_Status has no field 'mesage'; it has health, hits, message"),problem)
+    testing.expect(t,strings.contains(problem,"Nothing changed. Use ui.paths"),problem)
     testing.expect(t,slice.equal(file_bytes(&p,"hud/hud.ui"),before),"a refused document leaves the file as it was")
 }
 
@@ -147,11 +177,10 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     text,error:=os.read_entire_file(hud,context.temp_allocator)
     if !testing.expect(t,error==nil && strings.has_prefix(string(text),"{\n"),"the document is a file of text") {return}
     testing.expect_value(t,run(base_args,"ui","read","--sources").code,2)
-    // A project that was never built has no types to check against: nothing
-    // is written or checked, of an interface or of a scene, and the failure
-    // says what builds them.
+    // Writing source needs no library. Checking paths and reading scenes still need the types.
+    testing.expect_value(t,run(base_args,"ui","write","hud/hud.ui",hud).code,0)
     before:=file_bytes_at(root,"assets/hud/hud.ui")
-    for args in ([][]string{{"ui","write","hud/hud.ui",hud},{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
+    for args in ([][]string{{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
         refused:=run(base_args,..args)
         testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor <project> builds it"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
     }
@@ -201,7 +230,6 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             again:=on(&q,named.kind,"read",outside)
             testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==of_file.out,"%s%s%s",outside_write.out,outside_write.err,again.err)
 
-
         }
         // A file under the assets that does not exist yet is made there.
         made:=on(&q,.Scene,"write",project.path(root,"assets","arena","annex.scene",allocator=context.temp_allocator),project.path(root,"document.json",allocator=context.temp_allocator))
@@ -223,7 +251,7 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     shell:=project.path(root,"shell.json",allocator=context.temp_allocator)
     testing.expect_value(t,on(&p,.Ui,"read","menu/shell.ui","--out",shell).code,0)
     unbound:=on(&p,.Ui,"write","menu/shell.ui",shell)
-    testing.expectf(t,unbound.code==1 && strings.contains(unbound.err,"mirai ui write: menu/shell.ui: ") && strings.contains(unbound.err,"the game has no component or storage 'Shell'"),"%d %s",unbound.code,unbound.err)
+    testing.expectf(t,unbound.code==1 && strings.contains(unbound.err,"mirai ui write: menu/shell.ui: ") && strings.contains(unbound.err,"the game has no component or storage 'Graphics_Preset'"),"%d %s",unbound.code,unbound.err)
     // A new document makes its asset, and one that does not read is refused naming where.
     fresh:=project.path(root,"score.json",allocator=context.temp_allocator)
     testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"0"}]}`)==nil)
@@ -233,22 +261,14 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect(t,os.write_entire_file(fresh,`{"nodes":[{"name":"score","kind":"Text","colour":"red"}]}`)==nil)
     refused:=on(&p,.Ui,"write","hud/score.ui",fresh)
     testing.expectf(t,refused.code==1 && strings.contains(refused.err,"mirai ui write: hud/score.ui: nodes[0]") && strings.contains(refused.err,"colour"),"%d %s%s",refused.code,refused.out,refused.err)
-    // A file of another version of .ui is made again from its document, with its id; an id of no file is refused.
     score:=project.path(root,"assets/hud/score.ui",allocator=context.temp_allocator)
-    old:asset.Document
-    if testing.expect_value(t,asset.document_load(&old,score,context.temp_allocator),asset.Error.None) {
-        id:=old.id
-        old.kind_version=asset.UI_VERSION-1
-        testing.expect_value(t,asset.document_save(&old,score),asset.Error.None)
-        testing.expect_value(t,asset.registry_refresh(&p.registry,{"hud/score.ui"}),asset.Error.None)
-        testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"1"}]}`)==nil)
-        remade:=on(&p,.Ui,"write","hud/score.ui",fresh)
-        testing.expectf(t,remade.code==0 && strings.contains(remade.out,"hud/score.ui: written"),"%d %s%s",remade.code,remade.out,remade.err)
-        now:asset.Document
-        if testing.expect_value(t,asset.document_load(&now,score,context.temp_allocator),asset.Error.None) {
-            testing.expect(t,now.id==id && now.kind_version==asset.UI_VERSION,"the file keeps its id at the version of this build")
-        }
-    }
+    old,now:asset.Registry_File
+    testing.expect_value(t,asset.ui_source_probe(&old,file_read_all(score)),asset.Error.None)
+    testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"1"}]}`)==nil)
+    remade:=on(&p,.Ui,"write","hud/score.ui",fresh)
+    testing.expectf(t,remade.code==0 && strings.contains(remade.out,"hud/score.ui: written"),"%d %s%s",remade.code,remade.out,remade.err)
+    testing.expect_value(t,asset.ui_source_probe(&now,file_read_all(score)),asset.Error.None)
+    testing.expect_value(t,now.id,old.id)
     nobody:=on(&p,.Ui,"write","0123456789abcdef0123456789abcdef",fresh)
     testing.expectf(t,nobody.code==1 && strings.contains(nobody.err,"is not a .ui of the project"),"%d %s%s",nobody.code,nobody.out,nobody.err)
     // A check reports what the game would not load and exits non-zero.
@@ -305,18 +325,55 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     if !testing.expect(t,problem=="",problem) {return}
     before:=slice.clone(file_bytes(&p,"kit/screen.ui"),context.temp_allocator)
     moved,why:=ui_write(&p,"kit/stat.ui",stat("amount"))
-    testing.expect(t,why=="" && moved.followed==1,fmt.tprintf("%s %v",why,moved))
-    testing.expect(t,!slice.equal(file_bytes(&p,"kit/screen.ui"),before),"the file that uses the widget was written again")
-    r:Records
+    testing.expect(t,why=="" && moved.followed==0,fmt.tprintf("%s %v",why,moved))
+    testing.expect(t,slice.equal(file_bytes(&p,"kit/screen.ui"),before),"named parameters follow the widget without a rewrite")
     record,_:=asset.registry_find_path(&p.registry,"kit/screen.ui")
-    if !testing.expect(t,records_read(p.assets,record.id,&r,context.temp_allocator)) {return}
+    r,_,loaded:=uitree.read(p.assets.registry,p.assets.types,record.id)
+    if !testing.expect(t,loaded) {return}
     if !testing.expect_value(t,len(r.overrides),1) {return}
     testing.expect_value(t,serial.text_field(r.overrides[0].node[:]),"amount")
-    testing.expect_value(t,records_text(&r,r.overrides[0].values.text),"Hits")
+    testing.expect_value(t,ui.tree_string(r.text,r.overrides[0].values.text),"Hits")
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")
-    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"label":"Hits"`),string(serial.writer_bytes(&out)))
+    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"label": "Hits"`),string(serial.writer_bytes(&out)))
+    // With a missing import the source remains readable. A partial write cannot discard it.
+    testing.expect_value(t,asset.registry_memory_remove(&p.registry,"kit/stat.ui"),asset.Error.None)
+    serial.writer_reset(&out)
+    testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")
+    testing.expect(t,slice.equal(serial.writer_bytes(&out),before))
+    _,problem=ui_write(&p,"kit/screen.ui",`{"styles":{}}`)
+    testing.expect(t,problem!="" && slice.equal(file_bytes(&p,"kit/screen.ui"),before))
+}
+
+// An added component field with a zero default migrates by name, without a scene version step.
+@(test)
+an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
+    Before :: struct {
+        reach:f32,
+        mode:enum u8 {Proximity,Look},
+        look_angle,hold_seconds:f32,
+        priority:i16,
+        sight,enabled,exclusive:bool,
+    }
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    s:asset.Scene;asset.scene_init(&s,&types,{0x8a,1});defer asset.scene_destroy(&s)
+    asset.scene_entity_add(&s,1,0,"Lever")
+    old:=Before{4,.Look,15,0.5,3,false,true,true}
+    testing.expect_value(t,asset.scene_set(&s,1,"Interactable",&old),asset.Error.None)
+    data,err:=asset.scene_bytes(&s);defer delete(data)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    c:=upgrade.Context{types=&types}
+    out,changed,error:=upgrade.bytes(data,&c,upgrade.steps());defer delete(out)
+    testing.expect(t,error==.None && !changed)
+    loaded:asset.Scene
+    if !testing.expect_value(t,asset.scene_read(&loaded,&types,data),asset.Error.None) {return}
+    defer asset.scene_destroy(&loaded)
+    start:=escene.INTERACTABLE_DEFAULT
+    item,ok:=asset.scene_get(&loaded,1,"Interactable",escene.Interactable,&start)
+    testing.expect(t,ok && item==escene.Interactable{
+        reach=4,mode=.Look,look_angle=15,hold_seconds=0.5,priority=3,enabled=true,exclusive=true,
+    })
 }
 
 // A document of many entities, each with a component, writes them all: what
@@ -649,7 +706,6 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expectf(t,strings.contains(second,"exactly one root"),"gave '%s'",second)
 }
 
-
 // The bytes the document mirai ui read gives of the .ui path, written back as
 // mirai ui write writes it, and the .strings that write would touch. The
 // bindings are not checked: the test world is not the game of the project.
@@ -661,11 +717,9 @@ ui_round_trip :: proc(p:^Project,path:string,id:base.Asset_Id) -> (bytes:[]u8,te
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if why=ui_read(p,path,&out);why!="" {return}
-    r:Records
-    if !records_read(p.assets,id,&r,context.temp_allocator) {return nil,nil,"it does not read"}
     keys:=texts_read(p.assets,p.source)
     written:Written
-    if bytes,_,why=ui_apply(p,id,&r,string(serial.writer_bytes(&out)),&keys,&written);why!="" {return}
+    if bytes,_,why=ui_apply(p.assets,nil,id,"",string(serial.writer_bytes(&out)),&keys,&written,false,false);why!="" {return}
     texts,why=texts_written(&keys,&p.types,{})
     return
 }
@@ -713,7 +767,7 @@ the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from :: 
 }
 
 // A .ui outside the assets of the project (the theme of the editor) is
-// written back to its own file, in the working compression, and nothing is
+// written back to its own file, as formatted JSON, and nothing is
 // made under the assets; written again, it writes nothing.
 @(test)
 a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
@@ -726,8 +780,7 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
     if elsewhere=="" {return}
     outside:=project.path(elsewhere,"button.ui",allocator=context.temp_allocator)
     original:=file_read_all(project.path(root,"assets/menu/button.ui",allocator=context.temp_allocator))
-    raw,raw_error:=asset.document_written_as(original,.None,context.temp_allocator)
-    if !testing.expect_value(t,raw_error,asset.Error.None) {return}
+    raw:=transmute([]u8)strings.trim_space(string(original))
     testing.expect(t,os.write_entire_file(outside,raw)==nil)
     p:Project
     if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
@@ -745,8 +798,7 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
         testing.expectf(t,write_problem=="" && written.path==outside && written.same==(pass==1),"pass %d: %s %v",pass,write_problem,written)
     }
     now:=file_read_all(outside)
-    working,_:=asset.document_written_as(raw,asset.WORKING_CODECS,context.temp_allocator)
-    testing.expect(t,slice.equal(now,working),"the file is in the working compression")
+    testing.expect(t,slice.equal(now,original),"the file is formatted JSON")
     testing.expect(t,slice.equal(file_read_all(project.path(root,"assets/menu/button.ui",allocator=context.temp_allocator)),original),"the asset of the project stays as it was")
     testing.expect(t,!os.exists(project.path(root,"assets",elsewhere[1:],allocator=context.temp_allocator)),"nothing is made under the assets")
 }
@@ -755,4 +807,70 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
 file_read_all :: proc(path:string) -> []u8 {
     data,_:=os.read_entire_file(path,context.temp_allocator)
     return data
+}
+
+@(test)
+a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"pages")
+    if !copied {return}
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    shell :: "menu/shell.ui"
+    button,why_button:=ui_describe("button",p.assets)
+    testing.expect(t,why_button=="" && button.root=="Button" && button.source=="menu/button.ui",why_button)
+    _,ambiguous:=ui_write(&p,"menu/option.ui",`{"params":{"caption":"text"},"nodes":[{"kind":"Box","children":[{"kind":"Text","name":"text"}]}]}`)
+    testing.expect(t,strings.contains(ambiguous,"ambiguous") && strings.contains(ambiguous,"text.text"),ambiguous)
+    _,why_row:=ui_write(&p,"menu/option.ui",`{"params":{"label":"caption","bind":"control"},"nodes":[{"kind":"Box","children":[{"kind":"Text","name":"caption"},{"kind":"Selector","name":"control"}]}]}`)
+    if !testing.expect(t,why_row=="",why_row) {return}
+    option,why_option:=ui_describe("option",p.assets)
+    testing.expect(t,why_option=="" && len(option.params)==2 && option.params[0].target=="caption.text" && option.params[1].target=="control.bind_value",why_option)
+    _,nested:=ui_write(&p,"menu/nested.ui",`{"use":["menu/option.ui"],"params":{"input":"inner.bind"},"nodes":[{"kind":"option","name":"inner"}]}`)
+    if !testing.expect(t,nested=="",nested) {return}
+    desc,why_desc:=ui_describe("nested",p.assets)
+    testing.expectf(t,why_desc=="" && desc.root=="Box" && len(desc.params)==1 && desc.params[0].type==BIND_KIND_TAKES[.Shown],"%v %s",desc.params,why_desc)
+    list,_:=ui_describe("",p.assets)
+    testing.expect(t,slice.contains(list.widgets,"menu/nested.ui") && !slice.contains(list.widgets,shell))
+    added,problem:=ui_write(&p,shell,`[
+        {"node":"Pause","insert":{"kind":"Box","name":"Sound","tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
+            {"name":"return","kind":"Button","back":true,"row_span":2}]}},
+        {"node":"pause","insert":{"name":"audio","kind":"button","set":{"$page":"Sound"},"text":"Sound"}},
+        {"node":"audio","move":"pause","before":"pause_quit"},
+        {"node":"audio","set":{"text":"Audio"}},
+        {"node":"Sound","set":{"padding":8}},
+        {"node":"Sound","rename":"Audio"}
+    ]`,patch=true)
+    if !testing.expect(t,problem=="",problem) {return}
+    testing.expect_value(t,added.made,3)
+    out:serial.Writer
+    serial.writer_init(&out,0,context.temp_allocator)
+    testing.expect_value(t,ui_read(&p,shell,&out,"audio"),"")
+    doc:=string(serial.writer_bytes(&out))
+    testing.expectf(t,strings.contains(doc,`"$page":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
+    serial.writer_reset(&out)
+    testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
+    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"tracks":[120,"grow"]`))
+    for part in ([?]string{`"row_tracks":[32,"grow"]`,`"row_span":2`,`"name":"return"`}) {
+        testing.expectf(t,strings.contains(string(serial.writer_bytes(&out)),part),"%s",string(serial.writer_bytes(&out)))
+    }
+    matches,why:=asset_search(p.assets,"Audio","ui","$page")
+    testing.expect(t,why=="",why)
+    testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="audio" && !matches.truncated)
+    skipped,skip_error:=asset_search(p.assets,"Audio","ui","$page",1)
+    testing.expect(t,skip_error=="" && len(skipped.matches)==0 && skipped.next_offset==0)
+    before:=slice.clone(file_bytes(&p,shell),context.temp_allocator)
+    for patch in ([?]string{
+        `[{"node":"audio","set":{"text":"changed"}},{"node":"Audio","remove":true}]`,
+        `{"node":"Audio","move":"return"}`,
+        `{"node":"Audio","rename":"PauseHome"}`,
+        `{"node":"audio","set":{"children":[]}}`,
+        `{"node":"audio","set":{"back":true}}`,
+        `{"node":"audio","set":{"nonexistent":"hidden"}}`,
+    }) {
+        _,bad:=ui_write(&p,shell,patch,patch=true)
+        testing.expectf(t,bad!="" && slice.equal(before,file_bytes(&p,shell)),"refuse %s, got %s",patch,bad)
+    }
+    removed,why2:=ui_write(&p,shell,`[{"node":"audio","remove":true},{"node":"Audio","remove":true}]`,patch=true)
+    testing.expect(t,why2=="",why2)
+    testing.expect_value(t,removed.removed,3)
 }

@@ -5,7 +5,7 @@ import "mirai:std/base"
 
 // Subtrees the context draws again from what they drew, without building
 // them: an interface whose values, size and asset did not change and that no
-// input reaches. retained_begin says whether to build it; when it does not,
+// input reaches. retained says whether to build it; when it does not,
 // the geometry, the shapes and the widgets of its last build come back in
 // the layers it drew them in, and the pointer and navigation find its widgets
 // where they were. Only what floats can be kept: a subtree that lays out in
@@ -33,7 +33,9 @@ Retained :: struct {
     frame:u64,       // the last frame it was built or drawn again
     size:[2]f32,
     scale,density:f32,
-    atlas:[2]int,    // of the font, when it was kept: glyphs move when it grows
+    font_revision:u32,
+    safe:Rect,
+    redraw:f64,
     vertices:[dynamic]Vertex,  // quads of shapes name them from the first shape of their segment
     shapes:[dynamic]Shape,
     commands:[dynamic]Retained_Command,
@@ -87,32 +89,36 @@ retained_touched :: proc(ctx:^Context,r:^Retained) -> bool {
 }
 
 // Whether to build the subtree id: false when what it drew with this key is
-// drawn again instead. A subtree is not kept inside another. Call
-// retained_end after building it.
-retained_begin :: proc(ctx:^Context,id:Id,key:u64) -> (build:bool) {
-    if ctx.retaining!=0 {return true}
+// drawn again instead. Use as if retained(ctx,id,key) { ... }. Only the
+// outermost scope owns a recording, including any nested widgets.
+@(deferred_in=retained_end)
+retained :: proc(ctx:^Context,id:Id,key:u64,enabled:=true) -> (build:bool) {
+    if !enabled || ctx.retaining!=0 || id==0 {return true}
     r:=retained_find(ctx,id)
     if r==nil {return true}
-    same:=r.valid && r.key==key && r.size==ctx.size && r.scale==ctx.scale && r.density==ctx.font.density && r.atlas=={ctx.font.width,ctx.font.height}
+    same:=r.valid && r.key==key && r.size==ctx.size && r.scale==ctx.scale && r.density==ctx.font.density && r.safe==ctx.safe && r.font_revision==ctx.font.revision && ctx.time<r.redraw
     if same && !retained_touched(ctx,r) {
         r.frame=ctx.stats.frame
+        redraw_at(ctx,r.redraw)
         retained_replay(ctx,r)
         return false
     }
     r.key,r.valid,r.built,r.capturable=key,false,true,true
     r.frame=ctx.stats.frame
-    r.size,r.scale,r.density,r.atlas=ctx.size,ctx.scale,ctx.font.density,{ctx.font.width,ctx.font.height}
+    r.size,r.scale,r.density=ctx.size,ctx.scale,ctx.font.density
+    r.safe,r.font_revision,r.redraw=ctx.safe,ctx.font.revision,max(f64)
     r.widget_first,r.link_first,r.group_first=ctx.widget_count,ctx.link_count,ctx.group_count
     r.hot,r.focus=ctx.hot,ctx.focus if ctx.focus_ring else 0
     ctx.retaining=u8(mem.ptr_sub(r,&ctx.retained[0]))+1
     return true
 }
 
-retained_end :: proc(ctx:^Context,id:Id) {
-    if ctx.retaining==0 {return}
+@(private)
+retained_end :: proc(ctx:^Context,id:Id,key:u64,enabled:bool) {
+    if !enabled || ctx.retaining==0 {return}
     r:=&ctx.retained[ctx.retaining-1]
-    ctx.retaining=0
     if r.id!=id {return}
+    ctx.retaining=0
     r.widget_last,r.link_last,r.group_last=ctx.widget_count,ctx.link_count,ctx.group_count
     clear(&r.vertices);clear(&r.shapes);clear(&r.commands);clear(&r.segments)
 }
@@ -156,7 +162,7 @@ retained_draw :: proc(ctx:^Context,data:u64) {
     for c in r.commands[segment.first_command:][:segment.commands] {
         n:=int(c.count)
         if d.count+n>len(d.vertices) || d.region.data!=nil && !base_region_commit(d,n) || d.command_count>=len(d.commands)-d.accepted_layers {
-            d.dropped_vertices+=u32(n)
+            if d.command_count>=len(d.commands)-d.accepted_layers {d.dropped_commands+=1} else {d.dropped_vertices+=u32(n)}
             at+=n
             continue
         }

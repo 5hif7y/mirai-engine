@@ -54,6 +54,11 @@ mirai-editor --project ./demo --scene main.scene --headless --density 1.5 --fram
 -> `between_frames` -> `services_poll`. In Play, the editor runs all phases except `fixed`; in Edit,
 `dt` is 0.
 
+- In interactive Edit, including `editor.input`, a settled viewport can stay on screen. The
+  editor still runs its steps, including UI layout, and services on every iteration. The renderer
+  [checks the view and UI separately](../../mirai-rendering/references/views.md#frame-and-views).
+  FPS counts fresh images only, so the counter cannot keep redrawing its own overlay.
+  Play, explicit frame advances, captures and profiling keep drawing.
 - Unfocused outside Play/Simulate and idle (`> API_ACTIVE`) throttles to `EDITOR_BACKGROUND_FPS`
   (`platform.set_background`); a session's transfers do not wait for its frames
   ([collaboration](collaboration.md#what-travels)).

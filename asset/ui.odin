@@ -15,7 +15,8 @@ import uf "mirai:std/ui_format"
 //   parts       the animations a sequence or a parallel plays
 //   anim_sets   the animation a node plays when it is shown, hidden or clicked
 //   fonts       the .font assets the styles name
-//   grid_tracks  the widths of the columns of the grids that name them
+//   grid_tracks  ranges of column widths and row heights in grid_sizes
+//   responsive   conditional layout and look patches of nodes and styles
 //   tokens       values by name that styles and other files take
 //   token_uses   which values of styles name them
 //   params       the parameters of the widget this file is, and where each goes
@@ -27,12 +28,12 @@ import uf "mirai:std/ui_format"
 //
 // The rows are the records of ui.Tree_Data: the ui package declares and
 // loads them, and this one stores them as it does any typed table. What the
-// structure of both is judged by is in std/ui_format. A program
-// that links both reads and writes the file: runtime.ui_tree_document and
-// runtime.ui_tree_view.
+// structure of both is judged by is in std/ui_format. Only cook/uitree writes these tables.
 
-UI_VERSION :: 14
+UI_VERSION :: 23
 
+UI_TABLE_STATES :: "states"
+UI_TABLE_SETS :: "sets"
 UI_TABLE_NODES :: "nodes"
 UI_TABLE_STYLES :: "styles"
 UI_TABLE_VARIANTS :: "variants"
@@ -47,6 +48,8 @@ UI_TABLE_ANIM_SETS :: "anim_sets"
 UI_TABLE_FONTS :: "fonts"
 UI_TABLE_STYLE_INFOS :: "style_infos"
 UI_TABLE_GRID_TRACKS :: "grid_tracks"
+UI_TABLE_GRID_SIZES :: "grid_sizes"
+UI_TABLE_RESPONSIVE :: "responsive"
 UI_TABLE_TOKENS :: "tokens"
 UI_TABLE_TOKEN_USES :: "token_uses"
 UI_TABLE_PARAMS :: "params"
@@ -54,22 +57,28 @@ UI_TABLE_TEXT :: "text"
 
 // The fields of the records that refer to other rows, read by name whatever
 // the layout of the file.
-@(private="file") Ui_String_Links :: struct {offset,length:u32}
-@(private="file") Ui_Layout_Links :: struct {tracks:u16}
+@(private="file") Ui_Layout_Links :: struct {tracks,row_tracks:u16}
+@(private="file") Ui_Range :: struct {first,count:u32}
 @(private="file") Ui_Node_Links :: struct {
+    responsive:Ui_Range,
+    set_first,set_count:u32,back:bool,drop_mode:u8,
     kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
-    name:[64]u8 `mirai:"text"`,text:Ui_String_Links,layout:Ui_Layout_Links,flags:u16,
-    bind_text,bind_format,bind_value,bind_visible,bind_selected,bind_disabled:[128]u8 `mirai:"text"`,
-    bind_items,bind_key,bind_image,bind_tint,bind_variant:[128]u8 `mirai:"text"`,
+    name:[64]u8 `mirai:"text"`,layout:Ui_Layout_Links,flags:u16,
+    text,value,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
+    bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
+    bind_items,bind_key,bind_image,bind_tint,bind_variant:uf.Tree_String,
+    nav:[4]uf.Tree_String,
 }
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
 @(private="file") Ui_Override_Links :: struct {instance:u32,node:[64]u8 `mirai:"text"`,fields:u32,values:Ui_Node_Links}
 @(private="file") Ui_Font_Links :: struct {font:u8}
+@(private="file") Ui_Image_Links :: struct {vector:uf.Vector_Path,texture:base.Asset_Id}
 @(private="file") Ui_Font_Row :: struct {font:base.Asset_Id}
 @(private="file") Ui_Style_Links :: struct {text:Ui_Font_Links}
 @(private="file") Ui_Patch_Links :: struct {values:Ui_Style_Links}
 @(private="file") Ui_Variant_Links :: struct {style:u16,patch:Ui_Patch_Links}
-@(private="file") Ui_Style_Info_Links :: struct {from:u16}
+@(private="file") Ui_Style_Info_Links :: struct {from:u16,responsive:Ui_Range}
+@(private="file") Ui_Responsive_Links :: struct {values:Ui_Style_Links}
 
 @(private="file") Ui_Anim_Links :: struct {kind:u8,first,count:u32}
 @(private="file") Ui_Track_Links :: struct {first_key,key_count:u32}
@@ -98,6 +107,14 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
         return found?table.rows:0
     }
     nodes:=rows(a,types,UI_TABLE_NODES,Ui_Node_Links) or_return
+    states:=rows(a,types,UI_TABLE_STATES,uf.Assignment) or_return
+    actions:=rows(a,types,UI_TABLE_SETS,uf.Assignment) or_return
+    for &s,i in states {
+        if !uf.assignment_valid(&s,true) {return false}
+        for &other in states[:i] {if other.path==s.path {return false}}
+    }
+    for &s in actions {if !uf.assignment_valid(&s,false) {return false}}
+    for &n in nodes {if !uf.node_actions_valid(&n,len(actions)) {return false}}
     anims:=rows(a,types,UI_TABLE_ANIMS,Ui_Anim_Links) or_return
     tracks:=rows(a,types,UI_TABLE_TRACKS,Ui_Track_Links) or_return
     keys:=rows(a,types,UI_TABLE_KEYS,Ui_Key_Time) or_return
@@ -105,18 +122,31 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
     sets:=rows(a,types,UI_TABLE_ANIM_SETS,Ui_Set_Links) or_return
     components:=rows(a,types,UI_TABLE_COMPONENTS,Ui_Component_Links) or_return
     overrides:=rows(a,types,UI_TABLE_OVERRIDES,Ui_Override_Links) or_return
+    for &o in overrides {if !uf.node_actions_valid(&o.values,len(actions)) {return false}}
     variants:=rows(a,types,UI_TABLE_VARIANTS,Ui_Variant_Links) or_return
     styled:=rows(a,types,UI_TABLE_STYLES,Ui_Style_Links) or_return
     infos:=rows(a,types,UI_TABLE_STYLE_INFOS,Ui_Style_Info_Links) or_return
     font_rows:=rows(a,types,UI_TABLE_FONTS,Ui_Font_Row) or_return
     styles,images,fonts:=count(a,UI_TABLE_STYLES),count(a,UI_TABLE_IMAGES),len(font_rows)
-    text,grids:=u64(count(a,UI_TABLE_TEXT)),count(a,UI_TABLE_GRID_TRACKS)
+    image_rows:=rows(a,types,UI_TABLE_IMAGES,Ui_Image_Links) or_return
+    grids:=rows(a,types,UI_TABLE_GRID_TRACKS,Ui_Range) or_return
+    rules:=rows(a,types,UI_TABLE_RESPONSIVE,Ui_Responsive_Links) or_return
+    text,sizes:=count(a,UI_TABLE_TEXT),count(a,UI_TABLE_GRID_SIZES)
+    for &image in image_rows {
+        if !uf.vector_valid(image.vector,text) || image.vector.path.length>0 && image.texture!={} {return false}
+    }
+    fits :: proc(run:Ui_Range,limit:int) -> bool {return u64(run.first)+u64(run.count)<=u64(limit)}
+    if len(grids)>int(max(u16)) {return false}
+    for grid in grids {if grid.count==0 || !fits(grid,sizes) {return false}}
+    for rule in rules {if !uf.style_font_exists(rule.values.text.font,fonts) {return false}}
+    for node in nodes {if !fits(node.responsive,len(rules)) {return false}}
+    for o in overrides {if !fits(o.values.responsive,len(rules)) {return false}}
     for font in font_rows {if font.font=={} {return false}}
     for variant in variants {if int(variant.style)>=max(styles,1) || !uf.style_font_exists(variant.patch.values.text.font,fonts) {return false}}
     for style in styled {if !uf.style_font_exists(style.text.font,fonts) {return false}}
     if len(infos)>styles {return false}
-    for info in infos {if int(info.from)>len(components) {return false}}
-    if !ui_components_check(nodes,components,overrides,styles,images,len(sets),text,grids) {return false}
+    for info in infos {if int(info.from)>len(components) || !fits(info.responsive,len(rules)) {return false}}
+    if !ui_components_check(nodes,components,overrides,styles,images,len(sets),text,len(grids)) {return false}
     if len(anims)>=int(max(u16)) {return false}
     clip_tracks,clip_keys,group_parts:=0,0,0
     for anim,at in anims {
@@ -153,12 +183,8 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
     return true
 }
 
-// Texts are bytes of the text table.
 @(private="file")
-ui_inside :: proc "contextless" (s:Ui_String_Links,text:u64) -> bool {return u64(s.offset)+u64(s.length)<=text}
-
-@(private="file")
-ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Links,overrides:[]Ui_Override_Links,styles,images,sets:int,text:u64,grids:int) -> bool {
+ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Links,overrides:[]Ui_Override_Links,styles,images,sets,text,grids:int) -> bool {
     if len(components)>=int(max(u16)) || len(nodes)>65535 {return false}
     for &component,i in components {
         name:=serial.text_field(component.name[:])
@@ -166,7 +192,7 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
         for &earlier in components[:i] {if serial.text_field(earlier.name[:])==name {return false}}
     }
     for &override in overrides {
-        if int(override.instance)>=len(nodes) || uf.Node_Kind(nodes[override.instance].kind)!=.Component || override.fields&uf.NODE_FIELDS_UNKNOWN!=0 {return false}
+        if !uf.node_strings_valid(&override.values,text) || int(override.instance)>=len(nodes) || uf.Node_Kind(nodes[override.instance].kind)!=.Component || override.fields&uf.NODE_FIELDS_UNKNOWN!=0 {return false}
         name:=serial.text_field(override.node[:])
         if name=="" || len(name)>=len(override.node) {return false}
     }
@@ -178,10 +204,8 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
         if source.parent>=0 {
             holder:=uf.Node_Kind(nodes[source.parent].kind)
             if !uf.node_kind_holds(holder) && holder!=.Component || int(source.parent+subtree[source.parent])+1!=at {return false}
-            // A List holds one node: the first after it.
-            if holder==.List && int(source.parent)+1!=at {return false}
         }
-        if kind==.List && (at+1>=len(nodes) || int(nodes[at+1].parent)!=at) {return false}
+        if !uf.child_count_valid(nodes,at) {return false}
         for ancestor:=source.parent;ancestor>=0;ancestor=nodes[ancestor].parent {subtree[ancestor]+=1}
         depth:=depths[source.parent]+1 if source.parent>=0 else 0
         if depth>=uf.TREE_DEPTH || source.component_fields&uf.NODE_FIELDS_UNKNOWN!=0 {return false}
@@ -191,26 +215,15 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
         if name!="" {
             for &earlier in nodes[:at] {if serial.text_field(earlier.name[:])==name {return false}}
         }
-        present:uf.Bindings
-        if source.bind_text[0]!=0     {present+={.Text}}
-        if source.bind_format[0]!=0   {present+={.Format}}
-        if source.bind_value[0]!=0    {present+={.Value}}
-        if source.bind_visible[0]!=0  {present+={.Visible}}
-        if source.bind_selected[0]!=0 {present+={.Selected}}
-        if source.bind_disabled[0]!=0 {present+={.Disabled}}
-        if source.bind_items[0]!=0    {present+={.Items}}
-        if source.bind_key[0]!=0      {present+={.Key}}
-        if source.bind_image[0]!=0    {present+={.Image}}
-        if source.bind_tint[0]!=0     {present+={.Tint}}
-        if source.bind_variant[0]!=0  {present+={.Variant}}
-        if problem,_:=uf.node_bindings_check(kind,present);problem!=.None {return false}
+        if !uf.node_strings_valid(&source,text) {return false}
+        if problem,_:=uf.node_bindings_check(kind,uf.node_bindings(&source));problem!=.None {return false}
         if kind==.Component {
             // Its nodes, what overrides them and the Slot that takes what it holds are checked when the two load together.
             if source.component==0 || int(source.component)>len(components) || name=="" {return false}
             continue
         }
         if source.component!=0 || int(source.style)>=max(styles,1) || int(source.image)>images || int(source.anims)>sets {return false}
-        if !ui_inside(source.text,text) || int(source.layout.tracks)>grids {return false}
+        if int(max(source.layout.tracks,source.layout.row_tracks))>grids {return false}
     }
     return true
 }

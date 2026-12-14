@@ -228,9 +228,7 @@ drop_panel :: proc(s:^editor.Session,tool:^Drop_Tool,input:core.Input) {
             editor.command_button(s,"drop_confirm",{label="Confirm",variant="field",width=-1,center=true})
             editor.command_button(s,"drop_cancel",{label="Cancel",variant="field",width=-1,center=true})
         }
-        editor.row_begin(ctx,"Mesh")
-        _=editor.geometry_choice(s,ui.id(ctx,"mesh"),&tool.mesh)
-        editor.row_end(ctx)
+        if kit.property(ctx,"Mesh") {_=editor.geometry_choice(s,ui.id(ctx,"mesh"),&tool.mesh)}
         speed,height,scale:=f64(tool.speed),f64(tool.height),f64(tool.scale)
         if kit.property(ctx,"Speed") {
             if ui.number_field(ctx,ui.id(ctx,"speed"),&speed,{min=0.1,max=60,has_min=true,has_max=true,speed=0.1,unit="/s"}).changed {tool.speed=f32(speed)}

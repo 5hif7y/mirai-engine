@@ -1,0 +1,26 @@
+{
+  "project": "game",
+  "prompt": "In menu/shell.ui only, add an Audio page named Audio to the local Pause switcher. Put a button named pause_audio in pause before pause_quit that opens it, and a button named audio_back on the new page that returns to the previous page. Keep existing controls and leave game code unchanged. Save the asset.",
+  "only_files": ["assets/menu/shell.ui"],
+  "checks": [
+    {"ui":"menu/shell.ui","document":{"state":{"page":"PauseHome"}},"nodes":{
+      "Pause":{"kind":"Switcher","bind_value":"$page"},
+      "Audio":{"parent":"Pause"},
+      "pause_audio":{"parent":"pause","set":{"$page":"Audio"}},
+      "audio_back":{"back":true},
+      "pause_settings":{"set":{"$page":"Settings"}},
+      "pause_resume":{"set":{"Shell.page":"Playing"}}
+    }},
+    {"ui":"menu/main.ui","nodes":{"menu_play":{"set":{"Shell.page":"Playing"}}}},
+    {"scenario":{"steps":[
+      {"name":"open","method":"play.step","params":{"for":30}},
+      {"name":"play","method":"play.step","params":{"press":"menu_play","for":10}},
+      {"name":"pause","method":"play.step","params":{"segments":[{"for":2,"keys":["Escape"]},{"for":10}]}},
+      {"name":"audio","method":"play.step","params":{"press":"pause_audio","for":10}},
+      {"name":"back","method":"play.step","params":{"press":"audio_back","for":10}},
+      {"name":"resume","method":"play.step","params":{"press":"pause_resume","for":10}},
+      {"name":"playing","method":"play.check","params":{"conditions":[{"storage":"Shell","field":"page","compare":"Equal","text":"Playing"}]}}
+    ]}},
+    {"unchanged":{}}
+  ]
+}

@@ -106,9 +106,6 @@ sections_relayout :: proc(s:^Session,m:^core.World_Migration) {
         }
     }
     if watch:=core.world_storage_of(core.world_ref(s.editor_world,s.info,.Editor),Sections_Watch);watch!=nil {clear(&watch.seen)}
-    // What a panel changed is kept by offsets of the old layout: Restore no longer applies to it.
-    clear(&s.panels.kept)
-    clear(&s.panels.kept_bytes)
 }
 
 // An array by table of the old layout, by table of the new one: a new table

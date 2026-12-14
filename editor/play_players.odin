@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "mirai:core"
+import "mirai:editor/kit"
 import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:platform"
@@ -80,7 +81,7 @@ play_devices_menu :: proc(s:^Session,count:int) {
         name:=pad.connected?fmt.tprintf("%v",pad.family):"offline"
         options[int(Play_Device.Gamepad_1)+i]=fmt.tprintf("Gamepad %d (%s)",i+1,name)
     }
-    ui.menu_header(ctx,"Input")
+    ui.menu_header(ctx,"Input",kit.caption_style(ctx))
     for i in 0..<clamp(count,0,PLAYER_PROCESSES) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),padding={6,2,6,2},gap=8,align_y=.Center}) {
             ui.label(ctx,fmt.tprintf("P%d",i+1),ui.metric(ctx,"font_small"),ui.tone(ctx,"text"))

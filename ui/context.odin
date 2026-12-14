@@ -29,7 +29,7 @@ Context_Desc :: struct {
     max_text:int,       // bytes of text kept until the frame is drawn (65536)
     max_scopes:int,     // animated subtrees (256)
     max_panels:int,     // world panels (32)
-    max_grid_tracks:int, // rows of grid tracks a frame holds (64): grid_tracks_add
+    max_grid_tracks:int, // individual grid sizes a frame holds (1024): grid_tracks_add
     fonts:[][]byte,     // TrueType files that outlive the context; Inter when empty
     font_sizes:[]i32,   // em sizes rasterized on their own; those of the editor when empty
     // A font on demand of the owner of the context, borrowed: the context
@@ -74,11 +74,14 @@ Widget :: struct {
     surface:u16,
     flags:Widget_Flags,
     effect_clip:u16,
+    paint_order:i32,
     order:i16,   // where Tab reaches it: those with an order first, by it; 0 after them, as built
     group:Id,    // navigation stays among the widgets of the group of the one with the focus
     rect:Rect,   // as laid out
     piece_of:i32,// of a piece of a text after the first of its span: the widget of that one, plus one
     area:Rect,   // the part of rect the pointer reaches
+    scissor:Rect, // clip rows belong to one frame, widgets can be replayed
+    text_overflow:bool,
 }
 
 // Where the focus goes from a widget, up, right, down and left, before the
@@ -151,6 +154,7 @@ Context :: struct {
     pointer:[2]f32,     // in the units of the surface being built
     screen_pointer:[2]f32,
     time:f64,           // seconds added up from Input.dt
+    redraw:f64,         // next deadline on this context's clock
     in_frame:bool,
 
     widgets,previous:[]Widget,
@@ -161,6 +165,7 @@ Context :: struct {
     clip_stack:[LAYOUT_DEPTH+POPUP_DEPTH]u16,clip_depth,clip_skipped:int,
     paints:[]Paint,paint_count:int,
     text_open:Text_Open,
+    selection:Text_Selection,
     widget_pieces:int,  // where the widgets frame_end adds for the pieces of texts start
     text:[]u8,text_length:int,
     draw:Draw,
@@ -212,7 +217,9 @@ Context :: struct {
     pointer_moved:bool,
     last_pointer:[2]f32,
     cursor:Cursor,      // the shape the pointer asks for this frame
-    dropped_before:u32,
+    before:Stats,
+    drops:Capacity_Set, // of the last completed frame
+    growth:Capacity_Set, // still eligible to grow before the next frame
     activate:Id,        // focused widget the keyboard or gamepad activated this frame
     disabled_depth:int,
     invisible:int,      // scopes of what keeps its room but draws nothing and takes no input
@@ -260,6 +267,12 @@ Frame :: struct {
 
 context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     ctx^={}
+    if desc.max_elements>CONTEXT_LIMIT.max_elements || desc.max_widgets>CONTEXT_LIMIT.max_widgets ||
+       desc.max_paints>CONTEXT_LIMIT.max_paints || desc.max_text>CONTEXT_LIMIT.max_text ||
+       desc.max_vertices>CONTEXT_LIMIT.max_vertices || desc.max_commands>CONTEXT_LIMIT.max_commands ||
+       desc.max_shapes>CONTEXT_LIMIT.max_shapes || desc.max_grid_tracks>CONTEXT_LIMIT.max_grid_tracks ||
+       desc.max_transitions>CONTEXT_LIMIT.max_transitions || desc.max_text_words>CONTEXT_LIMIT.max_text_words ||
+       desc.max_panels>int(max(u16)) || desc.max_scopes>int(max(u16)) || desc.max_layers>int(max(u16)) {return false}
     ctx.allocator=desc.allocator if desc.allocator.procedure!=nil else context.allocator
     ctx.navigation=desc.navigation
     ctx.clipboard_get,ctx.clipboard_set,ctx.clipboard_user=desc.clipboard_get,desc.clipboard_set,desc.clipboard_user
@@ -283,7 +296,7 @@ context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     ctx.paints=slice(Paint,count(desc.max_paints,ctx.max_elements),a,&ok)
     ctx.text=slice(u8,count(desc.max_text,65536),a,&ok)
     vertices:=count(desc.max_vertices,262144)
-    if base.region_reserve(&ctx.draw.region,vertices*size_of(Vertex)) {
+    if base.region_reserve(&ctx.draw.region,CONTEXT_LIMIT.max_vertices*size_of(Vertex)) {
         ctx.draw.vertices=base.region_slice(&ctx.draw.region,Vertex,vertices)
     } else {ok=false}
     ctx.draw.commands=slice(Draw_Command,count(desc.max_commands,256),a,&ok)
@@ -312,7 +325,7 @@ context_init :: proc(ctx:^Context,desc:Context_Desc) -> bool {
     ctx.draw.font_quad=quad_pack(.Glyph,desc.font_texture)
 
     words:=desc.max_text_words if desc.max_text_words>0 else ctx.max_elements*2
-    if !layout_init(&ctx.layout,a,ctx.max_elements,words,len(ctx.text),count(desc.max_grid_tracks,64),count(desc.max_transitions,64)) {context_destroy(ctx);return false}
+    if !layout_init(&ctx.layout,a,ctx.max_elements,words,len(ctx.text),count(desc.max_grid_tracks,1024),count(desc.max_transitions,64)) {context_destroy(ctx);return false}
     if desc.sheet!=nil && !context_sheet_set(ctx,desc.sheet^) {context_destroy(ctx);return false}
     return true
 }
@@ -435,10 +448,14 @@ id_table_find :: proc(t:^Id_Table,id:Id) -> (place:i32,found:bool) {
 // Adds the widths of the columns of a Grid to the frame and returns what its
 // Layout.tracks names them by; 0 when the frame holds no more (counted in
 // Stats.dropped_tracks), and the Grid has columns of one width.
-grid_tracks_add :: proc(ctx:^Context,tracks:Grid_Tracks) -> u16 {
+grid_tracks_add :: proc(ctx:^Context,sizes:[]Size) -> u16 {
     t:=&ctx.layout
-    if t.track_count>=len(t.tracks) || t.track_count>=int(max(u16)) {ctx.stats.dropped_tracks+=1;return 0}
-    t.tracks[t.track_count]=tracks
+    if len(sizes)==0 || len(sizes)>len(t.sizes)-t.size_count || t.track_count>=len(t.tracks) {
+        ctx.stats.dropped_tracks+=1
+        return 0
+    }
+    t.tracks[t.track_count]={u32(t.size_count),u32(len(sizes))}
+    t.size_count+=copy(t.sizes[t.size_count:],sizes)
     t.track_count+=1
     return u16(t.track_count)
 }
@@ -448,7 +465,7 @@ grid_tracks_add :: proc(ctx:^Context,tracks:Grid_Tracks) -> u16 {
 // Copies text so it lasts until the frame is drawn, whatever buffer it came from.
 text_store :: proc(ctx:^Context,text:string) -> string {
     if len(text)==0 {return ""}
-    if ctx.text_length+len(text)>len(ctx.text) {ctx.stats.dropped_text+=1;return ""}
+    if len(text)>len(ctx.text)-ctx.text_length {ctx.stats.dropped_text+=1;return ""}
     stored:=ctx.text[ctx.text_length:][:len(text)]
     copy(stored,text)
     ctx.text_length+=len(text)
@@ -457,7 +474,7 @@ text_store :: proc(ctx:^Context,text:string) -> string {
 // Room for formatted text that lasts until the frame is drawn; give back what
 // was not used with text_commit.
 text_reserve :: proc(ctx:^Context,size:int) -> []u8 {
-    if ctx.text_length+size>len(ctx.text) {ctx.stats.dropped_text+=1;return nil}
+    if size<0 || size>len(ctx.text)-ctx.text_length {ctx.stats.dropped_text+=1;return nil}
     return ctx.text[ctx.text_length:][:size]
 }
 text_commit :: proc(ctx:^Context,used:string) -> string {
@@ -555,7 +572,26 @@ clips_resume :: proc(ctx:^Context) {
 
 @(private)
 dropped_total :: proc "contextless" (s:^Stats) -> u32 {
-    return s.dropped_elements+s.dropped_widgets+s.dropped_paints+s.dropped_vertices+s.dropped_commands+s.dropped_text+s.dropped_scopes+s.dropped_panels+s.dropped_clips+s.layout_errors+s.dropped_shapes+s.dropped_layers+s.dropped_tree+s.dropped_tracks+s.dropped_nesting+s.dropped_transitions
+    return s.dropped_elements+s.dropped_widgets+s.dropped_paints+s.dropped_vertices+s.dropped_commands+s.dropped_text+s.dropped_text_words+s.dropped_scopes+s.dropped_panels+s.dropped_clips+s.layout_errors+s.dropped_shapes+s.dropped_layers+s.dropped_tree+s.dropped_tracks+s.dropped_nesting+s.dropped_transitions
+}
+
+// Earliest time on this context's clock at which a widget needs another
+// frame. A retained widget keeps its deadline across replays.
+redraw_at :: proc "contextless" (ctx:^Context,when_due:f64) {
+    ctx.redraw=min(ctx.redraw,when_due)
+    if ctx.retaining!=0 {
+        r:=&ctx.retained[ctx.retaining-1]
+        r.redraw=min(r.redraw,when_due)
+    }
+}
+
+// Called only when input, data and surface are unchanged. On success time
+// advances without opening a frame. Otherwise frame_begin takes this dt.
+frame_idle :: proc "contextless" (ctx:^Context,dt:f32) -> bool {
+    next:=ctx.time+f64(dt)
+    if ctx.in_frame || ctx.stats.frame==0 || ctx.focus_pending || ctx.reveal_next!=0 || next>=ctx.redraw {return false}
+    ctx.time=next
+    return true
 }
 
 // Begun inside a frame that was not ended, it starts over and that frame is lost.
@@ -575,10 +611,13 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     ctx.pointer_moved=input.pointer!=ctx.last_pointer
     ctx.last_pointer=input.pointer
     ctx.time+=f64(input.dt)
+    ctx.redraw=max(f64)
     ctx.stats.frame+=1
-    ctx.dropped_before=dropped_total(&ctx.stats)
+    ctx.before=ctx.stats
+    ctx.drops,ctx.growth={},{}
+    ctx.layout.uncached_words=0
 
-    ctx.widget_count=0;ctx.paint_count=0;ctx.text_length=0;ctx.text_open={}
+    ctx.widget_count=0;ctx.paint_count=0;ctx.text_length=0;ctx.text_open={};ctx.selection.row=-1
     ctx.effect_count=1;ctx.effect_clip=0;ctx.effect_depth=0;ctx.effect_skipped=0;ctx.effect_refused=0
     ctx.clip_count=1;ctx.clip_depth=0;ctx.clip_skipped=0;ctx.scope_count=1;ctx.scope=0
     ctx.scopes[0]={m=AFFINE_IDENTITY,tint={1,1,1,1}}
@@ -589,7 +628,7 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     ctx.tooltip="";ctx.modal_open=false;ctx.activate=0
     ctx.press_used=false;ctx.right_press_used=false;ctx.escape_used=false
     ctx.popup.depth=0
-    ctx.layout.track_count=0
+    ctx.layout.track_count,ctx.layout.size_count=0,0
     draw_reset(&ctx.draw,{0,0,ctx.size.x,ctx.size.y},ctx.scale,ctx.font.density)
 
     // A drag ends when the button that holds it is let go: a Drop under the
@@ -648,9 +687,21 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
         ctx.stats.layout_errors+=u32(t.duplicates)
         if t.overflow {ctx.stats.dropped_elements+=1}
         for &w in ctx.widgets[:ctx.widget_count] {
-            if rect,found:=layout_find(t,w.id);found {w.rect=rect}
+            if index:=layout_index(t,w.id);index!=0 {
+                w.rect=t.nodes[index].box
+                w.paint_order=t.nodes[index].paint_order
+                w.text_overflow=t.nodes[index].text_overflow
+                if q:=t.nodes[index].query;q!=0 {
+                    old,found:=widget_rect(ctx,w.id)
+                    if !found || old.w!=w.rect.w || old.h!=w.rect.h {
+                        redraw_at(ctx,ctx.time)
+                        if q>1 {ctx.retained[q-1].capturable=false}
+                    }
+                }
+            }
         }
         text_widgets_place(ctx)
+        selection_place(ctx)
         // A clip of another scope is in other coordinates: a scaled game in a clipped stage.
     for &c in ctx.clips[1:ctx.clip_count] {
             if rect,found:=layout_find(t,c.id);found {c.rect=rect}
@@ -665,6 +716,7 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
         w.area=w.rect
         if w.clip!=0 && ctx.clips[w.clip].scope==w.scope {
             c:=&ctx.clips[w.clip]
+            w.scissor=c.rect
             w.area=rect_intersect(w.rect,c.rect)
             if c.scroll && (w.area.w<=0 || w.area.h<=0) && c.rect.w>0 && c.rect.h>0 && w.rect.w>0 && w.rect.h>0 {w.flags+={.Scrolled}}
         }
@@ -705,12 +757,17 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
     s.scopes,s.panels=u32(ctx.scope_count-1),u32(ctx.previous_panel_count)
     s.text_measured,s.text_reused=u32(ctx.layout.measured),u32(ctx.layout.reused)
     ctx.layout.measured,ctx.layout.reused=0,0
+    s.dropped_text_words+=ctx.layout.uncached_words
     ctx.in_frame=false
+    if dropped_total(s)!=dropped_total(&ctx.before) {
+        context_overflow(ctx)
+        for &r in ctx.retained {r.valid=false}
+    }
     return {
         vertices=d.vertices[:d.count],commands=d.commands[:d.command_count],shapes=d.shapes[:d.shape_count],layers=d.layers[:d.layer_count],placements=ctx.placements[:ctx.previous_panel_count],
         pointer_consumed=ctx.over || ctx.active!=0,
         keyboard_consumed=ctx.edit.id!=0 || ctx.popup.count>0 || ctx.modal_open || (ctx.navigation && ctx.focus!=0),
-        overflow=dropped_total(s)!=ctx.dropped_before,
+        overflow=ctx.drops!={},
         transitioning=transitioning,
     }
 }
@@ -729,4 +786,121 @@ paint_select :: proc(ctx:^Context,surface,scope:u16) {
     }
     s:=&ctx.scopes[scope]
     draw_transform(d,s.m,s.tint,scope==0)
+}
+
+// Explicit starting capacities and automatic doubling share these bounds.
+// Vertices reserve address space up front and commit only pages actually drawn.
+CONTEXT_LIMIT :: Context_Desc{
+    max_elements=65536,max_widgets=65536,max_paints=65536,max_clips=65535,
+    max_vertices=1<<20,max_commands=8192,max_shapes=65536,max_text=4<<20,
+    max_text_words=1<<18,max_grid_tracks=65535,max_transitions=8192,
+}
+
+Capacity :: enum {
+    Elements,Widgets,Paints,Clips,Vertices,Commands,Shapes,Text,Text_Words,Grid_Tracks,
+    Transitions,Scopes,Panels,Layers,Tree,Nesting,Layout,
+}
+Capacity_Set :: bit_set[Capacity]
+
+@(private)
+context_overflow :: proc(ctx:^Context) {
+    s,p:=&ctx.stats,&ctx.before
+    check :: proc(ctx:^Context,bucket:Capacity,now,was:u32,room:bool=false) {
+        if now==was {return}
+        ctx.drops+={bucket}
+        if room {ctx.growth+={bucket}}
+    }
+    lim :: CONTEXT_LIMIT
+    d,t:=&ctx.draw,&ctx.layout
+    check(ctx,.Elements,s.dropped_elements,p.dropped_elements,ctx.max_elements<lim.max_elements)
+    check(ctx,.Widgets,s.dropped_widgets,p.dropped_widgets,len(ctx.widgets)<lim.max_widgets)
+    check(ctx,.Paints,s.dropped_paints,p.dropped_paints,len(ctx.paints)<lim.max_paints)
+    check(ctx,.Clips,s.dropped_clips,p.dropped_clips,len(ctx.clips)-1<lim.max_clips)
+    check(ctx,.Vertices,s.dropped_vertices,p.dropped_vertices,len(d.vertices)<lim.max_vertices)
+    check(ctx,.Commands,s.dropped_commands,p.dropped_commands,len(d.commands)<lim.max_commands)
+    check(ctx,.Shapes,s.dropped_shapes,p.dropped_shapes,len(d.shapes)<lim.max_shapes)
+    check(ctx,.Text,s.dropped_text,p.dropped_text,len(ctx.text)<lim.max_text)
+    check(ctx,.Text_Words,s.dropped_text_words,p.dropped_text_words,
+          len(t.measures[0].words)<lim.max_text_words)
+    check(ctx,.Grid_Tracks,s.dropped_tracks,p.dropped_tracks,len(t.sizes)<lim.max_grid_tracks)
+    check(ctx,.Transitions,s.dropped_transitions,p.dropped_transitions,
+          len(t.transitions)<lim.max_transitions)
+    check(ctx,.Scopes,s.dropped_scopes,p.dropped_scopes)
+    check(ctx,.Panels,s.dropped_panels,p.dropped_panels)
+    check(ctx,.Layers,s.dropped_layers,p.dropped_layers)
+    check(ctx,.Tree,s.dropped_tree,p.dropped_tree)
+    check(ctx,.Nesting,s.dropped_nesting,p.dropped_nesting)
+    check(ctx,.Layout,s.layout_errors,p.layout_errors)
+}
+
+// Call after consuming the frame and before frame_begin. Invalidates draw
+// slices. Each affected buffer grows at most once per frame. Independent
+// buffers can succeed even if another allocation fails. A failed group
+// keeps its storage and the context is still usable.
+context_grow :: proc(ctx:^Context) -> bool {
+    if ctx==nil || ctx.in_frame || ctx.allocator.procedure==nil {return false}
+    grow:=ctx.growth
+    if grow=={} {return true}
+    ctx.growth={}
+    a,d,t:=ctx.allocator,&ctx.draw,&ctx.layout
+    lim :: CONTEXT_LIMIT
+    ok:=true
+    replace :: proc(buf:^[]$T,n:int,a:runtime.Allocator,ok:^bool) {
+        next,err:=make([]T,n,a)
+        if err!=nil {ok^=false;return}
+        delete(buf^,a)
+        buf^=next
+    }
+    if .Vertices in grow {
+        n:=min(len(d.vertices)*2,lim.max_vertices)
+        d.vertices=base.region_slice(&d.region,Vertex,n)
+    }
+    if .Commands in grow {replace(&d.commands,min(len(d.commands)*2,lim.max_commands),a,&ok)}
+    if .Shapes in grow {replace(&d.shapes,min(len(d.shapes)*2,lim.max_shapes),a,&ok)}
+    if .Paints in grow {replace(&ctx.paints,min(len(ctx.paints)*2,lim.max_paints),a,&ok)}
+    if .Clips in grow {replace(&ctx.clips,min((len(ctx.clips)-1)*2,lim.max_clips)+1,a,&ok)}
+    if .Widgets in grow {
+        n:=min(len(ctx.widgets)*2,lim.max_widgets)
+        current,e1:=make([]Widget,n,a)
+        previous,e2:=make([]Widget,n,a)
+        ids:Id_Table
+        if e1!=nil || e2!=nil || !id_table_init(&ids,n,a) {
+            delete(current,a);delete(previous,a)
+            ok=false
+        } else {
+            copy(previous,ctx.previous[:ctx.previous_count])
+            for w,i in previous[:ctx.previous_count] {id_table_put(&ids,w.id,i32(i))}
+            delete(ctx.widgets,a);delete(ctx.previous,a)
+            id_table_destroy(&ctx.previous_ids,a)
+            ctx.widgets,ctx.previous,ctx.previous_ids=current,previous,ids
+        }
+    }
+    if grow & {.Elements,.Text,.Text_Words,.Grid_Tracks,.Transitions}!={} {
+        elements,words,chars:=ctx.max_elements,len(t.measures[0].words),len(ctx.text)
+        tracks,transitions:=len(t.sizes),len(t.transitions)
+        if .Elements in grow {elements=min(elements*2,lim.max_elements)}
+        if .Text_Words in grow {words=min(words*2,lim.max_text_words)}
+        if .Text in grow {chars=min(chars*2,lim.max_text)}
+        if .Grid_Tracks in grow {tracks=min(tracks*2,lim.max_grid_tracks)}
+        if .Transitions in grow {transitions=min(transitions*2,lim.max_transitions)}
+        next:Layout_Tree
+        if !layout_init(&next,a,elements,words,chars,tracks,transitions) {return false}
+        if .Text in grow {
+            buf,err:=make([]u8,chars,a)
+            if err!=nil {layout_destroy(&next);return false}
+            delete(ctx.text,a)
+            ctx.text=buf
+        }
+        // Only this frame's transitions can continue into the next.
+        for e in t.transitions {
+            if e.id==0 || e.frame!=ctx.stats.frame {continue}
+            mask:=len(next.transitions)-1
+            at:=int(e.id)&mask
+            for next.transitions[at].id!=0 {at=(at+1)&mask}
+            next.transitions[at]=e
+        }
+        layout_destroy(t)
+        ctx.layout,ctx.max_elements=next,elements
+    }
+    return ok
 }

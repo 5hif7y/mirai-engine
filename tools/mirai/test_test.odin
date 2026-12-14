@@ -222,6 +222,14 @@ a_missing_name_gets_the_similar_ones :: proc(t:^testing.T) {
     testing.expect_value(t,len(test_similar("zzz",names,context.temp_allocator)),0)
 }
 
+@(test)
+failed_names_outlive_the_project_test_job :: proc(t:^testing.T) {
+    output:=[4]u8{'p','.','x','1'}
+    failed:=test_failed_bare({string(output[:])})
+    output[2]='z'
+    testing.expectf(t,slice.equal(failed,[]string{"x1"}),"%v",failed)
+}
+
 // --failed keeps what failed before and did not run now, and what failed now.
 @(test)
 the_failed_tests_are_those_of_before_that_did_not_run_and_those_that_failed_now :: proc(t:^testing.T) {

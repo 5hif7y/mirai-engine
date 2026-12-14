@@ -190,7 +190,7 @@ billboard_bits :: proc "contextless" (texture:Texture_Handle,facing:Billboard_Fa
 @(private="file")
 billboard_length :: proc "contextless" (v:f32) -> bool {return finite(v) && v>=0}
 
-@(private="file")
+@(private)
 finite :: proc "contextless" (v:f32) -> bool {return v-v==0}
 
 // Whether a list has room for n more within its capacity, which it takes the

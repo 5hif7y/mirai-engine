@@ -16,14 +16,14 @@ Test_Camp :: struct {
 }
 
 // A world of one component Test_Camp (its source has a stamp) and a table
-// Enemy of up to 8 rows.
+// Enemy of up to 128 rows.
 Test_Containers :: struct {
     host:Bind_Host,
     schema:serial.Schema,
     camp_type,enemy_type:serial.Type_Index,
     camp:Test_Camp,
     camp_stamp:u64,
-    enemies:[8]Test_Enemy,
+    enemies:[128]Test_Enemy,
     rows:int,
     rows_stamp:u64,
     tree:Widget_Tree,
@@ -172,7 +172,7 @@ a_list_that_names_a_component_shows_the_rows_of_its_table :: proc(t:^testing.T) 
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
     list:=tree_node(&s.tree,-1,{kind=.List,name="enemies",bind_items="Enemy",count=8,layout={direction=.Column}})
-    tree_node(&s.tree,list,{kind=.Text,name="name",bind_text="name",layout={width=fixed(80),height=fixed(16)}})
+    tree_node(&s.tree,list,{kind=.Text,name="name",text="{name}",layout={width=fixed(80),height=fixed(16)}})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     testing.expect_value(t,len(s.instance.states),1+8)
     names:=[3]string{"Orc","Bat","Imp"}
@@ -206,10 +206,10 @@ an_array_whose_source_did_not_change_is_not_copied_and_only_changed_texts_are_ma
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
     root:=tree_node(&s.tree,-1,{kind=.Box,name="camp",layout={direction=.Column}})
-    title:=tree_node(&s.tree,root,{kind=.Text,name="title",bind_text="Camp.title"})
-    tab:=tree_node(&s.tree,root,{kind=.Text,name="tab",bind_text="Camp.tab"})
+    title:=tree_node(&s.tree,root,{kind=.Text,name="title",text="{Camp.title}"})
+    tab:=tree_node(&s.tree,root,{kind=.Text,name="tab",text="{Camp.tab}"})
     list:=tree_node(&s.tree,root,{kind=.List,name="slots",bind_items="Camp.slots",layout={direction=.Column}})
-    tree_node(&s.tree,list,{kind=.Text,name="slot",bind_text="name"})
+    tree_node(&s.tree,list,{kind=.Text,name="slot",text="{name}"})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     copy(s.camp.title[:],"North")
     copy(s.camp.slots[0].name[:],"Axe")
@@ -233,11 +233,9 @@ an_array_whose_source_did_not_change_is_not_copied_and_only_changed_texts_are_ma
     testing.expect(t,s.instance.kept[s.instance.slots[tab]].valid)
 }
 
-// A strip of tabs is Buttons that bind one value, each writing its choice there and selected
-// while the value holds it, over a Switcher of that value. A Button holds what it shows, here an
-// icon and a badge floating over its corner, and the pointer on what it holds clicks it.
+// Child icons and badges share the tab button's hit area.
 @(test)
-buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T) {
+tabs_set_the_switcher_value_and_show_the_selected_tab :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,TEST_SMALL))
     defer context_destroy(&ctx)
@@ -251,9 +249,12 @@ buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T)
     badge,_:=tree_style(&s.tree,{text={size=8,color={255,255,255,255}},fill={250,200,0,255}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="root",layout={direction=.Column,gap=4}})
     strip:=tree_node(&s.tree,root,{kind=.Box,name="strip",layout={gap=4}})
+    expressions:=[3]string{"Camp.tab == 0","Camp.tab == 1","Camp.tab == 2"}
+    words:=[3]string{"0","1","2"}
     for name,i in ([3]string{"gear","map","quests"}) {
-        tab:=tree_node(&s.tree,strip,{kind=.Button,name=name,style=style,text=name,bind_value="Camp.tab",choice=u16(i),
+        tab:=tree_node(&s.tree,strip,{kind=.Button,name=name,style=style,text=name,bind_selected=expressions[i],
             layout={direction=.Column,align_x=.Center,padding={6,4,6,4},gap=2,width=fixed(80)}})
+        test_set(&s.tree,tab,"Camp.tab",words[i])
         if name!="map" {continue}
         tree_node(&s.tree,tab,{kind=.Image,name="icon",layout={width=fixed(20),height=fixed(20)}})
         tree_node(&s.tree,tab,{kind=.Text,name="badge",style=badge,text="+5",float={to=.Parent,anchor=.Top_Right,pivot=.Center},layout={width=fixed(16),height=fixed(10)}})
@@ -277,7 +278,7 @@ buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T)
     test_click(&ctx,&input,test_containers_build,&s,tree_element_id(&ctx,"icon"))
     _,clicked:=test_containers_said(&s,.Clicked,"map")
     changed,_:=test_containers_said(&s,.Changed,"map")
-    testing.expect(t,clicked==1 && changed.value==1,"the pointer on what a Button holds clicks it, and it asks for its choice")
+    testing.expect(t,clicked==1 && changed.value==1,"the pointer on what a Button holds clicks it, and it sets the tab")
     s.camp.tab=1
     test_frame(&ctx,&input,test_containers_build,&s)
     testing.expect(t,test_paint(&ctx,"the map")!=nil && test_paint(&ctx,"a page")==nil && selected(&ctx,chosen)==1)
@@ -491,21 +492,189 @@ a_tree_gives_its_grids_the_tracks_it_holds :: proc(t:^testing.T) {
     s:Test_Containers
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
-    s.tree.grid_tracks[0]={count=2,columns={0=fixed(30),1=GROW}}
-    s.tree.grid_track_count=1
-    grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",layout={width=fixed(200),height=FIT,direction=.Grid,tracks=1,gap=10}})
-    tree_node(&s.tree,grid,{kind=.Box,name="label",layout={width=GROW,height=fixed(10)}})
+    append(&s.tree.grid_sizes,fixed(30),GROW,fixed(24),fixed(40))
+    s.tree.grid_tracks[0]={0,2}
+    s.tree.grid_tracks[1]={2,2}
+    s.tree.grid_track_count=2
+    grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",layout={width=GROW,height=FIT,direction=.Grid,tracks=1,row_tracks=2,gap=10}})
+    tree_node(&s.tree,grid,{kind=.Box,name="label",layout={width=GROW,height=GROW,row_span=2}})
     tree_node(&s.tree,grid,{kind=.Box,name="value",layout={width=GROW,height=fixed(10)}})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     input:=test_input()
     build :: proc(ctx:^Context,user:rawptr) {
         // Tracks of the frame before the tree's: its rows still name its own.
-        grid_tracks_add(ctx,{count=1,columns={0=fixed(5)}})
+        grid_tracks_add(ctx,[]Size{fixed(5)})
         s:=cast(^Test_Containers)user
         tree_build(ctx,&s.tree,&s.instance,{track=true})
     }
-    test_frame(&ctx,&input,build,&s)
-    testing.expect_value(t,test_rect(t,&ctx,tree_element_id(&ctx,"label")).w,f32(30))
-    value:=test_rect(t,&ctx,tree_element_id(&ctx,"value"))
-    testing.expect(t,test_near(value.x,40) && test_near(value.w,160))
+    for width in ([?]f32{200,1280,1920,320}) {
+        input.size.x=width
+        test_frame(&ctx,&input,build,&s)
+        label:=test_rect(t,&ctx,tree_element_id(&ctx,"label"))
+        testing.expect(t,label.w==30 && label.h==74)
+        value:=test_rect(t,&ctx,tree_element_id(&ctx,"value"))
+        testing.expect(t,test_near(value.x,40) && test_near(value.w,width-40))
+    }
+}
+
+@(test)
+a_variable_list_keeps_measured_offsets_and_focus_by_key :: proc(t:^testing.T) {
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    s.rows,s.rows_stamp=len(s.enemies),1
+    for &enemy,i in s.enemies {enemy.health=i32(i+1)}
+    tree_style(&s.tree,{})
+    moving,_:=tree_style(&s.tree,{layout_transition=0.12})
+    list:=tree_node(&s.tree,-1,{kind=.List,clip=true,count=128,bind_items="Enemy",
+        bind_key="health",layout={direction=.Column,gap=2,width=fixed(120),height=fixed(86)}})
+    card:=tree_node(&s.tree,list,{kind=.Box,style=moving,layout={direction=.Column,width=GROW}})
+    row:=tree_node(&s.tree,card,{kind=.Button,name="row",layout={width=GROW,height=fixed(10)}})
+    tree_node(&s.tree,card,{kind=.Custom,layout={width=GROW}})
+    owned,ambient,scratch:Test_Counter
+    desc:=TEST_SMALL
+    desc.navigation=true
+    desc.allocator=test_counter(&owned,context.allocator)
+    desc.draw_user_data=&s
+    desc.draw_user=proc(user:rawptr,ctx:^Context,node:Draw_Node) {
+        if (^Test_Containers)(user).enemies[node.item].health%2==0 {spacer(ctx,1,20)}
+    }
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host,allocator=desc.allocator)) {return}
+    input:=test_input()
+    view:=id(&ctx,"scroll",int(list)+1)
+    state,scroll:=&s.instance.slot[0],&s.instance.scrolls[0]
+    for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+    testing.expect_value(t,test_rect(t,&ctx,scroll_content_id(&ctx,view)).h,f32(2814))
+    // A 10 and a 30, with two 2-unit gaps per pair. Visit every row so
+    // subsequent jumps must be exact, including the uneven middle of a pair.
+    for page in 0..<32 {
+        scroll.y=f32(page*88)
+        for _ in 0..<2 {test_frame(&ctx,&input,test_containers_build,&s)}
+        testing.expect(t,state.built<=8 && state.built>0)
+    }
+    for c in ([?]struct{element:int,at:f32}{{65,1420},{124,2728},{1,12},{0,0}}) {
+        scroll.y=c.at
+        frame:=test_frame(&ctx,&input,test_containers_build,&s)
+        identifier:=tree_node_element(&ctx,&s.tree,&s.instance,int(row),c.element)
+        testing.expect_value(t,test_rect(t,&ctx,identifier).y,test_rect(t,&ctx,view).y)
+        testing.expect_value(t,test_rect(t,&ctx,scroll_content_id(&ctx,view)).h,f32(2814))
+        testing.expect(t,!frame.overflow && !frame.transitioning)
+        testing.expect_value(t,state.first,i32(max(0,c.element-1)))
+    }
+    target:=tree_node_element(&ctx,&s.tree,&s.instance,int(row),65)
+    frame_begin(&ctx,input)
+    focus_set(&ctx,target)
+    test_containers_build(&ctx,&s)
+    frame_end(&ctx)
+    test_frame(&ctx,&input,test_containers_build,&s)
+    testing.expect(t,rect_holds(test_rect(t,&ctx,view),test_rect(t,&ctx,target)))
+    place:=tree_node_copy(&s.tree,&s.instance,int(card),65).slot
+    s.enemies[64],s.enemies[65]=s.enemies[65],s.enemies[64]
+    s.rows_stamp+=1
+    moved:=test_frame(&ctx,&input,test_containers_build,&s)
+    testing.expect(t,moved.transitioning && ctx.focus==target)
+    testing.expect_value(t,tree_node_copy(&s.tree,&s.instance,int(card),64).slot,place)
+    testing.expect_value(t,s.instance.keys[place].extent,f32(30))
+    for _ in 0..<12 {test_frame(&ctx,&input,test_containers_build,&s)}
+    // Move the focused item outside the old window.
+    s.enemies[64],s.enemies[8]=s.enemies[8],s.enemies[64]
+    s.rows_stamp+=1
+    for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+    testing.expect(t,ctx.focus==target && rect_holds(test_rect(t,&ctx,view),test_rect(t,&ctx,target)))
+    owned.requests=0
+    {
+        context.allocator=test_counter(&ambient,context.allocator)
+        context.temp_allocator=test_counter(&scratch,context.temp_allocator)
+        for _ in 0..<20 {test_frame(&ctx,&input,test_containers_build,&s)}
+    }
+    testing.expect_value(t,owned.requests+ambient.requests+scratch.requests,0)
+}
+
+@(test)
+scroll_builds_only_whole_visible_grid_and_wrap_rows :: proc(t:^testing.T) {
+    for direction in ([]Direction{.Grid,.Wrap}) {
+        s:Test_Containers
+        test_containers_init(t,&s)
+        defer test_containers_destroy(&s)
+        parent:=tree_node(&s.tree,-1,{kind=.Scroll,layout={
+            direction=.Column,width=fixed(130),height=fixed(60)}})
+        list:=tree_node(&s.tree,parent,{kind=.List,count=401,
+            layout={direction=direction,width=GROW,columns=4,gap=2}})
+        tree_node(&s.tree,list,{kind=.Box,name="tile",layout={width=fixed(28),height=fixed(18)}})
+        if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+        ctx:Context
+        if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+        defer context_destroy(&ctx)
+        input:=test_input()
+        for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+        view:=id(&ctx,"scroll",int(parent)+1)
+        state:=&s.instance.slot[s.instance.slots[list]]
+        for c in ([?]struct{at:f32,first,built:i32}{{0,0,16},{1000,196,20},{3000,388,13}}) {
+            s.instance.scrolls[0].y=c.at
+            frame:=test_frame(&ctx,&input,test_containers_build,&s)
+            testing.expect(t,!frame.overflow)
+            testing.expect_value(t,state.first,c.first)
+            testing.expect_value(t,state.built,c.built)
+            testing.expect_value(t,test_rect(t,&ctx,scroll_content_id(&ctx,view)).h,f32(2018))
+            _,outside:=widget_rect(&ctx,test_item_id(&ctx,100,"tile"))
+            testing.expect(t,!outside)
+        }
+    }
+}
+
+@(test)
+a_horizontal_list_uses_widths_and_reveals_a_distant_item :: proc(t:^testing.T) {
+    ctx:Context
+    desc:=TEST_SMALL
+    desc.draw_user=proc(user:rawptr,ctx:^Context,node:Draw_Node) {
+        spacer(ctx,10 if node.item%2==0 else 30,20)
+    }
+    if !testing.expect(t,context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    list:=tree_node(&s.tree,-1,{kind=.List,count=128,clip=true,
+        layout={direction=.Row,width=fixed(80),height=fixed(40)}})
+    tree_node(&s.tree,list,{kind=.Custom,name="item",layout={height=GROW}})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+    input:=test_input()
+    for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+    view:=id(&ctx,"scroll",1)
+    testing.expect_value(t,test_rect(t,&ctx,scroll_content_id(&ctx,view)).w,f32(2560))
+    s.instance.scrolls[0].x=210
+    test_frame(&ctx,&input,test_containers_build,&s)
+    testing.expect_value(t,test_rect(t,&ctx,test_item_id(&ctx,11,"item")).x,f32(0))
+    ctx.reveal_next=test_item_id(&ctx,99,"item")
+    for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+    item:=test_rect(t,&ctx,test_item_id(&ctx,99,"item"))
+    testing.expect(t,item.w==30 && rect_holds(test_rect(t,&ctx,view),item))
+    testing.expect(t,s.instance.slot[0].built<=7)
+}
+
+@(test)
+a_focus_request_on_the_probe_frame_reaches_an_unbuilt_row :: proc(t:^testing.T) {
+    ctx:Context
+    desc:=TEST_SMALL
+    desc.navigation=true
+    if !testing.expect(t,test_context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    list:=tree_node(&s.tree,-1,{kind=.List,clip=true,count=128,
+        layout={width=fixed(100),height=fixed(80),direction=.Column}})
+    tree_node(&s.tree,list,{kind=.Button,name="row",layout={width=GROW,height=fixed(20)}})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+    input:=test_input()
+    s.focus=128
+    test_frame(&ctx,&input,test_containers_build,&s)
+    s.focus=0
+    for _ in 0..<3 {test_frame(&ctx,&input,test_containers_build,&s)}
+    testing.expect_value(t,ctx.focus,test_item_id(&ctx,127,"row"))
+    testing.expect_value(t,s.instance.scrolls[0].y,f32(2480))
+    testing.expect_value(t,test_rect(t,&ctx,ctx.focus).y,f32(60))
 }

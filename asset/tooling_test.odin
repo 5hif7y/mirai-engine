@@ -467,3 +467,15 @@ document_diff_follows_fields_that_moved_or_left :: proc(t:^testing.T) {
     testing.expect_value(t,string(serial.writer_bytes(&w)),EXPECTED)
     testing.expect_value(t,count,4)
 }
+
+@(test)
+a_table_cannot_lose_its_only_stored_column :: proc(t:^testing.T) {
+    types:Types;types_init(&types);defer types_destroy(&types)
+    doc:Document;document_init(&doc,KIND_TOOL,{0x11,0x22});defer document_destroy(&doc)
+    Row :: struct {scratch:u64 `mirai:"transient"`}
+    rows:[2]Row
+    _,added:=document_put(&doc,&types,"temporary",rows[:])
+    testing.expect_value(t,added,Error.None)
+    _,err:=document_bytes(&doc,context.temp_allocator)
+    testing.expect_value(t,err,Error.Invalid)
+}

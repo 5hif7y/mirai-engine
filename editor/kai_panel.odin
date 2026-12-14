@@ -29,7 +29,7 @@ KAI_HEAD :: 22
 KAI_ROW_PAD :: 4
 KAI_LOCK_SIDE :: 18 // of the lock of a file's row
 
-kai_panel_build :: proc(s:^Session,width,room:f32) {
+kai_panel_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     w:=kai_workspace(s)
     held:=w==nil && kai_job_holds_project(s)
@@ -49,7 +49,6 @@ kai_panel_build :: proc(s:^Session,width,room:f32) {
     }
     st:=s.kai.state
     v:=&st.view
-    st.width=width
     kai_tabs_build(s)
     t:=s.kai.team
     if st.tab==.Team {

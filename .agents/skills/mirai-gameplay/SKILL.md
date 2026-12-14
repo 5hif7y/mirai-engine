@@ -29,8 +29,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   [render](references/libraries.md#render), [input](references/libraries.md#input),
   [audio](references/libraries.md#audio), [gui](references/libraries.md#gui) and
   [save](references/libraries.md#save).
-- Named tags (`scene.Tags`), interaction focus and holds (`scene.Interactable`,
-  `scene.Interactor`), and game-step debug draw:
+- Named tags (`scene.Tags`), interaction points, focus and holds (`scene.Interactable`,
+  `scene.Interactor`, `scene.Interaction_Candidate`), and game-step debug draw:
   [gameplay helpers](../../../docs/game/core/gameplay.md).
   Cooldowns and countdowns are `core` fields: [waiting](../../../docs/game/core/waiting.md).
 - Grid stacks, equipment, atomic requests, recipe dependencies and durable crafting jobs:

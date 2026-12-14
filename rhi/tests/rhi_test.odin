@@ -709,10 +709,21 @@ rhi_uploads_in_a_row_arrive_whole_at_any_size :: proc(t: ^testing.T) {
 	for &w, i in words {w = u32(i)}
 	buffer := rhi.buffer_create(d, {size = u64(len(words) * 4), usage = {.Storage}, memory = .GPU, name = "uploaded"})
 	testing.expect(t, buffer != 0 && rhi.buffer_upload_slice(d, buffer, 0, words), rhi.device_error(d))
-	// Wrap the upload ring twice before reading either the textures or the buffer.
+	// Wrap the slots before reading back. Alternate retained and one-shot
+	// bytes at the same slot, and read the last word of each allocation.
 	for i in 0..<132 {
 		words[i] = 0xff000000 + u32(i)
-		testing.expect(t, rhi.buffer_upload_slice(d, buffer, u64(i * 4), words[i:i+1]), rhi.device_error(d))
+		if i < 64 {
+			testing.expect(t, rhi.buffer_upload_slice(d, buffer, u64(i * 4), words[i:i+1]), rhi.device_error(d))
+			continue
+		}
+		size := u64(16) + (1 << 20 if i % 5 == 0 else 0)
+		cmd, staging := rhi.immediate_upload_begin(d, size)
+		testing.expect(t, cmd != nil && staging.ptr != nil && staging.size == size, rhi.device_error(d))
+		if cmd == nil {return}
+		(cast([^]u32)staging.ptr)[size / 4 - 1] = words[i]
+		rhi.cmd_copy_buffer(cmd, staging.buffer, staging.offset + size - 4, buffer, u64(i * 4), 4)
+		testing.expect(t, rhi.immediate_end(d, cmd, wait = false), rhi.device_error(d))
 	}
 	for side, i in SIZES {
 		out := make([]u8, side * side * 4)

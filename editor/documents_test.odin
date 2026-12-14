@@ -33,7 +33,7 @@ document_tabs_hover_as_one_surface_and_close_independently :: proc(t:^testing.T)
     document_name(&document,"scenes/Active.scene","")
     append(&session.documents,Document_Tab{})
     other:Document_Tab
-    document_name(&other.document,"scenes/Other.scene","")
+    document_name(&other.document,"scenes/LongerDocument.scene","")
     append(&session.documents,other)
     defer delete(session.documents)
     shape_fill :: proc(frame:ui.Frame,rect:ui.Rect) -> [4]f32 {
@@ -45,6 +45,14 @@ document_tabs_hover_as_one_surface_and_close_independently :: proc(t:^testing.T)
     input:=ui.Input{size={460,100},pointer_absent=true}
     frame:ui.Frame
     for _ in 0..<3 {frame=documents_test_frame(&session,input)}
+    complete:=false
+    for &leaf in ctx.layout.texts[:ctx.layout.text_count] {
+        if leaf.spans_len<1 || leaf.shown!=1 {continue}
+        if ctx.layout.spans[leaf.spans_first+leaf.spans_len-1].text==document_title(&other.document) {
+            complete=leaf.ellipsis && !ctx.layout.lines[leaf.lines_first].cut
+        }
+    }
+    testing.expect(t,complete,"a tab with room for its title shows the last glyph")
     active,_:=ui.widget_rect(&ctx,shell_id(&gui,"document_look",1))
     idle,_:=ui.widget_rect(&ctx,shell_id(&gui,"document_look",2))
     testing.expect(t,active.h==ui.metric(&ctx,"bar_height") && idle.y+idle.h<active.y+active.h,"the active document connects to the toolbar in front of the inactive tabs")

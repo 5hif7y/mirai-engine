@@ -47,9 +47,19 @@ foliage_plant :: proc(plant:pcg.Pcg_Instance,generated:core.Ref(pcg.Pcg_Generate
     return found_of(plant.graph,plant.coord,p,pcg.graph_frame(graph,world.transform)),true
 }
 
-@(private="file")
+@(private)
 found_of :: proc "contextless" (e:core.Entity,coord:[2]i32,p:pcg.Placed,frame:mm.Transform) -> Foliage_Found {
-    return {{e,coord,p.id},p.layer,p.asset,{mm.transform_point(frame,p.position),frame.rotation*p.rotation,p.scale*frame.scale}}
+    tr:=mm.transform_compose(frame,{p.position,p.rotation,p.scale})
+    return {{e,coord,p.id},p.layer,p.asset,tr}
+}
+
+@(private)
+cell_window :: proc "contextless" (size:f32,low,high:[2]f32) -> (first,last:[2]i32,ok:bool) {
+    limit:=pcg.POSITION_MAX
+    if !(high.x>=-limit && low.x<=limit && high.y>=-limit && low.y<=limit) {return}
+    first,_=pcg.cell_of(size,linalg.max(low,{-limit,-limit}))
+    last,_=pcg.cell_of(size,linalg.min(high,{limit,limit}))
+    return first,last,true
 }
 
 // The instances in a box of the world and, with a radius of 0 or more, in
@@ -66,18 +76,11 @@ plants_in :: proc(out:^[dynamic]Foliage_Found,low,high,center:[3]f32,radius:f32,
         if !placed || entry==nil || gen==nil {continue}
         frame:=pcg.graph_frame(graph,world.transform)
         // The box in the frame of the cells, and the cells it meets.
-        inverse,invertible:=mm.transform_inverse(frame)
+        inverse,invertible:=mm.transform_inverse_matrix(frame)
         if !invertible {continue}
-        local_low,local_high:=[3]f32{max(f32),max(f32),max(f32)},[3]f32{min(f32),min(f32),min(f32)}
-        for corner in 0..<8 {
-            p:=mm.transform_point(inverse,{corner&1!=0?high.x:low.x,corner&2!=0?high.y:low.y,corner&4!=0?high.z:low.z})
-            local_low,local_high=linalg.min(local_low,p),linalg.max(local_high,p)
-        }
-        size:=entry.source.info.cell_size
-        reach:=pcg.POSITION_MAX
-        if !(local_high.x>=-reach && local_low.x<=reach && local_high.z>=-reach && local_low.z<=reach) {continue}
-        first,_:=pcg.cell_of(size,{max(local_low.x,-reach),max(local_low.z,-reach)})
-        last,_:=pcg.cell_of(size,{min(local_high.x,reach),min(local_high.z,reach)})
+        box:=mm.aabb_transform({low,high},inverse)
+        first,last,ok:=cell_window(entry.source.info.cell_size,box.min.xz,box.max.xz)
+        if !ok {continue}
         for &cell in gen.cells {
             if !cell.built || cell.coord.x<first.x || cell.coord.y<first.y || cell.coord.x>last.x || cell.coord.y>last.y {continue}
             for p in cell.placed {

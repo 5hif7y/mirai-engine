@@ -1,7 +1,6 @@
 package editor
 
 import "core:fmt"
-import "core:math"
 import "core:strconv"
 import "core:strings"
 import "mirai:asset"
@@ -18,7 +17,6 @@ import "mirai:ui"
 
 AI_PINS :: 32
 AI_PIN_LABEL_BYTES :: 96
-AI_CHIP_PIN_ROOM :: f32(16) // of a chip that can be pinned, for its toggle and its gap
 
 AI_PIN_ASSET :: "asset"
 AI_PIN_ENTITY :: "entity"
@@ -118,14 +116,10 @@ ai_pin_in_message :: proc(s:^Session,row:^Ai_Pin_Row) -> bool {
     return false
 }
 
-@(private)
-ai_chip_width :: proc(ctx:^ui.Context,label:string,width:f32) -> f32 {
-    return min(width,math.ceil(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM+AI_CHIP_PIN_ROOM)
-}
-
 // The toggle of a chip: lit while it is pinned.
 @(private)
 ai_chip_pin :: proc(s:^Session,id:ui.Id,kind,ref,label:string) {
+    if s.ai.external.active {return}
     if ref=="" {return}
     ctx:=s.gui.ctx
     if message:=ai_pins_sync(s.ai);message!="" {notify(s,message)}
@@ -134,21 +128,6 @@ ai_chip_pin :: proc(s:^Session,id:ui.Id,kind,ref,label:string) {
     if ui.button(ctx,id,{icon=ui.icon_user(u8(icon)),icon_color=pinned?ui.tone(ctx,"accent"):ui.tone(ctx,"text_faint"),icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {
         if message:=ai_pin_toggle(s.ai,kind,ref,label);message!="" {notify(s,message)}
     }
-}
-
-@(private)
-ai_pin_rows :: proc(s:^Session,width:f32) -> int {
-    listed:[AI_PINS]int
-    count:=ai_pins_listed(s,listed[:])
-    if count==0 {return 0}
-    ctx:=s.gui.ctx
-    used:=f32(0);rows:=1
-    for index in listed[:count] {
-        size:=min(width,math.ceil(ui.text_width(&ctx.font,base.text_get(s.ai.pins[index].label[:]),ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
 }
 
 // The icon of a pinned chip and its color, by what it refers to.
@@ -179,28 +158,23 @@ ai_pin_look :: proc(s:^Session,row:^Ai_Pin_Row) -> (icon:ui.Icon,color:ui.Color,
 
 // What is pinned and not in the next message, as chips; unpinning takes it out.
 @(private)
-ai_pins_build :: proc(s:^Session,width:f32,rows:int) {
-    if rows<=0 {return}
+ai_pins_build :: proc(s:^Session,listed:[]int) {
     m:=s.ai;ctx:=s.gui.ctx
-    listed:[AI_PINS]int
-    count:=ai_pins_listed(s,listed[:])
-    used:=f32(0);row:=0
-    for index in listed[:count] {
+    for index in listed {
         pin:=&m.pins[index]
         label:=base.text_get(pin.label[:])
-        size:=min(width,math.ceil(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+        if ui.box(ctx,ai_chip(ctx)) {
             icon,color,agent:=ai_pin_look(s,pin)
-            if agent!=nil {pulse_dot(ctx,ai_agent_color(agent),false)} else {ui.icon(ctx,icon,color,12)}
-            ui.label(ctx,ai_chat_menu_label(ctx,label,max(size-AI_CHIP_ROOM,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40)
-            ai_chip_pin(s,ui.id(ctx,"pinned",index+1),base.text_get(pin.kind[:]),base.text_get(pin.ref[:]),label)
+            if agent==nil {ui.icon(ctx,icon,color,12)}
+            else if ui.box(ctx,{width=ui.fixed(12),height=ui.GROW,
+                align_x=.Center,align_y=.Center}) {
+                pulse_dot(ctx,ai_agent_color(agent),false)
+            }
+            ai_chip_label(ctx,label)
+            ai_chip_pin(s,ui.id(ctx,"pinned",index+1),base.text_get(pin.kind[:]),
+                base.text_get(pin.ref[:]),label)
         }
-        used+=size+5
     }
-    if used>0 {ui.box_end(ctx,{})}
 }
 
 // The pins of the project in the delta of every turn: identifiers and paths, no images.

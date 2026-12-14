@@ -19,11 +19,11 @@ color_hover :: proc "contextless" (ctx:^Context) -> Color {return color_alpha(to
 // A single line of text that is clipped to its box instead of overflowing.
 // width: negative fits the text, 0 grows, positive is fixed. fade: a text that
 // does not fit fades out at its end.
-label :: proc(ctx:^Context,content:string,size:f32=0,color:Color={},width:f32=-1,center:bool=false,font:u8=0,fade:=false) {
+label :: proc(ctx:^Context,content:string,size:f32=0,color:Color={},width:f32=-1,center:bool=false,font:u8=0,fade:=false,spacing:f32=0) {
     size:=size if size>0 else metric(ctx,"font")
-    if !text_begin(ctx,{font=font,size=size,color=color if color!={} else tone(ctx,"text"),align_x=.Center if center else .Start,align_y=.Center}) {return}
+    if !text_begin(ctx,{font=font,size=size,letter_spacing=spacing,color=color if color!={} else tone(ctx,"text"),align_x=.Center if center else .Start,align_y=.Center}) {return}
     text_span(ctx,content)
-    text_end(ctx,{width=FIT if width<0 else GROW if width==0 else fixed(width),height=fixed(size+6)},fade=fade)
+    text_end(ctx,{width=FIT if width<0 else GROW if width==0 else fixed(width),height=fixed(size+6)},fade=TEXT_FADE if fade else 0)
 }
 
 icon :: proc(ctx:^Context,icon:Icon,color:Color,size:f32=16) {
@@ -32,6 +32,12 @@ icon :: proc(ctx:^Context,icon:Icon,color:Color,size:f32=16) {
 }
 
 // ---------------------------------------------------------------- buttons
+
+@(private)
+control_background :: proc "contextless" (style:^Node_Style,kind:Paint_Kind=.Rect) -> Paint {
+    return {kind=kind,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,stroke_width=style.stroke_width,corners=style.radius,
+        shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset}
+}
 
 Button :: struct {
     label:string,
@@ -75,16 +81,13 @@ button :: proc(ctx:^Context,id:Id,b:Button) -> Interaction {
 button_begin :: proc(ctx:^Context,id:Id,b:Button) -> Interaction {
     b:=b
     b.disabled|=ctx.disabled_depth>0
-    it:=interact(ctx,id,{.Focusable} if !b.disabled else ({.Block} if b.tip!="" else {.Passive}))
+    it:=interact(ctx,id,{.Focusable} if !b.disabled else ({.Disabled,.Block} if b.tip!="" else {.Disabled,.Passive}))
     if b.disabled {it={hot=ctx.hot==id && id!=0}}
     if it.hot && b.tip!="" {tooltip(ctx,b.tip)}
     themed:Node_Style
     look:=b.look
     if look==nil {
-        states:Style_States
-        if it.hot {states+={.Hovered}}
-        if b.active {states+={.Selected}}
-        if b.disabled {states+={.Disabled}}
+        states:=widget_states(ctx,id,b.active,b.disabled)
         themed=sheet_look(ctx,"button",b.variant if b.variant!="" else "ghost",states)
         look=&themed
     }
@@ -98,7 +101,7 @@ button_begin :: proc(ctx:^Context,id:Id,b:Button) -> Interaction {
     padding:[4]f32
     if l:=b.layout;l!=nil {
         width,height,padding=l.width,l.height,l.padding
-        if height=={} && !b.holds {height=fixed(size*TEXT_LINE+l.padding[1]+l.padding[3])}
+        if height=={} && !b.holds {height=fixed(text_line_size(size,look.text.line_height)+l.padding[1]+l.padding[3])}
     } else {
         row:=b.height if b.height>0 else metric(ctx,"row")
         width,height=fixed(b.width),fixed(row)
@@ -116,18 +119,18 @@ button_begin :: proc(ctx:^Context,id:Id,b:Button) -> Interaction {
     // A text that fits keeps a unit for the edge of its last glyph, which the padding after it already holds.
     if b.detail!="" || b.icon_after || width.kind==.Fit {padding[2]=max(padding[2]-1,0)}
     if !b.block {style.wrap=.None}
-    fill:=look.fill
-    if b.image.quad.kind!=.Solid && fill=={} {fill={255,255,255,255}}
-    paint:=paint_add(ctx,{kind=.Box,fill=fill,fill2=look.fill2,gradient=style_gradient(look),stroke=look.stroke,corners=look.radius,stroke_width=look.stroke_width,
-        shadow=look.shadow,shadow_color=look.shadow_color,shadow_blur=look.shadow_blur,shadow_offset=look.shadow_offset,
-        program=b.program,program_values=look.program_values,quad2=b.image.quad,border=b.image.border,border_uv=b.image.border_uv,image_mode=b.image.mode})
+    back:=control_background(look,.Box)
+    if b.image.quad.kind!=.Solid && back.fill=={} {back.fill=WHITE}
+    back.program,back.program_values=b.program,look.program_values
+    back.quad2,back.border,back.border_uv,back.image_mode=b.image.quad,b.image.border,b.image.border_uv,b.image.mode
     layout:=Layout{width=width,height=height,padding=padding,gap=box_gap(b.label,b.detail),align_y=.Center}
     if b.holds && b.layout!=nil {
         layout=b.layout^
         layout.width,layout.height,layout.padding=width,height,padding
     }
-    if element_open(ctx,{id=id,layout=layout,custom=paint}) {
+    if element_open(ctx,{id=id,layout=layout,custom=paint_add(ctx,back)}) {
         detail:=color_alpha(tone(ctx,"on_accent"),170) if text_color==tone(ctx,"on_accent") else tone(ctx,"text_faint")
+        if b.disabled {detail=color_faded(detail)}
         box_content(ctx,{label=b.label,detail=b.detail,style=style,detail_color=detail,icon=b.icon,icon_color=icon_color,icon_size=icon_size,icon_after=b.icon_after,
             quad=b.quad,preview=max(height.value-(8 if b.label!="" else 4),0),fit=width.kind==.Fit,holds=b.holds,fade=!center && (b.icon_after || b.detail!="")})
     }
@@ -171,7 +174,7 @@ box_content :: proc(ctx:^Context,c:Box_Content) {
         if leads {text_box(ctx,c.icon_size,c.icon_size,{kind=.Icon,icon=c.icon,icon_color=c.icon_color},gap=6 if c.label!="" || c.quad.kind!=.Solid else 0)}
         if c.quad.kind!=.Solid {text_box(ctx,c.preview,c.preview,{kind=.Image,quad=c.quad,fill={255,255,255,255}},gap=6 if c.label!="" else 0)}
         text_span(ctx,c.label)
-        text_end(ctx,{width=FIT if c.fit || cut || c.holds else GROW,height=FIT if c.holds else GROW},fade=c.fade && !cut)
+        text_end(ctx,{width=FIT if c.fit || cut || c.holds else GROW,height=FIT if c.holds else GROW},fade=TEXT_FADE if c.fade && !cut else 0)
     }
     if cut {element_close(ctx)}
     if c.detail!="" {text(ctx,c.detail,{size=metric(ctx,"font_small"),color=c.detail_color,align_y=.Center,ellipsis=cut},FIT,GROW)}
@@ -206,8 +209,7 @@ checkbox :: proc(ctx:^Context,id:Id,value:^bool,disabled:bool=false,look:^Node_S
     w:=width if width!={} else fixed(line)
     h:=height if height!={} else fixed(line)
     side:=line if h==fixed(line) else control_height(ctx,id,h,line)
-    paint:=paint_add(ctx,{kind=.Box,fill=look.fill,fill2=look.fill2,gradient=style_gradient(look),stroke=look.stroke,stroke_width=look.stroke_width,corners=look.radius,
-        shadow=look.shadow,shadow_color=look.shadow_color,shadow_blur=look.shadow_blur,shadow_offset=look.shadow_offset})
+    paint:=paint_add(ctx,control_background(look,.Box))
     if element_open(ctx,{id=id,layout={width=w,height=h,align_x=.Center,align_y=.Center},custom=paint}) && on {icon(ctx,.Check,look.mark,side*0.75)}
     element_close(ctx)
     return
@@ -239,30 +241,17 @@ Row :: struct {
 }
 // A row of a list, a menu or a tree.
 row :: proc(ctx:^Context,id:Id,r:Row) -> Interaction {
-    it:=interact(ctx,id,{.Passive} if r.disabled else ({} if r.quiet else {.Focusable}))
-    if r.disabled {it={}}
-    // In a popup the keys move over: the row of its cursor shows as pointed at, and Enter takes it.
-    keyed:=false
-    if p:=&ctx.popup;p.depth>0 && !r.disabled {
-        entry:=&p.stack[p.building[p.depth-1]]
-        if entry.keys {
-            index:=p.rows[p.depth-1]
-            p.rows[p.depth-1]+=1
-            if it.hot && ctx.pointer_moved {entry.cursor=index}
-            if index==entry.cursor {
-                keyed=true
-                if entry.take {it.clicked,entry.take=true,false}
-                if entry.moved {ctx.reveal_next,entry.moved=id,false}
-            }
-        }
-    }
+    disabled:=r.disabled || ctx.disabled_depth>0
+    it:=interact(ctx,id,{.Disabled,.Passive} if disabled else ({} if r.quiet else {.Focusable}))
+    keyed:=!disabled && popup_row_keys(ctx,id,&it)
+    menu_row_count(ctx)
     fill:Color;text_color:=r.text_color if r.text_color!={} else tone(ctx,"text");detail_color:=tone(ctx,"text_faint");icon_color:=r.icon_color if r.icon_color!={} else tone(ctx,"text_muted")
     if r.accent && (it.hot || keyed) {
         fill=tone(ctx,"accent");text_color=tone(ctx,"on_accent");detail_color=color_alpha(tone(ctx,"on_accent"),190)
     } else if r.selected {fill=tone(ctx,"accent_soft")} else if it.hot && !r.accent && !r.quiet {fill=tone(ctx,"field_hover")}
-    if r.disabled {text_color,detail_color,icon_color=color_faded(text_color),color_faded(detail_color),color_faded(icon_color)}
     mark,mark_size,padding:=r.icon,r.icon_size if r.icon_size>0 else 16,f32(8)
     if r.checked {mark,icon_color,mark_size=.Check,tone(ctx,"on_accent") if r.accent && (it.hot || keyed) else tone(ctx,"accent"),14} else if r.check_room {padding=28}
+    if disabled {text_color,detail_color,icon_color=color_faded(text_color),color_faded(detail_color),color_faded(icon_color)}
     height:=r.height if r.height>0 else metric(ctx,"row")
     if r.depth>0 {box_begin(ctx,{width=GROW,height=fixed(height),padding={f32(r.depth)*(r.indent if r.indent>0 else 12),0,0,0}})}
     if element_open(ctx,{id=id,layout={width=GROW,height=fixed(height),padding={padding,0,padding-1 if r.detail!="" else padding,0},gap=box_gap(r.label,r.detail),align_y=.Center},custom=paint_add(ctx,{kind=.Box,fill=fill,radius=metric(ctx,"radius_control")})}) {
@@ -297,7 +286,8 @@ tooltip :: proc(ctx:^Context,text:string) {
     if ctx.surface!=0 {return}
     if ctx.tooltip_hot!=ctx.hot || ctx.tooltip_frame+1<ctx.stats.frame {ctx.tooltip_hot,ctx.tooltip_since=ctx.hot,ctx.time}
     ctx.tooltip_frame=ctx.stats.frame
-    if ctx.time-ctx.tooltip_since>=TOOLTIP_DELAY {ctx.tooltip=text_store(ctx,text)}
+    due:=ctx.tooltip_since+TOOLTIP_DELAY
+    if ctx.time>=due {ctx.tooltip=text_store(ctx,text)} else {redraw_at(ctx,due)}
 }
 
 TOOLTIP_DELAY :: 0.4 // s the pointer rests on something before its tooltip shows

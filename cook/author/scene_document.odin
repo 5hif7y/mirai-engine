@@ -1,5 +1,7 @@
 package author
 
+import "mirai:ui"
+
 import "base:runtime"
 import "core:fmt"
 import "core:math/linalg"
@@ -118,7 +120,6 @@ read_only_written :: proc(schema:^serial.Schema,type:serial.Type_Index,before,af
     return ""
 }
 
-
 // ---------------------------------------------------------------- what a document is written to
 
 // An entity of what a document is written to: a live entity by its handle, an
@@ -168,7 +169,7 @@ Scene_Target :: struct {
     move:     proc(user:rawptr,node:Node,local:core.Transform) -> string,
     mark:     proc(user:rawptr,node:Node,hidden,on:bool) -> string, // Hidden, or Disabled
     order:    proc(user:rawptr,node:Node,order:int),
-    write:    proc(user:rawptr,reading:^Reading,node:Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool), // from: the value of a preset it starts with
+    write:    proc(user:rawptr,reading:^ui.Reading,node:Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool), // from: the value of a preset it starts with
     drop:     proc(user:rawptr,node:Node,t:^core.Table_Info),
     forget:   proc(user:rawptr,node:Node,name:string) -> bool, // takes off a stored component the game does not declare; nil where none is stored
     turn:     proc(user:rawptr,node:Node,t:^core.Table_Info,off:bool),
@@ -204,28 +205,28 @@ Scene_Entity :: struct {
 @(private="file") SCENE_ENTITY_KEYS :: "id, name, preset, prefab, copy, group, delete, position, rotation_deg, rotation, scale, visible, enabled, components, off and children"
 
 @(private="file")
-scene_entities_read :: proc(reading:^Reading,text:string,parent:int,path:string,out:^[dynamic]Scene_Entity) -> bool {
-    items,listed:=doc_items(reading,text,path,"entities")
+scene_entities_read :: proc(reading:^ui.Reading,text:string,parent:int,path:string,out:^[dynamic]Scene_Entity) -> bool {
+    items,listed:=ui.doc_items(reading,text,path,"entities")
     if !listed {return false}
     // Room for the entities of this list at once: a large document does not leave behind the copies
     // of a list that grows one entity at a time.
     if len(out)+len(items)>cap(out) && reserve(out,max(len(out)+len(items),2*cap(out)))!=nil {
-        reading_brokef(reading,"%s could not be read: memory ran out",path)
+        ui.reading_brokef(reading,"%s could not be read: memory ran out",path)
         return false
     }
     for item,at in items {
         index:=len(out)
         if _,memory:=append(out,Scene_Entity{path=fmt.aprintf("%s[%d]",path,at,allocator=reading.allocator),parent=parent,recipe={local=core.TRANSFORM_IDENTITY}});memory!=nil {
-            reading_brokef(reading,"%s could not be read: memory ran out",path)
+            ui.reading_brokef(reading,"%s could not be read: memory ran out",path)
             return false
         }
-        keys,values:=tree_object(reading,item,out[index].path) or_return
-        vector :: proc(reading:^Reading,text,what:string,value:[]f32) -> bool {
-            items:=doc_items(reading,text,what,fmt.tprintf("%d numbers",len(value))) or_return
-            if len(items)!=len(value) {reading_failf(reading,"%s must be an array of %d numbers",what,len(value));return false}
+        keys,values:=ui.tree_object(reading,item,out[index].path) or_return
+        vector :: proc(reading:^ui.Reading,text,what:string,value:[]f32) -> bool {
+            items:=ui.doc_items(reading,text,what,fmt.tprintf("%d numbers",len(value))) or_return
+            if len(items)!=len(value) {ui.reading_failf(reading,"%s must be an array of %d numbers",what,len(value));return false}
             for item,i in items {
-                number,ok:=doc_number(item)
-                if !ok || number-number!=0 {reading_failf(reading,"%s must be an array of %d finite numbers",what,len(value));return false}
+                number,ok:=ui.doc_number(item)
+                if !ok || number-number!=0 {ui.reading_failf(reading,"%s must be an array of %d finite numbers",what,len(value));return false}
                 value[i]=number
             }
             return true
@@ -238,21 +239,21 @@ scene_entities_read :: proc(reading:^Reading,text:string,parent:int,path:string,
             if key!="id" && key!="name" && key!="delete" {said+=1}
             switch key {
             case "id":
-                word,is_text:=doc_string(reading,value)
+                word,is_text:=ui.doc_string(reading,value)
                 id,parsed:=serial.text_parse_hex(word)
                 if strings.trim_space(value)=="null" {break}
-                if !is_text || !parsed {reading_failf(reading,"%s must be an entity id",what);return false}
+                if !is_text || !parsed {ui.reading_failf(reading,"%s must be an entity id",what);return false}
                 d.id=base.Entity_Id(id)
             case "name":
-                word,is_text:=doc_string(reading,value)
-                if !is_text {reading_failf(reading,"%s must be a string",what);return false}
+                word,is_text:=ui.doc_string(reading,value)
+                if !is_text {ui.reading_failf(reading,"%s must be a string",what);return false}
                 d.name=strings.trim_space(word)
-                if d.name=="" {reading_failf(reading,"%s: name is empty; leave it out",d.path);return false}
-                if len(d.name)>=asset.ENTITY_NAME_BYTES {reading_failf(reading,"%s must be shorter than %d bytes",what,asset.ENTITY_NAME_BYTES);return false}
+                if d.name=="" {ui.reading_failf(reading,"%s: name is empty; leave it out",d.path);return false}
+                if len(d.name)>=asset.ENTITY_NAME_BYTES {ui.reading_failf(reading,"%s must be shorter than %d bytes",what,asset.ENTITY_NAME_BYTES);return false}
             case "preset","copy":
-                word,is_text:=doc_string(reading,value)
+                word,is_text:=ui.doc_string(reading,value)
                 if !is_text || word=="" {
-                    reading_failf(reading,"%s must be %s",what,"the name of a recipe" if key=="preset" else "the entity it copies: its name, a path Parent/Child or its id")
+                    ui.reading_failf(reading,"%s must be %s",what,"the name of a recipe" if key=="preset" else "the entity it copies: its name, a path Parent/Child or its id")
                     return false
                 }
                 if key=="preset" {d.preset=word} else {d.copy=word}
@@ -262,14 +263,14 @@ scene_entities_read :: proc(reading:^Reading,text:string,parent:int,path:string,
                 q:[4]f32
                 vector(reading,value,what,q[:]) or_return
                 length:=linalg.length(q)
-                if !(length>1e-6) {reading_failf(reading,"%s must be a quaternion [x, y, z, w] that is not zero",what);return false}
+                if !(length>1e-6) {ui.reading_failf(reading,"%s must be a quaternion [x, y, z, w] that is not zero",what);return false}
                 // One that is a rotation already stays as given, to its last bit.
                 if abs(length-1)>1e-6 {q/=length}
                 d.rotation,d.has_quaternion=quaternion(w=q[3],x=q[0],y=q[1],z=q[2]),true
             case "scale":        vector(reading,value,what,d.scale[:]) or_return;d.has_scale=true
             case "visible","enabled","delete":
-                flag,ok:=doc_bool(value)
-                if !ok {reading_failf(reading,"%s must be true or false",what);return false}
+                flag,ok:=ui.doc_bool(value)
+                if !ok {ui.reading_failf(reading,"%s must be true or false",what);return false}
                 switch key {
                 case "visible": d.hidden,d.has_visible=!flag,true
                 case "enabled": d.disabled,d.has_enabled=!flag,true
@@ -282,15 +283,15 @@ scene_entities_read :: proc(reading:^Reading,text:string,parent:int,path:string,
             case "children":
                 scene_entities_read(reading,value,index,fmt.tprintf("%s.children",d.path),out) or_return
             case:
-                reading_failf(reading,"%s has no '%s'; an entity has %s",d.path,key,SCENE_ENTITY_KEYS)
+                ui.reading_failf(reading,"%s has no '%s'; an entity has %s",d.path,key,SCENE_ENTITY_KEYS)
                 return false
             }
         }
         d:=&out[index]
-        if d.has_rotation && d.has_quaternion {reading_failf(reading,"%s: rotation_deg and rotation both say how it is turned; leave one out",d.path);return false}
-        if d.delete && said>0 {reading_failf(reading,"%s: an entity that goes declares nothing else; leave its id or its name beside delete",d.path);return false}
-        if d.copy!="" && (d.id!=0 || d.preset!="" || d.prefab!="") {reading_failf(reading,"%s.copy: a copy is a new entity made from another; leave id, preset and prefab out",d.path);return false}
-        if d.group!="" && (d.id!=0 || d.copy!="" || d.prefab!="" || parent>=0 || len(out)>index+1) {reading_failf(reading,"%s.group: a group is a new entity at the top of the document, made where the entities it names hang from, with them as its children; leave id, copy, prefab and children out",d.path);return false}
+        if d.has_rotation && d.has_quaternion {ui.reading_failf(reading,"%s: rotation_deg and rotation both say how it is turned; leave one out",d.path);return false}
+        if d.delete && said>0 {ui.reading_failf(reading,"%s: an entity that goes declares nothing else; leave its id or its name beside delete",d.path);return false}
+        if d.copy!="" && (d.id!=0 || d.preset!="" || d.prefab!="") {ui.reading_failf(reading,"%s.copy: a copy is a new entity made from another; leave id, preset and prefab out",d.path);return false}
+        if d.group!="" && (d.id!=0 || d.copy!="" || d.prefab!="" || parent>=0 || len(out)>index+1) {ui.reading_failf(reading,"%s.group: a group is a new entity at the top of the document, made where the entities it names hang from, with them as its children; leave id, copy, prefab and children out",d.path);return false}
         d.end=len(out)
     }
     return true
@@ -312,7 +313,7 @@ Scene_Applied :: struct {
 Scene_Apply :: struct {
     using target:^Scene_Target,
     using applied:Scene_Applied,
-    reading:^Reading,
+    reading:^ui.Reading,
     replace:bool, // what the document leaves out goes
     decls:[]Scene_Entity,
     taken:map[Node]bool,  // the entities a document entity is
@@ -325,45 +326,45 @@ Scene_Apply :: struct {
 // does not say it does; also: keys beside those of the document, which are of
 // whoever gives it. False after failing the reading: whoever owns the target
 // undoes what was applied until then.
-scene_apply :: proc(target:^Scene_Target,reading:^Reading,text:string,replace:=false,also:[]string=nil) -> (applied:Scene_Applied,ok:bool) {
-    keys,values:=tree_object(reading,text,"document") or_return
+scene_apply :: proc(target:^Scene_Target,reading:^ui.Reading,text:string,replace:=false,also:[]string=nil) -> (applied:Scene_Applied,ok:bool) {
+    keys,values:=ui.tree_object(reading,text,"document") or_return
     a:=Scene_Apply{target=target,reading=reading,replace=replace}
     root,entities,kind:="","",""
     for key,i in keys {
         switch key {
         case "kind":
             is_text:bool
-            if kind,is_text=doc_string(reading,values[i]);!is_text || kind!="Scene" && kind!="Prefab" {reading_fail(reading,"kind must be Scene or Prefab");return}
+            if kind,is_text=ui.doc_string(reading,values[i]);!is_text || kind!="Scene" && kind!="Prefab" {ui.reading_fail(reading,"kind must be Scene or Prefab");return}
         case "root":
             if strings.trim_space(values[i])=="null" {break}
             is_text:bool
-            if root,is_text=doc_string(reading,values[i]);!is_text || root=="" {reading_fail(reading,"root must be an entity: its name, a path Parent/Child or its id");return}
+            if root,is_text=ui.doc_string(reading,values[i]);!is_text || root=="" {ui.reading_fail(reading,"root must be an entity: its name, a path Parent/Child or its id");return}
         case "replace":
             known:bool
-            if a.replace,known=doc_bool(values[i]);!known {reading_fail(reading,"replace must be true or false");return}
+            if a.replace,known=ui.doc_bool(values[i]);!known {ui.reading_fail(reading,"replace must be true or false");return}
         case "entities": entities=values[i]
         case:
             if slice.contains(also,key) {break}
-            reading_failf(reading,"document has no '%s'; it has root, replace, kind and entities: the entities at the top of the scene, or root alone, nesting what hangs from them by children. What it leaves out stays, unless replace is true",key)
+            ui.reading_failf(reading,"document has no '%s'; it has root, replace, kind and entities: the entities at the top of the scene, or root alone, nesting what hangs from them by children. What it leaves out stays, unless replace is true",key)
             return
         }
     }
-    if entities=="" {reading_fail(reading,"entities is required: the entities at the top of the scene, or root alone, as the tree of scene.inspect with root and mirai scene read give them");return}
+    if entities=="" {ui.reading_fail(reading,"entities is required: the entities at the top of the scene, or root alone, as the tree of scene.inspect with root and mirai scene read give them");return}
     read:=make([dynamic]Scene_Entity,reading.allocator)
     scene_entities_read(reading,entities,-1,"entities",&read) or_return
     declared:=make(map[base.Entity_Id]bool,reading.allocator)
     for d in read {
         if d.id==0 {continue}
-        if declared[d.id] {reading_failf(reading,"%s.id: 0x%016x is declared twice",d.path,u64(d.id));return}
+        if declared[d.id] {ui.reading_failf(reading,"%s.id: 0x%016x is declared twice",d.path,u64(d.id));return}
         declared[d.id]=true
     }
     a.created=make([dynamic]Node,reading.allocator)
     a.presets=make(map[string]Scene_Preset,reading.allocator)
     node:Node
     if root!="" {
-        if len(read)==0 || read[0].end!=len(read) {reading_fail(reading,"entities declares one entity with root: root itself, with what hangs from it as its children");return}
+        if len(read)==0 || read[0].end!=len(read) {ui.reading_fail(reading,"entities declares one entity with root: root itself, with what hangs from it as its children");return}
         problem:string
-        if node,problem=a.named(a.user,root,"root",reading.allocator);problem!="" {reading_fail(reading,problem);return}
+        if node,problem=a.named(a.user,root,"root",reading.allocator);problem!="" {ui.reading_fail(reading,problem);return}
     }
     a.decls=read[:]
     scene_apply_at(&a,node) or_return
@@ -388,7 +389,7 @@ scene_changed :: proc(a:^Scene_Apply,place,what:string) {
 // Fails the reading with why the target refused something of the document; true when it did.
 @(private="file")
 scene_refused :: proc(a:^Scene_Apply,path,problem:string) -> bool {
-    if problem!="" {reading_brokef(a.reading,"%s: %s",path,problem)}
+    if problem!="" {ui.reading_brokef(a.reading,"%s: %s",path,problem)}
     return problem!=""
 }
 
@@ -414,7 +415,7 @@ scene_match :: proc(a:^Scene_Apply,parent:Node,from,to:int,ids:=false) -> bool {
             if len(named)>1 {
                 listed:=strings.builder_make(a.reading.allocator)
                 for x,i in named {fmt.sbprintf(&listed,"%s0x%016x",i>0?", ":"",u64(a.entity(a.user,x).id))}
-                reading_failf(a.reading,"%s: %d children are named %s (ids %s); give the id of the one meant",d.path,len(named),d.name,strings.to_string(listed))
+                ui.reading_failf(a.reading,"%s: %d children are named %s (ids %s); give the id of the one meant",d.path,len(named),d.name,strings.to_string(listed))
                 return false
             }
             if len(named)==0 {continue}
@@ -452,7 +453,7 @@ scene_apply_at :: proc(a:^Scene_Apply,root:Node) -> bool {
     }
     if root!=0 {
         if id:=a.entity(a.user,root).id;decls[0].id!=0 && decls[0].id!=id {
-            reading_failf(reading,"entities[0].id: the entity the document declares is root, 0x%016x",u64(id))
+            ui.reading_failf(reading,"entities[0].id: the entity the document declares is root, 0x%016x",u64(id))
             return false
         }
         decls[0].node=root
@@ -461,14 +462,14 @@ scene_apply_at :: proc(a:^Scene_Apply,root:Node) -> bool {
     for &d in decls {
         if d.id==0 || d.node!=0 {continue}
         node,problem:=a.find(a.user,d.id)
-        if problem!="" {reading_failf(reading,"%s.id: %s",d.path,problem);return false}
+        if problem!="" {ui.reading_failf(reading,"%s.id: %s",d.path,problem);return false}
         if node==0 {
             if a.fresh || d.delete {continue}
-            reading_failf(reading,"%s.id: 0x%016x is no entity of the scene; leave id out to make one",d.path,u64(d.id))
+            ui.reading_failf(reading,"%s.id: 0x%016x is no entity of the scene; leave id out to make one",d.path,u64(d.id))
             return false
         }
         if root!=0 && !under(a,node,root) || node==root {
-            reading_failf(reading,"%s.id: 0x%016x %s; a write with root declares root and what hangs from it",d.path,u64(d.id),"is root, the entity at the top of the document" if node==root else "does not hang from root")
+            ui.reading_failf(reading,"%s.id: 0x%016x %s; a write with root declares root and what hangs from it",d.path,u64(d.id),"is root, the entity at the top of the document" if node==root else "does not hang from root")
             return false
         }
         d.node=node
@@ -484,19 +485,19 @@ scene_apply_at :: proc(a:^Scene_Apply,root:Node) -> bool {
             if !known {
                 problem:string
                 recipe,problem=a.preset(a.user,d.preset,reading.allocator)
-                if problem!="" {reading_failf(reading,"%s.preset: %s",d.path,problem);return false}
+                if problem!="" {ui.reading_failf(reading,"%s.preset: %s",d.path,problem);return false}
                 a.presets[d.preset]=recipe
             }
             d.recipe=recipe
         }
         if d.prefab!="" {d.given=scene_prefab_read(reading,d.prefab,d.path) or_return}
         if d.node==0 {continue}
-        if d.copy!="" {reading_failf(reading,"%s.copy: a copy is a new entity; root is the entity that is there",d.path);return false}
+        if d.copy!="" {ui.reading_failf(reading,"%s.copy: a copy is a new entity; root is the entity that is there",d.path);return false}
         if d.prefab!="" {scene_prefab_linked(a,&d) or_return}
         info:=a.entity(a.user,d.node)
         parent:=decls[d.parent].node if d.parent>=0 else 0
         if scene_member(info,d.node) && info.parent!=parent && !(d.parent<0 && (root!=0 || !a.replace)) {
-            reading_failf(reading,"%s: %s is a member of an instance of a prefab and keeps the place its prefab gives it; declare it under its parent, or leave it out to turn it off",d.path,info.name)
+            ui.reading_failf(reading,"%s: %s is a member of an instance of a prefab and keeps the place its prefab gives it; declare it under its parent, or leave it out to turn it off",d.path,info.name)
             return false
         }
     }
@@ -505,7 +506,7 @@ scene_apply_at :: proc(a:^Scene_Apply,root:Node) -> bool {
     for &d in decls {
         if d.copy=="" {continue}
         source,unknown:=a.named(a.user,d.copy,fmt.tprintf("%s.copy",d.path),reading.allocator)
-        if unknown!="" {reading_fail(reading,unknown);return false}
+        if unknown!="" {ui.reading_fail(reading,unknown);return false}
         append(&sources,source)
     }
     if len(sources)>0 {
@@ -546,12 +547,12 @@ scene_apply_at :: proc(a:^Scene_Apply,root:Node) -> bool {
             scene_changed(a,d.path,"its parent")
         case d.group!="":
             place:=fmt.tprintf("%s.group",d.path)
-            items:=doc_items(reading,d.group,place,"entities") or_return
+            items:=ui.doc_items(reading,d.group,place,"entities") or_return
             members:=make([]Node,len(items),reading.allocator)
             for item,at in items {
-                name,_:=doc_string(reading,item)
+                name,_:=ui.doc_string(reading,item)
                 unknown:string
-                if members[at],unknown=a.named(a.user,name,fmt.tprintf("%s[%d]",place,at),reading.allocator);unknown!="" {reading_fail(reading,unknown);return false}
+                if members[at],unknown=a.named(a.user,name,fmt.tprintf("%s[%d]",place,at),reading.allocator);unknown!="" {ui.reading_fail(reading,unknown);return false}
             }
             node,problem:=a.group(a.user,members)
             if scene_refused(a,place,problem) {return false}
@@ -651,12 +652,12 @@ scene_table :: proc(a:^Scene_Apply,name,path:string) -> ^core.Table_Info {
     for t in a.tables {if t.name==name {return t}}
     switch name {
     case "Transform","Name","Id","Parent","Hidden","Disabled":
-        reading_failf(a.reading,"%s: %s is not written as a component: Transform, Name, Parent, Hidden and Disabled have their own keys (position, name, children, visible, enabled)",path,name)
+        ui.reading_failf(a.reading,"%s: %s is not written as a component: Transform, Name, Parent, Hidden and Disabled have their own keys (position, name, children, visible, enabled)",path,name)
         return nil
     }
     names:=make([dynamic]string,a.reading.allocator)
     for t in a.tables {append(&names,t.name)}
-    reading_failf(a.reading,"%s: %s; %s",path,base.name_problem(name,"a component",names[:],a.reading.allocator),a.lists)
+    ui.reading_failf(a.reading,"%s: %s; %s",path,base.name_problem(name,"a component",names[:],a.reading.allocator),a.lists)
     return nil
 }
 
@@ -705,10 +706,10 @@ scene_values_apply :: proc(a:^Scene_Apply,d:^Scene_Entity) -> bool {
     }
     declared:=make([dynamic]^core.Table_Info,reading.allocator)
     if d.components!="" {
-        keys,values:=tree_object(reading,d.components,fmt.tprintf("%s.components",d.path)) or_return
+        keys,values:=ui.tree_object(reading,d.components,fmt.tprintf("%s.components",d.path)) or_return
         for name,i in keys {
             path:=fmt.aprintf("%s.components.%s",d.path,name,allocator=reading.allocator)
-            if component_links(name) {reading_failf(reading,COMPONENT_LINKS_TEXT,path,name);return false}
+            if component_links(name) {ui.reading_failf(reading,COMPONENT_LINKS_TEXT,path,name);return false}
             // A component the game no longer declares is taken off by name.
             declares:=false
             for t in a.tables {declares ||= t.name==name}
@@ -719,7 +720,7 @@ scene_values_apply :: proc(a:^Scene_Apply,d:^Scene_Entity) -> bool {
             t:=scene_table(a,name,path)
             if t==nil {return false}
             if strings.trim_space(values[i])=="null" {
-                if !keeps {reading_failf(reading,"%s: a document that replaces declares the components the entity has; leave %s out to take it away",path,name);return false}
+                if !keeps {ui.reading_failf(reading,"%s: a document that replaces declares the components the entity has; leave %s out to take it away",path,name);return false}
                 if has,_:=a.has(a.user,node,t);has {
                     a.drop(a.user,node,t)
                     scene_changed(a,d.path,name)
@@ -748,16 +749,16 @@ scene_values_apply :: proc(a:^Scene_Apply,d:^Scene_Entity) -> bool {
     if d.off=="" && keeps {return true}
     off:=make([dynamic]^core.Table_Info,reading.allocator)
     if d.off!="" {
-        items:=doc_items(reading,d.off,fmt.tprintf("%s.off",d.path),"names of components it declares") or_return
+        items:=ui.doc_items(reading,d.off,fmt.tprintf("%s.off",d.path),"names of components it declares") or_return
         for item in items {
-            name,_:=doc_string(reading,item)
+            name,_:=ui.doc_string(reading,item)
             found:^core.Table_Info
             for t in a.tables {if t.name==name {found=t}}
             has:=found!=nil && slice.contains(declared[:],found)
             if found!=nil && !has && keeps {
                 if has,_=a.has(a.user,node,found);has {append(&declared,found)}
             }
-            if !has {reading_failf(reading,"%s.off: %s is not among the components it %s",d.path,name,"has" if keeps else "declares");return false}
+            if !has {ui.reading_failf(reading,"%s.off: %s is not among the components it %s",d.path,name,"has" if keeps else "declares");return false}
             append(&off,found)
         }
     }
@@ -829,30 +830,30 @@ Scene_Prefab :: struct {
 }
 
 @(private="file")
-scene_prefab_read :: proc(reading:^Reading,text,path:string) -> (given:Scene_Prefab,ok:bool) {
+scene_prefab_read :: proc(reading:^ui.Reading,text,path:string) -> (given:Scene_Prefab,ok:bool) {
     text:=strings.trim_space(text)
     named:=text
     given.alone=len(text)==0 || text[0]!='{'
     if !given.alone {
         named=""
-        keys,values:=tree_object(reading,text,fmt.tprintf("%s.prefab",path)) or_return
+        keys,values:=ui.tree_object(reading,text,fmt.tprintf("%s.prefab",path)) or_return
         for key,i in keys {
             switch key {
             case "asset": named=values[i]
             case "root":
-                if given.root,given.has_root=doc_bool(values[i]);!given.has_root {reading_failf(reading,"%s.prefab.root must be true or false",path);return}
+                if given.root,given.has_root=ui.doc_bool(values[i]);!given.has_root {ui.reading_failf(reading,"%s.prefab.root must be true or false",path);return}
             case "instance","source":
             case:
-                reading_failf(reading,"%s.prefab has no '%s'; it is the path or the id of a prefab, or {asset, root} as the document of a scene gives it",path,key)
+                ui.reading_failf(reading,"%s.prefab has no '%s'; it is the path or the id of a prefab, or {asset, root} as the document of a scene gives it",path,key)
                 return
             }
         }
         if named=="" {return given,true}
     }
-    word,is_text:=doc_string(reading,named)
-    if !is_text || word=="" {reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return}
+    word,is_text:=ui.doc_string(reading,named)
+    if !is_text || word=="" {ui.reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return}
     problem:string
-    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".scene");problem!="" {reading_failf(reading,"%s.prefab: %s",path,problem);return}
+    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".scene");problem!="" {ui.reading_failf(reading,"%s.prefab: %s",path,problem);return}
     given.named=word
     return given,true
 }
@@ -860,9 +861,9 @@ scene_prefab_read :: proc(reading:^Reading,text,path:string) -> (given:Scene_Pre
 // What an entity that is there gives of its prefab is what links it: prefab
 // and root are those of the instance it is a member of, linked false for none.
 @(private="file")
-scene_prefab_same :: proc(reading:^Reading,given:Scene_Prefab,path:string,prefab:base.Asset_Id,root,linked:bool) -> bool {
+scene_prefab_same :: proc(reading:^ui.Reading,given:Scene_Prefab,path:string,prefab:base.Asset_Id,root,linked:bool) -> bool {
     if linked && (given.asset=={} || given.asset==prefab) && (!given.has_root || given.root==root) {return true}
-    reading_failf(reading,"%s.prefab: it is not what links the entity to a prefab; a document changes no link of an entity that is there: leave prefab out, or declare a new entity with it to place an instance",path)
+    ui.reading_failf(reading,"%s.prefab: it is not what links the entity to a prefab; a document changes no link of an entity that is there: leave prefab out, or declare a new entity with it to place an instance",path)
     return false
 }
 
@@ -870,29 +871,29 @@ scene_prefab_same :: proc(reading:^Reading,given:Scene_Prefab,path:string,prefab
 // one of the project that loads, has one entity at its top and does not hold
 // that scene. prefab lives in the temporary allocator.
 @(private="file")
-scene_prefab_open :: proc(reading:^Reading,a:Assets,given:Scene_Prefab,path:string,into:base.Asset_Id,prefab:^asset.Scene) -> bool {
-    if given.asset=={} {reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return false}
-    if a.registry==nil {reading_brokef(reading,"%s.prefab: the project has no assets folder to read a prefab from",path);return false}
+scene_prefab_open :: proc(reading:^ui.Reading,a:Assets,given:Scene_Prefab,path:string,into:base.Asset_Id,prefab:^asset.Scene) -> bool {
+    if given.asset=={} {ui.reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return false}
+    if a.registry==nil {ui.reading_brokef(reading,"%s.prefab: the project has no assets folder to read a prefab from",path);return false}
     record,found:=asset.registry_find(a.registry,given.asset)
-    if !found || !asset.registry_prefab(record) {reading_failf(reading,"%s.prefab: %q is no prefab of the project; give the path or the id of a .scene whose kind is Prefab, or make it one in the editor",path,given.named);return false}
+    if !found || !asset.registry_prefab(record) {ui.reading_failf(reading,"%s.prefab: %q is no prefab of the project; give the path or the id of a .scene whose kind is Prefab, or make it one in the editor",path,given.named);return false}
     files:asset.Registry_Prefabs
     asset.registry_prefabs_init(&files,a.registry,context.temp_allocator)
     defer asset.registry_prefabs_destroy(&files)
     opened:=asset.registry_prefab_files(&files)
     file,opening:=opened.open(opened.data,given.asset)
-    if opening!=.None {reading_brokef(reading,"%s.prefab: %s could not be read: %v",path,record.path,opening);return false}
+    if opening!=.None {ui.reading_brokef(reading,"%s.prefab: %s could not be read: %v",path,record.path,opening);return false}
     if file==nil || asset.scene_from_asset(prefab,a.types,file,context.temp_allocator)!=.None {
-        reading_failf(reading,"%s.prefab: %s does not load; mirai asset verify says what its file has",path,record.path)
+        ui.reading_failf(reading,"%s.prefab: %s does not load; mirai asset verify says what its file has",path,record.path)
         return false
     }
     if _,rooted:=asset.prefab_root(prefab);!rooted {
-        reading_failf(reading,"%s.prefab: %s has no single entity at its top to place; give it one, with the rest under it",path,record.path)
+        ui.reading_failf(reading,"%s.prefab: %s has no single entity at its top to place; give it one, with the rest under it",path,record.path)
         return false
     }
     holds,asking:=asset.prefab_holds(opened,a.types,given.asset,into)
-    if asking!=.None {reading_brokef(reading,"%s.prefab: the prefabs %s places could not be read: %v",path,record.path,asking);return false}
+    if asking!=.None {ui.reading_brokef(reading,"%s.prefab: the prefabs %s places could not be read: %v",path,record.path,asking);return false}
     if holds {
-        reading_failf(reading,"%s.prefab: %s holds the scene it would be placed in, itself or through the prefabs it places; place another prefab, or take that instance out of it",path,record.path)
+        ui.reading_failf(reading,"%s.prefab: %s holds the scene it would be placed in, itself or through the prefabs it places; place another prefab, or take that instance out of it",path,record.path)
         return false
     }
     return true

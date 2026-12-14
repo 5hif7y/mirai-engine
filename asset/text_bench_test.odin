@@ -13,7 +13,7 @@ import "mirai:std/serial"
 
 @(private="file") ASSET_BENCH :: #config(ASSET_BENCH,false)
 @(private="file") TEXT_BENCH_FILES :: [?]string{
-    "templates/game/assets/hud/hud.ui","templates/game/assets/menu/shell.ui","demo/assets/ocean/Ocean.mat",
+    "demo/assets/ocean/Ocean.mat",
     "templates/game/assets/arena/main.scene","demo/assets/animation_gallery/animation.scene",
 }
 

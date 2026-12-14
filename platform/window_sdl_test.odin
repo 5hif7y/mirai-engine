@@ -135,6 +135,17 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     frame_begin(p)
     testing.expect(t,!f.window.resized)
 
+    for kind in ([]sdl.EventType{.WINDOW_EXPOSED,.WINDOW_RESTORED,.WINDOW_SHOWN}) {
+        event={};event.window={type=kind}
+        push(t,&event)
+        p.input.frame.window.focused=true
+        frame_end(p,false,on_demand=true)
+        frame_begin(p)
+        testing.expect(t,f.window.exposed)
+        frame_begin(p)
+        testing.expect(t,!f.window.exposed)
+    }
+
     // The dummy driver keeps the clipboard inside SDL: the system one is not touched.
     testing.expect(t,clipboard_set(p,"copied text"))
     text_copy,ok:=clipboard_get(p)

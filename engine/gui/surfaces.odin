@@ -1,6 +1,7 @@
 package gui
 
 import "core:mem"
+import "core:reflect"
 import "mirai:std/base"
 import "mirai:core"
 import "mirai:host"
@@ -33,23 +34,53 @@ Surface :: struct {
     source:Source,
     viewed:bool,      // its last frame showed a camera or particles, which are drawn every frame
     animating:bool,   // a tree of its last frame said the next one differs
-    nesting:u32,      // ui.Stats.dropped_nesting of its context when its last frame ended
 }
 
-// Reports what the frame a surface just ended nested deeper than a context holds.
+// The renderer consumes the previous frame's slices until the next build.
+// Grow the conversion tables together with the source command buffer.
 @(private)
-nesting_report :: proc(s:^Surface,problems:^core.Problems) {
-    dropped:=s.ctx.stats.dropped_nesting
-    if dropped>s.nesting {
-        core.report(problems,core.NONE,"gui.nesting","%d id scopes, floating boxes or layers of the interfaces of a frame were nested deeper than a frame holds and were not applied: they share the ids, the layer or the clip of what holds them; nest fewer floating or layered boxes and Lists inside each other",dropped-s.nesting)
+surface_grow :: proc(s:^Surface,problems:^core.Problems) {
+    ctx:=s.ctx
+    if ctx.growth=={} && len(s.draws)>=len(ctx.draw.commands) &&
+       (s.offscreen_draws==nil || len(s.offscreen_draws)>=len(ctx.draw.commands)) {return}
+    ok:=ui.context_grow(ctx)
+    for buf in ([2]^[]gpu.Ui_Draw{&s.draws,&s.offscreen_draws}) {
+        if buf^==nil || len(buf^)>=len(ctx.draw.commands) {continue}
+        next,err:=make([]gpu.Ui_Draw,len(ctx.draw.commands),ctx.allocator)
+        if err!=nil {ok=false;continue}
+        delete(buf^,ctx.allocator)
+        buf^=next
     }
-    s.nesting=dropped
+    if !ok {
+        core.report(problems,core.NONE,"gui.overflow",
+                    "Out of memory growing UI buffers %v. Free memory or show fewer widgets.",
+                    ctx.drops)
+    }
+}
+
+@(private)
+overflow_report :: proc(s:^Surface,problems:^core.Problems) {
+    ctx:=s.ctx
+    if ctx.drops=={} {return}
+    s.animating||=ctx.growth!={}
+    names:[192]u8
+    for bucket in ctx.drops {
+        if names[0]!=0 {base.text_append(names[:],", ")}
+        base.text_append(names[:],reflect.enum_string(bucket))
+    }
+    action:="Eligible buffers double before the next build."
+    if ctx.growth=={} {action="Fixed limit reached."}
+    core.report(problems,core.NONE,"gui.overflow",
+                "UI capacity exceeded for %s. %s Reduce visible widgets, text or nesting.",
+                base.text_get(names[:]),action)
 }
 
 Surface_Key :: struct {
     size:[2]f32,
     scale,density:f32,
-    font:[2]f32,        // height and density of the atlas its glyphs were placed in
+    rect,safe:[4]f32,
+    font,texts:u32,
+    assets,language:u64,
     view:ui.World_View, // of its world panels
     ray:ui.World_Ray,   // that reaches them
     plan:u64,           // what it builds, in order, and how
@@ -102,7 +133,7 @@ surface_rect :: proc(app:^host.App,p,count:int) -> [4]f32 {
 // only for the player that has the keyboard, the navigation of the gamepads
 // of its player (-1: all) and the scale of the settings.
 @(private)
-surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scale:f32,gamepads:[]core.Gamepad,rect:[4]f32,keyboard:bool,gamepad:int,window:bool) -> (input:ui.Input) {
+surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scale:f32,gamepads:[]core.Gamepad,rect:[4]f32,keyboard:bool,gamepad:int) -> (input:ui.Input) {
     input=app.ui_input
     if app.platform!=nil && platform.window_relative_mouse(app.platform) {input.pointer_absent=true}
     if !keyboard {
@@ -112,7 +143,7 @@ surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scal
     }
     input.pad=pad_input(repeat,gamepads,gamepad,input.dt)
     input.scroll,input.aim=pad_sticks(gamepads,gamepad)
-    input.scale=surface_scale(window?input.size:rect.zw,settings,scale)
+    input.scale=surface_scale(rect.zw,settings,scale)
     return
 }
 
@@ -177,7 +208,12 @@ family_update :: proc "contextless" (family:^ui.Prompt_Family,device:core.Device
 // What the frame of context p is built for.
 @(private)
 surface_key :: proc(gui:^Gui,app:^host.App,p:int,input:ui.Input,family:ui.Prompt_Family) -> Surface_Key {
-    key:=Surface_Key{size=input.size,scale=input.scale,density=app.density,font={f32(app.ui_font.height),app.ui_font.density},family=family,prompts=gui.prompts}
+    key:=Surface_Key{
+        size=input.size,scale=input.scale,density=app.density,rect=gui.surfaces[p].rect,safe=input.safe,
+        font=app.ui_font.revision,family=family,prompts=gui.prompts,language=base.name_hash(ui_language(core.ref(&gui.preferences))),
+    }
+    if app.assets!=nil {key.assets=app.assets.revision}
+    if texts:=host.app_texts(app);texts!=nil {key.texts=texts.generation}
     world:=false
     plan:u64
     for &entry in gui.plan {

@@ -209,7 +209,7 @@ rifle_step :: proc(f:^Rifle,ticks:=1,overlap:Hitbox_Overlap=nil) {
             characters=core.read(&f.characters),locomotions=core.read(&f.locomotions),paces=core.read(&f.paces),helds=core.read(&f.helds),
         }
         from:=len(f.events.queue.items)
-        ability_rows({&f.users,&f.states,&f.tracking,&f.locals,&f.wielded},&f.checks,&f.problems)
+        ability_rows({&f.users,&f.states,&f.tracking,&f.locals,&f.wielded},&f.checks,&f.problems,f.time)
         test_world_settle(&f.w)
         abilities_tick({&f.users,&f.states,&f.tracking,&f.locals,&f.wielded},data(f),&f.cache,&f.checks,&f.requests,&f.events,&w,overlap)
         sw:=Shot_World{

@@ -50,6 +50,34 @@ rhi_validation_detects_a_missing_barrier :: proc(t: ^testing.T) {
 }
 
 
+// The last large upload of a load can be the last immediate list of a game.
+@(test)
+rhi_unused_upload_slots_release_their_large_staging :: proc(t: ^testing.T) {
+	d := shared_device.create_or_skip(t, {validation = true, upload_bytes_per_frame = 1 << 20})
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	Finish :: enum {Synchronous, Frame, Idle}
+	for finish in Finish {
+		slot := d.immediate_at
+		cmd, staging := rhi.immediate_upload_begin(d, (1 << 20) + 16)
+		if !testing.expect(t, cmd != nil, rhi.device_error(d)) {return}
+		testing.expect(t, d.staging_once[slot] == staging.buffer && staging.buffer != 0)
+		if !testing.expect(t, rhi.immediate_end(d, cmd, wait = finish == .Synchronous)) {return}
+		switch finish {
+		case .Synchronous:
+		case .Frame:
+			if !testing.expect(t, d.dvk.WaitForFences(d.handle, 1, &d.immediate_fences[slot], true, rhi.GPU_WAIT_LIMIT_NS) == .SUCCESS) {return}
+			frame, ok := rhi.frame_begin(d, false)
+			if !testing.expect(t, ok, rhi.device_error(d)) {return}
+			rhi.frame_end(d, frame)
+		case .Idle:
+			testing.expect(t, rhi.device_wait_idle(d))
+		}
+		testing.expect(t, d.staging_once[slot] == 0 && rhi.buffer_size(d, staging.buffer) == 0)
+	}
+	testing.expect(t, rhi.device_validation_errors(d) == 0, rhi.device_validation_message(d))
+}
+
 // An accepted texture may already be named by a table entry. A failure
 // after recording cannot leave that entry visible to later command lists.
 @(test)

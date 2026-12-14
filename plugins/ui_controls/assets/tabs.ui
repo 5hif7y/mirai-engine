@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "c44d2169294a4513b863422a634991ba",
+  "use": ["plugins/ui_controls/theme.ui"],
+  "state": {"tab": 0},
+  "params": {"items": "headings.bind_items", "label": "tab.text", "tab_style": "tab.style"},
+  "nodes": [
+    {"kind": "Box", "name": "Tabs", "direction": "column", "width": "grow", "height": "fit",
+     "children": [
+       {"kind": "List", "name": "headings", "style": "control_row", "direction": "row",
+        "bind_items": "@", "children": [
+          {"kind": "Button", "name": "tab", "style": "control_button", "text": "{label}",
+           "bind_selected": "$tab == index", "set": {"$tab": "index"}}
+        ]},
+       {"kind": "Switcher", "name": "pages", "bind_value": "$tab", "slot": true,
+        "width": "grow", "height": "fit"}
+     ]}
+  ]
+}

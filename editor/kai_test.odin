@@ -394,7 +394,9 @@ kai_ok :: proc(t:^testing.T,call:api.Call,what:string,loc:=#caller_location) -> 
 kai_panel_frame :: proc(s:^Session,input:ui.Input) -> ui.Frame {
     ctx:=s.gui.ctx
     ui.frame_begin(ctx,input)
-    if ui.box(ctx,{width=ui.fixed(KAI_TAB),height=ui.fixed(860),direction=.Column,gap=6}) {kai_panel_build(s,KAI_TAB,860)}
+    if ui.box(ctx,{width=ui.fixed(KAI_TAB),height=ui.fixed(860),direction=.Column,gap=6}) {
+        kai_panel_build(s)
+    }
     return ui.frame_end(ctx)
 }
 

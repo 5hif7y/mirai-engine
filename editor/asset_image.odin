@@ -80,7 +80,7 @@ asset_image_draw :: proc(s:^Session,image:^Asset_Image,side:u32,signature:u64,ve
     handle,ok:=gpu.renderer_preview(a.renderer,&image.target,image.key,image.name,vertices,materials,side,image.size,{f32(field.r)/255,f32(field.g)/255,f32(field.b)/255},fit,view,light,channel)
     image.texture,image.ready=handle,ok
     // A frame takes a few images: one that found no room asks again in the next.
-    if !ok {image.signature=0}
+    if !ok {image.signature=0;editor_ui_wake(s)}
 }
 
 // The image over the color of a field: one the renderer draws fills its area,

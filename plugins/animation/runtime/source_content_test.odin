@@ -301,3 +301,48 @@ a_library_that_compresses_in_a_job_keeps_what_plays_until_it_is_ready :: proc(t:
     }
     testing.expect(t,ended && followed,"the action ends before the next clip starts")
 }
+
+@(test)
+joined_sources_relocate_delta_bases_and_stream_loop_variants :: proc(t:^testing.T) {
+    sources:=[2]host.Content_Animation{
+        sources_test_content(t,{11,1},1,2,.2),
+        {stamp={id={11,2},generation=1},clip_count=2},
+    }
+    defer for &source in sources {sources_test_free(&source)}
+    variants:=&sources[1]
+    variants.names=make([][asset.ANIMATION_NAME_CAPACITY]u8,2)
+    variants.roots=make([]asset.Animation_Root,2)
+    base.text_set(variants.names[0][:],"pose")
+    base.text_set(variants.names[1][:],"offset")
+    testing.expect(t,lib.library_init(&variants.lib,{max_keys=128,max_tracks=2,max_clips=4}))
+    for side in 0..<2 {
+        keys:[64]lib.Keyframe
+        for &key,k in keys {
+            time:=f32(k)/30
+            key={time=time,value={time*time+f32(side),0,0,0}}
+        }
+        lib.clip_add(&variants.lib,{tracks={{target=1,property=.Position,keys=keys[:]}}})
+    }
+    _,compressed:=lib.library_compress(&variants.lib,bases={0,1})
+    if !testing.expect_value(t,compressed,lib.Compress_Error.None) {return}
+    host.content_animation_loops(&variants.lib,2)
+    cache:=Source_Assets{allocator=context.allocator}
+    set:Source_Set
+    defer source_set_free(&set,context.allocator)
+    if !testing.expect_value(t,source_join(&cache,&set,sources[0].id,sources[:]),Source_Error.None) {return}
+    joined:=&set.content.lib
+    testing.expect(t,lib.clip_tracks(joined,3)[0].base_clip==2)
+    bulk,err:=lib.segment_database_build(joined,3)
+    if !testing.expect_value(t,err,lib.Compress_Error.None) {return}
+    defer delete(bulk)
+    values:[1]mm.Vec4
+    // Cold, the chord of t squared from sample 0 to sample 21 gives .3 * .7.
+    testing.expect(t,lib.clip_sample(joined,6,.3,values[:]) && abs(values[0].x-1.21)<=lib.COMPRESS_DEFAULT.precision)
+    id:=lib.segment_at(joined,5,.3)
+    for slot in 0..<3 {
+        tier:=lib.Segment_Tier(slot+1)
+        offset,n:=lib.segment_page(joined.database,id,tier)
+        testing.expect(t,lib.segment_load(joined.database,id,tier,slot,bulk[offset:][:n]))
+    }
+    testing.expect(t,lib.clip_sample(joined,6,.3,values[:]) && abs(values[0].x-1.09)<=lib.COMPRESS_DEFAULT.precision)
+}

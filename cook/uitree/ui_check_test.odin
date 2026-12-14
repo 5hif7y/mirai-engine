@@ -1,4 +1,4 @@
-package host
+package ui_cook
 
 import "base:runtime"
 import "core:fmt"
@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import "mirai:ui"
@@ -47,6 +48,9 @@ ui_check_base :: proc() -> (d:ui.Tree_Data) {
     d.parts=slice.clone([]ui.Anim{1,2,1,3},a)
     d.anims=slice.clone([]ui.Tree_Anim{{kind=.Clip,first=0,count=2},{kind=.Clip,first=2,count=1},{kind=.Sequence,first=0,count=2},{kind=.Parallel,first=2,count=2}},a)
     d.anim_sets=slice.clone([]ui.Anim_Set{{shown=1,hidden=3,clicked=4},{shown=2,hidden=4,clicked=1}},a)
+    d.responsive=slice.clone([]ui.Responsive_Rule{{keys={.Gap},layout={gap=6},high={600,800,2}}},a)
+    d.nodes[2].responsive={0,1}
+    d.grid_sizes=slice.clone([]ui.Size{ui.FIT,ui.GROW},a)
     d.grid_tracks=slice.clone([]ui.Grid_Tracks{{count=2}},a)
     return
 }
@@ -57,6 +61,7 @@ ui_check_clone :: proc(d:ui.Tree_Data) -> (c:ui.Tree_Data) {
     c.nodes,c.styles,c.variants,c.components=slice.clone(d.nodes,a),slice.clone(d.styles,a),slice.clone(d.variants,a),slice.clone(d.components,a)
     c.overrides,c.images,c.anims=slice.clone(d.overrides,a),slice.clone(d.images,a),slice.clone(d.anims,a)
     c.tracks,c.keys,c.parts,c.anim_sets,c.fonts=slice.clone(d.tracks,a),slice.clone(d.keys,a),slice.clone(d.parts,a),slice.clone(d.anim_sets,a),slice.clone(d.fonts,a)
+    c.grid_sizes,c.responsive=slice.clone(d.grid_sizes,a),slice.clone(d.responsive,a)
     c.style_infos,c.grid_tracks,c.text=slice.clone(d.style_infos,a),slice.clone(d.grid_tracks,a),slice.clone(d.text,a)
     return
 }
@@ -64,10 +69,10 @@ ui_check_clone :: proc(d:ui.Tree_Data) -> (c:ui.Tree_Data) {
 // The field of a clone at the place of a field of the records it was cloned from.
 @(private="file")
 ui_check_moved :: proc(from,to:^ui.Tree_Data,field:any) -> any {
-    tables :: proc(d:^ui.Tree_Data) -> [15][]u8 {
+    tables :: proc(d:^ui.Tree_Data) -> [17][]u8 {
         to_bytes :: slice.to_bytes
         return {to_bytes(d.nodes),to_bytes(d.styles),to_bytes(d.variants),to_bytes(d.components),to_bytes(d.overrides),to_bytes(d.images),to_bytes(d.anims),
-            to_bytes(d.tracks),to_bytes(d.keys),to_bytes(d.parts),to_bytes(d.anim_sets),to_bytes(d.fonts),to_bytes(d.style_infos),to_bytes(d.grid_tracks),d.text}
+            to_bytes(d.tracks),to_bytes(d.keys),to_bytes(d.parts),to_bytes(d.anim_sets),to_bytes(d.fonts),to_bytes(d.style_infos),to_bytes(d.grid_tracks),d.text,to_bytes(d.grid_sizes),to_bytes(d.responsive)}
     }
     at:=uintptr(field.data)
     clone:=tables(to)
@@ -93,6 +98,12 @@ ui_check_links :: proc(d:^ui.Tree_Data,out:^[dynamic]Ui_Link) {
             add(out,n.text.offset,"%s[%d].text.offset",table,i);add(out,n.text.length,"%s[%d].text.length",table,i);add(out,n.layout.tracks,"%s[%d].layout.tracks",table,i)
         }
     }
+    for &g,i in d.grid_tracks {
+        add(out,g.first,"grid_tracks[%d].first",i);add(out,g.count,"grid_tracks[%d].count",i)
+    }
+    add(out,d.nodes[2].responsive.first,"nodes[2].responsive.first")
+    add(out,d.nodes[2].responsive.count,"nodes[2].responsive.count")
+    for &r,i in d.responsive {add(out,r.values.text.font,"responsive[%d].values.text.font",i)}
     for &s,i in d.styles {add(out,s.text.font,"styles[%d].text.font",i)}
     for &v,i in d.variants {add(out,v.style,"variants[%d].style",i);add(out,v.patch.values.text.font,"variants[%d].patch.values.text.font",i)}
     for &f,i in d.fonts {add(out,f.font,"fonts[%d].font",i)}
@@ -197,7 +208,7 @@ ui_check_same :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,what:str
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expectf(t,ui_tree_tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
+    if !testing.expectf(t,tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expectf(t,error==.None,"%s: %v",what,error) {return false}
     a:asset.Asset
@@ -205,7 +216,7 @@ ui_check_same :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,what:str
     defer asset.asset_close(&a)
     checked:=asset.ui_check(&a,types)
     loaded:=false
-    if view,view_error:=ui_tree_view(&a,types);view_error==.None {
+    if view,view_error:=uitree.view(&a,types);view_error==.None {
         if linked,ok:=ui.tree_link(view,nil);ok {
             tree:ui.Widget_Tree
             resources:=ui.Tree_Resources{textures=make([]u32,len(linked.images),context.temp_allocator),fonts=make([]u8,len(linked.fonts),context.temp_allocator)}
@@ -223,7 +234,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     data:=ui_check_base()
     doc:asset.Document
-    if !testing.expect_value(t,ui_tree_document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
+    if !testing.expect_value(t,document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
     defer asset.document_destroy(&doc)
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
@@ -231,7 +242,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     if !testing.expect_value(t,asset.asset_open(&a,bytes,context.temp_allocator),asset.Error.None) {return}
     defer asset.asset_close(&a)
     testing.expect(t,asset.ui_check(&a,&types))
-    view,view_error:=ui_tree_view(&a,&types)
+    view,view_error:=uitree.view(&a,&types)
     if !testing.expect_value(t,view_error,asset.Error.None) {return}
     same :: proc(t:^testing.T,a,b:[]$T,table:string) {
         testing.expectf(t,len(a)==len(b) && mem.compare(slice.to_bytes(a),slice.to_bytes(b))==0,"%s does not come back as it was written",table)
@@ -241,6 +252,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     same(t,view.overrides,data.overrides,"overrides");same(t,view.images,data.images,"images");same(t,view.anims,data.anims,"anims")
     same(t,view.tracks,data.tracks,"tracks");same(t,view.keys,data.keys,"keys");same(t,view.parts,data.parts,"parts")
     same(t,view.anim_sets,data.anim_sets,"anim_sets");same(t,view.fonts,data.fonts,"fonts");same(t,view.style_infos,data.style_infos,"style_infos")
+    same(t,view.grid_sizes,data.grid_sizes,"grid_sizes");same(t,view.responsive,data.responsive,"responsive")
     same(t,view.grid_tracks,data.grid_tracks,"grid_tracks");same(t,view.text,data.text,"text")
 }
 
@@ -261,7 +273,7 @@ ui_check_refuses_what_tree_load_refuses_case_by_case :: proc(t:^testing.T) {
             ui_check_same(t,&types,d,fmt.tprintf("%s=%s",link.name,what))
         }
     }
-    TABLES :: [?]string{"nodes","styles","variants","components","overrides","images","anims","tracks","keys","parts","anim_sets","fonts","style_infos","grid_tracks","text"}
+    TABLES :: [?]string{"nodes","styles","variants","components","overrides","images","anims","tracks","keys","parts","anim_sets","fonts","style_infos","grid_tracks","text","grid_sizes","responsive"}
     for table,i in TABLES {
         for rows in 0..<64 {
             runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -288,6 +300,8 @@ ui_check_refuses_what_tree_load_refuses_case_by_case :: proc(t:^testing.T) {
             case 12: cuts=cut(&d.style_infos,rows)
             case 13: cuts=cut(&d.grid_tracks,rows)
             case 14: cuts=cut(&d.text,rows)
+            case 15: cuts=cut(&d.grid_sizes,rows)
+            case 16: cuts=cut(&d.responsive,rows)
             }
             if !cuts {break}
             ui_check_same(t,&types,d,fmt.tprintf("%s cut to %d rows",table,rows))
@@ -328,11 +342,11 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
     d.components=make([]ui.Tree_Component,1,context.temp_allocator)
     d.components[0]=ui.tree_component_record("card",0,1)
     doc:asset.Document
-    testing.expect_value(t,ui_tree_document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
+    testing.expect_value(t,document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expect_value(t,ui_tree_tables(&doc,&types,d),asset.Error.None) {return}
+    if !testing.expect_value(t,tables(&doc,&types,d),asset.Error.None) {return}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     a:asset.Asset
@@ -342,7 +356,7 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
 }
 
 // Duplicate node names and incompatible per-kind bindings (including visual-only
-// bind_selected on value controls) are refused identically by ui_tree_document,
+// bind_selected on value controls) are refused identically by document,
 // ui.tree_load, and asset.ui_check.
 @(test)
 ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing.T) {
@@ -351,38 +365,36 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
         name:string,
         kind:ui.Node_Kind,
         node_name:string,
-        bind_value,bind_text,bind_selected,bind_items,bind_key:string,
+        bind_value,bind_selected,bind_items,bind_key:string,
         valid:bool,
     }
     cases:=[]Case{
-        {"duplicate name rejected",.Box,"title","","","","","",false},
-        {"Checkbox bind_selected without bind_value rejected",.Checkbox,"cb","","","S.on","","",false},
-        {"Slider bind_selected without bind_value rejected",.Slider,"sl","","","S.on","","",false},
-        {"Number bind_selected without bind_value rejected",.Number,"nm","","","S.on","","",false},
-        {"Selector bind_selected without bind_value rejected",.Selector,"se","","","S.on","","",false},
-        {"Dropdown bind_selected without bind_value rejected",.Dropdown,"dd","","","S.on","","",false},
-        {"Field bind_selected without bind_text rejected",.Field,"fd","","","S.on","","",false},
-        {"Field bind_value rejected",.Field,"fd","S.x","","","","",false},
-        {"Box bind_items rejected",.Box,"bx","","","","S.xs","",false},
-        {"List bind_key without bind_items rejected",.List,"ls","","","","","id",false},
-        {"Checkbox with bind_value accepted",.Checkbox,"cb","S.on","","","","",true},
-        {"Checkbox with bind_value and bind_selected accepted",.Checkbox,"cb","S.on","","S.hi","","",true},
-        {"Button with bind_selected accepted",.Button,"bt","","","S.hi","","",true},
-        {"Box with bind_selected accepted",.Box,"bx","","","S.hi","","",true},
-        {"Field with bind_text accepted",.Field,"fd","","S.name","","","",true},
+        {"duplicate name rejected",.Box,"title","","","","",false},
+        {"Checkbox bind_selected without bind_value rejected",.Checkbox,"cb","","S.on","","",false},
+        {"Slider bind_selected without bind_value rejected",.Slider,"sl","","S.on","","",false},
+        {"Number bind_selected without bind_value rejected",.Number,"nm","","S.on","","",false},
+        {"Selector bind_selected without bind_value rejected",.Selector,"se","","S.on","","",false},
+        {"Dropdown bind_selected without bind_value rejected",.Dropdown,"dd","","S.on","","",false},
+        {"Field bind_selected without bind_value rejected",.Field,"fd","","S.on","","",false},
+        {"Button bind_value rejected",.Button,"fd","S.x","","","",false},
+        {"Box bind_items rejected",.Box,"bx","","","S.xs","",false},
+        {"List bind_key without bind_items rejected",.List,"ls","","","","id",false},
+        {"Checkbox with bind_value accepted",.Checkbox,"cb","S.on","","","",true},
+        {"Checkbox with bind_value and bind_selected accepted",.Checkbox,"cb","S.on","S.hi","","",true},
+        {"Button with bind_selected accepted",.Button,"bt","","S.hi","","",true},
+        {"Box with bind_selected accepted",.Box,"bx","","S.hi","","",true},
+        {"Field with bind_value accepted",.Field,"fd","S.name","","","",true},
     }
     base_data:=ui_check_base()
     for c in cases {
         d:=ui_check_clone(base_data)
         nodes:=make([]ui.Tree_Node,len(d.nodes)+1,context.temp_allocator)
         copy(nodes,d.nodes)
-        n:=ui.Tree_Node{kind=c.kind,parent=0}
-        ui.tree_text_set(n.name[:],c.node_name)
-        ui.tree_text_set(n.bind_value[:],c.bind_value)
-        ui.tree_text_set(n.bind_text[:],c.bind_text)
-        ui.tree_text_set(n.bind_selected[:],c.bind_selected)
-        ui.tree_text_set(n.bind_items[:],c.bind_items)
-        ui.tree_text_set(n.bind_key[:],c.bind_key)
+        pool:=make([dynamic]u8,context.temp_allocator)
+        append(&pool,..d.text)
+        n:=ui.tree_node_record(&pool,0,{kind=c.kind,name=c.node_name,bind_value=c.bind_value,
+            bind_selected=c.bind_selected,bind_items=c.bind_items,bind_key=c.bind_key})
+        d.text=pool[:]
         nodes[len(d.nodes)]=n
         d.nodes=nodes
         // List needs one child node to satisfy tree structure.
@@ -395,9 +407,36 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
             d.nodes=with_child
         }
         doc:asset.Document
-        err:=ui_tree_document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
+        err:=document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
         if err==.None {asset.document_destroy(&doc)}
-        testing.expectf(t,(err==.None)==c.valid,"%s: ui_tree_document err=%v want valid=%v",c.name,err,c.valid)
+        testing.expectf(t,(err==.None)==c.valid,"%s: document err=%v want valid=%v",c.name,err,c.valid)
         ui_check_same(t,&types,d,c.name,c.valid)
     }
+}
+
+@(test)
+every_node_string_is_bounded_by_the_text_table :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    d:=ui_check_base()
+    for field,i in ui.tree_string_refs(&d.nodes[1]) {
+        saved:=field^
+        for ref in ([]ui.Tree_String{{max(u32),0},{1,max(u32)},{u32(len(d.text)),1}}) {
+            field^=ref
+            ui_check_same(t,&types,d,fmt.tprintf("string %d: %v",i,ref),false)
+            tree:ui.Widget_Tree
+            testing.expect(t,!ui.tree_load(&tree,d,{textures={1},fonts={1}},context.temp_allocator))
+        }
+        field^=saved
+    }
+}
+
+@(test)
+cook_validation_checks_tree_structure_and_resource_links :: proc(t:^testing.T) {
+    data:=ui_check_base()
+    testing.expect_value(t,validate(data,nil),asset.Error.None)
+    data.nodes[1].parent=1
+    testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
+    data.nodes[1].parent=0
+    data.nodes[2].image=u16(len(data.images)+1)
+    testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
 }

@@ -65,7 +65,7 @@ markdown_builds_each_case_at_each_width :: proc(t:^testing.T) {
     for text in texts {
         for width,i in widths {
             cases[count]={text,width,{resolve=test_markdown_resolve}};count+=1
-            cases[count]={text,width,{size=13 if i%2==0 else 9}};count+=1
+            cases[count]={text,width,{text={size=13 if i%2==0 else 9}}};count+=1
         }
     }
     s:=Test_Cases{cases[:count]}
@@ -112,6 +112,31 @@ test_markdown_paint :: proc(ctx:^Context,text:string) -> ^Paint {
     for &p in test_text_pieces(ctx) {if strings.trim_right(p.text," ")==text {return &p}}
     for &p in ctx.paints[:ctx.paint_count] {if strings.trim_right(p.text," ")==text {return &p}}
     return nil
+}
+
+@(test)
+markdown_and_prose_share_their_style_at_the_available_width :: proc(t:^testing.T) {
+    ctx:Context
+    owner:Font
+    if !test_markdown_context(t,&ctx,&owner) {return}
+    defer {context_destroy(&ctx);font_destroy(&owner)}
+    style:=prose(&ctx,14,tone(&ctx,"text_body"),FONT_BOOK)
+    style.letter_spacing,style.line_height=0.12,2
+    word:="WithoutAnySpaces"
+    for width in ([]f32{42,83,400}) {
+        h:=text_height(&ctx,word,style,width,fit=false)
+        testing.expect_value(t,test_markdown_height(&ctx,word,width,{text=style}),h)
+        testing.expect_value(t,text_height(&ctx,word,style,width),f32(28))
+        if width<100 {testing.expect(t,h>28)}
+    }
+    test_markdown_height(&ctx,"Book **bold**",400,{text=style})
+    for token,i in ([]string{"Book","bold"}) {
+        p:=test_markdown_paint(&ctx,token)
+        if !testing.expect(t,p!=nil) {continue}
+        testing.expect_value(t,p.style.font,u8(FONT_BOOK if i==0 else FONT_SEMIBOLD))
+        testing.expect_value(t,p.style.letter_spacing,style.letter_spacing)
+        testing.expect_value(t,p.style.color,style.color)
+    }
 }
 
 @(test)
@@ -356,4 +381,26 @@ markdown_draws_a_button_pill_with_its_icon_in_the_fill_of_the_accent :: proc(t:^
     p:=test_markdown_paint(&ctx,name)
     testing.expect(t,p!=nil && p.fill==tone(&ctx,"accent") && p.style.color==tone(&ctx,"on_accent") && p.icon==.Play,"a button is the accent with its icon")
     testing.expect(t,test_rect(t,&ctx,id(&ctx,"panel")).h==math.floor(body*PARAGRAPH_LINE),"a button keeps the line")
+}
+
+@(test)
+markdown_link_spans_share_one_hit_target_across_styles :: proc(t:^testing.T) {
+    ctx:Context
+    owner:Font
+    if !test_markdown_context(t,&ctx,&owner) {return}
+    defer {context_destroy(&ctx);font_destroy(&owner)}
+    s:=Test_Markdown{width=360,text="[**bold** *italic* `code`](details)"}
+    input:=test_input()
+    test_frame(&ctx,&input,test_markdown_build,&s)
+    spans:=ctx.layout.spans[:ctx.layout.span_count]
+    if !testing.expect_value(t,len(spans),5) {return}
+    testing.expect(t,spans[0].text=="bold" && spans[2].text=="italic" && spans[4].text=="code")
+    testing.expect(t,spans[4].pad>0 && spans[0].widget!=0)
+    for span in spans {testing.expect_value(t,span.widget,spans[0].widget)}
+    for &w in ctx.previous[:ctx.previous_count] {
+        if w.piece_of==spans[0].widget {test_point(&input,w.rect)}
+    }
+    test_press(&input);test_release(&input)
+    test_frame(&ctx,&input,test_markdown_build,&s)
+    testing.expect_value(t,s.clicked,"details")
 }

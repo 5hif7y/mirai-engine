@@ -657,3 +657,19 @@ window_background_gamepads :: proc(p:^Platform,enabled:bool) {
     if enabled {_=sdl.SetHint(sdl.HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1")}
     else {_=sdl.ResetHint(sdl.HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)}
 }
+
+// The caller owns a temporary copy. Do not ask the clipboard for pixels on ordinary typing.
+clipboard_png :: proc(p:^Platform) -> []u8 {
+    if p==nil || p.headless || !sdl.HasClipboardData("image/png") {return nil}
+    size:uint
+    raw:=sdl.GetClipboardData("image/png",&size)
+    if raw==nil {return nil}
+    defer sdl.free(raw)
+    if size<8 || size>32<<20 {return nil}
+    bytes:=mem.slice_ptr(cast(^u8)raw,int(size))
+    if string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
+    out,err:=make([]u8,len(bytes),context.temp_allocator)
+    if err!=nil {return nil}
+    copy(out,bytes)
+    return out
+}

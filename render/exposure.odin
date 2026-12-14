@@ -154,7 +154,7 @@ exposure_should_snap :: proc "contextless" (r: ^Renderer, view: ^View_State) -> 
 	if view.turn == 0 || !view.exposure_adapted.recorded || view.exposure_adapted.generation != view.exposure_generation {
 		return true
 	}
-	if r.settings.gi_enabled && (!r.ddgi.valid || r.ddgi.needs_clear || r.gi_warm || r.gi_warm_spread > 0) {
+	if r.settings.gi_enabled && (!r.ddgi.valid || r.ddgi.needs_clear != .None || r.gi_warm || r.gi_warm_spread > 0) {
 		return true
 	}
 	return false

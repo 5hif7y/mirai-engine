@@ -4,9 +4,7 @@ package ui
 // of these; the layout of the frame (layout_tree.odin) places it.
 Element :: struct {
     id:Id,
-    layout:Layout,
-    row_span:u8,      // Box.row_span
-    row_tracks:u16,   // Box.row_tracks
+    using layout:Layout,
     float:Float,
     contain:bool,     // floating: kept inside its surface (Box.contain)
     inset:[4]f32,     // Box.inset

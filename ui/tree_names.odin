@@ -21,11 +21,11 @@ Style_Key :: enum u8 {
     Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
-    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing,
+    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span, Justify, Z_Order, Auto_Fit_Min,
 }
-Style_Keys :: bit_set[Style_Key;u64]
+Style_Keys :: bit_set[Style_Key;u128]
 
-LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Self_X,.Self_Y,.Aspect}
+LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect,.Justify,.Z_Order,.Auto_Fit_Min}
 
 // What a value is to whoever reads or writes it by its key.
 Style_Key_Kind :: enum u8 {
@@ -33,6 +33,7 @@ Style_Key_Kind :: enum u8 {
     Color,
     Enum,    // a member of type, in one byte
     Flag,    // a bool
+    Signed,  // i16
     Count,   // a whole number, as wide as size
     Corners, // [4]f32: one number for the four, or each
     Sides,   // [4]f32: one number for the four, one for each axis, or each
@@ -104,7 +105,11 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Gap={name="gap",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,gap)),size=size_of(f32)},
     .Align_X={name="align_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_x)),size=size_of(Align),type=Align},
     .Align_Y={name="align_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,align_y)),size=size_of(Align),type=Align},
+    .Justify={name="justify",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,justify)),size=size_of(Justify),type=Justify},
+    .Z_Order={name="z_order",kind=.Signed,place=.Layout,offset=u16(offset_of(Layout,z_order)),size=size_of(i16)},
+    .Auto_Fit_Min={name="auto_fit_min",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,auto_fit_min)),size=size_of(f32)},
     .Columns={name="columns",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,columns)),size=size_of(u16)},
+    .Row_Span={name="row_span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,row_span)),size=size_of(u8)},
     .Span={name="span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,span)),size=size_of(u8)},
     .Self_X={name="self_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_x)),size=size_of(Self_Align),type=Self_Align},
     .Self_Y={name="self_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_y)),size=size_of(Self_Align),type=Self_Align},
@@ -212,18 +217,13 @@ rule_own_keys :: proc "contextless" (rule:^Tree_Style_Variant) -> Style_Keys {
     return rule.own if rule.own!={} else style_fields_keys(rule.patch.fields)
 }
 
-// The keys a style sets itself: with no extends, all it has.
-style_own_keys :: proc "contextless" (info:^Tree_Style_Info) -> Style_Keys {
-    if info.extends[0]==0 {return ~Style_Keys{}}
-    return info.sets
-}
-
 // The layout and the blur a node takes from its style: what the style gives
 // that the node does not have as its own.
 tree_node_take_style :: proc "contextless" (node:^Tree_Node,info:^Tree_Style_Info) {
     // What is not its own is what the style gives now: a key the style no longer gives goes back
     // to the default, not to what the style gave when the file was written.
-    unset:Layout
+    unset:=node_default(node.kind).layout
+    if node.kind==.Field && .Multiline in node.flags {unset.height=FIT}
     for key in LAYOUT_KEYS-node.layout_own {
         layout_key_copy(&node.layout,&info.layout if key in info.layout_keys else &unset,key)
     }
@@ -237,17 +237,13 @@ tree_nodes_take_styles :: proc(nodes:[]Tree_Node,infos:[]Tree_Style_Info) {
     }
 }
 
+TREE_FOCUSABLE :: Node_Kinds{.Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio}
+
 // The first control of each page (a tree, a page of a Switcher, a Modal or a
 // Popup) takes the focus when it shows, unless a node of that page
 // asks for it: a flag the frame reads as ever, set the first time a tree is
 // built. A List is passed over: its elements come and go.
 tree_pages_focus :: proc "contextless" (nodes:[]Node) {
-    focusable :: proc "contextless" (kind:Node_Kind) -> bool {
-        #partial switch kind {
-        case .Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio:return true
-        }
-        return false
-    }
     page :: proc "contextless" (nodes:[]Node,row:int) -> bool {
         parent:=nodes[row].parent
         if parent<0 {return true}
@@ -275,7 +271,7 @@ tree_pages_focus :: proc "contextless" (nodes:[]Node) {
                 for at+1<end && tree_inside(nodes,at+1,root) {at+=1}
                 continue
             }
-            if !focusable(n.kind) || .Skip in n.flags {continue}
+            if n.kind not_in TREE_FOCUSABLE || .Skip in n.flags {continue}
             asked||=.Focus_First in n.flags
             if first<0 {first=at}
         }
@@ -346,6 +342,7 @@ settle_style :: proc(styles:[]Node_Style,infos:[]Tree_Style_Info,variants:^[dyna
         case: style_key_copy(&styles[row],&styles[parent],key)
         }
     }
+    if info.responsive.count==0 {info.responsive=up.responsive}
     info.layout_keys=own_layout|up.layout_keys
     settle_rules(styles,variants,row,parent,true)
 }

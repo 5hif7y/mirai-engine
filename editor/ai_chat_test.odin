@@ -339,9 +339,14 @@ ai_chat_hides_tools_and_viewport_context_and_only_lists_supported_codex_models :
     _,menu_found:=ui.widget_rect(&ctx,shell_id(&g,"ai_history_menu"))
     testing.expect(t,menu_found,"History opens its menu")
     ui.popup_close(&ctx)
-    ui.popup_open(&ctx,models_id,{0,0,180,26})
+    ui.popup_open(&ctx,models_id,{170,440,95,26})
     frame(&s)
-    for label in AI_CODEX_MODEL_NAMES {testing.expect(t,ai_chat_test_paint(&ctx,label)!=nil)}
+    popup,found:=ui.widget_rect(&ctx,models_id)
+    testing.expect(t,found && popup.x+popup.w==265,"The menu lines up with the right edge of the model picker")
+    for label in AI_CODEX_MODEL_NAMES {
+        paint:=ai_chat_test_paint(&ctx,label)
+        testing.expect(t,paint!=nil && paint.style.letter_spacing>0 && paint.style.letter_spacing==ui.metric(&ctx,"model_spacing"))
+    }
     testing.expect(t,ai_chat_test_paint(&ctx,"Unavailable model")==nil)
     testing.expect(t,ai_connection_configure(&s,AI_CODEX,"gpt-5","")!="" && base.text_get(m.connections[AI_CODEX].model[:])=="gpt-6-luna")
 }
@@ -397,7 +402,9 @@ ai_chat_uses_live_selection_and_keeps_tasks_with_their_document :: proc(t:^testi
         ui.id_push(&ctx,shell_id(&g,"ai_chat"))
         field,_:=ui.widget_rect(&ctx,ui.id(&ctx,"prompt"))
         ui.id_pop(&ctx)
-        send_y(&session,&g,0);moving:=send_y(&session,&g,0.05)
+        start:=send_y(&session,&g,0)
+        testing.expectf(t,abs(start-field.y)<=1 && ctx.redraw<=ctx.time,"the drop starts where the draft was and requests its next frame: %v to %v",field.y,start)
+        moving:=send_y(&session,&g,0.05)
         for _ in 0..<6 {send_y(&session,&g,0.05)}
         rest:=send_y(&session,&g,0.05)
         testing.expectf(t,moving>field.y-1 && moving<rest-20 && rest==send_y(&session,&g,0.05),"the composer goes down from %v through %v to %v",field.y,moving,rest)
@@ -440,6 +447,14 @@ ai_chat_uses_live_selection_and_keeps_tasks_with_their_document :: proc(t:^testi
     context_send,_:=ui.widget_rect(&ctx,ui.id(&ctx,"send"))
     ui.id_pop(&ctx)
     testing.expect(t,second_chip.y>first_chip.y && second_chip.w<=240 && context_send.y+context_send.h<=420,"long chips wrap and truncate within the available panel")
+    ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+    ai_chat_content_build(&session,280,300)
+    ui.frame_end(&ctx)
+    ui.id_push(&ctx,shell_id(&g,"ai_chat"))
+    _,overflow:=ui.widget_rect(&ctx,ui.id(&ctx,"context",2))
+    ui.id_pop(&ctx)
+    testing.expect(t,!overflow && ai_chat_test_paint(&ctx,"+1 selected")!=nil,
+        "a chip past the last visible row is counted and has no hit target")
     history.selection_clear(&selection)
     ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
     ai_chat_content_build(&session,280,420)
@@ -569,8 +584,8 @@ ai_answers_are_one_markdown_message_with_the_entities_they_name_as_pills :: proc
         painted=ui.frame_end(&ctx)
     }
     testing.expect(t,!painted.overflow && ctx.stats.layout_errors==0)
-    shown:[AI_TRANSCRIPT_LINES]bool
-    ai_transcript_shown(task,shown[:tr.count])
+    view,_:=ai_thread_view(task)
+    shown:=view.shown[:tr.count]
     message:=ai_message_text(tr,1,shown[:tr.count])
     testing.expect(t,strings.has_suffix(message,"](entity:4)") && strings.contains(message,"```odin\nlight := 1\n```"),"the lines of the answer join by their breaks")
     answer,_:=ui.widget_rect(&ctx,ui.id(&ctx,"line",1))
@@ -590,20 +605,53 @@ ai_chat_shows_each_turn_asked_and_its_last_message_and_one_line_while_it_runs ::
     ai_transcript_add(tr,"Checking the albedo.",.Output)
     ai_transcript_add(tr,"Tool: material.inspect · +0.4 s · 3.0 ms",.Note)
     task.state=.Running
-    shown:[AI_TRANSCRIPT_LINES]bool
-    steps:[AI_TRANSCRIPT_LINES]int
-    doing:=ai_transcript_shown(task,shown[:tr.count],steps[:tr.count])
+    view,doing:=ai_thread_view(task)
+    shown,steps:=view.shown[:tr.count],view.steps[:tr.count]
     testing.expect(t,shown[0] && !shown[1],"what was asked stays; the message before a call goes")
     testing.expect(t,shown[2] && steps[2]==1,"the calls of a turn that ended fold under its first one")
+    testing.expect_value(t,view.elapsed[2],f32(1.2))
+    testing.expect(t,view.elapsed[8]<0)
     testing.expect(t,shown[3] && shown[4] && shown[5],"the last message of a turn is shown whole")
-    testing.expect(t,shown[6] && !shown[7] && !shown[8] && steps[8]==0,"the running turn shows nothing of its own, nor its steps")
+    testing.expect(t,shown[6] && !shown[7] && shown[8] && steps[8]==-1,"the running turn shows its activity")
     call,ok:=ai_call_parse(doing)
     testing.expect(t,ok && call.method=="material.inspect","the line of the running turn is its last call")
     task.state=.Done
-    shown={};steps={}
-    doing=ai_transcript_shown(task,shown[:tr.count],steps[:tr.count])
+    _,doing=ai_thread_view(task)
     testing.expect_value(t,doing,"")
     testing.expect(t,shown[7] && shown[8] && steps[8]==1,"a finished turn shows its last message and its steps")
+    testing.expect_value(t,view.elapsed[8],f32(0.4))
+    ai_transcript_add(tr,"The new color is neutral.",.Output)
+    testing.expect(t,!view.valid)
+    view,_=ai_thread_view(task)
+    testing.expect(t,view.shown[9] && !view.shown[7])
+}
+
+@(test)
+ai_folded_steps_only_show_recorded_calls_and_keep_the_answer_layout :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{navigation=true}));defer ui.context_destroy(&ctx)
+    g:=Editor_Ui{ctx=&ctx}
+    m:=new(Ai);defer free(m)
+    s:=Session{gui=&g,ai=m}
+    m.task_count=1
+    task:=&m.tasks[0];task.id=1;task.state=.Done
+    tr:=&task.transcript
+    ai_transcript_add(tr,"Show an example",.Prompt)
+    ai_transcript_add(tr,"Tool: engine.status · +1.2 s · 9 ms",.Note)
+    ai_transcript_add(tr,"Tool: finish · +4.8 s · 2 ms",.Note)
+    ai_transcript_add(tr,"Tool: example.call · +99 s",.Output)
+    input:=ui.Input{size={800,600},pointer_absent=true}
+    for i in 0..<5 {
+        input.keys_repeated={.Tab} if i==2 else {}
+        input.keys_pressed={.Enter} if i==3 else {}
+        ui.frame_begin(&ctx,input)
+        ai_transcript_draw(&s,m,task,400,300)
+        ui.frame_end(&ctx)
+        testing.expect_value(t,tr.heights_width,f32(300))
+        testing.expect(t,ai_chat_test_paint(&ctx,"Worked for 4s · 1 step")!=nil)
+        testing.expect(t,(ai_chat_test_paint(&ctx,"engine.status")!=nil)==(i==4))
+        testing.expect(t,ai_chat_test_paint(&ctx,"example.call")==nil)
+    }
 }
 
 @(test)
@@ -634,6 +682,48 @@ ai_history_lists_only_chats_without_a_row_and_says_how_long_ago :: proc(t:^testi
     testing.expect(t,ai_chat_test_paint(&ctx,"Still working")==nil,"a chat at work keeps its row over the chat and stays out of History")
     testing.expect(t,ai_chat_test_paint(&ctx,"Long finished")!=nil,"a finished chat is in History")
     testing.expect(t,ai_chat_test_paint(&ctx,"Moved Crate aside.")!=nil,"a chat of History says what its agent answered last")
+}
+
+@(test)
+ai_wrapped_answers_fit_their_virtual_rows :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{}));defer ui.context_destroy(&ctx)
+    g:=Editor_Ui{ctx=&ctx}
+    m:=new(Ai);defer free(m)
+    s:=Session{gui=&g,ai=m}
+    task:=&m.tasks[0]
+    task.id,task.state=1,.Done
+    m.workers[0].task=task.id
+    p:=&m.permissions[0]
+    p.count=2
+    long :: "A long choice that cannot fit beside the other options in a narrow panel"
+    base.text_set(p.title[:],"Apply changes?")
+    base.text_set(p.names[0][:],long)
+    base.text_set(p.names[1][:],"Later")
+    task.options_length=copy(task.options[:],long+"\nYes\nNo")
+    for kind in ([3]Ai_Question{.Single,.Multi,.None}) {
+        task.question=kind
+        permission:=kind==.None
+        m.permission_count=permission?1:0
+        for width in ([3]f32{152,219,320}) {
+            ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+            ai_transcript_draw(&s,m,task,500,width)
+            frame:=ui.frame_end(&ctx)
+            testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+            ui.id_push(&ctx,ui.id(&ctx,permission?"permission":"question",task.id))
+            first,found:=ui.widget_rect(&ctx,ui.id(&ctx,permission?"option":"choice",1))
+            last,ok:=ui.widget_rect(&ctx,permission?ui.id(&ctx,"option",2):ui.id(&ctx,"other"))
+            ui.id_pop(&ctx)
+            paint:=ai_chat_test_paint(&ctx,long)
+            testing.expect(t,paint!=nil && paint.style.ellipsis,"layout gets the full answer")
+            testing.expect(t,found && ok && first.x+first.w<=width && last.y>first.y)
+            expected:=ai_permission_height(&ctx,m,task,width) if permission else
+                ai_chat_question_height(&ctx,task,width)
+            bottom:=last.y+last.h+(permission?9:0)
+            testing.expectf(t,abs(bottom-expected-8)<=1,"%v at %v ends at %v, reserved %v",
+                kind,width,bottom,expected+8)
+        }
+    }
 }
 
 @(test)
@@ -766,7 +856,8 @@ ai_chat_has_one_status_line_and_no_new_chat_button :: proc(t:^testing.T) {
     defer for &task in m.tasks[:m.task_count] {ai_review_free(&task.review)}
     ai_chat_test_frame(&s);ai_chat_test_frame(&s)
     testing.expect(t,ai_chat_test_paint(&ctx,"1 agent working · 2 changes to review")!=nil,"one line says what the agents do")
-    for &paint in ctx.paints[:ctx.paint_count] {testing.expect(t,paint.icon!=.Plus,"there is nothing to start")}
+    _,new_chat:=ui.widget_rect(&ctx,shell_id(&g,"new_chat"))
+    testing.expect(t,!new_chat,"there is nothing to start")
     ui.id_push(&ctx,shell_id(&g,"ai_chat"))
     status_id:=ui.id(&ctx,"agent_status")
     row_id:=ui.id(&ctx,"agent_task",3)
@@ -863,4 +954,68 @@ ai_answers_name_assets_as_pills_that_open_them :: proc(t:^testing.T) {
     testing.expect(t,!ok,"an asset mark needs its path")
     buffer:[64]u8
     testing.expect_value(t,ai_entity_marks_plain("Open [Wet stone](asset:materials/Wet stone.mat).",buffer[:]),"Open Wet stone.")
+}
+
+@(test)
+ai_chat_keeps_the_composer_readable_after_the_first_turn :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{draw_user=draw_user}));defer ui.context_destroy(&ctx)
+    g:=Editor_Ui{ctx=&ctx}
+    m:=new(Ai);defer free(m);ai_connections_reset(m)
+    s:=Session{gui=&g,ai=m,has_project=true}
+    request:="track_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz"
+    for turn in 0..<3 {
+        if turn==1 {
+            m.task_count,m.selected=1,1
+            task:=&m.tasks[0];task.id=1;task.state=.Done
+            ai_transcript_add(&task.transcript,request,.Prompt)
+            ai_transcript_add(&task.transcript,"Done.",.Output)
+        }
+        if turn==2 {m.prompt_length=copy(m.prompt[:],"First\nSecond\nThird")}
+        ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+        ai_chat_content_build(&s,280,560)
+        drawn:=ui.frame_end(&ctx)
+        testing.expect(t,!drawn.overflow && ctx.stats.layout_errors==0)
+        testing.expect(t,ai_chat_test_paint(&ctx,"Connect agent")!=nil,"Without a provider the composer offers the connection directly")
+        matched:=0
+        for block in ctx.layout.texts[:ctx.layout.text_count] {
+            if block.spans_len!=1 {continue}
+            span:=ctx.layout.spans[block.spans_first]
+            tone:string
+            switch span.text {
+            case "Message...": tone="chat_hint"
+            case "First\nSecond\nThird":
+                tone="chat_copy"
+                testing.expect(t,block.shown==3,"the growing field shows all three lines")
+            case request:
+                tone="chat_request"
+                testing.expect(t,block.lines_len>1 && block.shown==block.lines_len)
+                testing.expect(t,m.tasks[0].transcript.heights[0]==AI_MESSAGE_GAP+block.height+2*AI_BUBBLE_PAD.y,"a long word fits its measured bubble without inserting newlines")
+            case "Done.": tone="chat_reply"
+            case: continue
+            }
+            matched+=1
+            testing.expect(t,span.font==ui.FONT_BOOK && span.size==ui.metric(&ctx,"chat_size"))
+            testing.expect(t,span.spacing==ui.metric(&ctx,"chat_spacing") && span.color==ui.tone(&ctx,tone))
+        }
+        testing.expect_value(t,matched,1 if turn==0 else 3)
+    }
+}
+
+@(test)
+ai_context_shortcuts_do_not_capture_paths_or_email :: proc(t:^testing.T) {
+    for text in ([?]string{"a@","some/","hi@","file /",""}) {testing.expect_value(t,ai_quick_trigger(text),u8(0))}
+    testing.expect_value(t,ai_quick_trigger("/"),u8('/'))
+    testing.expect_value(t,ai_command_message("/playtester"),"/playtester")
+    testing.expect(t,strings.contains(ai_command_message("/playtest Jump"),"play.audit"))
+    testing.expect(t,strings.contains(ai_command_message("/guided"),"finish with choices"))
+    testing.expect_value(t,ai_quick_trigger("Change @"),u8('@'))
+    ctx:ui.Context
+    g:=Editor_Ui{ctx=&ctx}
+    m:=new(Ai);defer free(m)
+    s:=Session{gui=&g,ai=m}
+    m.prompt_length=copy(m.prompt[:],"Change @")
+    ai_quick_insert(&s,"@Key (0123) ")
+    testing.expect_value(t,string(m.prompt[:m.prompt_length]),"Change @Key (0123) ")
+    testing.expect(t,m.focus && !m.pending)
 }

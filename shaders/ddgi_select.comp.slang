@@ -3,8 +3,7 @@
 // most urgent first. A probe whose slot holds no light of the cell it stands
 // for and that a pixel reads this frame comes first (in a whole update,
 // followed by the others around the view, then the rest of the new ones),
-// then one a change keeps awake (params.awake frames after it reached it, the
-// nearer to it the sooner, or the next frame while its light moves). Of what
+// then probes kept awake by a nearby change or their own moving light. Of what
 // is left of the budget, the new probes no pixel reads take PROBE_WAITING_SHARE
 // at most while the volume moves (once it stops they come first, as those
 // read), and as much as that share again keeps tracing by turns, the longest untraced against how much
@@ -61,7 +60,7 @@ struct Params_Block {
     uint frame_number;
     uint rays_per_probe;
     uint total;
-    uint awake;      // frames a change keeps the probes it reaches traced
+    uint reset_light; // discard radiance and its noise estimate, keeping ray hits
     uint whole;      // 1: the probes waiting by turns take all that is left of the budget (render.gi_warm)
     uint room;       // probes the list of the chosen has room for: after them, what the update passes write of each and count (probe_update.slang)
     uint slots;      // of what the probes keep of their rays
@@ -120,6 +119,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint index = dispatch_id.x;
     if (params.mode == 0u) {
         if (index >= params.total) return;
+        // A cleared atlas alone still gives a black neighbor a full vote.
+        // Refill the visible cells first and exclude each until it has light.
+        if (params.reset_light != 0u) {
+            probes[index].cell.w &= ~PROBE_VALID;
+            probes[index].frames.x = 0u;
+            probes[index].frames.w = 0u;
+        }
         uint bucket = probe_bucket(index);
         buckets[index] = bucket;
         if (bucket != NO_BUCKET) InterlockedAdd(histogram[bucket], 1u);

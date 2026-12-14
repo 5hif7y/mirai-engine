@@ -249,17 +249,27 @@ Optional `animation` plugin (`anim "plugins:animation/runtime"`):
 
 ## `gui`
 
-Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only; games cannot add
-`ui`-phase steps—use `@(draw="name")` on `Draw` nodes, missing -> `gui.draw`):
+Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`, game loop only).
+Games use `@(ui="name")` on `Custom` for widgets and `@(draw="name")` on `Draw` for
+painting. Both take `proc(ctx:^ui.Context,node:ui.Draw_Node)` and bind the data they read.
+Missing procedures produce `gui.draw`.
 - **`UI_Screen`:** screen overlay ordered by `order` (`player` 0 binds to seat/body owner or whole
   window). `UI_Input` modes: `Passive` (HUD), active (highest order), `Modal` (blocks seat actions,
-  releases cursor, or activates `input_context`). Remembers focus; keeps hidden screens building
-  until exit animations set `present=false`.
+  releases cursor, or activates `input_context`). Bind root visibility to game state. When every
+  root hides, the screen releases input and pause while exit animations finish.
+- Use local Switcher pages inside menus and typed storage bindings for game actions and settings.
+  `Graphics_Preset.quality` applies a preset and follows manual changes.
+  See [Menus, pause and settings](../../../../docs/game/ui/menus-settings.md).
 - **`World_Widget`:** `preview` renders in Edit; `Overlay` draws per-player billboard/screen panel;
   `Mesh` renders into `Material_Live` texture (`material_screen`) while visible and raycasts mesh
   UVs (`render.mesh_ray`, respects `depth_test`); `Interactive` takes focus/nav when aimed.
-- **Bindings, events & requests:** copies bound storage/component fields when row stamps move
-  (storage controls commit directly; component edits wait for tick events). `UI_Events` delivers
+- Bind HUD nodes to game data. Use inline `text` expressions, `bind_visible` and `Progress.range`
+  for display. See [HUD and world panels](../../../../docs/game/ui/hud-panels.md).
+- Component bindings use row stamps. Storage bindings check values each frame. Both commit
+  direct edits before reporting `Changed`. Use `previous` for numeric side effects. The host
+  skips remote components. Use `drop_mode` for `Swap` or `Reorder`, leaving `None` for game
+  rules. See [binding permissions](../../../../docs/game/ui/expressions.md#writing-game-data).
+- `UI_Events` delivers
   frame events (`Clicked`, `Changed`, `Submitted`, `Dragged`, `Dropped`, `Finished`, `Back`, `Menu`)
   once via `gui_events_deliver` (or `gui_events_frame` when paused; rollback ring
   `DELIVERED_CAPACITY`). `UI_Requests` queues `gui.play_animation` and `gui.focus`.
@@ -273,8 +283,10 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
 - **Settings & caching:** `UI_Settings` (`reference`, `source` lang, `prompts`, `prompt_images`)
   and `UI_Preferences` (`language`, `scale`). `Game_Source` tracks last input device family, prompt
   textures, camera views, `Particles` nodes and sounds. Unchanged static contexts skip rebuild
-  (`Gui.skipped`) and keep unchanged screens (`Gui.kept`). Problems: `gui.{asset,bind,action,
-  screens,widgets,mesh,events,draw,play,request,draws,nesting}`.
+  (`Gui.skipped`) and keep unchanged screens (`Gui.kept`). A widget deadline, player rectangle,
+  safe area, font revision, language, translations or assets can wake an idle surface.
+  Problems: `gui.{asset,bind,action,
+  screens,widgets,mesh,events,draw,play,request,draws,nesting,switcher_page}`.
 
 ## `save`
 

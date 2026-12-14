@@ -75,6 +75,14 @@ extension_buffer_find :: proc(r: ^Renderer, world: u64, desc: Extension_Buffer_D
 	return nil
 }
 
+// Synchronous capture between frames. Unlike pass_readback, the bytes
+// belong to the frame just drawn, even when no more frames will follow.
+extension_buffer_read :: proc(r: ^Renderer, world: u64, desc: Extension_Buffer_Desc, offset: u64, out: []u8) -> bool {
+	if r == nil || len(out) == 0 || offset > desc.size || u64(len(out)) > desc.size - offset {return false}
+	entry := extension_buffer_find(r, world, desc)
+	return entry != nil && rhi.buffer_read(r.device, entry.buffer, offset, out)
+}
+
 // Binds the buffer of the world of the frame under a description at
 // SLOT_PASS0 + slot, for the dispatches and draws of the pass. made: the
 // renderer made it now, the first time or with another size, and what it

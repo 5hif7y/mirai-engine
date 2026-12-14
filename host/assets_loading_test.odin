@@ -300,6 +300,53 @@ a_texture_is_read_from_the_level_asked_for :: proc(t:^testing.T) {
     }
 }
 
+@(test)
+without_a_renderer_texture_jobs_release_their_bytes_before_take :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"texture-metadata")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    GOOD :: base.Asset_Id{0x746578,1}
+    SHORT :: base.Asset_Id{0x746578,2}
+    pixels:[64*32*4]u8
+    doc:asset.Document
+    if !testing.expect_value(t,asset.texture_document(&doc,&types,
+        {id=GOOD,width=64,height=32,format=.RGBA8,flags={.Srgb},mips={pixels[:]}}),asset.Error.None) {return}
+    defer asset.document_destroy(&doc)
+    if !testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/good.tex",root)),asset.Error.None) {return}
+    // A valid hash and mip directory, with too few texels to decode the level.
+    doc.id=SHORT
+    table,found:=asset.document_table(&doc,"texels")
+    if !testing.expect(t,found) {return}
+    if !testing.expect_value(t,asset.document_resize(&doc,table,len(pixels)-1),asset.Error.None) {return}
+    if !testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/short.tex",root)),asset.Error.None) {return}
+
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8})) {return}
+    defer assets_destroy(&a)
+    decoder:asset.Decoder
+    if !testing.expect_value(t,asset.decoder_init(&decoder),asset.Error.None) {return}
+    defer asset.decoder_destroy(&decoder)
+    for id,i in ([2]base.Asset_Id{GOOD,SHORT}) {
+        prepared:Assets_Prepared
+        prepared.source,found=assets_source(&a,id,context.allocator)
+        if !testing.expect(t,found) {return}
+        defer assets_prepared_free(&prepared)
+        assets_prepare(&prepared,assets_limits(&a),&types,&decoder)
+        testing.expect(t,prepared.opened && prepared.ok==(id==GOOD))
+        testing.expect(t,prepared.file.file==nil && len(prepared.file.owned)==0)
+        testing.expect_value(t,assets_take(&a,&prepared),Assets_Take.Taken)
+        testing.expect_value(t,a.stats.loads,i+1)
+        entry:=assets_texture(&a,id)
+        if !testing.expect(t,entry!=nil && entry.failed==(id==SHORT)) {return}
+        if id==GOOD {
+            testing.expect_value(t,prepared.cost,len(pixels))
+            testing.expect(t,entry.width==64 && entry.height==32 && entry.flags=={.Srgb})
+        } else if testing.expect_value(t,len(a.errors),1) {
+            testing.expect_value(t,a.errors[0],Assets_Error{SHORT,.Texture,.Corrupt,.Corrupt})
+        }
+    }
+}
+
 // A texture whose levels take more than the bytes of a frame splits when a
 // load takes it over frames: in its frame it costs only its levels of side
 // render.TEXTURE_TAIL, which fit the share of a load among others; taken at

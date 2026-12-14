@@ -183,13 +183,14 @@ text_built_out_of_order_or_from_numbers_that_are_none_ends_no_frame :: proc(t:^t
             text_end(ctx,{width=fixed(40)},reveal=nan)
         }
         // A grid whose children ask for more rows than it has children, and tracks that say more than they hold.
-        tracks:=grid_tracks_add(ctx,{count=255})
-        rows:=grid_tracks_add(ctx,{count=255,columns={0={kind=.Grow,value=nan},1=percent(nan)}})
+        oversized:[2048]Size
+        tracks:=grid_tracks_add(ctx,oversized[:])
+        rows:=grid_tracks_add(ctx,[]Size{{kind=.Grow,value=nan},percent(nan)})
         if box(ctx,{width=fixed(100),height=fixed(nan),direction=.Grid,tracks=tracks,row_tracks=rows}) {
-            for _ in 0..<5 {element_leaf(ctx,{layout={width=GROW,height=GROW,span=255},row_span=255})}
+            for _ in 0..<5 {element_leaf(ctx,{layout={width=GROW,height=GROW,span=255,row_span=255}})}
         }
         if box(ctx,{width=FIT,height=FIT,direction=.Grid,columns=3,align_y=.Baseline,row_tracks=9999}) {
-            for i in 0..<7 {element_leaf(ctx,{layout={width=fixed(10),height=fixed(nan if i==3 else 10)},row_span=u8(i*40)})}
+            for i in 0..<7 {element_leaf(ctx,{layout={width=fixed(10),height=fixed(nan if i==3 else 10),row_span=u8(i*40)}})}
         }
         if box(ctx,{width=FIT,height=FIT,align_y=.Baseline}) {
             if box(ctx,{width=FIT,height=FIT,align_y=.Baseline}) {}
@@ -291,7 +292,7 @@ a_grid_takes_the_heights_of_its_row_tracks_and_children_span_rows :: proc(t:^tes
             test_leaf(ctx,"last",0,{width=GROW,height=fixed(20)})
         }
         // Rows of a fixed height, of the height of their children and of what is left by their weights.
-        rows:=grid_tracks_add(ctx,{count=4,columns={0=fixed(30),1=FIT,2=GROW,3={kind=.Grow,value=3}}})
+        rows:=grid_tracks_add(ctx,[]Size{fixed(30),FIT,GROW,{kind=.Grow,value=3}})
         if box(ctx,{id=id(ctx,"rows"),width=fixed(100),height=fixed(200),direction=.Grid,columns=1,row_tracks=rows,gap=10,track=true,float={to=.Surface,offset={400,0}}}) {
             test_leaf(ctx,"fixed",0,{width=GROW,height=GROW})
             test_leaf(ctx,"fit",0,{width=GROW,height=fixed(20)})

@@ -131,6 +131,9 @@ Editor_Ui :: struct {
     ctx:^ui.Context,
     draws:[dynamic]gpu.Ui_Draw,
     panels:[dynamic]gpu.World_Panel,
+    layer:gpu.Ui_Layer, // borrows ctx and draws until the next frame_begin
+    panel_count:int,
+    idle:Editor_Idle,
     begun:bool,     // the frame of ctx is open
     dropped:u64,    // UI commands that did not fit
     layout:Layout,
@@ -229,7 +232,8 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
     g.ctx=ctx
     g.bar_height=ui.metric(ctx,"bar_height")
     g.preview.parts=make([dynamic]Placement_Part,app.allocator)
-    resize(&g.draws,host.UI_COMMAND_CAPACITY)
+    g.draws=make([dynamic]gpu.Ui_Draw,app.allocator)
+    if resize(&g.draws,len(ctx.draw.commands))!=nil {gui_destroy(g);return false}
     resize(&g.panels,2*INDICATOR_CAPACITY)
     g.layout=LAYOUT_DEFAULT
     if app.platform!=nil && platform.window_native(app.platform)!=nil {
@@ -246,6 +250,7 @@ gui_destroy :: proc(g:^Editor_Ui) {
         free(g.ctx,allocator)
         g.ctx=nil
     }
+    g.layer,g.panel_count,g.idle={},0,{}
     delete(g.draws);delete(g.panels)
     delete(g.preview.parts)
     g.preview={}
@@ -288,7 +293,8 @@ tool_panel_inner :: proc(g:^Editor_Ui) -> f32 {return g.tool_width-2*PANEL_PADDI
 // True while a tool of a plugin or a panel of the project takes the place of
 // Details.
 tool_panel_shown :: proc(s:^Session) -> bool {
-    if playing(s) || scene_covered(s) || tool_on(s,AI_ANNOTATE_TOOL) {return false}
+    if scene_covered(s) || tool_on(s,AI_ANNOTATE_TOOL) {return false}
+    if playing(s) {return panel_shown(s.panels)!=nil && panel_can_preview(s)}
     return s.viewport.plugin_tool!=0 || panel_shown(s.panels)!=nil
 }
 
@@ -696,7 +702,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         details=false
     }
     if !s.viewport.pick.active {
-        rail_build(s,shown_tab,bars)
+        rail_build(s,bars,shown_tab,play)
         g.rects.left={0,bars,RAIL_WIDTH,ctx.size.y-bars}
     }
     if (!play && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
@@ -710,7 +716,8 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
             if header {
                 if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PANEL_HEADER),padding={4,0,0,0},gap=2,align_y=.Center}) {
                     names:=LIBRARY_TAB_NAMES
-                    ui.label(ctx,names[shown_tab],ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+                    if shown_tab==.Ai {ai_source_tabs(s)}
+                    else {ui.label(ctx,names[shown_tab],ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)}
                     ui.spacer(ctx)
                     #partial switch shown_tab {
                     case .Ai:
@@ -735,7 +742,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
                 else if ui.box(ctx,{id=shell_id(g,"hierarchy_room"),width=ui.GROW,height=ui.fixed(room),track=true}) {}
             case .Content: content_build(s,w,room,left_width-2*PANEL_PADDING)
             case .World: world_map_build(s,w,left_width-2*PANEL_PADDING,room)
-            case .Kai: kai_panel_build(s,left_width-2*PANEL_PADDING,room)
+            case .Kai: kai_panel_build(s)
             case .Profiler: profiler_build(s,w,left_width-2*PANEL_PADDING,room)
             case .Ai:
                 if expanded {ai_chat_expanded_build(s,left_width,height)}
@@ -826,19 +833,17 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
 // on the one shown folds it and on another shows that one. Over a game, the
 // Profiler, and in its pause the chat too.
 @(private)
-rail_build :: proc(s:^Session,shown_tab:Library_Tab,bars:f32) {
+rail_build :: proc(s:^Session,bars:f32,selected:Library_Tab,play:bool) {
     g:=s.gui
     ctx:=g.ctx
-    l:=&g.layout
-    play:=play_shown(s)
     tabs:=library_tabs(s)
+    open:=play_panel_shown(s) if play else g.layout.left_open
     icons:=[Library_Tab]ui.Icon{.Editor=.Cube,.Content=ui.icon_user(u8(User_Icon.Folder)),.Hierarchy=ui.icon_user(u8(User_Icon.List)),.World=.Layers,.Ai=.Sparkle,.Kai=ui.icon_user(u8(User_Icon.Branch)),.Profiler=ui.icon_user(u8(User_Icon.Profiler))}
     tips:=LIBRARY_TAB_NAMES
     if ui.box(ctx,{id=shell_id(g,"rail"),width=ui.fixed(RAIL_WIDTH),height=ui.fixed(max(ctx.size.y-bars,1)),padding={0,8,0,8},gap=4,direction=.Column,align_x=.Center,float={to=.Surface,offset={0,bars},layer=ui.LAYER_BAR},fill=ui.tone(ctx,"bar_top"),block=true}) {
         for tab in ([]Library_Tab{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler}) {
             if tab not_in tabs {continue}
-            shown:=l.left_open && shown_tab==tab
-            if play {shown=play_panel_shown(s) && shown_tab==tab}
+            shown:=open && selected==tab
             color:=shown?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
             // While the game plays the Profiler alone opens; in its pause, the chat too.
             disabled:=play && tab!=.Profiler && (tab!=.Ai || s.mode==.Play)
@@ -853,8 +858,8 @@ rail_build :: proc(s:^Session,shown_tab:Library_Tab,bars:f32) {
             if !clicked {continue}
             switch {
             case play && tab==.Profiler: play_profiler_set(s,!shown)
-            case play:  play_chat_set(s,!s.play_chat_open)
-            case shown: l.left_open=false
+            case play: play_chat_set(s,!s.play_chat_open)
+            case shown: g.layout.left_open=false
             case:       library_select(s,tab)
             }
         }
@@ -1139,13 +1144,25 @@ command_button :: proc(s:^Session,name:string,b:ui.Button,index:int=0) -> bool {
     return false
 }
 
+// A command shown for a local target, such as the card under a context
+// menu. The caller acts on that target, which can differ from keyboard focus.
+@(private)
+command_choice :: proc(s:^Session,id:ui.Id,name:string,item:ui.Menu_Item={},shortcut:=true) -> bool {
+    b:=command_binding(s,name)
+    if b==nil {return false}
+    item:=item
+    item.icon=b.icon
+    if shortcut {item.shortcut=shortcut_text(b.shortcut);item.shortcut_size=ui.metric(s.gui.ctx,"font_caption")}
+    return ui.menu_item(s.gui.ctx,id,b.label,item)
+}
+
 // The entry of a menu for an entry of the commands: it runs it. label: in place of its own.
 command_menu_item :: proc(s:^Session,id:ui.Id,name:string,label:="") -> bool {
     b:=command_binding(s,name)
     if b==nil {return false}
     state:=binding_state(s,b)
     text:=label!=""?label:binding_label(b,state)
-    if ui.menu_item(s.gui.ctx,id,text,{icon=b.icon,shortcut=shortcut_text(b.shortcut),checked=state.checked,disabled=state.disabled}) {return command_run(s,name)}
+    if ui.menu_item(s.gui.ctx,id,text,{icon=b.icon,shortcut=shortcut_text(b.shortcut),shortcut_size=ui.metric(s.gui.ctx,"font_caption"),checked=state.checked,disabled=state.disabled}) {return command_run(s,name)}
     return false
 }
 
@@ -1184,6 +1201,7 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
         }
         // The tools go at the left, after the document: Move, Rotate and Scale,
         // the snaps and the axes, the camera, and the tools of the plugins.
+        if s.mode==.Play && panel_can_preview(s) {tools_menu_build(s)}
         if s.mode!=.Play && s.mode!=.Watch && !scene_covered(s) {
             divider_vertical(ctx)
             if ui.box(ctx,{width=ui.FIT,height=ui.GROW,gap=4,align_y=.Center}) {
@@ -1207,12 +1225,22 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
         }
         // One distance between every control of the right end.
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=8,align_x=.End,align_y=.Center}) {
-            switch s.mode {
-            case .Edit: if name:=presence_followed_name(s);name!="" && ctx.size.x>=900 {ui.label(ctx,ai_chat_menu_label(ctx,fmt.tprintf("Following %s",name),220,ui.metric(ctx,"font")),ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Play:
-            case .Simulate: if ctx.size.x>=900 {ui.label(ctx,"Simulating",ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Paused,.Simulation_Paused: if ctx.size.x>=900 {ui.label(ctx,"Paused",ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Watch: if ctx.size.x>=900 {ui.label(ctx,ai_chat_menu_label(ctx,fmt.tprintf("Watching %s",watch_name(s)),220,ui.metric(ctx,"font")),ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
+            if ctx.size.x>=900 {
+                status:=""
+                switch s.mode {
+                case .Edit:
+                    if name:=presence_followed_name(s);name!="" {
+                        status=fmt.tprintf("Following %s",name)
+                    }
+                case .Play:
+                case .Simulate: status="Simulating"
+                case .Paused,.Simulation_Paused: status="Paused"
+                case .Watch: status=fmt.tprintf("Watching %s",watch_name(s))
+                }
+                if status!="" {
+                    ui.text(ctx,status,{size=ui.metric(ctx,"font"),color=ui.tone(ctx,"accent"),
+                        align_y=.Center,ellipsis=true},ui.fit(max=220),ui.GROW)
+                }
             }
             if (ctx.size.x>=900 || s.mode==.Watch) && !scene_covered(s) {watch_bar_build(s)}
             // The finder looks for entities of the scene, which an asset document hides.
@@ -1292,7 +1320,8 @@ tools_menu_build :: proc(s:^Session) {
             room:=max(ui.text_width(&ctx.font,"Tools",ui.metric(ctx,"font")),TOOLS_LABEL_WIDTH)
             // A fifth wider than its parts, all of it for the name.
             room+=(room+TOOLS_MENU_PARTS)*0.2
-            ui.label(ctx,ai_chat_menu_label(ctx,label,room,ui.metric(ctx,"font")),ui.metric(ctx,"font"),color,room)
+            ui.text(ctx,label,{size=ui.metric(ctx,"font"),color=color,align_y=.Center,
+                ellipsis=true},ui.fixed(room),ui.GROW)
         }
         ui.icon(ctx,.Chevron_Down,color,12)
     }
@@ -1312,11 +1341,11 @@ tools_menu_build :: proc(s:^Session) {
         header:=false
         for &b in command_bindings(s) {
             if b.menu!=.Tools || !tools {continue}
-            if !header {ui.menu_header(ctx,"Plugin tools");header=true}
+            if !header {ui.menu_header(ctx,"Plugin tools",kit.caption_style(ctx));header=true}
             command_menu_item(s,command_widget(g,b.name),b.name)
         }
         if panels!=nil && len(panels.list)>0 {
-            ui.menu_header(ctx,"Panels")
+            ui.menu_header(ctx,"Panels",kit.caption_style(ctx))
             for &p,i in panels.list {
                 if ui.menu_item(ctx,ui.id(ctx,"panel",i+1),base.text_get(p.title[:]),{icon=.Layers,checked=p.open}) {panel_show(s,panels,i,!p.open)}
             }
@@ -1329,7 +1358,7 @@ tools_menu_build :: proc(s:^Session) {
 menu_choices :: proc(s:^Session,id:ui.Id,title:string,labels:[]string,current:int,disabled:=false) -> (chosen:int) {
     ctx:=s.gui.ctx
     chosen=-1
-    ui.menu_header(ctx,title)
+    ui.menu_header(ctx,title,kit.caption_style(ctx))
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={6,0,6,4}}) {
@@ -1481,7 +1510,7 @@ play_controls :: proc(s:^Session) {
             // Choosing a mode also runs it.
             for k in Run_Kind {
                 run:=RUN_COMMANDS[k]
-                if ui.menu_item(ctx,shell_id(g,"run_kind",int(k)+1),command_label(s,run),{icon=command_icon(s,run),shortcut=command_shortcut_text(s,run),checked=kind^==k}) {
+                if command_choice(s,shell_id(g,"run_kind",int(k)+1),run,{checked=kind^==k}) {
                     kind^=k
                     command_run(s,run)
                 }

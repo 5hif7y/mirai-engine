@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:host/uitree"
 import importer "mirai:cook/import"
 import "mirai:host"
 import "mirai:std/base"
@@ -262,17 +263,15 @@ texts_uses :: proc(a:Assets) -> []Texts_Use {
     for &record in a.registry.files {
         switch record.kind {
         case asset.KIND_UI:
-            records:Records
-            if !records_read(a,record.id,&records,context.temp_allocator) {continue}
-            data:=records_data(&records)
-            imports,imported:=host.ui_tree_imports_in(a.registry,a.types,data)
+            data,imports,imported:=uitree.read(a.registry,a.types,record.id)
+            if !imported {continue}
             linked,is_linked:=ui.tree_link(data,imports,context.temp_allocator)
-            nodes,expanded:=ui.tree_expand(linked,context.temp_allocator)
-            if !imported || !is_linked || !expanded {continue}
+            nodes,pool,expanded:=ui.tree_expand(linked,context.temp_allocator)
+            if !is_linked || !expanded {continue}
             for &n,row in nodes {
                 if .Localized not_in n.flags || n.kind==.Component || n.text.length==0 {continue}
                 name:=serial.text_field(n.name[:])
-                append(&uses,Texts_Use{record.path,strings.clone(name) if name!="" else fmt.tprintf("#%d",row),strings.clone(ui.tree_string(linked.text,n.text))})
+                append(&uses,Texts_Use{record.path,strings.clone(name) if name!="" else fmt.tprintf("#%d",row),strings.clone(ui.tree_string(pool[:],n.text))})
             }
         case asset.KIND_RECORDS:
             bytes,read:=asset.registry_read(a.registry,record.path)

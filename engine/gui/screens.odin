@@ -1,15 +1,16 @@
 package gui
 
 import "core:fmt"
+import "base:runtime"
 import "core:mem"
 import "core:strings"
-import masset "mirai:asset"
 import "mirai:core"
 import inp "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:host/uitree"
 import "mirai:ui"
 
 // An interface this frame builds.
@@ -74,7 +75,7 @@ instance_slot :: proc "contextless" (is_world:bool,player:int) -> int {return is
 // one only while it still shows something of its last build.
 @(private)
 plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.Table(UI_Screen,.Read),hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),seats:^core.Table(inp.Seat,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input,.Read),time:core.Time,local_count:int,problems:^core.Problems) {
-    Candidate :: struct {entity:core.Entity,screen:UI_Screen,hiding:bool}
+    Candidate :: struct {entity:core.Entity,screen:UI_Screen,hiding:bool,index:int,content:^host.Content_Ui}
     ordered:[SCREEN_CAPACITY]Candidate
     count:=0
     players:=max(local_count,1)
@@ -94,10 +95,20 @@ plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.
         if int(screen.player)>players {continue}
         hiding:=render.is_hidden(hidden,parents,e)
         if hiding && !screen_hiding(instance_find(gui,e,0)) {continue}
+        index,content:=instance_get(gui,app,world,e,0,screen.asset,screen.entity,problems)
+        if index<0 {continue}
+        instance:=&gui.instances[index]
+        if !values_refresh(gui,app,world,instance,problems) {continue}
+        if !hiding && !ui.tree_visible(&content.tree,&instance.instance) {
+            if !screen_hiding(instance) {continue}
+            hiding=true
+        }
         if count>=len(ordered) {
             // The lowest order is the one left out.
             left:=screen.order<=ordered[0].screen.order?e:ordered[0].entity
-            core.report(problems,left,"gui.screens","this UI_Screen is not shown: %d screens are visible, as many as fit, and its order is the lowest of them; hide the screens that are not in use, or raise its UI_Screen.order",SCREEN_CAPACITY)
+            core.report(problems,left,"gui.overflow",
+                        "SCREEN_CAPACITY (%d) reached. Hid the lowest UI_Screen.order. "+
+                        "Hide unused screens or raise this screen's order.",SCREEN_CAPACITY)
             if screen.order<=ordered[0].screen.order {continue}
             copy(ordered[:count-1],ordered[1:count])
             count-=1
@@ -107,16 +118,12 @@ plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.
             ordered[at]=ordered[at-1]
             at-=1
         }
-        ordered[at]={e,screen,hiding}
+        ordered[at]={e,screen,hiding,index,content}
         count+=1
     }
     for &c in ordered[:count] {
-        index,content:=instance_get(gui,app,world,c.entity,0,c.screen.asset,c.screen.entity,problems)
-        if index<0 {continue}
-        instance:=&gui.instances[index]
-        if !values_refresh(gui,app,world,instance,problems) {continue}
         append(&gui.plan,Planned{
-            entity=c.entity,instance=index,content=content,order=c.screen.order,player=int(c.screen.player),input=c.screen.input,
+            entity=c.entity,instance=c.index,content=c.content,order=c.screen.order,player=int(c.screen.player),input=c.screen.input,
             input_context=c.screen.input_context,hiding=c.hiding,back=c.screen.back,variant=ui.style_variant(base.text_get(c.screen.variant[:])),mesh=-1,
         })
         gui.pausing||=screen_pauses(c.screen,c.hiding)
@@ -253,7 +260,9 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
     }
     if dropped>0 {
         gui.dropped_widgets+=u64(dropped)
-        core.report(problems,left,"gui.widgets","%d World_Widgets in sight were not built in a frame: a local player sees at most %d at once and %d on meshes, and the nearest win; give fewer entities a World_Widget, or hide those that are far",dropped,WIDGET_CAPACITY,MESH_CAPACITY)
+        core.report(problems,left,"gui.overflow",
+                    "Skipped %d distant World_Widgets. WIDGET_CAPACITY is %d per player and "+
+                    "MESH_CAPACITY is %d. Hide distant panels.",dropped,WIDGET_CAPACITY,MESH_CAPACITY)
     }
 }
 
@@ -358,11 +367,8 @@ asked_report :: proc(gui:^Gui,assets:^host.Assets,asked:^Asked_Name,slots:^Insta
         if slot==0 {continue}
         id:=gui.instances[slot-1].asset
         if title=="" {title=host.assets_name(assets,id,&screen)}
-        file:masset.Asset
-        if host.assets_file(assets,id,masset.KIND_UI,&file)!=.None {continue}
-        defer masset.asset_close(&file)
-        data,error:=host.ui_tree_view(&file,&assets.types)
-        if error!=.None {continue}
+        data,_,ok:=uitree.read(&assets.registry,&assets.types,id)
+        if !ok {continue}
         for &n in data.nodes {
             #partial switch n.kind {
             case .Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio,.Component:
@@ -396,8 +402,16 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
     if fresh {
         slots,ok:=core.entity_map_get(&gui.index,e),true
         if slots==nil {slots,ok=core.entity_map_put(&gui.index,e,Instance_Slots{})}
-        if !ok {return -1,nil}
-        append(&gui.instances,Instance{entity=e,world=is_world,slot=slot})
+        if !ok {
+            core.report(problems,e,"gui.overflow",
+                        "UI instance index is full. Show fewer screens and world widgets.")
+            return -1,nil
+        }
+        if _,err:=append(&gui.instances,Instance{entity=e,world=is_world,slot=slot});err!=nil {
+            core.report(problems,e,"gui.overflow",
+                        "Could not allocate a UI instance. Free memory or show fewer screens.")
+            return -1,nil
+        }
         index=len(gui.instances)-1
         slots[slot]=i32(index+1)
     } else {
@@ -417,7 +431,11 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
             name:=host.assets_name(app.assets,asset,&file)
             switch {
             case failure.capacity:
-                core.report(problems,e,"gui.bind","interface %s of its %s is not shown: its lists need more than %d copies of their nodes, or memory ran out; show fewer elements",name,kind,ui.TREE_SLOTS)
+                core.report(problems,e,"gui.overflow",
+                            "%s on %s exceeded TREE_SLOTS (%d) or ran out of memory. "+
+                            "Reduce list counts or simplify each item.",name,kind,ui.TREE_SLOTS)
+            case failure.reason[0]!=0:
+                core.report(problems,e,"gui.bind","interface %s of its %s, node %d: %s",name,kind,failure.node,serial.text_field(failure.reason[:]))
             case failure.node>=0 && failure.node<content.tree.node_count && failure.template:
                 core.report(problems,e,"gui.bind","interface %s of its %s is not shown: node %d names in braces of its text a path the game does not have, or one it cannot show; open the .ui and pick the field from the list of the game",name,kind,failure.node)
             case failure.node>=0 && failure.node<content.tree.node_count:
@@ -443,9 +461,10 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
         // A Draw whose procedure the game does not declare keeps its place and shows nothing.
         if !instance.failed && app.info!=nil {
             for &node,at in content.tree.nodes[:content.tree.node_count] {
-                if node.kind!=.Draw || draw_named(app.info,node.draw)!=nil {continue}
+                if node.kind!=.Draw && node.kind!=.Custom || draw_named(app.info,node.draw,node.kind==.Custom)!=nil {continue}
                 file:[base.ASSET_ID_TEXT]u8
-                core.report(problems,e,"gui.draw","interface %s of its %s has a Draw, node %d, that names a procedure the game does not declare, so it shows nothing: write @(draw=\"name\") with the name its draw says on a proc(ctx:^ui.Context,node:ui.Draw_Node) of the game; mirai ui check names it",host.assets_name(app.assets,asset,&file),kind,at)
+                attr:="ui" if node.kind==.Custom else "draw"
+                core.report(problems,e,"gui.draw","interface %s of its %s has a %v, node %d, without a matching @(%s) procedure; mirai ui check names it",host.assets_name(app.assets,asset,&file),kind,node.kind,at,attr)
                 break
             }
         }
@@ -461,7 +480,7 @@ instance_free :: proc(gui:^Gui,instance:^Instance) {
 }
 
 // What the paths of the interfaces of a world read: its components and
-// storages, by their names. write: the world whose storages a control
+// storages, by their names. write: the world a control
 // commits to, only where controls commit.
 @(private)
 Bind :: struct {gui:^Gui,app:^host.App,world:core.World_Read,write:core.World_Ref}
@@ -472,11 +491,35 @@ bind_host :: proc(b:^Bind) -> ui.Bind_Host {
     if gui.schema_info!=b.world.info {
         if gui.schema_ready {serial.schema_destroy(&gui.schema)}
         serial.schema_init(&gui.schema,gui.allocator)
+        gui.schema.unsized=true
         gui.schema_ready,gui.schema_info=true,b.world.info
         clear(&gui.sources)
         clear(&gui.source_index)
     }
-    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,commits=bind_commits}
+    gui.locale={host.app_texts(b.app),ui_language(core.ref(&gui.preferences))}
+    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,row_entities=bind_entities,edit=bind_edit,
+        record_type=bind_record_type,record=bind_record,text_type=core.Text,
+        localize=ui.bind_localize,localize_user=&gui.locale}
+}
+
+@(private)
+bind_record_type :: proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
+    info:=(^Bind)(user).world.info
+    index:=core.record_of_ref(info,ref)
+    return info.records[index].info if index>=0 else nil
+}
+
+@(private)
+bind_record :: proc(user:rawptr,ref:typeid,handle:rawptr) -> (data:rawptr,stamp:u64) {
+    b:=(^Bind)(user)
+    index:=core.record_of_ref(b.world.info,ref)
+    if index<0 || handle==nil {return}
+    record:=(^core.Record(u8))(handle)
+    set:=host.app_record_set(b.app,index)
+    size:=b.world.info.records[index].info.size
+    at:=core.record_index(set,record.table,record.row,size)
+    if at<0 || size<=0 || at>=len(set.values)/size {return}
+    return &set.values[at*size],u64(set.generation)
 }
 
 // The component or the storage of the world called by name, its type added
@@ -505,15 +548,6 @@ bind_named :: proc(b:^Bind,name:u64) -> ^Bound_Source {
     return &gui.sources[len(gui.sources)-1]
 }
 
-// A control bound to a field of a storage writes it: the settings and what the
-// game keeps of its interfaces (the page a menu shows). A component is the
-// game's to write, in the tick its events reach.
-@(private)
-bind_commits :: proc(user:rawptr,name:u64) -> bool {
-    source:=bind_named((^Bind)(user),name)
-    return source!=nil && source.storage
-}
-
 @(private)
 bind_source :: proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
     source:=bind_named((^Bind)(user),name)
@@ -535,11 +569,27 @@ bind_fetch :: proc(user:rawptr,name:u64,entity:base.Entity) -> (data:rawptr,stam
 }
 
 @(private)
-bind_fetch_write :: proc(user:rawptr,name:u64,_:base.Entity) -> (data:rawptr,stamp:u64) {
+bind_edit :: proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
+    b:=(^Bind)(user)
+    if b.write.data==nil {return nil}
+    source:=bind_named(b,name)
+    if source==nil {return nil}
+    if source.storage {return core.world_storage(b.write,source.type)}
+    remotes:=core.world_table_read(b.world,core.Remote)
+    if remotes!=nil && !core.owned(remotes,entity) {return nil}
+    table,_:=core.world_table(b.write,source.type)
+    if table==nil {return nil}
+    return core.raw_edit(table,source.info,entity)
+}
+
+@(private)
+bind_entities :: proc(user:rawptr,name:u64) -> []base.Entity {
     b:=(^Bind)(user)
     source:=bind_named(b,name)
-    if source==nil || !source.storage {return}
-    return core.world_storage(b.write,source.type),0
+    if source==nil || source.storage {return nil}
+    table,_:=core.world_table(b.world,source.type)
+    if table==nil {return nil}
+    return table.entities[:table.on]
 }
 
 // The rows on of the table of a component: a List that names it shows them.
@@ -584,9 +634,7 @@ values_refresh :: proc(gui:^Gui,app:^host.App,world:core.World_Read,instance:^In
 }
 
 // Builds the tree of an interface where the UI is, with the copy of what it
-// binds, and queues what its widgets did: a control bound to a field of a
-// storage writes it itself, and one bound to a component asks the game, which
-// writes it. The event is queued all the same.
+// binds. Every change reaches the game, including edits committed here.
 @(private)
 screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,instance:^Instance,entry:^Planned,problems:^core.Problems,area:ui.Id=0,area_rect:ui.Rect={}) {
     content:=entry.content
@@ -605,21 +653,32 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     instance_built(instance,entry,built)
     if entry.top {instance.focus=ctx.focus}
     s.animating||=built.animating
+    if built.missing_page>0 {
+        at:=built.missing_page-1
+        path:=ui.tree_binding(&content.tree,&content.tree.nodes[at],.Value)
+        core.report(problems,entry.entity,"gui.switcher_page","Switcher at node %d has no child for the value of '%s'. Match the child name or index, or hide the Switcher with bind_visible",at,path)
+    }
     if built.dropped>0 {
-        core.report(problems,entry.entity,"gui.events","%d events of the interface of this entity were lost in a frame: its widgets gave more than %d at once; give the interface fewer widgets that change in one frame",built.dropped,EVENT_BATCH)
+        core.report(problems,entry.entity,"gui.overflow",
+                    "Lost %d UI events above EVENT_BATCH (%d). Change fewer widgets per frame.",
+                    built.dropped,EVENT_BATCH)
     }
     bind:=Bind{gui=gui,app=app,world=core.world_read(world),write=world}
     host_of:=bind_host(&bind)
-    host_of.fetch=bind_fetch_write
-    for event in events[:built.count] {
-        append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
+    for &event in events[:built.count] {
         if event.kind==.Changed {
-            if ui.tree_commit_event(&instance.instance,event,&host_of) {
+            if ui.tree_commit_event(&instance.instance,&event,&host_of) {
                 instance.changed=true
             } else {
                 instance.edited,instance.edited_at=true,gui.deliveries
             }
+        } else if event.kind==.Dropped && event.drop_mode!=.None {
+            from:=instance_find(gui,core.Entity(event.from_owner),instance.slot)
+            if from!=nil && from.seen==gui.frame && ui.tree_commit_drop(&instance.instance,&from.instance,event,&host_of) {
+                instance.changed,from.changed=true,true
+            } else {event.kind=.Drop_Refused}
         }
+        append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
     }
     if entry.top && entry.back && !ctx.escape_used && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {
         append(&gui.pending,UI_Event{entity=entry.entity,kind=.Back,item=-1,from_item=-1})
@@ -633,7 +692,7 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
 @(private)
 screen_retains :: proc(gui:^Gui,ctx:^ui.Context,instance:^Instance,entry:^Planned) -> bool {
     if instance.animating || instance.live || entry.hiding || !instance.shown {return false}
-    if entry.top && entry.back && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {return false}
+    if entry.top && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {return false}
     for request in gui.requests {if request.entity==entry.entity {return false}}
     return true
 }
@@ -675,7 +734,7 @@ instance_built :: proc "contextless" (instance:^Instance,entry:^Planned,built:ui
 
 event_of :: proc "contextless" (entity:core.Entity,e:ui.Tree_Event,scale:=f32(1)) -> UI_Event {
     return {
-        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,
+        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,rgba=e.rgba,previous=e.previous,
         from=e.from,from_item=e.from_item,from_entity=core.Entity(e.from_owner),text=e.text,
         rect=[4]f32{e.rect.x,e.rect.y,e.rect.w,e.rect.h}*scale,
     }

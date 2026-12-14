@@ -1,5 +1,8 @@
 package ui
 
+import "core:fmt"
+import "core:mem"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -149,4 +152,168 @@ every_key_of_a_style_reaches_a_value_of_its_own :: proc(t:^testing.T) {
         layout_key_copy(&d,&l,key)
     }
     testing.expect(t,l.width==d.width && l.padding==d.padding && l.aspect==d.aspect && l.self_y==d.self_y && l.tracks==0,"the keys of a layout copy theirs and nothing else")
+}
+
+@(test)
+a_failed_ui_source_read_returns_a_reason_and_no_partial_tables :: proc(t:^testing.T) {
+    start :: `{"version":1,"id":"00000000000000010000000000000001",`
+    cases:=[?]struct{raw,want:string}{
+        {"\xff","UTF-8"},
+        {start+`"nodes":[],"nodes":[]}`,"duplicate key 'nodes'"},
+        {start+`"nodes":[{"kind":"Box","children":[{"kind":"Missing"}]}]}`,"nodes[0].children[0]"},
+        {start+`"nodes":[{"kind":"Box","name":"n"},{"kind":"Text","name":"n"}]}`,"nodes[1].name"},
+        {start+`"use":["library.ui"]}`,"use[0]"},
+        {start+`"nodes":[]}`,READING_MEMORY},
+    }
+    for c in cases {
+        reading:=Reading{raw=c.raw}
+        if c.want==READING_MEMORY {reading.allocator=mem_nil_allocator()}
+        data,imports,ok:=tree_source_read(&reading)
+        testing.expect(t,!ok && reading.failed && len(data.styles)==0 && len(data.nodes)==0 && imports==nil)
+        testing.expect_value(t,reading.internal,c.want==READING_MEMORY)
+        testing.expectf(t,strings.contains(reading.problem,c.want),"%s: %s",c.want,reading.problem)
+    }
+}
+
+@(test)
+responsive_styles_and_nodes_apply_per_surface_and_container :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+        "styles":{"base":{"width":300,"height":100,"justify":"space_between","z_order":-3,
+          "responsive":[{"max_width":900,"direction":"column","gap":8,"padding":12,"fill":"#ff0000"},
+                        {"min_aspect":2,"gap":20,"justify":"center","fill":"#0000ff"}]},
+          "derived":{"extends":"base"}},
+        "nodes":[{"kind":"Box","name":"panel","style":"derived","responsive":[
+            {"min_height":600,"max_height":900,"max_aspect":1.4,"gap":10,"z_order":5}],
+          "children":[{"kind":"Box","name":"child","height":10,"width":20,"responsive":[
+            {"scope":"container","min_width":300,"max_width":300,"min_height":100,
+             "max_height":100,"min_aspect":3,"max_aspect":3,"width":60,"fill":"#00ff00"}]}]}]}`}
+    data,_,ok:=tree_source_read(&reading)
+    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,data,{})) {return}
+    defer tree_destroy(&tree)
+    instance:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&instance,&tree,nil)) {return}
+    defer tree_instance_destroy(&instance)
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    input:=test_input()
+    for c in ([?]struct{size:[2]f32,direction:Direction,justify:Justify,gap,pad:f32,z:i16,color:Color}{
+        {{1920,1080},.Row,.Space_Between,0,0,-3,{}},
+        {{2520,1080},.Row,.Center,20,0,-3,{0,0,255,255}},
+        {{800,600},.Column,.Space_Between,10,12,5,{255,0,0,255}},
+        {{900,540},.Column,.Space_Between,8,12,-3,{255,0,0,255}},
+        {{480,1080},.Column,.Space_Between,8,12,-3,{255,0,0,255}},
+        {{1920,1080},.Row,.Space_Between,0,0,-3,{}},
+    }) {
+        frame_begin(&ctx,input)
+        tree_build(&ctx,&tree,&instance,{area=id(&ctx,"player"),area_rect={0,0,c.size.x,c.size.y}})
+        frame_end(&ctx)
+        panel:=&ctx.layout.nodes[layout_index(&ctx.layout,tree_element_id(&ctx,"panel"))]
+        testing.expect_value(t,panel.layout.direction,c.direction)
+        testing.expect_value(t,panel.layout.justify,c.justify)
+        testing.expect_value(t,panel.layout.gap,c.gap)
+        testing.expect_value(t,panel.layout.padding,padding_all(c.pad))
+        testing.expect_value(t,panel.layout.z_order,c.z)
+        fill:=cast(^Paint)panel.custom
+        testing.expect_value(t,fill.fill if fill!=nil else Color{},c.color)
+        child:=&ctx.layout.nodes[layout_index(&ctx.layout,tree_element_id(&ctx,"child"))]
+        testing.expect_value(t,child.box.w,f32(60))
+        testing.expect(t,child.custom!=nil && (^Paint)(child.custom).fill==Color{0,255,0,255})
+    }
+}
+
+@(test)
+grid_source_sizes_both_axes_and_rejects_conflicting_or_invalid_input :: proc(t:^testing.T) {
+    start :: `{"version":1,"id":"00000000000000010000000000000001","nodes":[{"kind":"Box",`
+    for body in ([?]string{`"z_order":-32769`,`"z_order":32768`,`"tracks":[]`,`"auto_fit_min":0`,
+        `"tracks":[10],"auto_fit_min":12`,`"tracks":[{"minmax":[100,50]}]`,`"justify":"around"`,
+        `"responsive":[{"scope":"bad","max_width":1,"gap":1}]`,`"responsive":[{"min_width":3,"max_width":2,"gap":1}]`,
+        `"responsive":[{"max_width":1}]`,`"responsive":[{"max_height":-1,"gap":0}]`}) {
+        reading:=Reading{raw=fmt.tprintf("%s%s}]}",start,body)}
+        _,_,ok:=tree_source_read(&reading)
+        testing.expectf(t,!ok && reading.failed,"%s",body)
+    }
+    reading:=Reading{raw=start+`"name":"grid","width":400,"gap":4,
+        "tracks":[20,{"minmax":[50,100]},"grow",10,10,10,10,10,10,10,10,10,10],
+        "row_tracks":[20,40],"children":[
+        {"kind":"Box","name":"label","width":"grow","height":"grow","row_span":2},
+        {"kind":"Box","name":"cell","width":"grow","height":"grow"},
+        {"kind":"Box","name":"wide","width":"grow","height":"grow","span":11},
+        {"kind":"Box","name":"next","width":"grow","height":"grow"}]}]}`}
+    data,_,ok:=tree_source_read(&reading)
+    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,data,{})) {return}
+    defer tree_destroy(&tree)
+    instance:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&instance,&tree,nil)) {return}
+    defer tree_instance_destroy(&instance)
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    frame_begin(&ctx,test_input())
+    tree_build(&ctx,&tree,&instance,{track=true})
+    frame_end(&ctx)
+    for c in ([?]struct{name:string,rect:Rect}{
+        {"label",{0,0,20,64}},{"cell",{24,0,100,20}},{"wide",{128,0,272,20}},{"next",{24,24,100,40}},
+    }) {testing.expect_value(t,test_rect(t,&ctx,tree_element_id(&ctx,c.name)),c.rect)}
+}
+
+@(test)
+linked_grid_queries_its_measured_container_after_each_resize_without_allocating :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+        "styles":{"grid":{"auto_fit_min":80},"item":{"width":20,"height":10,
+          "responsive":[{"scope":"container","max_width":400,"width":60}]}},
+        "nodes":[{"kind":"Box","style":"grid","width":"50%","height":100,"tracks":[100,"grow"],
+          "children":[{"kind":"Box","name":"item","style":"item",
+            "responsive":[{"scope":"container","min_width":450,"height":30}]},
+            {"kind":"Box","name":"other","width":"grow","height":10,"z_order":-5}]}]}`}
+    widget,_,ok:=tree_source_read(&reading)
+    if !testing.expect(t,ok,reading.problem) {return}
+    names:=make([dynamic]u8,context.temp_allocator)
+    component:=tree_component_record("grid",0,0)
+    component.widget={1,1}
+    node:=tree_node_record(&names,-1,{kind=.Component,name="panel",component=1})
+    linked,valid:=tree_link({text=names[:],nodes=[]Tree_Node{node},components=[]Tree_Component{component},
+        grid_sizes=[]Size{fixed(5)},grid_tracks=[]Grid_Tracks{{0,1}},
+        responsive=[]Responsive_Rule{{keys={.Gap},high={800,600,2}}}},[]Tree_Data{widget})
+    if !testing.expect(t,valid) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,linked,{})) {return}
+    defer tree_destroy(&tree)
+    instance:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&instance,&tree,nil)) {return}
+    defer tree_instance_destroy(&instance)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for c in ([?]struct{width,w,h:f32}{{800,60,10},{1000,20,30},{600,60,10}}) {
+        for pass in 0..<2 {
+            frame_begin(&ctx,test_input(c.width,600))
+            grid_tracks_add(&ctx,[]Size{fixed(7)})
+            tree_build(&ctx,&tree,&instance,{})
+            frame_end(&ctx)
+            testing.expect_value(t,frame_idle(&ctx,0),pass==1)
+        }
+        item,_:=layout_find(&ctx.layout,tree_element_id(&ctx,"panel/item"))
+        other,_:=layout_find(&ctx.layout,tree_element_id(&ctx,"panel/other"))
+        testing.expect_value(t,item,Rect{0,0,c.w,c.h})
+        testing.expect_value(t,other,Rect{100,0,c.width/2-100,10})
+    }
+    input:=test_input(600,600)
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        for _ in 0..<32 {
+            frame_begin(&ctx,input)
+            tree_build(&ctx,&tree,&instance,{})
+            frame_end(&ctx)
+        }
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
 }

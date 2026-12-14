@@ -30,6 +30,7 @@ import "mirai:std/subprocess"
 Asset_Command :: struct {name,usage,summary:string,run:proc(root:string,args:[]string)->int}
 
 ASSET_COMMANDS :: [?]Asset_Command{
+    {"search","search <query> [--kind K] [--field F] [--offset N] [--project P]","Find matching fields, values and paths in project assets",asset_search},
     {"info","info <file>","Header, chunks and tables",asset_info},
     {"ls","ls <folder> [--cache <file>] [--json]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
     {"deps","deps <file> [--root <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},

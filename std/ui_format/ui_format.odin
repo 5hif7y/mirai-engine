@@ -11,7 +11,7 @@ Node_Kind :: enum u8 {
     Text,
     Image,
     Progress, // shows its bound value, 0 to 1
-    Button,   // reports Clicked; one that binds a value writes choice there when clicked and is selected while it holds choice; what it holds follows its text
+    Button,   // reports Clicked; executes its assignments; what it holds follows its text
     Checkbox, // edits its bound bool and reports Changed
     Spacer,
     Component, // authoring only: expanded into a Box subtree at load
@@ -23,7 +23,7 @@ Node_Kind :: enum u8 {
     Field,    // edits its bound text, as an ASCII keyboard types it, with its own text as the placeholder; Enter reports Submitted
     Selector, // steps through its options (bind_items, or its text separated by '|'): its bound value is the index, or, for options written Label=Value, the value of the one chosen (a number, the name of a member of an enum, or a text for a text field)
     Dropdown, // picks one of its options, as a Selector has them, from a list that opens under it
-    Radio,    // selected while its bound value equals choice; choosing it writes choice there
+    Radio,    // selected while its bound value equals value; choosing it writes value there
     Tooltip,  // a container built next to the node that holds it while that one is hovered or focused
     Rich_Text, // text with markup: <b>, <i>, <u>, <s>, <color=#rrggbb>, <size=n>, <link=name>, <img=name>, <prompt=action>
     View,     // what the camera its bound entity is sees
@@ -35,14 +35,18 @@ Node_Kind :: enum u8 {
     Radial,   // a container that places what it holds on a circle, chosen by direction
     Particles, // a .particle of the project, playing in its rectangle
     Draw,     // a rectangle the procedure of the game its draw names draws, with the colors of its style and the bytes of the value it binds
+    Custom,   // widgets built during layout by the named @(ui) procedure
+    Split_Pane,
+    Color_Picker,
 }
+Drop_Mode :: enum u8 {None,Swap,Reorder}
 Node_Kinds :: bit_set[Node_Kind;u32]
 
 // The kinds that hold other nodes.
 node_kind_holds :: #force_inline proc "contextless" (kind:Node_Kind) -> bool {
     switch kind {
-    case .Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
-    case .Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw:
+    case .Split_Pane,.Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
+    case .Color_Picker,.Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
     }
     return false
 }
@@ -50,7 +54,7 @@ node_kind_holds :: #force_inline proc "contextless" (kind:Node_Kind) -> bool {
 // What a use of a widget, or an override of one of its nodes, sets.
 Node_Field :: enum u8 {
     Text, Style, Layout, Float, Image, Animations, Bindings, Visibility, Variant, Layer, Clip, Block,
-    Values, // index, count, choice, range, limit, delay, particle and draw
+    Values, // index, count, value, range, limit, delay, particle and draw
     Action, // action and hold
     Focus,  // nav, order and flags
     Drag,   // tag, accepts and ghost
@@ -78,7 +82,7 @@ style_font_exists :: proc "contextless" (font:u8,rows:int) -> bool {
     return int(font)-FONT_TREE<rows
 }
 
-Binding :: enum u8 {Text,Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant,Format}
+Binding :: enum u8 {Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant}
 Bindings :: bit_set[Binding;u16]
 
 Binding_Problem :: enum u8 {
@@ -91,41 +95,139 @@ Binding_Problem :: enum u8 {
 // Whether the bindings present on a node are compatible with its kind.
 // Component nodes are checked once expanded.
 node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (problem:Binding_Problem,bad:Binding) {
-    if kind==.Component || present=={} {return .None,.Text}
-    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
-    #partial switch kind {
-    case .Box,.Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
-        allowed+={.Image}
-    case .Text,.Rich_Text:
-        allowed+={.Text,.Format}
-    case .Image:
-        allowed+={.Image}
-    case .Progress:
-        allowed+={.Value,.Image}
-    case .Button:
-        allowed+={.Text,.Format,.Value,.Image}
-    case .Checkbox,.Slider,.Number,.Radio:
-        allowed+={.Value}
-    case .Field:
-        allowed+={.Text}
-    case .Selector,.Dropdown:
-        allowed+={.Text,.Value,.Items}
-    case .Switcher,.Popup:
-        allowed+={.Value,.Image}
-    case .List:
-        allowed+={.Value,.Items,.Key,.Image}
-    case .View,.Draw:
-        allowed+={.Value}
-    }
+    if kind==.Component || present=={} {return .None,.Value}
+    allowed:=node_bindings_allowed(kind)
     if extra:=present&~allowed;extra!={} {
         for b in Binding {if b in extra {return .Unsupported,b}}
     }
     if .Key in present && .Items not_in present {return .Key_Without_Items,.Key}
     #partial switch kind {
-    case .Checkbox,.Slider,.Number,.Selector,.Dropdown:
+    case .Field,.Color_Picker,.Split_Pane,.Checkbox,.Slider,.Number,.Selector,.Dropdown:
         if .Selected in present && .Value not_in present {return .Selected_Without_Value,.Selected}
-    case .Field:
-        if .Selected in present && .Text not_in present {return .Selected_Without_Value,.Selected}
     }
-    return .None,.Text
+    return .None,.Value
+}
+
+node_has_text :: proc "contextless" (kind:Node_Kind) -> bool {
+    return kind in Node_Kinds{.Text,.Rich_Text,.Button,.Radio,.Checkbox,.Field,.Selector,.Dropdown,.Prompt,.Component}
+}
+
+node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
+    if kind==.Component {return ~Bindings{}}
+    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
+    #partial switch kind {
+    case .Box:
+        allowed+={.Image,.Value}
+    case .Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
+        allowed+={.Image}
+    case .Image:
+        allowed+={.Image}
+    case .Progress:
+        allowed+={.Value,.Image}
+    case .Button:
+        allowed+={.Image}
+    case .Field,.Color_Picker,.Split_Pane,.Checkbox,.Slider,.Number,.Radio:
+        allowed+={.Value}
+    case .Selector,.Dropdown:
+        allowed+={.Value,.Items}
+    case .Switcher,.Popup:
+        allowed+={.Value,.Image}
+    case .List:
+        allowed+={.Value,.Items,.Key,.Image}
+    case .View,.Draw,.Custom:
+        allowed+={.Value}
+    }
+    return allowed
+}
+
+SOURCE_VERSION :: 1
+
+Scalar_Kind :: enum u8 {Bool,Number,Text,Vector}
+Scalar :: struct {
+    kind:Scalar_Kind,
+    number:f64,
+    vector:[4]f32,
+    text:[256]u8 `mirai:"text"`,
+}
+Assignment :: struct {
+    path:[128]u8 `mirai:"text"`,
+    value:Scalar,
+}
+
+assignment_valid :: proc "contextless" (a:^Assignment,state:bool) -> bool {
+    if a.path[0]==0 || a.path[len(a.path)-1]!=0 || a.value.text[len(a.value.text)-1]!=0 ||
+       a.value.number-a.value.number!=0 || a.value.kind>max(Scalar_Kind) {return false}
+    if a.value.kind==.Bool && a.value.number!=0 && a.value.number!=1 {return false}
+    if a.value.kind==.Vector {
+        if state || a.value.number!=2 && a.value.number!=3 && a.value.number!=4 {return false}
+        for v in a.value.vector {if v-v!=0 {return false}}
+    }
+    if state {
+        for c,i in a.path {
+            if c==0 {break}
+            if c!='_' && !(c>='a' && c<='z' || c>='A' && c<='Z' || i>0 && c>='0' && c<='9') {return false}
+        }
+    }
+    return true
+}
+
+node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+    if Drop_Mode(n.drop_mode)>max(Drop_Mode) {return false}
+    if u64(n.set_first)+u64(n.set_count)>u64(count) {return false}
+    if n.set_count==0 {return true}
+    kind:=Node_Kind(n.kind)
+    return (kind==.Button || kind==.Component) && n.bind_value.length==0 && !n.back
+}
+
+Tree_String :: struct {offset,length:u32}
+
+// The same traversal checks, relocates and compacts nodes and override values.
+node_strings :: proc "contextless" (n:^$T) -> [22]^Tree_String {
+    return {&n.text,&n.value,&n.tag,&n.accepts,&n.ghost,&n.draw,
+        &n.variant,&n.data,&n.bind_value,&n.bind_visible,
+        &n.bind_selected,&n.bind_disabled,&n.bind_items,&n.bind_key,&n.bind_image,&n.bind_tint,
+        &n.bind_variant,&n.action,&n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3]}
+}
+
+node_strings_valid :: proc "contextless" (n:^$T,size:int) -> bool {
+    for s in node_strings(n) {if u64(s.offset)+u64(s.length)>u64(size) {return false}}
+    return true
+}
+
+node_bindings :: proc "contextless" (n:^$T) -> (present:Bindings) {
+    for field,binding in ([Binding]Tree_String{
+        .Value=n.bind_value,.Visible=n.bind_visible,
+        .Selected=n.bind_selected,.Disabled=n.bind_disabled,.Items=n.bind_items,.Key=n.bind_key,
+        .Image=n.bind_image,.Tint=n.bind_tint,.Variant=n.bind_variant,
+    }) {if field.length!=0 {present+={binding}}}
+    return
+}
+
+// Preorder keeps the direct children interleaved with their descendants.
+child_count_valid :: proc "contextless" (nodes:[]$T,index:int) -> bool {
+    if index<0 || index>=len(nodes) {return false}
+    kind:=Node_Kind(nodes[index].kind)
+    if kind!=.List && kind!=.Split_Pane {return true}
+    count:=0
+    for &child in nodes[index+1:] {
+        if int(child.parent)<index {break}
+        if int(child.parent)==index {count+=1}
+    }
+    return count==(2 if kind==.Split_Pane else 1)
+}
+
+Vector_Path :: struct {
+    path:Tree_String,
+    origin,view:[2]f32,
+    stroke:f32,
+    fill:bool,
+}
+
+vector_valid :: proc "contextless" (v:Vector_Path,size:int) -> bool {
+    if v.path.length==0 {return v=={}}
+    if v.path.length>65536 || u64(v.path.offset)+u64(v.path.length)>u64(size) {return false}
+    for i in 0..<2 {
+        if !(v.view[i]>=0.001 && v.view[i]<=1e6 && abs(v.origin[i])<=1e6) {return false}
+    }
+    return v.stroke>=0 && v.stroke<=1e6 && (v.fill || v.stroke>0)
 }

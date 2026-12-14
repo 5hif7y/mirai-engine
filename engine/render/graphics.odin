@@ -134,7 +134,7 @@ graphics_generates :: proc(graphics:Graphics_Settings,app:^host.App) -> bool {
 // What names a preset (a control, a layer of the settings, the code of a
 // game): gives the fields of the quality its values; the others stay. Custom is none and changes nothing.
 graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
-    if preset==.Custom {return}
+    if preset>=.Custom {return}
     presets:=GRAPHICS_PRESETS
     p:=presets[preset]
     g.indirect_light,g.light_probes,g.contact_occlusion=p.indirect_light,p.light_probes,p.contact_occlusion
@@ -154,6 +154,26 @@ graphics_quality_of :: proc(g:Graphics_Settings) -> Graphics_Quality {
         if preset!=.Custom && at==g {return preset}
     }
     return .Custom
+}
+
+// A selector can write quality directly. Its value follows manual changes to the
+// graphics fields too. Only the settings themselves are saved.
+@(storage)
+Graphics_Preset :: struct {
+    quality:Graphics_Quality,
+    shown:Graphics_Quality `mirai:"hidden"`,
+    previous:Graphics_Settings `mirai:"hidden"`,
+    ready:bool `mirai:"hidden"`,
+}
+
+@(step="frame")
+graphics_preset_sync :: proc(preset:^Graphics_Preset,settings:^Graphics_Settings) {
+    if preset.ready && preset.quality==preset.shown && preset.previous==settings^ {return}
+    if preset.ready && preset.quality!=preset.shown {
+        graphics_preset_apply(settings,preset.quality)
+    }
+    preset.quality=graphics_quality_of(settings^)
+    preset.shown,preset.previous,preset.ready=preset.quality,settings^,true
 }
 
 // The default on a device: Medium on a GPU without hardware ray tracing or an

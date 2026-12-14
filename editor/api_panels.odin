@@ -1,9 +1,9 @@
 package editor
 
 import "core:fmt"
+import "core:strings"
 import "mirai:editor/api"
 import "mirai:std/base"
-import "core:strings"
 
 // The panels of the project through the agent API: what an agent makes when
 // the user asks for an interface of their own (panels.odin).
@@ -44,14 +44,29 @@ Api_Panel_Save_Params :: struct {
 
 @(private)
 panels_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="panel.list",summary="The panels of the project: interfaces of the editor made for the user. The Tools menu of the toolbar shows one at a time in place of Details.",result=type_info_of(Api_Panel_List),flags={.Read_Only},run=api_panel_list})
     save:=Api_Panel_Save_Params{open=true}
-    api_register(s,st,{name="panel.save",params=type_info_of(Api_Panel_Save_Params),defaults=&save,summary="Makes or replaces a panel of the project, the way to give the user an interface of their own (to try the environment, the post process or the lights). Checked against the project first.",result=type_info_of(Api_Panel),run=api_panel_save})
-    api_register(s,st,{name="panel.open",summary="Shows a panel of the project in the editor.",params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel),flags={.Idempotent},run=api_panel_open})
-    api_register(s,st,{name="panel.close",summary="Hides a panel of the project; it stays in the Tools menu.",params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel),flags={.Idempotent},run=api_panel_close})
-    api_register(s,st,{name="panel.delete",summary="Deletes a panel of the project and its file.",params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel_Deleted),flags={.Destructive},run=api_panel_delete})
-    api_register(s,st,{name="panel.restore",summary="Puts back as they were what the buttons and rows of a panel changed since the editor opened or the last restore: the scene as one undo step, the settings as the settings dialog.",params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel_Restored),run=api_panel_restore})
-    api_register(s,st,{name="panel.apply",summary="Presses a button of a panel: what it sets in the scene as one undo step, the settings of the project as the settings dialog. Nothing changes when a value fails.",params=type_info_of(Api_Panel_Apply_Params),result=type_info_of(Api_Panel_Applied),run=api_panel_apply})
+    api_register(s,st,{name="panel.list",summary="Lists project panels and their saved definitions.",
+        result=type_info_of(Api_Panel_List),flags={.Read_Only},run=api_panel_list})
+    api_register(s,st,{name="panel.save",params=type_info_of(Api_Panel_Save_Params),defaults=&save,
+        summary="Validates and saves a Tools panel from a title, presets and Details fields.",
+        result=type_info_of(Api_Panel),run=api_panel_save})
+    api_register(s,st,{name="panel.open",summary="Shows a project panel in place of Details.",
+        params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel),
+        flags={.Idempotent,.View},run=api_panel_show})
+    api_register(s,st,{name="panel.close",summary="Hides a panel and leaves it in Tools.",
+        params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel),
+        flags={.Idempotent,.View},run=api_panel_show})
+    api_register(s,st,{name="panel.delete",summary="Deletes a project panel and its file.",
+        params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel_Deleted),
+        flags={.Destructive},run=api_panel_delete})
+    api_register(s,st,{name="panel.restore",
+        summary="Restores the scene fields and settings changed by a panel since its last restore.",
+        params=type_info_of(Api_Panel_Params),result=type_info_of(Api_Panel_Restored),
+        run=api_panel_restore})
+    api_register(s,st,{name="panel.apply",
+        summary="Applies a named preset to the scene in one undo step and writes its settings.",
+        params=type_info_of(Api_Panel_Apply_Params),result=type_info_of(Api_Panel_Applied),
+        run=api_panel_apply})
 }
 
 @(private)
@@ -80,7 +95,8 @@ api_panel_named :: proc(s:^Session,call:^api.Call,id:string) -> ^Project_Panel {
 @(private)
 api_panel_list :: proc(s:^Session,call:^api.Call) {
     panels_sync(s,s.panels)
-    panels:=make([]Api_Panel,len(s.panels.list),call.allocator)
+    panels,err:=make([]Api_Panel,len(s.panels.list),call.allocator)
+    if err!=nil {api.call_fail(call,api.SERVER_ERROR,"No memory for panels");return}
     for &p,i in s.panels.list {panels[i]=api_panel_of(s,call,&p)}
     api.call_result(call,Api_Panel_List).panels=panels
 }
@@ -124,18 +140,12 @@ api_panel_save :: proc(s:^Session,call:^api.Call) {
 }
 
 @(private)
-api_panel_open :: proc(s:^Session,call:^api.Call) {
-    p:=api_panel_named(s,call,base.text_get(api.call_params(call,Api_Panel_Params).id[:]))
+api_panel_show :: proc(s:^Session,call:^api.Call) {
+    id:=base.text_get(api.call_params(call,Api_Panel_Params).id[:])
+    p:=api_panel_named(s,call,id)
     if p==nil {return}
-    panel_show(s,s.panels,panel_find(s.panels,base.text_get(p.id[:])),true)
-    api.call_result(call,Api_Panel)^=api_panel_of(s,call,p)
-}
-
-@(private)
-api_panel_close :: proc(s:^Session,call:^api.Call) {
-    p:=api_panel_named(s,call,base.text_get(api.call_params(call,Api_Panel_Params).id[:]))
-    if p==nil {return}
-    if p.open {panel_show(s,s.panels,-1,false)}
+    open:=call.method.name=="panel.open"
+    if open || p.open {panel_show(s,s.panels,panel_find(s.panels,id),open)}
     api.call_result(call,Api_Panel)^=api_panel_of(s,call,p)
 }
 

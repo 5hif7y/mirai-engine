@@ -480,7 +480,11 @@ ai_send_task_prompt :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     content:=make([dynamic]acp.Content,context.temp_allocator)
     if send_stable {append(&content,acp.Content{kind=.Text,text=stable})}
     append(&content,acp.Content{kind=.Text,text=delta})
-    if len(message)>0 {append(&content,acp.Content{kind=.Text,text=string(message)})}
+    if len(message)>0 {
+        text:=string(message)
+        if !task.system_turn {text=ai_command_message(text)}
+        append(&content,acp.Content{kind=.Text,text=text})
+    }
     if task.references>0 && !worker.client.image {ai_task_fail(task,"This agent does not take images: send the message without its references");ai_task_end(s,s.ai,task,1);return}
     if problem,ok:=ai_references_content(s,task,&content);!ok {ai_task_fail(task,problem);ai_task_end(s,s.ai,task,1);return}
     if error:=acp.prompt(&worker.client,content[:]);error!=.None {ai_task_fail(task,"The prompt could not be sent: %v",error);ai_task_end(s,s.ai,task,1);return}
@@ -647,7 +651,12 @@ ai_acp_event :: proc(user:rawptr,event:acp.Event) {
             usage.context_used,usage.context_size=i64(ai_json_number(acp.at(update,"used"))),i64(ai_json_number(acp.at(update,"size")))
             if cost:=ai_json_number(acp.at(update,"cost","amount"));cost>0 {usage.cost=cost}
         case "agent_message_chunk":
+            if !task.finish_called && !task.system_turn && task.compact==.None && acp.text(acp.at(update,"content","type"))=="text" {
+                room:=task.progress[task.progress_length:]
+                task.progress_length+=copy(room,ai_utf8_cut(acp.text(acp.at(update,"content","text")),len(room)))
+            }
         case "tool_call","tool_call_update":
+            if kind=="tool_call" {task.progress_length=0}
             task.stream_open=false
             if title:=acp.text(acp.at(update,"title"));title!="" {base.text_set(worker.tool[:],title)}
             ai_tool_call_receive(s,worker,task,update)
@@ -950,6 +959,7 @@ ai_cancel_expire :: proc(s:^Session,m:^Ai,worker:^Ai_Worker,now:f64) -> bool {
 }
 
 ai_task_retry :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
+    if m.external.active {return "Open the Mirai chat before retrying this turn"}
     if !ai_task_finished(task) || !ai_task_current(s,task) {return "The task is not ready to retry"}
     if ai_task_external(task) {return "The turn of an agent outside the editor is asked again from that agent"}
     if m.pending || ai_running_count(m)>=AI_WORKER_CAPACITY || m.login || m.installer.pid!=0 {return "Wait for an agent to finish"}
@@ -968,6 +978,8 @@ ai_task_retry :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
 ai_destroy :: proc(s:^Session) {
     m:=s.ai
     m.closing=true
+    ai_preview_free(&m.preview)
+    if m.external.request!="" {delete(m.external.request,s.app.allocator);m.external.request=""}
     m.connection_pending={}
     if m.login_process.pid!=0 {subprocess.release(&m.login_process);m.login=false}
     if m.installer.pid!=0 {

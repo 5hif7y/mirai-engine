@@ -40,18 +40,18 @@ kai_line :: proc(ctx:^ui.Context,text:string,tone:string="text_muted") {
     }
 }
 
-// Buttons that grow side by side, of the field variant, or one under another
-// when side by side the tab would cut a label; the index of the one clicked, -1.
+// Each line shares its spare width between buttons that fit their labels.
 @(private)
 kai_buttons :: proc(s:^Session,name:string,labels:[]string,accent:=-1,disabled:=false,active:=-1) -> (clicked:int) {
     ctx:=s.gui.ctx
     clicked=-1
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,direction=kai_side_by_side(s,labels)?.Row:.Column}) {
+    layout:=ui.Layout{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),
+        padding={10,0,10,0},align_x=.Center,align_y=.Center}
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,direction=.Wrap}) {
         for label,i in labels {
-            // Side by side each keeps the room of its label, and they share what is left.
-            l:=ui.Layout{width=ui.grow(min=ui.text_width(&ctx.font,label,ui.metric(ctx,"font"))+2*KAI_BUTTON_SIDE),height=ui.fixed(ui.metric(ctx,"control"))}
             variant:=i==accent?"accent":active>=0?"toggle":"field"
-            if ui.button(ctx,ui.id(ctx,name,i),{label=label,variant=variant,active=i==active,width=-1,center=true,disabled=disabled,layout=&l}).clicked {clicked=i}
+            if ui.button(ctx,ui.id(ctx,name,i),{label=label,variant=variant,active=i==active,
+                disabled=disabled,layout=&layout,holds=true}).clicked {clicked=i}
         }
     }
     return
@@ -62,21 +62,6 @@ kai_buttons :: proc(s:^Session,name:string,labels:[]string,accent:=-1,disabled:=
 kai_action :: proc(ctx:^ui.Context,name,label,variant,why:string,tip:="") -> bool {
     return ui.button(ctx,ui.id(ctx,name,0),{label=label,variant=variant,width=-1,center=true,height=ui.metric(ctx,"control"),disabled=why!="",tip=why!=""?why:tip}).clicked
 }
-
-// Whether buttons of labels fit their texts side by side in the tab.
-@(private)
-kai_side_by_side :: proc(s:^Session,labels:[]string) -> bool {
-    ctx:=s.gui.ctx
-    width:=s.kai.state!=nil?s.kai.state.width:s.kai.team!=nil?s.kai.team.width:0
-    if width<=0 {return true}
-    size:=ui.metric(ctx,"font")
-    needed:=f32(6*(len(labels)-1))
-    for label in labels {needed+=ui.text_width(&ctx.font,label,size)+2*KAI_BUTTON_SIDE}
-    return needed<=width
-}
-
-// The room a button keeps on each side of its label.
-KAI_BUTTON_SIDE :: 10
 
 // A field of the team views.
 @(private)
@@ -688,7 +673,9 @@ kai_secret_build :: proc(s:^Session,o:^ka.Org_View,token:bool) {
     t:=s.kai.team
     if t.secret_length==0 || t.secret_org!=o.id || t.secret_token!=token {return}
     control:=ui.metric(ctx,"control")
-    copied:=t.secret_copied && time.tick_since(t.secret_copied_at)<KAI_COPIED_SHOW
+    left:=KAI_COPIED_SHOW-time.tick_since(t.secret_copied_at)
+    copied:=t.secret_copied && left>0
+    if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.text_field(ctx,ui.id(ctx,token?"kai_token_text":"kai_invite_text"),t.secret[:],&t.secret_length,{read_only=true,height=control})
         if ui.icon_button(ctx,ui.id(ctx,token?"kai_token_copy":"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy",copied?ui.tone(ctx,"success"):{}).clicked {

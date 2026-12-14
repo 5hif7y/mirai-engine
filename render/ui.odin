@@ -49,6 +49,7 @@ Ui_Draw :: struct {
 // One draw list. The layers of a frame are drawn in order: the UI of the game
 // first, that of the editor over it.
 Ui_Layer :: struct {
+    revision:u64, // unique per new screen list in the application, zero for untracked lists
     vertices:[]Ui_Vertex, // in window points, three per triangle
     draws:   []Ui_Draw,   // nil: every vertex, not clipped
     shapes:  []Ui_Shape,
